@@ -1,4 +1,5 @@
 import React from 'react';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import {
   getProfileStoreServerSnapshot,
@@ -71,7 +72,7 @@ async function composeMultiTankLayerPreview(
     await image.decode();
     return { ...entry, image, url };
   }));
-  try {
+  return withCleanupAsync(async () => {
     const width = Math.max(1, decoded[0]?.image.naturalWidth || 1);
     const height = Math.max(1, decoded[0]?.image.naturalHeight || 1);
     const canvas = document.createElement('canvas');
@@ -109,9 +110,9 @@ async function composeMultiTankLayerPreview(
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('the preview could not be encoded');
     return URL.createObjectURL(blob);
-  } finally {
+  }, () => {
     for (const tank of decoded) URL.revokeObjectURL(tank.url);
-  }
+  });
 }
 
 export function usePrintingPreviewManager({
@@ -346,7 +347,7 @@ export function usePrintingPreviewManager({
     const targetColourKey = colourKey;
     let cancelled = false;
     void (async () => {
-      try {
+      const outcome = await attemptAsync(async () => {
         const tankPngs = await readPrintLayerTankPreviewPngsFromPath(
           multiTankArtifactPath,
           layer,
@@ -385,9 +386,9 @@ export function usePrintingPreviewManager({
           }
         }
         setMultiTankPreview(next);
-      } catch {
-        if (!cancelled) setMultiTankPreview(null);
-      }
+      });
+      if (outcome.ok) return outcome.value;
+      if (!cancelled) setMultiTankPreview(null);
     })();
 
     return () => {
