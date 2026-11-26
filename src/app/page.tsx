@@ -126,6 +126,7 @@ import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuIt
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
 import { attemptAsync, raise, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { clearList, keepIfShallowEqual, replaceList } from '@/utils/stateUpdaters';
 import { DiagnosticsModal } from '@/components/modals/DiagnosticsModal';
 import { RenderProfilerOverlay } from '@/components/debug/RenderProfilerOverlay';
 import { toggleRenderProfilerEnabled } from '@/utils/debug/renderProfiler';
@@ -9869,18 +9870,18 @@ export default function Home() {
     // Duplicate — that left the previews permanently empty, so nothing ghosted and Confirm
     // Duplicate had nothing to confirm.)
     if (scene.mode !== 'prepare' || transformMgr.transformMode !== 'duplicate') {
-      setDuplicatePreviewTransforms([]);
+      setDuplicatePreviewTransforms(clearList);
       setDuplicateSourcePreviewTransform(null);
-      setDuplicateGhostPlateOffsets([]);
+      setDuplicateGhostPlateOffsets(clearList);
       return () => {
         cancelled = true;
       };
     }
 
     if (!scene.activeModel) {
-      setDuplicatePreviewTransforms([]);
+      setDuplicatePreviewTransforms(clearList);
       setDuplicateSourcePreviewTransform(null);
-      setDuplicateGhostPlateOffsets([]);
+      setDuplicateGhostPlateOffsets(clearList);
       return () => {
         cancelled = true;
       };
@@ -9889,9 +9890,9 @@ export default function Home() {
     const model = scene.activeModel;
 
     if (duplicateLayoutMode === 'auto' && duplicatePrecisionMode === 'high_precision') {
-      setDuplicatePreviewTransforms([]);
+      setDuplicatePreviewTransforms(clearList);
       setDuplicateSourcePreviewTransform(null);
-      setDuplicateGhostPlateOffsets([]);
+      setDuplicateGhostPlateOffsets(clearList);
       return () => {
         cancelled = true;
       };
@@ -9906,7 +9907,7 @@ export default function Home() {
 
     if (duplicateLayoutMode === 'array') {
       // A manual array is laid where the user asked for it, so it asks for no beds.
-      setDuplicateGhostPlateOffsets([]);
+      setDuplicateGhostPlateOffsets(clearList);
 
       const countX = Math.max(1, Math.round(duplicateArrayCountX));
       const countY = Math.max(1, Math.round(duplicateArrayCountY));
@@ -10080,9 +10081,9 @@ export default function Home() {
     }
 
     if (slots.length <= 1) {
-      setDuplicatePreviewTransforms([]);
+      setDuplicatePreviewTransforms(clearList);
       setDuplicateSourcePreviewTransform(null);
-      setDuplicateGhostPlateOffsets([]);
+      setDuplicateGhostPlateOffsets(clearList);
       return;
     }
 
@@ -10488,16 +10489,19 @@ export default function Home() {
 
   React.useEffect(() => {
     const activeModel = scene.activeModel;
+    // This runs on every transform step (the active model is a new object each
+    // time), so every set below hands back the previous value when nothing
+    // changed; otherwise each step re-renders Home and the effects under it.
     if (!activeModel) {
-      setHolePunchPlacements([]);
-      setSelectedHolePunchPlacementIds([]);
+      setHolePunchPlacements(clearList);
+      setSelectedHolePunchPlacementIds(clearList);
       setHolePunchHoverPlacement(null);
       setHollowingState(defaultHollowingState);
       setIsShellOpenFaceSelected(true);
       setHollowingDraftEnabled(false);
       setHollowingEditMode(false);
-      setBlockedHollowVoxelIndices([]);
-      setEditingBlockedHollowVoxelIndices([]);
+      setBlockedHollowVoxelIndices(clearList);
+      setEditingBlockedHollowVoxelIndices(clearList);
       setHolePunchState(defaultHolePunchState);
       return;
     }
@@ -10512,6 +10516,7 @@ export default function Home() {
     // dropping X/Z-axis rotation (around the cylinder's own axis) applied via
     // the gizmo — without this the gizmo rotation snaps back on release.
     setHolePunchPlacements((previous) => {
+      if (previous.length === 0 && persistedPlacements.length === 0) return previous;
       const prevById = new Map(previous.map((p) => [p.id, p]));
       return persistedPlacements.map((placement) => {
         const prev = prevById.get(placement.id);
@@ -10555,13 +10560,8 @@ export default function Home() {
       setHolePunchHoverPlacement(null);
     }
 
-    if (persistedHollowing?.enabled) {
-      setHollowingDraftEnabled(true);
-      setHollowingState(nextHollowingPanelState);
-    } else {
-      setHollowingDraftEnabled(false);
-      setHollowingState(nextHollowingPanelState);
-    }
+    setHollowingDraftEnabled(Boolean(persistedHollowing?.enabled));
+    setHollowingState((previous) => keepIfShallowEqual(previous, nextHollowingPanelState));
     // If the persisted data lacks voxelSizeMm (old voxelResolution format), the
     // blocked indices were computed at a fixed resolution that doesn't map to the
     // current voxel-size-based grid — clear them to avoid corrupt previews.
@@ -10573,12 +10573,12 @@ export default function Home() {
     const persistedBlockedIndices = blockersFromOldFormat
       ? (console.warn('[Hollowing] Cleared blockers from old voxelResolution format — incompatible with current voxel-size grid.'), [])
       : (persistedHollowing?.blockedVoxelIndices ?? []);
-    setBlockedHollowVoxelIndices(persistedBlockedIndices);
+    setBlockedHollowVoxelIndices((previous) => replaceList(previous, persistedBlockedIndices));
     // Preserve edit mode state: don't reset editing indices or exit edit mode
     // when a hollowing parameter change (e.g. shell thickness or voxel resolution)
     // triggers this sync effect through the model modifier update.
     if (!hollowingEditModeRef.current) {
-      setEditingBlockedHollowVoxelIndices(persistedBlockedIndices);
+      setEditingBlockedHollowVoxelIndices((previous) => replaceList(previous, persistedBlockedIndices));
       setHollowingEditMode(false);
     }
 
@@ -10594,18 +10594,19 @@ export default function Home() {
           nextCanUseAutoHolePunchDepth,
         );
       } else if (persistedPlacements.length === 0) {
-        setHolePunchState((previousState) => ({
+        setHolePunchState((previousState) => keepIfShallowEqual(previousState, {
           radiusMm: previousState.radiusMm,
           depthMm: getDefaultHolePunchDepthMm(nextHollowingPanelState.shellThicknessMm),
           depthMode: nextCanUseAutoHolePunchDepth ? previousState.depthMode : 'manual',
         }));
       } else {
-        setHolePunchState((previousState) => ({
+        setHolePunchState((previousState) => keepIfShallowEqual(previousState, {
           ...previousState,
           depthMode: nextCanUseAutoHolePunchDepth ? previousState.depthMode : 'manual',
         }));
       }
-      return nextSelectedIds;
+      // The filter only drops ids, so the same length means the same list.
+      return nextSelectedIds.length === previous.length ? previous : nextSelectedIds;
     });
   }, [
     canUseAutoHolePunchDepth,

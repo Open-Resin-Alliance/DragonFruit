@@ -1,5 +1,6 @@
 import React from 'react';
 import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { clearList } from '@/utils/stateUpdaters';
 import * as THREE from 'three';
 import { msg } from '@lingui/core/macro';
 import type { ScenePlate, useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
@@ -1684,7 +1685,7 @@ export function useArrangeManager({
 
   React.useEffect(() => {
     if (sceneMode !== 'prepare' || transformMode !== 'arrange' || arrangeLayoutMode !== 'array') {
-      setArrangeArrayPreviewItems([]);
+      setArrangeArrayPreviewItems(clearList);
       return;
     }
 
@@ -1693,7 +1694,7 @@ export function useArrangeManager({
     const { models: previewModels, updates } = computeManualArrayArrangeUpdates(previewScope);
 
     if (updates.length <= 1 || previewModels.length <= 1) {
-      setArrangeArrayPreviewItems([]);
+      setArrangeArrayPreviewItems(clearList);
       return;
     }
 
