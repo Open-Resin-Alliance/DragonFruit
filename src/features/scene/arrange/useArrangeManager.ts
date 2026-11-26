@@ -1,4 +1,5 @@
 import React from 'react';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import * as THREE from 'three';
 import { msg } from '@lingui/core/macro';
 import type { ScenePlate, useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
@@ -129,6 +130,27 @@ export function useArrangeManager({
   getModelSupportAwareDimensionsMm,
   getModelSupportAwareFootprintPolygonRef,
 }: UseArrangeManagerOptions) {
+  // Members, not the manager objects: those are new objects on every render, so a
+  // dependency list can only name what a callback actually reads.
+  const {
+    activeModel,
+    activeModelId,
+    activePlateId: sceneActivePlateId,
+    addPlates,
+    dropPlates,
+    duplicateModelWithTransforms,
+    isPlateLocked,
+    mode: sceneMode,
+    models: sceneModels,
+    plateFrames,
+    plateOffsetFor,
+    plates: scenePlates,
+    resolveModelPlateId,
+    selectedModelIds,
+    updateModelTransforms,
+    view3dSettings: sceneView3dSettings,
+  } = scene;
+  const { transformHook, transformMode } = transformMgr;
 
   const [arrangePrecisionMode, setArrangePrecisionMode] = React.useState<ArrangePrecisionMode>('standard');
   const [arrangePlateFillMode, setArrangePlateFillMode] = React.useState<ArrangePlateFillMode>('plates');
@@ -230,7 +252,7 @@ export function useArrangeManager({
     dyMm: number;
   }>>([]);
   const [arrangeArrayPreviewItems, setArrangeArrayPreviewItems] = React.useState<Array<{
-    model: (typeof scene.models)[number];
+    model: (typeof sceneModels)[number];
     transform: {
       position: THREE.Vector3;
       rotation: THREE.Euler;
@@ -242,7 +264,7 @@ export function useArrangeManager({
     rotation: THREE.Euler;
     scale: THREE.Vector3;
   } | null>(null);
-  const [duplicateApplySourceModel, setDuplicateApplySourceModel] = React.useState<(typeof scene.models)[number] | null>(null);
+  const [duplicateApplySourceModel, setDuplicateApplySourceModel] = React.useState<(typeof sceneModels)[number] | null>(null);
   const [duplicateApplySourceTransform, setDuplicateApplySourceTransform] = React.useState<{
     position: THREE.Vector3;
     rotation: THREE.Euler;
@@ -271,7 +293,7 @@ export function useArrangeManager({
     duplicateSourcePreviewTransform,
     duplicateTotalCopies,
   ]);
-  const isDuplicateSetupBlockingArrange = Boolean(scene.activeModel) && effectiveDuplicateTotalCopies > 1;
+  const isDuplicateSetupBlockingArrange = Boolean(activeModel) && effectiveDuplicateTotalCopies > 1;
   const arrangeHullFootprintCacheRef = React.useRef<Map<string, HullCacheEntry>>(new Map());
   React.useEffect(() => {
     if (arrangePrecisionMode !== 'high_precision') return;
@@ -279,11 +301,11 @@ export function useArrangeManager({
     setArrangeAllowRotateOnZ(true);
   }, [arrangePrecisionMode, arrangeAllowRotateOnZ]);
   const buildHighPrecisionArrangeSupportLocalPoints = React.useCallback((
-    modelTransformById: Map<string, (typeof scene.models)[number]['transform']>,
+    modelTransformById: Map<string, (typeof sceneModels)[number]['transform']>,
   ) => {
     const supportLocalPointsByModelId = new Map<string, { points: THREE.Vector3[]; key: string }>();
 
-    for (const model of scene.models) {
+    for (const model of sceneModels) {
       const supportBounds = supportBoundsByModelId.get(model.id);
       if (!supportBounds || supportBounds.isEmpty()) continue;
 
@@ -330,11 +352,11 @@ export function useArrangeManager({
     }
 
     return supportLocalPointsByModelId;
-  }, [scene.models, supportBoundsByModelId]);
+  }, [sceneModels, supportBoundsByModelId]);
 
   const buildHighPrecisionArrangeModels = React.useCallback((
-    sourceModels: (typeof scene.models),
-    modelTransformById: Map<string, (typeof scene.models)[number]['transform']>,
+    sourceModels: (typeof sceneModels),
+    modelTransformById: Map<string, (typeof sceneModels)[number]['transform']>,
   ): HighPrecisionArrangeModel[] => {
     const supportLocalPointsByModelId = buildHighPrecisionArrangeSupportLocalPoints(modelTransformById);
 
@@ -372,8 +394,8 @@ export function useArrangeManager({
    * precise.
    */
   const arrangePlateOffset = React.useCallback(
-    () => scene.plateOffsetFor(scene.activePlateId),
-    [scene.activePlateId, scene.plateOffsetFor],
+    () => plateOffsetFor(sceneActivePlateId),
+    [sceneActivePlateId, plateOffsetFor],
   );
 
   /**
@@ -389,9 +411,9 @@ export function useArrangeManager({
   const resolveArrangeFrame = React.useCallback((offset?: { dxMm: number; dyMm: number }) => {
     const { dxMm, dyMm } = offset ?? arrangePlateOffset();
     const { minX, maxX, minY, maxY } = plateBuildArea({
-      footprint: scene.view3dSettings,
+      footprint: sceneView3dSettings,
       offsetMm: { dxMm, dyMm },
-      safetyMarginMm: scene.view3dSettings.safetyMarginMm,
+      safetyMarginMm: sceneView3dSettings.safetyMarginMm,
     });
 
     return {
@@ -404,7 +426,7 @@ export function useArrangeManager({
       width: Math.max(1, maxX - minX),
       depth: Math.max(1, maxY - minY),
     };
-  }, [arrangePlateOffset, scene.view3dSettings]);
+  }, [arrangePlateOffset, sceneView3dSettings]);
 
   /**
    * The beds a run fills, in the order it fills them, each with the room already taken on
@@ -425,18 +447,18 @@ export function useArrangeManager({
     runModelIds: ReadonlySet<string>,
   ): Array<{ plateId: string; occupied: PlateRect[] }> => {
     const otherBeds = mode === 'plates'
-      ? scene.plates.filter((plate) => plate.id !== scene.activePlateId && !scene.isPlateLocked(plate.id))
+      ? scenePlates.filter((plate) => plate.id !== sceneActivePlateId && !isPlateLocked(plate.id))
       : [];
 
-    const plateIds = [scene.activePlateId, ...otherBeds.map((plate) => plate.id)];
+    const plateIds = [sceneActivePlateId, ...otherBeds.map((plate) => plate.id)];
 
     return plateIds.map((plateId) => {
-      const { dxMm, dyMm } = scene.plateOffsetFor(plateId);
+      const { dxMm, dyMm } = plateOffsetFor(plateId);
       const occupied: PlateRect[] = [];
 
-      for (const model of scene.models) {
+      for (const model of sceneModels) {
         if (runModelIds.has(model.id)) continue;
-        if (scene.resolveModelPlateId(model) !== plateId) continue;
+        if (resolveModelPlateId(model) !== plateId) continue;
 
         const t = getArrangeTransform(model);
         const dims = getModelSupportAwareDimensionsMm(model, undefined, t);
@@ -456,12 +478,12 @@ export function useArrangeManager({
   }, [
     getArrangeTransform,
     getModelSupportAwareDimensionsMm,
-    scene.activePlateId,
-    scene.isPlateLocked,
-    scene.models,
-    scene.plateOffsetFor,
-    scene.plates,
-    scene.resolveModelPlateId,
+    sceneActivePlateId,
+    isPlateLocked,
+    sceneModels,
+    plateOffsetFor,
+    scenePlates,
+    resolveModelPlateId,
   ]);
 
   /**
@@ -482,25 +504,25 @@ export function useArrangeManager({
   ): Set<string> => {
     const emptied = new Set<string>();
 
-    scene.plates.forEach((plate, index) => {
+    scenePlates.forEach((plate, index) => {
       if (index === 0) return;
-      if (plate.id === scene.activePlateId) return;
+      if (plate.id === sceneActivePlateId) return;
       if (filledPlateIds.has(plate.id)) return;
-      if (scene.isPlateLocked(plate.id)) return;
+      if (isPlateLocked(plate.id)) return;
       // Anything standing on it that the run is not moving keeps its bed.
-      const keeps = scene.models.some((model) => (
-        !runModelIds.has(model.id) && scene.resolveModelPlateId(model) === plate.id
+      const keeps = sceneModels.some((model) => (
+        !runModelIds.has(model.id) && resolveModelPlateId(model) === plate.id
       ));
       if (!keeps) emptied.add(plate.id);
     });
 
     return emptied;
   }, [
-    scene.activePlateId,
-    scene.isPlateLocked,
-    scene.models,
-    scene.plates,
-    scene.resolveModelPlateId,
+    sceneActivePlateId,
+    isPlateLocked,
+    sceneModels,
+    scenePlates,
+    resolveModelPlateId,
   ]);
 
   const resolveArrangeVisibleModels = React.useCallback((
@@ -516,41 +538,41 @@ export function useArrangeManager({
     sceneWide = false,
   ) => {
     const onActivePlate = (model: SceneModel) => (
-      scene.resolveModelPlateId(model) === scene.activePlateId
+      resolveModelPlateId(model) === sceneActivePlateId
     );
     // A model standing on no plate at all is broken whichever bed asked for the arrange,
     // so every run takes it: arranging is what puts it back on a bed. It is the same rule
     // the canvas uses to decide a model is loose, not a second one.
     const standsOnNoPlate = (model: SceneModel) => modelPlateScope({
       position: model.transform.position,
-      frames: scene.plateFrames,
-      activePlateId: scene.activePlateId,
-      plateCount: scene.plates.length,
+      frames: plateFrames,
+      activePlateId: sceneActivePlateId,
+      plateCount: scenePlates.length,
     }) === 'loose';
     const inRun = (model: SceneModel) => sceneWide || onActivePlate(model) || standsOnNoPlate(model);
 
     if (scope === 'all') {
-      return scene.models.filter((m) => m.visible && inRun(m));
+      return sceneModels.filter((m) => m.visible && inRun(m));
     }
 
-    const selectedIdSet = new Set(explicitSelectedIds ?? scene.selectedModelIds);
+    const selectedIdSet = new Set(explicitSelectedIds ?? selectedModelIds);
 
     // Guard against transient selection desync: ensure active model participates
     // when user arranges selected models and the active model is visible.
-    if (scene.activeModelId) {
-      const activeVisible = scene.models.some((m) => m.id === scene.activeModelId && m.visible);
-      if (activeVisible) selectedIdSet.add(scene.activeModelId);
+    if (activeModelId) {
+      const activeVisible = sceneModels.some((m) => m.id === activeModelId && m.visible);
+      if (activeVisible) selectedIdSet.add(activeModelId);
     }
 
-    return scene.models.filter((m) => m.visible && selectedIdSet.has(m.id) && inRun(m));
+    return sceneModels.filter((m) => m.visible && selectedIdSet.has(m.id) && inRun(m));
   }, [
-    scene.activeModelId,
-    scene.activePlateId,
-    scene.models,
-    scene.plateFrames,
-    scene.plates.length,
-    scene.resolveModelPlateId,
-    scene.selectedModelIds,
+    activeModelId,
+    sceneActivePlateId,
+    sceneModels,
+    plateFrames,
+    scenePlates.length,
+    resolveModelPlateId,
+    selectedModelIds,
   ]);
 
   const applyArrangeTransforms = React.useCallback((
@@ -599,23 +621,23 @@ export function useArrangeManager({
       });
     }
 
-    scene.updateModelTransforms(sanitizedUpdates, historyOptions?.platesBefore
+    updateModelTransforms(sanitizedUpdates, historyOptions?.platesBefore
       ? { platesBefore: historyOptions.platesBefore, platesAfter: historyOptions.platesAfter }
       : undefined);
     setSupportRenderRefreshNonce((prev) => prev + 1);
 
-    if (!scene.activeModelId || displayActiveModelId !== scene.activeModelId) {
+    if (!activeModelId || displayActiveModelId !== activeModelId) {
       return;
     }
 
-    const activeUpdate = sanitizedUpdates.find((update) => update.id === scene.activeModelId);
+    const activeUpdate = sanitizedUpdates.find((update) => update.id === activeModelId);
     if (!activeUpdate) return;
 
     const { position, rotation, scale } = activeUpdate.transform;
-    transformMgr.transformHook.setPosition(position.x, position.y, position.z);
-    transformMgr.transformHook.setRotation(rotation.x, rotation.y, rotation.z);
-    transformMgr.transformHook.setScale(scale.x, scale.y, scale.z);
-  }, [displayActiveModelId, scene, transformMgr.transformHook]);
+    transformHook.setPosition(position.x, position.y, position.z);
+    transformHook.setRotation(rotation.x, rotation.y, rotation.z);
+    transformHook.setScale(scale.x, scale.y, scale.z);
+  }, [displayActiveModelId, transformHook, activeModelId, setSupportRenderRefreshNonce, updateModelTransforms]);
 
   const handleAutoArrangeModels = React.useCallback(async (
     scope: 'all' | 'selected',
@@ -682,7 +704,7 @@ export function useArrangeManager({
     setIsAutoArranging(true);
     await sleep(0);
 
-    try {
+    return withCleanupAsync(async () => {
       /**
        * One bed's worth: pack what fits into `frame` and hand back what does not, so the
        * caller can offer the rest to the next bed. Everything here is in the frame's own
@@ -1061,11 +1083,11 @@ export function useArrangeManager({
 
       // Every bed holds the same build volume; only where the cascade puts it differs.
       const localFrame = resolveArrangeFrame({ dxMm: 0, dyMm: 0 });
-      const platesBefore = { plates: scene.plates, activePlateId: scene.activePlateId };
+      const platesBefore = { plates: scenePlates, activePlateId: sceneActivePlateId };
       const runModelIds = new Set(visibleModels.map((model) => model.id));
       const targets = resolveArrangeBedTargets(plateFillModeForRun, runModelIds);
       /** Left edge of every bed, in world millimetres: where the fallback column starts. */
-      const leftmostBedEdgeMm = scene.plateFrames.reduce(
+      const leftmostBedEdgeMm = plateFrames.reduce(
         (edge, plateFrame) => Math.min(edge, plateFrame.minX),
         localFrame.minX,
       );
@@ -1131,7 +1153,7 @@ export function useArrangeManager({
       if (pending.length > 0) {
         // A model bigger than a bed, or a set past the bed cap: the leftover goes beside
         // the active plate, which is what arrange has always done with it.
-        passes.push({ placed: placeBesidePlate(pending), plateId: scene.activePlateId });
+        passes.push({ placed: placeBesidePlate(pending), plateId: sceneActivePlateId });
       }
 
       const newPlateCount = passes.filter((pass) => pass.plateId === null).length;
@@ -1145,15 +1167,15 @@ export function useArrangeManager({
           .filter((plateId): plateId is string => plateId != null),
       );
       const emptiedPlateIds = bedsEmptiedByRun(runModelIds, filledPlateIds);
-      if (emptiedPlateIds.size > 0) scene.dropPlates([...emptiedPlateIds]);
+      if (emptiedPlateIds.size > 0) dropPlates([...emptiedPlateIds]);
 
-      const reserved = scene.addPlates(newPlateCount);
+      const reserved = addPlates(newPlateCount);
 
       // Each pass is shifted into its own bed. The frames come back with the beds because
       // a bed added late can re-lay the ones already there.
-      let addedPlateIndex = 0;
+      const addedPlates = reserved.added.values();
       const updates = passes.flatMap((pass) => {
-        const plateId = pass.plateId ?? reserved.added[addedPlateIndex++].id;
+        const plateId = pass.plateId ?? addedPlates.next().value!.id;
         const offset = reserved.offsets.get(plateId) ?? { dxMm: 0, dyMm: 0 };
 
         return pass.placed.map(({ model, rotationZ, positionX, positionY }) => {
@@ -1177,10 +1199,10 @@ export function useArrangeManager({
       applyArrangeTransforms(
         updates,
         newPlateCount > 0 || emptiedPlateIds.size > 0
-          ? { platesBefore, platesAfter: { plates: reserved.plates, activePlateId: scene.activePlateId } }
+          ? { platesBefore, platesAfter: { plates: reserved.plates, activePlateId: sceneActivePlateId } }
           : undefined,
       );
-    } finally {
+    }, async () => {
       const elapsed = performance.now() - startedAt;
       if (elapsed < minSpinnerMs) {
         await sleep(minSpinnerMs - elapsed);
@@ -1188,8 +1210,8 @@ export function useArrangeManager({
       setIsAutoArranging(false);
       setActiveArrangeOperation(null);
       setArrangeOverlayModelCount(null);
-    }
-  }, [arrangeAllowRotateOnZ, arrangeAnchorMode, arrangeSpacingMm, bedsEmptiedByRun, getArrangeTransform, getModelSupportAwareDimensionsMm, isAutoArranging, resolveArrangeBedTargets, resolveArrangeFrame, resolveArrangeVisibleModels, scene, sleep, transformMgr, applyArrangeTransforms]);
+    });
+  }, [arrangeAllowRotateOnZ, arrangeAnchorMode, arrangeSpacingMm, bedsEmptiedByRun, getArrangeTransform, getModelSupportAwareDimensionsMm, isAutoArranging, resolveArrangeBedTargets, resolveArrangeFrame, resolveArrangeVisibleModels, sleep, applyArrangeTransforms, addPlates, arrangePlateFillMode, arrangePlateOffset, dropPlates, plateFrames, sceneActivePlateId, scenePlates]);
 
   const handleHighPrecisionArrangeModels = React.useCallback(async (scope: 'all' | 'selected', explicitSelectedIds?: string[]) => {
     if (isAutoArranging) return;
@@ -1243,7 +1265,7 @@ export function useArrangeManager({
     setIsAutoArranging(true);
     await sleep(0);
 
-    try {
+    return withCleanupAsync(async () => {
       const activeOffset = arrangePlateOffset();
       // Every bed holds the same build volume, so a pass packs in the plate's own
       // millimetres and the bed is added afterwards. Model positions are shifted into
@@ -1251,7 +1273,7 @@ export function useArrangeManager({
       // the cascade puts them relative to this one — the packer treats everything that
       // is not a target as a blocker.
       const localTransformById = new Map(
-        scene.models.map((model) => {
+        sceneModels.map((model) => {
           const t = getArrangeTransform(model);
           return [model.id, {
             ...t,
@@ -1263,15 +1285,15 @@ export function useArrangeManager({
           }] as const;
         }),
       );
-      const sceneArrangeModels = buildHighPrecisionArrangeModels(scene.models, localTransformById);
+      const sceneArrangeModels = buildHighPrecisionArrangeModels(sceneModels, localTransformById);
       const arrangeIdSet = new Set(visibleModels.map((model) => model.id));
 
-      const platesBefore = { plates: scene.plates, activePlateId: scene.activePlateId };
+      const platesBefore = { plates: scenePlates, activePlateId: sceneActivePlateId };
       // Every bed holds the same build volume; only where the cascade puts it differs.
       const localFrame = resolveArrangeFrame({ dxMm: 0, dyMm: 0 });
       const targets = resolveArrangeBedTargets(arrangePlateFillMode, arrangeIdSet);
       /** Left edge of every bed, in world millimetres: where the fallback column starts. */
-      const leftmostBedEdgeMm = scene.plateFrames.reduce(
+      const leftmostBedEdgeMm = plateFrames.reduce(
         (edge, plateFrame) => Math.min(edge, plateFrame.minX),
         localFrame.minX,
       );
@@ -1412,7 +1434,7 @@ export function useArrangeManager({
               scale: getArrangeTransform(entry.model).scale.clone(),
             },
           })),
-          plateId: scene.activePlateId,
+          plateId: sceneActivePlateId,
         });
       }
 
@@ -1426,13 +1448,13 @@ export function useArrangeManager({
           .filter((plateId): plateId is string => plateId != null),
       );
       const emptiedPlateIds = bedsEmptiedByRun(arrangeIdSet, filledPlateIds);
-      if (emptiedPlateIds.size > 0) scene.dropPlates([...emptiedPlateIds]);
+      if (emptiedPlateIds.size > 0) dropPlates([...emptiedPlateIds]);
 
-      const reserved = scene.addPlates(newPlateCount);
+      const reserved = addPlates(newPlateCount);
 
-      let addedPlateIndex = 0;
+      const addedPlates = reserved.added.values();
       const updates = passes.flatMap((pass) => {
-        const plateId = pass.plateId ?? reserved.added[addedPlateIndex++].id;
+        const plateId = pass.plateId ?? addedPlates.next().value!.id;
         const offset = reserved.offsets.get(plateId) ?? { dxMm: 0, dyMm: 0 };
 
         return pass.placed.map((update) => ({
@@ -1449,11 +1471,11 @@ export function useArrangeManager({
         applyArrangeTransforms(
           updates,
           newPlateCount > 0 || emptiedPlateIds.size > 0
-            ? { platesBefore, platesAfter: { plates: reserved.plates, activePlateId: scene.activePlateId } }
+            ? { platesBefore, platesAfter: { plates: reserved.plates, activePlateId: sceneActivePlateId } }
             : undefined,
         );
       }
-    } finally {
+    }, async () => {
       const elapsed = performance.now() - startedAt;
       if (elapsed < minSpinnerMs) {
         await sleep(minSpinnerMs - elapsed);
@@ -1461,7 +1483,7 @@ export function useArrangeManager({
       setIsAutoArranging(false);
       setActiveArrangeOperation(null);
       setArrangeOverlayModelCount(null);
-    }
+    });
   }, [
     arrangeAllowRotateOnZ,
     arrangeAnchorMode,
@@ -1473,11 +1495,17 @@ export function useArrangeManager({
     resolveArrangeBedTargets,
     resolveArrangeFrame,
     resolveArrangeVisibleModels,
-    scene,
     sleep,
-    transformMgr,
     buildHighPrecisionArrangeModels,
     applyArrangeTransforms,
+    addPlates,
+    arrangePlateFillMode,
+    dropPlates,
+    getModelSupportAwareDimensionsMm,
+    plateFrames,
+    sceneActivePlateId,
+    sceneModels,
+    scenePlates,
   ]);
 
   const computeManualArrayArrangeUpdates = React.useCallback((scope: 'all' | 'selected', explicitSelectedIds?: string[]) => {
@@ -1576,8 +1604,6 @@ export function useArrangeManager({
     arrangeArrayGapX,
     arrangeArrayGapY,
     arrangeArrayGapZ,
-    scene.models,
-    scene.selectedModelIds,
     resolveArrangeFrame,
     getArrangeTransform,
     getModelSupportAwareDimensionsMm,
@@ -1630,12 +1656,12 @@ export function useArrangeManager({
     setIsAutoArranging(true);
     await sleep(0);
 
-    try {
+    return withCleanupAsync(async () => {
       const { updates } = computeManualArrayArrangeUpdates(scope, explicitSelectedIds);
       if (updates.length <= 1) return;
 
       applyArrangeTransforms(updates);
-    } finally {
+    }, async () => {
       const elapsed = performance.now() - startedAt;
       if (elapsed < minSpinnerMs) {
         await sleep(minSpinnerMs - elapsed);
@@ -1643,31 +1669,26 @@ export function useArrangeManager({
       setIsAutoArranging(false);
       setActiveArrangeOperation(null);
       setArrangeOverlayModelCount(null);
-    }
+    });
   }, [
     arrangeAnchorMode,
-    arrangeArrayCountX,
-    arrangeArrayCountY,
-    arrangeArrayCountZ,
-    arrangeArrayGapX,
-    arrangeArrayGapY,
-    arrangeArrayGapZ,
     computeManualArrayArrangeUpdates,
     isAutoArranging,
     resolveArrangeFrame,
-    scene,
     sleep,
-    transformMgr,
     applyArrangeTransforms,
+    getArrangeTransform,
+    getModelSupportAwareDimensionsMm,
+    resolveArrangeVisibleModels,
   ]);
 
   React.useEffect(() => {
-    if (scene.mode !== 'prepare' || transformMgr.transformMode !== 'arrange' || arrangeLayoutMode !== 'array') {
+    if (sceneMode !== 'prepare' || transformMode !== 'arrange' || arrangeLayoutMode !== 'array') {
       setArrangeArrayPreviewItems([]);
       return;
     }
 
-    const selectedVisibleCount = scene.models.filter((m) => m.visible && scene.selectedModelIds.includes(m.id)).length;
+    const selectedVisibleCount = sceneModels.filter((m) => m.visible && selectedModelIds.includes(m.id)).length;
     const previewScope: 'all' | 'selected' = selectedVisibleCount > 1 ? 'selected' : 'all';
     const { models: previewModels, updates } = computeManualArrayArrangeUpdates(previewScope);
 
@@ -1690,25 +1711,25 @@ export function useArrangeManager({
           },
         };
       })
-      .filter((item): item is { model: (typeof scene.models)[number]; transform: { position: THREE.Vector3; rotation: THREE.Euler; scale: THREE.Vector3 } } => item !== null);
+      .filter((item): item is { model: (typeof sceneModels)[number]; transform: { position: THREE.Vector3; rotation: THREE.Euler; scale: THREE.Vector3 } } => item !== null);
 
     setArrangeArrayPreviewItems(previewItems);
   }, [
     arrangeLayoutMode,
     computeManualArrayArrangeUpdates,
-    scene.mode,
-    scene.models,
-    scene.selectedModelIds,
-    transformMgr.transformMode,
+    sceneMode,
+    sceneModels,
+    selectedModelIds,
+    transformMode,
   ]);
 
   const computeArrangeSlots = React.useCallback((count: number, stepX: number, stepY: number) => {
     const columns = Math.max(1, Math.ceil(Math.sqrt(count)));
     const rows = Math.ceil(count / columns);
     const { centerX, centerY } = plateLocalRect({
-      widthMm: scene.view3dSettings.widthMm,
-      depthMm: scene.view3dSettings.depthMm,
-      originMode: scene.view3dSettings.originMode,
+      widthMm: sceneView3dSettings.widthMm,
+      depthMm: sceneView3dSettings.depthMm,
+      originMode: sceneView3dSettings.originMode,
     });
     const startX = centerX - ((columns - 1) * stepX) * 0.5;
     const startY = centerY - ((rows - 1) * stepY) * 0.5;
@@ -1718,13 +1739,13 @@ export function useArrangeManager({
       const row = Math.floor(index / columns);
       return new THREE.Vector3(startX + col * stepX, startY + row * stepY, 0);
     });
-  }, [scene.view3dSettings.depthMm, scene.view3dSettings.originMode, scene.view3dSettings.widthMm]);
+  }, [sceneView3dSettings.depthMm, sceneView3dSettings.originMode, sceneView3dSettings.widthMm]);
   const handleConfirmDuplicate = React.useCallback(async () => {
     if (isDuplicating) return;
-    if (!scene.activeModelId) return;
+    if (!activeModelId) return;
     if (duplicatePreviewTransforms.length === 0) return;
 
-    const sourceModelAtApplyStart = scene.activeModel;
+    const sourceModelAtApplyStart = activeModel;
     const sourcePreviewTransformAtApplyStart = duplicateSourcePreviewTransform;
     if (sourceModelAtApplyStart && sourcePreviewTransformAtApplyStart) {
       setDuplicateApplySourceModel(sourceModelAtApplyStart);
@@ -1743,17 +1764,17 @@ export function useArrangeManager({
     setIsDuplicating(true);
     await sleep(0);
 
-    try {
+    return withCleanupAsync(async () => {
       // The copies the preview put on ghost beds need those beds to exist first — one
       // call, so the cascade places them exactly where the ghosts were drawn. The beds go
       // into the duplicate's own history step, so one undo takes the copies and the beds.
-      const platesBefore = { plates: scene.plates, activePlateId: scene.activePlateId };
+      const platesBefore = { plates: scenePlates, activePlateId: sceneActivePlateId };
       const reserved = duplicateGhostPlateOffsets.length > 0
-        ? scene.addPlates(duplicateGhostPlateOffsets.length)
+        ? addPlates(duplicateGhostPlateOffsets.length)
         : null;
 
-      const createdIds = scene.duplicateModelWithTransforms(
-        scene.activeModelId,
+      const createdIds = duplicateModelWithTransforms(
+        activeModelId,
         duplicatePreviewTransforms,
         duplicateSourcePreviewTransform
           ? {
@@ -1765,7 +1786,7 @@ export function useArrangeManager({
         reserved
           ? {
               platesBefore,
-              platesAfter: { plates: reserved.plates, activePlateId: scene.activePlateId },
+              platesAfter: { plates: reserved.plates, activePlateId: sceneActivePlateId },
             }
           : undefined,
       );
@@ -1774,17 +1795,17 @@ export function useArrangeManager({
       const firstCreatedTransform = duplicatePreviewTransforms[0] ?? null;
       if (firstCreatedId && firstCreatedTransform) {
         setDisplayActiveModelId(firstCreatedId);
-        transformMgr.transformHook.setPosition(
+        transformHook.setPosition(
           firstCreatedTransform.position.x,
           firstCreatedTransform.position.y,
           firstCreatedTransform.position.z,
         );
-        transformMgr.transformHook.setRotation(
+        transformHook.setRotation(
           firstCreatedTransform.rotation.x,
           firstCreatedTransform.rotation.y,
           firstCreatedTransform.rotation.z,
         );
-        transformMgr.transformHook.setScale(
+        transformHook.setScale(
           firstCreatedTransform.scale.x,
           firstCreatedTransform.scale.y,
           firstCreatedTransform.scale.z,
@@ -1794,7 +1815,7 @@ export function useArrangeManager({
       setDuplicateTotalCopies(1);
       setDuplicateSourcePreviewTransform(null);
       setDuplicatePreviewTransforms([]);
-    } finally {
+    }, async () => {
       const elapsed = performance.now() - startedAt;
       if (elapsed < minSpinnerMs) {
         await sleep(minSpinnerMs - elapsed);
@@ -1802,13 +1823,13 @@ export function useArrangeManager({
       setIsDuplicating(false);
       setDuplicateApplySourceModel(null);
       setDuplicateApplySourceTransform(null);
-    }
-  }, [duplicateGhostPlateOffsets.length, duplicatePreviewTransforms, duplicateSourcePreviewTransform, isDuplicating, scene, sleep, transformMgr.transformHook]);
+    });
+  }, [duplicateGhostPlateOffsets.length, duplicatePreviewTransforms, duplicateSourcePreviewTransform, isDuplicating, sleep, transformHook, activeModel, activeModelId, addPlates, duplicateModelWithTransforms, sceneActivePlateId, scenePlates, setDisplayActiveModelId]);
 
   const handleFillPlateDuplicate = React.useCallback(async () => {
     if (isDuplicating || isAutoArranging) return;
     if (duplicateLayoutMode !== 'auto') return;
-    const model = scene.activeModel;
+    const model = activeModel;
     if (!model) return;
 
     if (duplicatePrecisionMode === 'high_precision') {
@@ -1826,106 +1847,110 @@ export function useArrangeManager({
       setIsAutoArranging(true);
       await sleep(0);
 
-      try {
-        const modelTransformById = new Map(
-          scene.models.map((sceneModel) => [sceneModel.id, sceneModel.transform] as const),
-        );
-        const highPrecisionSceneModels = buildHighPrecisionArrangeModels(scene.models, modelTransformById);
-        const highPrecisionSourceModel = highPrecisionSceneModels.find((candidate) => candidate.id === model.id);
-        if (!highPrecisionSourceModel) return;
+      // The early returns inside only leave the attempt; the cleanup still runs.
+      await withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const modelTransformById = new Map(
+            sceneModels.map((sceneModel) => [sceneModel.id, sceneModel.transform] as const),
+          );
+          const highPrecisionSceneModels = buildHighPrecisionArrangeModels(sceneModels, modelTransformById);
+          const highPrecisionSourceModel = highPrecisionSceneModels.find((candidate) => candidate.id === model.id);
+          if (!highPrecisionSourceModel) return;
 
-        const duplicateSceneModels: HighPrecisionArrangeModel[] = Array.from({ length: maxProbeCopies }, (_, index) => ({
-          ...highPrecisionSourceModel,
-          id: `${model.id}__duplicate_fill_${index}`,
-          visible: true,
-          transform: {
-            position: highPrecisionSourceModel.transform.position.clone(),
-            rotation: highPrecisionSourceModel.transform.rotation.clone(),
-            scale: highPrecisionSourceModel.transform.scale.clone(),
-          },
-          geometry: {
-            center: highPrecisionSourceModel.geometry.center.clone(),
-            geometry: highPrecisionSourceModel.geometry.geometry,
-            supportLocalPoints: highPrecisionSourceModel.geometry.supportLocalPoints?.map((point) => point.clone()),
-            supportHullKey: highPrecisionSourceModel.geometry.supportHullKey,
-          },
-        }));
-
-        const result = await computeHighPrecisionArrangeResultWorker({
-          visibleModels: duplicateSceneModels,
-          sceneModels: [...highPrecisionSceneModels.filter((sceneModel) => sceneModel.id !== model.id), ...duplicateSceneModels],
-          widthMm: scene.view3dSettings.widthMm,
-          depthMm: scene.view3dSettings.depthMm,
-          originMode: scene.view3dSettings.originMode,
-          arrangeSpacingMm: duplicateSpacingMm,
-          arrangeAllowRotateOnZ: true,
-          arrangeAnchorMode: 'center',
-          getArrangeTransform: (arrangeModel) => arrangeModel.transform,
-          hullCache: arrangeHullFootprintCacheRef.current,
-          safetyMarginMm: scene.view3dSettings.safetyMarginMm,
-        });
-
-        const packedIdSet = new Set(result.packedIds);
-        const packedUpdates = result.updates.filter((update) => packedIdSet.has(update.id));
-        if (packedUpdates.length <= 1) return;
-
-        let sourceUpdate = packedUpdates[0];
-        let sourceDistanceSq = Number.POSITIVE_INFINITY;
-        for (const update of packedUpdates) {
-          const dx = update.transform.position.x - model.transform.position.x;
-          const dy = update.transform.position.y - model.transform.position.y;
-          const distanceSq = (dx * dx) + (dy * dy);
-          if (distanceSq < sourceDistanceSq) {
-            sourceDistanceSq = distanceSq;
-            sourceUpdate = update;
-          }
-        }
-
-        const duplicateTransforms = packedUpdates
-          .filter((update) => update.id !== sourceUpdate.id)
-          .map((update) => ({
-            position: update.transform.position.clone(),
-            rotation: update.transform.rotation.clone(),
-            scale: update.transform.scale.clone(),
+          const duplicateSceneModels: HighPrecisionArrangeModel[] = Array.from({ length: maxProbeCopies }, (_, index) => ({
+            ...highPrecisionSourceModel,
+            id: `${model.id}__duplicate_fill_${index}`,
+            visible: true,
+            transform: {
+              position: highPrecisionSourceModel.transform.position.clone(),
+              rotation: highPrecisionSourceModel.transform.rotation.clone(),
+              scale: highPrecisionSourceModel.transform.scale.clone(),
+            },
+            geometry: {
+              center: highPrecisionSourceModel.geometry.center.clone(),
+              geometry: highPrecisionSourceModel.geometry.geometry,
+              supportLocalPoints: highPrecisionSourceModel.geometry.supportLocalPoints?.map((point) => point.clone()),
+              supportHullKey: highPrecisionSourceModel.geometry.supportHullKey,
+            },
           }));
 
-        if (duplicateTransforms.length === 0) return;
+          const result = await computeHighPrecisionArrangeResultWorker({
+            visibleModels: duplicateSceneModels,
+            sceneModels: [...highPrecisionSceneModels.filter((sceneModel) => sceneModel.id !== model.id), ...duplicateSceneModels],
+            widthMm: sceneView3dSettings.widthMm,
+            depthMm: sceneView3dSettings.depthMm,
+            originMode: sceneView3dSettings.originMode,
+            arrangeSpacingMm: duplicateSpacingMm,
+            arrangeAllowRotateOnZ: true,
+            arrangeAnchorMode: 'center',
+            getArrangeTransform: (arrangeModel) => arrangeModel.transform,
+            hullCache: arrangeHullFootprintCacheRef.current,
+            safetyMarginMm: sceneView3dSettings.safetyMarginMm,
+          });
 
-        const createdIds = scene.duplicateModelWithTransforms(
-          model.id,
-          duplicateTransforms,
-          {
-            position: sourceUpdate.transform.position.clone(),
-            rotation: sourceUpdate.transform.rotation.clone(),
-            scale: sourceUpdate.transform.scale.clone(),
-          },
-        );
+          const packedIdSet = new Set(result.packedIds);
+          const packedUpdates = result.updates.filter((update) => packedIdSet.has(update.id));
+          if (packedUpdates.length <= 1) return;
 
-        const firstCreatedId = createdIds[0] ?? null;
-        const firstCreatedTransform = duplicateTransforms[0] ?? null;
-        if (firstCreatedId && firstCreatedTransform) {
-          setDisplayActiveModelId(firstCreatedId);
-          transformMgr.transformHook.setPosition(
-            firstCreatedTransform.position.x,
-            firstCreatedTransform.position.y,
-            firstCreatedTransform.position.z,
+          let sourceUpdate = packedUpdates[0];
+          let sourceDistanceSq = Number.POSITIVE_INFINITY;
+          for (const update of packedUpdates) {
+            const dx = update.transform.position.x - model.transform.position.x;
+            const dy = update.transform.position.y - model.transform.position.y;
+            const distanceSq = (dx * dx) + (dy * dy);
+            if (distanceSq < sourceDistanceSq) {
+              sourceDistanceSq = distanceSq;
+              sourceUpdate = update;
+            }
+          }
+
+          const duplicateTransforms = packedUpdates
+            .filter((update) => update.id !== sourceUpdate.id)
+            .map((update) => ({
+              position: update.transform.position.clone(),
+              rotation: update.transform.rotation.clone(),
+              scale: update.transform.scale.clone(),
+            }));
+
+          if (duplicateTransforms.length === 0) return;
+
+          const createdIds = duplicateModelWithTransforms(
+            model.id,
+            duplicateTransforms,
+            {
+              position: sourceUpdate.transform.position.clone(),
+              rotation: sourceUpdate.transform.rotation.clone(),
+              scale: sourceUpdate.transform.scale.clone(),
+            },
           );
-          transformMgr.transformHook.setRotation(
-            firstCreatedTransform.rotation.x,
-            firstCreatedTransform.rotation.y,
-            firstCreatedTransform.rotation.z,
-          );
-          transformMgr.transformHook.setScale(
-            firstCreatedTransform.scale.x,
-            firstCreatedTransform.scale.y,
-            firstCreatedTransform.scale.z,
-          );
+
+          const firstCreatedId = createdIds[0] ?? null;
+          const firstCreatedTransform = duplicateTransforms[0] ?? null;
+          if (firstCreatedId && firstCreatedTransform) {
+            setDisplayActiveModelId(firstCreatedId);
+            transformHook.setPosition(
+              firstCreatedTransform.position.x,
+              firstCreatedTransform.position.y,
+              firstCreatedTransform.position.z,
+            );
+            transformHook.setRotation(
+              firstCreatedTransform.rotation.x,
+              firstCreatedTransform.rotation.y,
+              firstCreatedTransform.rotation.z,
+            );
+            transformHook.setScale(
+              firstCreatedTransform.scale.x,
+              firstCreatedTransform.scale.y,
+              firstCreatedTransform.scale.z,
+            );
+          }
+
+          setDuplicateTotalCopies(1);
+        });
+        if (!outcome.ok) {
+          console.warn('[Duplicate][HighPrecision] Failed applying fill-plate duplicate.', outcome.error);
         }
-
-        setDuplicateTotalCopies(1);
-      } catch (error) {
-        console.warn('[Duplicate][HighPrecision] Failed applying fill-plate duplicate.', error);
-      } finally {
+      }, async () => {
         const elapsed = performance.now() - startedAt;
         if (elapsed < minSpinnerMs) {
           await sleep(minSpinnerMs - elapsed);
@@ -1934,7 +1959,7 @@ export function useArrangeManager({
         setIsAutoArranging(false);
         setActiveArrangeOperation(null);
         setArrangeOverlayModelCount(null);
-      }
+      });
       return;
     }
 
@@ -1945,8 +1970,8 @@ export function useArrangeManager({
     const spacing = Math.max(-Math.min(width, depth) + 0.1, duplicateSpacingMm);
 
     const { minX, maxX, minY, maxY } = plateBuildArea({
-      footprint: scene.view3dSettings,
-      safetyMarginMm: scene.view3dSettings.safetyMarginMm,
+      footprint: sceneView3dSettings,
+      safetyMarginMm: sceneView3dSettings.safetyMarginMm,
     });
 
     const plateWidth = Math.max(1, maxX - minX);
@@ -1990,7 +2015,7 @@ export function useArrangeManager({
       return testAxes(a) && testAxes(b);
     };
 
-    const blockedPolygons = scene.models
+    const blockedPolygons = sceneModels
       .filter((m) => m.visible && m.id !== model.id)
       .map((m) => getModelSupportAwareFootprintPolygonRef.current(m, undefined, m.transform));
 
@@ -2033,9 +2058,14 @@ export function useArrangeManager({
     getModelSupportAwareDimensionsMm,
     isAutoArranging,
     isDuplicating,
-    scene,
     sleep,
-    transformMgr.transformHook,
+    transformHook,
+    activeModel,
+    duplicateModelWithTransforms,
+    getModelSupportAwareFootprintPolygonRef,
+    sceneModels,
+    sceneView3dSettings,
+    setDisplayActiveModelId,
   ]);
 
   return {
