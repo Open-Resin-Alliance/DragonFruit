@@ -1238,6 +1238,9 @@ export default function Home() {
   const [localTransformSpace, setLocalTransformSpace] = React.useState(false);
   const [selectionRotationMode, setSelectionRotationMode] = React.useState<SelectionRotationMode>('group');
 
+  // Above the hollowing manager, which takes it as an input.
+  const [interiorView, setInteriorView] = React.useState(false);
+
   // --- Hollowing manager: placed early so its state/setters are in scope for
   //     useHolePunchManager below. Late/cross deps supplied via a ref populated
   //     after the hole-punch manager and shared callbacks exist (TDZ break). ---
@@ -1259,11 +1262,11 @@ export default function Home() {
     setSelectedHolePunchPlacementIds: () => {},
     setHoveredHolePunchPlacementId: () => {},
     setHolePunchHoverPlacement: () => {},
-    interiorView: false,
   });
   const hollowing = useHollowingManager({
     scene,
     transformMgr,
+    interiorView,
     deps: hollowingDepsRef,
   });
   const {
@@ -1648,7 +1651,6 @@ export default function Home() {
     sceneImportReport: scene.sceneImportReport,
   });
 
-  const [interiorView, setInteriorView] = React.useState(false);
   const isSupportSpotlightHoldActive = useActionActive('SUPPORTS', 'TEMP_SPOTLIGHT_HOLD');
   const [allowPrepareWithoutPrinter, setAllowPrepareWithoutPrinter] = React.useState(false);
   // First-run onboarding. `mounted` avoids SSR/client mismatches: the wizard is
@@ -10391,7 +10393,6 @@ export default function Home() {
       setSelectedHolePunchPlacementIds,
       setHoveredHolePunchPlacementId,
       setHolePunchHoverPlacement,
-      interiorView,
     };
   });
 
