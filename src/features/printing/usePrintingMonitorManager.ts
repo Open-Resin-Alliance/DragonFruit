@@ -1,4 +1,5 @@
 import React from 'react';
+import { attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import {
   getPrinterReachabilitySnapshot,
@@ -392,14 +393,16 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     return Math.round(candidate);
   }, [printingMonitorSnapshot?.plateId, printingReadyPlateId]);
 
+  // Read outside the memo so it reruns only when the path changes, not on every status poll.
+  const snapshotThumbnailPath = printingMonitorSnapshot?.thumbnailPath;
   const printingMonitorThumbnailUrl = React.useMemo(() => {
     if (!monitoringDevice) return null;
     const host = (monitoringDevice.ipAddress || '').trim();
     if (!host) return null;
     const port = monitoringDevice.port || 80;
 
-    const metadataThumbnail = typeof printingMonitorSnapshot?.thumbnailPath === 'string'
-      ? printingMonitorSnapshot.thumbnailPath.trim()
+    const metadataThumbnail = typeof snapshotThumbnailPath === 'string'
+      ? snapshotThumbnailPath.trim()
       : '';
     if (metadataThumbnail) {
       const resolved = resolvePrintingMonitorAbsoluteUrl(metadataThumbnail, host, port);
@@ -409,7 +412,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     if (printingMonitorPlateId == null) return null;
     const base = `http://${host}${port === 80 ? '' : `:${port}`}`;
     return `${base}/static/plates/${printingMonitorPlateId}/3d.png`;
-  }, [monitoringDevice, printingMonitorPlateId, printingMonitorSnapshot?.thumbnailPath]);
+  }, [monitoringDevice, printingMonitorPlateId, snapshotThumbnailPath]);
 
   const printingMonitorThumbnailCacheKey = React.useMemo(() => {
     if (!monitoringDevice || !printingMonitorThumbnailUrl) return null;
@@ -463,64 +466,67 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     const refreshRelayDebug = async () => {
       if (cancelled || inFlight) return;
       inFlight = true;
-      try {
-        const relayStatus = await fetchRtspRelayStatus(printingMonitorRtspSourceUrl);
-        const response = { ok: relayStatus.ok, status: relayStatus.status };
-        const payload = relayStatus.payload ?? null;
-        if (cancelled) return;
+      return withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const relayStatus = await fetchRtspRelayStatus(printingMonitorRtspSourceUrl);
+          const response = { ok: relayStatus.ok, status: relayStatus.status };
+          const payload = relayStatus.payload ?? null;
+          if (cancelled) return;
 
-        const wsBaseUrl = typeof payload?.wsBaseUrl === 'string'
-          ? payload.wsBaseUrl.trim()
-          : '';
-        if (response.ok && /^wss?:\/\//i.test(wsBaseUrl)) {
-          setPrintingMonitorRelayBaseWsUrl(wsBaseUrl);
-          setPrintingMonitorRelaySetupError(null);
-          const debugTransport = payload?.rtspDebugTransport && typeof payload.rtspDebugTransport === 'object'
-            ? {
-                clientPort: typeof payload.rtspDebugTransport.clientPort === 'number' ? payload.rtspDebugTransport.clientPort : null,
-                serverPort: typeof payload.rtspDebugTransport.serverPort === 'number' ? payload.rtspDebugTransport.serverPort : null,
-                transportHeader: typeof payload.rtspDebugTransport.transportHeader === 'string'
-                  ? payload.rtspDebugTransport.transportHeader
-                  : null,
-                updatedAtEpochMs: typeof payload.rtspDebugTransport.updatedAtEpochMs === 'number'
-                  ? payload.rtspDebugTransport.updatedAtEpochMs
-                  : null,
-              }
-            : null;
-          const reclaimDebug = payload?.rtspReclaimDebug && typeof payload.rtspReclaimDebug === 'object'
-            ? {
-                activeSessionId: typeof payload.rtspReclaimDebug.activeSessionId === 'string'
-                  ? payload.rtspReclaimDebug.activeSessionId
-                  : null,
-                clientRtpPort: typeof payload.rtspReclaimDebug.clientRtpPort === 'number'
-                  ? payload.rtspReclaimDebug.clientRtpPort
-                  : null,
-                serverRtpPort: typeof payload.rtspReclaimDebug.serverRtpPort === 'number'
-                  ? payload.rtspReclaimDebug.serverRtpPort
-                  : null,
-                lastClaimStatus: typeof payload.rtspReclaimDebug.lastClaimStatus === 'string'
-                  ? payload.rtspReclaimDebug.lastClaimStatus
-                  : null,
-                lastClaimAtMs: typeof payload.rtspReclaimDebug.lastClaimAtMs === 'number'
-                  ? payload.rtspReclaimDebug.lastClaimAtMs
-                  : null,
-                updatedAtMs: typeof payload.rtspReclaimDebug.updatedAtMs === 'number'
-                  ? payload.rtspReclaimDebug.updatedAtMs
-                  : null,
-              }
-            : null;
-          setPrintingMonitorRelayDebugTransport(debugTransport);
-          setPrintingMonitorRelayReclaimDebug(reclaimDebug);
-          return;
-        }
+          const wsBaseUrl = typeof payload?.wsBaseUrl === 'string'
+            ? payload.wsBaseUrl.trim()
+            : '';
+          if (response.ok && /^wss?:\/\//i.test(wsBaseUrl)) {
+            setPrintingMonitorRelayBaseWsUrl(wsBaseUrl);
+            setPrintingMonitorRelaySetupError(null);
+            const debugTransport = payload?.rtspDebugTransport && typeof payload.rtspDebugTransport === 'object'
+              ? {
+                  clientPort: typeof payload.rtspDebugTransport.clientPort === 'number' ? payload.rtspDebugTransport.clientPort : null,
+                  serverPort: typeof payload.rtspDebugTransport.serverPort === 'number' ? payload.rtspDebugTransport.serverPort : null,
+                  transportHeader: typeof payload.rtspDebugTransport.transportHeader === 'string'
+                    ? payload.rtspDebugTransport.transportHeader
+                    : null,
+                  updatedAtEpochMs: typeof payload.rtspDebugTransport.updatedAtEpochMs === 'number'
+                    ? payload.rtspDebugTransport.updatedAtEpochMs
+                    : null,
+                }
+              : null;
+            const reclaimDebug = payload?.rtspReclaimDebug && typeof payload.rtspReclaimDebug === 'object'
+              ? {
+                  activeSessionId: typeof payload.rtspReclaimDebug.activeSessionId === 'string'
+                    ? payload.rtspReclaimDebug.activeSessionId
+                    : null,
+                  clientRtpPort: typeof payload.rtspReclaimDebug.clientRtpPort === 'number'
+                    ? payload.rtspReclaimDebug.clientRtpPort
+                    : null,
+                  serverRtpPort: typeof payload.rtspReclaimDebug.serverRtpPort === 'number'
+                    ? payload.rtspReclaimDebug.serverRtpPort
+                    : null,
+                  lastClaimStatus: typeof payload.rtspReclaimDebug.lastClaimStatus === 'string'
+                    ? payload.rtspReclaimDebug.lastClaimStatus
+                    : null,
+                  lastClaimAtMs: typeof payload.rtspReclaimDebug.lastClaimAtMs === 'number'
+                    ? payload.rtspReclaimDebug.lastClaimAtMs
+                    : null,
+                  updatedAtMs: typeof payload.rtspReclaimDebug.updatedAtMs === 'number'
+                    ? payload.rtspReclaimDebug.updatedAtMs
+                    : null,
+                }
+              : null;
+            setPrintingMonitorRelayDebugTransport(debugTransport);
+            setPrintingMonitorRelayReclaimDebug(reclaimDebug);
+            return;
+          }
 
-        const payloadError = typeof payload?.error === 'string' ? payload.error.trim() : '';
-        const fallbackError = 'RTSP relay endpoint returned no websocket base URL.';
-        setPrintingMonitorRelayBaseWsUrl(null);
-        setPrintingMonitorRelaySetupError(payloadError || fallbackError);
-        setPrintingMonitorRelayDebugTransport(null);
-        setPrintingMonitorRelayReclaimDebug(null);
-      } catch (error) {
+          const payloadError = typeof payload?.error === 'string' ? payload.error.trim() : '';
+          const fallbackError = 'RTSP relay endpoint returned no websocket base URL.';
+          setPrintingMonitorRelayBaseWsUrl(null);
+          setPrintingMonitorRelaySetupError(payloadError || fallbackError);
+          setPrintingMonitorRelayDebugTransport(null);
+          setPrintingMonitorRelayReclaimDebug(null);
+        });
+        if (outcome.ok) return outcome.value;
+        const error = outcome.error;
         if (!cancelled) {
           setPrintingMonitorRelayBaseWsUrl(null);
           const message = error instanceof Error ? error.message : 'Unable to reach RTSP relay endpoint.';
@@ -528,9 +534,9 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           setPrintingMonitorRelayDebugTransport(null);
           setPrintingMonitorRelayReclaimDebug(null);
         }
-      } finally {
+      }, () => {
         inFlight = false;
-      }
+      });
     };
 
     void refreshRelayDebug();
@@ -1109,13 +1115,10 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
                 return payloadOk === true;
               }
 
-              try {
-                const parsed = printingMonitoringAdapter.parseStatusPayload(payload, `reachability:${host}:${port}`);
-                if (parsed && typeof parsed.connected === 'boolean') {
-                  return parsed.connected;
-                }
-              } catch {
-                // Ignore parse errors and fall back to HTTP success semantics.
+              // A parse error falls back to HTTP success semantics.
+              const parsed = attempt(() => printingMonitoringAdapter.parseStatusPayload(payload, `reachability:${host}:${port}`));
+              if (parsed.ok && parsed.value && typeof parsed.value.connected === 'boolean') {
+                return parsed.value.connected;
               }
 
               return true;
@@ -1296,44 +1299,47 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     setPrintingTargetMaterialError(null);
 
     void (async () => {
-      try {
-        const response = await pluginNetworkFetch({
-          pluginId: activeNetworkUiAdapter.pluginId,
-          operation: activeNetworkUiAdapter.operations.materials,
-          host,
+      return withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const response = await pluginNetworkFetch({
+            pluginId: activeNetworkUiAdapter.pluginId,
+            operation: activeNetworkUiAdapter.operations.materials,
+            host,
+          });
+
+          const payload = await readJsonObject(response);
+          const rawMaterials = Array.isArray(payload?.materials) ? payload.materials : [];
+
+          const parsed: FleetUploadMaterialOption[] = rawMaterials
+            .map((item: any) => {
+              if (typeof item?.id !== 'string' || typeof item?.name !== 'string') return null;
+              const processValues = activeNetworkUiAdapter.resolveMaterialProcessValues((item?.meta ?? {}) as Record<string, unknown>);
+              return {
+                id: item.id,
+                name: item.name,
+                layerHeightMm: Number.isFinite(Number(processValues.layerHeightMm))
+                  ? Number(processValues.layerHeightMm)
+                  : null,
+              } satisfies FleetUploadMaterialOption;
+            })
+            .filter((item: FleetUploadMaterialOption | null): item is FleetUploadMaterialOption => item !== null);
+
+          if (cancelled) return;
+          printingTargetMaterialsCacheRef.current.set(cacheKey, parsed);
+          applyResolvedMaterials(parsed);
         });
-
-        const payload = await readJsonObject(response);
-        const rawMaterials = Array.isArray(payload?.materials) ? payload.materials : [];
-
-        const parsed: FleetUploadMaterialOption[] = rawMaterials
-          .map((item: any) => {
-            if (typeof item?.id !== 'string' || typeof item?.name !== 'string') return null;
-            const processValues = activeNetworkUiAdapter.resolveMaterialProcessValues((item?.meta ?? {}) as Record<string, unknown>);
-            return {
-              id: item.id,
-              name: item.name,
-              layerHeightMm: Number.isFinite(Number(processValues.layerHeightMm))
-                ? Number(processValues.layerHeightMm)
-                : null,
-            } satisfies FleetUploadMaterialOption;
-          })
-          .filter((item: FleetUploadMaterialOption | null): item is FleetUploadMaterialOption => item !== null);
-
-        if (cancelled) return;
-        printingTargetMaterialsCacheRef.current.set(cacheKey, parsed);
-        applyResolvedMaterials(parsed);
-      } catch (error) {
+        if (outcome.ok) return outcome.value;
+        const error = outcome.error;
         if (cancelled) return;
         const message = error instanceof Error ? error.message : 'Failed to load materials from printer.';
         setPrintingTargetMaterialOptions([]);
         setPrintingTargetMaterialId('');
         setPrintingTargetMaterialError(message);
-      } finally {
+      }, () => {
         if (!cancelled) {
           setIsPrintingTargetMaterialsLoading(false);
         }
-      }
+      });
     })();
 
     return () => {
@@ -1441,7 +1447,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
         };
 
         setIsPrintingMonitorStatusRequestInFlight(true);
-        try {
+        const outcome = await withCleanupAsync(() => attemptAsync(async () => {
           const response = await pluginNetworkFetch(requestPayload);
 
           const payload = await readJsonObject(response);
@@ -1471,8 +1477,14 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
               error: null,
             },
           }));
-        } catch (error) {
-          if (cancelled) return;
+        }), () => {
+          if (!cancelled) {
+            setIsPrintingMonitorStatusRequestInFlight(false);
+          }
+        });
+        if (cancelled) return;
+        if (!outcome.ok) {
+          const { error } = outcome;
           const message = error instanceof Error ? error.message : 'Failed to poll printer status.';
           const liveReachability = monitoringDevice ? getPrinterReachabilitySnapshot()[monitoringDevice.id] : null;
           const isLikelyOffline = Boolean(
@@ -1491,10 +1503,6 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
               error: message,
             },
           }));
-        } finally {
-          if (!cancelled) {
-            setIsPrintingMonitorStatusRequestInFlight(false);
-          }
         }
 
         await new Promise<void>((resolve) => {
@@ -1520,6 +1528,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     printingMonitoringAdapter,
     printingMonitorModalOpen,
     printingReadyPlateId,
+    setPrintingMonitorError,
   ]);
 
   const refreshPrintingMonitorRecentPlates = React.useCallback(async () => {
@@ -1561,7 +1570,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
       url: printingMonitorPlatesStoragePath,
     };
 
-    try {
+    const outcome = await attemptAsync(async () => {
       const response = await pluginNetworkFetch(requestPayload);
 
       const payload = await readJsonObject(response);
@@ -1612,12 +1621,13 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           if (rawFileData && typeof rawFileData === 'object' && !Array.isArray(rawFileData)) {
             fileData = rawFileData as Record<string, unknown>;
           } else if (typeof rawFileData === 'string' && rawFileData.trim().length > 0) {
-            try {
+            const outcome = attempt(() => {
               const parsedFileData = JSON.parse(rawFileData) as unknown;
               if (parsedFileData && typeof parsedFileData === 'object' && !Array.isArray(parsedFileData)) {
                 fileData = parsedFileData as Record<string, unknown>;
               }
-            } catch {
+            });
+            if (!outcome.ok) {
               fileData = undefined;
             }
           }
@@ -1739,8 +1749,11 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           error: null,
         });
       }
-    } catch (error) {
-      if (requestId !== printingMonitorRecentPlatesRequestIdRef.current) return;
+    });
+    // A newer request owns the list and the spinner now.
+    if (requestId !== printingMonitorRecentPlatesRequestIdRef.current) return;
+    if (!outcome.ok) {
+      const { error } = outcome;
       const message = error instanceof Error ? error.message : 'Failed to load recent print files.';
       setPrintingMonitorRecentPlatesError(message);
       if (printingMonitorRecentPlatesCacheKey) {
@@ -1762,10 +1775,8 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           error: message,
         },
       }));
-    } finally {
-      if (requestId !== printingMonitorRecentPlatesRequestIdRef.current) return;
-      setIsPrintingMonitorRecentPlatesLoading(false);
     }
+    setIsPrintingMonitorRecentPlatesLoading(false);
   }, [
     monitoringDevice,
     printingMonitorModalOpen,
@@ -1976,89 +1987,92 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
         mainboardId: monitoringDeviceMainboardId,
       };
 
-      try {
-        const requestStartedAt = Date.now();
-        const response = await pluginNetworkFetch(requestPayload);
+      return withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const requestStartedAt = Date.now();
+          const response = await pluginNetworkFetch(requestPayload);
 
-        const payload = await readJsonObject(response);
-        if (cancelled) return;
-        const parsed = printingMonitoringAdapter.parseWebcamInfoPayload(payload, host, port);
-        const elapsedMs = Date.now() - requestStartedAt;
+          const payload = await readJsonObject(response);
+          if (cancelled) return;
+          const parsed = printingMonitoringAdapter.parseWebcamInfoPayload(payload, host, port);
+          const elapsedMs = Date.now() - requestStartedAt;
 
-        const parsedMessage = String(parsed?.message ?? '').toLowerCase();
-        const payloadMessage = (readStringField(payload, 'message') ?? '').toLowerCase();
-        const ack = readNumberField(payload, 'ack');
-        const timedOut = parsedMessage.includes('timed out')
-          || payloadMessage.includes('timed out')
-          || parsedMessage.includes('no-response')
-          || payloadMessage.includes('no-response')
-          || ack === -1;
-        const streamLimitBusy = parsedMessage.includes('stream limit') || parsedMessage.includes('simultaneous');
-        const pluginFailure = !response.ok || payload?.ok === false;
-        let timeoutCircuitBreakerTripped = false;
-        let timeoutCount = printingMonitorWebcamConsecutiveTimeoutsRef.current;
+          const parsedMessage = String(parsed?.message ?? '').toLowerCase();
+          const payloadMessage = (readStringField(payload, 'message') ?? '').toLowerCase();
+          const ack = readNumberField(payload, 'ack');
+          const timedOut = parsedMessage.includes('timed out')
+            || payloadMessage.includes('timed out')
+            || parsedMessage.includes('no-response')
+            || payloadMessage.includes('no-response')
+            || ack === -1;
+          const streamLimitBusy = parsedMessage.includes('stream limit') || parsedMessage.includes('simultaneous');
+          const pluginFailure = !response.ok || payload?.ok === false;
+          let timeoutCircuitBreakerTripped = false;
+          let timeoutCount = printingMonitorWebcamConsecutiveTimeoutsRef.current;
 
-        if (streamLimitBusy) {
-          printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
-          printingMonitorWebcamAutoPollBlockedRef.current = true;
-          printingMonitorWebcamBusyUntilEpochMsRef.current = 0;
-        } else if (timedOut) {
-          timeoutCount += 1;
-          printingMonitorWebcamConsecutiveTimeoutsRef.current = timeoutCount;
-
-          if (timeoutCount >= printingMonitorWebcamMaxConsecutiveTimeouts) {
-            timeoutCircuitBreakerTripped = true;
+          if (streamLimitBusy) {
+            printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
             printingMonitorWebcamAutoPollBlockedRef.current = true;
             printingMonitorWebcamBusyUntilEpochMsRef.current = 0;
-          } else {
-            printingMonitorWebcamBusyUntilEpochMsRef.current = Date.now() + printingMonitorWebcamTimeoutCooldownMs;
-          }
-        } else if (pluginFailure) {
-          printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
-          printingMonitorWebcamBusyUntilEpochMsRef.current = Date.now() + printingMonitorWebcamFailureCooldownMs;
-        } else {
-          printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
-          printingMonitorWebcamBusyUntilEpochMsRef.current = 0;
-        }
+          } else if (timedOut) {
+            timeoutCount += 1;
+            printingMonitorWebcamConsecutiveTimeoutsRef.current = timeoutCount;
 
-        const finalParsed: PrinterMonitoringWebcamInfo = timeoutCircuitBreakerTripped
-          ? {
-              available: false,
-              streamUrl: null,
-              snapshotUrl: null,
-              message: `Webcam timed out ${timeoutCount} times in a row. Auto-retries are paused to prevent request spam. Click Retry Webcam to try again.`,
+            if (timeoutCount >= printingMonitorWebcamMaxConsecutiveTimeouts) {
+              timeoutCircuitBreakerTripped = true;
+              printingMonitorWebcamAutoPollBlockedRef.current = true;
+              printingMonitorWebcamBusyUntilEpochMsRef.current = 0;
+            } else {
+              printingMonitorWebcamBusyUntilEpochMsRef.current = Date.now() + printingMonitorWebcamTimeoutCooldownMs;
             }
-          : parsed;
+          } else if (pluginFailure) {
+            printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
+            printingMonitorWebcamBusyUntilEpochMsRef.current = Date.now() + printingMonitorWebcamFailureCooldownMs;
+          } else {
+            printingMonitorWebcamConsecutiveTimeoutsRef.current = 0;
+            printingMonitorWebcamBusyUntilEpochMsRef.current = 0;
+          }
 
-        if (!response.ok || timedOut || payload?.ok === false) {
-          console.warn('[Monitor/Webcam] Request warning', {
-            requestPayload,
-            httpStatus: response.status,
-            elapsedMs,
-            timedOut,
-            streamLimitBusy,
-            timeoutCount,
-            timeoutCircuitBreakerTripped,
-            ack,
-            cooldownUntilEpochMs: printingMonitorWebcamBusyUntilEpochMsRef.current,
-            payload,
-            parsed,
-          });
-        }
+          const finalParsed: PrinterMonitoringWebcamInfo = timeoutCircuitBreakerTripped
+            ? {
+                available: false,
+                streamUrl: null,
+                snapshotUrl: null,
+                message: `Webcam timed out ${timeoutCount} times in a row. Auto-retries are paused to prevent request spam. Click Retry Webcam to try again.`,
+              }
+            : parsed;
 
-        setPrintingMonitorWebcamInfo(finalParsed);
-        setPrintingMonitorDebugState((previous) => ({
-          ...previous,
-          webcam: {
-            requestedAtEpochMs: Date.now(),
-            request: requestPayload,
-            httpStatus: response.status,
-            rawPayload: payload,
-            parsedPayload: finalParsed,
-            error: null,
-          },
-        }));
-      } catch (error) {
+          if (!response.ok || timedOut || payload?.ok === false) {
+            console.warn('[Monitor/Webcam] Request warning', {
+              requestPayload,
+              httpStatus: response.status,
+              elapsedMs,
+              timedOut,
+              streamLimitBusy,
+              timeoutCount,
+              timeoutCircuitBreakerTripped,
+              ack,
+              cooldownUntilEpochMs: printingMonitorWebcamBusyUntilEpochMsRef.current,
+              payload,
+              parsed,
+            });
+          }
+
+          setPrintingMonitorWebcamInfo(finalParsed);
+          setPrintingMonitorDebugState((previous) => ({
+            ...previous,
+            webcam: {
+              requestedAtEpochMs: Date.now(),
+              request: requestPayload,
+              httpStatus: response.status,
+              rawPayload: payload,
+              parsedPayload: finalParsed,
+              error: null,
+            },
+          }));
+        });
+        if (outcome.ok) return outcome.value;
+        const error = outcome.error;
         if (cancelled) return;
         const timeoutCount = printingMonitorWebcamConsecutiveTimeoutsRef.current + 1;
         printingMonitorWebcamConsecutiveTimeoutsRef.current = timeoutCount;
@@ -2099,9 +2113,9 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
             error: message,
           },
         }));
-      } finally {
+      }, () => {
         printingMonitorWebcamRequestInFlightRef.current = false;
-      }
+      });
     };
 
     void pollWebcamInfo();
@@ -2410,117 +2424,126 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
 
     setIsPrintingMonitorWebcamSnapshotSaving(true);
 
-    try {
-      let blob: Blob | null = null;
-      const snapshotSourceCandidates = Array.from(new Set([
-        renderedImage?.currentSrc,
-        renderedImage?.src,
-        printingMonitorWebcamInfo?.snapshotUrl,
-        printingMonitorWebcamInfo?.streamUrl,
-        printingMonitorWebcamUrl,
-      ]
-        .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
-        .map((value) => value.trim())));
+    await withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        let blob: Blob | null = null;
+        const snapshotSourceCandidates = Array.from(new Set([
+          renderedImage?.currentSrc,
+          renderedImage?.src,
+          printingMonitorWebcamInfo?.snapshotUrl,
+          printingMonitorWebcamInfo?.streamUrl,
+          printingMonitorWebcamUrl,
+        ]
+          .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+          .map((value) => value.trim())));
 
-      if (renderedCanvas) {
-        try {
-          blob = await new Promise<Blob | null>((resolve, reject) => {
-            try {
-              renderedCanvas.toBlob((nextBlob) => resolve(nextBlob), 'image/png');
-            } catch (canvasError) {
-              reject(canvasError);
-            }
-          });
-        } catch (canvasError) {
-          const message = canvasError instanceof Error ? canvasError.message : String(canvasError ?? '');
-          if (!/tainted canvases may not be exported/i.test(message)) {
-            throw canvasError;
-          }
-        }
-      }
-
-      if (!blob) {
-        let snapshotFetchError: unknown = null;
-
-        for (const sourceUrl of snapshotSourceCandidates) {
-          const isDataOrBlobUrl = /^data:|^blob:/i.test(sourceUrl);
-          const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
-          if (!isDataOrBlobUrl && !isHttpUrl) continue;
-
-          const requestUrl = isDataOrBlobUrl
-            ? sourceUrl
-            : `/api/webcam-snapshot?url=${encodeURIComponent(sourceUrl)}`;
-
-          try {
-            const response = await fetch(requestUrl, {
-              method: 'GET',
-              cache: 'no-store',
+        if (renderedCanvas) {
+          const outcome = await attemptAsync(async () => {
+            blob = await new Promise<Blob | null>((resolve, reject) => {
+              try {
+                renderedCanvas.toBlob((nextBlob) => resolve(nextBlob), 'image/png');
+              } catch (canvasError) {
+                reject(canvasError);
+              }
             });
-
-            if (!response.ok) {
-              const payload = await readJsonObject(response);
-              const payloadError = readStringField(payload, 'error');
-              const reason = typeof payloadError === 'string' && payloadError.trim().length > 0
-                ? payloadError.trim()
-                : `HTTP ${response.status}`;
-              throw new Error(reason);
+          });
+          if (!outcome.ok) {
+            const canvasError = outcome.error;
+            const message = canvasError instanceof Error ? canvasError.message : String(canvasError ?? '');
+            if (!/tainted canvases may not be exported/i.test(message)) {
+              throw canvasError;
             }
-
-            const nextBlob = await response.blob();
-            if (nextBlob.size <= 0) {
-              throw new Error('Snapshot source returned empty image data.');
-            }
-
-            blob = nextBlob;
-            break;
-          } catch (fetchError) {
-            snapshotFetchError = fetchError;
           }
         }
 
-        if (!blob && snapshotFetchError) {
-          throw snapshotFetchError;
+        if (!blob) {
+          let snapshotFetchError: unknown = null;
+
+          for (const sourceUrl of snapshotSourceCandidates) {
+            const isDataOrBlobUrl = /^data:|^blob:/i.test(sourceUrl);
+            const isHttpUrl = /^https?:\/\//i.test(sourceUrl);
+            if (!isDataOrBlobUrl && !isHttpUrl) continue;
+
+            const requestUrl = isDataOrBlobUrl
+              ? sourceUrl
+              : `/api/webcam-snapshot?url=${encodeURIComponent(sourceUrl)}`;
+
+            const fetched = await attemptAsync(async () => {
+              const response = await fetch(requestUrl, {
+                method: 'GET',
+                cache: 'no-store',
+              });
+
+              if (!response.ok) {
+                const payload = await readJsonObject(response);
+                const payloadError = readStringField(payload, 'error');
+                const reason = typeof payloadError === 'string' && payloadError.trim().length > 0
+                  ? payloadError.trim()
+                  : `HTTP ${response.status}`;
+                throw new Error(reason);
+              }
+
+              const nextBlob = await response.blob();
+              if (nextBlob.size <= 0) {
+                throw new Error('Snapshot source returned empty image data.');
+              }
+
+              return nextBlob;
+            });
+            if (fetched.ok) {
+              blob = fetched.value;
+              break;
+            }
+            snapshotFetchError = fetched.error;
+          }
+
+          if (!blob && snapshotFetchError) {
+            throw snapshotFetchError;
+          }
         }
+
+        if (!blob) {
+          throw new Error('Unable to capture webcam snapshot from the current feed.');
+        }
+
+        const bytes = new Uint8Array(await blob.arrayBuffer());
+        const baseNameRaw = (
+          monitoringDevice?.displayName
+          || monitoringDevice?.hostName
+          || monitoringDevice?.ipAddress
+          || 'printer'
+        ).trim();
+        const baseName = baseNameRaw.replace(/[^a-z0-9._-]+/gi, '_').replace(/^_+|_+$/g, '') || 'printer';
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        const filename = `webcam_${baseName}_${stamp}.png`;
+
+        const outcome = await attemptAsync(async () => {
+          await savePrintArtifactWithNativeDialog(bytes, filename);
+        });
+        if (!outcome.ok) {
+          const objectUrl = URL.createObjectURL(blob);
+          const anchor = document.createElement('a');
+          anchor.href = objectUrl;
+          anchor.download = filename;
+          anchor.rel = 'noopener';
+          anchor.style.display = 'none';
+          document.body?.appendChild(anchor);
+          anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
+          anchor.remove();
+          window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        }
+
+        setPrintingMonitorActionStatus('Webcam snapshot saved.');
+        setPrintingMonitorError(null);
+      });
+      if (!outcome.ok) {
+        const { error } = outcome;
+        const message = error instanceof Error ? error.message : 'Failed to save webcam snapshot.';
+        setPrintingMonitorError(message);
       }
-
-      if (!blob) {
-        throw new Error('Unable to capture webcam snapshot from the current feed.');
-      }
-
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const baseNameRaw = (
-        monitoringDevice?.displayName
-        || monitoringDevice?.hostName
-        || monitoringDevice?.ipAddress
-        || 'printer'
-      ).trim();
-      const baseName = baseNameRaw.replace(/[^a-z0-9._-]+/gi, '_').replace(/^_+|_+$/g, '') || 'printer';
-      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const filename = `webcam_${baseName}_${stamp}.png`;
-
-      try {
-        await savePrintArtifactWithNativeDialog(bytes, filename);
-      } catch {
-        const objectUrl = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = objectUrl;
-        anchor.download = filename;
-        anchor.rel = 'noopener';
-        anchor.style.display = 'none';
-        document.body?.appendChild(anchor);
-        anchor.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, view: window }));
-        anchor.remove();
-        window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
-      }
-
-      setPrintingMonitorActionStatus('Webcam snapshot saved.');
-      setPrintingMonitorError(null);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Failed to save webcam snapshot.';
-      setPrintingMonitorError(message);
-    } finally {
+    }, () => {
       setIsPrintingMonitorWebcamSnapshotSaving(false);
-    }
+    });
   }, [
     isPrintingMonitorWebcamSnapshotSaving,
     monitoringDevice?.displayName,
@@ -2529,6 +2552,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     printingMonitorWebcamInfo?.snapshotUrl,
     printingMonitorWebcamInfo?.streamUrl,
     printingMonitorWebcamUrl,
+    setPrintingMonitorError,
   ]);
 
   const flushMonitors = React.useCallback(async () => {
@@ -2565,9 +2589,12 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
 
     setIsPrintingMonitorWebcamResetBusy(true);
 
-    try {
-      triggerPrintingMonitorWebcamRetry();
-    } catch (error) {
+    return withCleanup(() => {
+      const outcome = attempt(() => {
+        triggerPrintingMonitorWebcamRetry();
+      });
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error
         ? error.message
         : 'Failed to reset webcam stream.';
@@ -2577,9 +2604,9 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
         snapshotUrl: null,
         message,
       });
-    } finally {
+    }, () => {
       setIsPrintingMonitorWebcamResetBusy(false);
-    }
+    });
   }, [
     isPrintingMonitorWebcamResetBusy,
     monitoringDeviceHost,
@@ -2776,6 +2803,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
 
   const executeStartMonitorRecentPlate = React.useCallback(async (plateId: number) => {
     if (!printingMonitoringAdapter.pluginId || !printingMonitoringAdapter.operations?.start) return;
+    const startOperation = printingMonitoringAdapter.operations.start;
     if (!Number.isFinite(plateId) || plateId <= 0) return;
 
     const roundedPlateId = Math.round(plateId);
@@ -2790,38 +2818,43 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     setPrintingMonitorActionBusy('start');
     setPrintingMonitorActionStatus(null);
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: printingMonitoringAdapter.pluginId,
-        operation: printingMonitoringAdapter.operations.start,
-        ipAddress: host,
-        port,
-        plateId: roundedPlateId,
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: printingMonitoringAdapter.pluginId,
+          operation: startOperation,
+          ipAddress: host,
+          port,
+          plateId: roundedPlateId,
+        });
+
+        const payload = await readJsonObject(response);
+        if (!response.ok || payload?.ok === false) {
+          const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
+          throw new Error(reason);
+        }
+
+        setPrintingReadyPlateId(roundedPlateId);
+        setPrintingMonitorSelectedPlateId(roundedPlateId);
+        setPrintingMonitorActionStatus(`Started plate #${roundedPlateId}.`);
+        setPrintingMonitorError(null);
+        void refreshPrintingMonitorRecentPlates();
       });
-
-      const payload = await readJsonObject(response);
-      if (!response.ok || payload?.ok === false) {
-        const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
-        throw new Error(reason);
-      }
-
-      setPrintingReadyPlateId(roundedPlateId);
-      setPrintingMonitorSelectedPlateId(roundedPlateId);
-      setPrintingMonitorActionStatus(`Started plate #${roundedPlateId}.`);
-      setPrintingMonitorError(null);
-      void refreshPrintingMonitorRecentPlates();
-    } catch (error) {
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error ? error.message : 'Failed to start selected print file.';
       setPrintingMonitorError(message);
       setPrintingMonitorActionStatus(null);
-    } finally {
+    }, () => {
       setPrintingMonitorActionBusy(null);
-    }
+    });
   }, [
     monitoringDevice?.ipAddress,
     monitoringDevice?.port,
     printingMonitoringAdapter,
     refreshPrintingMonitorRecentPlates,
+    setPrintingMonitorError,
+    setPrintingReadyPlateId,
   ]);
 
   const handleStartMonitorRecentPlate = React.useCallback((plateId: number) => {
@@ -2838,6 +2871,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
 
   const executeDeleteMonitorRecentPlate = React.useCallback(async (plateId: number) => {
     if (!printingMonitoringAdapter.pluginId || !printingMonitoringAdapter.operations?.deletePlate) return;
+    const deletePlateOperation = printingMonitoringAdapter.operations.deletePlate;
     if (!Number.isFinite(plateId) || plateId <= 0) return;
 
     const roundedPlateId = Math.round(plateId);
@@ -2852,42 +2886,47 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     setPrintingMonitorActionBusy('delete');
     setPrintingMonitorActionStatus(null);
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: printingMonitoringAdapter.pluginId,
-        operation: printingMonitoringAdapter.operations.deletePlate,
-        ipAddress: host,
-        port,
-        plateId: roundedPlateId,
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: printingMonitoringAdapter.pluginId,
+          operation: deletePlateOperation,
+          ipAddress: host,
+          port,
+          plateId: roundedPlateId,
+        });
+
+        const payload = await readJsonObject(response);
+        if (!response.ok || payload?.ok === false) {
+          const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
+          throw new Error(reason);
+        }
+
+        setPrintingMonitorActionStatus(`Deleted plate #${roundedPlateId}.`);
+        setPrintingMonitorError(null);
+        setPrintingMonitorRecentPlates((previous) => previous.filter((plate) => plate.plateId !== roundedPlateId));
+        setPrintingMonitorSelectedPlateId((previous) => (previous === roundedPlateId ? null : previous));
+        if (printingReadyPlateId === roundedPlateId) {
+          setPrintingReadyPlateId(null);
+        }
+        void refreshPrintingMonitorRecentPlates();
       });
-
-      const payload = await readJsonObject(response);
-      if (!response.ok || payload?.ok === false) {
-        const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
-        throw new Error(reason);
-      }
-
-      setPrintingMonitorActionStatus(`Deleted plate #${roundedPlateId}.`);
-      setPrintingMonitorError(null);
-      setPrintingMonitorRecentPlates((previous) => previous.filter((plate) => plate.plateId !== roundedPlateId));
-      setPrintingMonitorSelectedPlateId((previous) => (previous === roundedPlateId ? null : previous));
-      if (printingReadyPlateId === roundedPlateId) {
-        setPrintingReadyPlateId(null);
-      }
-      void refreshPrintingMonitorRecentPlates();
-    } catch (error) {
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error ? error.message : 'Failed to delete selected print file.';
       setPrintingMonitorError(message);
       setPrintingMonitorActionStatus(null);
-    } finally {
+    }, () => {
       setPrintingMonitorActionBusy(null);
-    }
+    });
   }, [
     monitoringDevice?.ipAddress,
     monitoringDevice?.port,
     printingMonitoringAdapter,
     printingReadyPlateId,
     refreshPrintingMonitorRecentPlates,
+    setPrintingMonitorError,
+    setPrintingReadyPlateId,
   ]);
 
   const handleDeleteMonitorRecentPlate = React.useCallback((plateId: number) => {
@@ -2921,63 +2960,67 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
         : action === 'cancel'
           ? printingMonitoringAdapter.operations.cancel
           : printingMonitoringAdapter.operations.emergencyStop;
+    const statusOperation = printingMonitoringAdapter.operations.status;
 
     setPrintingMonitorActionBusy(action);
     setPrintingMonitorControlPendingAction(action);
     setPrintingMonitorActionStatus(null);
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: printingMonitoringAdapter.pluginId,
-        operation,
-        ipAddress: host,
-        port,
-        plateId: printingMonitorPlateId,
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: printingMonitoringAdapter.pluginId,
+          operation,
+          ipAddress: host,
+          port,
+          plateId: printingMonitorPlateId,
+        });
+
+        const payload = await readJsonObject(response);
+        if (!response.ok || payload?.ok === false) {
+          const reason = typeof payload?.error === 'string'
+            ? payload.error
+            : `HTTP ${response.status}`;
+          throw new Error(reason);
+        }
+
+        const successMessage = typeof payload?.message === 'string' && payload.message.trim().length > 0
+          ? payload.message.trim()
+          : action === 'pause'
+            ? 'Pause command sent.'
+            : action === 'resume'
+              ? 'Resume command sent.'
+              : action === 'cancel'
+                ? 'Cancel command sent.'
+                : 'Emergency stop command sent.';
+
+        setPrintingMonitorActionStatus(successMessage);
+        setPrintingMonitorError(null);
+
+        const statusResponse = await pluginNetworkFetch({
+          pluginId: printingMonitoringAdapter.pluginId,
+          operation: statusOperation,
+          ipAddress: host,
+          port,
+          plateId: printingMonitorPlateId,
+        });
+        const statusPayload = await readJsonObject(statusResponse);
+        if (statusResponse.ok) {
+          setPrintingMonitorSnapshot(printingMonitoringAdapter.parseStatusPayload(statusPayload, `${host}:${port}`));
+        }
       });
-
-      const payload = await readJsonObject(response);
-      if (!response.ok || payload?.ok === false) {
-        const reason = typeof payload?.error === 'string'
-          ? payload.error
-          : `HTTP ${response.status}`;
-        throw new Error(reason);
-      }
-
-      const successMessage = typeof payload?.message === 'string' && payload.message.trim().length > 0
-        ? payload.message.trim()
-        : action === 'pause'
-          ? 'Pause command sent.'
-          : action === 'resume'
-            ? 'Resume command sent.'
-            : action === 'cancel'
-              ? 'Cancel command sent.'
-              : 'Emergency stop command sent.';
-
-      setPrintingMonitorActionStatus(successMessage);
-      setPrintingMonitorError(null);
-
-      const statusResponse = await pluginNetworkFetch({
-        pluginId: printingMonitoringAdapter.pluginId,
-        operation: printingMonitoringAdapter.operations.status,
-        ipAddress: host,
-        port,
-        plateId: printingMonitorPlateId,
-      });
-      const statusPayload = await readJsonObject(statusResponse);
-      if (statusResponse.ok) {
-        setPrintingMonitorSnapshot(printingMonitoringAdapter.parseStatusPayload(statusPayload, `${host}:${port}`));
-      }
-    } catch (error) {
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error
         ? error.message
         : 'Failed to send control command to printer.';
       setPrintingMonitorError(message);
       setPrintingMonitorActionStatus(null);
       setPrintingMonitorControlPendingAction(null);
-    } finally {
+    }, () => {
       setPrintingMonitorActionBusy(null);
-    }
-  }, [monitoringDevice?.ipAddress, monitoringDevice?.port, printingMonitorPlateId, printingMonitoringAdapter]);
+    });
+  }, [monitoringDevice?.ipAddress, monitoringDevice?.port, printingMonitorPlateId, printingMonitoringAdapter, setPrintingMonitorError]);
 
   const executePrintingMonitorFeatureToggle = React.useCallback(async (
     feature: 'webcam' | 'timelapse',
@@ -3017,42 +3060,45 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     setPrintingMonitorActionStatus(null);
     let recordedResponse = false;
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: printingMonitoringAdapter.pluginId,
-        operation,
-        ipAddress: host,
-        port,
-        mainboardId: resolvedMainboardId,
-      });
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: printingMonitoringAdapter.pluginId,
+          operation,
+          ipAddress: host,
+          port,
+          mainboardId: resolvedMainboardId,
+        });
 
-      const payload = await readJsonObject(response);
-      const commandOk = typeof payload?.ok === 'boolean' ? payload.ok : (response.ok ? true : false);
-      setPrintingMonitorLastFeatureToggleResponse({
-        operation,
-        httpStatus: response.status,
-        httpOk: response.ok,
-        commandOk,
-        payload,
-        error: payload?.ok === false || !response.ok
-          ? (typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`)
-          : null,
-        requestedAtEpochMs: Date.now(),
-      });
-      recordedResponse = true;
-      if (!response.ok || payload?.ok === false) {
-        const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
-        throw new Error(reason);
-      }
+        const payload = await readJsonObject(response);
+        const commandOk = typeof payload?.ok === 'boolean' ? payload.ok : (response.ok ? true : false);
+        setPrintingMonitorLastFeatureToggleResponse({
+          operation,
+          httpStatus: response.status,
+          httpOk: response.ok,
+          commandOk,
+          payload,
+          error: payload?.ok === false || !response.ok
+            ? (typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`)
+            : null,
+          requestedAtEpochMs: Date.now(),
+        });
+        recordedResponse = true;
+        if (!response.ok || payload?.ok === false) {
+          const reason = typeof payload?.error === 'string' ? payload.error : `HTTP ${response.status}`;
+          throw new Error(reason);
+        }
 
-      const featureLabel = feature === 'webcam' ? 'Video stream' : 'Timelapse';
-      setPrintingMonitorActionStatus(
-        typeof payload?.message === 'string' && payload.message.trim().length > 0
-          ? payload.message.trim()
-          : `${featureLabel} ${enabled ? 'enabled' : 'disabled'}.`,
-      );
-      setPrintingMonitorError(null);
-    } catch (error) {
+        const featureLabel = feature === 'webcam' ? 'Video stream' : 'Timelapse';
+        setPrintingMonitorActionStatus(
+          typeof payload?.message === 'string' && payload.message.trim().length > 0
+            ? payload.message.trim()
+            : `${featureLabel} ${enabled ? 'enabled' : 'disabled'}.`,
+        );
+        setPrintingMonitorError(null);
+      });
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error ? error.message : `Failed to send ${feature} command.`;
       setPrintingMonitorError(message);
       setPrintingMonitorActionStatus(null);
@@ -3067,15 +3113,16 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           requestedAtEpochMs: Date.now(),
         });
       }
-    } finally {
+    }, () => {
       setPrintingMonitorActionBusy(null);
-    }
+    });
   }, [
     monitoringDevice?.ipAddress,
     monitoringDevice?.port,
     monitoringDeviceMainboardId,
     printingMonitorDebugState.status.rawPayload,
     printingMonitoringAdapter,
+    setPrintingMonitorError,
   ]);
 
   const executePrintingMonitorSdcpDebugCommand = React.useCallback(async (
@@ -3106,7 +3153,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     setPrintingMonitorActionBusy(null);
     setPrintingMonitorActionStatus(null);
 
-    try {
+    const outcome = await attemptAsync(async () => {
       const response = await pluginNetworkFetch(requestPayload);
       const payload = await readJsonObject(response);
 
@@ -3150,21 +3197,22 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
           : `${options.label} command accepted.`,
       );
       setPrintingMonitorError(null);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : `Failed to run ${options.label} command.`;
-      setPrintingMonitorError(message);
-      setPrintingMonitorActionStatus(null);
-      setPrintingMonitorLastFeatureToggleResponse((previous) => ({
-        operation: options.operation,
-        httpStatus: previous?.operation === options.operation ? previous.httpStatus : null,
-        httpOk: previous?.operation === options.operation ? previous.httpOk : false,
-        commandOk: false,
-        payload: previous?.operation === options.operation ? previous.payload : null,
-        error: message,
-        requestedAtEpochMs: Date.now(),
-      }));
-    }
-  }, [monitoringDevice?.ipAddress, monitoringDevice?.port, printingMonitoringAdapter.pluginId]);
+    });
+    if (outcome.ok) return outcome.value;
+    const error = outcome.error;
+    const message = error instanceof Error ? error.message : `Failed to run ${options.label} command.`;
+    setPrintingMonitorError(message);
+    setPrintingMonitorActionStatus(null);
+    setPrintingMonitorLastFeatureToggleResponse((previous) => ({
+      operation: options.operation,
+      httpStatus: previous?.operation === options.operation ? previous.httpStatus : null,
+      httpOk: previous?.operation === options.operation ? previous.httpOk : false,
+      commandOk: false,
+      payload: previous?.operation === options.operation ? previous.payload : null,
+      error: message,
+      requestedAtEpochMs: Date.now(),
+    }));
+  }, [monitoringDevice?.ipAddress, monitoringDevice?.port, printingMonitoringAdapter.pluginId, setPrintingMonitorError]);
 
   const handlePrintingMonitorControlAction = React.useCallback((
     action: 'pause' | 'resume' | 'cancel' | 'emergency-stop',
@@ -3294,7 +3342,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
   }, [isPrintingMonitorDebugOpen, printingMonitorDebugBundle.channels]);
 
   const handleCopyPrintingMonitorDebugBundle = React.useCallback(async () => {
-    try {
+    const outcome = await attemptAsync(async () => {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
@@ -3303,9 +3351,9 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
         ...printingMonitorDebugBundle,
       }, null, 2));
       setPrintingMonitorDebugCopyState('copied');
-    } catch {
-      setPrintingMonitorDebugCopyState('failed');
-    }
+    });
+    if (outcome.ok) return outcome.value;
+    setPrintingMonitorDebugCopyState('failed');
   }, [printingMonitorDebugBundle]);
 
   React.useEffect(() => {
