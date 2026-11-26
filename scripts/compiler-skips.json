@@ -189,35 +189,14 @@
     "src/features/export/components/ExportPanel.tsx": [
       "ExportPanel"
     ],
-    "src/features/hole-punching/useHolePunchManager.ts": [
-      "useHolePunchManager"
-    ],
-    "src/features/hollowing/useHollowingManager.ts": [
-      "useHollowingManager"
-    ],
-    "src/features/import-export/useImportExportManager.ts": [
-      "useImportExportManager"
-    ],
     "src/features/organicCut/OrganicCutTenonGizmo.tsx": [
       "OrganicCutTenonGizmo"
     ],
     "src/features/organicCut/OrganicCutTool.tsx": [
       "OrganicCutTool"
     ],
-    "src/features/organicCut/useOrganicCutSession.ts": [
-      "useOrganicCutSession"
-    ],
     "src/features/printing/components/PrintingPanel.tsx": [
       "PrintingPanel"
-    ],
-    "src/features/printing/usePrintingMonitorManager.ts": [
-      "usePrintingMonitorManager"
-    ],
-    "src/features/printing/usePrintingPreviewManager.ts": [
-      "usePrintingPreviewManager"
-    ],
-    "src/features/scene/arrange/useArrangeManager.ts": [
-      "useArrangeManager"
     ],
     "src/features/slicing/components/LutCurveEditor.tsx": [
       "LutCurveEditorModal"
@@ -234,9 +213,6 @@
     "src/features/support-blockers/SupportBlockerOverlay.tsx": [
       "SupportBlockerOverlay"
     ],
-    "src/features/supports/useSupportInteractionManager.ts": [
-      "useSupportInteractionManager"
-    ],
     "src/features/updater/GlobalUpdateIndicator.tsx": [
       "GlobalUpdateIndicator"
     ],
@@ -246,9 +222,6 @@
     ],
     "src/features/updater/useUpdateChecker.ts": [
       "useUpdateChecker"
-    ],
-    "src/hooks/useSceneAutosave.ts": [
-      "useSceneAutosave"
     ],
     "src/hooks/useUiScale.ts": [
       "useUiScale"
@@ -318,15 +291,6 @@
     ],
     "src/supports/rendering/SupportBuilder.tsx": [
       "SupportBuilder"
-    ],
-    "src/volumeAnalysis/IslandScan/useIslandManager.ts": [
-      "useIslandManager"
-    ],
-    "src/volumeAnalysis/IslandScan/workflow/useIslandScanWorkflow.ts": [
-      "useIslandScanWorkflow"
-    ],
-    "src/volumeAnalysis/Islands/useIslands.ts": [
-      "useIslands"
     ]
   }
 }
