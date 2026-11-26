@@ -22,11 +22,7 @@ import {
 } from '@/features/network/printerReachabilityStore';
 import { getProfileNetworkUiAdapter } from '@/features/plugins/pluginRegistry';
 import { openProfileSettingsModal } from '@/components/settings/profileModalEvents';
-import {
-  computeModelBaseResinMl,
-  resinVolumeGeometryInputs,
-  scaleResinMl,
-} from '@/features/printing/modelResinVolume';
+import { sumScaledResinMl, useModelBaseResinMl } from '@/features/printing/useModelBaseResinMl';
 
 interface ModelStatsCardProps {
   model: LoadedModel | null;
@@ -87,9 +83,6 @@ export function ModelStatsCard({
     }, 250);
     return () => window.clearTimeout(timer);
   }, [isFlipped, flatFlipShownFace, useFlatFlip]);
-  const baseResinMlCacheRef = React.useRef<Map<string, number | null>>(new Map());
-  const inFlightBaseResinMlRef = React.useRef<Map<string, Promise<number | null>>>(new Map());
-  const [estimatedResinMl, setEstimatedResinMl] = React.useState<number | null>(null);
   const profileState = React.useSyncExternalStore(subscribeToProfileStore, getProfileStoreSnapshot, getProfileStoreServerSnapshot);
   const printerReachabilityByDeviceId = React.useSyncExternalStore(
     subscribeToPrinterReachability,
@@ -289,67 +282,12 @@ export function ModelStatsCard({
     return bottomTime + normalTime + movementOverheadSec;
   }, [effectiveBottomExposureSec, effectiveBottomLayerCount, effectiveNormalExposureSec, numLayers, resinTargetModels.length]);
 
-  const getOrComputeBaseResinMl = React.useCallback(async (entry: LoadedModel): Promise<number | null> => {
-    const inputs = resinVolumeGeometryInputs(entry.geometry.geometry);
-    if (!inputs) return null;
-    const { position, index, cacheKey } = inputs;
-
-    const cached = baseResinMlCacheRef.current.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const inFlight = inFlightBaseResinMlRef.current.get(cacheKey);
-    if (inFlight) return inFlight;
-
-    const promise = computeModelBaseResinMl(position, index)
-      .then((result) => {
-        baseResinMlCacheRef.current.set(cacheKey, result);
-        inFlightBaseResinMlRef.current.delete(cacheKey);
-        return result;
-      })
-      .catch(() => {
-        inFlightBaseResinMlRef.current.delete(cacheKey);
-        return null;
-      });
-
-    inFlightBaseResinMlRef.current.set(cacheKey, promise);
-    return promise;
-  }, []);
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    if (resinTargetModels.length === 0) {
-      setEstimatedResinMl(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const run = async () => {
-      let totalMl = 0;
-      let found = false;
-
-      for (const entry of resinTargetModels) {
-        if (cancelled) return;
-
-        const baseMl = await getOrComputeBaseResinMl(entry);
-        if (cancelled) return;
-        if (baseMl == null) continue;
-
-        totalMl += scaleResinMl(baseMl, entry.transform.scale);
-        found = true;
-      }
-
-      if (cancelled) return;
-      setEstimatedResinMl(found ? totalMl : null);
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [getOrComputeBaseResinMl, resinTargetModels]);
+  // Derived from the shared base-volume cache: a scale step sets no state here.
+  const baseResinMl = useModelBaseResinMl(resinTargetModels);
+  const estimatedResinMl = React.useMemo(() => {
+    const resin = sumScaledResinMl(resinTargetModels, baseResinMl);
+    return resin.pending ? null : resin.ml;
+  }, [baseResinMl, resinTargetModels]);
 
   const estimatedResinCost = React.useMemo(() => {
     if (estimatedResinMl == null || !activeMaterialProfile) return null;

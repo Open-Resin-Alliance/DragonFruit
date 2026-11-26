@@ -400,11 +400,7 @@ import type { SupportBaseCircle } from '@/supports/Rafts/Crenelated/RaftTypes';
 import { getFinalSocketPosition } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
 import { getBezierPointAtT } from '@/supports/Curves/BezierUtils';
 import { computePlateAndSceneSupportResinMl } from '@/features/printing/supportResinVolume';
-import {
-  computeModelBaseResinMl,
-  resinVolumeGeometryInputs,
-  scaleResinMl,
-} from '@/features/printing/modelResinVolume';
+import { sumScaledResinMl, useModelBaseResinMl, type ScaledResinSum } from '@/features/printing/useModelBaseResinMl';
 import { getSupportsForModel, modelIdOfParentShaft } from '@/supports/PlacementLogic/SupportModelLinker';
 import { buildProjectedCrossSectionZRange } from '@/features/slicing/rasterLayerZipExport';
 import { resolveCompositeMaterialLabel, resolveMaterialFamilyNameLabel } from '@/utils/materialLabel';
@@ -692,7 +688,15 @@ const REMOTE_OFFLINE_LAYER_HEIGHT_CHANGED_EVENT = 'dragonfruit:slicing-remote-of
 const SUPPORT_DRAG_HOLD_FALLBACK_MS = 320;
 const DEFAULT_RELAY_AUTORETRY_LIMIT = 2;
 const DEFAULT_RELAY_AUTORETRY_DELAY_MS = 1200;
-const RESIN_ESTIMATE_BACKGROUND_REFRESH_MS = 12_000;
+/**
+ * A resin figure with supports and raft added. Unknown while a model is still
+ * being measured, and when there is neither a model volume nor any support.
+ */
+function withSupportAndRaftResinMl(models: ScaledResinSum, supportAndRaftMl: number): number | null {
+  if (models.pending) return null;
+  if (models.ml == null && supportAndRaftMl <= 0) return null;
+  return (models.ml ?? 0) + supportAndRaftMl;
+}
 /**
  * Deferral for the support/raft resin aggregation. It walks every support and
  * unions the raft footprint, so running it inside the render of the Support
@@ -1857,15 +1861,6 @@ export default function Home() {
   const preSliceTargetPickerResolverRef = React.useRef<((selection: { deviceId: string; materialId?: string } | null) => void) | null>(null);
   const preSlicePrintConfirmResolverRef = React.useRef<((confirmed: boolean) => void) | null>(null);
   const [printingSlicingBenchmark, setPrintingSlicingBenchmark] = React.useState<SliceExportResult['benchmark'] | null>(null);
-  const [printingEstimatedResinMl, setPrintingEstimatedResinMl] = React.useState<number | null>(null);
-  /** The same estimate over every plate, shown beside the per-plate one. */
-  const [printingEstimatedResinTotalMl, setPrintingEstimatedResinTotalMl] = React.useState<number | null>(null);
-  const printingEstimatedResinMlRef = React.useRef<number | null>(null);
-  const [isPrintingEstimatedResinBusy, setIsPrintingEstimatedResinBusy] = React.useState(false);
-  const [resinEstimateRefreshTick, setResinEstimateRefreshTick] = React.useState(0);
-  const printingBaseResinMlCacheRef = React.useRef<Map<string, number | null>>(new Map());
-  const printingInFlightBaseResinMlRef = React.useRef<Map<string, Promise<number | null>>>(new Map());
-  const lastCompletedResinEstimateSignatureRef = React.useRef<string>('');
   const [showUnappliedHolePunchModal, setShowUnappliedHolePunchModal] = React.useState(false);
   const [unappliedModifierPromptPurpose, setUnappliedModifierPromptPurpose] = React.useState<'export' | 'supports'>('export');
   const unappliedHolePunchResolveRef = React.useRef<((action: UnappliedModifierAction) => void) | null>(null);
@@ -3373,32 +3368,6 @@ export default function Home() {
     return fmt.quantity(bytes / (1024 * 1024), 2, 'MB');
   }, [printingArtifact, fmt]);
 
-  const getOrComputeBaseResinMl = React.useCallback(async (model: (typeof scene.models)[number]): Promise<number | null> => {
-    const inputs = resinVolumeGeometryInputs(model.geometry.geometry);
-    if (!inputs) return null;
-    const { position, index, cacheKey } = inputs;
-
-    const cached = printingBaseResinMlCacheRef.current.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const inFlight = printingInFlightBaseResinMlRef.current.get(cacheKey);
-    if (inFlight) return inFlight;
-
-    const promise = computeModelBaseResinMl(position, index)
-      .then((result) => {
-        printingBaseResinMlCacheRef.current.set(cacheKey, result);
-        printingInFlightBaseResinMlRef.current.delete(cacheKey);
-        return result;
-      })
-      .catch(() => {
-        printingInFlightBaseResinMlRef.current.delete(cacheKey);
-        return null;
-      });
-
-    printingInFlightBaseResinMlRef.current.set(cacheKey, promise);
-    return promise;
-  }, []);
-
   // Support/raft aggregation runs in every workspace: the stats card reads the
   // estimate in Prepare and Support too, and gating it to Export counted the
   // models alone there, so the figure read low (#907). Base model volume
@@ -3500,33 +3469,6 @@ export default function Home() {
   const sceneResinModels = React.useMemo(() => {
     return scene.models.filter((model) => model.visible && resinInBoundsModelIdSet.has(model.id));
   }, [resinInBoundsModelIdSet, scene.models]);
-  const shouldEstimateResinInBackground = visibleResinModels.length > 0
-    && (scene.mode !== 'printing' || !printingArtifact);
-
-  const resinEstimateComputationSignature = React.useMemo(() => {
-    if (visibleResinModels.length === 0) return '';
-    // Stable signature — only changes when geometry or scale actually changes,
-    // NOT when selection changes. Prevents the resin estimate useEffect from
-    // firing extra state updates on every model click.
-    const parts = visibleResinModels.map((model) => {
-      const geometry = model.geometry.geometry;
-      const positionAttr = geometry.getAttribute('position') as ({ version?: number; data?: { version?: number } } | null);
-      const indexAttr = geometry.getIndex() as ({ version?: number } | null);
-
-      const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
-      const positionVersion = positionAttr?.version ?? positionAttr?.data?.version ?? 0;
-      const indexVersion = indexAttr?.version ?? 0;
-
-      const sx = Math.abs(model.transform.scale.x || 1).toFixed(6);
-      const sy = Math.abs(model.transform.scale.y || 1).toFixed(6);
-      const sz = Math.abs(model.transform.scale.z || 1).toFixed(6);
-
-      return `${model.id}:${sourceKey}:${positionVersion}:${indexVersion}:${sx}:${sy}:${sz}`;
-    });
-
-    parts.sort((a, b) => a.localeCompare(b));
-    return parts.join('|');
-  }, [visibleResinModels]);
 
   /** Visible models on the active plate: the raft is trimmed where they stand. */
   const activePlateVisibleModels = React.useMemo(
@@ -3570,87 +3512,22 @@ export default function Home() {
     scene.models,
   ]);
 
-  React.useEffect(() => {
-    if (!shouldEstimateResinInBackground) return;
-
-    const intervalId = window.setInterval(() => {
-      setResinEstimateRefreshTick((previous) => previous + 1);
-    }, RESIN_ESTIMATE_BACKGROUND_REFRESH_MS);
-
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [shouldEstimateResinInBackground]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    if (!shouldEstimateResinInBackground) {
-      if (sceneResinModels.length === 0) {
-        lastCompletedResinEstimateSignatureRef.current = '';
-        printingEstimatedResinMlRef.current = null;
-        setPrintingEstimatedResinMl(null);
-        setPrintingEstimatedResinTotalMl(null);
-      }
-      setIsPrintingEstimatedResinBusy(false);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const visibleModels = visibleResinModels;
-    const compositeSignature = `${resinEstimateComputationSignature}::supports:${supportAndRaftResinMl.activePlate.toFixed(6)}/${supportAndRaftResinMl.scene.toFixed(6)}`;
-    const hasChangedSinceLastSuccess = compositeSignature !== lastCompletedResinEstimateSignatureRef.current;
-    const hadPriorValue = printingEstimatedResinMlRef.current != null;
-    if (hadPriorValue && hasChangedSinceLastSuccess) {
-      setIsPrintingEstimatedResinBusy(true);
-    }
-
-    const run = async () => {
-      let totalMl = 0;
-      let sceneTotalMl = 0;
-      let found = false;
-
-      // One pass over every plate's models: the active plate's share is the
-      // per-plate figure, and the whole sum is the scene total beside it.
-      for (const model of sceneResinModels) {
-        if (cancelled) return;
-        const baseMl = await getOrComputeBaseResinMl(model);
-        if (cancelled) return;
-        if (baseMl == null) continue;
-
-        const contribution = scaleResinMl(baseMl, model.transform.scale);
-        sceneTotalMl += contribution;
-        if (activePlateModelIds.has(model.id)) totalMl += contribution;
-        found = true;
-      }
-
-      if (cancelled) return;
-      const totalWithSupports = totalMl + supportAndRaftResinMl.activePlate;
-      const nextValue = found || totalWithSupports > 0 ? totalWithSupports : null;
-      printingEstimatedResinMlRef.current = nextValue;
-      setPrintingEstimatedResinMl(nextValue);
-      const sceneTotalWithSupports = sceneTotalMl + supportAndRaftResinMl.scene;
-      setPrintingEstimatedResinTotalMl(found || sceneTotalWithSupports > 0 ? sceneTotalWithSupports : null);
-      lastCompletedResinEstimateSignatureRef.current = compositeSignature;
-      setIsPrintingEstimatedResinBusy(false);
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [
-    activePlateModelIds,
-    getOrComputeBaseResinMl,
-    resinEstimateComputationSignature,
-    resinEstimateRefreshTick,
-    sceneResinModels,
-    shouldEstimateResinInBackground,
-    supportAndRaftResinMl,
-    visibleResinModels,
-  ]);
+  // Derived in render, not set from an effect: a scale step re-reads the cached
+  // base volumes and sets no state. Only a measurement landing re-renders. While
+  // a model is being measured the figure is unknown rather than short.
+  const baseResinMl = useModelBaseResinMl(sceneResinModels);
+  const activePlateModelResin = React.useMemo(
+    () => sumScaledResinMl(visibleResinModels, baseResinMl),
+    [baseResinMl, visibleResinModels],
+  );
+  const sceneModelResin = React.useMemo(
+    () => sumScaledResinMl(sceneResinModels, baseResinMl),
+    [baseResinMl, sceneResinModels],
+  );
+  const isPrintingEstimatedResinBusy = activePlateModelResin.pending;
+  const printingEstimatedResinMl = withSupportAndRaftResinMl(activePlateModelResin, supportAndRaftResinMl.activePlate);
+  /** The same estimate over every plate, shown beside the per-plate one. */
+  const printingEstimatedResinTotalMl = withSupportAndRaftResinMl(sceneModelResin, supportAndRaftResinMl.scene);
 
   const estimatedVolumeMlLabel = React.useMemo(() => {
     const visible = scene.models.filter((model) => model.visible);
@@ -6480,20 +6357,7 @@ export default function Home() {
         }, scene.cutSelectedModels);
         break;
       case 'paste': {
-        const pastedIds = scene.pasteCopiedModelsAutoArrange(arrangeSpacingMm);
-        if (pastedIds.length > 0 && printingEstimatedResinMlRef.current != null) {
-          const pastedModel = scene.models.find((m) => pastedIds.includes(m.id));
-          if (pastedModel) {
-            const inputs = resinVolumeGeometryInputs(pastedModel.geometry.geometry);
-            const cachedMl = inputs ? printingBaseResinMlCacheRef.current.get(inputs.cacheKey) ?? null : null;
-            if (cachedMl != null) {
-              // Supports and the raft did not change: only the model's own volume joins.
-              const nextTotal = printingEstimatedResinMlRef.current + scaleResinMl(cachedMl, pastedModel.transform.scale);
-              printingEstimatedResinMlRef.current = nextTotal;
-              setPrintingEstimatedResinMl(nextTotal);
-            }
-          }
-        }
+        scene.pasteCopiedModelsAutoArrange(arrangeSpacingMm);
         break;
       }
       case 'undo-repairs': {
@@ -10304,22 +10168,9 @@ export default function Home() {
 
       if (isVJustPressed && !active.has('alt')) {
         if (scene.mode === 'prepare' && scene.canPasteModel) {
-          const pastedIds = scene.pasteCopiedModelsAutoArrange(arrangeSpacingMm);
-          // Paste shares geometry with the source — add its cached volume directly
-          // instead of waiting for the async resin effect loop.
-          if (pastedIds.length > 0 && printingEstimatedResinMlRef.current != null) {
-            const pastedModel = scene.models.find((m) => pastedIds.includes(m.id));
-            if (pastedModel) {
-              const inputs = resinVolumeGeometryInputs(pastedModel.geometry.geometry);
-              const cachedMl = inputs ? printingBaseResinMlCacheRef.current.get(inputs.cacheKey) ?? null : null;
-              if (cachedMl != null) {
-                // Supports and the raft did not change: only the model's own volume joins.
-                const nextTotal = printingEstimatedResinMlRef.current + scaleResinMl(cachedMl, pastedModel.transform.scale);
-                printingEstimatedResinMlRef.current = nextTotal;
-                setPrintingEstimatedResinMl(nextTotal);
-              }
-            }
-          }
+          // A paste shares its source's volume key, so the estimate counts it
+          // from the cache on the next render.
+          scene.pasteCopiedModelsAutoArrange(arrangeSpacingMm);
         }
       }
 
@@ -10343,9 +10194,6 @@ export default function Home() {
     syncHolePunchPanelFromSelection,
     arrangeSpacingMm,
     handleTopBarSaveScene,
-    printingEstimatedResinMlRef,
-    printingBaseResinMlCacheRef,
-    setPrintingEstimatedResinMl
   ]);
 
   // Relocated from the early state block: depends on hollowPreview which is now
