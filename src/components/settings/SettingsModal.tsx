@@ -140,6 +140,10 @@ import {
   type ImportDefaultsSettings,
 } from '@/features/scene/importDefaultsPreferences';
 import { Button, ColorSwatchInput, IconButton } from '@/components/atoms';
+import { attemptAsync } from '@/utils/compilerControlFlow';
+
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
 
 const DEFAULT_MESH_COLOR = '#a3a3a3';
 const DEFAULT_HEATMAP_MIN_ANGLE = 0;
@@ -663,7 +667,7 @@ export function SettingsModal({
     if (typeof window === 'undefined') return;
 
     void (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
       const exportName = getThemeExportName();
       const exportJson = exportThemeProfileToJson({
         name: exportName,
@@ -708,15 +712,16 @@ export function SettingsModal({
       anchor.remove();
 
       window.URL.revokeObjectURL(blobUrl);
-    } catch (error) {
+    });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       const message = error instanceof Error ? error.message : 'Unknown export error';
       window.alert(`Failed to export theme profile. ${message}`);
-    }
     })();
   }, [draftThemeColors, draftThemePreference, draftThemePreset, getThemeExportName]);
 
   const handleImportTheme = React.useCallback(async (file?: File) => {
-    try {
+    const attempted = await attemptAsync(async () => {
       let rawJson = '';
 
       if (file) {
@@ -737,12 +742,13 @@ export function SettingsModal({
 
       setDraftThemeProfiles(nextProfiles);
       setThemeDraftFromProfile(createdProfile.id, nextProfiles);
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unknown import error';
-      if (message.toLowerCase().includes('cancel')) return;
-      if (typeof window !== 'undefined') {
-        window.alert(`Failed to import theme profile. ${message}`);
-      }
+    });
+    if (attempted.ok) return attempted.value;
+    const error = attempted.error;
+    const message = error instanceof Error ? error.message : 'Unknown import error';
+    if (message.toLowerCase().includes('cancel')) return;
+    if (typeof window !== 'undefined') {
+      window.alert(`Failed to import theme profile. ${message}`);
     }
   }, [draftThemeProfiles, setThemeDraftFromProfile]);
 
@@ -1710,7 +1716,7 @@ export function SettingsModal({
                                               type="button"
                                               onClick={async () => {
                                                 try {
-                                                  const { invoke } = await import('@tauri-apps/api/core');
+                                                  const { invoke } = await loadCore();
                                                   await invoke('open_external_url', { url: `https://github.com/${person.affiliation}` });
                                                 } catch { /* ignore */ }
                                               }}
@@ -1752,7 +1758,7 @@ export function SettingsModal({
                             onClick={async () => {
                               const url = DRAGONFRUIT_REPO_URL;
                               try {
-                                const { invoke } = await import('@tauri-apps/api/core');
+                                const { invoke } = await loadCore();
                                 await invoke('open_external_url', { url });
                               } catch {
                                 window.open(url, '_blank');

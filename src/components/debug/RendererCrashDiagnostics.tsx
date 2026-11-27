@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { attempt } from '@/utils/compilerControlFlow';
 
 type DiagnosticBreadcrumb = {
   at: string;
@@ -170,7 +171,7 @@ export function RendererCrashDiagnostics() {
       }
     };
 
-    try {
+    const attempted = attempt(() => {
       const existingRaw = window.localStorage.getItem(STORAGE_KEY);
       if (existingRaw) {
         const existing = JSON.parse(existingRaw) as Partial<CrashDiagnosticSnapshot>;
@@ -191,7 +192,8 @@ export function RendererCrashDiagnostics() {
           });
         }
       }
-    } catch {
+    });
+    if (!attempted.ok) {
       // Ignore malformed or inaccessible persisted snapshots.
     }
 

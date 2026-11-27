@@ -22,6 +22,7 @@ import {
   type CurvePoint,
   type SavedCurve,
 } from '@/features/slicing/lutCurves';
+import { attempt, attemptAsync } from '@/utils/compilerControlFlow';
 
 export {
   DEFAULT_CLEAR_EXP_100_CURVE,
@@ -707,12 +708,12 @@ export function LutCurveEditorModal({
   const [draftCreateCustomMax, setDraftCreateCustomMax] = useState<number>(90);
   const [alphaUnitMode, setAlphaUnitMode] = useState<AlphaUnitMode>(() => {
     if (typeof window === 'undefined') return 'percent';
-    try {
+    const attempted = attempt(() => {
       const saved = window.localStorage.getItem(LUT_ALPHA_UNIT_MODE_STORAGE_KEY);
       return saved === 'u8' ? 'u8' : 'percent';
-    } catch {
-      return 'percent';
-    }
+    });
+    if (attempted.ok) return attempted.value;
+    return 'percent';
   });
   const initialSnapshotRef = useRef<{ name: string; points: CurvePoint[] } | null>(null);
 
@@ -1051,7 +1052,7 @@ export function LutCurveEditorModal({
     if (typeof window === 'undefined') return;
 
     void (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
         const exportName = normalizeDraftName(draftName);
         const safeName = exportName
           .trim()
@@ -1118,10 +1119,11 @@ export function LutCurveEditorModal({
         anchor.remove();
 
         window.URL.revokeObjectURL(blobUrl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : _(msg`Unknown export error`);
-        window.alert(formatExportFailedMessage(_, message));
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      const message = error instanceof Error ? error.message : _(msg`Unknown export error`);
+      window.alert(formatExportFailedMessage(_, message));
     })();
   }, [_, draftName, draftPoints, normalizeDraftName]);
 

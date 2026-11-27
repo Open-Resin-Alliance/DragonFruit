@@ -240,8 +240,12 @@ import {
   type TrackpadGestureAction,
   type TrackpadGesturePose,
 } from '@/components/scene/camera/trackpadGesturePose';
+import { attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 
-const Canvas = dynamic(() => import('@react-three/fiber').then(m => m.Canvas), { ssr: false });
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadFiber = () => import('@react-three/fiber');
+
+const Canvas = dynamic(() => loadFiber().then(m => m.Canvas), { ssr: false });
 
 /**
  * Phase 1.8: every visible model's Prepare supports are drawn as one merged
@@ -2064,7 +2068,7 @@ export function SceneCanvas({
 
   const computeSupportAndRaftWorldBoundsUncached = React.useCallback((modelId: string): THREE.Box3 | null => {
     const perfStart = perfMark();
-    try {
+    return withCleanup(() => {
     const bounds = new THREE.Box3();
     let hasAny = false;
     const BUILD_PLATE_Z = 0;
@@ -2202,9 +2206,9 @@ export function SceneCanvas({
     }
 
     return hasAny ? bounds : null;
-    } finally {
+    }, () => {
       perfMeasure('bounds:support', perfStart);
-    }
+    });
   }, [raftBaseCirclesByModelKey, raftSettingsForBounds, supportBoundsIndex]);
 
   const computeModelWorldBounds = React.useCallback((
@@ -5472,169 +5476,173 @@ export function SceneCanvas({
         controls.update();
       };
 
-      try {
-        (controls as any).enabled = false;
-        orbitInteractionActiveRef.current = true;
-        orbitInteractionMovedRef.current = true;
-        setIsOrbitInteracting(true);
-        window.dispatchEvent(new Event('picking-orbit-start'));
+      await withCleanupAsync(async () => {
+        const attempted = await attemptAsync(async () => {
+          (controls as any).enabled = false;
+          orbitInteractionActiveRef.current = true;
+          orbitInteractionMovedRef.current = true;
+          setIsOrbitInteracting(true);
+          window.dispatchEvent(new Event('picking-orbit-start'));
 
-        const visibleBounds = models
-          .filter((model) => model.visible)
-          .map((model) => modelWorldBounds.get(model.id))
-          .filter((box): box is THREE.Box3 => !!box && !box.isEmpty());
+          const visibleBounds = models
+            .filter((model) => model.visible)
+            .map((model) => modelWorldBounds.get(model.id))
+            .filter((box): box is THREE.Box3 => !!box && !box.isEmpty());
 
-        const center = new THREE.Vector3();
-        if (visibleBounds.length > 0) {
-          const union = visibleBounds[0].clone();
-          for (let i = 1; i < visibleBounds.length; i += 1) {
-            union.union(visibleBounds[i]);
-          }
-          union.getCenter(center);
-        } else {
-          center.copy(controls.target);
-        }
-
-        const initialOffset = camera.position.clone().sub(controls.target);
-        if (initialOffset.lengthSq() < 1e-6) {
-          initialOffset.set(0, -120, 80);
-        }
-
-        const baseRadius3d = Math.max(18, initialOffset.length());
-        const initialAzimuth = Math.atan2(initialOffset.y, initialOffset.x);
-        const horizontalRadius = Math.max(1e-6, Math.hypot(initialOffset.x, initialOffset.y));
-        const initialElevation = Math.atan2(initialOffset.z, horizontalRadius);
-
-        const phaseProfilesByStress: Record<DiagnosticsBenchmarkStressProfile, Array<{
-          phase: DiagnosticsBenchmarkPhaseName;
-          durationMs: number;
-          azimuthTurns: number;
-          elevationCycles: number;
-          elevationAmplitudeDeg: number;
-          radialPulseCycles: number;
-          radialAmplitude: number;
-        }>> = {
-          quick: [
-            { phase: 'slow', durationMs: 3500, azimuthTurns: 0.8, elevationCycles: 0.8, elevationAmplitudeDeg: 18, radialPulseCycles: 0.6, radialAmplitude: 0.04 },
-            { phase: 'medium', durationMs: 2600, azimuthTurns: 1.1, elevationCycles: 1.1, elevationAmplitudeDeg: 24, radialPulseCycles: 0.85, radialAmplitude: 0.055 },
-            { phase: 'fast', durationMs: 2000, azimuthTurns: 1.45, elevationCycles: 1.35, elevationAmplitudeDeg: 30, radialPulseCycles: 1.2, radialAmplitude: 0.07 },
-          ],
-          standard: [
-            { phase: 'slow', durationMs: 9000, azimuthTurns: 1.1, elevationCycles: 1.0, elevationAmplitudeDeg: 22, radialPulseCycles: 0.8, radialAmplitude: 0.05 },
-            { phase: 'medium', durationMs: 6000, azimuthTurns: 1.5, elevationCycles: 1.4, elevationAmplitudeDeg: 28, radialPulseCycles: 1.15, radialAmplitude: 0.07 },
-            { phase: 'fast', durationMs: 4200, azimuthTurns: 2.1, elevationCycles: 1.9, elevationAmplitudeDeg: 34, radialPulseCycles: 1.6, radialAmplitude: 0.09 },
-          ],
-          torture: [
-            { phase: 'slow', durationMs: 14000, azimuthTurns: 1.6, elevationCycles: 1.35, elevationAmplitudeDeg: 26, radialPulseCycles: 1.1, radialAmplitude: 0.07 },
-            { phase: 'medium', durationMs: 10500, azimuthTurns: 2.4, elevationCycles: 2.0, elevationAmplitudeDeg: 34, radialPulseCycles: 1.8, radialAmplitude: 0.1 },
-            { phase: 'fast', durationMs: 8200, azimuthTurns: 3.35, elevationCycles: 2.7, elevationAmplitudeDeg: 40, radialPulseCycles: 2.4, radialAmplitude: 0.13 },
-          ],
-        };
-
-        const phases = phaseProfilesByStress[stressProfile] ?? phaseProfilesByStress.standard;
-
-        const phaseResults: DiagnosticsBenchmarkPhaseResult[] = [];
-        const allSamplesMs: number[] = [];
-
-        let phaseStartAzimuth = initialAzimuth;
-        for (const phaseConfig of phases) {
-          if (benchmarkRunIdRef.current !== requestId) {
-            throw new Error('Benchmark interrupted.');
+          const center = new THREE.Vector3();
+          if (visibleBounds.length > 0) {
+            const union = visibleBounds[0].clone();
+            for (let i = 1; i < visibleBounds.length; i += 1) {
+              union.union(visibleBounds[i]);
+            }
+            union.getCenter(center);
+          } else {
+            center.copy(controls.target);
           }
 
-          const phaseSamples: number[] = [];
-          const phaseStartTime = performance.now();
-          let lastFrameTs: number | null = null;
+          const initialOffset = camera.position.clone().sub(controls.target);
+          if (initialOffset.lengthSq() < 1e-6) {
+            initialOffset.set(0, -120, 80);
+          }
 
-          await new Promise<void>((resolve) => {
-            const tick = (now: number) => {
-              if (benchmarkRunIdRef.current !== requestId) {
-                resolve();
-                return;
-              }
+          const baseRadius3d = Math.max(18, initialOffset.length());
+          const initialAzimuth = Math.atan2(initialOffset.y, initialOffset.x);
+          const horizontalRadius = Math.max(1e-6, Math.hypot(initialOffset.x, initialOffset.y));
+          const initialElevation = Math.atan2(initialOffset.z, horizontalRadius);
 
-              const elapsed = now - phaseStartTime;
-              const t = Math.min(1, elapsed / phaseConfig.durationMs);
+          const phaseProfilesByStress: Record<DiagnosticsBenchmarkStressProfile, Array<{
+            phase: DiagnosticsBenchmarkPhaseName;
+            durationMs: number;
+            azimuthTurns: number;
+            elevationCycles: number;
+            elevationAmplitudeDeg: number;
+            radialPulseCycles: number;
+            radialAmplitude: number;
+          }>> = {
+            quick: [
+              { phase: 'slow', durationMs: 3500, azimuthTurns: 0.8, elevationCycles: 0.8, elevationAmplitudeDeg: 18, radialPulseCycles: 0.6, radialAmplitude: 0.04 },
+              { phase: 'medium', durationMs: 2600, azimuthTurns: 1.1, elevationCycles: 1.1, elevationAmplitudeDeg: 24, radialPulseCycles: 0.85, radialAmplitude: 0.055 },
+              { phase: 'fast', durationMs: 2000, azimuthTurns: 1.45, elevationCycles: 1.35, elevationAmplitudeDeg: 30, radialPulseCycles: 1.2, radialAmplitude: 0.07 },
+            ],
+            standard: [
+              { phase: 'slow', durationMs: 9000, azimuthTurns: 1.1, elevationCycles: 1.0, elevationAmplitudeDeg: 22, radialPulseCycles: 0.8, radialAmplitude: 0.05 },
+              { phase: 'medium', durationMs: 6000, azimuthTurns: 1.5, elevationCycles: 1.4, elevationAmplitudeDeg: 28, radialPulseCycles: 1.15, radialAmplitude: 0.07 },
+              { phase: 'fast', durationMs: 4200, azimuthTurns: 2.1, elevationCycles: 1.9, elevationAmplitudeDeg: 34, radialPulseCycles: 1.6, radialAmplitude: 0.09 },
+            ],
+            torture: [
+              { phase: 'slow', durationMs: 14000, azimuthTurns: 1.6, elevationCycles: 1.35, elevationAmplitudeDeg: 26, radialPulseCycles: 1.1, radialAmplitude: 0.07 },
+              { phase: 'medium', durationMs: 10500, azimuthTurns: 2.4, elevationCycles: 2.0, elevationAmplitudeDeg: 34, radialPulseCycles: 1.8, radialAmplitude: 0.1 },
+              { phase: 'fast', durationMs: 8200, azimuthTurns: 3.35, elevationCycles: 2.7, elevationAmplitudeDeg: 40, radialPulseCycles: 2.4, radialAmplitude: 0.13 },
+            ],
+          };
 
-              if (lastFrameTs != null) {
-                const dt = Math.max(0, now - lastFrameTs);
-                if (dt > 0) {
-                  phaseSamples.push(dt);
-                  allSamplesMs.push(dt);
+          const phases = phaseProfilesByStress[stressProfile] ?? phaseProfilesByStress.standard;
+
+          const phaseResults: DiagnosticsBenchmarkPhaseResult[] = [];
+          const allSamplesMs: number[] = [];
+
+          let phaseStartAzimuth = initialAzimuth;
+          for (const phaseConfig of phases) {
+            if (benchmarkRunIdRef.current !== requestId) {
+              throw new Error('Benchmark interrupted.');
+            }
+
+            const phaseSamples: number[] = [];
+            const phaseStartTime = performance.now();
+            let lastFrameTs: number | null = null;
+
+            await new Promise<void>((resolve) => {
+              const tick = (now: number) => {
+                if (benchmarkRunIdRef.current !== requestId) {
+                  resolve();
+                  return;
                 }
-              }
-              lastFrameTs = now;
 
-              const azimuth = phaseStartAzimuth + (t * phaseConfig.azimuthTurns * Math.PI * 2);
-              const elevationSwing = Math.sin((t * phaseConfig.elevationCycles * Math.PI * 2) + (phaseConfig.azimuthTurns * 0.5));
-              const elevationAmp = THREE.MathUtils.degToRad(phaseConfig.elevationAmplitudeDeg);
-              const elevation = THREE.MathUtils.clamp(
-                initialElevation + (elevationSwing * elevationAmp),
-                THREE.MathUtils.degToRad(-72),
-                THREE.MathUtils.degToRad(72),
-              );
-              const radialPulse = 1 + (Math.sin((t * phaseConfig.radialPulseCycles * Math.PI * 2) + (phaseConfig.elevationCycles * 0.7)) * phaseConfig.radialAmplitude);
-              const radius = baseRadius3d * radialPulse;
+                const elapsed = now - phaseStartTime;
+                const t = Math.min(1, elapsed / phaseConfig.durationMs);
 
-              const cosElevation = Math.cos(elevation);
-              const x = Math.cos(azimuth) * cosElevation * radius;
-              const y = Math.sin(azimuth) * cosElevation * radius;
-              const z = Math.sin(elevation) * radius;
+                if (lastFrameTs != null) {
+                  const dt = Math.max(0, now - lastFrameTs);
+                  if (dt > 0) {
+                    phaseSamples.push(dt);
+                    allSamplesMs.push(dt);
+                  }
+                }
+                lastFrameTs = now;
 
-              camera.position.set(center.x + x, center.y + y, center.z + z);
-              controls.target.copy(center);
-              controls.update();
-              updateOrbitControlSpeeds();
-              updateCameraBelowBuildPlate();
-              onCameraChange?.();
-              window.dispatchEvent(new Event('picking-orbit-change'));
+                const azimuth = phaseStartAzimuth + (t * phaseConfig.azimuthTurns * Math.PI * 2);
+                const elevationSwing = Math.sin((t * phaseConfig.elevationCycles * Math.PI * 2) + (phaseConfig.azimuthTurns * 0.5));
+                const elevationAmp = THREE.MathUtils.degToRad(phaseConfig.elevationAmplitudeDeg);
+                const elevation = THREE.MathUtils.clamp(
+                  initialElevation + (elevationSwing * elevationAmp),
+                  THREE.MathUtils.degToRad(-72),
+                  THREE.MathUtils.degToRad(72),
+                );
+                const radialPulse = 1 + (Math.sin((t * phaseConfig.radialPulseCycles * Math.PI * 2) + (phaseConfig.elevationCycles * 0.7)) * phaseConfig.radialAmplitude);
+                const radius = baseRadius3d * radialPulse;
 
-              if (t < 1) {
-                requestAnimationFrame(tick);
-              } else {
-                resolve();
-              }
-            };
+                const cosElevation = Math.cos(elevation);
+                const x = Math.cos(azimuth) * cosElevation * radius;
+                const y = Math.sin(azimuth) * cosElevation * radius;
+                const z = Math.sin(elevation) * radius;
 
-            requestAnimationFrame(tick);
-          });
+                camera.position.set(center.x + x, center.y + y, center.z + z);
+                controls.target.copy(center);
+                controls.update();
+                updateOrbitControlSpeeds();
+                updateCameraBelowBuildPlate();
+                onCameraChange?.();
+                window.dispatchEvent(new Event('picking-orbit-change'));
 
-          const phaseDuration = Math.max(0, performance.now() - phaseStartTime);
-          const phaseStats = computeStats(phaseSamples, phaseDuration);
-          phaseResults.push({ phase: phaseConfig.phase, stats: phaseStats });
+                if (t < 1) {
+                  requestAnimationFrame(tick);
+                } else {
+                  resolve();
+                }
+              };
+
+              requestAnimationFrame(tick);
+            });
+
+            const phaseDuration = Math.max(0, performance.now() - phaseStartTime);
+            const phaseStats = computeStats(phaseSamples, phaseDuration);
+            phaseResults.push({ phase: phaseConfig.phase, stats: phaseStats });
+            dispatchProgress({
+              requestId,
+              status: 'phase-complete',
+              phase: phaseConfig.phase,
+              message: `${phaseConfig.phase} sweep complete`,
+            });
+
+            phaseStartAzimuth += phaseConfig.azimuthTurns * Math.PI * 2;
+          }
+
+          const totalDurationMs = Math.max(0, performance.now() - startedAt);
+          const finishedAtIso = new Date().toISOString();
+
+          const result: DiagnosticsBenchmarkResult = {
+            requestId,
+            stressProfile,
+            startedAtIso,
+            finishedAtIso,
+            totalDurationMs,
+            projectionMode: cameraProjectionMode,
+            cameraFeelPreset,
+            phases: phaseResults,
+            overall: computeStats(allSamplesMs, totalDurationMs),
+          };
+
+          dispatchProgress({ requestId, status: 'completed', result, message: 'Benchmark complete.' });
+        });
+        if (!attempted.ok) {
+          const error = attempted.error;
           dispatchProgress({
             requestId,
-            status: 'phase-complete',
-            phase: phaseConfig.phase,
-            message: `${phaseConfig.phase} sweep complete`,
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Benchmark failed.',
           });
-
-          phaseStartAzimuth += phaseConfig.azimuthTurns * Math.PI * 2;
         }
-
-        const totalDurationMs = Math.max(0, performance.now() - startedAt);
-        const finishedAtIso = new Date().toISOString();
-
-        const result: DiagnosticsBenchmarkResult = {
-          requestId,
-          stressProfile,
-          startedAtIso,
-          finishedAtIso,
-          totalDurationMs,
-          projectionMode: cameraProjectionMode,
-          cameraFeelPreset,
-          phases: phaseResults,
-          overall: computeStats(allSamplesMs, totalDurationMs),
-        };
-
-        dispatchProgress({ requestId, status: 'completed', result, message: 'Benchmark complete.' });
-      } catch (error) {
-        dispatchProgress({
-          requestId,
-          status: 'error',
-          message: error instanceof Error ? error.message : 'Benchmark failed.',
-        });
-      } finally {
+      }, () => {
         restoreControls();
         orbitInteractionActiveRef.current = false;
         orbitInteractionMovedRef.current = false;
@@ -5645,7 +5653,7 @@ export function SceneCanvas({
           detail: { resumeAfterMs: navigationResumeDelayMs },
         }));
         benchmarkRunIdRef.current = null;
-      }
+      });
     };
 
     const onBenchmarkRequest = (event: Event) => {
@@ -5870,7 +5878,7 @@ export function SceneCanvas({
 
     const onTrackpadWheel = (event: WheelEvent) => {
       if (!container.contains(event.target as Node | null)) return;
-      try {
+      const attempted = attempt(() => {
         const action = resolveTrackpadGestureAction(
           event,
           wheelDeviceClassifierRef.current.classify(event, event.timeStamp),
@@ -5970,11 +5978,12 @@ export function SceneCanvas({
 
         handleOrbitChange();
         scheduleTrackpadGestureEnd();
-      } catch (error) {
-        console.error('[SceneCanvas] Trackpad wheel handler failed; disabling current trackpad gesture frame.', error);
-        trackpadGestureActionRef.current = null;
-        clearPendingTrackpadGestureEnd();
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      console.error('[SceneCanvas] Trackpad wheel handler failed; disabling current trackpad gesture frame.', error);
+      trackpadGestureActionRef.current = null;
+      clearPendingTrackpadGestureEnd();
     };
 
     const forceTrackpadGestureEnd = () => {
@@ -6110,12 +6119,13 @@ export function SceneCanvas({
         return;
       }
 
-      try {
+      const attempted = attempt(() => {
         const snapshot = canvas.toDataURL('image/png');
         if (snapshot && snapshot.length > 64) {
           setFrozenViewportDataUrl(snapshot);
         }
-      } catch {
+      });
+      if (!attempted.ok) {
         // If snapshot capture fails, keep UI functional and simply skip freeze overlay.
       }
     };

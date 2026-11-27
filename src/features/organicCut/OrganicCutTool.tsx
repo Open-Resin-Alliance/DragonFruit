@@ -14,6 +14,7 @@ import type { PlaneMeshCurve } from './planeMeshIntersection';
 import { useOrganicCutColorNumbers } from './useOrganicCutColors';
 import { TENON_WONT_FIT_COLORS } from './organicCutColors';
 import { CutLeakPins } from './CutLeakPins';
+import { attempt } from '@/utils/compilerControlFlow';
 
 interface OrganicCutToolProps {
   models: LoadedModel[];
@@ -715,10 +716,11 @@ export function OrganicCutTool({
       // the model-click / selection / orbit pipeline beneath. R3F augments the
       // event target (the marker object3D) with setPointerCapture.
       e.stopPropagation();
-      try {
+      const attempted = attempt(() => {
         (e.currentTarget as unknown as { setPointerCapture?: (id: number) => void })
           .setPointerCapture?.(e.pointerId);
-      } catch {
+      });
+      if (!attempted.ok) {
         /* capture is best-effort; the drag still works via draggingIndex state */
       }
       dragMovedRef.current = false;
@@ -763,7 +765,7 @@ export function OrganicCutTool({
     (e: ThreeEvent<PointerEvent>) => {
       if (draggingIndex === null) return;
       e.stopPropagation();
-      try {
+      const attempted = attempt(() => {
         const target = e.currentTarget as unknown as {
           hasPointerCapture?: (id: number) => boolean;
           releasePointerCapture?: (id: number) => void;
@@ -771,7 +773,8 @@ export function OrganicCutTool({
         if (target.hasPointerCapture?.(e.pointerId)) {
           target.releasePointerCapture?.(e.pointerId);
         }
-      } catch {
+      });
+      if (!attempted.ok) {
         /* best-effort release */
       }
       // A press that never moved is a CLICK → select this waypoint.

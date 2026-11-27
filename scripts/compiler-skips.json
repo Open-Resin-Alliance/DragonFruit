@@ -18,14 +18,8 @@
     "src/components/AppLogger.tsx": [
       "AppLogger"
     ],
-    "src/components/controls/AutoRotationPanel.tsx": [
-      "AutoRotationPanel"
-    ],
     "src/components/controls/AutoSupportPanel.tsx": [
       "AutoSupportPanel"
-    ],
-    "src/components/controls/IslandScanCard.tsx": [
-      "IslandScanCard"
     ],
     "src/components/controls/ModelManagerPanel.tsx": [
       "ModelManagerPanel"
@@ -38,9 +32,6 @@
     ],
     "src/components/controls/ViewTypeDropdown.tsx": [
       "ViewTypeDropdown"
-    ],
-    "src/components/controls/autoSupport/AutoSupportPresets.tsx": [
-      "AutoSupportPresetSelector"
     ],
     "src/components/debug/RendererCrashDiagnostics.tsx": [
       "RendererCrashDiagnostics"
@@ -63,12 +54,6 @@
     "src/components/layout/TopBar.tsx": [
       "TopBar"
     ],
-    "src/components/modals/SliceCompletedModal.tsx": [
-      "SliceCompletedModal"
-    ],
-    "src/components/monitoring/RtspRelayCanvasPlayer.tsx": [
-      "RtspRelayCanvasPlayer"
-    ],
     "src/components/organisms/panels/ExportPanelStack.tsx": [
       "ExportPanelStack"
     ],
@@ -76,17 +61,11 @@
       "PickingProvider",
       "PointerTracker"
     ],
-    "src/components/picking/PickingRenderer.tsx": [
-      "PickingRenderer"
-    ],
     "src/components/picking/hooks/usePickableModel.ts": [
       "usePickableModel"
     ],
     "src/components/picking/hooks/usePickingSubscription.ts": [
       "usePickingSubscription"
-    ],
-    "src/components/printers/PrinterVariantPickerModal.tsx": [
-      "PrinterVariantPickerModal"
     ],
     "src/components/scene/CameraFocusController.tsx": [
       "CameraFocusController"
@@ -99,12 +78,6 @@
     ],
     "src/components/scene/IslandOverlay.tsx": [
       "IslandOverlay"
-    ],
-    "src/components/scene/MeshRepairReportModal.tsx": [
-      "MeshRepairReportModal"
-    ],
-    "src/components/scene/SceneAutosaveRecoveryModal.tsx": [
-      "SceneAutosaveRecoveryModal"
     ],
     "src/components/scene/SceneCanvas/PlateNameLabel.tsx": [
       "PlateNameLabel"
@@ -126,9 +99,6 @@
     "src/components/scene/SceneCanvas/StlMesh.tsx": [
       "StlMeshComponent"
     ],
-    "src/components/scene/SceneCanvas/useExportThumbnailCapture.ts": [
-      "useExportThumbnailCapture"
-    ],
     "src/components/scene/camera/CameraControlsRecovery.tsx": [
       "CameraControlsRecovery"
     ],
@@ -147,58 +117,15 @@
     "src/components/settings/BackupsSettingsTab.tsx": [
       "BackupsSettingsTab"
     ],
-    "src/components/settings/LocalBackupsSettingsTab.tsx": [
-      "LocalBackupsSettingsTab"
-    ],
-    "src/components/settings/LoggingSettingsTab.tsx": [
-      "LoggingSettingsTab"
-    ],
-    "src/components/settings/MeshSettingsTab.tsx": [
-      "MeshSettingsTab"
-    ],
-    "src/components/settings/PerformanceSettingsTab.tsx": [
-      "PerformanceSettingsTab"
-    ],
-    "src/components/settings/PluginStudioModal.tsx": [
-      "PluginStudioModal",
-      "StepDetails",
-      "StepExport"
-    ],
-    "src/components/settings/PluginsSettingsTab.tsx": [
-      "PluginsSettingsTab"
-    ],
     "src/components/settings/ProfileSettingsModal.tsx": [
-      "AutoTrimmedImage",
       "ProfileSettingsModal"
-    ],
-    "src/components/settings/SceneAutosaveSettingsTab.tsx": [
-      "SceneAutosaveSettingsTab"
-    ],
-    "src/components/settings/SettingsModal.tsx": [
-      "SettingsModal"
-    ],
-    "src/components/settings/SponsorsCarousel.tsx": [
-      "CachedAvatar",
-      "SponsorsCarousel"
-    ],
-    "src/components/settings/UvToolsSettingsTab.tsx": [
-      "UvToolsSettingsTab"
     ],
     "src/components/settings/meshSettings/MeshShaderPreviewCanvas.tsx": [
       "BuiltinPreviewMesh",
       "StlPreviewMesh"
     ],
-    "src/features/export/components/ExportPanel.tsx": [
-      "ExportPanel"
-    ],
     "src/features/organicCut/OrganicCutTenonGizmo.tsx": [
       "OrganicCutTenonGizmo"
-    ],
-    "src/features/organicCut/OrganicCutTool.tsx": [
-      "OrganicCutTool"
-    ],
-    "src/features/printing/components/PrintingPanel.tsx": [
-      "PrintingPanel"
     ],
     "src/features/slicing/components/LutCurveEditor.tsx": [
       "LutCurveEditorModal"
@@ -206,27 +133,11 @@
     "src/features/slicing/components/SliceMetricsDebugModal.tsx": [
       "SliceMetricsDebugModal"
     ],
-    "src/features/slicing/components/SlicingPanel.tsx": [
-      "SlicingPanel"
-    ],
     "src/features/support-blockers/SupportBlockerCursor.tsx": [
       "SupportBlockerCursor"
     ],
     "src/features/support-blockers/SupportBlockerOverlay.tsx": [
       "SupportBlockerOverlay"
-    ],
-    "src/features/updater/GlobalUpdateIndicator.tsx": [
-      "GlobalUpdateIndicator"
-    ],
-    "src/features/updater/UpdateCheckerSection.tsx": [
-      "AvailableState",
-      "UpdateCheckerSection"
-    ],
-    "src/features/updater/useUpdateChecker.ts": [
-      "useUpdateChecker"
-    ],
-    "src/hooks/useUiScale.ts": [
-      "useUiScale"
     ],
     "src/supports/Curves/BezierGizmo/BezierGizmoManager.tsx": [
       "BezierGizmoManager"
@@ -263,9 +174,6 @@
     ],
     "src/supports/Settings/components/PresetSelector.tsx": [
       "PresetSelector"
-    ],
-    "src/supports/SupportPrimitives/ContactDisk/ContactDiskHud.tsx": [
-      "ContactDiskHud"
     ],
     "src/supports/SupportPrimitives/Joint/JointGizmo.tsx": [
       "JointGizmo"

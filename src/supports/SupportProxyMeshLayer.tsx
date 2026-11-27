@@ -32,6 +32,7 @@ import {
     isAnySegmentPointInterior,
     isInteriorContact,
 } from './interiorSupportGeometry';
+import { withCleanup } from '@/utils/compilerControlFlow';
 
 interface SupportProxyMeshLayerProps {
   mode?: 'prepare' | 'analysis' | 'support' | 'export' | 'printing';
@@ -210,6 +211,15 @@ type SharedProxyCacheEntry = {
 };
 
 let sharedProxyCache: SharedProxyCacheEntry | null = null;
+
+/**
+ * Keeps the last proxy build for every layer instance. Written from the build memo
+ * through this function: the cache is a memo shared across instances, not render
+ * state, and the build reads back only what it would recompute from the same inputs.
+ */
+function rememberSharedProxyCache(entry: SharedProxyCacheEntry): void {
+  sharedProxyCache = entry;
+}
 
 function sameCollectionRefs(a: readonly unknown[], b: readonly unknown[]): boolean {
   if (a.length !== b.length) return false;
@@ -563,7 +573,7 @@ export function SupportProxyMeshLayer({
 
   const baseProxyByModel = React.useMemo(() => {
     const perfStart = perfMark();
-    try {
+    return withCleanup(() => {
     const cache = sharedProxyCache;
     const optionsSame = Boolean(cache)
       && cache!.hasSolidBottom === hasSolidBottom
@@ -586,7 +596,7 @@ export function SupportProxyMeshLayer({
     // entity, so twenty passes read the plate twenty times.
     if (!previous || !changedModels || changedModels.size * 2 >= index.modelKeys.length) {
       const byModel = collectProxyPrimitives(supportState, options);
-      sharedProxyCache = {
+      rememberSharedProxyCache({
         collectionRefs: supportCollectionRefs,
         hasSolidBottom,
         raftThickness,
@@ -594,7 +604,7 @@ export function SupportProxyMeshLayer({
         interiorSupportIdSet,
         index,
         baseProxyByModel: byModel,
-      };
+      });
       return byModel;
     }
 
@@ -610,7 +620,7 @@ export function SupportProxyMeshLayer({
       if (built) byModel.set(modelKey, built);
     }
 
-    sharedProxyCache = {
+    rememberSharedProxyCache({
       collectionRefs: supportCollectionRefs,
       hasSolidBottom,
       raftThickness,
@@ -618,12 +628,12 @@ export function SupportProxyMeshLayer({
       interiorSupportIdSet,
       index,
       baseProxyByModel: byModel,
-    };
+    });
 
     return byModel;
-    } finally {
+    }, () => {
       perfMeasure('proxy:collect', perfStart);
-    }
+    });
   }, [
     supportState,
     supportCollectionRefs,
@@ -955,13 +965,13 @@ export function SupportProxyMeshLayer({
   const proxyTileSource = hidesExcludedModels ? worldBatches : filteredBatches;
   const proxyTiles = React.useMemo(() => {
     const perfStart = perfMark();
-    try {
+    return withCleanup(() => {
       return proxyTileSource
         ? buildProxyTiles(proxyTileSource.live, proxyTileSource.scenery)
         : { live: [], scenery: [] };
-    } finally {
+    }, () => {
       perfMeasure('proxy:tiles', perfStart);
-    }
+    });
   }, [proxyTileSource]);
 
   // A support a fraction of a pixel wide must still be grabbable, so the grab

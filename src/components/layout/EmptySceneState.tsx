@@ -12,6 +12,7 @@ import { useSceneFileExtensions, useSceneFileExtensionLabels, useSceneFileInputA
 import { isSideloadedFileName } from '@/features/plugins/sideloadedFileTypeRegistry';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { UnitFormat, Unit } from '@/utils/unitFormatting';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 const BUILD_CHANNEL = (process.env.NEXT_PUBLIC_BUILD_CHANNEL ?? '').toLowerCase();
 const APP_VERSION = (process.env.NEXT_PUBLIC_APP_VERSION ?? '').toLowerCase();
@@ -418,16 +419,19 @@ export function EmptySceneState({
     setReopenError(null);
     setReopeningEntryId(entryId);
 
-    try {
-      const result = await onReopenRecentFile(entryId);
-      if (result === false) {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const result = await onReopenRecentFile(entryId);
+        if (result === false) {
+          setReopenError(_(msg`Could not reopen this file from cache.`));
+        }
+      });
+      if (!attempted.ok) {
         setReopenError(_(msg`Could not reopen this file from cache.`));
       }
-    } catch {
-      setReopenError(_(msg`Could not reopen this file from cache.`));
-    } finally {
+    }, () => {
       setReopeningEntryId(null);
-    }
+    });
   }, [_, onReopenRecentFile]);
 
   const triggerMeshPicker = React.useCallback(() => {

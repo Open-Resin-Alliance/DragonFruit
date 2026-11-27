@@ -40,6 +40,9 @@ import { formatTopbarPrinterAriaLabel, formatTopbarPrinterTitle } from '@/compon
 import { WindowResizeHandles } from '@/components/layout/WindowResizeHandles';
 import { useIsLinux } from '@/hooks/usePlatform';
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadWindow = () => import('@tauri-apps/api/window');
+
 interface TopBarProps {
   meshColor: string;
   onMeshColorChange: (color: string) => void;
@@ -241,7 +244,7 @@ export function TopBar({
       }
 
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const { getCurrentWindow } = await loadWindow();
         const currentWindow = getCurrentWindow();
         const maximized = await currentWindow.isMaximized();
         if (!cancelled) {
@@ -278,7 +281,7 @@ export function TopBar({
 
   const handleDesktopWindowMinimize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().minimize();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -287,7 +290,7 @@ export function TopBar({
 
   const handleDesktopWindowToggleMaximize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       const currentWindow = getCurrentWindow();
       await currentWindow.toggleMaximize();
       const maximized = await currentWindow.isMaximized();
@@ -299,7 +302,7 @@ export function TopBar({
 
   const handleDesktopWindowClose = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().close();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -414,7 +417,7 @@ export function TopBar({
     }
 
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().startDragging();
     } catch {
       // no-op if not available in current runtime/capability

@@ -8,6 +8,9 @@ import { startPerfProbes } from "@/utils/debug/perfProbes";
 import { describeLogValue } from "@/utils/debug/logValue";
 import { logToNativeFile } from "@/utils/nativeLog";
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadPluginLog = () => import('@tauri-apps/plugin-log');
+
 /**
  * Wires the webview into the native Tauri log in both directions:
  *
@@ -52,7 +55,7 @@ export function AppLogger() {
     let detach: (() => void) | undefined;
     let disposed = false;
 
-    import("@tauri-apps/plugin-log")
+    loadPluginLog()
       .then(({ attachLogger, LogLevel, info }) => {
         attachLogger(({ level, message }) => {
           // Our own forwarded lines come back through the webview target; the

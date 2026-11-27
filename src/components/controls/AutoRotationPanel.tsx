@@ -27,6 +27,7 @@ import {
   SUPPORT_BLOCKER_BRUSH_MAX_MM,
 } from '@/supports/autoSupport/supportBlockers';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { withCleanup } from '@/utils/compilerControlFlow';
 
 /** Set while an orient sweep runs. Page-level overlay reads this to show the
  *  "Orienting Model" modal. Module-level (not state) so the panel can flip it
@@ -134,7 +135,7 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
     // Let the modal paint before the synchronous sweep blocks the thread.
     requestAnimationFrame(() => {
       setTimeout(() => {
-        try {
+        return withCleanup(() => {
           const mesh = getModelSourceMesh(activeModelId);
           const position = mesh?.geometry?.attributes?.position;
           if (!mesh || !position) {
@@ -186,10 +187,10 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
             });
           };
           if (!onBeforeOrientApply || onBeforeOrientApply(doApply)) doApply();
-        } finally {
+        }, () => {
           setBusy(false);
           setOrientationBusy(false);
-        }
+        });
       }, 0);
     });
   }, [activeModelId, activeModelName, currentRotation, objective, onApplyRotation, onOrientationReport, onBeforeOrientApply, _]);

@@ -3,6 +3,7 @@ import { Activity, Cpu, Layers3, Timer, X } from 'lucide-react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import type { SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
 import type { NativeMeshStoreStats } from '@/utils/nativeMeshStore';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 type SliceMetricsDebugModalProps = {
   isOpen: boolean;
@@ -88,14 +89,15 @@ export function SliceMetricsDebugModal({
   const handleCopyMetrics = React.useCallback(async () => {
     if (!copyPayload) return;
 
-    try {
+    const attempted = await attemptAsync(async () => {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
 
       await navigator.clipboard.writeText(copyPayload);
       setCopyState('copied');
-    } catch {
+    });
+    if (!attempted.ok) {
       setCopyState('error');
     }
   }, [copyPayload]);
