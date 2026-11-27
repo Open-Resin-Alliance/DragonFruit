@@ -154,11 +154,19 @@ export function draftRemovePrimitive<K extends 'roots' | 'knots'>(
     const collection = writableCollection(draft, key);
     if (collection) {
         delete collection[id];
+        bumpDraftVersion(draft);
         return draft;
     }
     const copy = { ...draft[key] };
     delete (copy as Record<string, unknown>)[id];
-    return { ...draft, [key]: copy };
+    const next = { ...draft, [key]: copy };
+    Object.defineProperty(next, DRAFT_VERSION, {
+        value: draftVersion(draft) + 1,
+        enumerable: false,
+        configurable: true,
+        writable: true,
+    });
+    return next;
 }
 
 /**

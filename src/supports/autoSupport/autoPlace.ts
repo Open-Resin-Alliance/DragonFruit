@@ -4922,7 +4922,7 @@ export function mergeNearbyTrunkRoots(
         }
         let attempt = draft;
         let refused: FanLeafRefusal | null = null;
-        const created: Array<{ entityId: string; kind: SupportTypeId }> = [];
+        const created: Array<{ entityId: string; kind: SupportTypeId; knotId?: string }> = [];
         for (const contact of contacts) {
             // Try primary survivor first (local deduplication), then allow nearby
             // clear trunks in the forest to absorb overflow when survivor is full/steep.
@@ -4977,7 +4977,13 @@ export function mergeNearbyTrunkRoots(
                 refused = result.reason;
                 break;
             }
-            created.push({ entityId: result.entityId, kind: result.kind });
+            const descriptor = getSupportTypeDescriptor(result.kind);
+            const knotField = descriptor.edges.find((edge) => edge.to === 'knots')?.field ?? 'parentKnotId';
+            const entity = (result.draft[descriptor.location.key] as unknown as
+                | Record<string, Record<string, unknown> | undefined>
+                | undefined)?.[result.entityId];
+            const knotId = typeof entity?.[knotField] === 'string' ? (entity[knotField] as string) : undefined;
+            created.push({ entityId: result.entityId, kind: result.kind, knotId });
             attempt = result.draft;
         }
         if (!refused && options.mesh) {
@@ -5007,6 +5013,11 @@ export function mergeNearbyTrunkRoots(
             }
         }
         if (refused) {
+            for (const item of created) {
+                attempt = draftRemoveEntity(attempt, item.kind, item.entityId);
+                if (item.knotId) attempt = draftRemovePrimitive(attempt, 'knots', item.knotId);
+            }
+            draft = attempt;
             refusals[refused] = (refusals[refused] ?? 0) + 1;
             continue;
         }

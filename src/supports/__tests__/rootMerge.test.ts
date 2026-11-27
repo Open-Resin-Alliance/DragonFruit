@@ -6,6 +6,7 @@ import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { mergeNearbyTrunkRoots, MID_SHAFT_MERGE_DISTANCE_MM, ROOT_MERGE_RADIUS_MM } from '../autoSupport/autoPlace';
+import { createOwnedDraft, draftRemovePrimitive, draftVersion } from '../autoSupport/supportDraft';
 import type { SupportState } from '../types';
 
 function cone(id: string, x: number, y: number, z: number) {
@@ -220,4 +221,74 @@ test('fat shafts that almost touch are candidates beyond the centerline floor', 
     const result = mergeNearbyTrunkRoots(s, 'm', OPTIONS);
     assert.equal(result.merged, 1, '2.2 mm centerlines with 1.8 mm shafts are surface-close');
     assert.deepEqual(Object.keys(result.draft.trunks), ['A']);
+});
+
+test('draftRemovePrimitive increments draftVersion on owned and immutable drafts', () => {
+    const owned = createOwnedDraft(snapshot(2));
+    const ownedV0 = draftVersion(owned);
+    const afterKnot = draftRemovePrimitive(owned, 'knots', 'kB');
+    assert.equal(afterKnot, owned, 'owned draft mutates in place');
+    assert.equal(afterKnot.knots['kB'], undefined);
+    assert.equal(draftVersion(afterKnot), ownedV0 + 1, 'owned knot removal increments draftVersion');
+
+    const afterRoot = draftRemovePrimitive(afterKnot, 'roots', 'r-B');
+    assert.equal(afterRoot.roots['r-B'], undefined);
+    assert.equal(draftVersion(afterRoot), ownedV0 + 2, 'owned root removal increments draftVersion');
+
+    const immutable = snapshot(2);
+    const immV0 = draftVersion(immutable);
+    const next1 = draftRemovePrimitive(immutable, 'knots', 'kB');
+    assert.notEqual(next1, immutable, 'immutable draft returns a copy');
+    assert.equal(next1.knots['kB'], undefined);
+    assert.ok(immutable.knots['kB'], 'source immutable draft retains removed knot');
+    assert.equal(draftVersion(immutable), immV0, 'source immutable draft version stays unchanged');
+    assert.equal(draftVersion(next1), immV0 + 1, 'immutable knot removal increments draftVersion');
+
+    const next2 = draftRemovePrimitive(next1, 'roots', 'r-B');
+    assert.equal(next2.roots['r-B'], undefined);
+    assert.equal(draftVersion(next2), immV0 + 2, 'chained immutable removal increments draftVersion');
+});
+
+test('multi-contact partial-merge refusal inside owned draft rolls back all created members and knots', () => {
+    const base = snapshot(2);
+    const s: SupportState = {
+        ...base,
+        knots: {
+            kB1: { id: 'kB1', parentShaftId: 'seg-B', t: 0.3, pos: { x: 2, y: 0, z: 4 }, diameter: 1.1 },
+            kB2: { id: 'kB2', parentShaftId: 'seg-B', t: 0.5, pos: { x: 2, y: 0, z: 5 }, diameter: 1.1 },
+        } as never,
+        leaves: {
+            // Contact 1 (mid Z): close enough to attach as a leaf
+            lBClose: {
+                id: 'lBClose',
+                modelId: 'm',
+                origin: 'standalone',
+                parentKnotId: 'kB1',
+                contactCone: cone('clBClose', 2, 0, 5),
+            } as never,
+            // Contact 2 (lowest Z, evaluated last): out of fan reach -> refuses
+            lBFar: {
+                id: 'lBFar',
+                modelId: 'm',
+                origin: 'standalone',
+                parentKnotId: 'kB2',
+                contactCone: cone('clBFar', 20, 0, 4),
+            } as never,
+        },
+    };
+
+    const owned = createOwnedDraft(s);
+    const result = mergeNearbyTrunkRoots(owned, 'm', OPTIONS);
+
+    assert.equal(result.merged, 0, 'partial merge refusal merges zero trunks');
+    assert.deepEqual(Object.keys(result.draft.trunks).sort(), ['A', 'B'], 'survivor and victim trunks remain intact');
+    assert.ok(result.draft.roots['r-A'] && result.draft.roots['r-B'], 'both roots remain intact');
+    assert.deepEqual(Object.keys(result.draft.leaves).sort(), ['lBClose', 'lBFar'], 'zero rm leaves remain');
+    assert.deepEqual(Object.keys(result.draft.branches), [], 'zero rm branches remain');
+    assert.deepEqual(Object.keys(result.draft.knots).sort(), ['kB1', 'kB2'], 'zero rm knots remain');
+    assert.ok(
+        !Object.values(result.draft.knots).some((knot) => knot.id === 'rm' || knot.id.startsWith('rm-') || knot.parentShaftId === 'seg-A'),
+        'zero rm-* or survivor-hosted knots remain',
+    );
+    assert.ok((result.refusals.noHost ?? 0) >= 1, `refusal tallied (${JSON.stringify(result.refusals)})`);
 });
