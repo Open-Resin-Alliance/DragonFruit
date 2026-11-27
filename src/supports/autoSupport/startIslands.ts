@@ -1,5 +1,9 @@
+import type * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-import { footprintBounds } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { footprintBounds, footprintX, footprintY } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { CONTACT_WIDTH_PROBE_MM } from './constants';
+import { localFreeWidthMm } from './contactTipCap';
 import { computeRegionCoverage } from './coverage';
 
 /**
@@ -119,6 +123,103 @@ export function countIslandContacts(
     return contacts;
 }
 
+export interface StartContactWidthPolicy {
+    minContacts: number;
+    spreadOffsetMm: number;
+    majorAxis: { x: number; y: number } | null;
+}
+
+/** Principal XY axis of a start footprint via 2D covariance, normalized with deterministic sign. */
+export function computeFootprintMajorAxis(island: DetectedIsland): { x: number; y: number } {
+    const voxels = island.contactVoxels;
+    if (!voxels || voxels.count < 2) return { x: 1, y: 0 };
+
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < voxels.count; i++) {
+        sumX += footprintX(voxels, i);
+        sumY += footprintY(voxels, i);
+    }
+    const cx = sumX / voxels.count;
+    const cy = sumY / voxels.count;
+
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (let i = 0; i < voxels.count; i++) {
+        const dx = footprintX(voxels, i) - cx;
+        const dy = footprintY(voxels, i) - cy;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+    }
+    if (sxx + syy < 1e-12) return { x: 1, y: 0 };
+
+    const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let ax = Math.cos(theta);
+    let ay = Math.sin(theta);
+    if (Math.abs(ax) < 1e-12) ax = 0;
+    if (Math.abs(ay) < 1e-12) ay = 0;
+    if (ax < 0 || (ax === 0 && ay < 0)) {
+        ax = -ax;
+        ay = -ay;
+    }
+    return { x: ax, y: ay };
+}
+
+/**
+ * Width-aware contact policy for small starts (`minContacts === 2`).
+ * Ribs narrower than `2.4 * tipDiameterMm` cannot host two distinct tips without
+ * overlapping, so they fall back to one centered tip; wider small starts spread
+ * two tips along their PCA major axis at `±0.65 * tipDiameterMm`.
+ */
+export function resolveStartContactWidthPolicy(
+    island: DetectedIsland,
+    tipDiameterMm: number,
+    mesh?: THREE.Mesh,
+): StartContactWidthPolicy {
+    const areaMm2 = startFootprintAreaMm2(island);
+    const recipe = startRecipeForArea(areaMm2);
+    if (recipe.minContacts !== 2) {
+        return { minContacts: recipe.minContacts, spreadOffsetMm: 0, majorAxis: null };
+    }
+
+    const geometry = mesh?.geometry as (THREE.BufferGeometry & { boundsTree?: unknown }) | undefined;
+    const bounds = island.contactVoxels ? footprintBounds(island.contactVoxels) : null;
+    const minorSpanMm = bounds
+        ? Math.min(bounds.maxX - bounds.minX, bounds.maxY - bounds.minY)
+        : 0;
+
+    let freeWidthMm = 0;
+    if (mesh && geometry?.boundsTree) {
+        const sdf = getOrCreateSDFCache(mesh);
+        sdf.refreshMatrix();
+        freeWidthMm = localFreeWidthMm(
+            sdf,
+            island.contact.x,
+            island.contact.y,
+            island.baseZ,
+            island.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+        );
+        // `localFreeWidthMm` caps at `2 * CONTACT_WIDTH_PROBE_MM`; when saturated on
+        // a wide feature, let a larger voxel minor span confirm full width.
+        if (freeWidthMm >= 2 * CONTACT_WIDTH_PROBE_MM - 1e-4 && minorSpanMm > freeWidthMm) {
+            freeWidthMm = minorSpanMm;
+        }
+    } else {
+        freeWidthMm = minorSpanMm;
+    }
+
+    if (freeWidthMm > 0 && freeWidthMm < 2.4 * tipDiameterMm) {
+        return { minContacts: 1, spreadOffsetMm: 0, majorAxis: null };
+    }
+    return {
+        minContacts: 2,
+        spreadOffsetMm: 0.65 * tipDiameterMm,
+        majorAxis: computeFootprintMajorAxis(island),
+    };
+}
+
 export interface StartSupportStatus {
     areaMm2: number;
     contacts: number;
@@ -133,9 +234,13 @@ export function assessStartSupport(
     island: DetectedIsland,
     tips: ReadonlyArray<{ x: number; y: number; z: number }>,
     mesh?: unknown,
+    options?: { tipDiameterMm?: number },
 ): StartSupportStatus {
     const areaMm2 = startFootprintAreaMm2(island);
     const recipe = startRecipeForArea(areaMm2);
+    const minContacts = options?.tipDiameterMm !== undefined
+        ? resolveStartContactWidthPolicy(island, options.tipDiameterMm, mesh as THREE.Mesh | undefined).minContacts
+        : recipe.minContacts;
     const sameLayer = sameLayerStartTips(tips, island.baseZ);
     const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm);
     const voxels = island.contactVoxels;
@@ -147,7 +252,7 @@ export function assessStartSupport(
         contacts,
         coverage,
         uncoveredAreaMm2: areaMm2 * Math.max(0, 1 - coverage),
-        minContacts: recipe.minContacts,
-        pancakeRisk: contacts < recipe.minContacts || coverage < recipe.coverageTarget,
+        minContacts,
+        pancakeRisk: contacts < minContacts || coverage < recipe.coverageTarget,
     };
 }

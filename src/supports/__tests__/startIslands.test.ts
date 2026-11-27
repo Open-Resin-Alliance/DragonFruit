@@ -6,6 +6,7 @@ import {
     assessStartSupport,
     isStartIsland,
     markStartIslands,
+    resolveStartContactWidthPolicy,
     sameLayerStartTips,
     startRecipeForArea,
     START_SUPPORT_CONSTANTS,
@@ -337,6 +338,107 @@ test('the generic passes alone leave a pancake; the closure removes it', () => {
         assert.equal(after, 0, 'the start closure leaves none');
     } finally {
         setModelMesh('m', null);
+        resetStore();
+        resetKickstandsInState();
+        setSettings(prev);
+    }
+});
+
+test('S2: resolveStartContactWidthPolicy enforces 1 centered contact for narrow < 2.4*D_tip starts and 2 spread contacts for wide starts', () => {
+    initializeBVH();
+    const tipDia = 0.28; // 2.4 * 0.28 = 0.672 mm
+
+    // Narrow 0.45 mm x 1.4 mm rib (area = 0.63 mm² -> recipe minContacts = 2, width < 2.4 * D_tip)
+    const narrowBox = new THREE.BoxGeometry(1.4, 0.45, 1.0).translate(0, 0, 10.5);
+    accelerateGeometry(narrowBox);
+    const narrowMesh = new THREE.Mesh(narrowBox);
+    narrowMesh.updateMatrixWorld(true);
+    const narrowIsland = detachedIsland('start-narrow-rib', 0, 0, 1.4, 0.45, 10);
+    narrowIsland.areaMm2 = 0.63;
+
+    const narrowMeshPolicy = resolveStartContactWidthPolicy(narrowIsland, tipDia, narrowMesh);
+    assert.equal(narrowMeshPolicy.minContacts, 1, 'narrow BVH rib falls back to 1 contact');
+    assert.equal(narrowMeshPolicy.spreadOffsetMm, 0);
+    assert.equal(narrowMeshPolicy.majorAxis, null);
+
+    const narrowFallbackPolicy = resolveStartContactWidthPolicy(narrowIsland, tipDia);
+    assert.equal(narrowFallbackPolicy.minContacts, 1, 'meshless contactVoxels minor span < 2.4*D_tip falls back to 1 contact');
+    assert.equal(narrowFallbackPolicy.spreadOffsetMm, 0);
+    assert.equal(narrowFallbackPolicy.majorAxis, null);
+
+    const narrowStatus = assessStartSupport(narrowIsland, [{ x: 0, y: 0, z: 10 }], narrowMesh, { tipDiameterMm: tipDia });
+    assert.equal(narrowStatus.minContacts, 1);
+    assert.equal(narrowStatus.contacts, 1);
+    assert.equal(narrowStatus.pancakeRisk, false, 'narrow start clears pancakeRisk with 1 centered tip');
+
+    // Wide 1.2 mm x 1.4 mm bar (area = 1.68 mm², width >= 2.4 * D_tip) rotated 90 deg (major axis along Y)
+    const wideBox = new THREE.BoxGeometry(1.2, 1.4, 1.0).translate(0, 0, 10.5);
+    accelerateGeometry(wideBox);
+    const wideMesh = new THREE.Mesh(wideBox);
+    wideMesh.updateMatrixWorld(true);
+    const wideIsland = detachedIsland('start-wide-bar', 0, 0, 1.2, 1.4, 10);
+    wideIsland.areaMm2 = 1.68;
+
+    const widePolicy = resolveStartContactWidthPolicy(wideIsland, tipDia, wideMesh);
+    assert.equal(widePolicy.minContacts, 2);
+    assert.ok(Math.abs(widePolicy.spreadOffsetMm - 0.65 * tipDia) < 1e-6);
+    assert.ok(widePolicy.majorAxis, 'wide policy returns PCA major axis');
+    assert.ok(Math.abs(widePolicy.majorAxis!.y) > 0.99, `majorAxis tracks Y span (${JSON.stringify(widePolicy.majorAxis)})`);
+
+    const wide1TipStatus = assessStartSupport(wideIsland, [{ x: 0, y: 0, z: 10 }], wideMesh, { tipDiameterMm: tipDia });
+    assert.equal(wide1TipStatus.minContacts, 2);
+    assert.equal(wide1TipStatus.pancakeRisk, true, 'wide start still requires 2 contacts');
+});
+
+test('S2 integration: computeAutoSupportPlan clears narrow (<2.4*D_tip) start with 1 tip and wide start with 2 non-overlapping spread tips', () => {
+    initializeBVH();
+    const prev = getSettings();
+    try {
+        const settings = createDefaultSettings();
+        settings.grid.enabled = false;
+        setSettings(settings);
+        resetStore();
+
+        const narrowBox = new THREE.BoxGeometry(1.4, 0.45, 1.0).translate(-12, 0, 10.5);
+        const wideBox = new THREE.BoxGeometry(1.2, 1.4, 1.0).translate(12, 0, 10.5);
+        const geometry = mergeGeometries([narrowBox, wideBox])!;
+        accelerateGeometry(geometry);
+        const mesh = new THREE.Mesh(geometry);
+        mesh.updateMatrixWorld(true);
+        setModelMesh('m-s2', mesh);
+
+        const narrowIsland = detachedIsland('start-narrow', -12, 0, 1.4, 0.45, 10);
+        narrowIsland.areaMm2 = 0.63;
+        const wideIsland = detachedIsland('start-wide', 12, 0, 1.2, 1.4, 10);
+        wideIsland.areaMm2 = 1.68;
+
+        const plan = computeAutoSupportPlan(
+            [narrowIsland, wideIsland],
+            'm-s2',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan, 'plan computed');
+        const tips = collectSupportTips(plan.support, 'm-s2');
+        const narrowTips = tips.filter((t) => Math.abs(t.x - -12) < 3);
+        const wideTips = tips.filter((t) => Math.abs(t.x - 12) < 3);
+        assert.equal(narrowTips.length, 1, 'narrow start places 1 centered tip');
+        assert.ok(wideTips.length >= 2, `wide start places >= 2 spread tips (got ${wideTips.length})`);
+        if (wideTips.length >= 2) {
+            const sep = Math.hypot(wideTips[0].x - wideTips[1].x, wideTips[0].y - wideTips[1].y);
+            assert.ok(sep >= 0.31, `wide spread tips do not collide (sep=${sep.toFixed(3)}mm)`);
+        }
+
+        const startRows = plan.result.analytics?.forestReport?.starts?.rows ?? [];
+        const narrowRow = startRows.find((r) => r.id === 'start-narrow');
+        const wideRow = startRows.find((r) => r.id === 'start-wide');
+        assert.equal(narrowRow?.minContacts, 1);
+        assert.equal(narrowRow?.pancakeRisk, false);
+        assert.equal(wideRow?.minContacts, 2);
+        assert.equal(wideRow?.pancakeRisk, false);
+    } finally {
+        setModelMesh('m-s2', null);
         resetStore();
         resetKickstandsInState();
         setSettings(prev);

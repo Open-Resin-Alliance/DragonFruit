@@ -102,6 +102,10 @@ interface ModelMetrics {
     aboveContact: number;
     worstAboveContactMm: number;
     aboveContactDetails: AboveContactDetail[];
+    /** Coplanar non-brace tip pairs with >= 70% disk area overlap. */
+    overlapPairs?: number;
+    /** Coplanar non-brace tip pairs within 1.10*(r1+r2) (or 0.24mm) tangent distance. */
+    overlapAnyPairs?: number;
     coveragePct: number;
     islandsCovered: number;
     islandsUncovered: number;
@@ -422,6 +426,77 @@ function measurePrimitives(primitives: InstancedPrimitives): {
     return { volumeMm3, lengthMm, curvedSegments };
 }
 
+function normalizeNormalOrDown(v: Vec3 | undefined): Vec3 {
+    if (!v) return { x: 0, y: 0, z: -1 };
+    const len = Math.hypot(v.x, v.y, v.z);
+    if (len < 1e-9) return { x: 0, y: 0, z: -1 };
+    return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function circleOverlapArea(d: number, r1: number, r2: number): number {
+    const rMin = Math.min(r1, r2);
+    const rMax = Math.max(r1, r2);
+    if (rMin <= 0 || d >= r1 + r2) return 0;
+    if (d <= rMax - rMin) return Math.PI * rMin * rMin;
+    const d1 = (d * d - r2 * r2 + r1 * r1) / (2 * d);
+    const d2 = d - d1;
+    const c1 = Math.max(-1, Math.min(1, d1 / r1));
+    const c2 = Math.max(-1, Math.min(1, d2 / r2));
+    const term = Math.max(0, (-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2));
+    return r1 * r1 * Math.acos(c1) + r2 * r2 * Math.acos(c2) - 0.5 * Math.sqrt(term);
+}
+
+function measureTipOverlaps(
+    cones: readonly InstancedContactCone[],
+    state: SupportState,
+): { overlapPairs: number; overlapAnyPairs: number } {
+    const braces = state.braces ?? {};
+    const filtered: Array<{ pos: Vec3; normal: Vec3; radiusMm: number }> = [];
+    for (const cone of cones) {
+        if (cone.supportId && cone.supportId in braces) continue;
+        const dia = cone.profile?.contactDiameterMm ?? 0;
+        filtered.push({
+            pos: cone.pos,
+            normal: normalizeNormalOrDown(cone.surfaceNormal ?? cone.normal),
+            radiusMm: Math.max(0, Number.isFinite(dia) ? dia * 0.5 : 0),
+        });
+    }
+
+    let overlapPairs = 0;
+    let overlapAnyPairs = 0;
+    for (let i = 0; i < filtered.length; i++) {
+        const a = filtered[i];
+        for (let j = i + 1; j < filtered.length; j++) {
+            const b = filtered[j];
+            const dot = a.normal.x * b.normal.x + a.normal.y * b.normal.y + a.normal.z * b.normal.z;
+            if (dot < 0.35) continue;
+
+            const nAvg = normalizeNormalOrDown({
+                x: a.normal.x + b.normal.x,
+                y: a.normal.y + b.normal.y,
+                z: a.normal.z + b.normal.z,
+            });
+            const vx = b.pos.x - a.pos.x;
+            const vy = b.pos.y - a.pos.y;
+            const vz = b.pos.z - a.pos.z;
+            const dSq = vx * vx + vy * vy + vz * vz;
+            const dPerp = vx * nAvg.x + vy * nAvg.y + vz * nAvg.z;
+            if (Math.abs(dPerp) > Math.max(0.22, 0.75 * (a.radiusMm + b.radiusMm))) continue;
+
+            const dTan = Math.sqrt(Math.max(0, dSq - dPerp * dPerp));
+            if (dTan < Math.max(0.24, 1.10 * (a.radiusMm + b.radiusMm))) {
+                overlapAnyPairs++;
+            }
+            const rMin = Math.min(a.radiusMm, b.radiusMm);
+            if (rMin > 0 && dTan < a.radiusMm + b.radiusMm) {
+                const ratio = circleOverlapArea(dTan, a.radiusMm, b.radiusMm) / (Math.PI * rMin * rMin);
+                if (ratio >= 0.70) overlapPairs++;
+            }
+        }
+    }
+    return { overlapPairs, overlapAnyPairs };
+}
+
 /**
  * Contacts whose own cone rises over the tip they touch.
  *
@@ -643,6 +718,7 @@ function metricsFrom(
     const { primitives, entitiesByType, entities } = collectPrimitives(plan.support);
     const analysis = measurePrimitives(primitives);
     const aboveContact = measureAboveContact(plan.support);
+    const tipOverlaps = measureTipOverlaps(primitives.cones, plan.support);
     const report = plan.analytics.forestReport;
     const diagnostics = report?.diagnostics;
     const sumCounts = (counts: Partial<Record<string, number>> | undefined): number =>
@@ -668,6 +744,8 @@ function metricsFrom(
         aboveContact: aboveContact.count,
         worstAboveContactMm: aboveContact.worstMm,
         aboveContactDetails: aboveContact.details,
+        overlapPairs: tipOverlaps.overlapPairs,
+        overlapAnyPairs: tipOverlaps.overlapAnyPairs,
         coveragePct: plan.analytics.areaCoverage * 100,
         islandsCovered: plan.analytics.islandsCovered,
         islandsUncovered: plan.analytics.islandsUncovered,
@@ -777,7 +855,7 @@ function compareWithBaseline(metrics: ModelMetrics, baseline: ModelMetrics | und
 }
 
 function formatTable(rows: ModelMetrics[]): string {
-    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
+    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'ov70', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
     const sum = (pick: (row: ModelMetrics) => number): number => rows.reduce((total, row) => total + pick(row), 0);
     const body = rows.map((row) => [
         row.name,
@@ -785,6 +863,7 @@ function formatTable(rows: ModelMetrics[]): string {
         String(row.candidates),
         String(row.entities),
         String(row.contacts),
+        String(row.overlapPairs ?? 0),
         row.memberVolumeMm3.toFixed(1),
         row.memberLengthMm.toFixed(0),
         row.coveragePct.toFixed(1),
@@ -798,6 +877,7 @@ function formatTable(rows: ModelMetrics[]): string {
     const totals = [
         'TOTAL', String(sum((row) => row.islands)), String(sum((row) => row.candidates)),
         String(sum((row) => row.entities)), String(sum((row) => row.contacts)),
+        String(sum((row) => row.overlapPairs ?? 0)),
         sum((row) => row.memberVolumeMm3).toFixed(1), sum((row) => row.memberLengthMm).toFixed(0), '',
         String(sum((row) => row.orphans)), String(sum((row) => row.aboveContact)),
         String(sum((row) => row.gridFallbacks)),
