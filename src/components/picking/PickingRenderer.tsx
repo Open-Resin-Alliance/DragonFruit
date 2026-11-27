@@ -14,6 +14,7 @@ import { PICK_ID, RENDER_TARGET, TIMING } from './constants';
 import { majorityVote, encodePickId } from './pickingUtils';
 import { reportPickingRenderSample } from './pickingDiagnostics';
 import { getClipBounds } from '@/components/scene/SceneCanvas/clipBoundsStore';
+import { clonePickSubtree, shouldExcludeFromPickClone } from './pickClone';
 import type { PickableRegistration, PickingConfig } from './types';
 
 /**
@@ -36,10 +37,6 @@ interface PickingRendererProps {
   onPick: (pickId: number, screenX: number, screenY: number) => void;
   /** Current mouse position in normalized device coordinates (-1 to 1) */
   mouseNDC: React.MutableRefObject<{ x: number; y: number } | null>;
-}
-
-function shouldExcludeFromPickClone(object: THREE.Object3D): boolean {
-  return object.userData?.excludeFromPickingClone === true;
 }
 
 function createPickScene(): THREE.Scene {
@@ -82,6 +79,8 @@ export function PickingRenderer({
 
   // Cached pick objects keyed by pick ID (avoids per-pick cloning)
   const pickObjectCacheRef = useRef<Map<number, { sourceObject: THREE.Object3D; pickObject: THREE.Object3D }>>(new Map());
+  /** Sources whose clone threw: skipped, not retried every frame. */
+  const failedPickSourcesRef = useRef<WeakSet<THREE.Object3D>>(new WeakSet());
   
   // Picking camera (will be synced with main camera)
   const pickCameraRef = useRef<THREE.PerspectiveCamera | THREE.OrthographicCamera | null>(null);
@@ -197,8 +196,8 @@ export function PickingRenderer({
     const isGizmo = registration.category === 'gizmo';
     const pickMaterial = getPickingMaterial(pickId, isGizmo);
 
-    const pickObject = sourceObject.clone(true);
-    pickObject.traverse((child) => {
+    // Not `clone(true)`: that deep-copies every node's `userData` through JSON.
+    const pickObject = clonePickSubtree(sourceObject, (source, child) => {
       child.matrixAutoUpdate = false;
       // Prevent Three.js from recomputing matrixWorld during gl.render(pickScene).
       // Pick clones live directly under the pick scene root (identity transform), so
@@ -221,7 +220,7 @@ export function PickingRenderer({
       if (isGizmo) {
         child.renderOrder = 9999;
       }
-      if (shouldExcludeFromPickClone(child)) {
+      if (shouldExcludeFromPickClone(source)) {
         child.visible = false;
         return;
       }
@@ -289,7 +288,17 @@ export function PickingRenderer({
 
       disposePickObject(pickId);
 
-      const pickObject = clonePickObject(registration);
+      // A source that failed to clone stays out of the pick scene until it is
+      // replaced; retrying it every frame only repeats the failure.
+      if (failedPickSourcesRef.current.has(registration.object)) continue;
+      let pickObject: THREE.Object3D | null;
+      try {
+        pickObject = clonePickObject(registration);
+      } catch (error) {
+        failedPickSourcesRef.current.add(registration.object);
+        console.warn(`[picking] could not clone ${registration.category} '${registration.objectId}' for the pick scene; it will not be pickable.`, error);
+        continue;
+      }
       if (!pickObject) continue;
 
       pickObjectCacheRef.current.set(pickId, {
