@@ -306,3 +306,107 @@ test('CVT repositioning pulls movable points toward the traction centroid and le
         assert.equal(p.z, 10);
     }
 });
+
+test('Item 6: tall sloped overhang includes upper fill-slope candidate via footprint Z bounds without duplicate traction adds', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const baseZ = 10;
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 8.0 + 1e-9; x += 0.25) {
+        for (let y = -1.0; y <= 1.0 + 1e-9; y += 0.25) {
+            pts.push({ x, y, z: baseZ + x });
+        }
+    }
+    const nInv = Math.SQRT1_2;
+    const region: DetectedIsland = {
+        id: 'slope',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, baseZ),
+        baseZ,
+        // Intentionally omit region.maxZ so Pass A must derive Z bounds from contactVoxels.
+        areaMm2: 8.0 * 2.0,
+        overhangAngleDeg: 45,
+        surfaceNormal: { x: nInv, y: 0, z: -nInv },
+        contactVoxels: footprintFromPoints(pts),
+    };
+
+    const initial: CandidatePoint[] = [
+        makeCandidate('fill-slope-low', 1.5, 0, baseZ + 1.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+        makeCandidate('fill-slope-mid', 4.5, 0, baseZ + 4.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+        makeCandidate('fill-slope-high', 7.5, 0, baseZ + 7.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+    ];
+
+    const out = optimizeContactsByTraction(initial, [region], settings, undefined, 'm');
+    const added = out.candidates.filter((c) => c.id.startsWith('traction-'));
+    assert.equal(out.stats.added, 0, `upper fill-slope enters seeds via fpMaxZ so Pass A emits zero adds (got ${out.stats.added})`);
+    assert.equal(added.length, 0, 'zero duplicate traction-* candidates emitted at upper tip');
+    assert.ok(out.candidates.some((c) => c.id === 'fill-slope-high'), 'upper fill-slope candidate survives');
+});
+
+test('Item 6: Pass A tangent/3D spacing rejects close same-side survivors outside bbox while allowing opposing normals and Z shelves', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const region = makeRectOverhang('shelf', 2.0, 1.0, 10, 0);
+    // Shift footprint to x in [0, 4], y in [-1, 1] so (4, -1, 10) is deterministically furthest from (0.25, 0, 10).
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 4.0 + 1e-9; x += 0.25) {
+        for (let y = -1.0; y <= 1.0 + 1e-9; y += 0.25) {
+            pts.push({ x, y, z: 10 });
+        }
+    }
+    region.contactVoxels = footprintFromPoints(pts);
+    region.contact = new THREE.Vector3(2, 0, 10);
+    region.areaMm2 = 8.0;
+
+    const anchor = (): CandidatePoint => makeCandidate('fill-shelf-0', 0.25, 0, 10);
+
+    // 1. Surviving non-pruned candidate outside XY bbox (x=5.1 > maxX+1.0=5.0), within 1.2 mm of (4,-1,10), dot = 0.6 >= 0.35 -> rejected.
+    const sameSideOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-same', 5.1, -1.0, 10, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0.8, z: -0.6 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.equal(
+        sameSideOut.stats.added,
+        0,
+        `Pass A rejects add within MIN_TRACTION_CONTACT_SPACING_MM of same-side external survivor (added ${sameSideOut.stats.added})`,
+    );
+
+    // 2. Opposing normal (dot = 0.2 < 0.35) at the exact same spot -> allowed.
+    const opposingOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-opposing', 5.1, -1.0, 10, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0.9798, z: -0.2 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.ok(opposingOut.stats.added >= 1, `opposing normal (dot < 0.35) allows Pass A add (added ${opposingOut.stats.added})`);
+
+    // 3. Vertically separated Z shelf directly above furthest tip (|dPerp| = 1.7 > 0.9 mm, dTan = 0) -> allowed.
+    const zShelfOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-shelf', 4.0, -1.0, 11.7, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0, z: -1 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.ok(zShelfOut.stats.added >= 1, `vertically separated Z shelf (|dPerp| > threshold) allows Pass A add (added ${zShelfOut.stats.added})`);
+});

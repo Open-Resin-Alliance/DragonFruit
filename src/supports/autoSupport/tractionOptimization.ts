@@ -1084,19 +1084,25 @@ export function optimizeContactsByTraction(
         const fp = region.contactVoxels;
         if (!fp || fp.count < 4) continue;
 
-        // Compute region XY bbox once for fast candidate association.
+        // Compute region XY/Z bounds once for fast candidate association.
         let minX = Infinity, maxX = -Infinity;
         let minY = Infinity, maxY = -Infinity;
+        let fpMinZ = Infinity, fpMaxZ = -Infinity;
         for (let i = 0; i < fp.count; i++) {
             const vx = footprintX(fp, i);
             const vy = footprintY(fp, i);
+            const vz = footprintZ(fp, i) ?? region.baseZ;
             if (vx < minX) minX = vx;
             if (vx > maxX) maxX = vx;
             if (vy < minY) minY = vy;
             if (vy > maxY) maxY = vy;
+            if (Number.isFinite(vz)) {
+                if (vz < fpMinZ) fpMinZ = vz;
+                if (vz > fpMaxZ) fpMaxZ = vz;
+            }
         }
-        const regionMinZ = region.baseZ - 1.5;
-        const regionMaxZ = (region.maxZ ?? region.baseZ) + 1.5;
+        const regionMinZ = Math.min(region.baseZ, Number.isFinite(fpMinZ) ? fpMinZ : region.baseZ) - 1.5;
+        const regionMaxZ = Math.max(region.maxZ ?? region.baseZ, Number.isFinite(fpMaxZ) ? fpMaxZ : region.baseZ) + 1.5;
 
         const seeds: VoronoiSeed[] = [];
         for (const c of candidates) {
@@ -1254,14 +1260,44 @@ export function optimizeContactsByTraction(
             if (worstIdx < 0) break;
 
             const target = cellStats[worstIdx];
-            // Respect UV-bleed spacing floor against all active seeds.
+            // Respect UV-bleed tangent/3D spacing floor against same-region seeds and
+            // surviving same-side candidates/adds outside the region's XY/Z bounds.
+            const unitNormal = (v?: { x: number; y: number; z: number }) => {
+                if (!v) return { x: 0, y: 0, z: -1 };
+                const len = Math.hypot(v.x, v.y, v.z);
+                return len > 1e-6 ? { x: v.x / len, y: v.y / len, z: v.z / len } : { x: 0, y: 0, z: -1 };
+            };
+            const nReg = unitNormal(region.surfaceNormal);
+            const perpThresholdMm = Math.max(0.35, MIN_TRACTION_CONTACT_SPACING_MM * 0.75);
+            const isCloseOnSurface = (p: { x: number; y: number; z: number }, guard3D: boolean): boolean => {
+                const dx = target.furthestX - p.x;
+                const dy = target.furthestY - p.y;
+                const dz = target.furthestZ - p.z;
+                const dPerp = dx * nReg.x + dy * nReg.y + dz * nReg.z;
+                const d3Sq = dx * dx + dy * dy + dz * dz;
+                const dTanSq = Math.max(0, d3Sq - dPerp * dPerp);
+                return (Math.abs(dPerp) <= perpThresholdMm && dTanSq < minAddSpacingSq)
+                    || (guard3D && d3Sq < minAddSpacingSq);
+            };
             let tooClose = false;
             for (const s of seeds) {
-                const dx = target.furthestX - s.candidate.tipPos.x;
-                const dy = target.furthestY - s.candidate.tipPos.y;
-                if (dx * dx + dy * dy < minAddSpacingSq) {
+                if (isCloseOnSurface(s.candidate.tipPos, true)) {
                     tooClose = true;
                     break;
+                }
+            }
+            if (!tooClose) {
+                for (const pool of [candidates, addedCandidates]) {
+                    for (const c of pool) {
+                        if (prunedSet.has(c)) continue;
+                        const nc = unitNormal(c.tipNormal);
+                        if (nReg.x * nc.x + nReg.y * nc.y + nReg.z * nc.z < 0.35) continue;
+                        if (isCloseOnSurface(c.tipPos, false)) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (tooClose) break;
                 }
             }
             if (tooClose) break;

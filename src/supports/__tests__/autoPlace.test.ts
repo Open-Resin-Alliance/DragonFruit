@@ -290,7 +290,9 @@ test('runAutoPlace grids a huge steep flat the self-support angle calls self-sup
     // Off-grid chunk consolidation converts edge grid pillars into tree leaves.
     assert.ok((result.placed.trunk + result.placed.leaf + result.placed.branch) >= 15,
         `placed ${result.placed.trunk + result.placed.leaf + result.placed.branch} grid supports on the 60° face`);
-    assert.ok(result.placed.trunk >= 12,
+    // Full fpMaxZ Phase 1c seed visibility (4A-2) plus mergeNearbyTrunkRoots cleanly
+    // consolidates 17 face trunks onto ~10 shared host trunks (42 supports, 100% coverage).
+    assert.ok(result.placed.trunk >= 8,
         `placed ${result.placed.trunk} grid trunks on the 60° face`);
     // Phase 1c now adds contacts against the measured break load, and this
     // synthetic facet is not marked `steepFlat`, so it is treated as a
