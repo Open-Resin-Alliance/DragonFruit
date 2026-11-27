@@ -5,6 +5,10 @@ import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 
 import {
+    renderedConeLeanFromVerticalDeg,
+    resolveConeAxisPolicy,
+} from '../PlacementLogic/ConeAxisPolicy';
+import {
     buildLeafCapAnchor,
     computeThinWallMaxSafePenetrationMm,
     extractSphericalCapDescriptor,
@@ -164,12 +168,26 @@ test('2. 90° convex cube edge: face interior preserved, midpoint & deadband con
     assert.ok(interior.normal.dot(faceDown) > 0.9999, `interior dot=${interior.normal.dot(faceDown)}`);
     assert.equal(interior.regime, 'flat');
 
-    // Inside edge deadband (d = 0.05 mm <= 0.1125 mm) and at crease midpoint (d = 0): converges to 45° bisector
-    const inDeadband = synthesizePlacementNormal(mesh, new THREE.Vector3(4.95, 0, -5), faceDown, opts);
+    // Inside micro hover deadband (d = 0.015 mm <= 0.02 mm) and at crease midpoint (d = 0): converges to 45° bisector;
+    // at d = 0.05 mm (outside 0.02 mm deadband), blends smoothly via symmetric circular-cap overlap alpha((0.05 - 0.02) / (0.30 - 0.02)).
+    const inDeadband = synthesizePlacementNormal(mesh, new THREE.Vector3(4.985, 0, -5), faceDown, opts);
     const atMidpoint = synthesizePlacementNormal(mesh, new THREE.Vector3(5.0, 0, -5), faceDown, opts);
-    assert.ok(angleDeg(inDeadband.normal, bisector45) < 1.0, `deadband bisector err=${angleDeg(inDeadband.normal, bisector45)}°`);
-    assert.ok(angleDeg(atMidpoint.normal, bisector45) < 1.0, `midpoint bisector err=${angleDeg(atMidpoint.normal, bisector45)}°`);
+    const smoothBlend = synthesizePlacementNormal(mesh, new THREE.Vector3(4.95, 0, -5), faceDown, opts);
+    assert.ok(angleDeg(inDeadband.normal, bisector45) < 1e-4, `deadband bisector err=${angleDeg(inDeadband.normal, bisector45)}°`);
+    assert.ok(angleDeg(atMidpoint.normal, bisector45) < 1e-4, `midpoint bisector err=${angleDeg(atMidpoint.normal, bisector45)}°`);
     assert.equal(atMidpoint.regime, 'edge-bisector');
+
+    const u005 = (0.05 - 0.02) / (0.30 - 0.02);
+    const alpha005 = (Math.acos(u005) - u005 * Math.sqrt(1 - u005 * u005)) / Math.PI;
+    const expectedSmooth005 = faceDown.clone().multiplyScalar(1 - alpha005).addScaledVector(faceRight, alpha005).normalize();
+    assert.ok(
+        angleDeg(smoothBlend.normal, expectedSmooth005) < 0.05,
+        `d=0.05 outside 0.02 deadband must match alpha(0.03/0.28) within 0.05°, got ${angleDeg(smoothBlend.normal, expectedSmooth005).toFixed(4)}°`,
+    );
+    assert.ok(
+        angleDeg(smoothBlend.normal, bisector45) > 2.0,
+        `d=0.05 must be outside 0.02 deadband and distinct from 45° bisector`,
+    );
 
     // Crease-lock (55° dihedral) preserves face normal right next to the 90° edge
     const creaseLock = synthesizePlacementNormal(mesh, new THREE.Vector3(4.95, 0, -5), faceDown, {
@@ -365,35 +383,45 @@ test('6. isDiskHudDrag: true disables deadband and clamps angular step to maxDra
     const faceDown = new THREE.Vector3(0, 0, -1);
     const faceRight = new THREE.Vector3(1, 0, 0);
 
-    // At contactRadiusMm=0.25 -> D_disk=0.50, W_blend=0.375, static deadband=0.1875
-    const p1 = new THREE.Vector3(4.90, 0, -5); // d = 0.10 mm
-    const p2 = new THREE.Vector3(4.98, 0, -5); // d = 0.02 mm
+    // At contactRadiusMm=0.25 -> D_disk=0.50, W_blend=0.375, micro hover deadband=0.02
+    const p1 = new THREE.Vector3(4.90, 0, -5); // d = 0.10 mm (outside 0.02 deadband)
+    const p2 = new THREE.Vector3(4.98, 0, -5); // d = 0.02 mm (deadband boundary)
+    const p3 = new THREE.Vector3(4.995, 0, -5); // d = 0.005 mm (inside 0.02 deadband)
 
-    const static1 = synthesizePlacementNormal(mesh, p1, faceDown, {
+    const staticOuter = synthesizePlacementNormal(mesh, p1, faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.25,
         isDiskHudDrag: false,
     });
-    const static2 = synthesizePlacementNormal(mesh, p2, faceDown, {
+    const static1 = synthesizePlacementNormal(mesh, p2, faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.25,
         isDiskHudDrag: false,
     });
-    assert.ok(angleDeg(static1.normal, static2.normal) < 1e-4, 'static deadband locks both to bisector');
-
-    const drag1 = synthesizePlacementNormal(mesh, p1, faceDown, {
+    const static2 = synthesizePlacementNormal(mesh, p3, faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.25,
-        isDiskHudDrag: true,
+        isDiskHudDrag: false,
     });
+    assert.ok(angleDeg(static1.normal, static2.normal) < 1e-4, 'static micro deadband locks d<=0.02 to bisector');
+    assert.ok(
+        angleDeg(staticOuter.normal, static1.normal) > 2.0,
+        `static micro deadband=0.02 must differentiate d=0.10 vs d=0.02 (delta=${angleDeg(staticOuter.normal, static1.normal).toFixed(2)}°)`,
+    );
+
     const drag2 = synthesizePlacementNormal(mesh, p2, faceDown, {
         mode: 'bisector',
         contactRadiusMm: 0.25,
         isDiskHudDrag: true,
     });
+    const drag3 = synthesizePlacementNormal(mesh, p3, faceDown, {
+        mode: 'bisector',
+        contactRadiusMm: 0.25,
+        isDiskHudDrag: true,
+    });
     assert.ok(
-        angleDeg(drag1.normal, drag2.normal) > 2.0,
-        `drag deadband=0 must differentiate d=0.10 vs d=0.02 (delta=${angleDeg(drag1.normal, drag2.normal).toFixed(2)}°)`,
+        angleDeg(drag2.normal, drag3.normal) > 2.0,
+        `drag deadband=0 must differentiate d=0.02 vs d=0.005 (delta=${angleDeg(drag2.normal, drag3.normal).toFixed(2)}°)`,
     );
 
     // 90° jump clamped to <= 15° per frame
@@ -819,4 +847,342 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
         computeThinWallMaxSafePenetrationMm(multiHitWall, { x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: -1 }),
         0.09,
     );
+});
+
+test('13. 12-tri cube edge sweep symmetry, 0.02 mm hover deadband, drag deadband=0, and monotonic adaptive cone lean', () => {
+    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const faceDown = new THREE.Vector3(0, 0, -1);
+    const faceRight = new THREE.Vector3(1, 0, 0);
+    const bisector45 = new THREE.Vector3(1, 0, -1).normalize();
+
+    const evalAtOffset = (s: number, isDiskHudDrag: boolean, forceRawNormal?: THREE.Vector3) => {
+        const pt = s <= 0 ? new THREE.Vector3(5 + s, 0, -5) : new THREE.Vector3(5, 0, -5 + s);
+        const raw = forceRawNormal ?? (s <= 0 ? faceDown : faceRight);
+        return synthesizePlacementNormal(mesh, pt, raw, {
+            mode: 'bisector',
+            contactRadiusMm: 0.15, // blendWidth = 0.30, hover deadband = 0.02
+            isDiskHudDrag,
+        });
+    };
+
+    // Exact 45° bisector (w0 = w1 = 0.5) at s = 0 regardless of which face the ray hit
+    const midFromDown = evalAtOffset(0, false, faceDown);
+    const midFromRight = evalAtOffset(0, false, faceRight);
+    assert.ok(angleDeg(midFromDown.normal, bisector45) < 1e-4);
+    assert.ok(angleDeg(midFromRight.normal, bisector45) < 1e-4);
+    assert.ok(angleDeg(evalAtOffset(0, true, faceDown).normal, bisector45) < 1e-4);
+    assert.ok(angleDeg(evalAtOffset(0, true, faceRight).normal, bisector45) < 1e-4);
+
+    // Anti-symmetry theta(-s) + theta(+s) ≈ 90° across s in [-0.45, +0.45] for hover and drag
+    for (let step = 0; step <= 45; step += 1) {
+        const s = step / 100;
+        for (const isDrag of [false, true]) {
+            const neg = evalAtOffset(-s, isDrag);
+            const pos = evalAtOffset(+s, isDrag);
+            const thetaNeg = angleDeg(neg.normal, faceDown);
+            const thetaPos = angleDeg(pos.normal, faceDown);
+            assert.ok(
+                Math.abs(thetaNeg + thetaPos - 90) <= 0.5,
+                `isDrag=${isDrag} s=${s}: theta(-s)=${thetaNeg.toFixed(3)}° + theta(+s)=${thetaPos.toFixed(3)}° != 90°`,
+            );
+        }
+    }
+
+    // Hover deadband <= 0.02 mm holds bisector inside |s| <= 0.02 and leaves it by |s| = 0.03
+    assert.ok(angleDeg(evalAtOffset(-0.02, false).normal, bisector45) < 1e-4);
+    assert.ok(angleDeg(evalAtOffset(0.02, false).normal, bisector45) < 1e-4);
+    assert.ok(angleDeg(evalAtOffset(-0.03, false).normal, bisector45) > 0.5);
+
+    // isDiskHudDrag: true sets deadband = 0 -> differentiates s = -0.02 from s = 0
+    assert.ok(angleDeg(evalAtOffset(-0.02, true).normal, bisector45) > 2.0);
+
+    // Integrated resolveConeAxisPolicy({ coneAngleMode: 'adaptive' }) produces strictly monotonic cone lean across s in [-0.30, +0.30]
+    let prevLean = -Infinity;
+    let saw120To150 = false;
+    for (let step = -45; step <= 45; step += 1) {
+        const s = step / 100;
+        const synth = evalAtOffset(s, true);
+        const policy = resolveConeAxisPolicy({
+            surfaceNormal: synth.normal,
+            coneAngleMode: 'adaptive',
+        });
+        const lean = renderedConeLeanFromVerticalDeg(policy.coneAxis);
+        if (policy.surfaceAngleFromUpDeg >= 120 && policy.surfaceAngleFromUpDeg <= 150) {
+            saw120To150 = true;
+        }
+        if (step >= -29 && step <= 30) {
+            assert.ok(
+                lean > prevLean + 1e-4,
+                `adaptive lean stall at s=${s} (surfaceAngle=${policy.surfaceAngleFromUpDeg.toFixed(2)}°): ${prevLean.toFixed(4)}° -> ${lean.toFixed(4)}°`,
+            );
+        } else if (step > -45) {
+            assert.ok(lean >= prevLean - 1e-6);
+        }
+        prevLean = lean;
+    }
+    assert.equal(saw120To150, true, 'sweep must traverse [120°, 150°] without stall');
+});
+
+test('14. 3-face corner (1/3, 1/3, 1/3) and 2:1 diagonal tessellation invariance across bisector, macro-smooth, and cap.nMean', () => {
+    function buildCustomTessCube(): THREE.Mesh {
+        const tris: Array<[number, number, number, number, number, number, number, number, number]> = [];
+        const addFace = (
+            origin: [number, number, number],
+            duAxis: [number, number, number],
+            dvAxis: [number, number, number],
+            nu: number,
+            nv: number,
+            altDiag: boolean,
+        ) => {
+            for (let i = 0; i < nu; i++) {
+                for (let j = 0; j < nv; j++) {
+                    const u0 = i / nu;
+                    const u1 = (i + 1) / nu;
+                    const v0 = j / nv;
+                    const v1 = (j + 1) / nv;
+                    const pt = (u: number, v: number): [number, number, number] => [
+                        origin[0] + duAxis[0] * u + dvAxis[0] * v,
+                        origin[1] + duAxis[1] * u + dvAxis[1] * v,
+                        origin[2] + duAxis[2] * u + dvAxis[2] * v,
+                    ];
+                    const a = pt(u0, v0);
+                    const b = pt(u1, v0);
+                    const c = pt(u1, v1);
+                    const d = pt(u0, v1);
+                    if (!altDiag) {
+                        tris.push([...a, ...b, ...c]);
+                        tris.push([...a, ...c, ...d]);
+                    } else {
+                        tris.push([...a, ...b, ...d]);
+                        tris.push([...b, ...c, ...d]);
+                    }
+                }
+            }
+        };
+
+        // Outward normals: du x dv
+        addFace([-5, -5, -5], [0, 10, 0], [10, 0, 0], 4, 4, false); // -Z (4x4)
+        addFace([-5, -5, 5], [10, 0, 0], [0, 10, 0], 1, 1, false); // +Z
+        addFace([5, -5, -5], [0, 10, 0], [0, 0, 10], 8, 4, true); // +X (8x4 2:1, opposite diagonal)
+        addFace([-5, -5, -5], [0, 0, 10], [0, 10, 0], 1, 1, false); // -X
+        addFace([-5, 5, -5], [0, 0, 10], [10, 0, 0], 2, 2, true); // +Y (2x2, opposite diagonal)
+        addFace([-5, -5, -5], [10, 0, 0], [0, 0, 10], 1, 1, false); // -Y
+        return buildTriangleSoupMesh(tris);
+    }
+
+    const regularCube = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const tessCube = buildCustomTessCube();
+    const cornerPt = new THREE.Vector3(5, 5, -5);
+    const edgePt = new THREE.Vector3(5, 0, -5);
+    const rawDown = new THREE.Vector3(0, 0, -1);
+    const expectedCorner = new THREE.Vector3(1, 1, -1).normalize();
+    const expectedEdge = new THREE.Vector3(1, 0, -1).normalize();
+
+    for (const mode of ['bisector', 'macro-smooth'] as const) {
+        const regCorner = synthesizePlacementNormal(regularCube, cornerPt, rawDown, { mode, contactRadiusMm: 0.15 });
+        const tessCorner = synthesizePlacementNormal(tessCube, cornerPt, rawDown, { mode, contactRadiusMm: 0.15 });
+        assert.ok(
+            angleDeg(regCorner.normal, expectedCorner) < 0.5,
+            `regular ${mode} corner err=${angleDeg(regCorner.normal, expectedCorner).toFixed(4)}°`,
+        );
+        assert.ok(
+            angleDeg(tessCorner.normal, expectedCorner) < 0.5,
+            `2:1 tess ${mode} corner err=${angleDeg(tessCorner.normal, expectedCorner).toFixed(4)}°`,
+        );
+        assert.ok(
+            angleDeg(regCorner.normal, tessCorner.normal) < 0.5,
+            `${mode} corner discrepancy=${angleDeg(regCorner.normal, tessCorner.normal).toFixed(4)}°`,
+        );
+
+        const regEdge = synthesizePlacementNormal(regularCube, edgePt, rawDown, { mode, contactRadiusMm: 0.15 });
+        const tessEdge = synthesizePlacementNormal(tessCube, edgePt, rawDown, { mode, contactRadiusMm: 0.15 });
+        assert.ok(
+            angleDeg(regEdge.normal, expectedEdge) < 0.5,
+            `regular ${mode} edge err=${angleDeg(regEdge.normal, expectedEdge).toFixed(4)}°`,
+        );
+        assert.ok(
+            angleDeg(regEdge.normal, tessEdge.normal) < 0.5,
+            `${mode} edge discrepancy=${angleDeg(regEdge.normal, tessEdge.normal).toFixed(4)}°`,
+        );
+    }
+
+    const regCornerCap = extractSphericalCapDescriptor(regularCube, cornerPt, rawDown, 0.15, 0);
+    const tessCornerCap = extractSphericalCapDescriptor(tessCube, cornerPt, rawDown, 0.15, 0);
+    assert.ok(
+        angleDeg(regCornerCap.nMean, expectedCorner) < 0.5,
+        `regular cap corner err=${angleDeg(regCornerCap.nMean, expectedCorner).toFixed(4)}°`,
+    );
+    assert.ok(
+        angleDeg(regCornerCap.nMean, tessCornerCap.nMean) < 0.5,
+        `cap corner discrepancy=${angleDeg(regCornerCap.nMean, tessCornerCap.nMean).toFixed(4)}°`,
+    );
+
+    const regEdgeCap = extractSphericalCapDescriptor(regularCube, edgePt, rawDown, 0.15, 0);
+    const tessEdgeCap = extractSphericalCapDescriptor(tessCube, edgePt, rawDown, 0.15, 0);
+    assert.ok(
+        angleDeg(regEdgeCap.nMean, expectedEdge) < 0.5,
+        `regular cap edge err=${angleDeg(regEdgeCap.nMean, expectedEdge).toFixed(4)}°`,
+    );
+    assert.ok(
+        angleDeg(regEdgeCap.nMean, tessEdgeCap.nMean) < 0.5,
+        `cap edge discrepancy=${angleDeg(regEdgeCap.nMean, tessEdgeCap.nMean).toFixed(4)}°`,
+    );
+});
+
+test('15. 400x coarse-vs-fine CAD concavity invariance (200 mm² face vs 0.5 mm² bevel)', () => {
+    const tiltRad = THREE.MathUtils.degToRad(12);
+    const bevelRad = THREE.MathUtils.degToRad(45);
+
+    // Center tiny flat lip: x in [-0.20, +0.20], y in [-0.5, +0.5], z = 0, outward -Z (area = 0.4 mm²)
+    // Right bevel: 0.5 mm² concave bevel sloping downward (-Z) from x = +0.20 at 45°
+    // Left wing: 200 mm² coarse triangle sloping slightly upward (+Z) at 12° (convex relative to flat lip)
+    const centerAndBevelTris: Array<[number, number, number, number, number, number, number, number, number]> = [
+        // Center patch (-Z)
+        [-0.20, -0.5, 0, -0.20, 0.5, 0, 0.20, 0.5, 0],
+        [-0.20, -0.5, 0, 0.20, 0.5, 0, 0.20, -0.5, 0],
+        // Right 0.5 mm² concave bevel
+        [0.20, -0.5, 0, 0.20, 0.5, 0, 0.20 + 0.5 * Math.cos(bevelRad), 0.5, -0.5 * Math.sin(bevelRad)],
+        [
+            0.20, -0.5, 0,
+            0.20 + 0.5 * Math.cos(bevelRad), 0.5, -0.5 * Math.sin(bevelRad),
+            0.20 + 0.5 * Math.cos(bevelRad), -0.5, -0.5 * Math.sin(bevelRad),
+        ],
+    ];
+
+    // Coarse left wing: single 200 mm² triangle (base along y=10 at x=-0.20, altitude 40 along +12° up)
+    const wingLen = 40;
+    const coarseLeftX = -0.20 - wingLen * Math.cos(tiltRad);
+    const coarseLeftZ = wingLen * Math.sin(tiltRad);
+    const coarseMesh = buildTriangleSoupMesh([
+        ...centerAndBevelTris,
+        [coarseLeftX, 0, coarseLeftZ, -0.20, 5, 0, -0.20, -5, 0],
+    ]);
+
+    // Evenly subdivided left wing: 0.5 mm² triangles (0.5 mm x 1.0 mm quads) covering x-span >= 20 mm
+    const fineTris = [...centerAndBevelTris];
+    const stepS = 0.5;
+    for (let i = 0; i < 40; i++) {
+        const s0 = i * stepS;
+        const s1 = (i + 1) * stepS;
+        const x0 = -0.20 - s0 * Math.cos(tiltRad);
+        const z0 = s0 * Math.sin(tiltRad);
+        const x1 = -0.20 - s1 * Math.cos(tiltRad);
+        const z1 = s1 * Math.sin(tiltRad);
+        for (let j = -5; j < 5; j++) {
+            const y0 = j;
+            const y1 = j + 1;
+            fineTris.push([x1, y0, z1, x1, y1, z1, x0, y1, z0]);
+            fineTris.push([x1, y0, z1, x0, y1, z0, x0, y0, z0]);
+        }
+    }
+    const fineMesh = buildTriangleSoupMesh(fineTris);
+
+    const pt = new THREE.Vector3(0, 0, 0);
+    const rawDown = new THREE.Vector3(0, 0, -1);
+
+    for (const mode of ['bisector', 'macro-smooth'] as const) {
+        const coarseRes = resolvePlacementNormalAndCap(coarseMesh, pt, rawDown, {
+            mode,
+            contactRadiusMm: 0.25,
+            leafRimSlackDeg: 0,
+        });
+        const fineRes = resolvePlacementNormalAndCap(fineMesh, pt, rawDown, {
+            mode,
+            contactRadiusMm: 0.25,
+            leafRimSlackDeg: 0,
+        });
+
+        assert.equal(coarseRes.synthesis.isConcave, true, `${mode}: coarse 200 mm² face must not drown 0.5 mm² concave bevel`);
+        assert.equal(fineRes.synthesis.isConcave, true, `${mode}: fine mesh isConcave`);
+        assert.equal(coarseRes.cap.isConcave, true, `${mode}: coarse cap.isConcave`);
+        assert.equal(fineRes.cap.isConcave, true, `${mode}: fine cap.isConcave`);
+        assert.ok(
+            angleDeg(coarseRes.synthesis.normal, fineRes.synthesis.normal) < 1.0,
+            `${mode} synthesis diff=${angleDeg(coarseRes.synthesis.normal, fineRes.synthesis.normal).toFixed(4)}°`,
+        );
+        assert.ok(
+            angleDeg(coarseRes.cap.nMean, fineRes.cap.nMean) < 1.0,
+            `${mode} cap.nMean diff=${angleDeg(coarseRes.cap.nMean, fineRes.cap.nMean).toFixed(4)}°`,
+        );
+    }
+});
+
+test('16. C3 parallel-only cos(5°) cap clustering preserves thetaSpreadRad >= 0.38 rad and isConcave on conical spikes/pits', () => {
+    // 8-sided sharp conical spike pointing -Z: apex (0,0,-3.0), base ring r=4.0 at z=0 -> 36.87° (0.6435 rad) slope from -Z
+    // Each facet has ~6.1 mm² (> capClipAreaMax=1.77 mm²). Subdivide facet 0 into 4 smaller coplanar triangles
+    // so unclustered caps would overweight facet 0 by 4x, while parallel clustering keeps nMean centered and thetaSpreadRad >= 0.38 rad.
+    const buildConicalMesh = (apexZ: number): THREE.Mesh => {
+        const N = 8;
+        const R = 4.0;
+        const apex: [number, number, number] = [0, 0, apexZ];
+        const tris: Array<[number, number, number, number, number, number, number, number, number]> = [];
+        for (let i = 0; i < N; i++) {
+            const a0 = (i / N) * Math.PI * 2;
+            const a1 = ((i + 1) / N) * Math.PI * 2;
+            const p0: [number, number, number] = [R * Math.cos(a0), R * Math.sin(a0), 0];
+            const p1: [number, number, number] = [R * Math.cos(a1), R * Math.sin(a1), 0];
+            // Outward -Z normal on both convex spike (apexZ < 0) and concave pit (apexZ > 0)
+            const v0 = p1;
+            const v1 = p0;
+            if (i === 0) {
+                for (let s = 0; s < 4; s++) {
+                    const t0 = s / 4;
+                    const t1 = (s + 1) / 4;
+                    const q0: [number, number, number] = [
+                        v0[0] + (v1[0] - v0[0]) * t0,
+                        v0[1] + (v1[1] - v0[1]) * t0,
+                        0,
+                    ];
+                    const q1: [number, number, number] = [
+                        v0[0] + (v1[0] - v0[0]) * t1,
+                        v0[1] + (v1[1] - v0[1]) * t1,
+                        0,
+                    ];
+                    tris.push([...apex, ...q0, ...q1]);
+                }
+            } else {
+                tris.push([...apex, ...v0, ...v1]);
+            }
+        }
+        return buildTriangleSoupMesh(tris);
+    };
+
+    const down = new THREE.Vector3(0, 0, -1);
+    const convexSpike = buildConicalMesh(-3.0);
+    const spikeCap = extractSphericalCapDescriptor(convexSpike, new THREE.Vector3(0, 0, -3.0), down, 0.25, 0);
+    assert.ok(spikeCap.thetaSpreadRad >= 0.38, `expected C3 thetaSpreadRad >= 0.38 rad, got ${spikeCap.thetaSpreadRad.toFixed(4)}`);
+    assert.equal(spikeCap.isConcave, false);
+    assert.ok(angleDeg(spikeCap.nMean, down) < 1.0, `4x subdivided facet must not skew conical spike nMean (${angleDeg(spikeCap.nMean, down).toFixed(3)}°)`);
+
+    const concavePit = buildConicalMesh(+3.0);
+    const pitCap = extractSphericalCapDescriptor(concavePit, new THREE.Vector3(0, 0, 3.0), down, 0.25, 10);
+    assert.ok(pitCap.thetaSpreadRad >= 0.38, `expected pit thetaSpreadRad >= 0.38 rad, got ${pitCap.thetaSpreadRad.toFixed(4)}`);
+    assert.equal(pitCap.isConcave, true);
+    assert.equal(pitCap.rimSlackRad, 0);
+    assert.ok(angleDeg(pitCap.nMean, down) < 1.0);
+});
+
+test('17. Compact macro-smooth eliminates boundary pop across d = R - 0.02 to R + 0.02', () => {
+    const mesh = makeNonIndexedMesh(new THREE.BoxGeometry(10, 10, 10));
+    const faceDown = new THREE.Vector3(0, 0, -1);
+    // contactRadiusMm = 0.25 -> D_disk = 0.50 -> macro-smooth R = 0.75 mm
+    const opts = { mode: 'macro-smooth' as const, contactRadiusMm: 0.25 };
+    const R = 0.75;
+
+    const samples: THREE.Vector3[] = [];
+    for (let offset = 0.04; offset >= -0.04 - 1e-9; offset -= 0.005) {
+        const d = R + offset;
+        samples.push(synthesizePlacementNormal(mesh, new THREE.Vector3(5 - d, 0, -5), faceDown, opts).normal);
+    }
+
+    for (let i = 1; i < samples.length; i++) {
+        const jump = angleDeg(samples[i - 1], samples[i]);
+        assert.ok(
+            jump < 0.5,
+            `macro-smooth boundary pop at step ${i}: ${jump.toFixed(4)}° exceeds 0.5°`,
+        );
+    }
+    // Just inside d = R - 0.02, blend begins smoothly and matches faceDown just outside d = R + 0.02
+    assert.ok(angleDeg(samples[0], faceDown) < 1e-6);
+    assert.ok(angleDeg(samples[samples.length - 1], faceDown) > 0.05 && angleDeg(samples[samples.length - 1], faceDown) < 2.0);
 });

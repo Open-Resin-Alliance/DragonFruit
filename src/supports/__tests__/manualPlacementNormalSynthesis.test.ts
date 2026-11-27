@@ -163,10 +163,10 @@ test('1. 90° sharp cube edge hover & sprout return bisector when smoothContactN
             smoothContactNormals: true,
             normalSynthesisPreset: 'bisector',
             devToolsEnabled: false,
-            tip: { ...defaults.tip, contactDiameterMm: 0.3 }, // contactRadiusMm = 0.15 -> D_disk = 0.30, W_blend = 0.30, deadband = 0.1125
+            tip: { ...defaults.tip, contactDiameterMm: 0.3 }, // contactRadiusMm = 0.15 -> D_disk = 0.30, W_blend = 0.30, deadband = 0.02
         });
 
-        const edgeHit = raycastCube(mesh, new THREE.Vector3(4.95, 0, -10), new THREE.Vector3(0, 0, 1));
+        const edgeHit = raycastCube(mesh, new THREE.Vector3(4.985, 0, -10), new THREE.Vector3(0, 0, 1));
         const raw = calculateRawWorldNormal(edgeHit);
         assert.ok(angleDeg(raw, faceDown) < 1e-6, 'raw normal stays perpendicular to bottom face');
 
@@ -192,7 +192,7 @@ test('1. 90° sharp cube edge hover & sprout return bisector when smoothContactN
         // Sprout raycast uses calculateSmoothedNormal too
         leafPlacementStore.setHotkeyActive(false);
         leafPlacementStore.setStage('awaitingSproutTip');
-        const sproutRay = new THREE.Raycaster(new THREE.Vector3(4.95, 0, -10), new THREE.Vector3(0, 0, 1));
+        const sproutRay = new THREE.Raycaster(new THREE.Vector3(4.985, 0, -10), new THREE.Vector3(0, 0, 1));
         const sproutSmooth = syncSproutTipFromRaycast(sproutRay, [mesh]);
         assert.ok(sproutSmooth.surfaceNormal);
         assert.ok(angleDeg(sproutSmooth.surfaceNormal, bisector45) < 1.0);
@@ -222,7 +222,7 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
 
     try {
         const defaults = createDefaultSettings();
-        // contactDiameterMm = 0.5 -> contactRadiusMm = 0.25, D_disk = 0.5, W_blend = 0.375, deadband = 0.1875
+        // contactDiameterMm = 0.5 -> contactRadiusMm = 0.25, D_disk = 0.5, W_blend = 0.375, hover deadband = 0.02
         setSettings({
             ...defaults,
             smoothContactNormals: true,
@@ -238,10 +238,11 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
             },
         });
 
-        const nearEdgeHit = raycastCube(mesh, new THREE.Vector3(4.95, 0, -10), new THREE.Vector3(0, 0, 1));
+        const nearEdgeHit = raycastCube(mesh, new THREE.Vector3(4.985, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.015 mm
         const outsideDefaultBlendHit = raycastCube(mesh, new THREE.Vector3(4.55, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.45 mm
         const deadbandOuterHit = raycastCube(mesh, new THREE.Vector3(4.90, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.10 mm
-        const deadbandInnerHit = raycastCube(mesh, new THREE.Vector3(4.98, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.02 mm
+        const deadbandBoundaryHit = raycastCube(mesh, new THREE.Vector3(4.98, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.02 mm
+        const deadbandInnerHit = raycastCube(mesh, new THREE.Vector3(4.995, 0, -10), new THREE.Vector3(0, 0, 1)); // d = 0.005 mm
 
         // With devToolsEnabled: false, ALL devTools overrides are ignored
         assert.ok(
@@ -252,9 +253,14 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
             angleDeg(calculateSmoothedNormal(outsideDefaultBlendHit), faceDown) < 1e-4,
             'normalSampleRadiusScale=1.5 ignored when devToolsEnabled=false',
         );
+        // Under micro hover deadband=0.02 mm, d=0.10 vs d=0.02 differentiate (> 2°), while d=0.02 vs d=0.005 stay equal (< 1e-4°)
         assert.ok(
-            angleDeg(calculateSmoothedNormal(deadbandOuterHit), calculateSmoothedNormal(deadbandInnerHit)) < 1e-4,
-            'normalDeadbandScale=0 ignored when devToolsEnabled=false',
+            angleDeg(calculateSmoothedNormal(deadbandOuterHit), calculateSmoothedNormal(deadbandBoundaryHit)) > 2.0,
+            'micro hover deadband<=0.02 differentiates d=0.10 vs d=0.02 when devToolsEnabled=false',
+        );
+        assert.ok(
+            angleDeg(calculateSmoothedNormal(deadbandBoundaryHit), calculateSmoothedNormal(deadbandInnerHit)) < 1e-4,
+            'normalDeadbandScale=0 ignored inside <=0.02 deadband when devToolsEnabled=false',
         );
 
         // Enable devTools: normalCreaseThresholdDeg=60 rejects 90° wall
@@ -282,7 +288,7 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
             'normalSampleRadiusScale=1.5 widens blend when devToolsEnabled=true',
         );
 
-        // normalDeadbandScale=0 differentiates d=0.10 vs d=0.02 near crease
+        // normalDeadbandScale=0 differentiates d=0.02 vs d=0.005 near crease
         setSettings({
             ...getSettings(),
             devToolsEnabled: true,
@@ -293,11 +299,11 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
                 normalDeadbandScale: 0,
             },
         });
-        const outerWithDev = calculateSmoothedNormal(deadbandOuterHit);
+        const boundaryWithDev = calculateSmoothedNormal(deadbandBoundaryHit);
         const innerWithDev = calculateSmoothedNormal(deadbandInnerHit);
         assert.ok(
-            angleDeg(outerWithDev, innerWithDev) > 2.0,
-            `expected normalDeadbandScale=0 to differentiate d=0.10 vs d=0.02, got ${angleDeg(outerWithDev, innerWithDev).toFixed(3)}°`,
+            angleDeg(boundaryWithDev, innerWithDev) > 2.0,
+            `expected normalDeadbandScale=0 to differentiate d=0.02 vs d=0.005, got ${angleDeg(boundaryWithDev, innerWithDev).toFixed(3)}°`,
         );
     } finally {
         setSettings(prevSettings);
@@ -323,7 +329,7 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
             scene.add(mesh);
             const domElement = createViewportElement();
 
-            // (a) Zero deadband near crease during drag (contactRadiusMm = 0.25 -> static deadband = 0.1875)
+            // (a) Zero deadband near crease during drag (contactRadiusMm = 0.25 -> static deadband = 0.02)
             const bottomCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 50);
             bottomCam.position.set(0, 0, -20);
             bottomCam.up.set(0, 1, 0);
@@ -355,7 +361,8 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
                 `S-A3 zero deadband must differentiate d=0.10 vs d=0.02 during drag, got ${dragDeadbandDelta.toFixed(3)}°`,
             );
 
-            // (b) <= 15° SLERP step clamp across rapid 90° corner jump + clean prevNormal reset on stop
+            // (b) Displacement-adaptive SLERP clamp across rapid 90° corner jump (dragDistMm > params.radius -> 15 < step1 <= 90)
+            // followed by stationary rAF (dragDistMm ≈ 0 -> step2 <= 15°) + clean prevNormal/prevPoint reset on stop
             const cornerCam = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 50);
             cornerCam.position.set(15, 0, -15);
             cornerCam.up.set(0, 1, 0);
@@ -369,13 +376,15 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
                 domElement,
                 scene,
                 modelId: 'cube-drag',
-                contactRadiusMm: 0.25,
-                initialEvent: { clientX: 150, clientY: 100 }, // bottom face (z = -5), normal (0, 0, -1)
+                contactRadiusMm: 0.25, // params.radius = 0.50
+                // clientX=103 -> bottom face (~4.576, 0, -5), normal (0, 0, -1)
+                initialEvent: { clientX: 103, clientY: 100 },
                 onHit: (hit) => slerpHits.push(hit),
             });
-            dispatchPointerMove(50, 100); // rapid 90° jump to right face (x = 5), normal (1, 0, 0)
+            // Move across corner to clientX=97 -> right face (5, 0, ~-4.576), dragDistMm ≈ 0.60 mm > 0.50 mm
+            dispatchPointerMove(97, 100);
             flushRaf();
-            dispatchPointerMove(50, 100); // second step continues converging <= 15° per frame
+            dispatchPointerMove(97, 100); // second step at same point (dragDistMm ≈ 0) converges <= 15°
             flushRaf();
             slerpSession.stop();
 
@@ -383,8 +392,26 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
             assert.ok(angleDeg(slerpHits[0].surfaceNormal, { x: 0, y: 0, z: -1 }) < 1e-4);
             const step1Deg = angleDeg(slerpHits[0].surfaceNormal, slerpHits[1].surfaceNormal);
             const step2Deg = angleDeg(slerpHits[1].surfaceNormal, slerpHits[2].surfaceNormal);
-            assert.ok(step1Deg <= 15.001 && step1Deg >= 14.9, `expected 15° SLERP step 1, got ${step1Deg.toFixed(4)}°`);
+            assert.ok(step1Deg > 15 && step1Deg <= 90, `expected adaptive SLERP step 1 in (15, 90], got ${step1Deg.toFixed(4)}°`);
             assert.ok(step2Deg <= 15.001 && step2Deg >= 14.9, `expected 15° SLERP step 2, got ${step2Deg.toFixed(4)}°`);
+
+            // Large 10 mm whip (clientX=150 -> clientX=50) tracks 90° within single frame
+            const whipHits: ContactDiskDragHit[] = [];
+            const whipSession = startContactDiskDragSession({
+                camera: cornerCam,
+                domElement,
+                scene,
+                modelId: 'cube-drag',
+                contactRadiusMm: 0.25,
+                initialEvent: { clientX: 150, clientY: 100 },
+                onHit: (hit) => whipHits.push(hit),
+            });
+            dispatchPointerMove(50, 100);
+            flushRaf();
+            whipSession.stop();
+            assert.equal(whipHits.length, 2);
+            const whipStepDeg = angleDeg(whipHits[0].surfaceNormal, whipHits[1].surfaceNormal);
+            assert.ok(whipStepDeg > 15 && whipStepDeg <= 90.001, `expected rapid 10mm whip in (15, 90], got ${whipStepDeg.toFixed(4)}°`);
 
             // New session after stop() starts with fresh prevNormal (no stale carry-over from bottom face)
             const freshHits: ContactDiskDragHit[] = [];
@@ -535,10 +562,10 @@ test('4. autoPlace resolveSurfaceNormal synthesizes bisector in 3D when enabled,
             {
                 id: 'edge-island',
                 source: 'voxel',
-                contact: new THREE.Vector3(4.95, 0, 20),
+                contact: new THREE.Vector3(4.985, 0, 20),
                 baseZ: 20,
                 areaMm2: 0.5,
-                contactVoxels: footprintFromPoints([{ x: 4.95, y: 0 }]),
+                contactVoxels: footprintFromPoints([{ x: 4.985, y: 0 }]),
             },
         ];
 

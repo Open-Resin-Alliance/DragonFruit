@@ -241,8 +241,8 @@ export function useTrunkPlacementV2() {
     // Debounce tuned for human hand drift (~1-2mm) and 60fps target.
     // Values tight enough to feel responsive, loose enough to skip micro-jitter.
     const HOVER_MIN_INTERVAL_MS = 12;
-    const HOVER_POS_EPSILON_MM = 0.5;
-    const HOVER_NORMAL_DOT_MIN = 0.995;
+    const HOVER_POS_EPSILON_MM = 0.08;
+    const HOVER_NORMAL_DOT_MIN = 0.999;
     const forcePlaceActive = useActionActive('SUPPORTS', 'FORCE_PLACE_SUPPORT');
 
     const [previewData, setPreviewData] = useState<SupportData | null>(null);
