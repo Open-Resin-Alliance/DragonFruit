@@ -1192,6 +1192,7 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     activeNetworkUiAdapter,
     activePrinterProfile?.networkFleet,
     printingMonitoringAdapter,
+    printingMonitorReachabilityMaxInconclusivePolls,
   ]);
 
   React.useEffect(() => {
@@ -2136,8 +2137,11 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     printingMonitorHasCamera,
     printingMonitoringAdapter,
     printingMonitorModalOpen,
+    printingMonitorWebcamFailureCooldownMs,
+    printingMonitorWebcamMaxConsecutiveTimeouts,
     printingMonitorWebcamPollIntervalMs,
     printingMonitorWebcamRefreshNonce,
+    printingMonitorWebcamTimeoutCooldownMs,
   ]);
 
   React.useEffect(() => {
@@ -2326,16 +2330,20 @@ export function usePrintingMonitorManager(deps: PrintingMonitorManagerDeps) {
     };
   }, [cancelPrintingMonitorWebcamReadinessCheck]);
 
+  // Keyed on membership, not on the array: the view is picked again when a device
+  // joins or leaves, not each time the fleet array is rebuilt.
+  const monitorSelectableDeviceIdsKey = monitorSelectableDevices.map((device) => device.id).join('\n');
   React.useLayoutEffect(() => {
     if (!printingMonitorModalOpen) return;
+    const deviceIds = monitorSelectableDeviceIdsKey === '' ? [] : monitorSelectableDeviceIdsKey.split('\n');
     const focusDeviceId = printingMonitorStartFocusDeviceIdRef.current;
-    if (focusDeviceId && monitorSelectableDevices.some((device) => device.id === focusDeviceId)) {
+    if (focusDeviceId && deviceIds.includes(focusDeviceId)) {
       setPrintingMonitorDeviceId(focusDeviceId);
       setPrintingMonitorViewMode('detail');
       return;
     }
-    setPrintingMonitorViewMode(monitorSelectableDevices.length > 1 ? 'dashboard' : 'detail');
-  }, [printingMonitorModalOpen, monitorSelectableDevices.length]);
+    setPrintingMonitorViewMode(deviceIds.length > 1 ? 'dashboard' : 'detail');
+  }, [printingMonitorModalOpen, monitorSelectableDeviceIdsKey]);
 
   React.useEffect(() => {
     if (!printingMonitorModalOpen) {

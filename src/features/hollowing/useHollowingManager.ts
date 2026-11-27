@@ -1341,11 +1341,12 @@ export function useHollowingManager({
     }
     if (removedCavityGeometry) markCavityGeometryChanged();
 
-    // If the active model's cavity geometry was just removed, exit interior view
-    // so the user doesn't get stuck with no way to toggle it off.
+    // The interior-view toggle is offered only while the active model has a
+    // cavity. When that cavity goes, or another model becomes active, exit
+    // interior view so the user doesn't get stuck with no way to toggle it off.
     if (
       interiorView &&
-      (!sceneActiveModel || !cavityGeometryByModelIdRef.current.has(sceneActiveModel.id))
+      (sceneActiveModelId == null || !cavityGeometryByModelIdRef.current.has(sceneActiveModelId))
     ) {
       depsRef.current.setInteriorView(false);
     }
@@ -1358,7 +1359,7 @@ export function useHollowingManager({
     for (const modelId of bakedHollowingBeforeDraftRef.current.keys()) {
       if (!liveIds.has(modelId)) bakedHollowingBeforeDraftRef.current.delete(modelId);
     }
-  }, [sceneModels, interiorView, markCavityGeometryChanged, depsRef]);
+  }, [sceneModels, sceneActiveModelId, interiorView, markCavityGeometryChanged, depsRef]);
 
   // Restore cavity geometry from persisted data for models with baked hollowing.
   React.useEffect(() => {
