@@ -1,6 +1,20 @@
 {
-  "comment": "Components and hooks the React Compiler skips, by file. Checked by scripts/check-compiler-skips.mjs; only ever shrink it.",
-  "files": {
+  "comment": "Components and hooks the React Compiler skips, by file. `accepted`: must stay uncompiled, with the reason. `debt`: to fix, see docs/dev/react-compiler.md; only ever shrink it. Checked by scripts/check-compiler-skips.mjs.",
+  "accepted": {
+    "src/components/organisms/panels/AnalysisPanelStack.tsx": {
+      "AnalysisPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
+    },
+    "src/components/organisms/panels/PreparePanelStack.tsx": {
+      "PreparePanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
+    },
+    "src/components/organisms/panels/PrintingPanelStack.tsx": {
+      "PrintingPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
+    },
+    "src/components/organisms/panels/SharedPanelStack.tsx": {
+      "SharedPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
+    }
+  },
+  "debt": {
     "src/components/AppLogger.tsx": [
       "AppLogger"
     ],
@@ -55,20 +69,8 @@
     "src/components/monitoring/RtspRelayCanvasPlayer.tsx": [
       "RtspRelayCanvasPlayer"
     ],
-    "src/components/organisms/panels/AnalysisPanelStack.tsx": [
-      "AnalysisPanelStack"
-    ],
     "src/components/organisms/panels/ExportPanelStack.tsx": [
       "ExportPanelStack"
-    ],
-    "src/components/organisms/panels/PreparePanelStack.tsx": [
-      "PreparePanelStack"
-    ],
-    "src/components/organisms/panels/PrintingPanelStack.tsx": [
-      "PrintingPanelStack"
-    ],
-    "src/components/organisms/panels/SharedPanelStack.tsx": [
-      "SharedPanelStack"
     ],
     "src/components/picking/PickingProvider.tsx": [
       "PickingProvider",
