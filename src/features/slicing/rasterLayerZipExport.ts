@@ -788,11 +788,12 @@ function appendContactDiskPrimitive(
 ): void {
   const thickness = disk.diskLengthOverride ?? calculateDiskThickness(disk.surfaceNormal, disk.coneAxis, disk.profile);
   const radius = Math.max(0.01, disk.contactDiameterMm * 0.5 * tipScale);
+  const clampedPenetrationMm = clampContactPenetration(penetrationMm, disk.profile.maxSafePenetrationMm);
 
   const center = getDiskCenter(disk.pos, disk.surfaceNormal, thickness);
   const rotation = getDiskRotation(disk.surfaceNormal);
 
-  const cylinderHeight = thickness + penetrationMm;
+  const cylinderHeight = thickness + clampedPenetrationMm;
   const cylinderGeom = new THREE.CylinderGeometry(radius, radius, cylinderHeight, Math.max(4, Math.floor(radialSegments)));
 
   const groupMatrix = new THREE.Matrix4().compose(
@@ -801,7 +802,7 @@ function appendContactDiskPrimitive(
     new THREE.Vector3(1, 1, 1),
   );
 
-  const cylinderMatrix = groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, -penetrationMm / 2, 0));
+  const cylinderMatrix = groupMatrix.clone().multiply(new THREE.Matrix4().makeTranslation(0, -clampedPenetrationMm / 2, 0));
   cylinderGeom.applyMatrix4(cylinderMatrix);
   appendGeometryTriangles(sink, cylinderGeom);
   cylinderGeom.dispose();

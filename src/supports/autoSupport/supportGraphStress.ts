@@ -2389,7 +2389,11 @@ export function reinforceOverloadedFrameMembers(
         const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
 
         const computeTargetBodyDia = (scale: number) =>
-            Math.min(capOverrides?.get(leafId) ?? MAX_REINFORCED_LEAF_BODY_DIA_MM, Math.max(curBodyDia, Number((curBodyDia * scale).toFixed(2))));
+            Math.min(
+                capOverrides?.get(leafId) ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
+                leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
+                Math.max(curBodyDia, Number((curBodyDia * scale).toFixed(2))),
+            );
 
         const acceptedScale = tryClearedScale(idealScale, (scale) => {
             const newBodyDia = computeTargetBodyDia(scale);

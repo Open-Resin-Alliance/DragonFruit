@@ -559,4 +559,29 @@ test('4D-1: point-only minima countIslandContacts tightens to 1.2 mm and blocks 
         1,
         'direct tip on point-only minima counts',
     );
+
+    const broadVoxelPoint: DetectedIsland = {
+        id: 'broad-voxel-point',
+        source: 'voxel',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 16,
+    };
+    const broadOverhangPoint: DetectedIsland = {
+        id: 'broad-overhang-point',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 16,
+    };
+    assert.equal(
+        countIslandContacts(broadVoxelPoint, [{ x: 2.25, y: 0, z: 10 }], 3.0, mesh),
+        1,
+        'broad (> 2.0 mm²) point-only voxel island keeps drain-hole step-out contact within radiusMm * 1.5',
+    );
+    assert.equal(
+        countIslandContacts(broadOverhangPoint, [{ x: 2.25, y: 0, z: 10 }], 3.0, mesh),
+        1,
+        'broad (> 2.0 mm²) point-only overhang keeps drain-hole step-out contact within radiusMm * 1.5',
+    );
 });

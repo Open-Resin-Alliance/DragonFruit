@@ -946,6 +946,29 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
         });
     }
 
+    for (const twigId in draft.twigs ?? {}) {
+        const twig = draft.twigs[twigId];
+        if (!twig) continue;
+        const seg = twig.segments?.[0];
+        const a = seg?.bottomJoint?.pos ?? twig.contactDiskA?.pos;
+        const b = seg?.topJoint?.pos ?? twig.contactDiskB?.pos;
+        if (!a || !b) continue;
+        const radius = Math.max(0.08, (seg?.diameter ?? twig.contactDiskA?.contactDiameterMm ?? 0.22) * 0.5);
+        records.push({
+            kind: 'brace',
+            id: twigId,
+            a,
+            b,
+            radius,
+            minX: Math.min(a.x, b.x) - radius,
+            minY: Math.min(a.y, b.y) - radius,
+            minZ: Math.min(a.z, b.z) - radius,
+            maxX: Math.max(a.x, b.x) + radius,
+            maxY: Math.max(a.y, b.y) + radius,
+            maxZ: Math.max(a.z, b.z) + radius,
+        });
+    }
+
     const buckets = new Map<string, number[]>();
     for (let i = 0; i < records.length; i++) {
         const r = records[i];

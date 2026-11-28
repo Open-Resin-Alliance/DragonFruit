@@ -6,6 +6,7 @@ import { twigDiskJointStandoff } from './twigJointStandoff';
 import { twigJointDiameterForLocalDiameter } from './twigTaper';
 import { checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
 import { clampConeAxisDeviationFromSurfaceNormal } from '../../PlacementLogic/ConeAxisPolicy';
+import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { v4 as uuidv4 } from 'uuid';
 
 // Twig-local sizing: a joint at a disk-end is 10% larger than that disk's
@@ -23,6 +24,8 @@ export interface TwigBuildInput {
     mesh?: THREE.Mesh;
     /** Auto-support tier tip contact — absent for manual placement. */
     tipContactDiameterMm?: number;
+    /** Enable Pen-A1 thin-wall penetration clamping on disk profiles. */
+    edgeSafeguards?: boolean;
 }
 
 export interface TwigBuildResult {
@@ -136,11 +139,26 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         topJoint: swap ? socketJointA : socketJointB,
     };
 
+    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? (settings.smoothContactNormals !== false)));
+    const capA = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, aNormal)
+        : undefined;
+    const capB = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, bPos, bNormal)
+        : undefined;
+
+    const profileA: ContactDiskProfile = typeof capA === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capA }
+        : { ...diskProfile };
+    const profileB: ContactDiskProfile = typeof capB === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capB }
+        : { ...diskProfile };
+
     const contactDiskA: ContactDisk = {
         id: uuidv4(),
         pos: aPos,
         surfaceNormal: aNormal,
-        profile: diskProfile,
+        profile: profileA,
         contactDiameterMm: diskAContactDiameter,
         diskLengthOverride: diskThicknessA,
         coneAxis: { x: _axisA.x, y: _axisA.y, z: _axisA.z },
@@ -150,7 +168,7 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         id: uuidv4(),
         pos: bPos,
         surfaceNormal: bNormal,
-        profile: diskProfile,
+        profile: profileB,
         contactDiameterMm: diskBContactDiameter,
         diskLengthOverride: diskThicknessB,
         coneAxis: { x: _axisB.x, y: _axisB.y, z: _axisB.z },

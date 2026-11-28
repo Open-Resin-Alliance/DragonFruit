@@ -112,7 +112,8 @@ export function countIslandContacts(
     const bounds = voxels ? footprintBounds(voxels) : null;
     const capMm = Math.min(radiusMm, 0.75);
     const capSq = capMm * capMm;
-    const sdf = !bounds && mesh ? getOrCreateSDFCache(mesh) : null;
+    const isSmallOrDiscretePoint = !bounds && (island.source === 'minima' || (island.areaMm2 ?? 0) <= 2.0);
+    const sdf = isSmallOrDiscretePoint && mesh ? getOrCreateSDFCache(mesh) : null;
     if (sdf) sdf.refreshMatrix();
     let contacts = 0;
     for (const tip of tips) {
@@ -133,15 +134,19 @@ export function countIslandContacts(
             if (hitsVoxel) contacts += 1;
         } else {
             const xyDist = Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y);
-            if (xyDist <= START_SUPPORT_CONSTANTS.tinyRadiusMm && tip.z <= island.contact.z + 0.25) {
-                if (sdf && xyDist > 0.25) {
-                    const solid = sdf.exactSignedDistanceAt(
-                        0.5 * (tip.x + island.contact.x),
-                        0.5 * (tip.y + island.contact.y),
-                        0.5 * (tip.z + island.contact.z) + 0.20,
-                    ) <= 0.02;
-                    if (!solid) continue;
+            if (isSmallOrDiscretePoint) {
+                if (xyDist <= START_SUPPORT_CONSTANTS.tinyRadiusMm && tip.z <= island.contact.z + 0.25) {
+                    if (sdf && xyDist > 0.25) {
+                        const solid = sdf.exactSignedDistanceAt(
+                            0.5 * (tip.x + island.contact.x),
+                            0.5 * (tip.y + island.contact.y),
+                            0.5 * (tip.z + island.contact.z) + 0.20,
+                        ) <= 0.02;
+                        if (!solid) continue;
+                    }
+                    contacts += 1;
                 }
+            } else if (xyDist <= radiusMm * 1.5) {
                 contacts += 1;
             }
         }

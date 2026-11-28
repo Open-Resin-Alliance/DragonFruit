@@ -29,7 +29,7 @@ import type { ContactCone, LeafCapAnchor } from '../SupportPrimitives/ContactCon
 import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalRegime, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
 import { isLedgerKind } from './types';
 import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
-import type { Branch, Segment, SupportState, SupportOrigin, Vec3 } from '../types';
+import type { Branch, ContactDisk, Segment, SupportState, SupportOrigin, Vec3 } from '../types';
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import { normalizeAutoSupportSettings, resolveEffectiveAutoNormalSynthesis, AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
@@ -150,6 +150,9 @@ import { computeForestDiameterProfile, memberDiameterOf } from '../SupportTypes/
 import { buildBranchData } from '../SupportTypes/Branch/branchBuilder';
 import type { BranchBuildInput, BranchBuildResult } from '../SupportTypes/Branch/branchBuilder';
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
+import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
+import { probeAngledShortBridge, type ProbeAngledShortBridgeResult } from '../PlacementLogic/shortBridgeProbe';
+import { classifyAndRouteSpikeTwig } from './spikeTwigRouter';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import type { GridPlacementDecision } from '../PlacementLogic/Grid/types';
 import { gridNodeKeyFromXY } from '../PlacementLogic/Grid/gridMath';
@@ -3696,9 +3699,12 @@ export function syncContactConeDiameters(
     const syncCone = (cone: ContactCone | undefined, hostDia: number | undefined): ContactCone | undefined => {
         const body = cone?.profile?.bodyDiameterMm;
         if (!cone || body === undefined || hostDia === undefined) return cone;
+        const cappedHostDia = cone.profile.maxBodyDiameterMm !== undefined
+            ? Math.min(hostDia, cone.profile.maxBodyDiameterMm)
+            : hostDia;
         const contact = cone.profile.contactDiameterMm ?? 0;
         const cap = cone.profile.maxContactDiameterMm;
-        const minContact = Math.max(hostDia * TIP_CONTACT_MIN_SHAFT_RATIO, MIN_CONTACT_TIP_DIAMETER_MM);
+        const minContact = Math.max(cappedHostDia * TIP_CONTACT_MIN_SHAFT_RATIO, MIN_CONTACT_TIP_DIAMETER_MM);
         const uncapped = Math.max(contact, minContact);
         const nextContact = cap !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, Math.min(cap, uncapped))
@@ -3713,7 +3719,7 @@ export function syncContactConeDiameters(
             socketPos: originalSocket,
             tipPos: cone.pos,
         }) - 0.005;
-        const candidateBody = Math.max(nextContact, Math.min(hostDia, maxBody));
+        const candidateBody = Math.max(nextContact, Math.min(cappedHostDia, maxBody));
         if (Math.abs(body - candidateBody) <= 1e-6 && Math.abs(contact - nextContact) <= 1e-6) {
             return cone;
         }
@@ -3737,7 +3743,7 @@ export function syncContactConeDiameters(
             socketPos: getFinalSocketPosition(recomputed),
             tipPos: recomputed.pos,
         }) - 0.005;
-        const nextBody = Math.max(nextContact, Math.min(hostDia, recomputedMaxBody));
+        const nextBody = Math.max(nextContact, Math.min(cappedHostDia, recomputedMaxBody));
         if (Math.abs(recomputed.profile.bodyDiameterMm - nextBody) <= 1e-6) {
             return recomputed;
         }
@@ -3830,9 +3836,19 @@ function stripConeThinWallCap(cone: ContactCone): ContactCone {
     return { ...cone, profile: nextProfile };
 }
 
+function stripDiskThinWallCap(disk: ContactDisk): ContactDisk {
+    if (disk.profile.maxSafePenetrationMm === undefined && !('maxSafePenetrationMm' in disk.profile)) {
+        return disk;
+    }
+    const nextProfile = { ...disk.profile };
+    delete nextProfile.maxSafePenetrationMm;
+    return { ...disk, profile: nextProfile };
+}
+
 function stripStickThinWallCaps(draft: SupportState, modelId: string): SupportState {
     const sticks = draft.sticks ?? {};
     let changed = false;
+    let sticksChanged = false;
     const nextSticks: SupportState['sticks'] = { ...sticks };
     for (const [sid, stick] of Object.entries(sticks)) {
         if (stick.modelId !== modelId) continue;
@@ -3840,6 +3856,7 @@ function stripStickThinWallCaps(draft: SupportState, modelId: string): SupportSt
         const coneB = stripConeThinWallCap(stick.contactConeB);
         if (coneA !== stick.contactConeA || coneB !== stick.contactConeB) {
             changed = true;
+            sticksChanged = true;
             nextSticks[sid] = {
                 ...stick,
                 contactConeA: coneA,
@@ -3847,7 +3864,31 @@ function stripStickThinWallCaps(draft: SupportState, modelId: string): SupportSt
             };
         }
     }
-    return changed ? { ...draft, sticks: nextSticks } : draft;
+
+    const twigs = draft.twigs ?? {};
+    let twigsChanged = false;
+    const nextTwigs: SupportState['twigs'] = { ...twigs };
+    for (const [twid, tw] of Object.entries(twigs)) {
+        if (tw.modelId !== modelId) continue;
+        const diskA = stripDiskThinWallCap(tw.contactDiskA);
+        const diskB = stripDiskThinWallCap(tw.contactDiskB);
+        if (diskA !== tw.contactDiskA || diskB !== tw.contactDiskB) {
+            changed = true;
+            twigsChanged = true;
+            nextTwigs[twid] = {
+                ...tw,
+                contactDiskA: diskA,
+                contactDiskB: diskB,
+            };
+        }
+    }
+
+    if (!changed) return draft;
+    return {
+        ...draft,
+        ...(sticksChanged ? { sticks: nextSticks } : {}),
+        ...(twigsChanged ? { twigs: nextTwigs } : {}),
+    };
 }
 
 function applyConeThinWallPenetrationCap(cone: ContactCone, mesh: THREE.Mesh): ContactCone {
@@ -3866,6 +3907,24 @@ function applyConeThinWallPenetrationCap(cone: ContactCone, mesh: THREE.Mesh): C
         delete nextProfile.maxSafePenetrationMm;
     }
     return { ...cone, profile: nextProfile };
+}
+
+function applyDiskThinWallPenetrationCap(disk: ContactDisk, mesh: THREE.Mesh): ContactDisk {
+    const surfaceNormal = disk.surfaceNormal ?? disk.coneAxis;
+    const maxSafePen = computeThinWallMaxSafePenetrationMm(mesh, disk.pos, surfaceNormal);
+    const prevMaxSafe = disk.profile.maxSafePenetrationMm;
+    const hasProp = 'maxSafePenetrationMm' in disk.profile;
+    const changed = typeof maxSafePen === 'number'
+        ? prevMaxSafe !== maxSafePen
+        : (prevMaxSafe !== undefined || hasProp);
+    if (!changed) return disk;
+    const nextProfile = { ...disk.profile };
+    if (typeof maxSafePen === 'number') {
+        nextProfile.maxSafePenetrationMm = maxSafePen;
+    } else {
+        delete nextProfile.maxSafePenetrationMm;
+    }
+    return { ...disk, profile: nextProfile };
 }
 
 function applyEdgeSafeguardsToDraftCones(
@@ -4077,6 +4136,24 @@ function applyEdgeSafeguardsToDraftCones(
         }
     }
 
+    const twigs = draft.twigs ?? {};
+    let twigsChanged = false;
+    const nextTwigs: SupportState['twigs'] = { ...twigs };
+    for (const [twid, tw] of Object.entries(twigs)) {
+        if (tw.modelId !== modelId) continue;
+        const diskA = applyDiskThinWallPenetrationCap(tw.contactDiskA, mesh);
+        const diskB = applyDiskThinWallPenetrationCap(tw.contactDiskB, mesh);
+        if (diskA !== tw.contactDiskA || diskB !== tw.contactDiskB) {
+            changed = true;
+            twigsChanged = true;
+            nextTwigs[twid] = {
+                ...tw,
+                contactDiskA: diskA,
+                contactDiskB: diskB,
+            };
+        }
+    }
+
     if (!changed) return { draft, concaveFloorCount };
     return {
         draft: {
@@ -4086,6 +4163,7 @@ function applyEdgeSafeguardsToDraftCones(
             ...(leavesChanged ? { leaves: nextLeaves } : {}),
             ...(stumpsChanged ? { stumps: nextStumps } : {}),
             ...(sticksChanged ? { sticks: nextSticks } : {}),
+            ...(twigsChanged ? { twigs: nextTwigs } : {}),
         },
         concaveFloorCount,
     };
@@ -6621,6 +6699,7 @@ export function computeAutoSupportPlan(
     const hostOriginById = new Map<string, 'gridInfill' | 'coverageFill'>();
     // Per-placed-entity ledger for the Forest Report (display id, sizing inputs).
     let forestLedger: ForestLedgerEntry[] = [];
+    const slimSpikeCandidateIds = new Set<string>();
 
     // Analytics accumulators
     const presets = { detail: 0, structure: 0, anchor: 0 };
@@ -6736,7 +6815,63 @@ export function computeAutoSupportPlan(
         ? { enabled: true, spacingMm: liveGrid?.spacingMm ?? 2.0 }
         : undefined;
     const synthesisMaxAngleDeg = memberMaxAngleFromVerticalDeg(Boolean(gridEnabled));
-    const treePlan = synthesizeTreeClusters(candidates, {
+
+    // Pre-Phase-2 selective G1-G4 Spike Auto-Twig routing (`Q8(a)`):
+    // Body-proximal spikes partition into Pass 2b `spikeTwigQueue` before
+    // `synthesizeTreeClusters` so they never spawn Trunk flagpoles; G4-failing
+    // open-plate spikes stay in `clusterCandidates` marked in `slimSpikeCandidateIds`.
+    interface SpikeTwigTask {
+        candidate: CandidatePoint;
+        tipDiameterMm: number;
+        bridge: ProbeAngledShortBridgeResult;
+        idx: number;
+    }
+    const spikeTwigQueue: SpikeTwigTask[] = [];
+    const clusterCandidates: CandidatePoint[] = [];
+    const spikeSdf = resolvedMesh ? getOrCreateSDFCache(resolvedMesh) : null;
+    if (spikeSdf) spikeSdf.refreshMatrix();
+    const stickVsTwigCutoffMm = getSettings().meshToMesh?.stickVsTwigCutoffMm ?? 5.0;
+    const defaultSpikeBandTipDiaMm = activeSizingBand(autoSettings).tipContactDiameterMm;
+
+    if (resolvedMesh && spikeSdf) {
+        candidates.forEach((c, idx) => {
+            const route = classifyAndRouteSpikeTwig(c, {
+                mesh: resolvedMesh,
+                sdf: spikeSdf,
+                draft,
+                tipIndex,
+                defaultTipDiameterMm: defaultSpikeBandTipDiaMm,
+                stickVsTwigCutoffMm,
+            });
+            if (route.kind === 'twig') {
+                spikeTwigQueue.push({
+                    candidate: c,
+                    tipDiameterMm: route.tipDiameterMm,
+                    bridge: route.bridge,
+                    idx,
+                });
+                return;
+            }
+            if (route.kind === 'spike_open_fallback') {
+                c.tipDiameterMm = Math.max(
+                    MIN_CONTACT_TIP_DIAMETER_MM,
+                    Math.min(c.tipDiameterMm ?? route.tipDiameterMm, 0.28),
+                );
+                slimSpikeCandidateIds.add(c.id);
+            }
+            clusterCandidates.push(c);
+        });
+        spikeTwigQueue.sort((a, b) =>
+            (a.candidate.tipPos.z - b.candidate.tipPos.z)
+            || (a.candidate.tipPos.x - b.candidate.tipPos.x)
+            || (a.candidate.tipPos.y - b.candidate.tipPos.y)
+            || (a.idx - b.idx),
+        );
+    } else {
+        clusterCandidates.push(...candidates);
+    }
+
+    const treePlan = synthesizeTreeClusters(clusterCandidates, {
         maxAngleFromVerticalDeg: synthesisMaxAngleDeg,
         maxReachMm: gridEnabled
             ? Math.max(GRID_HOST_FAN_RADIUS_MM, (liveGrid?.spacingMm ?? 2.0) * 1.5)
@@ -6785,6 +6920,99 @@ export function computeAutoSupportPlan(
             if (placedEntry.kind === 'trunk') {
                 anchorHostIdByCandidateId.set(anchor.id, placedEntry.entityId);
             }
+        }
+    }
+
+    // Pass 2b (Spikes): Route G1-G4 passing spikes directly to uniform slim Auto-Twigs
+    // (`Q8(a)` >= 0.22 mm input -> >= 0.198 mm physical) with Pen-A1 + dual-disk C1 guards.
+    if (spikeTwigQueue.length > 0 && resolvedMesh) {
+        const bandTipDiaMm = activeSizingBand(autoSettings).tipContactDiameterMm;
+        const maxSpanMm = Math.min(stickVsTwigCutoffMm, 5.0);
+        for (const task of spikeTwigQueue) {
+            tickProgress();
+            const { candidate, tipDiameterMm } = task;
+            const clampedTipDiaMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, tipDiameterMm);
+            const twigRadiusMm = (clampedTipDiaMm * 0.9) * 0.5;
+            let activeBridge: ProbeAngledShortBridgeResult | null = task.bridge;
+
+            const aConflicted = Boolean(tipIndex.findConflict(candidate.tipPos, candidate.tipNormal, twigRadiusMm));
+            if (aConflicted) {
+                activeBridge = null;
+            } else {
+                const bConflicted = Boolean(tipIndex.findConflict(activeBridge.bPos, activeBridge.bNormal, twigRadiusMm));
+                const crosses = leafConeCrossesSupports(
+                    candidate.tipPos,
+                    activeBridge.bPos,
+                    twigRadiusMm,
+                    twigRadiusMm,
+                    draft,
+                    null,
+                    { marginMm: 0.05 },
+                );
+                if (bConflicted || crosses) {
+                    activeBridge = probeAngledShortBridge({
+                        mesh: resolvedMesh,
+                        sdf: spikeSdf ?? undefined,
+                        aPos: candidate.tipPos,
+                        aNormal: candidate.tipNormal,
+                        twigRadiusMm,
+                        minSpanMm: 0.8,
+                        maxSpanMm,
+                        minDropZMm: 0.50,
+                        maxCantDeg: 45,
+                        requireInteriorBacking: true,
+                        isBridgeClear: (a, b, bNorm) =>
+                            !tipIndex.findConflict(a, candidate.tipNormal, twigRadiusMm)
+                            && !tipIndex.findConflict(b, bNorm, twigRadiusMm)
+                            && !leafConeCrossesSupports(a, b, twigRadiusMm, twigRadiusMm, draft, null, { marginMm: 0.05 }),
+                    });
+                }
+            }
+
+            if (activeBridge) {
+                const built = buildTwig({
+                    modelId,
+                    aPos: candidate.tipPos,
+                    aNormal: candidate.tipNormal,
+                    bPos: activeBridge.bPos,
+                    bNormal: activeBridge.bNormal,
+                    mesh: resolvedMesh,
+                    tipContactDiameterMm: clampedTipDiaMm,
+                    edgeSafeguards: effective.edgeSafeguards,
+                });
+                if (!built.error) {
+                    const twig = effective.edgeSafeguards
+                        ? built.twig
+                        : {
+                            ...built.twig,
+                            contactDiskA: stripDiskThinWallCap(built.twig.contactDiskA),
+                            contactDiskB: stripDiskThinWallCap(built.twig.contactDiskB),
+                        };
+                    registerEntityTips(tipIndex, 'twig', twig, bandTipDiaMm);
+                    draft = draftAddEntity(draft, 'twig', twig);
+                    bumpDraftVersion(draft);
+                    placed.twig++;
+                    const preset = presetForArea(candidate.islandAreaMm2);
+                    presets[preset]++;
+                    diagnostics.candidatesBySource[candidate.source] =
+                        (diagnostics.candidatesBySource[candidate.source] ?? 0) + 1;
+                    if (isLedgerKind('twig')) {
+                        forestLedger.push({
+                            displayId: candidate.id,
+                            kind: 'twig',
+                            entityId: twig.id,
+                            areaMm2: candidate.islandAreaMm2,
+                            zHeight: candidate.zHeight,
+                            preset,
+                            bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                        });
+                    }
+                    continue;
+                }
+            }
+
+            slimSpikeCandidateIds.add(candidate.id);
+            occludedRescueQueue.push(candidate);
         }
     }
 
@@ -9135,6 +9363,41 @@ export function computeAutoSupportPlan(
             // Clicking the support rebuilt the cone from the shaft and
             // "snapped it correct"; do that globally instead of waiting
             // for a click.
+            if (slimSpikeCandidateIds.size > 0) {
+                const nextSlimLeaves: SupportState['leaves'] = { ...draft.leaves };
+                let slimLeavesChanged = false;
+                for (const entry of forestLedger) {
+                    if (!slimSpikeCandidateIds.has(entry.displayId)) continue;
+                    const leaf = nextSlimLeaves[entry.entityId];
+                    if (!leaf || leaf.modelId !== modelId) continue;
+                    const prof = leaf.contactCone.profile;
+                    if (prof.bodyDiameterMm > 0.5 || prof.maxBodyDiameterMm !== 0.5) {
+                        const cappedCone: ContactCone = {
+                            ...leaf.contactCone,
+                            profile: {
+                                ...prof,
+                                bodyDiameterMm: Math.min(prof.bodyDiameterMm, 0.5),
+                                maxBodyDiameterMm: 0.5,
+                            },
+                        };
+                        nextSlimLeaves[entry.entityId] = {
+                            ...leaf,
+                            contactCone: cappedCone,
+                            settingsCodeHex: reencodeConeSettingsHex(
+                                leaf.settingsCodeHex,
+                                cappedCone,
+                                cappedCone.profile.bodyDiameterMm,
+                            ),
+                        };
+                        slimLeavesChanged = true;
+                    }
+                }
+                if (slimLeavesChanged) {
+                    draft = { ...draft, leaves: nextSlimLeaves };
+                    bumpDraftVersion(draft);
+                }
+            }
+
             perfMark('resize:cone-sync');
             const coneSynced = syncContactConeDiameters(draft, modelId, autoSettings, resolvedMesh);
             perfMeasure('resize:cone-sync', 'resize:cone-sync');
