@@ -152,8 +152,10 @@ export const SYNTHETIC_CORPUS: CorpusEntry[] = [
         },
         islands: () => {
             const tiltRad = THREE.MathUtils.degToRad(25);
-            // The underside plane after rotateX(-25): z = y * tan(25) + c, rebased by seatOnPlate.
-            const surface = (y: number) => y * Math.tan(tiltRad) + 18 - 1 / Math.cos(tiltRad);
+            // The underside plane after rotateX(-25): z = -y_slab * tan(25) + 18 - 1/cos(25),
+            // shifted in Y when seatOnPlate centres merged [slab, wall] bounds.
+            const yShift = (12 - (12 * Math.cos(tiltRad) + Math.sin(tiltRad))) / 2;
+            const surface = (y: number) => -(y - yShift) * Math.tan(tiltRad) + 18 - 1 / Math.cos(tiltRad);
             return [{
                 id: 'o-slope',
                 source: 'overhang',

@@ -822,26 +822,37 @@ function branchCollidesWithSDF(
 // ---------------------------------------------------------------------------
 
 /**
- * Count how many knots (branches + leaves) ride the host's shaft.
- * Does NOT count brace knots (they ride their type's declared span prefix).
+ * Count how many hosted members (branches + leaves) ride the host's shaft.
+ * Counts actual members rather than knots so shared knots are weighted accurately
+ * and orphan/brace-only knots do not consume attachment slots.
  */
-function countAttachmentsOnHost(
+export function countAttachmentsOnHost(
     hostTypeId: SupportTypeId,
     hostId: string,
     draft: SupportState,
 ): number {
-    const snapshot = draft;
-    const host = hostEntityOf(snapshot, hostTypeId, hostId);
+    const host = hostEntityOf(draft, hostTypeId, hostId);
     if (!host) return 0;
 
-    const segmentIds = new Set(host.segments.map(s => s.id));
+    const segmentIds = new Set(host.segments.map((s) => s.id));
     // Also match legacy knots that reference the entity id directly.
     segmentIds.add(hostId);
 
-    let count = 0;
-    for (const knot of Object.values(snapshot.knots)) {
+    const hostKnotIds = new Set<string>();
+    for (const knot of Object.values(draft.knots)) {
         if (segmentIds.has(knot.parentShaftId)) {
-            count++;
+            hostKnotIds.add(knot.id);
+        }
+    }
+    if (hostKnotIds.size === 0) return 0;
+
+    let count = 0;
+    for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+        for (const member of Object.values(hostedMemberEntities(draft, collectionKey))) {
+            const knotId = memberKnotId(member, knotField);
+            if (knotId && hostKnotIds.has(knotId)) {
+                count++;
+            }
         }
     }
     return count;
@@ -4510,6 +4521,74 @@ export function fanLeafToHost(
         allowSupersede?: boolean;
     },
 ): FanLeafResult {
+    if (shaftPoints.length === 0) {
+        return { ok: false, reason: 'noHost' };
+    }
+
+    const fanBand = activeSizingBand(autoSettings);
+    const fanBandShaftDiaMm = fanBand.shaftDiameterMm;
+    const fanBandTipLenMm = fanBand.tipLengthMm;
+    const explicitUnlimitedRescue = rescueSpanOverrideMm === Number.POSITIVE_INFINITY;
+    const maxUnbracedSpanMm = maxEulerBucklingSpanMm(fanBandShaftDiaMm);
+    const maxUnbracedSpanSq = maxUnbracedSpanMm * maxUnbracedSpanMm;
+
+    const appSettings = getSettings();
+    const effective = resolveEffectiveAutoNormalSynthesis(autoSettings ?? appSettings.autoSupport, {
+        enabled: appSettings.devToolsEnabled,
+        leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
+    });
+    type ResolvedSurfaceNormal = ReturnType<typeof resolveSurfaceNormal>;
+    let cachedSurfaceNormal: ResolvedSurfaceNormal | null = null;
+    const getResolvedSurfaceNormal = (): ResolvedSurfaceNormal => {
+        if (!cachedSurfaceNormal) {
+            const fanSynthesisOpts = buildPlacementNormalSynthesisOptions(
+                effective.mode,
+                fanBand.tipContactDiameterMm,
+            );
+            const resolved = resolveSurfaceNormal(
+                target,
+                mesh ?? undefined,
+                fanSynthesisOpts,
+                { extractCap: effective.leafCapOrbit, leafRimSlackDeg: effective.leafRimSlackDeg },
+            );
+            cachedSurfaceNormal = {
+                point: { x: resolved.point.x, y: resolved.point.y, z: resolved.point.z },
+                normal: { x: resolved.normal.x, y: resolved.normal.y, z: resolved.normal.z },
+                hit: resolved.hit,
+                ...(resolved.capAnchor ? { capAnchor: resolved.capAnchor } : {}),
+            };
+        }
+        return cachedSurfaceNormal;
+    };
+
+    // Skip expensive BVH raycasts when no eligible same-model sample even comes
+    // close in plan (within max reach + resolveSurfaceNormal's 2.25mm disc search).
+    let hasNearbyModelSample = false;
+    if (!mesh) {
+        hasNearbyModelSample = true;
+    } else {
+        const paddedReachMm = Math.max(fanRadiusMm, gridHostFanRadiusMm) + 2.5;
+        const paddedReachSq = paddedReachMm * paddedReachMm;
+        let scanHostId: string | null = null;
+        let scanHostModelId: string | undefined;
+        for (const sp of shaftPoints) {
+            if (sp.hostId !== scanHostId) {
+                scanHostId = sp.hostId;
+                scanHostModelId = excludeHostIds?.has(sp.hostId)
+                    ? undefined
+                    : hostEntityOf(draft, sp.hostTypeId, sp.hostId)?.modelId;
+            }
+            if (scanHostModelId !== modelId) continue;
+            const dx = sp.pos.x - target.x;
+            const dy = sp.pos.y - target.y;
+            if (dx * dx + dy * dy <= paddedReachSq) {
+                hasNearbyModelSample = true;
+                break;
+            }
+        }
+    }
+    const effectiveTarget = hasNearbyModelSample ? getResolvedSurfaceNormal().point : target;
+
     // Single pass over the shaft pool: the ELIGIBLE sample (grid hosts accept
     // only up close) that is geometrically VALID (not same-Z, within the max
     // angle from vertical) wins. Placement fanning takes the STEEPEST — the
@@ -4544,13 +4623,6 @@ export function fanLeafToHost(
     let currentHostModelId: string | undefined;
     let currentHostIsGrid = false;
 
-    const fanBand = activeSizingBand(autoSettings);
-    const fanBandShaftDiaMm = fanBand.shaftDiameterMm;
-    const fanBandTipLenMm = fanBand.tipLengthMm;
-    const explicitUnlimitedRescue = rescueSpanOverrideMm === Number.POSITIVE_INFINITY;
-    const maxUnbracedSpanMm = maxEulerBucklingSpanMm(fanBandShaftDiaMm);
-    const maxUnbracedSpanSq = maxUnbracedSpanMm * maxUnbracedSpanMm;
-
     for (const sp of shaftPoints) {
         // Host-level answers are cached per host: the pool holds tens of
         // thousands of samples from a few hundred hosts, in host order.
@@ -4569,9 +4641,9 @@ export function fanLeafToHost(
         if (currentHostModelId !== modelId) continue;
         const isGrid = currentHostIsGrid;
         const limit = isGrid ? gridHostFanRadiusMm : fanRadiusMm;
-        const ddx = sp.pos.x - target.x;
-        const ddy = sp.pos.y - target.y;
-        const ddz = sp.pos.z - target.z;
+        const ddx = sp.pos.x - effectiveTarget.x;
+        const ddy = sp.pos.y - effectiveTarget.y;
+        const ddz = sp.pos.z - effectiveTarget.z;
         const dist2 = ddx * ddx + ddy * ddy + ddz * ddz;
         const lateral2 = ddx * ddx + ddy * ddy;
         const lateralMm = Math.sqrt(lateral2);
@@ -4589,7 +4661,7 @@ export function fanLeafToHost(
         // The leaf must RISE: the host sample must sit below the target tip.
         // absVDist here was the bug — it let leaves attach from a sample ABOVE
         // the tip, hanging downward (upside-down leaves that read as shallow).
-        const vDist = target.z - sp.pos.z;
+        const vDist = effectiveTarget.z - sp.pos.z;
         if (vDist < 0.4) {
             // A real vertical drop is required. The ANGLE limit is the real
             // shallowness guard (75° needs drop ≥ 0.27 × lateral); this floor
@@ -4664,8 +4736,8 @@ export function fanLeafToHost(
             const c = candidates[i];
             const sibs = siblingsByHost.get(c.sp.hostId);
             if (!sibs || sibs.length === 0) continue;
-            const lx = target.x - c.sp.pos.x;
-            const ly = target.y - c.sp.pos.y;
+            const lx = effectiveTarget.x - c.sp.pos.x;
+            const ly = effectiveTarget.y - c.sp.pos.y;
             const lLen = Math.hypot(lx, ly);
             if (lLen < 1e-4) continue;
             const ux = lx / lLen;
@@ -4689,35 +4761,6 @@ export function fanLeafToHost(
     const pool = rankedCandidates.length > 0 && rescue.length > 0
         ? [...rankedCandidates, ...rescue.slice(0, 6)]
         : (rankedCandidates.length > 0 ? rankedCandidates : rescue);
-
-    const appSettings = getSettings();
-    const effective = resolveEffectiveAutoNormalSynthesis(autoSettings ?? appSettings.autoSupport, {
-        enabled: appSettings.devToolsEnabled,
-        leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
-    });
-    type ResolvedSurfaceNormal = ReturnType<typeof resolveSurfaceNormal>;
-    let cachedSurfaceNormal: ResolvedSurfaceNormal | null = null;
-    const getResolvedSurfaceNormal = (): ResolvedSurfaceNormal => {
-        if (!cachedSurfaceNormal) {
-            const fanSynthesisOpts = buildPlacementNormalSynthesisOptions(
-                effective.mode,
-                fanBand.tipContactDiameterMm,
-            );
-            const resolved = resolveSurfaceNormal(
-                target,
-                mesh ?? undefined,
-                fanSynthesisOpts,
-                { extractCap: effective.leafCapOrbit, leafRimSlackDeg: effective.leafRimSlackDeg },
-            );
-            cachedSurfaceNormal = {
-                point: { x: resolved.point.x, y: resolved.point.y, z: resolved.point.z },
-                normal: { x: resolved.normal.x, y: resolved.normal.y, z: resolved.normal.z },
-                hit: resolved.hit,
-                ...(resolved.capAnchor ? { capAnchor: resolved.capAnchor } : {}),
-            };
-        }
-        return cachedSurfaceNormal;
-    };
 
     const tryAttachPool = (leafSpanCeilingMm: number, allowBranch: boolean) => {
         let lastBlockedReason: FanLeafRefusal | null = null;
@@ -4775,23 +4818,23 @@ export function fanLeafToHost(
                 : resolved.normal;
             if (mesh) {
                 const toTip = {
-                    x: target.x - sp.pos.x,
-                    y: target.y - sp.pos.y,
-                    z: target.z - sp.pos.z,
+                    x: effectiveTarget.x - sp.pos.x,
+                    y: effectiveTarget.y - sp.pos.y,
+                    z: effectiveTarget.z - sp.pos.z,
                 };
                 const length = Math.hypot(toTip.x, toTip.y, toTip.z) || 1;
                 const inset = Math.min(FAN_LINK_TIP_INSET_MM, length * 0.5);
                 const shortOfTip = {
-                    x: target.x - (toTip.x / length) * inset,
-                    y: target.y - (toTip.y / length) * inset,
-                    z: target.z - (toTip.z / length) * inset,
+                    x: effectiveTarget.x - (toTip.x / length) * inset,
+                    y: effectiveTarget.y - (toTip.y / length) * inset,
+                    z: effectiveTarget.z - (toTip.z / length) * inset,
                 };
                 const blocked = isBranchAttempt
                     ? isShaftBlocked(sp.pos, shortOfTip, 0.2, mesh)
                     : contactConeCollides(
                         sp.pos,
                         {
-                            pos: effective.leafCapOrbit && resolved.capAnchor ? resolved.point : target,
+                            pos: effectiveTarget,
                             surfaceNormal: leafSurfaceNormal,
                             normal: leafSurfaceNormal,
                         },
@@ -4925,7 +4968,7 @@ export function fanLeafToHost(
 
             if (leafPathCrossesSupports(
                 parentKnot.pos,
-                leaf.contactCone?.pos ?? target,
+                leaf.contactCone?.pos ?? effectiveTarget,
                 0.25,
                 draft,
                 sp.hostId,
@@ -7841,7 +7884,7 @@ export function computeAutoSupportPlan(
                 applyContactTipCaps([fanCandidate], resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
             }
             const fan = fanLeafToHost(
-                { x: island.contact.x, y: island.contact.y, z: island.contact.z },
+                { x: fanCandidate.tipPos.x, y: fanCandidate.tipPos.y, z: fanCandidate.tipPos.z },
                 modelId,
                 shaftPoints,
                 gridHostIds,

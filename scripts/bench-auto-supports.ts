@@ -106,6 +106,12 @@ interface ModelMetrics {
     overlapPairs?: number;
     /** Coplanar non-brace tip pairs within 1.10*(r1+r2) (or 0.24mm) tangent distance. */
     overlapAnyPairs?: number;
+    /** 90th-percentile leaf knot-to-tip span (mm). */
+    leafSpanP90Mm?: number;
+    /** Maximum leaf knot-to-tip span (mm). */
+    leafSpanMaxMm?: number;
+    /** Count of placed leaves whose knot-to-tip span >= 3.5 mm. */
+    longLeavesOver35Mm?: number;
     coveragePct: number;
     islandsCovered: number;
     islandsUncovered: number;
@@ -708,6 +714,32 @@ async function runModel(
     }
 }
 
+export function computeLeafSpanMetrics(
+    support: SupportState,
+): { leafSpanP90Mm: number; leafSpanMaxMm: number; longLeavesOver35Mm: number } {
+    const spans: number[] = [];
+    for (const leaf of Object.values(support.leaves ?? {})) {
+        const tip = leaf?.contactCone?.pos;
+        const knot = leaf?.parentKnotId ? support.knots?.[leaf.parentKnotId]?.pos : undefined;
+        if (!tip || !knot) continue;
+        spans.push(Math.hypot(tip.x - knot.x, tip.y - knot.y, tip.z - knot.z));
+    }
+    if (spans.length === 0) {
+        return { leafSpanP90Mm: 0, leafSpanMaxMm: 0, longLeavesOver35Mm: 0 };
+    }
+    spans.sort((a, b) => a - b);
+    const p90Idx = Math.min(spans.length - 1, Math.floor(0.9 * (spans.length - 1)));
+    let longLeavesOver35Mm = 0;
+    for (const s of spans) {
+        if (s >= 3.5) longLeavesOver35Mm++;
+    }
+    return {
+        leafSpanP90Mm: spans[p90Idx],
+        leafSpanMaxMm: spans[spans.length - 1],
+        longLeavesOver35Mm,
+    };
+}
+
 function metricsFrom(
     plan: AutoSupportPlan,
     islands: DetectedIsland[],
@@ -719,6 +751,7 @@ function metricsFrom(
     const analysis = measurePrimitives(primitives);
     const aboveContact = measureAboveContact(plan.support);
     const tipOverlaps = measureTipOverlaps(primitives.cones, plan.support);
+    const leafSpans = computeLeafSpanMetrics(plan.support);
     const report = plan.analytics.forestReport;
     const diagnostics = report?.diagnostics;
     const sumCounts = (counts: Partial<Record<string, number>> | undefined): number =>
@@ -746,6 +779,9 @@ function metricsFrom(
         aboveContactDetails: aboveContact.details,
         overlapPairs: tipOverlaps.overlapPairs,
         overlapAnyPairs: tipOverlaps.overlapAnyPairs,
+        leafSpanP90Mm: leafSpans.leafSpanP90Mm,
+        leafSpanMaxMm: leafSpans.leafSpanMaxMm,
+        longLeavesOver35Mm: leafSpans.longLeavesOver35Mm,
         coveragePct: plan.analytics.areaCoverage * 100,
         islandsCovered: plan.analytics.islandsCovered,
         islandsUncovered: plan.analytics.islandsUncovered,
@@ -807,6 +843,7 @@ function sameForestAs(first: ModelMetrics, second: ModelMetrics): boolean {
     const keys: (keyof ModelMetrics)[] = [
         'islands', 'candidates', 'entities', 'contacts', 'roots', 'joints', 'curvedSegments',
         'memberVolumeMm3', 'coveragePct', 'islandsCovered', 'islandsUncovered', 'orphans', 'aboveContact',
+        'leafSpanP90Mm', 'leafSpanMaxMm', 'longLeavesOver35Mm',
         'routerPlacements', 'routerCones', 'routerProbes',
     ];
     return keys.every((key) => JSON.stringify(first[key]) === JSON.stringify(second[key]))
@@ -855,7 +892,7 @@ function compareWithBaseline(metrics: ModelMetrics, baseline: ModelMetrics | und
 }
 
 function formatTable(rows: ModelMetrics[]): string {
-    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'ov70', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
+    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'ov70', 'lf>=3.5', 'lfP90', 'lfMax', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
     const sum = (pick: (row: ModelMetrics) => number): number => rows.reduce((total, row) => total + pick(row), 0);
     const body = rows.map((row) => [
         row.name,
@@ -864,6 +901,9 @@ function formatTable(rows: ModelMetrics[]): string {
         String(row.entities),
         String(row.contacts),
         String(row.overlapPairs ?? 0),
+        String(row.longLeavesOver35Mm ?? 0),
+        (row.leafSpanP90Mm ?? 0).toFixed(1),
+        (row.leafSpanMaxMm ?? 0).toFixed(1),
         row.memberVolumeMm3.toFixed(1),
         row.memberLengthMm.toFixed(0),
         row.coveragePct.toFixed(1),
@@ -874,10 +914,12 @@ function formatTable(rows: ModelMetrics[]): string {
         String(row.routerProbes),
         row.totalMs.toFixed(0),
     ]);
+    const maxLeafSpan = rows.reduce((m, row) => Math.max(m, row.leafSpanMaxMm ?? 0), 0);
     const totals = [
         'TOTAL', String(sum((row) => row.islands)), String(sum((row) => row.candidates)),
         String(sum((row) => row.entities)), String(sum((row) => row.contacts)),
         String(sum((row) => row.overlapPairs ?? 0)),
+        String(sum((row) => row.longLeavesOver35Mm ?? 0)), '', maxLeafSpan.toFixed(1),
         sum((row) => row.memberVolumeMm3).toFixed(1), sum((row) => row.memberLengthMm).toFixed(0), '',
         String(sum((row) => row.orphans)), String(sum((row) => row.aboveContact)),
         String(sum((row) => row.gridFallbacks)),
