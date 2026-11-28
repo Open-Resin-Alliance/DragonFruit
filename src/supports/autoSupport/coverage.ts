@@ -214,9 +214,7 @@ export function hasSolidSurfaceBridge(
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
         getOrCreateSDFCache(mesh);
     }
-    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined)
-        ?? (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined)
-        ?? mesh.geometry;
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
     const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
         ? rawGeom
         : mesh.geometry;
