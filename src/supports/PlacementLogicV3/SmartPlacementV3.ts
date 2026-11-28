@@ -886,6 +886,7 @@ export function calculateSmartPlacementV3(
         const found = gridEnabled
             ? findGridJoint(sdf, startSocket, rootTopZ, {
                 ...jointSearchShared,
+                minVerticalLegMm: 0.25,
                 spacingMm,
                 maxNodeCount: GRID_JOINT_NODE_BUDGET,
                 // Keep leaving the way the cone points: the node nearest that

@@ -6131,6 +6131,7 @@ export function computeAutoSupportPlan(
                 modelMinZ,
                 baseWindowMm,
                 islandsToCover.filter((i) => i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
+                getSettings().grid,
             )
                 .map((c): CandidatePoint => ({ ...c, modelId }));
         } catch (e) {
@@ -6300,10 +6301,14 @@ export function computeAutoSupportPlan(
         const outerVolMm3 = resolvedMesh ? computeMeshVolumeMm3(resolvedMesh) : 0;
         const cavityVolMm3 = cavityMesh ? computeMeshVolumeMm3(cavityMesh) : 0;
         const modelVolumeMm3 = Math.max(0, outerVolMm3 - cavityVolMm3);
+        const rawGrid = getSettings().grid;
+        const clampedSizingGrid = rawGrid?.enabled && rawGrid.spacingMm
+            ? { ...rawGrid, spacingMm: Math.min(6.0, Math.max(2.0, rawGrid.spacingMm)) }
+            : rawGrid;
         modelCtx = {
             modelVolumeMm3,
             modelZMaxMm: bbox.max.z,
-            totalCandidates: estimateHostCount(candidates, getSettings().grid),
+            totalCandidates: estimateHostCount(candidates, clampedSizingGrid),
             // The print's own geometric scale, as oriented: a part rotated to
             // stand taller is the part the supports have to hold.
             modelSizeMm: size.length(),
@@ -7873,8 +7878,11 @@ export function computeAutoSupportPlan(
     // Large flat overhangs need more than one support to distribute
     // peel forces evenly.  Use the island's contactVoxels footprint
     // to place additional supports across the surface.
-    const OVERHANG_AREA_THRESHOLD_MM2 = 1.5;
-    const OVERHANG_GRID_SPACING_MM = 2.5;
+    const OVERHANG_AREA_THRESHOLD_MM2 = Math.max(1.5, autoSettings.gridAreaThresholdMm2 * 0.375);
+    const OVERHANG_GRID_SPACING_MM = Math.max(
+        1.5,
+        Math.sqrt(Math.max(0.5, autoSettings.areaPerSupportMm2)) * (autoSettings.flatDensityBoost ?? 0.7) * 1.13,
+    );
 
     let overhangSupportsPlaced = 0;
     let detachedTipPositions: Array<{ x: number; y: number; z: number }> | null = null;

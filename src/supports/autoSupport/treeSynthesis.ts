@@ -361,6 +361,20 @@ export function synthesizeTreeClusters(
         else buckets.set(key, [i]);
     }
 
+    const gridOn = Boolean(options.grid?.enabled);
+    const worldGridSpacingMm = gridOn && (options.grid?.spacingMm ?? 0) > 0
+        ? options.grid!.spacingMm
+        : 0;
+    const isOnWorldLattice = (p: Vec3): boolean => {
+        if (!(worldGridSpacingMm > 0)) return false;
+        const gx = snapToGridIndex(p.x, worldGridSpacingMm) * worldGridSpacingMm;
+        const gy = snapToGridIndex(p.y, worldGridSpacingMm) * worldGridSpacingMm;
+        return Math.hypot(p.x - gx, p.y - gy) <= 0.05;
+    };
+    const sameWorldGridNode = (p1: Vec3, p2: Vec3): boolean =>
+        snapToGridIndex(p1.x, worldGridSpacingMm) === snapToGridIndex(p2.x, worldGridSpacingMm)
+        && snapToGridIndex(p1.y, worldGridSpacingMm) === snapToGridIndex(p2.y, worldGridSpacingMm);
+
     // Precompute downward-cone neighbor lists for every plate-clear candidate.
     const coneNeighbors: number[][] = new Array(elevated.length);
     for (let i = 0; i < elevated.length; i++) {
@@ -378,6 +392,9 @@ export function synthesizeTreeClusters(
                 if (!list) continue;
                 for (const j of list) {
                     if (j === i) continue;
+                    if (gridOn && isOnWorldLattice(elevated[j].tipPos) && !sameWorldGridNode(a.tipPos, elevated[j].tipPos)) {
+                        continue;
+                    }
                     if (canAnchorCoverMember(a, elevated[j], maxReachSq, baseMaxAngleDeg, shaftDiaMm)) {
                         neighbors.push(j);
                     }
@@ -403,7 +420,6 @@ export function synthesizeTreeClusters(
 
     const twoLevelReachSq = TWO_LEVEL_BRANCH_REACH_MM * TWO_LEVEL_BRANCH_REACH_MM;
     const siblingRadiusSq = UPPER_CLUSTER_SIBLING_RADIUS_MM * UPPER_CLUSTER_SIBLING_RADIUS_MM;
-    const gridOn = Boolean(options.grid?.enabled);
 
     /**
      * Find the nearest already-chosen trunk anchor within `TWO_LEVEL_BRANCH_REACH_MM`
@@ -481,7 +497,8 @@ export function synthesizeTreeClusters(
                 && cover.length <= 2
                 && (findTwoLevelHostTrunk(a) >= 0 || cover.some((j) => findTwoLevelHostTrunk(elevated[j]) >= 0));
             const flagpolePenalty = hasTwoLevelHost ? 4.0 : 0.0;
-            const score = cover.length * 10.0 + discreteBonus + lowZBonus + a.priority - flagpolePenalty;
+            const latticeBonus = gridOn && isOnWorldLattice(a.tipPos) ? 25.0 : 0.0;
+            const score = cover.length * 10.0 + discreteBonus + lowZBonus + a.priority + latticeBonus - flagpolePenalty;
 
             if (
                 score > bestScore + 1e-9

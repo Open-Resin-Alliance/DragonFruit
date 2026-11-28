@@ -664,3 +664,49 @@ test('sampleBoundary2D densifies lower-Z leading edge over higher-Z trailing edg
         `lower-Z leading edge gets denser sampling than trailing edge (${leadingCount} vs ${trailingCount})`,
     );
 });
+
+test('4R-6: lifted large CAD plate honors Light density without 1.75 mm clamping, elevates threshold scaling, and emits phase-locked world lattice', () => {
+    // 1. Lifted 40x40 mm (1600 mm²) plate near modelMinZ under Light (areaPerSupportMm2=30, gridAreaThresholdMm2=40)
+    const light = {
+        ...createDefaultAutoSupportSettings(),
+        areaPerSupportMm2: 30,
+        gridAreaThresholdMm2: 40,
+        suctionAreaExponent: 0,
+    };
+    const bigPlate: DetectedIsland = {
+        ...rectRegion('cad-40x40', -20, 20, -20, 20, 1600, 2.0, 0),
+        perimeterLoops: [[[-20, -20, 2.0], [20, -20, 2.0], [20, 20, 2.0], [-20, 20, 2.0]]],
+        steepFlat: false,
+        interior: false,
+    };
+    const bigCandidates = generateGridCandidates([bigPlate], light, undefined, undefined, false, 0, 0, 3.0);
+    const infill = bigCandidates.filter((c) => c.id.startsWith('grid-'));
+    assert.ok(infill.length >= 4, 'lifted CAD plate emits interior lattice');
+    const firstRowY = infill[0]!.tipPos.y;
+    const firstRowXs = [...new Set(infill.filter((c) => Math.abs(c.tipPos.y - firstRowY) < 1e-6).map((c) => c.tipPos.x))].sort((a, b) => a - b);
+    assert.ok(firstRowXs.length >= 2, 'lifted CAD plate emits multiple columns in first hex row');
+    const colSpacing = firstRowXs[1] - firstRowXs[0];
+    assert.ok(colSpacing > 2.5, `lifted 1600mm² plate keeps sparse Light spacing (${colSpacing.toFixed(2)}mm > 2.5mm)`);
+
+    // 2. Elevated threshold scaling: 5x1 mm (area=5) stays off density grid when gridAreaThresholdMm2=64
+    const highThresh = { ...createDefaultAutoSupportSettings(), gridAreaThresholdMm2: 64 };
+    const narrowRibbon = rectRegion('elevated-ribbon', -2.5, 2.5, -0.5, 0.5, 5, 12, 0);
+    assert.equal(shouldUseDensityGrid(narrowRibbon, highThresh, 0), false, '5mm ribbon < 1.5*sqrt(64)=12mm stays discrete');
+
+    // 3. Phase-locked world lattice: primary (4*kx, 4*ky) nodes aligned to world multiples with priority=2
+    const med = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 6, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const plate20: DetectedIsland = {
+        ...rectRegion('world-lattice-20', -10, 10, -10, 10, 400, 10, 0),
+        perimeterLoops: [[[-10, -10, 10], [10, -10, 10], [10, 10, 10], [-10, 10, 10]]],
+    };
+    const latticeCandidates = generateGridCandidates([plate20], med, undefined, undefined, false, 0, 0, 3.0, undefined, { enabled: true, spacingMm: 4 });
+    const primaryNodes = latticeCandidates.filter((c) => c.priority === 2);
+    const subHarmonicNodes = latticeCandidates.filter((c) => c.priority === 1);
+    assert.ok(primaryNodes.length >= 9, `world-lattice emits primary (4k,4m) nodes (got ${primaryNodes.length})`);
+    assert.ok(subHarmonicNodes.length >= 9, `world-lattice emits sub-harmonic nodes (got ${subHarmonicNodes.length})`);
+    for (const p of primaryNodes) {
+        const dx = p.tipPos.x - Math.round(p.tipPos.x / 4) * 4;
+        const dy = p.tipPos.y - Math.round(p.tipPos.y / 4) * 4;
+        assert.ok(Math.hypot(dx, dy) < 1e-6, `primary node (${p.tipPos.x}, ${p.tipPos.y}) lands on exact 4mm multiple`);
+    }
+});

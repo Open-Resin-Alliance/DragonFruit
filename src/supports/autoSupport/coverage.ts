@@ -385,7 +385,15 @@ export function findUncoveredClusters(
                 best = v;
             }
         }
-        clusters.push({ x: cx, y: cy, z: best?.z ?? 0 });
+        // If an annular/C-shaped uncovered component's arithmetic centroid falls inside
+        // an already-covered disc hole (> 0.25mm from every uncovered voxel), snap onto
+        // the nearest real uncovered voxel instead of duplicating the interior tip.
+        const useVoxel = best !== null && bestD2 > 0.25 * 0.25;
+        clusters.push({
+            x: useVoxel ? best!.x : cx,
+            y: useVoxel ? best!.y : cy,
+            z: best?.z ?? 0,
+        });
     }
 
     return clusters;

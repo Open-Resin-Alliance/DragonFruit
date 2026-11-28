@@ -1059,3 +1059,37 @@ for (const isPreview of [true, false]) {
         assert.equal(snapshot.trunks[host.trunk.id], host.trunk);
     });
 }
+
+test('4R-6: low-Z grid trunk escapes laterally around an obstacle using 0.25 mm minVerticalLegMm', () => {
+    const settings = makeSettings();
+    settings.grid.enabled = true;
+    settings.grid.spacingMm = 1.5;
+    settings.roots.diameterMm = 1.4;
+    settings.tip.lengthMm = 2.5;
+    setSettings(settings);
+
+    try {
+        initializeBVH();
+        // Slab bottom at Z=7.4 -> socketZ=4.9, rootTopZ=2.0. Rock at (0,0) up to Z=2.5 blocks straight drop.
+        // With minVerticalLegMm=0.25, bendZ=2.63 clears 2.25 (fails old 1.0mm floor at <=3.0).
+        const slab = new THREE.BoxGeometry(10, 10, 1.0).translate(0, 0, 7.9); // bottom Z = 7.4
+        const rock = new THREE.BoxGeometry(0.4, 0.4, 2.5).translate(0, 0, 1.25); // Z in [0, 2.5]
+        const merged = mergeGeometries([slab, rock], false);
+        assert.ok(merged);
+        accelerateGeometry(merged);
+        const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+        mesh.updateMatrixWorld(true);
+
+        const built = buildTrunkData({
+            tipPos: { x: 0, y: 0, z: 7.4 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: MODEL_ID,
+            mesh,
+        });
+        assert.equal(built.error, undefined, `0.25mm vertical leg floor allows low-Z grid escape (got ${built.error})`);
+        assert.ok(Math.hypot(built.root.transform.pos.x, built.root.transform.pos.y) >= 1.4, 'routed grid base escapes central obstacle');
+        assert.ok((built.trunk.segments[0]?.topJoint?.pos.z ?? 99) < 3.0, 'bend joint uses sub-1.0mm vertical leg clearance above rootTopZ=2.0');
+    } finally {
+        setSettings(createDefaultSettings());
+    }
+});

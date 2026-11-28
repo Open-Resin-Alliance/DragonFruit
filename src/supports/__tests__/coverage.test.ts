@@ -366,3 +366,15 @@ test('perimeter fill skips the stretch already covered by a tip', () => {
     assert.ok(candidates.every((candidate) => Math.abs(candidate.tipPos.x) > 1.0),
         'nothing is placed inside the covered middle');
 });
+
+test('findUncoveredClusters snaps annular/C-shaped cluster centroids onto an uncovered voxel instead of the covered hole', () => {
+    const region = rectRegion('annulus', -4, 4, -2, 2, 10);
+    const clusters = findUncoveredClusters(region, [{ x: 0, y: 0, z: 10 }], 1.8);
+    assert.ok(clusters.length >= 1, 'uncovered outer rim yields >= 1 cluster');
+    for (const c of clusters) {
+        assert.ok(
+            Math.hypot(c.x, c.y) >= 1.5,
+            `cluster (${c.x.toFixed(2)}, ${c.y.toFixed(2)}) avoids covered (0,0) center hole`,
+        );
+    }
+});
