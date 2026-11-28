@@ -5,10 +5,12 @@ import type {
     Vec3,
 } from '../types';
 import {
+    collectOwnedRootIds,
     getSupportTypeDescriptor,
     GRID_HOST_TYPES,
     SHAFT_HOSTED_MEMBER_TYPES,
     SUPPORT_TYPES,
+    type SupportCollectionKey,
     type ShaftHostedMemberTypeId,
     type SupportTypeId,
 } from '../supportTypeRegistry';
@@ -1342,6 +1344,7 @@ export interface RehostLongLeavesOptions<TPoolSample extends FanShaftSampleLike 
     tryAttachCloserLeaf: (params: {
         draftWithoutOld: SupportState;
         tipPos: Vec3;
+        tipNormal?: Vec3;
         oldSpanMm: number;
         origin?: SupportOrigin;
         tipDiameterMm?: number;
@@ -1428,9 +1431,10 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         const attachResult = options.tryAttachCloserLeaf({
             draftWithoutOld,
             tipPos,
+            tipNormal: leaf.contactCone?.surfaceNormal ?? leaf.contactCone?.normal,
             oldSpanMm,
             origin: leaf.origin,
-            tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm,
+            tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
             oldLeafId: leafId,
             pool,
         });
@@ -1500,7 +1504,7 @@ function liveHostedMemberById(
         modelId?: string;
         origin?: SupportOrigin;
         segments?: Segment[];
-        contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number } };
+        contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number } };
     };
 } | null {
     for (const { typeId, knotField, collectionKey } of SHAFT_HOSTED_MEMBER_TYPES) {
@@ -1546,9 +1550,60 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
     const culledIds = new Set<string>();
 
     const removeMemberAndUnusedKnot = (sourceDraft: SupportState, memberTypeId: ShaftHostedMemberTypeId, memberId: string, knotId?: string): SupportState => {
+        const branchEntity = memberTypeId === 'branch' ? sourceDraft.branches?.[memberId] : undefined;
+        const ownedShaftIds = memberTypeId === 'branch'
+            ? new Set<string>([memberId, ...((branchEntity?.segments ?? []).map((s) => s.id))])
+            : new Set<string>();
+        const branchKnotIds = new Set<string>();
+        if (ownedShaftIds.size > 0) {
+            for (const [kid, knot] of Object.entries(sourceDraft.knots ?? {})) {
+                if (ownedShaftIds.has(knot.parentShaftId)) {
+                    branchKnotIds.add(kid);
+                }
+            }
+        }
+
         let next = draftRemoveEntity(immutableScratchDraft(sourceDraft), memberTypeId, memberId);
-        if (knotId && next.knots[knotId] && !isKnotReferencedInDraft(next, knotId)) {
-            next = draftRemovePrimitive(next, 'knots', knotId);
+
+        const candidateOrphanKnots = new Set<string>();
+        if (knotId) candidateOrphanKnots.add(knotId);
+        for (const bkid of branchKnotIds) candidateOrphanKnots.add(bkid);
+
+        if (branchKnotIds.size > 0 || ownedShaftIds.size > 0) {
+            for (const [braceId, brace] of Object.entries(next.braces ?? {})) {
+                if (!branchKnotIds.has(brace.startKnotId) && !branchKnotIds.has(brace.endKnotId)) continue;
+                if (brace.startKnotId) candidateOrphanKnots.add(brace.startKnotId);
+                if (brace.endKnotId) candidateOrphanKnots.add(brace.endKnotId);
+                next = draftRemoveEntity(next, 'brace', braceId);
+            }
+
+            const removedKickstandRootIds = new Set<string>();
+            for (const [ksId, ks] of Object.entries(next.kickstands ?? {})) {
+                const legacyHostId = (ks as { hostId?: string }).hostId ?? '';
+                if (!branchKnotIds.has(ks.hostKnotId) && !ownedShaftIds.has(ks.hostSegmentId) && !ownedShaftIds.has(legacyHostId)) {
+                    continue;
+                }
+                if (ks.hostKnotId) candidateOrphanKnots.add(ks.hostKnotId);
+                if (ks.rootId) removedKickstandRootIds.add(ks.rootId);
+                next = draftRemoveEntity(next, 'kickstand', ksId);
+            }
+
+            if (removedKickstandRootIds.size > 0) {
+                const ownedRootIds = collectOwnedRootIds(
+                    next as unknown as Partial<Record<SupportCollectionKey, Record<string, unknown>>>,
+                );
+                for (const rootId of removedKickstandRootIds) {
+                    if (next.roots?.[rootId] && !ownedRootIds.has(rootId)) {
+                        next = draftRemovePrimitive(next, 'roots', rootId);
+                    }
+                }
+            }
+        }
+
+        for (const kid of candidateOrphanKnots) {
+            if (next.knots?.[kid] && !isKnotReferencedInDraft(next, kid)) {
+                next = draftRemovePrimitive(next, 'knots', kid);
+            }
         }
         return next;
     };
@@ -1622,7 +1677,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
             tipPos: ownCone.pos,
             tipNormal: ownCone.surfaceNormal ?? ownCone.normal,
             origin: live.member.origin ?? 'overhang',
-            tipDiameterMm: ownCone.profile?.maxContactDiameterMm,
+            tipDiameterMm: ownCone.profile?.maxContactDiameterMm ?? ownCone.profile?.contactDiameterMm,
             hostId: o.hostId,
             knotId: ownKnotId,
         };
@@ -1654,7 +1709,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
                             pos?: Vec3;
                             normal?: Vec3;
                             surfaceNormal?: Vec3;
-                            profile?: { maxContactDiameterMm?: number };
+                            profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number };
                         } | undefined;
                         if (cCone?.pos) {
                             extractedTree.push({
@@ -1667,7 +1722,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
                                     tipPos: cCone.pos,
                                     tipNormal: cCone.surfaceNormal ?? cCone.normal,
                                     origin: (cMember.origin as SupportOrigin | undefined) ?? 'overhang',
-                                    tipDiameterMm: cCone.profile?.maxContactDiameterMm,
+                                    tipDiameterMm: cCone.profile?.maxContactDiameterMm ?? cCone.profile?.contactDiameterMm,
                                     hostId: o.id,
                                     knotId: kId,
                                 },
