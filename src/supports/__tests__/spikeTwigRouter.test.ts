@@ -1,0 +1,289 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+
+import { classifyAndRouteSpikeTwig, measureLocalFreeWidthBoundsMm } from '../autoSupport/spikeTwigRouter';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { PlacedTipSpatialIndex } from '../autoSupport/placedTipSpatialIndex';
+import { MIN_CONTACT_TIP_DIAMETER_MM } from '../autoSupport/settings';
+import { DEFAULT_TIP_PROFILE } from '../SupportPrimitives/ContactCone/types';
+import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import type { CandidatePoint } from '../autoSupport/types';
+import type { SupportState } from '../types';
+
+function emptyDraft(): SupportState {
+    return {
+        roots: {},
+        knots: {},
+        trunks: {},
+        branches: {},
+        leaves: {},
+        twigs: {},
+        sticks: {},
+        braces: {},
+        anchors: {},
+        kickstands: {},
+        selectedId: null,
+        selectedCategory: null,
+        hoveredId: null,
+        hoveredCategory: 'none',
+        interactionWarning: null,
+    } as unknown as SupportState;
+}
+
+function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
+    initializeBVH();
+    const normalized = geoms.map((g) => {
+        const nonIdx = g.index ? g.toNonIndexed() : g;
+        const posOnly = new THREE.BufferGeometry();
+        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
+        return posOnly;
+    });
+    const soup = normalized.length === 1 ? normalized[0] : mergeGeometries(normalized)!;
+    soup.computeVertexNormals();
+    accelerateGeometry(soup);
+    const mesh = new THREE.Mesh(soup);
+    mesh.updateMatrixWorld(true);
+    return mesh;
+}
+
+function makeDownwardConeGeometry(
+    cx: number,
+    cy: number,
+    zBottom: number,
+    zTop: number,
+    rBottom: number,
+    rTop: number,
+    segments = 12,
+): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const topRing: Array<[number, number, number]> = [];
+    const botRing: Array<[number, number, number]> = [];
+    for (let i = 0; i < segments; i++) {
+        const ang = (i / segments) * Math.PI * 2;
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        topRing.push([cx + c * rTop, cy + s * rTop, zTop]);
+        botRing.push([cx + c * rBottom, cy + s * rBottom, zBottom]);
+    }
+    const topCenter: [number, number, number] = [cx, cy, zTop];
+    const botCenter: [number, number, number] = [cx, cy, zBottom];
+    for (let i = 0; i < segments; i++) {
+        const next = (i + 1) % segments;
+        pushTri(topCenter, topRing[i], topRing[next]);
+        if (rBottom > 1e-6) {
+            pushTri(botCenter, botRing[next], botRing[i]);
+            pushTri(botRing[i], botRing[next], topRing[next]);
+            pushTri(botRing[i], topRing[next], topRing[i]);
+        } else {
+            pushTri(botCenter, topRing[next], topRing[i]);
+        }
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    return geom;
+}
+
+function makeConcaveTroughBox(): THREE.BufferGeometry {
+    // 6-vertex prism with a downward-facing V-notch at (0, 0, 12.2) between
+    // wings dipping to z=11.4 at x=±1.5 (concave valley, closed solid above z=15).
+    const p: Array<[number, number, number]> = [
+        [-1.5, -2, 11.4], [0, -2, 12.2], [1.5, -2, 11.4],
+        [1.5, -2, 15.0], [-1.5, -2, 15.0],
+        [-1.5, 2, 11.4], [0, 2, 12.2], [1.5, 2, 11.4],
+        [1.5, 2, 15.0], [-1.5, 2, 15.0],
+    ];
+    const pos: number[] = [];
+    const push = (i: number, j: number, k: number) => {
+        pos.push(...p[i], ...p[j], ...p[k]);
+    };
+    // Front (-Y)
+    push(0, 1, 4); push(1, 3, 4); push(1, 2, 3);
+    // Back (+Y)
+    push(5, 9, 6); push(6, 9, 8); push(6, 8, 7);
+    // Underside concave V
+    push(0, 5, 6); push(0, 6, 1);
+    push(1, 6, 7); push(1, 7, 2);
+    // Side walls & top
+    push(0, 4, 9); push(0, 9, 5);
+    push(2, 7, 8); push(2, 8, 3);
+    push(4, 3, 8); push(4, 8, 9);
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    return g;
+}
+
+function makeCandidate(over: Partial<CandidatePoint> = {}): CandidatePoint {
+    return {
+        id: 'spike-1',
+        tipPos: { x: 0, y: 0, z: 12.0 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'minima',
+        islandAreaMm2: 0.05,
+        zHeight: 12.0,
+        priority: 0.5,
+        ...over,
+    };
+}
+
+test('4D-2 spikeTwigRouter enforces full G1-G4 truth table and floors Q8(a) >= 0.22 mm', () => {
+    // 1. Valid 70 deg acute cone at (0, 0, 12.0) over sloped lower body (z ~ 9.0)
+    const body = new THREE.BoxGeometry(6, 6, 3).translate(2.0, 0, 7.5);
+    const acuteMesh = makeMesh([makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12), body]);
+    const acuteSdf = getOrCreateSDFCache(acuteMesh);
+    acuteSdf.refreshMatrix();
+
+    const bounds = measureLocalFreeWidthBoundsMm(acuteSdf, 0, 0, 12.0, { x: 0, y: 0, z: -1 });
+    assert.ok(bounds.minSpanMm <= 0.55 && bounds.maxSpanMm <= 0.70, `narrow spike bounds: ${JSON.stringify(bounds)}`);
+
+    const draft = emptyDraft();
+    const res = classifyAndRouteSpikeTwig(makeCandidate({ tipDiameterMm: 0.16 }), {
+        mesh: acuteMesh,
+        sdf: acuteSdf,
+        draft,
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(res.kind, 'twig', `expected twig, got ${JSON.stringify(res)}`);
+    assert.ok(res.tipDiameterMm >= MIN_CONTACT_TIP_DIAMETER_MM, `Q8(a) floor >= 0.22, got ${res.tipDiameterMm}`);
+    assert.ok(res.bridge.spanMm >= 0.8 && res.bridge.spanMm <= 5.0);
+
+    // 2. Open plate (no lower body beneath spike) passes G1-G3 and returns spike_open_fallback at G4
+    const openSpikeMesh = makeMesh([makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12)]);
+    const openSdf = getOrCreateSDFCache(openSpikeMesh);
+    openSdf.refreshMatrix();
+    const openRes = classifyAndRouteSpikeTwig(makeCandidate(), {
+        mesh: openSpikeMesh,
+        sdf: openSdf,
+        draft,
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(openRes.kind, 'spike_open_fallback');
+    assert.equal(openRes.failedGate, 'G4');
+
+    // 3. G1 rejections: gridPoint, interior, or area > 1.0
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({ gridPoint: true }), {
+            mesh: acuteMesh, sdf: acuteSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).failedGate,
+        'G1',
+    );
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({ interior: true }), {
+            mesh: acuteMesh, sdf: acuteSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).failedGate,
+        'G1',
+    );
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({ islandAreaMm2: 1.5 }), {
+            mesh: acuteMesh, sdf: acuteSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).failedGate,
+        'G1',
+    );
+
+    // 4. G2 / G3 rejections: wide box bottom, box 90° edge, box corner, and concave valley
+    const boxMesh = makeMesh([new THREE.BoxGeometry(4, 4, 4).translate(0, 0, 14.0)]); // bottom z=12.0
+    const boxSdf = getOrCreateSDFCache(boxMesh);
+    boxSdf.refreshMatrix();
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({ tipPos: { x: 0, y: 0, z: 12.0 } }), {
+            mesh: boxMesh, sdf: boxSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).kind,
+        'reject',
+        'flat box center rejects',
+    );
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({
+            tipPos: { x: 2.0, y: 0, z: 12.0 },
+            tipNormal: { x: Math.SQRT1_2, y: 0, z: -Math.SQRT1_2 },
+        }), {
+            mesh: boxMesh, sdf: boxSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).kind,
+        'reject',
+        'box 90 deg edge rejects',
+    );
+    const c3 = 1 / Math.sqrt(3);
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({
+            tipPos: { x: 2.0, y: 2.0, z: 12.0 },
+            tipNormal: { x: c3, y: c3, z: -c3 },
+        }), {
+            mesh: boxMesh, sdf: boxSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).kind,
+        'reject',
+        'box corner rejects',
+    );
+
+    const troughMesh = makeMesh([makeConcaveTroughBox()]);
+    const troughSdf = getOrCreateSDFCache(troughMesh);
+    troughSdf.refreshMatrix();
+    assert.equal(
+        classifyAndRouteSpikeTwig(makeCandidate({ tipPos: { x: 0, y: 0, z: 12.2 } }), {
+            mesh: troughMesh, sdf: troughSdf, draft, defaultTipDiameterMm: 0.28, stickVsTwigCutoffMm: 5.0,
+        }).kind,
+        'reject',
+        'concave valley rejects',
+    );
+
+    // 5. G4 checks PlacedTipSpatialIndex & leafConeCrossesSupports
+    const blockedIndex = new PlacedTipSpatialIndex();
+    blockedIndex.insert({
+        id: 'existing-a',
+        entityId: 'tr-1',
+        kind: 'trunk',
+        pos: { x: 0, y: 0, z: 12.0 },
+        normal: { x: 0, y: 0, z: -1 },
+        radiusMm: 0.2,
+        isPreExisting: false,
+    });
+    const tipConflictRes = classifyAndRouteSpikeTwig(makeCandidate(), {
+        mesh: acuteMesh,
+        sdf: acuteSdf,
+        draft,
+        tipIndex: blockedIndex,
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(tipConflictRes.kind, 'spike_open_fallback');
+
+    const crossDraft = emptyDraft();
+    (crossDraft.trunks as Record<string, unknown>)['cross-host'] = {
+        id: 'cross-host',
+        modelId: 'm',
+        rootId: 'r0',
+        origin: 'standalone',
+        segments: [{
+            id: 'seg-cross',
+            diameter: 1.0,
+            bottomJoint: { id: 'j0', pos: { x: 1.0, y: -2.0, z: 10.5 }, diameter: 1.0 },
+            topJoint: { id: 'j1', pos: { x: 1.0, y: 2.0, z: 10.5 }, diameter: 1.0 },
+        }],
+        contactCone: {
+            id: 'c0',
+            pos: { x: 1.0, y: 2.0, z: 10.5 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: DEFAULT_TIP_PROFILE,
+        },
+    };
+    // Narrow lower floor directly along the path of cross-host so any landing collides/crosses
+    const crossMesh = makeMesh([
+        makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12),
+        new THREE.BoxGeometry(1.0, 1.0, 2.0).translate(1.0, 0, 8.0),
+    ]);
+    const crossSdf = getOrCreateSDFCache(crossMesh);
+    crossSdf.refreshMatrix();
+    const crossRes = classifyAndRouteSpikeTwig(makeCandidate(), {
+        mesh: crossMesh,
+        sdf: crossSdf,
+        draft: crossDraft,
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(crossRes.kind, 'spike_open_fallback', 'support-crossing G4 bridge rejects to open fallback');
+});
