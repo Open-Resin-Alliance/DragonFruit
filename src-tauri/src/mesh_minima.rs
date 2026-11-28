@@ -24,15 +24,15 @@ use tauri::Emitter;
 
 use crate::overhang;
 
-const PLATEAU_EPS_MM: f32 = 1e-4;
+const PLATEAU_EPS_MM: f32 = 1e-5;
 const MAX_PLATEAU_VERTS: usize = 4;
 const MAX_PLATEAU_XY_MM: f32 = 0.60;
-const MAX_FLOOD_VISITED: usize = 96;
+const MAX_FLOOD_VISITED: usize = 4096;
 const MAX_FLOOD_XY_MM: f32 = 2.50;
-const MIN_SPIKE_PROMINENCE_MM: f32 = 0.25;
-const UNCONDITIONAL_SPIKE_PROMINENCE_MM: f32 = 0.35;
-const STEEP_MID_PROMINENCE_NZ_MAX: f32 = -0.50;
-const TOP_SURFACE_SKIP_NZ: f32 = 0.35;
+const EARLY_PROMINENCE_CAP_MM: f32 = 1.50;
+const MICRO_TEXTURE_MAX_PROMINENCE_MM: f32 = 0.16;
+const MICRO_TEXTURE_MAX_ESCAPE_XY_MM: f32 = MAX_FLOOD_XY_MM;
+const MICRO_TEXTURE_SHALLOW_FACE_NZ_MAX: f32 = -0.70;
 
 /// A detected local vertical minimum: a vertex whose Z is strictly below all its
 /// graph neighbours, surviving the down-facing / even-odd interior filter.
@@ -247,18 +247,9 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
 
     let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh);
     let k_val = k.unwrap_or(2);
-    let mut vert_nz = vec![0.0f32; vert_count];
-    for (vi, faces) in vert_to_faces.iter().enumerate() {
-        let mut v_normal = Vec3::ZERO;
-        for &fi in faces {
-            v_normal = v_normal.add(normals[fi as usize]);
-        }
-        let len = v_normal.length();
-        vert_nz[vi] = if len > 0.0 { v_normal.z / len } else { 0.0 };
-    }
-
     let max_plateau_xy_sq = MAX_PLATEAU_XY_MM * MAX_PLATEAU_XY_MM;
     let max_flood_xy_sq = MAX_FLOOD_XY_MM * MAX_FLOOD_XY_MM;
+    let max_micro_escape_xy_sq = MICRO_TEXTURE_MAX_ESCAPE_XY_MM * MICRO_TEXTURE_MAX_ESCAPE_XY_MM;
 
     (0..vert_count)
         .into_par_iter()
@@ -271,65 +262,56 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 let pos_i = mesh.positions[vi];
                 let z_i = pos_i.z;
 
-                // Collect tiny equal-Z 1-ring plateau so 2-vertex blunt spike caps
-                // emit a single deterministic minimum while broad flat faces reject.
-                ctx.plateau.clear();
-                ctx.plateau.push(vi as u32);
-                let mut p_cursor = 0;
-                while p_cursor < ctx.plateau.len() {
-                    let u = ctx.plateau[p_cursor] as usize;
-                    p_cursor += 1;
-                    for &w in adj.neighbors(u) {
-                        let w_idx = w as usize;
-                        let pos_w = mesh.positions[w_idx];
-                        if pos_w.z < z_i - PLATEAU_EPS_MM {
-                            return None;
-                        }
-                        if (pos_w.z - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
-                            if w_idx < vi {
-                                return None;
-                            }
-                            let dx = pos_w.x - pos_i.x;
-                            let dy = pos_w.y - pos_i.y;
-                            if dx * dx + dy * dy > max_plateau_xy_sq {
-                                return None;
-                            }
-                            if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
-                                return None;
-                            }
-                            ctx.plateau.push(w);
-                        }
-                    }
-                }
-
-                // Verify k-ring neighborhood outside the tiny blunt plateau sits strictly higher.
+                // Fast-path: strict k-ring minimum (never reject smooth rounded tips via plateau checks).
                 if ctx.get_k_ring_neighbors(vi, k_val, &adj).is_empty() {
                     return None;
                 }
-                for &neighbor in &ctx.result_neighbors {
-                    if ctx.plateau.contains(&neighbor) {
-                        continue;
+                let is_strict = ctx
+                    .result_neighbors
+                    .iter()
+                    .all(|&n| mesh.positions[n as usize].z > z_i);
+
+                ctx.plateau.clear();
+                ctx.plateau.push(vi as u32);
+                if !is_strict {
+                    let mut p_cursor = 0;
+                    while p_cursor < ctx.plateau.len() {
+                        let u = ctx.plateau[p_cursor] as usize;
+                        p_cursor += 1;
+                        for &w in adj.neighbors(u) {
+                            let w_idx = w as usize;
+                            let pos_w = mesh.positions[w_idx];
+                            if pos_w.z < z_i - PLATEAU_EPS_MM {
+                                return None;
+                            }
+                            if (pos_w.z - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
+                                if w_idx < vi {
+                                    return None;
+                                }
+                                let dx = pos_w.x - pos_i.x;
+                                let dy = pos_w.y - pos_i.y;
+                                if dx * dx + dy * dy > max_plateau_xy_sq {
+                                    return None;
+                                }
+                                if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
+                                    return None;
+                                }
+                                ctx.plateau.push(w);
+                            }
+                        }
                     }
-                    if mesh.positions[neighbor as usize].z <= z_i + PLATEAU_EPS_MM {
-                        return None;
+
+                    for &neighbor in &ctx.result_neighbors {
+                        if ctx.plateau.contains(&neighbor) {
+                            continue;
+                        }
+                        if mesh.positions[neighbor as usize].z <= z_i + PLATEAU_EPS_MM {
+                            return None;
+                        }
                     }
                 }
 
-                // Average vertex normal across plateau faces (identical to vert_nz[vi] for 1-vertex tips).
-                let nz = if ctx.plateau.len() == 1 {
-                    vert_nz[vi]
-                } else {
-                    let mut p_normal = Vec3::ZERO;
-                    for &u in &ctx.plateau {
-                        for &fi in &vert_to_faces[u as usize] {
-                            p_normal = p_normal.add(normals[fi as usize]);
-                        }
-                    }
-                    let len = p_normal.length();
-                    if len > 0.0 { p_normal.z / len } else { vert_nz[vi] }
-                };
-
-                // Bounded watershed flood-up to compute topographic Z prominence_mm.
+                // Minimax flood-up to compute topographic Z prominence_mm.
                 ctx.reset_if_needed();
                 ctx.flood_gen_counter += 1;
                 let fgen = ctx.flood_gen_counter;
@@ -347,12 +329,17 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
 
                 let mut visited_count = 0usize;
                 let mut highest_seen_z = z_i;
-                let mut prominence_mm = None;
+                let mut escape: Option<(f32, f32)> = None;
+                let mut reached_cap = false;
 
                 while let Some(node) = ctx.flood_heap.pop() {
                     let u_idx = node.v as usize;
                     if node.max_z > ctx.flood_best_max_z[u_idx] + 1e-6 {
                         continue;
+                    }
+                    if node.max_z - z_i >= EARLY_PROMINENCE_CAP_MM {
+                        reached_cap = true;
+                        break;
                     }
                     let pos_u = mesh.positions[u_idx];
                     if node.depth > 0 {
@@ -363,19 +350,16 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                                 || (node.max_z > z_i + PLATEAU_EPS_MM
                                     && pos_u.z <= z_i + PLATEAU_EPS_MM))
                         {
-                            prominence_mm = Some((node.max_z - z_i).max(0.0));
+                            let dx = pos_u.x - pos_i.x;
+                            let dy = pos_u.y - pos_i.y;
+                            escape = Some(((node.max_z - z_i).max(0.0), dx * dx + dy * dy));
                             break;
                         }
                     }
 
                     visited_count += 1;
                     if visited_count >= MAX_FLOOD_VISITED {
-                        continue;
-                    }
-
-                    // Stop expanding beyond upward-facing top-skin vertices (depth >= 1).
-                    if node.depth >= 1 && vert_nz[u_idx] > TOP_SURFACE_SKIP_NZ {
-                        continue;
+                        break;
                     }
 
                     for &w in adj.neighbors(u_idx) {
@@ -385,9 +369,6 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                             let dx = pos_w.x - pos_i.x;
                             let dy = pos_w.y - pos_i.y;
                             if dx * dx + dy * dy > max_flood_xy_sq {
-                                continue;
-                            }
-                            if vert_nz[w_idx] > TOP_SURFACE_SKIP_NZ && pos_w.z > z_i + PLATEAU_EPS_MM {
                                 continue;
                             }
                         }
@@ -407,13 +388,49 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                     }
                 }
 
-                let prom = prominence_mm.unwrap_or_else(|| (highest_seen_z - z_i).max(0.0));
-                if prom < MIN_SPIKE_PROMINENCE_MM {
-                    return None;
+                // Suppress only shallow (<45 deg) coplanar micro-texture bumps that escape nearby.
+                let prom = if let Some((saddle_dz, escape_xy_sq)) = escape {
+                    if saddle_dz < MICRO_TEXTURE_MAX_PROMINENCE_MM
+                        && escape_xy_sq <= max_micro_escape_xy_sq
+                    {
+                        let mut has_down_face = false;
+                        let mut all_down_shallow = true;
+                        'face_check: for &u in &ctx.plateau {
+                            for &fi in &vert_to_faces[u as usize] {
+                                let fnrm = normals[fi as usize];
+                                let flen = fnrm.length();
+                                if flen <= 1e-12 {
+                                    continue;
+                                }
+                                let fz = fnrm.z / flen;
+                                if fz < -1e-4 {
+                                    has_down_face = true;
+                                    if fz > MICRO_TEXTURE_SHALLOW_FACE_NZ_MAX {
+                                        all_down_shallow = false;
+                                        break 'face_check;
+                                    }
+                                }
+                            }
+                        }
+                        if has_down_face && all_down_shallow {
+                            return None;
+                        }
+                    }
+                    saddle_dz
+                } else {
+                    let _ = reached_cap;
+                    (highest_seen_z - z_i).max(EARLY_PROMINENCE_CAP_MM)
+                };
+
+                // Average vertex normal across plateau faces.
+                let mut p_normal = Vec3::ZERO;
+                for &u in &ctx.plateau {
+                    for &fi in &vert_to_faces[u as usize] {
+                        p_normal = p_normal.add(normals[fi as usize]);
+                    }
                 }
-                if prom < UNCONDITIONAL_SPIKE_PROMINENCE_MM && nz > STEEP_MID_PROMINENCE_NZ_MAX {
-                    return None;
-                }
+                let len = p_normal.length();
+                let nz = if len > 0.0 { p_normal.z / len } else { 0.0 };
 
                 let mut keep = true;
                 if nz >= -0.05 {
@@ -1959,6 +1976,101 @@ endsolid tet
             .collect();
         assert_eq!(deep_hits.len(), 1, "real -0.80 mm spike must survive: {minima:?}");
         assert!(deep_hits[0].prominence_mm.unwrap_or(0.0) >= 0.75);
+    }
+
+    #[test]
+    fn scan_minima_preserves_dense_sculpted_lobe_thin_rim_and_multilayer_features() {
+        // (1) High-poly sculpted chin/heel lobe: 0.025 mm fine center grid (49x49 within +-0.60 mm)
+        // inside a R=1.8 mm smooth spherical cap reaching z = -1.80 mm at (0,0) with >1000 vertices
+        // inside 0.35 mm of the apex (old MAX_FLOOD_VISITED=96 starved before Δz=0.25 mm).
+        let mut xs = vec![-2.5, -1.8, -1.2, -0.8];
+        for i in -24..=24 {
+            xs.push(i as f32 * 0.025);
+        }
+        xs.extend_from_slice(&[0.8, 1.2, 1.8, 2.5]);
+        let ys = xs.clone();
+        let lobe_soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                let r_sq = x * x + y * y;
+                let cap_r = 1.8f32;
+                if r_sq < cap_r * cap_r {
+                    -((cap_r * cap_r - r_sq).sqrt())
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let lobe_mesh = IndexedMesh::from_triangle_soup(&lobe_soup, 1e-6);
+        let lobe_minima = scan_minima_internal(&lobe_mesh, Some(2));
+        let apex_hits: Vec<&LocalMinimum> = lobe_minima
+            .iter()
+            .filter(|m| m.position.z < -1.5)
+            .collect();
+        assert_eq!(
+            apex_hits.len(),
+            1,
+            "dense high-poly spherical lobe apex must not be starved out: {lobe_minima:?}"
+        );
+        assert!(
+            apex_hits[0].prominence_mm.unwrap_or(0.0) >= 0.45,
+            "unbounded dense lobe prominence must be >= 0.45, got {:?}",
+            apex_hits[0].prominence_mm
+        );
+
+        // (2) Thin 0.20 mm cloak hem / blade tip with no escape basin: total rise across
+        // underside is 0.18 mm (< 0.25 mm) and top skin sits +0.20 mm above. Must preserve!
+        let hem_xs = [-1.5, -0.5, 0.0, 0.5, 1.5];
+        let hem_ys = [-1.5, -0.5, 0.0, 0.5, 1.5];
+        let hem_soup = build_bottom_heightfield_slab_soup(
+            &hem_xs,
+            &hem_ys,
+            &|_, _, x, y| {
+                if x.abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.18
+                } else {
+                    0.0
+                }
+            },
+            0.05,
+        );
+        let hem_mesh = IndexedMesh::from_triangle_soup(&hem_soup, 1e-6);
+        let hem_minima = scan_minima_internal(&hem_mesh, Some(2));
+        assert!(
+            hem_minima.iter().any(|m| (m.position.z - (-0.18)).abs() < 0.05),
+            "thin 0.20 mm hanging hem/blade tip with no escape must be preserved: {hem_minima:?}"
+        );
+
+        // (3) Multi-layer 0.20 mm bump + steep 65 deg 0.14 mm tooth over z=0 ceiling
+        // (saddle escapes to flat z=0 ceiling, so both failed old < 0.25 mm drop).
+        let f_xs = [-4.0, -2.5, -1.5, -1.0, -0.5, 0.0, 1.0, 1.435, 1.5, 1.565, 2.0, 4.0];
+        let f_ys = [-2.0, -1.0, -0.065, 0.0, 0.065, 1.0, 2.0];
+        let feat_soup = build_bottom_heightfield_slab_soup(
+            &f_xs,
+            &f_ys,
+            &|_, _, x, y| {
+                if (x - (-1.5)).abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.20
+                } else if (x - 1.5).abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.14 // with dx=0.065 -> ~65 deg steep tooth!
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let feat_mesh = IndexedMesh::from_triangle_soup(&feat_soup, 1e-6);
+        let feat_minima = scan_minima_internal(&feat_mesh, Some(2));
+        assert!(
+            feat_minima.iter().any(|m| (m.position.x - (-1.5)).abs() < 0.05),
+            "multi-layer -0.20 mm (4-layer) feature must be preserved: {feat_minima:?}"
+        );
+        assert!(
+            feat_minima.iter().any(|m| (m.position.x - 1.5).abs() < 0.05),
+            "steep 65 deg -0.14 mm sharp tooth must be preserved: {feat_minima:?}"
+        );
     }
 }
 
