@@ -343,7 +343,14 @@ export function deduplicateCandidates(
                         // overhang points, and shallow/flat overhang faces (|nz| > 0.90)
                         // use the flat 3D ball only so a heel contact never erases
                         // higher-Z toe contacts on a gently tilted foot sole.
-                        const bothShallowOverhang = Math.abs(c.tipNormal.z) > 0.90 && Math.abs(r.tipNormal.z) > 0.90;
+                        const absNz = (pt: CandidatePoint): number => {
+                            const raw = pt.surfaceNormal ?? pt.tipNormal;
+                            if (pt.synthesisRegime === 'edge-bisector') {
+                                return Math.abs(raw.z);
+                            }
+                            return Math.max(Math.abs(raw.z), Math.abs(pt.tipNormal.z));
+                        };
+                        const bothShallowOverhang = absNz(c) > 0.90 && absNz(r) > 0.90;
                         if (c.source !== 'overhang' || r.source !== 'overhang' || (c.nearBase && r.nearBase) || bothShallowOverhang) {
                             const ddz = c.tipPos.z - r.tipPos.z;
                             if (ddx * ddx + ddy * ddy + ddz * ddz <= baseRadiusSq) {
@@ -361,7 +368,9 @@ export function deduplicateCandidates(
                             if (mesh && dz > 0.5) {
                                 const low = c.tipPos.z <= r.tipPos.z ? c : r;
                                 const high = c.tipPos.z <= r.tipPos.z ? r : c;
-                                if (Math.abs(low.tipNormal.z) > 0.99 && Math.abs(high.tipNormal.z) > 0.99 && dz > 1.0) {
+                                const lowRawZ = Math.abs((low.surfaceNormal ?? low.tipNormal).z);
+                                const highRawZ = Math.abs((high.surfaceNormal ?? high.tipNormal).z);
+                                if (lowRawZ > 0.99 && highRawZ > 0.99 && dz > 1.0) {
                                     continue;
                                 }
                                 const floorZ = getFloorBelowZ(high);

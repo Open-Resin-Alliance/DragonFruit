@@ -5,6 +5,8 @@ import type { ToppleRiskReport } from './toppleRisk';
 
 export type { AutoPlacedTypeId };
 
+export type PlacementNormalRegime = 'raw' | 'flat' | 'edge-bisector' | 'curved';
+
 /** A type the ledger can report, from the registry's declared set. */
 export type PlacedKind = AutoPlacedTypeId;
 /** A hosted member auto-placement can attach: what the member walk visits. */
@@ -23,6 +25,10 @@ export interface CandidatePoint {
     tipPos: Vec3;
     /** Surface normal at the contact point (world space, smoothed). */
     tipNormal: Vec3;
+    /** Raw unsmoothed triangle surface normal prior to contact normal synthesis. */
+    surfaceNormal?: Vec3;
+    /** Regime reported by PlacementNormalSynthesis for tipNormal. */
+    synthesisRegime?: PlacementNormalRegime;
     /** The model this candidate belongs to. */
     modelId: string;
     /** Which detector produced this candidate. */

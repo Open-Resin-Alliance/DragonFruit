@@ -1186,3 +1186,47 @@ test('17. Compact macro-smooth eliminates boundary pop across d = R - 0.02 to R 
     assert.ok(angleDeg(samples[0], faceDown) < 1e-6);
     assert.ok(angleDeg(samples[samples.length - 1], faceDown) > 0.05 && angleDeg(samples[samples.length - 1], faceDown) < 2.0);
 });
+
+test('18. 4R-2: thin beveled flange rejects opposing top skin while preserving 0.15 mm CAD chamfers and convex fillets', () => {
+    const down = new THREE.Vector3(0, 0, -1);
+
+    // (a) 0.25 mm beveled thin flange: bottom z = 0, small 120° upper bevel at z = +0.22..+0.30 (+Z skin)
+    const bevelTopZ = 0.25;
+    const nTilt = THREE.MathUtils.degToRad(58); // sin58°=0.848, cos58°=0.530 -> dot(n_0, n_t) = -0.530 >= cos(125°)
+    const thinFlangeMesh = buildTriangleSoupMesh([
+        [-2, -2, 0, -2, 0.2, 0, 2, 0.2, 0],
+        [-2, -2, 0, 2, 0.2, 0, 2, -2, 0],
+        [2, 0.05, bevelTopZ, -2, 0.05, bevelTopZ, -2, 0.05 - Math.cos(nTilt) * 0.4, bevelTopZ + Math.sin(nTilt) * 0.4],
+        [2, 0.05, bevelTopZ, -2, 0.05 - Math.cos(nTilt) * 0.4, bevelTopZ + Math.sin(nTilt) * 0.4, 2, 0.05 - Math.cos(nTilt) * 0.4, bevelTopZ + Math.sin(nTilt) * 0.4],
+    ]);
+    const flangeRes = synthesizePlacementNormal(thinFlangeMesh, new THREE.Vector3(0, 0, 0), down, {
+        mode: 'bisector',
+        contactRadiusMm: 0.25,
+    });
+    assert.ok(flangeRes.normal.dot(down) > 0.9999, `thin beveled flange underside must reject opposing +Z skin (got nz=${flangeRes.normal.z.toFixed(4)})`);
+
+    // (b) 0.15 mm x 45° CAD chamfer between bottom (z = 0) and vertical wall (x = 0.15, z >= 0.15)
+    const chamferMesh = buildTriangleSoupMesh([
+        [-2, -2, 0, 0, 2, 0, 0, -2, 0],
+        [-2, -2, 0, -2, 2, 0, 0, 2, 0],
+        [0, -2, 0, 0, 2, 0, 0.15, 2, 0.15],
+        [0, -2, 0, 0.15, 2, 0.15, 0.15, -2, 0.15],
+        [0.15, -2, 0.15, 0.15, 2, 0.15, 0.15, 2, 2],
+        [0.15, -2, 0.15, 0.15, 2, 2, 0.15, -2, 2],
+    ]);
+    const chamferRes = synthesizePlacementNormal(chamferMesh, new THREE.Vector3(-0.05, 0, 0), down, {
+        mode: 'bisector',
+        contactRadiusMm: 0.25,
+    });
+    assert.ok(chamferRes.acceptedSphereTris >= 4, `0.15 mm chamfer + vertical wall preserved (got ${chamferRes.acceptedSphereTris})`);
+    assert.ok(chamferRes.normal.x > 0.15, `chamfer/wall blends outward toward +X (got nx=${chamferRes.normal.x.toFixed(3)})`);
+
+    // (c) R = 0.8 mm convex cylinder bottom stays smooth across sphere
+    const cylGeo = new THREE.CylinderGeometry(0.8, 0.8, 4, 24, 1);
+    const cylMesh = makeNonIndexedMesh(cylGeo);
+    const cylRes = synthesizePlacementNormal(cylMesh, new THREE.Vector3(0.25, 0, -Math.sqrt(0.8 * 0.8 - 0.25 * 0.25)), new THREE.Vector3(0.25 / 0.8, 0, -Math.sqrt(0.8 * 0.8 - 0.25 * 0.25) / 0.8), {
+        mode: 'bisector',
+        contactRadiusMm: 0.25,
+    });
+    assert.ok(cylRes.acceptedSphereTris >= 4, `convex cylinder facets stay in sphere (got ${cylRes.acceptedSphereTris})`);
+});

@@ -26,7 +26,7 @@ import { quantizeToScale } from '@/utils/math';
  */
 const round2Mm = (v: number): number => quantizeToScale(v, 100);
 import type { ContactCone, LeafCapAnchor } from '../SupportPrimitives/ContactCone/types';
-import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
+import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalRegime, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
 import { isLedgerKind } from './types';
 import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
 import type { Branch, Segment, SupportState, SupportOrigin, Vec3 } from '../types';
@@ -582,7 +582,7 @@ function resolveSurfaceNormal(
     mesh: THREE.Mesh | undefined,
     synthesisOptions?: PlacementNormalSynthesisOptions,
     capOptions?: { extractCap: boolean; leafRimSlackDeg: number },
-): { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; hit: boolean; capAnchor?: LeafCapAnchor } {
+): { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; rawNormal?: { x: number; y: number; z: number }; synthesisRegime?: PlacementNormalRegime; hit: boolean; capAnchor?: LeafCapAnchor } {
     if (!mesh) {
         return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
     }
@@ -624,6 +624,7 @@ function resolveSurfaceNormal(
     if (upHit) {
         const raw = calculateRawWorldNormal(upHit);
         let normal = raw;
+        let synthesisRegime: PlacementNormalRegime = 'raw';
         let capAnchor: LeafCapAnchor | undefined;
         if (capOptions?.extractCap) {
             const { synthesis, cap } = resolvePlacementNormalAndCap(
@@ -638,16 +639,20 @@ function resolveSurfaceNormal(
                 _surfaceCapDescriptor,
             );
             normal = { x: synthesis.normal.x, y: synthesis.normal.y, z: synthesis.normal.z };
+            synthesisRegime = synthesis.regime;
             if (cap.downwardTriCount > 0) {
                 capAnchor = buildLeafCapAnchor(upHit.point, cap, normal);
             }
         } else if (synthesisOptions && synthesisOptions.mode !== 'raw') {
             const synth = synthesizePlacementNormal(mesh, upHit.point, raw, synthesisOptions, _surfaceSynthResult);
             normal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+            synthesisRegime = synth.regime;
         }
         return {
             point: { x: upHit.point.x, y: upHit.point.y, z: upHit.point.z },
             normal,
+            rawNormal: raw,
+            synthesisRegime,
             hit: true,
             ...(capAnchor ? { capAnchor } : {}),
         };
@@ -659,12 +664,15 @@ function resolveSurfaceNormal(
     if (downHit) {
         const raw = calculateRawWorldNormal(downHit);
         // Synthesize on the outward normal (z > 0) BEFORE negating inward.
-        const outward = (synthesisOptions && synthesisOptions.mode !== 'raw')
-            ? synthesizePlacementNormal(mesh, downHit.point, raw, synthesisOptions, _surfaceSynthResult).normal
-            : raw;
+        const synth = (synthesisOptions && synthesisOptions.mode !== 'raw')
+            ? synthesizePlacementNormal(mesh, downHit.point, raw, synthesisOptions, _surfaceSynthResult)
+            : null;
+        const outward = synth ? synth.normal : raw;
         return {
             point: { x: downHit.point.x, y: downHit.point.y, z: downHit.point.z },
             normal: { x: -outward.x, y: -outward.y, z: -outward.z },
+            rawNormal: { x: -raw.x, y: -raw.y, z: -raw.z },
+            synthesisRegime: synth ? synth.regime : 'raw',
             hit: true,
             capAnchor: undefined,
         };
@@ -6085,6 +6093,8 @@ export function computeAutoSupportPlan(
             if (!(c.gridPoint && c.tipNormal && c.tipNormal.z < 0)) {
                 const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
                 c.tipNormal = resolved.normal;
+                if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
+                if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
                 if (resolved.hit) {
                     c.tipPos = resolved.point;
                     c.zHeight = resolved.point.z;
@@ -6129,6 +6139,8 @@ export function computeAutoSupportPlan(
                 if (!preResolvedCandidates.has(c)) {
                     const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
                     c.tipNormal = resolved.normal;
+                    if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
+                    if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
                     if (resolved.hit) {
                         c.tipPos = resolved.point;
                         c.zHeight = resolved.point.z;

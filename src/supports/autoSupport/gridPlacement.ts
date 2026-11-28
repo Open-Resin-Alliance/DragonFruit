@@ -1,7 +1,7 @@
 import { VoxelFootprintBuilder, cellKey, footprintBounds, footprintToPoints, footprintX, footprintY, footprintZ, type VoxelFootprint } from '@/volumeAnalysis/Islands/voxelFootprint';
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-import type { CandidatePoint, PlacementNormalSynthesisMode } from './types';
+import type { CandidatePoint, PlacementNormalRegime, PlacementNormalSynthesisMode } from './types';
 import {
     OVERHANG_SELF_SUPPORT_ANGLE_DEG,
     GRID_SPACING_MIN_FACTOR,
@@ -1030,16 +1030,21 @@ export function generateGridCandidates(
             // The contact leans into the face it actually lands on; the
             // region-wide normal is only the fallback (voxel sampler, blockers).
             const faceNormal = mesh && faceIndex != null ? faceNormalAt(mesh, faceIndex) : null;
-            let tipNormal = faceNormal ?? surfaceNormal;
+            const rawSurfaceNormal = faceNormal ?? surfaceNormal;
+            let tipNormal = rawSurfaceNormal;
+            let synthesisRegime: PlacementNormalRegime | undefined;
             if (mesh && faceIndex != null && faceNormal && synthesisOpts) {
                 const synth = synthesizePlacementNormal(mesh, { x, y, z }, faceNormal, synthesisOpts, _gridSynthResult);
                 tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+                synthesisRegime = synth.regime;
             }
             emittedForRegion++;
             candidates.push({
                 id: `${kind}-${island.id}-${x.toFixed(2)}-${y.toFixed(2)}`,
                 tipPos: { x, y, z },
                 tipNormal,
+                surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
+                ...(synthesisRegime ? { synthesisRegime } : {}),
                 modelId: '',
                 source: 'overhang',
                 islandAreaMm2: settings.areaPerSupportMm2,

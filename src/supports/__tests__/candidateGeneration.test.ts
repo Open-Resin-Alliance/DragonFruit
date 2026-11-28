@@ -396,3 +396,31 @@ test('generateCandidates refuses contacts painted as support blockers', async ()
         deleteSupportBlockers(modelId);
     }
 });
+
+test('4R-2: deduplicateCandidates preserves edge-bisector tilted flat rim pairs via raw surfaceNormal', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), tipInfluenceRadiusMm: 0.5 };
+    const slopedByBisectorA: CandidatePoint = {
+        id: 'fill-sole-a',
+        tipPos: { x: 0, y: 0, z: 10 },
+        tipNormal: { x: 0.68, y: 0, z: -0.7332 }, // ~43° bisector near vertical boot wall
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        synthesisRegime: 'edge-bisector',
+        modelId: 'm',
+        source: 'overhang',
+        islandAreaMm2: 10,
+        zHeight: 10,
+        priority: 1,
+        gridPoint: true,
+    };
+    const slopedByBisectorB: CandidatePoint = {
+        ...slopedByBisectorA,
+        id: 'fill-sole-b',
+        tipPos: { x: 0.45, y: 0, z: 11.4 }, // within XY influenceRadius(1.4), separated > 0.50 in 3D
+        zHeight: 11.4,
+        priority: 0.8,
+    };
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10).translate(0, 0, 15));
+    mesh.updateMatrixWorld(true);
+    const out = deduplicateCandidates([slopedByBisectorA, slopedByBisectorB], settings, mesh);
+    assert.equal(out.length, 2, 'edge-bisector tilted flat contacts use 3D ball and separated shelves');
+});

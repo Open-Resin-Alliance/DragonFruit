@@ -2,13 +2,11 @@ import * as THREE from 'three';
 import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 
 import { modelGeometryOf } from '../autoSupport/meshStore';
-import type { PlacementNormalSynthesisMode } from '../autoSupport/types';
+import type { PlacementNormalRegime, PlacementNormalSynthesisMode } from '../autoSupport/types';
 import type { LeafCapAnchor } from '../SupportPrimitives/ContactCone/types';
 import type { Vec3 } from '../types';
 
-export type { PlacementNormalSynthesisMode };
-
-export type PlacementNormalRegime = 'raw' | 'flat' | 'edge-bisector' | 'curved';
+export type { PlacementNormalRegime, PlacementNormalSynthesisMode };
 
 export interface Vec3Like {
     x: number;
@@ -609,18 +607,47 @@ function evaluateCoplanarClusters(
 
         const len = Math.hypot(_clusterSumX[k], _clusterSumY[k], _clusterSumZ[k]);
         if (len <= 1e-12) continue;
-        const ckx = _clusterSumX[k] / len;
-        const cky = _clusterSumY[k] / len;
-        const ckz = _clusterSumZ[k] / len;
 
         _clusterRk[k] = rK;
-        _clusterUnitNx[k] = ckx;
-        _clusterUnitNy[k] = cky;
-        _clusterUnitNz[k] = ckz;
+        _clusterUnitNx[k] = _clusterSumX[k] / len;
+        _clusterUnitNy[k] = _clusterSumY[k] / len;
+        _clusterUnitNz[k] = _clusterSumZ[k] / len;
+    }
+
+    // Prune top-skin wraparound clusters (>125° from underside cluster 0 or an
+    // active downward flank) in _synthPool only, leaving _capPool untouched
+    // and preserving clusters touching the deadband (e.g. shared conical spikes).
+    if (c0z < -0.25) {
+        for (let k = 1; k < clusterCount; k++) {
+            if (_clusterRk[k] <= 0) continue;
+            if (_clusterMinDist[k] <= deadband + 1e-4) continue;
+            const ckz = _clusterUnitNz[k];
+            if (ckz <= 0.35) continue;
+            const ckx = _clusterUnitNx[k];
+            const cky = _clusterUnitNy[k];
+            let opposing = (c0x * ckx + c0y * cky + c0z * ckz) < DEFAULT_CAP_DIHEDRAL_COS;
+            if (!opposing) {
+                for (let j = 1; j < clusterCount; j++) {
+                    if (j === k || _clusterRk[j] <= 0 || _clusterUnitNz[j] >= -0.35) continue;
+                    if (_clusterUnitNx[j] * ckx + _clusterUnitNy[j] * cky + _clusterUnitNz[j] * ckz < DEFAULT_CAP_DIHEDRAL_COS) {
+                        opposing = true;
+                        break;
+                    }
+                }
+            }
+            if (opposing) {
+                _clusterRk[k] = 0;
+            }
+        }
+    }
+
+    for (let k = 1; k < clusterCount; k++) {
+        const rK = _clusterRk[k];
+        if (rK <= 0) continue;
         rSum += rK;
         activeNeighbors += 1;
 
-        const dot0K = c0x * ckx + c0y * cky + c0z * ckz;
+        const dot0K = c0x * _clusterUnitNx[k] + c0y * _clusterUnitNy[k] + c0z * _clusterUnitNz[k];
         if (dot0K < minActiveNeighborDot) {
             minActiveNeighborDot = dot0K;
         }
@@ -1029,9 +1056,15 @@ function executeSharedShapecast(
 
             _triNormal.multiplyScalar(detSign / crossLen);
             const dot0 = _triNormal.dot(_rawNormal);
-            if (dot0 < -0.15) {
-                _delta.subVectors(_closestPt, _worldPoint);
-                if (_delta.dot(_rawNormal) < -0.05 && -_delta.dot(_triNormal) < 0) {
+            _delta.subVectors(_closestPt, _worldPoint);
+            const s0 = _delta.dot(_rawNormal);
+            const st = _delta.dot(_triNormal);
+            if (s0 < -0.025 && st > 0.01) {
+                const creaseMax = rQuery * Math.sqrt(Math.max(0, 1 - dot0 * dot0)) + 0.02;
+                if (st * st > creaseMax * creaseMax) {
+                    return false;
+                }
+                if (dot0 < -0.15 && (-s0 - st * (-dot0)) > 0.14) {
                     return false;
                 }
             }
