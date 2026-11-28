@@ -678,6 +678,50 @@ export function checkPresetDrift(current: SupportSettings): void {
     }
 }
 
+export function applyPresetToSettings(
+    presetSettings: SupportSettings,
+    current: SupportSettings,
+): SupportSettings {
+    return {
+        ...presetSettings,
+        tip: {
+            ...presetSettings.tip,
+            coneAngleMode: current.tip.coneAngleMode,
+            adaptiveConeAngleOffsetDeg: current.tip.adaptiveConeAngleOffsetDeg,
+            coneAngleDeg: current.tip.coneAngleDeg,
+        },
+        // Preserve current Grid settings
+        grid: {
+            ...current.grid, // Use current, ignore preset
+        },
+        meshToMesh: {
+            ...current.meshToMesh,
+        },
+        // Preserve current Auto Bracing settings
+        autoBracing: {
+            ...current.autoBracing,
+        },
+        // Preserve current Auto Supports settings. Trunk presets are sizing/
+        // geometry profiles; auto-support density is owned by the Auto
+        // Support panel (whose light/medium/heavy quick-select writes it via
+        // updateAutoSupportSettings before calling this), never by the
+        // trunk-preset dropdown.
+        autoSupport: {
+            ...current.autoSupport,
+        },
+        devToolsEnabled: current.devToolsEnabled,
+        devTools: {
+            ...current.devTools,
+        },
+        // Preserve the navigation view and synthesis flags across trunk
+        // preset switches (dropdown clicks and hotkeys 1/2/3).
+        navigationDiscsOnly: current.navigationDiscsOnly,
+        debugSimpleSupportRender: current.debugSimpleSupportRender,
+        smoothContactNormals: current.smoothContactNormals,
+        normalSynthesisPreset: current.normalSynthesisPreset,
+    };
+}
+
 export function setActivePreset(id: string | null): void {
     if (id === null) {
         presets.activePresetId = 'structure';
@@ -697,31 +741,7 @@ export function setActivePreset(id: string | null): void {
     const preset = presets.byId[id];
     const current = getSettings();
 
-    setSettings({
-        ...preset.settings,
-        // Preserve current Grid settings
-        grid: {
-            ...current.grid, // Use current, ignore preset
-        },
-        // Preserve current Auto Bracing settings
-        autoBracing: {
-            ...current.autoBracing,
-        },
-        // Preserve current Auto Supports settings. Trunk presets are sizing/
-        // geometry profiles; auto-support density is owned by the Auto
-        // Support panel (whose light/medium/heavy quick-select writes it via
-        // updateAutoSupportSettings before calling this), never by the
-        // trunk-preset dropdown.
-        autoSupport: {
-            ...current.autoSupport,
-        },
-        // Preserve the navigation view. It is how the user is looking at the
-        // forest, not part of a sizing profile, so switching presets must not
-        // flip it (and the stored flag a preset carries is never applied).
-        navigationDiscsOnly: current.navigationDiscsOnly,
-        smoothContactNormals: current.smoothContactNormals,
-        normalSynthesisPreset: current.normalSynthesisPreset,
-    });
+    setSettings(applyPresetToSettings(preset.settings, current));
 
     // Keep selected preset + persisted settings in sync across app restarts.
     // Without this, active preset can persist while support-settings storage

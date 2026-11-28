@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET, setActivePreset } from '../Settings/presets';
-import { getSettings, updateAutoSupportSettings } from '../Settings/state';
+import { DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET, isPresetDirtyForSettings, setActivePreset } from '../Settings/presets';
+import { getSettings, setSettings, updateAutoSupportSettings, updateDevToolsEnabled, updateDevToolsSettings, updateGridSettings, updateTipProfile } from '../Settings/state';
+import { createDefaultSettings } from '../Settings/types';
 import { createDefaultAutoSupportSettings, SIZING_BANDS } from '../autoSupport/settings';
 import type { AutoSupportSettings } from '../autoSupport/settings';
 
@@ -111,5 +112,35 @@ test('preset autoSupport blocks equal defaults except the density and the band (
                 assert.deepEqual(block[key], defaults[key], `${key} matches defaults for ${preset.id}`);
             }
         }
+    }
+});
+
+test('4R-1: setActivePreset preserves coneAngleMode, devTools, grid, and reports non-dirty preset match', () => {
+    const prev = getSettings();
+    const persisted = installMemoryLocalStorage();
+    try {
+        setSettings(createDefaultSettings());
+        updateTipProfile({ coneAngleMode: 'locked', coneAngleDeg: 52, adaptiveConeAngleOffsetDeg: 45 });
+        updateGridSettings({ enabled: true, spacingMm: 2.5 });
+        updateDevToolsEnabled(true);
+        updateDevToolsSettings({ normalSampleRadiusScale: 1.8 });
+
+        setActivePreset('anchor');
+        const next = getSettings();
+        assert.equal(next.tip.coneAngleMode, 'locked');
+        assert.equal(next.tip.coneAngleDeg, 52);
+        assert.equal(next.tip.adaptiveConeAngleOffsetDeg, 45);
+        assert.equal(next.grid.enabled, true);
+        assert.equal(next.grid.spacingMm, 2.5);
+        assert.equal(next.devToolsEnabled, true);
+        assert.equal(next.devTools.normalSampleRadiusScale, 1.8);
+        assert.equal(next.shaft.diameterMm, ANCHOR_PRESET.settings.shaft.diameterMm);
+
+        setActivePreset('structure');
+        assert.equal(isPresetDirtyForSettings('structure', getSettings()), false);
+        assert.equal(persisted.size, 1);
+    } finally {
+        setSettings(prev);
+        removeMemoryLocalStorage();
     }
 });

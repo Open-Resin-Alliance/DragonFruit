@@ -10,11 +10,14 @@ import {
 import {
     getSettings,
     loadSettingsFromLocalStorage,
+    restorePreEditGeometrySettings,
     saveSettingsToLocalStorage,
     setSettings,
     subscribeToSettings,
+    updateAutoSupportSettings,
     updateDevToolsEnabled,
     updateDevToolsSettings,
+    updateGridSettings,
     updateNormalSynthesisPreset,
     updateSmoothContactNormals,
 } from '../Settings/state';
@@ -701,4 +704,55 @@ test('computeNormalSynthesisMetrics omits capSplit when leafCapOrbit is false an
         meanOrbitShiftDeg: 6.1,
         maxOrbitShiftDeg: 12,
     });
+});
+
+test('4R-1: smoothContactNormals/normalSynthesisPreset sync bidirectionally in single notify, grid spacing clamps [1, 10], and restorePreEditGeometrySettings preserves global settings', () => {
+    const prev = getSettings();
+    try {
+        setSettings(createDefaultSettings());
+        let notifyCount = 0;
+        const unsub = subscribeToSettings(() => {
+            notifyCount += 1;
+        });
+        try {
+            updateSmoothContactNormals(false);
+            assert.equal(getSettings().autoSupport.smoothContactNormals, false);
+            updateNormalSynthesisPreset('crease-lock');
+            assert.equal(getSettings().autoSupport.normalSynthesisPreset, 'crease-lock');
+            updateAutoSupportSettings({ smoothContactNormals: true, normalSynthesisPreset: 'macro-smooth' });
+            assert.equal(getSettings().smoothContactNormals, true);
+            assert.equal(getSettings().normalSynthesisPreset, 'macro-smooth');
+            assert.equal(notifyCount, 3);
+        } finally {
+            unsub();
+        }
+
+        updateGridSettings({ enabled: true, spacingMm: 0.25 });
+        assert.equal(getSettings().grid.spacingMm, 1);
+        updateGridSettings({ spacingMm: 18 });
+        assert.equal(getSettings().grid.spacingMm, 10);
+
+        const preEdit = createDefaultSettings();
+        preEdit.tip.contactDiameterMm = 0.22;
+        preEdit.shaft.diameterMm = 0.9;
+        preEdit.grid.enabled = false;
+        preEdit.grid.spacingMm = 4;
+
+        const live = createDefaultSettings();
+        live.tip.contactDiameterMm = 0.45;
+        live.grid.enabled = true;
+        live.grid.spacingMm = 2.0;
+        live.autoSupport.areaPerSupportMm2 = 5;
+        live.smoothContactNormals = false;
+
+        const restored = restorePreEditGeometrySettings(preEdit, live);
+        assert.equal(restored.tip.contactDiameterMm, 0.22);
+        assert.equal(restored.shaft.diameterMm, 0.9);
+        assert.equal(restored.grid.enabled, true);
+        assert.equal(restored.grid.spacingMm, 2.0);
+        assert.equal(restored.autoSupport.areaPerSupportMm2, 5);
+        assert.equal(restored.smoothContactNormals, false);
+    } finally {
+        setSettings(prev);
+    }
 });

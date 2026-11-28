@@ -90,7 +90,7 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
     const mergedGridRaw: SupportSettings['grid'] = { ...defaults.grid, ...(settings as any).grid };
     const mergedGrid: SupportSettings['grid'] = {
         enabled: coerceBoolean((mergedGridRaw as any).enabled, defaults.grid.enabled),
-        spacingMm: coerceNumber((mergedGridRaw as any).spacingMm, defaults.grid.spacingMm),
+        spacingMm: clampToRange((mergedGridRaw as any).spacingMm, defaults.grid.spacingMm, { min: 1, max: 10 }),
         minBranchAngleDeg: coerceNumber((mergedGridRaw as any).minBranchAngleDeg, defaults.grid.minBranchAngleDeg),
         attachSearchStepMm: coerceNumber((mergedGridRaw as any).attachSearchStepMm, defaults.grid.attachSearchStepMm),
         minRoutedTrunkAngleDeg: coerceNumber((mergedGridRaw as any).minRoutedTrunkAngleDeg, defaults.grid.minRoutedTrunkAngleDeg),
@@ -275,10 +275,31 @@ export function updateAutoBracingSettings(autoBracing: Partial<SupportSettings['
     notify();
 }
 
+export function restorePreEditGeometrySettings(
+    saved: SupportSettings,
+    live: SupportSettings,
+): SupportSettings {
+    return {
+        ...live,
+        tip: { ...saved.tip },
+        shaft: { ...saved.shaft },
+        roots: { ...saved.roots },
+        baseFlare: { ...saved.baseFlare },
+        joint: { ...saved.joint },
+    };
+}
+
 export function updateAutoSupportSettings(autoSupport: Partial<SupportSettings['autoSupport']>): void {
+    const nextAutoSupport = applyAutoSupportSettingsPatch(currentSettings.autoSupport, autoSupport);
     currentSettings = {
         ...currentSettings,
-        autoSupport: applyAutoSupportSettingsPatch(currentSettings.autoSupport, autoSupport),
+        autoSupport: nextAutoSupport,
+        smoothContactNormals: autoSupport.smoothContactNormals !== undefined
+            ? nextAutoSupport.smoothContactNormals
+            : currentSettings.smoothContactNormals,
+        normalSynthesisPreset: autoSupport.normalSynthesisPreset !== undefined
+            ? nextAutoSupport.normalSynthesisPreset
+            : currentSettings.normalSynthesisPreset,
     };
     notify();
 }
@@ -292,17 +313,27 @@ export function updateDevToolsSettings(devTools: Partial<SupportSettings['devToo
 }
 
 export function updateSmoothContactNormals(enabled: boolean): void {
+    const nextEnabled = Boolean(enabled);
     currentSettings = {
         ...currentSettings,
-        smoothContactNormals: Boolean(enabled),
+        smoothContactNormals: nextEnabled,
+        autoSupport: {
+            ...currentSettings.autoSupport,
+            smoothContactNormals: nextEnabled,
+        },
     };
     notify();
 }
 
 export function updateNormalSynthesisPreset(preset: NormalSynthesisPreset): void {
+    const nextPreset = normalizeNormalSynthesisPreset(preset, currentSettings.normalSynthesisPreset);
     currentSettings = {
         ...currentSettings,
-        normalSynthesisPreset: normalizeNormalSynthesisPreset(preset, currentSettings.normalSynthesisPreset),
+        normalSynthesisPreset: nextPreset,
+        autoSupport: {
+            ...currentSettings.autoSupport,
+            normalSynthesisPreset: nextPreset,
+        },
     };
     notify();
 }

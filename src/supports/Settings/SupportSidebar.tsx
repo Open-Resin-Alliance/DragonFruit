@@ -14,6 +14,7 @@ import {
     saveSettingsToLocalStorage,
     loadSettingsFromLocalStorage,
     setSettings,
+    restorePreEditGeometrySettings,
     updateTipProfile,
     updateShaftProfile,
     updateRootsProfile,
@@ -32,7 +33,7 @@ import {
     getSupportSettingsForTarget,
     type EditableSupportTarget,
 } from '../state';
-import { checkPresetDrift, findMatchingPresetIdForSettings, getPresetById } from './presets';
+import { applyPresetToSettings, checkPresetDrift, findMatchingPresetIdForSettings, getPresetById } from './presets';
 import { createDefaultSettings, type SupportSettings, type NormalSynthesisPreset, type DevToolsSettings } from './types';
 import { SUPPORT_PROFILE_LIMITS } from './defaults';
 import { applySettingsToSelectedSupports } from './applySettingsToSelectedSupports';
@@ -512,7 +513,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
         editSessionTargetKeyRef.current = nextKey;
 
         if (leavingSupportEdit && globalSettingsBeforeSupportEditRef.current) {
-            setSettings(globalSettingsBeforeSupportEditRef.current);
+            setSettings(restorePreEditGeometrySettings(globalSettingsBeforeSupportEditRef.current, getSettings()));
             globalSettingsBeforeSupportEditRef.current = null;
         }
 
@@ -535,7 +536,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
             commitPendingSettingsSession(editSessionTargetRef.current);
 
             if (globalSettingsBeforeSupportEditRef.current) {
-                setSettings(globalSettingsBeforeSupportEditRef.current);
+                setSettings(restorePreEditGeometrySettings(globalSettingsBeforeSupportEditRef.current, getSettings()));
                 globalSettingsBeforeSupportEditRef.current = null;
             }
         };
@@ -1403,29 +1404,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
                                                         const current = getSettings();
 
                                                         supportEditSessionDirtyRef.current = true;
-                                                        const nextSettings: SupportSettings = {
-                                                            ...preset.settings,
-                                                            grid: {
-                                                                ...current.grid,
-                                                            },
-                                                            tip: {
-                                                                ...preset.settings.tip,
-                                                                coneAngleMode: current.tip.coneAngleMode,
-                                                                adaptiveConeAngleOffsetDeg: current.tip.adaptiveConeAngleOffsetDeg,
-                                                                coneAngleDeg: current.tip.coneAngleDeg,
-                                                            },
-                                                            autoBracing: {
-                                                                ...current.autoBracing,
-                                                            },
-                                                            autoSupport: {
-                                                                ...current.autoSupport,
-                                                            },
-                                                            // The navigation view is how the user is looking
-                                                            // at the forest, not part of a preset.
-                                                            navigationDiscsOnly: current.navigationDiscsOnly,
-                                                            smoothContactNormals: current.smoothContactNormals,
-                                                            normalSynthesisPreset: current.normalSynthesisPreset,
-                                                        };
+                                                        const nextSettings = applyPresetToSettings(preset.settings, current);
                                                         editSessionLatestSettingsRef.current = nextSettings;
                                                         setSettings(nextSettings);
                                                         applySettingsToSelectedSupports(nextSettings);
