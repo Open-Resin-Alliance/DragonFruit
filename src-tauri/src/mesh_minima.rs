@@ -30,9 +30,6 @@ const MAX_PLATEAU_XY_MM: f32 = 0.60;
 const MAX_FLOOD_VISITED: usize = 4096;
 const MAX_FLOOD_XY_MM: f32 = 2.50;
 const EARLY_PROMINENCE_CAP_MM: f32 = 1.50;
-const MICRO_TEXTURE_MAX_PROMINENCE_MM: f32 = 0.16;
-const MICRO_TEXTURE_MAX_ESCAPE_XY_MM: f32 = MAX_FLOOD_XY_MM;
-const MICRO_TEXTURE_SHALLOW_FACE_NZ_MAX: f32 = -0.70;
 
 /// A detected local vertical minimum: a vertex whose Z is strictly below all its
 /// graph neighbours, surviving the down-facing / even-odd interior filter.
@@ -249,7 +246,6 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
     let k_val = k.unwrap_or(2);
     let max_plateau_xy_sq = MAX_PLATEAU_XY_MM * MAX_PLATEAU_XY_MM;
     let max_flood_xy_sq = MAX_FLOOD_XY_MM * MAX_FLOOD_XY_MM;
-    let max_micro_escape_xy_sq = MICRO_TEXTURE_MAX_ESCAPE_XY_MM * MICRO_TEXTURE_MAX_ESCAPE_XY_MM;
 
     (0..vert_count)
         .into_par_iter()
@@ -273,6 +269,8 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
 
                 ctx.plateau.clear();
                 ctx.plateau.push(vi as u32);
+                let mut min_plateau_z = z_i;
+                let mut max_plateau_z = z_i;
                 if !is_strict {
                     let mut p_cursor = 0;
                     while p_cursor < ctx.plateau.len() {
@@ -280,38 +278,78 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                         p_cursor += 1;
                         for &w in adj.neighbors(u) {
                             let w_idx = w as usize;
-                            let pos_w = mesh.positions[w_idx];
-                            if pos_w.z < z_i - PLATEAU_EPS_MM {
+                            let pz = mesh.positions[w_idx].z;
+                            if pz < z_i - PLATEAU_EPS_MM {
                                 return None;
                             }
-                            if (pos_w.z - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
-                                if w_idx < vi {
+                            if (pz - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
+                                let new_min = min_plateau_z.min(pz);
+                                let new_max = max_plateau_z.max(pz);
+                                if new_max - new_min <= PLATEAU_EPS_MM {
+                                    if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
+                                        return None;
+                                    }
+                                    ctx.plateau.push(w);
+                                    min_plateau_z = new_min;
+                                    max_plateau_z = new_max;
+                                } else if pz < min_plateau_z {
                                     return None;
                                 }
-                                let dx = pos_w.x - pos_i.x;
-                                let dy = pos_w.y - pos_i.y;
-                                if dx * dx + dy * dy > max_plateau_xy_sq {
-                                    return None;
-                                }
-                                if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
-                                    return None;
-                                }
-                                ctx.plateau.push(w);
+                            } else if pz < min_plateau_z {
+                                return None;
                             }
                         }
                     }
 
-                    for &neighbor in &ctx.result_neighbors {
-                        if ctx.plateau.contains(&neighbor) {
-                            continue;
+                    for (idx_a, &va) in ctx.plateau.iter().enumerate() {
+                        let pa = mesh.positions[va as usize];
+                        for &vb in &ctx.plateau[(idx_a + 1)..] {
+                            let pb = mesh.positions[vb as usize];
+                            let dx = pb.x - pa.x;
+                            let dy = pb.y - pa.y;
+                            if dx * dx + dy * dy > max_plateau_xy_sq {
+                                return None;
+                            }
                         }
-                        if mesh.positions[neighbor as usize].z <= z_i + PLATEAU_EPS_MM {
-                            return None;
+                    }
+
+                    let p_len = ctx.plateau.len();
+                    let mut p_verts = [0u32; MAX_PLATEAU_VERTS];
+                    p_verts[..p_len].copy_from_slice(&ctx.plateau[..p_len]);
+
+                    let mut canonical_vi = p_verts[0];
+                    for &v in &p_verts[1..p_len] {
+                        let ord = mesh.positions[v as usize]
+                            .z
+                            .total_cmp(&mesh.positions[canonical_vi as usize].z)
+                            .then_with(|| v.cmp(&canonical_vi));
+                        if ord == Ordering::Less {
+                            canonical_vi = v;
+                        }
+                    }
+                    if vi as u32 != canonical_vi {
+                        return None;
+                    }
+
+                    for &u in &p_verts[..p_len] {
+                        for &neighbor in ctx.get_k_ring_neighbors(u as usize, k_val, &adj) {
+                            if !p_verts[..p_len].contains(&neighbor)
+                                && mesh.positions[neighbor as usize].z
+                                    <= max_plateau_z + PLATEAU_EPS_MM
+                            {
+                                return None;
+                            }
                         }
                     }
                 }
 
                 // Minimax flood-up to compute topographic Z prominence_mm.
+                let min_plateau_vi = ctx
+                    .plateau
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(vi as u32) as usize;
                 ctx.reset_if_needed();
                 ctx.flood_gen_counter += 1;
                 let fgen = ctx.flood_gen_counter;
@@ -319,26 +357,24 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 for &p in &ctx.plateau {
                     let p_idx = p as usize;
                     ctx.flood_gen[p_idx] = fgen;
-                    ctx.flood_best_max_z[p_idx] = z_i;
+                    ctx.flood_best_max_z[p_idx] = min_plateau_z;
                     ctx.flood_heap.push(FloodNode {
-                        max_z: z_i,
+                        max_z: min_plateau_z,
                         v: p,
                         depth: 0,
                     });
                 }
 
                 let mut visited_count = 0usize;
-                let mut highest_seen_z = z_i;
-                let mut escape: Option<(f32, f32)> = None;
-                let mut reached_cap = false;
+                let mut highest_seen_z = min_plateau_z;
+                let mut escape: Option<f32> = None;
 
                 while let Some(node) = ctx.flood_heap.pop() {
                     let u_idx = node.v as usize;
                     if node.max_z > ctx.flood_best_max_z[u_idx] + 1e-6 {
                         continue;
                     }
-                    if node.max_z - z_i >= EARLY_PROMINENCE_CAP_MM {
-                        reached_cap = true;
+                    if node.max_z - min_plateau_z >= EARLY_PROMINENCE_CAP_MM {
                         break;
                     }
                     let pos_u = mesh.positions[u_idx];
@@ -346,13 +382,12 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                         highest_seen_z = highest_seen_z.max(pos_u.z);
                         let is_plateau = ctx.plateau.contains(&node.v);
                         if !is_plateau
-                            && (pos_u.z < z_i - PLATEAU_EPS_MM
-                                || (node.max_z > z_i + PLATEAU_EPS_MM
-                                    && pos_u.z <= z_i + PLATEAU_EPS_MM))
+                            && (pos_u.z < min_plateau_z - PLATEAU_EPS_MM
+                                || (node.max_z > max_plateau_z + PLATEAU_EPS_MM
+                                    && (pos_u.z - min_plateau_z).abs() <= PLATEAU_EPS_MM
+                                    && u_idx < min_plateau_vi))
                         {
-                            let dx = pos_u.x - pos_i.x;
-                            let dy = pos_u.y - pos_i.y;
-                            escape = Some(((node.max_z - z_i).max(0.0), dx * dx + dy * dy));
+                            escape = Some((node.max_z - min_plateau_z).max(0.0));
                             break;
                         }
                     }
@@ -388,39 +423,8 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                     }
                 }
 
-                // Suppress only shallow (<45 deg) coplanar micro-texture bumps that escape nearby.
-                let prom = if let Some((saddle_dz, escape_xy_sq)) = escape {
-                    if saddle_dz < MICRO_TEXTURE_MAX_PROMINENCE_MM
-                        && escape_xy_sq <= max_micro_escape_xy_sq
-                    {
-                        let mut has_down_face = false;
-                        let mut all_down_shallow = true;
-                        'face_check: for &u in &ctx.plateau {
-                            for &fi in &vert_to_faces[u as usize] {
-                                let fnrm = normals[fi as usize];
-                                let flen = fnrm.length();
-                                if flen <= 1e-12 {
-                                    continue;
-                                }
-                                let fz = fnrm.z / flen;
-                                if fz < -1e-4 {
-                                    has_down_face = true;
-                                    if fz > MICRO_TEXTURE_SHALLOW_FACE_NZ_MAX {
-                                        all_down_shallow = false;
-                                        break 'face_check;
-                                    }
-                                }
-                            }
-                        }
-                        if has_down_face && all_down_shallow {
-                            return None;
-                        }
-                    }
-                    saddle_dz
-                } else {
-                    let _ = reached_cap;
-                    (highest_seen_z - z_i).max(EARLY_PROMINENCE_CAP_MM)
-                };
+                let prom = escape
+                    .unwrap_or_else(|| (highest_seen_z - min_plateau_z).max(EARLY_PROMINENCE_CAP_MM));
 
                 // Average vertex normal across plateau faces.
                 let mut p_normal = Vec3::ZERO;
@@ -1941,7 +1945,7 @@ endsolid tet
     }
 
     #[test]
-    fn scan_minima_drops_coplanar_micro_scales_even_with_equal_z_peaks() {
+    fn scan_minima_preserves_all_micro_scale_markings_with_accurate_prominence() {
         // 0.5 mm pitch grid: two >2-ring coplanar micro-bumps at (-1.5, 0, -0.12)
         // and (+1.5, 0, -0.12) on solid backing z=0.0, plus one true spike at (0, 1.5, -0.80).
         let xs: Vec<f32> = (-6..=6).map(|i| i as f32 * 0.5).collect();
@@ -1966,10 +1970,18 @@ endsolid tet
             .iter()
             .filter(|m| (m.position.z - (-0.12)).abs() < 0.05)
             .collect();
-        assert!(
-            micro_hits.is_empty(),
-            "coplanar -0.12 mm micro-bumps must be suppressed by prominence < 0.25, got {micro_hits:?}"
+        assert_eq!(
+            micro_hits.len(),
+            2,
+            "both coplanar -0.12 mm micro-bumps must survive with zero suppression, got {micro_hits:?}"
         );
+        for hit in &micro_hits {
+            let p = hit.prominence_mm.unwrap_or(0.0);
+            assert!(
+                (0.10..=0.15).contains(&p),
+                "micro-bump prominence must be in 0.10..=0.15 mm, got {p} for {hit:?}"
+            );
+        }
         let deep_hits: Vec<&LocalMinimum> = minima
             .iter()
             .filter(|m| (m.position.z - (-0.80)).abs() < 0.05)
@@ -2071,6 +2083,179 @@ endsolid tet
             feat_minima.iter().any(|m| (m.position.x - 1.5).abs() < 0.05),
             "steep 65 deg -0.14 mm sharp tooth must be preserved: {feat_minima:?}"
         );
+    }
+
+    #[test]
+    fn scan_minima_twin_equal_z_spikes_do_not_mutually_cap_prominence() {
+        let xs = [-2.5, -1.5, -0.75, -0.25, 0.0, 0.25, 0.75, 1.5, 2.5];
+        let ys = [-2.5, -1.5, -0.5, 0.0, 0.5, 1.5, 2.5];
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                if y.abs() < 1e-3 {
+                    if (x - (-0.75)).abs() < 1e-3 || (x - 0.75).abs() < 1e-3 {
+                        -1.00
+                    } else if (x - (-0.25)).abs() < 1e-3 || (x - 0.25).abs() < 1e-3 {
+                        -0.95
+                    } else if x.abs() < 1e-3 {
+                        -0.90
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2));
+        let mut fang_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| m.position.z < -0.5)
+            .collect();
+        assert_eq!(
+            fang_hits.len(),
+            2,
+            "both equal-Z -1.00 mm fangs must be emitted: {minima:?}"
+        );
+        assert_eq!(
+            minima.len(),
+            2,
+            "only the two fangs should emit minima: {minima:?}"
+        );
+        fang_hits.sort_by_key(|m| m.vertex_index);
+        let senior = fang_hits[0];
+        let junior = fang_hits[1];
+        let junior_prom = junior.prominence_mm.unwrap_or(0.0);
+        assert!(
+            (0.08..=0.12).contains(&junior_prom),
+            "junior fang prominence must be in 0.08..=0.12 mm, got {junior_prom} ({junior:?})"
+        );
+        let senior_prom = senior.prominence_mm.unwrap_or(0.0);
+        assert!(
+            senior_prom >= 0.95,
+            "senior fang must not escape onto junior fang (prominence >= 0.95 mm), got {senior_prom} ({senior:?})"
+        );
+    }
+
+    #[test]
+    fn scan_minima_blunt_plateau_never_mutually_annihilates_under_vertex_reordering() {
+        let build_chain_mesh = |xs_tip: [f32; 3], z_tip: [f32; 3]| -> (IndexedMesh, [u32; 3]) {
+            let xs = [-2.0, -0.8, xs_tip[0], xs_tip[1], xs_tip[2], 0.8, 2.0];
+            let ys = [-2.0, -0.8, 0.0, 0.8, 2.0];
+            let soup = build_bottom_heightfield_slab_soup(
+                &xs,
+                &ys,
+                &|ix, iy, _, _| {
+                    if iy == 2 {
+                        match ix {
+                            2 => z_tip[0],
+                            3 => z_tip[1],
+                            4 => z_tip[2],
+                            _ => 0.0,
+                        }
+                    } else {
+                        0.0
+                    }
+                },
+                2.0,
+            );
+            let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-6);
+            let find_v = |tx: f32| -> u32 {
+                (0..mesh.vertex_count())
+                    .find(|&vi| {
+                        let p = mesh.positions[vi];
+                        (p.x - tx).abs() < 1e-4 && p.y.abs() < 1e-4 && p.z < -0.5
+                    })
+                    .expect("locate tip vertex") as u32
+            };
+            let tip_vs = [find_v(xs_tip[0]), find_v(xs_tip[1]), find_v(xs_tip[2])];
+            (mesh, tip_vs)
+        };
+
+        let reorder_tip_first = |mesh: &IndexedMesh, tip_order: [u32; 3]| -> IndexedMesh {
+            let n = mesh.vertex_count();
+            let mut old_to_new = vec![0u32; n];
+            let mut new_positions = Vec::with_capacity(n);
+            for (new_idx, &old_v) in tip_order.iter().enumerate() {
+                old_to_new[old_v as usize] = new_idx as u32;
+                new_positions.push(mesh.positions[old_v as usize]);
+            }
+            for old_v in 0..n {
+                let v_u32 = old_v as u32;
+                if !tip_order.contains(&v_u32) {
+                    old_to_new[old_v] = new_positions.len() as u32;
+                    new_positions.push(mesh.positions[old_v]);
+                }
+            }
+            let new_triangles = mesh
+                .triangles
+                .iter()
+                .map(|&[a, b, c]| {
+                    [
+                        old_to_new[a as usize],
+                        old_to_new[b as usize],
+                        old_to_new[c as usize],
+                    ]
+                })
+                .collect();
+            IndexedMesh {
+                positions: new_positions,
+                triangles: new_triangles,
+            }
+        };
+
+        let jitter_cases: [([f32; 3], &str); 5] = [
+            ([-1.0, -1.0, -1.0], "zero jitter"),
+            ([-1.0, -1.0 - 5e-6, -1.0], "center -5e-6 jitter"),
+            ([-1.0, -1.0 + 5e-6, -1.0], "center +5e-6 jitter"),
+            ([-1.0 - 5e-6, -1.0, -1.0], "left -5e-6 jitter"),
+            ([-1.0 - 4e-6, -1.0, -1.0 + 4e-6], "monotone +/-4e-6 jitter"),
+        ];
+
+        for (z_tip, label) in jitter_cases {
+            let (base_mesh, [l, c, r]) = build_chain_mesh([-0.25, 0.0, 0.25], z_tip);
+            let perms = [
+                ("left outer index 0 (L,C,R)", [l, c, r]),
+                ("left outer index 0 (L,R,C)", [l, r, c]),
+                ("center index 0 (C,L,R)", [c, l, r]),
+                ("center index 0 (C,R,L)", [c, r, l]),
+                ("right outer index 0 (R,L,C)", [r, l, c]),
+                ("right outer index 0 (R,C,L)", [r, c, l]),
+            ];
+            for (perm_name, order) in perms {
+                let reordered = reorder_tip_first(&base_mesh, order);
+                let minima = scan_minima_internal(&reordered, Some(2));
+                assert_eq!(
+                    minima.len(),
+                    1,
+                    "valid <=0.60 mm blunt plateau ({label}, {perm_name}) must emit exactly 1 minimum, got {minima:?}"
+                );
+                assert!(minima[0].position.z < -0.5);
+            }
+        }
+
+        // 0.70 mm 3-vertex chain exceeding MAX_PLATEAU_XY_MM = 0.60 must be permutation-invariant (0 minima).
+        let (wide_mesh, [wl, wc, wr]) =
+            build_chain_mesh([-0.35, 0.0, 0.35], [-1.0, -1.0, -1.0]);
+        let wide_perms = [
+            ("outer left index 0", [wl, wc, wr]),
+            ("center index 0", [wc, wl, wr]),
+            ("outer right index 0", [wr, wc, wl]),
+        ];
+        let mut wide_counts = Vec::new();
+        for (perm_name, order) in wide_perms {
+            let reordered = reorder_tip_first(&wide_mesh, order);
+            let minima = scan_minima_internal(&reordered, Some(2));
+            assert!(
+                minima.is_empty(),
+                "0.70 mm chain (> MAX_PLATEAU_XY_MM=0.60) under {perm_name} must emit 0 minima, got {minima:?}"
+            );
+            wide_counts.push(minima.len());
+        }
+        assert!(wide_counts.windows(2).all(|w| w[0] == w[1]));
     }
 }
 

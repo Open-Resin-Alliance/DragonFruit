@@ -286,6 +286,7 @@ pub fn classify_overhangs(
             xy_max: [f32; 2],
             z_min: f32,
             z_max: f32,
+            n_sum: [f32; 3],
             normal: [f32; 3],
             area_mm2: f32,
         }
@@ -325,56 +326,175 @@ pub fn classify_overhangs(
                     xy_max,
                     z_min,
                     z_max,
+                    n_sum,
                     normal,
                     area_mm2: area_sum,
                 }
             })
             .collect();
 
+        let can_merge_pair = |a: &GroupSummary, b: &GroupSummary| -> Option<(f32, f32)> {
+            let xy_close = a.xy_min[0] - COPLANAR_XY_GAP_MM <= b.xy_max[0]
+                && b.xy_min[0] - COPLANAR_XY_GAP_MM <= a.xy_max[0]
+                && a.xy_min[1] - COPLANAR_XY_GAP_MM <= b.xy_max[1]
+                && b.xy_min[1] - COPLANAR_XY_GAP_MM <= a.xy_max[1];
+            if !xy_close {
+                return None;
+            }
+            let normal_dot = a.normal[0] * b.normal[0]
+                + a.normal[1] * b.normal[1]
+                + a.normal[2] * b.normal[2];
+            if normal_dot < COPLANAR_NORMAL_DOT_MIN {
+                return None;
+            }
+            let merged_z_span = a.z_max.max(b.z_max) - a.z_min.min(b.z_min);
+            if merged_z_span > COPLANAR_Z_GAP_MM {
+                return None;
+            }
+            let inter_z_gap = (a.z_min - b.z_max).max(b.z_min - a.z_max).max(0.0);
+            Some((inter_z_gap, merged_z_span))
+        };
+
+        let union_summaries = |g_parent: &mut [u32], summaries: &mut [GroupSummary], ra: usize, rb: usize| {
+            let a = summaries[ra];
+            let b = summaries[rb];
+            union(g_parent, ra as u32, rb as u32);
+            let new_root = find(g_parent, ra as u32) as usize;
+            let n_sum = [
+                a.n_sum[0] + b.n_sum[0],
+                a.n_sum[1] + b.n_sum[1],
+                a.n_sum[2] + b.n_sum[2],
+            ];
+            let len = (n_sum[0] * n_sum[0] + n_sum[1] * n_sum[1] + n_sum[2] * n_sum[2]).sqrt();
+            let normal = if len > 1e-6 {
+                [n_sum[0] / len, n_sum[1] / len, n_sum[2] / len]
+            } else {
+                [0.0, 0.0, -1.0]
+            };
+            summaries[new_root] = GroupSummary {
+                xy_min: [a.xy_min[0].min(b.xy_min[0]), a.xy_min[1].min(b.xy_min[1])],
+                xy_max: [a.xy_max[0].max(b.xy_max[0]), a.xy_max[1].max(b.xy_max[1])],
+                z_min: a.z_min.min(b.z_min),
+                z_max: a.z_max.max(b.z_max),
+                n_sum,
+                normal,
+                area_mm2: a.area_mm2 + b.area_mm2,
+            };
+        };
+
         let mut g_parent: Vec<u32> = (0..groups.len() as u32).collect();
-        for i in 0..groups.len() {
-            for j in (i + 1)..groups.len() {
-                let ri = find(&mut g_parent, i as u32) as usize;
-                let rj = find(&mut g_parent, j as u32) as usize;
-                if ri == rj {
+        let mut active: Vec<usize> = Vec::with_capacity(groups.len());
+        let mut phase1_pairs: Vec<(f32, f32, usize, usize)> = Vec::new();
+        let mut phase2_pairs: Vec<(f32, usize, usize)> = Vec::new();
+
+        for _pass in 0..16 {
+            let mut changed = false;
+
+            // Phase 1: merge closely Z-aligned pairs (inter_z_gap <= SMALL_PATCH_Z_GAP_MM),
+            // closest Z first so small bevel facets attach to their coplanar sole regardless of order.
+            active.clear();
+            for r in 0..groups.len() {
+                if find(&mut g_parent, r as u32) as usize == r {
+                    active.push(r);
+                }
+            }
+            active.sort_unstable_by(|&a, &b| {
+                summaries[a]
+                    .xy_min[0]
+                    .total_cmp(&summaries[b].xy_min[0])
+                    .then_with(|| a.cmp(&b))
+            });
+            phase1_pairs.clear();
+            for i in 0..active.len() {
+                let ra = active[i];
+                let a = &summaries[ra];
+                for &rb in &active[(i + 1)..] {
+                    let b = &summaries[rb];
+                    if b.xy_min[0] - COPLANAR_XY_GAP_MM > a.xy_max[0] {
+                        break;
+                    }
+                    if let Some((inter_z_gap, merged_z_span)) = can_merge_pair(a, b) {
+                        if inter_z_gap <= SMALL_PATCH_Z_GAP_MM {
+                            phase1_pairs.push((inter_z_gap, merged_z_span, ra.min(rb), ra.max(rb)));
+                        }
+                    }
+                }
+            }
+            phase1_pairs.sort_unstable_by(|x, y| {
+                x.0.total_cmp(&y.0)
+                    .then_with(|| x.1.total_cmp(&y.1))
+                    .then_with(|| x.2.cmp(&y.2))
+                    .then_with(|| x.3.cmp(&y.3))
+            });
+            for &(_, _, c_ra, c_rb) in &phase1_pairs {
+                let ra = find(&mut g_parent, c_ra as u32) as usize;
+                let rb = find(&mut g_parent, c_rb as u32) as usize;
+                if ra == rb {
                     continue;
                 }
-                let a = summaries[ri];
-                let b = summaries[rj];
-                // Only merge flat/coplanar patches; never chain upward across
-                // stepped or tall sloped overhangs, and clamp small (< 2 mm²)
-                // spike caps to 0.35 mm Z separation.
-                let merged_z_min = a.z_min.min(b.z_min);
-                let merged_z_max = a.z_max.max(b.z_max);
-                let z_gap_limit = if a.area_mm2 < SMALL_PATCH_AREA_MM2 || b.area_mm2 < SMALL_PATCH_AREA_MM2 {
-                    SMALL_PATCH_Z_GAP_MM
-                } else {
-                    COPLANAR_Z_GAP_MM
-                };
-                if merged_z_max - merged_z_min > z_gap_limit {
+                if let Some((inter_z_gap, _)) = can_merge_pair(&summaries[ra], &summaries[rb]) {
+                    if inter_z_gap <= SMALL_PATCH_Z_GAP_MM {
+                        union_summaries(&mut g_parent, &mut summaries, ra, rb);
+                        changed = true;
+                    }
+                }
+            }
+
+            // Phase 2: merge remaining broad (>= SMALL_PATCH_AREA_MM2) coplanar patches within COPLANAR_Z_GAP_MM.
+            active.clear();
+            for r in 0..groups.len() {
+                if find(&mut g_parent, r as u32) as usize == r {
+                    active.push(r);
+                }
+            }
+            active.sort_unstable_by(|&a, &b| {
+                summaries[a]
+                    .xy_min[0]
+                    .total_cmp(&summaries[b].xy_min[0])
+                    .then_with(|| a.cmp(&b))
+            });
+            phase2_pairs.clear();
+            for i in 0..active.len() {
+                let ra = active[i];
+                let a = &summaries[ra];
+                if a.area_mm2 < SMALL_PATCH_AREA_MM2 {
                     continue;
                 }
-                let normal_dot = a.normal[0] * b.normal[0]
-                    + a.normal[1] * b.normal[1]
-                    + a.normal[2] * b.normal[2];
-                if normal_dot < COPLANAR_NORMAL_DOT_MIN {
+                for &rb in &active[(i + 1)..] {
+                    let b = &summaries[rb];
+                    if b.xy_min[0] - COPLANAR_XY_GAP_MM > a.xy_max[0] {
+                        break;
+                    }
+                    if b.area_mm2 < SMALL_PATCH_AREA_MM2 {
+                        continue;
+                    }
+                    if let Some((_, merged_z_span)) = can_merge_pair(a, b) {
+                        phase2_pairs.push((merged_z_span, ra.min(rb), ra.max(rb)));
+                    }
+                }
+            }
+            phase2_pairs.sort_unstable_by(|x, y| {
+                x.0.total_cmp(&y.0)
+                    .then_with(|| x.1.cmp(&y.1))
+                    .then_with(|| x.2.cmp(&y.2))
+            });
+            for &(_, c_ra, c_rb) in &phase2_pairs {
+                let ra = find(&mut g_parent, c_ra as u32) as usize;
+                let rb = find(&mut g_parent, c_rb as u32) as usize;
+                if ra == rb {
                     continue;
                 }
-                let xy_close = a.xy_min[0] - COPLANAR_XY_GAP_MM <= b.xy_max[0]
-                    && b.xy_min[0] - COPLANAR_XY_GAP_MM <= a.xy_max[0]
-                    && a.xy_min[1] - COPLANAR_XY_GAP_MM <= b.xy_max[1]
-                    && b.xy_min[1] - COPLANAR_XY_GAP_MM <= a.xy_max[1];
-                if xy_close {
-                    union(&mut g_parent, ri as u32, rj as u32);
-                    let new_root = find(&mut g_parent, ri as u32) as usize;
-                    summaries[new_root].xy_min[0] = a.xy_min[0].min(b.xy_min[0]);
-                    summaries[new_root].xy_min[1] = a.xy_min[1].min(b.xy_min[1]);
-                    summaries[new_root].xy_max[0] = a.xy_max[0].max(b.xy_max[0]);
-                    summaries[new_root].xy_max[1] = a.xy_max[1].max(b.xy_max[1]);
-                    summaries[new_root].z_min = merged_z_min;
-                    summaries[new_root].z_max = merged_z_max;
-                    summaries[new_root].area_mm2 = a.area_mm2 + b.area_mm2;
+                if summaries[ra].area_mm2 >= SMALL_PATCH_AREA_MM2
+                    && summaries[rb].area_mm2 >= SMALL_PATCH_AREA_MM2
+                    && can_merge_pair(&summaries[ra], &summaries[rb]).is_some()
+                {
+                    union_summaries(&mut g_parent, &mut summaries, ra, rb);
+                    changed = true;
                 }
+            }
+
+            if !changed {
+                break;
             }
         }
 
@@ -2871,5 +2991,89 @@ mod tests {
             1,
             "broad >=2.0 mm² coplanar patches keep 1.5 mm Z merge: {merged_regions:?}"
         );
+    }
+
+    /// Downward-facing quad spanning `x ∈ [x0, x1]`, `y ∈ [y0, y1]` with linear Z from `z0` at `y0` to `z1` at `y1`.
+    fn push_down_quad(soup: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) {
+        let p00 = [x0, y0, z0];
+        let p10 = [x1, y0, z0];
+        let p11 = [x1, y1, z1];
+        let p01 = [x0, y1, z1];
+        for v in [p00, p01, p11, p00, p11, p10] {
+            soup.extend_from_slice(&v);
+        }
+    }
+
+    #[test]
+    fn small_bevel_facet_merges_with_same_z_sloped_sole_while_stepped_spike_stays_separate() {
+        // 12 mm² gently sloped underside (z = 2.00..2.90, normal near (0, 0.25, -0.968)).
+        let mut sole_and_bevel = Vec::new();
+        push_down_quad(&mut sole_and_bevel, 0.0, 3.333, 0.0, 3.486, 2.00, 2.90);
+        // Adjacent 0.5 mm² bevel facet (0.167 mm X gap <= 0.5 mm, z = 2.05..2.20, inter_z_gap = 0.0 <= 0.35,
+        // even though merged_z_span = 0.90 > 0.35).
+        push_down_quad(&mut sole_and_bevel, 3.50, 4.50, 0.20, 0.677, 2.05, 2.20);
+
+        let (merged_sole_regions, _) =
+            overhang_and_stability_from_soup(&sole_and_bevel, 45.0, 0.25, false);
+        assert_eq!(
+            merged_sole_regions.len(),
+            1,
+            "0.5 mm² bevel with inter_z_gap=0.0 must merge into 12 mm² sloped sole: {merged_sole_regions:?}"
+        );
+
+        // Add stepped 0.5 mm² spike cap (0.20 mm X gap <= 0.5 mm, z = 1.40..1.50, inter_z_gap = 0.50 > 0.35).
+        let mut with_spike = sole_and_bevel;
+        push_down_quad(&mut with_spike, -1.20, -0.20, 0.0, 0.49, 1.40, 1.50);
+
+        let (mut regions, _) = overhang_and_stability_from_soup(&with_spike, 45.0, 0.25, false);
+        assert_eq!(
+            regions.len(),
+            2,
+            "bevel must merge with sole (1) while stepped spike stays separate (2): {regions:?}"
+        );
+        regions.sort_by(|a, b| a.min_z.total_cmp(&b.min_z));
+        assert!((regions[0].area_mm2 - 0.5).abs() < 0.05);
+        assert!((regions[0].max_z - 1.50).abs() < 1e-3);
+        assert!((regions[1].area_mm2 - 12.5).abs() < 0.1);
+        assert!((regions[1].min_z - 2.00).abs() < 1e-3);
+        assert!((regions[1].max_z - 2.90).abs() < 1e-3);
+    }
+
+    #[test]
+    fn overhang_coplanar_merge_is_permutation_invariant_across_split_sole_and_step() {
+        let mut g0_sole_a = Vec::new();
+        push_down_quad(&mut g0_sole_a, 0.0, 2.0, 0.0, 2.993, 2.00, 2.20);
+
+        let mut g1_sole_b = Vec::new();
+        push_down_quad(&mut g1_sole_b, 2.3, 4.3, 0.0, 2.993, 2.65, 2.85);
+
+        let mut g2_small = Vec::new();
+        push_down_quad(&mut g2_small, -0.7, -0.2, 0.0, 0.995, 2.05, 2.15);
+
+        let mut soup_201 = Vec::new();
+        soup_201.extend_from_slice(&g2_small);
+        soup_201.extend_from_slice(&g0_sole_a);
+        soup_201.extend_from_slice(&g1_sole_b);
+
+        let mut soup_012 = Vec::new();
+        soup_012.extend_from_slice(&g0_sole_a);
+        soup_012.extend_from_slice(&g1_sole_b);
+        soup_012.extend_from_slice(&g2_small);
+
+        let (regions_201, _) = overhang_and_stability_from_soup(&soup_201, 45.0, 0.25, false);
+        assert_eq!(
+            regions_201.len(),
+            1,
+            "[G2_small, G0_soleA, G1_soleB] must produce 1 merged region: {regions_201:?}"
+        );
+
+        let (regions_012, _) = overhang_and_stability_from_soup(&soup_012, 45.0, 0.25, false);
+        assert_eq!(
+            regions_012.len(),
+            1,
+            "[G0_soleA, G1_soleB, G2_small] must produce 1 merged region: {regions_012:?}"
+        );
+        assert!((regions_201[0].area_mm2 - 12.5).abs() < 0.1);
+        assert!((regions_012[0].area_mm2 - 12.5).abs() < 0.1);
     }
 }
