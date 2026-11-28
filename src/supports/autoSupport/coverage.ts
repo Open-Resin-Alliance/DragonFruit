@@ -8,7 +8,6 @@ import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Is
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
-import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -143,6 +142,263 @@ const _rayOrigin = new THREE.Vector3();
 const _upDir = new THREE.Vector3(0, 0, 1);
 const _downDir = new THREE.Vector3(0, 0, -1);
 
+type BridgeBvh = {
+    closestPointToPoint: (
+        point: THREE.Vector3,
+        target: { point: THREE.Vector3; distance: number; faceIndex: number },
+        minThreshold?: number,
+        maxThreshold?: number,
+    ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+    raycastFirst: (
+        ray: THREE.Ray,
+        materialOrSide?: THREE.Side | THREE.Material | THREE.Material[],
+        near?: number,
+        far?: number,
+    ) => THREE.Intersection | null;
+};
+
+const _bridgeInvMat = new THREE.Matrix4();
+const _bridgeLocalP = new THREE.Vector3();
+const _bridgeWorldP = new THREE.Vector3();
+const _bridgeWorldQ = new THREE.Vector3();
+const _bridgeWorldEnd = new THREE.Vector3();
+const _bridgeLocalEnd = new THREE.Vector3();
+const _bridgeRay = new THREE.Ray();
+const _bridgeU = new THREE.Vector3();
+const _bridgeNA = new THREE.Vector3();
+const _bridgeNB = new THREE.Vector3();
+const _bridgeRefNormal = new THREE.Vector3();
+const _bridgeHitNormal = new THREE.Vector3();
+const _bridgeDelta = new THREE.Vector3();
+const _bridgeWA = new THREE.Vector3();
+const _bridgeWB = new THREE.Vector3();
+const _bridgeWC = new THREE.Vector3();
+const _bridgeEdgeAB = new THREE.Vector3();
+const _bridgeEdgeAC = new THREE.Vector3();
+const _bridgeCpTarget = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+
+function worldTriNormalFromIndices(
+    posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    i0: number,
+    i1: number,
+    i2: number,
+    matrixWorld: THREE.Matrix4,
+    detSign: number,
+    out: THREE.Vector3,
+): boolean {
+    _bridgeWA.fromBufferAttribute(posAttr, i0).applyMatrix4(matrixWorld);
+    _bridgeWB.fromBufferAttribute(posAttr, i1).applyMatrix4(matrixWorld);
+    _bridgeWC.fromBufferAttribute(posAttr, i2).applyMatrix4(matrixWorld);
+    _bridgeEdgeAB.subVectors(_bridgeWB, _bridgeWA);
+    _bridgeEdgeAC.subVectors(_bridgeWC, _bridgeWA);
+    out.crossVectors(_bridgeEdgeAB, _bridgeEdgeAC);
+    const lenSq = out.lengthSq();
+    if (!Number.isFinite(lenSq) || lenSq <= 1e-24) return false;
+    out.multiplyScalar(detSign / Math.sqrt(lenSq));
+    return true;
+}
+
+/**
+ * True when the chord between `a` and `b` stays connected across a continuous
+ * surface (including thin shells and smooth concave/convex arches) or inside
+ * a closed solid body, and false across air slots, opposing thin-fin faces, or
+ * air gaps hovering above upward-facing surfaces.
+ */
+export function hasSolidSurfaceBridge(
+    mesh: THREE.Mesh | undefined,
+    a: TipPos,
+    b: TipPos,
+    options?: { aNormal?: TipPos; bNormal?: TipPos },
+): boolean {
+    if (!mesh) return true;
+    if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+        getOrCreateSDFCache(mesh);
+    }
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined)
+        ?? (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined)
+        ?? mesh.geometry;
+    const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+    const bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
+    if (!bvh || typeof bvh.closestPointToPoint !== 'function' || typeof bvh.raycastFirst !== 'function') {
+        return true;
+    }
+
+    const posAttr = geom.getAttribute('position');
+    const det = mesh.matrixWorld.determinant();
+    if (!posAttr || posAttr.count === 0 || !Number.isFinite(det) || Math.abs(det) < 1e-18) {
+        return true;
+    }
+    const detSign = det < 0 ? -1 : 1;
+    const idxAttr = geom.getIndex();
+
+    let hasA = false;
+    if (options?.aNormal) {
+        _bridgeNA.set(options.aNormal.x, options.aNormal.y, options.aNormal.z);
+        const lSq = _bridgeNA.lengthSq();
+        if (Number.isFinite(lSq) && lSq > 1e-12) {
+            _bridgeNA.multiplyScalar(1 / Math.sqrt(lSq));
+            hasA = true;
+        }
+    }
+    let hasB = false;
+    if (options?.bNormal) {
+        _bridgeNB.set(options.bNormal.x, options.bNormal.y, options.bNormal.z);
+        const lSq = _bridgeNB.lengthSq();
+        if (Number.isFinite(lSq) && lSq > 1e-12) {
+            _bridgeNB.multiplyScalar(1 / Math.sqrt(lSq));
+            hasB = true;
+        }
+    }
+    if (hasA && hasB && _bridgeNA.dot(_bridgeNB) < -0.20) {
+        return false;
+    }
+
+    let hasRefNormal = false;
+    if (hasA && hasB) {
+        _bridgeRefNormal.addVectors(_bridgeNA, _bridgeNB);
+        const rSq = _bridgeRefNormal.lengthSq();
+        if (rSq > 1e-12) {
+            _bridgeRefNormal.multiplyScalar(1 / Math.sqrt(rSq));
+            hasRefNormal = true;
+        }
+    } else if (hasA) {
+        _bridgeRefNormal.copy(_bridgeNA);
+        hasRefNormal = true;
+    } else if (hasB) {
+        _bridgeRefNormal.copy(_bridgeNB);
+        hasRefNormal = true;
+    }
+
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const L = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(L) || L <= 0.25) return true;
+    _bridgeU.set(dx / L, dy / L, dz / L);
+
+    _bridgeInvMat.copy(mesh.matrixWorld).invert();
+    const e = _bridgeInvMat.elements;
+    const invScaleBound = Math.hypot(e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
+    if (!Number.isFinite(invScaleBound) || invScaleBound <= 0) return true;
+
+    const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
+    const sagCap = Math.min(0.42, (L * L) / 22.4);
+
+    for (let k = 1; k <= K; k++) {
+        const t = k / (K + 1);
+        const px = a.x + dx * t;
+        const py = a.y + dy * t;
+        const pz = a.z + dz * t;
+        const tauSag = 0.035 + 4 * t * (1 - t) * sagCap;
+
+        _bridgeWorldP.set(px, py, pz);
+        _bridgeLocalP.copy(_bridgeWorldP).applyMatrix4(_bridgeInvMat);
+
+        let samplePassed = false;
+
+        // Check 1(a): continuous underside/arch surface proximity & orientation.
+        _bridgeCpTarget.distance = Infinity;
+        _bridgeCpTarget.faceIndex = -1;
+        const cpHit = bvh.closestPointToPoint(_bridgeLocalP, _bridgeCpTarget, 0, tauSag * invScaleBound);
+        if (cpHit && cpHit.faceIndex >= 0) {
+            const fi = cpHit.faceIndex;
+            const i0 = idxAttr ? idxAttr.getX(fi * 3) : fi * 3;
+            const i1 = idxAttr ? idxAttr.getX(fi * 3 + 1) : fi * 3 + 1;
+            const i2 = idxAttr ? idxAttr.getX(fi * 3 + 2) : fi * 3 + 2;
+            if (i2 < posAttr.count && worldTriNormalFromIndices(posAttr, i0, i1, i2, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                _bridgeWorldQ.copy(cpHit.point).applyMatrix4(mesh.matrixWorld);
+                _bridgeDelta.subVectors(_bridgeWorldQ, _bridgeWorldP);
+                const d = _bridgeDelta.length();
+                const refMatch = hasRefNormal && _bridgeHitNormal.dot(_bridgeRefNormal) >= 0.35;
+                if (d <= 0.035 && (_bridgeHitNormal.z < -0.05 || refMatch)) {
+                    samplePassed = true;
+                } else if (
+                    d <= tauSag
+                    && (_bridgeHitNormal.z < -0.15 || refMatch)
+                    && Math.abs(_bridgeDelta.dot(_bridgeU)) <= 0.45 * d + 0.02
+                    && Math.abs(_bridgeDelta.dot(_bridgeHitNormal)) >= 0.65 * d
+                ) {
+                    samplePassed = true;
+                }
+            }
+        }
+
+        // Check 1(b): short -Z ray stepping past top skin for thin convex arches.
+        if (!samplePassed) {
+            _bridgeWorldQ.set(px, py, pz + tauSag);
+            _bridgeWorldEnd.set(px, py, pz - tauSag);
+            _bridgeRay.origin.copy(_bridgeWorldQ).applyMatrix4(_bridgeInvMat);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+            _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+            const farLocal = _bridgeRay.direction.length();
+            if (farLocal > 1e-12) {
+                _bridgeRay.direction.multiplyScalar(1 / farLocal);
+                const stepEps = Math.max(1e-9, farLocal * 1e-4);
+                let curNear = 0;
+                for (let iter = 0; iter < 3 && curNear < farLocal; iter++) {
+                    const hit = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, curNear, farLocal);
+                    if (!hit) break;
+                    if (hit.face
+                        && worldTriNormalFromIndices(posAttr, hit.face.a, hit.face.b, hit.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                        _bridgeWorldQ.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+                        if (Math.abs(_bridgeWorldQ.z - pz) <= tauSag
+                            && (_bridgeHitNormal.z < -0.15 || (hasRefNormal && _bridgeHitNormal.dot(_bridgeRefNormal) >= 0.35))) {
+                            samplePassed = true;
+                            break;
+                        }
+                    }
+                    curNear = hit.distance + stepEps;
+                }
+            }
+        }
+
+        // Check 2: deep interior solid body via perturbed -Z and +Z ray parity.
+        if (!samplePassed) {
+            const ppx = px + 1.13e-5;
+            const ppy = py + 2.47e-5;
+            _bridgeWorldP.set(ppx, ppy, pz);
+            _bridgeRay.origin.copy(_bridgeWorldP).applyMatrix4(_bridgeInvMat);
+
+            _bridgeWorldEnd.set(ppx, ppy, pz - 1);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+            _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+            const downLen = _bridgeRay.direction.length();
+            let downOk = false;
+            if (downLen > 1e-12) {
+                _bridgeRay.direction.multiplyScalar(1 / downLen);
+                const hitDown = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, 0, Infinity);
+                if (hitDown?.face
+                    && worldTriNormalFromIndices(posAttr, hitDown.face.a, hitDown.face.b, hitDown.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                    downOk = _bridgeHitNormal.z < -1e-4;
+                }
+            }
+
+            if (downOk) {
+                _bridgeWorldEnd.set(ppx, ppy, pz + 1);
+                _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+                _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+                const upLen = _bridgeRay.direction.length();
+                if (upLen > 1e-12) {
+                    _bridgeRay.direction.multiplyScalar(1 / upLen);
+                    const hitUp = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, 0, Infinity);
+                    if (hitUp?.face
+                        && worldTriNormalFromIndices(posAttr, hitUp.face.a, hitUp.face.b, hitUp.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                        if (_bridgeHitNormal.z > 1e-4) {
+                            samplePassed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!samplePassed) return false;
+    }
+
+    return true;
+}
+
 /**
  * Evaluate each voxel in `region.contactVoxels` against `tips` while enforcing
  * flat-step isolation and (when `mesh` is present) vertical occlusion across
@@ -200,20 +456,6 @@ function visitVoxelCoverage(
         mesh.material = DOUBLE_SIDED_SURFACE_MATERIAL;
     }
 
-    let sdf: SDFCache | null = null;
-    const hasSolidChord = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => {
-        if (!mesh) return true;
-        if (!sdf) {
-            sdf = getOrCreateSDFCache(mesh);
-            sdf.refreshMatrix();
-        }
-        return sdf.exactSignedDistanceAt(
-            0.5 * (ax + bx),
-            0.5 * (ay + by),
-            0.5 * (az + bz) + 0.20,
-        ) <= 0.02;
-    };
-
     try {
         let vx = 0;
         let vy = 0;
@@ -221,6 +463,9 @@ function visitVoxelCoverage(
         let voxelFloorCached = false;
         let voxelFloorZ = -Infinity;
         let hit = false;
+        const bridgeThresholdSq = region.source === 'overhang' && (region.areaMm2 ?? 0) > 2.0
+            ? 0.35 * 0.35
+            : 0.25 * 0.25;
 
         const probe = (tip: TipPos): boolean => {
             const dx = vx - tip.x;
@@ -234,11 +479,11 @@ function visitVoxelCoverage(
                 // A z_base support > 0.25 mm above a lower spike must not claim
                 // coverage across empty air, nor may sibling tips cover across air saddles.
                 if (tip.z - vZ > 0.25) {
-                    if (!hasSolidChord(vx, vy, vZ, tip.x, tip.y, tip.z)) {
+                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
                         return false;
                     }
-                } else if ((region.source !== 'overhang' || (region.areaMm2 ?? 0) <= 2.0) && xySq > 0.25 * 0.25) {
-                    if (!hasSolidChord(vx, vy, vZ, tip.x, tip.y, tip.z)) {
+                } else if (xySq > bridgeThresholdSq) {
+                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
                         return false;
                     }
                 }

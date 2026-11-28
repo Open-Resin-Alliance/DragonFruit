@@ -5,6 +5,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import { initializeBVH } from '../../utils/bvh';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import {
     cvtRepositionPoints,
@@ -458,4 +460,32 @@ test('4R-4: 5.44 mm² stepping sole keeps perimeter in Pass C, Heavy/gridConfig 
     ];
     const passAOut = optimizeContactsByTraction(twoSeeds, [twoCell], settings, undefined, 'm');
     assert.ok(passAOut.stats.added >= 1, `Pass A continues past left cell collision and adds to right cell (added ${passAOut.stats.added})`);
+});
+
+test('4I2-2: Pass C does not coalesce two parallel-fin candidates at zDiff === 0 across a 0.45 mm air gap', () => {
+    initializeBVH();
+    const finA = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, -0.375, 10.5).toNonIndexed();
+    const finB = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, 0.375, 10.5).toNonIndexed();
+    const merged = mergeGeometries([finA, finB])!;
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    try {
+        const settings = createDefaultAutoSupportSettings();
+        const cA = makeCandidate('fin-a', 0, -0.375, 10.0, {
+            gridPoint: false,
+            islandAreaMm2: 0.20,
+            tipNormal: { x: 0, y: 0, z: -1 },
+        });
+        const cB = makeCandidate('fin-b', 0, 0.375, 10.0, {
+            gridPoint: false,
+            islandAreaMm2: 0.20,
+            tipNormal: { x: 0, y: 0, z: -1 },
+        });
+        const out = optimizeContactsByTraction([cA, cB], [], settings, mesh, 'm');
+        assert.equal(out.candidates.length, 2, 'Pass C must preserve parallel fins separated by 0.45 mm air gap at zDiff === 0');
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+    }
 });

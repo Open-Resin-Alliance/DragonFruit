@@ -325,3 +325,30 @@ test('mergeOverhangResults preserves covered intersections with exact meanMatchO
   assert.equal(extremeMerged.length, 1);
   assert.equal(extremeMerged[0].id, 'o-extreme');
 });
+
+test('4I2-2: classifyIntersection copies mj.prominenceMm onto matched vi and mergeOverhangRegions propagates max covered prominenceMm without deleting minima or intersections', () => {
+  const v0 = voxelIsland('v0', 0, 0, 6.53, 10);
+  const m0 = minimaIsland('m0', 0.05, 0, 6.53, { prominenceMm: 0.48 });
+  const m1 = minimaIsland('m1', 2.0, 2.0, 6.53, { prominenceMm: 0.12 });
+
+  const classified = classifyIntersection([v0], [m0, m1], {
+    xyToleranceMm: 0.5,
+    zBandMm: 0.2,
+  });
+  const matchedV0 = classified.islands.find((i) => i.id === 'v0')!;
+  assert.equal(matchedV0.class, 'intersection');
+  assert.equal(matchedV0.prominenceMm, 0.48, 'matched vi inherits mj.prominenceMm');
+
+  const oh = overhangIsland('o0', -10, 10, -10, 10, 400, 6.53);
+  const merged = mergeOverhangRegions(classified.islands, [oh], {
+    voxelPxMm: 0.05,
+    layerHeightMm: 0.05,
+    overhangPxMm: 0.25,
+  });
+
+  const mergedOh = merged.find((i) => i.id === 'o0')!;
+  assert.equal(mergedOh.prominenceMm, 0.48, 'emitted overhang stamps max covered prominenceMm');
+  assert.ok(merged.some((i) => i.id === 'v0' && i.class === 'intersection'), 'intersection island preserved');
+  assert.ok(merged.some((i) => i.id === 'm0'), 'matched minima preserved');
+  assert.ok(merged.some((i) => i.id === 'm1'), 'minimaOnly preserved');
+});

@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
-import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { hasSolidSurfaceBridge } from './coverage';
 import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
@@ -1546,14 +1546,6 @@ export function optimizeContactsByTraction(
             rawNormZ[i] = sn.z / sLen;
         }
 
-        const passCSdf = mesh && (mesh.geometry as (THREE.BufferGeometry & { boundsTree?: unknown }) | undefined)?.boundsTree
-            ? (() => {
-                const s = getOrCreateSDFCache(mesh);
-                s.refreshMatrix();
-                return s;
-            })()
-            : null;
-
         // Spatial 3D bucket (3.0 mm cells) for O(N·k) neighborhood lookup.
         const bucketSize = 3.0;
         const bucketKey = (bx: number, by: number, bz: number) =>
@@ -1630,13 +1622,15 @@ export function optimizeContactsByTraction(
                             const dist3Sq = hDistSq + zDiff * zDiff;
                             if (dist3Sq > reachSq) continue;
 
-                            if (passCSdf && zDiff < -0.05) {
-                                const midD = passCSdf.exactSignedDistanceAt(
-                                    0.5 * (p.x + hk.tipPos.x),
-                                    0.5 * (p.y + hk.tipPos.y),
-                                    0.5 * (p.z + hk.tipPos.z),
-                                );
-                                if (Number.isFinite(midD) && midD > 0.05) continue;
+                            if (
+                                mesh
+                                && dist3Sq > 0.25 * 0.25
+                                && !hasSolidSurfaceBridge(mesh, p, hk.tipPos, {
+                                    aNormal: { x: rawNormX[i], y: rawNormY[i], z: rawNormZ[i] },
+                                    bNormal: { x: rawNormX[k], y: rawNormY[k], z: rawNormZ[k] },
+                                })
+                            ) {
+                                continue;
                             }
 
                             // Must lie on the same underside surface (allowing micro-facet sculpt jitter

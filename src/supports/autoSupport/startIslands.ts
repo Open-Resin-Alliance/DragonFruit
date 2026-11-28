@@ -2,8 +2,9 @@ import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import { footprintBounds, footprintX, footprintY } from '../../volumeAnalysis/Islands/voxelFootprint';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { computeThinWallMaxSafePenetrationMm } from '../PlacementLogic/PlacementNormalSynthesis';
 import { CONTACT_WIDTH_PROBE_MM, FLAT_OVERHANG_BRIDGE_RADIUS_MM } from './constants';
-import { computeRegionCoverage } from './coverage';
+import { computeRegionCoverage, hasSolidSurfaceBridge } from './coverage';
 
 /**
  * First-cross-section ("island start") support recipe.
@@ -113,8 +114,8 @@ export function countIslandContacts(
     const capMm = Math.min(radiusMm, 0.75);
     const capSq = capMm * capMm;
     const isSmallOrDiscretePoint = !bounds && (island.source === 'minima' || (island.areaMm2 ?? 0) <= 2.0);
-    const sdf = isSmallOrDiscretePoint && mesh ? getOrCreateSDFCache(mesh) : null;
-    if (sdf) sdf.refreshMatrix();
+    const isLowPromNonStartMinima = !island.startIsland && island.source === 'minima' && (island.prominenceMm ?? 1) < 0.16;
+    const tinyXyLimit = isLowPromNonStartMinima ? radiusMm : START_SUPPORT_CONSTANTS.tinyRadiusMm;
     let contacts = 0;
     for (const tip of tips) {
         if (bounds && voxels && voxels.count > 0) {
@@ -135,14 +136,9 @@ export function countIslandContacts(
         } else {
             const xyDist = Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y);
             if (isSmallOrDiscretePoint) {
-                if (xyDist <= START_SUPPORT_CONSTANTS.tinyRadiusMm && tip.z <= island.contact.z + 0.25) {
-                    if (sdf && xyDist > 0.25) {
-                        const solid = sdf.exactSignedDistanceAt(
-                            0.5 * (tip.x + island.contact.x),
-                            0.5 * (tip.y + island.contact.y),
-                            0.5 * (tip.z + island.contact.z) + 0.20,
-                        ) <= 0.02;
-                        if (!solid) continue;
+                if (xyDist <= tinyXyLimit && tip.z <= island.contact.z + 0.25) {
+                    if (mesh && xyDist > 0.25 && !hasSolidSurfaceBridge(mesh, tip, island.contact)) {
+                        continue;
                     }
                     contacts += 1;
                 }
@@ -208,6 +204,7 @@ function measureConnectedVoxelChord(
 }
 
 function measureSurfaceTangentSdfChord(
+    mesh: THREE.Mesh,
     sdf: ReturnType<typeof getOrCreateSDFCache>,
     px: number,
     py: number,
@@ -221,16 +218,28 @@ function measureSurfaceTangentSdfChord(
     probeMm: number,
     tipDiameterMm: number,
 ): number {
-    const depths = [0.05, Math.min(0.28, 0.9 * tipDiameterMm)];
+    const safeMax = computeThinWallMaxSafePenetrationMm(
+        mesh,
+        { x: px, y: py, z: pz },
+        { x: nx, y: ny, z: nz },
+    );
+    const rawDepths = [0.05, Math.min(0.28, 0.9 * tipDiameterMm)];
+    const depths = safeMax !== undefined
+        ? rawDepths.map((dIn) => Math.min(dIn, Math.max(0.02, safeMax)))
+        : rawDepths;
     const stepMm = 0.15;
     let bestSpan = 0;
     for (const deltaIn of depths) {
         const bx = px - deltaIn * nx;
         const by = py - deltaIn * ny;
         const bz = pz - deltaIn * nz;
+        const d0 = sdf.exactSignedDistanceAt(bx, by, bz);
+        if (!Number.isFinite(d0) || d0 > 0.01) continue;
         let span = 0;
         for (const sign of [1, -1]) {
             let exit = probeMm;
+            let prevS = 0;
+            let prevD = d0;
             for (let s = stepMm; s <= probeMm + 1e-6; s += stepMm) {
                 const d = sdf.exactSignedDistanceAt(
                     bx + sign * s * dirX,
@@ -238,9 +247,13 @@ function measureSurfaceTangentSdfChord(
                     bz + sign * s * dirZ,
                 );
                 if (Number.isFinite(d) && d > 0) {
-                    exit = Math.max(0, s - d);
+                    exit = d > prevD + 1e-9
+                        ? Math.max(0, prevS + ((0 - prevD) / (d - prevD)) * stepMm)
+                        : Math.max(0, prevS);
                     break;
                 }
+                prevS = s;
+                if (Number.isFinite(d)) prevD = d;
             }
             span += exit;
         }
@@ -372,11 +385,32 @@ export function resolveStartContactWidthPolicy(
     const rProbe = Math.max(CONTACT_WIDTH_PROBE_MM, 1.5, 3 * tipDiameterMm);
 
     if (mesh && hasBvh) {
-        _startRayOrigin.set(probeOrigin.x, probeOrigin.y, island.baseZ - 0.5);
-        _startRaycaster.set(_startRayOrigin, _startRayDir);
-        const hit = _startRaycaster.intersectObject(mesh, false).find(
-            (h) => h.point.z >= island.baseZ - 0.5 && h.point.z <= island.baseZ + START_SUPPORT_CONSTANTS.sameLayerBandMm,
-        );
+        const rayAt = (rx: number, ry: number): THREE.Intersection | undefined => {
+            _startRayOrigin.set(rx, ry, island.baseZ - 0.5);
+            _startRaycaster.set(_startRayOrigin, _startRayDir);
+            return _startRaycaster.intersectObject(mesh, false).find(
+                (h) => h.point.z >= island.baseZ - 0.5 && h.point.z <= island.baseZ + START_SUPPORT_CONSTANTS.sameLayerBandMm,
+            );
+        };
+
+        let hit = rayAt(probeOrigin.x, probeOrigin.y);
+        if (!hit) {
+            hit = rayAt(island.contact.x, island.contact.y);
+        }
+        if (!hit && voxels && voxels.count > 0) {
+            const ordered: Array<{ idx: number; d2: number }> = [];
+            for (let i = 0; i < voxels.count; i++) {
+                const vx = footprintX(voxels, i);
+                const vy = footprintY(voxels, i);
+                const d2 = (vx - probeOrigin.x) * (vx - probeOrigin.x) + (vy - probeOrigin.y) * (vy - probeOrigin.y);
+                ordered.push({ idx: i, d2 });
+            }
+            ordered.sort((a, b) => a.d2 - b.d2);
+            for (const item of ordered) {
+                hit = rayAt(footprintX(voxels, item.idx), footprintY(voxels, item.idx));
+                if (hit) break;
+            }
+        }
         if (hit) {
             px = hit.point.x;
             py = hit.point.y;
@@ -413,10 +447,10 @@ export function resolveStartContactWidthPolicy(
         sdf.refreshMatrix();
 
         wSdfMin = measureSurfaceTangentSdfChord(
-            sdf, px, py, pz, ncx, ncy, ncz, eMin.x, eMin.y, eMin.z, rProbe, tipDiameterMm,
+            mesh, sdf, px, py, pz, ncx, ncy, ncz, eMin.x, eMin.y, eMin.z, rProbe, tipDiameterMm,
         );
         lSdfMaj = measureSurfaceTangentSdfChord(
-            sdf, px, py, pz, ncx, ncy, ncz, eMaj.x, eMaj.y, eMaj.z, rProbe, tipDiameterMm,
+            mesh, sdf, px, py, pz, ncx, ncy, ncz, eMaj.x, eMaj.y, eMaj.z, rProbe, tipDiameterMm,
         );
     }
 

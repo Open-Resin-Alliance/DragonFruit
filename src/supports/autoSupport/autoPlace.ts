@@ -34,7 +34,7 @@ import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import { normalizeAutoSupportSettings, resolveEffectiveAutoNormalSynthesis, AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
 import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount, TIP_CONTACT_MIN_SHAFT_RATIO } from './parameterSizing';
-import { candidateFromIsland, generateCandidates, deduplicateCandidates } from './candidateGeneration';
+import { candidateFromIsland, generateCandidates, deduplicateCandidates, isLowZNoiseMicroTextureIsland } from './candidateGeneration';
 import { applyContactTipCaps } from './contactTipCap';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
@@ -58,6 +58,7 @@ import {
     collectSupportTips,
     computeRegionCoverage,
     coverageRadiusForRegion,
+    hasSolidSurfaceBridge,
     TIP_COVERAGE_RADIUS_MM,
 } from './coverage';
 import { sizeParameters, presetForArea, modelSizingFactors, RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
@@ -752,9 +753,6 @@ function filterAlreadySupported(
 
     if (existingTips.length === 0) return candidates;
 
-    const sdf = mesh ? getOrCreateSDFCache(mesh) : null;
-    if (sdf) sdf.refreshMatrix();
-
     const r2 = ALREADY_SUPPORTED_RADIUS_MM * ALREADY_SUPPORTED_RADIUS_MM;
     return candidates.filter(c => {
         for (const tip of existingTips) {
@@ -763,14 +761,10 @@ function filterAlreadySupported(
             const dz = c.tipPos.z - tip.z;
             const d2 = dx * dx + dy * dy + dz * dz;
             if (d2 <= r2) {
-                if (!sdf) return false;
+                if (!mesh) return false;
                 if (tip.z > c.tipPos.z + 0.25) continue;
                 if (d2 <= 0.25 * 0.25) return false;
-                if (sdf.exactSignedDistanceAt(
-                    0.5 * (c.tipPos.x + tip.x),
-                    0.5 * (c.tipPos.y + tip.y),
-                    0.5 * (c.tipPos.z + tip.z) + 0.20,
-                ) <= 0.02) {
+                if (hasSolidSurfaceBridge(mesh, c.tipPos, tip)) {
                     return false;
                 }
             }
@@ -1010,6 +1004,30 @@ export function cullLoadSurplusStandaloneOverhangs(
     });
     const rowById = new Map(budget.rows.map((row) => [row.islandId, row]));
     const islandById = new Map(islands.map((island) => [island.id, island]));
+    const maxPromByOverhangId = new Map<string, number>();
+    for (const isl of islands) {
+        if (isl.coveredByOverhangId !== undefined && isl.prominenceMm !== undefined && Number.isFinite(isl.prominenceMm)) {
+            const prev = maxPromByOverhangId.get(isl.coveredByOverhangId);
+            if (prev === undefined || isl.prominenceMm > prev) {
+                maxPromByOverhangId.set(isl.coveredByOverhangId, isl.prominenceMm);
+            }
+        }
+    }
+    const isWithinXy = (other: DetectedIsland, pt: { x: number; y: number }, maxDistMm: number): boolean => {
+        const maxSq = maxDistMm * maxDistMm;
+        const cDx = other.contact.x - pt.x;
+        const cDy = other.contact.y - pt.y;
+        if (cDx * cDx + cDy * cDy <= maxSq) return true;
+        const vox = other.contactVoxels;
+        if (vox && vox.count > 0) {
+            for (let i = 0; i < vox.count; i++) {
+                const dx = footprintX(vox, i) - pt.x;
+                const dy = footprintY(vox, i) - pt.y;
+                if (dx * dx + dy * dy <= maxSq) return true;
+            }
+        }
+        return false;
+    };
     const capacityFloorMm2 = Math.max(0.01, areaPerSupportMm2);
     const nonDeficitMm2 = capacityFloorMm2 * 0.5;
     const removedCapacityById = new Map<string, number>();
@@ -1039,11 +1057,32 @@ export function cullLoadSurplusStandaloneOverhangs(
         const island = islandById.get(islandId);
         const row = rowById.get(islandId);
         const areaMm2 = island?.areaMm2 ?? 0;
+        const effectiveProminenceMm = island
+            ? Math.max(island.prominenceMm ?? 0, maxPromByOverhangId.get(island.id) ?? 0)
+            : 0;
         if (!island || island.source !== 'overhang' || island.startIsland
-            || (island.prominenceMm ?? 0) >= 0.35
+            || effectiveProminenceMm >= 0.35
             || areaMm2 > LOAD_CULL_MAX_ISLAND_AREA_MM2) {
             kept.push(entry);
             continue;
+        }
+        if (areaMm2 < LOAD_CULL_TINY_ISLAND_AREA_MM2) {
+            const hasHigherNearbyOverhang = islands.some((other) => {
+                if (other.source !== 'overhang' || other.id === island.id) return false;
+                const dz = other.baseZ - island.baseZ;
+                return dz > 0.35 && dz <= 2.5 && isWithinXy(other, island.contact, 2.5);
+            });
+            if (hasHigherNearbyOverhang) {
+                const otherTips = collectSupportTips(nextDraft, modelId, { excludeEntityIds: new Set([entity.id]) });
+                const hasOtherSupportBelow = otherTips.some(
+                    (tip) => tip.z <= island.baseZ + 0.35
+                        && Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y) <= TIP_COVERAGE_RADIUS_MM,
+                );
+                if (!hasOtherSupportBelow) {
+                    kept.push(entry);
+                    continue;
+                }
+            }
         }
         // A sliver at or below 0.75 mm² is cosmetic coverage: remove it even
         // when the contact was not credited to this island's budget row (the
@@ -6180,6 +6219,10 @@ export function computeAutoSupportPlan(
     // paid for by a full support tree. The density pass already filtered them;
     // the final closure and the start report must use the same floor.
     const minClosureAreaMm2 = autoSettings.minIslandAreaMm2 ?? 0.02;
+    const effectiveLayerHeightMm =
+        layerHeightMm !== undefined && Number.isFinite(layerHeightMm) && layerHeightMm > 0
+            ? layerHeightMm
+            : 0.05;
 
     // The modal's bar used to start at the placement pass, so the worker
     // startup, the BVH build, the pose measurement and candidate generation
@@ -6380,13 +6423,25 @@ export function computeAutoSupportPlan(
     // detached-island flag is the first cross-section with nothing below it.
     islands = markStartIslands(islands);
 
+    const overhangBackingIslands = islandsToCover.filter((i) => i.source === 'overhang');
+    const startIds = new Set(islands.filter((i) => i.startIsland).map((i) => i.id));
+    const skippedMicroIds = new Set(
+        islandsToCover
+            .filter((i) => !startIds.has(i.id) && isLowZNoiseMicroTextureIsland(i, overhangBackingIslands, resolvedMesh))
+            .map((i) => i.id),
+    );
+
     console.log(LOG_PREFIX, `Input: ${islands.length} islands from scan`);
     resetRouterStats();
     reportPhase('Preparing model', 1, 1);
     reportPhase('Finding candidates', 0, 1);
     timingStart('candidates');
 
-    let candidates = generateCandidates(islandsToCover, autoSettings, { mesh: resolvedMesh, modelId });
+    let candidates = generateCandidates(
+        islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
+        autoSettings,
+        { mesh: resolvedMesh, modelId, layerHeightMm: effectiveLayerHeightMm },
+    );
     candidates = candidates.map((c): CandidatePoint => ({ ...c, modelId }));
 
     // Stabilization pass: when the oriented mesh bears on a point or edge,
@@ -6423,7 +6478,11 @@ export function computeAutoSupportPlan(
     // surface the island/overhang passes cover.
     let reinforcementPoints = 0;
     if (autoSettings.minimaReinforcementEnabled !== false && resolvedMesh) {
-        const points = computeMinimaReinforcementPoints(islandsToCover, resolvedMesh, autoSettings);
+        const points = computeMinimaReinforcementPoints(
+            islandsToCover.filter((i) => !skippedMicroIds.has(i.id)),
+            resolvedMesh,
+            autoSettings,
+        );
         if (points.length > 0) {
             const reinforcementCandidates: CandidatePoint[] = points.map((p, i) => ({
                 id: `reinf-${p.islandId}-${i}`,
@@ -6466,7 +6525,7 @@ export function computeAutoSupportPlan(
                 poseStability?.thicknessMm ?? 0,
                 modelMinZ,
                 baseWindowMm,
-                islandsToCover.filter((i) => i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
+                islandsToCover.filter((i) => !skippedMicroIds.has(i.id) && i.source !== 'overhang' && (i.isDetached || i.class === 'intersection')),
                 getSettings().grid,
             )
                 .map((c): CandidatePoint => ({ ...c, modelId }));
@@ -7777,7 +7836,7 @@ export function computeAutoSupportPlan(
     const spikeTwigExclude = spikeTwigEntityIds.size > 0 ? { excludeEntityIds: spikeTwigEntityIds } : undefined;
     for (let pass = 0; pass < MAX_GAP_FILL_PASSES; pass++) {
         const tips = collectSupportTips(draft, modelId, spikeTwigExclude);
-        const gapCandidates = buildGapFillCandidates(overhangIslands, autoSettings, tips, 0.05, resolvedMesh)
+        const gapCandidates = buildGapFillCandidates(overhangIslands, autoSettings, tips, effectiveLayerHeightMm, resolvedMesh)
             .map((c): CandidatePoint => ({ ...c, modelId }));
         if (gapCandidates.length === 0) break;
         applyContactTipCaps(gapCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
@@ -7808,6 +7867,7 @@ export function computeAutoSupportPlan(
     const closureIslands = resolvedMesh
         ? islands.filter((island) => !island.grounded
             && !island.interior
+            && !skippedMicroIds.has(island.id)
             && startFootprintAreaMm2(island) >= minClosureAreaMm2)
         : [];
     let closureContactsAdded = 0;
@@ -7877,7 +7937,7 @@ export function computeAutoSupportPlan(
                         { tipDiameterMm: activeBand.tipContactDiameterMm, existingSameLayerTips: eligible },
                     );
                 } else {
-                    candidates = buildGapFillCandidates([island], autoSettings, eligible, 0.05, resolvedMesh, {
+                    candidates = buildGapFillCandidates([island], autoSettings, eligible, effectiveLayerHeightMm, resolvedMesh, {
                         coverageTarget,
                         radiusMm: radius,
                         minCandidatesPerRegion: countFloor,
@@ -8377,10 +8437,11 @@ export function computeAutoSupportPlan(
         // steep side of a part, where the contact resists nothing.
         for (const island of islandsToCover) {
             if (supportedIds.has(island.id)) continue;
+            if (skippedMicroIds.has(island.id)) continue;
             // An internal contact may not fan to an exterior host; its only
             // legal support is the cavity bridge tried at placement time.
             if (island.interior) continue;
-            const fanCandidate = candidateFromIsland(island);
+            const fanCandidate = candidateFromIsland(island, effectiveLayerHeightMm);
             fanCandidate.modelId = modelId;
             if (resolvedMesh) {
                 const resolvedFan = resolveSurfaceNormal(fanCandidate.tipPos, resolvedMesh, synthesisOpts);

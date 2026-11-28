@@ -585,3 +585,116 @@ test('4D-1: point-only minima countIslandContacts tightens to 1.2 mm and blocks 
         'broad (> 2.0 mm²) point-only overhang keeps drain-hole step-out contact within radiusMm * 1.5',
     );
 });
+
+test('4I2-2: resolveStartContactWidthPolicy clamps 0.14 mm thin diagonal fin without punching into air and falls back via island.contact/contactVoxels when probeOrigin misses', () => {
+    initializeBVH();
+    const tipDia = 0.28;
+
+    // 1. 0.14 mm thin diagonal fin at z in [10.00, 10.14] with a wide 3x3 shelf just 0.11 mm above at z in [10.25, 11.25].
+    // Unclamped deltaIn = 0.252 punches through the 0.14 mm fin into the 3 mm upper shelf, inflating minorWidthMm & minContacts=2.
+    const thinFin = new THREE.BoxGeometry(2.2, 0.36, 0.14).rotateZ(Math.PI / 4).translate(0, 0, 10.07);
+    const upperShelf = new THREE.BoxGeometry(3.0, 3.0, 1.0).translate(0, 0, 10.75);
+    const finSoup = mergeGeometries([thinFin, upperShelf])!.toNonIndexed();
+    accelerateGeometry(finSoup);
+    const finMesh = new THREE.Mesh(finSoup);
+    finMesh.updateMatrixWorld(true);
+
+    const finVoxels: Array<{ x: number; y: number; z?: number }> = [];
+    const c45 = Math.SQRT1_2;
+    for (let u = -1.0; u <= 1.0 + 1e-6; u += 0.25) {
+        for (let v = -0.15; v <= 0.15 + 1e-6; v += 0.25) {
+            finVoxels.push({ x: u * c45 - v * c45, y: u * c45 + v * c45, z: 10 });
+        }
+    }
+    const finIsland = island({
+        id: 'thin-014-fin',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 0.79,
+        contactVoxels: footprintFromPoints(finVoxels),
+    });
+    const finPolicy = resolveStartContactWidthPolicy(finIsland, tipDia, finMesh);
+    assert.equal(finPolicy.minContacts, 1, '0.14 mm thin diagonal fin stays 1 contact without punching into upper shelf');
+    assert.ok((finPolicy.minorWidthMm ?? Infinity) < 0.50, `minorWidthMm tracks 0.36 mm fin width, got ${finPolicy.minorWidthMm}`);
+
+    // 2. Curved C-arc where probeOrigin sits in empty bore (missed raycast), resolved via island.contact then contactVoxels fallback.
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const rIn = 0.35;
+    const rOut = 0.85; // 0.50 mm wide ring wall
+    const zBot = 10.0;
+    const zTop = 11.0;
+    const steps = 24;
+    const aStart = -Math.PI * 0.65;
+    const aEnd = Math.PI * 0.65;
+    for (let k = 0; k < steps; k++) {
+        const a0 = aStart + ((aEnd - aStart) * k) / steps;
+        const a1 = aStart + ((aEnd - aStart) * (k + 1)) / steps;
+        const ib0: [number, number, number] = [Math.cos(a0) * rIn, Math.sin(a0) * rIn, zBot];
+        const ib1: [number, number, number] = [Math.cos(a1) * rIn, Math.sin(a1) * rIn, zBot];
+        const ob0: [number, number, number] = [Math.cos(a0) * rOut, Math.sin(a0) * rOut, zBot];
+        const ob1: [number, number, number] = [Math.cos(a1) * rOut, Math.sin(a1) * rOut, zBot];
+        const it0: [number, number, number] = [Math.cos(a0) * rIn, Math.sin(a0) * rIn, zTop];
+        const it1: [number, number, number] = [Math.cos(a1) * rIn, Math.sin(a1) * rIn, zTop];
+        const ot0: [number, number, number] = [Math.cos(a0) * rOut, Math.sin(a0) * rOut, zTop];
+        const ot1: [number, number, number] = [Math.cos(a1) * rOut, Math.sin(a1) * rOut, zTop];
+        // Bottom (-Z outward)
+        pushTri(ib0, ob1, ob0);
+        pushTri(ib0, ib1, ob1);
+        // Top (+Z outward)
+        pushTri(it0, ot0, ot1);
+        pushTri(it0, ot1, it1);
+        // Outer wall (+R outward)
+        pushTri(ob0, ob1, ot1);
+        pushTri(ob0, ot1, ot0);
+        // Inner wall (-R outward into bore)
+        pushTri(ib0, it1, ib1);
+        pushTri(ib0, it0, it1);
+        if (k === 0) {
+            pushTri(ib0, ob0, ot0);
+            pushTri(ib0, ot0, it0);
+        }
+        if (k === steps - 1) {
+            pushTri(ib1, ot1, ob1);
+            pushTri(ib1, it1, ot1);
+        }
+    }
+    const arcGeom = new THREE.BufferGeometry();
+    arcGeom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    arcGeom.computeVertexNormals();
+    accelerateGeometry(arcGeom);
+    const arcMesh = new THREE.Mesh(arcGeom);
+    arcMesh.updateMatrixWorld(true);
+
+    // Construct voxels whose centroid sits inside the empty bore (<= 0.30 mm from a medoid voxel), so probeOrigin misses!
+    const arcVoxels = [
+        { x: 0.22, y: 0.0, z: 10 }, // inner rim medoid <= 0.30 mm from centroid
+        { x: 0.60, y: 0.0, z: 10 }, // on solid arc wall (r=0.60 in [0.35, 0.85])
+        { x: -0.30, y: 0.52, z: 10 },
+        { x: -0.30, y: -0.52, z: 10 },
+    ];
+    const arcByContact = island({
+        id: 'arc-contact-fallback',
+        contact: new THREE.Vector3(0.60, 0, 10), // on solid arc wall
+        baseZ: 10,
+        areaMm2: 1.5,
+        contactVoxels: footprintFromPoints(arcVoxels),
+    });
+    const arcPolicy1 = resolveStartContactWidthPolicy(arcByContact, tipDia, arcMesh);
+    assert.ok((arcPolicy1.minorWidthMm ?? 0) > 0.35 && (arcPolicy1.minorWidthMm ?? 99) < 1.20,
+        `island.contact fallback resolves arc wall thickness accurately (got ${arcPolicy1.minorWidthMm})`);
+
+    // Also when both probeOrigin AND island.contact miss, nearest contactVoxels sample resolves the surface.
+    const arcByVoxel = island({
+        id: 'arc-voxel-fallback',
+        contact: new THREE.Vector3(0.0, 0.0, 10), // inside empty bore too
+        baseZ: 10,
+        areaMm2: 1.5,
+        contactVoxels: footprintFromPoints(arcVoxels),
+    });
+    const arcPolicy2 = resolveStartContactWidthPolicy(arcByVoxel, tipDia, arcMesh);
+    assert.ok((arcPolicy2.minorWidthMm ?? 0) > 0.35 && (arcPolicy2.minorWidthMm ?? 99) < 1.20,
+        `contactVoxels fallback resolves arc wall thickness accurately (got ${arcPolicy2.minorWidthMm})`);
+});

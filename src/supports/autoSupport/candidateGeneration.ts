@@ -3,17 +3,213 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { SMALL_ISLAND_TIP_AREA_MM2, SUPPORT_RESTSTACK_DELTA_MM, influenceRadiusMm, ISLAND_SUB_HEAD_MM, ISLAND_TWO_POINT_MIN_MM, ISLAND_TWO_POINT_MAX_MM, ISLAND_TWO_POINT_MAX_WIDTH_MM } from './constants';
-import { footprintX, footprintY } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
 import { smallIslandTipDiameterMm } from './parameterSizing';
-import { TIP_COVERAGE_RADIUS_MM } from './coverage';
+import { TIP_COVERAGE_RADIUS_MM, hasSolidSurfaceBridge } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { extractSphericalCapDescriptor } from '../PlacementLogic/PlacementNormalSynthesis';
 import type { Vec3 } from '../types';
 
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const _dedupRaycaster = new THREE.Raycaster();
 const _dedupOrigin = new THREE.Vector3();
 const _dedupDownDir = new THREE.Vector3(0, 0, -1);
+
+const CAP_SHALLOW_RAD = (35 * Math.PI) / 180;
+const CAP_SHALLOW_NZ_MAX = -Math.cos(CAP_SHALLOW_RAD);
+const _microInvMat = new THREE.Matrix4();
+const _microRay = new THREE.Ray();
+const _microWorldP = new THREE.Vector3();
+const _microWorldEnd = new THREE.Vector3();
+const _microLocalEnd = new THREE.Vector3();
+const _microWorldHit = new THREE.Vector3();
+const _microWA = new THREE.Vector3();
+const _microWB = new THREE.Vector3();
+const _microWC = new THREE.Vector3();
+const _microEdgeAB = new THREE.Vector3();
+const _microEdgeAC = new THREE.Vector3();
+const _microTriN = new THREE.Vector3();
+
+type MicroBvh = {
+    raycastFirst?: (
+        ray: THREE.Ray,
+        materialOrSide?: THREE.Side | THREE.Material | THREE.Material[],
+        near?: number,
+        far?: number,
+    ) => THREE.Intersection | null;
+};
+
+function hasSolidThicknessAbove(mesh: THREE.Mesh, pt: Vec3, minThicknessMm = 0.20): boolean {
+    if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+        getOrCreateSDFCache(mesh);
+    }
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined)
+        ?? (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined)
+        ?? mesh.geometry;
+    const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: MicroBvh })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+    const bvh = (geom as THREE.BufferGeometry & { boundsTree?: MicroBvh })?.boundsTree;
+    if (!bvh || typeof bvh.raycastFirst !== 'function') return true;
+
+    const posAttr = geom.getAttribute('position');
+    const det = mesh.matrixWorld.determinant();
+    if (!posAttr || posAttr.count === 0 || !Number.isFinite(det) || Math.abs(det) < 1e-18) return true;
+    const detSign = det < 0 ? -1 : 1;
+
+    _microInvMat.copy(mesh.matrixWorld).invert();
+    const ppx = pt.x + 1.13e-5;
+    const ppy = pt.y + 2.47e-5;
+    const ppz = pt.z + minThicknessMm - 0.005;
+    _microWorldP.set(ppx, ppy, ppz);
+    _microRay.origin.copy(_microWorldP).applyMatrix4(_microInvMat);
+
+    const triWorldNormal = (face: THREE.Face): boolean => {
+        _microWA.fromBufferAttribute(posAttr, face.a).applyMatrix4(mesh.matrixWorld);
+        _microWB.fromBufferAttribute(posAttr, face.b).applyMatrix4(mesh.matrixWorld);
+        _microWC.fromBufferAttribute(posAttr, face.c).applyMatrix4(mesh.matrixWorld);
+        _microEdgeAB.subVectors(_microWB, _microWA);
+        _microEdgeAC.subVectors(_microWC, _microWA);
+        _microTriN.crossVectors(_microEdgeAB, _microEdgeAC);
+        const lenSq = _microTriN.lengthSq();
+        if (!Number.isFinite(lenSq) || lenSq <= 1e-24) return false;
+        _microTriN.multiplyScalar(detSign / Math.sqrt(lenSq));
+        return true;
+    };
+
+    // -Z ray: must exit downward face (confirming interior of solid at pt.z + 0.195).
+    _microWorldEnd.set(ppx, ppy, ppz - 1);
+    _microLocalEnd.copy(_microWorldEnd).applyMatrix4(_microInvMat);
+    _microRay.direction.subVectors(_microLocalEnd, _microRay.origin);
+    const downLen = _microRay.direction.length();
+    if (!(downLen > 1e-12)) return false;
+    _microRay.direction.multiplyScalar(1 / downLen);
+    const hitDown = bvh.raycastFirst(_microRay, THREE.DoubleSide, 0, Infinity);
+    if (!hitDown?.face || !triWorldNormal(hitDown.face) || !(_microTriN.z < -1e-4)) {
+        return false;
+    }
+
+    // +Z ray: must exit upward face at >= minThicknessMm above pt.z.
+    _microWorldEnd.set(ppx, ppy, ppz + 1);
+    _microLocalEnd.copy(_microWorldEnd).applyMatrix4(_microInvMat);
+    _microRay.direction.subVectors(_microLocalEnd, _microRay.origin);
+    const upLen = _microRay.direction.length();
+    if (!(upLen > 1e-12)) return false;
+    _microRay.direction.multiplyScalar(1 / upLen);
+    const hitUp = bvh.raycastFirst(_microRay, THREE.DoubleSide, 0, Infinity);
+    if (!hitUp?.face || !triWorldNormal(hitUp.face) || !(_microTriN.z > 1e-4)) {
+        return false;
+    }
+    _microWorldHit.copy(hitUp.point).applyMatrix4(mesh.matrixWorld);
+    return _microWorldHit.z - pt.z >= minThicknessMm - 1e-4;
+}
+
+function findOverhangBackingPoint(
+    pt: Vec3,
+    oh: DetectedIsland,
+    maxXy: number,
+    maxDz: number,
+): Vec3 | null {
+    const maxXySq = maxXy * maxXy;
+    let bestD2 = Infinity;
+    let bestPt: Vec3 | null = null;
+    const cDx = oh.contact.x - pt.x;
+    const cDy = oh.contact.y - pt.y;
+    const cXySq = cDx * cDx + cDy * cDy;
+    const cDz = Math.abs(oh.contact.z - pt.z);
+    if (cXySq <= maxXySq && cDz <= maxDz) {
+        bestD2 = cXySq + cDz * cDz;
+        bestPt = { x: oh.contact.x, y: oh.contact.y, z: oh.contact.z };
+    }
+    const vox = oh.contactVoxels;
+    if (vox && vox.count > 0) {
+        for (let i = 0; i < vox.count; i++) {
+            const vx = footprintX(vox, i);
+            const vy = footprintY(vox, i);
+            const vz = footprintZ(vox, i) ?? oh.baseZ;
+            const dx = vx - pt.x;
+            const dy = vy - pt.y;
+            const xySq = dx * dx + dy * dy;
+            const dz = Math.abs(vz - pt.z);
+            if (xySq <= maxXySq && dz <= maxDz) {
+                const d2 = xySq + dz * dz;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestPt = { x: vx, y: vy, z: vz };
+                }
+            }
+        }
+    }
+    return bestPt;
+}
+
+/**
+ * Placement-time Snake-Skin / micro-texture noise filter: returns true only for
+ * discrete non-start minima/tiny-intersections with prominence < 0.16 mm that
+ * sit on a solid >= 0.20 mm thick overhang backing with a shallow (< 35 deg)
+ * spherical cap. Never modifies island detection/marking.
+ */
+export function isLowZNoiseMicroTextureIsland(
+    island: DetectedIsland,
+    overhangIslands: ReadonlyArray<DetectedIsland>,
+    mesh?: THREE.Mesh,
+): boolean {
+    const isDiscreteNonStart = (
+        island.source === 'minima'
+        || (
+            island.class === 'intersection'
+            && !island.isDetached
+            && !island.startIsland
+            && (island.areaMm2 ?? 0) < SMALL_ISLAND_TIP_AREA_MM2
+        )
+    ) && !island.startIsland;
+    if (!isDiscreteNonStart) return false;
+
+    if (island.prominenceMm === undefined || !(island.prominenceMm < 0.16)) return false;
+
+    let backed = false;
+    if (island.coveredByOverhangId !== undefined) {
+        const covOh = overhangIslands.find((o) => o.id === island.coveredByOverhangId);
+        if (covOh) {
+            const matchPt = findOverhangBackingPoint(island.contact, covOh, 0.50, 0.25);
+            if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                backed = true;
+            }
+        }
+    }
+    if (!backed) {
+        for (const oh of overhangIslands) {
+            const matchPt = findOverhangBackingPoint(island.contact, oh, 1.0, 0.35);
+            if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                backed = true;
+                break;
+            }
+        }
+    }
+    if (!backed) return false;
+
+    if (mesh) {
+        if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+            getOrCreateSDFCache(mesh);
+        }
+        const geom = (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+        const bvh = (geom as THREE.BufferGeometry & { boundsTree?: unknown })?.boundsTree;
+        if (bvh) {
+            if (!hasSolidThicknessAbove(mesh, island.contact, 0.20)) return false;
+            const cap = extractSphericalCapDescriptor(mesh, island.contact, { x: 0, y: 0, z: -1 }, 0.14, 0);
+            if (
+                cap.downwardTriCount <= 0
+                || cap.nMean.z > CAP_SHALLOW_NZ_MAX
+                || cap.thetaSpreadRad >= CAP_SHALLOW_RAD
+            ) {
+                return false;
+            }
+        }
+    }
+
+    return true;
+}
 
 /**
  * Convert detected islands into auto-support candidate points.
@@ -27,6 +223,8 @@ export interface CandidatePruneContext {
     mesh?: THREE.Mesh;
     /** Model owning the support-blocker mask. Both required to prune. */
     modelId?: string;
+    /** Active print layer height (mm) for computing `unmergedSpanMm`. */
+    layerHeightMm?: number;
 }
 
 export function generateCandidates(
@@ -50,12 +248,14 @@ export function generateCandidates(
         if (isl.source === 'voxel') presentVoxelIds.add(isl.id);
     }
 
+    const overhangIslands = islands.filter((i) => i.source === 'overhang');
     const eligible = areaEligible.filter(
-        (isl) => !(isl.source === 'minima' && isl.class === 'intersection' && isl.matchedWith != null && presentVoxelIds.has(isl.matchedWith)),
+        (isl) => !(isl.source === 'minima' && isl.class === 'intersection' && isl.matchedWith != null && presentVoxelIds.has(isl.matchedWith))
+            && !isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
     );
 
     // Map to candidates
-    let candidates = eligible.flatMap(island => candidatesFromIsland(island));
+    let candidates = eligible.flatMap(island => candidatesFromIsland(island, prune?.layerHeightMm, prune?.mesh));
     // Support blockers: refuse contacts painted as nogo. The mask check
     // early-outs internally, so unpainted models skip the raycasts.
     if (prune?.mesh && prune?.modelId) {
@@ -83,15 +283,16 @@ export function generateCandidates(
  * The modelId and tipNormal are left as placeholders — the caller
  * must fill them in before building supports.
  */
-export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
+export function candidateFromIsland(island: DetectedIsland, layerHeightMm?: number): CandidatePoint {
     // Minima islands don't have an area — use a default so they get
     // scored and prioritized alongside voxel islands.
     const area = island.areaMm2 ?? (island.source === 'minima' ? 0.05 : 0);
     const z = island.baseZ;
     const source: CandidatePoint['source'] =
         island.class === 'intersection' ? 'intersection' : island.source;
+    const effLayerH = layerHeightMm && layerHeightMm > 0 ? layerHeightMm : 0.05;
     const unmergedSpanMm = island.layerSpan
-        ? Math.max(0, (island.layerSpan[1] - island.layerSpan[0] + 1) * 0.05)
+        ? Math.max(0, (island.layerSpan[1] - island.layerSpan[0] + 1) * effLayerH)
         : undefined;
     const backsOverhangRegion = island.source === 'overhang' || island.coveredByOverhangId !== undefined;
 
@@ -129,8 +330,12 @@ export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
  * contact-point candidate. Islands without footprint voxels (minima)
  * always take the single path.
  */
-export function candidatesFromIsland(island: DetectedIsland): CandidatePoint[] {
-    const base = candidateFromIsland(island);
+export function candidatesFromIsland(
+    island: DetectedIsland,
+    layerHeightMm?: number,
+    mesh?: THREE.Mesh,
+): CandidatePoint[] {
+    const base = candidateFromIsland(island, layerHeightMm);
     const voxels = island.contactVoxels;
     let out: CandidatePoint[];
     if (!voxels || voxels.count === 0) {
@@ -208,7 +413,6 @@ export function candidatesFromIsland(island: DetectedIsland): CandidatePoint[] {
 
     if (island.subApexes && island.subApexes.length > 0) {
         const acceptedPts = out.map((c) => ({ x: c.tipPos.x, y: c.tipPos.y, z: c.tipPos.z }));
-        const minSubDistSq = 0.8 * 0.8;
         let subIdx = 0;
         for (const ap of island.subApexes) {
             if (!Number.isFinite(ap.x) || !Number.isFinite(ap.y) || !Number.isFinite(ap.z)) continue;
@@ -217,7 +421,12 @@ export function candidatesFromIsland(island: DetectedIsland): CandidatePoint[] {
                 const dx = ap.x - prev.x;
                 const dy = ap.y - prev.y;
                 const dz = ap.z - prev.z;
-                if (dx * dx + dy * dy + dz * dz < minSubDistSq) {
+                const dSq = dx * dx + dy * dy + dz * dz;
+                if (dSq >= 0.8 * 0.8) continue;
+                const minSubDistSq = (mesh && !hasSolidSurfaceBridge(mesh, ap, prev))
+                    ? 0.35 * 0.35
+                    : 0.8 * 0.8;
+                if (dSq < minSubDistSq) {
                     tooClose = true;
                     break;
                 }
@@ -299,19 +508,7 @@ export function deduplicateCandidates(
     const suppressedGrid = new Set<CandidatePoint>();
     const grid = new Map<number, CandidatePoint[]>();
     const floorBelowCache = mesh ? new Map<CandidatePoint, number | null>() : null;
-    const sdf = mesh ? getOrCreateSDFCache(mesh) : null;
-    if (sdf) sdf.refreshMatrix();
-
-    // True when the 3D linear chord midpoint (stepped +0.20 mm in +Z) lies in or
-    // on solid material; air gaps between spikes/bases return false.
-    const hasSolidChord = (a: Vec3, b: Vec3): boolean => {
-        if (!sdf) return true;
-        return sdf.exactSignedDistanceAt(
-            0.5 * (a.x + b.x),
-            0.5 * (a.y + b.y),
-            0.5 * (a.z + b.z) + 0.20,
-        ) <= 0.02;
-    };
+    const normalOf = (pt: CandidatePoint): Vec3 => pt.surfaceNormal ?? pt.tipNormal;
 
     const getFloorBelowZ = (high: CandidatePoint): number | null => {
         if (!mesh || !floorBelowCache) return null;
@@ -357,7 +554,7 @@ export function deduplicateCandidates(
                             const ddz = c.tipPos.z - r.tipPos.z;
                             if (xySq + ddz * ddz <= pairRadiusSq) {
                                 if (rDiscreteCOverhang) {
-                                    if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidChord(c.tipPos, r.tipPos))) {
+                                    if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) }))) {
                                         r.backsOverhangRegion = true;
                                         r.peakAreaMm2 = Math.max(r.peakAreaMm2 ?? r.islandAreaMm2, c.islandAreaMm2);
                                         duplicate = true;
@@ -365,7 +562,7 @@ export function deduplicateCandidates(
                                     }
                                     continue;
                                 }
-                                if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidChord(c.tipPos, r.tipPos))) {
+                                if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) }))) {
                                     // Defer bucket eviction until we know `c` itself survives all neighbor checks.
                                     pendingEvictions.push({ item: r, bucket });
                                 }
@@ -388,7 +585,7 @@ export function deduplicateCandidates(
                             if (r.tipPos.z > c.tipPos.z + 0.25) continue;
                             const ddz = c.tipPos.z - r.tipPos.z;
                             if (xySq + ddz * ddz <= baseRadiusSq) {
-                                if (mesh && (xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidChord(c.tipPos, r.tipPos)) {
+                                if (mesh && (xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) })) {
                                     continue;
                                 }
                                 duplicate = true;
@@ -405,7 +602,7 @@ export function deduplicateCandidates(
                             + Math.max(0, influenceRadiusMm(dz) - TIP_COVERAGE_RADIUS_MM);
                         if (xySq <= gate * gate) {
                             if (mesh) {
-                                if ((xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidChord(c.tipPos, r.tipPos)) {
+                                if ((xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) })) {
                                     continue;
                                 }
                                 if (dz > 0.5) {

@@ -175,6 +175,7 @@ export function mergeOverhangRegions(
   };
   const xyMargin = overhangPxMm + voxelPxMm;
   const regionIndices = overhang.map((o) => createRegionCoverIndex(o, xyMargin));
+  const maxPromByOverhangId = new Map<string, number>();
 
   const remaining: DetectedIsland[] = [];
   for (const item of classified) {
@@ -185,6 +186,13 @@ export function mergeOverhangRegions(
           coveringOverhangId = overhang[oi].id;
           break;
         }
+      }
+    }
+
+    if (coveringOverhangId !== undefined && item.prominenceMm !== undefined && Number.isFinite(item.prominenceMm)) {
+      const prev = maxPromByOverhangId.get(coveringOverhangId);
+      if (prev === undefined || item.prominenceMm > prev) {
+        maxPromByOverhangId.set(coveringOverhangId, item.prominenceMm);
       }
     }
 
@@ -206,7 +214,16 @@ export function mergeOverhangRegions(
     }
   }
 
-  return [...remaining, ...overhang];
+  const stampedOverhang = maxPromByOverhangId.size === 0
+    ? overhang
+    : overhang.map((o) => {
+        const maxProm = maxPromByOverhangId.get(o.id);
+        return maxProm !== undefined
+          ? { ...o, prominenceMm: Math.max(o.prominenceMm ?? 0, maxProm) }
+          : o;
+      });
+
+  return [...remaining, ...stampedOverhang];
 }
 
 export function mergeOverhangResults(

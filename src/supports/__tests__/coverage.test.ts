@@ -11,6 +11,7 @@ import {
     findUncoveredClusters,
     buildGapFillCandidates,
     coverageRadiusForArea,
+    hasSolidSurfaceBridge,
     TIP_COVERAGE_RADIUS_MM,
     REGION_COVERAGE_TARGET,
 } from '../autoSupport/coverage';
@@ -427,4 +428,201 @@ test('4D-1: z_base tip does not cover air-separated lower spike while continuous
         solidSlope,
     );
     assert.equal(slopedCov, 1, 'continuous solid sloped mesh still covers upslope neighbor');
+});
+
+function makeThinArchMesh(kind: 'convex' | 'concave', radiusMm = 3.5, thicknessMm = 0.12): THREE.Mesh {
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const steps = 28;
+    const xMin = -1.4;
+    const xMax = 1.4;
+    const y0 = -2.0;
+    const y1 = 2.0;
+    const zBot = (x: number): number =>
+        kind === 'convex'
+            ? (10.0 + radiusMm) - Math.sqrt(radiusMm * radiusMm - x * x)
+            : (10.0 - radiusMm) + Math.sqrt(radiusMm * radiusMm - x * x);
+
+    for (let i = 0; i < steps; i++) {
+        const x0 = xMin + ((xMax - xMin) * i) / steps;
+        const x1 = xMin + ((xMax - xMin) * (i + 1)) / steps;
+        const zb0 = zBot(x0);
+        const zb1 = zBot(x1);
+        const zt0 = zb0 + thicknessMm;
+        const zt1 = zb1 + thicknessMm;
+
+        const b00: [number, number, number] = [x0, y0, zb0];
+        const b10: [number, number, number] = [x1, y0, zb1];
+        const b01: [number, number, number] = [x0, y1, zb0];
+        const b11: [number, number, number] = [x1, y1, zb1];
+        const t00: [number, number, number] = [x0, y0, zt0];
+        const t10: [number, number, number] = [x1, y0, zt1];
+        const t01: [number, number, number] = [x0, y1, zt0];
+        const t11: [number, number, number] = [x1, y1, zt1];
+
+        // Bottom (-Z outward)
+        pushTri(b00, b01, b11);
+        pushTri(b00, b11, b10);
+        // Top (+Z outward)
+        pushTri(t00, t10, t11);
+        pushTri(t00, t11, t01);
+        // Front (-Y outward)
+        pushTri(b00, b10, t10);
+        pushTri(b00, t10, t00);
+        // Back (+Y outward)
+        pushTri(b01, t11, b11);
+        pushTri(b01, t01, t11);
+
+        if (i === 0) {
+            pushTri(b00, t00, t01);
+            pushTri(b00, t01, b01);
+        }
+        if (i === steps - 1) {
+            pushTri(b10, t11, t10);
+            pushTri(b10, b11, t11);
+        }
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.computeVertexNormals();
+    const mesh = new THREE.Mesh(geom);
+    mesh.updateMatrixWorld(true);
+    return mesh;
+}
+
+test('4I2-2: hasSolidSurfaceBridge & computeRegionCoverage pass on 0.10 mm thin sheet and R=3.5 mm arches, fail across 0.45 mm air slot, jaw-below-fangs, and opposing 0.10 mm fin faces', () => {
+    initializeBVH();
+
+    // 1. 0.10 mm thin sheet (z = 5.0..5.1)
+    const sheetMesh = new THREE.Mesh(new THREE.BoxGeometry(6, 4, 0.10).translate(0, 0, 5.05));
+    sheetMesh.updateMatrixWorld(true);
+    assert.equal(
+        hasSolidSurfaceBridge(sheetMesh, { x: -1.2, y: 0, z: 5.0 }, { x: 1.2, y: 0, z: 5.0 }),
+        true,
+        '0.10 mm thin sheet must pass surface bridge',
+    );
+    const sheetRegion: DetectedIsland = {
+        ...rectRegion('sheet', -1.5, 1.5, -1, 1, 5.0),
+        areaMm2: 6.0,
+    };
+    assert.equal(
+        computeRegionCoverage(sheetRegion, [{ x: 0, y: 0, z: 5.0 }], TIP_COVERAGE_RADIUS_MM, sheetMesh),
+        1,
+        '0.10 mm thin sheet covered across surface',
+    );
+
+    // 2. Smooth R = 3.5 mm concave & convex thin arches
+    const convexArch = makeThinArchMesh('convex', 3.5, 0.12);
+    const zConvEnd = 13.5 - Math.sqrt(3.5 * 3.5 - 1.2 * 1.2);
+    assert.equal(
+        hasSolidSurfaceBridge(convexArch, { x: -1.2, y: 0, z: zConvEnd }, { x: 1.2, y: 0, z: zConvEnd }),
+        true,
+        'R=3.5 mm convex thin arch passes surface bridge',
+    );
+    const convexPts: { x: number; y: number; z: number }[] = [];
+    for (let x = -1.25; x <= 1.25; x += 0.25) {
+        convexPts.push({ x, y: 0, z: 13.5 - Math.sqrt(3.5 * 3.5 - x * x) });
+    }
+    const convexRegion: DetectedIsland = {
+        id: 'convex-arch',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 4.0,
+        overhangAngleDeg: 18,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(convexPts),
+    };
+    assert.equal(
+        computeRegionCoverage(convexRegion, [{ x: -1.2, y: 0, z: zConvEnd }], TIP_COVERAGE_RADIUS_MM, convexArch),
+        1,
+        'R=3.5 mm convex arch keeps full coverage',
+    );
+
+    const concaveArch = makeThinArchMesh('concave', 3.5, 0.12);
+    const zConcEnd = 6.5 + Math.sqrt(3.5 * 3.5 - 1.2 * 1.2);
+    assert.equal(
+        hasSolidSurfaceBridge(concaveArch, { x: -1.2, y: 0, z: zConcEnd }, { x: 1.2, y: 0, z: zConcEnd }),
+        true,
+        'R=3.5 mm concave thin arch passes surface bridge',
+    );
+    const concavePts: { x: number; y: number; z: number }[] = [];
+    for (let x = -1.25; x <= 1.25; x += 0.25) {
+        concavePts.push({ x, y: 0, z: 6.5 + Math.sqrt(3.5 * 3.5 - x * x) });
+    }
+    const concaveRegion: DetectedIsland = {
+        id: 'concave-arch',
+        source: 'overhang',
+        contact: new THREE.Vector3(-1.25, 0, zConcEnd),
+        baseZ: zConcEnd,
+        areaMm2: 4.0,
+        overhangAngleDeg: 18,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(concavePts),
+    };
+    assert.equal(
+        computeRegionCoverage(concaveRegion, [{ x: -1.2, y: 0, z: zConcEnd }], TIP_COVERAGE_RADIUS_MM, concaveArch),
+        1,
+        'R=3.5 mm concave arch keeps full coverage',
+    );
+
+    // 3. 0.45 mm air slot between two > 2.0 mm² parallel sword/sheath overhangs
+    const sheathL = new THREE.BoxGeometry(2.0, 2.0, 1.0).translate(-1.225, 0, 10.5); // x in [-2.225, -0.225]
+    const sheathR = new THREE.BoxGeometry(2.0, 2.0, 1.0).translate(1.225, 0, 10.5);  // x in [0.225, 2.225]
+    const sheathMesh = new THREE.Mesh(mergeGeometries([sheathL, sheathR])!);
+    sheathMesh.updateMatrixWorld(true);
+    assert.equal(
+        hasSolidSurfaceBridge(sheathMesh, { x: -0.5, y: 0, z: 10.0 }, { x: 0.5, y: 0, z: 10.0 }),
+        false,
+        '0.45 mm air slot between parallel sheaths fails surface bridge',
+    );
+    const sheathRRegion = rectRegion('sheath-r', 0.25, 2.0, -0.75, 0.75, 10.0);
+    sheathRRegion.areaMm2 = 4.0;
+    assert.equal(
+        computeRegionCoverage(sheathRRegion, [{ x: -0.5, y: 0, z: 10.0 }], TIP_COVERAGE_RADIUS_MM, sheathMesh),
+        0,
+        '> 2.0 mm² parallel sheath does not receive coverage across 0.45 mm air slot',
+    );
+
+    // 4. Two upper fangs at z = 10 hovering 0.20 mm above thick lower jaw (top face z = 9.8, n_z = +1)
+    const lowerJaw = new THREE.BoxGeometry(6.0, 4.0, 4.0).translate(0, 0, 7.8); // z in [5.8, 9.8]
+    const fangL = new THREE.BoxGeometry(0.4, 0.4, 1.0).translate(-0.6, 0, 10.5); // z in [10.0, 11.0]
+    const fangR = new THREE.BoxGeometry(0.4, 0.4, 1.0).translate(0.6, 0, 10.5);  // z in [10.0, 11.0]
+    const jawMesh = new THREE.Mesh(mergeGeometries([lowerJaw, fangL, fangR])!);
+    jawMesh.updateMatrixWorld(true);
+    assert.equal(
+        hasSolidSurfaceBridge(jawMesh, { x: -0.6, y: 0, z: 10.0 }, { x: 0.6, y: 0, z: 10.0 }),
+        false,
+        'upper fangs 0.20 mm above lower jaw top face (n_z=+1) fail surface bridge',
+    );
+    const fangRRegion: DetectedIsland = {
+        id: 'fang-r',
+        source: 'overhang',
+        contact: new THREE.Vector3(0.6, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 0.16,
+        contactVoxels: footprintFromPoints([{ x: 0.6, y: 0, z: 10.0 }]),
+    };
+    assert.equal(
+        computeRegionCoverage(fangRRegion, [{ x: -0.6, y: 0, z: 10.0 }], TIP_COVERAGE_RADIUS_MM, jawMesh),
+        0,
+        'fang tip does not cover sibling fang across air above lower jaw',
+    );
+
+    // 5. Opposing faces (dot < -0.20) of a 0.10 mm fin
+    const finMesh = new THREE.Mesh(new THREE.BoxGeometry(0.10, 4.0, 4.0).translate(0, 0, 10.0));
+    finMesh.updateMatrixWorld(true);
+    assert.equal(
+        hasSolidSurfaceBridge(
+            finMesh,
+            { x: -0.05, y: 0, z: 10.0 },
+            { x: 0.05, y: 0, z: 10.0 },
+            { aNormal: { x: -1, y: 0, z: 0 }, bNormal: { x: 1, y: 0, z: 0 } },
+        ),
+        false,
+        'opposing faces across 0.10 mm fin fail surface bridge',
+    );
 });

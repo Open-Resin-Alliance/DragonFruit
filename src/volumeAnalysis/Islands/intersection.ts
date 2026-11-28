@@ -147,6 +147,7 @@ export function classifyIntersection(
     const zDelta = mj.baseZ - oldBaseZ;
     vi.contact = mj.contact.clone(); // Snap voxel island contact to matched mesh minimum coordinate
     vi.baseZ = mj.baseZ;
+    if (mj.prominenceMm !== undefined) vi.prominenceMm = mj.prominenceMm;
     if (vi.contactVoxels && vi.contactVoxels.z !== null && zDelta !== 0) {
       const shiftedZ = new Float32Array(vi.contactVoxels.z);
       for (let k = 0; k < vi.contactVoxels.count; k++) {

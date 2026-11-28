@@ -8,7 +8,14 @@ import {
     deduplicateCandidates,
     candidateFromIsland,
     candidatesFromIsland,
+    isLowZNoiseMicroTextureIsland,
 } from '../autoSupport/candidateGeneration';
+import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { getSettings, setSettings } from '../Settings/state';
+import { createDefaultSettings } from '../Settings/types';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { resetKickstandsInState, resetStore } from '../state';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { initializeBVH } from '../../utils/bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
@@ -493,4 +500,175 @@ test('4D-1: candidateFromIsland threads prominenceMm, directional Z blocks highe
     solidSlab.updateMatrixWorld(true);
     const solidOut = deduplicateCandidates([sibA, sibB], dirSettings, solidSlab);
     assert.equal(solidOut.length, 1, 'coplanar continuous solid-backed points deduplicate normally');
+});
+
+function makeDownwardConeGeom(
+    cx: number,
+    cy: number,
+    zBottom: number,
+    zTop: number,
+    rTop: number,
+    segments = 12,
+): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const topRing: Array<[number, number, number]> = [];
+    for (let i = 0; i < segments; i++) {
+        const ang = (i / segments) * Math.PI * 2;
+        topRing.push([cx + Math.cos(ang) * rTop, cy + Math.sin(ang) * rTop, zTop]);
+    }
+    const topCenter: [number, number, number] = [cx, cy, zTop];
+    const botCenter: [number, number, number] = [cx, cy, zBottom];
+    for (let i = 0; i < segments; i++) {
+        const next = (i + 1) % segments;
+        pushTri(topCenter, topRing[i], topRing[next]);
+        pushTri(botCenter, topRing[next], topRing[i]);
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    return g;
+}
+
+function makeNonIndexedMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
+    initializeBVH();
+    const parts = geoms.map((g) => {
+        const nonIdx = g.index ? g.toNonIndexed() : g;
+        const posOnly = new THREE.BufferGeometry();
+        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
+        return posOnly;
+    });
+    const merged = parts.length === 1 ? parts[0] : mergeGeometries(parts)!;
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged);
+    mesh.updateMatrixWorld(true);
+    return mesh;
+}
+
+test('4I2-2: Snake-Skin 0.12 mm shallow minima stays untouched in input islands while placement skips candidate & carpets, whereas steep 65 deg -0.14 mm micro-tooth keeps candidate', () => {
+    initializeBVH();
+    const prevSettings = getSettings();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+    resetStore();
+    resetKickstandsInState();
+
+    // Solid backing slab z in [12.0, 14.0] + shallow 0.12 mm bump (~16.7 deg < 35 deg) at (-1.5, 0, 11.88)
+    // + steep 65 deg -0.14 mm micro-tooth (dz=0.39, r=0.18 => 65.2 deg) at (1.5, 0, 11.86)
+    const slab = new THREE.BoxGeometry(8, 6, 2).translate(0, 0, 13.0);
+    const shallowBump = makeDownwardConeGeom(-1.5, 0, 11.88, 12.10, 0.40, 12);
+    const steepTooth = makeDownwardConeGeom(1.5, 0, 11.86, 12.25, 0.18, 12);
+    const mesh = makeNonIndexedMesh([slab, shallowBump, steepTooth]);
+    setModelMesh('cg-snake-model', mesh);
+
+    try {
+        const ohVoxels: Array<{ x: number; y: number; z: number }> = [];
+        for (let x = -3.5; x <= 3.5; x += 0.25) {
+            for (let y = -2.5; y <= 2.5; y += 0.25) {
+                ohVoxels.push({ x, y, z: 12.0 });
+            }
+        }
+        const overhangBase: DetectedIsland = {
+            id: 'oh-base',
+            source: 'overhang',
+            contact: new THREE.Vector3(0, 0, 12.0),
+            baseZ: 12.0,
+            areaMm2: 35,
+            startIsland: true,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            contactVoxels: footprintFromPoints(ohVoxels),
+        };
+        const shallowMicro: DetectedIsland = {
+            id: 'micro-shallow',
+            source: 'minima',
+            class: 'minimaOnly',
+            contact: new THREE.Vector3(-1.5, 0, 11.88),
+            baseZ: 11.88,
+            prominenceMm: 0.12,
+            coveredByOverhangId: 'oh-base',
+        };
+        const steepMicro: DetectedIsland = {
+            id: 'micro-steep',
+            source: 'minima',
+            class: 'minimaOnly',
+            contact: new THREE.Vector3(1.5, 0, 11.86),
+            baseZ: 11.86,
+            prominenceMm: 0.14,
+            coveredByOverhangId: 'oh-base',
+        };
+        const inputIslands: DetectedIsland[] = [overhangBase, shallowMicro, steepMicro];
+
+        assert.equal(isLowZNoiseMicroTextureIsland(shallowMicro, [overhangBase], mesh), true);
+        assert.equal(isLowZNoiseMicroTextureIsland(steepMicro, [overhangBase], mesh), false);
+
+        const autoSettings = createDefaultAutoSupportSettings();
+        const cands = generateCandidates(inputIslands, autoSettings, { mesh, modelId: 'cg-snake-model' });
+        assert.equal(inputIslands.length, 3, 'input islands must stay untouched (zero island-marking suppression)');
+        assert.ok(inputIslands.some((i) => i.id === 'micro-shallow'), 'shallow minima remains in islands');
+        assert.ok(!cands.some((c) => c.id === 'micro-shallow'), 'shallow 0.12 mm micro-scale skipped in generateCandidates');
+        assert.ok(cands.some((c) => c.id === 'micro-steep'), 'steep 65 deg -0.14 mm micro-tooth receives candidate');
+
+        const plan = computeAutoSupportPlan(
+            inputIslands,
+            'cg-snake-model',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        assert.equal(inputIslands.length, 3, 'computeAutoSupportPlan leaves input islands array untouched');
+        assert.equal(plan.result.analytics?.forestReport?.diagnostics?.candidatesBySource.reinforcement ?? 0, 0,
+            '0 reinforcement points spawned for shallow micro-scale');
+        const allTips: Array<{ x: number; y: number; z: number }> = [];
+        for (const t of Object.values(plan.support.trunks)) if (t.contactCone?.pos) allTips.push(t.contactCone.pos);
+        for (const b of Object.values(plan.support.branches)) if (b.contactCone?.pos) allTips.push(b.contactCone.pos);
+        for (const l of Object.values(plan.support.leaves)) if (l.contactCone?.pos) allTips.push(l.contactCone.pos);
+        for (const tw of Object.values(plan.support.twigs)) {
+            allTips.push(tw.contactDiskA.pos, tw.contactDiskB.pos);
+        }
+        const nearShallow = allTips.filter(
+            (p) => Math.hypot(p.x - -1.5, p.y) < 0.45 && Math.abs(p.z - 11.88) < 0.25,
+        );
+        assert.equal(nearShallow.length, 0, 'computeAutoSupportPlan spawns 0 closure/reinforcement carpets on shallow micro-scale');
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setModelMesh('cg-snake-model', null);
+        resetStore();
+        resetKickstandsInState();
+        setSettings(prevSettings);
+    }
+});
+
+test('4I2-2: twin subApexes 0.45 mm apart across air slot both emit candidates, and candidateFromIsland uses layerHeightMm for unmergedSpanMm', () => {
+    initializeBVH();
+
+    // Two parallel prongs separated by 0.35 mm open air slot (x in [-0.775, -0.175] and [0.175, 0.775])
+    const prongL = new THREE.BoxGeometry(0.60, 0.60, 1.0).translate(-0.475, 0, 10.5);
+    const prongR = new THREE.BoxGeometry(0.60, 0.60, 1.0).translate(0.475, 0, 10.5);
+    const twinMesh = makeNonIndexedMesh([prongL, prongR]);
+
+    try {
+        const twinIsland: DetectedIsland = {
+            id: 'v-twin',
+            source: 'voxel',
+            class: 'intersection',
+            contact: new THREE.Vector3(-0.225, 0, 10.0),
+            baseZ: 10.0,
+            areaMm2: 0.20,
+            subApexes: [{ x: 0.225, y: 0, z: 10.0 }],
+        };
+        const out = candidatesFromIsland(twinIsland, 0.05, twinMesh);
+        assert.equal(out.length, 2, 'twin subApexes 0.45 mm apart across air slot both emit candidates');
+
+        const spanIsland = makeIsland({
+            id: 'span-h',
+            layerSpan: [10, 14], // 5 layers
+        });
+        assert.ok(Math.abs((candidateFromIsland(spanIsland, 0.02).unmergedSpanMm ?? 0) - 0.10) < 1e-9);
+        assert.ok(Math.abs((candidateFromIsland(spanIsland, 0.10).unmergedSpanMm ?? 0) - 0.50) < 1e-9);
+    } finally {
+        clearSDFCacheForMesh(twinMesh.uuid);
+    }
 });
