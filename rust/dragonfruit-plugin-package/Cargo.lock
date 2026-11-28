@@ -198,7 +198,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-plugin-package"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "base64",

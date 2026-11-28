@@ -159,6 +159,14 @@ list. Never take a directory off the list to turn a build green, and when a
 listed directory is renamed, follow the rename in the list — the check fails on
 missing entries precisely so coverage cannot be lost silently.
 
+Rust follows the same rule with rustfmt and Clippy together:
+`npm run check:rust-lint` checks the directories listed in
+`scripts/rust-lint-clean-dirs.json`. To add one, get
+`npm run check:rust-lint -- <dir>` to pass. Fix with
+`npm run check:rust-lint:fix`, which formats the covered files only;
+`cargo fmt` and `cargo clippy --fix` also rewrite the plugin submodules that
+`#[path]` pulls into our crates.
+
 ## React Compiler skips
 
 The React Compiler memoises components and hooks automatically, but it skips a
