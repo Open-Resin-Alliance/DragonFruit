@@ -31,6 +31,8 @@ import type { InstancedContactCone } from '../SupportPrimitives/ContactCone/Inst
 import { supportProxyGeometryOf } from '../proxyGeometry/seam';
 import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import '../SupportTypes/Twig/twigRegistration';
+import { recomputeTwigForMovedDisk } from '../SupportTypes/Twig/TwigRenderer';
+import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
 import type { Twig } from '../types';
 
 function makeMesh(geoms: THREE.BufferGeometry[]): THREE.Mesh {
@@ -565,4 +567,198 @@ test('4D-5: coincident/narrow small overhang receives standard light support (0 
         resetKickstandsInState();
         setSettings(prevSettings);
     }
+});
+
+function makeOpenApexSharpConeGeometry(
+    cx: number,
+    cy: number,
+    zBottom: number,
+    zTop: number,
+    rBottom: number,
+    rTop: number,
+    segments = 16,
+): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const topRing: Array<[number, number, number]> = [];
+    const botRing: Array<[number, number, number]> = [];
+    for (let i = 0; i < segments; i++) {
+        const ang = (i / segments) * Math.PI * 2;
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        topRing.push([cx + c * rTop, cy + s * rTop, zTop]);
+        botRing.push([cx + c * rBottom, cy + s * rBottom, zBottom]);
+    }
+    const topCenter: [number, number, number] = [cx, cy, zTop];
+    for (let i = 0; i < segments; i++) {
+        const next = (i + 1) % segments;
+        pushTri(topCenter, topRing[i], topRing[next]);
+        pushTri(botRing[i], botRing[next], topRing[next]);
+        pushTri(botRing[i], topRing[next], topRing[i]);
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    return geom;
+}
+
+function makeUpwardTopSkinStripGeometry(
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    z: number,
+): THREE.BufferGeometry {
+    const pos = new Float32Array([
+        minX, minY, z, maxX, minY, z, maxX, maxY, z,
+        minX, minY, z, maxX, maxY, z, minX, maxY, z,
+    ]);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    return geom;
+}
+
+test('4I2-3: preserves 80 deg cone apex Z on r=0 micro-miss and ignores <0.25 mm thin-rim downHit top skin', () => {
+    const prevSettings = getSettings();
+    const prevSnapshot = getSnapshot();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+
+    // (1) Sharp 80 deg cone at (0, 0, 12.0) with 0.0025 mm apex pinhole seam (r=0 misses, r=0.03 hits ~12.156 mm)
+    const coneHeight = 2.5;
+    const rTop80 = coneHeight * Math.tan(THREE.MathUtils.degToRad(10));
+    const coneMesh = makeMesh([
+        makeOpenApexSharpConeGeometry(0, 0, 12.0, 12.0 + coneHeight, 0.0025, rTop80 + 0.0025, 16),
+    ]);
+    const coneModelId = 'sharp-cone-80-model';
+    setModelMesh(coneModelId, coneMesh);
+
+    // (2) < 0.25 mm thin rim top-skin strip at z=12.18 beside body block (upHit misses, downHit raw.z=+1)
+    const rimMesh = makeMesh([
+        makeUpwardTopSkinStripGeometry(-0.09, 0.50, -1.0, 1.0, 12.18),
+        new THREE.BoxGeometry(2.0, 2.0, 2.0).translate(1.5, 0, 12.0),
+    ]);
+    const rimModelId = 'thin-rim-downhit-model';
+    setModelMesh(rimModelId, rimMesh);
+
+    try {
+        const coneMinima: DetectedIsland = {
+            id: 'sharp-cone-apex',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 12.0),
+            baseZ: 12.0,
+            areaMm2: 0.05,
+            prominenceMm: 2.5,
+        };
+        const conePlan = computeAutoSupportPlan(
+            [coneMinima],
+            coneModelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            undefined,
+            coneMesh,
+        );
+        assert.ok(conePlan);
+        const coneTips = collectSupportTips(conePlan.support, coneModelId);
+        assert.ok(coneTips.length >= 1, '80 deg cone apex must receive support');
+        const apexTip = coneTips.reduce((best, t) =>
+            Math.hypot(t.x, t.y) < Math.hypot(best.x, best.y) ? t : best,
+        );
+        assert.ok(
+            Math.abs(apexTip.z - 12.0) < 0.02,
+            `80 deg cone apex tip Z must stay at 12.0 (not buried >=0.15 mm up cone), got ${apexTip.z}`,
+        );
+
+        resetStore();
+        resetKickstandsInState();
+        const rimMinima: DetectedIsland = {
+            id: 'thin-rim-edge',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 12.0),
+            baseZ: 12.0,
+            areaMm2: 0.05,
+            prominenceMm: 1.0,
+        };
+        const rimPlan = computeAutoSupportPlan(
+            [rimMinima],
+            rimModelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            undefined,
+            rimMesh,
+        );
+        assert.ok(rimPlan);
+        const rimTips = collectSupportTips(rimPlan.support, rimModelId);
+        assert.ok(rimTips.length >= 1, 'thin rim minima must receive support at tipPos');
+        for (const tip of rimTips) {
+            assert.ok(
+                tip.z <= 12.05,
+                `thin rim must NOT flip onto top skin at z=12.18 (got z=${tip.z})`,
+            );
+        }
+    } finally {
+        clearSDFCacheForMesh(coneMesh.uuid);
+        clearSDFCacheForMesh(rimMesh.uuid);
+        setModelMesh(coneModelId, null);
+        setModelMesh(rimModelId, null);
+        setSnapshot(prevSnapshot);
+        resetKickstandsInState();
+        setSettings(prevSettings);
+    }
+});
+
+test('4I2-3: recomputeTwigForMovedDisk stamps maxSafePenetrationMm on 0.30 mm thin wall and clears on 4.0 mm thick box or edgeSafeguards=false', () => {
+    const thinWall = makeMesh([new THREE.BoxGeometry(4.0, 4.0, 0.30).translate(0, 0, 5.15)]); // z in [5.00, 5.30]
+    const thickBox = makeMesh([new THREE.BoxGeometry(4.0, 4.0, 4.0).translate(0, 0, 3.00)]); // z in [1.00, 5.00]
+    const upperAnchor = { x: 0, y: 0, z: 8.0 };
+
+    const built = buildTwig({
+        modelId: 'drag-twig-model',
+        aPos: { x: 0, y: 0, z: 5.00 },
+        aNormal: { x: 0, y: 0, z: -1 },
+        bPos: upperAnchor,
+        bNormal: { x: 0, y: 0, z: 1 },
+    });
+    const baseTwig = built.twig;
+    assert.equal(baseTwig.contactDiskA.profile.maxSafePenetrationMm, undefined);
+
+    // 1. Drag contactDiskA onto 0.30 mm thin wall -> stamps maxSafePenetrationMm (~0.135 mm)
+    const onThin = recomputeTwigForMovedDisk(
+        baseTwig,
+        'contactDiskA',
+        { x: 0.5, y: 0, z: 5.30 },
+        { x: 0, y: 0, z: 1 },
+        thinWall,
+    );
+    const thinCap = onThin.contactDiskA.profile.maxSafePenetrationMm;
+    assert.ok(
+        typeof thinCap === 'number' && thinCap > 0 && thinCap < 0.20 && Math.abs(thinCap - 0.135) < 1e-3,
+        `expected thin-wall maxSafePenetrationMm ~0.135 on 0.30 mm wall, got ${thinCap}`,
+    );
+
+    // 2. Drag onto 4.0 mm thick box -> clears stale maxSafePenetrationMm
+    const onThick = recomputeTwigForMovedDisk(
+        onThin,
+        'contactDiskA',
+        { x: 0.5, y: 0, z: 5.00 },
+        { x: 0, y: 0, z: 1 },
+        thickBox,
+    );
+    assert.equal(onThick.contactDiskA.profile.maxSafePenetrationMm, undefined);
+    assert.equal('maxSafePenetrationMm' in onThick.contactDiskA.profile, false);
+
+    // 3. Drag onto 0.30 mm thin wall with edgeSafeguards: false -> strips maxSafePenetrationMm
+    const noSafeguard = recomputeTwigForMovedDisk(
+        onThin,
+        'contactDiskA',
+        { x: 0.5, y: 0, z: 5.30 },
+        { x: 0, y: 0, z: 1 },
+        thinWall,
+        false,
+    );
+    assert.equal(noSafeguard.contactDiskA.profile.maxSafePenetrationMm, undefined);
+    assert.equal('maxSafePenetrationMm' in noSafeguard.contactDiskA.profile, false);
 });

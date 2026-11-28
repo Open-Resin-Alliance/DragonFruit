@@ -98,26 +98,28 @@ export function measureLocalFreeWidthBoundsMm(
 interface HorizontalCrossSection {
     minSpanMm: number;
     maxSpanMm: number;
+    minHalfReachMm: number;
     areaEstMm2: number;
     saturatedHalfAxes: number;
 }
 
 /**
  * Multi-slice horizontal cross-section width/area probe (`G2b`) using `SDFCache`
- * along the XY plane at height `z` (`reachMm = 1.0` default). Detects rounded lobes
- * and shallow overhangs whose area flares before merging into greater model bulk.
+ * along the XY plane at height `z` (`reachMm = 1.8` default). Detects rounded lobes,
+ * wide medallions, and shallow overhangs whose area flares before merging into greater model bulk.
  */
 function measureHorizontalCrossSectionAtZ(
     sdf: SDFCache,
     x: number,
     y: number,
     z: number,
-    reachMm: number = 1.0,
+    reachMm: number = 1.8,
 ): HorizontalCrossSection {
-    const numSteps = 5;
+    const numSteps = 9;
     const stepMm = reachMm / numSteps;
     let minSpanMm = 2 * reachMm;
     let maxSpanMm = 0;
+    let minHalfReachMm = reachMm;
     let saturatedHalfAxes = 0;
 
     for (let axis = 0; axis < TANGENT_AZIMUTH_STEPS; axis++) {
@@ -143,6 +145,7 @@ function measureHorizontalCrossSectionAtZ(
                 prevD = Number.isFinite(d) ? d : -0.05;
             }
             if (!exitedAir) saturatedHalfAxes++;
+            if (halfReach < minHalfReachMm) minHalfReachMm = halfReach;
             spanMm += halfReach;
         }
         if (spanMm < minSpanMm) minSpanMm = spanMm;
@@ -154,6 +157,7 @@ function measureHorizontalCrossSectionAtZ(
     return {
         minSpanMm: clampedMin,
         maxSpanMm: clampedMax,
+        minHalfReachMm: Math.max(0, minHalfReachMm),
         areaEstMm2: (Math.PI / 4) * clampedMin * clampedMax,
         saturatedHalfAxes,
     };
@@ -173,6 +177,7 @@ export type SpikeTwigRouteResult =
         kind: 'twig';
         tipDiameterMm: number;
         bridge: ProbeAngledShortBridgeResult;
+        axisNormal: Vec3;
         failedGate?: undefined;
     }
     | {
@@ -235,9 +240,16 @@ export function classifyAndRouteSpikeTwig(
         ? { x: cap.nMean.x, y: cap.nMean.y, z: cap.nMean.z }
         : tipNormal;
 
-    // G2: Isotropic narrowness (0.50 mm reach) + solid core directly above tip.
+    // G2: Isotropic narrowness (0.50 mm reach) + solid core along inward axis above tip.
     const bounds = measureLocalFreeWidthBoundsMm(sdf, tipPos.x, tipPos.y, tipPos.z, g2AxisNormal, SPIKE_G2_PROBE_MM);
-    const coreAboveDist = sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z + SPIKE_G2_PROBE_MM);
+    const probeDirX = -g2AxisNormal.z > 0.25 ? -g2AxisNormal.x : 0;
+    const probeDirY = -g2AxisNormal.z > 0.25 ? -g2AxisNormal.y : 0;
+    const probeDirZ = -g2AxisNormal.z > 0.25 ? -g2AxisNormal.z : 1;
+    const coreAboveDist = sdf.exactSignedDistanceAt(
+        tipPos.x + probeDirX * SPIKE_G2_PROBE_MM,
+        tipPos.y + probeDirY * SPIKE_G2_PROBE_MM,
+        tipPos.z + probeDirZ * SPIKE_G2_PROBE_MM,
+    );
     if (
         bounds.minSpanMm > SPIKE_G2_MIN_SPAN_MM
         || bounds.maxSpanMm > SPIKE_G2_MAX_SPAN_MM
@@ -247,19 +259,48 @@ export function classifyAndRouteSpikeTwig(
     }
 
     // G2b: Multi-slice unmerged cross-section growth guard (0.50 mm and 1.00 mm above tip).
-    // Rejects overhangs / flared lobes whose cross-section & volume expand before merging
-    // into greater model bulk (`saturatedHalfAxes < 6`), while keeping true 70-80 deg spikes.
-    const slice50 = measureHorizontalCrossSectionAtZ(sdf, tipPos.x, tipPos.y, tipPos.z + 0.50, 1.0);
+    // Rejects overhangs / flared lobes / wide medallions whose cross-section & volume
+    // expand before merging into greater model bulk, while keeping true 70-80 deg spikes
+    // and narrow tilted claws centered along `-g2AxisNormal`.
+    const slice50Z = tipPos.z + Math.max(0.35, (probeDirZ > 0 ? probeDirZ : 1) * 0.50);
+    const slice50 = measureHorizontalCrossSectionAtZ(
+        sdf,
+        tipPos.x + probeDirX * 0.50,
+        tipPos.y + probeDirY * 0.50,
+        slice50Z,
+    );
     if (
-        slice50.saturatedHalfAxes < 6
-        && (slice50.minSpanMm > 0.75 || slice50.maxSpanMm > 0.85 || slice50.areaEstMm2 > 0.50)
+        slice50.saturatedHalfAxes >= 14
+        || slice50.minHalfReachMm > 0.55
+        || (
+            slice50.saturatedHalfAxes < 6
+            && (slice50.minSpanMm > 0.75 || slice50.maxSpanMm > 0.85 || slice50.areaEstMm2 > 0.50)
+        )
     ) {
         return { kind: 'reject', failedGate: 'G2' };
     }
-    const core100Dist = sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z + 1.00);
+    const core100Dist = sdf.exactSignedDistanceAt(
+        tipPos.x + probeDirX * 1.00,
+        tipPos.y + probeDirY * 1.00,
+        tipPos.z + probeDirZ * 1.00,
+    );
     if (core100Dist < 0) {
-        const slice100 = measureHorizontalCrossSectionAtZ(sdf, tipPos.x, tipPos.y, tipPos.z + 1.00, 1.0);
-        if (slice100.saturatedHalfAxes < 6 && (slice100.minSpanMm > 1.05 || slice100.areaEstMm2 > 1.15)) {
+        const slice100Z = tipPos.z + Math.max(0.70, (probeDirZ > 0 ? probeDirZ : 1) * 1.00);
+        const slice100 = measureHorizontalCrossSectionAtZ(
+            sdf,
+            tipPos.x + probeDirX * 1.00,
+            tipPos.y + probeDirY * 1.00,
+            slice100Z,
+        );
+        const narrowToBulkMerge = slice50.saturatedHalfAxes < 10 && slice50.minSpanMm <= 0.85;
+        if (slice100.saturatedHalfAxes >= 14) {
+            if (!narrowToBulkMerge) {
+                return { kind: 'reject', failedGate: 'G2' };
+            }
+        } else if (
+            slice100.minHalfReachMm > 0.80
+            || (slice100.saturatedHalfAxes < 6 && (slice100.minSpanMm > 1.05 || slice100.areaEstMm2 > 1.15))
+        ) {
             return { kind: 'reject', failedGate: 'G2' };
         }
     }
@@ -289,7 +330,7 @@ export function classifyAndRouteSpikeTwig(
         requireInteriorBacking: true,
         isBridgeClear: (a, b, bNorm) => {
             if (tipIndex) {
-                if (tipIndex.findConflict(a, tipNormal, twigRadiusMm)) return false;
+                if (tipIndex.findConflict(a, g2AxisNormal, twigRadiusMm)) return false;
                 if (tipIndex.findConflict(b, bNorm, twigRadiusMm)) return false;
             }
             return !leafConeCrossesSupports(a, b, twigRadiusMm, twigRadiusMm, draft, null, { marginMm: 0.05 });
@@ -300,5 +341,5 @@ export function classifyAndRouteSpikeTwig(
         return { kind: 'spike_open_fallback', failedGate: 'G4', tipDiameterMm };
     }
 
-    return { kind: 'twig', tipDiameterMm, bridge };
+    return { kind: 'twig', tipDiameterMm, bridge, axisNormal: g2AxisNormal };
 }

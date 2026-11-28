@@ -610,7 +610,7 @@ function resolveSurfaceNormal(
      * Cast `direction` from the tip's height (±2 mm) at each offset, nearest
      * radius first, and take the first hit that is still on the tip's side.
      */
-    const castFromDisc = (directionZ: 1 | -1): THREE.Intersection | null => {
+    const castFromDisc = (directionZ: 1 | -1): { hit: THREE.Intersection; radiusMm: number } | null => {
         const seedZ = directionZ === 1 ? tipPos.z - 2 : tipPos.z + 2;
         for (const radiusMm of SEARCH_RADII_MM) {
             const steps = radiusMm === 0 ? 1 : 8;
@@ -627,15 +627,16 @@ function resolveSurfaceNormal(
                 const hit = raycaster.intersectObject(mesh, false)
                     .find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM
                         && (!anchorAtRadiusZero || h.point.z <= tipPos.z + 0.25));
-                if (hit) return hit;
+                if (hit) return { hit, radiusMm };
             }
         }
         return null;
     };
 
     // Primary: upward ray from just below the tip (underside contact).
-    const upHit = castFromDisc(1);
-    if (upHit) {
+    const upHitResult = castFromDisc(1);
+    if (upHitResult) {
+        const { hit: upHit, radiusMm: hitRadiusMm } = upHitResult;
         const raw = calculateRawWorldNormal(upHit);
         let normal = raw;
         let synthesisRegime: PlacementNormalRegime = 'raw';
@@ -662,9 +663,30 @@ function resolveSurfaceNormal(
             normal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
             synthesisRegime = synth.regime;
         }
+        let anchorZ = upHit.point.z;
+        if (anchorAtRadiusZero && hitRadiusMm > 0 && upHit.point.z > tipPos.z + 0.02) {
+            type ClosestPointBvh = {
+                closestPointToPoint?: (
+                    point: THREE.Vector3,
+                    target: { point: THREE.Vector3; distance: number; faceIndex: number },
+                ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+            };
+            const rawGeom = (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+            const rawBvh = (rawGeom as THREE.BufferGeometry & { boundsTree?: ClosestPointBvh })?.boundsTree;
+            const bvh = rawBvh ?? (mesh.geometry as THREE.BufferGeometry & { boundsTree?: ClosestPointBvh })?.boundsTree;
+            const det = mesh.matrixWorld.determinant();
+            if (bvh && typeof bvh.closestPointToPoint === 'function' && Number.isFinite(det) && Math.abs(det) >= 1e-18) {
+                const tipWorld = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z);
+                const localTip = tipWorld.clone().applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
+                const cpHit = bvh.closestPointToPoint(localTip, { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 });
+                if (cpHit && cpHit.point.clone().applyMatrix4(mesh.matrixWorld).distanceTo(tipWorld) <= 0.035) {
+                    anchorZ = tipPos.z;
+                }
+            }
+        }
         return {
             point: anchorAtRadiusZero
-                ? { x: tipPos.x, y: tipPos.y, z: upHit.point.z }
+                ? { x: tipPos.x, y: tipPos.y, z: anchorZ }
                 : { x: upHit.point.x, y: upHit.point.y, z: upHit.point.z },
             normal,
             rawNormal: raw,
@@ -676,9 +698,13 @@ function resolveSurfaceNormal(
 
     // Fallback: downward ray from above (top-surface contact), normal flipped
     // so the support still grows away from the face.
-    const downHit = castFromDisc(-1);
-    if (downHit) {
+    const downHitResult = castFromDisc(-1);
+    if (downHitResult) {
+        const { hit: downHit } = downHitResult;
         const raw = calculateRawWorldNormal(downHit);
+        if (anchorAtRadiusZero && raw.z > 0.10) {
+            return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
+        }
         // Synthesize on the outward normal (z > 0) BEFORE negating inward.
         const synth = (synthesisOptions && synthesisOptions.mode !== 'raw')
             ? synthesizePlacementNormal(mesh, downHit.point, raw, synthesisOptions, _surfaceSynthResult)
@@ -6890,6 +6916,7 @@ export function computeAutoSupportPlan(
         candidate: CandidatePoint;
         tipDiameterMm: number;
         bridge: ProbeAngledShortBridgeResult;
+        axisNormal: Vec3;
         idx: number;
     }
     const spikeTwigQueue: SpikeTwigTask[] = [];
@@ -6923,13 +6950,7 @@ export function computeAutoSupportPlan(
                             if (dx * dx + dy * dy > 1.8 * 1.8) continue;
                             const vz = footprintZ(voxels, vi) ?? oh.baseZ;
                             if (Math.abs(c.tipPos.z - vz) > 0.45) continue;
-                            if (
-                                spikeSdf.exactSignedDistanceAt(
-                                    0.5 * (c.tipPos.x + vx),
-                                    0.5 * (c.tipPos.y + vy),
-                                    0.5 * (c.tipPos.z + vz) + 0.20,
-                                ) <= 0.02
-                            ) {
+                            if (hasSolidSurfaceBridge(resolvedMesh, c.tipPos, { x: vx, y: vy, z: vz })) {
                                 matchedSolidOh = true;
                                 break;
                             }
@@ -6940,11 +6961,7 @@ export function computeAutoSupportPlan(
                         if (
                             dx * dx + dy * dy <= 1.8 * 1.8
                             && Math.abs(c.tipPos.z - oh.contact.z) <= 0.45
-                            && spikeSdf.exactSignedDistanceAt(
-                                0.5 * (c.tipPos.x + oh.contact.x),
-                                0.5 * (c.tipPos.y + oh.contact.y),
-                                0.5 * (c.tipPos.z + oh.contact.z) + 0.20,
-                            ) <= 0.02
+                            && hasSolidSurfaceBridge(resolvedMesh, c.tipPos, oh.contact)
                         ) {
                             matchedSolidOh = true;
                         }
@@ -6968,6 +6985,7 @@ export function computeAutoSupportPlan(
                     candidate: c,
                     tipDiameterMm: route.tipDiameterMm,
                     bridge: route.bridge,
+                    axisNormal: route.axisNormal,
                     idx,
                 });
                 return;
@@ -7050,12 +7068,12 @@ export function computeAutoSupportPlan(
         const maxSpanMm = Math.min(stickVsTwigCutoffMm, 5.0);
         for (const task of spikeTwigQueue) {
             tickProgress();
-            const { candidate, tipDiameterMm } = task;
+            const { candidate, tipDiameterMm, axisNormal } = task;
             const clampedTipDiaMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, tipDiameterMm);
             const twigRadiusMm = (clampedTipDiaMm * 0.9) * 0.5;
             let activeBridge: ProbeAngledShortBridgeResult | null = task.bridge;
 
-            const aConflicted = Boolean(tipIndex.findConflict(candidate.tipPos, candidate.tipNormal, twigRadiusMm));
+            const aConflicted = Boolean(tipIndex.findConflict(candidate.tipPos, axisNormal, twigRadiusMm));
             if (aConflicted) {
                 activeBridge = null;
             } else {
@@ -7074,7 +7092,7 @@ export function computeAutoSupportPlan(
                         mesh: resolvedMesh,
                         sdf: spikeSdf ?? undefined,
                         aPos: candidate.tipPos,
-                        aNormal: candidate.tipNormal,
+                        aNormal: axisNormal,
                         twigRadiusMm,
                         minSpanMm: 0.8,
                         maxSpanMm,
@@ -7082,7 +7100,7 @@ export function computeAutoSupportPlan(
                         maxCantDeg: 45,
                         requireInteriorBacking: true,
                         isBridgeClear: (a, b, bNorm) =>
-                            !tipIndex.findConflict(a, candidate.tipNormal, twigRadiusMm)
+                            !tipIndex.findConflict(a, axisNormal, twigRadiusMm)
                             && !tipIndex.findConflict(b, bNorm, twigRadiusMm)
                             && !leafConeCrossesSupports(a, b, twigRadiusMm, twigRadiusMm, draft, null, { marginMm: 0.05 }),
                     });
@@ -7093,7 +7111,7 @@ export function computeAutoSupportPlan(
                 const built = buildTwig({
                     modelId,
                     aPos: candidate.tipPos,
-                    aNormal: candidate.tipNormal,
+                    aNormal: axisNormal,
                     bPos: activeBridge.bPos,
                     bNormal: activeBridge.bNormal,
                     mesh: resolvedMesh,

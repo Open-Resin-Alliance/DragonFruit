@@ -336,3 +336,69 @@ test('4D-5 spikeTwigRouter rejects overhang-backed metadata in G1 and flared gro
     assert.equal(flaredRes.kind, 'reject', 'flared 42 deg lobe must reject in G2b (needs standard light support)');
     if (flaredRes.kind === 'reject') assert.equal(flaredRes.failedGate, 'G2');
 });
+
+test('4I2-3 spikeTwigRouter rejects 2.8 mm flared medallion/boss hanging from narrow stalk at G2', () => {
+    const tipCone = makeDownwardConeGeometry(0, 0, 12.0, 12.35, 0, 0.20, 16);
+    const flareCollar = makeDownwardConeGeometry(0, 0, 12.35, 12.48, 0.20, 1.40, 16);
+    const medallionBoss = makeDownwardConeGeometry(0, 0, 12.48, 13.20, 1.40, 1.40, 16);
+    const narrowStalk = makeDownwardConeGeometry(0, 0, 13.20, 14.50, 0.25, 0.25, 12);
+    const upperBody = new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(0, 0, 15.5);
+    const lowerLanding = new THREE.BoxGeometry(6.0, 6.0, 3.0).translate(2.0, 0, 7.5);
+    const mesh = makeMesh([tipCone, flareCollar, medallionBoss, narrowStalk, upperBody, lowerLanding]);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+
+    const bounds = measureLocalFreeWidthBoundsMm(sdf, 0, 0, 12.0, { x: 0, y: 0, z: -1 });
+    assert.ok(bounds.minSpanMm <= 0.55 && bounds.maxSpanMm <= 0.70, `tip bounds pass near apex: ${JSON.stringify(bounds)}`);
+
+    const res = classifyAndRouteSpikeTwig(makeCandidate({ tipPos: { x: 0, y: 0, z: 12.0 } }), {
+        mesh,
+        sdf,
+        draft: emptyDraft(),
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(res.kind, 'reject', `2.8 mm medallion must reject at G2, got ${JSON.stringify(res)}`);
+    if (res.kind === 'reject') {
+        assert.equal(res.failedGate, 'G2');
+    }
+});
+
+test('4I2-3 spikeTwigRouter routes 35 deg tilted narrow 0.45 mm claw to twig with axisNormal', () => {
+    // Claw tilted 35 deg from -Z toward +X (so centerline rises toward -X, +Z).
+    // Tip cone (s=0..0.37, half-angle ~31.3 deg -> r=0.225 / 0.45 mm dia) keeps all cap facets <= DOWNWARD_NZ_LIMIT
+    // so g2AxisNormal aligns along the 35 deg axis; slender shank (s=0.37..1.90, r=0.225..0.35) keeps
+    // straight (0, 0, +0.50) outside in air while -g2AxisNormal * 0.50 stays inside solid.
+    const tiltRad = THREE.MathUtils.degToRad(35);
+    const tipPart = makeDownwardConeGeometry(0, 0, 0, 0.37, 0, 0.225, 16);
+    const shankPart = makeDownwardConeGeometry(0, 0, 0.37, 1.90, 0.225, 0.35, 16);
+    const rotMat = new THREE.Matrix4().makeRotationY(-tiltRad);
+    tipPart.applyMatrix4(rotMat).translate(0, 0, 12.0);
+    shankPart.applyMatrix4(rotMat).translate(0, 0, 12.0);
+    const upperAnchor = new THREE.BoxGeometry(2.2, 2.2, 2.0).translate(-1.2, 0, 14.3);
+    const lowerLanding = new THREE.BoxGeometry(6.0, 6.0, 3.0).translate(-0.5, 0, 7.5);
+    const mesh = makeMesh([tipPart, shankPart, upperAnchor, lowerLanding]);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+
+    assert.ok(
+        sdf.exactSignedDistanceAt(0, 0, 12.50) >= 0,
+        'straight (0, 0, +0.50) probe must exit tilted claw side wall into air',
+    );
+
+    const res = classifyAndRouteSpikeTwig(makeCandidate({
+        tipPos: { x: 0, y: 0, z: 12.0 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+    }), {
+        mesh,
+        sdf,
+        draft: emptyDraft(),
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(res.kind, 'twig', `expected 35 deg claw to route to twig, got ${JSON.stringify(res)}`);
+    if (res.kind === 'twig') {
+        assert.ok(res.axisNormal, 'twig route must return axisNormal (g2AxisNormal)');
+        assert.ok(res.axisNormal.x > 0.35 && res.axisNormal.z < -0.75, `expected ~35 deg tilted axisNormal, got ${JSON.stringify(res.axisNormal)}`);
+    }
+});
