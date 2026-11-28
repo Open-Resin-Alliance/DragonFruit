@@ -54,6 +54,8 @@ export interface CandidatePoint {
     /** Base overhang within ANCHOR_HEIGHT_THRESHOLD_MM of the model's lowest Z.
      *  Preserves generated density on slightly sloped soles during dedup. */
     nearBase?: boolean;
+    /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+    prominenceMm?: number;
 }
 
 /** Why a candidate was rejected. */

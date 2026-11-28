@@ -277,6 +277,8 @@ pub fn classify_overhangs(
     if groups.len() > 1 {
         const COPLANAR_XY_GAP_MM: f32 = 0.5;
         const COPLANAR_Z_GAP_MM: f32 = 1.5;
+        const SMALL_PATCH_AREA_MM2: f32 = 2.0;
+        const SMALL_PATCH_Z_GAP_MM: f32 = 0.35;
         const COPLANAR_NORMAL_DOT_MIN: f32 = 0.866_025_4; // cos(30°)
         #[derive(Clone, Copy)]
         struct GroupSummary {
@@ -285,6 +287,7 @@ pub fn classify_overhangs(
             z_min: f32,
             z_max: f32,
             normal: [f32; 3],
+            area_mm2: f32,
         }
         let mut summaries: Vec<GroupSummary> = groups
             .iter()
@@ -294,8 +297,10 @@ pub fn classify_overhangs(
                 let mut z_min = f32::INFINITY;
                 let mut z_max = f32::NEG_INFINITY;
                 let mut n_sum = [0.0f32; 3];
+                let mut area_sum = 0.0f32;
                 for &fi in tris {
                     let area = mesh.tri_area(fi);
+                    area_sum += area;
                     let n = mesh.tri_normal(fi);
                     n_sum[0] += n.x * area;
                     n_sum[1] += n.y * area;
@@ -315,7 +320,14 @@ pub fn classify_overhangs(
                 } else {
                     [0.0, 0.0, -1.0]
                 };
-                GroupSummary { xy_min, xy_max, z_min, z_max, normal }
+                GroupSummary {
+                    xy_min,
+                    xy_max,
+                    z_min,
+                    z_max,
+                    normal,
+                    area_mm2: area_sum,
+                }
             })
             .collect();
 
@@ -330,10 +342,16 @@ pub fn classify_overhangs(
                 let a = summaries[ri];
                 let b = summaries[rj];
                 // Only merge flat/coplanar patches; never chain upward across
-                // stepped or tall sloped overhangs.
+                // stepped or tall sloped overhangs, and clamp small (< 2 mm²)
+                // spike caps to 0.35 mm Z separation.
                 let merged_z_min = a.z_min.min(b.z_min);
                 let merged_z_max = a.z_max.max(b.z_max);
-                if merged_z_max - merged_z_min > COPLANAR_Z_GAP_MM {
+                let z_gap_limit = if a.area_mm2 < SMALL_PATCH_AREA_MM2 || b.area_mm2 < SMALL_PATCH_AREA_MM2 {
+                    SMALL_PATCH_Z_GAP_MM
+                } else {
+                    COPLANAR_Z_GAP_MM
+                };
+                if merged_z_max - merged_z_min > z_gap_limit {
                     continue;
                 }
                 let normal_dot = a.normal[0] * b.normal[0]
@@ -355,6 +373,7 @@ pub fn classify_overhangs(
                     summaries[new_root].xy_max[1] = a.xy_max[1].max(b.xy_max[1]);
                     summaries[new_root].z_min = merged_z_min;
                     summaries[new_root].z_max = merged_z_max;
+                    summaries[new_root].area_mm2 = a.area_mm2 + b.area_mm2;
                 }
             }
         }
@@ -2824,5 +2843,33 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn small_spike_patch_clamps_coplanar_z_merge_while_broad_sole_merges() {
+        // 1) Broad 4x4 mm triangle (8.0 mm²) at z=2.0 + small 0.5x0.5 mm blunt spike patch
+        //    (0.125 mm² < 2.0 mm²) at z=1.4 (deltaZ=0.60 > 0.35, within 0.3 mm XY) -> stay separate.
+        let split_soup = vec![
+            0.0, 0.0, 2.0,   0.0, 4.0, 2.0,   4.0, 0.0, 2.0,
+            4.3, 0.0, 1.4,   4.3, 0.5, 1.4,   4.8, 0.0, 1.4,
+        ];
+        let (split_regions, _) = overhang_and_stability_from_soup(&split_soup, 45.0, 0.25, false);
+        assert_eq!(
+            split_regions.len(),
+            2,
+            "small <2.0 mm² patch must clamp Z merge to 0.35 mm and remain separate: {split_regions:?}"
+        );
+
+        // 2) Two broad >=2.0 mm² patches (3.125 mm² each) separated by deltaZ=0.80 <= 1.50 -> still merge.
+        let merge_soup = vec![
+            0.0, 0.0, 2.0,   0.0, 2.5, 2.0,   2.5, 0.0, 2.0,
+            2.8, 0.0, 2.8,   2.8, 2.5, 2.8,   5.3, 0.0, 2.8,
+        ];
+        let (merged_regions, _) = overhang_and_stability_from_soup(&merge_soup, 45.0, 0.25, false);
+        assert_eq!(
+            merged_regions.len(),
+            1,
+            "broad >=2.0 mm² coplanar patches keep 1.5 mm Z merge: {merged_regions:?}"
+        );
     }
 }

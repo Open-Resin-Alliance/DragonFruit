@@ -2,6 +2,8 @@ import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { initializeBVH } from '../../utils/bvh';
 
 import {
     collectSupportTips,
@@ -377,4 +379,52 @@ test('findUncoveredClusters snaps annular/C-shaped cluster centroids onto an unc
             `cluster (${c.x.toFixed(2)}, ${c.y.toFixed(2)}) avoids covered (0,0) center hole`,
         );
     }
+});
+
+test('4D-1: z_base tip does not cover air-separated lower spike while continuous sloped solid mesh covers local neighbors', () => {
+    initializeBVH();
+    const ceiling = new THREE.BoxGeometry(8, 4, 3).translate(0, 0, 12.3); // bottom z=10.8
+    const spikeCol = new THREE.BoxGeometry(0.4, 0.4, 0.85).translate(0, 0, 10.425); // bottom z=10.0
+    const twoTierMesh = new THREE.Mesh(mergeGeometries([ceiling, spikeCol])!);
+    twoTierMesh.updateMatrixWorld(true);
+
+    const spikeRegion: DetectedIsland = {
+        id: 'spike-0',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 0.25,
+        overhangAngleDeg: 35,
+        contactVoxels: footprintFromPoints([{ x: 0, y: 0, z: 10 }]),
+    };
+    const baseTipCoverage = computeRegionCoverage(
+        spikeRegion,
+        [{ x: 1.2, y: 0, z: 10.8 }],
+        TIP_COVERAGE_RADIUS_MM,
+        twoTierMesh,
+    );
+    assert.equal(baseTipCoverage, 0, 'z_base tip 0.8 mm above air-gapped spike must yield 0 coverage');
+
+    // Continuous sloped beam (solid chord between z=10.0 and z=10.5 upslope tip) keeps coverage.
+    const solidSlope = new THREE.Mesh(new THREE.BoxGeometry(6, 4, 2).rotateY(-0.45).translate(0, 0, 11.4));
+    solidSlope.updateMatrixWorld(true);
+    const hitRay = new THREE.Raycaster(new THREE.Vector3(0, 0, 5), new THREE.Vector3(0, 0, 1)).intersectObject(solidSlope, false)[0];
+    const upRay = new THREE.Raycaster(new THREE.Vector3(0.6, 0, 5), new THREE.Vector3(0, 0, 1)).intersectObject(solidSlope, false)[0];
+    assert.ok(hitRay && upRay, 'solid slope hits');
+    const slopedRegion: DetectedIsland = {
+        id: 'slope-0',
+        source: 'overhang',
+        contact: hitRay.point.clone(),
+        baseZ: hitRay.point.z,
+        areaMm2: 4.0,
+        overhangAngleDeg: 26,
+        contactVoxels: footprintFromPoints([{ x: hitRay.point.x, y: hitRay.point.y, z: hitRay.point.z }]),
+    };
+    const slopedCov = computeRegionCoverage(
+        slopedRegion,
+        [{ x: upRay.point.x, y: upRay.point.y, z: upRay.point.z }],
+        TIP_COVERAGE_RADIUS_MM,
+        solidSlope,
+    );
+    assert.equal(slopedCov, 1, 'continuous solid sloped mesh still covers upslope neighbor');
 });

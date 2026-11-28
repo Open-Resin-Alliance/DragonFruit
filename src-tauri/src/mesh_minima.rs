@@ -18,10 +18,21 @@ use dragonfruit_mesh_repair::{core::mesh::Vec3, IndexedMesh};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
 use tauri::Emitter;
 
 use crate::overhang;
+
+const PLATEAU_EPS_MM: f32 = 1e-4;
+const MAX_PLATEAU_VERTS: usize = 4;
+const MAX_PLATEAU_XY_MM: f32 = 0.60;
+const MAX_FLOOD_VISITED: usize = 96;
+const MAX_FLOOD_XY_MM: f32 = 2.50;
+const MIN_SPIKE_PROMINENCE_MM: f32 = 0.25;
+const UNCONDITIONAL_SPIKE_PROMINENCE_MM: f32 = 0.35;
+const STEEP_MID_PROMINENCE_NZ_MAX: f32 = -0.50;
+const TOP_SURFACE_SKIP_NZ: f32 = 0.35;
 
 /// A detected local vertical minimum: a vertex whose Z is strictly below all its
 /// graph neighbours, surviving the down-facing / even-odd interior filter.
@@ -31,6 +42,8 @@ pub struct LocalMinimum {
     pub vertex_index: u32,
     pub position: Vec3,
     pub seed_triangle_id: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prominence_mm: Option<f32>,
 }
 
 pub struct AdjacencyList {
@@ -93,12 +106,42 @@ impl AdjacencyList {
     }
 }
 
+#[derive(Copy, Clone, PartialEq)]
+struct FloodNode {
+    max_z: f32,
+    v: u32,
+    depth: u16,
+}
+
+impl Eq for FloodNode {}
+
+impl Ord for FloodNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .max_z
+            .partial_cmp(&self.max_z)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| other.v.cmp(&self.v))
+    }
+}
+
+impl PartialOrd for FloodNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
 pub struct ThreadLocalScanContext {
     visited_generation: Vec<u32>, // matches size: vert_count
     current_generation: u32,
     queue: Vec<u32>,
     next_ring: Vec<u32>,
     result_neighbors: Vec<u32>,
+    plateau: Vec<u32>,
+    flood_gen: Vec<u32>,
+    flood_gen_counter: u32,
+    flood_best_max_z: Vec<f32>,
+    flood_heap: BinaryHeap<FloodNode>,
 }
 
 impl ThreadLocalScanContext {
@@ -109,6 +152,11 @@ impl ThreadLocalScanContext {
             queue: Vec::with_capacity(32),
             next_ring: Vec::with_capacity(32),
             result_neighbors: Vec::with_capacity(64),
+            plateau: Vec::with_capacity(MAX_PLATEAU_VERTS),
+            flood_gen: vec![0; vert_count],
+            flood_gen_counter: 0,
+            flood_best_max_z: vec![f32::INFINITY; vert_count],
+            flood_heap: BinaryHeap::with_capacity(64),
         }
     }
 
@@ -118,11 +166,21 @@ impl ThreadLocalScanContext {
             self.visited_generation.fill(0);
             self.current_generation = 0;
         }
+        if self.flood_gen_counter == u32::MAX {
+            self.flood_gen.fill(0);
+            self.flood_gen_counter = 0;
+        }
     }
 
     pub fn ensure_capacity(&mut self, vert_count: usize) {
         if self.visited_generation.len() < vert_count {
             self.visited_generation.resize(vert_count, 0);
+        }
+        if self.flood_gen.len() < vert_count {
+            self.flood_gen.resize(vert_count, 0);
+        }
+        if self.flood_best_max_z.len() < vert_count {
+            self.flood_best_max_z.resize(vert_count, f32::INFINITY);
         }
     }
 
@@ -189,6 +247,18 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
 
     let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh);
     let k_val = k.unwrap_or(2);
+    let mut vert_nz = vec![0.0f32; vert_count];
+    for (vi, faces) in vert_to_faces.iter().enumerate() {
+        let mut v_normal = Vec3::ZERO;
+        for &fi in faces {
+            v_normal = v_normal.add(normals[fi as usize]);
+        }
+        let len = v_normal.length();
+        vert_nz[vi] = if len > 0.0 { v_normal.z / len } else { 0.0 };
+    }
+
+    let max_plateau_xy_sq = MAX_PLATEAU_XY_MM * MAX_PLATEAU_XY_MM;
+    let max_flood_xy_sq = MAX_FLOOD_XY_MM * MAX_FLOOD_XY_MM;
 
     (0..vert_count)
         .into_par_iter()
@@ -198,32 +268,156 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 let ctx = borrow.get_or_insert_with(|| ThreadLocalScanContext::new(vert_count));
                 ctx.ensure_capacity(vert_count);
 
-                let z_i = mesh.positions[vi].z;
-                let neighbors = ctx.get_k_ring_neighbors(vi, k_val, &adj);
-                if neighbors.is_empty() {
-                    return None;
+                let pos_i = mesh.positions[vi];
+                let z_i = pos_i.z;
+
+                // Collect tiny equal-Z 1-ring plateau so 2-vertex blunt spike caps
+                // emit a single deterministic minimum while broad flat faces reject.
+                ctx.plateau.clear();
+                ctx.plateau.push(vi as u32);
+                let mut p_cursor = 0;
+                while p_cursor < ctx.plateau.len() {
+                    let u = ctx.plateau[p_cursor] as usize;
+                    p_cursor += 1;
+                    for &w in adj.neighbors(u) {
+                        let w_idx = w as usize;
+                        let pos_w = mesh.positions[w_idx];
+                        if pos_w.z < z_i - PLATEAU_EPS_MM {
+                            return None;
+                        }
+                        if (pos_w.z - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
+                            if w_idx < vi {
+                                return None;
+                            }
+                            let dx = pos_w.x - pos_i.x;
+                            let dy = pos_w.y - pos_i.y;
+                            if dx * dx + dy * dy > max_plateau_xy_sq {
+                                return None;
+                            }
+                            if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
+                                return None;
+                            }
+                            ctx.plateau.push(w);
+                        }
+                    }
                 }
 
-                for &neighbor in neighbors {
-                    if mesh.positions[neighbor as usize].z <= z_i {
+                // Verify k-ring neighborhood outside the tiny blunt plateau sits strictly higher.
+                if ctx.get_k_ring_neighbors(vi, k_val, &adj).is_empty() {
+                    return None;
+                }
+                for &neighbor in &ctx.result_neighbors {
+                    if ctx.plateau.contains(&neighbor) {
+                        continue;
+                    }
+                    if mesh.positions[neighbor as usize].z <= z_i + PLATEAU_EPS_MM {
                         return None;
                     }
                 }
 
-                let mut v_normal = Vec3::ZERO;
-                for &fi in &vert_to_faces[vi] {
-                    v_normal = v_normal.add(normals[fi as usize]);
+                // Average vertex normal across plateau faces (identical to vert_nz[vi] for 1-vertex tips).
+                let nz = if ctx.plateau.len() == 1 {
+                    vert_nz[vi]
+                } else {
+                    let mut p_normal = Vec3::ZERO;
+                    for &u in &ctx.plateau {
+                        for &fi in &vert_to_faces[u as usize] {
+                            p_normal = p_normal.add(normals[fi as usize]);
+                        }
+                    }
+                    let len = p_normal.length();
+                    if len > 0.0 { p_normal.z / len } else { vert_nz[vi] }
+                };
+
+                // Bounded watershed flood-up to compute topographic Z prominence_mm.
+                ctx.reset_if_needed();
+                ctx.flood_gen_counter += 1;
+                let fgen = ctx.flood_gen_counter;
+                ctx.flood_heap.clear();
+                for &p in &ctx.plateau {
+                    let p_idx = p as usize;
+                    ctx.flood_gen[p_idx] = fgen;
+                    ctx.flood_best_max_z[p_idx] = z_i;
+                    ctx.flood_heap.push(FloodNode {
+                        max_z: z_i,
+                        v: p,
+                        depth: 0,
+                    });
                 }
-                let len = v_normal.length();
-                let nz = if len > 0.0 { v_normal.z / len } else { 0.0 };
+
+                let mut visited_count = 0usize;
+                let mut highest_seen_z = z_i;
+                let mut prominence_mm = None;
+
+                while let Some(node) = ctx.flood_heap.pop() {
+                    let u_idx = node.v as usize;
+                    if node.max_z > ctx.flood_best_max_z[u_idx] + 1e-6 {
+                        continue;
+                    }
+                    let pos_u = mesh.positions[u_idx];
+                    if node.depth > 0 {
+                        highest_seen_z = highest_seen_z.max(pos_u.z);
+                        let is_plateau = ctx.plateau.contains(&node.v);
+                        if !is_plateau
+                            && (pos_u.z < z_i - PLATEAU_EPS_MM
+                                || (node.max_z > z_i + PLATEAU_EPS_MM
+                                    && pos_u.z <= z_i + PLATEAU_EPS_MM))
+                        {
+                            prominence_mm = Some((node.max_z - z_i).max(0.0));
+                            break;
+                        }
+                    }
+
+                    visited_count += 1;
+                    if visited_count >= MAX_FLOOD_VISITED {
+                        continue;
+                    }
+
+                    // Stop expanding beyond upward-facing top-skin vertices (depth >= 1).
+                    if node.depth >= 1 && vert_nz[u_idx] > TOP_SURFACE_SKIP_NZ {
+                        continue;
+                    }
+
+                    for &w in adj.neighbors(u_idx) {
+                        let w_idx = w as usize;
+                        let pos_w = mesh.positions[w_idx];
+                        if node.depth >= 1 {
+                            let dx = pos_w.x - pos_i.x;
+                            let dy = pos_w.y - pos_i.y;
+                            if dx * dx + dy * dy > max_flood_xy_sq {
+                                continue;
+                            }
+                            if vert_nz[w_idx] > TOP_SURFACE_SKIP_NZ && pos_w.z > z_i + PLATEAU_EPS_MM {
+                                continue;
+                            }
+                        }
+                        let next_max_z = node.max_z.max(pos_w.z);
+                        let seen_better = ctx.flood_gen[w_idx] == fgen
+                            && ctx.flood_best_max_z[w_idx] <= next_max_z + 1e-6;
+                        if seen_better {
+                            continue;
+                        }
+                        ctx.flood_gen[w_idx] = fgen;
+                        ctx.flood_best_max_z[w_idx] = next_max_z;
+                        ctx.flood_heap.push(FloodNode {
+                            max_z: next_max_z,
+                            v: w,
+                            depth: node.depth.saturating_add(1),
+                        });
+                    }
+                }
+
+                let prom = prominence_mm.unwrap_or_else(|| (highest_seen_z - z_i).max(0.0));
+                if prom < MIN_SPIKE_PROMINENCE_MM {
+                    return None;
+                }
+                if prom < UNCONDITIONAL_SPIKE_PROMINENCE_MM && nz > STEEP_MID_PROMINENCE_NZ_MAX {
+                    return None;
+                }
 
                 let mut keep = true;
                 if nz >= -0.05 {
-                    let test_pt = Vec3::new(
-                        mesh.positions[vi].x,
-                        mesh.positions[vi].y,
-                        mesh.positions[vi].z - 1e-4,
-                    );
+                    let test_pt = Vec3::new(pos_i.x, pos_i.y, pos_i.z - 1e-4);
                     let perturbed_orig =
                         Vec3::new(test_pt.x + 1.123e-5, test_pt.y + 2.456e-5, test_pt.z);
                     let hits = bvh.ray_hit_count(mesh, perturbed_orig, Vec3::new(0.0, 0.0, -1.0));
@@ -235,8 +429,9 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 if keep {
                     Some(LocalMinimum {
                         vertex_index: vi as u32,
-                        position: mesh.positions[vi],
+                        position: pos_i,
                         seed_triangle_id: vert_to_face[vi],
+                        prominence_mm: Some(prom),
                     })
                 } else {
                     None
@@ -1631,6 +1826,139 @@ endsolid tet
             let normal = transformed.tri_normal(fi as u32);
             assert!(normal.dot(outward) > 0.0, "face {fi} normal must point outward");
         }
+    }
+
+    fn build_bottom_heightfield_slab_soup(
+        xs: &[f32],
+        ys: &[f32],
+        bottom_z: &dyn Fn(usize, usize, f32, f32) -> f32,
+        top_z: f32,
+    ) -> Vec<f32> {
+        let nx = xs.len();
+        let ny = ys.len();
+        let mut soup = Vec::new();
+        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            soup.extend_from_slice(&a);
+            soup.extend_from_slice(&b);
+            soup.extend_from_slice(&c);
+        };
+        let bpt = |ix: usize, iy: usize| [xs[ix], ys[iy], bottom_z(ix, iy, xs[ix], ys[iy])];
+        let tpt = |ix: usize, iy: usize| [xs[ix], ys[iy], top_z];
+
+        // Bottom underside (normal -Z: CCW when viewed from -Z)
+        for ix in 0..(nx - 1) {
+            for iy in 0..(ny - 1) {
+                let p00 = bpt(ix, iy);
+                let p10 = bpt(ix + 1, iy);
+                let p11 = bpt(ix + 1, iy + 1);
+                let p01 = bpt(ix, iy + 1);
+                push_tri(p00, p01, p11);
+                push_tri(p00, p11, p10);
+            }
+        }
+        // Top cap (normal +Z)
+        for ix in 0..(nx - 1) {
+            for iy in 0..(ny - 1) {
+                let p00 = tpt(ix, iy);
+                let p10 = tpt(ix + 1, iy);
+                let p11 = tpt(ix + 1, iy + 1);
+                let p01 = tpt(ix, iy + 1);
+                push_tri(p00, p10, p11);
+                push_tri(p00, p11, p01);
+            }
+        }
+        // Front (-Y) and Back (+Y) walls
+        for ix in 0..(nx - 1) {
+            push_tri(bpt(ix, 0), bpt(ix + 1, 0), tpt(ix + 1, 0));
+            push_tri(bpt(ix, 0), tpt(ix + 1, 0), tpt(ix, 0));
+            let y1 = ny - 1;
+            push_tri(bpt(ix, y1), tpt(ix + 1, y1), bpt(ix + 1, y1));
+            push_tri(bpt(ix, y1), tpt(ix, y1), tpt(ix + 1, y1));
+        }
+        // Left (-X) and Right (+X) walls
+        for iy in 0..(ny - 1) {
+            push_tri(bpt(0, iy), tpt(0, iy + 1), bpt(0, iy + 1));
+            push_tri(bpt(0, iy), tpt(0, iy), tpt(0, iy + 1));
+            let x1 = nx - 1;
+            push_tri(bpt(x1, iy), bpt(x1, iy + 1), tpt(x1, iy + 1));
+            push_tri(bpt(x1, iy), tpt(x1, iy + 1), tpt(x1, iy));
+        }
+        soup
+    }
+
+    #[test]
+    fn scan_minima_preserves_blunt_two_vertex_spike_and_populates_prominence() {
+        // 2-vertex horizontal ridge at (-0.1, 0, -1.0) and (+0.1, 0, -1.0)
+        // below a z=0.0 ceiling (top at z=2.0).
+        let xs = [-3.0, -0.8, -0.1, 0.1, 0.8, 3.0];
+        let ys = [-3.0, -0.8, 0.0, 0.8, 3.0];
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|ix, iy, _, _| {
+                if iy == 2 && (ix == 2 || ix == 3) {
+                    -1.0
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2));
+        let spike_minima: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| m.position.z < -0.5)
+            .collect();
+        assert_eq!(
+            spike_minima.len(),
+            1,
+            "blunt 2-vertex spike ridge must emit exactly 1 deduplicated minimum, got {minima:?}"
+        );
+        let p = spike_minima[0].prominence_mm.unwrap_or(0.0);
+        assert!(p >= 0.95, "spike prominence must be >= 0.95 mm, got {p}");
+        assert!(
+            minima.iter().all(|m| m.position.z < -0.5),
+            "flat ceiling corners must not emit minima: {minima:?}"
+        );
+    }
+
+    #[test]
+    fn scan_minima_drops_coplanar_micro_scales_even_with_equal_z_peaks() {
+        // 0.5 mm pitch grid: two >2-ring coplanar micro-bumps at (-1.5, 0, -0.12)
+        // and (+1.5, 0, -0.12) on solid backing z=0.0, plus one true spike at (0, 1.5, -0.80).
+        let xs: Vec<f32> = (-6..=6).map(|i| i as f32 * 0.5).collect();
+        let ys: Vec<f32> = (-6..=6).map(|i| i as f32 * 0.5).collect();
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                if ((x - (-1.5)).abs() < 1e-3 || (x - 1.5).abs() < 1e-3) && y.abs() < 1e-3 {
+                    -0.12
+                } else if x.abs() < 1e-3 && (y - 1.5).abs() < 1e-3 {
+                    -0.80
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2));
+        let micro_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| (m.position.z - (-0.12)).abs() < 0.05)
+            .collect();
+        assert!(
+            micro_hits.is_empty(),
+            "coplanar -0.12 mm micro-bumps must be suppressed by prominence < 0.25, got {micro_hits:?}"
+        );
+        let deep_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| (m.position.z - (-0.80)).abs() < 0.05)
+            .collect();
+        assert_eq!(deep_hits.len(), 1, "real -0.80 mm spike must survive: {minima:?}");
+        assert!(deep_hits[0].prominence_mm.unwrap_or(0.0) >= 0.75);
     }
 }
 

@@ -589,14 +589,15 @@ function resolveSurfaceNormal(
     tipPos: CandidatePoint['tipPos'],
     mesh: THREE.Mesh | undefined,
     synthesisOptions?: PlacementNormalSynthesisOptions,
-    capOptions?: { extractCap: boolean; leafRimSlackDeg: number },
+    capOptions?: { extractCap?: boolean; leafRimSlackDeg?: number; anchorAtRadiusZero?: boolean },
 ): { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; rawNormal?: { x: number; y: number; z: number }; synthesisRegime?: PlacementNormalRegime; hit: boolean; capAnchor?: LeafCapAnchor } {
     if (!mesh) {
         return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
     }
 
+    const anchorAtRadiusZero = capOptions?.anchorAtRadiusZero === true;
     const raycaster = new THREE.Raycaster();
-    const SEARCH_RADII_MM = [0, 0.75, 1.5, 2.25];
+    const SEARCH_RADII_MM = anchorAtRadiusZero ? [0, 0.03] : [0, 0.75, 1.5, 2.25];
     // A contact never sits BELOW its own candidate: a hit further down than
     // this came through a hole or gap, not from the surface being supported.
     const SAME_SIDE_TOLERANCE_MM = 0.5;
@@ -620,7 +621,8 @@ function resolveSurfaceNormal(
                     new THREE.Vector3(0, 0, directionZ),
                 );
                 const hit = raycaster.intersectObject(mesh, false)
-                    .find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM);
+                    .find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM
+                        && (!anchorAtRadiusZero || h.point.z <= tipPos.z + 0.25));
                 if (hit) return hit;
             }
         }
@@ -641,7 +643,7 @@ function resolveSurfaceNormal(
                 raw,
                 {
                     ...(synthesisOptions ?? { mode: 'raw', contactRadiusMm: 0.14 }),
-                    leafRimSlackDeg: capOptions.leafRimSlackDeg,
+                    leafRimSlackDeg: capOptions.leafRimSlackDeg ?? 0,
                 },
                 _surfaceSynthResult,
                 _surfaceCapDescriptor,
@@ -657,7 +659,9 @@ function resolveSurfaceNormal(
             synthesisRegime = synth.regime;
         }
         return {
-            point: { x: upHit.point.x, y: upHit.point.y, z: upHit.point.z },
+            point: anchorAtRadiusZero
+                ? { x: tipPos.x, y: tipPos.y, z: upHit.point.z }
+                : { x: upHit.point.x, y: upHit.point.y, z: upHit.point.z },
             normal,
             rawNormal: raw,
             synthesisRegime,
@@ -677,7 +681,9 @@ function resolveSurfaceNormal(
             : null;
         const outward = synth ? synth.normal : raw;
         return {
-            point: { x: downHit.point.x, y: downHit.point.y, z: downHit.point.z },
+            point: anchorAtRadiusZero
+                ? { x: tipPos.x, y: tipPos.y, z: downHit.point.z }
+                : { x: downHit.point.x, y: downHit.point.y, z: downHit.point.z },
             normal: { x: -outward.x, y: -outward.y, z: -outward.z },
             rawNormal: { x: -raw.x, y: -raw.y, z: -raw.z },
             synthesisRegime: synth ? synth.regime : 'raw',
@@ -724,7 +730,12 @@ export function collectContactPositions(snapshot: SupportState, modelId?: string
  * Remove candidates whose tip position is already covered by an existing
  * support contact. Prevents stacking duplicate supports on repeated runs.
  */
-function filterAlreadySupported(candidates: CandidatePoint[], draft: SupportState, modelId?: string): CandidatePoint[] {
+function filterAlreadySupported(
+    candidates: CandidatePoint[],
+    draft: SupportState,
+    modelId?: string,
+    mesh?: THREE.Mesh,
+): CandidatePoint[] {
     const snapshot = draft;
     const existingTips: Array<{ x: number; y: number; z: number }> = [];
 
@@ -732,13 +743,28 @@ function filterAlreadySupported(candidates: CandidatePoint[], draft: SupportStat
 
     if (existingTips.length === 0) return candidates;
 
+    const sdf = mesh ? getOrCreateSDFCache(mesh) : null;
+    if (sdf) sdf.refreshMatrix();
+
     const r2 = ALREADY_SUPPORTED_RADIUS_MM * ALREADY_SUPPORTED_RADIUS_MM;
     return candidates.filter(c => {
         for (const tip of existingTips) {
             const dx = c.tipPos.x - tip.x;
             const dy = c.tipPos.y - tip.y;
             const dz = c.tipPos.z - tip.z;
-            if (dx * dx + dy * dy + dz * dz <= r2) return false;
+            const d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 <= r2) {
+                if (!sdf) return false;
+                if (tip.z > c.tipPos.z + 0.25) continue;
+                if (d2 <= 0.25 * 0.25) return false;
+                if (sdf.exactSignedDistanceAt(
+                    0.5 * (c.tipPos.x + tip.x),
+                    0.5 * (c.tipPos.y + tip.y),
+                    0.5 * (c.tipPos.z + tip.z) + 0.20,
+                ) <= 0.02) {
+                    return false;
+                }
+            }
         }
         return true;
     });
@@ -1005,6 +1031,7 @@ export function cullLoadSurplusStandaloneOverhangs(
         const row = rowById.get(islandId);
         const areaMm2 = island?.areaMm2 ?? 0;
         if (!island || island.source !== 'overhang' || island.startIsland
+            || (island.prominenceMm ?? 0) >= 0.35
             || areaMm2 > LOAD_CULL_MAX_ISLAND_AREA_MM2) {
             kept.push(entry);
             continue;
@@ -1689,7 +1716,12 @@ function startContactCandidates(
         if (seen.has(key)) continue;
         seen.add(key);
         const resolved = mesh
-            ? resolveSurfaceNormal({ x: point.x, y: point.y, z: island.baseZ }, mesh, synthesisOptions)
+            ? resolveSurfaceNormal(
+                { x: point.x, y: point.y, z: island.baseZ },
+                mesh,
+                synthesisOptions,
+                island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+            )
             : null;
         if (resolved && mesh && (!resolved.hit || Math.abs(resolved.point.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm)) {
             continue;
@@ -1828,7 +1860,12 @@ function placeOneCandidate(
     const resolved = (preResolvedCandidates?.has(candidate)
         || (candidate.gridPoint && candidate.tipNormal && candidate.tipNormal.z < 0))
         ? { point: candidate.tipPos, normal: candidate.tipNormal }
-        : resolveSurfaceNormal(candidate.tipPos, mesh, synthesisOptions);
+        : resolveSurfaceNormal(
+            candidate.tipPos,
+            mesh,
+            synthesisOptions,
+            candidate.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+        );
     const tipPos = resolved.point;
     const tipNormal = resolved.normal;
 
@@ -6402,7 +6439,7 @@ export function computeAutoSupportPlan(
     reportPhase('Filtering supports', 0, 1);
     timingStart('support-filter');
     const beforeSupportFilter = candidates.length;
-    candidates = filterAlreadySupported(candidates, draft, modelId);
+    candidates = filterAlreadySupported(candidates, draft, modelId, resolvedMesh);
     const filteredCandidates = candidates.length;
     console.log(LOG_PREFIX,
         `Step 2b: ${candidates.length} candidates after support filter ` +
@@ -6416,7 +6453,12 @@ export function computeAutoSupportPlan(
     if (resolvedMesh) {
         for (const c of candidates) {
             if (!(c.gridPoint && c.tipNormal && c.tipNormal.z < 0)) {
-                const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
+                const resolved = resolveSurfaceNormal(
+                    c.tipPos,
+                    resolvedMesh,
+                    synthesisOpts,
+                    c.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                );
                 c.tipNormal = resolved.normal;
                 if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
                 if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
@@ -6468,7 +6510,12 @@ export function computeAutoSupportPlan(
         if (resolvedMesh) {
             for (const c of candidates) {
                 if (!preResolvedCandidates.has(c)) {
-                    const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
+                    const resolved = resolveSurfaceNormal(
+                        c.tipPos,
+                        resolvedMesh,
+                        synthesisOpts,
+                        c.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                    );
                     c.tipNormal = resolved.normal;
                     if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
                     if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
@@ -7511,7 +7558,7 @@ export function computeAutoSupportPlan(
                     // reads as a bug no matter what the percentage says. Cover
                     // the remaining footprint completely.
                     coverageTarget = 1.0;
-                    const contacts = countIslandContacts(island, eligible, radius);
+                    const contacts = countIslandContacts(island, eligible, radius, resolvedMesh);
                     const coverage = island.contactVoxels && island.contactVoxels.count > 0
                         ? computeRegionCoverage(island, eligible, radius, resolvedMesh)
                         : contacts > 0 ? 1 : 0;
@@ -7550,7 +7597,12 @@ export function computeAutoSupportPlan(
                         id: `${isStart ? 'start' : 'island'}-${island.id}-point`,
                         tipPos: { x: island.contact.x, y: island.contact.y, z: island.contact.z },
                         tipNormal: island.surfaceNormal
-                            ?? resolveSurfaceNormal(island.contact, resolvedMesh ?? undefined, synthesisOpts).normal,
+                            ?? resolveSurfaceNormal(
+                                island.contact,
+                                resolvedMesh ?? undefined,
+                                synthesisOpts,
+                                island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                            ).normal,
                         modelId,
                         source: island.source,
                         islandAreaMm2: autoSettings.areaPerSupportMm2,
@@ -7577,7 +7629,12 @@ export function computeAutoSupportPlan(
                 // candidate before placement, the same way a click does.
                 if (!island.surfaceNormal && resolvedMesh) {
                     for (const candidate of candidates) {
-                        const res = resolveSurfaceNormal(candidate.tipPos, resolvedMesh, synthesisOpts);
+                        const res = resolveSurfaceNormal(
+                            candidate.tipPos,
+                            resolvedMesh,
+                            synthesisOpts,
+                            island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                        );
                         candidate.tipNormal = res.normal;
                         if (res.rawNormal) candidate.surfaceNormal = res.rawNormal;
                         if (res.synthesisRegime) candidate.synthesisRegime = res.synthesisRegime;

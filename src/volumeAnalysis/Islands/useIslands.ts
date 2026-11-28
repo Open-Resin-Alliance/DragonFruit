@@ -473,6 +473,7 @@ type CombinedNativeScanResult = {
     position: { x: number; y: number; z: number };
     vertexIndex?: number;
     seedTriangleId?: number;
+    prominenceMm?: number;
   }>;
   overhangIslands: OverhangRegion[];
   stability?: PoseStabilityWire | null;
@@ -743,6 +744,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         baseZ: m.position.z,
         vertexIndex: m.vertexIndex,
         seedTriangleId: m.seedTriangleId,
+        ...(m.prominenceMm !== undefined ? { prominenceMm: m.prominenceMm } : {}),
       }));
       const overhangMapped = remapOverhangTriangleIds(
         combined.overhangIslands ?? [],

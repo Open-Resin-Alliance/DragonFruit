@@ -7,6 +7,8 @@ import { footprintX, footprintY } from '../../volumeAnalysis/Islands/voxelFootpr
 import { smallIslandTipDiameterMm } from './parameterSizing';
 import { TIP_COVERAGE_RADIUS_MM } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import type { Vec3 } from '../types';
 
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
 const _dedupRaycaster = new THREE.Raycaster();
@@ -107,6 +109,7 @@ export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
         // `computeAutoSupportPlan` runs the free-width cap after normal resolution.
         tipDiameterMm: area < SMALL_ISLAND_TIP_AREA_MM2 ? smallIslandTipDiameterMm() : undefined,
         interior: island.interior,
+        ...(island.prominenceMm !== undefined ? { prominenceMm: island.prominenceMm } : {}),
     };
 }
 /**
@@ -287,6 +290,19 @@ export function deduplicateCandidates(
     const suppressedGrid = new Set<CandidatePoint>();
     const grid = new Map<number, CandidatePoint[]>();
     const floorBelowCache = mesh ? new Map<CandidatePoint, number | null>() : null;
+    const sdf = mesh ? getOrCreateSDFCache(mesh) : null;
+    if (sdf) sdf.refreshMatrix();
+
+    // True when the 3D linear chord midpoint (stepped +0.20 mm in +Z) lies in or
+    // on solid material; air gaps between spikes/bases return false.
+    const hasSolidChord = (a: Vec3, b: Vec3): boolean => {
+        if (!sdf) return true;
+        return sdf.exactSignedDistanceAt(
+            0.5 * (a.x + b.x),
+            0.5 * (a.y + b.y),
+            0.5 * (a.z + b.z) + 0.20,
+        ) <= 0.02;
+    };
 
     const getFloorBelowZ = (high: CandidatePoint): number | null => {
         if (!mesh || !floorBelowCache) return null;
@@ -325,17 +341,23 @@ export function deduplicateCandidates(
                         const ddx = c.tipPos.x - r.tipPos.x;
                         const ddy = c.tipPos.y - r.tipPos.y;
                         const dz = Math.abs(c.tipPos.z - r.tipPos.z);
+                        const xySq = ddx * ddx + ddy * ddy;
                         const rDiscreteCOverhang = r.source !== 'overhang' && !r.gridPoint && c.source === 'overhang';
                         const cDiscreteROverhang = c.source !== 'overhang' && !c.gridPoint && r.source === 'overhang';
                         if (rDiscreteCOverhang || cDiscreteROverhang) {
                             const ddz = c.tipPos.z - r.tipPos.z;
-                            if (ddx * ddx + ddy * ddy + ddz * ddz <= pairRadiusSq) {
+                            if (xySq + ddz * ddz <= pairRadiusSq) {
                                 if (rDiscreteCOverhang) {
-                                    duplicate = true;
-                                    break;
+                                    if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidChord(c.tipPos, r.tipPos))) {
+                                        duplicate = true;
+                                        break;
+                                    }
+                                    continue;
                                 }
-                                // Defer bucket eviction until we know `c` itself survives all neighbor checks.
-                                pendingEvictions.push({ item: r, bucket });
+                                if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidChord(c.tipPos, r.tipPos))) {
+                                    // Defer bucket eviction until we know `c` itself survives all neighbor checks.
+                                    pendingEvictions.push({ item: r, bucket });
+                                }
                             }
                             continue;
                         }
@@ -352,30 +374,41 @@ export function deduplicateCandidates(
                         };
                         const bothShallowOverhang = absNz(c) > 0.90 && absNz(r) > 0.90;
                         if (c.source !== 'overhang' || r.source !== 'overhang' || (c.nearBase && r.nearBase) || bothShallowOverhang) {
+                            if (r.tipPos.z > c.tipPos.z + 0.25) continue;
                             const ddz = c.tipPos.z - r.tipPos.z;
-                            if (ddx * ddx + ddy * ddy + ddz * ddz <= baseRadiusSq) {
+                            if (xySq + ddz * ddz <= baseRadiusSq) {
+                                if (mesh && (xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidChord(c.tipPos, r.tipPos)) {
+                                    continue;
+                                }
                                 duplicate = true;
                                 break;
                             }
                             continue;
                         }
+                        // Directional Z asymmetry: higher z_base never suppresses lower z_spike.
+                        if (r.tipPos.z > c.tipPos.z + 0.25) continue;
                         // Restack: vertically separated shelves never suppress
                         // each other, however close in XY.
                         if (dz > SUPPORT_RESTSTACK_DELTA_MM) continue;
                         const gate = baseRadius
                             + Math.max(0, influenceRadiusMm(dz) - TIP_COVERAGE_RADIUS_MM);
-                        if (ddx * ddx + ddy * ddy <= gate * gate) {
-                            if (mesh && dz > 0.5) {
-                                const low = c.tipPos.z <= r.tipPos.z ? c : r;
-                                const high = c.tipPos.z <= r.tipPos.z ? r : c;
-                                const lowRawZ = Math.abs((low.surfaceNormal ?? low.tipNormal).z);
-                                const highRawZ = Math.abs((high.surfaceNormal ?? high.tipNormal).z);
-                                if (lowRawZ > 0.99 && highRawZ > 0.99 && dz > 1.0) {
+                        if (xySq <= gate * gate) {
+                            if (mesh) {
+                                if ((xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidChord(c.tipPos, r.tipPos)) {
                                     continue;
                                 }
-                                const floorZ = getFloorBelowZ(high);
-                                if (floorZ !== null && floorZ >= low.tipPos.z - 0.05) {
-                                    continue;
+                                if (dz > 0.5) {
+                                    const low = c.tipPos.z <= r.tipPos.z ? c : r;
+                                    const high = c.tipPos.z <= r.tipPos.z ? r : c;
+                                    const lowRawZ = Math.abs((low.surfaceNormal ?? low.tipNormal).z);
+                                    const highRawZ = Math.abs((high.surfaceNormal ?? high.tipNormal).z);
+                                    if (lowRawZ > 0.99 && highRawZ > 0.99 && dz > 1.0) {
+                                        continue;
+                                    }
+                                    const floorZ = getFloorBelowZ(high);
+                                    if (floorZ !== null && floorZ >= low.tipPos.z - 0.05) {
+                                        continue;
+                                    }
                                 }
                             }
                             duplicate = true;

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 import {
     generateCandidates,
@@ -9,6 +10,7 @@ import {
     candidatesFromIsland,
 } from '../autoSupport/candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
+import { initializeBVH } from '../../utils/bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from '../autoSupport/types';
 import { influenceRadiusMm } from '../autoSupport/constants';
@@ -423,4 +425,72 @@ test('4R-2: deduplicateCandidates preserves edge-bisector tilted flat rim pairs 
     mesh.updateMatrixWorld(true);
     const out = deduplicateCandidates([slopedByBisectorA, slopedByBisectorB], settings, mesh);
     assert.equal(out.length, 2, 'edge-bisector tilted flat contacts use 3D ball and separated shelves');
+});
+
+test('4D-1: candidateFromIsland threads prominenceMm, directional Z blocks higher->lower suppression, and SDF chord gates sibling air gaps vs solid scales', () => {
+    initializeBVH();
+
+    // 1. prominenceMm flows onto CandidatePoint
+    const spikeIsland = makeIsland({
+        id: 'min-spike',
+        source: 'minima',
+        baseZ: 10.0,
+        contact: new THREE.Vector3(0, 0, 10.0),
+        prominenceMm: 0.85,
+    });
+    assert.equal(candidateFromIsland(spikeIsland).prominenceMm, 0.85);
+
+    // 2. Directional Z asymmetry: high z_base never suppresses lower z_spike
+    const highBase: CandidatePoint = {
+        id: 'high-base',
+        tipPos: { x: 0.4, y: 0, z: 10.8 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'overhang',
+        islandAreaMm2: 10,
+        zHeight: 10.8,
+        priority: 0.9,
+        gridPoint: true,
+    };
+    const lowSpike: CandidatePoint = {
+        id: 'low-spike',
+        tipPos: { x: 0, y: 0, z: 10.0 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'minima',
+        islandAreaMm2: 0.05,
+        zHeight: 10.0,
+        priority: 0.2,
+    };
+    const dirSettings = { ...createDefaultAutoSupportSettings(), tipInfluenceRadiusMm: 1.5 };
+    const dirOut = deduplicateCandidates([highBase, lowSpike], dirSettings);
+    assert.deepEqual(dirOut.map((c) => c.id), ['high-base', 'low-spike']);
+
+    // 3. Two coplanar sibling spikes under z=10.8 slab separated by air at (0.5, 0, 10.20)
+    const ceiling = new THREE.BoxGeometry(8, 4, 3).translate(0, 0, 12.3); // z in [10.8, 13.8]
+    const pillarL = new THREE.BoxGeometry(0.4, 0.4, 0.85).translate(0, 0, 10.425); // bottom z=10.0
+    const pillarR = new THREE.BoxGeometry(0.4, 0.4, 0.85).translate(1.0, 0, 10.425); // bottom z=10.0
+    const twoTierGeom = mergeGeometries([ceiling, pillarL, pillarR])!;
+    const twoTierMesh = new THREE.Mesh(twoTierGeom);
+    twoTierMesh.updateMatrixWorld(true);
+
+    const sibA: CandidatePoint = {
+        id: 'sib-a',
+        tipPos: { x: 0, y: 0, z: 10.0 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'minima',
+        islandAreaMm2: 0.05,
+        zHeight: 10.0,
+        priority: 0.5,
+    };
+    const sibB: CandidatePoint = { ...sibA, id: 'sib-b', tipPos: { x: 1.0, y: 0, z: 10.0 }, priority: 0.4 };
+    const airOut = deduplicateCandidates([sibA, sibB], dirSettings, twoTierMesh);
+    assert.equal(airOut.length, 2, 'air-gapped sibling spikes survive dedup even within tipInfluenceRadiusMm');
+
+    // 4. Same XY/Z spacing on a solid block extending down to z=10.0 -> solid chord deduplicates to 1
+    const solidSlab = new THREE.Mesh(new THREE.BoxGeometry(8, 4, 3.8).translate(0, 0, 11.9)); // z in [10.0, 13.8]
+    solidSlab.updateMatrixWorld(true);
+    const solidOut = deduplicateCandidates([sibA, sibB], dirSettings, solidSlab);
+    assert.equal(solidOut.length, 1, 'coplanar continuous solid-backed points deduplicate normally');
 });

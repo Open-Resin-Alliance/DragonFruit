@@ -157,6 +157,8 @@ export interface DetectedIsland {
   vertexIndex?: number;
   /** Seed triangle id. */
   seedTriangleId?: number;
+  /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+  prominenceMm?: number;
 
   // --- filtering flags (set by `filtering.ts`, default-ON filter) ---
   /** Contact is within `SUPPORTED_RADIUS_MM` of an existing support tip. */

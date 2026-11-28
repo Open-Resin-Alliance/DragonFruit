@@ -127,3 +127,12 @@ test('a hosted standalone trunk is not culled', () => {
     assert.deepEqual(result.removed, []);
     assert.equal(Object.keys(result.draft.trunks).length, 1);
 });
+
+test('4D-1: prominent overhang spike (prominenceMm >= 0.35) is exempt from load-surplus cull', () => {
+    const spike = { ...island('o217', 0.45), prominenceMm: 0.45 };
+    const result = cullLoadSurplusStandaloneOverhangs(
+        draftWithStandalone(), LEDGER, [spike], 'm', 5.5,
+    );
+    assert.deepEqual(result.removed, []);
+    assert.equal(Object.keys(result.draft.trunks).length, 1);
+});

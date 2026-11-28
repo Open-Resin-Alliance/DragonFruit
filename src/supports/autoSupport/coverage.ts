@@ -7,6 +7,8 @@ import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../supportTypeRegistry
 import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
@@ -195,6 +197,20 @@ function visitVoxelCoverage(
         mesh.material = DOUBLE_SIDED_SURFACE_MATERIAL;
     }
 
+    let sdf: SDFCache | null = null;
+    const hasSolidChord = (ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean => {
+        if (!mesh) return true;
+        if (!sdf) {
+            sdf = getOrCreateSDFCache(mesh);
+            sdf.refreshMatrix();
+        }
+        return sdf.exactSignedDistanceAt(
+            0.5 * (ax + bx),
+            0.5 * (ay + by),
+            0.5 * (az + bz) + 0.20,
+        ) <= 0.02;
+    };
+
     try {
         let vx = 0;
         let vy = 0;
@@ -208,6 +224,22 @@ function visitVoxelCoverage(
             const dy = vy - tip.y;
             const rSq = coverRadiusSq(vz ?? tip.z, tip.z, radiusMm, shallowRegion);
             if (rSq < 0 || dx * dx + dy * dy > rSq) return false;
+
+            const vZ = vz ?? tip.z;
+            if (mesh) {
+                const xySq = dx * dx + dy * dy;
+                // A z_base support > 0.25 mm above a lower spike must not claim
+                // coverage across empty air, nor may sibling tips cover across air saddles.
+                if (tip.z - vZ > 0.25) {
+                    if (!hasSolidChord(vx, vy, vZ, tip.x, tip.y, tip.z)) {
+                        return false;
+                    }
+                } else if ((region.source !== 'overhang' || (region.areaMm2 ?? 0) <= 2.0) && xySq > 0.25 * 0.25) {
+                    if (!hasSolidChord(vx, vy, vZ, tip.x, tip.y, tip.z)) {
+                        return false;
+                    }
+                }
+            }
 
             if (vz !== null && vz - tip.z > 0.5) {
                 if (flatRegion && vz - tip.z > 1.0) {

@@ -525,3 +525,38 @@ test('4R-3: 3D tangent SDF collapses 0.40 mm diagonal fin, keeps 1.2x2.6 mm sole
         setSettings(prev);
     }
 });
+
+test('4D-1: point-only minima countIslandContacts tightens to 1.2 mm and blocks air-saddle tips when mesh provided', () => {
+    initializeBVH();
+    const ceiling = new THREE.BoxGeometry(6, 4, 2).translate(0, 0, 11.8); // z in [10.8, 12.8]
+    const spikeA = new THREE.BoxGeometry(0.3, 0.3, 0.85).translate(0, 0, 10.425);
+    const spikeB = new THREE.BoxGeometry(0.3, 0.3, 0.85).translate(0.8, 0, 10.425);
+    const geom = mergeGeometries([ceiling, spikeA, spikeB])!;
+    accelerateGeometry(geom);
+    const mesh = new THREE.Mesh(geom);
+    mesh.updateMatrixWorld(true);
+
+    const pointSpike: DetectedIsland = {
+        id: 'min-point',
+        source: 'minima',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 0.05,
+        prominenceMm: 0.8,
+    };
+    assert.equal(
+        countIslandContacts(pointSpike, [{ x: 2.0, y: 0, z: 10 }], 3.0),
+        0,
+        'point-only minima must reject tips beyond 1.2 mm (no 4.5 mm air closure)',
+    );
+    assert.equal(
+        countIslandContacts(pointSpike, [{ x: 0.8, y: 0, z: 10 }], 3.0, mesh),
+        0,
+        'point-only minima must reject sibling spike across air saddle at 0.8 mm',
+    );
+    assert.equal(
+        countIslandContacts(pointSpike, [{ x: 0.1, y: 0, z: 10 }], 3.0, mesh),
+        1,
+        'direct tip on point-only minima counts',
+    );
+});

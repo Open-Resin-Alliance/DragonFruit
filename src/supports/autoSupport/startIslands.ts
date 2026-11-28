@@ -106,11 +106,14 @@ export function countIslandContacts(
     island: DetectedIsland,
     tips: ReadonlyArray<{ x: number; y: number; z: number }>,
     radiusMm: number,
+    mesh?: THREE.Mesh,
 ): number {
     const voxels = island.contactVoxels;
     const bounds = voxels ? footprintBounds(voxels) : null;
     const capMm = Math.min(radiusMm, 0.75);
     const capSq = capMm * capMm;
+    const sdf = !bounds && mesh ? getOrCreateSDFCache(mesh) : null;
+    if (sdf) sdf.refreshMatrix();
     let contacts = 0;
     for (const tip of tips) {
         if (bounds && voxels && voxels.count > 0) {
@@ -128,8 +131,19 @@ export function countIslandContacts(
                 }
             }
             if (hitsVoxel) contacts += 1;
-        } else if (Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y) <= radiusMm * 1.5) {
-            contacts += 1;
+        } else {
+            const xyDist = Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y);
+            if (xyDist <= START_SUPPORT_CONSTANTS.tinyRadiusMm && tip.z <= island.contact.z + 0.25) {
+                if (sdf && xyDist > 0.25) {
+                    const solid = sdf.exactSignedDistanceAt(
+                        0.5 * (tip.x + island.contact.x),
+                        0.5 * (tip.y + island.contact.y),
+                        0.5 * (tip.z + island.contact.z) + 0.20,
+                    ) <= 0.02;
+                    if (!solid) continue;
+                }
+                contacts += 1;
+            }
         }
     }
     return contacts;
@@ -460,7 +474,7 @@ export function assessStartSupport(
         ? resolveStartContactWidthPolicy(island, options.tipDiameterMm, mesh as THREE.Mesh | undefined).minContacts
         : recipe.minContacts;
     const sameLayer = sameLayerStartTips(tips, island.baseZ);
-    const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm);
+    const contacts = countIslandContacts(island, sameLayer, recipe.coverageRadiusMm, mesh as THREE.Mesh | undefined);
     const voxels = island.contactVoxels;
     const coverage = voxels && voxels.count > 0
         ? computeRegionCoverage(island, sameLayer, recipe.coverageRadiusMm, mesh as never)
