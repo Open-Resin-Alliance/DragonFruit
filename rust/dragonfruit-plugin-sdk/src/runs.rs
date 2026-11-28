@@ -28,7 +28,7 @@ pub struct Runs<'a> {
 
 impl<'a> Runs<'a> {
     pub fn new(bytes: &'a [u8]) -> Result<Self, String> {
-        if bytes.len() % RUN_BYTES != 0 {
+        if !bytes.len().is_multiple_of(RUN_BYTES) {
             return Err(format!(
                 "run payload of {} bytes is not a whole number of {RUN_BYTES}-byte runs",
                 bytes.len()

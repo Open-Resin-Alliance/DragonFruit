@@ -191,7 +191,7 @@ impl std::error::Error for RingError {}
 /// the base address is 8-byte aligned. Checked rather than assumed: a caller
 /// that hands over a `Vec<u8>` would otherwise get silent undefined behaviour.
 fn ensure_aligned(bytes: &[u8]) -> Result<(), RingError> {
-    if (bytes.as_ptr() as usize) % 8 != 0 {
+    if !(bytes.as_ptr() as usize).is_multiple_of(8) {
         return Err(RingError::Misaligned);
     }
     Ok(())
@@ -304,6 +304,8 @@ pub fn slot_state(bytes: &[u8], layout: &RingLayout, slot: u32) -> Result<SlotSt
 }
 
 /// Fills a free slot and publishes it. The consumer owns it until it releases it.
+// Public SDK API: plugins built against it call this positionally.
+#[allow(clippy::too_many_arguments)]
 pub fn publish_slot(
     bytes: &mut [u8],
     layout: &RingLayout,
@@ -597,7 +599,7 @@ mod tests {
     fn an_unaligned_buffer_is_refused() {
         // One byte of padding puts the mapping on an odd address.
         let mut backing = vec![0u8; LAYOUT_BYTES + 1];
-        let offset = if (backing.as_ptr() as usize) % 8 == 0 {
+        let offset = if (backing.as_ptr() as usize).is_multiple_of(8) {
             1
         } else {
             0
