@@ -83,6 +83,11 @@ import {
     unregisterEntityTips,
     type PlacedTipEntry,
 } from './placedTipSpatialIndex';
+import {
+    collectContinuousAndKnottedCandidates,
+    isKnotReferencedInDraft,
+    leafConeCrossesSupports,
+} from './leafConsolidation';
 import type { ModelSizingContext } from './parameterSizing';
 import { getSettings } from '../Settings/state';
 import { decodeSupportSettingsHex, encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
@@ -3243,7 +3248,7 @@ export function leafPathCrossesSupports(
  * final contact cone chord) against all other supports in the draft.
  */
 export function branchPathCrossesSupports(
-    branch: { id?: string; parentKnotId?: string; segments: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { bodyDiameterMm?: number } } },
+    branch: { id?: string; parentKnotId?: string; segments: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { bodyDiameterMm?: number; contactDiameterMm?: number } } },
     draft: SupportState,
     hostId: string | null,
     excludedHostIds?: ReadonlySet<string>,
@@ -3261,7 +3266,15 @@ export function branchPathCrossesSupports(
         const segEnd = span?.end ?? seg.topJoint?.pos ?? branch.contactCone?.pos;
         if (!segStart || !segEnd) continue;
         const segRadius = Math.max(0.2, (seg.diameter ?? 0.9) * 0.5);
-        if (leafPathCrossesSupports(segStart, segEnd, segRadius, draft, hostId, excludedHostIds, memberExclude)) {
+        if (leafConeCrossesSupports(
+            segStart,
+            segEnd,
+            segRadius,
+            segRadius,
+            draft,
+            hostId,
+            { excludedObstacleHostIds: excludedHostIds, excludeMemberId: memberExclude, marginMm: 0 },
+        )) {
             return true;
         }
         lastEnd = segEnd;
@@ -3270,8 +3283,18 @@ export function branchPathCrossesSupports(
 
     const tipPos = branch.contactCone?.pos;
     if (tipPos && lastEnd && Math.hypot(tipPos.x - lastEnd.x, tipPos.y - lastEnd.y, tipPos.z - lastEnd.z) > 1e-3) {
-        const coneRadius = Math.max(0.18, (branch.contactCone?.profile?.bodyDiameterMm ?? lastRadius * 2) * 0.25);
-        if (leafPathCrossesSupports(lastEnd, tipPos, coneRadius, draft, hostId, excludedHostIds, memberExclude)) {
+        const coneProfile = branch.contactCone?.profile;
+        const baseRadiusMm = Math.max(0.18, (coneProfile?.bodyDiameterMm ?? lastRadius * 2) * 0.5);
+        const tipRadiusMm = Math.max(0.1, (coneProfile?.contactDiameterMm ?? 0.28) * 0.5);
+        if (leafConeCrossesSupports(
+            lastEnd,
+            tipPos,
+            baseRadiusMm,
+            tipRadiusMm,
+            draft,
+            hostId,
+            { excludedObstacleHostIds: excludedHostIds, excludeMemberId: memberExclude },
+        )) {
             return true;
         }
     }
@@ -4304,15 +4327,24 @@ export function validateAndCullOrphans(
                     return false;
                 }
             }
+            const coneProfile = member.contactCone?.profile;
             const crosses = getSupportTypeDescriptor(kind).hasSegments
                 ? branchPathCrossesSupports(
-                    member as unknown as { id: string; parentKnotId?: string; segments: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { bodyDiameterMm?: number } } },
+                    member as unknown as { id: string; parentKnotId?: string; segments: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { bodyDiameterMm?: number; contactDiameterMm?: number } } },
                     nextDraft,
                     host.hostId,
                     undefined,
                     id,
                 )
-                : leafPathCrossesSupports(knot.pos, tipPos, 0.25, nextDraft, host.hostId, undefined, id);
+                : leafConeCrossesSupports(
+                    knot.pos,
+                    tipPos,
+                    Math.max(0.18, (coneProfile?.bodyDiameterMm ?? 0.8) * 0.5),
+                    Math.max(0.1, (coneProfile?.contactDiameterMm ?? 0.28) * 0.5),
+                    nextDraft,
+                    host.hostId,
+                    { excludeMemberId: id },
+                );
             if (crosses) {
                 orphans.push({ id, kind, reason: 'cross', hostId: host.hostId, knotId: knot.id, detail: 'leaf/branch crosses another shaft after thickening' });
                 return true;
@@ -4516,6 +4548,7 @@ export function fanLeafToHost(
     tipOptions?: {
         tipIndex?: PlacedTipSpatialIndex;
         excludeEntityIds?: ReadonlySet<string>;
+        excludeCandidateHostIds?: ReadonlySet<string>;
         allowColocatedBrace?: boolean;
         deferTipIndexUpdate?: boolean;
         allowSupersede?: boolean;
@@ -4563,6 +4596,9 @@ export function fanLeafToHost(
 
     // Skip expensive BVH raycasts when no eligible same-model sample even comes
     // close in plan (within max reach + resolveSurfaceNormal's 2.25mm disc search).
+    const excludeCandidateHosts = tipOptions?.excludeCandidateHostIds;
+    const isExcludedFromCandidacy = (hId: string): boolean =>
+        Boolean(excludeHostIds?.has(hId) || excludeCandidateHosts?.has(hId));
     let hasNearbyModelSample = false;
     if (!mesh) {
         hasNearbyModelSample = true;
@@ -4574,7 +4610,7 @@ export function fanLeafToHost(
         for (const sp of shaftPoints) {
             if (sp.hostId !== scanHostId) {
                 scanHostId = sp.hostId;
-                scanHostModelId = excludeHostIds?.has(sp.hostId)
+                scanHostModelId = isExcludedFromCandidacy(sp.hostId)
                     ? undefined
                     : hostEntityOf(draft, sp.hostTypeId, sp.hostId)?.modelId;
             }
@@ -4589,101 +4625,95 @@ export function fanLeafToHost(
     }
     const effectiveTarget = hasNearbyModelSample ? getResolvedSurfaceNormal().point : target;
 
-    // Single pass over the shaft pool: the ELIGIBLE sample (grid hosts accept
-    // only up close) that is geometrically VALID (not same-Z, within the max
-    // angle from vertical) wins. Placement fanning takes the STEEPEST — the
-    // nearest sample alone sits at the shallowest valid angle (the "knot at
-    // the junction" look), while the steepest sample in reach reads as a real
-    // branch. Chunk consolidation takes the NEAREST instead: its links are
-    // local ties between neighbouring pillars, and "steepest in reach" makes
-    // it skip the adjacent pillar for a taller one up to 8mm away, which is
-    // the long diagonal that reads as a stray branch.
-    const candidates: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number }> = [];
-    // A second, wider tier, offered only when the first finds nothing: the
-    // same plan reach with a span the angle gate implies (reach / sin(maxAngle)
-    // — at the full reach that pins the link to exactly the legal angle, and it
-    // shrinks with the host's reach, so a grid host's rescue stays short).
-    // Without it a tip beside a TALL thin neighbour had no host at all: the
-    // samples close in 3D are the ones near the host's top, which are the
-    // shallow ones the angle gate refuses, while the steep sample that would
-    // have been legal sits further down — outside a 3D radius that counted the
-    // drop as if it were lateral. That tip stood alone as a 1:1 pillar, or
-    // crossed to the model as a stick with two contact scars instead of one.
-    // Tier 1 keeps every placement that already worked, and the look that goes
-    // with it; the wide tier only ever rescues a tip that had nothing.
-    const rescue: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number }> = [];
+    const candidates: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string }> = [];
+    const rescue: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string }> = [];
     let refusal: FanLeafRefusal = 'noHost';
     let nearestHostMm = Infinity;
     let nearestSteepMm = Infinity;
     let steepAngleDeg = Infinity;
-    // The model lookup is a dictionary read per SAMPLE, and a pool holds tens
-    // of thousands of samples from a few hundred hosts. Samples come in host
-    // order, so resolve the model once per host instead of once per sample.
-    let currentHostId: string | null = null;
-    let currentHostModelId: string | undefined;
-    let currentHostIsGrid = false;
 
-    for (const sp of shaftPoints) {
-        // Host-level answers are cached per host: the pool holds tens of
-        // thousands of samples from a few hundred hosts, in host order.
-        if (sp.hostId !== currentHostId) {
-            currentHostId = sp.hostId;
-            currentHostIsGrid = gridHostIds.has(sp.hostId);
-            // A host must belong to the model being supported. The shaft pool
-            // is collected from the whole snapshot, which holds every model's
-            // forest — an unfiltered pool attaches this model's leaf to a
-            // neighbouring model's shaft (and its knot to that model's
-            // segment).
-            currentHostModelId = excludeHostIds?.has(sp.hostId)
-                ? undefined
-                : hostEntityOf(draft, sp.hostTypeId, sp.hostId)?.modelId;
-        }
-        if (currentHostModelId !== modelId) continue;
-        const isGrid = currentHostIsGrid;
-        const limit = isGrid ? gridHostFanRadiusMm : fanRadiusMm;
-        const ddx = sp.pos.x - effectiveTarget.x;
-        const ddy = sp.pos.y - effectiveTarget.y;
-        const ddz = sp.pos.z - effectiveTarget.z;
-        const dist2 = ddx * ddx + ddy * ddy + ddz * ddz;
-        const lateral2 = ddx * ddx + ddy * ddy;
-        const lateralMm = Math.sqrt(lateral2);
-        if (lateralMm < nearestHostMm) nearestHostMm = lateralMm;
-        if (lateral2 > limit * limit) continue;
-        const inReach = dist2 <= limit * limit && dist2 <= maxUnbracedSpanSq;
-        const derivedRescueSpanMm = rescueSpanOverrideMm
-            ?? (maxAngleDeg > 0 ? limit / Math.sin((maxAngleDeg * Math.PI) / 180) : maxUnbracedSpanMm);
-        const rescueSpanMm = explicitUnlimitedRescue
-            ? Number.POSITIVE_INFINITY
-            : Math.min(maxUnbracedSpanMm, derivedRescueSpanMm);
-        const inRescue = dist2 <= rescueSpanMm * rescueSpanMm;
-        if (!inReach && !inRescue) continue;
+    const useContinuousNearest = hostOrder === 'nearest' && shaftPoints.some((s) => s.segmentId !== undefined);
+    if (useContinuousNearest) {
+        const combinedExcludedCandidates = excludeHostIds && excludeCandidateHosts
+            ? new Set<string>([...excludeHostIds, ...excludeCandidateHosts])
+            : (excludeHostIds ?? excludeCandidateHosts);
+        const continuous = collectContinuousAndKnottedCandidates({
+            shaftPoints,
+            draft,
+            modelId,
+            target: effectiveTarget,
+            gridHostIds,
+            fanRadiusMm,
+            gridHostFanRadiusMm,
+            maxAngleDeg,
+            shaftDiaMm: fanBandShaftDiaMm,
+            tipLenMm: fanBandTipLenMm,
+            maxUnbracedSpanMm,
+            rescueSpanOverrideMm,
+            explicitUnlimitedRescue,
+            excludedCandidateHostIds: combinedExcludedCandidates,
+            excludeMemberId,
+        });
+        candidates.push(...continuous.candidates);
+        rescue.push(...continuous.rescue);
+        refusal = continuous.refusal;
+        nearestHostMm = continuous.nearestHostMm;
+        nearestSteepMm = continuous.nearestSteepMm;
+        steepAngleDeg = continuous.steepAngleDeg;
+    } else {
+        let currentHostId: string | null = null;
+        let currentHostModelId: string | undefined;
+        let currentHostIsGrid = false;
 
-        // The leaf must RISE: the host sample must sit below the target tip.
-        // absVDist here was the bug — it let leaves attach from a sample ABOVE
-        // the tip, hanging downward (upside-down leaves that read as shallow).
-        const vDist = effectiveTarget.z - sp.pos.z;
-        if (vDist < 0.4) {
-            // A real vertical drop is required. The ANGLE limit is the real
-            // shallowness guard (75° needs drop ≥ 0.27 × lateral); this floor
-            // only rejects same-height neighbours whose drop rounds to zero.
-            if (refusal === 'noHost') refusal = 'sameZ';
-            continue;
+        for (const sp of shaftPoints) {
+            if (sp.hostId !== currentHostId) {
+                currentHostId = sp.hostId;
+                currentHostIsGrid = gridHostIds.has(sp.hostId);
+                currentHostModelId = isExcludedFromCandidacy(sp.hostId)
+                    ? undefined
+                    : hostEntityOf(draft, sp.hostTypeId, sp.hostId)?.modelId;
+            }
+            if (currentHostModelId !== modelId) continue;
+            const isGrid = currentHostIsGrid;
+            const limit = isGrid ? gridHostFanRadiusMm : fanRadiusMm;
+            const ddx = sp.pos.x - effectiveTarget.x;
+            const ddy = sp.pos.y - effectiveTarget.y;
+            const ddz = sp.pos.z - effectiveTarget.z;
+            const dist2 = ddx * ddx + ddy * ddy + ddz * ddz;
+            const lateral2 = ddx * ddx + ddy * ddy;
+            const lateralMm = Math.sqrt(lateral2);
+            if (lateralMm < nearestHostMm) nearestHostMm = lateralMm;
+            if (lateral2 > limit * limit) continue;
+            const inReach = dist2 <= limit * limit && dist2 <= maxUnbracedSpanSq;
+            const derivedRescueSpanMm = rescueSpanOverrideMm
+                ?? (maxAngleDeg > 0 ? limit / Math.sin((maxAngleDeg * Math.PI) / 180) : maxUnbracedSpanMm);
+            const rescueSpanMm = explicitUnlimitedRescue
+                ? Number.POSITIVE_INFINITY
+                : Math.min(maxUnbracedSpanMm, derivedRescueSpanMm);
+            const inRescue = dist2 <= rescueSpanMm * rescueSpanMm;
+            if (!inReach && !inRescue) continue;
+
+            const vDist = effectiveTarget.z - sp.pos.z;
+            if (vDist < 0.4) {
+                if (refusal === 'noHost') refusal = 'sameZ';
+                continue;
+            }
+            const spanMm = Math.sqrt(dist2);
+            const angleDeg = (Math.atan2(lateralMm, vDist) * 180) / Math.PI;
+            const estShaftLenMm = Math.max(0.5, spanMm - fanBandTipLenMm);
+            const effectiveMaxAngleDeg = explicitUnlimitedRescue
+                ? maxAngleDeg
+                : maxStableAngleForSpanDeg(estShaftLenMm, maxAngleDeg, fanBandShaftDiaMm);
+            if (angleDeg > effectiveMaxAngleDeg) {
+                if (refusal === 'noHost') refusal = 'angle';
+                continue;
+            }
+            if (lateralMm < nearestSteepMm) {
+                nearestSteepMm = lateralMm;
+                steepAngleDeg = angleDeg;
+            }
+            (inReach ? candidates : rescue).push({ sp, dist2, angleDeg });
         }
-        const spanMm = Math.sqrt(dist2);
-        const angleDeg = (Math.atan2(lateralMm, vDist) * 180) / Math.PI;
-        const estShaftLenMm = Math.max(0.5, spanMm - fanBandTipLenMm);
-        const effectiveMaxAngleDeg = explicitUnlimitedRescue
-            ? maxAngleDeg
-            : maxStableAngleForSpanDeg(estShaftLenMm, maxAngleDeg, fanBandShaftDiaMm);
-        if (angleDeg > effectiveMaxAngleDeg) {
-            if (refusal === 'noHost') refusal = 'angle';
-            continue;
-        }
-        if (lateralMm < nearestSteepMm) {
-            nearestSteepMm = lateralMm;
-            steepAngleDeg = angleDeg;
-        }
-        (inReach ? candidates : rescue).push({ sp, dist2, angleDeg });
     }
     // Tier 1 keeps every placement that already worked, and the look that goes
     // with it. The rescue tier answers a different question — it removes a lone
@@ -4787,12 +4817,14 @@ export function fanLeafToHost(
                 }
             }
         }
-        for (const { sp, dist2, angleDeg } of pool) {
+        for (const { sp, dist2, angleDeg, reuseKnotId } of pool) {
             const spanMm = Math.sqrt(dist2);
             if (!allowBranch && spanMm > leafSpanCeilingMm) continue;
             const isBranchHost = sp.hostTypeId === 'branch';
             if (isBranchHost && spanMm > MAX_LEAF_FALLBACK_SPAN_MM) continue;
-            const parentKnot = {
+            const existingReusedKnot = reuseKnotId ? draft.knots[reuseKnotId] : undefined;
+            const isReusedKnot = Boolean(existingReusedKnot);
+            const parentKnot = existingReusedKnot ?? {
                 id: freeKnotId(draft, knotIdPrefix),
                 parentShaftId: sp.segmentId ?? sp.hostId,
                 t: sp.t,
@@ -4917,7 +4949,9 @@ export function fanLeafToHost(
                     if (supersededLeafId) {
                         next = removeLeafAndUnusedKnot(next, supersededLeafId);
                     }
-                    next = draftAddPrimitive(next, 'knots', parentKnot);
+                    if (!isReusedKnot || !next.knots[parentKnot.id]) {
+                        next = draftAddPrimitive(next, 'knots', parentKnot);
+                    }
                     built.branch.origin = origin ?? 'island';
                     const memberTypeId = builtMemberTypeId(built.branch);
                     next = draftAddEntity(next, memberTypeId, built.branch);
@@ -4966,14 +5000,15 @@ export function fanLeafToHost(
                 continue;
             }
 
-            if (leafPathCrossesSupports(
+            const leafProfile = leaf.contactCone?.profile;
+            if (leafConeCrossesSupports(
                 parentKnot.pos,
                 leaf.contactCone?.pos ?? effectiveTarget,
-                0.25,
+                Math.max(0.18, (leafProfile?.bodyDiameterMm ?? sp.diameter) * 0.5),
+                Math.max(0.1, (leafProfile?.contactDiameterMm ?? fanBand.tipContactDiameterMm) * 0.5),
                 draft,
                 sp.hostId,
-                excludeHostIds,
-                crossExcludeMemberId,
+                { excludedObstacleHostIds: excludeHostIds, excludeMemberId: crossExcludeMemberId },
             )) {
                 lastBlockedReason = 'cross';
                 continue;
@@ -4987,7 +5022,9 @@ export function fanLeafToHost(
             if (supersededLeafId) {
                 next = removeLeafAndUnusedKnot(next, supersededLeafId);
             }
-            next = draftAddPrimitive(next, 'knots', parentKnot);
+            if (!isReusedKnot || !next.knots[parentKnot.id]) {
+                next = draftAddPrimitive(next, 'knots', parentKnot);
+            }
             if (origin) leaf.origin = origin;
             const memberTypeId = builtMemberTypeId(leaf);
             next = draftAddEntity(next, memberTypeId, leaf);
@@ -5016,6 +5053,14 @@ export function fanLeafToHost(
     // over spawning a redundant standalone trunk. Never exceeds 5.5 mm.
     const fallback = tryAttachPool(MAX_LEAF_FALLBACK_SPAN_MM, false);
     if (fallback.ok) return fallback;
+    if (
+        !primary.ok
+        && primary.reason === 'angle'
+        && !fallback.ok
+        && (fallback.reason === 'cross' || fallback.reason === 'blocked' || fallback.reason === 'capacity')
+    ) {
+        return fallback;
+    }
     return primary;
 }
 
@@ -5155,10 +5200,12 @@ export function mergeNearbyTrunkRoots(
 
     for (let i = 0; i < current.length; i++) {
         const a = current[i];
+        if (a.origin === NEAR_PLATE_ORIGIN) continue;
         const ta = tipOf(a);
         const spansA = spansByTrunkId.get(a.id) ?? [];
         for (let j = i + 1; j < current.length; j++) {
             const b = current[j];
+            if (b.origin === NEAR_PLATE_ORIGIN) continue;
             const tb = tipOf(b);
             if (!ta || !tb) continue;
             const ra = rootPos(a);
@@ -5240,27 +5287,47 @@ export function mergeNearbyTrunkRoots(
 
         const victimSegmentIds = new Set(victim.segments.map((segment) => segment.id));
         victimSegmentIds.add(victim.id);
-        const victimKnots = Object.values(draft.knots).filter((knot) => victimSegmentIds.has(knot.parentShaftId));
-        const victimKnotIds = new Set(victimKnots.map((knot) => knot.id));
-
-        type Contact = { tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number };
-        const contacts: Contact[] = [];
+        const victimKnotIds = new Set<string>();
+        const ownedMemberSet = new Set<string>();
         const ownedMembers: Array<{ id: string; typeId: SupportTypeId }> = [];
-        for (const memberType of SHAFT_HOSTED_MEMBER_TYPES) {
-            const collection = draft[memberType.collectionKey] as unknown as
-                | Record<string, { id: string; modelId?: string; origin?: SupportOrigin; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { maxContactDiameterMm?: number } } }>
-                | undefined;
-            for (const member of Object.values(collection ?? {})) {
-                if (member.modelId !== modelId) continue;
-                const knotId = (member as unknown as Record<string, string | undefined>)[memberType.knotField];
-                if (!knotId || !victimKnotIds.has(knotId)) continue;
-                const tip = member.contactCone?.pos;
-                if (tip) {
-                    contacts.push({ tip, origin: member.origin, tipDiameterMm: member.contactCone?.profile?.maxContactDiameterMm });
+        const contacts: Array<{ tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number }> = [];
+
+        // Propagate to fixpoint so 2-level child leaves hosted on a victim's branch
+        // segments are also collected and never left as orphaned members.
+        let expanded = true;
+        while (expanded) {
+            expanded = false;
+            for (const knot of Object.values(draft.knots)) {
+                if (victimSegmentIds.has(knot.parentShaftId) && !victimKnotIds.has(knot.id)) {
+                    victimKnotIds.add(knot.id);
+                    expanded = true;
                 }
-                ownedMembers.push({ id: member.id, typeId: memberType.typeId as SupportTypeId });
+            }
+            for (const memberType of SHAFT_HOSTED_MEMBER_TYPES) {
+                const collection = draft[memberType.collectionKey] as unknown as
+                    | Record<string, { id: string; modelId?: string; origin?: SupportOrigin; segments?: Segment[]; contactCone?: { pos: { x: number; y: number; z: number }; profile?: { maxContactDiameterMm?: number } } }>
+                    | undefined;
+                for (const member of Object.values(collection ?? {})) {
+                    if (member.modelId !== modelId || ownedMemberSet.has(member.id)) continue;
+                    const knotId = (member as unknown as Record<string, string | undefined>)[memberType.knotField];
+                    if (!knotId || !victimKnotIds.has(knotId)) continue;
+                    ownedMemberSet.add(member.id);
+                    ownedMembers.push({ id: member.id, typeId: memberType.typeId as SupportTypeId });
+                    const tip = member.contactCone?.pos;
+                    if (tip) {
+                        contacts.push({ tip, origin: member.origin, tipDiameterMm: member.contactCone?.profile?.maxContactDiameterMm });
+                    }
+                    if (memberType.typeId === 'branch') {
+                        victimSegmentIds.add(member.id);
+                        for (const seg of member.segments ?? []) {
+                            victimSegmentIds.add(seg.id);
+                        }
+                        expanded = true;
+                    }
+                }
             }
         }
+        const victimKnots = Array.from(victimKnotIds, (kid) => draft.knots[kid]).filter((k): k is NonNullable<typeof k> => Boolean(k));
         const ownTip = tipOf(victim);
         if (ownTip) {
             contacts.unshift({
@@ -5287,6 +5354,7 @@ export function mergeNearbyTrunkRoots(
         }
         let attempt = draft;
         let refused: FanLeafRefusal | null = null;
+        const preExistingKnotIds = new Set(Object.keys(draft.knots));
         const created: Array<{ entityId: string; kind: SupportTypeId; knotId?: string }> = [];
         for (const contact of contacts) {
             // Try primary survivor first (local deduplication), then allow nearby
@@ -5384,7 +5452,9 @@ export function mergeNearbyTrunkRoots(
         if (refused) {
             for (const item of created) {
                 attempt = draftRemoveEntity(attempt, item.kind, item.entityId);
-                if (item.knotId) attempt = draftRemovePrimitive(attempt, 'knots', item.knotId);
+                if (item.knotId && !preExistingKnotIds.has(item.knotId) && !isKnotReferencedInDraft(attempt, item.knotId)) {
+                    attempt = draftRemovePrimitive(attempt, 'knots', item.knotId);
+                }
             }
             draft = attempt;
             refusals[refused] = (refusals[refused] ?? 0) + 1;
@@ -8522,7 +8592,7 @@ export function computeAutoSupportPlan(
                             }
 
                             let draftWithoutOld = draftRemoveEntity(draft, memberTypeId, o.id);
-                            if (o.knotId && draftWithoutOld.knots[o.knotId]) {
+                            if (o.knotId && draftWithoutOld.knots[o.knotId] && !isKnotReferencedInDraft(draftWithoutOld, o.knotId)) {
                                 draftWithoutOld = draftRemovePrimitive(draftWithoutOld, 'knots', o.knotId);
                             }
 

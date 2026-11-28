@@ -286,3 +286,226 @@ test('4C-1: computeLeafSpanMetrics returns 0 on empty draft and exact p90/max/co
     assert.ok(Math.abs(metrics.leafSpanMaxMm - 5.2) < 1e-6, `max expected 5.2, got ${metrics.leafSpanMaxMm}`);
     assert.equal(metrics.longLeavesOver35Mm, 4, 'spans >= 3.5 are [3.5, 4.0, 4.5, 5.2]');
 });
+
+// ---------------------------------------------------------------------------
+// 4C-2 Tests
+// ---------------------------------------------------------------------------
+
+test('4C-2: continuous-t* projection avoids 10-sample discrete overhang and lands at exact cone top in nearest mode', () => {
+    setSettings(createDefaultSettings());
+
+    // Tall 1-segment trunk z = 0..30 => collectFanShaftPoints places samples 3.0 mm apart
+    // (z = 0, 3, 6, 9, 12, 15, 18, ...). For tip (1.6, 0, 14.9) with maxAngleDeg = 45:
+    // z = 15 is invalid (above tip), discrete z = 12 gives span = 3.318 mm,
+    // while exact continuous t* sits at z = 13.3 giving span = 2.263 mm.
+    const draft = emptyDraft();
+    draft.roots['r-tall'] = {
+        id: 'r-tall',
+        modelId: 'm',
+        transform: { pos: { x: 0, y: 0, z: 0 } },
+        diameter: 2.5,
+        diskHeight: 0.5,
+        coneHeight: 0.5,
+    } as never;
+    draft.trunks['tall'] = {
+        id: 'tall',
+        modelId: 'm',
+        rootId: 'r-tall',
+        origin: 'island',
+        segments: [{
+            id: 'seg-tall',
+            diameter: 1.0,
+            bottomJoint: { id: 'tall-b', pos: { x: 0, y: 0, z: 0 }, diameter: 1.2 },
+            topJoint: { id: 'tall-t', pos: { x: 0, y: 0, z: 30 }, diameter: 1.2 },
+        }],
+        contactCone: {
+            id: 'c-tall',
+            pos: { x: 0, y: 0, z: 30.5 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+
+    const pool = autoPlace.collectFanShaftPoints(draft);
+    const fan = autoPlace.fanLeafToHost(
+        { x: 1.6, y: 0, z: 14.9 },
+        'm',
+        pool,
+        new Set(),
+        'cont-t',
+        8,
+        8,
+        45,
+        12,
+        draft,
+        undefined,
+        'overhang',
+        'nearest',
+    );
+    assert.equal(fan.ok, true);
+    if (fan.ok) {
+        const knot = Object.values(fan.draft.knots)[0];
+        assert.ok(knot, 'knot created');
+        assert.ok(
+            Math.abs(knot.pos.z - 13.3) <= 0.15,
+            `expected continuous t* knot near z=13.3 (not discrete 12.0), got z=${knot.pos.z.toFixed(3)} (span=${fan.distMm.toFixed(3)})`,
+        );
+        assert.ok(fan.distMm < 2.45, `expected continuous span ~2.26 mm, got ${fan.distMm.toFixed(3)} mm`);
+    }
+});
+
+test('4C-2: draft.knots snap reuses qualifying existing knot (<= +0.35 mm, < 4 shared members) and mints fresh knot at >= 4', () => {
+    setSettings(createDefaultSettings());
+
+    // Trunk z = 0..20 with an existing knot at z = 12.8 hosting 1 leaf toward +X.
+    // Targets at 2.0 mm radius, z = 15.0 have continuous t* at z = 13.0 (span 2.828 mm).
+    // Existing knot at z = 12.8 has span = hypot(2.0, 2.2) = 2.973 mm <= 2.828 + 0.35 = 3.178 mm.
+    let draft = trunkDraft('host', 0, 0, 0, 20);
+    draft.knots['k-existing'] = {
+        id: 'k-existing',
+        parentShaftId: 'seg-host',
+        t: 12.8 / 20,
+        pos: { x: 0, y: 0, z: 12.8 },
+        diameter: 1.125,
+    } as never;
+    draft.leaves['l-init'] = {
+        id: 'l-init',
+        modelId: 'm',
+        parentKnotId: 'k-existing',
+        contactCone: {
+            id: 'c-init',
+            pos: { x: 2.0, y: 0, z: 15.0 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+
+    const pool = autoPlace.collectFanShaftPoints(draft);
+    for (const [idx, tip] of [
+        { x: 0, y: 2.0, z: 15.0 },
+        { x: -2.0, y: 0, z: 15.0 },
+        { x: 0, y: -2.0, z: 15.0 },
+    ].entries()) {
+        const res = autoPlace.fanLeafToHost(
+            tip,
+            'm',
+            pool,
+            new Set(),
+            `snap-${idx}`,
+            8,
+            8,
+            45,
+            12,
+            draft,
+            undefined,
+            'overhang',
+            'nearest',
+        );
+        assert.equal(res.ok, true);
+        if (res.ok) draft = res.draft;
+    }
+
+    assert.equal(Object.keys(draft.knots).length, 1, '3 sibling leaves should snap onto k-existing (total 4 leaves)');
+    assert.equal(Object.keys(draft.leaves).length, 4);
+
+    // 5th leaf must NOT share k-existing (cap = 4 hosted members per knot) -> mints a 2nd knot.
+    const fifth = autoPlace.fanLeafToHost(
+        { x: Math.SQRT2, y: Math.SQRT2, z: 15.0 },
+        'm',
+        pool,
+        new Set(),
+        'snap-fifth',
+        8,
+        8,
+        45,
+        12,
+        draft,
+        undefined,
+        'overhang',
+        'nearest',
+    );
+    assert.equal(fifth.ok, true);
+    if (fifth.ok) {
+        assert.equal(Object.keys(fifth.draft.knots).length, 2, '5th leaf must mint a fresh knot once sharedHostedCount == 4');
+    }
+});
+
+test('4C-2: tapered-frustum leafConeCrossesSupports catches thick cone body clipping neighbor trunk and respects excludeCandidateHostIds', async () => {
+    setSettings(createDefaultSettings());
+
+    const draft = emptyDraft();
+    // Host trunk T-far at (0, 0) and closer standing trunk T-mid at (2.0, 0.95), both diameter 1.2 (r = 0.60).
+    for (const [id, x, y] of [['T-far', 0, 0], ['T-mid', 2.0, 0.95]] as const) {
+        draft.roots[`r-${id}`] = {
+            id: `r-${id}`,
+            modelId: 'm',
+            transform: { pos: { x, y, z: 0 } },
+            diameter: 2.5,
+            diskHeight: 0.5,
+            coneHeight: 0.5,
+        } as never;
+        draft.trunks[id] = {
+            id,
+            modelId: 'm',
+            rootId: `r-${id}`,
+            origin: 'island',
+            segments: [{
+                id: `seg-${id}`,
+                diameter: 1.2,
+                bottomJoint: { id: `${id}-b`, pos: { x, y, z: 0 }, diameter: 1.2 },
+                topJoint: { id: `${id}-t`, pos: { x, y, z: 20 }, diameter: 1.2 },
+            }],
+            contactCone: {
+                id: `c-${id}`,
+                pos: { x, y, z: 20.5 },
+                normal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.2, lengthMm: 2, penetrationMm: 0 },
+            },
+        } as never;
+    }
+
+    // Legacy 0.25 cylinder missed (0.25 + 0.60 = 0.85 < 0.95).
+    // Tapered frustum (r_base=0.60, r_tip=0.14): at midpoint u=0.5, r(0.5)+0.05 = 0.42 => 0.42+0.60 = 1.02 > 0.95!
+    const lcMod = await import('../autoSupport/leafConsolidation').catch(() => null);
+    assert.ok(lcMod && typeof lcMod.leafConeCrossesSupports === 'function', 'leafConsolidation.leafConeCrossesSupports must exist');
+    assert.equal(
+        lcMod.leafConeCrossesSupports(
+            { x: 0, y: 0, z: 10 },
+            { x: 4.0, y: 0, z: 14 },
+            0.60,
+            0.14,
+            draft,
+            'T-far',
+        ),
+        true,
+        'tapered frustum must catch body clipping standing neighbor trunk at 0.95 mm distance',
+    );
+
+    // Via fanLeafToHost with excludeCandidateHostIds: T-mid cannot host, yet STILL stands as physical obstacle!
+    const pool = autoPlace.collectFanShaftPoints(draft);
+    const blockedByStanding = autoPlace.fanLeafToHost(
+        { x: 4.0, y: 0, z: 14 },
+        'm',
+        pool,
+        new Set(),
+        'cross-frustum',
+        8,
+        8,
+        60,
+        12,
+        draft,
+        undefined,
+        'overhang',
+        'nearest',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { excludeCandidateHostIds: new Set(['T-mid']) } as never,
+    );
+    assert.equal(blockedByStanding.ok, false, 'standing T-mid excluded from candidacy must still block crossing cone from T-far');
+    if (!blockedByStanding.ok) {
+        assert.equal(blockedByStanding.reason, 'cross');
+    }
+});
