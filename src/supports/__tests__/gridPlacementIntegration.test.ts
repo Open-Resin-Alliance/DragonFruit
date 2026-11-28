@@ -21,6 +21,13 @@ import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { Branch } from '../types';
+import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
+import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
+import { runAutoPlace } from '../autoSupport/autoPlace';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { getSnapshot, resetKickstandsInState, resetStore } from '../state';
+import { clearHistory } from '../../history/historyStore';
+import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 
 const GRID_SPACING_MM = 4;
 const GRID_RING_RADIUS = 4;
@@ -1091,5 +1098,86 @@ test('4R-6: low-Z grid trunk escapes laterally around an obstacle using 0.25 mm 
         assert.ok((built.trunk.segments[0]?.topJoint?.pos.z ?? 99) < 3.0, 'bend joint uses sub-1.0mm vertical leg clearance above rootTopZ=2.0');
     } finally {
         setSettings(createDefaultSettings());
+    }
+});
+
+test('4R-7: runAutoPlace preserves world-lattice columns on 2/4/8 mm grids with monotonic trunk counts', () => {
+    initializeBVH();
+    const geom = accelerateGeometry(new THREE.BoxGeometry(17, 17, 2).translate(0, 0, 21));
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    const voxelPts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -8.25; x <= 8.25 + 1e-6; x += 0.5) {
+        for (let y = -8.25; y <= 8.25 + 1e-6; y += 0.5) {
+            voxelPts.push({ x, y, z: 20 });
+        }
+    }
+    const island: DetectedIsland = {
+        id: 'slab-4r7',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 20),
+        baseZ: 20,
+        maxZ: 22,
+        areaMm2: 17 * 17,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        isDetached: true,
+        startIsland: true,
+        layerSpan: [400, 440],
+        contactVoxels: footprintFromPoints(voxelPts),
+    };
+
+    const disposeHandlers = registerSupportHistoryHandlers();
+    try {
+        setModelMesh(MODEL_ID, mesh);
+        const spacings = [2.0, 4.0, 8.0];
+        const trunkCounts: number[] = [];
+
+        for (const spacingMm of spacings) {
+            resetStore();
+            resetKickstandsInState();
+            clearHistory();
+            const defaults = createDefaultSettings();
+            setSettings({
+                ...defaults,
+                grid: {
+                    ...defaults.grid,
+                    enabled: true,
+                    spacingMm,
+                },
+            });
+            runAutoPlace([island], MODEL_ID, {
+                areaPerSupportMm2: 10,
+                debugSkipAutoBracing: true,
+                stabilizationEnabled: false,
+            });
+            const snapshot = getSnapshot();
+            const trunks = Object.values(snapshot.trunks);
+            trunkCounts.push(trunks.length);
+
+            let alignedCount = 0;
+            for (const trunk of trunks) {
+                const rootPos = snapshot.roots[trunk.rootId]?.transform.pos;
+                if (!rootPos) continue;
+                const rx = rootPos.x;
+                const ry = rootPos.y;
+                const dx = Math.abs(rx - Math.round(rx / spacingMm) * spacingMm);
+                const dy = Math.abs(ry - Math.round(ry / spacingMm) * spacingMm);
+                if (dx <= 0.05 && dy <= 0.05) alignedCount++;
+            }
+            const alignedFrac = trunks.length > 0 ? alignedCount / trunks.length : 0;
+            assert.ok(
+                alignedFrac >= 0.9,
+                `spacing=${spacingMm}mm: expected >= 90% roots aligned to lattice, got ${alignedCount}/${trunks.length} (${(alignedFrac * 100).toFixed(1)}%)`,
+            );
+        }
+
+        assert.ok(
+            trunkCounts[0] > trunkCounts[1] && trunkCounts[1] > trunkCounts[2],
+            `expected strictly monotonic trunk counts for [2, 4, 8]mm, got ${JSON.stringify(trunkCounts)}`,
+        );
+    } finally {
+        setModelMesh(MODEL_ID, null);
+        setSettings(createDefaultSettings());
+        disposeHandlers();
     }
 });

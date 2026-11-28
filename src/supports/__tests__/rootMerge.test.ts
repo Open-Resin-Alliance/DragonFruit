@@ -292,3 +292,38 @@ test('multi-contact partial-merge refusal inside owned draft rolls back all crea
     );
     assert.ok((result.refusals.noHost ?? 0) >= 1, `refusal tallied (${JSON.stringify(result.refusals)})`);
 });
+
+test('4R-7: mergeNearbyTrunkRoots preserves distinct 2.0 mm world-lattice columns and merges off-lattice fallback into lattice survivor', () => {
+    const base = snapshot(2.0);
+    const twoMmOptions = {
+        maxAngleDeg: 45,
+        maxAttachments: 12,
+        fanRadiusMm: 8,
+        gridHostFanRadiusMm: 2.5,
+        gridHostIds: new Set<string>(),
+        worldGridSpacingMm: 2.0,
+        autoSettings: createDefaultAutoSupportSettings(),
+    };
+
+    const preserved = mergeNearbyTrunkRoots(base, 'm', twoMmOptions);
+    assert.equal(preserved.merged, 0, 'distinct (0,0) and (2,0) lattice trunks do not merge on 2.0mm grid');
+    assert.deepEqual(Object.keys(preserved.draft.trunks).sort(), ['A', 'B']);
+
+    // Off-lattice taller trunk at (0.3, 0.2) within rootDist <= 3.0 merges INTO lattice trunk at (0,0).
+    const withOffLattice: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            'r-L': { id: 'r-L', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+            'r-Off': { id: 'r-Off', modelId: 'm', transform: { pos: { x: 0.3, y: 0.2, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            L: trunk('L', 0, 10),
+            Off: trunk('Off', 0.3, 12),
+        } as never,
+    };
+    const mergedOff = mergeNearbyTrunkRoots(withOffLattice, 'm', twoMmOptions);
+    assert.equal(mergedOff.merged, 1, 'off-lattice fallback merges into standing lattice column');
+    assert.deepEqual(Object.keys(mergedOff.draft.trunks), ['L'], 'on-lattice trunk survives over taller off-lattice trunk');
+});

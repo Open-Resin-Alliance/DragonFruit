@@ -145,6 +145,7 @@ import type { BranchBuildInput, BranchBuildResult } from '../SupportTypes/Branch
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import type { GridPlacementDecision } from '../PlacementLogic/Grid/types';
+import { gridNodeKeyFromXY } from '../PlacementLogic/Grid/gridMath';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
     buildLeafCapAnchor,
@@ -5006,6 +5007,13 @@ export const MID_SHAFT_MERGE_DISTANCE_MM = 1.6;
 /** Surface clearance (mm) counted on top of both shaft radii for the mid-shaft test. */
 const MID_SHAFT_MERGE_CLEARANCE_MM = 0.5;
 
+function isPosOnWorldLattice(pos: { x: number; y: number }, spacingMm: number): boolean {
+    if (!(spacingMm > 0)) return false;
+    const gx = Math.round(pos.x / spacingMm) * spacingMm;
+    const gy = Math.round(pos.y / spacingMm) * spacingMm;
+    return Math.hypot(pos.x - gx, pos.y - gy) <= 0.05;
+}
+
 export interface RootMergeOptions {
     mesh?: THREE.Mesh;
     maxRootDistanceMm?: number;
@@ -5018,6 +5026,8 @@ export interface RootMergeOptions {
     gridHostFanRadiusMm: number;
     /** Trunks placed on the density grid fan only up close. */
     gridHostIds: ReadonlySet<string>;
+    /** Active world-grid spacing when grid mode is enabled, preserving distinct lattice columns. */
+    worldGridSpacingMm?: number;
     autoSettings?: Partial<AutoSupportSettings>;
     tipIndex?: PlacedTipSpatialIndex;
 }
@@ -5111,9 +5121,16 @@ export function mergeNearbyTrunkRoots(
             const ra = rootPos(a);
             const rb = rootPos(b);
             if (!ra || !rb) continue;
+
+            const aOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(ra, options.worldGridSpacingMm));
+            const bOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(rb, options.worldGridSpacingMm));
+            const distinctWorldLatticePair = aOnLattice
+                && bOnLattice
+                && gridNodeKeyFromXY(ra.x, ra.y, options.worldGridSpacingMm!) !== gridNodeKeyFromXY(rb.x, rb.y, options.worldGridSpacingMm!);
+
             const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
             let minDist = rootDist;
-            if (rootDist > maxRootDistanceMm) {
+            if (rootDist > maxRootDistanceMm || distinctWorldLatticePair) {
                 const spansB = spansByTrunkId.get(b.id) ?? [];
                 let bestShaftSq = Infinity;
                 for (const sa of spansA) {
@@ -5128,30 +5145,37 @@ export function mergeNearbyTrunkRoots(
                 // surface clearance so a fat near-touching pair is a candidate.
                 const radiusA = maxShaftDiameterOf(a) / 2;
                 const radiusB = maxShaftDiameterOf(b) / 2;
-                const shaftLimitMm = Math.max(
-                    maxShaftDistanceMm,
-                    radiusA + radiusB + MID_SHAFT_MERGE_CLEARANCE_MM,
-                );
-                if (bestShaftSq > shaftLimitMm * shaftLimitMm) continue;
+                if (distinctWorldLatticePair) {
+                    const physicalOverlapMm = radiusA + radiusB + 0.15;
+                    if (bestShaftSq > physicalOverlapMm * physicalOverlapMm) continue;
+                } else {
+                    const shaftLimitMm = Math.max(
+                        maxShaftDistanceMm,
+                        radiusA + radiusB + MID_SHAFT_MERGE_CLEARANCE_MM,
+                    );
+                    if (bestShaftSq > shaftLimitMm * shaftLimitMm) continue;
+                }
                 minDist = Math.sqrt(bestShaftSq);
             }
-            // Taller tip survives; more attachments then root/tip position
-            // break ties, so the choice never depends on generated ids.
+            // Prefer standing world-lattice columns over off-lattice fallback trunks,
+            // then taller tip, more attachments, and deterministic coordinate ties.
             const aCount = attachmentCountFor(a.id);
             const bCount = attachmentCountFor(b.id);
-            const aWins = ta.z !== tb.z
-                ? ta.z > tb.z
-                : aCount !== bCount
-                    ? aCount > bCount
-                    : ra.x !== rb.x
-                        ? ra.x < rb.x
-                        : ra.y !== rb.y
-                            ? ra.y < rb.y
-                            : ta.x !== tb.x
-                                ? ta.x < tb.x
-                                : ta.y !== tb.y
-                                    ? ta.y < tb.y
-                                    : a.id < b.id;
+            const aWins = aOnLattice !== bOnLattice
+                ? aOnLattice
+                : ta.z !== tb.z
+                    ? ta.z > tb.z
+                    : aCount !== bCount
+                        ? aCount > bCount
+                        : ra.x !== rb.x
+                            ? ra.x < rb.x
+                            : ra.y !== rb.y
+                                ? ra.y < rb.y
+                                : ta.x !== tb.x
+                                    ? ta.x < tb.x
+                                    : ta.y !== tb.y
+                                        ? ta.y < tb.y
+                                        : a.id < b.id;
             pairs.push(aWins
                 ? { survivorId: a.id, victimId: b.id, distanceMm: minDist, survivorRoot: ra, victimRoot: rb, survivorTipZ: ta.z }
                 : { survivorId: b.id, victimId: a.id, distanceMm: minDist, survivorRoot: rb, victimRoot: ra, survivorTipZ: tb.z });
@@ -7015,6 +7039,10 @@ export function computeAutoSupportPlan(
         memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
     );
     let consolidated = 0;
+    const worldGridSpacingMm = gridEnabled ? (getSettings().grid?.spacingMm ?? 4) : 0;
+    const conEffectiveRadiusMm = gridEnabled
+        ? Math.min(conFanRadiusMm, Math.max(1.25, worldGridSpacingMm * 1.25))
+        : conFanRadiusMm;
     // Reused per attempt: the pillar being converted is the host that must not
     // be offered or crossed. Hosts converted earlier are already gone from the
     // draft, so their samples are skipped by the model lookup.
@@ -7044,12 +7072,22 @@ export function computeAutoSupportPlan(
             // in the forest, so a crown of pillars becomes a crown of leaves
             // on the pillar it rings. Read through the origin, never by id.
             const originKind = hostOriginById.get(hostId);
-            const isConvertible = isOriginConvertibleToTree(entity.origin)
+            const isDensityGridHost = originKind === 'gridInfill'
+                || originKind === 'coverageFill'
+                || gridHostIds.has(hostId);
+            const hostRootId = (entity as { rootId?: string }).rootId;
+            const hostRootPos = hostRootId ? draft.roots[hostRootId]?.transform.pos : undefined;
+            const isHostOnWorldLattice = Boolean(
+                gridEnabled && isDensityGridHost && hostRootPos && isPosOnWorldLattice(hostRootPos, worldGridSpacingMm),
+            );
+            const isConvertible = !isHostOnWorldLattice
+                && isOriginConvertibleToTree(entity.origin)
                 && (originKind === 'gridInfill'
                     || originKind === 'coverageFill'
                     || entity.origin === 'standalone'
                     || entity.origin === 'reinforcement');
             if (!isConvertible) continue;
+            const hostConRadiusMm = isDensityGridHost ? conEffectiveRadiusMm : conFanRadiusMm;
             if (countAttachmentsOnHost(hostTypeId, hostId, draft) > 0) continue;
             const tip = entity.contactCone?.pos;
             if (!tip) continue;
@@ -7070,7 +7108,7 @@ export function computeAutoSupportPlan(
                 pool,
                 new Set(),
                 `auto-con-${hostId}-p${pass}`,
-                conFanRadiusMm,
+                hostConRadiusMm,
                 GRID_HOST_FAN_RADIUS_MM,
                 conFanMaxAngleDeg,
                 Math.min(autoSettings.maxAttachmentsPerTrunk, MAX_CONSOLIDATION_CONTACTS_PER_CHUNK),
@@ -8154,6 +8192,7 @@ export function computeAutoSupportPlan(
                 ),
                 fanRadiusMm: Math.max(MIN_LEAF_FAN_RADIUS_MM, autoSettings.leafFanRadiusMm ?? LEAF_FAN_RADIUS_MM),
                 gridHostFanRadiusMm: GRID_HOST_FAN_RADIUS_MM,
+                worldGridSpacingMm: gridEnabled ? (getSettings().grid?.spacingMm ?? 4) : undefined,
                 autoSettings,
                 tipIndex,
             });
