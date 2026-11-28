@@ -1,5 +1,10 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
-import { bakeAndAttachOcclusionForGeometry, rememberLoadedMeshMesh } from '@/features/scene/bakedOcclusion';
+import {
+  bakeAndAttachOcclusionForGeometry,
+  bakeClientForLoad,
+  releaseKeptMesh,
+  rememberKeptMesh,
+} from '@/features/scene/bakedOcclusion';
 import { getSavedWorkspaceCameraSettings } from '@/components/settings/workspaceCameraPreferences';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -1133,21 +1138,27 @@ export async function loadMeshGeometryFromRange(
     compressedSize: range.compressedSize,
     compression: range.compression,
     classify: wantsLoaderClassification(options),
+    bakeClientId: await bakeClientForLoad(),
   });
   const decoded = await decodeDfmx(payload);
   const merged = mergeBodyGeometries(decoded.bodies);
   // Before prep, while `merged` is still the loader's soup: a classify or repair pass
-  // below replaces the position attribute, and the token has to go stale with it.
-  if (decoded.meshToken) rememberLoadedMeshMesh(merged, decoded.meshToken);
-  return processGeometry(merged, {
-    ...options,
-    _skipComputeNormals: true,
-    bakedClassification: classificationForPayload(
-      decoded.report,
-      options.bakedClassification,
-      decoded.previewTriangleCount,
-    ),
-  });
+  // below replaces the position attribute, and the kept mesh has to go stale with it.
+  if (decoded.keptMeshId) rememberKeptMesh(merged, decoded.keptMeshId);
+  try {
+    return await processGeometry(merged, {
+      ...options,
+      _skipComputeNormals: true,
+      bakedClassification: classificationForPayload(
+        decoded.report,
+        options.bakedClassification,
+        decoded.previewTriangleCount,
+      ),
+    });
+  } catch (error) {
+    releaseKeptMesh(merged);
+    throw error;
+  }
 }
 /** Merge native bodies into one geometry, preserving their relative positions. */
 function mergeBodyGeometries(bodies: THREE.BufferGeometry[]): THREE.BufferGeometry {
