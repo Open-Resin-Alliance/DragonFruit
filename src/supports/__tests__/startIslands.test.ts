@@ -4,6 +4,7 @@ import * as THREE from 'three';
 
 import {
     assessStartSupport,
+    countIslandContacts,
     isStartIsland,
     markStartIslands,
     resolveStartContactWidthPolicy,
@@ -381,7 +382,11 @@ test('S2: resolveStartContactWidthPolicy enforces 1 centered contact for narrow 
 
     const widePolicy = resolveStartContactWidthPolicy(wideIsland, tipDia, wideMesh);
     assert.equal(widePolicy.minContacts, 2);
-    assert.ok(Math.abs(widePolicy.spreadOffsetMm - 0.65 * tipDia) < 1e-6);
+    assert.ok(
+        widePolicy.spreadOffsetMm >= 0.5 * Math.max(0.28, 1.25 * tipDia) - 1e-6
+        && widePolicy.spreadOffsetMm <= 0.5 * 1.4 - 0.20 + 1e-6,
+        `expected non-colliding spreadOffsetMm in [0.175, 0.50], got ${widePolicy.spreadOffsetMm}`,
+    );
     assert.ok(widePolicy.majorAxis, 'wide policy returns PCA major axis');
     assert.ok(Math.abs(widePolicy.majorAxis!.y) > 0.99, `majorAxis tracks Y span (${JSON.stringify(widePolicy.majorAxis)})`);
 
@@ -441,6 +446,82 @@ test('S2 integration: computeAutoSupportPlan clears narrow (<2.4*D_tip) start wi
         setModelMesh('m-s2', null);
         resetStore();
         resetKickstandsInState();
+        setSettings(prev);
+    }
+});
+
+test('4R-3: 3D tangent SDF collapses 0.40 mm diagonal fin, keeps 1.2x2.6 mm sole at 2 tips, and blocks empty C-ring bore air', () => {
+    initializeBVH();
+    const prev = getSettings();
+    try {
+        const settings = createDefaultSettings();
+        settings.grid.enabled = false;
+        setSettings(settings);
+        const tipDia = 0.28;
+
+        // (a) 0.40 x 2.2 mm 45°-rotated diagonal thin fin (0.25 mm voxel grid bloats W_vox_chord)
+        const finBox = new THREE.BoxGeometry(2.2, 0.40, 1.0).rotateZ(Math.PI / 4).translate(0, 0, 10.5);
+        const finSoup = finBox.toNonIndexed();
+        accelerateGeometry(finSoup);
+        const finMesh = new THREE.Mesh(finSoup);
+        finMesh.updateMatrixWorld(true);
+        const finVoxels: Array<{ x: number; y: number; z?: number }> = [];
+        const c45 = Math.SQRT1_2;
+        for (let u = -1.1; u <= 1.1 + 1e-6; u += 0.25) {
+            for (let v = -0.25; v <= 0.25 + 1e-6; v += 0.25) {
+                finVoxels.push({ x: u * c45 - v * c45, y: u * c45 + v * c45, z: 10 });
+            }
+        }
+        const finIsland = island({
+            id: 'diag-fin',
+            contact: new THREE.Vector3(0, 0, 10),
+            baseZ: 10,
+            areaMm2: 0.88,
+            contactVoxels: footprintFromPoints(finVoxels),
+        });
+        const finPolicy = resolveStartContactWidthPolicy(finIsland, tipDia, finMesh);
+        assert.equal(finPolicy.minContacts, 1, 'diagonal 0.40 mm fin trusts unsaturated BVH SDF and collapses to 1 tip');
+
+        // (b) Tilted 1.2 x 2.6 mm boot sole with rim-biased island.contact
+        const soleBox = new THREE.BoxGeometry(2.6, 1.2, 1.0).rotateY(-0.18).translate(0, 0, 10.5);
+        const soleSoup = soleBox.toNonIndexed();
+        accelerateGeometry(soleSoup);
+        const soleMesh = new THREE.Mesh(soleSoup);
+        soleMesh.updateMatrixWorld(true);
+        const soleVoxels: Array<{ x: number; y: number; z?: number }> = [];
+        for (let x = -1.3; x <= 1.3 + 1e-6; x += 0.25) {
+            for (let y = -0.6; y <= 0.6 + 1e-6; y += 0.25) {
+                soleVoxels.push({ x, y, z: 10 });
+            }
+        }
+        const soleIsland = island({
+            id: 'boot-sole-start',
+            contact: new THREE.Vector3(-1.15, -0.45, 9.76), // rim-located lowest vertex!
+            baseZ: 10,
+            areaMm2: 2.6,
+            contactVoxels: footprintFromPoints(soleVoxels),
+        });
+        const solePolicy = resolveStartContactWidthPolicy(soleIsland, tipDia, soleMesh);
+        assert.equal(solePolicy.minContacts, 2, '1.2 x 2.6 mm tilted boot sole keeps 2 contacts');
+        assert.ok((solePolicy.minClearanceMm ?? 0) >= 1.25 * tipDia, 'clearance >= 1.25 * D_tip');
+
+        // (c) Hollow C-ring arc: countIslandContacts must reject tips floating in empty bore center
+        const ringVoxels: Array<{ x: number; y: number; z?: number }> = [];
+        for (let a = -Math.PI * 0.75; a <= Math.PI * 0.75; a += 0.12) {
+            for (let r = 1.6; r <= 2.2; r += 0.25) {
+                ringVoxels.push({ x: Math.cos(a) * r, y: Math.sin(a) * r, z: 10 });
+            }
+        }
+        const cRing = island({
+            id: 'c-ring',
+            contact: new THREE.Vector3(1.9, 0, 10),
+            baseZ: 10,
+            areaMm2: 2.8,
+            contactVoxels: footprintFromPoints(ringVoxels),
+        });
+        assert.equal(countIslandContacts(cRing, [{ x: 0, y: 0, z: 10 }], 1.8), 0, 'empty bore center tip does not count');
+        assert.equal(countIslandContacts(cRing, [{ x: 1.9, y: 0, z: 10 }], 1.8), 1, 'tip on arc counts');
+    } finally {
         setSettings(prev);
     }
 });

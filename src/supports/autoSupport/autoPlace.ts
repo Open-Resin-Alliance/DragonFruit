@@ -15,7 +15,7 @@ import {
 } from '../supportTypeRegistry';
 import type { SupportCollectionKey, ShaftHostedMemberType, ShaftHostedMemberTypeId } from '../supportTypeRegistry';
 import type { SupportTypeId } from '../supportTypeRegistry';
-import { footprintBounds, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { memberShaftDiameterMm } from '../constants';
 import * as THREE from 'three';
 import { quantizeToScale } from '@/utils/math';
@@ -1563,51 +1563,57 @@ function startContactCandidates(
     modelId: string,
     areaPerSupportMm2: number,
     synthesisOptions?: PlacementNormalSynthesisOptions,
-    options?: { tipDiameterMm?: number },
+    options?: {
+        tipDiameterMm?: number;
+        existingSameLayerTips?: ReadonlyArray<{ x: number; y: number; z: number }>;
+    },
 ): CandidatePoint[] {
     const points: Array<{ x: number; y: number }> = [];
+    const existingTips = options?.existingSameLayerTips ?? [];
+    let minClearMm = options?.tipDiameterMm !== undefined
+        ? Math.max(0.28, 1.25 * options.tipDiameterMm)
+        : 0.28;
+
     if (options?.tipDiameterMm !== undefined) {
         const widthPolicy = resolveStartContactWidthPolicy(island, options.tipDiameterMm, mesh);
+        const origin = widthPolicy.origin ?? { x: island.contact.x, y: island.contact.y };
+        minClearMm = widthPolicy.minClearanceMm ?? minClearMm;
         if (widthPolicy.minContacts === 2 && widthPolicy.spreadOffsetMm > 0 && widthPolicy.majorAxis) {
+            const u = widthPolicy.majorAxis;
+            const uMin = { x: -u.y, y: u.x };
+            const H = widthPolicy.maxHalfSpanMm ?? Math.max(minClearMm, widthPolicy.spreadOffsetMm);
+            if (existingTips.length === 1) {
+                const t1 = existingTips[0];
+                const s1 = (t1.x - origin.x) * u.x + (t1.y - origin.y) * u.y;
+                const s2 = s1 >= 0
+                    ? Math.max(-H, Math.min(-widthPolicy.spreadOffsetMm, s1 - minClearMm))
+                    : Math.min(H, Math.max(widthPolicy.spreadOffsetMm, s1 + minClearMm));
+                points.push({ x: origin.x + u.x * s2, y: origin.y + u.y * s2 });
+                for (const dir of [-1, 1]) {
+                    const sAlt = Math.max(-H, Math.min(H, s1 + dir * Math.max(minClearMm, 0.7 * H)));
+                    points.push({ x: origin.x + u.x * sAlt, y: origin.y + u.y * sAlt });
+                }
+                if ((widthPolicy.minorWidthMm ?? 0) >= 2.4 * options.tipDiameterMm) {
+                    points.push(
+                        { x: t1.x + uMin.x * minClearMm, y: t1.y + uMin.y * minClearMm },
+                        { x: t1.x - uMin.x * minClearMm, y: t1.y - uMin.y * minClearMm },
+                    );
+                }
+            }
             points.push(
-                {
-                    x: island.contact.x + widthPolicy.majorAxis.x * widthPolicy.spreadOffsetMm,
-                    y: island.contact.y + widthPolicy.majorAxis.y * widthPolicy.spreadOffsetMm,
-                },
-                {
-                    x: island.contact.x - widthPolicy.majorAxis.x * widthPolicy.spreadOffsetMm,
-                    y: island.contact.y - widthPolicy.majorAxis.y * widthPolicy.spreadOffsetMm,
-                },
+                { x: origin.x + u.x * widthPolicy.spreadOffsetMm, y: origin.y + u.y * widthPolicy.spreadOffsetMm },
+                { x: origin.x - u.x * widthPolicy.spreadOffsetMm, y: origin.y - u.y * widthPolicy.spreadOffsetMm },
             );
         } else if (widthPolicy.minContacts === 1) {
-            points.push({ x: island.contact.x, y: island.contact.y });
+            points.push({ x: origin.x, y: origin.y });
         }
     }
     points.push({ x: island.contact.x, y: island.contact.y });
     const voxels = island.contactVoxels;
     if (voxels && voxels.count > 0) {
-        const step = Math.max(1, Math.floor(voxels.count / 10));
+        const step = Math.max(1, Math.floor(voxels.count / 12));
         for (let i = 0; i < voxels.count; i += step) {
             points.push({ x: footprintX(voxels, i), y: footprintY(voxels, i) });
-        }
-        // A real island can wrap a hole. The scan footprint has no voxels in
-        // the hole, but a manual hover there places a support cleanly and the
-        // start recipe counts by bounds. Probe the footprint bbox, holes
-        // included.
-        const bounds = footprintBounds(voxels);
-        if (bounds) {
-            const width = bounds.maxX - bounds.minX;
-            const height = bounds.maxY - bounds.minY;
-            const cell = Math.max(0.35, Math.min(width, height) / 4);
-            for (let x = bounds.minX; x <= bounds.maxX + 1e-6; x += cell) {
-                for (let y = bounds.minY; y <= bounds.maxY + 1e-6; y += cell) {
-                    points.push({ x, y });
-                }
-            }
-            points.push({
-                x: (bounds.minX + bounds.maxX) / 2,
-                y: (bounds.minY + bounds.maxY) / 2,
-            });
         }
     } else {
         for (const radius of [0.35, 0.7, 1.05]) {
@@ -1620,24 +1626,74 @@ function startContactCandidates(
             }
         }
     }
+
+    const minSepSq = (0.92 * minClearMm) * (0.92 * minClearMm);
+    const farFromExisting = (px: number, py: number): boolean => {
+        for (const ex of existingTips) {
+            const dx = px - ex.x;
+            const dy = py - ex.y;
+            if (dx * dx + dy * dy < minSepSq) return false;
+        }
+        return true;
+    };
+
+    const snapToFootprint = (px: number, py: number): { x: number; y: number } | null => {
+        if (!voxels || voxels.count === 0) return { x: px, y: py };
+        let bestDistSq = Infinity;
+        let bestX = px;
+        let bestY = py;
+        for (let i = 0; i < voxels.count; i++) {
+            const vx = footprintX(voxels, i);
+            const vy = footprintY(voxels, i);
+            const d2 = (px - vx) * (px - vx) + (py - vy) * (py - vy);
+            if (d2 < bestDistSq) {
+                bestDistSq = d2;
+                bestX = vx;
+                bestY = vy;
+            }
+        }
+        if (bestDistSq <= 0.35 * 0.35) {
+            return { x: px, y: py };
+        }
+        // Reject off-footprint air points (e.g. hollow C-ring bore interiors) and
+        // fall back only to a clear voxel cell on the actual footprint.
+        return farFromExisting(bestX, bestY) ? { x: bestX, y: bestY } : null;
+    };
+
     const seen = new Set<string>();
     const candidates: CandidatePoint[] = [];
-    for (const point of points) {
+    for (const rawPoint of points) {
+        const point = snapToFootprint(rawPoint.x, rawPoint.y);
+        if (!point) continue;
+        if (!farFromExisting(point.x, point.y)) continue;
         const key = `${point.x.toFixed(3)}:${point.y.toFixed(3)}`;
         if (seen.has(key)) continue;
         seen.add(key);
-        const normal = island.surfaceNormal ?? (mesh
-            ? closestSurfaceNormal(mesh, new THREE.Vector3(point.x, point.y, island.baseZ), synthesisOptions)
-                ?? resolveSurfaceNormal({ x: point.x, y: point.y, z: island.baseZ }, mesh, synthesisOptions).normal
-            : { x: 0, y: 0, z: -1 });
+        const resolved = mesh
+            ? resolveSurfaceNormal({ x: point.x, y: point.y, z: island.baseZ }, mesh, synthesisOptions)
+            : null;
+        if (resolved && mesh && (!resolved.hit || Math.abs(resolved.point.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm)) {
+            continue;
+        }
+        const tipPos = resolved?.hit
+            ? { x: resolved.point.x, y: resolved.point.y, z: resolved.point.z }
+            : { x: point.x, y: point.y, z: island.baseZ };
+        const normal = island.surfaceNormal
+            ?? (resolved?.hit ? resolved.normal : null)
+            ?? (mesh
+                ? closestSurfaceNormal(mesh, new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z), synthesisOptions)
+                : null)
+            ?? { x: 0, y: 0, z: -1 };
         candidates.push({
             id: `start-${island.id}-${candidates.length}`,
-            tipPos: { x: point.x, y: point.y, z: island.baseZ },
+            tipPos,
             tipNormal: normal,
+            ...(resolved?.rawNormal ? { surfaceNormal: resolved.rawNormal } : {}),
+            ...(resolved?.synthesisRegime ? { synthesisRegime: resolved.synthesisRegime } : {}),
             modelId,
             source: island.source,
             islandAreaMm2: areaPerSupportMm2,
-            zHeight: island.baseZ,
+            zHeight: tipPos.z,
             priority: 0,
             gridPoint: false,
             interior: false,
@@ -7148,7 +7204,7 @@ export function computeAutoSupportPlan(
                         modelId,
                         autoSettings.areaPerSupportMm2,
                         synthesisOpts,
-                        { tipDiameterMm: activeBand.tipContactDiameterMm },
+                        { tipDiameterMm: activeBand.tipContactDiameterMm, existingSameLayerTips: eligible },
                     );
                 } else {
                     candidates = buildGapFillCandidates([island], autoSettings, eligible, 0.05, resolvedMesh, {
@@ -7195,7 +7251,14 @@ export function computeAutoSupportPlan(
                 // candidate before placement, the same way a click does.
                 if (!island.surfaceNormal && resolvedMesh) {
                     for (const candidate of candidates) {
-                        candidate.tipNormal = resolveSurfaceNormal(candidate.tipPos, resolvedMesh, synthesisOpts).normal;
+                        const res = resolveSurfaceNormal(candidate.tipPos, resolvedMesh, synthesisOpts);
+                        candidate.tipNormal = res.normal;
+                        if (res.rawNormal) candidate.surfaceNormal = res.rawNormal;
+                        if (res.synthesisRegime) candidate.synthesisRegime = res.synthesisRegime;
+                        if (res.hit && Math.abs(res.point.z - island.baseZ) <= START_SUPPORT_CONSTANTS.sameLayerBandMm) {
+                            candidate.tipPos = { x: res.point.x, y: res.point.y, z: res.point.z };
+                            candidate.zHeight = res.point.z;
+                        }
                     }
                 }
                 applyContactTipCaps(candidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
