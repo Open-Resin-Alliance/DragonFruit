@@ -2,7 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { getModelSourceMesh, setModelMesh } from '../autoSupport/meshStore';
+import {
+  getModelSourceMesh,
+  modelCavityGeometryOf,
+  modelGeometryOf,
+  setModelMesh,
+  setModelNodeGeometries,
+} from '../autoSupport/meshStore';
 import { serializeModelMesh } from '../autoSupport/autoPlace.worker.shared';
 import { calculateSmoothedNormal } from '../PlacementLogic/PlacementUtils';
 
@@ -37,7 +43,8 @@ function displayGeometry(): THREE.BufferGeometry {
 function drawnNode(): { node: THREE.Mesh; real: THREE.BufferGeometry } {
   const real = realGeometry();
   const node = new THREE.Mesh(displayGeometry());
-  node.userData = { modelId: MODEL, raycastGeometry: real };
+  node.userData = { modelId: MODEL };
+  setModelNodeGeometries(node, { raycast: real });
   node.position.set(10, 20, 0);
   node.scale.set(2, 2, 2);
   node.updateMatrixWorld(true);
@@ -60,7 +67,8 @@ test('the planner gets the model mesh, not the display mesh, at the pose it is d
 
 test('a node that draws its own mesh is handed over as it is', (t) => {
   const node = new THREE.Mesh(realGeometry());
-  node.userData = { modelId: MODEL, raycastGeometry: node.geometry };
+  node.userData = { modelId: MODEL };
+  setModelNodeGeometries(node, { raycast: node.geometry as THREE.BufferGeometry });
   setModelMesh(MODEL, node);
   t.after(() => setModelMesh(MODEL, null));
   assert.equal(getModelSourceMesh(MODEL), node);
@@ -78,4 +86,21 @@ test('a placement normal is read from the triangle the hit addresses', () => {
   } as unknown as THREE.Intersection;
   const n = calculateSmoothedNormal(hit);
   assert.ok(n.z < -0.99, `expected the model's downward normal, got ${JSON.stringify(n)}`);
+});
+
+test('the model and cavity geometries resolve beside the node, not through its userData', () => {
+  const { node, real } = drawnNode();
+  const cavity = realGeometry();
+  setModelNodeGeometries(node, { raycast: real, cavity });
+
+  assert.equal(modelGeometryOf(node), real);
+  assert.equal(modelCavityGeometryOf(node), cavity);
+  assert.ok(
+    !Object.values(node.userData).some((value) => value instanceof THREE.BufferGeometry),
+    'no geometry in userData: three serializes userData on every clone',
+  );
+
+  setModelNodeGeometries(node, null);
+  assert.equal(modelGeometryOf(node), node.geometry, 'cleared: the drawn mesh is the model mesh');
+  assert.equal(modelCavityGeometryOf(node), null);
 });
