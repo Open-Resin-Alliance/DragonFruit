@@ -616,7 +616,7 @@ fn create_default_lease_record(url: &str) -> LeaseRecord {
         fnv1a32(&normalized) % span
     };
     let mut base_port = DEFAULT_PORT_BASE_MIN + u16::try_from(offset).unwrap_or(0);
-    if base_port % 2 != 0 {
+    if !base_port.is_multiple_of(2) {
         base_port = base_port.saturating_sub(1);
     }
 
@@ -768,6 +768,8 @@ fn handle_ws_client(stream: TcpStream, manager: Arc<RelayManager>) -> Result<(),
     let requested_rtsp = Arc::new(Mutex::new(None::<String>));
     let requested_rtsp_in_handshake = Arc::clone(&requested_rtsp);
 
+    // tungstenite fixes the handshake callback's error type.
+    #[allow(clippy::result_large_err)]
     let mut websocket = accept_hdr(stream, move |request: &Request, mut response: Response| {
         if request.uri().path() != RELAY_PATH {
             return Err(http_error_response(404, "Not Found"));
@@ -950,10 +952,7 @@ fn probe_stream_slot(rtsp_url: &str) -> StreamSlotState {
             "From": 0
         }
     });
-    if socket
-        .send(Message::Text(envelope.to_string().into()))
-        .is_err()
-    {
+    if socket.send(Message::Text(envelope.to_string())).is_err() {
         return StreamSlotState::Unknown;
     }
 

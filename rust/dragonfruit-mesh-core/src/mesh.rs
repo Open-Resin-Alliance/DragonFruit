@@ -16,6 +16,8 @@ pub struct Vec3 {
     pub z: f32,
 }
 
+// `add` and `sub` are named methods so callers need no `std::ops` import.
+#[allow(clippy::should_implement_trait)]
 impl Vec3 {
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }

@@ -242,15 +242,12 @@ pub fn bake_raw(mesh: &IndexedMesh, rays: usize, rotate: bool) -> Result<Vec<f32
         "normals",
         bytemuck::cast_slice(&normals_flat),
     );
-    let param_buf = {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("params"),
-            size: std::mem::size_of::<Params>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        buffer
-    };
+    let param_buf = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("params"),
+        size: std::mem::size_of::<Params>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    });
     let out_size = (mesh.positions.len() * 4) as u64;
     let out_buf = device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("out"),

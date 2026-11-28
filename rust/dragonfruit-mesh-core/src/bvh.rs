@@ -584,8 +584,6 @@ fn face_aabb(mesh: &IndexedMesh, face: u32) -> Aabb {
     bb
 }
 
-/// Möller–Trumbore triangle intersection; returns `t >= 0` if hit in front.
-
 /// The point of the triangle `(a, b, c)` closest to `p`.
 ///
 /// The standard region test: inside the face, on one of the three edges, or at one of the three
@@ -632,6 +630,7 @@ pub fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
     a.add(ab.scale(v)).add(ac.scale(w))
 }
 
+/// Möller–Trumbore triangle intersection; returns `t >= 0` if hit in front.
 pub fn ray_tri(origin: Vec3, dir: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Option<f32> {
     const EPS: f32 = 1e-8;
     let e1 = b.sub(a);

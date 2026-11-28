@@ -516,9 +516,8 @@ mod tests {
             (exact - approximated).abs() < 2e-2,
             "centre error grew past the documented bound: exact {exact}, fast {approximated}"
         );
-        assert_eq!(
+        assert!(
             fast.is_inside(Vec3::new(0.0, 0.0, 0.0)),
-            true,
             "the centre of a closed surface must still classify as inside"
         );
     }
