@@ -410,3 +410,52 @@ test('Item 6: Pass A tangent/3D spacing rejects close same-side survivors outsid
     );
     assert.ok(zShelfOut.stats.added >= 1, `vertically separated Z shelf (|dPerp| > threshold) allows Pass A add (added ${zShelfOut.stats.added})`);
 });
+
+test('4R-4: 5.44 mm² stepping sole keeps perimeter in Pass C, Heavy/gridConfig keeps regular nodes in Pass B, and Pass A continues past colliding cells', () => {
+    const settings = createDefaultAutoSupportSettings();
+
+    // (a) Pass C: 1.6 x 3.4 mm (5.44 mm²) elevated flat stepping sole w/ 8 fill-* perimeter contacts
+    const soleRegion = makeRectOverhang('stepping-sole', 1.7, 0.8, 7.5, 0);
+    const bisectorTilted = { x: 0, y: -0.68, z: -0.7332 };
+    const flatRaw = { x: 0, y: 0, z: -1 };
+    const soleContacts: CandidatePoint[] = [
+        [-1.6, -0.7], [0, -0.7], [1.6, -0.7],
+        [1.6, 0.7], [0, 0.7], [-1.6, 0.7],
+        [-1.6, 0], [1.6, 0],
+    ].map(([x, y], idx) =>
+        makeCandidate(`fill-stepping-sole-${idx}`, x, y, 7.5, {
+            tipNormal: bisectorTilted,
+            surfaceNormal: flatRaw,
+            synthesisRegime: 'edge-bisector',
+            islandAreaMm2: 10,
+        }),
+    );
+    const soleOut = optimizeContactsByTraction(soleContacts, [soleRegion], settings, undefined, 'm');
+    assert.equal(soleOut.stats.pruned, 0, `5.44 mm² 2D sole sheet protects same-sheet fill-* perimeter (pruned ${soleOut.stats.pruned})`);
+    assert.equal(soleOut.candidates.length, 8);
+
+    // (b) Pass B: Heavy (5 mm²) + 1.5 mm world-lattice nodes keep interior lattice points
+    const heavySettings = { ...settings, sizingPreset: 'anchor' as const, areaPerSupportMm2: 5 };
+    const slab = makeRectOverhang('heavy-slab', 2.25, 2.25, 20, 0);
+    const gridSeeds: CandidatePoint[] = [];
+    for (const x of [-1.5, 0, 1.5]) {
+        for (const y of [-1.5, 0, 1.5]) {
+            const isEdge = Math.abs(x) === 1.5 && Math.abs(y) === 1.5;
+            gridSeeds.push(makeCandidate(`${isEdge ? 'fill' : 'grid'}-heavy-slab-${x}-${y}`, x, y, 20));
+        }
+    }
+    const gridOut = optimizeContactsByTraction(gridSeeds, [slab], heavySettings, undefined, 'm', {
+        gridConfig: { enabled: true, spacingMm: 1.5 },
+    });
+    assert.equal(gridOut.stats.pruned, 0, 'world-lattice nodes on 1.5 mm grid are immune in Pass B');
+
+    // (c) Pass A: colliding seed on one overloaded cell does not abort adding on another overloaded cell
+    const twoCell = makeRectOverhang('two-cell', 5, 1.5, 10, 0);
+    const twoSeeds: CandidatePoint[] = [
+        makeCandidate('fill-two-cell-L', -2.5, 0, 10),
+        makeCandidate('fill-two-cell-R', 2.5, 0, 10),
+        makeCandidate('blocker-L', -5.0, -1.5, 10, { gridPoint: false }), // sits within 1.2 mm of left furthest corner!
+    ];
+    const passAOut = optimizeContactsByTraction(twoSeeds, [twoCell], settings, undefined, 'm');
+    assert.ok(passAOut.stats.added >= 1, `Pass A continues past left cell collision and adds to right cell (added ${passAOut.stats.added})`);
+});

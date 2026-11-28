@@ -6179,13 +6179,19 @@ export function computeAutoSupportPlan(
     // single synthetic layer and a coarse peel curve.
     let tractionProfile: RepresentativeLayerProfile | undefined = toppleProfile;
     if (overhangIslands.length > 0) {
+        const liveGrid = getSettings().grid;
         const tractionResult = optimizeContactsByTraction(
             candidates,
             eligible,
             autoSettings,
             resolvedMesh,
             modelId,
-            { layerHeightMm, profile: toppleProfile, supportStrengthMpa },
+            {
+                layerHeightMm,
+                profile: toppleProfile,
+                supportStrengthMpa,
+                gridConfig: liveGrid?.enabled ? { enabled: true, spacingMm: liveGrid.spacingMm } : undefined,
+            },
         );
         candidates = tractionResult.candidates;
         tractionStats = tractionResult.stats;
