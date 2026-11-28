@@ -287,3 +287,52 @@ test('4D-2 spikeTwigRouter enforces full G1-G4 truth table and floors Q8(a) >= 0
     });
     assert.equal(crossRes.kind, 'spike_open_fallback', 'support-crossing G4 bridge rejects to open fallback');
 });
+
+test('4D-5 spikeTwigRouter rejects overhang-backed metadata in G1 and flared growing lobes in G2b', () => {
+    const body = new THREE.BoxGeometry(6, 6, 3).translate(2.0, 0, 7.5);
+    const acuteMesh = makeMesh([makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12), body]);
+    const acuteSdf = getOrCreateSDFCache(acuteMesh);
+    acuteSdf.refreshMatrix();
+
+    // (1) G1: overhang-backed candidates (coveredByOverhangId / backsOverhangRegion / peakAreaMm2 / source) must reject
+    for (const bad of [
+        { source: 'overhang' as const, islandAreaMm2: 0.4 },
+        { islandAreaMm2: 0.4, backsOverhangRegion: true },
+        { islandAreaMm2: 0.4, coveredByOverhangId: 'oh-small-1' },
+        { islandAreaMm2: 0.4, peakAreaMm2: 1.8 },
+    ]) {
+        const res = classifyAndRouteSpikeTwig(
+            makeCandidate(bad as Partial<CandidatePoint>),
+            {
+                mesh: acuteMesh,
+                sdf: acuteSdf,
+                draft: emptyDraft(),
+                defaultTipDiameterMm: 0.28,
+                stickVsTwigCutoffMm: 5.0,
+            },
+        );
+        assert.equal(res.kind, 'reject', `expected G1 reject for ${JSON.stringify(bad)}`);
+        if (res.kind === 'reject') assert.equal(res.failedGate, 'G1');
+    }
+
+    // (2) G2b: 42 deg flared small overhang lobe (narrow 0.10 mm tip at z=12.0 flaring
+    // to 1.8 mm diameter by z=13.0 before joining bulk at z=14.5) must NOT become a Twig.
+    const flaredLobeMesh = makeMesh([
+        makeDownwardConeGeometry(0, 0, 12.0, 14.0, 0.04, 1.84, 16),
+        body,
+    ]);
+    const flaredSdf = getOrCreateSDFCache(flaredLobeMesh);
+    flaredSdf.refreshMatrix();
+    const flaredRes = classifyAndRouteSpikeTwig(
+        makeCandidate({ islandAreaMm2: 0.05 }),
+        {
+            mesh: flaredLobeMesh,
+            sdf: flaredSdf,
+            draft: emptyDraft(),
+            defaultTipDiameterMm: 0.28,
+            stickVsTwigCutoffMm: 5.0,
+        },
+    );
+    assert.equal(flaredRes.kind, 'reject', 'flared 42 deg lobe must reject in G2b (needs standard light support)');
+    if (flaredRes.kind === 'reject') assert.equal(flaredRes.failedGate, 'G2');
+});

@@ -455,3 +455,114 @@ test('4D-3: Alligator 2-tier acute & blunt spikes route via Pass 2b to Q8(a) >= 
         if (tempPrinterId) removePrinterProfile(tempPrinterId);
     }
 });
+
+test('4D-5: coincident/narrow small overhang receives standard light support (0 Twigs), and nearby spike Twigs never suppress overhang supports', () => {
+    const prevSettings = getSettings();
+    const prevSnapshot = getSnapshot();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+
+    // Scene 1: Small 2.25 mm^2 overhang lobe (1.5x1.5 underside at z=12.0, flared tip inside at (0,0,11.6)
+    // rising to z=14.0) over a lower shelf (z in [7.0, 9.0] at x in [-1, 4]). Coincident minima + overhang
+    // must receive 0 Pass 2b Twigs and must get a standard light-tip Trunk/Branch/Leaf.
+    const modelA = 'small-oh-model';
+    const lobeMesh = makeMesh([
+        new THREE.BoxGeometry(1.5, 1.5, 2.0).translate(0, 0, 13.0), // bottom z=12.0, top z=14.0
+        makeDownwardConeGeometry(0, 0, 11.5, 13.5, 0.04, 1.6, 16), // 50+ deg flared lower belly
+        new THREE.BoxGeometry(3.0, 4.0, 2.0).translate(2.4, 0, 8.0), // side body shelf x in [0.9, 3.9], z in [7,9]
+    ]);
+    setModelMesh(modelA, lobeMesh);
+    try {
+        const ohA = rectOverhangIsland('oh-small-lobe', 0, 0, 0.75, 0.75, 12.0, {
+            id: 'oh-small-lobe',
+            maxZ: 14.0,
+        });
+        const minCoincident: DetectedIsland = {
+            id: 'min-coincident',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 11.5),
+            baseZ: 11.5,
+            areaMm2: 0.05,
+            prominenceMm: 1.5,
+            coveredByOverhangId: 'oh-small-lobe',
+        };
+        const baseA = rectOverhangIsland('base-a', 2.4, 0, 1.2, 1.5, 7.0, { startIsland: true });
+        const planA = computeAutoSupportPlan(
+            [ohA, minCoincident, baseA],
+            modelA,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, edgeSafeguards: true },
+            undefined,
+            lobeMesh,
+        );
+        assert.ok(planA);
+        const ohAreaTwigs = Object.values(planA.support.twigs).filter(
+            (tw) => Math.hypot(tw.contactDiskA.pos.x, tw.contactDiskA.pos.y) < 1.2 && tw.contactDiskA.pos.z > 10.5,
+        );
+        assert.equal(ohAreaTwigs.length, 0, 'small overhang with coincident minima/flared lobe must emit 0 Pass 2b Twigs');
+        const normalTipsA = collectSupportTips({ ...planA.support, twigs: {} }, modelA);
+        const ohSupportedA = normalTipsA.some(
+            (t) => Math.hypot(t.x, t.y) <= 1.2 && t.z >= 11.0 && t.z <= 12.6,
+        );
+        assert.ok(ohSupportedA, 'small overhang must receive a standard Trunk/Branch/Leaf support');
+    } finally {
+        clearSDFCacheForMesh(lobeMesh.uuid);
+        setModelMesh(modelA, null);
+    }
+
+    // Scene 2: Genuine 70 deg acute spike at (0, 0, 12.0) adjacent (1.5 mm XY, +0.5 mm Z) to a distinct
+    // small 2.25 mm^2 overhang ledge at (1.5, 0, 12.5) over a lower ledge at z=9.0.
+    // Spike gets a Pass 2b Twig AND the nearby overhang still gets its own normal support!
+    resetStore();
+    resetKickstandsInState();
+    const modelB = 'spike-near-oh-model';
+    const bridgeMesh = makeMesh([
+        makeDownwardConeGeometry(0, 0, 12.0, 13.8, 0.0, 0.65, 12),
+        new THREE.BoxGeometry(2.0, 2.0, 2.0).translate(0, 0, 14.6), // connects at z >= 13.6
+        new THREE.BoxGeometry(1.5, 1.5, 2.0).translate(1.5, 0, 13.5), // bottom z=12.5 (x in [0.75, 2.25])
+        new THREE.BoxGeometry(2.0, 2.5, 2.0).translate(-0.6, 0, 8.0), // lower landing x in [-1.6, 0.4], top z=9.0
+    ]);
+    setModelMesh(modelB, bridgeMesh);
+    try {
+        const spikeB: DetectedIsland = {
+            id: 'spike-b',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 12.0),
+            baseZ: 12.0,
+            areaMm2: 0.05,
+            prominenceMm: 1.5,
+        };
+        const ohB = rectOverhangIsland('oh-b', 1.5, 0, 0.75, 0.75, 12.5, {
+            id: 'oh-b',
+            maxZ: 14.5,
+        });
+        const baseB = rectOverhangIsland('base-b', -0.6, 0, 0.8, 1.0, 7.0, { startIsland: true });
+        const planB = computeAutoSupportPlan(
+            [spikeB, ohB, baseB],
+            modelB,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, edgeSafeguards: true },
+            undefined,
+            bridgeMesh,
+        );
+        assert.ok(planB);
+        const spikeTwigs = Object.values(planB.support.twigs).filter(
+            (tw) => Math.hypot(tw.contactDiskB.pos.x, tw.contactDiskB.pos.y) < 0.5 && Math.abs(tw.contactDiskB.pos.z - 12.0) < 0.5,
+        );
+        assert.equal(spikeTwigs.length, 1, 'true 70 deg spike must still route to Pass 2b Twig');
+        assert.equal(Object.keys(planB.support.twigs).length, 1, 'adjacent 2.25 mm^2 overhang must receive 0 Twigs');
+        const normalTipsB = collectSupportTips({ ...planB.support, twigs: {} }, modelB);
+        const ohSupportedB = normalTipsB.some(
+            (t) => Math.hypot(t.x - 1.5, t.y) <= 1.2 && Math.abs(t.z - 12.5) <= 0.6,
+        );
+        assert.ok(ohSupportedB, 'nearby Pass 2b spike Twig must NEVER suppress standard support on adjacent overhang');
+    } finally {
+        clearSDFCacheForMesh(bridgeMesh.uuid);
+        setModelMesh(modelB, null);
+        setSnapshot(prevSnapshot);
+        resetKickstandsInState();
+        setSettings(prevSettings);
+    }
+});

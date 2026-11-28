@@ -712,13 +712,19 @@ function resolveSurfaceNormal(
  * types by hand: trunk, branch, leaf, anchor. Twig and stick declare contacts
  * too, so a point held by one of those read as unsupported.
  */
-export function collectContactPositions(snapshot: SupportState, modelId?: string): Array<{ x: number; y: number; z: number }> {
+export function collectContactPositions(
+    snapshot: SupportState,
+    modelId?: string,
+    options?: { excludeEntityIds?: ReadonlySet<string> },
+): Array<{ x: number; y: number; z: number }> {
     const positions: Array<{ x: number; y: number; z: number }> = [];
+    const excludeIds = options?.excludeEntityIds;
 
     for (const descriptor of SUPPORT_TYPES) {
         const collection = snapshot[descriptor.location.key] as unknown as Record<string, Record<string, unknown>>;
         for (const entity of Object.values(collection ?? {})) {
             if (modelId !== undefined && entity.modelId !== modelId) continue;
+            if (excludeIds && typeof entity.id === 'string' && excludeIds.has(entity.id)) continue;
             for (const contact of contactEndpointsFor(descriptor.id)) {
                 const pos = (entity[contact.field] as { pos?: { x: number; y: number; z: number } } | undefined)?.pos;
                 if (pos) positions.push(pos);
@@ -6700,6 +6706,7 @@ export function computeAutoSupportPlan(
     // Per-placed-entity ledger for the Forest Report (display id, sizing inputs).
     let forestLedger: ForestLedgerEntry[] = [];
     const slimSpikeCandidateIds = new Set<string>();
+    const spikeTwigEntityIds = new Set<string>();
 
     // Analytics accumulators
     const presets = { detail: 0, structure: 0, anchor: 0 };
@@ -6835,6 +6842,60 @@ export function computeAutoSupportPlan(
 
     if (resolvedMesh && spikeSdf) {
         candidates.forEach((c, idx) => {
+            if (
+                !c.backsOverhangRegion
+                && overhangIslands.length > 0
+                && c.source !== 'overhang'
+                && !c.gridPoint
+                && !c.interior
+                && c.islandAreaMm2 <= 0.65
+            ) {
+                for (const oh of overhangIslands) {
+                    const maxOhZ = oh.maxZ ?? oh.baseZ;
+                    if (c.tipPos.z < oh.baseZ - 0.55 || c.tipPos.z > maxOhZ + 0.55) continue;
+                    const voxels = oh.contactVoxels;
+                    let matchedSolidOh = false;
+                    if (voxels && voxels.count > 0) {
+                        for (let vi = 0; vi < voxels.count; vi++) {
+                            const vx = footprintX(voxels, vi);
+                            const vy = footprintY(voxels, vi);
+                            const dx = c.tipPos.x - vx;
+                            const dy = c.tipPos.y - vy;
+                            if (dx * dx + dy * dy > 1.8 * 1.8) continue;
+                            const vz = footprintZ(voxels, vi) ?? oh.baseZ;
+                            if (Math.abs(c.tipPos.z - vz) > 0.45) continue;
+                            if (
+                                spikeSdf.exactSignedDistanceAt(
+                                    0.5 * (c.tipPos.x + vx),
+                                    0.5 * (c.tipPos.y + vy),
+                                    0.5 * (c.tipPos.z + vz) + 0.20,
+                                ) <= 0.02
+                            ) {
+                                matchedSolidOh = true;
+                                break;
+                            }
+                        }
+                    } else {
+                        const dx = c.tipPos.x - oh.contact.x;
+                        const dy = c.tipPos.y - oh.contact.y;
+                        if (
+                            dx * dx + dy * dy <= 1.8 * 1.8
+                            && Math.abs(c.tipPos.z - oh.contact.z) <= 0.45
+                            && spikeSdf.exactSignedDistanceAt(
+                                0.5 * (c.tipPos.x + oh.contact.x),
+                                0.5 * (c.tipPos.y + oh.contact.y),
+                                0.5 * (c.tipPos.z + oh.contact.z) + 0.20,
+                            ) <= 0.02
+                        ) {
+                            matchedSolidOh = true;
+                        }
+                    }
+                    if (matchedSolidOh) {
+                        c.backsOverhangRegion = true;
+                        break;
+                    }
+                }
+            }
             const route = classifyAndRouteSpikeTwig(c, {
                 mesh: resolvedMesh,
                 sdf: spikeSdf,
@@ -6989,6 +7050,7 @@ export function computeAutoSupportPlan(
                             contactDiskB: stripDiskThinWallCap(built.twig.contactDiskB),
                         };
                     registerEntityTips(tipIndex, 'twig', twig, bandTipDiaMm);
+                    spikeTwigEntityIds.add(twig.id);
                     draft = draftAddEntity(draft, 'twig', twig);
                     bumpDraftVersion(draft);
                     placed.twig++;
@@ -7712,8 +7774,9 @@ export function computeAutoSupportPlan(
     // clusters (the gridPoint path — region normal, no wrong-face raycast),
     // iterating until the coverage target is met or nothing more places.
     let gapFilledTrunks = 0;
+    const spikeTwigExclude = spikeTwigEntityIds.size > 0 ? { excludeEntityIds: spikeTwigEntityIds } : undefined;
     for (let pass = 0; pass < MAX_GAP_FILL_PASSES; pass++) {
-        const tips = collectSupportTips(draft, modelId);
+        const tips = collectSupportTips(draft, modelId, spikeTwigExclude);
         const gapCandidates = buildGapFillCandidates(overhangIslands, autoSettings, tips, 0.05, resolvedMesh)
             .map((c): CandidatePoint => ({ ...c, modelId }));
         if (gapCandidates.length === 0) break;
@@ -7751,9 +7814,15 @@ export function computeAutoSupportPlan(
     if (closureIslands.length > 0) {
         for (let pass = 0; pass < START_SUPPORT_CONSTANTS.maxPasses; pass++) {
             const tips = collectSupportTips(draft, modelId);
+            const nonSpikeTwigClosureTips = spikeTwigExclude
+                ? collectSupportTips(draft, modelId, spikeTwigExclude)
+                : tips;
             let placedThisPass = 0;
             for (const island of closureIslands) {
                 const isStart = island.startIsland === true;
+                const islandTips = (!isStart && (island.source === 'overhang' || island.coveredByOverhangId !== undefined))
+                    ? nonSpikeTwigClosureTips
+                    : tips;
                 const area = startFootprintAreaMm2(island);
                 const recipe = startRecipeForArea(area);
                 const radius = isStart
@@ -7762,14 +7831,14 @@ export function computeAutoSupportPlan(
                         ? coverageRadiusForRegion(island)
                         : TIP_COVERAGE_RADIUS_MM;
                 const eligible = isStart
-                    ? sameLayerStartTips(tips, island.baseZ)
+                    ? sameLayerStartTips(islandTips, island.baseZ)
                     // Non-start islands take the normal coverage view (a sloped
                     // region's higher-layer tips are legal); a point-only island
                     // still ignores contacts above its own apex, since those
                     // cannot hold the minimum below them.
                     : island.contactVoxels && island.contactVoxels.count > 0
-                        ? tips
-                        : tips.filter((tip) => tip.z <= island.baseZ + 0.5);
+                        ? islandTips
+                        : islandTips.filter((tip) => tip.z <= island.baseZ + 0.5);
 
                 let countFloor: number;
                 let coverageTarget: number;
@@ -7946,7 +8015,7 @@ export function computeAutoSupportPlan(
                 group.capacityN = Math.max(group.capacityN, row.capacityN);
             }
 
-            const existingTips = collectSupportTips(draft, modelId);
+            const existingTips = collectSupportTips(draft, modelId, spikeTwigExclude);
             const candidates: CandidatePoint[] = [];
             for (const [islandId, group] of groups) {
                 if (candidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
@@ -8168,12 +8237,18 @@ export function computeAutoSupportPlan(
     // Collect all support tips from the post-placement snapshot.
     const allTips: Array<{ x: number; y: number; z: number }> = [];
     allTips.push(...collectContactPositions(snapshot, modelId));
+    const nonSpikeTwigAnalyticsTips = spikeTwigExclude
+        ? collectContactPositions(snapshot, modelId, spikeTwigExclude)
+        : allTips;
 
     let coveredArea = 0;
     let totalArea = 0;
     for (const island of islands) {
         const area = island.areaMm2 ?? 0;
         totalArea += area;
+        const tipsForIsland = (island.source === 'overhang' || island.coveredByOverhangId !== undefined)
+            ? nonSpikeTwigAnalyticsTips
+            : allTips;
         // FOOTPRINT coverage: the fraction of the region's contact voxels
         // within the support radius of a tip (the gap-fill's own measure).
         // The old centroid heuristic under-counted big regions — a 20×20
@@ -8181,11 +8256,11 @@ export function computeAutoSupportPlan(
         // already-supported surfaces (redundant "floating" leaves).
         let fraction: number;
         if (island.contactVoxels && island.contactVoxels.count > 0) {
-            fraction = computeRegionCoverage(island, allTips, coverageRadiusForRegion(island, SUPPORT_COVERAGE_RADIUS_MM), resolvedMesh);
+            fraction = computeRegionCoverage(island, tipsForIsland, coverageRadiusForRegion(island, SUPPORT_COVERAGE_RADIUS_MM), resolvedMesh);
         } else {
             // No footprint (minima islands): centroid proximity fallback.
             let hit = false;
-            for (const tip of allTips) {
+            for (const tip of tipsForIsland) {
                 const dx = island.contact.x - tip.x;
                 const dy = island.contact.y - tip.y;
                 const dz = island.contact.z - tip.z;

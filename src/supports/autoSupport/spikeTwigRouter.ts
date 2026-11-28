@@ -2,7 +2,6 @@ import * as THREE from 'three';
 import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 import {
     extractSphericalCapDescriptor,
-    synthesizePlacementNormal,
     type SphericalCapDescriptor,
 } from '../PlacementLogic/PlacementNormalSynthesis';
 import {
@@ -18,7 +17,8 @@ import type { SupportState, Vec3 } from '../types';
 export const SPIKE_G2_PROBE_MM = 0.50;
 export const SPIKE_G2_MIN_SPAN_MM = 0.55;
 export const SPIKE_G2_MAX_SPAN_MM = 0.70;
-export const SPIKE_G1_MAX_AREA_MM2 = 1.0;
+export const SPIKE_G1_MAX_AREA_MM2 = 0.50;
+export const SPIKE_G1_MAX_PEAK_AREA_MM2 = 0.65;
 export const SPIKE_G3_MAX_MEAN_NZ = -0.75;
 export const SPIKE_G3_MIN_SPREAD_RAD = 0.38;
 export const SPIKE_G3_MAX_CONCAVITY = -0.20;
@@ -43,6 +43,7 @@ const _capDescriptorScratch: SphericalCapDescriptor = {
     capRadiusMm: 0.45,
     downwardTriCount: 0,
 };
+const DOWNWARD_AXIS: Readonly<Vec3> = { x: 0, y: 0, z: -1 };
 
 export interface LocalFreeWidthBounds {
     minSpanMm: number;
@@ -94,6 +95,70 @@ export function measureLocalFreeWidthBoundsMm(
     };
 }
 
+interface HorizontalCrossSection {
+    minSpanMm: number;
+    maxSpanMm: number;
+    areaEstMm2: number;
+    saturatedHalfAxes: number;
+}
+
+/**
+ * Multi-slice horizontal cross-section width/area probe (`G2b`) using `SDFCache`
+ * along the XY plane at height `z` (`reachMm = 1.0` default). Detects rounded lobes
+ * and shallow overhangs whose area flares before merging into greater model bulk.
+ */
+function measureHorizontalCrossSectionAtZ(
+    sdf: SDFCache,
+    x: number,
+    y: number,
+    z: number,
+    reachMm: number = 1.0,
+): HorizontalCrossSection {
+    const numSteps = 5;
+    const stepMm = reachMm / numSteps;
+    let minSpanMm = 2 * reachMm;
+    let maxSpanMm = 0;
+    let saturatedHalfAxes = 0;
+
+    for (let axis = 0; axis < TANGENT_AZIMUTH_STEPS; axis++) {
+        const tx = TANGENT_AZIMUTH_COS[axis];
+        const ty = TANGENT_AZIMUTH_SIN[axis];
+        let spanMm = 0;
+        for (let sign = 1; sign >= -1; sign -= 2) {
+            let prevR = 0;
+            let prevD = -0.05;
+            let halfReach = reachMm;
+            let exitedAir = false;
+            for (let s = 1; s <= numSteps; s++) {
+                const r = s * stepMm;
+                const d = sdf.exactSignedDistanceAt(x + tx * r * sign, y + ty * r * sign, z);
+                if (Number.isFinite(d) && d > 0.02) {
+                    const denom = d - prevD;
+                    const frac = prevD <= 0 && denom > 1e-6 ? Math.min(1, Math.max(0, -prevD / denom)) : 0;
+                    halfReach = Math.max(prevR, Math.min(r, prevR + frac * stepMm));
+                    exitedAir = true;
+                    break;
+                }
+                prevR = r;
+                prevD = Number.isFinite(d) ? d : -0.05;
+            }
+            if (!exitedAir) saturatedHalfAxes++;
+            spanMm += halfReach;
+        }
+        if (spanMm < minSpanMm) minSpanMm = spanMm;
+        if (spanMm > maxSpanMm) maxSpanMm = spanMm;
+    }
+
+    const clampedMin = Math.max(0, minSpanMm);
+    const clampedMax = Math.max(0, maxSpanMm);
+    return {
+        minSpanMm: clampedMin,
+        maxSpanMm: clampedMax,
+        areaEstMm2: (Math.PI / 4) * clampedMin * clampedMax,
+        saturatedHalfAxes,
+    };
+}
+
 export interface SpikeTwigRouterContext {
     mesh: THREE.Mesh;
     sdf: SDFCache;
@@ -129,13 +194,20 @@ export function classifyAndRouteSpikeTwig(
     candidate: CandidatePoint,
     ctx: SpikeTwigRouterContext,
 ): SpikeTwigRouteResult {
-    // G1: Discrete tiny island only (never grid infill, cavity interior, or braces).
+    // G1: Discrete tiny non-overhang spike only (never grid infill, cavity interior,
+    // braces, overhang-backed regions, or multi-layer growing islands).
+    const effectivePeakAreaMm2 = candidate.peakAreaMm2 ?? candidate.islandAreaMm2;
     if (
         candidate.gridPoint
         || candidate.interior
         || candidate.source === 'stabilization'
         || candidate.source === 'reinforcement'
+        || candidate.source === 'overhang'
+        || candidate.backsOverhangRegion === true
+        || candidate.coveredByOverhangId !== undefined
         || candidate.islandAreaMm2 > SPIKE_G1_MAX_AREA_MM2
+        || effectivePeakAreaMm2 > SPIKE_G1_MAX_PEAK_AREA_MM2
+        || (candidate.isDetached === true && (effectivePeakAreaMm2 > 0.25 || (candidate.unmergedSpanMm ?? 0) > 1.2))
     ) {
         return { kind: 'reject', failedGate: 'G1' };
     }
@@ -143,8 +215,28 @@ export function classifyAndRouteSpikeTwig(
     const { mesh, sdf, draft, tipIndex, defaultTipDiameterMm, stickVsTwigCutoffMm = 5.0 } = ctx;
     const { tipPos, tipNormal } = candidate;
 
+    // Q8(a): Floor at 0.22 mm so Twig's 0.9x taper yields >= 0.198 mm physical contact.
+    const tipDiameterMm = Math.max(
+        MIN_CONTACT_TIP_DIAMETER_MM,
+        Math.min(candidate.tipDiameterMm ?? defaultTipDiameterMm, SPIKE_TWIG_MAX_TIP_DIAMETER_MM),
+    );
+    const contactRadiusMm = tipDiameterMm * 0.5;
+
+    // Extract symmetric cap before G2 so faceted cone apices probe perpendicular to cap.nMean.
+    const cap = extractSphericalCapDescriptor(
+        mesh,
+        tipPos,
+        DOWNWARD_AXIS,
+        contactRadiusMm,
+        0,
+        _capDescriptorScratch,
+    );
+    const g2AxisNormal: Vec3 = (cap.downwardTriCount >= 3 && cap.nMean.z <= SPIKE_G3_MAX_MEAN_NZ)
+        ? { x: cap.nMean.x, y: cap.nMean.y, z: cap.nMean.z }
+        : tipNormal;
+
     // G2: Isotropic narrowness (0.50 mm reach) + solid core directly above tip.
-    const bounds = measureLocalFreeWidthBoundsMm(sdf, tipPos.x, tipPos.y, tipPos.z, tipNormal, SPIKE_G2_PROBE_MM);
+    const bounds = measureLocalFreeWidthBoundsMm(sdf, tipPos.x, tipPos.y, tipPos.z, g2AxisNormal, SPIKE_G2_PROBE_MM);
     const coreAboveDist = sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z + SPIKE_G2_PROBE_MM);
     if (
         bounds.minSpanMm > SPIKE_G2_MIN_SPAN_MM
@@ -154,34 +246,25 @@ export function classifyAndRouteSpikeTwig(
         return { kind: 'reject', failedGate: 'G2' };
     }
 
-    // Q8(a): Floor at 0.22 mm so Twig's 0.9x taper yields >= 0.198 mm physical contact.
-    const tipDiameterMm = Math.max(
-        MIN_CONTACT_TIP_DIAMETER_MM,
-        Math.min(candidate.tipDiameterMm ?? defaultTipDiameterMm, SPIKE_TWIG_MAX_TIP_DIAMETER_MM),
-    );
-    const contactRadiusMm = tipDiameterMm * 0.5;
+    // G2b: Multi-slice unmerged cross-section growth guard (0.50 mm and 1.00 mm above tip).
+    // Rejects overhangs / flared lobes whose cross-section & volume expand before merging
+    // into greater model bulk (`saturatedHalfAxes < 6`), while keeping true 70-80 deg spikes.
+    const slice50 = measureHorizontalCrossSectionAtZ(sdf, tipPos.x, tipPos.y, tipPos.z + 0.50, 1.0);
+    if (
+        slice50.saturatedHalfAxes < 6
+        && (slice50.minSpanMm > 0.75 || slice50.maxSpanMm > 0.85 || slice50.areaEstMm2 > 0.50)
+    ) {
+        return { kind: 'reject', failedGate: 'G2' };
+    }
+    const core100Dist = sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z + 1.00);
+    if (core100Dist < 0) {
+        const slice100 = measureHorizontalCrossSectionAtZ(sdf, tipPos.x, tipPos.y, tipPos.z + 1.00, 1.0);
+        if (slice100.saturatedHalfAxes < 6 && (slice100.minSpanMm > 1.05 || slice100.areaEstMm2 > 1.15)) {
+            return { kind: 'reject', failedGate: 'G2' };
+        }
+    }
 
     // G3: Steep downward convex cone via PlacementNormalSynthesis spherical cap.
-    let evalNormal: Vec3 = tipNormal;
-    if (candidate.synthesisRegime === undefined || candidate.synthesisRegime === 'raw') {
-        const synth = synthesizePlacementNormal(mesh, tipPos, tipNormal, {
-            mode: 'bisector',
-            contactRadiusMm,
-        });
-        evalNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
-    }
-    if (evalNormal.z > SPIKE_G3_MAX_MEAN_NZ) {
-        evalNormal = { x: 0, y: 0, z: -1 };
-    }
-
-    const cap = extractSphericalCapDescriptor(
-        mesh,
-        tipPos,
-        evalNormal,
-        contactRadiusMm,
-        0,
-        _capDescriptorScratch,
-    );
     if (
         cap.downwardTriCount < 3
         || cap.nMean.z > SPIKE_G3_MAX_MEAN_NZ
@@ -197,7 +280,7 @@ export function classifyAndRouteSpikeTwig(
         mesh,
         sdf,
         aPos: tipPos,
-        aNormal: tipNormal,
+        aNormal: g2AxisNormal,
         twigRadiusMm,
         minSpanMm: 0.8,
         maxSpanMm: Math.min(stickVsTwigCutoffMm, 5.0),

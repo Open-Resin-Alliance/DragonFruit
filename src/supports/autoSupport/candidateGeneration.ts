@@ -90,6 +90,10 @@ export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
     const z = island.baseZ;
     const source: CandidatePoint['source'] =
         island.class === 'intersection' ? 'intersection' : island.source;
+    const unmergedSpanMm = island.layerSpan
+        ? Math.max(0, (island.layerSpan[1] - island.layerSpan[0] + 1) * 0.05)
+        : undefined;
+    const backsOverhangRegion = island.source === 'overhang' || island.coveredByOverhangId !== undefined;
 
     return {
         id: island.id,
@@ -110,6 +114,11 @@ export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
         tipDiameterMm: area < SMALL_ISLAND_TIP_AREA_MM2 ? smallIslandTipDiameterMm() : undefined,
         interior: island.interior,
         ...(island.prominenceMm !== undefined ? { prominenceMm: island.prominenceMm } : {}),
+        ...(island.coveredByOverhangId !== undefined ? { coveredByOverhangId: island.coveredByOverhangId } : {}),
+        ...(backsOverhangRegion ? { backsOverhangRegion: true } : {}),
+        ...(island.peakAreaMm2 !== undefined ? { peakAreaMm2: island.peakAreaMm2 } : {}),
+        ...(unmergedSpanMm !== undefined ? { unmergedSpanMm } : {}),
+        ...(island.isDetached || island.startIsland ? { isDetached: true } : {}),
     };
 }
 /**
@@ -349,6 +358,8 @@ export function deduplicateCandidates(
                             if (xySq + ddz * ddz <= pairRadiusSq) {
                                 if (rDiscreteCOverhang) {
                                     if (dz <= 0.25 && (xySq <= 0.25 * 0.25 || hasSolidChord(c.tipPos, r.tipPos))) {
+                                        r.backsOverhangRegion = true;
+                                        r.peakAreaMm2 = Math.max(r.peakAreaMm2 ?? r.islandAreaMm2, c.islandAreaMm2);
                                         duplicate = true;
                                         break;
                                     }
@@ -420,6 +431,10 @@ export function deduplicateCandidates(
 
             if (duplicate) continue;
             for (const ev of pendingEvictions) {
+                if (ev.item.source === 'overhang') {
+                    c.backsOverhangRegion = true;
+                    c.peakAreaMm2 = Math.max(c.peakAreaMm2 ?? c.islandAreaMm2, ev.item.peakAreaMm2 ?? ev.item.islandAreaMm2);
+                }
                 suppressedGrid.add(ev.item);
                 const liveIdx = ev.bucket.indexOf(ev.item);
                 if (liveIdx !== -1) ev.bucket.splice(liveIdx, 1);

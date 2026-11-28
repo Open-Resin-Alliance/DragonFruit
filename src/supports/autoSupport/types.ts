@@ -56,6 +56,16 @@ export interface CandidatePoint {
     nearBase?: boolean;
     /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
     prominenceMm?: number;
+    /** Id of covering OverhangRegion when merged over/near an overhang patch. */
+    coveredByOverhangId?: string;
+    /** True when this discrete candidate represents or evicts an OverhangRegion. */
+    backsOverhangRegion?: boolean;
+    /** Peak pre-merge layer area across the island's Z span (mm²). */
+    peakAreaMm2?: number;
+    /** Unmerged vertical layer span height before merging into model bulk (mm). */
+    unmergedSpanMm?: number;
+    /** True when the enclosing solid component is mid-air detached. */
+    isDetached?: boolean;
 }
 
 /** Why a candidate was rejected. */
