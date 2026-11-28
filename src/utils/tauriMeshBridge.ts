@@ -330,6 +330,8 @@ export async function loadMeshRangeFromNativePath(request: {
   compressedSize: number;
   compression: number;
   classify?: boolean;
+  /** The native mesh store client to keep the mesh for, when its AO will be baked. */
+  bakeClientId?: string;
 }): Promise<Uint8Array> {
   const core = await loadTauriCore();
   if (!core) {
@@ -341,6 +343,7 @@ export async function loadMeshRangeFromNativePath(request: {
     length: request.compressedSize,
     compression: request.compression,
     classify: request.classify ?? false,
+    bakeClientId: request.bakeClientId ?? null,
   });
   return bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes);
 }
