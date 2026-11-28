@@ -1676,6 +1676,23 @@ export interface ContactOverrideRequest {
      * the registry declares rules and does not depend on the renderer.
      */
     mesh?: { isMesh: boolean };
+    overrides?: {
+        shaftDiameterMm?: number;
+        tipContactDiameterMm?: number;
+        tipBodyDiameterMm?: number;
+        tipLengthMm?: number;
+        tipPenetrationMm?: number;
+        rootsDiameterMm?: number;
+        rootsDiskHeightMm?: number;
+        rootsConeHeightMm?: number;
+    };
+    grid?: { enabled?: boolean; spacingMm?: number };
+    occupiedGridNodes?: ReadonlySet<string>;
+    cavity?: {
+        isOnInteriorSide(pos: { x: number; y: number; z: number }, modelId?: string): boolean;
+        isInsideVoid(pos: { x: number; y: number; z: number }, modelId?: string): boolean;
+        distanceToSurface(pos: { x: number; y: number; z: number }, modelId?: string): number;
+    };
 }
 
 /**

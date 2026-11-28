@@ -862,8 +862,17 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     // the branch below; otherwise this is the default type.
     const claimedTypeId = selectTypeForPlacement('tipHeight', tipPos.z);
     const override = claimedTypeId ? buildContactOverride(claimedTypeId) : undefined;
-    if (claimedTypeId && override) {
-        const built = override({ tipPos, tipNormal, modelId, mesh });
+    if (!args.skipContactOverride && claimedTypeId && override) {
+        const built = override({
+            tipPos,
+            tipNormal,
+            modelId,
+            mesh,
+            overrides: args.overrides,
+            grid: settings.grid,
+            occupiedGridNodes: new Set(hostsByNode.keys()),
+            cavity: args.cavity,
+        });
         if (!built) {
             // A claimed band that cannot build rejects here rather than falling
             // through to the default.
@@ -878,9 +887,20 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 supportData: built.supportData as SupportData,
             };
         }
+        let overrideNodeKey = '';
+        if (settings.grid?.enabled && spacingMm > 0 && built.placed.typeId === 'stump') {
+            const rootPos = (built.placed.entity as { rootPos?: Vec3 }).rootPos;
+            if (rootPos) {
+                const gx = Math.round(rootPos.x / spacingMm) * spacingMm;
+                const gy = Math.round(rootPos.y / spacingMm) * spacingMm;
+                if (Math.hypot(rootPos.x - gx, rootPos.y - gy) <= 1e-3) {
+                    overrideNodeKey = gridNodeKeyFromXY(rootPos.x, rootPos.y, spacingMm);
+                }
+            }
+        }
         return {
             kind: 'place',
-            nodeKey: '',
+            nodeKey: overrideNodeKey,
             placed: built.placed,
             supportData: built.supportData as SupportData,
         };
@@ -891,7 +911,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     if (!claimedTypeId) {
         throw new Error(`No support type claims a tipHeight of ${tipPos.z}`);
     }
-    const placedTypeId = claimedTypeId;
+    const placedTypeId: SupportTypeId = args.skipContactOverride && override ? 'trunk' : claimedTypeId;
 
     // A contact cone or socket below the plate cannot be rescued by snapping
     // the root or attaching to another support. Type overrides above build

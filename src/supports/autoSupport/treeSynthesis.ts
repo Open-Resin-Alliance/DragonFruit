@@ -685,8 +685,12 @@ export function findOffsetSilhouetteRoute(
     grid?: TreeSynthesisGridConfig,
     minTrunkSpacingMm: number = MIN_TRUNK_SPACING_MM,
     isSegmentBlocked?: (a: Vec3, b: Vec3, radiusMm: number) => boolean,
+    rootTopZMm: number = 0.8,
 ): SilhouetteEscapeRoute | null {
-    if (socketPos.z < 3.5) return null;
+    const clampedRootTopZ = Math.max(0.8, rootTopZMm);
+    const minBendZ = Math.max(0.8, clampedRootTopZ + 0.30);
+    const minSocketZ = minBendZ + 0.75;
+    if (socketPos.z < minSocketZ) return null;
 
     const sdf = getOrCreateSDFCache(mesh);
     const baseMaxAngleDeg = Math.max(45, Math.min(80, maxAngleFromVerticalDeg));
@@ -733,72 +737,82 @@ export function findOffsetSilhouetteRoute(
         return best;
     };
 
-    const radii = [2.5, 4.0, 5.0, 6.0];
+    const radii = socketPos.z < 3.5 ? [1.25, 1.8, 2.5, 4.0, 5.0, 6.0] : [2.5, 4.0, 5.0, 6.0];
+    const minActualH = socketPos.z < 3.5 ? 1.0 : 1.5;
+    const minRiseFloor = socketPos.z < 3.5 ? 0.75 : 1.0;
     const azimuthCount = 12;
 
-    for (const radius of radii) {
-        const nominalRise = minStableRiseForLateralMm(radius, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
-        if (nominalRise === null) continue;
-        const bendZ = socketPos.z - Math.max(1.0, nominalRise);
-        if (bendZ < 1.8) continue;
+    const searchPass = (passGrid?: TreeSynthesisGridConfig): SilhouetteEscapeRoute | null => {
+        for (const radius of radii) {
+            const nominalRise = minStableRiseForLateralMm(radius, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
+            if (nominalRise === null) continue;
+            const bendZ = socketPos.z - Math.max(minRiseFloor, nominalRise);
+            if (bendZ < minBendZ - 1e-4) continue;
 
-        let bestRoute: SilhouetteEscapeRoute | null = null;
-        let bestTuckScore = Infinity;
+            let bestRoute: SilhouetteEscapeRoute | null = null;
+            let bestTuckScore = Infinity;
 
-        for (let ai = 0; ai < azimuthCount; ai++) {
-            const angle = (ai / azimuthCount) * Math.PI * 2;
-            let rx = socketPos.x + Math.cos(angle) * radius;
-            let ry = socketPos.y + Math.sin(angle) * radius;
-            if (grid?.enabled && grid.spacingMm > 0) {
-                rx = snapToGridIndex(rx, grid.spacingMm) * grid.spacingMm;
-                ry = snapToGridIndex(ry, grid.spacingMm) * grid.spacingMm;
-            }
-            const actualH = Math.hypot(socketPos.x - rx, socketPos.y - ry);
-            if (actualH < 1.5 || actualH > 6.5) continue;
-            const actualMinRise = minStableRiseForLateralMm(actualH, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
-            if (actualMinRise === null) continue;
-
-            if (isTooCloseToExistingTrunk(rx, ry, existingRoots, minTrunkSpacingMm, grid)) {
-                continue;
-            }
-
-            const baseTop: Vec3 = { x: rx, y: ry, z: 0.8 };
-            const riseCandidates = [actualMinRise, actualMinRise + 2.0];
-            let chosenBendJoint: Vec3 | null = null;
-
-            for (const rise of riseCandidates) {
-                if (Math.hypot(actualH, rise) > maxDoglegSpanMm) continue;
-                const actualBendZ = socketPos.z - Math.max(1.0, rise);
-                if (actualBendZ < 1.8 || actualBendZ >= socketPos.z - 0.5) continue;
-
-                const bendJoint: Vec3 = { x: rx, y: ry, z: actualBendZ };
-                // Both vertical riser and upper angled leg must clear SDF and exact BVH checks.
-                if (!isSegmentClear(baseTop, bendJoint, 0)) continue;
-                if (!isSegmentClear(bendJoint, socketPos, 0.04)) continue;
-                if (isSegmentBlocked) {
-                    if (isSegmentBlocked(baseTop, bendJoint, bvhRadiusMm)) continue;
-                    const insetSocket = insetEndpoint(bendJoint, socketPos, 0.15);
-                    if (isSegmentBlocked(bendJoint, insetSocket, bvhRadiusMm)) continue;
+            for (let ai = 0; ai < azimuthCount; ai++) {
+                const angle = (ai / azimuthCount) * Math.PI * 2;
+                let rx = socketPos.x + Math.cos(angle) * radius;
+                let ry = socketPos.y + Math.sin(angle) * radius;
+                if (passGrid?.enabled && passGrid.spacingMm > 0) {
+                    rx = snapToGridIndex(rx, passGrid.spacingMm) * passGrid.spacingMm;
+                    ry = snapToGridIndex(ry, passGrid.spacingMm) * passGrid.spacingMm;
                 }
-                chosenBendJoint = bendJoint;
-                break;
+                const actualH = Math.hypot(socketPos.x - rx, socketPos.y - ry);
+                if (actualH < minActualH || actualH > 6.5) continue;
+                const actualMinRise = minStableRiseForLateralMm(actualH, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
+                if (actualMinRise === null) continue;
+
+                if (isTooCloseToExistingTrunk(rx, ry, existingRoots, minTrunkSpacingMm, passGrid)) {
+                    continue;
+                }
+
+                const baseTop: Vec3 = { x: rx, y: ry, z: clampedRootTopZ };
+                const riseCandidates = [actualMinRise, actualMinRise + 2.0];
+                let chosenBendJoint: Vec3 | null = null;
+
+                for (const rise of riseCandidates) {
+                    if (Math.hypot(actualH, rise) > maxDoglegSpanMm) continue;
+                    const actualBendZ = socketPos.z - Math.max(minRiseFloor, rise);
+                    if (actualBendZ < minBendZ - 1e-4 || actualBendZ >= socketPos.z - 0.5) continue;
+
+                    const bendJoint: Vec3 = { x: rx, y: ry, z: actualBendZ };
+                    // Both vertical riser and upper angled leg must clear SDF and exact BVH checks.
+                    if (!isSegmentClear(baseTop, bendJoint, 0)) continue;
+                    if (!isSegmentClear(bendJoint, socketPos, 0.04)) continue;
+                    if (isSegmentBlocked) {
+                        if (isSegmentBlocked(baseTop, bendJoint, bvhRadiusMm)) continue;
+                        const insetSocket = insetEndpoint(bendJoint, socketPos, 0.15);
+                        if (isSegmentBlocked(bendJoint, insetSocket, bvhRadiusMm)) continue;
+                    }
+                    chosenBendJoint = bendJoint;
+                    break;
+                }
+
+                if (!chosenBendJoint) continue;
+
+                // Prefer tucking near an existing trunk group (compact bracing, low visual footprint).
+                const tuckScore = actualH * 2.0 + Math.sqrt(nearestRootDistSq(rx, ry));
+                if (tuckScore < bestTuckScore) {
+                    bestTuckScore = tuckScore;
+                    bestRoute = {
+                        basePos: { x: rx, y: ry, z: 0 },
+                        bendJoint: chosenBendJoint,
+                    };
+                }
             }
 
-            if (!chosenBendJoint) continue;
-
-            // Prefer tucking near an existing trunk group (compact bracing, low visual footprint).
-            const tuckScore = actualH * 2.0 + Math.sqrt(nearestRootDistSq(rx, ry));
-            if (tuckScore < bestTuckScore) {
-                bestTuckScore = tuckScore;
-                bestRoute = {
-                    basePos: { x: rx, y: ry, z: 0 },
-                    bendJoint: chosenBendJoint,
-                };
-            }
+            if (bestRoute) return bestRoute;
         }
+        return null;
+    };
 
-        if (bestRoute) return bestRoute;
+    const primaryRoute = searchPass(grid);
+    if (primaryRoute) return primaryRoute;
+    if (grid?.enabled && grid.spacingMm > 5.0) {
+        return searchPass(undefined);
     }
-
     return null;
 }

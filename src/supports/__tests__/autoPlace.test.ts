@@ -1838,4 +1838,88 @@ test('1B: trunk side-wall guard rejects 76.67° rendered adaptive cone without d
     }
 });
 
+test('4R-5: near-plate sole blocked vertically by lower rock lip is rescued via 4-rung ladder / low-Z silhouette dogleg', () => {
+    const disposeHandlers = registerSupportHistoryHandlers();
+    const prev = getSettings();
+
+    try {
+        // Case A: Narrow rock beneath Z=4.2mm (< 5.0mm stump band) -> routed/dogleg plate Trunk rescue (typeId === 'trunk').
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const settingsA = createDefaultSettings();
+        settingsA.grid.enabled = false;
+        setSettings(settingsA);
+
+        initializeBVH();
+        const soleA = new THREE.BoxGeometry(2.4, 2.4, 0.8).translate(0, 0, 4.6); // bottom Z = 4.2
+        const rockA = new THREE.BoxGeometry(0.8, 0.8, 1.8).translate(0, 0, 0.9); // Z in [0, 1.8] blocks stump & straight pillar
+        const mergedA = mergeGeometries([soleA, rockA], false);
+        assert.ok(mergedA);
+        accelerateGeometry(mergedA);
+        const meshA = new THREE.Mesh(mergedA, new THREE.MeshBasicMaterial());
+        meshA.updateMatrixWorld(true);
+        setModelMesh('model-a', meshA);
+
+        const resA = runAutoPlace([{
+            id: 'near-plate-sole-dogleg',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 4.2),
+            baseZ: 4.2,
+            areaMm2: 5.76,
+            surfaceNormal: new THREE.Vector3(0, 0, -1),
+        }], 'model-a', {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+        });
+        assert.ok(resA.changed, 'blocked Z=4.2mm near-plate sole is rescued by routed/dogleg Trunk');
+        assert.equal(resA.rejectedCandidates, 0, 'Case A produces 0 rejections');
+        const snapA = getSnapshot();
+        assert.ok(Object.keys(snapA.trunks).length >= 1, 'Case A commits valid plate-grounded Trunk');
+        assert.equal(Object.keys(snapA.stumps).length, 0, 'colliding stump was not committed as stump');
+
+        // Case B: Wide rock slab beneath Z=3.0mm -> Rung 3 cavity-bridge Twig/Stick rescue onto rock top.
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const settingsB = createDefaultSettings();
+        settingsB.grid.enabled = false;
+        setSettings(settingsB);
+
+        const soleB = new THREE.BoxGeometry(3.0, 3.0, 0.8).translate(0, 0, 3.4); // bottom Z = 3.0
+        const rockB = new THREE.BoxGeometry(8.0, 8.0, 1.2).translate(0, 0, 0.6); // Z in [0, 1.2]
+        const mergedB = mergeGeometries([soleB, rockB], false);
+        assert.ok(mergedB);
+        accelerateGeometry(mergedB);
+        const meshB = new THREE.Mesh(mergedB, new THREE.MeshBasicMaterial());
+        meshB.updateMatrixWorld(true);
+        setModelMesh('model-a', meshB);
+
+        const resB = runAutoPlace([{
+            id: 'near-plate-sole-bridge',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 3.0),
+            baseZ: 3.0,
+            areaMm2: 9.0,
+            surfaceNormal: new THREE.Vector3(0, 0, -1),
+        }], 'model-a', {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+        });
+        assert.ok(resB.changed, 'blocked Z=3.0mm near-plate sole over wide rock is rescued by Rung 3 bridge');
+        assert.equal(resB.rejectedCandidates, 0, 'Case B produces 0 rejections');
+        const snapB = getSnapshot();
+        assert.ok(
+            Object.keys(snapB.twigs).length + Object.keys(snapB.sticks).length >= 1,
+            'Case B places cavity-bridge twig/stick onto rock top',
+        );
+    } finally {
+        setModelMesh('model-a', null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
 

@@ -99,6 +99,7 @@ import {
     isSideWallContact,
     maxConeBodyDiameterForContact,
     MAX_SIDE_WALL_CONTACT_LEAN_DEG,
+    resolveConeAxisPolicy,
 } from '../PlacementLogic/ConeAxisPolicy';
 import { DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG } from '../Settings/defaults';
 import { cloneSupportState, getSnapshot, setSnapshot } from '../state';
@@ -136,13 +137,14 @@ import { geometryCentroidMm } from '@/features/printing/modelResinVolume';
 import { evaluateToppleRisk, ROCKING_THRESHOLD_MM, toppleRiskNeedsCoverage, type ToppleRiskReport } from './toppleRisk';
 import { planStressActions } from './stressActions';
 import { getCachedRepresentativeLayers } from './frameStressState';
-import { createCavityTester, type CavityTester } from '../interiorSupportGeometry';
+import { createCavityTester, crossesCavityBoundary, type CavityTester } from '../interiorSupportGeometry';
 import { closestSurfaceNormal } from './closestSurfaceNormal';
 import { computeForestDiameterProfile, memberDiameterOf } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
 import { buildBranchData } from '../SupportTypes/Branch/branchBuilder';
 import type { BranchBuildInput, BranchBuildResult } from '../SupportTypes/Branch/branchBuilder';
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
+import type { GridPlacementDecision } from '../PlacementLogic/Grid/types';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
     buildLeafCapAnchor,
@@ -172,6 +174,7 @@ import {
     CAVITY_FAN_RADIUS_MM,
     FAN_LINK_TIP_INSET_MM,
     CONSOLIDATION_BRANCH_MIN_HEIGHT_MM,
+    ANCHOR_HEIGHT_THRESHOLD_MM,
     MAX_LEAF_SPAN_BEFORE_BRANCH_MM,
     MAX_LEAF_FALLBACK_SPAN_MM,
     MERGE_HOST_LOAD_WEIGHT,
@@ -2297,124 +2300,184 @@ function placeOneCandidate(
     // cavity fan/bridge, and reject only if neither can serve the tip without
     // crossing the cavity itself.
     const trunkCrossesCavity = !trunkResult.error && cavity
-        ? crossesCavityBoundary(rawCavityPaths(trunkResult.trunk), cavity, candidate.modelId)
+        ? crossesCavityBoundary(rawCavityPaths(trunkResult.trunk, trunkResult.root?.transform.pos), cavity, candidate.modelId)
         : false;
     // A near-plate type builds different geometry. Its own validation, not an
     // unused out-of-bounds trunk, decides whether that contact can be served.
-    const claimedType = trunkResult.error === 'OUT_OF_BOUNDS'
+    const claimedType = !trunkCrossesCavity
         ? selectTypeForPlacement('tipHeight', tipPos.z)
         : null;
     const deferToTypeOverride = claimedType ? Boolean(buildContactOverride(claimedType)) : false;
+
+    const tryFanLeafRescue = (tag: string): {
+        outcome?: { kind: PlacementOutcomeKind; draft: SupportState; rejectedReason?: RejectReason; preset?: SizingPreset; entityId?: string; stickCount?: number; fanRefusal?: FanLeafRefusal; mergeRefusal?: 'noHost' | 'rejected'; cavityFanRefusal?: string; gridFallback?: boolean };
+        fanRefusalDetail?: string;
+    } => {
+        if (!mesh && fanShaftPoints().length === 0) return {};
+        try {
+            const fan = fanLeafToHost(
+                tipPos,
+                candidate.modelId,
+                fanShaftPoints(),
+                gridHostIds ?? new Set<string>(),
+                `auto-cavity-fan-${candidate.id}`,
+                // The widest search in the pipeline, and the same for a grid
+                // host: the alternative to carrying this tip is a
+                // model-to-model bridge, which leaves a second scar on the
+                // model, and the grid forest's 2.5 mm limit is there to keep
+                // ordinary fan leaves off it, not to strand a cavity tip.
+                CAVITY_FAN_RADIUS_MM,
+                CAVITY_FAN_RADIUS_MM,
+                auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
+                auto.maxAttachmentsPerTrunk ?? 12,
+                draft,
+                mesh,
+                hostedOriginForSource(candidate.source),
+                'steepest',
+                MAX_UNBRACED_BRANCH_SPAN_MM,
+                undefined,
+                auto,
+                candidate.tipDiameterMm,
+                supersededId,
+                tipIndex ? { tipIndex, excludeEntityIds: supersededExcludeIds, deferTipIndexUpdate: true, allowSupersede: false } : undefined,
+            );
+            if (fan.ok) {
+                const fanEntity = supportEntityById(fan.draft, fan.kind, fan.entityId);
+                const fanCrossesCavity = cavity && fanEntity
+                    ? crossesCavityBoundary(memberCavityPaths(fan.draft, fan.kind, fanEntity), cavity, candidate.modelId)
+                    : false;
+                if (!fanCrossesCavity) {
+                    const committedDraft = commitPlacementTips(fan.draft, fan.kind, fanEntity);
+                    const fanKind = typeWord(fan.kind);
+                    logPlacement(`${fanKind} (${tag}) ${candidate.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
+                    return { outcome: { kind: fan.kind, preset, draft: committedDraft, entityId: fan.entityId } };
+                }
+                const desc = getSupportTypeDescriptor(fan.kind);
+                const kField = desc.edges.find((e) => e.to === 'knots')?.field ?? 'parentKnotId';
+                const fanKnotId = (fanEntity as Record<string, unknown> | undefined)?.[kField];
+                d = draftRemoveEntity(fan.draft, fan.kind, fan.entityId);
+                if (typeof fanKnotId === 'string' && !isKnotReferenced(d, fanKnotId)) {
+                    d = draftRemovePrimitive(d, 'knots', fanKnotId);
+                }
+                return { fanRefusalDetail: 'cavityCross' };
+            }
+            const nearest = fan.nearestHostMm;
+            const steep = fan.nearestSteepMm;
+            return {
+                fanRefusalDetail: nearest === undefined
+                    ? fan.reason
+                    : `${fan.reason} (nearest ${nearest.toFixed(1)}mm plan${
+                        steep === undefined
+                            ? ', no legal host'
+                            : `, nearest legal ${steep.toFixed(1)}mm @ ${(fan.steepAngleDeg ?? 0).toFixed(0)}°`
+                    })`,
+            };
+        } catch {
+            return {};
+        }
+    };
+
+    const tryCavityBridgeRescue = (tag: string, cavityFanRefusal?: string) => {
+        if (!mesh) return null;
+        const band = activeSizingBand(auto);
+        const cappedBridgeTip = candidate.tipDiameterMm !== undefined
+            ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
+            : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
+        const cavityResult = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
+            shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
+            tipContactDiameterMm: cappedBridgeTip,
+        });
+        if (cavityResult && cavity
+            && crossesCavityBoundary(memberCavityPaths(draft, cavityResult.kind, cavityResult.entity), cavity, candidate.modelId)) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (crosses the cavity boundary) ${candidate.id}`);
+            return null;
+        }
+        if (!cavityResult) return null;
+        const entity = cavityResult.entity;
+        const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+        let maxSpanMm = -1;
+        for (const { field } of contactEndpointsFor(cavityResult.kind)) {
+            const p = record[field]?.pos;
+            if (!p) continue;
+            const dist = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
+            if (dist > maxSpanMm) maxSpanMm = dist;
+        }
+        const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
+        if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
+            return null;
+        }
+        if (tipIndex && extractBridgeConflict(tipIndex, cavityResult.kind, entity, cappedBridgeTip, supersededExcludeIds)) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (endpoint already supported) ${candidate.id}`);
+            return { kind: 'reject' as const, rejectedReason: 'already_supported' as const, preset, draft: d };
+        }
+        d = commitPlacementTips(draftAddEntity(d, cavityResult.kind, entity), cavityResult.kind, entity, cappedBridgeTip);
+        logPlacement(`${cavityResult.kind} (${tag}) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
+        return { kind: cavityResult.kind, preset, draft: d, entityId: entity.id, ...(cavityFanRefusal !== undefined ? { cavityFanRefusal } : {}) };
+    };
+
+    const commitGridDecision = (
+        placedDecision: Extract<GridPlacementDecision, { kind: 'place' }>,
+        mergeChecked: boolean,
+        wasGridFallback = false,
+    ): { kind: PlacementOutcomeKind; draft: SupportState; rejectedReason?: RejectReason; preset?: SizingPreset; entityId?: string; stickCount?: number; fanRefusal?: FanLeafRefusal; mergeRefusal?: 'noHost' | 'rejected'; cavityFanRefusal?: string; gridFallback?: boolean } => {
+        const placed = placedDecision.placed;
+        const { typeId, supplied, hostedBy } = placed;
+
+        // A hosted support is limited by what its host may carry.
+        if (hostedBy) {
+            const cap = auto.maxAttachmentsPerTrunk ?? 12;
+            if (isHostAtAttachmentCapacity(hostedBy.typeId, hostedBy.id, cap, draft)) {
+                logPlacement(`Grid skip ${candidate.id}: host ${hostedBy.id} at capacity (${cap})`);
+                return { kind: 'reject', rejectedReason: 'grid_reject_other', preset, draft: d };
+            }
+        }
+
+        // Whether this type records an origin is declared.
+        const entity = { ...placed.entity } as typeof placed.entity & {
+            origin?: SupportOrigin;
+            contactCone?: ContactCone;
+            settingsCodeHex?: string;
+        };
+        if (getSupportTypeDescriptor(typeId).hasOrigin) {
+            entity.origin = candidate.gridPoint ? 'overhang' : ORIGIN_BY_SOURCE[candidate.source];
+        }
+        if (candidate.tipDiameterMm !== undefined && entity.contactCone) {
+            const capped = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm);
+            entity.contactCone = applyExplicitTipCapToCone(entity.contactCone, capped);
+            if (typeof entity.settingsCodeHex === 'string' && entity.settingsCodeHex.length > 0) {
+                const decoded = decodeSupportSettingsHex(entity.settingsCodeHex, supportSettings) ?? supportSettings;
+                entity.settingsCodeHex = encodeSupportSettingsHex(
+                    applySizingOverridesToSettings(decoded, { tipContactDiameterMm: capped }),
+                );
+            }
+        }
+        d = commitPlacementTips(draftCommitSupport(d, typeId, entity, supplied), typeId, entity);
+        logPlacement(
+            `${typeWord(typeId)} ${candidate.id} @ grid ${placedDecision.nodeKey} ` +
+            `area=${candidate.islandAreaMm2.toFixed(2)}mm² Z=${candidate.zHeight.toFixed(1)}mm ${preset}` +
+            (fanRefusal ? ` fan:${fanRefusal}` : '') +
+            (mergeHostFound ? ' merge:rejected' : ''));
+        return {
+            kind: typeId as PlacementOutcomeKind,
+            preset,
+            draft: d,
+            entityId: entity.id,
+            fanRefusal,
+            mergeRefusal: mergeChecked ? (mergeHostFound ? 'rejected' : 'noHost') : undefined,
+            ...(wasGridFallback ? { gridFallback: true } : {}),
+        };
+    };
+
     if ((trunkResult.error || trunkCrossesCavity) && !deferToTypeOverride) {
         // Cavity fallback: if the trunk can't reach the build plate (or would
         // thread a cavity opening), try bridging to a lower surface with a
         // Stick (model-to-model) or carry the tip on a nearby host.
         if ((trunkResult.error === 'COLLISION_WITH_MODEL' || trunkCrossesCavity) && mesh) {
-            // Before bridging model-to-model, try to carry the tip as a fan
-            // leaf on a nearby host. A jaw tip whose straight pillar pierces
-            // the chest often has a trunk within 5 mm that can host it — that
-            // reads as a regular tree, not a "stick under the jaw". The trunk
-            // build's COLLISION_WITH_MODEL means "no plate route found", not
-            // "nowhere to attach".
-            let cavityFanRefusal: string | undefined;
-            try {
-                const fan = fanLeafToHost(
-                    tipPos,
-                    candidate.modelId,
-                    fanShaftPoints(),
-                    gridHostIds ?? new Set<string>(),
-                    `auto-cavity-fan-${candidate.id}`,
-                    // The widest search in the pipeline, and the same for a grid
-                    // host: the alternative to carrying this tip is a
-                    // model-to-model bridge, which leaves a second scar on the
-                    // model, and the grid forest's 2.5 mm limit is there to keep
-                    // ordinary fan leaves off it, not to strand a cavity tip.
-                    CAVITY_FAN_RADIUS_MM,
-                    CAVITY_FAN_RADIUS_MM,
-                    auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-                    auto.maxAttachmentsPerTrunk ?? 12,
-                    draft,
-                    mesh,
-                    hostedOriginForSource(candidate.source),
-                    'steepest',
-                    MAX_UNBRACED_BRANCH_SPAN_MM,
-                    undefined,
-                    auto,
-                    candidate.tipDiameterMm,
-                    supersededId,
-                    tipIndex ? { tipIndex, excludeEntityIds: supersededExcludeIds, deferTipIndexUpdate: true, allowSupersede: false } : undefined,
-                );
-                if (fan.ok) {
-                    const fanEntity = supportEntityById(fan.draft, fan.kind, fan.entityId);
-                    const fanCrossesCavity = cavity && fanEntity
-                        ? crossesCavityBoundary(memberCavityPaths(fan.draft, fan.kind, fanEntity), cavity, candidate.modelId)
-                        : false;
-                    if (!fanCrossesCavity) {
-                        const committedDraft = commitPlacementTips(fan.draft, fan.kind, fanEntity);
-                        const fanKind = typeWord(fan.kind);
-                        logPlacement(`${fanKind} (cavity-fan) ${candidate.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
-                        return { kind: fan.kind, preset, draft: committedDraft, entityId: fan.entityId };
-                    }
-                    const desc = getSupportTypeDescriptor(fan.kind);
-                    const kField = desc.edges.find((e) => e.to === 'knots')?.field ?? 'parentKnotId';
-                    const fanKnotId = (fanEntity as Record<string, unknown> | undefined)?.[kField];
-                    d = draftRemoveEntity(fan.draft, fan.kind, fan.entityId);
-                    if (typeof fanKnotId === 'string' && !isKnotReferenced(d, fanKnotId)) {
-                        d = draftRemovePrimitive(d, 'knots', fanKnotId);
-                    }
-                    cavityFanRefusal = 'cavityCross';
-                } else {
-                    // Carry the numbers: `noHost` cannot say whether there was
-                    // no host at all or only a far one, and that decides whether
-                    // the reach is the lever or the angle gate is.
-                    const nearest = fan.nearestHostMm;
-                    const steep = fan.nearestSteepMm;
-                    cavityFanRefusal = nearest === undefined
-                        ? fan.reason
-                        : `${fan.reason} (nearest ${nearest.toFixed(1)}mm plan${
-                            steep === undefined
-                                ? ', no legal host'
-                                : `, nearest legal ${steep.toFixed(1)}mm @ ${(fan.steepAngleDeg ?? 0).toFixed(0)}°`
-                        })`;
-                }
-            } catch {}
-            const band = activeSizingBand(auto);
-            const cappedBridgeTip = candidate.tipDiameterMm !== undefined
-                ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
-                : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
-            const cavityResult = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
-                shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
-                tipContactDiameterMm: cappedBridgeTip,
-            });
-            if (cavityResult && cavity
-                && crossesCavityBoundary(memberCavityPaths(draft, cavityResult.kind, cavityResult.entity), cavity, candidate.modelId)) {
-                logPlacement(`Cavity ${cavityResult.kind} rejected (crosses the cavity boundary) ${candidate.id}`);
-            } else if (cavityResult) {
-                // Keep short cavity twigs but cap long bridges at 12mm; a
-                // rejected tip is reconsidered by fan/merge in a later pass.
-                const entity = cavityResult.entity;
-                const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
-                let maxSpanMm = -1;
-                for (const { field } of contactEndpointsFor(cavityResult.kind)) {
-                    const p = record[field]?.pos;
-                    if (!p) continue;
-                    const d = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
-                    if (d > maxSpanMm) maxSpanMm = d;
-                }
-                const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
-
-                if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
-                    logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
-                    // fall through to rejected trunk path below
-                } else if (tipIndex && extractBridgeConflict(tipIndex, cavityResult.kind, entity, cappedBridgeTip, supersededExcludeIds)) {
-                    logPlacement(`Cavity ${cavityResult.kind} rejected (endpoint already supported) ${candidate.id}`);
-                    return { kind: 'reject', rejectedReason: 'already_supported', preset, draft: d };
-                } else {
-                    d = commitPlacementTips(draftAddEntity(d, cavityResult.kind, entity), cavityResult.kind, entity, cappedBridgeTip);
-                    logPlacement(`${cavityResult.kind} (cavity) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
-                    return { kind: cavityResult.kind, preset, draft: d, entityId: entity.id, cavityFanRefusal };
-                }
-            }
+            const fanRescue = tryFanLeafRescue('cavity-fan');
+            if (fanRescue.outcome) return fanRescue.outcome;
+            const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
+            if (bridgeOutcome) return bridgeOutcome;
         }
         const bbox = mesh ? new THREE.Box3().setFromObject(mesh) : null;
         const failureReason = trunkResult.error ?? 'CAVITY_SHOOT_THROUGH';
@@ -2430,14 +2493,7 @@ function placeOneCandidate(
     // points sideways. Previously this was a post-resize cull that orphaned
     // leaves; rejecting at placement prevents the trunk and its leaves from
     // ever being created.
-    //
-    // Measured on the cone the contact will render, not on the raw normal, and
-    // held to one bound: a cone leaning past 75° from vertical lies within 15°
-    // of flat, which is the "near-horizontal cone" this refuses. Minima used to
-    // get 85° and kept contacts at 80.8° whose cones render sideways; under
-    // `adaptive` those same contacts now measure ~69° (the policy tilts the axis
-    // toward the plate) and stay.
-    {
+    if (!deferToTypeOverride) {
         const coneRejection = trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id);
         if (coneRejection) {
             logPlacement(coneRejection);
@@ -2446,50 +2502,19 @@ function placeOneCandidate(
     }
 
     // Cantilever stability guard on routed trunks: `SmartPlacementV3` can route a
-    // long 45° diagonal detour around a lower obstacle (e.g. a 12 mm sideways boom
-    // across a limb). During Pass 2a/2b (`deferUnstableRoutedTrunk`), defer it to
-    // Phase 3 rescue so a stable steep branch or compact silhouette dogleg wins;
-    // on final fallback, prefer a short `<= MAX_CAVITY_BRIDGE_MM` bridge when available,
-    // keeping the routed trunk only as last resort so no island is left uncovered.
+    // long 45° diagonal detour around a lower obstacle.
+    const stabilityAngleCapDeg = Math.max(OFF_GRID_MAX_MEMBER_ANGLE_FROM_VERTICAL_DEG, memberMaxAngleFromVerticalDeg(gridEnabled));
     if (
         mesh
         && !deferToTypeOverride
-        && trunkHasUnstableDiagonal(
-            trunkResult.trunk,
-            trunkResult.root,
-            Math.max(OFF_GRID_MAX_MEMBER_ANGLE_FROM_VERTICAL_DEG, memberMaxAngleFromVerticalDeg(gridEnabled)),
-        )
+        && trunkHasUnstableDiagonal(trunkResult.trunk, trunkResult.root, stabilityAngleCapDeg)
     ) {
         if (deferUnstableRoutedTrunk) {
             logPlacement(`Deferred ${candidate.id}: routed trunk diagonal exceeds cantilever stability envelope`);
             return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
         }
-        const band = activeSizingBand(auto);
-        const cappedBridgeTip = candidate.tipDiameterMm !== undefined
-            ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
-            : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
-        const cavityResult = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
-            shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
-            tipContactDiameterMm: cappedBridgeTip,
-        });
-        if (cavityResult) {
-            const entity = cavityResult.entity;
-            const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
-            let maxSpanMm = -1;
-            for (const { field } of contactEndpointsFor(cavityResult.kind)) {
-                const p = record[field]?.pos;
-                if (!p) continue;
-                const dist = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
-                if (dist > maxSpanMm) maxSpanMm = dist;
-            }
-            if (maxSpanMm >= 0 && maxSpanMm <= MAX_CAVITY_BRIDGE_MM) {
-                if (!tipIndex || !extractBridgeConflict(tipIndex, cavityResult.kind, entity, cappedBridgeTip, supersededExcludeIds)) {
-                    d = commitPlacementTips(draftAddEntity(d, cavityResult.kind, entity), cavityResult.kind, entity, cappedBridgeTip);
-                    logPlacement(`${cavityResult.kind} (unstable-diagonal-bridge) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
-                    return { kind: cavityResult.kind, preset, draft: d, entityId: entity.id };
-                }
-            }
-        }
+        const bridgeOutcome = tryCavityBridgeRescue('unstable-diagonal-bridge');
+        if (bridgeOutcome) return bridgeOutcome;
     }
 
     // Route through the standard grid placement engine.
@@ -2503,59 +2528,14 @@ function placeOneCandidate(
         tipNormal,
         modelId: candidate.modelId,
         mesh,
+        overrides,
+        cavity,
     });
 
     switch (decision.kind) {
         case 'place': {
-            // One arm for every type: the collection and the primitives that
-            // travel with it are declared on the descriptor.
-            const placed = decision.placed;
-            const { typeId, supplied, hostedBy } = placed;
-
-            // A hosted support is limited by what its host may carry.
-            if (hostedBy) {
-                const cap = auto.maxAttachmentsPerTrunk ?? 12;
-                if (isHostAtAttachmentCapacity(hostedBy.typeId, hostedBy.id, cap, draft)) {
-                    logPlacement(
-                        `Grid skip ${candidate.id}: host ${hostedBy.id} at capacity (${cap})`);
-                    return { kind: 'reject', rejectedReason: 'grid_reject_other', preset, draft: d };
-                }
-            }
-
-            // Whether this type records an origin is declared.
-            const entity = { ...placed.entity } as typeof placed.entity & {
-                origin?: SupportOrigin;
-                contactCone?: ContactCone;
-                settingsCodeHex?: string;
-            };
-            if (getSupportTypeDescriptor(typeId).hasOrigin) {
-                entity.origin = candidate.gridPoint ? 'overhang' : ORIGIN_BY_SOURCE[candidate.source];
-            }
-            if (candidate.tipDiameterMm !== undefined && entity.contactCone) {
-                const capped = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm);
-                entity.contactCone = applyExplicitTipCapToCone(entity.contactCone, capped);
-                if (typeof entity.settingsCodeHex === 'string' && entity.settingsCodeHex.length > 0) {
-                    const decoded = decodeSupportSettingsHex(entity.settingsCodeHex, supportSettings) ?? supportSettings;
-                    entity.settingsCodeHex = encodeSupportSettingsHex(
-                        applySizingOverridesToSettings(decoded, { tipContactDiameterMm: capped }),
-                    );
-                }
-            }
-            d = commitPlacementTips(draftCommitSupport(d, typeId, entity, supplied), typeId, entity);
-            logPlacement(
-                `${typeWord(typeId)} ${candidate.id} @ grid ${decision.nodeKey} ` +
-                `area=${candidate.islandAreaMm2.toFixed(2)}mm² Z=${candidate.zHeight.toFixed(1)}mm ${preset}` +
-                (fanRefusal ? ` fan:${fanRefusal}` : '') +
-                (mergeHostFound ? ' merge:rejected' : ''));
             const mergeChecked = !gridEnabled && !candidate.gridPoint;
-            return {
-                kind: typeId as PlacementOutcomeKind,
-                preset,
-                draft: d,
-                entityId: entity.id,
-                fanRefusal,
-                mergeRefusal: mergeChecked ? (mergeHostFound ? 'rejected' : 'noHost') : undefined,
-            };
+            return commitGridDecision(decision, mergeChecked);
         }
 
         case 'reject': {
@@ -2564,6 +2544,122 @@ function placeOneCandidate(
                 decision.reason === 'NO_VALID_ATTACHMENT' || decision.reason === 'KNOT_ABOVE_TIP' ? 'grid_reject_no_attachment' :
                 'grid_reject_other';
             logPlacement(`Rejected ${candidate.id}: ${decision.reason} (grid ${decision.nodeKey})`);
+
+            if (deferToTypeOverride) {
+                // Non-recursive 4-rung fallback ladder when a near-plate override (stump) refuses:
+                // Rung 1: Fan leaf/branch onto an adjacent host within cavity reach.
+                if (mesh && tipPos.z > 0.15) {
+                    const fanRescue = tryFanLeafRescue('near-plate-fan');
+                    if (fanRescue.outcome) return fanRescue.outcome;
+                }
+                // Rung 2: Valid routed Trunk bypassing the stump contact override (`skipContactOverride: true`).
+                if (
+                    tipPos.z > 0.15
+                    && !trunkResult.error
+                    && !trunkCrossesCavity
+                    && !trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id)
+                ) {
+                    const unstable = Boolean(
+                        mesh && trunkHasUnstableDiagonal(trunkResult.trunk, trunkResult.root, stabilityAngleCapDeg),
+                    );
+                    if (unstable && deferUnstableRoutedTrunk) {
+                        return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
+                    }
+                    if (!unstable) {
+                        const routedDecision = decideGridPlacement({
+                            settings: gridEnabled ? supportSettings : { ...supportSettings, grid: { ...supportSettings.grid, enabled: false } },
+                            snapshot,
+                            candidate: trunkResult,
+                            tipPos,
+                            tipNormal,
+                            modelId: candidate.modelId,
+                            mesh,
+                            overrides,
+                            cavity,
+                            skipContactOverride: true,
+                        });
+                        if (routedDecision.kind === 'place') {
+                            return commitGridDecision(routedDecision, !gridEnabled && !candidate.gridPoint);
+                        }
+                        if (gridEnabled) {
+                            const ugTrunk = buildTrunkData({
+                                tipPos,
+                                tipNormal,
+                                modelId: candidate.modelId,
+                                mesh,
+                                overrides,
+                                isPreview: false,
+                                isSmallIsland,
+                                ignoreGrid: true,
+                            });
+                            if (candidate.tipDiameterMm !== undefined && ugTrunk.trunk.contactCone) {
+                                ugTrunk.trunk = {
+                                    ...ugTrunk.trunk,
+                                    contactCone: applyExplicitTipCapToCone(ugTrunk.trunk.contactCone, candidate.tipDiameterMm),
+                                };
+                            }
+                            const ugCrossesCavity = !ugTrunk.error && cavity
+                                ? crossesCavityBoundary(rawCavityPaths(ugTrunk.trunk, ugTrunk.root?.transform.pos), cavity, candidate.modelId)
+                                : false;
+                            if (
+                                !ugTrunk.error
+                                && !ugCrossesCavity
+                                && !trunkContactConeRejectionMessage(ugTrunk.trunk.contactCone, candidate.id)
+                                && !(mesh && trunkHasUnstableDiagonal(ugTrunk.trunk, ugTrunk.root, stabilityAngleCapDeg))
+                            ) {
+                                const ugDecision = decideGridPlacement({
+                                    settings: { ...supportSettings, grid: { ...supportSettings.grid, enabled: false } },
+                                    snapshot,
+                                    candidate: ugTrunk,
+                                    tipPos,
+                                    tipNormal,
+                                    modelId: candidate.modelId,
+                                    mesh,
+                                    overrides,
+                                    cavity,
+                                    skipContactOverride: true,
+                                });
+                                if (ugDecision.kind === 'place') {
+                                    return commitGridDecision(ugDecision, !candidate.gridPoint, true);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Rung 3: If in Pass 2a (deferUnstableRoutedTrunk) and not flat-base, defer to Phase 3 dogleg rescue before horizontal bridge.
+                if (mesh && tipPos.z > 0.15) {
+                    if (deferUnstableRoutedTrunk && decision.reason === 'COLLISION_WITH_MODEL') {
+                        return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
+                    }
+                    const bridgeOutcome = tryCavityBridgeRescue('near-plate-bridge');
+                    if (bridgeOutcome) return bridgeOutcome;
+                    if (!trunkResult.error && !trunkCrossesCavity && !trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id)) {
+                        const lastResortDecision = decideGridPlacement({
+                            settings: gridEnabled ? supportSettings : { ...supportSettings, grid: { ...supportSettings.grid, enabled: false } },
+                            snapshot,
+                            candidate: trunkResult,
+                            tipPos,
+                            tipNormal,
+                            modelId: candidate.modelId,
+                            mesh,
+                            overrides,
+                            cavity,
+                            skipContactOverride: true,
+                        });
+                        if (lastResortDecision.kind === 'place') {
+                            return commitGridDecision(lastResortDecision, !gridEnabled && !candidate.gridPoint);
+                        }
+                    }
+                }
+                // Rung 4: Refuse cleanly (`OUT_OF_BOUNDS` / `STUMP_BELOW_ROOT` / blocked without mesh or hosts).
+                return {
+                    kind: 'reject',
+                    rejectedReason: decision.reason === 'STUMP_BELOW_ROOT' ? 'grid_reject_other' : 'trunk_build_error',
+                    preset,
+                    draft: d,
+                };
+            }
+
             if (gridEnabled) {
                 // The lattice could not serve this tip: its node and the ones
                 // near it were occupied, unreachable, or refused by the
@@ -3972,64 +4068,21 @@ function isHostShaftBlocked(
 }
 
 
-/**
- * Sample a member's shaft path for a point strictly inside the cavity void.
- * A member that never enters the void cannot have threaded a hole.
- */
-function pathEntersCavityVoid(
-    paths: ReadonlyArray<{ start: Vec3; end: Vec3 }>,
-    cavity: CavityTester,
-    modelId: string | undefined,
-    stepMm = 0.75,
-): boolean {
-    for (const { start, end } of paths) {
-        const span = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
-        const steps = Math.max(1, Math.ceil(span / stepMm));
-        for (let i = 0; i <= steps; i++) {
-            const t = i / steps;
-            if (cavity.isInsideVoid({
-                x: start.x + (end.x - start.x) * t,
-                y: start.y + (end.y - start.y) * t,
-                z: start.z + (end.z - start.z) * t,
-            }, modelId)) return true;
-        }
-    }
-    return false;
-}
-
-/**
- * True when a member enters the cavity void even though one of its terminals
- * is outside the cavity side of the wall — a support routed through a drain
- * hole or bore. A member wholly outside is normal; a member wholly inside (the
- * cavity bridge a `cavity`/interior contact gets) is the intended shape, and
- * its terminals sit ON the cavity wall, which `isOnInteriorSide` accepts.
- */
-function crossesCavityBoundary(
-    paths: ReadonlyArray<{ start: Vec3; end: Vec3 }>,
-    cavity: CavityTester,
-    modelId: string | undefined,
-): boolean {
-    if (paths.length === 0) return false;
-    const first = paths[0].start;
-    const last = paths[paths.length - 1].end;
-    const endsOutside = !cavity.isOnInteriorSide(first, modelId)
-        || !cavity.isOnInteriorSide(last, modelId);
-    if (!endsOutside) return false;
-    return pathEntersCavityVoid(paths, cavity, modelId);
-}
-
 /** A not-yet-inserted host's path from its own joints. `hostSegmentSpan`
  *  resolves a missing joint from the root in the draft, which does not hold
- *  this trunk yet; the plate end is assumed vertical to the tip instead. */
-function rawCavityPaths(entity: {
-    segments: ReadonlyArray<{ bottomJoint?: { pos: Vec3 } | null; topJoint?: { pos: Vec3 } | null }>;
-    contactCone?: { pos: Vec3 };
-}): Array<{ start: Vec3; end: Vec3 }> {
+ *  this trunk yet; the plate end falls back to `rootPos` (or `tip`) at z=0. */
+function rawCavityPaths(
+    entity: {
+        segments: ReadonlyArray<{ bottomJoint?: { pos: Vec3 } | null; topJoint?: { pos: Vec3 } | null }>;
+        contactCone?: { pos: Vec3 };
+    },
+    rootPos?: Vec3,
+): Array<{ start: Vec3; end: Vec3 }> {
     const tip = entity.contactCone?.pos;
     const paths: Array<{ start: Vec3; end: Vec3 }> = [];
     let previous: Vec3 | undefined;
     for (const seg of entity.segments) {
-        const start = seg.bottomJoint?.pos ?? previous ?? (tip ? { x: tip.x, y: tip.y, z: 0 } : undefined);
+        const start = seg.bottomJoint?.pos ?? previous ?? (rootPos ? { x: rootPos.x, y: rootPos.y, z: 0 } : tip ? { x: tip.x, y: tip.y, z: 0 } : undefined);
         const end = seg.topJoint?.pos ?? tip;
         if (start && end && Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z) > 1e-4) {
             paths.push({ start, end });
@@ -6449,7 +6502,10 @@ export function computeAutoSupportPlan(
     const anchorHostIdByCandidateId = new Map<string, string>();
     for (const candidate of treePlan.nearPlate) {
         tickProgress();
-        placeOne(candidate);
+        const outcome = placeOne(candidate, Boolean(resolvedMesh && !candidate.interior));
+        if (outcome === 'defer_rescue') {
+            occludedRescueQueue.push(candidate);
+        }
     }
     for (const anchor of treePlan.trunkAnchors) {
         tickProgress();
@@ -6720,26 +6776,46 @@ export function computeAutoSupportPlan(
         if (!resolvedMesh || candidate.interior) return null;
         const overrides = sizeParameters(candidate, autoSettings.sizeScale, modelCtx, autoSettings);
         const supportSettings = getSettings();
+        const { coneAxis } = resolveConeAxisPolicy({
+            surfaceNormal: candidate.tipNormal,
+            coneAngleMode: supportSettings.tip.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: supportSettings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        });
+        const effectiveConeAxis = coneAxis ?? candidate.tipNormal;
+        const rootDiskH = overrides.rootsDiskHeightMm ?? supportSettings.roots.diskHeightMm;
+        const rootConeH = overrides.rootsConeHeightMm ?? supportSettings.roots.coneHeightMm;
+        const rootTopZMm = rootDiskH + rootConeH;
+        const rawTipLen = overrides.tipLengthMm ?? supportSettings.tip.lengthMm;
+        const targetNearPlateTipLen = Math.min(rawTipLen, 0.90);
+        const compressedTipLen = candidate.tipPos.z <= ANCHOR_HEIGHT_THRESHOLD_MM
+            ? targetNearPlateTipLen
+            : candidate.tipPos.z < 6.5
+                ? targetNearPlateTipLen + ((candidate.tipPos.z - ANCHOR_HEIGHT_THRESHOLD_MM) / 1.5) * (rawTipLen - targetNearPlateTipLen)
+                : rawTipLen;
+        const doglegOverrides = compressedTipLen !== rawTipLen
+            ? { ...overrides, tipLengthMm: compressedTipLen }
+            : overrides;
         const tipProfile = {
             type: 'disk' as const,
-            contactDiameterMm: overrides.tipContactDiameterMm ?? supportSettings.tip.contactDiameterMm,
-            bodyDiameterMm: overrides.tipBodyDiameterMm ?? supportSettings.tip.bodyDiameterMm,
-            lengthMm: overrides.tipLengthMm ?? supportSettings.tip.lengthMm,
-            penetrationMm: overrides.tipPenetrationMm ?? supportSettings.tip.penetrationMm,
+            contactDiameterMm: doglegOverrides.tipContactDiameterMm ?? supportSettings.tip.contactDiameterMm,
+            bodyDiameterMm: doglegOverrides.tipBodyDiameterMm ?? supportSettings.tip.bodyDiameterMm,
+            lengthMm: compressedTipLen,
+            penetrationMm: doglegOverrides.tipPenetrationMm ?? supportSettings.tip.penetrationMm,
             diskThicknessMm: supportSettings.tip.diskThicknessMm ?? 0.1,
             maxStandoffMm: supportSettings.tip.maxStandoffMm ?? 1.5,
             standoffAngleThreshold: supportSettings.tip.standoffAngleThreshold ?? Math.PI / 4,
         };
-        const socketPos = getSocketPosition(candidate.tipPos, candidate.tipNormal, tipProfile);
+        const socketPos = getSocketPosition(candidate.tipPos, effectiveConeAxis, tipProfile);
         const escapeRoute = findOffsetSilhouetteRoute(
             socketPos,
             resolvedMesh,
-            (overrides.shaftDiameterMm ?? activeSizingBand(autoSettings).shaftDiameterMm) * 0.5,
+            (doglegOverrides.shaftDiameterMm ?? activeSizingBand(autoSettings).shaftDiameterMm) * 0.5,
             synthesisMaxAngleDeg,
             collectModelRootPoints(),
             synthesisGridConfig,
             MIN_TRUNK_SPACING_MM,
             (a, b, rad) => isShaftBlocked(a, b, rad, resolvedMesh),
+            rootTopZMm,
         );
         if (!escapeRoute) return null;
         const trunkBuilt = buildTrunkDataFromPlacement(
@@ -6748,18 +6824,28 @@ export function computeAutoSupportPlan(
                 tipNormal: candidate.tipNormal,
                 modelId: candidate.modelId,
                 mesh: resolvedMesh,
-                overrides,
+                overrides: doglegOverrides,
                 ignoreGrid: !gridEnabled,
             },
             {
                 basePos: escapeRoute.basePos,
                 joints: [escapeRoute.bendJoint],
                 socketPos,
-                coneAxis: candidate.tipNormal,
+                coneAxis: effectiveConeAxis,
             },
         );
         if (trunkBuilt.error || !trunkBuilt.trunk || !trunkBuilt.root) return null;
         if (trunkContactConeRejectionMessage(trunkBuilt.trunk.contactCone, candidate.id)) {
+            return null;
+        }
+        if (
+            cavityTester
+            && crossesCavityBoundary(
+                rawCavityPaths(trunkBuilt.trunk, trunkBuilt.root.transform.pos),
+                cavityTester,
+                candidate.modelId,
+            )
+        ) {
             return null;
         }
         const rootTop: Vec3 = {
