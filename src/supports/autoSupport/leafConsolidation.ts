@@ -5,12 +5,14 @@ import type {
     Vec3,
 } from '../types';
 import {
+    getSupportTypeDescriptor,
     GRID_HOST_TYPES,
     SHAFT_HOSTED_MEMBER_TYPES,
     SUPPORT_TYPES,
+    type ShaftHostedMemberTypeId,
     type SupportTypeId,
 } from '../supportTypeRegistry';
-import { draftVersion } from './supportDraft';
+import { createOwnedDraft, draftRemoveEntity, draftRemovePrimitive, draftVersion, isOwnedDraft } from './supportDraft';
 import { maxStableAngleForSpanDeg } from './treeSynthesis';
 
 export interface FanShaftSampleLike {
@@ -468,6 +470,15 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
         if (list) list.push(knot);
         else knotsByShaftId.set(knot.parentShaftId, [knot]);
     }
+    for (const list of knotsByShaftId.values()) {
+        list.sort(
+            (a, b) =>
+                (a.t ?? 0) - (b.t ?? 0)
+                || a.pos.z - b.pos.z
+                || a.pos.x - b.pos.x
+                || a.pos.y - b.pos.y,
+        );
+    }
 
     const candidates: Array<ContinuousOrKnottedCandidate<T>> = [];
     const rescue: Array<ContinuousOrKnottedCandidate<T>> = [];
@@ -545,7 +556,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                 if (tooCloseAzimuth) continue;
             }
 
-            if (!best || dist2 < best.dist2) {
+            if (!best || dist2 < best.dist2 - 1e-12) {
                 best = { knot, dist2, angleDeg };
             }
         }
@@ -783,7 +794,7 @@ type TaperPathRecord =
         kind: 'branch';
         id: string;
         parentShaftId?: string;
-        segments: Array<{ start: Vec3; end: Vec3; radius: number }>;
+        segments: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number; isCone?: boolean }>;
         minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number;
     }
     | {
@@ -850,20 +861,38 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
         const branch = draft.branches[branchId];
         if (!branch) continue;
         const parentShaftId = branch.parentKnotId ? knots[branch.parentKnotId]?.parentShaftId : undefined;
-        const segments: Array<{ start: Vec3; end: Vec3; radius: number }> = [];
+        const segments: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number; isCone?: boolean }> = [];
         let minX = Infinity, minY = Infinity, minZ = Infinity;
         let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        let lastEnd: Vec3 | undefined;
+        let lastRadius = 0.45;
         for (const seg of branch.segments ?? []) {
             const span = resolveHostSegmentSpan(draft, branch, seg);
             if (!span) continue;
             const radius = (seg.diameter ?? 0.9) * 0.5;
-            segments.push({ start: span.start, end: span.end, radius });
+            segments.push({ start: span.start, end: span.end, startRadius: radius, endRadius: radius });
+            lastEnd = span.end;
+            lastRadius = radius;
             minX = Math.min(minX, span.start.x - radius, span.end.x - radius);
             minY = Math.min(minY, span.start.y - radius, span.end.y - radius);
             minZ = Math.min(minZ, span.start.z - radius, span.end.z - radius);
             maxX = Math.max(maxX, span.start.x + radius, span.end.x + radius);
             maxY = Math.max(maxY, span.start.y + radius, span.end.y + radius);
             maxZ = Math.max(maxZ, span.start.z + radius, span.end.z + radius);
+        }
+        const tipPos = branch.contactCone?.pos;
+        if (tipPos && lastEnd && Math.hypot(tipPos.x - lastEnd.x, tipPos.y - lastEnd.y, tipPos.z - lastEnd.z) > 1e-3) {
+            const coneProfile = branch.contactCone?.profile;
+            const coneBaseR = Math.max(0.18, (coneProfile?.bodyDiameterMm ?? lastRadius * 2) * 0.5);
+            const coneTipR = Math.max(0.1, (coneProfile?.contactDiameterMm ?? 0.28) * 0.5);
+            const coneMaxR = Math.max(coneBaseR, coneTipR);
+            segments.push({ start: lastEnd, end: tipPos, startRadius: coneBaseR, endRadius: coneTipR, isCone: true });
+            minX = Math.min(minX, lastEnd.x - coneMaxR, tipPos.x - coneMaxR);
+            minY = Math.min(minY, lastEnd.y - coneMaxR, tipPos.y - coneMaxR);
+            minZ = Math.min(minZ, lastEnd.z - coneMaxR, tipPos.z - coneMaxR);
+            maxX = Math.max(maxX, lastEnd.x + coneMaxR, tipPos.x + coneMaxR);
+            maxY = Math.max(maxY, lastEnd.y + coneMaxR, tipPos.y + coneMaxR);
+            maxZ = Math.max(maxZ, lastEnd.z + coneMaxR, tipPos.z + coneMaxR);
         }
         if (segments.length > 0) {
             records.push({ kind: 'branch', id: branchId, parentShaftId, segments, minX, minY, minZ, maxX, maxY, maxZ });
@@ -1217,13 +1246,25 @@ export function leafConeCrossesSupports(
             for (let segIdx = 0; segIdx < record.segments.length; segIdx++) {
                 const seg = record.segments[segIdx];
                 if (sameHost) {
+                    if (seg.isCone) continue;
                     const segStart = segIdx === 0 ? trimLaunchStart(seg.start, seg.end) : seg.start;
                     const pathR = Math.min(Math.max(baseRadiusMm, tipRadiusMm), 0.18);
                     const segR = 0.18;
                     if (frustumCrossesTaperedObstacle(trimmedStart, tipPos, pathR, pathR, segStart, seg.end, segR, segR)) {
                         return true;
                     }
-                } else if (frustumCrossesTaperedObstacle(knotPos, tipPos, rBase, rTipCyl, seg.start, seg.end, seg.radius, seg.radius)) {
+                } else if (
+                    frustumCrossesTaperedObstacle(
+                        knotPos,
+                        tipPos,
+                        rBase,
+                        seg.isCone ? rTipLeaf : rTipCyl,
+                        seg.start,
+                        seg.end,
+                        seg.startRadius,
+                        seg.endRadius,
+                    )
+                ) {
                     return true;
                 }
             }
@@ -1267,3 +1308,423 @@ export function leafConeCrossesSupports(
 
     return false;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 4 Closer-Host Leaf Rehosting & Uncapped Cross Repair
+// ---------------------------------------------------------------------------
+
+export interface RehostLongLeavesOptions<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike> {
+    rehostRadiusMm: number;
+    collectShaftPoints: (draft: SupportState, near: { x: number; y: number }, radiusMm: number) => TPoolSample[];
+    tryAttachCloserLeaf: (params: {
+        draftWithoutOld: SupportState;
+        tipPos: Vec3;
+        oldSpanMm: number;
+        origin?: SupportOrigin;
+        tipDiameterMm?: number;
+        oldLeafId: string;
+        pool: TPoolSample[];
+    }) => { ok: true; kind: SupportTypeId; draft: SupportState; entityId: string; distMm: number } | { ok: false };
+    onBeforeMemberRemove?: (entityId: string) => void;
+    onMemberAdded?: (kind: SupportTypeId, entityId: string, entity: unknown) => void;
+    onEntityReplacedInLedger?: (oldEntityId: string, newKind: SupportTypeId, newEntityId: string) => void;
+    minSpanToConsiderMm?: number;
+    minSpanReductionMm?: number;
+}
+
+function immutableScratchDraft(draft: SupportState): SupportState {
+    if (!isOwnedDraft(draft)) return draft;
+    // Strip OWNED_DRAFT symbol via plain shallow clone so speculative scratch
+    // removals/adds never mutate the caller's live OwnedDraft on failure.
+    return { ...draft } as SupportState;
+}
+
+/**
+ * Re-parents long (`> 3.2 mm`) leaves onto strictly closer clear hosts before
+ * final forest diameter sizing, shortening spans by `>= 0.5 mm` while never
+ * deleting knots still shared by surviving siblings.
+ */
+export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike>(
+    draft: SupportState,
+    modelId: string,
+    options: RehostLongLeavesOptions<TPoolSample>,
+): { draft: SupportState; rehostedCount: number } {
+    const minSpanToConsiderMm = options.minSpanToConsiderMm ?? 3.2;
+    const minSpanReductionMm = options.minSpanReductionMm ?? 0.5;
+    const preserveOwned = isOwnedDraft(draft);
+
+    const candidateLeafIds = Object.values(draft.leaves ?? {})
+        .filter((leaf) => leaf.modelId === modelId)
+        .map((leaf, idx) => ({
+            id: leaf.id,
+            x: leaf.contactCone?.pos?.x ?? 0,
+            y: leaf.contactCone?.pos?.y ?? 0,
+            z: leaf.contactCone?.pos?.z ?? 0,
+            idx,
+        }))
+        .sort((a, b) => a.z - b.z || a.x - b.x || a.y - b.y || a.idx - b.idx)
+        .map((entry) => entry.id);
+
+    let nextDraft = draft;
+    let rehostedCount = 0;
+
+    for (const leafId of candidateLeafIds) {
+        const leaf = nextDraft.leaves[leafId];
+        if (!leaf || leaf.modelId !== modelId) continue;
+        const tipPos = leaf.contactCone?.pos;
+        const oldKnotId = leaf.parentKnotId;
+        const oldKnot = oldKnotId ? nextDraft.knots[oldKnotId] : undefined;
+        if (!tipPos || !oldKnot) continue;
+
+        // Never move an anchor leaf whose id or cone host key is referenced by downstream knots.
+        const coneHostKey = `${leaf.id}_cone`;
+        let hasDependents = false;
+        for (const k of Object.values(nextDraft.knots ?? {})) {
+            if (k.parentShaftId === leaf.id || k.parentShaftId === coneHostKey) {
+                hasDependents = true;
+                break;
+            }
+        }
+        if (hasDependents) continue;
+
+        const oldSpanMm = Math.hypot(
+            tipPos.x - oldKnot.pos.x,
+            tipPos.y - oldKnot.pos.y,
+            tipPos.z - oldKnot.pos.z,
+        );
+        if (oldSpanMm <= minSpanToConsiderMm) continue;
+
+        let draftWithoutOld = draftRemoveEntity(immutableScratchDraft(nextDraft), 'leaf', leafId);
+        if (oldKnotId && draftWithoutOld.knots[oldKnotId] && !isKnotReferencedInDraft(draftWithoutOld, oldKnotId)) {
+            draftWithoutOld = draftRemovePrimitive(draftWithoutOld, 'knots', oldKnotId);
+        }
+
+        const pool = options.collectShaftPoints(draftWithoutOld, { x: tipPos.x, y: tipPos.y }, options.rehostRadiusMm);
+        if (pool.length === 0) continue;
+
+        const attachResult = options.tryAttachCloserLeaf({
+            draftWithoutOld,
+            tipPos,
+            oldSpanMm,
+            origin: leaf.origin,
+            tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm,
+            oldLeafId: leafId,
+            pool,
+        });
+        if (!attachResult.ok || attachResult.kind !== 'leaf') continue;
+        if (attachResult.distMm > oldSpanMm - minSpanReductionMm) continue;
+
+        const addedColl = attachResult.draft[getSupportTypeDescriptor(attachResult.kind).location.key] as unknown as
+            | Record<string, unknown>
+            | undefined;
+        const newEntity = addedColl?.[attachResult.entityId];
+        nextDraft = preserveOwned && !isOwnedDraft(attachResult.draft)
+            ? createOwnedDraft(attachResult.draft)
+            : attachResult.draft;
+        options.onBeforeMemberRemove?.(leafId);
+        if (newEntity) options.onMemberAdded?.(attachResult.kind, attachResult.entityId, newEntity);
+        options.onEntityReplacedInLedger?.(leafId, attachResult.kind, attachResult.entityId);
+        rehostedCount++;
+    }
+
+    return { draft: nextDraft, rehostedCount };
+}
+
+export interface CrossOrphanDescriptor {
+    id: string;
+    kind: SupportTypeId;
+    reason: string;
+    hostId?: string;
+    knotId?: string;
+}
+
+export interface CrossRepairContact {
+    id: string;
+    kind: SupportTypeId;
+    tipPos: Vec3;
+    tipNormal?: Vec3;
+    origin?: SupportOrigin;
+    tipDiameterMm?: number;
+    hostId?: string;
+    knotId?: string;
+}
+
+export interface ResolveCrossOrphansOptions<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike> {
+    modelId: string;
+    collectCrossPool: (draft: SupportState, pos: { x: number; y: number }) => TPoolSample[];
+    tryRehostNearest: (
+        draftWithoutOld: SupportState,
+        contact: CrossRepairContact,
+        pool: TPoolSample[],
+    ) => { ok: true; kind: SupportTypeId; draft: SupportState; entityId: string } | { ok: false };
+    tryStandaloneTrunkFallback?: (
+        draftWithoutOld: SupportState,
+        contact: CrossRepairContact,
+    ) => { draft: SupportState; entityId: string; kind?: SupportTypeId } | null;
+    onBeforeMemberRemove?: (entityId: string) => void;
+    onMemberAdded?: (kind: SupportTypeId, entityId: string, entity: unknown, contact: CrossRepairContact) => void;
+    onMemberCulled?: (kind: SupportTypeId, entityId: string) => void;
+}
+
+function liveHostedMemberById(
+    draft: SupportState,
+    id: string,
+): {
+    memberTypeId: ShaftHostedMemberTypeId;
+    knotField: string;
+    member: {
+        id: string;
+        modelId?: string;
+        origin?: SupportOrigin;
+        segments?: Segment[];
+        contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number } };
+    };
+} | null {
+    for (const { typeId, knotField, collectionKey } of SHAFT_HOSTED_MEMBER_TYPES) {
+        const coll = draft[collectionKey] as unknown as Record<string, unknown> | undefined;
+        const found = coll?.[id];
+        if (found) {
+            return {
+                memberTypeId: typeId,
+                knotField,
+                member: found as never,
+            };
+        }
+    }
+    return null;
+}
+
+/**
+ * Uncapped Phase 4 resolution for all `cross` orphans:
+ * 1) Re-hosts onto unified `'nearest'` pool (`sameHostPool U crossPool`, with
+ *    `excludeHostIds = undefined` so standing old hosts remain physical obstacles).
+ * 2) Falls back to a validated standalone `Trunk` when no clear host exists in reach.
+ * 3) Culls unresolvable crossing members (preserving shared knots still referenced by siblings)
+ *    so `0` intersecting `cross` members remain.
+ */
+export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLike = FanShaftSampleLike>(
+    draftIn: SupportState,
+    crossOrphans: ReadonlyArray<CrossOrphanDescriptor>,
+    options: ResolveCrossOrphansOptions<TPoolSample>,
+): {
+    draft: SupportState;
+    resolvedCount: number;
+    culledCount: number;
+    standaloneTrunkCount: number;
+    resolvedIds: Set<string>;
+    culledIds: Set<string>;
+} {
+    const preserveOwned = isOwnedDraft(draftIn);
+    let draft = draftIn;
+    let resolvedCount = 0;
+    let culledCount = 0;
+    let standaloneTrunkCount = 0;
+    const resolvedIds = new Set<string>();
+    const culledIds = new Set<string>();
+
+    const removeMemberAndUnusedKnot = (sourceDraft: SupportState, memberTypeId: ShaftHostedMemberTypeId, memberId: string, knotId?: string): SupportState => {
+        let next = draftRemoveEntity(immutableScratchDraft(sourceDraft), memberTypeId, memberId);
+        if (knotId && next.knots[knotId] && !isKnotReferencedInDraft(next, knotId)) {
+            next = draftRemovePrimitive(next, 'knots', knotId);
+        }
+        return next;
+    };
+
+    const resolveSingleContact = (
+        draftWithoutOld: SupportState,
+        contact: CrossRepairContact,
+    ): { draft: SupportState; outcome: 'rehosted' | 'standalone' | 'culled' } => {
+        const crossPool = options.collectCrossPool(draftWithoutOld, { x: contact.tipPos.x, y: contact.tipPos.y });
+        if (crossPool.length > 0) {
+            const rehost = options.tryRehostNearest(draftWithoutOld, contact, crossPool);
+            if (rehost.ok) {
+                const coll = rehost.draft[getSupportTypeDescriptor(rehost.kind).location.key] as unknown as
+                    | Record<string, unknown>
+                    | undefined;
+                const entity = coll?.[rehost.entityId];
+                options.onBeforeMemberRemove?.(contact.id);
+                if (entity) options.onMemberAdded?.(rehost.kind, rehost.entityId, entity, contact);
+                return { draft: rehost.draft, outcome: 'rehosted' };
+            }
+        }
+        if (options.tryStandaloneTrunkFallback) {
+            const trunkFallback = options.tryStandaloneTrunkFallback(draftWithoutOld, contact);
+            if (trunkFallback) {
+                const kind = trunkFallback.kind ?? 'trunk';
+                const coll = trunkFallback.draft[getSupportTypeDescriptor(kind).location.key] as unknown as
+                    | Record<string, unknown>
+                    | undefined;
+                const entity = coll?.[trunkFallback.entityId];
+                options.onBeforeMemberRemove?.(contact.id);
+                if (entity) options.onMemberAdded?.(kind, trunkFallback.entityId, entity, contact);
+                return { draft: trunkFallback.draft, outcome: 'standalone' };
+            }
+        }
+        options.onBeforeMemberRemove?.(contact.id);
+        options.onMemberCulled?.(contact.kind, contact.id);
+        return { draft: draftWithoutOld, outcome: 'culled' };
+    };
+
+    const orderedCrossOrphans = crossOrphans
+        .map((o, idx) => {
+            const pos = liveHostedMemberById(draft, o.id)?.member.contactCone?.pos;
+            return {
+                o,
+                idx,
+                hasPos: Boolean(pos),
+                x: pos?.x ?? 0,
+                y: pos?.y ?? 0,
+                z: pos?.z ?? 0,
+            };
+        })
+        .sort(
+            (a, b) =>
+                (a.hasPos === b.hasPos ? 0 : a.hasPos ? -1 : 1)
+                || a.z - b.z
+                || a.x - b.x
+                || a.y - b.y
+                || a.idx - b.idx,
+        )
+        .map((entry) => entry.o);
+
+    for (const o of orderedCrossOrphans) {
+        const live = liveHostedMemberById(draft, o.id);
+        if (!live || live.member.modelId !== options.modelId || !live.member.contactCone?.pos) continue;
+
+        const ownKnotId = o.knotId ?? memberKnotIdFromRecord(live.member as unknown as Record<string, unknown>, live.knotField);
+        const ownCone = live.member.contactCone;
+        const ownContact: CrossRepairContact = {
+            id: o.id,
+            kind: live.memberTypeId,
+            tipPos: ownCone.pos,
+            tipNormal: ownCone.surfaceNormal ?? ownCone.normal,
+            origin: live.member.origin ?? 'overhang',
+            tipDiameterMm: ownCone.profile?.maxContactDiameterMm,
+            hostId: o.hostId,
+            knotId: ownKnotId,
+        };
+
+        // Check whether a crossing branch also hosts downstream 2-level children.
+        const extractedTree: Array<{ memberId: string; memberTypeId: ShaftHostedMemberTypeId; knotId?: string; contact: CrossRepairContact }> = [];
+        if (live.memberTypeId === 'branch') {
+            const ownedSegIds = new Set<string>([
+                o.id,
+                ...((live.member.segments ?? []).map((s) => s.id)),
+            ]);
+            const queueIds = [...ownedSegIds];
+            const collectedChildIds = new Set<string>([o.id]);
+            while (queueIds.length > 0) {
+                const segIdsBatch = new Set(queueIds.splice(0, queueIds.length));
+                const batchKnotIds = new Set<string>();
+                for (const k of Object.values(draft.knots ?? {})) {
+                    if (segIdsBatch.has(k.parentShaftId)) batchKnotIds.add(k.id);
+                }
+                if (batchKnotIds.size === 0) continue;
+                for (const { typeId, knotField, collectionKey } of SHAFT_HOSTED_MEMBER_TYPES) {
+                    const coll = draft[collectionKey] as unknown as Record<string, Record<string, unknown>> | undefined;
+                    for (const [cid, cMember] of Object.entries(coll ?? {})) {
+                        if (collectedChildIds.has(cid) || cMember.modelId !== options.modelId) continue;
+                        const kId = memberKnotIdFromRecord(cMember, knotField);
+                        if (!kId || !batchKnotIds.has(kId)) continue;
+                        collectedChildIds.add(cid);
+                        const cCone = cMember.contactCone as CrossRepairContact['tipPos'] extends never ? never : {
+                            pos?: Vec3;
+                            normal?: Vec3;
+                            surfaceNormal?: Vec3;
+                            profile?: { maxContactDiameterMm?: number };
+                        } | undefined;
+                        if (cCone?.pos) {
+                            extractedTree.push({
+                                memberId: cid,
+                                memberTypeId: typeId,
+                                knotId: kId,
+                                contact: {
+                                    id: cid,
+                                    kind: typeId,
+                                    tipPos: cCone.pos,
+                                    tipNormal: cCone.surfaceNormal ?? cCone.normal,
+                                    origin: (cMember.origin as SupportOrigin | undefined) ?? 'overhang',
+                                    tipDiameterMm: cCone.profile?.maxContactDiameterMm,
+                                    hostId: o.id,
+                                    knotId: kId,
+                                },
+                            });
+                        }
+                        if (typeId === 'branch') {
+                            queueIds.push(cid);
+                            for (const seg of (cMember.segments as Segment[] | undefined) ?? []) {
+                                queueIds.push(seg.id);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (extractedTree.length === 0) {
+            const draftWithoutOld = removeMemberAndUnusedKnot(draft, live.memberTypeId, o.id, ownKnotId);
+            const res = resolveSingleContact(draftWithoutOld, ownContact);
+            draft = res.draft;
+            if (res.outcome === 'rehosted') {
+                resolvedCount++;
+                resolvedIds.add(o.id);
+            } else if (res.outcome === 'standalone') {
+                resolvedCount++;
+                standaloneTrunkCount++;
+                resolvedIds.add(o.id);
+            } else {
+                culledCount++;
+                culledIds.add(o.id);
+            }
+            continue;
+        }
+
+        // Remove the crossing branch and its subtree first (preserving any knots
+        // still referenced outside this subtree), then re-resolve the branch contact
+        // and each extracted child contact highest-Z first.
+        let draftWithoutTree = removeMemberAndUnusedKnot(draft, live.memberTypeId, o.id, ownKnotId);
+        for (const child of extractedTree) {
+            draftWithoutTree = removeMemberAndUnusedKnot(draftWithoutTree, child.memberTypeId, child.memberId, child.knotId);
+        }
+        draft = draftWithoutTree;
+
+        const contactsToResolve = [
+            ownContact,
+            ...extractedTree
+                .map((c, idx) => ({ contact: c.contact, idx }))
+                .sort(
+                    (a, b) =>
+                        b.contact.tipPos.z - a.contact.tipPos.z
+                        || a.contact.tipPos.x - b.contact.tipPos.x
+                        || a.contact.tipPos.y - b.contact.tipPos.y
+                        || a.idx - b.idx,
+                )
+                .map((entry) => entry.contact),
+        ];
+        for (const contact of contactsToResolve) {
+            const res = resolveSingleContact(draft, contact);
+            draft = res.draft;
+            if (res.outcome === 'rehosted') {
+                resolvedCount++;
+                resolvedIds.add(contact.id);
+            } else if (res.outcome === 'standalone') {
+                resolvedCount++;
+                standaloneTrunkCount++;
+                resolvedIds.add(contact.id);
+            } else {
+                culledCount++;
+                culledIds.add(contact.id);
+            }
+        }
+    }
+
+    return {
+        draft: preserveOwned && !isOwnedDraft(draft) ? createOwnedDraft(draft) : draft,
+        resolvedCount,
+        culledCount,
+        standaloneTrunkCount,
+        resolvedIds,
+        culledIds,
+    };
+}
+

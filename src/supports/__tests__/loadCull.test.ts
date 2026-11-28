@@ -107,7 +107,19 @@ test('a start island keeps its standalone pillar even when the load is small', (
 test('a hosted standalone trunk is not culled', () => {
     const draft = draftWithStandalone();
     (draft.knots as Record<string, unknown>).leafKnot = {
-        id: 'leafKnot', parentShaftId: 'seg', pos: { x: 0, y: 0, z: 9 }, diameter: 1,
+        id: 'leafKnot', parentShaftId: 'seg', t: 0.9, pos: { x: 0, y: 0, z: 9 }, diameter: 1,
+    };
+    (draft.leaves as Record<string, unknown>).hostedLeaf = {
+        id: 'hostedLeaf',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'leafKnot',
+        contactCone: {
+            id: 'hostedLeafCone',
+            pos: { x: 1.5, y: 0, z: 11 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.3, bodyDiameterMm: 0.8, lengthMm: 2, penetrationMm: 0.1 },
+        },
     };
     const result = cullLoadSurplusStandaloneOverhangs(
         draft, LEDGER, [island('o217', 0.53)], 'm', 5.5,

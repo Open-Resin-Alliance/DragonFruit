@@ -425,7 +425,7 @@ test('culled-host orphans stamp hostCulled, requeue cleanly, and reconcile net r
     }
 });
 
-test('non-deleted cross warnings and culled pre-existing before supports do not undercount placed', () => {
+test('resolved cross orphans and culled pre-existing before supports do not undercount placed', () => {
     initializeBVH();
     const prevSettings = getSettings();
     try {
@@ -439,7 +439,8 @@ test('non-deleted cross warnings and culled pre-existing before supports do not 
         // Seed `before` with:
         // - `pre-host` for model 'm' at (0, 0, 0..21)
         // - two drifted pre-existing leaves (`pre-drift-1`, `pre-drift-2`) for 'm' that validateAndCullOrphans deletes
-        // - `other-shaft` for 'other-model' at (1.6, 0, 0..21) so a newly placed merge leaf to (3.2, 0, 19.5) is flagged as `cross` (kept, not deleted)
+        // - `other-shaft` for 'other-model' at (1.6, 0, 0..21) so a newly placed merge leaf to (3.2, 0, 18.0) is flagged as `cross`
+        //   and resolved cleanly by Wave H uncapped cross repair onto a clear standalone trunk (`cross = 0`).
         const seeded = emptySnapshot();
         seeded.roots['r-pre-host'] = { id: 'r-pre-host', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 3, diskHeight: 0.5, coneHeight: 0.5 } as unknown as SupportState['roots'][string];
         seeded.trunks['pre-host'] = {
@@ -481,9 +482,9 @@ test('non-deleted cross warnings and culled pre-existing before supports do not 
             [{
                 id: 'new-cross-leaf',
                 source: 'voxel',
-                // hypot(2.2, 0, 3.0) = 3.72mm (> 3.0mm already-supported, <= 4.0mm merge radius,
-                // and <= 4.5mm leaf span even at 60° rise) — crosses other-shaft at x=1.6
-                contact: new THREE.Vector3(2.2, 0, 18.0),
+                // hypot(3.2, 0, 3.0) = 4.39mm (> 3.0mm already-supported, <= 4.5mm leaf span)
+                // — crosses other-shaft at x=1.6, then resolves to standalone trunk at x=3.2 (`1.6mm` clear of `x=1.6`).
+                contact: new THREE.Vector3(3.2, 0, 18.0),
                 baseZ: 18.0,
                 areaMm2: 1,
                 layerSpan: [0, 390],
@@ -495,11 +496,13 @@ test('non-deleted cross warnings and culled pre-existing before supports do not 
         assert.ok(plan, 'plan computed');
         const orphans = plan.result.analytics?.forestReport?.orphans ?? [];
         assert.ok(orphans.some((o) => o.reason === 'drift'), 'pre-existing drifted leaves were culled');
-        assert.ok(orphans.some((o) => o.reason === 'cross'), 'newly placed crossing leaf reported as cross warning');
+        assert.equal(orphans.some((o) => o.reason === 'cross'), false, 'zero crossing orphans survive after uncapped cross repair');
         assert.equal(plan.support.leaves['pre-drift-1'], undefined);
         assert.equal(plan.support.leaves['pre-drift-2'], undefined);
-        assert.equal(Object.keys(plan.support.leaves).length, 1, 'newly placed crossing leaf remains in support state');
-        assert.equal(plan.result.placed.leaf, 1, 'placed.leaf counts the surviving new leaf without subtracting cross warnings or before culls');
+        assert.equal(Object.keys(plan.support.leaves).length, 0, 'crossing merge leaf was replaced with clear standalone trunk');
+        assert.equal(Object.keys(plan.support.trunks).length, 3, 'standalone trunk added alongside pre-host and other-shaft');
+        assert.equal(plan.result.placed.trunk, 1, 'placed.trunk counts the standalone replacement without subtracting pre-existing before culls');
+        assert.equal(plan.result.placed.leaf, 0, 'placed.leaf reflects replaced crossing leaf');
     } finally {
         resetStore();
         resetKickstandsInState();

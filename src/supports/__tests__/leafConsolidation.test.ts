@@ -4,15 +4,20 @@ import * as THREE from 'three';
 
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
-import { setSettings } from '../Settings/state';
+import { setSettings, getSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { MAX_LEAF_FALLBACK_SPAN_MM } from '../autoSupport/constants';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { buildTrunkData } from '../SupportTypes/Trunk/trunkBuilder';
+import { computeForestDiameterProfile } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
+import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { draftAddEntity, draftAddPrimitive } from '../autoSupport/supportDraft';
 import * as autoPlace from '../autoSupport/autoPlace';
 import type { FanShaftPoint } from '../autoSupport/autoPlace';
 import type { SupportState } from '../types';
 import { corpusEntry } from '../../../scripts/bench-auto-support-corpus';
 import * as benchAutoSupports from '../../../scripts/bench-auto-supports';
-import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { footprintFromPoints, footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
 
 function emptyDraft(): SupportState {
     return {
@@ -508,4 +513,414 @@ test('4C-2: tapered-frustum leafConeCrossesSupports catches thick cone body clip
     if (!blockedByStanding.ok) {
         assert.equal(blockedByStanding.reason, 'cross');
     }
+});
+
+// ---------------------------------------------------------------------------
+// 4C-3 Tests
+// ---------------------------------------------------------------------------
+
+test('4C-3: omitted hostOrder on fanLeafToHost stays steepest and symmetric gridHostFanRadiusMm admits <= 5.0 mm grid consolidation', () => {
+    setSettings(createDefaultSettings());
+
+    // 1. Default omitted hostOrder stays 'steepest' (fanHost.test.ts:325 compat).
+    const steepDraft = trunkDraft('host', 0, 0, 0, 19);
+    const steepPick = autoPlace.fanLeafToHost(
+        { x: 2, y: 0, z: 15 },
+        'm',
+        [
+            { hostTypeId: 'trunk', hostId: 'host', pos: { x: 0, y: 0, z: 13.7 }, diameter: 1 },
+            { hostTypeId: 'trunk', hostId: 'host', pos: { x: 0, y: 0, z: 11.0 }, diameter: 1 },
+        ],
+        new Set(),
+        'steep-compat',
+        5,
+        2.5,
+        60,
+        12,
+        steepDraft,
+        undefined,
+    );
+    assert.equal(steepPick.ok, true);
+    if (steepPick.ok) {
+        const knot = Object.values(steepPick.draft.knots)[0];
+        assert.ok(Math.abs(knot.pos.z - 11.0) < 1e-6, 'omitted hostOrder must keep steepest sample');
+    }
+
+    // 2. Full Consolidation pass in grid mode (spacing = 4.0 -> conEffectiveRadiusMm = 5.0):
+    //    G1 on (0,0) and G2 on (4,0) stay on world lattice; convertible off-lattice pillar 3.8 mm
+    //    from G1 consolidates onto G1 while G1 & G2 remain protected per 4R-7.
+    const prev = getSettings();
+    try {
+        initializeBVH();
+        const s = createDefaultSettings();
+        s.grid.enabled = true;
+        s.grid.spacingMm = 4.0;
+        setSettings(s);
+
+        const sheetGeo = new THREE.BoxGeometry(7.2, 10, 2).translate(-2.8, 0, 25).toNonIndexed(); // underside z = 24
+        const lugGeo = new THREE.BoxGeometry(1.8, 2.0, 2).translate(3.0, 0, 19).toNonIndexed(); // underside z = 18
+        const ceilingGeo = new THREE.BufferGeometry();
+        const posA = sheetGeo.attributes.position.array as Float32Array;
+        const posB = lugGeo.attributes.position.array as Float32Array;
+        const mergedPos = new Float32Array(posA.length + posB.length);
+        mergedPos.set(posA, 0);
+        mergedPos.set(posB, posA.length);
+        ceilingGeo.setAttribute('position', new THREE.BufferAttribute(mergedPos, 3));
+        ceilingGeo.computeVertexNormals();
+        accelerateGeometry(ceilingGeo);
+        const ceilingMesh = new THREE.Mesh(ceilingGeo, new THREE.MeshBasicMaterial());
+        ceilingMesh.updateMatrixWorld(true);
+        setModelMesh('m-4r7', ceilingMesh);
+
+        const patchPts: Array<{ x: number; y: number; z: number }> = [];
+        for (let x = -5; x <= 0.5; x += 0.25) {
+            for (let y = -3; y <= 3; y += 0.25) {
+                patchPts.push({ x, y, z: 24 });
+            }
+        }
+        const plan = autoPlace.computeAutoSupportPlan(
+            [
+                {
+                    id: 'o-sheet',
+                    source: 'overhang',
+                    contact: new THREE.Vector3(0, 0, 24),
+                    baseZ: 24,
+                    areaMm2: 33,
+                    overhangAngleDeg: 0,
+                    surfaceNormal: { x: 0, y: 0, z: -1 },
+                    contactVoxels: footprintFromPoints(patchPts),
+                },
+                {
+                    id: 'o-single',
+                    source: 'overhang',
+                    contact: new THREE.Vector3(3.0, 0, 18),
+                    baseZ: 18,
+                    areaMm2: 0.05,
+                    overhangAngleDeg: 0,
+                    surfaceNormal: { x: 0, y: 0, z: -1 },
+                },
+            ],
+            'm-4r7',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            undefined,
+            ceilingMesh,
+        );
+        assert.ok(plan, 'grid consolidation plan computed');
+        const gridRoots = Object.values(plan.support.trunks).map((t) => plan.support.roots[t.rootId]?.transform.pos);
+        assert.ok(
+            gridRoots.some((p) => p && Math.hypot(p.x - 0, p.y - 0) < 0.05),
+            'world-lattice column at (0,0) preserved per 4R-7',
+        );
+        const hostedAt30 = [...Object.values(plan.support.leaves), ...Object.values(plan.support.branches)]
+            .some((m) => m.contactCone && Math.hypot(m.contactCone.pos.x - 3.0, m.contactCone.pos.y) < 0.3);
+        assert.equal(hostedAt30, true, 'convertible overhang 3.0 mm from grid host consolidates cleanly');
+    } finally {
+        setModelMesh('m-4r7', null);
+        setSettings(prev);
+    }
+});
+
+test('4C-3: rehostLongLeavesToCloserHosts shortens >= 0.5 mm onto closer trunk, preserves shared knots, removes solo knots, and syncs host diameter', async () => {
+    setSettings(createDefaultSettings());
+    const lcMod = await import('../autoSupport/leafConsolidation') as Record<string, unknown>;
+    const rehostLongLeavesToCloserHosts = lcMod.rehostLongLeavesToCloserHosts as
+        | ((draft: SupportState, modelId: string, opts: Record<string, unknown>) => { draft: SupportState; rehostedCount: number })
+        | undefined;
+    assert.equal(typeof rehostLongLeavesToCloserHosts, 'function', 'rehostLongLeavesToCloserHosts must be exported');
+
+    const draft = emptyDraft();
+    for (const [id, x] of [['T-far', 0], ['T-near', 2.4]] as const) {
+        draft.roots[`r-${id}`] = {
+            id: `r-${id}`,
+            modelId: 'm',
+            transform: { pos: { x, y: 0, z: 0 } },
+            diameter: 2.5,
+            diskHeight: 0.5,
+            coneHeight: 0.5,
+        } as never;
+        draft.trunks[id] = {
+            id,
+            modelId: 'm',
+            rootId: `r-${id}`,
+            origin: 'island',
+            segments: [{
+                id: `seg-${id}`,
+                diameter: 1.0,
+                bottomJoint: { id: `${id}-b`, pos: { x, y: 0, z: 0 }, diameter: 1.0 },
+                topJoint: { id: `${id}-t`, pos: { x, y: 0, z: 20 }, diameter: 1.0 },
+            }],
+            contactCone: {
+                id: `c-${id}`,
+                pos: { x, y: 0, z: 20.5 },
+                normal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+            },
+        } as never;
+    }
+
+    // Shared knot on T-far: L-long (span 4.81 mm) + L-sib (span 2.12 mm)
+    draft.knots['K-shared'] = { id: 'K-shared', parentShaftId: 'seg-T-far', t: 13 / 20, pos: { x: 0, y: 0, z: 13.0 }, diameter: 1.125 } as never;
+    draft.leaves['L-long'] = {
+        id: 'L-long',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'K-shared',
+        contactCone: {
+            id: 'c-long',
+            pos: { x: 3.4, y: 0, z: 16.4 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+    draft.leaves['L-sib'] = {
+        id: 'L-sib',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'K-shared',
+        contactCone: {
+            id: 'c-sib',
+            pos: { x: -1.5, y: 0, z: 14.5 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+    // Solo knot on T-far hosting L-solo (span 4.98 mm)
+    draft.knots['K-solo'] = { id: 'K-solo', parentShaftId: 'seg-T-far', t: 12 / 20, pos: { x: 0, y: 0, z: 12.0 }, diameter: 1.125 } as never;
+    draft.leaves['L-solo'] = {
+        id: 'L-solo',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'K-solo',
+        contactCone: {
+            id: 'c-solo',
+            pos: { x: 3.4, y: 1.0, z: 15.5 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.0, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+
+    const rehostRes = rehostLongLeavesToCloserHosts!(draft, 'm', {
+        rehostRadiusMm: 8,
+        collectShaftPoints: (d: SupportState, near: { x: number; y: number }, r: number) => autoPlace.collectFanShaftPoints(d, near, r),
+        tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, oldSpanMm, origin, tipDiameterMm, oldLeafId, pool }: {
+            draftWithoutOld: SupportState;
+            tipPos: { x: number; y: number; z: number };
+            oldSpanMm: number;
+            origin?: string;
+            tipDiameterMm?: number;
+            oldLeafId: string;
+            pool: FanShaftPoint[];
+        }) => autoPlace.fanLeafToHost(
+            tipPos,
+            'm',
+            pool,
+            new Set(),
+            `rehost-${oldLeafId}`,
+            8,
+            8,
+            45,
+            12,
+            draftWithoutOld,
+            undefined,
+            origin as never,
+            'nearest',
+            oldSpanMm - 0.5,
+            undefined,
+            undefined,
+            tipDiameterMm,
+        ),
+    });
+
+    assert.equal(rehostRes.rehostedCount, 2, 'both L-long and L-solo re-host closer');
+    assert.ok(rehostRes.draft.knots['K-shared'], 'shared K-shared must remain for surviving sibling L-sib');
+    assert.equal(rehostRes.draft.knots['K-solo'], undefined, 'unreferenced K-solo must be removed');
+    assert.equal(Object.keys(rehostRes.draft.leaves).length, 3, 'all 3 leaves preserved');
+
+    const nearSegIds = new Set(['seg-T-near', 'T-near']);
+    let onNearCount = 0;
+    for (const [lid, leaf] of Object.entries(rehostRes.draft.leaves)) {
+        if (lid === 'L-sib') continue;
+        const k = rehostRes.draft.knots[leaf.parentKnotId];
+        assert.ok(k && nearSegIds.has(k.parentShaftId), `rehosted leaf ${lid} moved onto T-near`);
+        assert.ok(leafSpanMm(rehostRes.draft, lid) <= 2.3, `rehosted leaf ${lid} shortened dramatically`);
+        onNearCount++;
+    }
+    assert.equal(onNearCount, 2);
+
+    const resized = computeForestDiameterProfile(rehostRes.draft, 'm');
+    assert.ok(autoPlace.countAttachmentsOnHost('trunk', 'T-near', resized) === 2);
+});
+
+test('4C-3: resolveCrossOrphansUncapped repairs > 8 cross orphans (10 nearest + 1 standalone trunk + 1 blocked cull -> 0 cross remaining)', async () => {
+    initializeBVH();
+    setSettings(createDefaultSettings());
+    const lcMod = await import('../autoSupport/leafConsolidation') as Record<string, unknown>;
+    const resolveCrossOrphansUncapped = lcMod.resolveCrossOrphansUncapped as
+        | ((draft: SupportState, crossOrphans: Array<{ id: string; kind: 'leaf' | 'branch'; reason: 'cross'; hostId?: string; knotId?: string }>, opts: Record<string, unknown>) => {
+            draft: SupportState;
+            resolvedCount: number;
+            culledCount: number;
+            standaloneTrunkCount: number;
+        })
+        | undefined;
+    assert.equal(typeof resolveCrossOrphansUncapped, 'function', 'resolveCrossOrphansUncapped must be exported');
+
+    const draft = emptyDraft();
+    const addTrunk = (id: string, x: number, y: number, zTop = 20, dia = 1.2) => {
+        draft.roots[`r-${id}`] = {
+            id: `r-${id}`,
+            modelId: 'm',
+            transform: { pos: { x, y, z: 0 } },
+            diameter: 2.5,
+            diskHeight: 0.5,
+            coneHeight: 0.5,
+        } as never;
+        draft.trunks[id] = {
+            id,
+            modelId: 'm',
+            rootId: `r-${id}`,
+            origin: 'island',
+            segments: [{
+                id: `seg-${id}`,
+                diameter: dia,
+                bottomJoint: { id: `${id}-b`, pos: { x, y, z: 0 }, diameter: dia },
+                topJoint: { id: `${id}-t`, pos: { x, y, z: zTop }, diameter: dia },
+            }],
+            contactCone: {
+                id: `c-${id}`,
+                pos: { x, y, z: zTop + 0.5 },
+                normal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: dia, lengthMm: 2, penetrationMm: 0 },
+            },
+        } as never;
+    };
+
+    // 10 crossing leaves in spaced bays along X (spaced 25 mm apart so bays never interfere):
+    // For bay i at bx = i * 25:
+    //   old host at (bx, 0), blocking obstacle at (bx + 2, 0), clear closer neighbor at (bx + 4, 0),
+    //   crossing tip at (bx + 4.5, 0, 14).
+    const crossOrphans: Array<{ id: string; kind: 'leaf'; reason: 'cross'; hostId?: string; knotId?: string }> = [];
+    for (let i = 0; i < 10; i++) {
+        const bx = i * 25;
+        addTrunk(`T-old-${i}`, bx, 0);
+        addTrunk(`T-blk-${i}`, bx + 2.0, 0);
+        addTrunk(`T-clr-${i}`, bx + 4.0, 0);
+        const kid = `k-cross-${i}`;
+        const lid = `l-cross-${i}`;
+        draft.knots[kid] = { id: kid, parentShaftId: `seg-T-old-${i}`, t: 0.5, pos: { x: bx, y: 0, z: 10 }, diameter: 1.2 } as never;
+        draft.leaves[lid] = {
+            id: lid,
+            modelId: 'm',
+            origin: 'overhang',
+            parentKnotId: kid,
+            contactCone: {
+                id: `c-l-${i}`,
+                pos: { x: bx + 4.5, y: 0, z: 14 },
+                normal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.2, lengthMm: 2, penetrationMm: 0 },
+            },
+        } as never;
+        crossOrphans.push({ id: lid, kind: 'leaf', reason: 'cross', hostId: `T-old-${i}`, knotId: kid });
+    }
+
+    // 2 extra crossing leaves > 8 mm from any host (bay 10 & bay 11):
+    // - bay 10 at x = 301: T-old-10 (x = 290, 11 mm away) crossing T-blk-10 (x = 291, 10 mm away) -> standalone trunk!
+    // - bay 11 at x = 341: T-old-11 (x = 330, 11 mm away) crossing T-blk-11 (x = 331, 10 mm away), blocked beneath at (341, 0, 7) -> CULLED!
+    addTrunk('T-old-10', 290, 0, 22);
+    addTrunk('T-blk-10', 291, 0, 22);
+    draft.knots['k-cross-10'] = { id: 'k-cross-10', parentShaftId: 'seg-T-old-10', t: 0.4, pos: { x: 290, y: 0, z: 8.8 }, diameter: 1.2 } as never;
+    draft.leaves['l-cross-10'] = {
+        id: 'l-cross-10',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'k-cross-10',
+        contactCone: {
+            id: 'c-l-10',
+            pos: { x: 301, y: 0, z: 14 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.2, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+    crossOrphans.push({ id: 'l-cross-10', kind: 'leaf', reason: 'cross', hostId: 'T-old-10', knotId: 'k-cross-10' });
+
+    addTrunk('T-old-11', 330, 0, 22);
+    addTrunk('T-blk-11', 331, 0, 22);
+    draft.knots['k-cross-11'] = { id: 'k-cross-11', parentShaftId: 'seg-T-old-11', t: 0.4, pos: { x: 330, y: 0, z: 8.8 }, diameter: 1.2 } as never;
+    draft.leaves['l-cross-11'] = {
+        id: 'l-cross-11',
+        modelId: 'm',
+        origin: 'overhang',
+        parentKnotId: 'k-cross-11',
+        contactCone: {
+            id: 'c-l-11',
+            pos: { x: 341, y: 0, z: 14 },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.2, lengthMm: 2, penetrationMm: 0 },
+        },
+    } as never;
+    crossOrphans.push({ id: 'l-cross-11', kind: 'leaf', reason: 'cross', hostId: 'T-old-11', knotId: 'k-cross-11' });
+
+    // Blocking slab directly under l-cross-11 (x = 341, z = 6..8)
+    const blockerGeo = new THREE.BoxGeometry(8, 8, 2).translate(341, 0, 7);
+    accelerateGeometry(blockerGeo);
+    const blockerMesh = new THREE.Mesh(blockerGeo, new THREE.MeshBasicMaterial());
+    blockerMesh.updateMatrixWorld(true);
+
+    const trunksBefore = Object.keys(draft.trunks).length;
+    const outcome = resolveCrossOrphansUncapped!(draft, crossOrphans, {
+        modelId: 'm',
+        collectCrossPool: (d: SupportState, pos: { x: number; y: number }) => autoPlace.collectFanShaftPoints(d, pos, 9),
+        tryRehostNearest: (dWithoutOld: SupportState, contact: { id: string; tipPos: { x: number; y: number; z: number }; origin?: string; tipDiameterMm?: number }, pool: FanShaftPoint[]) =>
+            autoPlace.fanLeafToHost(
+                contact.tipPos,
+                'm',
+                pool,
+                new Set(),
+                `auto-cross-${contact.id}`,
+                8,
+                8,
+                60,
+                12,
+                dWithoutOld,
+                undefined,
+                (contact.origin as never) ?? 'overhang',
+                'nearest',
+                undefined,
+                undefined,
+                undefined,
+                contact.tipDiameterMm,
+            ),
+        tryStandaloneTrunkFallback: (dWithoutOld: SupportState, contact: { tipPos: { x: number; y: number; z: number }; tipNormal?: { x: number; y: number; z: number } }) => {
+            const built = buildTrunkData({
+                tipPos: contact.tipPos,
+                tipNormal: contact.tipNormal ?? { x: 0, y: 0, z: -1 },
+                modelId: 'm',
+                mesh: blockerMesh,
+                ignoreGrid: true,
+            });
+            if (built.error || !built.root) return null;
+            for (const seg of built.trunk.segments) {
+                const start = seg.bottomJoint?.pos ?? { x: built.root.transform.pos.x, y: built.root.transform.pos.y, z: 1 };
+                const end = seg.topJoint?.pos ?? built.trunk.contactCone?.pos;
+                if (start && end && isShaftBlocked(start, end, (seg.diameter ?? 1) * 0.5 + 0.15, blockerMesh)) {
+                    return null;
+                }
+            }
+            let next = draftAddPrimitive(dWithoutOld, 'roots', built.root);
+            next = draftAddEntity(next, 'trunk', built.trunk);
+            return { draft: next, entityId: built.trunk.id };
+        },
+        mesh: blockerMesh,
+    });
+
+    assert.ok(outcome.resolvedCount >= 11, `expected >= 11 resolved (10 nearest + 1 trunk), got ${outcome.resolvedCount}`);
+    assert.equal(outcome.standaloneTrunkCount, 1, 'unresolvable open-plate tip falls back to standalone trunk');
+    assert.equal(outcome.culledCount, 1, 'mesh-blocked tip culls cleanly');
+    assert.equal(Object.keys(outcome.draft.trunks).length, trunksBefore + 1);
+    assert.equal(outcome.draft.leaves['l-cross-11'], undefined);
+    assert.equal(outcome.draft.knots['k-cross-11'], undefined);
+
+    const check = autoPlace.validateAndCullOrphans(outcome.draft, undefined, 'm');
+    const remainingCross = check.orphans.filter((o) => o.reason === 'cross');
+    assert.equal(remainingCross.length, 0, 'zero remaining cross orphans after uncapped repair');
 });
