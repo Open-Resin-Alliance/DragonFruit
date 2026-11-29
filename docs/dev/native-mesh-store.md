@@ -11,9 +11,8 @@ that use it can run at the same time on different meshes, which the staging regi
 
 The register was one process-wide slot, and the next command that read staging read whatever
 was there. Two passes in flight on two meshes read each other's mesh and nothing errored, so
-the frontend had to queue every pass. Slicing was the last family on it; the frontend no
-longer writes it, and the slot itself, with the repair commands' fallback to it, goes in a
-final cleanup. New code should not read it.
+the frontend had to queue every pass. Slicing was the last family on it. The slot is gone, and
+every command that reads a mesh requires its id.
 
 ## Public surface
 
@@ -61,10 +60,10 @@ final cleanup. New code should not read it.
 | `mesh_store_open_client(clientId)` | Announces a page load's client and drops the entries of earlier ones. |
 | `mesh_store_stats` | `entries`, `bytes`, `peakBytes`, `budgetBytes`, `evictions`, `expiredReads`. |
 
-**Operation commands on the store.** These take an optional `meshId` (input) and `clientId`
-(owner of the result). With either, the result goes into the store, owned by the client or by
-whoever owns the input, and its id comes back as `meshId` in the command's JSON. With neither,
-the command uses the staging register as before.
+**Operation commands on the store.** A command on a mesh requires its `meshId`; a command
+that reads a file requires the `clientId` its result belongs to. The result goes into the
+store, owned by the client, or by whoever owns the input when the command names no client, and
+its id comes back as `meshId` in the command's JSON.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -74,8 +73,7 @@ the command uses the staging register as before.
 | `mesh_repair_from_path`, `mesh_repair_parts_from_path` | a file path | `meshId` in the report, with `clientId` |
 | `mesh_load_from_path` | a file path | the id itself, with `clientId` |
 
-**Hollowing** runs on the store only. No caller is left on the register, so its commands
-require their ids. Every result belongs to the owner of the input, or of the session.
+**Hollowing** requires its ids. Every result belongs to the owner of the input, or of the session.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -263,12 +261,12 @@ A command that reads a file has no input id, so it names the client instead:
 
 ```ts
 const clientId = await openNativeMeshClient(core);
-const meshId = await core.invoke<string | null>('mesh_load_from_path', { filePath, clientId });
+const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
 ```
 
-On the Rust side, a command reads its input with `staged_input` and delivers its result with
-`result_target` and `deliver_result` (all in `mesh_repair.rs`); those three are what keep the
-register and the store behind one code path while families move.
+On the Rust side, a repair command reads its input with `stored_input`, picks its result's
+owner with `result_owner` (or `client_owner` for a command that reads a file) and stores the
+result with `deliver_result` (all in `mesh_repair.rs`).
 
 ## Constraints
 

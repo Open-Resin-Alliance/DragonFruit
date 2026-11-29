@@ -197,8 +197,7 @@ export async function dropNativeMeshes(core: TauriCoreModule, meshIds: string[])
 }
 
 /**
- * The result id a command reported as `meshId` in its JSON. Throws when it is missing, which
- * means the command ran on the staging register instead of the store.
+ * The result id a command reported as `meshId` in its JSON. Throws when it is missing.
  */
 export function resultMeshId(commandResult: unknown, command: string): string {
   const meshId = commandResult != null && typeof commandResult === 'object'

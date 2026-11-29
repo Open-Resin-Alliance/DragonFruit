@@ -457,19 +457,15 @@ punch, and a model restored from a project.
 
 ## The Rust side of the seam
 
-Where the TS side is a set of wrappers, the native side keeps its cross-command
-state in process-wide `OnceLock` statics in `main.rs`:
+Where the TS side is a set of wrappers, the native side keeps little state across
+commands, and none of it is a single slot that two calls could share by accident:
 
-- `SLICER_POOL: OnceLock<ThreadPool>` — the Rayon pool jobs run on.
-- `STAGED_MESH`, `STAGED_MESH_FILE_PATH`, `STAGED_MESH_STATS` — the old staging
-  register. Nothing on the frontend writes it any more; it goes in the store's
-  final cleanup.
+- `SLICER_POOL: OnceLock<ThreadPool>` in `main.rs` — the Rayon pool jobs run on.
+- Meshes that operations read and produce live in the native mesh store
+  (`native-mesh-store.md`, ADR-0048), under ids the caller passes back.
+- Open output files live in the file writer (`file_writer.rs`), one handle per file.
 
-Open output files live in the file writer (`file_writer.rs`), one handle per
-file. Meshes that operations read and produce live in the native mesh
-store instead (`native-mesh-store.md`, ADR-0048), which holds any number of
-meshes under ids the caller passes back; every family, slicing included, uses
-it. Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
+Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
 
 **The runtime backend is a compile-time choice.** `src-tauri/Cargo.toml` builds
 Tauri with `default-features = false` and selects the backend by feature —

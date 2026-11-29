@@ -1,8 +1,8 @@
 //! Native mesh store: meshes held on the Rust side under ids the caller passes back.
 //!
-//! The staging register in `main.rs` holds one mesh for the whole process, and every command
-//! that reads it gets whatever the last caller staged. Two requests in flight on different meshes
-//! read each other's mesh, and the frontend has to queue every pass to stop it. The store holds
+//! It replaced the staging register, which held one mesh for the whole process: every command
+//! that read it got whatever the last caller staged, so two requests in flight on different
+//! meshes read each other's mesh, and the frontend had to queue every pass. The store holds
 //! any number of meshes: a caller puts one, gets an id, names that id in each command, and each
 //! command returns the id of its result.
 //!
@@ -24,7 +24,7 @@ use crate::organic_cut_source::OrganicCutSource;
 /// holds another kind fails with `wrong_kind`.
 #[derive(Clone, Debug)]
 pub enum Entry {
-    /// A triangle soup: little-endian `f32`, nine per triangle, the staging buffer's layout.
+    /// A triangle soup: little-endian `f32`, nine per triangle, the layout every mesh command reads.
     Soup(Vec<u8>),
     /// A welded mesh a Rust command built and another Rust command will read, so it never
     /// crosses the IPC: the mesh a loader keeps for the model's AO bake. About half the bytes

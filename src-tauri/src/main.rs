@@ -85,7 +85,7 @@ use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, OnceLock};
 use tauri::ipc::Response;
 use tauri::Emitter;
 use tauri::Manager;
@@ -477,27 +477,6 @@ fn build_save_dialog_with_filters(
 }
 
 static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
-static STAGED_MESH: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
-static STAGED_MESH_STATS: OnceLock<Mutex<StageMeshStats>> = OnceLock::new();
-static STAGED_MESH_FILE_PATH: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-
-#[derive(Default, Clone, PartialEq)]
-pub(crate) struct StageMeshStats {
-    pub chunks_received: u64,
-    pub append_ns_total: u64,
-}
-
-pub(crate) fn staged_mesh() -> &'static Mutex<Option<Vec<u8>>> {
-    STAGED_MESH.get_or_init(|| Mutex::new(None))
-}
-
-pub(crate) fn staged_mesh_stats() -> &'static Mutex<StageMeshStats> {
-    STAGED_MESH_STATS.get_or_init(|| Mutex::new(StageMeshStats::default()))
-}
-
-pub(crate) fn staged_mesh_file_path() -> &'static Mutex<Option<String>> {
-    STAGED_MESH_FILE_PATH.get_or_init(|| Mutex::new(None))
-}
 
 /// Takes the triangle soup a scan was handed by id out of the native mesh store, as `f32`s.
 /// Scans consume their input: the frontend puts the soup for one scan, and the id is gone
