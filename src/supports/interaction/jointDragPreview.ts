@@ -26,7 +26,6 @@ const PREVIEW_KEY_PRECISION = 1e4;
 interface UseJointDragPreviewOverridesOptions {
   roots: Record<string, Roots>;
   knots: Record<string, Knot>;
-  kickstandKnots?: Record<string, Knot>;
   candidateKnots: JointDragPreviewCandidateKnots;
 }
 
@@ -36,7 +35,6 @@ function createEmptyWorkerCollectionsRef(): JointDragPreviewWorkerCollectionsRef
   return {
     roots: {},
     knots: {},
-    kickstandKnots: {},
     candidateKnots: {},
   };
 }
@@ -83,24 +81,21 @@ function buildCollectionsDelta(
   source: {
     roots: Record<string, Roots>;
     knots: Record<string, Knot>;
-    kickstandKnots: Record<string, Knot>;
     candidateKnots: JointDragPreviewCandidateKnots;
   },
   forceFullSync: boolean,
 ): JointDragPreviewInputDelta | undefined {
   const roots = diffRecordByRef(workerCollections.roots, source.roots, forceFullSync);
   const knots = diffRecordByRef(workerCollections.knots, source.knots, forceFullSync);
-  const kickstandKnots = diffRecordByRef(workerCollections.kickstandKnots, source.kickstandKnots, forceFullSync);
   const candidateKnots = diffRecordByRef(workerCollections.candidateKnots, source.candidateKnots, forceFullSync);
 
-  if (!roots && !knots && !kickstandKnots && !candidateKnots) {
+  if (!roots && !knots && !candidateKnots) {
     return undefined;
   }
 
   return {
     roots,
     knots,
-    kickstandKnots,
     candidateKnots,
   };
 }
@@ -110,7 +105,6 @@ function applyCollectionsDelta(workerCollections: JointDragPreviewWorkerCollecti
 
   applyRecordDeltaInPlace(workerCollections.roots, delta.roots);
   applyRecordDeltaInPlace(workerCollections.knots, delta.knots);
-  applyRecordDeltaInPlace(workerCollections.kickstandKnots, delta.kickstandKnots);
   applyRecordDeltaInPlace(workerCollections.candidateKnots, delta.candidateKnots);
 }
 
@@ -288,7 +282,7 @@ export function useActiveJointDragPreview() {
   return preview;
 }
 
-export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, candidateKnots }: UseJointDragPreviewOverridesOptions) {
+export function useJointDragPreviewOverrides({ roots, knots, candidateKnots }: UseJointDragPreviewOverridesOptions) {
   const workerCapabilities = React.useMemo(() => getSupportWorkerRuntimeCapabilities(), []);
   const supportsWorkerSafeMode = React.useMemo(() => isSupportWorkerSafetyModeEnabled(), []);
   const preview = useActiveJointDragPreview();
@@ -350,12 +344,12 @@ export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, can
       if (descriptor.lower.kind === 'knot') {
         context.parentKnot = knotId ? (knots[knotId] ?? null) : null;
       } else {
-        context.hostKnot = knotId ? (kickstandKnots?.[knotId] ?? knots[knotId] ?? null) : null;
+        context.hostKnot = knotId ? (knots[knotId] ?? null) : null;
       }
     }
 
     return context;
-  }, [roots, kickstandKnots, knots]);
+  }, [roots, knots]);
 
   const computeSync = React.useCallback((activePreview: JointDragPreviewSnapshot) => {
     return computeJointDragPreviewKnots(activePreview, resolvePreviewContext(activePreview), candidateKnots);
@@ -501,7 +495,6 @@ export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, can
       {
         roots,
         knots,
-        kickstandKnots: kickstandKnots ?? knots,
         candidateKnots,
       },
       workerNeedsFullSyncRef.current,
@@ -533,7 +526,7 @@ export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, can
       workerNeedsFullSyncRef.current = true;
       scheduleMainThreadPreviewCompute(preview);
     }
-  }, [preview, roots, knots, kickstandKnots, candidateKnots, resolvePreviewContext, scheduleMainThreadPreviewCompute, useInlinePreviewCompute, cancelOutstandingWorkerRequest, supportsWorkerSafeMode, workerCapabilities]);
+  }, [preview, roots, knots, candidateKnots, resolvePreviewContext, scheduleMainThreadPreviewCompute, useInlinePreviewCompute, cancelOutstandingWorkerRequest, supportsWorkerSafeMode, workerCapabilities]);
 
   React.useEffect(() => {
     return () => {

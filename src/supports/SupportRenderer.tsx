@@ -4,11 +4,7 @@ import React, { useSyncExternalStore, forwardRef, useImperativeHandle, useCallba
 import * as THREE from 'three';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { LineMaterial, LineSegments2, LineSegmentsGeometry } from 'three-stdlib';
-import { subscribe, getSnapshot,
-  getBundledTypeKnots,
-  getBundledTypeRoots,
-  type SupportState,
-} from './state';
+import { subscribe, getSnapshot, type SupportState } from './state';
 import { noteActivity } from '@/utils/debug/heartbeatContext';
 import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 import {
@@ -40,6 +36,7 @@ import {
     SUPPORT_TYPES,
     type SupportCollectionKey,
     type SupportEndpoint,
+    type SupportTypeDescriptor,
     type SupportTypeId,
 } from './supportTypeRegistry';
 import { describedEntities, entitiesOfTypes } from './supportCollections';
@@ -681,10 +678,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
      */
     const rootBatchActive = SUPPORT_INSTANCED_ROOTS && !simpleRender;
     const raftSettings = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
-    // The knots kickstands host and the roots they own, derived from the
-    // registry's edges rather than a kickstand-specific store.
-    const kickstandKnotsById = useSyncExternalStore(subscribe, getBundledTypeKnots, getBundledTypeKnots);
-    const kickstandRootsById = useSyncExternalStore(subscribe, getBundledTypeRoots, getBundledTypeRoots);
     const activeJointDragPreview = useActiveJointDragPreview();
     const { isActive: isJointCreationActive } = useJointCreationState();
     const { altActive: braceAltActive } = useBracePlacementState();
@@ -883,7 +876,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     }, [interiorView, stableState, matchesInteriorContact]);
 
     const knotList = useMemo(() => Object.values(state.knots), [state.knots]);
-    const kickstandKnotList = useMemo(() => Object.values(kickstandKnotsById), [kickstandKnotsById]);
     const entityModelIdByKnotId = useMemo(() => {
         const map = new Map<string, string | undefined>();
         for (const [id, modelId] of Object.entries(supportRenderLookup.entityModelIdByKnotId)) {
@@ -1567,7 +1559,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const basePreviewKnotOverrides = useJointDragPreviewOverrides({
         roots: state.roots,
         knots: state.knots,
-        kickstandKnots: kickstandKnotsById,
         candidateKnots: previewCandidateKnots,
     });
 
@@ -1952,10 +1943,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         if (!hasPreviewKnotOverrides) return knotList;
         return knotList.map((knot) => previewKnotOverrides[knot.id] ?? knot);
     }, [hasPreviewKnotOverrides, knotList, previewKnotOverrides]);
-    const renderKickstandKnotList = useMemo(() => {
-        if (!hasPreviewKnotOverrides) return kickstandKnotList;
-        return kickstandKnotList.map((knot) => previewKnotOverrides[knot.id] ?? knot);
-    }, [hasPreviewKnotOverrides, kickstandKnotList, previewKnotOverrides]);
 
     const resolvePreviewKnot = React.useCallback((knotId: string) => {
         return previewKnotOverrides[knotId] ?? state.knots[knotId] ?? null;
@@ -2183,19 +2170,11 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         };
 
         for (const knot of renderKnotList) {
-            const modelId = modelIdOfParentShaft(knot.parentShaftId);
-
-            map.set(knot.id, modelId);
-        }
-
-        for (const knot of renderKickstandKnotList) {
-            const modelId = modelIdOfParentShaft(knot.parentShaftId);
-
-            map.set(knot.id, modelId);
+            map.set(knot.id, modelIdOfParentShaft(knot.parentShaftId));
         }
 
         return map;
-    }, [renderKnotList, renderBracesById, renderLeavesById, renderKickstandKnotList, segmentModelIdById]);
+    }, [renderKnotList, renderBracesById, renderLeavesById, segmentModelIdById]);
 
     /**
      * Contact cones for the batched pass, keyed by support.
@@ -2685,6 +2664,17 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         resolveSceneSupportColor, applyDropToVec3Like,
     ]);
 
+    /** A type's shaft diameter when the entity carries no segments. */
+    const fallbackShaftDiameterOf = React.useCallback(
+        (descriptor: SupportTypeDescriptor, entity: unknown): number => {
+            const fallback = descriptor.shaftFallback.fallbackDiameterMm;
+            if (typeof fallback === 'number') return fallback;
+            if (fallback) return readNumberPath(entity, fallback.path) ?? 1.5;
+            return 1.5;
+        },
+        [readNumberPath],
+    );
+
     /**
      * Plate roots for the batched pass, keyed by type. Only the shaft-diameter
      * fallback differs, declared as `shaftFallback.fallbackDiameterMm`.
@@ -2705,16 +2695,11 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 selectedOf(descriptor.id),
                 state.roots,
                 inlineRoot,
-                (entity) => {
-                    const fallback = descriptor.shaftFallback.fallbackDiameterMm;
-                    if (typeof fallback === 'number') return fallback;
-                    if (fallback) return readNumberPath(entity, fallback.path) ?? 1.5;
-                    return 1.5;
-                },
+                (entity) => fallbackShaftDiameterOf(descriptor, entity),
             );
         }
         return byType;
-    }, [renderListByType, selectedOf, state.roots, groupRootsForSceneBatch, readNumberPath, simpleRender]);
+    }, [renderListByType, selectedOf, state.roots, groupRootsForSceneBatch, fallbackShaftDiameterOf, simpleRender]);
 
     /**
      * The one instanced root batch's slot list: the producer's root groups
@@ -2936,88 +2921,54 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         }));
     }, [hoveredSupportJointSet, applyDropToVec3Like]);
 
+    /**
+     * One support's plate root, drawn over the batch for hover and selection.
+     *
+     * A type owning a `Roots` row reads it; one carrying its root as geometry
+     * on the entity (the stump) has no row, so its instance comes off the
+     * fields its endpoint declares.
+     */
     const buildHighlightedRootOverlay = React.useCallback((supportId: string): InstancedRoot | null => {
-        const hasSolidBottom = raftSettings.bottomMode === 'solid';
-        const raftThickness = raftSettings.thickness ?? 0;
+        for (const descriptor of SUPPORT_TYPES) {
+            const inlineRoot = descriptor.lower.kind === 'inlineRoot' ? descriptor.lower : null;
+            if (!descriptor.ownsRoot && !inlineRoot) continue;
 
-        const trunk = state.trunks[supportId];
-        if (trunk) {
-            const root = state.roots[trunk.rootId];
-            if (!root) return null;
+            const entity = (state[descriptor.location.key] as Record<string, SupportEntityAny | undefined>)[supportId];
+            if (!entity) continue;
 
-            const shaftDiameter = Math.max(0.001, trunk.segments[0]?.diameter ?? 1.5);
-            const topRadius = shaftDiameter / 2;
-            const bottomRadius = Math.max(0.001, root.diameter / 2);
-            const effectiveDiskHeight = Math.max(0.001, root.diskHeight);
-            const verticalOffset = 0;
+            if (inlineRoot) {
+                const inline = inlineRootBatchInstance(inlineRoot, entity as never);
+                if (!inline) return null;
+                return { ...inline, basePos: applyDropToVec3Like(inline.basePos, entity.modelId) };
+            }
 
-            return {
-                id: root.id,
-                supportId: trunk.id,
-                modelId: trunk.modelId,
-                basePos: applyDropToVec3Like({
-                    x: root.transform.pos.x,
-                    y: root.transform.pos.y,
-                    z: root.transform.pos.z + verticalOffset,
-                }, trunk.modelId),
-                bottomRadius,
-                topRadius,
-                effectiveDiskHeight,
-                coneHeight: Math.max(0, root.coneHeight),
-            };
-        }
-
-        const kickstand = state.kickstands[supportId];
-        if (kickstand) {
-            const root = state.roots[kickstand.rootId];
+            const owner = entity as SupportEntityAny & { rootId?: string; segments?: Segment[] };
+            const root = state.roots[owner.rootId ?? ''];
             if (!root) return null;
 
             const shaftDiameter = Math.max(
                 0.001,
-                kickstand.segments[0]?.diameter ?? kickstand.profile.bodyDiameterMm,
+                owner.segments?.[0]?.diameter ?? fallbackShaftDiameterOf(descriptor, owner),
             );
-            const topRadius = shaftDiameter / 2;
-            const bottomRadius = Math.max(0.001, root.diameter / 2);
-            const effectiveDiskHeight = Math.max(0.001, root.diskHeight);
-            const verticalOffset = 0;
 
             return {
                 id: root.id,
-                supportId: kickstand.id,
-                modelId: kickstand.modelId,
+                supportId: entity.id,
+                modelId: entity.modelId,
                 basePos: applyDropToVec3Like({
                     x: root.transform.pos.x,
                     y: root.transform.pos.y,
-                    z: root.transform.pos.z + verticalOffset,
-                }, kickstand.modelId),
-                bottomRadius,
-                topRadius,
-                effectiveDiskHeight,
+                    z: root.transform.pos.z,
+                }, entity.modelId),
+                bottomRadius: Math.max(0.001, root.diameter / 2),
+                topRadius: shaftDiameter / 2,
+                effectiveDiskHeight: Math.max(0.001, root.diskHeight),
                 coneHeight: Math.max(0, root.coneHeight),
             };
         }
 
-        // A type whose root is geometry on the entity (the stump) has no `Roots`
-        // row, so its instance comes off the fields its endpoint declares - the
-        // same mapping the batched pass uses.
-        for (const descriptor of SUPPORT_TYPES) {
-            if (descriptor.lower.kind !== 'inlineRoot') continue;
-            const entity = (state[descriptor.location.key] as Record<string, SupportEntityAny | undefined>)[supportId];
-            if (!entity) continue;
-
-            const root = inlineRootBatchInstance(descriptor.lower, entity as never);
-            if (!root) return null;
-            return { ...root, basePos: applyDropToVec3Like(root.basePos, entity.modelId) };
-        }
-
         return null;
-    }, [
-        raftSettings.bottomMode,
-        raftSettings.thickness,
-        state,
-        kickstandRootsById,
-        applyDropToVec3Like,
-    ]);
+    }, [state, applyDropToVec3Like, fallbackShaftDiameterOf]);
 
     const hoveredSupportOverlayRoots = useMemo(() => {
         if (hidePlateContactPrimitivesEffective) return [] as InstancedRoot[];
@@ -3705,8 +3656,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         // identity covers every collection the effect reads and a hover does
         // not re-traverse the whole support scene.
         stableState,
-        kickstandRootsById,
-        kickstandKnotsById,
     ]);
 
     /**

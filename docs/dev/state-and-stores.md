@@ -83,9 +83,9 @@ shape above in four ways:
   [Support System](support-system.md).
 
 Kickstands live on `SupportState` like every other type: read
-`state.kickstands` directly. For the roots or knots one type owns, ask
-`getOwnedPrimitives(typeId, collection)`, which reads that type's declared
-edges rather than filtering by hand.
+`state.kickstands` directly. The roots and knots a type owns are not a separate
+collection — they sit in `state.roots` and `state.knots` with everything else,
+so a walk over those already has them and must not add them again.
 
 ## The scene clip store
 

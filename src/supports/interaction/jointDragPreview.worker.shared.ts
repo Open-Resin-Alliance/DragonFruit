@@ -9,7 +9,6 @@ export type RecordDelta<T> = {
 export type JointDragPreviewInputDelta = Partial<{
   roots: RecordDelta<Roots>;
   knots: RecordDelta<Knot>;
-  kickstandKnots: RecordDelta<Knot>;
   candidateKnots: RecordDelta<Knot>;
 }>;
 
@@ -32,6 +31,5 @@ export type JointDragPreviewWorkerResponseMessage = {
 export interface JointDragPreviewWorkerCollectionsRef {
   roots: Record<string, Roots>;
   knots: Record<string, Knot>;
-  kickstandKnots: Record<string, Knot>;
   candidateKnots: JointDragPreviewCandidateKnots;
 }

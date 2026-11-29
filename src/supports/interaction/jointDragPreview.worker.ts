@@ -12,7 +12,6 @@ type MutableRecord<T> = Record<string, T>;
 const cachedCollections: JointDragPreviewWorkerCollectionsRef = {
   roots: {},
   knots: {},
-  kickstandKnots: {},
   candidateKnots: {},
 };
 
@@ -34,7 +33,6 @@ function applyInputDelta(msg: JointDragPreviewWorkerRequestMessage) {
 
   applyRecordDelta(cachedCollections.roots, delta.roots);
   applyRecordDelta(cachedCollections.knots, delta.knots);
-  applyRecordDelta(cachedCollections.kickstandKnots, delta.kickstandKnots);
   applyRecordDelta(cachedCollections.candidateKnots, delta.candidateKnots);
 }
 
@@ -42,9 +40,7 @@ function resolveContext(msg: JointDragPreviewWorkerRequestMessage) {
   return {
     root: msg.rootId ? cachedCollections.roots[msg.rootId] ?? null : null,
     parentKnot: msg.parentKnotId ? cachedCollections.knots[msg.parentKnotId] ?? null : null,
-    hostKnot: msg.hostKnotId
-      ? cachedCollections.kickstandKnots[msg.hostKnotId] ?? cachedCollections.knots[msg.hostKnotId] ?? null
-      : null,
+    hostKnot: msg.hostKnotId ? cachedCollections.knots[msg.hostKnotId] ?? null : null,
   };
 }
 

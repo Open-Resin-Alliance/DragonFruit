@@ -12,7 +12,7 @@ import { collectCascade, groupByCollection, ownedPrimitives, type EntityRef } fr
 import { modelCascadeSeeds } from './PlacementLogic/SupportModelLinker';
 import { pushSupportHistory } from './history/supportHistory';
 import { supportSettleFor } from './settle/seam';
-import { collectOwnedRootIds, hasSupportUpdater, hostKnotFieldsFor, typeIdForCollection, updateSupportEntity, JOINT_REMOVAL_TYPES, MODEL_ID_COLLECTION_KEYS, bundledSupportTypeId, coneKnotHostType, inlineRootPlacementFor, coneKnotHostCollectionKey, spanKnotHostType, spanKnotHostCollectionKey, parseKnotHostId, parsePrefixedSegmentId, isKnotHostId, isConeKnotHost, isSpanKnotHost, knotHostId, CONE_KNOT_HOST_TYPES, SPAN_KNOT_HOST_TYPES, SUPPORT_COLLECTION_KEYS, contactEndpointsFor, EDITABLE_SUPPORT_TYPES, hasSettingsInference, inferSupportSettings, isEditableSupportType, registerCollectionRestore, collectionsMissingRestore, registerSettingsInference, transformExtrasFor, type SupportTypeDescriptor, createEmptySupportCollections, getSupportTypeDescriptor, registerSupportUpdater, registerSupportTypeResolver, resolveKnotDiameter, resolveSupportTypeIdOf, type SupportEntityFor, SUPPORT_STATE_COLLECTIONS, SUPPORT_TYPES, type SupportTypeId, type JointRemovalTypeId } from './supportTypeRegistry';
+import { collectOwnedRootIds, hasSupportUpdater, hostKnotFieldsFor, typeIdForCollection, updateSupportEntity, JOINT_REMOVAL_TYPES, MODEL_ID_COLLECTION_KEYS, coneKnotHostType, inlineRootPlacementFor, coneKnotHostCollectionKey, spanKnotHostType, spanKnotHostCollectionKey, parseKnotHostId, parsePrefixedSegmentId, isKnotHostId, isConeKnotHost, isSpanKnotHost, knotHostId, CONE_KNOT_HOST_TYPES, SPAN_KNOT_HOST_TYPES, SUPPORT_COLLECTION_KEYS, contactEndpointsFor, EDITABLE_SUPPORT_TYPES, hasSettingsInference, inferSupportSettings, isEditableSupportType, registerCollectionRestore, collectionsMissingRestore, registerSettingsInference, transformExtrasFor, type SupportTypeDescriptor, createEmptySupportCollections, getSupportTypeDescriptor, registerSupportUpdater, registerSupportTypeResolver, resolveKnotDiameter, resolveSupportTypeIdOf, type SupportEntityFor, SUPPORT_STATE_COLLECTIONS, SUPPORT_TYPES, type SupportTypeId, type JointRemovalTypeId } from './supportTypeRegistry';
 import { typesMissingExportGroupBuilder } from './exportGeometry/seam';
 import { migrateLegacySupportPayload } from './importMigrations';
 import type { SupportCollectionKey } from './supportTypeRegistry';
@@ -3301,68 +3301,6 @@ export function getSupportEntities<T = unknown>(typeId: SupportTypeId): T[] {
     return Object.values(state[key]) as T[];
 }
 
-
-/**
- * The primitives a type's entities reference, keyed by id.
- *
- * Which fields point where is declared as the type's `edges`, so a caller asks
- * for "the roots kickstands own" without knowing the field name. For a consumer
- * that needs one type's primitives apart from every other type's -- note that
- * they are NOT a separate collection, so a caller already walking `roots` has
- * them and must not add them again.
- */
-export function getOwnedPrimitives<T = unknown>(
-    typeId: SupportTypeId,
-    collection: SupportCollectionKey,
-): Record<string, T> {
-    const descriptor = getSupportTypeDescriptor(typeId);
-    const fields = descriptor.edges
-        .filter((edge) => edge.to === collection)
-        .map((edge) => edge.field);
-    if (fields.length === 0) return {};
-
-    const source = state[collection] as unknown as Record<string, T>;
-    const owned: Record<string, T> = {};
-    for (const entity of Object.values(state[descriptor.location.key]) as Record<string, unknown>[]) {
-        for (const field of fields) {
-            const id = entity[field];
-            if (typeof id !== 'string') continue;
-            const found = source[id];
-            if (found !== undefined) owned[id] = found;
-        }
-    }
-    return owned;
-}
-
-/**
- * Owned-primitive views, cached by snapshot identity.
- *
- * `useSyncExternalStore` compares by reference, so returning a fresh object per
- * call would re-render forever. Rebuilt only when the snapshot changes.
- */
-const ownedPrimitiveCache = new Map<string, { source: SupportState; view: Record<string, unknown> }>();
-
-function cachedOwnedPrimitives<T>(
-    typeId: SupportTypeId,
-    collection: SupportCollectionKey,
-): Record<string, T> {
-    const key = `${typeId}:${collection}`;
-    const hit = ownedPrimitiveCache.get(key);
-    if (hit && hit.source === state) return hit.view as Record<string, T>;
-    const view = getOwnedPrimitives<T>(typeId, collection);
-    ownedPrimitiveCache.set(key, { source: state, view: view as Record<string, unknown> });
-    return view;
-}
-
-/** The roots the bundled type owns. */
-export function getBundledTypeRoots(): Record<string, Roots> {
-    return cachedOwnedPrimitives<Roots>(bundledSupportTypeId(), 'roots');
-}
-
-/** The knots the bundled type hosts. */
-export function getBundledTypeKnots(): Record<string, Knot> {
-    return cachedOwnedPrimitives<Knot>(bundledSupportTypeId(), 'knots');
-}
 
 export function getKnotById(knotId: string) {
     return state.knots[knotId] ?? null;
