@@ -230,7 +230,7 @@ pub fn frame_from_membrane_at(membrane: &Membrane, at: TenonAnchor) -> Option<Te
     }
 
     let cut_area = membrane.area();
-    if !(cut_area > 1e-9) {
+    if cut_area.is_nan() || cut_area <= 1e-9 {
         return None;
     }
 
@@ -317,7 +317,7 @@ pub fn frame_from_plane(
     let axis = normal.scale(1.0 / nlen);
     let (u, v) = orthonormal_basis(axis);
     let section = crate::membrane::plane_section(mesh, axis, plane_offset / nlen, u, v)?;
-    if !(section.area > 1e-9) {
+    if section.area.is_nan() || section.area <= 1e-9 {
         return None;
     }
     // Flatten the user's point onto the cut plane — it came from a pointer ray, so
@@ -804,6 +804,8 @@ fn build_frustum_leaned(
 /// ring at the collar height so the side walls bend ONCE at the collar and stay
 /// rigid (straight) above it — the body keeps its shape and only the short collar
 /// band stretches. With no lean it's the original flat 8-vertex box.
+// Private builder: a frame, a lean, and the frustum's own half-extents and heights.
+#[allow(clippy::too_many_arguments)]
 fn build_sharp_frustum(
     frame: &TenonFrame,
     bw: f32,
@@ -1737,7 +1739,7 @@ fn nearest_hit(mesh: &IndexedMesh, origin: Vec3, dir: Vec3) -> Option<f32> {
         let b = mesh.positions[t[1] as usize];
         let c = mesh.positions[t[2] as usize];
         if let Some(d) = ray_tri(origin, dir, a, b, c) {
-            if d > 0.0 && best.map_or(true, |bd| d < bd) {
+            if d > 0.0 && best.is_none_or(|bd| d < bd) {
                 best = Some(d);
             }
         }

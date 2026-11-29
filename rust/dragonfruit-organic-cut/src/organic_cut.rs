@@ -235,9 +235,9 @@ pub struct OrganicCutReport {
     #[serde(default)]
     pub tenon_detail: String,
     /// How many separate parts the cut produced (= `OrganicCutOutcome::parts.len()`).
-    /// A multi-loop cut that frees several pieces (e.g. both of Squirtle's arms) is
-    /// >2; a plane/single-loop cut is 2; a no-op is 0/1. The frontend reads exactly
-    /// this many parts back and commits each as its own model.
+    /// A plane or single-loop cut gives 2, a multi-loop cut that frees several
+    /// pieces (e.g. both of Squirtle's arms) more than 2, and a no-op 0 or 1. The
+    /// frontend reads exactly this many parts back and commits each as its own model.
     #[serde(default)]
     pub part_count: usize,
     /// Where the cut went wrong, in model coordinates. Empty on success and whenever
@@ -867,7 +867,7 @@ fn contour_cut_by_surface(
             orphans.push(solid);
         }
     }
-    parts.sort_by(|a, b| b.triangles.len().cmp(&a.triangles.len()));
+    parts.sort_by_key(|p| std::cmp::Reverse(p.triangles.len()));
     let Some(body) = parts.first_mut() else {
         return Err("the cut left no piece with a cut face".to_string());
     };
@@ -908,7 +908,7 @@ fn contour_cut_by_surface(
 /// in as a body plus a stray splinter is two, and the split is not to blame for it.
 fn shell_count(mesh: &IndexedMesh) -> usize {
     let mut parent: Vec<u32> = (0..mesh.positions.len() as u32).collect();
-    fn find(parent: &mut Vec<u32>, mut v: u32) -> u32 {
+    fn find(parent: &mut [u32], mut v: u32) -> u32 {
         while parent[v as usize] != v {
             parent[v as usize] = parent[parent[v as usize] as usize];
             v = parent[v as usize];
@@ -1098,7 +1098,7 @@ fn organic_cut_contour(
         // exactly how a 548-triangle flake kept turning up as a third piece.
         let mut parts: Vec<IndexedMesh> = vec![part_a];
         parts.extend(crate::membrane::decompose_components(&part_b));
-        parts.sort_by(|a, b| b.triangles.len().cmp(&a.triangles.len()));
+        parts.sort_by_key(|p| std::cmp::Reverse(p.triangles.len()));
 
         // Report part-A/B triangle counts as "body" vs "everything else" for the
         // log; `part_count` carries the real number of pieces.

@@ -309,9 +309,8 @@ fn rims_between_pieces(mesh: &IndexedMesh, piece_of_face: &[u32]) -> Result<Vec<
     };
     // Is the directed edge u->v of face f a boundary of f's piece?
     let is_boundary = |f: u32, u: u32, v: u32| -> bool {
-        across(f, edge_key(u, v)).map_or(true, |g| {
-            piece_of_face[g as usize] != piece_of_face[f as usize]
-        })
+        across(f, edge_key(u, v))
+            .is_none_or(|g| piece_of_face[g as usize] != piece_of_face[f as usize])
     };
     // v's successor in f, walking the face's own winding.
     let next_in_face = |f: u32, v: u32| -> u32 {

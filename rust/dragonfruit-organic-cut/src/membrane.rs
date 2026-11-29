@@ -170,8 +170,8 @@ fn span_rim_in_3d(ring: &[Vec3]) -> Option<Membrane> {
         for i in 0..n - span {
             let j = i + span;
             let mut best = (f32::INFINITY, i + 1);
-            for k in i + 1..j {
-                let c = cost[i][k] + cost[k][j] + area(i, k, j);
+            for (k, row) in cost.iter().enumerate().take(j).skip(i + 1) {
+                let c = cost[i][k] + row[j] + area(i, k, j);
                 if c < best.0 {
                     best = (c, k);
                 }
@@ -958,9 +958,9 @@ pub fn thicken_to_slab(
     let bn_ring = m.boundary.len();
     let mut base = m.vertices.clone();
     if boundary_clearance_mm > 0.0 && boundary_normals.len() == bn_ring {
-        for i in 0..bn_ring {
-            let b = m.boundary[i] as usize;
-            base[b] = m.vertices[b].add(boundary_normals[i].scale(boundary_clearance_mm));
+        for (&b, normal) in m.boundary.iter().zip(boundary_normals) {
+            let b = b as usize;
+            base[b] = m.vertices[b].add(normal.scale(boundary_clearance_mm));
         }
     }
 
@@ -968,12 +968,8 @@ pub fn thicken_to_slab(
     // Uniform direction (see above) → the two sheets never cross.
     let up = offset_dir.scale(half);
     let mut positions: Vec<Vec3> = Vec::with_capacity(n_verts * 2);
-    for i in 0..n_verts {
-        positions.push(base[i].add(up));
-    }
-    for i in 0..n_verts {
-        positions.push(base[i].sub(up));
-    }
+    positions.extend(base.iter().map(|v| v.add(up)));
+    positions.extend(base.iter().map(|v| v.sub(up)));
     let bottom = n_verts as u32; // index offset of the bottom sheet
 
     let bn = m.boundary.len();
@@ -1252,7 +1248,7 @@ pub fn split_by_cutter(
         .filter(|m| !m.triangles.is_empty())
         .collect();
     // Largest component first (deterministic ordering).
-    parts.sort_by(|a, b| b.triangles.len().cmp(&a.triangles.len()));
+    parts.sort_by_key(|p| std::cmp::Reverse(p.triangles.len()));
     parts
 }
 
@@ -1276,7 +1272,7 @@ pub fn decompose_components(mesh: &IndexedMesh) -> Vec<IndexedMesh> {
             if parts.is_empty() {
                 return vec![mesh.clone()];
             }
-            parts.sort_by(|a, b| b.triangles.len().cmp(&a.triangles.len()));
+            parts.sort_by_key(|p| std::cmp::Reverse(p.triangles.len()));
             parts
         }
         Err(_) => vec![mesh.clone()],
@@ -1844,9 +1840,9 @@ fn widen_membrane_boundary(m: &mut Membrane, amount: f32) {
         return;
     }
     let dirs = boundary_outward_dirs(m);
-    for i in 0..bn {
-        let b = m.boundary[i] as usize;
-        m.vertices[b] = m.vertices[b].add(dirs[i].scale(amount));
+    for (&b, dir) in m.boundary.iter().zip(&dirs) {
+        let b = b as usize;
+        m.vertices[b] = m.vertices[b].add(dir.scale(amount));
     }
 }
 
@@ -2574,7 +2570,7 @@ pub fn contour_split_multi(
         .filter_map(manifold_to_indexed)
         .filter(|m| !m.triangles.is_empty())
         .collect();
-    islands.sort_by(|a, b| b.triangles.len().cmp(&a.triangles.len()));
+    islands.sort_by_key(|p| std::cmp::Reverse(p.triangles.len()));
 
     let component_count = islands.len();
     if std::env::var_os("DF_CUT_DEBUG").is_some() {
@@ -2859,9 +2855,9 @@ mod tests {
         let m = seed_fan(&loop_pts).expect("seed");
         // First N vertices are exactly the loop points (boundary ring 0..4).
         assert_eq!(m.boundary, vec![0, 1, 2, 3]);
-        for i in 0..4 {
+        for (i, point) in loop_pts.iter().enumerate() {
             assert!(
-                m.vertices[i].sub(loop_pts[i]).length() < 1e-5,
+                m.vertices[i].sub(*point).length() < 1e-5,
                 "boundary {i} moved"
             );
         }
@@ -3341,7 +3337,7 @@ mod tests {
             parts.len()
         );
         for (i, p) in parts.iter().enumerate() {
-            assert!(p.triangles.len() > 0, "part {i} should be non-empty");
+            assert!(!p.triangles.is_empty(), "part {i} should be non-empty");
         }
     }
 

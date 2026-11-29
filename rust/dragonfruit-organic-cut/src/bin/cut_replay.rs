@@ -21,7 +21,7 @@ const MERGE_EPSILON: f32 = 1e-5;
 /// vertices.
 fn shell_sizes(mesh: &IndexedMesh) -> Vec<usize> {
     let mut parent: Vec<u32> = (0..mesh.positions.len() as u32).collect();
-    fn find(parent: &mut Vec<u32>, mut v: u32) -> u32 {
+    fn find(parent: &mut [u32], mut v: u32) -> u32 {
         while parent[v as usize] != v {
             parent[v as usize] = parent[parent[v as usize] as usize];
             v = parent[v as usize];

@@ -1732,7 +1732,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-organic-cut"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "ahash 0.8.12",
  "bytemuck",
