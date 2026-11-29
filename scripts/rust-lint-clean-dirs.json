@@ -4,6 +4,7 @@
     "rust/dragonfruit-ao-gpu",
     "rust/dragonfruit-mesh-core",
     "rust/dragonfruit-plugin-package",
+    "rust/dragonfruit-plugin-sdk",
     "rust/dragonfruit-rtsp-relay",
     "rust/dragonfruit-tetgen",
     "rust/dragonfruit-voxl-thumbnail"
