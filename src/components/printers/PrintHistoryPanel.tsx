@@ -47,34 +47,38 @@ function resultColor(result: string): string {
   return 'var(--text-muted)';
 }
 
+type LoadedHistory = { key: string; entries: PluginPrintHistoryEntryContract[]; error: string | null };
+
 /** A printer's print history, for monitoring adapters that declare the optional `history` operation. */
 export function PrintHistoryPanel({ pluginId, operation, host, port, refreshKey }: Props) {
   const { _ } = useLingui();
-  const [entries, setEntries] = React.useState<PluginPrintHistoryEntryContract[]>([]);
-  const [loading, setLoading] = React.useState(false);
-  const [error, setError] = React.useState<string | null>(null);
-  const requestId = React.useRef(0);
-
-  const load = React.useCallback(async () => {
-    const id = ++requestId.current;
-    setLoading(true);
-    setError(null);
-    try {
-      const r = await pluginNetworkFetch({ pluginId, operation, ipAddress: host, host, port });
-      const body = (await r.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
-      if (id !== requestId.current) return;
-      if (!r.ok || body?.ok === false) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${r.status}`);
-      setEntries(parseEntries(body));
-    } catch (e) {
-      if (id === requestId.current) setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      if (id === requestId.current) setLoading(false);
-    }
-  }, [pluginId, operation, host, port]);
+  // A result belongs to the request it answers: while the newest request has no answer the panel is
+  // loading, so no state is set synchronously when a request starts (only when it answers).
+  const [manualRefresh, setManualRefresh] = React.useState(0);
+  const [loaded, setLoaded] = React.useState<LoadedHistory | null>(null);
+  const requestKey = `${pluginId}|${operation}|${host}|${port}|${refreshKey ?? ''}|${manualRefresh}`;
 
   React.useEffect(() => {
-    void load();
-  }, [load, refreshKey]);
+    let current = true;
+    Promise.resolve()
+      .then(() => pluginNetworkFetch({ pluginId, operation, ipAddress: host, host, port }))
+      .then(async (r) => {
+        const body = (await r.json().catch(() => null)) as { ok?: unknown; error?: unknown } | null;
+        if (!r.ok || body?.ok === false) throw new Error(typeof body?.error === 'string' ? body.error : `HTTP ${r.status}`);
+        if (current) setLoaded({ key: requestKey, entries: parseEntries(body), error: null });
+      })
+      .catch((e: unknown) => {
+        // a failed refresh keeps the entries already shown
+        if (current) {
+          setLoaded((prev) => ({ key: requestKey, entries: prev?.entries ?? [], error: e instanceof Error ? e.message : String(e) }));
+        }
+      });
+    return () => { current = false; };
+  }, [requestKey, pluginId, operation, host, port]);
+
+  const loading = loaded?.key !== requestKey;
+  const entries = loaded?.entries ?? [];
+  const error = loading ? null : loaded?.error ?? null;
 
   const resultLabel = (r: string) => {
     switch (r) {
@@ -91,7 +95,7 @@ export function PrintHistoryPanel({ pluginId, operation, host, port, refreshKey 
       <div className="flex items-center justify-between gap-2">
         <span className="text-[11px] uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}><Trans>Print history</Trans></span>
         <IconButton
-          onClick={() => { void load(); }}
+          onClick={() => { setManualRefresh((n) => n + 1); }}
           disabled={loading}
           className="!p-1.5"
           title={_(msg`Refresh print history`)}
