@@ -76,17 +76,10 @@ function payloadCascadeRecords(payload: DragonfruitImportFormat): Pick<SupportSt
     for (const key of SUPPORT_COLLECTION_KEYS) records[key] = Object.create(null) as Record<string, unknown>;
 
     for (const key of IMPORT_PAYLOAD_COLLECTION_ORDER) {
-        if (key === 'kickstands') continue;
         const list = payload[key as keyof DragonfruitImportFormat] as ({ id: string } | null)[] | undefined;
         for (const entity of list ?? []) {
             if (entity) records[key][entity.id] = entity;
         }
-    }
-    for (const build of payload.kickstands ?? []) {
-        if (!build?.kickstand) continue;
-        records.kickstands[build.kickstand.id] = build.kickstand;
-        if (build.root) records.roots[build.root.id] = build.root;
-        if (build.hostKnot) records.knots[build.hostKnot.id] = build.hostKnot;
     }
     return records as unknown as Pick<SupportState, SupportCollectionKey>;
 }
@@ -109,16 +102,10 @@ export function withoutModelSupports({ payload, modelIds }: {
     const doomedByCollection = groupByCollection(doomed);
     const next = { ...current } as unknown as Record<string, ({ id: string } | null)[] | undefined>;
     for (const [key, ids] of doomedByCollection) {
-        if (key === 'kickstands') continue;
         next[key] = next[key]?.filter((entity) => !entity || !ids.has(entity.id));
     }
 
-    const result = next as unknown as DragonfruitImportFormat;
-    const doomedKickstands = doomedByCollection.get('kickstands' as SupportCollectionKey);
-    if (current.kickstands && doomedKickstands) {
-        result.kickstands = current.kickstands.filter((build) => !doomedKickstands.has(build?.kickstand?.id));
-    }
-    return { payload: result, removed: doomed.size };
+    return { payload: next as unknown as DragonfruitImportFormat, removed: doomed.size };
 }
 
 /**

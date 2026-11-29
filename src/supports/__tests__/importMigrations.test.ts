@@ -101,3 +101,48 @@ test('the current key wins when a payload carries both', () => {
     assert.deepEqual(kept.map((e) => e.id), ['current-stump-1'], 'the current array is not overwritten');
     assert.equal(LEGACY_KEY in migrated, false, 'and the stale key is dropped');
 });
+
+/** The type whose entries once nested the primitives they reference by id. */
+const BUNDLED = SUPPORT_TYPES.find((d) => d.serialisedAsBundle);
+
+/** A payload whose bundled entries nest `{ <singular>, root, hostKnot }`. */
+function nestedPayload(flatPrimitives: boolean) {
+    const descriptor = BUNDLED!;
+    const root = { id: 'kick-root', modelId: 'model-a', transform: { pos: { x: 5, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } }, diameter: 2, diskHeight: 0.5, coneHeight: 1 };
+    const hostKnot = { id: 'kick-knot', parentShaftId: 'seg-1', t: 0.5, pos: { x: 0, y: 0, z: 4 }, diameter: 1 };
+    return {
+        version: 1,
+        meta: { source: 'test', objectCenter: { x: 0, y: 0, z: 0 } },
+        roots: flatPrimitives ? [root] : [],
+        trunks: [], branches: [], leaves: [], braces: [],
+        knots: flatPrimitives ? [hostKnot] : [],
+        [descriptor.location.key]: [{
+            root,
+            hostKnot,
+            [descriptor.singular]: {
+                id: 'kick-1', modelId: 'model-a', rootId: root.id,
+                hostKnotId: hostKnot.id, hostSegmentId: 'seg-1', hostMinT: 0, segments: [],
+            },
+        }],
+    } as unknown as Parameters<typeof migrateLegacySupportPayload>[0];
+}
+
+if (BUNDLED) {
+    for (const flatPrimitives of [true, false]) {
+        test(`a nested entry flattens, with its primitives ${flatPrimitives ? 'already flat' : 'only nested'}`, () => {
+            const migrated = migrateLegacySupportPayload(nestedPayload(flatPrimitives)) as unknown as Record<string, Array<Record<string, unknown>>>;
+            const entries = migrated[BUNDLED.location.key];
+
+            assert.equal(entries.length, 1);
+            assert.equal(BUNDLED.singular in entries[0], false, 'the wrapper is gone');
+            assert.equal(entries[0].id, 'kick-1', 'the entity took its place');
+            assert.deepEqual(migrated.roots.map((r) => r.id), ['kick-root'], 'its root is in roots[] exactly once');
+            assert.deepEqual(migrated.knots.map((k) => k.id), ['kick-knot'], 'its host knot is in knots[] exactly once');
+        });
+    }
+
+    test('a flat payload is returned by identity', () => {
+        const flat = migrateLegacySupportPayload(nestedPayload(true));
+        assert.equal(migrateLegacySupportPayload(flat), flat, 'nothing nested, so nothing is rebuilt');
+    });
+}

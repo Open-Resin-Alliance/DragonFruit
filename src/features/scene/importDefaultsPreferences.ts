@@ -1,7 +1,5 @@
 import type { RaftBottomMode, RaftSettings } from '@/supports/Rafts/Crenelated/RaftTypes';
 import {
-  bundledSupportTypeId,
-  getSupportTypeDescriptor,
   INLINE_ROOT_TYPES,
   SUPPORT_TYPES,
 } from '@/supports/supportTypeRegistry';
@@ -107,18 +105,11 @@ function resolveBaseDiameterMm(entity: unknown): number | null {
     ?? positive(shaft.profile?.bodyDiameterMm);
 }
 
-/** A bundled type writes `{ <singular>, root, hostKnot }`, so the shaft is nested. */
-function shaftOf(entry: unknown, typeId: string, bundled: boolean): unknown {
-  if (!bundled) return entry;
-  return (entry as Record<string, unknown>)[getSupportTypeDescriptor(typeId as never).singular];
-}
-
 export function applyImportDefaultsToSupportPayload(
   payload: DragonfruitImportFormat,
   defaults: ImportDefaultsSettings,
 ): DragonfruitImportFormat {
   const wire = payload as unknown as Record<string, unknown[] | undefined>;
-  const bundledId = bundledSupportTypeId();
   // Every type standing on its own base, rather than only the two named here
   // before: a new one would otherwise keep an oversized plate.
   const rootOwners = SUPPORT_TYPES.filter((descriptor) => descriptor.ownsRoot);
@@ -138,13 +129,8 @@ export function applyImportDefaultsToSupportPayload(
   };
 
   for (const descriptor of rootOwners) {
-    const bundled = descriptor.id === bundledId;
     for (const entry of wire[descriptor.location.key] ?? []) {
-      const shaft = shaftOf(entry, descriptor.id, bundled);
-      const rootId = bundled
-        ? (entry as { root?: { id?: string } }).root?.id
-        : (shaft as { rootId?: string }).rootId;
-      claim(rootId, resolveBaseDiameterMm(shaft));
+      claim((entry as { rootId?: string }).rootId, resolveBaseDiameterMm(entry));
     }
   }
 
@@ -157,19 +143,6 @@ export function applyImportDefaultsToSupportPayload(
   });
 
   const next = { ...payload, roots: nextRoots } as unknown as Record<string, unknown>;
-
-  for (const descriptor of rootOwners) {
-    if (descriptor.id !== bundledId) continue;
-    const entries = wire[descriptor.location.key];
-    if (!entries) continue;
-    next[descriptor.location.key] = entries.map((entry) => {
-      const bundle = entry as { root: { id: string; diameter: number } };
-      const diameter = rootDiameterById.get(bundle.root.id);
-      if (diameter == null || bundle.root.diameter === diameter) return entry;
-      changed = true;
-      return { ...bundle, root: { ...bundle.root, diameter } };
-    });
-  }
 
   // An inline base is geometry on the entity, at the radius field the registry names.
   for (const inline of INLINE_ROOT_TYPES) {

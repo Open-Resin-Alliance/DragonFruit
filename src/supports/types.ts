@@ -2,7 +2,6 @@ import type { ContactCone } from './SupportPrimitives/ContactCone/types';
 import type { SupportTypeId } from './supportTypeRegistry';
 import type { SUPPORT_TYPE_COLLECTION } from './supportTypeRegistry';
 import type { ContactDiskProfile } from './SupportPrimitives/ContactCone/types';
-import type { KickstandBuildResult } from './SupportTypes/Kickstand/types';
 import type { SupportOriginId } from './supportTypeRegistry';
 import type { SupportSelectionCategory } from './supportTypeRegistry';
 
@@ -394,5 +393,5 @@ export interface DragonfruitImportFormat {
     braces: Brace[];
     stumps?: Stump[];
     knots: Knot[];
-    kickstands?: KickstandBuildResult[];
+    kickstands?: Kickstand[];
 }

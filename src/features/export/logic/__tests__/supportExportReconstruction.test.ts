@@ -241,7 +241,7 @@ test('scoped support export document keeps only requested model supports', () =>
   }
 
   assert.ok(scoped.knots.every((knot) => !knot.id.endsWith('-b')));
-  assert.equal(scoped.kickstands?.[0]?.kickstand.modelId, 'model-a');
+  assert.equal(scoped.kickstands?.[0]?.modelId, 'model-a');
 });
 
 test('scoped support geometry group only contains requested model metadata', () => {

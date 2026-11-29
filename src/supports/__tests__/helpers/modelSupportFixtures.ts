@@ -37,16 +37,12 @@ export function supportsOf(model: string) {
             kickstandKnot,
         ],
         kickstands: [{
-            root: kickstandRoot,
-            hostKnot: kickstandKnot,
-            kickstand: {
-                id: `${model}-kick`,
-                modelId: model,
-                rootId: kickstandRoot.id,
-                hostKnotId: kickstandKnot.id,
-                hostSegmentId: segment,
-                segments: [],
-            },
+            id: `${model}-kick`,
+            modelId: model,
+            rootId: kickstandRoot.id,
+            hostKnotId: kickstandKnot.id,
+            hostSegmentId: segment,
+            segments: [],
         }],
     };
 }
@@ -62,16 +58,12 @@ export function payloadOf(...parts: ReturnType<typeof supportsOf>[]): Dragonfrui
     return payload as unknown as DragonfruitImportFormat;
 }
 
-export const kickstandEntityId = (entry: unknown) => (entry as { kickstand: { id: string } }).kickstand.id;
-
 /** Every id in a payload, per collection, sorted. */
 export function idsOf(payload: DragonfruitImportFormat): Record<string, string[]> {
     const ids: Record<string, string[]> = {};
     for (const key of IMPORT_PAYLOAD_COLLECTION_ORDER) {
         const list = (payload[key as keyof DragonfruitImportFormat] ?? []) as unknown[];
-        ids[key] = list
-            .map((entry) => (key === 'kickstands' ? kickstandEntityId(entry) : (entry as { id: string }).id))
-            .sort();
+        ids[key] = list.map((entry) => (entry as { id: string }).id).sort();
     }
     return ids;
 }

@@ -59,7 +59,7 @@ import type {
   BezierSegment,
   Segment,
 } from '../src/supports/types';
-import type { KickstandBuildResult } from '../src/supports/SupportTypes/Kickstand/types';
+import { migrateLegacySupportPayload } from '../src/supports/importMigrations';
 import type { AaPreset } from '../src/features/slicing/autoAaPhysics';
 import type { SceneSliceModelInput } from './cli/sceneSliceMesh';
 import { removeModelFromDocument } from './cli/sceneRemoveModel';
@@ -101,6 +101,9 @@ async function loadVoxl(path: string): Promise<VoxlDocumentV1> {
   LOADED_ORIG_BYTES = result.originalMeshBytes ?? new Map();
   LOADED_ORIG_CHUNKS = result.originalMeshChunks ?? new Map();
   LOADED_BODY_CHUNKS = result.bodyChunks ?? new Map();
+  if (result.document.supports) {
+    result.document.supports = migrateLegacySupportPayload(result.document.supports);
+  }
   return result.document;
 }
 
@@ -236,13 +239,7 @@ function isFlag(arg: string): boolean {
   return arg.startsWith('--') || /^-[A-Za-z]$/.test(arg);
 }
 
-/**
- * A kickstand's id. Scenes store the whole build result; a bare kickstand is
- * matched too, as the CLI always has.
- */
-function kickstandId(k: KickstandBuildResult | Kickstand): string | undefined {
-  return 'kickstand' in k ? k.kickstand?.id : k.id;
-}
+const kickstandId = (k: Kickstand): string | undefined => k.id;
 
 function parseArgs(argv: string[]): { command: string; subcommand: string; positional: string[]; flags: Record<string, string | boolean> } {
   const command = argv[0] ?? '';
@@ -658,7 +655,7 @@ async function supportRemove(args: ReturnType<typeof parseArgs>): Promise<void> 
     s.branches = s.branches.filter((b) => !knotIds.includes(b.parentKnotId));
     s.leaves = s.leaves.filter((l) => !knotIds.includes(l.parentKnotId));
     s.braces = s.braces.filter((b) => !knotIds.includes(b.startKnotId) && !knotIds.includes(b.endKnotId));
-    if (s.kickstands) s.kickstands = s.kickstands.filter((k) => !knotIds.includes(k.hostKnot?.id));
+    if (s.kickstands) s.kickstands = s.kickstands.filter((k) => !knotIds.includes(k.hostKnotId));
     // Recurse: branches are shafts too
     if (branchIds.length > 0) cascadeRemoveByShaftIds(branchIds);
   };
@@ -1081,22 +1078,23 @@ async function supportAddKickstand(args: ReturnType<typeof parseArgs>): Promise<
   };
 
   const kickstand = {
-    root, hostKnot,
-    kickstand: {
-      id: kickstandId, modelId,
-      rootId, hostKnotId, hostSegmentId,
-      hostMinT: 0,
-      segments: [{ id: uuidv4(), diameter }],
-      profile: {
-        bodyDiameterMm: diameter,
-        terminalStartDiameterMm: diameter * 0.8,
-        terminalEndDiameterMm: diameter * 0.5,
-      },
+    id: kickstandId, modelId,
+    rootId, hostKnotId, hostSegmentId,
+    hostMinT: 0,
+    segments: [{ id: uuidv4(), diameter }],
+    profile: {
+      bodyDiameterMm: diameter,
+      terminalStartDiameterMm: diameter * 0.8,
+      terminalEndDiameterMm: diameter * 0.5,
     },
   };
 
   if (!doc.supports.kickstands) (doc.supports as any).kickstands = [];
   (doc.supports as any).kickstands.push(kickstand);
+  doc.supports.roots.push(root as never);
+  if (!doc.supports.knots.some((k) => k.id === hostKnot.id)) {
+    doc.supports.knots.push(hostKnot as never);
+  }
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {

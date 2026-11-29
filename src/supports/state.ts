@@ -2579,9 +2579,10 @@ export function resetStore() {
  * replacing all existing support data.
  */
 /** Carry the pre-`generatedBy` flag across on read, for older scenes. */
-function migrateLegacyGeneratedBy(kickstand: Kickstand): Kickstand {
-    if (kickstand.generatedBy || !kickstand.autoBracingGenerated) return kickstand;
-    return { ...kickstand, generatedBy: 'autoBracing' };
+function migrateLegacyGeneratedBy<E extends { id: string }>(entity: E): E {
+    const legacy = entity as { generatedBy?: string; autoBracingGenerated?: boolean };
+    if (legacy.generatedBy || !legacy.autoBracingGenerated) return entity;
+    return { ...entity, generatedBy: 'autoBracing' };
 }
 
 export function loadFromImportFormat(data: DragonfruitImportFormat) {
@@ -2608,12 +2609,12 @@ export function loadFromImportFormat(data: DragonfruitImportFormat) {
     // information survives in an older payload.
     for (const descriptor of SUPPORT_TYPES) {
         const key = descriptor.location.key;
-        // A bundled type is written as { entity, root, hostKnot } under this
-        // same key rather than as a bare entity, so it is unwrapped below.
-        if (descriptor.serialisedAsBundle) continue;
         const incoming = (effectiveData as unknown as Record<string, { id: string }[] | undefined>)[key];
         for (const entity of incoming ?? []) {
-            (newState[key] as Record<string, unknown>)[entity.id] = { ...entity, typeId: descriptor.id };
+            (newState[key] as Record<string, unknown>)[entity.id] = {
+                ...migrateLegacyGeneratedBy(entity),
+                typeId: descriptor.id,
+            };
         }
     }
 
@@ -2622,15 +2623,6 @@ export function loadFromImportFormat(data: DragonfruitImportFormat) {
         effectiveData.knots.forEach(k => {
             newState.knots[k.id] = k;
         });
-    }
-
-    // Written into newState directly rather than via addKickstand: kickstands are
-    // a SupportState collection now, and addKickstand would mutate `state` only
-    // for `state = newState` below to discard it.
-    for (const build of effectiveData.kickstands ?? []) {
-        newState.kickstands[build.kickstand.id] = { ...migrateLegacyGeneratedBy(build.kickstand), typeId: bundledSupportTypeId() };
-        newState.roots[build.root.id] = build.root;
-        newState.knots[build.hostKnot.id] = build.hostKnot;
     }
 
     const normalized = normalizeLoadedKnotAndLeafGeometry(newState);
@@ -2693,9 +2685,6 @@ function isolateImportedSupportPayload(data: DragonfruitImportFormat): Dragonfru
         if (!host || !hostIdMap) return getOrCreateMappedId(parentShaftId, segmentIdMap);
         return knotHostId(host.typeId, getOrCreateMappedId(host.entityId, hostIdMap));
     };
-
-    const kickstandRootIdMap = new Map<string, string>();
-    const kickstandKnotIdMap = new Map<string, string>();
 
     cloned.knots.forEach((knot) => {
         knotIdMap.set(knot.id, uuidv4());
@@ -2779,10 +2768,8 @@ function isolateImportedSupportPayload(data: DragonfruitImportFormat): Dragonfru
         return next;
     };
 
-    // Every declared type, so a new one is isolated by being declared. The
-    // bundled type is nested, so it keeps its own pass below.
+    // Every declared type, so a new one is isolated by being declared.
     for (const descriptor of SUPPORT_TYPES) {
-        if (descriptor.serialisedAsBundle) continue;
         const key = descriptor.location.key;
         const incoming = (cloned as unknown as Record<string, Record<string, unknown>[] | undefined>)[key];
         if (!incoming) continue;
@@ -2790,51 +2777,6 @@ function isolateImportedSupportPayload(data: DragonfruitImportFormat): Dragonfru
             (entity) => isolateEntity(descriptor, entity),
         );
     }
-
-    // Kickstands are remapped before knots: a knot hosted on a kickstand segment
-    // resolves its parentShaftId through segmentIdMap, and getOrCreateMappedId
-    // mints a fresh id for anything not yet registered. Remapping knots first
-    // left those knots pointing at ids nothing else would ever use.
-    cloned.kickstands = (cloned.kickstands ?? []).map((build) => {
-        const nextRootId = uuidv4();
-        kickstandRootIdMap.set(build.root.id, nextRootId);
-
-        const nextHostKnotId = uuidv4();
-        kickstandKnotIdMap.set(build.hostKnot.id, nextHostKnotId);
-
-        const nextKickstandSegments = build.kickstand.segments.map((segment) => {
-            const nextSegmentId = uuidv4();
-            segmentIdMap.set(segment.id, nextSegmentId);
-            return {
-                ...segment,
-                id: nextSegmentId,
-                topJoint: remapSupportJoint(segment.topJoint, jointIdMap),
-                bottomJoint: remapSupportJoint(segment.bottomJoint, jointIdMap),
-            };
-        });
-
-        const hostParentShaftId = remapParentShaftId(build.hostKnot.parentShaftId);
-
-        return {
-            root: {
-                ...build.root,
-                id: nextRootId,
-            },
-            hostKnot: {
-                ...build.hostKnot,
-                id: nextHostKnotId,
-                parentShaftId: hostParentShaftId,
-            },
-            kickstand: {
-                ...build.kickstand,
-                id: uuidv4(),
-                rootId: getOrCreateMappedId(build.kickstand.rootId, kickstandRootIdMap),
-                hostKnotId: getOrCreateMappedId(build.kickstand.hostKnotId, kickstandKnotIdMap),
-                hostSegmentId: getOrCreateMappedId(build.kickstand.hostSegmentId, segmentIdMap),
-                segments: nextKickstandSegments,
-            },
-        } as KickstandBuildResult;
-    });
 
     cloned.knots = cloned.knots.map((knot) => {
         const parentShaftId = remapParentShaftId(knot.parentShaftId);
@@ -2855,10 +2797,8 @@ function isolateImportedSupportPayload(data: DragonfruitImportFormat): Dragonfru
  * Use this when importing an additional scene file into an already-populated scene.
  */
 /**
- * Stamp `modelId` onto every support entity in an imported payload.
- *
- * Kickstands carry theirs on the nested build result, so every collection is
- * walked; a type missed here stays bound to whatever the plugin wrote.
+ * Stamp `modelId` onto every support entity in an imported payload. A type
+ * missed here stays bound to whatever the plugin wrote.
  */
 function reconcileSupportModelIds(
     data: DragonfruitImportFormat,
@@ -2869,16 +2809,7 @@ function reconcileSupportModelIds(
         if (entity.modelId && entity.modelId !== ownerModelId) mismatched.add(entity.modelId);
         return entity.modelId === ownerModelId ? entity : { ...entity, modelId: ownerModelId };
     };
-    // Kickstands are nested (kickstands[].kickstand / .root) rather than a flat
-    // collection, so they are stamped separately from the descriptor-driven walk.
-    const next: DragonfruitImportFormat = {
-        ...mapImportPayloadEntities(data, stamp),
-        kickstands: data.kickstands?.map((build) => ({
-            ...build,
-            kickstand: stamp(build.kickstand),
-            root: stamp(build.root),
-        })),
-    };
+    const next: DragonfruitImportFormat = mapImportPayloadEntities(data, stamp);
 
     if (mismatched.size > 0) {
         console.warn(
@@ -2919,17 +2850,6 @@ export function mergeFromImportFormat(data: DragonfruitImportFormat, ownerModelI
     for (const descriptor of SUPPORT_TYPES) {
         const key = descriptor.location.key;
         const collection = merged[key] as unknown as Record<string, unknown>;
-
-        if (descriptor.serialisedAsBundle) {
-            // Into `merged` directly: `state = merged` below would discard other writes.
-            const bundles = (isolated[key] ?? []) as unknown as KickstandBuildResult[];
-            for (const build of bundles) {
-                collection[build.kickstand.id] = { ...migrateLegacyGeneratedBy(build.kickstand), typeId: descriptor.id };
-                merged.roots[build.root.id] = build.root;
-                merged.knots[build.hostKnot.id] = build.hostKnot;
-            }
-            continue;
-        }
 
         const incoming = (isolated as unknown as Record<string, { id: string }[] | undefined>)[key];
         for (const entity of incoming ?? []) {

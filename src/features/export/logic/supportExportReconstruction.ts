@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import { getModelIdForSupportEntityId } from '@/supports/state';
-import type { KickstandBuildResult } from '@/supports/SupportTypes/Kickstand/types';
 import { buildSupportExportGroup, type SupportExportContext } from '@/supports/exportGeometry/seam';
 import { importPayloadCollections } from '@/supports/supportCollections';
 import { exportGroupName, getSupportTypeDescriptor, parseKnotHostId, parsePrefixedSegmentId, SUPPORT_TYPES, type SupportTypeDescriptor, type SupportTypeId } from '@/supports/supportTypeRegistry';
@@ -232,20 +231,6 @@ export function buildScopedSupportExportDocument(
   source = 'dragonfruit-voxl',
 ): DragonfruitImportFormat {
   const payload = extractScopedSupportPayload(supportState, modelIds);
-  // A kickstand serialises as a bundle (`serialisedAsBundle`), so the document
-  // nests its root and host knot rather than referencing them by id.
-  const rootsById = new Map(payload.roots.map((item) => [item.id, item]));
-  const knotsById = new Map(payload.knots.map((item) => [item.id, item]));
-
-  const kickstandBuilds: KickstandBuildResult[] = payload.kickstands
-    .map((kickstand) => {
-      const root = rootsById.get(kickstand.rootId);
-      const hostKnot = knotsById.get(kickstand.hostKnotId);
-      if (!root || !hostKnot) return null;
-      return { root, hostKnot, kickstand };
-    })
-    .filter((item): item is KickstandBuildResult => item !== null);
-
   return {
     version: 1,
     meta: {
@@ -256,7 +241,7 @@ export function buildScopedSupportExportDocument(
     // `kickstands` is rebuilt above from each one's root and host knot, so it
     // is written after the walk.
     ...importPayloadCollections(payload),
-    kickstands: kickstandBuilds,
+    kickstands: payload.kickstands,
   };
 }
 

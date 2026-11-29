@@ -6,7 +6,7 @@ import { getSnapshot, removeSupportEntitiesForModels, resetStore, setSnapshot } 
 import { IMPORT_PAYLOAD_COLLECTION_ORDER } from '../supportCollections';
 import { SUPPORT_TYPES } from '../supportTypeRegistry';
 import type { DragonfruitImportFormat, SupportState } from '../types';
-import { idsOf, kickstandEntityId, knot, payloadOf, root, seg, storeIdsAfterLoading, storeIdsAfterRemoving, supportsOf } from './helpers/modelSupportFixtures';
+import { idsOf, knot, payloadOf, root, seg, storeIdsAfterLoading, storeIdsAfterRemoving, supportsOf } from './helpers/modelSupportFixtures';
 
 /**
  * Attempts to break a model removal: scenes the fixture in
@@ -36,7 +36,6 @@ describe('model removal: ownership that crosses models', () => {
     it('does not take a root a kickstand of another model still owns', () => {
         const b = supportsOf('b');
         b.roots[1].modelId = 'a';
-        b.kickstands[0].root.modelId = 'a';
 
         const { payload } = remove(payloadOf(b), 'a');
 
@@ -66,11 +65,10 @@ describe('model removal: ownership that crosses models', () => {
         assert.deepEqual(storeIdsAfterLoading(payload), storeIdsAfterRemoving(input, ['a']));
     });
 
-    it('takes a kickstand of the other model hosted on the removed shaft, wrapper and all', () => {
+    it('takes a kickstand of the other model hosted on the removed shaft', () => {
         const a = supportsOf('a');
         const b = supportsOf('b');
-        b.kickstands[0].kickstand.hostSegmentId = 'a-seg';
-        b.kickstands[0].hostKnot.parentShaftId = 'a-seg';
+        b.kickstands[0].hostSegmentId = 'a-seg';
         b.knots = b.knots.map((entry) => (entry.id === 'b-kick-knot' ? { ...entry, parentShaftId: 'a-seg' } : entry));
 
         const input = payloadOf(a, b);
@@ -232,11 +230,12 @@ describe('model removal: files in odd shapes', () => {
         assert.deepEqual((payload as unknown as Record<string, { id: string }[]>)[key].map((entity) => entity.id), ['old']);
     });
 
-    it('agrees with the store when a wrapper\'s knot differs from the one in `knots`', () => {
+    it('agrees with the store when a host knot rides the removed shaft', () => {
         const a = supportsOf('a');
         const b = supportsOf('b');
-        // The store's loader lets the wrapper win, so the walk has to as well.
-        b.kickstands[0].hostKnot = { ...b.kickstands[0].hostKnot, parentShaftId: 'a-seg' };
+        b.knots = b.knots.map((entry) => (
+            entry.id === 'b-kick-knot' ? { ...entry, parentShaftId: 'a-seg' } : entry
+        ));
 
         const input = payloadOf(a, b);
 
@@ -346,22 +345,15 @@ function randomScene(seed: number, modelCount = 4): DragonfruitImportFormat {
         } else {
             const kickstandRoot = root(id('root'), modelId);
             const hostKnot = knot(id('knot'), pick(segments));
-            // The app also writes both into their own arrays, the CLI does not.
-            if (random() < 0.5) {
-                parts.roots.push(kickstandRoot);
-                parts.knots.push(hostKnot);
-            }
+            parts.roots.push(kickstandRoot);
+            parts.knots.push(hostKnot);
             parts.kickstands.push({
-                root: kickstandRoot,
-                hostKnot,
-                kickstand: {
-                    id: id('kick'),
-                    modelId,
-                    rootId: kickstandRoot.id,
-                    hostKnotId: hostKnot.id,
-                    hostSegmentId: hostKnot.parentShaftId,
-                    segments: [],
-                },
+                id: id('kick'),
+                modelId,
+                rootId: kickstandRoot.id,
+                hostKnotId: hostKnot.id,
+                hostSegmentId: hostKnot.parentShaftId,
+                segments: [],
             });
         }
     }
@@ -370,9 +362,9 @@ function randomScene(seed: number, modelCount = 4): DragonfruitImportFormat {
 
 /** Every reference a survivor makes, so a dangling one is caught by name. */
 function danglingReferences(payload: DragonfruitImportFormat): string[] {
-    const wrappers = payload.kickstands ?? [];
-    const roots = new Set([...payload.roots.map((root) => root.id), ...wrappers.map((build) => build.root.id)]);
-    const knots = new Set([...payload.knots.map((entry) => entry.id), ...wrappers.map((build) => build.hostKnot.id)]);
+    const kickstands = payload.kickstands ?? [];
+    const roots = new Set(payload.roots.map((root) => root.id));
+    const knots = new Set(payload.knots.map((entry) => entry.id));
     const segments = new Set(
         [...payload.trunks, ...payload.branches].flatMap((shaft) => shaft.segments.map((segment) => segment.id)),
     );
@@ -388,8 +380,9 @@ function danglingReferences(payload: DragonfruitImportFormat): string[] {
     for (const entry of payload.knots) {
         if (!segments.has(entry.parentShaftId)) dangling.push(`${entry.id}.parentShaftId`);
     }
-    for (const { kickstand, hostKnot } of wrappers) {
-        if (!segments.has(hostKnot.parentShaftId)) dangling.push(`${kickstand.id} host knot`);
+    for (const kickstand of kickstands) {
+        if (!roots.has(kickstand.rootId)) dangling.push(`${kickstand.id}.rootId`);
+        if (!knots.has(kickstand.hostKnotId)) dangling.push(`${kickstand.id}.hostKnotId`);
     }
     return dangling;
 }
@@ -416,16 +409,11 @@ describe(`model removal: ${SCENES} random scenes`, () => {
         eachScene((input, models, seed) => {
             const { payload } = remove(input, ...models);
             for (const key of IMPORT_PAYLOAD_COLLECTION_ORDER) {
-                if (key === 'knots' || key === 'kickstands' || key === 'roots') continue;
+                if (key === 'knots' || key === 'roots') continue;
                 const left = (payload[key as keyof DragonfruitImportFormat] as { id: string; modelId?: string }[])
                     .filter((entity) => models.includes(entity.modelId ?? ''));
                 assert.deepEqual(left.map((entity) => entity.id), [], `seed ${seed}, ${key}`);
             }
-            assert.deepEqual(
-                (payload.kickstands ?? []).filter((build) => models.includes(build.kickstand.modelId)).map(kickstandEntityId),
-                [],
-                `seed ${seed}`,
-            );
         });
     });
 
@@ -434,7 +422,7 @@ describe(`model removal: ${SCENES} random scenes`, () => {
             const { payload } = remove(input, ...models);
             const claimed = new Set([
                 ...payload.trunks.map((trunk) => trunk.rootId),
-                ...(payload.kickstands ?? []).map((build) => build.kickstand.rootId),
+                ...(payload.kickstands ?? []).map((kickstand) => kickstand.rootId),
             ]);
             const left = payload.roots.filter((root) => models.includes(root.modelId ?? '') && !claimed.has(root.id));
             assert.deepEqual(left.map((root) => root.id), [], `seed ${seed}`);

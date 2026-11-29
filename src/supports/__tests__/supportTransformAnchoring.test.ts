@@ -96,55 +96,54 @@ function makeBaseData(): DragonfruitImportFormat {
     },
   ]);
 
+  payload.roots.push({
+    id: 'support-brace-root-1',
+    modelId: 'model-1',
+    transform: {
+      pos: { x: 3, y: -2, z: 0 },
+      rot: { x: 0, y: 0, z: 0, w: 1 },
+    },
+    diameter: 2,
+    diskHeight: 0.4,
+    coneHeight: 0.7,
+  });
+  payload.knots.push({
+    id: 'support-brace-host-knot-1',
+    parentShaftId: 'seg-1',
+    t: 0.9,
+    pos: { x: 1, y: 2, z: 9 },
+    diameter: 1,
+  });
+
   setCollection(payload, 'kickstand', [
     {
-      root: {
-        id: 'support-brace-root-1',
-        modelId: 'model-1',
-        transform: {
-          pos: { x: 3, y: -2, z: 0 },
-          rot: { x: 0, y: 0, z: 0, w: 1 },
-        },
-        diameter: 2,
-        diskHeight: 0.4,
-        coneHeight: 0.7,
-      },
-      hostKnot: {
-        id: 'support-brace-host-knot-1',
-        parentShaftId: 'seg-1',
-        t: 0.9,
-        pos: { x: 1, y: 2, z: 9 },
-        diameter: 1,
-      },
-      kickstand: {
-        id: 'support-brace-1',
-        modelId: 'model-1',
-        rootId: 'support-brace-root-1',
-        hostKnotId: 'support-brace-host-knot-1',
-        hostSegmentId: 'seg-1',
-        hostMinT: 0,
-        segments: [
-          {
-            id: 'support-brace-seg-1',
-            type: 'straight',
-            diameter: 0.7,
-            bottomJoint: {
-              id: 'support-brace-j0',
-              pos: { x: 3, y: -2, z: 2 },
-              diameter: 0.8,
-            },
-            topJoint: {
-              id: 'support-brace-j1',
-              pos: { x: 2, y: 0, z: 6 },
-              diameter: 0.8,
-            },
+      id: 'support-brace-1',
+      modelId: 'model-1',
+      rootId: 'support-brace-root-1',
+      hostKnotId: 'support-brace-host-knot-1',
+      hostSegmentId: 'seg-1',
+      hostMinT: 0,
+      segments: [
+        {
+          id: 'support-brace-seg-1',
+          type: 'straight',
+          diameter: 0.7,
+          bottomJoint: {
+            id: 'support-brace-j0',
+            pos: { x: 3, y: -2, z: 2 },
+            diameter: 0.8,
           },
-        ],
-        profile: {
-          bodyDiameterMm: 0.7,
-          terminalStartDiameterMm: 0.7,
-          terminalEndDiameterMm: 0.9,
+          topJoint: {
+            id: 'support-brace-j1',
+            pos: { x: 2, y: 0, z: 6 },
+            diameter: 0.8,
+          },
         },
+      ],
+      profile: {
+        bodyDiameterMm: 0.7,
+        terminalStartDiameterMm: 0.7,
+        terminalEndDiameterMm: 0.9,
       },
     },
   ]);
