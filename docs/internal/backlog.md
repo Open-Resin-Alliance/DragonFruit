@@ -59,6 +59,12 @@
 
 ## Open
 
+### [perf] Refuse a slice that will not fit in memory — M · medium risk
+- Where: `runSliceExportOrchestrator` (sliceExportOrchestrator.ts), `slice_solid_native_to_temp_path` (src-tauri/src/main.rs).
+- What: nothing bounds the slice mesh but the machine's RAM; a scene too large swaps or kills the process instead of failing with a clear error before the upload.
+- Why: needs a measured memory cost per byte of mesh (soup, the engine's index, raster buffers by resolution and AA) before a threshold can be set; do not guess one.
+- Context: docs/dev/native-mesh-store.md (Slicing). The file-backed upload was dropped because it never lowered that peak.
+
 ### [bug] SceneCanvas ends navigation in an effect that re-runs every render — S · low risk
 - Where: src/components/scene/SceneCanvas/SceneCanvas.tsx, the `useEffect` that ends orbit /
   wheel gestures when `cameraInteractionCycleEnabled` is false (~line 5403).
