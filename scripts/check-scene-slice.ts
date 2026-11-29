@@ -6,12 +6,14 @@
  * instead of importing its functions, because what broke after #801 was the
  * CLI's own loading: every command died on a Lingui macro before running.
  *
- * Two cases:
+ * Three cases:
  * - One cube through create, add-model, place-on-platform and slice.
  * - A cube on each of two plates, written with the app's own writer: a CLI save
  *   has to keep the plates, and `--plate 1` and `--plate 2` have to slice the
  *   same cube at the same place. Before ADR-0045 the second plate was dropped
  *   without a word and every save made the scene single-plate.
+ * - A column with a block beside it in mid-air, through `support auto` and
+ *   slice: the supports it saved have to reach the slice as support triangles.
  *
  * Needs the release build of `rust/dragonfruit-cli` (the CLI shells out to it)
  * and the generated registries (`precheck:scene-slice` generates them).
@@ -54,6 +56,7 @@ interface SliceReport {
   layer_height_mm: number;
   model_triangle_count: number;
   format: string;
+  scene: { total_triangles: number };
 }
 
 /** Binary STL of an axis-aligned cube from (0, 0, z0) to (size, size, z0 + size). */
@@ -72,6 +75,30 @@ function cubeStl(size: number, z0: number): Buffer {
       for (const c of v[index]) { buf.writeFloatLE(c, o); o += 4; }
     }
   });
+  return buf;
+}
+
+/**
+ * Binary STL of axis-aligned boxes, each `[x0, y0, z0, x1, y1, z1]`, wound
+ * outward: auto-support placement takes inside and outside from it.
+ */
+function boxesStl(boxes: number[][]): Buffer {
+  const faces = [
+    [0, 3, 2], [0, 1, 3], [4, 7, 5], [4, 6, 7], [0, 5, 1], [0, 4, 5],
+    [2, 7, 6], [2, 3, 7], [0, 6, 4], [0, 2, 6], [1, 7, 3], [1, 5, 7],
+  ];
+  const buf = Buffer.alloc(84 + boxes.length * faces.length * 50);
+  buf.writeUInt32LE(boxes.length * faces.length, 80);
+  let o = 84;
+  for (const [x0, y0, z0, x1, y1, z1] of boxes) {
+    const v: number[][] = [];
+    for (const x of [x0, x1]) for (const y of [y0, y1]) for (const z of [z0, z1]) v.push([x, y, z]);
+    for (const face of faces) {
+      o += 12;
+      for (const index of face) for (const c of v[index]) { buf.writeFloatLE(c, o); o += 4; }
+      o += 2;
+    }
+  }
   return buf;
 }
 
@@ -191,6 +218,39 @@ async function twoPlates(dir: string, stl: string): Promise<void> {
   console.log(`check-scene-slice: two plates ok (plates kept by a save; ${bytes1.length} bytes each, ${differing} differing past the header)`);
 }
 
+/** `support auto` on a block in mid-air beside a column, then slice. */
+function autoSupported(dir: string): void {
+  const stl = join(dir, 'ledge.stl');
+  const columnTopMm = 10;
+  writeFileSync(stl, boxesStl([[0, 0, 0, 4, 4, columnTopMm], [8, 0, 6, 14, 4, 8]]));
+  const scene = join(dir, 'ledge.voxl');
+  const output = join(dir, 'ledge.ctb');
+  cli('scene', 'create', '-o', scene);
+  const model = JSON.parse(cli('scene', 'add-model', scene, '--mesh', stl, '--name', 'Ledge', '--json'));
+  const auto = JSON.parse(cli('support', 'auto', scene, '--model-id', model.id, '--json'));
+  const placed = auto.models[0]?.placed ?? {};
+  if (!(placed.trunk > 0)) {
+    fail(`support auto: no trunk under the block (placed ${JSON.stringify(placed)})`);
+    return;
+  }
+  const result = slice(scene, output);
+  const modelTriangles = 24;
+  if (result.model_triangle_count !== modelTriangles) {
+    fail(`auto supports: sliced ${result.model_triangle_count} model triangles, expected the ledge's ${modelTriangles}`);
+  }
+  if (!(result.scene.total_triangles > modelTriangles)) {
+    fail(`auto supports: ${result.scene.total_triangles} triangles sliced, the supports did not reach the slice`);
+  }
+  const expectedLayers = Math.ceil(columnTopMm / result.layer_height_mm - 1e-4);
+  if (result.layers !== expectedLayers) {
+    fail(`auto supports: ${result.layers} layers, expected ${expectedLayers}`);
+  }
+  if (!process.exitCode) {
+    const supportTriangles = result.scene.total_triangles - modelTriangles;
+    console.log(`check-scene-slice: auto supports ok (${JSON.stringify(placed)}, ${supportTriangles} support triangles, ${result.layers} layers)`);
+  }
+}
+
 async function main(): Promise<void> {
   if (!existsSync(rustCli)) {
     console.error(`check-scene-slice: ${rustCli} is missing. Build it with:\n  cargo build --release --locked --manifest-path rust/dragonfruit-cli/Cargo.toml`);
@@ -203,6 +263,7 @@ async function main(): Promise<void> {
     writeFileSync(stl, cubeStl(CUBE_MM, CUBE_LIFT_MM));
     oneCube(dir, stl);
     await twoPlates(dir, stl);
+    autoSupported(dir);
   } catch (err) {
     // execFileSync's message already carries the child's stderr.
     const e = err as { stderr?: unknown; message?: string; stack?: string };
