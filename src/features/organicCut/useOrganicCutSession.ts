@@ -1062,6 +1062,9 @@ export function useOrganicCutSession({
   const cutMode = panelState.cutMode;
   React.useEffect(() => {
     if (!toolActive || loop.length < 2 || !activeGeometry || !activeGeometryKey) {
+      // Previews are cached solver output, not derived state: nothing recomputes
+      // them on the render that invalidates their inputs, so they are cleared here.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setGeodesicPolyline(null);
       setPlaneCurves(null);
       return;
@@ -1178,6 +1181,7 @@ export function useOrganicCutSession({
       // Don't clear just because a drag started — keep the last preview up for the
       // duration of the drag (the lean is client-side, so no rebuild is needed until
       // the tenon/waypoint drag ends); only clear when there is truly nothing to show.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       if (!isDraggingPoint && !isDraggingTenon) clearCutPreview();
       return;
     }
