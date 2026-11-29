@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { invoke } from '@tauri-apps/api/core';
-import { expandGeometryToTriangleSoup } from '@/utils/tauriMeshBridge';
+import { expandGeometryToTriangleSoup, loadTauriCore } from '@/utils/tauriMeshBridge';
+import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
 import { logToNativeFile } from '@/utils/nativeLog';
 
 /**
@@ -105,11 +106,15 @@ export async function bakeOcclusionForGeometry(
   if (!canBakeOcclusion()) return null;
   if (!(await canBakeOcclusionAsync())) {
     aoUnavailableGeometries.add(geometry);
+    releaseKeptMesh(geometry);
     return null;
   }
 
   const positions = geometry.getAttribute('position');
-  if (!positions) return null;
+  if (!positions) {
+    releaseKeptMesh(geometry);
+    return null;
+  }
 
   // The corner-to-vertex table this request is built from, read *now*. The bake is
   // started before the BVH is built (see `processGeometry`), and what the values
@@ -121,33 +126,34 @@ export async function bakeOcclusionForGeometry(
   const indexAtRequest = geometry.getIndex();
   const cornerTable = indexAtRequest ? (indexAtRequest.array as Uint16Array | Uint32Array).slice() : null;
 
-  // A geometry whose mesh the loader kept is baked by token: forty bytes instead of
-  // the soup, and the same field (the loader's weld and this path's re-weld of the
+  // A geometry whose mesh the loader kept is baked by naming it: forty bytes instead
+  // of the soup, and the same field (the loader's weld and this path's re-weld of the
   // same soup were measured to produce the same vertex set and a bit-identical
-  // field). A refusal — an evicted token, a geometry that moved on — falls through to
-  // the soup below, which cannot go stale. Tried first, because expanding and copying
-  // the soup is 36 bytes a triangle this path then does not use.
-  const token = meshTokenForGeometry(geometry);
-  if (token) {
+  // field). The bake takes the kept mesh whatever happens, so this is its one use. A
+  // refusal — an expired id, a geometry that moved on — falls through to the soup
+  // below, which cannot go stale. Tried first, because expanding and copying the soup
+  // is 36 bytes a triangle this path then does not use.
+  const kept = takeKeptMesh(geometry);
+  if (kept) {
     try {
-      const byToken = await invoke<ArrayBuffer | Uint8Array | number[]>(
+      const byId = await invoke<ArrayBuffer | Uint8Array | number[]>(
         'bake_vertex_occlusion',
-        { meshToken: token.token, expectedCorners: cornerCount(geometry) },
+        { meshId: kept.meshId, expectedCorners: cornerCount(geometry) },
         { headers: {} },
       );
-      const fromLoader = toCornerValues(byToken);
+      const fromLoader = toCornerValues(byId);
       if (fromLoader) {
         // The values are in the loader's mesh triangle order, which is this
         // geometry's corner order (a range-loaded geometry is a soup; the BVH's index
         // over one is the identity), so the mapping is the identity.
         const values = mapCornerValuesToVertices(fromLoader, cornerCount(geometry), null);
         if (values) {
-          const note = `[ao] baked via the loader's mesh (token ${token.token}, ${values.length} vertices)`;
+          const note = `[ao] baked via the loader's mesh (${kept.meshId}, ${values.length} vertices)`;
           console.log(note);
           void logToNativeFile('info', note);
           return values;
         }
-        console.warn('[ao] the token bake did not map onto this geometry; sending the soup');
+        console.warn('[ao] the kept mesh did not map onto this geometry; sending the soup');
       }
     } catch (error) {
       console.warn('[ao] the loader\'s mesh was not usable for this bake; sending the soup', error);
@@ -288,60 +294,105 @@ export function setBakedOcclusionIntensity(intensity: number): void {
  * Returns whether an attribute was attached.
  */
 /**
- * A mesh the *loader* kept, which the bake can ask for by token instead of being sent
- * the soup back.
+ * A mesh the *loader* kept in the native mesh store, which the bake can name instead of
+ * being sent the soup back.
  *
  * `positions` is the point of the record: a geometry whose position array is no longer
  * the one the loader produced is a different mesh — a repair installs a new attribute,
  * a swap is a new geometry, a clone copies the arrays, and a smoothing pass that writes
- * in place replaces the attribute too — so the token must not be used for it. The
+ * in place replaces the attribute too — so the kept mesh must not be used for it. The
  * native side checks the corner count as well, and the caller falls back to sending the
  * soup when either disagrees.
  */
-type LoadedMeshToken = { token: number; positions: ArrayLike<number> };
-const loadedMeshTokens = new WeakMap<THREE.BufferGeometry, LoadedMeshToken>();
+type KeptMesh = { meshId: string; positions: ArrayLike<number> };
+const keptMeshes = new WeakMap<THREE.BufferGeometry, KeptMesh>();
 
 /**
- * Record that `geometry` still holds `token`'s mesh, as the loader produced it.
- *
- * Call this in the loader, immediately after the soup is assembled and *before* any
- * prep pass runs. The token names a mesh in the Rust registry, in the loader's triangle
- * order; a classify, repair or refine pass replaces the position attribute with the
- * reordered soup, so recording afterwards would sign off on the new order and the token
- * bake would index the loader's order into it — a field that lands one triangle over,
- * which reads as speckle. Recorded here, the array the guard compares is the loader's
- * own and the reorder invalidates the token by itself.
- *
- * A translate (the centering in prep) mutates the array in place and correctly keeps
- * the token: it moves the mesh the registry holds by the same amount.
+ * The native mesh store client a loader should keep a model's mesh for, or `undefined`
+ * when no bake will follow: the web build, a machine without a discrete GPU, or the
+ * Ambient Occlusion slider at zero. Pass it to `load_mesh_range` or `refine_mesh_soup`;
+ * a mesh kept with no bake to take it would sit in the store until the page reloads.
  */
-export function rememberLoadedMeshMesh(
-  geometry: THREE.BufferGeometry,
-  token: number,
-): void {
-  const position = geometry.getAttribute('position');
-  if (!position) return;
-  loadedMeshTokens.set(geometry, { token, positions: position.array });
+export async function bakeClientForLoad(): Promise<string | undefined> {
+  if (!canBakeOcclusion() || !(currentIntensity > 0)) return undefined;
+  try {
+    if (!(await canBakeOcclusionAsync())) return undefined;
+    const core = await loadTauriCore();
+    return core ? await openNativeMeshClient(core) : undefined;
+  } catch (error) {
+    console.warn('[ao] no store client for the loader to keep the mesh for', error);
+    return undefined;
+  }
 }
 
 /**
- * The token to bake `geometry` with, or null when it must be sent as a soup.
+ * Record that `geometry` still holds the mesh the loader kept under `meshId`, as the
+ * loader produced it.
+ *
+ * Call this in the loader, immediately after the soup is assembled and *before* any
+ * prep pass runs. The kept mesh is in the loader's triangle order; a classify, repair
+ * or refine pass replaces the position attribute with the reordered soup, so recording
+ * afterwards would sign off on the new order and the bake would index the loader's
+ * order into it — a field that lands one triangle over, which reads as speckle.
+ * Recorded here, the array the guard compares is the loader's own and the reorder
+ * invalidates the record by itself.
+ *
+ * A translate (the centering in prep) mutates the array in place and correctly keeps
+ * the record: occlusion does not change when the whole mesh moves.
+ */
+export function rememberKeptMesh(geometry: THREE.BufferGeometry, meshId: string): void {
+  const position = geometry.getAttribute('position');
+  if (!position) {
+    dropKeptMeshId(meshId);
+    return;
+  }
+  keptMeshes.set(geometry, { meshId, positions: position.array });
+}
+
+/**
+ * The kept mesh `geometry` can be baked with, or null when it must be sent as a soup.
  *
  * Exported for its test: the identity check is the whole guard, and it is the one
- * thing that must not regress (a stale token means a field computed for a mesh that
+ * thing that must not regress (a stale record means a field computed for a mesh that
  * is no longer there).
  */
-export function meshTokenForGeometry(
-  geometry: THREE.BufferGeometry,
-): LoadedMeshToken | null {
-  const entry = loadedMeshTokens.get(geometry);
+export function keptMeshForGeometry(geometry: THREE.BufferGeometry): KeptMesh | null {
+  const entry = keptMeshes.get(geometry);
   if (!entry) return null;
   const position = geometry.getAttribute('position');
   if (!position || position.array !== entry.positions) return null;
   return entry;
 }
 
-/** How many corners the bake's token request claims, for the native guard. */
+/**
+ * Take the kept mesh for this geometry's bake: the record goes either way, and a stale
+ * one's entry is dropped from the store, since no bake can use it.
+ */
+function takeKeptMesh(geometry: THREE.BufferGeometry): KeptMesh | null {
+  const usable = keptMeshForGeometry(geometry);
+  if (!usable) releaseKeptMesh(geometry);
+  keptMeshes.delete(geometry);
+  return usable;
+}
+
+/**
+ * Let go of the mesh the loader kept for `geometry`, for a geometry that will not be
+ * baked by it: the slider went to zero, the load failed after it, the guard refused it.
+ */
+export function releaseKeptMesh(geometry: THREE.BufferGeometry): void {
+  const entry = keptMeshes.get(geometry);
+  if (!entry) return;
+  keptMeshes.delete(geometry);
+  dropKeptMeshId(entry.meshId);
+}
+
+function dropKeptMeshId(meshId: string): void {
+  void loadTauriCore()
+    .then((core) => (core ? dropNativeMeshes(core, [meshId]) : undefined))
+    .catch((error: unknown) => console.warn('[ao] could not drop a kept mesh', meshId, error));
+}
+
+/** How many corners the bake's kept-mesh request claims, for the native guard. */
 function cornerCount(geometry: THREE.BufferGeometry): number {
   return geometry.getAttribute('position')?.count ?? 0;
 }
@@ -372,8 +423,10 @@ export async function bakeAndAttachOcclusionForGeometry(
   // Not an experiment any more: what is left is a capability check, since the
   // bake is native and the plain web build has no command to call.
   if (!canBakeOcclusion()) return false;
-  if (!(currentIntensity > 0)) return false;
-  if (!geometry.getAttribute('position')) return false;
+  if (!(currentIntensity > 0) || !geometry.getAttribute('position')) {
+    releaseKeptMesh(geometry);
+    return false;
+  }
 
   const occlusion = await bakeOcclusionForGeometry(geometry);
   if (!occlusion) return false;

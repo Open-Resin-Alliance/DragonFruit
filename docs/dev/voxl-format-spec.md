@@ -72,7 +72,7 @@ survives every hop of the pipeline. State it once; do not re-derive it per consu
   routing all address that order. A classifier reports the order the pass produced, and
   the mesh it hands back *is* that order — model triangles first.
 - A pass that replaces the position attribute (classify, repair, refine, swap) is a new
-  mesh: per-corner data and any loader token recorded against the old array are void. An
+  mesh: per-corner data and any kept loader mesh recorded against the old array are void. An
   in-place translate (the centering) is not — it moves the same triangles.
 - A report and the bytes it describes must be written together, and a reader must check
   they still agree. The rule is one function, not a convention:

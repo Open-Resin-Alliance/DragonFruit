@@ -44,9 +44,11 @@ pub use harness::{
     serve, EncodeStart, Encoder, Importer, LayerRef, NoCapabilities, PluginCapabilities,
     PluginIdentity, PreviewTank,
 };
-pub use protocol::{Capability, FormatDecl, HostMessage, PluginMessage, PreviewTankEntry, Transport};
-pub use runs::{decode_runs, encode_runs, write_runs, Run, Runs, RUN_BYTES};
-pub use ring::{
-    claim_slot, init_ring, publish_slot, read_layout, release_slot, slot_state, slot_view, RingError,
-    RingLayout, SlotKind, SlotState, SlotView, DEFAULT_SLOT_BYTES, DEFAULT_SLOT_COUNT,
+pub use protocol::{
+    Capability, FormatDecl, HostMessage, PluginMessage, PreviewTankEntry, Transport,
 };
+pub use ring::{
+    claim_slot, init_ring, publish_slot, read_layout, release_slot, slot_state, slot_view,
+    RingError, RingLayout, SlotKind, SlotState, SlotView, DEFAULT_SLOT_BYTES, DEFAULT_SLOT_COUNT,
+};
+pub use runs::{decode_runs, encode_runs, write_runs, Run, Runs, RUN_BYTES};

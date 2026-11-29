@@ -143,11 +143,7 @@ pub enum PluginMessage {
     #[serde(rename_all = "camelCase")]
     Progress { id: u64, done: u32, total: u32 },
     #[serde(rename_all = "camelCase")]
-    EncodeDone {
-        id: u64,
-        path: String,
-        bytes: u64,
-    },
+    EncodeDone { id: u64, path: String, bytes: u64 },
     #[serde(rename_all = "camelCase")]
     EncodeCancelled { id: u64 },
     #[serde(rename_all = "camelCase")]
@@ -282,8 +278,14 @@ mod tests {
         let resp = PluginMessage::PreviewTankPngs {
             id: 9,
             tanks: vec![
-                PreviewTankEntry { tank: 0, bytes: 128 },
-                PreviewTankEntry { tank: 1, bytes: 256 },
+                PreviewTankEntry {
+                    tank: 0,
+                    bytes: 128,
+                },
+                PreviewTankEntry {
+                    tank: 1,
+                    bytes: 256,
+                },
             ],
         };
         assert_eq!(

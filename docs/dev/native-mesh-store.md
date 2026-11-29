@@ -21,9 +21,14 @@ migrated (slicing); new code should not add callers to it.
 - `MeshStore` with `put`, `get`, `take`, `owner_of`, `drop_ids`, `drop_other_frontend_clients`
   and `stats`; `mesh_store::global()` is the process's store.
 - Readers that check the kind: `get_soup`, `read_bytes` and `take_bytes` (a soup or a buffer),
-  `hollow_source` and `organic_cut_source`.
+  `take_indexed`, `hollow_source` and `organic_cut_source`.
 - `Entry`: what an entry holds, a closed enum.
   - `Entry::Soup`: a little-endian `f32` triangle soup, nine floats per triangle.
+  - `Entry::Indexed`: a welded `IndexedMesh` that a Rust command built and another Rust
+    command reads, so it never crosses the IPC. About half the bytes of the same mesh as a
+    soup, and its reader skips the weld. Today only the AO bake's kept meshes are stored
+    this way; a mesh that crosses the IPC stays a soup, which is what the frontend sends and
+    reads.
   - `Entry::Buffer`: an output that is not a mesh, as raw little-endian bytes. The command
     that returns its id says what is in it.
   - `Entry::Session`: what a long-lived operation keeps between calls.
@@ -122,6 +127,24 @@ result with `takeResultPositions`.
 | `mesh_solid_remesh_staged(optionsJson, meshId, progressToken?)` | `meshId`, left as it was | `meshId` in the report |
 
 `mesh_repair_read_positions`, which read the register back after these commands, is gone.
+
+**The AO bake's kept meshes** replace the bake registry (eight meshes by `u32` token, shared by
+the whole process). A loader that has a model's welded mesh in hand keeps it as an `Indexed`
+entry when the caller says a bake will follow, and writes its id into the `DFMX` payload
+(`dev/mesh-wire-formats.md`); the bake names the id instead of being sent the soup back.
+
+| Command | Input | Result |
+| --- | --- | --- |
+| `load_mesh_range(…, bakeClientId?)` | a file range, and the client to keep the mesh for | `DFMX`, naming the kept mesh when a single body was kept |
+| `refine_mesh_soup` | a soup, and the client in `x-mesh-client-id` | `DFMX`, naming the kept display mesh |
+| `bake_vertex_occlusion({ meshId, expectedCorners, rays? })` | `meshId`, taken | one `f32` per corner, directly |
+
+The bake takes the entry whether or not it can use it: the corner-count guard that refuses a
+geometry that moved on leaves nothing a later bake could use. The frontend asks for a kept
+mesh only when a bake will follow (`bakeClientForLoad`: a discrete GPU and the Ambient
+Occlusion slider above zero), and drops it itself when the bake does not take it
+(`releaseKeptMesh`: the slider went to zero, prep failed, the geometry was replaced). What is
+left after that, a model deleted before its bake, goes with the page load or the budget.
 
 **TypeScript** (`src/utils/nativeMeshStore.ts`) is the only frontend module that calls the
 primitives:
