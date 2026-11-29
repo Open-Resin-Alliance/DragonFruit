@@ -3354,13 +3354,13 @@ function cachedOwnedPrimitives<T>(
     return view;
 }
 
-/** The roots kickstands own. */
-export function getKickstandRoots(): Record<string, Roots> {
+/** The roots the bundled type owns. */
+export function getBundledTypeRoots(): Record<string, Roots> {
     return cachedOwnedPrimitives<Roots>(bundledSupportTypeId(), 'roots');
 }
 
-/** The knots kickstands host. */
-export function getKickstandKnots(): Record<string, Knot> {
+/** The knots the bundled type hosts. */
+export function getBundledTypeKnots(): Record<string, Knot> {
     return cachedOwnedPrimitives<Knot>(bundledSupportTypeId(), 'knots');
 }
 

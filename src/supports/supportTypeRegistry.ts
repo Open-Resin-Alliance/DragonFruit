@@ -178,13 +178,9 @@ export interface SupportTypeDescriptor {
     historyAdd: SupportHistoryActionType;
     historyRemove: SupportHistoryActionType;
     /**
-     * Whether this type is serialised as a bundle rather than a bare entity.
-     *
-     * Kickstand alone is: the wire format writes it as
-     * `{ kickstand, root, hostKnot }`, so a loader walking the arrays by
-     * collection key has to unwrap it instead of reading entities directly.
-     * A wire-format artefact, tracked in docs/dev/support-registry-findings.md
-     * -- declared here so the loader can ask rather than test the key by name.
+     * Whether scenes written before the format flattened nest this type as
+     * `{ <singular>, root, hostKnot }`. Read only by the load migration;
+     * nothing writes the nested shape.
      */
     serialisedAsBundle?: boolean;
     /**

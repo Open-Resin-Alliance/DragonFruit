@@ -5,8 +5,8 @@ import * as THREE from 'three';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { LineMaterial, LineSegments2, LineSegmentsGeometry } from 'three-stdlib';
 import { subscribe, getSnapshot,
-  getKickstandKnots,
-  getKickstandRoots,
+  getBundledTypeKnots,
+  getBundledTypeRoots,
   type SupportState,
 } from './state';
 import { noteActivity } from '@/utils/debug/heartbeatContext';
@@ -683,8 +683,8 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const raftSettings = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
     // The knots kickstands host and the roots they own, derived from the
     // registry's edges rather than a kickstand-specific store.
-    const kickstandKnotsById = useSyncExternalStore(subscribe, getKickstandKnots, getKickstandKnots);
-    const kickstandRootsById = useSyncExternalStore(subscribe, getKickstandRoots, getKickstandRoots);
+    const kickstandKnotsById = useSyncExternalStore(subscribe, getBundledTypeKnots, getBundledTypeKnots);
+    const kickstandRootsById = useSyncExternalStore(subscribe, getBundledTypeRoots, getBundledTypeRoots);
     const activeJointDragPreview = useActiveJointDragPreview();
     const { isActive: isJointCreationActive } = useJointCreationState();
     const { altActive: braceAltActive } = useBracePlacementState();
