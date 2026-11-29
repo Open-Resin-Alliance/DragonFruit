@@ -50,27 +50,29 @@ every mesh in the batch has been prepared and before any model is placed. On the
 15-model scene measured in `backlog.md` the thirteen bakes total 7.4 s of GPU time
 that used to run one model at a time, with the main thread idle in between.
 
-**A geometry whose mesh the loader kept is baked by token, not by upload.** The native
-loader registers each model's refined mesh as it encodes the `DFMX` payload and reports a
-token in the header (`mesh-wire-formats.md`); the bake sends forty bytes naming it, and
+**A geometry whose mesh the loader kept is baked by naming it, not by upload.** When the
+AO will be baked (`bakeClientForLoad`), the native loader keeps each model's mesh in the
+native mesh store as it encodes the `DFMX` payload and names it there
+(`mesh-wire-formats.md`); the bake sends forty bytes naming it, and
 the native side welds nothing — the mesh it uses is the one the loader already welded and
 indexed. The field is the same by construction: measured on a real model, re-welding the
 same soup at the bake's own epsilon produces the identical vertex set and a bit-identical
-field. The token is recorded against the geometry's *position array* and checked natively
-against the corner count, so a geometry that was repaired, swapped, cloned or rewritten
-since — and an evicted token — fall back to the soup path, which cannot go stale. That
-fallback is what every other geometry uses: a plugin's, a repaired one, a file out of a
-zip.
+field. The kept mesh is recorded against the geometry's *position array* and checked
+natively against the corner count, so a geometry that was repaired, swapped, cloned or
+rewritten since — and a kept mesh the store no longer has — fall back to the soup path,
+which cannot go stale. That fallback is what every other geometry uses: a plugin's, a
+repaired one, a file out of a zip. The bake takes the kept mesh whatever happens, and a
+geometry that will not be baked by it drops it (`releaseKeptMesh`).
 
 The recording happens in the loader, immediately after the decoded bodies are merged and
-*before* prep runs (`rememberLoadedMeshMesh`, called from `loadMeshGeometryFromRange` — the
-range load is the one path whose `DFMX` header carries a token). It used to happen at the
+*before* prep runs (`rememberKeptMesh`, called from `loadMeshGeometryFromRange` — the
+range load is the one model loader whose `DFMX` payload names a kept mesh). It used to happen at the
 end of prep, which was one pass too late: a classify pass replaces the position attribute
 with the reordered soup at the same corner count, so the array recorded afterwards was the
 *new* one and the guard passed — the bake then indexed the loader's triangle order into a
 geometry drawn in the classifier's order, one triangle over, which renders as speckle.
-Recorded first, the reorder invalidates the token by itself. A centering translate mutates
-the array in place and correctly keeps it.
+Recorded first, the reorder invalidates the record by itself. A centering translate
+mutates the array in place and correctly keeps it.
 
 `aBakedAo` is the queue's only key, so the sweep must not re-issue a bake whose
 result has not landed yet: a geometry with a bake in flight has no attribute, and

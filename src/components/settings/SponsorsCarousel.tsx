@@ -136,13 +136,12 @@ function writeCachedSponsors(sponsors: Sponsor[]) {
   }
 }
 function blobToDataURL(blob: Blob): Promise<string> {
-
-  const { promise, resolve, reject } = Promise.withResolvers<string>();
-  const reader = new FileReader();
-  reader.onloadend = () => resolve(reader.result as string);
-  reader.onerror = () => reject(reader.error);
-  reader.readAsDataURL(blob);
-  return promise;
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(reader.result as string);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
 }
 
 function toHighResUrl(src: string, profile?: string | null): string {
@@ -213,7 +212,7 @@ function CachedAvatar({ src, profile, alt, className, totalAmountDonated }: { sr
       setUrl(cached);
       setLoaded(true);
     }
-  }, [src]);
+  }, [highResSrc]);
 
   useEffect(() => {
     if (!highResSrc) return;
@@ -273,7 +272,7 @@ function CachedAvatar({ src, profile, alt, className, totalAmountDonated }: { sr
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [highResSrc]);
 
   // Still fetching blob → show small circular progress in place of the avatar.
   if (!url) {

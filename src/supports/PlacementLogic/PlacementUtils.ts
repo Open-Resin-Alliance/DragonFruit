@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { modelGeometryOf } from '../autoSupport/meshStore';
 
 // Pooled scratch objects — reused across calls to avoid per-frame GC pressure.
 const _nA = new THREE.Vector3();
@@ -27,7 +28,8 @@ export function calculateSmoothedNormal(hit: THREE.Intersection): { x: number, y
         };
     }
 
-    const geom = hit.object.geometry;
+    // The hit's face indices address the model's own mesh (StlMesh raycasts it), not the display mesh it draws.
+    const geom = modelGeometryOf(hit.object);
     const normalAttr = geom.attributes.normal;
 
     // If no vertex normals, fallback to face normal
@@ -97,7 +99,9 @@ export function findClosestMeshToPoint(point: { x: number; y: number; z: number 
         if (!(candidate instanceof THREE.Mesh) || !candidate.geometry) continue;
 
         let distance = Number.POSITIVE_INFINITY;
-        const boundsTree = (candidate.geometry as any).boundsTree;
+        const boundsTree = (candidate.geometry as THREE.BufferGeometry & {
+            boundsTree?: { closestPointToPoint?: (point: THREE.Vector3, target: object) => { distance: number } | null };
+        }).boundsTree;
         if (boundsTree?.closestPointToPoint) {
             localPoint.copy(worldPoint).applyMatrix4(candidate.matrixWorld.clone().invert());
             const result = boundsTree.closestPointToPoint(localPoint, resultTarget);
