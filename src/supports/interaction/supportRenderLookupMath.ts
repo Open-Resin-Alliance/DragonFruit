@@ -10,7 +10,6 @@ export interface SupportRenderLookupSnapshot {
   entitySegmentModelIdById: Record<string, string | undefined>;
   entityModelIdByKnotId: Record<string, string | undefined>;
   knotIdsByParentShaftId: Record<string, string[]>;
-  kickstandKnotIdsByParentShaftId: Record<string, string[]>;
   previewCandidateKnots: Record<string, Knot>;
 }
 
@@ -36,7 +35,6 @@ export function computeSupportRenderLookup(input: SupportRenderLookupInput, opti
   const entitySegmentModelIdById: Record<string, string | undefined> = {};
   const entityModelIdByKnotId: Record<string, string | undefined> = {};
   const knotIdsByParentShaftId: Record<string, string[]> = {};
-  const kickstandKnotIdsByParentShaftId: Record<string, string[]> = {};
 
   const pushKnotId = (bucket: Record<string, string[]>, parentShaftId: string, knotId: string) => {
     const list = bucket[parentShaftId] ?? (bucket[parentShaftId] = []);
@@ -134,15 +132,6 @@ export function computeSupportRenderLookup(input: SupportRenderLookupInput, opti
     }
   }
 
-  // Host knots are ordinary state.knots entries the loop above already indexed;
-  // this only fills the bucket the renderer uses for kickstand-hosted knots.
-  for (const kickstand of Object.values(state.kickstands)) {
-    if (shouldAbort?.()) break;
-    const hostKnot = state.knots[kickstand.hostKnotId];
-    if (!hostKnot) continue;
-    pushKnotId(kickstandKnotIdsByParentShaftId, hostKnot.parentShaftId, hostKnot.id);
-  }
-
   const previewCandidateKnots: Record<string, Knot> = {};
   const previewSupport = activePreviewSupport?.support;
   if (activePreviewSupport && previewSupport) {
@@ -150,13 +139,6 @@ export function computeSupportRenderLookup(input: SupportRenderLookupInput, opti
       if (shouldAbort?.()) break;
       const sharedIds = knotIdsByParentShaftId[segment.id] ?? [];
       for (const knotId of sharedIds) {
-        if (shouldAbort?.()) break;
-        const knot = state.knots[knotId];
-        if (knot) previewCandidateKnots[knotId] = knot;
-      }
-
-      const kickstandIds = kickstandKnotIdsByParentShaftId[segment.id] ?? [];
-      for (const knotId of kickstandIds) {
         if (shouldAbort?.()) break;
         const knot = state.knots[knotId];
         if (knot) previewCandidateKnots[knotId] = knot;
@@ -172,7 +154,6 @@ export function computeSupportRenderLookup(input: SupportRenderLookupInput, opti
     entitySegmentModelIdById,
     entityModelIdByKnotId,
     knotIdsByParentShaftId,
-    kickstandKnotIdsByParentShaftId,
     previewCandidateKnots,
   };
 }

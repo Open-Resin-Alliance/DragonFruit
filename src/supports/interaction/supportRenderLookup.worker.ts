@@ -12,7 +12,6 @@ const EMPTY_LOOKUP: SupportRenderLookupSnapshot = {
   entitySegmentModelIdById: {},
   entityModelIdByKnotId: {},
   knotIdsByParentShaftId: {},
-  kickstandKnotIdsByParentShaftId: {},
   previewCandidateKnots: {},
 };
 

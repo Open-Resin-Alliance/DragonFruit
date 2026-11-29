@@ -771,17 +771,13 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         for (const key of SUPPORT_COLLECTION_KEYS) picked[key] = state[key];
         return {
             state: picked as Pick<typeof state, SupportCollectionKey>,
-            kickstandState: {
-                kickstands: state.kickstands,
-                knots: kickstandKnotsById,
-            },
             // Keep worker lookups driven by committed state only.
             // Drag previews are resolved locally in this renderer to avoid per-frame
             // structured-clone payload churn during joint dragging.
             activePreviewSupport: null,
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it copies, not the snapshot: keying on `state` rebuilt this input - and with it the worker request - on every hover, for collections that had not moved.
-    }, supportCollectionRefs(state, kickstandKnotsById));
+    }, supportCollectionRefs(state));
     const supportRenderLookup = useSupportRenderLookup(supportRenderLookupInput);
 
     const trunkList = useMemo(() => Object.values(state.trunks), [state.trunks]);
@@ -807,7 +803,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     }, [twigList, activeTwigDragPreview]);
     const braceList = useMemo(() => Object.values(state.braces), [state.braces]);
     const stumpList = useMemo(() => Object.values(state.stumps), [state.stumps]);
-    const kickstandList = useMemo(() => Object.values(state.kickstands), [state.kickstands]);
     // Cavity classification for supports that carry no `placementSurface`
     // (auto-generated and imported ones). Built lazily per cavity and reused
     // for every contact.
@@ -1474,25 +1469,14 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return map;
     }, [trunkList]);
 
+    /** A span type's pseudo-segment id back to the entity; it rides no real shaft. */
     const fallbackSupportIdByPrimitiveForSelection = useMemo(() => {
         const map = new Map<string, string>();
-
-        for (const kickstand of kickstandList) {
-            map.set(kickstand.id, kickstand.id);
-            map.set(kickstand.hostKnotId, kickstand.id);
-            for (const segment of kickstand.segments) {
-                map.set(segment.id, kickstand.id);
-                if (segment.topJoint?.id) map.set(segment.topJoint.id, kickstand.id);
-                if (segment.bottomJoint?.id) map.set(segment.bottomJoint.id, kickstand.id);
-            }
-        }
-
         for (const brace of braceList) {
             map.set(knotHostId(spanKnotHostType(), brace.id), brace.id);
         }
-
         return map;
-    }, [kickstandList, braceList]);
+    }, [braceList]);
 
     const singleSelectedSupportId = useMemo(() => {
         if (!selectedId) return null;
@@ -1520,12 +1504,8 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         trunkIdByRootIdForSelection,
     ]);
 
-    // Selection resolution, derived. The kickstand collection still lives in
-    // its own store, so the lookup routes that one key there.
     const selectionCollections = useCallback<CollectionLookup>((key) => (
-        key === 'kickstands'
-            ? (state.kickstands as unknown as Record<string, unknown>)
-            : ((state as unknown as Record<string, Record<string, unknown>>)[key])
+        (state as unknown as Record<string, Record<string, unknown>>)[key]
         // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it reads, not the snapshot: keying on `state` rebuilt the knot index, the per-type selection sets and every batch partition on every hover.
     ), supportCollectionRefs(state));
 
@@ -1568,12 +1548,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return map;
     }, [supportRenderLookup.knotIdsByParentShaftId]);
 
-    const kickstandKnotIdsByParentShaftId = useMemo(() => {
-        const map = new Map<string, string[]>();
-        for (const [id, knots] of Object.entries(supportRenderLookup.kickstandKnotIdsByParentShaftId)) map.set(id, knots);
-        return map;
-    }, [supportRenderLookup.kickstandKnotIdsByParentShaftId]);
-
     const previewCandidateKnots = useMemo(() => {
         const result: Record<string, Knot> = {};
         const previewSupport = activeJointDragPreview?.support;
@@ -1585,16 +1559,10 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 const knot = state.knots[knotId];
                 if (knot) result[knotId] = knot;
             }
-
-            const kickstandIds = kickstandKnotIdsByParentShaftId.get(segment.id) ?? [];
-            for (const knotId of kickstandIds) {
-                const knot = state.knots[knotId];
-                if (knot) result[knotId] = knot;
-            }
         }
 
         return result;
-    }, [activeJointDragPreview, knotIdsByParentShaftId, kickstandKnotIdsByParentShaftId, state.knots]);
+    }, [activeJointDragPreview, knotIdsByParentShaftId, state.knots]);
 
     const basePreviewKnotOverrides = useJointDragPreviewOverrides({
         roots: state.roots,
