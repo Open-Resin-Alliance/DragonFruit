@@ -2,6 +2,7 @@
 import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { Trans } from '@lingui/react/macro';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { useIsLinux } from '@/hooks/usePlatform';
@@ -41,6 +42,20 @@ interface ModelStatsCardProps {
   estimatedLayerCountLabelOverride?: string | null;
   /** The same estimate for every plate. Absent when there is only one plate. */
   estimatedResinTotalLabel?: string | null;
+}
+
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatHoursMinutes(translate: (descriptor: MessageDescriptor) => string, hours: number, minutes: number): string {
+  return translate(msg`${hours} h ${minutes} min`);
+}
+
+function formatMinutesSeconds(translate: (descriptor: MessageDescriptor) => string, minutes: number, seconds: number): string {
+  return translate(msg`${minutes} min ${seconds} s`);
+}
+
+function formatSeconds(translate: (descriptor: MessageDescriptor) => string, seconds: number): string {
+  return translate(msg`${seconds} s`);
 }
 
 export function ModelStatsCard({
@@ -209,9 +224,9 @@ export function ModelStatsCard({
     const minutes = Math.floor((safeSeconds % 3600) / 60);
     const seconds = safeSeconds % 60;
 
-    if (hours > 0) return _(msg`${hours} h ${minutes} min`);
-    if (minutes > 0) return _(msg`${minutes} min ${seconds} s`);
-    return _(msg`${seconds} s`);
+    if (hours > 0) return formatHoursMinutes(_, hours, minutes);
+    if (minutes > 0) return formatMinutesSeconds(_, minutes, seconds);
+    return formatSeconds(_, seconds);
   };
 
 

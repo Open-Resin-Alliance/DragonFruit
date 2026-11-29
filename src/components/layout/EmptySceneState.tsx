@@ -115,6 +115,16 @@ function formatVersionChip(translate: (descriptor: MessageDescriptor) => string,
   return beta ? translate(msg`Version ${version} — Beta`) : translate(msg`Version ${version}`);
 }
 
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatReopenTitle(translate: (descriptor: MessageDescriptor) => string, entry: Pick<RecentOpenedFileEntry, 'name'>): string {
+  return translate(msg`Reopen ${entry.name}`);
+}
+
+function formatLastOpened(translate: (descriptor: MessageDescriptor) => string, period: string): string {
+  return translate(msg`last opened ${period} ago`);
+}
+
 function formatBytes(fmt: UnitFormat, bytes?: number): string | null {
   if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes < 0) return null;
   if (bytes < 1024) return fmt.quantity(bytes, 0, 'B');
@@ -675,7 +685,7 @@ export function EmptySceneState({
                           background: 'color-mix(in srgb, var(--surface-1), transparent 8%)',
                           opacity: isBusy ? 0.65 : 1,
                         }}
-                        title={_(msg`Reopen ${entry.name}`)}
+                        title={formatReopenTitle(_, entry)}
                       >
                         <span className="min-w-0 inline-flex items-center gap-1.5">
                           <span
@@ -697,7 +707,7 @@ export function EmptySceneState({
                             <span className="block text-[9px]" style={{ color: 'var(--text-muted)' }}>
                               {period === null
                                 ? _(msg`last opened just now`)
-                                : _(msg`last opened ${period} ago`)}
+                                : formatLastOpened(_, period)}
                             </span>
                           </span>
                         </span>

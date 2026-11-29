@@ -15,23 +15,11 @@
     }
   },
   "debt": {
-    "src/components/AppLogger.tsx": [
-      "AppLogger"
-    ],
     "src/components/controls/AutoSupportPanel.tsx": [
       "AutoSupportPanel"
     ],
-    "src/components/controls/ModelManagerPanel.tsx": [
-      "ModelManagerPanel"
-    ],
-    "src/components/controls/ModelStatsCard.tsx": [
-      "ModelStatsCard"
-    ],
     "src/components/controls/PrintingLayerGpuPreview.tsx": [
       "PrintingLayerGpuPreview"
-    ],
-    "src/components/controls/ViewTypeDropdown.tsx": [
-      "ViewTypeDropdown"
     ],
     "src/components/debug/RendererCrashDiagnostics.tsx": [
       "RendererCrashDiagnostics"
@@ -42,17 +30,8 @@
     "src/components/gizmo/move/GizmoMove.tsx": [
       "GizmoMove"
     ],
-    "src/components/gizmo/rotate/GizmoRotation.tsx": [
-      "GizmoRotation"
-    ],
     "src/components/gizmo/scale/GizmoScale.tsx": [
       "GizmoScale"
-    ],
-    "src/components/layout/EmptySceneState.tsx": [
-      "EmptySceneState"
-    ],
-    "src/components/layout/TopBar.tsx": [
-      "TopBar"
     ],
     "src/components/organisms/panels/ExportPanelStack.tsx": [
       "ExportPanelStack"
@@ -75,9 +54,6 @@
     "src/components/scene/IslandInstancesOverlay.tsx": [
       "IslandInstancesOverlay"
     ],
-    "src/components/scene/SceneCanvas/PlateNameLabel.tsx": [
-      "PlateNameLabel"
-    ],
     "src/components/scene/SceneCanvas/SceneCanvas.tsx": [
       "SceneCanvas"
     ],
@@ -90,9 +66,6 @@
     "src/components/scene/SceneCanvas/StlMesh.tsx": [
       "StlMeshComponent"
     ],
-    "src/components/selection/SelectionSpotlight.tsx": [
-      "SelectionSpotlight"
-    ],
     "src/components/settings/BackupsSettingsTab.tsx": [
       "BackupsSettingsTab"
     ],
@@ -104,9 +77,6 @@
     ],
     "src/features/slicing/components/LutCurveEditor.tsx": [
       "LutCurveEditorModal"
-    ],
-    "src/features/slicing/components/SliceMetricsDebugModal.tsx": [
-      "SliceMetricsDebugModal"
     ],
     "src/features/support-blockers/SupportBlockerCursor.tsx": [
       "SupportBlockerCursor"

@@ -354,7 +354,7 @@ export function PlateNameLabel({
             onKeyUp={(event) => readSelection(event.currentTarget)}
             onFocus={(event) => {
               // `inputRef` is not set yet when this is the focus `autoFocus` raises.
-              inputRef.current ??= event.currentTarget;
+              if (inputRef.current == null) inputRef.current = event.currentTarget;
               applyPendingSelection();
               readSelection(event.currentTarget);
             }}

@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { ViewTypeDropdown } from '@/components/controls/ViewTypeDropdown';
 import { SettingsModal, type SettingsTabKey } from '@/components/settings/SettingsModal';
 import { ProfileSettingsModal } from '@/components/settings/ProfileSettingsModal';
@@ -107,6 +108,16 @@ interface TopBarProps {
   /** During first-run onboarding, hide the workflow-mode steps and the
    *  scene/view controls so the app bar reads as minimal chrome. */
   hideWorkflowControls?: boolean;
+}
+
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatPrinterProfileTitle(translate: (descriptor: MessageDescriptor) => string, activePrinterProfile: { name: string }): string {
+  return translate(msg`Printer profile: ${activePrinterProfile.name}`);
+}
+
+function formatPrinterProfileAriaLabel(translate: (descriptor: MessageDescriptor) => string, activePrinterProfile: { name: string }): string {
+  return translate(msg`Printer profile ${activePrinterProfile.name}`);
 }
 
 export function TopBar({
@@ -526,7 +537,7 @@ export function TopBar({
       const printerName = topbarFleetPrinterName ?? _(msg`No active printer`);
       return formatTopbarPrinterTitle(profileName, printerName, _);
     }
-    return activePrinterProfile ? _(msg`Printer profile: ${activePrinterProfile.name}`) : _(msg`Select printer profile`);
+    return activePrinterProfile ? formatPrinterProfileTitle(_, activePrinterProfile) : _(msg`Select printer profile`);
   }, [_, activePrinterProfile, topbarFleetPrinterName, topbarUsesFleetLabelOrder]);
   const topbarPrinterButtonAriaLabel = React.useMemo(() => {
     if (topbarUsesFleetLabelOrder) {
@@ -534,7 +545,7 @@ export function TopBar({
       const printerName = topbarFleetPrinterName ?? _(msg`No active printer`);
       return formatTopbarPrinterAriaLabel(profileName, printerName, _);
     }
-    return activePrinterProfile ? _(msg`Printer profile ${activePrinterProfile.name}`) : _(msg`Select printer profile`);
+    return activePrinterProfile ? formatPrinterProfileAriaLabel(_, activePrinterProfile) : _(msg`Select printer profile`);
   }, [_, activePrinterProfile, topbarFleetPrinterName, topbarUsesFleetLabelOrder]);
   const monitorButtonAnimationClass = monitorButtonPaused
     ? 'ui-topbar-monitor-paused'
