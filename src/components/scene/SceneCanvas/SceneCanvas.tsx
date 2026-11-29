@@ -240,7 +240,7 @@ import {
   type TrackpadGestureAction,
   type TrackpadGesturePose,
 } from '@/components/scene/camera/trackpadGesturePose';
-import { attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { assignFields, attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 // Dynamic imports live outside components: the React Compiler cannot lower `import()`.
 const loadFiber = () => import('@react-three/fiber');
@@ -519,6 +519,40 @@ function sameCollectionRefs(a: readonly unknown[] | null | undefined, b: readonl
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+/**
+ * A ref to entry `id` of a map held in a ref, looked up whenever `.current` is
+ * read, so it follows a mesh that remounts under the same id. The getter lives
+ * at module level because the compiler cannot compile one inside a component.
+ */
+function lookupRef<T>(
+  refs: React.RefObject<Record<string, T | null>>,
+  id: string | null | undefined,
+): { readonly current: T | null } {
+  return {
+    get current() {
+      return id ? refs.current[id] ?? null : null;
+    },
+  };
+}
+
+/**
+ * The ref callback for `id`, made once and kept in `cache`, so a mesh is not
+ * detached and attached again on every render. The cache is written here rather
+ * than in the component, which the compiler would not compile.
+ */
+function cachedRefCallback<T>(
+  cache: Map<string, (node: T | null) => void>,
+  id: string,
+  assign: (id: string, node: T | null) => void,
+): (node: T | null) => void {
+  let callback = cache.get(id);
+  if (!callback) {
+    callback = (node) => assign(id, node);
+    cache.set(id, callback);
+  }
+  return callback;
 }
 
 export function SceneCanvas({
@@ -1136,21 +1170,33 @@ export function SceneCanvas({
     return map;
   }, [models]);
 
+  const meshRefs = React.useRef<Record<string, THREE.Group | null>>({});
+  const actualMeshRefs = React.useRef<Record<string, THREE.Mesh | null>>({});
+  const [meshGroupRefCallbacks] = React.useState(() => new Map<string, (node: THREE.Group | null) => void>());
+  const [actualMeshRefCallbacks] = React.useState(() => new Map<string, (node: THREE.Mesh | null) => void>());
+  const assignMeshGroupRef = React.useCallback((id: string, node: THREE.Group | null) => {
+    meshRefs.current[id] = node;
+  }, []);
+  const assignActualMeshRef = React.useCallback((id: string, node: THREE.Mesh | null) => {
+    actualMeshRefs.current[id] = node;
+    setModelMesh(id, node);
+  }, []);
+
   React.useEffect(() => {
     const modelIdSet = new Set(models.map((model) => model.id));
-    for (const id of Object.keys(meshGroupRefCallbacks.current)) {
+    for (const id of [...meshGroupRefCallbacks.keys()]) {
       if (!modelIdSet.has(id)) {
-        delete meshGroupRefCallbacks.current[id];
+        meshGroupRefCallbacks.delete(id);
         delete meshRefs.current[id];
       }
     }
-    for (const id of Object.keys(actualMeshRefCallbacks.current)) {
+    for (const id of [...actualMeshRefCallbacks.keys()]) {
       if (!modelIdSet.has(id)) {
-        delete actualMeshRefCallbacks.current[id];
+        actualMeshRefCallbacks.delete(id);
         delete actualMeshRefs.current[id];
       }
     }
-  }, [models]);
+  }, [actualMeshRefCallbacks, meshGroupRefCallbacks, models]);
 
   const alignLiveTransformToLift = React.useCallback((model: LoadedModel | null | undefined, candidate: ModelTransform | null) => {
     if (!model || !candidate) return candidate;
@@ -1193,10 +1239,6 @@ export function SceneCanvas({
 
   const colorActiveModelId = React.useMemo(() => committedActiveModelId, [committedActiveModelId]);
 
-  const meshRefs = React.useRef<Record<string, THREE.Group | null>>({});
-  const actualMeshRefs = React.useRef<Record<string, THREE.Mesh | null>>({});
-  const meshGroupRefCallbacks = React.useRef<Record<string, (node: THREE.Group | null) => void>>({});
-  const actualMeshRefCallbacks = React.useRef<Record<string, (node: THREE.Mesh | null) => void>>({});
 
   const supportPlacementGuideActive = useSupportPlacementGuideActive();
   const [supportHelpEnabled, setSupportHelpEnabled] = React.useState(() => getSupportPlacementHelpEnabled());
@@ -1273,7 +1315,7 @@ export function SceneCanvas({
     const dragGroup = supportDragGroupRef?.current;
     if (dragGroup) {
       dragGroup.matrix.identity();
-      dragGroup.matrixAutoUpdate = true;
+      assignFields(dragGroup, { matrixAutoUpdate: true });
     }
     gizmoDragBeforeMatrixRef.current = null;
   }, [supportDragGroupRef]);
@@ -2037,35 +2079,6 @@ export function SceneCanvas({
     [supportStateForBounds],
   );
 
-  const computeSupportAndRaftWorldBounds = React.useCallback((modelId: string): THREE.Box3 | null => {
-    // During active gizmo drags, keep bounds work minimal to preserve interaction FPS.
-    if (isGizmoDragging || isGizmoRetargeting) return null;
-
-    const cached = supportBoundsCacheRef.current;
-    // A raft-settings change re-shapes every model's raft. A support write
-    // replaces only the entities of the models it touched, so a move re-walks
-    // the moved model and returns the cached box for every other one — this is
-    // the per-model half of the cost a plate-wide invalidation used to pay.
-    if (cached && cached.settings === raftSettingsForBounds) {
-      const changed = changedModelsSince(cached.index, supportBoundsIndex);
-      if (!changed.has(modelId)) {
-        const previous = cached.byModel.get(modelId);
-        if (previous !== undefined) return previous;
-      }
-    }
-
-    const computed = computeSupportAndRaftWorldBoundsUncached(modelId);
-    const reusable = cached && cached.settings === raftSettingsForBounds ? cached : null;
-    const byModel = reusable ? reusable.byModel : new Map<string, THREE.Box3 | null>();
-    byModel.set(modelId, computed);
-    supportBoundsCacheRef.current = {
-      settings: raftSettingsForBounds,
-      index: supportBoundsIndex,
-      byModel,
-    };
-    return computed;
-  }, [changedModelsSince, isGizmoDragging, isGizmoRetargeting, raftSettingsForBounds, supportBoundsIndex]);
-
   const computeSupportAndRaftWorldBoundsUncached = React.useCallback((modelId: string): THREE.Box3 | null => {
     const perfStart = perfMark();
     return withCleanup(() => {
@@ -2210,6 +2223,36 @@ export function SceneCanvas({
       perfMeasure('bounds:support', perfStart);
     });
   }, [raftBaseCirclesByModelKey, raftSettingsForBounds, supportBoundsIndex]);
+
+  const computeSupportAndRaftWorldBounds = React.useCallback((modelId: string): THREE.Box3 | null => {
+    // During active gizmo drags, keep bounds work minimal to preserve interaction FPS.
+    if (isGizmoDragging || isGizmoRetargeting) return null;
+
+    const cached = supportBoundsCacheRef.current;
+    // A raft-settings change re-shapes every model's raft. A support write
+    // replaces only the entities of the models it touched, so a move re-walks
+    // the moved model and returns the cached box for every other one — this is
+    // the per-model half of the cost a plate-wide invalidation used to pay.
+    if (cached && cached.settings === raftSettingsForBounds) {
+      const changed = changedModelsSince(cached.index, supportBoundsIndex);
+      if (!changed.has(modelId)) {
+        const previous = cached.byModel.get(modelId);
+        if (previous !== undefined) return previous;
+      }
+    }
+
+    const computed = computeSupportAndRaftWorldBoundsUncached(modelId);
+    const reusable = cached && cached.settings === raftSettingsForBounds ? cached : null;
+    const byModel = reusable ? reusable.byModel : new Map<string, THREE.Box3 | null>();
+    byModel.set(modelId, computed);
+    supportBoundsCacheRef.current = {
+      settings: raftSettingsForBounds,
+      index: supportBoundsIndex,
+      byModel,
+    };
+    return computed;
+  }, [changedModelsSince, isGizmoDragging, isGizmoRetargeting, raftSettingsForBounds, supportBoundsIndex]);
+
 
   const computeModelWorldBounds = React.useCallback((
     model: LoadedModel,
@@ -2752,20 +2795,12 @@ export function SceneCanvas({
 
   // Computed refs for active model
   const activeGroupRef = React.useMemo(
-    () => ({
-      get current() {
-        return activeModelId ? meshRefs.current[activeModelId] : null;
-      },
-    }),
+    () => lookupRef(meshRefs, activeModelId),
     [activeModelId],
   );
 
   const activeActualMeshRef = React.useMemo(
-    () => ({
-      get current() {
-        return activeModelId ? actualMeshRefs.current[activeModelId] : null;
-      },
-    }),
+    () => lookupRef(actualMeshRefs, activeModelId),
     [activeModelId],
   );
 
@@ -2965,7 +3000,7 @@ export function SceneCanvas({
 
     if (isActiveGizmoZMove) {
       dragGroup.matrix.identity();
-      dragGroup.matrixAutoUpdate = true;
+      assignFields(dragGroup, { matrixAutoUpdate: true });
       return;
     }
 
@@ -2979,7 +3014,7 @@ export function SceneCanvas({
     const inv = _dragWorkInvBefore.current.copy(beforeMat).invert();
     // delta = currentMatrix * inverse(beforeMatrix)
     dragGroup.matrix.multiplyMatrices(cur, inv);
-    dragGroup.matrixAutoUpdate = false;
+    assignFields(dragGroup, { matrixAutoUpdate: false });
   }, [activeGroupRef, activeModelId, isActiveGizmoZMove, mode, supportDragGroupRef]);
 
   const composeModelTransformMatrix = React.useCallback((t: ModelTransform) => {
@@ -3009,7 +3044,7 @@ export function SceneCanvas({
     if (isActiveGizmoZMove) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3017,7 +3052,7 @@ export function SceneCanvas({
     if (mode !== 'prepare' || transformMode !== 'transform' || !activeModelId || !transform) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3028,7 +3063,7 @@ export function SceneCanvas({
     if (!effectiveHoldSupportDragDelta) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3042,14 +3077,14 @@ export function SceneCanvas({
     if (matricesApproximatelyEqual(committedMatrix, liveMatrix)) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
 
     const delta = new THREE.Matrix4().multiplyMatrices(liveMatrix, committedMatrix.clone().invert());
     dragGroup.matrix.copy(delta);
-    dragGroup.matrixAutoUpdate = false;
+    assignFields(dragGroup, { matrixAutoUpdate: false });
   }, [
     activeModelId,
     isActiveGizmoZMove,
@@ -6825,22 +6860,8 @@ export function SceneCanvas({
 
             <React.Suspense fallback={null}>
               {models.map((model) => {
-                const meshGroupRefCallback = meshGroupRefCallbacks.current[model.id]
-                  ?? ((node: THREE.Group | null) => {
-                    meshRefs.current[model.id] = node;
-                  });
-                if (!meshGroupRefCallbacks.current[model.id]) {
-                  meshGroupRefCallbacks.current[model.id] = meshGroupRefCallback;
-                }
-
-                const actualMeshRefCallback = actualMeshRefCallbacks.current[model.id]
-                  ?? ((node: THREE.Mesh | null) => {
-                    actualMeshRefs.current[model.id] = node;
-                    setModelMesh(model.id, node);
-                  });
-                if (!actualMeshRefCallbacks.current[model.id]) {
-                  actualMeshRefCallbacks.current[model.id] = actualMeshRefCallback;
-                }
+                const meshGroupRefCallback = cachedRefCallback(meshGroupRefCallbacks, model.id, assignMeshGroupRef);
+                const actualMeshRefCallback = cachedRefCallback(actualMeshRefCallbacks, model.id, assignActualMeshRef);
 
                 const isCaptureTintModel = thumbnailCaptureActive && model.visible;
                 const isActive = isCaptureTintModel || model.id === activeModelId;
