@@ -109,6 +109,35 @@ export function withoutModelSupports({ payload, modelIds }: {
 }
 
 /**
+ * `removeSupportEntities` for a payload: drops `ids` and everything the declared
+ * graph says depends on them. For callers with no store, such as the CLI.
+ */
+export function withoutSupportEntities({ payload, ids }: {
+    payload: DragonfruitImportFormat;
+    ids: Iterable<string>;
+}): { payload: DragonfruitImportFormat; removed: number } {
+    const current = migrateLegacySupportPayload(payload);
+    const collections = payloadCascadeRecords(current);
+    const wanted = new Set(ids);
+
+    const seeds: EntityRef[] = [];
+    for (const key of SUPPORT_COLLECTION_KEYS) {
+        for (const id of Object.keys(collections[key])) {
+            if (wanted.has(id)) seeds.push({ collection: key, id });
+        }
+    }
+    if (seeds.length === 0) return { payload: current, removed: 0 };
+
+    const doomed = collectCascade(collections, seeds);
+    const next = { ...current } as unknown as Record<string, ({ id: string } | null)[] | undefined>;
+    for (const [key, doomedIds] of groupByCollection(doomed)) {
+        next[key] = next[key]?.filter((entity) => !entity || !doomedIds.has(entity.id));
+    }
+
+    return { payload: next as unknown as DragonfruitImportFormat, removed: doomed.size };
+}
+
+/**
  * Which model a knot's parent shaft belongs to.
  *
  * `parentShaftId` names a SEGMENT on a shafted type -- that is what every knot

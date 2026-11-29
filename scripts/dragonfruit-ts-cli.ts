@@ -49,17 +49,14 @@ import type {
 import type {
   DragonfruitImportFormat,
   Roots,
-  Trunk,
-  Branch,
-  Leaf,
-  Brace,
   Knot,
   Vec3,
-  Kickstand,
   BezierSegment,
   Segment,
 } from '../src/supports/types';
 import { migrateLegacySupportPayload } from '../src/supports/importMigrations';
+import { getSupportTypeDescriptor, SUPPORT_COLLECTION_KEYS, type SupportEntityFor, type SupportTypeId } from '../src/supports/supportTypeRegistry';
+import { withoutSupportEntities } from '../src/supports/PlacementLogic/SupportModelLinker';
 import type { AaPreset } from '../src/features/slicing/autoAaPhysics';
 import type { SceneSliceModelInput } from './cli/sceneSliceMesh';
 import { removeModelFromDocument } from './cli/sceneRemoveModel';
@@ -239,7 +236,30 @@ function isFlag(arg: string): boolean {
   return arg.startsWith('--') || /^-[A-Za-z]$/.test(arg);
 }
 
-const kickstandId = (k: Kickstand): string | undefined => k.id;
+const kickstandId = (k: SupportEntityFor<'kickstand'>): string | undefined => k.id;
+
+/** Every collection the payload carries, by the keys the registry declares. */
+function payloadCollections(s: DragonfruitImportFormat): Record<string, { id: string }[]> {
+  const wire = s as unknown as Record<string, { id: string }[] | undefined>;
+  const out: Record<string, { id: string }[]> = {};
+  for (const key of SUPPORT_COLLECTION_KEYS) out[key] = wire[key] ?? [];
+  return out;
+}
+
+/** How many entities the payload holds, per collection. */
+function payloadCounts(s: DragonfruitImportFormat): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [key, list] of Object.entries(payloadCollections(s))) out[key] = list.length;
+  return out;
+}
+
+/** Append an entity to the collection its type declares, creating it if absent. */
+function addToPayload(s: DragonfruitImportFormat, typeId: SupportTypeId, entity: unknown): void {
+  const key = getSupportTypeDescriptor(typeId).location.key;
+  const wire = s as unknown as Record<string, unknown[] | undefined>;
+  (wire[key] ??= []).push(entity);
+}
+
 
 function parseArgs(argv: string[]): { command: string; subcommand: string; positional: string[]; flags: Record<string, string | boolean> } {
   const command = argv[0] ?? '';
@@ -488,7 +508,7 @@ async function supportAddTrunk(args: ReturnType<typeof parseArgs>): Promise<void
     coneHeight: 1.0,
   };
 
-  const trunk: Trunk = {
+  const trunk: SupportEntityFor<'trunk'> = {
     id: trunkId,
     modelId,
     rootId,
@@ -501,7 +521,7 @@ async function supportAddTrunk(args: ReturnType<typeof parseArgs>): Promise<void
   };
 
   doc.supports.roots.push(root);
-  doc.supports.trunks.push(trunk);
+  addToPayload(doc.supports, 'trunk', trunk);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -523,7 +543,7 @@ async function supportAddBranch(args: ReturnType<typeof parseArgs>): Promise<voi
   const branchId = uuidv4();
   const segmentId = uuidv4();
 
-  const branch: Branch = {
+  const branch: SupportEntityFor<'branch'> = {
     id: branchId,
     modelId,
     parentKnotId,
@@ -535,7 +555,7 @@ async function supportAddBranch(args: ReturnType<typeof parseArgs>): Promise<voi
     }],
   };
 
-  doc.supports.branches.push(branch);
+  addToPayload(doc.supports, 'branch', branch);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -557,7 +577,7 @@ async function supportAddLeaf(args: ReturnType<typeof parseArgs>): Promise<void>
   const tipDiameter = parseFloat(optionalFlag(args.flags, 'tip-diameter') ?? '0.3');
 
   const leafId = uuidv4();
-  const leaf: Leaf = {
+  const leaf: SupportEntityFor<'leaf'> = {
     id: leafId,
     modelId,
     parentKnotId,
@@ -571,7 +591,7 @@ async function supportAddLeaf(args: ReturnType<typeof parseArgs>): Promise<void>
     } as any,
   };
 
-  doc.supports.leaves.push(leaf);
+  addToPayload(doc.supports, 'leaf', leaf);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -592,7 +612,7 @@ async function supportAddBrace(args: ReturnType<typeof parseArgs>): Promise<void
   const diameter = parseFloat(optionalFlag(args.flags, 'diameter') ?? '0.5');
 
   const braceId = uuidv4();
-  const brace: Brace = {
+  const brace: SupportEntityFor<'brace'> = {
     id: braceId,
     modelId,
     startKnotId,
@@ -600,7 +620,7 @@ async function supportAddBrace(args: ReturnType<typeof parseArgs>): Promise<void
     profile: { diameter },
   };
 
-  doc.supports.braces.push(brace);
+  addToPayload(doc.supports, 'brace', brace);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -643,54 +663,15 @@ async function supportRemove(args: ReturnType<typeof parseArgs>): Promise<void> 
 
   const doc = await loadVoxl(voxlPath);
   const id = requireFlag(args.flags, 'id');
-  const s = doc.supports;
 
-  // Cascading remove — mirrors state.ts removeTrunk/removeBranch logic
-  const cascadeRemoveByShaftIds = (shaftIds: string[]) => {
-    // Collect knots on these shafts
-    const knotIds = s.knots.filter((k) => shaftIds.includes(k.parentShaftId)).map((k) => k.id);
-    s.knots = s.knots.filter((k) => !shaftIds.includes(k.parentShaftId));
-    // Collect branches hanging off those knots, then recurse
-    const branchIds = s.branches.filter((b) => knotIds.includes(b.parentKnotId)).map((b) => b.id);
-    s.branches = s.branches.filter((b) => !knotIds.includes(b.parentKnotId));
-    s.leaves = s.leaves.filter((l) => !knotIds.includes(l.parentKnotId));
-    s.braces = s.braces.filter((b) => !knotIds.includes(b.startKnotId) && !knotIds.includes(b.endKnotId));
-    if (s.kickstands) s.kickstands = s.kickstands.filter((k) => !knotIds.includes(k.hostKnotId));
-    // Recurse: branches are shafts too
-    if (branchIds.length > 0) cascadeRemoveByShaftIds(branchIds);
-  };
-
-  const removedRoot = s.roots.find((r) => r.id === id);
-  const removedTrunk = !removedRoot ? s.trunks.find((t) => t.id === id) : undefined;
-  const removedBranch = !removedRoot && !removedTrunk ? s.branches.find((b) => b.id === id) : undefined;
-
-  if (removedRoot) {
-    const trunkIds = s.trunks.filter((t) => t.rootId === id).map((t) => t.id);
-    s.roots = s.roots.filter((r) => r.id !== id);
-    s.trunks = s.trunks.filter((t) => t.rootId !== id);
-    cascadeRemoveByShaftIds(trunkIds);
-  } else if (removedTrunk) {
-    s.trunks = s.trunks.filter((t) => t.id !== id);
-    // Also remove the root that owns this trunk
-    s.roots = s.roots.filter((r) => r.id !== removedTrunk.rootId);
-    cascadeRemoveByShaftIds([id]);
-  } else if (removedBranch) {
-    s.branches = s.branches.filter((b) => b.id !== id);
-    cascadeRemoveByShaftIds([id]);
-  } else {
-    // Simple remove for leaf, brace, knot, kickstand
-    s.leaves = s.leaves.filter((l) => l.id !== id);
-    s.braces = s.braces.filter((b) => b.id !== id);
-    s.knots = s.knots.filter((k) => k.id !== id);
-    if (s.kickstands) s.kickstands = s.kickstands.filter((k) => kickstandId(k) !== id);
-  }
-
+  const { payload, removed } = withoutSupportEntities({ payload: doc.supports, ids: [id] });
+  doc.supports = payload;
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
-    console.log(JSON.stringify({ removed: id }, null, 2));
+    console.log(JSON.stringify({ removed: id, entities: removed }, null, 2));
   } else {
-    console.error(`remove: ${id}`);
+    console.error(`remove: ${id} (${removed} entities)`);
   }
 }
 
@@ -701,24 +682,16 @@ async function supportList(args: ReturnType<typeof parseArgs>): Promise<void> {
   const doc = await loadVoxl(voxlPath);
   const s = doc.supports;
 
+  const counts = payloadCounts(s);
+  const total = Object.values(counts).reduce((sum, n) => sum + n, 0);
+
   if (jsonOutput(args.flags)) {
-    console.log(JSON.stringify({
-      roots: s.roots.length,
-      trunks: s.trunks.length,
-      branches: s.branches.length,
-      leaves: s.leaves.length,
-      braces: s.braces.length,
-      knots: s.knots.length,
-      kickstands: s.kickstands?.length ?? 0,
-      supports: s,
-    }, null, 2));
+    console.log(JSON.stringify({ ...counts, supports: s }, null, 2));
   } else {
-    const total = s.roots.length + s.trunks.length + s.branches.length +
-      s.leaves.length + s.braces.length + s.knots.length + (s.kickstands?.length ?? 0);
     console.error(`${total} support elements:`);
-    console.error(`  ${s.roots.length} roots, ${s.trunks.length} trunks, ${s.branches.length} branches`);
-    console.error(`  ${s.leaves.length} leaves, ${s.braces.length} braces, ${s.knots.length} knots`);
-    if (s.kickstands?.length) console.error(`  ${s.kickstands.length} kickstands`);
+    for (const [key, n] of Object.entries(counts)) {
+      if (n > 0) console.error(`  ${n} ${key}`);
+    }
   }
 }
 
@@ -995,8 +968,7 @@ async function supportAddTwig(args: ReturnType<typeof parseArgs>): Promise<void>
     },
   };
 
-  if (!doc.supports.twigs) (doc.supports as any).twigs = [];
-  (doc.supports as any).twigs.push(twig);
+  addToPayload(doc.supports, 'twig', twig);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -1036,8 +1008,7 @@ async function supportAddStick(args: ReturnType<typeof parseArgs>): Promise<void
     contactConeB: makeCone(contactB),
   };
 
-  if (!doc.supports.sticks) (doc.supports as any).sticks = [];
-  (doc.supports as any).sticks.push(stick);
+  addToPayload(doc.supports, 'stick', stick);
   await saveVoxl(voxlPath, doc);
 
   if (jsonOutput(args.flags)) {
@@ -1089,8 +1060,7 @@ async function supportAddKickstand(args: ReturnType<typeof parseArgs>): Promise<
     },
   };
 
-  if (!doc.supports.kickstands) (doc.supports as any).kickstands = [];
-  (doc.supports as any).kickstands.push(kickstand);
+  addToPayload(doc.supports, 'kickstand', kickstand);
   doc.supports.roots.push(root as never);
   if (!doc.supports.knots.some((k) => k.id === hostKnot.id)) {
     doc.supports.knots.push(hostKnot as never);
