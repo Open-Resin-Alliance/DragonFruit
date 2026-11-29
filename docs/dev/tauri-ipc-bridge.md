@@ -283,9 +283,10 @@ same meshes the app saves.
 
 The request is `refine_mesh_soup`: soup in the request body, a `DFMX` payload out
 (docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to split;
-otherwise one body, the refined mesh with its face normals, and the header's token
-naming it in the bake registry, so the AO asks for it by token instead of being
-sent the soup back. The command welds the mesh on the way in, which is what gives
+otherwise one body, the refined mesh with its face normals. When the request
+carries the caller's store client in `x-mesh-client-id` (it does when the AO will
+be baked), the refined mesh is also kept in the native mesh store and the payload
+names it, so the AO names it instead of being sent the soup back. The command welds the mesh on the way in, which is what gives
 the refinement shared edges to split. It is asked only below
 `DISPLAY_REFINE_MAX_TRIANGLES` (400k) and only when an edge is longer than the
 limit: the command costs the mesh in traffic, and a mesh with faces too long for
@@ -378,17 +379,17 @@ magnitude is off by two orders of magnitude at the ends of its range.
 
 A raw body is the soup — the mesh in the request, as above — and is what a geometry the
 loader never had sends: a plugin's geometry, a repaired one, a file out of a zip. A
-**JSON** body is `{ meshToken, expectedCorners, rays? }`: the token the loader put in the
-`DFMX` header for that model (or `refine_mesh_soup` put in a display mesh's), naming the
-mesh it kept in `mesh_repair`'s registry.
+**JSON** body is `{ meshId, expectedCorners, rays? }`: the native mesh store id the loader
+put in the `DFMX` payload for that model (or `refine_mesh_soup` put in a display mesh's),
+naming the `Indexed` entry it kept for this bake (`dev/native-mesh-store.md`).
 That path skips the upload (36 bytes a triangle, 430 MB across a scene) *and* the weld
-the native side would do, because the registered mesh is already welded and indexed; the
+the native side would do, because the kept mesh is already welded and indexed; the
 response is identical in shape (one `f32` per corner, in the mesh's triangle order, which
-is the caller's corner order). Both guards are the caller's protection: the token must
-still be registered, and its corner count must equal `expectedCorners` — otherwise the
-command refuses and the caller falls back to sending the soup. The registry holds the
-last eight meshes, and a mesh is registered by its load and taken by its bake moments
-later.
+is the caller's corner order). Both guards are the caller's protection: the id must still
+be in the store, and its corner count must equal `expectedCorners` — otherwise the command
+refuses and the caller falls back to sending the soup. The bake takes the entry either
+way. A loader keeps a mesh only when its caller will bake it, so the entry is taken
+moments after the load that kept it.
 
 ## Native mesh loading (`load_mesh_file`, `load_mesh_bytes`)
 

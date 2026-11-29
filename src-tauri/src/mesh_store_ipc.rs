@@ -6,9 +6,10 @@ use tauri::ipc::{InvokeBody, Response};
 
 use crate::mesh_store::{self, Entry, Owner, StoreStats};
 
-/// The header that names the client a `mesh_store_put` stores for. A raw-body command cannot
-/// take JSON arguments as well, so it rides in a header like `x-mesh-stage-path` does.
-const CLIENT_ID_HEADER: &str = "x-mesh-client-id";
+/// The header that names the client a raw-body command stores for: `mesh_store_put`, and
+/// `refine_mesh_soup` keeping a display mesh for the bake. A raw-body command cannot take JSON
+/// arguments as well, so it rides in a header like `x-mesh-stage-path` does.
+pub(crate) const CLIENT_ID_HEADER: &str = "x-mesh-client-id";
 
 /// Stores a triangle soup sent as the raw request body (little-endian `f32`, nine per
 /// triangle) and returns its id.

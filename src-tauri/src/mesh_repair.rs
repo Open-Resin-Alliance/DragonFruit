@@ -1491,6 +1491,10 @@ pub async fn load_mesh_bytes(request: tauri::ipc::Request<'_>) -> Result<Respons
 /// refused rather than guessed, and a range that does not read exactly `length`
 /// bytes is an error — the container has already been parsed by then, so a short
 /// read means the file changed under it.
+///
+/// `bake_client_id` is the caller's native mesh store client, sent when it will bake
+/// the model's AO: a single-body load then keeps its mesh for that bake and writes
+/// the kept mesh's id into the payload (`ao_vertex::keep_mesh_for_bake`).
 #[tauri::command]
 pub async fn load_mesh_range(
     source_path: String,
@@ -1498,6 +1502,7 @@ pub async fn load_mesh_range(
     length: u64,
     compression: u16,
     classify: Option<bool>,
+    bake_client_id: Option<String>,
 ) -> Result<Response, String> {
     let started = std::time::Instant::now();
     let path = source_path.clone();
@@ -1534,35 +1539,61 @@ pub async fn load_mesh_range(
     .map_err(|e| format!("mesh range task panicked: {e}"))??;
 
     let started_parse = std::time::Instant::now();
-    let (bodies, metadata_json) = mesh_bodies(&bytes, classify.unwrap_or(true))?;
-
-    // Keep the mesh for its AO bake. The bake needs exactly this mesh, and sending
-    // one back costs 36 bytes a triangle; a single body is the VOXL case, and only a
-    // single body can be named by one token.
-    let token = if bodies.len() == 1 {
-        // One copy, and only of a welded mesh (13 MB for a 726k-triangle model): the
-        // payload below must encode the same mesh the registry holds.
-        Some(registry::register(bodies[0].clone()))
-    } else {
-        None
-    };
+    let (mut bodies, metadata_json) = mesh_bodies(&bytes, classify.unwrap_or(true))?;
     let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
+
+    // Keep the mesh for its AO bake when the caller will bake. The bake needs exactly
+    // this mesh, and sending one back costs 36 bytes a triangle; a single body is the
+    // VOXL case, and only a single body can be named by one id. Not a copy: the store
+    // and the encoder below share the one welded mesh, so the payload is the mesh the
+    // store holds.
+    let kept = match bake_client_id.filter(|client| !client.is_empty()) {
+        Some(client) if bodies.len() == 1 => {
+            let mesh = Arc::new(bodies.pop().expect("one body"));
+            let id = crate::ao_vertex::keep_mesh_for_bake(&client, mesh.clone());
+            Some((mesh, id))
+        }
+        _ => None,
+    };
     log::info!(
-        "[load_mesh_range] {} bytes at {offset} in {}ms (read+inflate), parsed in {}ms,          of {}ms total{}",
+        "[load_mesh_range] {} bytes at {offset} in {}ms (read+inflate), parsed in {}ms, of {}ms total{}",
         bytes.len(),
         read_ms,
         started_parse.elapsed().as_millis(),
         started.elapsed().as_millis(),
-        if token.is_some() { ", mesh kept for the bake" } else { "" },
+        if kept.is_some() { ", mesh kept for the bake" } else { "" },
     );
-    encode_mesh_bodies(&bodies, tri_count as u32, false, None, metadata_json.as_deref(), token)
-        .map(Response::new)
+    let encoded = match &kept {
+        Some((mesh, id)) => encode_mesh_bodies(
+            std::slice::from_ref(&**mesh),
+            tri_count as u32,
+            false,
+            None,
+            metadata_json.as_deref(),
+            Some(id),
+        ),
+        None => encode_mesh_bodies(
+            &bodies,
+            tri_count as u32,
+            false,
+            None,
+            metadata_json.as_deref(),
+            None,
+        ),
+    };
+    if encoded.is_err() {
+        // No payload names the kept mesh, so no bake will take it.
+        if let Some((_, id)) = &kept {
+            mesh_store::global().drop_ids(&[id]);
+        }
+    }
+    encoded.map(Response::new)
 }
 
 /// Parse a file's bytes as written, and classify when asked.
 ///
 /// Split out of the encoders so a caller that wants to *keep* the mesh (the range
-/// loader does, for the AO bake — see the `registry` module) gets the same meshes the
+/// loader does, for the AO bake — see `ao_vertex::keep_mesh_for_bake`) gets the same meshes the
 /// payload was built from, without a second parse.
 ///
 /// Nothing is refined here, a VOXL's stored mesh least of all: refinement is not
@@ -1638,120 +1669,26 @@ fn classify_single_body(mesh: IndexedMesh) -> (Vec<IndexedMesh>, Option<String>)
 ///
 /// Header (32 bytes):
 ///   0 ..  3 : ASCII Magic "DFMX" (0x44464D58)
-///   4 ..  7 : Version u32 LE (currently 1)
+///   4 ..  7 : Version u32 LE (currently 3)
 ///   8 .. 11 : Flags u32 LE (Bit 0: IS_PREVIEW)
 ///  12 .. 15 : Body count u32 LE
 ///  16 .. 19 : Original input triangle count u32 LE
 ///  20 .. 23 : Model section triangle count u32 LE (0 when absent)
 ///  24 .. 27 : Metadata JSON byte length (u32 LE, 0 when absent)
-///  28 .. 31 : Mesh token u32 LE (0 when the loader kept nothing): names the
-///             mesh in the bake registry, so the AO bake can be asked for it instead
-///             of being sent the soup back
+///  28 .. 31 : Kept-mesh id byte length u32 LE (0 when the loader kept nothing)
 ///
 /// Body table: `bodyCount` entries of 8 bytes each, in payload order:
 ///   0 .. 3 : Triangle count u32 LE
 ///   4 .. 7 : Length of this body's packed stream u32 LE
 ///
+/// Kept-mesh id: that many bytes of UTF-8, the native mesh store id of the mesh the
+/// loader kept for the model's AO bake, so the bake can be asked for it instead of
+/// being sent the soup back (`ao_vertex::keep_mesh_for_bake`).
+///
 /// Payload: each body in table order, as a zlib stream. A body unpacks to its
 /// soup: positions then normals, 9 f32 per triangle each (72 bytes/triangle). The
 /// metadata JSON, when present, is the last `metadataLength` bytes of the payload
 /// — a reader that does not know the key reads the bodies and ignores the tail.
-/// The meshes a load (or a display-mesh refine) just built, waiting for the AO bake
-/// that needs one.
-///
-/// A model's mesh crosses the IPC once (as `DFMX`) and then, until now and for the
-/// same model, a second time *back* as a soup for the bake — 36 bytes a triangle,
-/// 430 MB across a scene's models. The bake cannot avoid that by re-reading a range:
-/// measured, re-deriving a mesh costs 230-480 ms of native CPU a model against an
-/// upload that is already overlapped, which is the trade the bake gate and the soup
-/// packing both lost. It can avoid it by *keeping* the mesh: the loader has it in
-/// hand, a welded mesh is small (13 MB for a 726k-triangle model), and the bake needs
-/// exactly that mesh — re-welding the same soup at the bake's own epsilon was measured
-/// to produce the identical vertex set and a bit-identical field (rms 0.00000 over
-/// 2.18M values on a real model), so the weld it currently pays for is redundant too.
-///
-/// Bounded: the oldest entry is dropped past `MESH_REGISTRY_CAP`, which a load never
-/// reaches (a mesh is registered by its load and taken by its bake moments later).
-mod registry {
-    use dragonfruit_mesh_core::mesh::IndexedMesh;
-    use std::collections::VecDeque;
-    use std::sync::{Arc, Mutex, OnceLock};
-
-    const MESH_REGISTRY_CAP: usize = 8;
-
-    /// Meshes waiting for their bake, oldest first, each under its token.
-    type Registry = Mutex<VecDeque<(u32, Arc<IndexedMesh>)>>;
-
-    static REGISTRY: OnceLock<Registry> = OnceLock::new();
-    static NEXT_TOKEN: OnceLock<Mutex<u32>> = OnceLock::new();
-
-    /// Keep `mesh` for its bake and return the token that names it.
-    pub(crate) fn register(mesh: IndexedMesh) -> u32 {
-        let mut next = NEXT_TOKEN
-            .get_or_init(|| Mutex::new(1))
-            .lock()
-            .expect("mesh registry token lock");
-        let token = *next;
-        *next = next.wrapping_add(1).max(1);
-
-        let mut registry = REGISTRY
-            .get_or_init(|| Mutex::new(VecDeque::new()))
-            .lock()
-            .expect("mesh registry lock");
-        registry.push_back((token, Arc::new(mesh)));
-        while registry.len() > MESH_REGISTRY_CAP {
-            registry.pop_front();
-        }
-        token
-    }
-
-    /// The mesh a token names, if it is still registered.
-    pub(crate) fn get(token: u32) -> Option<Arc<IndexedMesh>> {
-        let registry = REGISTRY
-            .get_or_init(|| Mutex::new(VecDeque::new()))
-            .lock()
-            .expect("mesh registry lock");
-        registry
-            .iter()
-            .find(|(registered, _)| *registered == token)
-            .map(|(_, mesh)| Arc::clone(mesh))
-    }
-}
-
-/// Keep `mesh` for its AO bake and return the token that names it — for a mesh built
-/// outside the loaders (the display-mesh refine), which the bake would otherwise be
-/// sent back as a soup.
-pub(crate) fn keep_for_bake(mesh: IndexedMesh) -> u32 {
-    registry::register(mesh)
-}
-
-/// The mesh a bake token names, if it is still registered.
-pub(crate) fn kept_for_bake(token: u32) -> Option<std::sync::Arc<IndexedMesh>> {
-    registry::get(token)
-}
-
-/// The mesh a bake token names, checked against the corner count the caller has.
-///
-/// The check is the guard that makes the token safe: a caller's geometry is the mesh
-/// it loaded, and a count that disagrees means the geometry was replaced or rewritten
-/// since — a repair, a swap, a smoothing pass — so the field computed here would be
-/// attached to a mesh it was never computed for. Refusing sends the caller back to
-/// sending the soup, which is the path that cannot go stale.
-pub(crate) fn mesh_for_bake(
-    token: u32,
-    expected_corners: usize,
-) -> Result<std::sync::Arc<IndexedMesh>, String> {
-    let mesh = registry::get(token)
-        .ok_or_else(|| format!("mesh token {token} is no longer registered"))?;
-    if expected_corners != 0 && mesh.triangles.len() * 3 != expected_corners {
-        return Err(format!(
-            "mesh token {token} has {} corners, the caller has {expected_corners}",
-            mesh.triangles.len() * 3
-        ));
-    }
-    Ok(mesh)
-}
-
 const MESH_RESPONSE_MAGIC: &[u8; 4] = b"DFMX";
 /// Version 2: each body is a zlib stream holding that body's soup.
 ///
@@ -1764,7 +1701,10 @@ const MESH_RESPONSE_MAGIC: &[u8; 4] = b"DFMX";
 /// 869k-triangle model), and the renderer inflates it with the platform's
 /// `DecompressionStream` — off the main thread, unlike `fflate`'s pool, which waits
 /// on its workers through SharedArrayBuffer and blocks the thread it should free.
-const MESH_RESPONSE_VERSION: u32 = 2;
+///
+/// Version 3: the last header slot is the byte length of the kept mesh's store id,
+/// which follows the body table. Version 2 put a registry token there.
+const MESH_RESPONSE_VERSION: u32 = 3;
 const MESH_RESPONSE_HEADER_BYTES: usize = 32;
 const MESH_RESPONSE_BODY_ENTRY_BYTES: usize = 8;
 const MESH_RESPONSE_FLAG_PREVIEW: u32 = 1;
@@ -1777,10 +1717,11 @@ pub(crate) fn encode_mesh_bodies(
     is_preview: bool,
     model_triangle_count: Option<u32>,
     metadata_json: Option<&str>,
-    mesh_token: Option<u32>,
+    kept_mesh_id: Option<&str>,
 ) -> Result<Vec<u8>, String> {
     let total_triangles: usize = bodies.iter().map(|body| body.triangles.len()).sum();
     let metadata_len = metadata_json.map_or(0, str::len);
+    let kept_id = kept_mesh_id.unwrap_or("").as_bytes();
     // Each body is encoded and packed on its own: a body is the unit a reader turns
     // into a geometry, and packing bodies together would make one body's first byte
     // depend on another's.
@@ -1791,6 +1732,7 @@ pub(crate) fn encode_mesh_bodies(
     let packed_len: usize = packed.iter().map(Vec::len).sum();
     let response_len = MESH_RESPONSE_HEADER_BYTES
         .checked_add(bodies.len() * MESH_RESPONSE_BODY_ENTRY_BYTES)
+        .and_then(|size| size.checked_add(kept_id.len()))
         .and_then(|size| size.checked_add(packed_len))
         .and_then(|size| size.checked_add(metadata_len))
         .ok_or_else(|| "DFMX response size overflow".to_string())?;
@@ -1816,13 +1758,13 @@ pub(crate) fn encode_mesh_bodies(
     result.extend_from_slice(&original_triangle_count.to_le_bytes());
     result.extend_from_slice(&model_triangle_count.unwrap_or(0).to_le_bytes());
     result.extend_from_slice(&(metadata_len as u32).to_le_bytes());
-    // The reserved slot is the registry token when the loader kept the mesh for the
-    // bake (0 = nothing kept). See the `registry` module above.
-    result.extend_from_slice(&mesh_token.unwrap_or(0).to_le_bytes());
+    // The kept mesh's store id, when the loader kept one for the bake (0 = none).
+    result.extend_from_slice(&(kept_id.len() as u32).to_le_bytes());
     for (body, bytes) in bodies.iter().zip(&packed) {
         result.extend_from_slice(&(body.triangles.len() as u32).to_le_bytes());
         result.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
     }
+    result.extend_from_slice(kept_id);
     for bytes in &packed {
         result.extend_from_slice(bytes);
     }
@@ -2715,6 +2657,7 @@ mod tests {
             packed.len() as u64,
             1,
             Some(false),
+            None,
         )));
         assert_eq!(&bytes[0..4], b"DFMX");
         assert_eq!(
@@ -2722,41 +2665,89 @@ mod tests {
             MESH_RESPONSE_VERSION
         );
         assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 3, "triangles");
+        assert_eq!(
+            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
+            0,
+            "a caller that will not bake keeps nothing"
+        );
 
         // The same chunk read as raw bytes is not an STL, and a range that runs off
         // the end of the file is an error rather than a short payload.
         assert!(rt
-            .block_on(load_mesh_range(path.clone(), 64, packed.len() as u64, 7, None))
+            .block_on(load_mesh_range(
+                path.clone(),
+                64,
+                packed.len() as u64,
+                7,
+                None,
+                None
+            ))
             .is_err());
         assert!(rt
-            .block_on(load_mesh_range(path.clone(), 64, 100_000_000, 1, None))
+            .block_on(load_mesh_range(
+                path.clone(),
+                64,
+                100_000_000,
+                1,
+                None,
+                None
+            ))
             .is_err());
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// The bake token's guard: what it refuses is a geometry that moved on.
+    /// A caller that will bake gets the mesh kept in the store, under its own client, and
+    /// the payload names it right after the body table.
     #[test]
-    fn test_mesh_for_bake_refuses_a_mesh_the_caller_no_longer_has() {
-        let mesh = IndexedMesh {
-            positions: vec![
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-            ],
-            triangles: vec![[0, 1, 2]],
-        };
-        let token = registry::register(mesh);
+    fn test_load_mesh_range_keeps_the_mesh_for_a_caller_that_will_bake() {
+        use std::io::Write;
+        use tauri::ipc::IpcResponse;
 
-        // The caller's count agrees: the mesh comes back.
+        let mut stl = vec![0u8; 84];
+        stl[80..84].copy_from_slice(&2u32.to_le_bytes());
+        stl.extend(std::iter::repeat_n(0u8, 2 * 50));
+        let dir =
+            std::env::temp_dir().join(format!("df-load-mesh-range-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("container.bin");
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(&stl)
+            .unwrap();
+        let path = path.to_str().unwrap().to_string();
+
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let response = rt
+            .block_on(load_mesh_range(
+                path,
+                0,
+                stl.len() as u64,
+                0,
+                Some(false),
+                Some("range-keep-test".into()),
+            ))
+            .unwrap();
+        let bytes = match response.body().unwrap() {
+            tauri::ipc::InvokeResponseBody::Raw(b) => b,
+            _ => panic!("Expected Raw body"),
+        };
+
+        let id_len = u32::from_le_bytes(bytes[28..32].try_into().unwrap()) as usize;
+        assert!(id_len > 0, "the payload names the kept mesh");
+        let id_at = MESH_RESPONSE_HEADER_BYTES + MESH_RESPONSE_BODY_ENTRY_BYTES;
+        let id = std::str::from_utf8(&bytes[id_at..id_at + id_len]).unwrap();
+        let store = mesh_store::global();
         assert_eq!(
-            mesh_for_bake(token, 3).expect("matching corners").triangles.len(),
-            1
+            store.owner_of(id).unwrap(),
+            mesh_store::Owner::Frontend("range-keep-test".into())
         );
-        // A geometry that has grown or been replaced since: refused, so the caller
-        // falls back to sending the soup rather than taking a stale field.
-        assert!(mesh_for_bake(token, 9).is_err());
-        // A token nobody registered (an evicted one, or a restart): refused.
-        assert!(mesh_for_bake(token.wrapping_add(97), 3).is_err());
+        assert_eq!(store.take_indexed(id).unwrap().triangles.len(), 2);
+
+        // The body still unpacks: the id sits between the table and the packed stream.
+        let packed_len = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+        let body_at = id_at + id_len;
+        assert_eq!(bytes.len(), body_at + packed_len);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

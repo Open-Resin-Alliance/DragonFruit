@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use dragonfruit_mesh_core::mesh::IndexedMesh;
 use serde::Serialize;
 
 use crate::hollow_source::HollowSource;
@@ -22,11 +23,15 @@ use crate::organic_cut_source::OrganicCutSource;
 /// What an entry holds. A closed set: a reader asks for the kind it needs, and an id that
 /// holds another kind fails with `wrong_kind`.
 ///
-/// Indexed meshes and files are added with the operation family that first stores one.
+/// Files are added with the operation family that first stores one.
 #[derive(Clone, Debug)]
 pub enum Entry {
     /// A triangle soup: little-endian `f32`, nine per triangle, the staging buffer's layout.
     Soup(Vec<u8>),
+    /// A welded mesh a Rust command built and another Rust command will read, so it never
+    /// crosses the IPC: the mesh a loader keeps for the model's AO bake. About half the bytes
+    /// of the same mesh as a soup, and the reader skips the weld.
+    Indexed(Arc<IndexedMesh>),
     /// An operation's output that is not a mesh, as raw little-endian bytes: voxel centres
     /// (`f32`, three per voxel) or voxel indices (`u32`). The command that returns its id says
     /// which.
@@ -48,6 +53,7 @@ pub enum Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Soup,
+    Indexed,
     Buffer,
     HollowSession,
     OrganicCutSession,
@@ -57,6 +63,7 @@ impl EntryKind {
     pub fn as_str(self) -> &'static str {
         match self {
             EntryKind::Soup => "triangle soup",
+            EntryKind::Indexed => "indexed mesh",
             EntryKind::Buffer => "buffer",
             EntryKind::HollowSession => "hollow session",
             EntryKind::OrganicCutSession => "organic cut session",
@@ -68,6 +75,7 @@ impl Entry {
     pub fn kind(&self) -> EntryKind {
         match self {
             Entry::Soup(_) => EntryKind::Soup,
+            Entry::Indexed(_) => EntryKind::Indexed,
             Entry::Buffer(_) => EntryKind::Buffer,
             Entry::Session(Session::Hollow(_)) => EntryKind::HollowSession,
             Entry::Session(Session::OrganicCut(_)) => EntryKind::OrganicCutSession,
@@ -77,6 +85,7 @@ impl Entry {
     fn byte_len(&self) -> usize {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => bytes.len(),
+            Entry::Indexed(mesh) => indexed_byte_len(mesh),
             Entry::Session(Session::Hollow(source)) => source.byte_len(),
             Entry::Session(Session::OrganicCut(source)) => source.byte_len(),
         }
@@ -94,16 +103,21 @@ impl Entry {
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
-            Entry::Session(_) => None,
+            Entry::Indexed(_) | Entry::Session(_) => None,
         }
     }
 
     fn into_bytes(self) -> Option<Vec<u8>> {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
-            Entry::Session(_) => None,
+            Entry::Indexed(_) | Entry::Session(_) => None,
         }
     }
+}
+
+/// What an indexed mesh costs the budget: its positions and its triangles.
+fn indexed_byte_len(mesh: &IndexedMesh) -> usize {
+    mesh.positions.len() * 12 + mesh.triangles.len() * 12
 }
 
 /// Who an entry belongs to. Dropping an owner drops its entries.
@@ -358,6 +372,25 @@ impl MeshStore {
             .ok_or_else(|| wrong_kind(id, BYTES_KINDS, kind))
     }
 
+    /// Removes the indexed mesh under `id` and returns it. An id of another kind fails with
+    /// `wrong_kind` and is left where it is.
+    pub fn take_indexed(&self, id: &str) -> Result<Arc<IndexedMesh>, StoreError> {
+        let mut inner = self.lock();
+        match inner.slots.get(id) {
+            Some(slot) => match &*slot.entry {
+                Entry::Indexed(mesh) => {
+                    let mesh = mesh.clone();
+                    if let Some(slot) = inner.slots.remove(id) {
+                        inner.bytes -= slot.bytes;
+                    }
+                    Ok(mesh)
+                }
+                other => Err(wrong_kind(id, EntryKind::Indexed.as_str(), other.kind())),
+            },
+            None => Err(inner.miss(id)),
+        }
+    }
+
     /// The hollowing session under `id`.
     pub fn hollow_source(&self, id: &str) -> Result<Arc<HollowSource>, StoreError> {
         let entry = self.get(id)?;
@@ -595,17 +628,20 @@ mod tests {
         assert!(store.get(&current).is_ok());
         assert_eq!(store.owner_of(&current).unwrap(), client("now"));
     }
-    fn hollow_session() -> Entry {
-        use dragonfruit_mesh_repair::{IndexedMesh, Vec3};
-        let mesh = IndexedMesh {
+    fn one_triangle() -> IndexedMesh {
+        use dragonfruit_mesh_repair::Vec3;
+        IndexedMesh {
             positions: vec![
                 Vec3::new(0.0, 0.0, 0.0),
                 Vec3::new(1.0, 0.0, 0.0),
                 Vec3::new(0.0, 1.0, 0.0),
             ],
             triangles: vec![[0, 1, 2]],
-        };
-        Entry::Session(Session::Hollow(Arc::new(HollowSource::new(mesh))))
+        }
+    }
+
+    fn hollow_session() -> Entry {
+        Entry::Session(Session::Hollow(Arc::new(HollowSource::new(one_triangle()))))
     }
 
     #[test]
@@ -655,5 +691,32 @@ mod tests {
         let err = store.hollow_source(&id).unwrap_err();
         assert_eq!(err.code(), "wrong_kind");
         assert!(err.to_string().contains("not a hollow session"), "{err}");
+    }
+
+    #[test]
+    fn an_indexed_mesh_is_taken_once_and_counts_its_vertices_and_triangles() {
+        let store = MeshStore::new(1 << 20);
+        let id = store.put(client("c"), Entry::Indexed(Arc::new(one_triangle())));
+        assert_eq!(store.stats().bytes, 3 * 12 + 12);
+        assert_eq!(store.read_bytes(&id).unwrap_err().code(), "wrong_kind");
+        assert_eq!(store.take_soup(&id).unwrap_err().code(), "wrong_kind");
+
+        assert_eq!(store.take_indexed(&id).unwrap().triangles, vec![[0, 1, 2]]);
+        assert_eq!(store.take_indexed(&id).unwrap_err().code(), "unknown");
+        assert_eq!(store.stats().bytes, 0);
+    }
+
+    #[test]
+    fn a_soup_is_not_an_indexed_mesh_and_stays_where_it_is() {
+        let store = MeshStore::new(1 << 20);
+        let id = store.put(client("c"), soup(36, 1));
+        let err = store.take_indexed(&id).unwrap_err();
+        assert_eq!(err.code(), "wrong_kind");
+        let message = err.to_string();
+        assert!(
+            message.contains("holds a triangle soup") && message.contains("indexed mesh"),
+            "{message}"
+        );
+        assert_eq!(store.take_soup(&id).unwrap(), vec![1u8; 36]);
     }
 }

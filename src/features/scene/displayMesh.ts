@@ -15,7 +15,7 @@
 import * as THREE from 'three';
 import { decodeDfmx } from '@/utils/dfmx';
 import { expandGeometryToTriangleSoup, loadTauriCore } from '@/utils/tauriMeshBridge';
-import { rememberLoadedMeshMesh } from './bakedOcclusion';
+import { bakeClientForLoad, releaseKeptMesh, rememberKeptMesh } from './bakedOcclusion';
 
 /**
  * The largest mesh worth deriving a display mesh for.
@@ -82,9 +82,9 @@ export function wantsDisplayGeometry(geometry: THREE.BufferGeometry): boolean {
  * nothing to split, too large to send, no native side (the web build), or the refine
  * failed. The model mesh is never changed.
  *
- * The result carries one normal per face and its bounding box, and is registered for
- * the AO bake under the token the native side kept it by, so the bake does not send
- * the soup back.
+ * The result carries one normal per face and its bounding box. When the AO will be
+ * baked, the native side also keeps the display mesh for that bake and names it in the
+ * payload, so the bake does not send the soup back.
  */
 export async function deriveDisplayGeometry(
   geometry: THREE.BufferGeometry,
@@ -95,16 +95,22 @@ export async function deriveDisplayGeometry(
 
   try {
     const soup = expandGeometryToTriangleSoup(geometry);
+    const bakeClient = await bakeClientForLoad();
     const payload = await core.invoke<ArrayBuffer | Uint8Array>(
       'refine_mesh_soup',
       new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength),
-      { headers: { 'Content-Type': 'application/octet-stream' } },
+      {
+        headers: {
+          'Content-Type': 'application/octet-stream',
+          ...(bakeClient ? { 'x-mesh-client-id': bakeClient } : {}),
+        },
+      },
     );
     const decoded = await decodeDfmx(payload);
     const [display] = decoded.bodies;
     if (!display) return null;
     display.computeBoundingBox();
-    if (decoded.meshToken) rememberLoadedMeshMesh(display, decoded.meshToken);
+    if (decoded.keptMeshId) rememberKeptMesh(display, decoded.keptMeshId);
     return display;
   } catch (error) {
     console.warn('[displayMesh] drawing the model mesh: the refine failed', error);
@@ -195,6 +201,7 @@ export function requestDisplayGeometry(
       inFlight.delete(geometry);
       if ((editions.get(geometry) ?? 0) !== edition) {
         // Edited while it was being refined: what came back is the old shape.
+        if (display) releaseKeptMesh(display);
         display?.dispose();
         return requestDisplayGeometry(geometry);
       }

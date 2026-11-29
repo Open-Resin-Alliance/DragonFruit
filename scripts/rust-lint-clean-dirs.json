@@ -1,0 +1,12 @@
+{
+  "_comment": "Directories under rustfmt and Clippy control for scripts/check-rust-lint.mjs. Add a directory only when `npm run check:rust-lint -- <dir>` already passes; never remove one to make a build go green. An entry covers the files of the crate it belongs to, so a crate nested inside it needs its own entry.",
+  "directories": [
+    "rust/dragonfruit-ao-gpu",
+    "rust/dragonfruit-mesh-core",
+    "rust/dragonfruit-plugin-package",
+    "rust/dragonfruit-plugin-sdk",
+    "rust/dragonfruit-rtsp-relay",
+    "rust/dragonfruit-tetgen",
+    "rust/dragonfruit-voxl-thumbnail"
+  ]
+}
