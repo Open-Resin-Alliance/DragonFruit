@@ -104,18 +104,17 @@ export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): 
   });
 }
 
-/** A finished chunked upload, as `mesh_store_finish` reports it. */
+/** A finished upload, as `mesh_store_finish` reports it. */
 export interface FinishedNativeUpload {
   meshId: string;
   bytes: number;
-  /** Rust put it in a temporary file rather than memory (a soup of 2 GiB or more). */
-  inFile: boolean;
 }
 
 /**
- * A triangle soup going into the store a chunk at a time, for one too large to build in a
- * single buffer (the slice mesh). Nothing can read it before `finish`; dropping `meshId` before
- * then abandons it, its file included.
+ * A triangle soup going into the store in chunks, for one command to take straight away (the
+ * slice mesh). Its entry costs the store's budget nothing, so it never pushes kept meshes out;
+ * anything kept goes through `putNativeSoup`. Nothing can read it before `finish`; dropping
+ * `meshId` before then abandons it.
  */
 export interface NativeMeshUpload {
   readonly meshId: string;
@@ -124,10 +123,7 @@ export interface NativeMeshUpload {
   finish(): Promise<FinishedNativeUpload>;
 }
 
-/**
- * Starts a chunked upload of about `totalBytes`. Rust decides from that size whether the soup
- * lands in memory or in a temporary file.
- */
+/** Starts an upload of about `totalBytes`, which Rust reserves up front when it can. */
 export async function beginNativeUpload(
   core: TauriCoreModule,
   totalBytes: number,

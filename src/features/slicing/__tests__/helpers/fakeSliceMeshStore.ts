@@ -3,10 +3,11 @@ import assert from 'node:assert/strict';
 type InvokeOptions = { headers?: Record<string, string> };
 
 /**
- * A stand-in for the native mesh store, as the slice sees it: a mesh goes in with one
- * `mesh_store_put` or a chunked `mesh_store_begin`/`append`/`finish` upload, and the slice
- * takes it by id. `answer` handles the store's commands and returns `NOT_A_STORE_COMMAND`
- * for anything else, so a test's own `invoke` can fall through to it.
+ * A stand-in for the native mesh store, as the slice sees it: the mesh goes in as a
+ * `mesh_store_begin`/`append`/`finish` upload, and the slice takes it by id. `mesh_store_put`
+ * is here for the kept meshes other passes store (a hollowing source). `answer` handles the
+ * store's commands and returns `NOT_A_STORE_COMMAND` for anything else, so a test's own
+ * `invoke` can fall through to it. `begins` records each upload's announced `totalBytes`.
  */
 export const NOT_A_STORE_COMMAND = Symbol('not a mesh store command');
 
@@ -14,6 +15,7 @@ export function fakeSliceMeshStore() {
   const entries = new Map<string, Uint8Array>();
   const uploads = new Map<string, Uint8Array[]>();
   const calls: string[] = [];
+  const begins: number[] = [];
   let nextId = 1;
   let peakBytes = 0;
 
@@ -41,6 +43,7 @@ export function fakeSliceMeshStore() {
         calls.push(command);
         assert.equal(typeof named.clientId, 'string');
         assert.equal(typeof named.totalBytes, 'number');
+        begins.push(named.totalBytes as number);
         const id = `m${nextId++}`;
         uploads.set(id, []);
         return id;
@@ -63,7 +66,7 @@ export function fakeSliceMeshStore() {
         const bytes = new Uint8Array(Buffer.concat(chunks));
         entries.set(id, bytes);
         notePeak();
-        return { meshId: id, bytes: bytes.byteLength, inFile: false };
+        return { meshId: id, bytes: bytes.byteLength };
       }
       case 'mesh_store_drop': {
         calls.push(command);
@@ -97,5 +100,5 @@ export function fakeSliceMeshStore() {
     return { bytes, jobJson: named.jobJson as string, cancelToken: named.cancelToken as string };
   };
 
-  return { entries, uploads, calls, answer, takeSliceInput };
+  return { entries, uploads, calls, begins, answer, takeSliceInput };
 }

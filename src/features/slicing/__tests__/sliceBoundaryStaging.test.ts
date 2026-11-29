@@ -81,13 +81,15 @@ for (const transfer of ['single-shot', 'streamed'] as const) {
       assert.equal(metadata.model_triangle_count, 5 * 12);
       assert.equal(metadata.total_layers, 400, 'build height limits layers, not geometry coordinates');
       assert.ok(sliceInput);
+      assert.equal(store.begins.length, 1);
       if (transfer === 'streamed') {
-        assert.ok(store.calls.includes('mesh_store_append'), 'a large mesh is uploaded in chunks');
-        assert.ok(!store.calls.includes('mesh_store_put'));
+        // Begun before the build, so it can only announce the estimate.
+        assert.ok(store.begins[0] > 256 * 1024 * 1024, 'a large mesh is uploaded while it is built');
       } else {
-        assert.ok(store.calls.includes('mesh_store_put'), 'a small mesh goes in with one put');
-        assert.ok(!store.calls.includes('mesh_store_begin'));
+        assert.equal(store.begins[0], sliceInput.byteLength, 'a small mesh is sent whole once built');
+        assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1);
       }
+      assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
       assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
       const bytes = sliceInput;
       const vertices = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);

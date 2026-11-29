@@ -903,12 +903,9 @@ struct NativeSliceTempPathResult {
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SliceMeshInput {
-    /// The mesh came from a file upload rather than memory.
-    in_file: bool,
     bytes: u64,
     /// Taking the entry copied it, because another operation still held it.
     take_copied: bool,
-    /// Taking the entry, reading the file included.
     take_ns: u64,
 }
 
@@ -1417,16 +1414,12 @@ async fn slice_solid_native_to_temp_path(
     mesh_id: String,
     cancel_token: Option<String>,
 ) -> Result<NativeSliceTempPathResult, String> {
-    // The slice reads its mesh once, so it takes the entry: the store lets go of it (and of
-    // its file, for a file upload) whether the slice succeeds or not.
+    // The slice reads its mesh once, so it takes the entry: the store lets go of it whether
+    // the slice succeeds or not.
     let take_start = std::time::Instant::now();
-    let (taken, take_copied) = mesh_store::global().take_soup_or_file(mesh_id.trim())?;
-    let in_file = matches!(taken, mesh_store::TakenSoup::File(_));
-    let mesh_bytes = taken
-        .into_bytes()
-        .map_err(|e| format!("Failed reading the stored mesh file: {e}"))?;
+    let (mesh_bytes, take_copied) =
+        mesh_store::global().take_soup_counting_copies(mesh_id.trim())?;
     let mesh_input = SliceMeshInput {
-        in_file,
         bytes: mesh_bytes.len() as u64,
         take_copied,
         take_ns: duration_ns_u64(take_start.elapsed()),

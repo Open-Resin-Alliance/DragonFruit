@@ -107,7 +107,7 @@ test('streamed slice input excludes raw hollowing output and preserves the model
   try {
     const first = await stage(model);
 
-    assert.ok(store.calls.includes('mesh_store_append'), 'exercise the chunked upload, not a single put');
+    assert.ok(store.begins[0] > 256 * 1024 * 1024, 'exercise the upload begun before the build, not a whole send');
     assert.equal(hollowCalls, 1);
     assert.equal(first.modelCount, hollowed.length / 9);
     assert.equal(first.bytes.length / 36, (hollowed.length + support.length) / 9,
@@ -220,8 +220,8 @@ test('slice input excludes models marked outside the build volume', async () => 
     assert.equal(captured.modelCount, 1);
     assert.equal(captured.totalLayers, 20);
     assert.equal(captured.bytes.length, 36, 'only the selected model reaches the native slicer');
-    assert.ok(store.calls.includes('mesh_store_put'), 'a small mesh goes in with one put');
-    assert.ok(!store.calls.includes('mesh_store_begin'));
+    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1, 'a small mesh goes in whole');
+    assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
     assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
   } finally {
     restoreWindow();
@@ -415,7 +415,7 @@ test('a slice that fails before taking its mesh leaves nothing in the native sto
   });
   try {
     await assert.rejects(slice(model), refused);
-    assert.ok(store.calls.includes('mesh_store_put'));
+    assert.ok(store.calls.includes('mesh_store_finish'));
     assert.ok(store.calls.includes('mesh_store_drop'), 'the orchestrator dropped the mesh the slice never took');
     assert.equal(store.entries.size, 0);
   } finally {

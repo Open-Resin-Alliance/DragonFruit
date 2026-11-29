@@ -4,7 +4,7 @@
 
 use tauri::ipc::{InvokeBody, Response};
 
-use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats, FILE_UPLOAD_MIN_BYTES};
+use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats};
 
 /// The header that names the client a raw-body command stores for: `mesh_store_put`, and
 /// `refine_mesh_soup` keeping a display mesh for the bake. A raw-body command cannot take JSON
@@ -44,22 +44,16 @@ pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, 
 /// The header that names the upload a `mesh_store_append` chunk belongs to.
 const UPLOAD_ID_HEADER: &str = "x-mesh-upload-id";
 
-/// Starts a chunked upload of a triangle soup of about `total_bytes`, for a mesh too large to
-/// send in one `mesh_store_put`, and returns the id its entry will have. From
-/// `FILE_UPLOAD_MIN_BYTES` up the soup goes to a temporary file instead of memory; this is the
-/// one place that decides.
+/// Starts an upload of a triangle soup of about `total_bytes`, sent in chunks, and returns the
+/// id its entry will have. The entry is for one command to take straight away (the slice), so
+/// it costs the store's budget nothing; see `MeshStore::finish_upload`.
 #[tauri::command]
 pub async fn mesh_store_begin(client_id: String, total_bytes: usize) -> Result<String, String> {
     let client = client_id.trim();
     if client.is_empty() {
         return Err("mesh_store_begin requires a non-empty client id".into());
     }
-    let file_path = if total_bytes >= FILE_UPLOAD_MIN_BYTES {
-        Some(crate::allocate_mesh_stage_file_path()?)
-    } else {
-        None
-    };
-    mesh_store::global().begin_upload(Owner::Frontend(client.to_string()), total_bytes, file_path)
+    Ok(mesh_store::global().begin_upload(Owner::Frontend(client.to_string()), total_bytes))
 }
 
 /// Appends the raw request body to the upload named by the `x-mesh-upload-id` header, and

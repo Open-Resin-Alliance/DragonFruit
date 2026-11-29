@@ -22,17 +22,16 @@ final cleanup. New code should not read it.
 - `MeshStore` with `put`, `get`, `take`, `owner_of`, `drop_ids`, `drop_other_frontend_clients`
   and `stats`; `mesh_store::global()` is the process's store.
 - Readers that check the kind: `get_soup`, `read_bytes` and `take_bytes` (a soup or a buffer),
-  `take_soup_or_file` (a soup, or a soup in a file), `take_indexed`, `hollow_source` and
+  `take_soup` and `take_soup_counting_copies`, `take_indexed`, `hollow_source` and
   `organic_cut_source`.
-- A chunked upload: `begin_upload`, `append_upload` and `finish_upload` (see the commands
-  below). An upload in progress is not an entry: it costs the budget nothing, cannot be read,
-  and goes with its client like an entry does.
+- An upload: `begin_upload`, `append_upload` and `finish_upload` (see the commands below).
+  An upload in progress is not an entry: it cannot be read, and goes with its client like an
+  entry does. Its finished entry costs the budget nothing, and the budget never releases it:
+  an upload is for one command to take straight away (the slice), so counting it would only
+  push kept meshes out to make room for one that leaves a moment later. Anything kept goes
+  through `put`.
 - `Entry`: what an entry holds, a closed enum.
   - `Entry::Soup`: a little-endian `f32` triangle soup, nine floats per triangle.
-  - `Entry::File`: a triangle soup uploaded to a temporary file, for a mesh too large to hold
-    in memory beside everything else. The entry owns the file and deletes it when it goes.
-    It costs the budget nothing and is never evicted, since evicting it would free no
-    memory; only `take_soup_or_file` reads it.
   - `Entry::Indexed`: a welded `IndexedMesh` that a Rust command built and another Rust
     command reads, so it never crosses the IPC. About half the bytes of the same mesh as a
     soup, and its reader skips the weld. Today only the AO bake's kept meshes are stored
@@ -54,9 +53,9 @@ final cleanup. New code should not read it.
 | Command | Does |
 | --- | --- |
 | `mesh_store_put` | Stores the raw request body as a soup; the client id rides in the `x-mesh-client-id` header. Returns the id. |
-| `mesh_store_begin(clientId, totalBytes)` | Starts a chunked upload of a soup of about `totalBytes`, and returns the id its entry will have. From 2 GiB (`FILE_UPLOAD_MIN_BYTES`) the soup goes to a temporary file, as an `Entry::File`; below, to memory. Rust alone decides. |
+| `mesh_store_begin(clientId, totalBytes)` | Starts an upload of a soup of about `totalBytes`, sent in chunks, and returns the id its entry will have. Reserves `totalBytes` up front when it can. |
 | `mesh_store_append` | Appends the raw request body to the upload named in the `x-mesh-upload-id` header. Returns the bytes received. |
-| `mesh_store_finish(meshId)` | Makes the upload an entry under its id. Returns `meshId`, `bytes` and `inFile`. Refuses a byte count that is not whole triangles. |
+| `mesh_store_finish(meshId)` | Makes the upload an entry under its id. Returns `meshId` and `bytes`. Refuses a byte count that is not whole triangles. |
 | `mesh_store_read(meshId, release?)` | Returns the bytes of a soup or a buffer. With `release` the entry is dropped as it is read, without a copy when no operation holds it. A session fails with `wrong_kind` and stays. |
 | `mesh_store_drop(meshIds)` | Drops ids, returns how many were still there. A missing id is not an error. |
 | `mesh_store_open_client(clientId)` | Announces a page load's client and drops the entries of earlier ones. |
@@ -140,14 +139,16 @@ result with `takeResultPositions`.
 
 `mesh_repair_read_positions`, which read the register back after these commands, is gone.
 
-**Slicing** runs on the store only. The orchestrator puts the slice mesh with one
-`mesh_store_put` up to 256 MB, and uploads anything larger in chunks while it builds the mesh,
-so the whole soup is never held twice. The slice takes its entry, memory or file, so the id is
-spent once the command starts; an export that fails or is aborted before then drops it.
+**Slicing** runs on the store only. The slice mesh always goes in as an upload, so it never
+pushes kept meshes out of the budget: up to 256 MB it is sent whole once built, and anything
+larger in chunks while it is built, so the whole soup is never held twice. The slice takes its
+entry, so the id is spent once the command starts; an export that fails or is aborted before
+then drops it. Nothing bounds the slice mesh but the machine's memory, as it was on the
+register.
 
 | Command | Input | Result |
 | --- | --- | --- |
-| `slice_solid_native_to_temp_path(jobJson, meshId, cancelToken?)` | `meshId`, taken | the archive's temp path, with `meshInput`: `inFile`, `bytes`, `takeCopied`, `takeNs` |
+| `slice_solid_native_to_temp_path(jobJson, meshId, cancelToken?)` | `meshId`, taken | the archive's temp path, with `meshInput`: `bytes`, `takeCopied`, `takeNs` |
 | `cancel_slicing(cancelToken)` | the token of the run to stop | whether a run had it |
 
 The slice metrics modal shows the store before the upload and after the slice, the evictions
@@ -179,8 +180,8 @@ primitives:
   same for a soup; a scan that takes its input leaves it nothing to drop.
 - `takeResultPositions(core, commandResult, command)` reads a command's result and drops it.
 - `openNativeMeshClient(core)` returns this page load's client id, opening it on first use.
-- `beginNativeUpload(core, totalBytes)` starts a chunked upload and returns its `meshId` with
-  `append(chunk)` and `finish()`; the slice export uses it for large meshes.
+- `beginNativeUpload(core, totalBytes)` starts an upload and returns its `meshId` with
+  `append(chunk)` and `finish()`; the slice export sends its mesh this way.
 - `putNativeMesh`, `putNativeSoup`, `readNativeMesh`, `readNativeBuffer`, `dropNativeMeshes`,
   `nativeMeshStoreStats` for the cases the two helpers above do not cover. `putNativeSoup`
   takes a soup the caller has already changed, such as the organic cut's, scaled to printed

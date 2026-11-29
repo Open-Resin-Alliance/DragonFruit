@@ -251,8 +251,6 @@ export type SlicerProgressCallback = (done: number, total: number, phase: string
 
 /** How the slice took its mesh out of the native mesh store. */
 export type NativeSliceMeshInput = {
-  /** The mesh was uploaded to a temporary file rather than kept in memory. */
-  inFile: boolean;
   bytes: number;
   /** Another holder still shared the bytes, so the slice had to copy them. */
   takeCopied: boolean;

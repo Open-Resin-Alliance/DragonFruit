@@ -414,7 +414,6 @@ function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
         <RuntimeStat label="Peak" value={formatBytes(after?.peakBytes ?? before?.peakBytes)} />
         <RuntimeStat label="Evictions" value={formatCounterDelta(before?.evictions, after?.evictions)} />
         <RuntimeStat label="Expired reads" value={formatCounterDelta(before?.expiredReads, after?.expiredReads)} />
-        <RuntimeStat label="Slice input" value={input ? (input.inFile ? 'file' : 'memory') : '—'} />
         <RuntimeStat label="Slice input bytes" value={formatBytes(input?.bytes)} />
         <RuntimeStat label="Take copied" value={input ? (input.takeCopied ? 'yes' : 'no') : '—'} />
         <RuntimeStat label="Take" value={input ? formatMs(input.takeNs / 1_000_000, 3) : '—'} />

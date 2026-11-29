@@ -21,7 +21,6 @@ import {
     beginNativeUpload,
     dropNativeMeshes,
     nativeMeshStoreStats,
-    putNativeSoup,
     type NativeMeshStoreStats,
     type NativeMeshUpload,
 } from '@/utils/nativeMeshStore';
@@ -31,7 +30,6 @@ import { resolveSliceJobAntiAliasing, type SliceJobAntiAliasingRequest } from '.
 const DEBUG_PREFIX = '[SlicingDebug]';
 const BYTES_PER_TRIANGLE_XYZ = Float32Array.BYTES_PER_ELEMENT * 9;
 const STAGING_PREALLOC_MIN_BYTES = 16 * 1024 * 1024;
-const STAGING_PREALLOC_MAX_BYTES = 1024 * 1024 * 1024;
 const STAGING_PREALLOC_HEADROOM = 1.35;
 const STAGING_CHUNK_TARGET_MIN_BYTES = 16 * 1024 * 1024;
 const STAGING_CHUNK_TARGET_MAX_BYTES = 128 * 1024 * 1024;
@@ -63,10 +61,7 @@ function estimateInitialMeshStagingBytes(models: LoadedModel[]): number {
         visibleModelTriangles * BYTES_PER_TRIANGLE_XYZ * STAGING_PREALLOC_HEADROOM,
     );
 
-    return Math.max(
-        STAGING_PREALLOC_MIN_BYTES,
-        Math.min(STAGING_PREALLOC_MAX_BYTES, estimatedBytes),
-    );
+    return Math.max(STAGING_PREALLOC_MIN_BYTES, estimatedBytes);
 }
 
 function resolveMeshChunkTargetBytes(initialMeshStagingBytes: number): number {
@@ -198,7 +193,7 @@ export type SliceExportResult = {
                 maxY: number;
                 maxZ: number;
             } | null;
-            meshTransferMode: 'single-shot' | 'streamed' | 'file-backed';
+            meshTransferMode: 'single-shot' | 'streamed';
         };
         nativePerf: {
             perf: NativeSlicerPerfMetrics | null;
@@ -346,10 +341,11 @@ async function sliceAndExport(
     const meshTransportEncoding = MESH_TRANSPORT_ENCODING;
     const meshTransportQuantization = null;
     const meshChunkTargetBytes = resolveMeshChunkTargetBytes(meshTransportBytesEstimate);
-    // Small meshes go in one put. Larger ones are uploaded while they are built, so the
-    // whole soup is never held twice; Rust puts one of 2 GiB or more in a file.
+    // The slice mesh always goes in as an upload, so it never pushes kept meshes out of the
+    // store's budget. A small one is sent whole once built; a larger one in chunks while it is
+    // built, so the whole soup is never held twice.
     const meshTransferChunked = meshTransportBytesEstimate > STAGE_MESH_SINGLE_SHOT_MAX_BYTES;
-    let meshTransferMode: 'single-shot' | 'streamed' | 'file-backed' = meshTransferChunked
+    const meshTransferMode: 'single-shot' | 'streamed' = meshTransferChunked
         ? 'streamed'
         : 'single-shot';
     let meshUpload: NativeMeshUpload | null = null;
@@ -467,23 +463,21 @@ async function sliceAndExport(
     const meshPrepMs = performance.now() - meshPrepStartMs;
 
     if (!meshUpload) {
-        const mb = Math.round(solidMesh.trianglesXYZ.byteLength / (1024 * 1024));
+        const soup = solidMesh.trianglesXYZ;
+        const mb = Math.round(soup.byteLength / (1024 * 1024));
         options.onProgress?.(0, 1, `Transferring Mesh (${mb} MB)`);
 
-        const putStart = performance.now();
-        sliceMesh.meshId = await putNativeSoup(core, solidMesh.trianglesXYZ);
-        stageMeshIpcMs += performance.now() - putStart;
-        cumulativeBytesStage = solidMesh.trianglesXYZ.byteLength;
+        const sendStart = performance.now();
+        meshUpload = await beginNativeUpload(core, soup.byteLength);
+        sliceMesh.meshId = meshUpload.meshId;
+        await meshUpload.append(new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength));
+        stageMeshIpcMs += performance.now() - sendStart;
         stageMeshChunkCount = 1;
-    } else {
-        const finishStart = performance.now();
-        const finished = await meshUpload.finish();
-        stageMeshIpcMs += performance.now() - finishStart;
-        cumulativeBytesStage = finished.bytes;
-        if (finished.inFile) {
-            meshTransferMode = 'file-backed';
-        }
     }
+    const finishStart = performance.now();
+    const finished = await meshUpload.finish();
+    stageMeshIpcMs += performance.now() - finishStart;
+    cumulativeBytesStage = finished.bytes;
 
     logDebug('Solid mesh prepared for native backend', {
         source: `${solidMesh.sourceWidthPx}x${solidMesh.sourceHeightPx}`,
