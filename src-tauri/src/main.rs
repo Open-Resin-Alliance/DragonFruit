@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod cancel_tokens;
+mod file_writer;
+mod file_writer_ipc;
 mod mesh_minima;
 mod mesh_repair;
 mod hollow_source;
@@ -84,7 +86,7 @@ use serde::Deserialize;
 use serde::Serialize;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
-use tauri::ipc::{InvokeBody, Response};
+use tauri::ipc::Response;
 use tauri::Emitter;
 use tauri::Manager;
 use base64::Engine as _;
@@ -128,12 +130,12 @@ const SCENE_COMMIT_TEMP_MARKER: &str = ".tmp-";
 /// easily be on a different one (a project on D:, `%TEMP%` on C:).
 ///
 /// pid + a process-wide counter, the same idiom as
-/// `allocate_mesh_stage_file_path` / `temp_artifact_path` above: nanos alone are
+/// `temp_artifact_path` above: nanos alone are
 /// NOT unique because Windows `SystemTime` granularity lets two concurrent
 /// allocations land in the same tick, and the consumer opens with
 /// `truncate(true)` — two in-flight saves sharing a name would let one overwrite
 /// the other's staging bytes and then rename the wrong content over the user's
-/// project. Unlike those two helpers the nanos stamp is deliberately **omitted**
+/// project. Unlike that helper the nanos stamp is deliberately **omitted**
 /// here: these temps live next to the user's project rather than in `%TEMP%`,
 /// and a bounded per-process name space means a hard crash leaves at most one
 /// residue file per concurrent write (reused and truncated by a later run)
@@ -478,14 +480,6 @@ static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
 static STAGED_MESH: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
 static STAGED_MESH_STATS: OnceLock<Mutex<StageMeshStats>> = OnceLock::new();
 static STAGED_MESH_FILE_PATH: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static STAGED_MESH_FILE_APPENDER: OnceLock<Mutex<Option<StageFileAppender>>> = OnceLock::new();
-
-pub(crate) struct StageFileAppender {
-    pub path: String,
-    pub writer: std::io::BufWriter<std::fs::File>,
-    #[allow(dead_code)]
-    pub len: u64,
-}
 
 #[derive(Default, Clone, PartialEq)]
 pub(crate) struct StageMeshStats {
@@ -503,37 +497,6 @@ pub(crate) fn staged_mesh_stats() -> &'static Mutex<StageMeshStats> {
 
 pub(crate) fn staged_mesh_file_path() -> &'static Mutex<Option<String>> {
     STAGED_MESH_FILE_PATH.get_or_init(|| Mutex::new(None))
-}
-
-pub(crate) fn staged_mesh_file_appender() -> &'static Mutex<Option<StageFileAppender>> {
-    STAGED_MESH_FILE_APPENDER.get_or_init(|| Mutex::new(None))
-}
-
-fn resolve_mesh_stage_directory() -> std::path::PathBuf {
-    let configured = std::env::var("DF_MESH_STAGE_DIR")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .map(std::path::PathBuf::from);
-
-    configured.unwrap_or_else(std::env::temp_dir)
-}
-
-fn allocate_mesh_stage_file_path() -> Result<std::path::PathBuf, String> {
-    let mut dir = resolve_mesh_stage_directory();
-    std::fs::create_dir_all(&dir).map_err(|e| {
-        format!(
-            "Failed creating mesh stage directory '{}': {e}",
-            dir.display()
-        )
-    })?;
-
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    dir.push(format!("dragonfruit-mesh-stage-{stamp}.bin"));
-    Ok(dir)
 }
 
 /// Takes the triangle soup a scan was handed by id out of the native mesh store, as `f32`s.
@@ -744,7 +707,6 @@ struct NativeSlicerRuntimeMetrics {
     daa_post_buffer_depth: u32,
     build_profile: String,
     artifact_dir: String,
-    mesh_stage_dir: String,
     metadata_parse_ns: u64,
     mesh_decode_ns: u64,
     artifact_metadata_ns: u64,
@@ -935,8 +897,6 @@ fn v3_runtime_metrics(
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| std::env::temp_dir().to_string_lossy().to_string());
 
-    let mesh_stage_dir = resolve_mesh_stage_directory().to_string_lossy().to_string();
-
     let build_profile = if cfg!(debug_assertions) {
         "debug".to_string()
     } else {
@@ -951,7 +911,6 @@ fn v3_runtime_metrics(
         daa_post_buffer_depth,
         build_profile,
         artifact_dir,
-        mesh_stage_dir,
         metadata_parse_ns,
         mesh_decode_ns,
         artifact_metadata_ns,
@@ -1147,48 +1106,27 @@ fn write_3mf(raw: &[u8], tri_count: usize, dest_path: &str) -> Result<(), String
     Ok(())
 }
 
-/// Exports raw staged geometry to a properly formatted mesh file.
+/// Writes a stored triangle soup to a mesh file (binary STL or compressed 3MF).
 ///
-/// JS sends raw triangle vertex data (9 × f32 LE per triangle) to a staging
-/// file via `append_mesh_stage_chunk`, then calls this command to convert
-/// the staging file into a valid STL or 3MF at the user-chosen destination.
+/// The frontend uploads the soup to the native mesh store (`mesh_store_begin`/`append`/
+/// `finish`, see `docs/dev/native-mesh-store.md`) and names it here. The export takes the
+/// entry, so the store lets go of it whether the write succeeds or not.
 #[tauri::command]
 async fn export_mesh_file(
-    staging_path: String,
+    mesh_id: String,
     dest_path: String,
     format: String,
 ) -> Result<String, String> {
-    // Flush and release the staged file appender if it was writing to our staging file,
-    // so all buffered bytes are written before we read.
-    {
-        let mut lock = staged_mesh_file_appender()
-            .lock()
-            .map_err(|e| format!("Appender lock poisoned: {e}"))?;
-        let matches = lock.as_ref().map_or(false, |a| a.path == staging_path);
-        if matches {
-            if let Some(appender) = lock.as_mut() {
-                use std::io::Write;
-                appender
-                    .writer
-                    .flush()
-                    .map_err(|e| format!("Failed flushing staging appender: {e}"))?;
-            }
-            *lock = None; // release file handle
-        }
-    }
-
-    let raw = std::fs::read(&staging_path)
-        .map_err(|e| format!("Failed reading staging file '{}': {e}", staging_path))?;
-
+    let raw = mesh_store::global().take_soup(&mesh_id)?;
     if raw.len() % 36 != 0 {
         return Err(format!(
-            "Invalid staging data: {} bytes is not a multiple of 36 (9 × f32 per triangle)",
+            "Invalid soup: {} bytes is not a multiple of 36 (9 × f32 per triangle)",
             raw.len()
         ));
     }
     let tri_count = raw.len() / 36;
     if tri_count == 0 {
-        return Err("Cannot export: no triangles in staged geometry.".into());
+        return Err("Cannot export: the mesh has no triangles.".into());
     }
 
     log::info!(
@@ -1204,207 +1142,7 @@ async fn export_mesh_file(
         _ => return Err(format!("Unsupported export format: {format}")),
     }
 
-    // Clean up staging file
-    let _ = std::fs::remove_file(&staging_path);
-
     Ok(dest_path)
-}
-
-#[tauri::command]
-async fn allocate_mesh_stage_path() -> Result<String, String> {
-    let path = allocate_mesh_stage_file_path()?;
-    Ok(path.to_string_lossy().to_string())
-}
-
-/// Decodes the percent-encoded `x-mesh-stage-path` header back into a path.
-///
-/// The path cannot ride in the header verbatim: HTTP header values are
-/// visible-ASCII only, so `HeaderValue::to_str` rejects every byte outside
-/// 0x20-0x7E and a destination like `C:\Users\...\Tatsaechliche Dokumente\x.voxl`
-/// (any accent, umlaut or CJK character) failed on its very first chunk. Saving
-/// a project into such a folder was impossible, and the frontend's fallback
-/// chain turned the failure into a browser download rather than an error.
-///
-/// The sender is `encodeStagePathHeader` in `nativeSlicerBridge.ts`; every
-/// caller of this command goes through it, so the value here is always
-/// percent-encoded ASCII. An unencoded ASCII path decodes to itself, but a
-/// literal `%` would not survive the round trip - encode on the way in.
-fn decode_stage_path_header(raw: &[u8]) -> Result<String, String> {
-    let encoded = std::str::from_utf8(raw)
-        .map_err(|err| format!("Invalid x-mesh-stage-path header value: {err}"))?;
-
-    percent_encoding::percent_decode_str(encoded)
-        .decode_utf8()
-        .map(|decoded| decoded.into_owned())
-        .map_err(|err| format!("Invalid x-mesh-stage-path header encoding: {err}"))
-}
-
-#[tauri::command]
-async fn append_mesh_stage_chunk(request: tauri::ipc::Request<'_>) -> Result<u64, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => {
-            return Err("append_mesh_stage_chunk expects raw binary body, got JSON".into())
-        }
-    };
-
-    let path_header = request
-        .headers()
-        .get("x-mesh-stage-path")
-        .ok_or("append_mesh_stage_chunk missing x-mesh-stage-path header")?;
-
-    let decoded_path = decode_stage_path_header(path_header.as_bytes())?;
-    let path_text = decoded_path.trim();
-
-    if path_text.is_empty() {
-        return Err("append_mesh_stage_chunk received empty x-mesh-stage-path header".into());
-    }
-
-    let path = std::path::PathBuf::from(path_text);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("Failed creating mesh stage directory: {err}"))?;
-    }
-
-    let offset_header = request.headers().get("x-mesh-stage-offset");
-    let is_first_chunk = match offset_header {
-        Some(value) => {
-            let raw = value
-                .to_str()
-                .map_err(|e| format!("Invalid x-mesh-stage-offset header value: {e}"))?
-                .trim();
-            if raw.is_empty() {
-                false
-            } else {
-                raw.parse::<u64>()
-                    .map_err(|e| format!("Invalid x-mesh-stage-offset header value: {e}"))?
-                    == 0
-            }
-        }
-        None => false,
-    };
-
-    stage_append_chunk(path_text, bytes, is_first_chunk)
-}
-
-/// Body of `append_mesh_stage_chunk`, extracted from the `#[tauri::command]`
-/// wrapper so the writer's crash-safety and contention contracts can be driven
-/// directly from unit tests (a `tauri::ipc::Request` cannot be constructed in
-/// one). Behaviour is byte-for-byte the pre-extraction behaviour apart from the
-/// explicitly-documented contention backstop below.
-pub(crate) fn stage_append_chunk(
-    path_text: &str,
-    bytes: &[u8],
-    is_first_chunk: bool,
-) -> Result<u64, String> {
-    let path = std::path::PathBuf::from(path_text);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|err| format!("Failed creating mesh stage directory: {err}"))?;
-    }
-
-    let mut appender_lock = staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-
-    // Contention backstop (Ph0.1 A / finding N2). There is exactly ONE
-    // process-global appender. A mid-sequence chunk (offset != 0) that arrives
-    // while a *different* path owns the appender means two chunked writes are
-    // interleaving: the previous code silently evicted the other writer and
-    // re-opened with truncate(true), so this chunk landed at offset 0 and the
-    // other writer's bytes were destroyed — both files corrupt, no error.
-    // The frontend single-flight queue (`runExclusiveNativeWrite` in
-    // nativeSlicerBridge.ts) makes this unreachable for callers that go through
-    // it. The slice mesh used to stream here directly; it now goes to the native
-    // mesh store (`mesh_store_begin`), so the backstop only covers a caller that
-    // skips the queue. A loud error beats two silently corrupt files.
-    //
-    // Not extended to the `None` case: a write's first chunk may arrive with no
-    // appender open, and the `None` branch is what opens its file.
-    if let Some(existing) = appender_lock.as_ref() {
-        if !is_first_chunk && existing.path != path_text {
-            return Err(format!(
-                "concurrent mesh-stage write detected: '{}' is mid-write while a chunk arrived for '{}'",
-                existing.path, path_text
-            ));
-        }
-    }
-
-    let needs_new_appender = match appender_lock.as_ref() {
-        Some(existing) => is_first_chunk || existing.path != path_text,
-        None => true,
-    };
-
-    if needs_new_appender {
-        if let Some(existing) = appender_lock.as_mut() {
-            use std::io::Write;
-            let _ = existing.writer.flush();
-        }
-
-        let file = std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&path)
-            .map_err(|err| format!("Failed opening mesh stage file for write: {err}"))?;
-
-        *appender_lock = Some(StageFileAppender {
-            path: path_text.to_string(),
-            writer: std::io::BufWriter::with_capacity(4 * 1024 * 1024, file),
-            len: 0,
-        });
-    }
-
-    let appender = appender_lock
-        .as_mut()
-        .ok_or("Failed initializing mesh stage file appender")?;
-
-    use std::io::Write;
-    appender
-        .writer
-        .write_all(bytes)
-        .map_err(|err| format!("Failed appending mesh stage bytes: {err}"))?;
-    appender
-        .writer
-        .flush()
-        .map_err(|err| format!("Failed flushing mesh stage bytes: {err}"))?;
-    appender.len = appender.len.saturating_add(bytes.len() as u64);
-
-    Ok(appender.len)
-}
-
-#[tauri::command]
-async fn finish_mesh_stage_write(path: String) -> Result<u64, String> {
-    finish_stage_write(&path)
-}
-
-/// Body of `finish_mesh_stage_write`, extracted for the same reason as
-/// `stage_append_chunk`.
-pub(crate) fn finish_stage_write(path: &str) -> Result<u64, String> {
-    let trimmed = path.trim();
-    if trimmed.is_empty() {
-        return Err("finish_mesh_stage_write requires a non-empty path".into());
-    }
-
-    let mut appender_lock = staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-
-    if let Some(appender) = appender_lock.as_mut() {
-        if appender.path == trimmed {
-            use std::io::Write;
-            appender
-                .writer
-                .flush()
-                .map_err(|e| format!("Failed flushing mesh stage file writer: {e}"))?;
-            let len = appender.len;
-            *appender_lock = None; // release OS file handle immediately
-            return Ok(len);
-        }
-    }
-
-    // No open appender for this path (already closed or never opened).
-    Ok(0)
 }
 
 #[tauri::command]
@@ -4467,9 +4205,9 @@ fn main() {
             undo_spill::undo_spill_read,
             undo_spill::undo_spill_remove,
             undo_spill::undo_spill_prune,
-            allocate_mesh_stage_path,
-            append_mesh_stage_chunk,
-            finish_mesh_stage_write,
+            file_writer_ipc::file_write_open,
+            file_writer_ipc::file_write_append,
+            file_writer_ipc::file_write_close,
             scene_file_begin_atomic_write,
             scene_file_commit_atomic,
             scene_file_discard_atomic_temp,
@@ -4606,25 +4344,8 @@ mod tests {
     // Shared writer-test scaffolding (Ph0.1 sub-phase A)
     // -----------------------------------------------------------------------
 
-    /// `append_mesh_stage_chunk` owns ONE process-global appender, so every test
-    /// that drives the writer must run alone. `cargo test` runs tests on
-    /// parallel threads by default; without this they would evict each other's
-    /// appenders and go flaky for the very reason sub-phase A exists.
-    static WRITER_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-    fn lock_writer_tests() -> std::sync::MutexGuard<'static, ()> {
-        let guard = WRITER_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        // A test that simulated a crash leaves the appender open; start clean.
-        *super::staged_mesh_file_appender()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        guard
-    }
-
-    /// pid + process-wide sequence, same rationale as
-    /// `allocate_mesh_stage_file_path`: nanos alone collide on Windows.
+    /// pid + process-wide sequence, same rationale as `temp_artifact_path`: nanos alone
+    /// collide on Windows.
     fn unique_test_dir(tag: &str) -> std::path::PathBuf {
         static TEST_DIR_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = std::env::temp_dir().join(format!(
@@ -4649,18 +4370,19 @@ mod tests {
         interrupt_after_bytes: Option<usize>,
     ) -> Result<(), String> {
         let temp = super::sibling_commit_temp_path(target)?;
-        let temp_text = temp.to_string_lossy().to_string();
         let cut = interrupt_after_bytes
             .unwrap_or(bytes.len())
             .min(bytes.len());
 
-        super::stage_append_chunk(&temp_text, &bytes[..cut], true)?;
+        let writers = super::file_writer::FileWriters::new();
+        let handle = writers.open(&temp)?;
+        writers.append(&handle, &bytes[..cut])?;
         if interrupt_after_bytes.is_some() {
-            // Process dies here: no further chunks, no finish, no commit.
+            // Process dies here: no further chunks, no close, no commit.
             return Ok(());
         }
-        super::stage_append_chunk(&temp_text, &bytes[cut..], false)?;
-        super::finish_stage_write(&temp_text)?;
+        writers.append(&handle, &bytes[cut..])?;
+        writers.close(&handle)?;
         super::commit_scene_file_atomic(&temp, target)
     }
 
@@ -4671,7 +4393,6 @@ mod tests {
     /// destroyed by an autosave tick or a Ctrl+S that never finished.
     #[test]
     fn interrupted_voxl_write_preserves_previous_good_file() {
-        let _guard = lock_writer_tests();
         let dir = unique_test_dir("atomic-commit");
         let target = dir.join("MyPrint.voxl");
 
@@ -4695,17 +4416,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **The non-ASCII destination regression.** The staging path crosses the
-    /// IPC bridge in the `x-mesh-stage-path` header, and HTTP header values are
-    /// visible ASCII only. A project under `Tatsächliche Dokumente` therefore
-    /// failed on its first chunk with "failed to convert header to a str", and
-    /// the frontend's fallback chain downgraded the failure to a browser
-    /// download: the user picked a destination, got a success toast, and the
-    /// scene file was never written there. The path is percent-encoded on the
-    /// wire now, so the whole seam has to work under a non-ASCII directory.
+    /// **The non-ASCII destination regression.** The staging path used to cross the
+    /// IPC bridge in an HTTP header, which carries visible ASCII only. A project under
+    /// `Tatsächliche Dokumente` therefore failed on its first chunk, and the frontend's
+    /// fallback chain downgraded the failure to a browser download: the user picked a
+    /// destination, got a success toast, and the scene file was never written there.
+    /// The path is a JSON argument of `file_write_open` now, so the whole seam has to
+    /// work under a non-ASCII directory.
     #[test]
     fn voxl_write_seam_works_under_a_non_ascii_path() {
-        let _guard = lock_writer_tests();
         let dir = unique_test_dir("atomic-nonascii").join("Tatsächliche Dokumente");
         std::fs::create_dir_all(&dir).expect("failed creating non-ASCII test dir");
         let target = dir.join("Füße & Hände.voxl");
@@ -4721,39 +4440,10 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir.parent().unwrap());
     }
 
-    /// The header carries a percent-encoded path; decoding it is what makes the
-    /// non-ASCII destination above reach the writer at all.
-    #[test]
-    fn stage_path_header_decodes_percent_encoding() {
-        assert_eq!(
-            super::decode_stage_path_header(
-                b"C%3A%5CUsers%5CSomeone%5CTats%C3%A4chliche%20Dokumente%5CF%C3%BC%C3%9Fe.voxl"
-            )
-            .expect("decoding a percent-encoded path failed"),
-            r"C:\Users\Someone\Tatsächliche Dokumente\Füße.voxl",
-        );
-    }
-
-    /// An ASCII path with nothing to decode must survive untouched, so the
-    /// encoding change cannot alter the paths that already worked.
-    #[test]
-    fn stage_path_header_passes_plain_ascii_through() {
-        assert_eq!(
-            super::decode_stage_path_header(b"C%3A%5Cprojects%5Cscene.voxl")
-                .expect("decoding failed"),
-            r"C:\projects\scene.voxl",
-        );
-        assert_eq!(
-            super::decode_stage_path_header(b"/tmp/scene.voxl").expect("decoding failed"),
-            "/tmp/scene.voxl",
-        );
-    }
-
     /// The happy path of the commit: the target becomes the temp's bytes and no
     /// `.tmp-` residue is left beside the user's project.
     #[test]
     fn commit_atomic_replaces_target_and_removes_temp() {
-        let _guard = lock_writer_tests();
         let dir = unique_test_dir("atomic-replace");
         let target = dir.join("MyPrint.voxl");
         std::fs::write(&target, b"old contents").expect("seed write failed");
@@ -4780,7 +4470,6 @@ mod tests {
     /// gets an `Err` instead of a silently destroyed file.
     #[test]
     fn commit_atomic_leaves_target_intact_when_rename_fails() {
-        let _guard = lock_writer_tests();
         let dir = unique_test_dir("atomic-fail");
         // A directory can never be replaced by a file rename on any platform.
         let target = dir.join("MyPrint.voxl");
@@ -4859,77 +4548,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// **Finding N2.** Two chunked writes to different paths used to evict each
-    /// other from the single process-global appender and re-truncate on every
-    /// switch-back — writer A's committed chunks destroyed, its next chunk
-    /// landing at offset 0, both files corrupt, and no error anywhere.
-    #[test]
-    fn concurrent_stage_writes_error_instead_of_truncating() {
-        let _guard = lock_writer_tests();
-        let dir = unique_test_dir("stage-contention");
-        let path_a = dir.join("a.bin").to_string_lossy().to_string();
-        let path_b = dir.join("b.bin").to_string_lossy().to_string();
-
-        // Writer A opens and writes its first chunk.
-        super::stage_append_chunk(&path_a, &[0xAA; 512], true).expect("writer A chunk 0 failed");
-        // Writer B interleaves with its own first chunk (evicts A's appender).
-        super::stage_append_chunk(&path_b, &[0xBB; 512], true).expect("writer B chunk 0 failed");
-        // A resumes mid-sequence. This is the corruption point.
-        let resumed = super::stage_append_chunk(&path_a, &[0xAA; 512], false);
-
-        assert!(
-            resumed.is_err(),
-            "an interleaved mid-sequence chunk was accepted — it silently re-truncated '{path_a}'"
-        );
-        let message = resumed.unwrap_err();
-        assert!(
-            message.contains("concurrent mesh-stage write detected"),
-            "contention error lost its identity: {message}"
-        );
-
-        *super::staged_mesh_file_appender()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// Guard on the contention backstop itself: it must not fire on the ordinary
-    /// sequence of a *second* stage write.
-    ///
-    /// A write abandoned before `finish_mesh_stage_write` (an aborted export)
-    /// leaves its appender open, so the next write's first chunk arrives while
-    /// it still is. That chunk must truncate its own new file, not be rejected
-    /// as an interleave, or every write after an abort would fail.
-    ///
-    /// This is what the `x-mesh-stage-offset` header buys: chunk 0 is
-    /// identifiable.
-    #[test]
-    fn sequential_stage_writes_after_an_abandoned_one_still_succeed() {
-        let _guard = lock_writer_tests();
-        let dir = unique_test_dir("stage-sequential");
-        let first = dir.join("stage-1.bin").to_string_lossy().to_string();
-        let second = dir.join("stage-2.bin").to_string_lossy().to_string();
-
-        // Slice 1 streams and is abandoned (aborted) — appender left open.
-        super::stage_append_chunk(&first, &[0x11; 256], true).expect("stage 1 chunk 0 failed");
-        super::stage_append_chunk(&first, &[0x11; 256], false).expect("stage 1 chunk 1 failed");
-
-        // Slice 2 starts a brand-new stage file while that appender is open.
-        super::stage_append_chunk(&second, &[0x22; 256], true).expect(
-            "a new stage write was rejected as an interleave — the backstop is too aggressive",
-        );
-        super::stage_append_chunk(&second, &[0x22; 256], false).expect("stage 2 chunk 1 failed");
-        super::finish_stage_write(&second).expect("stage 2 finish failed");
-
-        assert_eq!(
-            std::fs::read(&second).unwrap().len(),
-            512,
-            "chunk 0 of a new stage file must truncate, not append to stale bytes"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
     /// **User invariant: autosave ALWAYS writes `.voxl`.** `is_scene_file_path`
     /// also accepts the plugin scene extensions, so a project saved in a plugin
     /// format used to be handed back verbatim as the autosave target — VOXL
@@ -4961,48 +4579,6 @@ mod tests {
         assert!(!super::is_voxl_autosave_target(std::path::Path::new(
             "C:/projects/MyPrint"
         )));
-    }
-
-    /// **RED — NOT OWNED BY Ph0.1. DO NOT "FIX" BY LOOSENING TRUNCATE.**
-    ///
-    /// Corollary of finding N2. `writeChunkedToNativePath`'s `finally` always
-    /// calls `finish_mesh_stage_write` (nativeSlicerBridge.ts:597-607), which
-    /// drops the appender, and every call restarts at offset 0 — so *every*
-    /// call re-opens with `truncate(true)`. `streamZipToNativePath`
-    /// (ExportManager.ts:655-706) makes three sequential calls to the same path
-    /// and its docstring (:642-654) asserts append-on-subsequent. That
-    /// assertion is false: native 3MF export emits only its postamble.
-    ///
-    /// This test reproduces that call shape exactly and asserts the docstring's
-    /// contract, so it fails. It is `#[ignore]`d rather than deleted so the
-    /// suite stays green while the defect stays on the record.
-    ///
-    /// Owner: the 3MF export team — fix in `streamZipToNativePath` (e.g. a
-    /// single write sequence, or an explicit append mode), NOT by weakening
-    /// `append_mesh_stage_chunk`'s truncate-on-fresh-appender semantics, which
-    /// mesh staging and Ph0.1's atomic commit both depend on.
-    #[test]
-    #[ignore = "RED: pins the known native-3MF truncation defect (N2 corollary); owned by the 3MF export team, not Ph0.1"]
-    fn native_3mf_sequential_writes_append_instead_of_truncating() {
-        let _guard = lock_writer_tests();
-        let dir = unique_test_dir("3mf-corollary");
-        let path = dir.join("model.3mf").to_string_lossy().to_string();
-
-        // Exactly what streamZipToNativePath does: three separate
-        // writeChunkedToNativePath calls to one path, each starting at offset 0
-        // and each closing the appender in its `finally`.
-        for payload in [b"PREAMBLE".as_slice(), b"XMLXMLXML", b"POSTAMBLE"] {
-            super::stage_append_chunk(&path, payload, true).expect("3mf chunk write failed");
-            super::finish_stage_write(&path).expect("3mf finish failed");
-        }
-
-        let written = std::fs::read(&path).expect("3mf output unreadable");
-        assert_eq!(
-            written, b"PREAMBLEXMLXMLXMLPOSTAMBLE",
-            "native 3MF export is emitting only its last write — the ZIP has no local headers and no model data"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // -----------------------------------------------------------------------

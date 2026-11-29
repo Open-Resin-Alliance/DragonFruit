@@ -154,6 +154,15 @@ register.
 The slice metrics modal shows the store before the upload and after the slice, the evictions
 and expired reads in between, and `meshInput`.
 
+**Mesh export** (STL and 3MF from the desktop app) sends the scene's soup the same way, as an
+upload, and the export takes it. The output file is written in Rust; it never went through the
+register, but the staging file it used to read shared the writer's single appender, which is
+gone too (`file_writer.rs`, see `dev/tauri-ipc-bridge.md`).
+
+| Command | Input | Result |
+| --- | --- | --- |
+| `export_mesh_file(meshId, destPath, format)` | `meshId`, taken | `destPath` |
+
 **The AO bake's kept meshes** replace the bake registry (eight meshes by `u32` token, shared by
 the whole process). A loader that has a model's welded mesh in hand keeps it as an `Indexed`
 entry when the caller says a bake will follow, and writes its id into the `DFMX` payload
@@ -181,7 +190,8 @@ primitives:
 - `takeResultPositions(core, commandResult, command)` reads a command's result and drops it.
 - `openNativeMeshClient(core)` returns this page load's client id, opening it on first use.
 - `beginNativeUpload(core, totalBytes)` starts an upload and returns its `meshId` with
-  `append(chunk)` and `finish()`; the slice export sends its mesh this way.
+  `append(chunk)` and `finish()`; the slice and the mesh export (`exportSoupToMeshFile`) send
+  their mesh this way.
 - `putNativeMesh`, `putNativeSoup`, `readNativeMesh`, `readNativeBuffer`, `dropNativeMeshes`,
   `nativeMeshStoreStats` for the cases the two helpers above do not cover. `putNativeSoup`
   takes a soup the caller has already changed, such as the organic cut's, scaled to printed

@@ -40,10 +40,7 @@ use tauri::Emitter;
 use crate::hollow_source::HollowSource;
 use crate::mesh_store;
 use crate::organic_cut_source::OrganicCutSource;
-use crate::{
-    staged_mesh, staged_mesh_file_appender, staged_mesh_file_path, staged_mesh_stats,
-    StageMeshStats,
-};
+use crate::{staged_mesh, staged_mesh_file_path, staged_mesh_stats, StageMeshStats};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -2113,19 +2110,7 @@ fn read_staging_bytes() -> Result<Vec<u8>, String> {
         return Ok(bytes);
     }
 
-    // Otherwise, flush any outstanding appender and read the on-disk path.
-    {
-        let mut appender_lock = staged_mesh_file_appender()
-            .lock()
-            .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-        if let Some(appender) = appender_lock.as_mut() {
-            use std::io::Write;
-            appender
-                .writer
-                .flush()
-                .map_err(|e| format!("flush staged mesh appender: {e}"))?;
-        }
-    }
+    // Otherwise read the on-disk path.
     let path = staged_mesh_file_path()
         .lock()
         .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))?
@@ -2226,9 +2211,6 @@ fn replace_staging_with_mesh(mesh: &IndexedMesh) -> Result<(), String> {
 
     // Clear any file-based staging; we put everything in-memory for the
     // repaired mesh since it's already fully materialised.
-    *staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))? = None;
     *staged_mesh_file_path()
         .lock()
         .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))? = None;
