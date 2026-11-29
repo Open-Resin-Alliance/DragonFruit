@@ -58,8 +58,7 @@
       "ExportPanelStack"
     ],
     "src/components/picking/PickingProvider.tsx": [
-      "PickingProvider",
-      "PointerTracker"
+      "PickingProvider"
     ],
     "src/components/picking/hooks/usePickableModel.ts": [
       "usePickableModel"
@@ -76,9 +75,6 @@
     "src/components/scene/IslandInstancesOverlay.tsx": [
       "IslandInstancesOverlay"
     ],
-    "src/components/scene/IslandOverlay.tsx": [
-      "IslandOverlay"
-    ],
     "src/components/scene/SceneCanvas/PlateNameLabel.tsx": [
       "PlateNameLabel"
     ],
@@ -86,30 +82,13 @@
       "SceneCanvas"
     ],
     "src/components/scene/SceneCanvas/SceneCanvasCameraControllers.tsx": [
-      "CameraModeEntryFramingController",
-      "CameraProjectionController",
-      "HorizonLock",
-      "OrthoPickRayAlignment"
+      "HorizonLock"
     ],
     "src/components/scene/SceneCanvas/SceneEnvironment.tsx": [
-      "CameraClipPlaneStabilizer",
-      "EnableLocalClipping",
       "ViewHeadlight"
     ],
     "src/components/scene/SceneCanvas/StlMesh.tsx": [
       "StlMeshComponent"
-    ],
-    "src/components/scene/camera/CameraControlsRecovery.tsx": [
-      "CameraControlsRecovery"
-    ],
-    "src/components/scene/camera/CameraHomeResetController.tsx": [
-      "CameraHomeResetController"
-    ],
-    "src/components/scene/camera/NativeSpaceMouseController.tsx": [
-      "NativeSpaceMouseController"
-    ],
-    "src/components/scene/camera/SpaceMouseController.tsx": [
-      "SpaceMouseController"
     ],
     "src/components/selection/SelectionSpotlight.tsx": [
       "SelectionSpotlight"
@@ -119,10 +98,6 @@
     ],
     "src/components/settings/ProfileSettingsModal.tsx": [
       "ProfileSettingsModal"
-    ],
-    "src/components/settings/meshSettings/MeshShaderPreviewCanvas.tsx": [
-      "BuiltinPreviewMesh",
-      "StlPreviewMesh"
     ],
     "src/features/organicCut/OrganicCutTenonGizmo.tsx": [
       "OrganicCutTenonGizmo"
@@ -139,20 +114,11 @@
     "src/features/support-blockers/SupportBlockerOverlay.tsx": [
       "SupportBlockerOverlay"
     ],
-    "src/supports/Curves/BezierGizmo/BezierGizmoManager.tsx": [
-      "BezierGizmoManager"
-    ],
     "src/supports/RaftProxyMeshLayer.tsx": [
       "RaftProxyMeshLayer"
     ],
     "src/supports/Rafts/Crenelated/rendering/FootprintBorderRenderer.tsx": [
       "FootprintBorderRenderer"
-    ],
-    "src/supports/Rafts/Crenelated/rendering/LineRaftRenderer.tsx": [
-      "LineRaftRenderer"
-    ],
-    "src/supports/Rafts/Crenelated/rendering/RaftRenderer.tsx": [
-      "RaftRenderer"
     ],
     "src/supports/Rafts/Crenelated/rendering/SliceSatBoundingMeshRenderer.tsx": [
       "SliceSatBoundingMeshRenderer"
@@ -166,9 +132,6 @@
     "src/supports/Settings/AnatomyPreview/PreviewTypes/Raft/RaftPreview.tsx": [
       "RaftPreview"
     ],
-    "src/supports/Settings/AnatomyPreview/SupportAnatomyPreviewCanvas.tsx": [
-      "PreviewContent"
-    ],
     "src/supports/Settings/SupportSidebar.tsx": [
       "SupportSidebar"
     ],
@@ -177,9 +140,6 @@
     ],
     "src/supports/SupportPrimitives/Joint/JointGizmo.tsx": [
       "JointGizmo"
-    ],
-    "src/supports/SupportPrimitives/Joint/useJointInteraction.ts": [
-      "useJointInteraction"
     ],
     "src/supports/SupportProxyMeshLayer.tsx": [
       "SupportProxyMeshLayer"

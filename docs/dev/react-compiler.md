@@ -91,24 +91,28 @@ as ref access rather than as mutation of a frozen value.
 
 Reason: *This value cannot be modified*.
 
-The compiler freezes everything a hook returns, including the camera, renderer
-and scene from `useThree`. Mutate them through a module-level function, or read
-them fresh from `get()` inside the effect:
+The compiler freezes everything a hook returns: the camera, renderer, controls
+and raycaster from `useThree`, and whatever a `useMemo` built. Their fields are
+the three.js API, so assign through `assignFields` from
+`src/utils/compilerControlFlow.ts`, which is `Object.assign` as a call and so
+still runs setters such as `needsUpdate`:
 
 ```ts
-function enableLocalClipping(gl: WebGLRenderer): void {
-  gl.localClippingEnabled = true;
-}
-
-const { gl } = useThree();
-React.useEffect(() => enableLocalClipping(gl), [gl]);
-
-// Or, for a value read inside an effect or a frame callback:
-const get = useThree((state) => state.get);
+const { gl, camera } = useThree();
 React.useEffect(() => {
-  get().camera.zoom = zoom;
-}, [get, zoom]);
+  assignFields(gl, { localClippingEnabled: enabled });
+}, [gl, enabled]);
+
+useFrame(() => {
+  assignFields(camera, { zoom: next });
+  camera.updateProjectionMatrix();
+});
 ```
+
+The compiler only objects to the assignment itself: method calls such as
+`camera.position.set(...)` compile as they are. An object created inside the
+effect is not frozen either, so assign to it directly. Reading the store fresh
+from `get()` inside the effect also compiles.
 
 ### Disabled lint rules and `'use no memo'`
 

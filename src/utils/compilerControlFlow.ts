@@ -58,3 +58,13 @@ export async function withCleanupAsync<T>(
     await cleanup();
   }
 }
+
+/**
+ * `Object.assign(target, fields)`, as a call. The compiler treats what a hook
+ * returns as frozen and skips a function that assigns to it, but the camera,
+ * renderer, controls and materials that R3F hands out are mutated by design:
+ * their fields are the API. Assigning through this call compiles.
+ */
+export function assignFields<T extends object>(target: T, fields: Partial<T>): T {
+  return Object.assign(target, fields);
+}

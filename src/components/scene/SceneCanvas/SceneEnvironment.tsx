@@ -7,6 +7,7 @@ import { AxisLabels } from '@/components/scene/AxisLabels';
 import { fitFontToWidth } from '@/utils/canvasTextFit';
 import { PlateNameLabel } from './PlateNameLabel';
 import { PlateSideButtons } from './PlateSideButtons';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Front-marker texture is 256px wide. The word is fitted to 200 of those pixels, not
@@ -85,7 +86,7 @@ function FrontMarkerDecal({ marker, dimFactor }: { marker: FrontMarker; dimFacto
 export function EnableLocalClipping({ enabled = true }: { enabled?: boolean }) {
   const { gl } = useThree();
   useEffect(() => {
-    gl.localClippingEnabled = enabled;
+    assignFields(gl, { localClippingEnabled: enabled });
   }, [enabled, gl]);
   return null;
 }
@@ -119,8 +120,7 @@ export function CameraClipPlaneStabilizer() {
     const desiredFar = Math.min(5000, Math.max(200, dist * 50));
 
     if (Math.abs(perspective.near - desiredNear) > 1e-6 || Math.abs(perspective.far - desiredFar) > 1e-3) {
-      perspective.near = desiredNear;
-      perspective.far = desiredFar;
+      assignFields(perspective, { near: desiredNear, far: desiredFar });
       perspective.updateProjectionMatrix();
     }
   });

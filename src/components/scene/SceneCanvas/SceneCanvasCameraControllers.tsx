@@ -19,6 +19,7 @@ import {
   type WheelZoomPose,
 } from '@/components/scene/camera/wheelZoomPose';
 import { clearCursorPivotAnchor } from '@/components/scene/camera/orbitControlsPivot';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Teach R3F's pointer picking the orthographic depth range.
@@ -40,11 +41,13 @@ export function OrthoPickRayAlignment() {
 
   React.useEffect(() => {
     const original = raycaster.setFromCamera.bind(raycaster);
-    raycaster.setFromCamera = (coords, camera) => {
-      original(coords, camera);
-      extendPickRayToNearPlane(raycaster.ray, camera);
-      return raycaster;
-    };
+    assignFields(raycaster, {
+      setFromCamera: (coords, camera) => {
+        original(coords, camera);
+        extendPickRayToNearPlane(raycaster.ray, camera);
+        return raycaster;
+      },
+    });
     return () => {
       raycaster.setFromCamera = original;
     };
@@ -97,10 +100,7 @@ export function CameraProjectionController({
     }
 
     if (mode === 'perspective' && camera instanceof THREE.PerspectiveCamera) {
-      camera.aspect = aspect;
-      camera.near = PERSPECTIVE_NEAR;
-      camera.far = PERSPECTIVE_FAR;
-      camera.fov = perspectiveFov;
+      assignFields(camera, { aspect, near: PERSPECTIVE_NEAR, far: PERSPECTIVE_FAR, fov: perspectiveFov });
       camera.updateProjectionMatrix();
       return;
     }
@@ -144,7 +144,7 @@ export function CameraProjectionController({
       next.updateMatrixWorld();
       set({ camera: next });
       if (controls && typeof controls === 'object' && 'object' in controls) {
-        (controls as any).object = next;
+        assignFields(controls as any, { object: next });
         (controls as any).update?.();
         // Re-sync matrixWorld after OrbitControls corrects position/orientation.
         next.updateMatrixWorld();
@@ -185,7 +185,7 @@ export function CameraProjectionController({
     next.updateMatrixWorld();
     set({ camera: next });
     if (controls && typeof controls === 'object' && 'object' in controls) {
-      (controls as any).object = next;
+      assignFields(controls as any, { object: next });
       (controls as any).update?.();
       next.updateMatrixWorld();
     }
@@ -441,23 +441,23 @@ export function CameraModeEntryFramingController({
 
     if (savedDampingRef.current === null && typeof orbit.enableDamping === 'boolean') {
       savedDampingRef.current = orbit.enableDamping;
-      orbit.enableDamping = false;
+      assignFields(orbit, { enableDamping: false });
     }
     if (savedEnabledRef.current === null && typeof orbit.enabled === 'boolean') {
       savedEnabledRef.current = orbit.enabled;
-      orbit.enabled = false;
+      assignFields(orbit, { enabled: false });
     }
     if (savedEnableRotateRef.current === null && typeof orbit.enableRotate === 'boolean') {
       savedEnableRotateRef.current = orbit.enableRotate;
-      orbit.enableRotate = false;
+      assignFields(orbit, { enableRotate: false });
     }
     if (savedEnablePanRef.current === null && typeof orbit.enablePan === 'boolean') {
       savedEnablePanRef.current = orbit.enablePan;
-      orbit.enablePan = false;
+      assignFields(orbit, { enablePan: false });
     }
     if (savedEnableZoomRef.current === null && typeof orbit.enableZoom === 'boolean') {
       savedEnableZoomRef.current = orbit.enableZoom;
-      orbit.enableZoom = false;
+      assignFields(orbit, { enableZoom: false });
     }
 
     const tick = (now: number) => {

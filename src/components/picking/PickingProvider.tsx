@@ -23,6 +23,7 @@ import type {
   GizmoHandleType,
   PickingContextValue 
 } from './types';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 interface PickingProviderProps {
   children: React.ReactNode;
@@ -359,7 +360,7 @@ function PointerTracker({
     const canvas = gl.domElement;
 
     if (typeof (canvas as any).tabIndex !== 'number') {
-      (canvas as any).tabIndex = 0;
+      assignFields(canvas, { tabIndex: 0 });
     }
 
     const focusCanvas = () => {
