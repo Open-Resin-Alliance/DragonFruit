@@ -32,6 +32,7 @@ import {
     coneKnotHostType,
     getSupportTypeBySelectionCategory,
     getSupportTypeDescriptor,
+    ROOT_OWNER_COLLECTION_KEYS,
     SUPPORT_COLLECTION_KEYS,
     SUPPORT_TYPES,
     type SupportCollectionKey,
@@ -1454,8 +1455,8 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             if (owner.rootId) map.set(owner.rootId, owner.id);
         }
         return map;
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it reads, not the snapshot.
-    }, supportCollectionRefs(state));
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- only the root-owning collections it reads.
+    }, ROOT_OWNER_COLLECTION_KEYS.map((key) => state[key]));
 
     /** A span type's pseudo-segment id back to the entity; it rides no real shaft. */
     const fallbackSupportIdByPrimitiveForSelection = useMemo(() => {

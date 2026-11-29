@@ -1946,6 +1946,11 @@ export const SHAFTED_COLLECTION_KEYS: readonly SupportCollectionKey[] = SUPPORT_
     .filter((descriptor) => descriptor.hasSegments)
     .map((descriptor) => descriptor.location.key as SupportCollectionKey);
 
+/** Collections whose entities stand on a `Roots` record of their own. */
+export const ROOT_OWNER_COLLECTION_KEYS: readonly SupportCollectionKey[] = SUPPORT_TYPES
+    .filter((descriptor) => descriptor.ownsRoot)
+    .map((descriptor) => descriptor.location.key as SupportCollectionKey);
+
 /**
  * Types held in SupportState, in registry order.
  *
