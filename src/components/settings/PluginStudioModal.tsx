@@ -40,7 +40,7 @@ import {
   PluginLocalMaterialSettingsMetaTab,
   PluginLocalMaterialSettingsSections,
 } from './profileFormAtoms';
-import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { attemptAsync, recomputeOn, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 // Dynamic imports live outside components: the React Compiler cannot lower `import()`.
 const loadWindow = () => import('@tauri-apps/api/window');
@@ -2668,9 +2668,11 @@ function StepMaterials({ templates, onChange }: StepMaterialsProps) {
   const [expandedManufacturerFolders, setExpandedManufacturerFolders] = React.useState<Set<string>>(() => new Set());
   const [pendingDeleteMaterialIndex, setPendingDeleteMaterialIndex] = React.useState<number | null>(null);
 
-  const targetOptions = React.useMemo<PresetTargetOption[]>(() => {
-    return buildTargetOptionsFromAvailablePresets();
-  }, [profileState]);
+  // The profile snapshot moves with the plugin registry, where the presets live.
+  const targetOptions = React.useMemo<PresetTargetOption[]>(
+    () => recomputeOn(profileState, buildTargetOptionsFromAvailablePresets),
+    [profileState],
+  );
 
   const targetOptionById = React.useMemo(() => {
     const next = new Map<string, PresetTargetOption>();
@@ -3579,7 +3581,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
   }, [applyManifestToStudio]);
 
   const installedPluginsForEditing = React.useMemo(() => {
-    const plugins = getInstalledPlugins();
+    const plugins = recomputeOn(profileState, getInstalledPlugins);
     return plugins
       .filter((plugin) => isSimplePluginManifestLike(plugin.manifest as unknown as Record<string, unknown>))
       .map((plugin) => ({
@@ -3616,9 +3618,11 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
     };
   }, [applyManifestToStudio]);
 
-  const targetOptions = React.useMemo<PresetTargetOption[]>(() => {
-    return buildTargetOptionsFromAvailablePresets();
-  }, [profileState]);
+  // The profile snapshot moves with the plugin registry, where the presets live.
+  const targetOptions = React.useMemo<PresetTargetOption[]>(
+    () => recomputeOn(profileState, buildTargetOptionsFromAvailablePresets),
+    [profileState],
+  );
 
   const targetOptionById = React.useMemo(() => {
     const next = new Map<string, PresetTargetOption>();

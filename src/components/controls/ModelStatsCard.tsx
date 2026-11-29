@@ -24,6 +24,7 @@ import {
 import { getProfileNetworkUiAdapter } from '@/features/plugins/pluginRegistry';
 import { openProfileSettingsModal } from '@/components/settings/profileModalEvents';
 import { sumScaledResinMl, useModelBaseResinMl } from '@/features/printing/useModelBaseResinMl';
+import { recomputeOn } from '@/utils/compilerControlFlow';
 
 interface ModelStatsCardProps {
   model: LoadedModel | null;
@@ -106,7 +107,11 @@ export function ModelStatsCard({
   );
   const activePrinterProfile = React.useMemo(() => getActivePrinterProfile(profileState), [profileState]);
   const networkUiAdapter = React.useMemo(
-    () => getProfileNetworkUiAdapter(activePrinterProfile?.networkSupport),
+    () => {
+      // The profile snapshot moves with the plugin registry, where the adapters live.
+      const networkSupport = activePrinterProfile?.networkSupport;
+      return recomputeOn(profileState, () => getProfileNetworkUiAdapter(networkSupport));
+    },
     [profileState, activePrinterProfile?.networkSupport],
   );
   const activeMaterialProfile = React.useMemo(() => getActiveMaterialProfile(profileState), [profileState]);

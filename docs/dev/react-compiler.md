@@ -144,11 +144,22 @@ callback only runs later.
 
 ## Patterns that compile but behave wrong
 
-The compiler removes expressions it can prove have no effect. A dependency
-that exists only as `void counter` disappears, and the callback keeps its first
-identity forever. Depend on a real value instead: an immutable snapshot from
-`useSyncExternalStore` that is replaced on every change works
-(`useModelBaseResinMl` does this).
+The compiler keys a memo on the values its body reads, not on the dependency
+list. A dependency the body only names disappears: `void counter`, a revision
+counter, or a store snapshot listed beside a read from a registry or module
+cache. The read then runs once per mount, or only when its own arguments
+change. `react-hooks/exhaustive-deps` reports such a list as having an
+*unnecessary dependency*. Read the value out of the snapshot itself
+(`useModelBaseResinMl` does this), or pass the signal through `recomputeOn`
+from `src/utils/compilerControlFlow.ts`:
+
+```ts
+// The profile snapshot moves with the plugin registry, where the presets live.
+const presets = React.useMemo(
+  () => recomputeOn(profileState, getAvailablePrinterPresets),
+  [profileState],
+);
+```
 
 An effect that runs on every transform step and sets state re-renders the tree
 even when nothing changed. Derive the value in render where it can be, as the

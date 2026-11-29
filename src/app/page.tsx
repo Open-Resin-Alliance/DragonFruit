@@ -125,7 +125,7 @@ import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/com
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
-import { attemptAsync, raise, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { attemptAsync, raise, recomputeOn, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { clearList, keepIfShallowEqual, replaceList } from '@/utils/stateUpdaters';
 import { DiagnosticsModal } from '@/components/modals/DiagnosticsModal';
 import { RenderProfilerOverlay } from '@/components/debug/RenderProfilerOverlay';
@@ -2628,8 +2628,9 @@ export default function Home() {
       && hoveredSegmentId !== snappedSegmentId,
     );
 
+    // The tick polls the renderer's debug global, which no store announces.
     const supportRendererDebug = (typeof window !== 'undefined')
-      ? ((window as any).__supportRendererDebug as {
+      ? (recomputeOn(transformDebugTick, () => (window as any).__supportRendererDebug) as {
         supportInteractionSuppressed?: boolean;
         disableSelectionAndHover?: boolean;
         gizmoInteractionLockActive?: boolean;
@@ -2898,11 +2899,10 @@ export default function Home() {
   // The same lookup the add-joint handler runs, so the menu item is offered
   // exactly when the action would succeed.
   const supportContextMenuSegmentOwner = React.useMemo(() => {
-    // The lookup reads the support store itself. Naming the collections here is
-    // what re-runs it after a support edit, the invalidation this memo needs.
-    void liveSupportCollections;
+    // The lookup reads the support store itself. Passing the collections is what
+    // re-runs it after a support edit, the invalidation this memo needs.
     const segmentId = editorContextMenuSupportTarget?.segmentId;
-    return segmentId ? findShaftOwnerOfSegment(segmentId) : null;
+    return segmentId ? recomputeOn(liveSupportCollections, () => findShaftOwnerOfSegment(segmentId)) : null;
   }, [editorContextMenuSupportTarget?.segmentId, liveSupportCollections]);
 
   const supportsCanAddJoint = React.useMemo(() => {
@@ -3576,7 +3576,10 @@ export default function Home() {
   // file is not something the user can use: keep the download action hidden.
   const canDownloadPrintArtifact = Boolean(printingArtifact) && canExportSliceFile;
   const activeNetworkUiAdapter = React.useMemo(
-    () => getProfileNetworkUiAdapter(activePrinterProfile?.networkSupport),
+    () => {
+      const networkSupport = activePrinterProfile?.networkSupport;
+      return recomputeOn(profileState, () => getProfileNetworkUiAdapter(networkSupport));
+    },
     // The registry, not just the mode string: a package installed this session
     // registers its adapter after the profile was written.
     [profileState, activePrinterProfile?.networkSupport],
