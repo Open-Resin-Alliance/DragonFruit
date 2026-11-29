@@ -39,7 +39,7 @@ import {
     type SupportTypeDescriptor,
     type SupportTypeId,
 } from './supportTypeRegistry';
-import { describedEntities, entitiesOfTypes } from './supportCollections';
+import { describedEntities, entitiesOfTypes, rootOwnerEntities } from './supportCollections';
 import { buildKnotIndex, selectedIdsForType, type CollectionLookup, type SelectionInputs } from './interaction/shared/selection/selectedIdsByType';
 import { resolveSegmentEndpoints, type EndpointHosts } from './SupportPrimitives/Knot/segmentEndpoints';
 import './detailRenderer/registerBuiltinDetailRenderers';
@@ -773,7 +773,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     }, supportCollectionRefs(state));
     const supportRenderLookup = useSupportRenderLookup(supportRenderLookupInput);
 
-    const trunkList = useMemo(() => Object.values(state.trunks), [state.trunks]);
     const branchList = useMemo(() => Object.values(state.branches), [state.branches]);
     const leafList = useMemo(() => Object.values(state.leaves), [state.leaves]);
     const twigList = useMemo(() => Object.values(state.twigs), [state.twigs]);
@@ -795,7 +794,6 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return map;
     }, [twigList, activeTwigDragPreview]);
     const braceList = useMemo(() => Object.values(state.braces), [state.braces]);
-    const stumpList = useMemo(() => Object.values(state.stumps), [state.stumps]);
     // Cavity classification for supports that carry no `placementSurface`
     // (auto-generated and imported ones). Built lazily per cavity and reused
     // for every contact.
@@ -1141,12 +1139,8 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const supportIdByContactDiskId = useMemo(() => {
         const map = new Map<string, string>();
         for (const [id, supportId] of Object.entries(supportRenderLookup.supportIdByContactDiskId)) map.set(id, supportId);
-        // Add the near-plate type's contact cones (not indexed by the render lookup worker)
-        for (const stump of stumpList) {
-            if (stump.contactCone?.id) map.set(stump.contactCone.id, stump.id);
-        }
         return map;
-    }, [supportRenderLookup.supportIdByContactDiskId, stumpList]);
+    }, [supportRenderLookup.supportIdByContactDiskId]);
 
     const hoveredSupportIdFromPicking = useMemo(() => {
         return resolveHoveredSupportOwnerId(
@@ -1453,13 +1447,15 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return dropped;
     }, [applyDropToVec3Like]);
 
-    const trunkIdByRootIdForSelection = useMemo(() => {
+    /** A selected root back to the entity owning it, for every root-owning type. */
+    const supportIdByOwnedRootId = useMemo(() => {
         const map = new Map<string, string>();
-        for (const trunk of trunkList) {
-            map.set(trunk.rootId, trunk.id);
+        for (const owner of rootOwnerEntities<{ id: string; rootId?: string }>(state)) {
+            if (owner.rootId) map.set(owner.rootId, owner.id);
         }
         return map;
-    }, [trunkList]);
+        // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it reads, not the snapshot.
+    }, supportCollectionRefs(state));
 
     /** A span type's pseudo-segment id back to the entity; it rides no real shaft. */
     const fallbackSupportIdByPrimitiveForSelection = useMemo(() => {
@@ -1478,7 +1474,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         }
 
         if (selectedCategory === 'root') {
-            return trunkIdByRootIdForSelection.get(selectedId) ?? null;
+            return supportIdByOwnedRootId.get(selectedId) ?? null;
         }
 
         if (getSupportTypeBySelectionCategory(selectedCategory)) {
@@ -1493,7 +1489,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         selectedCategory,
         selectedPrimitiveSupportId,
         fallbackSupportIdByPrimitiveForSelection,
-        trunkIdByRootIdForSelection,
+        supportIdByOwnedRootId,
     ]);
 
     const selectionCollections = useCallback<CollectionLookup>((key) => (
