@@ -135,6 +135,9 @@ jobs:
       - name: Check no new UI literals bypass Lingui
         run: npm run check:i18n-literals
 
+      - name: Check the React Compiler skips nothing new
+        run: npm run check:compiler-skips
+
   support-metrics:
     name: Auto-support metrics
     runs-on: ubuntu-latest
@@ -229,6 +232,37 @@ jobs:
         run: |
           cargo test --locked --manifest-path rust/dragonfruit-plugin-sdk/Cargo.toml
           cargo test --locked --manifest-path rust/dragonfruit-plugin-package/Cargo.toml
+
+  rust-lint:
+    name: Rust lint
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The thumbnailer compiles in a file generated from the plugins.
+          submodules: recursive
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+
+      - name: Install the pinned Rust toolchain
+        run: |
+          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+          rustup toolchain install "$channel" --profile minimal --component rustfmt --component clippy
+          echo "RUSTUP_TOOLCHAIN=$channel" >> "$GITHUB_ENV"
+
+      - name: Generate the plugin registry
+        run: npm run generate:plugin-registry
+
+      # Directory-scoped, like the ESLint gate: see scripts/check-rust-lint.mjs.
+      - name: Run rustfmt and Clippy on the directories under lint control
+        env:
+          # One target directory, so the crates share their dependencies' builds.
+          CARGO_TARGET_DIR: ${{ github.workspace }}/target/rust-lint
+        run: npm run check:rust-lint
 
   cargo-locks:
     name: Cargo lockfiles

@@ -2,12 +2,17 @@
 
 mod mesh_minima;
 mod mesh_repair;
+mod hollow_source;
+mod organic_cut_source;
+mod mesh_store;
+mod mesh_store_ipc;
 mod mesh_refine;
 mod network;
 mod ao_vertex;
 mod overhang;
 mod spacemouse;
 mod updater_channel;
+mod undo_spill;
 
 fn default_minimum_aa_alpha_percent() -> f32 {
     35.0
@@ -59,6 +64,10 @@ fn default_z_blend_max_alpha_percent() -> f32 {
 
 fn default_dither_device_gamma() -> f64 {
     3.0
+}
+
+fn default_true() -> bool {
+    true
 }
 
 mod experiments;
@@ -551,6 +560,22 @@ fn normalize_staged_mesh_prealloc_bytes(total_bytes_hint: usize) -> usize {
         .min(STAGED_MESH_PREALLOC_MAX_BYTES)
 }
 
+/// Takes the triangle soup a scan was handed by id out of the native mesh store, as `f32`s.
+/// Scans consume their input: the frontend puts the soup for one scan, and the id is gone
+/// once the scan has it. `what` names the scan in the error for a soup that is not whole
+/// triangles.
+pub(crate) fn take_stored_soup(mesh_id: &str, what: &str) -> Result<Vec<f32>, String> {
+    let bytes = mesh_store::global().take_soup(mesh_id)?;
+    let soup = bytes_to_f32_vec(&bytes)?;
+    if soup.is_empty() || soup.len() % 9 != 0 {
+        return Err(format!(
+            "{what} needs a triangle soup (9 floats per triangle); got {} floats",
+            soup.len()
+        ));
+    }
+    Ok(soup)
+}
+
 fn bytes_to_f32_vec(bytes: &[u8]) -> Result<Vec<f32>, String> {
     if bytes.len() % 4 != 0 {
         return Err(format!(
@@ -662,6 +687,8 @@ struct SliceJobMetadata {
     #[serde(default = "default_z_blur_sigma")]
     z_blur_sigma: f64,
     aa_on_supports: bool,
+    #[serde(default = "default_true")]
+    aa_preserve_material_boundaries: bool,
     #[serde(default = "default_minimum_aa_alpha_percent")]
     minimum_aa_alpha_percent: f32,
     #[serde(default)]
@@ -1666,6 +1693,7 @@ async fn slice_solid_native_to_temp_path(
             z_blur_kernel: meta.z_blur_kernel,
             z_blur_sigma: meta.z_blur_sigma,
             aa_on_supports: meta.aa_on_supports,
+            aa_preserve_material_boundaries: meta.aa_preserve_material_boundaries,
             model_triangle_count: meta.model_triangle_count,
             tank_count: meta.tank_count,
             triangle_tank_index: meta.triangle_tank_index,
@@ -1937,20 +1965,15 @@ struct NativeRleLabels {
 async fn run_island_scan_native(
     window: DragonFruitWindow,
     params_json: String,
+    mesh_id: String,
 ) -> Result<NativeIslandScanResult, String> {
-    // Take staged mesh bytes
-    let mesh_bytes = staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))?
-        .take()
-        .ok_or("No staged mesh binary — call stage_mesh_binary first")?;
+    let triangles_xyz = take_stored_soup(&mesh_id, "Native island scan")?;
 
     let win = window.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let params: IslandScanParams = serde_json::from_str(&params_json)
             .map_err(|e| format!("Invalid island scan params JSON: {e}"))?;
 
-        let triangles_xyz = bytes_to_f32_vec(&mesh_bytes)?;
         let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&triangles_xyz);
 
         log::debug!(
@@ -3654,23 +3677,68 @@ async fn focus_main_window_command(app: DragonFruitAppHandle) -> Result<(), Stri
 /// Also closes the splash screen window if it is still open.
 #[tauri::command]
 async fn reveal_main_window_command(app: DragonFruitAppHandle) -> Result<(), String> {
+    log::info!("[startup] Frontend asked to reveal the main window");
+    reveal_main_window(&app);
+    Ok(())
+}
+
+/// How long the splash may stay up before the backend closes it on its own.
+/// The frontend normally asks within a second or two of the window being
+/// created; a silence this long means its calls are not reaching us.
+const SPLASH_FALLBACK_DELAY: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// Shows the main window and closes the splash. Every failure is logged: a
+/// splash that cannot close is an app the user reads as frozen.
+fn reveal_main_window(app: &DragonFruitAppHandle) {
     // Show the main window first so there is no gap between splash close and
     // main window appearance (which would expose the desktop for a frame).
     // Geometry (restored session state or first-launch maximize) was already
     // applied at window creation, so showing here causes no resize flash.
-    if let Some(window) = app.get_webview_window("main") {
-        let is_visible = window.is_visible().unwrap_or(true);
-        if !is_visible {
-            // Re-enable taskbar entry just before we make the window visible.
-            #[cfg(target_os = "windows")]
-            let _ = window.set_skip_taskbar(false);
-            let _ = window.show();
+    match app.get_webview_window("main") {
+        Some(window) => {
+            let is_visible = window.is_visible().unwrap_or(true);
+            if !is_visible {
+                // Re-enable taskbar entry just before we make the window visible.
+                #[cfg(target_os = "windows")]
+                {
+                    if let Err(error) = window.set_skip_taskbar(false) {
+                        log::warn!("[startup] Failed to restore the main window's taskbar entry: {error}");
+                    }
+                }
+                if let Err(error) = window.show() {
+                    log::warn!("[startup] Failed to show the main window: {error}");
+                }
+            }
         }
+        None => log::warn!("[startup] No main window to reveal"),
     }
     if let Some(splash) = app.get_webview_window("splashscreen") {
-        let _ = splash.close();
+        if let Err(error) = splash.close() {
+            log::warn!("[startup] Failed to close the splash screen: {error}");
+        }
     }
-    Ok(())
+}
+
+/// Closes the splash if the frontend never asked for it. Without this, a
+/// frontend whose IPC calls fail leaves the splash on top forever and nothing
+/// in the log says why (seen on macOS 12.7).
+fn spawn_splash_fallback(app: DragonFruitAppHandle) {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(SPLASH_FALLBACK_DELAY).await;
+        if app.get_webview_window("splashscreen").is_none() {
+            return;
+        }
+        let pinged = app
+            .try_state::<webview_watchdog::WebviewLiveness>()
+            .is_some_and(|state| state.has_pinged());
+        log::warn!(
+            "[startup] The frontend has not asked to reveal the main window after {} s \
+             (webview heartbeat received: {pinged}). Its calls to the backend may be failing. \
+             Closing the splash screen from the backend.",
+            SPLASH_FALLBACK_DELAY.as_secs()
+        );
+        reveal_main_window(&app);
+    });
 }
 
 #[tauri::command]
@@ -3831,6 +3899,44 @@ async fn read_print_layer_pngs(
     })
     .await
     .map_err(|err| format!("Read layers task failed to join: {err}"))??;
+
+    Ok(Response::new(packed))
+}
+
+#[tauri::command]
+async fn read_print_layer_tank_pngs(
+    source_path: String,
+    layer_number: u32,
+    format_hint: String,
+) -> Result<Response, String> {
+    let packed = tauri::async_runtime::spawn_blocking(move || {
+        if layer_number == 0 {
+            return Err("Layer number must be >= 1".to_string());
+        }
+
+        let source = std::path::PathBuf::from(source_path.trim());
+        if !source.exists() {
+            return Err("Source print file no longer exists on disk".to_string());
+        }
+
+        let tanks = dragonfruit_slicing_engine::engine::read_layer_preview_tank_pngs_by_format_hint(
+            &source,
+            layer_number,
+            &format_hint,
+        )
+        .map_err(|err| err.to_string())?;
+
+        let capacity: usize = tanks.iter().map(|(_, bytes)| 8 + bytes.len()).sum();
+        let mut packed = Vec::with_capacity(capacity);
+        for (tank_index, bytes) in tanks {
+            packed.extend_from_slice(&tank_index.to_le_bytes());
+            packed.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+            packed.extend_from_slice(&bytes);
+        }
+        Ok(packed)
+    })
+    .await
+    .map_err(|err| format!("Read tank layers task failed to join: {err}"))??;
 
     Ok(Response::new(packed))
 }
@@ -4228,15 +4334,46 @@ fn log_startup_header() {
         .map(|n| n.get().to_string())
         .unwrap_or_else(|_| "unknown".to_string());
 
+    #[cfg(target_os = "macos")]
+    let platform = macos_versions();
+    #[cfg(not(target_os = "macos"))]
+    let platform = String::new();
+
     log::info!(
-        "[header] DragonFruit {} (debug={}) os={} arch={} cores={} log_level={}",
+        "[header] DragonFruit {} (debug={}) os={} arch={} cores={} log_level={}{}",
         env!("CARGO_PKG_VERSION"),
         cfg!(debug_assertions),
         std::env::consts::OS,
         std::env::consts::ARCH,
         cores,
         log::max_level(),
+        platform,
     );
+}
+
+/// The macOS release and the WebKit the process actually loaded, with its path.
+///
+/// The webview's JavaScript engine is this WebKit, not whatever Safari the
+/// user reports: on macOS 12 a Safari 17.6 install came with a webview that
+/// could not parse ES2022 class static blocks. The path tells the system copy
+/// (`/System/Library/Frameworks`) apart from one staged by a Safari update.
+#[cfg(target_os = "macos")]
+fn macos_versions() -> String {
+    use objc2_foundation::{NSBundle, NSProcessInfo, NSString};
+
+    let os = NSProcessInfo::processInfo().operatingSystemVersionString();
+    let webkit = match NSBundle::bundleWithIdentifier(&NSString::from_str("com.apple.WebKit")) {
+        Some(bundle) => {
+            let version = bundle
+                .objectForInfoDictionaryKey(&NSString::from_str("CFBundleVersion"))
+                .and_then(|value| value.downcast::<NSString>().ok())
+                .map(|value| value.to_string())
+                .unwrap_or_else(|| "unknown".to_string());
+            format!("{version} ({})", bundle.bundlePath())
+        }
+        None => "not loaded".to_string(),
+    };
+    format!(" macos=\"{os}\" webkit={webkit}")
 }
 
 fn read_log_level_pref() -> log::LevelFilter {
@@ -4551,6 +4688,7 @@ fn main() {
                         }
                     }
                     log::info!("Main window created successfully");
+                    spawn_splash_fallback(app_handle.clone());
                 }
                 Err(e) => log::error!("Failed to build main window: {e}"),
             }
@@ -4586,6 +4724,10 @@ fn main() {
     builder
         .invoke_handler(tauri::generate_handler![
             webview_watchdog::webview_heartbeat,
+            undo_spill::undo_spill_append,
+            undo_spill::undo_spill_read,
+            undo_spill::undo_spill_remove,
+            undo_spill::undo_spill_prune,
             stage_mesh_binary_start,
             allocate_mesh_stage_path,
             append_mesh_stage_chunk,
@@ -4628,6 +4770,7 @@ fn main() {
             read_print_file_chunk,
             read_print_layer_png,
             read_print_layer_pngs,
+            read_print_layer_tank_pngs,
             existing_paths,
             delete_print_temp_file,
             cleanup_stale_print_temp_files,
@@ -4683,34 +4826,21 @@ fn main() {
             mesh_repair::mesh_shrinkwrap_staged,
             mesh_repair::mesh_tet_surface_staged,
             mesh_repair::mesh_solid_remesh_staged,
-            mesh_repair::mesh_hollow_preview_capture_staged_source,
-            mesh_repair::mesh_hollow_preview_from_captured_source,
-            mesh_repair::mesh_hollow_apply_from_captured_source,
-            mesh_repair::mesh_hollow_preview_read_positions,
-            mesh_repair::mesh_hollow_preview_read_infill_positions,
-            mesh_repair::mesh_hollow_preview_read_removed_voxel_centers,
-            mesh_repair::mesh_hollow_preview_read_removed_voxel_indices,
-            mesh_repair::mesh_hollow_preview_read_blocked_voxel_centers,
-            mesh_repair::mesh_hollow_preview_read_blocked_voxel_indices,
-            mesh_repair::mesh_hollow_preview_select_removed_voxels_in_polygon,
-            mesh_repair::mesh_hollow_preview_read_cavity_positions,
-            mesh_repair::mesh_hollow_staged_read_cavity_positions,
+            mesh_repair::mesh_hollow_session_open,
+            mesh_repair::mesh_hollow_session_preview,
+            mesh_repair::mesh_hollow_session_apply,
+            mesh_repair::mesh_hollow_session_select_removed_voxels,
             mesh_repair::mesh_punch_staged,
-            mesh_repair::mesh_punch_capture_staged_source,
-            mesh_repair::mesh_punch_from_captured_source,
-            mesh_repair::mesh_punch_read_positions,
-            mesh_repair::mesh_organic_cut_staged,
-            mesh_repair::mesh_organic_cut_capture_staged_source,
-            mesh_repair::mesh_organic_cut_from_captured_source,
-            mesh_repair::mesh_organic_cut_read_part,
-            mesh_repair::mesh_organic_cut_geodesic_loop,
-            mesh_repair::mesh_organic_cut_geodesic_loop_bytes,
-            mesh_repair::mesh_organic_cut_read_geodesic,
-            mesh_repair::mesh_organic_cut_membrane_preview,
-            mesh_repair::mesh_organic_cut_plane_tenon_preview,
-            mesh_repair::mesh_organic_cut_read_membrane,
-            mesh_repair::mesh_organic_cut_read_tenon,
-            mesh_repair::mesh_repair_read_positions,
+            mesh_repair::mesh_organic_cut_session_open,
+            mesh_repair::mesh_organic_cut_session_apply,
+            mesh_repair::mesh_organic_cut_session_geodesic_loop,
+            mesh_repair::mesh_organic_cut_session_membrane_preview,
+            mesh_repair::mesh_organic_cut_session_plane_tenon_preview,
+            mesh_store_ipc::mesh_store_put,
+            mesh_store_ipc::mesh_store_read,
+            mesh_store_ipc::mesh_store_drop,
+            mesh_store_ipc::mesh_store_open_client,
+            mesh_store_ipc::mesh_store_stats,
             mesh_repair::load_mesh_file,
             mesh_repair::load_mesh_bytes,
             mesh_repair::load_mesh_range,
