@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
@@ -22,7 +22,9 @@ export function CameraFocusController({ selectedIslandId, islandMarkers, onClear
   const lastSelectedIslandIdRef = useRef<number | null>(null);
   const lastCameraRef = useRef<THREE.Camera | null>(null);
   const islandMarkersRef = useRef(islandMarkers);
-  islandMarkersRef.current = islandMarkers;
+  useLayoutEffect(() => {
+    islandMarkersRef.current = islandMarkers;
+  });
 
   const preFocusPositionRef = useRef<THREE.Vector3 | null>(null);
   const preFocusTargetRef = useRef<THREE.Vector3 | null>(null);

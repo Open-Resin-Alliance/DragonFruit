@@ -26,11 +26,13 @@ type CrossSectionStencilCapProps = {
   /** Live per-model transforms during gizmo drags; stencil passes follow them
    *  per-frame so the cap moves with the mesh instead of snapping on release. */
   liveTransformsRef?: React.RefObject<CrossSectionLiveTransforms | null>;
-  sourceObject?: THREE.Object3D | null;
+  /** The root to collect stencil geometry from, read after commit. */
+  sourceObjectRef?: React.RefObject<THREE.Object3D | null> | null;
+  /** Changes whenever the geometry under `sourceObjectRef` should be collected again. */
   sourceObjectVersion?: unknown;
   /**
    * Extra roots to collect stencil geometry from, for geometry that does not live
-   * under `sourceObject`: in select mode the active model's supports are parented
+   * under `sourceObjectRef`: in select mode the active model's supports are parented
    * to its own group, while the world's stay in the support drag group, and a cap
    * that only saw one of them closed neither.
    */
@@ -654,7 +656,7 @@ function collectStaticStencilEntries(
 function CrossSectionStencilCapInner({
   entries,
   liveTransformsRef,
-  sourceObject,
+  sourceObjectRef,
   sourceObjectVersion,
   extraSources,
   extraSourcesKey,
@@ -853,8 +855,8 @@ function CrossSectionStencilCapInner({
   });
   const [staticSourceEntries, setStaticSourceEntries] = React.useState<StaticStencilEntry[]>(NO_STENCIL_ENTRIES);
   React.useLayoutEffect(() => {
-    setStaticSourceEntries(collectStaticStencilEntriesUnder([sourceObject, ...(extraSourcesRef.current ?? [])]));
-  }, [sourceObject, sourceObjectVersion, extraSourcesKey]);
+    setStaticSourceEntries(collectStaticStencilEntriesUnder([sourceObjectRef?.current, ...(extraSourcesRef.current ?? [])]));
+  }, [sourceObjectRef, sourceObjectVersion, extraSourcesKey]);
 
   // Entries whose geometry and transform are unchanged keep their object, so the
   // passes memoized on them skip the render.
@@ -1013,7 +1015,7 @@ const areCrossSectionStencilCapPropsEqual = (
   return (
     prev.entries === next.entries
     && prev.liveTransformsRef === next.liveTransformsRef
-    && prev.sourceObject === next.sourceObject
+    && prev.sourceObjectRef === next.sourceObjectRef
     && prev.sourceObjectVersion === next.sourceObjectVersion
     && prev.extraSourcesKey === next.extraSourcesKey
     && prev.y === next.y

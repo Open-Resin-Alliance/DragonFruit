@@ -3,7 +3,7 @@
 import React from 'react';
 import * as THREE from 'three';
 import { useSyncExternalStore } from 'react';
-import { subscribe, getSnapshot } from '@/supports/state';
+import { subscribe, getSupportCollectionsSnapshot } from '@/supports/state';
 import { getRaftSettings, subscribeToRaftStore } from '../RaftState';
 import { computeFootprint } from '../geometry/computeFootprint';
 import { computeRaftOuterBoundary } from '../geometry/computeRaftOuterBoundary';
@@ -160,7 +160,7 @@ export default function FootprintBorderRenderer({
   modelId = null,
   color = '#3b82f6',
 }: FootprintBorderRendererProps) {
-  const supportState = useSyncExternalStore(subscribe, getSnapshot);
+  const supportCollections = useSyncExternalStore(subscribe, getSupportCollectionsSnapshot);
   const raft = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
   // The sampled hull is cheap (1024 points) and cached per geometry + rotation
   // + scale, so it is computed in render instead of being deferred to an idle
@@ -173,7 +173,7 @@ export default function FootprintBorderRenderer({
   }, [modelGeometry, modelTransform]);
 
   const supportFootprintPoints = React.useMemo(() => {
-    const circlesByModel = collectRaftBaseCirclesByModel(supportState, modelId != null
+    const circlesByModel = collectRaftBaseCirclesByModel(supportCollections, modelId != null
       ? { modelFilterId: modelId, fallbackModelKey: RAFT_UNASSIGNED_MODEL_KEY }
       : { fallbackModelKey: RAFT_UNASSIGNED_MODEL_KEY });
 
@@ -188,7 +188,7 @@ export default function FootprintBorderRenderer({
 
     const raftOuterBoundary = computeRaftOuterBoundary(baseProfile, raft);
     return raftOuterBoundary && raftOuterBoundary.length >= 3 ? raftOuterBoundary : [];
-  }, [modelId, raft, supportState.stumps, supportState.roots]);
+  }, [modelId, raft, supportCollections]);
 
   const modelFootprintHull = React.useMemo(() => {
     if (!modelTransform || localModelFootprintHull.length < 3) return [];

@@ -4,6 +4,9 @@
     "src/components/organisms/panels/AnalysisPanelStack.tsx": {
       "AnalysisPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
     },
+    "src/components/organisms/panels/ExportPanelStack.tsx": {
+      "ExportPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
+    },
     "src/components/organisms/panels/PreparePanelStack.tsx": {
       "PreparePanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
     },
@@ -15,95 +18,11 @@
     }
   },
   "debt": {
-    "src/components/controls/AutoSupportPanel.tsx": [
-      "AutoSupportPanel"
-    ],
-    "src/components/controls/PrintingLayerGpuPreview.tsx": [
-      "PrintingLayerGpuPreview"
-    ],
-    "src/components/debug/RendererCrashDiagnostics.tsx": [
-      "RendererCrashDiagnostics"
-    ],
     "src/components/gizmo/ScreenSpaceGizmo.tsx": [
       "ScreenSpaceGizmo"
     ],
-    "src/components/gizmo/move/GizmoMove.tsx": [
-      "GizmoMove"
-    ],
-    "src/components/gizmo/scale/GizmoScale.tsx": [
-      "GizmoScale"
-    ],
-    "src/components/organisms/panels/ExportPanelStack.tsx": [
-      "ExportPanelStack"
-    ],
-    "src/components/picking/PickingProvider.tsx": [
-      "PickingProvider"
-    ],
-    "src/components/picking/hooks/usePickableModel.ts": [
-      "usePickableModel"
-    ],
-    "src/components/picking/hooks/usePickingSubscription.ts": [
-      "usePickingSubscription"
-    ],
-    "src/components/scene/CameraFocusController.tsx": [
-      "CameraFocusController"
-    ],
     "src/components/scene/SceneCanvas/SceneCanvas.tsx": [
       "SceneCanvas"
-    ],
-    "src/components/scene/SceneCanvas/SceneCanvasCameraControllers.tsx": [
-      "HorizonLock"
-    ],
-    "src/components/scene/SceneCanvas/SceneEnvironment.tsx": [
-      "ViewHeadlight"
-    ],
-    "src/components/settings/BackupsSettingsTab.tsx": [
-      "BackupsSettingsTab"
-    ],
-    "src/components/settings/ProfileSettingsModal.tsx": [
-      "ProfileSettingsModal"
-    ],
-    "src/features/slicing/components/LutCurveEditor.tsx": [
-      "LutCurveEditorModal"
-    ],
-    "src/supports/RaftProxyMeshLayer.tsx": [
-      "RaftProxyMeshLayer"
-    ],
-    "src/supports/Rafts/Crenelated/rendering/FootprintBorderRenderer.tsx": [
-      "FootprintBorderRenderer"
-    ],
-    "src/supports/Rafts/Crenelated/rendering/SliceSatBoundingMeshRenderer.tsx": [
-      "SliceSatBoundingMeshRenderer"
-    ],
-    "src/supports/Renderers/BezierRenderer.tsx": [
-      "BezierRenderer"
-    ],
-    "src/supports/Settings/AnatomyPreview/PreviewTypes/Grid/GridPreview.tsx": [
-      "GridPreview"
-    ],
-    "src/supports/Settings/AnatomyPreview/PreviewTypes/Raft/RaftPreview.tsx": [
-      "RaftPreview"
-    ],
-    "src/supports/Settings/components/PresetSelector.tsx": [
-      "PresetSelector"
-    ],
-    "src/supports/SupportProxyMeshLayer.tsx": [
-      "SupportProxyMeshLayer"
-    ],
-    "src/supports/SupportTypes/Kickstand/KickstandPlacementController.tsx": [
-      "KickstandPlacementController"
-    ],
-    "src/supports/SupportTypes/useContactDiskDragSession.ts": [
-      "useContactDiskDragSession"
-    ],
-    "src/supports/interaction/jointDragPreview.ts": [
-      "useJointDragPreviewOverrides"
-    ],
-    "src/supports/interaction/useSupportRenderLookup.ts": [
-      "useSupportRenderLookup"
-    ],
-    "src/supports/rendering/SupportBuilder.tsx": [
-      "SupportBuilder"
     ]
   }
 }

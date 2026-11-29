@@ -436,7 +436,9 @@ export function SupportProxyMeshLayer({
   const { hit } = usePicking();
   const { camera, size } = useThree();
   const hitCategoryRef = React.useRef(hit.category);
-  hitCategoryRef.current = hit.category;
+  React.useLayoutEffect(() => {
+    hitCategoryRef.current = hit.category;
+  });
   const supportState = useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
   const raftSettings = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
 

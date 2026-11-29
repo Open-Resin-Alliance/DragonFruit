@@ -265,7 +265,9 @@ const WORLD_UP = new THREE.Vector3(0, 0, 1);
 export function HorizonLock({ enabled }: { enabled: boolean }) {
   const { camera, controls } = useThree();
   const enabledRef = React.useRef(enabled);
-  enabledRef.current = enabled;
+  React.useLayoutEffect(() => {
+    enabledRef.current = enabled;
+  });
 
   React.useEffect(() => {
     const level = () => {

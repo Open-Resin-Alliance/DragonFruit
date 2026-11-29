@@ -5,6 +5,8 @@ import * as THREE from 'three';
 import { useThree, type ThreeEvent } from '@react-three/fiber';
 import { LineMaterial, LineSegments2, LineSegmentsGeometry } from 'three-stdlib';
 import { subscribe, getSnapshot,
+  getSupportCollectionsSnapshot,
+  type SupportCollections,
   getKickstandKnots,
   getKickstandRoots,
   type SupportState,
@@ -36,9 +38,7 @@ import {
     coneKnotHostType,
     getSupportTypeBySelectionCategory,
     getSupportTypeDescriptor,
-    SUPPORT_COLLECTION_KEYS,
     SUPPORT_TYPES,
-    type SupportCollectionKey,
     type SupportEndpoint,
     type SupportTypeId,
 } from './supportTypeRegistry';
@@ -584,35 +584,6 @@ export function SupportPlacementPreviewLayer({
             ))}
         </>
     );
-}
-
-/**
- * The dependency list a support derivation carries: the entity collections it
- * reads, in a fixed order, by identity, then anything else it depends on.
- *
- * The snapshot object is rebuilt on every store write - a hover included, since
- * `setHoveredState` writes the same store - so depending on it re-runs the
- * derivation for a write that changed nothing it reads. Hovering across the
- * supports re-partitioned every batch and rebuilt every merged tube for it. These
- * are the collections themselves, which is what the derivation actually reads;
- * every collection a lookup can be asked for is in `SUPPORT_COLLECTION_KEYS`.
- */
-type SupportCollections = Pick<SupportState, SupportCollectionKey>;
-
-let cachedSupportCollections: SupportCollections | null = null;
-/**
- * The support collections alone, as one object that only changes when one of
- * them does: a hover or a selection leaves it alone, so what is derived from the
- * collections is not rebuilt for them.
- */
-function getSupportCollectionsSnapshot(): SupportCollections {
-    const next = getSnapshot();
-    const cached = cachedSupportCollections;
-    if (cached && SUPPORT_COLLECTION_KEYS.every((key) => cached[key] === next[key])) return cached;
-    const picked = {} as Record<string, unknown>;
-    for (const key of SUPPORT_COLLECTION_KEYS) picked[key] = next[key];
-    cachedSupportCollections = picked as SupportCollections;
-    return cachedSupportCollections;
 }
 
 /**

@@ -131,14 +131,13 @@ export function CameraClipPlaneStabilizer() {
 function ViewHeadlight({ intensity }: { intensity: number }) {
   const { camera } = useThree();
   const lightRef = React.useRef<THREE.DirectionalLight | null>(null);
-  const targetRef = React.useRef<THREE.Object3D>(new THREE.Object3D());
+  const [target] = React.useState(() => new THREE.Object3D());
   const viewDirectionRef = React.useRef(new THREE.Vector3());
 
   useFrame(() => {
     if (!lightRef.current) return;
 
     const light = lightRef.current;
-    const target = targetRef.current;
     camera.getWorldDirection(viewDirectionRef.current);
 
     light.position.copy(camera.position);
@@ -159,7 +158,7 @@ function ViewHeadlight({ intensity }: { intensity: number }) {
         color="#ffffff"
         userData={{ followCaptureCamera: true, followCaptureCameraDirection: true }}
       />
-      <primitive object={targetRef.current} />
+      <primitive object={target} />
     </>
   );
 }

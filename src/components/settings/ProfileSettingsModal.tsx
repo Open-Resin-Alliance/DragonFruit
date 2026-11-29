@@ -124,7 +124,7 @@ import {
   ReplacementMaterialEditorShell,
   clampNonNegativeNumber,
 } from './profileFormAtoms';
-import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
+import { attemptAsync, recomputeOn, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 const tankMaterialsMatchMessage = msg({
   message: 'Tank materials have compatible settings.',
@@ -396,6 +396,165 @@ function mergeWithLocalSettingsDefaults(
   return base;
 }
 
+/** Whether the material library explainer was dismissed for good; false when storage is unavailable. */
+function isMaterialLibraryExplainerDismissed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem('dragonfruit.materialLibraryExplainerDismissed') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** The first pair of assigned tanks whose layer stacks disagree, in tank order. */
+function firstTankMismatch(
+  tankMaterials: ReadonlyArray<MaterialProfile | null>,
+  outputFormat: Parameters<typeof tankMaterialsDisagree>[2],
+): { leftId: string; rightId: string } | null {
+  const assigned = tankMaterials.filter((material): material is MaterialProfile => material !== null);
+  for (let leftIndex = 0; leftIndex < assigned.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1; rightIndex < assigned.length; rightIndex += 1) {
+      const left = assigned[leftIndex];
+      const right = assigned[rightIndex];
+      if (tankMaterialsDisagree(left, right, outputFormat)) {
+        return { leftId: left.id, rightId: right.id };
+      }
+    }
+  }
+  return null;
+}
+
+type PrinterRailCardOptions = {
+  active: boolean;
+  /** Greyed out and inert: the profile's plugin is gone. */
+  muted?: boolean;
+  draggable?: boolean;
+  dragging?: boolean;
+  onClick: () => void;
+  onDoubleClick?: () => void;
+  onDragStart?: React.DragEventHandler<HTMLDivElement>;
+  onDragEnd?: React.DragEventHandler<HTMLDivElement>;
+  onDragOver?: React.DragEventHandler<HTMLDivElement>;
+  onDrop?: React.DragEventHandler<HTMLDivElement>;
+  imageDataUrl?: string;
+  imageAlt: string;
+  imageFallback: React.ReactNode;
+  imageOverlay?: React.ReactNode;
+  useTrimmedImage?: boolean;
+  imageFitClassName?: string;
+  imageInsetClassName?: string;
+  topBadge?: React.ReactNode;
+  bottomRightBadge?: React.ReactNode;
+  title: string;
+  subtitle: string;
+  footer?: React.ReactNode;
+  activeStyles: React.CSSProperties;
+  inactiveStyles: React.CSSProperties;
+};
+
+/** One card of the printer rail: an image well over a title, a subtitle and an optional footer. */
+function PrinterRailCard({ card, imageWellBackground }: { card: PrinterRailCardOptions; imageWellBackground: string }) {
+  const {
+    active,
+    muted,
+    draggable,
+    dragging,
+    onClick,
+    onDoubleClick,
+    onDragStart,
+    onDragEnd,
+    onDragOver,
+    onDrop,
+    imageDataUrl,
+    imageAlt,
+    imageFallback,
+    imageOverlay,
+    useTrimmedImage = true,
+    imageFitClassName = 'object-contain',
+    imageInsetClassName = 'inset-1',
+    topBadge,
+    bottomRightBadge,
+    title,
+    subtitle,
+    footer,
+    activeStyles,
+    inactiveStyles,
+  } = card;
+
+  return (
+    <div
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className={`min-w-0 w-full rounded-md border p-2 transition-all duration-150 ${draggable ? (dragging ? 'opacity-60' : 'cursor-grab active:cursor-grabbing') : ''}`}
+      aria-disabled={muted || undefined}
+      onDoubleClick={onDoubleClick}
+      style={active ? activeStyles : inactiveStyles}
+    >
+      <button
+        type="button"
+        onClick={muted ? undefined : onClick}
+        aria-disabled={muted || undefined}
+        className={muted ? 'w-full text-left leading-none cursor-not-allowed' : 'w-full text-left leading-none'}
+      >
+        <div
+          className={`h-[128px] min-h-[128px] max-h-[128px] shrink-0 rounded-md border overflow-hidden relative ${muted ? 'opacity-60 grayscale' : ''}`}
+          style={{
+            borderColor: 'var(--border-subtle)',
+            background: imageWellBackground,
+            height: 128,
+            minHeight: 128,
+            maxHeight: 128,
+          }}
+        >
+          {imageDataUrl ? (
+            <div className={`absolute ${imageInsetClassName}`}>
+              {useTrimmedImage ? (
+                <AutoTrimmedImage src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName}`} />
+              ) : (
+                <img src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName} transition-opacity duration-150 opacity-100`} />
+              )}
+            </div>
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center px-2" style={{ color: 'var(--text-muted)' }}>
+              <div className="flex flex-col items-center justify-center gap-1 text-[11px] text-center leading-tight">
+                {imageFallback}
+              </div>
+            </div>
+          )}
+          {imageOverlay}
+          {topBadge}
+          {bottomRightBadge && (
+            <div className="absolute bottom-1 right-1 z-10">
+              {bottomRightBadge}
+            </div>
+          )}
+        </div>
+      </button>
+
+      <div className="mt-0.5 flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={muted ? undefined : onClick}
+          aria-disabled={muted || undefined}
+          className={`min-w-0 flex-1 text-left ${muted ? 'opacity-60 grayscale cursor-not-allowed' : ''}`}
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="text-xs leading-snug font-semibold truncate min-w-0" style={{ color: 'var(--text-strong)' }}>
+              {title}
+            </div>
+          </div>
+          <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+            {subtitle}
+          </div>
+        </button>
+        {footer}
+      </div>
+    </div>
+  );
+}
+
 export function ProfileSettingsModal({
   isOpen,
   onClose,
@@ -564,10 +723,11 @@ export function ProfileSettingsModal({
     };
   }, []);
 
-  const availablePrinterPresets = React.useMemo(() => getAvailablePrinterPresets(), [profileState]);
+  // The profile snapshot moves with the plugin registry, which these presets come from.
+  const availablePrinterPresets = React.useMemo(() => recomputeOn(profileState, getAvailablePrinterPresets), [profileState]);
   // Library grid shows family presets only; hidden variants remain available
   // for the networkFilter-hint resolution above via `availablePrinterPresets`.
-  const libraryPrinterPresets = React.useMemo(() => getLibraryPrinterPresets(), [profileState]);
+  const libraryPrinterPresets = React.useMemo(() => recomputeOn(profileState, getLibraryPrinterPresets), [profileState]);
   const variantChooserVariants = React.useMemo(
     () => (variantChooserPreset ? getPrinterPresetVariants(variantChooserPreset.presetId) : []),
     [variantChooserPreset],
@@ -676,16 +836,16 @@ export function ProfileSettingsModal({
     // The plugin format registry is loaded after the profile store on a cold start,
     // so this has to recompute when that snapshot arrives instead of pinning the
     // answer to the extension string alone.
-    void sideloadedFormats;
-    return outputFormatSupportsMultiTank(selectedPrinter?.display.outputFormat);
+    const outputFormat = selectedPrinter?.display.outputFormat;
+    return recomputeOn(sideloadedFormats, () => outputFormatSupportsMultiTank(outputFormat));
   }, [selectedPrinter?.display.outputFormat, sideloadedFormats]);
   // Multi-Tank assigns materials per tank; the Material Settings list is then a
   // library, not a chooser, so rows carry no selection of their own.
   const multiTankMaterialPicker = supportsMultiTankFormat && selectedPrinter?.materialMode === 'multiTank';
   const selectedFormatVersionOptions = React.useMemo(() => {
     if (!selectedPrinter) return [] as Array<{ value: string; label: string; isDefault?: boolean }>;
-    void sideloadedFormats;
-    return getAvailableFormatVersionOptions(selectedPrinter.display.outputFormat);
+    const outputFormat = selectedPrinter.display.outputFormat;
+    return recomputeOn(sideloadedFormats, () => getAvailableFormatVersionOptions(outputFormat));
   }, [selectedPrinter, sideloadedFormats]);
 
   const selectedResolvedFormatVersion = React.useMemo(() => {
@@ -993,17 +1153,7 @@ export function ProfileSettingsModal({
   /** The first adjacent assigned pair whose layer stacks disagree, in tank order. */
   const unresolvedTankMismatch = React.useMemo(() => {
     if (!multiTankMaterialPicker || !selectedPrinter) return null;
-    const assigned = tankAssignedMaterials.filter((material): material is MaterialProfile => material !== null);
-    for (let leftIndex = 0; leftIndex < assigned.length; leftIndex += 1) {
-      for (let rightIndex = leftIndex + 1; rightIndex < assigned.length; rightIndex += 1) {
-        const left = assigned[leftIndex];
-        const right = assigned[rightIndex];
-        if (tankMaterialsDisagree(left, right, selectedPrinter.display.outputFormat)) {
-          return { leftId: left.id, rightId: right.id };
-        }
-      }
-    }
-    return null;
+    return firstTankMismatch(tankAssignedMaterials, selectedPrinter.display.outputFormat);
   }, [multiTankMaterialPicker, selectedPrinter, tankAssignedMaterials]);
 
   const tankMismatchShapes = React.useMemo(() => {
@@ -1107,7 +1257,7 @@ export function ProfileSettingsModal({
 
   const availableMaterialPresets = React.useMemo(() => {
     const printerPresetId = selectedPrinter?.officialPresetId?.trim() ?? '';
-    return getRuntimeMaterialPresets(printerPresetId.length > 0 ? printerPresetId : undefined);
+    return recomputeOn(profileState, () => getRuntimeMaterialPresets(printerPresetId.length > 0 ? printerPresetId : undefined));
   }, [profileState, selectedPrinter?.officialPresetId]);
 
   const materialPresetBrands = React.useMemo(() => {
@@ -1242,7 +1392,7 @@ export function ProfileSettingsModal({
 
   const selectedPrinterSupportsNetworkSettings = Boolean(selectedPrinter?.networkSupport);
   const registeredNetworkModeOptions = React.useMemo<Array<{ value: PrinterOutputFormat; label: string }>>(() => {
-    const modes = getAvailableProfileNetworkModes();
+    const modes = recomputeOn(profileState, getAvailableProfileNetworkModes);
     return [
       { value: '', label: 'None (Local only)' },
       ...modes.map((mode) => ({
@@ -1265,7 +1415,10 @@ export function ProfileSettingsModal({
     ];
   }, [registeredNetworkModeOptions, selectedPrinter?.networkSupport]);
   const networkUiAdapter = React.useMemo(
-    () => getProfileNetworkUiAdapter(selectedPrinter?.networkSupport),
+    () => {
+      const networkSupport = selectedPrinter?.networkSupport;
+      return recomputeOn(profileState, () => getProfileNetworkUiAdapter(networkSupport));
+    },
     [profileState, selectedPrinter?.networkSupport],
   );
   const effectiveNetworkUiAdapter = React.useMemo(
@@ -1671,137 +1824,6 @@ export function ProfileSettingsModal({
 
     movePrinterProfile(selectedPrinter.id, direction > 0 ? profileState.printerProfiles[targetIndex + 1]?.id : targetPrinter.id);
   }, [profileState.printerProfiles, selectedPrinter, selectedPrinterRailIndex, shouldRenderFleetRail]);
-  const renderPrinterRailCard = React.useCallback((options: {
-    key: string;
-    active: boolean;
-    /** Greyed out and inert: the profile's plugin is gone. */
-    muted?: boolean;
-    draggable?: boolean;
-    dragging?: boolean;
-    onClick: () => void;
-    onDoubleClick?: () => void;
-    onDragStart?: React.DragEventHandler<HTMLDivElement>;
-    onDragEnd?: React.DragEventHandler<HTMLDivElement>;
-    onDragOver?: React.DragEventHandler<HTMLDivElement>;
-    onDrop?: React.DragEventHandler<HTMLDivElement>;
-    imageDataUrl?: string;
-    imageAlt: string;
-    imageFallback: React.ReactNode;
-    imageOverlay?: React.ReactNode;
-    useTrimmedImage?: boolean;
-    imageFitClassName?: string;
-    imageInsetClassName?: string;
-    topBadge?: React.ReactNode;
-    bottomRightBadge?: React.ReactNode;
-    title: string;
-    subtitle: string;
-    footer?: React.ReactNode;
-    activeStyles: React.CSSProperties;
-    inactiveStyles: React.CSSProperties;
-  }) => {
-    const {
-      key,
-      active,
-      muted,
-      draggable,
-      dragging,
-      onClick,
-      onDoubleClick,
-      onDragStart,
-      onDragEnd,
-      onDragOver,
-      onDrop,
-      imageDataUrl,
-      imageAlt,
-      imageFallback,
-      imageOverlay,
-      useTrimmedImage = true,
-      imageFitClassName = 'object-contain',
-      imageInsetClassName = 'inset-1',
-      topBadge,
-      bottomRightBadge,
-      title,
-      subtitle,
-      footer,
-      activeStyles,
-      inactiveStyles,
-    } = options;
-
-    return (
-      <div
-        key={key}
-        draggable={draggable}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        className={`min-w-0 w-full rounded-md border p-2 transition-all duration-150 ${draggable ? (dragging ? 'opacity-60' : 'cursor-grab active:cursor-grabbing') : ''}`}
-        aria-disabled={muted || undefined}
-        onDoubleClick={onDoubleClick}
-        style={active ? activeStyles : inactiveStyles}
-      >
-        <button
-          type="button"
-          onClick={muted ? undefined : onClick}
-          aria-disabled={muted || undefined}
-          className={muted ? 'w-full text-left leading-none cursor-not-allowed' : 'w-full text-left leading-none'}
-        >
-          <div
-            className={`h-[128px] min-h-[128px] max-h-[128px] shrink-0 rounded-md border overflow-hidden relative ${muted ? 'opacity-60 grayscale' : ''}`}
-            style={{
-              borderColor: 'var(--border-subtle)',
-              background: printerImageWellBackground,
-              height: 128,
-              minHeight: 128,
-              maxHeight: 128,
-            }}
-          >
-            {imageDataUrl ? (
-              <div className={`absolute ${imageInsetClassName}`}>
-                {useTrimmedImage ? (
-                  <AutoTrimmedImage src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName}`} />
-                ) : (
-                  <img src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName} transition-opacity duration-150 opacity-100`} />
-                )}
-              </div>
-            ) : (
-              <div className="absolute inset-0 flex items-center justify-center px-2" style={{ color: 'var(--text-muted)' }}>
-                <div className="flex flex-col items-center justify-center gap-1 text-[11px] text-center leading-tight">
-                  {imageFallback}
-                </div>
-              </div>
-            )}
-            {imageOverlay}
-            {topBadge}
-            {bottomRightBadge && (
-              <div className="absolute bottom-1 right-1 z-10">
-                {bottomRightBadge}
-              </div>
-            )}
-          </div>
-        </button>
-
-        <div className="mt-0.5 flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={muted ? undefined : onClick}
-            aria-disabled={muted || undefined}
-            className={`min-w-0 flex-1 text-left ${muted ? 'opacity-60 grayscale cursor-not-allowed' : ''}`}
-          >
-            <div className="flex items-center gap-1.5">
-              <div className="text-xs leading-snug font-semibold truncate min-w-0" style={{ color: 'var(--text-strong)' }}>
-                {title}
-              </div>
-            </div>
-            <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-              {subtitle}
-            </div>
-          </button>
-          {footer}
-        </div>
-      </div>
-    );
-  }, [printerImageWellBackground]);
   const activeManagedNetworkPrinter = React.useMemo(
     () => managedNetworkPrinters.find((device) => device.id === selectedPrinter?.activeNetworkDeviceId) ?? null,
     [managedNetworkPrinters, selectedPrinter?.activeNetworkDeviceId],
@@ -1999,10 +2021,7 @@ export function ProfileSettingsModal({
 
   React.useEffect(() => {
     if (!showMaterialPresetPicker) return;
-    try {
-      const dismissed = typeof window !== 'undefined' ? window.localStorage.getItem('dragonfruit.materialLibraryExplainerDismissed') : null;
-      if (dismissed === 'true') return;
-    } catch {}
+    if (isMaterialLibraryExplainerDismissed()) return;
     setShowMaterialLibraryExplainer(true);
   }, [showMaterialPresetPicker]);
 
@@ -2145,7 +2164,7 @@ export function ProfileSettingsModal({
       return;
     }
     onClose();
-  }, [assignedTankCount, multiTankMaterialPicker, onClose, unresolvedTankMismatch]);
+  }, [assignedTankCount, multiTankMaterialPicker, onClose, setShowUnassignedTanksWarning, unresolvedTankMismatch]);
 
   // Escape unwinds this modal's own nested dialogs one at a time before it
   // closes the modal itself; nested dialogs of their own take precedence.
@@ -2376,7 +2395,7 @@ export function ProfileSettingsModal({
     }, () => {
       setIsLoadingRemoteMaterials(false);
     });
-  }, [effectiveNetworkUiAdapter, networkUiAdapter, remoteMaterialsCacheKey, selectedNetworkModeLabel, selectedRemoteMaterialHost, selectedPrinterResolvedId]);
+  }, [effectiveNetworkUiAdapter, networkUiAdapter, persistedRemoteMaterialIdForSelectedPrinter, remoteMaterialsCacheKey, selectedNetworkModeLabel, selectedRemoteMaterialHost, selectedPrinterResolvedId]);
 
   React.useEffect(() => {
     if (!shouldUseRemoteOnDeviceMaterials || !selectedPrinterResolvedId) {
@@ -2481,7 +2500,7 @@ export function ProfileSettingsModal({
     }, () => {
       setIsSavingRemoteMaterialEdit(false);
     });
-  }, [effectiveNetworkUiAdapter, loadRemoteMaterials, remoteMaterialEditDraft, networkUiAdapter, selectedRemoteMaterial, selectedPrinter]);
+  }, [effectiveNetworkUiAdapter, loadRemoteMaterials, remoteMaterialEditDraft, networkUiAdapter, selectedNetworkModeLabel, selectedRemoteMaterial, selectedPrinter]);
 
   const handleRunNetworkDiscovery = React.useCallback(async () => {
     if (!selectedPrinter) return;
@@ -2870,6 +2889,7 @@ export function ProfileSettingsModal({
     networkUiAdapter,
     selectedPrinter,
     selectedPrinterModelHint,
+    selectedNetworkModeLabel,
     selectedPrinterNetworkFilterHint,
   ]);
 
@@ -4122,8 +4142,10 @@ export function ProfileSettingsModal({
                     const cardTitle = device.displayName || device.hostName || device.ipAddress;
                     const statusLabel = online ? 'Online' : device.connected ? 'Limited' : 'Offline';
 
-                    return renderPrinterRailCard({
-                      key: device.id,
+                    return <PrinterRailCard
+                      key={device.id}
+                      imageWellBackground={printerImageWellBackground}
+                      card={{
                       active,
                       onClick: () => handleSelectManagedPrinter(device),
                       onDoubleClick: () => {
@@ -4187,7 +4209,7 @@ export function ProfileSettingsModal({
                         borderColor: 'var(--border-subtle)',
                         background: 'var(--surface-2)',
                       },
-                    });
+                    }} />;
                   })
                   : profileState.printerProfiles.map((printer) => {
                   const active = printer.id === selectedPrinter?.id;
@@ -4220,8 +4242,10 @@ export function ProfileSettingsModal({
                     ? `${bitDepthBits} Bit`
                     : null;
 
-                  const card = renderPrinterRailCard({
-                    key: printer.id,
+                  const card = <PrinterRailCard
+                    key={printer.id}
+                    imageWellBackground={printerImageWellBackground}
+                    card={{
                     active,
                     muted: Boolean(missingPlugin),
                     draggable: !missingPlugin,
@@ -4367,7 +4391,7 @@ export function ProfileSettingsModal({
                       borderColor: 'var(--border-subtle)',
                       background: 'var(--surface-2)',
                     },
-                  });
+                  }} />;
 
                   if (!missingPlugin) return card;
                   return (

@@ -6,7 +6,7 @@
 
 "use client";
 
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect, useRef, useCallback, useState } from 'react';
 import * as THREE from 'three';
 import { usePicking } from '../PickingContext';
 import type { PickableCategory, PickingResult, GizmoHandleType } from '../types';
@@ -78,8 +78,9 @@ export function usePickingSubscription({
   // Ref to the Three.js object
   const pickRef = useRef<THREE.Object3D | null>(null);
   
-  // Track the assigned pick ID
+  // The assigned pick ID: a ref for the effects, state for what renders.
   const pickIdRef = useRef<number | null>(null);
+  const [pickId, setPickId] = useState<number | null>(null);
   
   // Track previous hover state for change detection
   const wasHoveredRef = useRef<boolean>(false);
@@ -91,6 +92,7 @@ export function usePickingSubscription({
       if (pickIdRef.current !== null) {
         unregister(pickIdRef.current);
         pickIdRef.current = null;
+        setPickId(null);
       }
       return;
     }
@@ -107,6 +109,7 @@ export function usePickingSubscription({
             gizmoHandle,
             object: pickRef.current,
           });
+          setPickId(pickIdRef.current);
         }
       }, 0);
       return () => clearTimeout(timeout);
@@ -120,6 +123,7 @@ export function usePickingSubscription({
       gizmoHandle,
       object: pickRef.current,
     });
+    setPickId(pickIdRef.current);
     
     return () => {
       if (pickIdRef.current !== null) {
@@ -130,7 +134,7 @@ export function usePickingSubscription({
   }, [enabled, category, objectId, parentId, gizmoHandle, register, unregister]);
   
   // Check if this object is currently hovered
-  const isHovered = enabled && !isDragging && pickIdRef.current !== null && hit.pickId === pickIdRef.current;
+  const isHovered = enabled && !isDragging && pickId !== null && hit.pickId === pickId;
   
   // Handle hover state changes
   useEffect(() => {
@@ -151,7 +155,7 @@ export function usePickingSubscription({
   
   return {
     isHovered,
-    pickId: pickIdRef.current,
+    pickId,
     pickRef,
   };
 }

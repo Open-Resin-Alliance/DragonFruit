@@ -184,6 +184,24 @@ const KNOWN_LOCAL_STORAGE_KEYS = [
   LAST_SYNC_AT_KEY,
 ];
 
+/**
+ * This page's URL moved to `sourceOrigin` when both are loopback on the same port
+ * (the sign-in came back to 127.0.0.1 while the app runs on localhost, say).
+ */
+function loopbackRedirectTo(sourceOrigin: string): string | null {
+  try {
+    const source = new URL(sourceOrigin);
+    const current = new URL(window.location.href);
+    if (!isLoopbackHost(source.hostname) || !isLoopbackHost(current.hostname) || source.port !== current.port) return null;
+    current.protocol = source.protocol;
+    current.hostname = source.hostname;
+    current.port = source.port;
+    return current.toString();
+  } catch {
+    return null;
+  }
+}
+
 function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'server';
   const existing = window.localStorage.getItem(CLIENT_ID_KEY)?.trim();
@@ -482,7 +500,9 @@ export function BackupsSettingsTab() {
   }, []);
 
   const statusRef = React.useRef<StatusResponse | null>(null);
-  statusRef.current = status;
+  React.useLayoutEffect(() => {
+    statusRef.current = status;
+  });
 
   const loadStatus = React.useCallback(async (showSpinner = true) => {
     if (showSpinner) {
@@ -734,18 +754,10 @@ export function BackupsSettingsTab() {
       if (!isTrustedBackupAuthOrigin(event.origin)) return;
 
       if (data.success && data.sourceOrigin && data.sourceOrigin !== window.location.origin) {
-        try {
-          const source = new URL(data.sourceOrigin);
-          const current = new URL(window.location.href);
-          if (isLoopbackHost(source.hostname) && isLoopbackHost(current.hostname) && source.port === current.port) {
-            current.protocol = source.protocol;
-            current.hostname = source.hostname;
-            current.port = source.port;
-            window.location.assign(current.toString());
-            return;
-          }
-        } catch {
-          // fall through to normal status refresh
+        const redirect = loopbackRedirectTo(data.sourceOrigin);
+        if (redirect) {
+          window.location.assign(redirect);
+          return;
         }
       }
 

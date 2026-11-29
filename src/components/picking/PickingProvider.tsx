@@ -92,7 +92,7 @@ export function PickingProvider({
   const [rightButtonDown, setRightButtonDown] = useState(false);
   
   // Registration map (pickId -> registration)
-  const registrationsRef = useRef<Map<number, PickableRegistration>>(new Map());
+  const [registrations] = useState(() => new Map<number, PickableRegistration>());
   
   // Next available dynamic pick ID
   const nextPickIdRef = useRef<number>(PICK_ID.DYNAMIC_START);
@@ -151,8 +151,8 @@ export function PickingProvider({
       pickId,
     };
     
-    registrationsRef.current.set(pickId, fullRegistration);
-    reportPickingRegistrations(registrationsRef.current);
+    registrations.set(pickId, fullRegistration);
+    reportPickingRegistrations(registrations);
     
     // Debug logging disabled - uncomment if needed
     // if (config.debug) {
@@ -160,21 +160,21 @@ export function PickingProvider({
     // }
     
     return pickId;
-  }, [config.debug]);
+  }, [config.debug, registrations]);
   
   /**
    * Unregister a pickable object.
    */
   const unregister = useCallback((pickId: number) => {
-    const registration = registrationsRef.current.get(pickId);
-    registrationsRef.current.delete(pickId);
-    reportPickingRegistrations(registrationsRef.current);
+    const registration = registrations.get(pickId);
+    registrations.delete(pickId);
+    reportPickingRegistrations(registrations);
     
     // Debug logging disabled - uncomment if needed
     // if (config.debug && registration) {
     //   console.log('[Picking] Unregistered:', registration);
     // }
-  }, [config.debug]);
+  }, [config.debug, registrations]);
   
   /**
    * Update configuration.
@@ -231,7 +231,7 @@ export function PickingProvider({
     }
     // Dynamic object hit - look up registration
     else {
-      const registration = registrationsRef.current.get(pickId);
+      const registration = registrations.get(pickId);
       if (registration) {
         nextHit = {
           pickId,
@@ -258,7 +258,7 @@ export function PickingProvider({
     }
 
     setHit((previous) => (isSameHitIdentity(previous, nextHit) ? previous : nextHit));
-  }, [config.debug, isSameHitIdentity]);
+  }, [config.debug, isSameHitIdentity, registrations]);
   
   /**
    * Drag state handlers.
@@ -308,8 +308,8 @@ export function PickingProvider({
   }, [config.enabled, isPaused, isDragging]);
 
   React.useEffect(() => {
-    reportPickingRegistrations(registrationsRef.current);
-  }, []);
+    reportPickingRegistrations(registrations);
+  }, [registrations]);
   
   return (
     <PickingContext.Provider value={contextValue}>
@@ -330,7 +330,7 @@ export function PickingProvider({
       
       {/* The picking renderer (invisible, runs in background) */}
       <PickingRenderer
-        registrations={registrationsRef.current}
+        registrations={registrations}
         config={config}
         isPaused={isPaused}
         isDragging={isDragging || rightButtonDown}

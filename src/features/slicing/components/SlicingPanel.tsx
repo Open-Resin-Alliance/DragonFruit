@@ -119,7 +119,8 @@ interface SlicingPanelProps {
   onBenchmarkComplete?: (benchmark: SliceBenchmarkSnapshot) => void;
   onSliceTriggerRef?: React.MutableRefObject<(() => void) | null>;
   shouldAutoSlice?: boolean;
-  skipThumbnailCapture?: boolean;
+  /** True while a slice should skip the scene thumbnail; read when the slice starts. */
+  skipThumbnailCaptureRef?: React.RefObject<boolean>;
   onSlicingBusyChange?: (busy: boolean) => void;
   canUpload?: boolean;
   canPrint?: boolean;
@@ -808,7 +809,7 @@ export function SlicingPanel({
   onBenchmarkComplete,
   onSliceTriggerRef,
   shouldAutoSlice,
-  skipThumbnailCapture,
+  skipThumbnailCaptureRef,
   onSlicingBusyChange,
   canUpload = false,
   canPrint = false,
@@ -1984,7 +1985,7 @@ export function SlicingPanel({
           console.warn('[Slicing] Failed to cleanup stale temp artifacts before slice:', err);
         });
 
-        if (captureSceneThumbnailPng && !skipThumbnailCapture) {
+        if (captureSceneThumbnailPng && !skipThumbnailCaptureRef?.current) {
           const attempted = await attemptAsync(async () => {
             exportThumbnailPng = await captureSceneThumbnailPng(scope?.plateId ?? undefined);
             console.info('[Slicing] Scene thumbnail capture result', {

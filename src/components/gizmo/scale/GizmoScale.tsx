@@ -58,7 +58,6 @@ export function GizmoScale({
   const [isUniformScale, setIsUniformScale] = useState(false);
   const startDistance = useRef<number>(0);
   const startDirectionRef = useRef(new THREE.Vector2(1, 0));
-  const scratchCameraOffsetRef = useRef(new THREE.Vector3());
   const { camera, gl } = useThree();
 
   // GPU Picking registration
@@ -107,9 +106,11 @@ export function GizmoScale({
     return new THREE.Vector3(0, 0, 1);
   }, [axis, worldAxisDir]);
 
-  const pointsTowardCamera = axisDirection.dot(
-    scratchCameraOffsetRef.current.subVectors(camera.position, gizmoPosition),
-  ) > 0;
+  // Read coordinate by coordinate: the camera and gizmo vectors change in place, so
+  // only their numbers tell the compiler that the side has changed.
+  const pointsTowardCamera = axisDirection.x * (camera.position.x - gizmoPosition.x)
+    + axisDirection.y * (camera.position.y - gizmoPosition.y)
+    + axisDirection.z * (camera.position.z - gizmoPosition.z) > 0;
 
   // Position for each axis (at end of line) with camera-relative flipping
   const length = GIZMO_SIZES.scaleLineLength;

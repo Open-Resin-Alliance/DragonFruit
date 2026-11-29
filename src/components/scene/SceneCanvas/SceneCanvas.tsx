@@ -7475,7 +7475,7 @@ export function SceneCanvas({
                   key="cross-section-cap-top"
                   entries={crossSectionCapEntries}
                   liveTransformsRef={crossSectionLiveTransformsRef}
-                  sourceObject={supportDragGroupRef?.current ?? null}
+                  sourceObjectRef={supportDragGroupRef}
                   sourceObjectVersion={clipUpper != null ? crossSectionStencilSourceVersion : undefined}
                   extraSources={[activeGroupRef.current]}
                   extraSourcesKey={activeModelId}
@@ -7500,7 +7500,7 @@ export function SceneCanvas({
                   key="cross-section-cap-bottom"
                   entries={crossSectionCapEntries}
                   liveTransformsRef={crossSectionLiveTransformsRef}
-                  sourceObject={supportDragGroupRef?.current ?? null}
+                  sourceObjectRef={supportDragGroupRef}
                   sourceObjectVersion={crossSectionStencilSourceVersion}
                   extraSources={[activeGroupRef.current]}
                   extraSourcesKey={activeModelId}
