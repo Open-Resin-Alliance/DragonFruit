@@ -473,7 +473,8 @@ export function usePrintingPreviewManager({
     };
   }, [selectedPrintingLayerPreviewUrl]);
 
-  const handlePrintingPreviewWheel = React.useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+  /** Takes a native event: the pane listens with `passive: false`, since React's own wheel listener is passive and its `preventDefault` would be ignored. */
+  const handlePrintingPreviewWheel = React.useCallback((event: WheelEvent) => {
     if (printingPreviewTotalLayers <= 0) return;
     event.preventDefault();
 
