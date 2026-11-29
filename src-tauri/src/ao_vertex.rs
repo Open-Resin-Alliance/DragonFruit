@@ -163,11 +163,11 @@ pub fn ao_available() -> bool {
 
 /// Bake per-vertex ambient occlusion for a mesh supplied in the request body.
 ///
-/// **The mesh arrives in the request, not through the shared staging buffer.**
-/// That is deliberate and it mirrors the overhang scanner: staging is
+/// **The mesh arrives in the request, not through the old shared staging buffer.**
+/// That is deliberate and it mirrors the overhang scanner: staging was
 /// process-wide mutable state that repair, hole punching and hollowing all
-/// write, so a bake that reads it can find a *different* mesh than the one the
-/// result will be attached to — the occlusion is then computed for another
+/// wrote, so a bake that read it could find a *different* mesh than the one the
+/// result would be attached to — the occlusion was then computed for another
 /// shape and indexed into this one, which renders as misaligned triangles. The
 /// island scanner hit exactly this and moved to passing the geometry it will
 /// map onto; this does the same. Raw bytes rather than a JSON `Vec<f32>`: a

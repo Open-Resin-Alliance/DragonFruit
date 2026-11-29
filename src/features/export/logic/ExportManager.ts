@@ -12,7 +12,7 @@ import { type BakedChunk, meshChunkStore } from '@/features/scene/voxl/meshChunk
 import { buildScopedSupportExportDocument, buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { VOXL_PLATE_ORDERING_EXTENSION, VOXL_PLATE_ORIGIN_EXTENSION, type PlateOrdering } from '@/features/scene/plates/plateCascade';
 import type { PlateOriginMode } from '@/features/scene/plates/plateLayout';
-import { allocateMeshStagePath, exportMeshFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath } from '@/features/slicing/tauri/nativeSlicerBridge';
+import { exportSoupToMeshFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath } from '@/features/slicing/tauri/nativeSlicerBridge';
 import { info as logInfo } from '@tauri-apps/plugin-log';
 import { getSnapshot } from '@/supports/state';
 import { SUPPORT_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
@@ -385,21 +385,18 @@ export class ExportManager {
   }
 
   /**
-   * Extracts raw triangle vertex data from the scene and streams it to a Tauri
-   * staging file via IPC.
+   * Extracts raw triangle vertex data from the scene as a triangle soup for the native
+   * exporter.
    *
-   * Staging format: 9 × Float32 (LE) per triangle — v0xyz v1xyz v2xyz.
+   * Format: 9 × Float32 (LE) per triangle — v0xyz v1xyz v2xyz.
    * This is the most compact representation (36 bytes/tri) and is trivially
    * readable on the Rust side.
    *
-   * The staging buffer is pre-allocated at `triCount × 36` bytes.  For ~2M
+   * The buffer is pre-allocated at `triCount × 36` bytes.  For ~2M
    * triangles that's ~72 MB — well within JS heap limits (the old 3MF XML
    * pre-allocation was 4–6× larger and was the OOM source).
    */
-  private static async stageRawGeometry(
-    objects: THREE.Object3D[],
-    stagingPath: string,
-  ): Promise<number> {
+  private static rawGeometrySoup(objects: THREE.Object3D[]): Uint8Array {
     const triCount = this.countExportTriangles(objects);
     if (triCount === 0) throw new Error('Cannot export: no triangle geometry found.');
 
@@ -448,11 +445,7 @@ export class ExportManager {
       });
     }
 
-    // Stream the raw f32 data to the staging file (writeChunkedToNativePath handles 4 MB chunking)
-    const bytes = new Uint8Array(buf.buffer, 0, off * 4);
-    await writeChunkedToNativePath(stagingPath, bytes);
-
-    return off / 9; // actual triangle count
+    return new Uint8Array(buf.buffer, 0, off * 4);
   }
 
   /**
@@ -1071,13 +1064,12 @@ export class ExportManager {
     }
 
     // 5. Serialize and write
-    // ── Tauri path: stage raw geometry → Rust writes STL / compressed 3MF ──
+    // ── Tauri path: upload raw geometry → Rust writes STL / compressed 3MF ──
     if (prePickedNativePath && useNativeWrite) {
       try {
-        const stagingPath = await allocateMeshStagePath();
-        await this.stageRawGeometry(exportObjects, stagingPath);
+        const soup = this.rawGeometrySoup(exportObjects);
         const format = options.format === '3mf' ? '3mf' : 'stl';
-        await exportMeshFile(stagingPath, prePickedNativePath, format);
+        await exportSoupToMeshFile(soup, prePickedNativePath, format);
         return prePickedNativePath;
       } catch (err) {
         console.warn('[ExportManager] Rust export failed, falling back to JS serializer.', err);

@@ -3,16 +3,16 @@
 The native mesh store holds meshes on the Rust side under ids the caller passes back. Put a
 mesh, get an id, name the id in each command, and collect each result by the id the command
 returns. Reach for it whenever a native mesh operation needs a mesh from the frontend: passes
-that use it can run at the same time on different meshes, which the staging register cannot do.
+that use it can run at the same time on different meshes, which the staging register could not do.
 
 [ADR-0048](../adr/0048-native-mesh-store.md) records the decision and the migration order.
 
 ## Why not the staging register
 
-`stage_mesh_binary_set` writes one process-wide slot, and the next command that reads staging
-reads whatever is there. Two passes in flight on two meshes read each other's mesh and nothing
-errors, so the frontend had to queue every pass. The register stays for the families not yet
-migrated (slicing); new code should not add callers to it.
+The register was one process-wide slot, and the next command that read staging read whatever
+was there. Two passes in flight on two meshes read each other's mesh and nothing errored, so
+the frontend had to queue every pass. Slicing was the last family on it. The slot is gone, and
+every command that reads a mesh requires its id.
 
 ## Public surface
 
@@ -21,7 +21,14 @@ migrated (slicing); new code should not add callers to it.
 - `MeshStore` with `put`, `get`, `take`, `owner_of`, `drop_ids`, `drop_other_frontend_clients`
   and `stats`; `mesh_store::global()` is the process's store.
 - Readers that check the kind: `get_soup`, `read_bytes` and `take_bytes` (a soup or a buffer),
-  `take_indexed`, `hollow_source` and `organic_cut_source`.
+  `take_soup` and `take_soup_counting_copies`, `take_indexed`, `hollow_source` and
+  `organic_cut_source`.
+- An upload: `begin_upload`, `append_upload` and `finish_upload` (see the commands below).
+  An upload in progress is not an entry: it cannot be read, and goes with its client like an
+  entry does. Its finished entry costs the budget nothing, and the budget never releases it:
+  an upload is for one command to take straight away (the slice), so counting it would only
+  push kept meshes out to make room for one that leaves a moment later. Anything kept goes
+  through `put`.
 - `Entry`: what an entry holds, a closed enum.
   - `Entry::Soup`: a little-endian `f32` triangle soup, nine floats per triangle.
   - `Entry::Indexed`: a welded `IndexedMesh` that a Rust command built and another Rust
@@ -45,15 +52,18 @@ migrated (slicing); new code should not add callers to it.
 | Command | Does |
 | --- | --- |
 | `mesh_store_put` | Stores the raw request body as a soup; the client id rides in the `x-mesh-client-id` header. Returns the id. |
+| `mesh_store_begin(clientId, totalBytes)` | Starts an upload of a soup of about `totalBytes`, sent in chunks, and returns the id its entry will have. Reserves `totalBytes` up front when it can. |
+| `mesh_store_append` | Appends the raw request body to the upload named in the `x-mesh-upload-id` header. Returns the bytes received. |
+| `mesh_store_finish(meshId)` | Makes the upload an entry under its id. Returns `meshId` and `bytes`. Refuses a byte count that is not whole triangles. |
 | `mesh_store_read(meshId, release?)` | Returns the bytes of a soup or a buffer. With `release` the entry is dropped as it is read, without a copy when no operation holds it. A session fails with `wrong_kind` and stays. |
 | `mesh_store_drop(meshIds)` | Drops ids, returns how many were still there. A missing id is not an error. |
 | `mesh_store_open_client(clientId)` | Announces a page load's client and drops the entries of earlier ones. |
 | `mesh_store_stats` | `entries`, `bytes`, `peakBytes`, `budgetBytes`, `evictions`, `expiredReads`. |
 
-**Operation commands on the store.** These take an optional `meshId` (input) and `clientId`
-(owner of the result). With either, the result goes into the store, owned by the client or by
-whoever owns the input, and its id comes back as `meshId` in the command's JSON. With neither,
-the command uses the staging register as before.
+**Operation commands on the store.** A command on a mesh requires its `meshId`; a command
+that reads a file requires the `clientId` its result belongs to. The result goes into the
+store, owned by the client, or by whoever owns the input when the command names no client, and
+its id comes back as `meshId` in the command's JSON.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -63,8 +73,7 @@ the command uses the staging register as before.
 | `mesh_repair_from_path`, `mesh_repair_parts_from_path` | a file path | `meshId` in the report, with `clientId` |
 | `mesh_load_from_path` | a file path | the id itself, with `clientId` |
 
-**Hollowing** runs on the store only. No caller is left on the register, so its commands
-require their ids. Every result belongs to the owner of the input, or of the session.
+**Hollowing** requires its ids. Every result belongs to the owner of the input, or of the session.
 
 | Command | Input | Result |
 | --- | --- | --- |
@@ -128,6 +137,30 @@ result with `takeResultPositions`.
 
 `mesh_repair_read_positions`, which read the register back after these commands, is gone.
 
+**Slicing** runs on the store only. The slice mesh always goes in as an upload, so it never
+pushes kept meshes out of the budget: up to 256 MB it is sent whole once built, and anything
+larger in chunks while it is built, so the whole soup is never held twice. The slice takes its
+entry, so the id is spent once the command starts; an export that fails or is aborted before
+then drops it. Nothing bounds the slice mesh but the machine's memory, as it was on the
+register.
+
+| Command | Input | Result |
+| --- | --- | --- |
+| `slice_solid_native_to_temp_path(jobJson, meshId, cancelToken?)` | `meshId`, taken | the archive's temp path, with `meshInput`: `bytes`, `takeCopied`, `takeNs` |
+| `cancel_slicing(cancelToken)` | the token of the run to stop | whether a run had it |
+
+The slice metrics modal shows the store before the upload and after the slice, the evictions
+and expired reads in between, and `meshInput`.
+
+**Mesh export** (STL and 3MF from the desktop app) sends the scene's soup the same way, as an
+upload, and the export takes it. The output file is written in Rust; it never went through the
+register, but the staging file it used to read shared the writer's single appender, which is
+gone too (`file_writer.rs`, see `dev/tauri-ipc-bridge.md`).
+
+| Command | Input | Result |
+| --- | --- | --- |
+| `export_mesh_file(meshId, destPath, format)` | `meshId`, taken | `destPath` |
+
 **The AO bake's kept meshes** replace the bake registry (eight meshes by `u32` token, shared by
 the whole process). A loader that has a model's welded mesh in hand keeps it as an `Indexed`
 entry when the caller says a bake will follow, and writes its id into the `DFMX` payload
@@ -154,6 +187,9 @@ primitives:
   same for a soup; a scan that takes its input leaves it nothing to drop.
 - `takeResultPositions(core, commandResult, command)` reads a command's result and drops it.
 - `openNativeMeshClient(core)` returns this page load's client id, opening it on first use.
+- `beginNativeUpload(core, totalBytes)` starts an upload and returns its `meshId` with
+  `append(chunk)` and `finish()`; the slice and the mesh export (`exportSoupToMeshFile`) send
+  their mesh this way.
 - `putNativeMesh`, `putNativeSoup`, `readNativeMesh`, `readNativeBuffer`, `dropNativeMeshes`,
   `nativeMeshStoreStats` for the cases the two helpers above do not cover. `putNativeSoup`
   takes a soup the caller has already changed, such as the organic cut's, scaled to printed
@@ -225,12 +261,12 @@ A command that reads a file has no input id, so it names the client instead:
 
 ```ts
 const clientId = await openNativeMeshClient(core);
-const meshId = await core.invoke<string | null>('mesh_load_from_path', { filePath, clientId });
+const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
 ```
 
-On the Rust side, a command reads its input with `staged_input` and delivers its result with
-`result_target` and `deliver_result` (all in `mesh_repair.rs`); those three are what keep the
-register and the store behind one code path while families move.
+On the Rust side, a repair command reads its input with `stored_input`, picks its result's
+owner with `result_owner` (or `client_owner` for a command that reads a file) and stores the
+result with `deliver_result` (all in `mesh_repair.rs`).
 
 ## Constraints
 
