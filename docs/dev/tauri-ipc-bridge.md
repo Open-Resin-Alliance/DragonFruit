@@ -77,7 +77,8 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   `request: tauri::ipc::Request` has no JSON body, so any sibling parameter is
   rejected at the call site — *"expected a value for key … but the IPC call used
   a bytes payload"*. Put options in request headers, or keep them as crate
-  constants; `stage_mesh_binary_set` takes nothing else for this reason.
+  constants; `mesh_store_put` and `mesh_store_append` carry their client and upload ids in
+  headers for this reason.
 - **Header values are visible ASCII — percent-encode anything else.** An HTTP
   header value may only hold bytes `0x20`–`0x7E`; `HeaderValue::to_str` rejects
   the rest, so a header carrying a *path* breaks the moment the path has an
@@ -101,8 +102,10 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   writes. Two chunk sequences to different paths evict each other and re-truncate
   — writers must be single-flight.
 - **Cancellation.** Long-running commands (slicing, SDF, A* pathfinding) support
-  a cancel command (`cancel_slicing`, …). Always offer cancellation for anything
-  that runs longer than a second.
+  a cancel command. A run takes a token its caller mints, and the cancel names it
+  (`cancel_slicing { cancelToken }`, `mesh_repair_cancel { progressToken }`), so a
+  cancel stops that run and no other (`src-tauri/src/cancel_tokens.rs`). Always
+  offer cancellation for anything that runs longer than a second.
 
 ## Baked ambient occlusion (`bake_vertex_occlusion`)
 
@@ -458,18 +461,18 @@ Where the TS side is a set of wrappers, the native side keeps its cross-command
 state in process-wide `OnceLock` statics in `main.rs`:
 
 - `SLICER_POOL: OnceLock<ThreadPool>` — the Rayon pool jobs run on.
-- `CANCEL_FLAG: OnceLock<Arc<AtomicBool>>` — shared with the worker, checked in
-  hot loops; the cancel command just flips it.
-- `STAGED_MESH`, `STAGED_MESH_STATS`, `STAGED_MESH_FILE_PATH`,
-  `STAGED_MESH_FILE_APPENDER` — the staging protocol's buffer, counters,
-  scratch path and appender.
+- `STAGED_MESH_FILE_PATH`, `STAGED_MESH_FILE_APPENDER` — the output-file
+  writer's scratch path and appender (`append_mesh_stage_chunk`,
+  `finish_mesh_stage_write`).
+- `STAGED_MESH`, `STAGED_MESH_STATS` — the old staging register. Nothing on the
+  frontend writes it any more; it goes in the store's final cleanup.
 
-That the staging state is a **process-wide singleton, not per-call**, is the
-reason writers must be single-flight: two overlapping stage sequences share
-these statics. Meshes that operations read and produce are moving off it onto
-the native mesh store (`native-mesh-store.md`, ADR-0048), which holds any
-number of meshes under ids the caller passes back; the classify, analyze and
-repair commands already use it.
+That the writer state is a **process-wide singleton, not per-call**, is the
+reason writers must be single-flight: two overlapping write sequences share
+these statics. Meshes that operations read and produce live in the native mesh
+store instead (`native-mesh-store.md`, ADR-0048), which holds any number of
+meshes under ids the caller passes back; every family, slicing included, uses
+it. Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
 
 **The runtime backend is a compile-time choice.** `src-tauri/Cargo.toml` builds
 Tauri with `default-features = false` and selects the backend by feature —

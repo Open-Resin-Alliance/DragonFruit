@@ -12,6 +12,8 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use dragonfruit_mesh_core::mesh::IndexedMesh;
@@ -22,12 +24,14 @@ use crate::organic_cut_source::OrganicCutSource;
 
 /// What an entry holds. A closed set: a reader asks for the kind it needs, and an id that
 /// holds another kind fails with `wrong_kind`.
-///
-/// Files are added with the operation family that first stores one.
 #[derive(Clone, Debug)]
 pub enum Entry {
     /// A triangle soup: little-endian `f32`, nine per triangle, the staging buffer's layout.
     Soup(Vec<u8>),
+    /// A triangle soup too large to hold in memory, in a temporary file the entry owns: a
+    /// chunked upload of at least `FILE_UPLOAD_MIN_BYTES`. It costs the budget nothing, since
+    /// it is not in memory, and the file goes with the last holder of the entry.
+    File(Arc<StoredFile>),
     /// A welded mesh a Rust command built and another Rust command will read, so it never
     /// crosses the IPC: the mesh a loader keeps for the model's AO bake. About half the bytes
     /// of the same mesh as a soup, and the reader skips the weld.
@@ -53,6 +57,7 @@ pub enum Session {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Soup,
+    File,
     Indexed,
     Buffer,
     HollowSession,
@@ -63,6 +68,7 @@ impl EntryKind {
     pub fn as_str(self) -> &'static str {
         match self {
             EntryKind::Soup => "triangle soup",
+            EntryKind::File => "triangle soup file",
             EntryKind::Indexed => "indexed mesh",
             EntryKind::Buffer => "buffer",
             EntryKind::HollowSession => "hollow session",
@@ -75,6 +81,7 @@ impl Entry {
     pub fn kind(&self) -> EntryKind {
         match self {
             Entry::Soup(_) => EntryKind::Soup,
+            Entry::File(_) => EntryKind::File,
             Entry::Indexed(_) => EntryKind::Indexed,
             Entry::Buffer(_) => EntryKind::Buffer,
             Entry::Session(Session::Hollow(_)) => EntryKind::HollowSession,
@@ -85,6 +92,7 @@ impl Entry {
     fn byte_len(&self) -> usize {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => bytes.len(),
+            Entry::File(_) => 0,
             Entry::Indexed(mesh) => indexed_byte_len(mesh),
             Entry::Session(Session::Hollow(source)) => source.byte_len(),
             Entry::Session(Session::OrganicCut(source)) => source.byte_len(),
@@ -103,17 +111,90 @@ impl Entry {
     pub fn bytes(&self) -> Option<&[u8]> {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
-            Entry::Indexed(_) | Entry::Session(_) => None,
+            Entry::File(_) | Entry::Indexed(_) | Entry::Session(_) => None,
         }
     }
 
     fn into_bytes(self) -> Option<Vec<u8>> {
         match self {
             Entry::Soup(bytes) | Entry::Buffer(bytes) => Some(bytes),
-            Entry::Indexed(_) | Entry::Session(_) => None,
+            Entry::File(_) | Entry::Indexed(_) | Entry::Session(_) => None,
         }
     }
 }
+
+/// A temporary file the store owns, deleted when its last holder lets it go: a drop, an
+/// owner's reload, or the operation that took it finishing.
+#[derive(Debug)]
+pub struct StoredFile {
+    path: PathBuf,
+}
+
+impl StoredFile {
+    /// The file's bytes, read into memory.
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        std::fs::read(&self.path)
+    }
+}
+
+impl Drop for StoredFile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A triangle soup taken out of the store for an operation that reads it once (slicing),
+/// from memory or from its file.
+pub enum TakenSoup {
+    Bytes(Vec<u8>),
+    File(Arc<StoredFile>),
+}
+
+impl TakenSoup {
+    /// The soup's bytes. A file is read and then deleted, once nothing else holds it.
+    pub fn into_bytes(self) -> std::io::Result<Vec<u8>> {
+        match self {
+            TakenSoup::Bytes(bytes) => Ok(bytes),
+            TakenSoup::File(file) => file.read(),
+        }
+    }
+}
+
+/// An upload in progress: the bytes received so far, in memory or in a file, and who started
+/// it. It has an id, but nothing can read it until `finish_upload` turns it into an entry.
+struct Upload {
+    owner: Owner,
+    target: UploadTarget,
+    received: u64,
+}
+
+enum UploadTarget {
+    Memory(Vec<u8>),
+    File {
+        writer: Option<BufWriter<std::fs::File>>,
+        path: PathBuf,
+        kept: bool,
+    },
+}
+
+impl Drop for UploadTarget {
+    fn drop(&mut self) {
+        // An upload dropped before it finished (a drop, a reload, a soup that was not whole
+        // triangles) leaves no file behind.
+        if let UploadTarget::File { writer, path, kept } = self {
+            writer.take();
+            if !*kept {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// From this many bytes up, a chunked upload goes to a file rather than memory.
+pub const FILE_UPLOAD_MIN_BYTES: usize = 2 * 1024 * 1024 * 1024;
+
+/// The most a memory upload reserves up front; past it the buffer grows as chunks arrive.
+const UPLOAD_PREALLOC_MAX_BYTES: usize = 1024 * 1024 * 1024;
 
 /// What an indexed mesh costs the budget: its positions and its triangles.
 fn indexed_byte_len(mesh: &IndexedMesh) -> usize {
@@ -222,6 +303,9 @@ struct Inner {
 
 pub struct MeshStore {
     inner: Mutex<Inner>,
+    /// Uploads in progress, apart from the entries so a chunk being copied in never holds up
+    /// a read of the store.
+    uploads: Mutex<HashMap<String, Arc<Mutex<Upload>>>>,
 }
 
 impl MeshStore {
@@ -239,7 +323,14 @@ impl MeshStore {
                     ..StoreStats::default()
                 },
             }),
+            uploads: Mutex::new(HashMap::new()),
         }
+    }
+
+    fn uploads(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<Mutex<Upload>>>> {
+        self.uploads
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -252,9 +343,20 @@ impl MeshStore {
 
     /// Stores an entry and returns its id. Ids are opaque and never reused.
     pub fn put(&self, owner: Owner, entry: Entry) -> String {
+        let id = self.mint_id();
+        self.insert(id.clone(), owner, entry);
+        id
+    }
+
+    fn mint_id(&self) -> String {
         let mut inner = self.lock();
         let id = format!("m{}", inner.next_id);
         inner.next_id += 1;
+        id
+    }
+
+    fn insert(&self, id: String, owner: Owner, entry: Entry) {
+        let mut inner = self.lock();
         inner.clock += 1;
         let bytes = entry.byte_len();
         let last_used = inner.clock;
@@ -270,7 +372,103 @@ impl MeshStore {
         inner.bytes += bytes;
         inner.stats.peak_bytes = inner.stats.peak_bytes.max(inner.bytes);
         inner.evict_over_budget(&id);
-        id
+    }
+
+    /// Starts a chunked upload of about `total_bytes` and returns the id its entry will have.
+    /// With `file_path` the bytes go to that file, which the upload and then its entry own;
+    /// without it they go to memory.
+    pub fn begin_upload(
+        &self,
+        owner: Owner,
+        total_bytes: usize,
+        file_path: Option<PathBuf>,
+    ) -> Result<String, String> {
+        let target = match file_path {
+            Some(path) => {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("create upload directory: {e}"))?;
+                }
+                let file = std::fs::File::create(&path)
+                    .map_err(|e| format!("create upload file '{}': {e}", path.display()))?;
+                UploadTarget::File {
+                    writer: Some(BufWriter::with_capacity(4 * 1024 * 1024, file)),
+                    path,
+                    kept: false,
+                }
+            }
+            None => UploadTarget::Memory(Vec::with_capacity(
+                total_bytes.min(UPLOAD_PREALLOC_MAX_BYTES),
+            )),
+        };
+        let id = self.mint_id();
+        self.uploads().insert(
+            id.clone(),
+            Arc::new(Mutex::new(Upload {
+                owner,
+                target,
+                received: 0,
+            })),
+        );
+        Ok(id)
+    }
+
+    /// Appends a chunk to the upload `id` and returns the bytes received so far.
+    pub fn append_upload(&self, id: &str, chunk: &[u8]) -> Result<u64, String> {
+        let upload = self
+            .uploads()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| StoreError::Unknown(id.to_string()).to_string())?;
+        let mut upload = upload.lock().unwrap_or_else(|p| p.into_inner());
+        match &mut upload.target {
+            UploadTarget::Memory(bytes) => bytes.extend_from_slice(chunk),
+            UploadTarget::File { writer, .. } => writer
+                .as_mut()
+                .ok_or("upload file already closed")?
+                .write_all(chunk)
+                .map_err(|e| format!("write upload chunk: {e}"))?,
+        }
+        upload.received += chunk.len() as u64;
+        Ok(upload.received)
+    }
+
+    /// Finishes the upload `id`: what it received becomes a soup entry under that same id, in
+    /// memory or as a file. A soup that is not whole triangles is refused and the upload is gone.
+    pub fn finish_upload(&self, id: &str) -> Result<FinishedUpload, String> {
+        let upload = self
+            .uploads()
+            .remove(id)
+            .ok_or_else(|| StoreError::Unknown(id.to_string()).to_string())?;
+        let mut upload = Arc::try_unwrap(upload)
+            .map_err(|_| format!("upload '{id}' finished while a chunk was still arriving"))?
+            .into_inner()
+            .unwrap_or_else(|p| p.into_inner());
+        if upload.received % 36 != 0 {
+            return Err(format!(
+                "upload '{id}': {} bytes is not a triangle soup (9 x f32 per triangle)",
+                upload.received
+            ));
+        }
+        let entry = match &mut upload.target {
+            UploadTarget::Memory(bytes) => Entry::Soup(std::mem::take(bytes)),
+            UploadTarget::File { writer, path, kept } => {
+                writer
+                    .take()
+                    .ok_or("upload file already closed")?
+                    .into_inner()
+                    .map_err(|e| format!("flush upload file: {}", e.error()))?;
+                *kept = true;
+                Entry::File(Arc::new(StoredFile { path: path.clone() }))
+            }
+        };
+        let finished = FinishedUpload {
+            mesh_id: id.to_string(),
+            bytes: upload.received,
+            in_file: matches!(entry, Entry::File(_)),
+        };
+        self.insert(id.to_string(), upload.owner.clone(), entry);
+        Ok(finished)
     }
 
     /// The entry under `id`, shared. An operation holds the `Arc` while it runs, so an eviction
@@ -300,6 +498,11 @@ impl MeshStore {
     /// Removes `id` and returns its contents: without a copy when nothing else holds the entry,
     /// as a copy when an operation still does.
     pub fn take(&self, id: &str) -> Result<Entry, StoreError> {
+        self.take_counting_copies(id).map(|(entry, _)| entry)
+    }
+
+    /// `take`, and whether it had to copy.
+    fn take_counting_copies(&self, id: &str) -> Result<(Entry, bool), StoreError> {
         let shared = {
             let mut inner = self.lock();
             match inner.slots.remove(id) {
@@ -310,7 +513,33 @@ impl MeshStore {
                 None => return Err(inner.miss(id)),
             }
         };
-        Ok(Arc::try_unwrap(shared).unwrap_or_else(|still_shared| (*still_shared).clone()))
+        Ok(match Arc::try_unwrap(shared) {
+            Ok(entry) => (entry, false),
+            Err(still_shared) => ((*still_shared).clone(), true),
+        })
+    }
+
+    /// Removes the soup under `id`, in memory or in a file, for an operation that reads it once.
+    /// Also says whether taking it copied a soup an operation still held. Another kind fails
+    /// with `wrong_kind` and is left where it is.
+    pub fn take_soup_or_file(&self, id: &str) -> Result<(TakenSoup, bool), StoreError> {
+        const EXPECTED: &str = "triangle soup or triangle soup file";
+        {
+            let mut inner = self.lock();
+            match inner.slots.get(id) {
+                Some(slot) if !matches!(&*slot.entry, Entry::Soup(_) | Entry::File(_)) => {
+                    return Err(wrong_kind(id, EXPECTED, slot.entry.kind()));
+                }
+                Some(_) => {}
+                None => return Err(inner.miss(id)),
+            }
+        }
+        let (entry, copied) = self.take_counting_copies(id)?;
+        match entry {
+            Entry::Soup(bytes) => Ok((TakenSoup::Bytes(bytes), copied)),
+            Entry::File(file) => Ok((TakenSoup::File(file), copied)),
+            other => Err(wrong_kind(id, EXPECTED, other.kind())),
+        }
     }
 
     /// Removes the triangle soup under `id` and returns its bytes as `take` does. An id of
@@ -419,9 +648,18 @@ impl MeshStore {
 
     /// Drops these ids and returns how many were present. An id already gone is not an error:
     /// a drop in a `finally` must not fail because an eviction got there first.
+    /// An upload in progress is dropped the same way, and its file goes with it.
     pub fn drop_ids<S: AsRef<str>>(&self, ids: &[S]) -> usize {
-        let mut inner = self.lock();
         let mut dropped = 0;
+        {
+            let mut uploads = self.uploads();
+            for id in ids {
+                if uploads.remove(id.as_ref()).is_some() {
+                    dropped += 1;
+                }
+            }
+        }
+        let mut inner = self.lock();
         for id in ids {
             if let Some(slot) = inner.slots.remove(id.as_ref()) {
                 inner.bytes -= slot.bytes;
@@ -436,6 +674,17 @@ impl MeshStore {
     /// The frontend calls this once per page load: whatever an earlier load left behind (a
     /// reload mid-operation, a crash, a forgotten drop) has no one left to read it.
     pub fn drop_other_frontend_clients(&self, current: &str) -> usize {
+        let stale_uploads = {
+            let mut uploads = self.uploads();
+            let before = uploads.len();
+            uploads.retain(|_, upload| {
+                let upload = upload.lock().unwrap_or_else(|p| p.into_inner());
+                match &upload.owner {
+                    Owner::Frontend(client) => client == current,
+                }
+            });
+            before - uploads.len()
+        };
         let mut inner = self.lock();
         let stale: Vec<String> = inner
             .slots
@@ -450,7 +699,7 @@ impl MeshStore {
                 inner.bytes -= slot.bytes;
             }
         }
-        stale.len()
+        stale.len() + stale_uploads
     }
 
     pub fn stats(&self) -> StoreStats {
@@ -481,7 +730,8 @@ impl Inner {
             let victim = self
                 .slots
                 .iter()
-                .filter(|(id, _)| id.as_str() != keep)
+                // A file costs the budget nothing, so releasing one would not help.
+                .filter(|(id, slot)| id.as_str() != keep && slot.bytes > 0)
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(id, _)| id.clone());
             let Some(victim) = victim else { break };
@@ -499,6 +749,15 @@ impl Inner {
             }
         }
     }
+}
+
+/// A finished upload: the id of its entry, its size, and whether it went to a file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinishedUpload {
+    pub mesh_id: String,
+    pub bytes: u64,
+    pub in_file: bool,
 }
 
 /// What `read_bytes` and `take_bytes` accept, as a `wrong_kind` error names it.
@@ -718,5 +977,157 @@ mod tests {
             "{message}"
         );
         assert_eq!(store.take_soup(&id).unwrap(), vec![1u8; 36]);
+    }
+
+    fn upload_dir(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "df-mesh-store-{tag}-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn a_memory_upload_becomes_a_soup_under_the_id_begin_returned() {
+        let store = MeshStore::new(1 << 20);
+        let id = store.begin_upload(client("c"), 72, None).unwrap();
+        assert_eq!(store.append_upload(&id, &[1u8; 36]).unwrap(), 36);
+        assert_eq!(store.append_upload(&id, &[2u8; 36]).unwrap(), 72);
+        assert_eq!(
+            store.get(&id).unwrap_err().code(),
+            "unknown",
+            "nothing reads an upload before it finishes"
+        );
+
+        let finished = store.finish_upload(&id).unwrap();
+        assert_eq!(finished.mesh_id, id);
+        assert_eq!((finished.bytes, finished.in_file), (72, false));
+        assert_eq!(store.owner_of(&id).unwrap(), client("c"));
+        assert_eq!(store.stats().bytes, 72);
+        let (taken, copied) = store.take_soup_or_file(&id).unwrap();
+        assert!(!copied);
+        let mut expected = vec![1u8; 36];
+        expected.extend([2u8; 36]);
+        assert_eq!(taken.into_bytes().unwrap(), expected);
+        assert_eq!(store.stats().entries, 0);
+    }
+
+    #[test]
+    fn a_file_upload_costs_the_budget_nothing_and_its_file_goes_with_the_slice() {
+        let dir = upload_dir("file");
+        let path = dir.join("upload.bin");
+        let store = MeshStore::new(1 << 20);
+        let id = store
+            .begin_upload(client("c"), 108, Some(path.clone()))
+            .unwrap();
+        store.append_upload(&id, &[3u8; 72]).unwrap();
+        store.append_upload(&id, &[4u8; 36]).unwrap();
+        let finished = store.finish_upload(&id).unwrap();
+        assert_eq!((finished.bytes, finished.in_file), (108, true));
+        assert_eq!(store.stats().bytes, 0, "a file is not in memory");
+        assert_eq!(std::fs::read(&path).unwrap().len(), 108);
+
+        let (taken, _) = store.take_soup_or_file(&id).unwrap();
+        assert!(matches!(taken, TakenSoup::File(_)));
+        assert_eq!(taken.into_bytes().unwrap().len(), 108);
+        assert!(!path.exists(), "read once, then deleted");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dropping_an_upload_or_its_entry_deletes_its_file() {
+        let dir = upload_dir("drop");
+        let store = MeshStore::new(1 << 20);
+
+        let unfinished = dir.join("unfinished.bin");
+        let a = store
+            .begin_upload(client("c"), 36, Some(unfinished.clone()))
+            .unwrap();
+        store.append_upload(&a, &[1u8; 36]).unwrap();
+        assert_eq!(store.drop_ids(std::slice::from_ref(&a)), 1);
+        assert!(!unfinished.exists(), "an abandoned upload leaves no file");
+        assert_eq!(
+            store
+                .append_upload(&a, &[1u8; 36])
+                .unwrap_err()
+                .split(':')
+                .next(),
+            Some("mesh-store/unknown")
+        );
+
+        let finished = dir.join("finished.bin");
+        let b = store
+            .begin_upload(client("c"), 36, Some(finished.clone()))
+            .unwrap();
+        store.append_upload(&b, &[1u8; 36]).unwrap();
+        store.finish_upload(&b).unwrap();
+        assert!(finished.exists());
+        assert_eq!(store.drop_ids(&[b]), 1);
+        assert!(!finished.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_upload_that_is_not_whole_triangles_is_refused_and_gone() {
+        let dir = upload_dir("partial");
+        let path = dir.join("partial.bin");
+        let store = MeshStore::new(1 << 20);
+        let id = store
+            .begin_upload(client("c"), 40, Some(path.clone()))
+            .unwrap();
+        store.append_upload(&id, &[1u8; 40]).unwrap();
+        let err = store.finish_upload(&id).unwrap_err();
+        assert!(err.contains("not a triangle soup"), "{err}");
+        assert!(!path.exists());
+        assert_eq!(store.get(&id).unwrap_err().code(), "unknown");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_reload_drops_an_earlier_page_loads_uploads() {
+        let store = MeshStore::new(1 << 20);
+        let old = store.begin_upload(client("old"), 36, None).unwrap();
+        let mine = store.begin_upload(client("new"), 36, None).unwrap();
+        assert_eq!(store.drop_other_frontend_clients("new"), 1);
+        assert!(store.append_upload(&old, &[1u8; 36]).is_err());
+        assert_eq!(store.append_upload(&mine, &[1u8; 36]).unwrap(), 36);
+    }
+
+    #[test]
+    fn taking_a_soup_an_operation_still_holds_copies_it_and_says_so() {
+        let store = MeshStore::new(1 << 20);
+        let id = store.put(client("c"), soup(36, 5));
+        let held = store.get(&id).unwrap();
+        let (taken, copied) = store.take_soup_or_file(&id).unwrap();
+        assert!(copied);
+        assert_eq!(taken.into_bytes().unwrap(), vec![5u8; 36]);
+        drop(held);
+
+        let buffer = store.put(client("c"), Entry::Buffer(vec![0u8; 12]));
+        assert_eq!(
+            store.take_soup_or_file(&buffer).err().unwrap().code(),
+            "wrong_kind"
+        );
+        assert!(store.get(&buffer).is_ok(), "a wrong kind stays where it is");
+    }
+
+    #[test]
+    fn the_budget_never_evicts_a_file_to_make_room() {
+        let dir = upload_dir("evict");
+        let path = dir.join("big.bin");
+        let store = MeshStore::new(100);
+        let file = store
+            .begin_upload(client("c"), 36, Some(path.clone()))
+            .unwrap();
+        store.append_upload(&file, &[1u8; 36]).unwrap();
+        store.finish_upload(&file).unwrap();
+        let first = store.put(client("c"), soup(72, 1));
+        store.put(client("c"), soup(72, 2));
+        assert_eq!(store.get(&first).unwrap_err().code(), "expired");
+        assert!(store.get(&file).is_ok(), "freeing a file frees no memory");
+        assert!(path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

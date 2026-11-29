@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod cancel_tokens;
 mod mesh_minima;
 mod mesh_repair;
 mod hollow_source;
@@ -81,7 +82,7 @@ mod window_state;
 use rayon::{ThreadPool, ThreadPoolBuilder};
 use serde::Deserialize;
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, OnceLock};
 use tauri::ipc::{InvokeBody, Response};
 use tauri::Emitter;
@@ -474,13 +475,10 @@ fn build_save_dialog_with_filters(
 }
 
 static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
-static CANCEL_FLAG: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 static STAGED_MESH: OnceLock<Mutex<Option<Vec<u8>>>> = OnceLock::new();
 static STAGED_MESH_STATS: OnceLock<Mutex<StageMeshStats>> = OnceLock::new();
 static STAGED_MESH_FILE_PATH: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static STAGED_MESH_FILE_APPENDER: OnceLock<Mutex<Option<StageFileAppender>>> = OnceLock::new();
-const STAGED_MESH_PREALLOC_MIN_BYTES: usize = 16 * 1024 * 1024;
-const STAGED_MESH_PREALLOC_MAX_BYTES: usize = 1024 * 1024 * 1024;
 
 pub(crate) struct StageFileAppender {
     pub path: String,
@@ -493,18 +491,6 @@ pub(crate) struct StageFileAppender {
 pub(crate) struct StageMeshStats {
     pub chunks_received: u64,
     pub append_ns_total: u64,
-}
-
-#[derive(Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct StageMeshChunkAck {
-    chunk_bytes: u64,
-    total_bytes: u64,
-    capacity_bytes: u64,
-    reserve_grew: bool,
-    chunks_received: u64,
-    append_ns: u64,
-    append_ns_total: u64,
 }
 
 pub(crate) fn staged_mesh() -> &'static Mutex<Option<Vec<u8>>> {
@@ -548,12 +534,6 @@ fn allocate_mesh_stage_file_path() -> Result<std::path::PathBuf, String> {
         .unwrap_or(0);
     dir.push(format!("dragonfruit-mesh-stage-{stamp}.bin"));
     Ok(dir)
-}
-
-fn normalize_staged_mesh_prealloc_bytes(total_bytes_hint: usize) -> usize {
-    total_bytes_hint
-        .max(STAGED_MESH_PREALLOC_MIN_BYTES)
-        .min(STAGED_MESH_PREALLOC_MAX_BYTES)
 }
 
 /// Takes the triangle soup a scan was handed by id out of the native mesh store, as `f32`s.
@@ -847,10 +827,6 @@ fn decode_mesh_bytes(bytes: Vec<u8>, meta: &SliceJobMetadata) -> Result<Vec<f32>
     }
 }
 
-fn cancel_flag() -> &'static Arc<AtomicBool> {
-    CANCEL_FLAG.get_or_init(|| Arc::new(AtomicBool::new(false)))
-}
-
 /// Build a progress callback that throttles `window.emit` to at most ~60 fps.
 ///
 /// The first event, any phase change, and the final event (done == total) are
@@ -920,6 +896,20 @@ struct NativeSliceTempPathResult {
     byte_len: u64,
     perf: Option<NativeSlicerPerfMetrics>,
     runtime: NativeSlicerRuntimeMetrics,
+    mesh_input: SliceMeshInput,
+}
+
+/// How the slice got its mesh out of the native mesh store, for the metrics panel.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SliceMeshInput {
+    /// The mesh came from a file upload rather than memory.
+    in_file: bool,
+    bytes: u64,
+    /// Taking the entry copied it, because another operation still held it.
+    take_copied: bool,
+    /// Taking the entry, reading the file included.
+    take_ns: u64,
 }
 
 fn v3_runtime_metrics(
@@ -1223,31 +1213,6 @@ async fn export_mesh_file(
     Ok(dest_path)
 }
 
-/// Receive raw mesh bytes from the frontend via efficient binary IPC in chunks.
-/// The bytes are stored in a pre-allocated memory vector and consumed by the next `slice_solid_native_to_temp_path` call.
-#[tauri::command]
-async fn stage_mesh_binary_start(total_bytes: usize) -> Result<(), String> {
-    let reserve_bytes = normalize_staged_mesh_prealloc_bytes(total_bytes);
-    *staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))? =
-        Some(Vec::with_capacity(reserve_bytes));
-
-    *staged_mesh_stats()
-        .lock()
-        .map_err(|e| format!("staged mesh stats lock poisoned: {e}"))? = StageMeshStats::default();
-
-    *staged_mesh_file_path()
-        .lock()
-        .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))? = None;
-
-    *staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))? = None;
-
-    Ok(())
-}
-
 #[tauri::command]
 async fn allocate_mesh_stage_path() -> Result<String, String> {
     let path = allocate_mesh_stage_file_path()?;
@@ -1353,14 +1318,12 @@ pub(crate) fn stage_append_chunk(
     // other writer's bytes were destroyed — both files corrupt, no error.
     // The frontend single-flight queue (`runExclusiveNativeWrite` in
     // nativeSlicerBridge.ts) makes this unreachable for callers that go through
-    // it; this backstop covers the one caller that streams chunks directly
-    // (`sliceExportOrchestrator.handleMeshFileChunk`). A loud error beats two
-    // silently corrupt files.
+    // it. The slice mesh used to stream here directly; it now goes to the native
+    // mesh store (`mesh_store_begin`), so the backstop only covers a caller that
+    // skips the queue. A loud error beats two silently corrupt files.
     //
-    // Deliberately NOT extended to the `None` case: `handleMeshFileChunk` sends
-    // no `x-mesh-stage-offset` header at all, so *every* chunk of a slice stage
-    // is `is_first_chunk == false` and relies on the `None` branch to open its
-    // file. Erroring there would break slicing outright.
+    // Not extended to the `None` case: a write's first chunk may arrive with no
+    // appender open, and the `None` branch is what opens its file.
     if let Some(existing) = appender_lock.as_ref() {
         if !is_first_chunk && existing.path != path_text {
             return Err(format!(
@@ -1448,206 +1411,32 @@ pub(crate) fn finish_stage_write(path: &str) -> Result<u64, String> {
 }
 
 #[tauri::command]
-async fn stage_mesh_file_path(mesh_file_path: String) -> Result<u64, String> {
-    let trimmed = mesh_file_path.trim();
-    if trimmed.is_empty() {
-        return Err("stage_mesh_file_path requires a non-empty path".into());
-    }
-
-    let path = std::path::PathBuf::from(trimmed);
-    if !path.exists() {
-        return Err(format!(
-            "Mesh stage file does not exist: {}",
-            path.display()
-        ));
-    }
-
-    {
-        let mut appender_lock = staged_mesh_file_appender()
-            .lock()
-            .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-        if let Some(appender) = appender_lock.as_mut() {
-            if appender.path == trimmed {
-                use std::io::Write;
-                appender
-                    .writer
-                    .flush()
-                    .map_err(|e| format!("Failed flushing mesh stage file writer: {e}"))?;
-            }
-        }
-    }
-
-    let len = std::fs::metadata(&path)
-        .map_err(|e| format!("Failed reading mesh stage file metadata: {e}"))?
-        .len();
-
-    *staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))? = None;
-
-    *staged_mesh_file_path()
-        .lock()
-        .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))? =
-        Some(path.to_string_lossy().to_string());
-
-    *staged_mesh_stats()
-        .lock()
-        .map_err(|e| format!("staged mesh stats lock poisoned: {e}"))? = StageMeshStats {
-        chunks_received: 1,
-        append_ns_total: 0,
-    };
-
-    Ok(len)
-}
-
-#[tauri::command]
-async fn stage_mesh_binary_set(
-    request: tauri::ipc::Request<'_>,
-) -> Result<StageMeshChunkAck, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => {
-            return Err("stage_mesh_binary_set expects raw binary body, got JSON".into())
-        }
-    };
-
-    let reserve_bytes = normalize_staged_mesh_prealloc_bytes(bytes.len());
-    let append_start = std::time::Instant::now();
-    let mut staged = Vec::with_capacity(reserve_bytes);
-    staged.extend_from_slice(bytes);
-    let append_ns = append_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-    let capacity_bytes = staged.capacity() as u64;
-    let total_bytes = staged.len() as u64;
-
-    *staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))? = Some(staged);
-
-    *staged_mesh_stats()
-        .lock()
-        .map_err(|e| format!("staged mesh stats lock poisoned: {e}"))? = StageMeshStats {
-        chunks_received: 1,
-        append_ns_total: append_ns,
-    };
-
-    *staged_mesh_file_path()
-        .lock()
-        .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))? = None;
-
-    *staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))? = None;
-
-    Ok(StageMeshChunkAck {
-        chunk_bytes: total_bytes,
-        total_bytes,
-        capacity_bytes,
-        reserve_grew: capacity_bytes > reserve_bytes as u64,
-        chunks_received: 1,
-        append_ns,
-        append_ns_total: append_ns,
-    })
-}
-
-#[tauri::command]
-async fn stage_mesh_binary_chunk(
-    request: tauri::ipc::Request<'_>,
-) -> Result<StageMeshChunkAck, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => {
-            return Err("stage_mesh_binary_chunk expects raw binary body, got JSON".into())
-        }
-    };
-
-    let mut lock = staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))?;
-
-    let vec = lock
-        .as_mut()
-        .ok_or("Staged mesh not started. Call stage_mesh_binary_start first")?;
-
-    let chunk_bytes = bytes.len() as u64;
-    let capacity_before = vec.capacity();
-    let append_start = std::time::Instant::now();
-    vec.extend_from_slice(bytes);
-    let append_ns = append_start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
-    let capacity_after = vec.capacity();
-    let total_bytes = vec.len() as u64;
-
-    drop(lock);
-
-    let mut stats = staged_mesh_stats()
-        .lock()
-        .map_err(|e| format!("staged mesh stats lock poisoned: {e}"))?;
-    stats.chunks_received = stats.chunks_received.saturating_add(1);
-    stats.append_ns_total = stats.append_ns_total.saturating_add(append_ns);
-
-    Ok(StageMeshChunkAck {
-        chunk_bytes,
-        total_bytes,
-        capacity_bytes: capacity_after as u64,
-        reserve_grew: capacity_after > capacity_before,
-        chunks_received: stats.chunks_received,
-        append_ns,
-        append_ns_total: stats.append_ns_total,
-    })
-}
-
-#[tauri::command]
 async fn slice_solid_native_to_temp_path(
     window: DragonFruitWindow,
     job_json: String,
+    mesh_id: String,
+    cancel_token: Option<String>,
 ) -> Result<NativeSliceTempPathResult, String> {
-    // Take the pre-staged mesh bytes (set by stage_mesh_binary)
-    let staged_mesh_bytes = staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))?
-        .take();
-
-    let mesh_bytes = if let Some(bytes) = staged_mesh_bytes {
-        bytes
-    } else {
-        {
-            let mut appender_lock = staged_mesh_file_appender()
-                .lock()
-                .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-            if let Some(appender) = appender_lock.as_mut() {
-                use std::io::Write;
-                appender
-                    .writer
-                    .flush()
-                    .map_err(|e| format!("Failed flushing mesh stage file writer: {e}"))?;
-            }
-        }
-
-        let staged_path = staged_mesh_file_path()
-            .lock()
-            .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))?
-            .take()
-            .ok_or("No staged mesh binary or file path — call stage_mesh_binary_* or stage_mesh_file_path first")?;
-
-        let path = std::path::PathBuf::from(staged_path.trim());
-        if !path.exists() {
-            return Err(format!(
-                "Staged mesh file no longer exists: {}",
-                path.display()
-            ));
-        }
-
-        let bytes = std::fs::read(&path)
-            .map_err(|e| format!("Failed reading staged mesh file '{}': {e}", path.display()))?;
-
-        let _ = std::fs::remove_file(&path);
-        *staged_mesh_file_appender()
-            .lock()
-            .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))? = None;
-        bytes
+    // The slice reads its mesh once, so it takes the entry: the store lets go of it (and of
+    // its file, for a file upload) whether the slice succeeds or not.
+    let take_start = std::time::Instant::now();
+    let (taken, take_copied) = mesh_store::global().take_soup_or_file(mesh_id.trim())?;
+    let in_file = matches!(taken, mesh_store::TakenSoup::File(_));
+    let mesh_bytes = taken
+        .into_bytes()
+        .map_err(|e| format!("Failed reading the stored mesh file: {e}"))?;
+    let mesh_input = SliceMeshInput {
+        in_file,
+        bytes: mesh_bytes.len() as u64,
+        take_copied,
+        take_ns: duration_ns_u64(take_start.elapsed()),
     };
 
-    let flag = cancel_flag().clone();
-    flag.store(false, Ordering::SeqCst);
+    let cancel_token = cancel_token
+        .map(|token| token.trim().to_string())
+        .filter(|token| !token.is_empty());
+    let flag = cancel_tokens::register(cancel_token.as_deref())
+        .unwrap_or_else(|| Arc::new(AtomicBool::new(false)));
 
     let win = window.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
@@ -1832,21 +1621,23 @@ async fn slice_solid_native_to_temp_path(
         },
         )
     })
-    .await
-    .map_err(|err| format!("Native slicer task failed to join: {err}"))??;
+    .await;
+    cancel_tokens::release(cancel_token.as_deref());
+    let result = result.map_err(|err| format!("Native slicer task failed to join: {err}"))??;
 
     Ok(NativeSliceTempPathResult {
         temp_path: result.0,
         byte_len: result.1,
         perf: Some(result.2),
         runtime: result.3,
+        mesh_input,
     })
 }
 
+/// Asks the slice carrying this token to stop between layers. Returns whether one was.
 #[tauri::command]
-async fn cancel_slicing() -> Result<(), String> {
-    cancel_flag().store(true, Ordering::SeqCst);
-    Ok(())
+async fn cancel_slicing(cancel_token: String) -> Result<bool, String> {
+    cancel_tokens::cancel(&cancel_token)
 }
 
 // ---------------------------------------------------------------------------
@@ -4683,16 +4474,12 @@ fn main() {
             undo_spill::undo_spill_read,
             undo_spill::undo_spill_remove,
             undo_spill::undo_spill_prune,
-            stage_mesh_binary_start,
             allocate_mesh_stage_path,
             append_mesh_stage_chunk,
             finish_mesh_stage_write,
             scene_file_begin_atomic_write,
             scene_file_commit_atomic,
             scene_file_discard_atomic_temp,
-            stage_mesh_file_path,
-            stage_mesh_binary_set,
-            stage_mesh_binary_chunk,
             slice_solid_native_to_temp_path,
             cancel_slicing,
             run_island_scan_native,
@@ -4790,6 +4577,9 @@ fn main() {
             mesh_repair::mesh_organic_cut_session_membrane_preview,
             mesh_repair::mesh_organic_cut_session_plane_tenon_preview,
             mesh_store_ipc::mesh_store_put,
+            mesh_store_ipc::mesh_store_begin,
+            mesh_store_ipc::mesh_store_append,
+            mesh_store_ipc::mesh_store_finish,
             mesh_store_ipc::mesh_store_read,
             mesh_store_ipc::mesh_store_drop,
             mesh_store_ipc::mesh_store_open_client,
@@ -5113,15 +4903,13 @@ mod tests {
     /// Guard on the contention backstop itself: it must not fire on the ordinary
     /// sequence of a *second* stage write.
     ///
-    /// `stage_mesh_file_path` flushes the appender but deliberately does not
-    /// close it, and an aborted slice never reaches that call at all — so the
-    /// previous stage file's appender is routinely still open when the next
-    /// slice's first chunk arrives. That chunk must truncate its own new file,
-    /// not be rejected as an interleave, or the second slice of every session
-    /// (and every slice after an abort) would fail.
+    /// A write abandoned before `finish_mesh_stage_write` (an aborted export)
+    /// leaves its appender open, so the next write's first chunk arrives while
+    /// it still is. That chunk must truncate its own new file, not be rejected
+    /// as an interleave, or every write after an abort would fail.
     ///
-    /// This is what `sliceExportOrchestrator.handleMeshFileChunk`'s
-    /// `x-mesh-stage-offset` header buys: chunk 0 is identifiable.
+    /// This is what the `x-mesh-stage-offset` header buys: chunk 0 is
+    /// identifiable.
     #[test]
     fn sequential_stage_writes_after_an_abandoned_one_still_succeed() {
         let _guard = lock_writer_tests();

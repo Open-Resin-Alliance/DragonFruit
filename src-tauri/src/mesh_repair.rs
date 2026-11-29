@@ -17,11 +17,10 @@
 //!   build item for 3MF, a decimated single body for an oversized STL) in the
 //!   `DFMX` wire format.
 
-use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use dragonfruit_mesh_repair::{
     analyze, classify_support_split, hollow_voxel, io, punch_cylinders, repair_auto_with_progress,
@@ -291,29 +290,6 @@ pub async fn mesh_analyze_from_path(file_path: String) -> Result<String, String>
     serde_json::to_string(&analysis).map_err(|e| format!("serialize analysis: {e}"))
 }
 
-/// Registers a cancel flag for this run, and returns it.
-///
-/// The frontend's token is what keeps two repairs from writing into each other's progress
-/// display, and what a cancel is addressed to.
-fn register_cancel(token: Option<&String>) -> Option<Arc<AtomicBool>> {
-    token.map(|token| {
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut registry) = cancels().lock() {
-            registry.insert(token.clone(), flag.clone());
-        }
-        flag
-    })
-}
-
-/// Forgets a finished run's cancel flag.
-fn release_cancel(token: Option<&String>) {
-    if let Some(token) = token {
-        if let Ok(mut registry) = cancels().lock() {
-            registry.remove(token);
-        }
-    }
-}
-
 /// The sink a repair runs with: it announces each stage to the frontend, and says no when
 /// this run has been asked to stop.
 fn progress_sink(
@@ -353,7 +329,7 @@ pub async fn mesh_repair_from_path(
     }
     let options = parse_options(&options_json)?;
     let source_path = file_path.clone();
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let (mesh, mut report, load_ms) = tauri::async_runtime::spawn_blocking(move || {
         let started = std::time::Instant::now();
@@ -365,7 +341,7 @@ pub async fn mesh_repair_from_path(
     })
     .await
     .map_err(|e| format!("repair task panicked: {e}"))??;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     report.source_path = Some(source_path);
     log_repair_report("mesh_repair_from_path", &report, Some(load_ms));
     let result_id = deliver_result(&mesh, &result_target(None, client_id.as_deref())?)?;
@@ -422,7 +398,7 @@ pub async fn mesh_repair_parts_from_path(
     }
     let options = parse_options(&options_json)?;
     let source_path = file_path.clone();
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let parts = tauri::async_runtime::spawn_blocking(move || {
         let mesh = io::load_mesh_from_path(&path).map_err(|e| e.to_string())?;
@@ -450,7 +426,7 @@ pub async fn mesh_repair_parts_from_path(
         .as_ref()
         .map(|flag| flag.load(Ordering::SeqCst))
         .unwrap_or(false);
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     let mesh = parts.combined_mesh();
     let mut report = parts.report(Some(source_path));
     report.cancelled = cancelled;
@@ -487,29 +463,13 @@ pub async fn mesh_load_from_path(
     deliver_result(&mesh, &result_target(None, client_id.as_deref())?)
 }
 
-/// Repairs in flight, by progress token.
-///
-/// A cancel flips the flag and the repair reads it at its next stage boundary, so a
-/// cancel never lands halfway through a pass.
-fn cancels() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
-    static CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-    CANCELS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
 /// Asks the repair carrying this token to stop at its next stage boundary.
 ///
 /// Returns whether a repair was actually carrying that token: a cancel that arrives
 /// after the repair finished is not an error, it is a no-op.
 #[tauri::command]
 pub async fn mesh_repair_cancel(progress_token: String) -> Result<bool, String> {
-    let registry = cancels().lock().map_err(|e| e.to_string())?;
-    Ok(registry
-        .get(&progress_token)
-        .map(|flag| {
-            flag.store(true, Ordering::SeqCst);
-            true
-        })
-        .unwrap_or(false))
+    crate::cancel_tokens::cancel(&progress_token)
 }
 
 #[tauri::command]
@@ -524,7 +484,7 @@ pub async fn mesh_repair_staged(
     let target = result_target(mesh_id.as_deref(), client_id.as_deref())?;
     let input = staged_input(mesh_id.as_deref())?;
 
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
 
     let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
@@ -535,7 +495,7 @@ pub async fn mesh_repair_staged(
     })
     .await
     .map_err(|e| format!("repair task panicked: {e}"))??;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     log_repair_report("mesh_repair_staged", &report, None);
 
     let result_id = deliver_result(&mesh, &target)?;
@@ -644,7 +604,7 @@ pub async fn mesh_shrinkwrap_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_shrinkwrap_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "shrinkwrap", move |mesh| {
         let mut sink = progress_sink("mesh-shrinkwrap-progress", token, cancel, app);
@@ -652,7 +612,7 @@ pub async fn mesh_shrinkwrap_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 
@@ -673,7 +633,7 @@ pub async fn mesh_tet_surface_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_tet_wrap_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "tet surface", move |mesh| {
         let mut sink = progress_sink("mesh-tet-surface-progress", token, cancel, app);
@@ -681,7 +641,7 @@ pub async fn mesh_tet_surface_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 
@@ -701,7 +661,7 @@ pub async fn mesh_solid_remesh_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_solid_remesh_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "shrink-wrap", move |mesh| {
         let mut sink = progress_sink("mesh-solid-remesh-progress", token, cancel, app);
@@ -709,7 +669,7 @@ pub async fn mesh_solid_remesh_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 

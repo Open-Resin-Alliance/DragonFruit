@@ -2,8 +2,8 @@
  * The frontend's side of the native mesh store: the only module that puts meshes into it,
  * reads them back and drops them.
  *
- * The staging register (`stage_mesh_binary_set`) holds one mesh for the whole process, so
- * two passes in flight on different meshes read each other's. The store holds any number:
+ * The staging register held one mesh for the whole process, so two passes in flight on
+ * different meshes read each other's. The store holds any number:
  * a mesh goes in, an id comes back, each command is told which id to work on, and a command
  * that produces a mesh returns its result's id as `meshId` in its JSON. See
  * `docs/dev/native-mesh-store.md`.
@@ -102,6 +102,48 @@ export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): 
       'x-mesh-client-id': client,
     },
   });
+}
+
+/** A finished chunked upload, as `mesh_store_finish` reports it. */
+export interface FinishedNativeUpload {
+  meshId: string;
+  bytes: number;
+  /** Rust put it in a temporary file rather than memory (a soup of 2 GiB or more). */
+  inFile: boolean;
+}
+
+/**
+ * A triangle soup going into the store a chunk at a time, for one too large to build in a
+ * single buffer (the slice mesh). Nothing can read it before `finish`; dropping `meshId` before
+ * then abandons it, its file included.
+ */
+export interface NativeMeshUpload {
+  readonly meshId: string;
+  /** Appends a chunk and resolves to the bytes received so far. */
+  append(chunk: Uint8Array): Promise<number>;
+  finish(): Promise<FinishedNativeUpload>;
+}
+
+/**
+ * Starts a chunked upload of about `totalBytes`. Rust decides from that size whether the soup
+ * lands in memory or in a temporary file.
+ */
+export async function beginNativeUpload(
+  core: TauriCoreModule,
+  totalBytes: number,
+): Promise<NativeMeshUpload> {
+  const clientId = await openNativeMeshClient(core);
+  const meshId = await core.invoke<string>('mesh_store_begin', { clientId, totalBytes });
+  return {
+    meshId,
+    append: (chunk) => core.invoke<number>('mesh_store_append', chunk, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-mesh-upload-id': meshId,
+      },
+    }),
+    finish: () => core.invoke<FinishedNativeUpload>('mesh_store_finish', { meshId }),
+  };
 }
 
 /**

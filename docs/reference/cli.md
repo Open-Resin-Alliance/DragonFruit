@@ -424,7 +424,7 @@ Non-JSON mode prints `[command] Xms` to stderr.
 |---|---|
 | `slice_solid_native` | `slice run` (to stdout via `--json`) |
 | `slice_solid_native_to_temp_path` | `slice run -o <path>` |
-| `stage_mesh_binary` | implicit (CLI reads STL/positions.bin directly) |
+| `mesh_store_put` / `mesh_store_begin` | implicit (CLI reads STL/positions.bin directly) |
 | `cancel_slicing` | N/A (CLI runs to completion) |
 | `run_island_scan_native` | `island full` |
 | `save_print_file` / `save_print_file_from_path` | `print save` |
@@ -452,7 +452,7 @@ Comprehensive audit of every data-producing operation across Rust, Tauri IPC, an
 | # | Command | Status | CLI Equivalent | Notes |
 |---|---------|--------|----------------|-------|
 | 1 | `slice_solid_native` | COVERED | `slice run --json` | Returns archive bytes |
-| 2 | `stage_mesh_binary` | IMPLICIT | CLI reads files directly | Binary IPC staging |
+| 2 | `mesh_store_put` / `mesh_store_begin` | IMPLICIT | CLI reads files directly | Mesh upload to the native store |
 | 3 | `slice_solid_native_to_temp_path` | COVERED | `slice run -o <path>` | Two-phase slice |
 | 4 | `cancel_slicing` | N/A | — | CLI runs to completion |
 | 5 | `run_island_scan_native` | COVERED | `island full` | Full pipeline |

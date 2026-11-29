@@ -249,12 +249,31 @@ export async function getSlicerEngineVersion(): Promise<string | null> {
 
 export type SlicerProgressCallback = (done: number, total: number, phase: string) => void;
 
+/** How the slice took its mesh out of the native mesh store. */
+export type NativeSliceMeshInput = {
+  /** The mesh was uploaded to a temporary file rather than kept in memory. */
+  inFile: boolean;
+  bytes: number;
+  /** Another holder still shared the bytes, so the slice had to copy them. */
+  takeCopied: boolean;
+  takeNs: number;
+};
+
 export type NativeSliceTempPathArtifact = {
   tempPath: string;
   byteLen: number;
   perf: NativeSlicerPerfMetrics | null;
   runtime: NativeSlicerRuntimeMetrics | null;
+  meshInput: NativeSliceMeshInput | null;
   bridge: NativeSlicerBridgeMetrics;
+};
+
+type NativeSliceTempPathResult = {
+  tempPath: string;
+  byteLen: number;
+  perf?: NativeSlicerPerfMetrics | null;
+  runtime?: NativeSlicerRuntimeMetrics | null;
+  meshInput?: NativeSliceMeshInput | null;
 };
 
 export type NativeOpenDialogCategory = 'mesh' | 'scene' | 'bundle';
@@ -317,12 +336,13 @@ export type NativeSlicerRuntimeMetrics = {
  * Invoke the native slicer and keep the encoded artifact on disk,
  * returning temp file metadata instead of the full byte buffer.
  *
- * Uses a two-step binary staging protocol:
- *   1. Stage raw mesh bytes via efficient binary IPC (no JSON serialization)
- *   2. Send tiny metadata JSON to kick off slicing
+ * The mesh is already in the native mesh store under `meshId` (the orchestrator puts or
+ * uploads it); the slice takes that entry, so the id is spent once this is called. Only the
+ * job's metadata travels as JSON. An abort cancels this run alone, by its own token.
  */
 export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
   job: NativeSolidSliceJobEnvelope,
+  meshId: string,
   abortSignal?: AbortSignal,
   onProgress?: SlicerProgressCallback,
 ): Promise<NativeSliceTempPathArtifact> {
@@ -383,24 +403,20 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     }
 
     let settled = false;
+    const cancelToken = crypto.randomUUID();
     const invokeStart = performance.now();
-    const resultPromise = core.invoke<{
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }>('slice_solid_native_to_temp_path', { jobJson: metadataJson });
+    const resultPromise = core.invoke<NativeSliceTempPathResult>('slice_solid_native_to_temp_path', {
+      jobJson: metadataJson,
+      meshId,
+      cancelToken,
+    });
 
-    const buildResult = (result: {
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }): NativeSliceTempPathArtifact => ({
+    const buildResult = (result: NativeSliceTempPathResult): NativeSliceTempPathArtifact => ({
       tempPath: result.tempPath,
       byteLen: Number.isFinite(result.byteLen) ? result.byteLen : 0,
       perf: result.perf ?? null,
       runtime: result.runtime ?? null,
+      meshInput: result.meshInput ?? null,
       bridge: {
         payloadBuildMs,
         invokeRoundTripMs: performance.now() - invokeStart,
@@ -418,16 +434,11 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
       return buildResult(result);
     }
 
-    const result = await new Promise<{
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }>((resolve, reject) => {
+    const result = await new Promise<NativeSliceTempPathResult>((resolve, reject) => {
       const handleAbort = () => {
         if (settled) return;
         settled = true;
-        core.invoke('cancel_slicing').catch(() => {});
+        core.invoke('cancel_slicing', { cancelToken }).catch(() => {});
         reject(createAbortError());
       };
 
@@ -667,12 +678,6 @@ export type NativeWriteInvoke = TauriCoreModule['invoke'];
  * It is a lock, not a fix for reentrancy: never call a queued function from
  * inside another queued function — compose at the `…Unlocked` layer instead
  * (see `writeFileAtomicWithInvoke`).
- *
- * The one native-write caller that does not funnel through here is
- * `sliceExportOrchestrator.handleMeshFileChunk`, which streams
- * `append_mesh_stage_chunk` directly from a geometry-collection callback. It is
- * covered instead by the Rust-side backstop in `stage_append_chunk`, which turns
- * an interleave into a loud error rather than two corrupt files.
  */
 let nativeWriteQueue: Promise<unknown> = Promise.resolve();
 

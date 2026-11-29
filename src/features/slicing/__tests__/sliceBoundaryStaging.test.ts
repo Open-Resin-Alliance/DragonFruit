@@ -5,6 +5,7 @@ import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import type { MaterialProfile, PrinterProfile } from '@/features/profiles/profileStore';
 import { runSliceExportOrchestrator } from '../sliceExportOrchestrator';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { fakeSliceMeshStore, NOT_A_STORE_COMMAND } from './helpers/fakeSliceMeshStore';
 
 function boxModel(id: string, x: number, y: number, z: number): LoadedModel {
   const source = new THREE.BoxGeometry(8, 6, 10);
@@ -36,31 +37,25 @@ for (const transfer of ['single-shot', 'streamed'] as const) {
     const scene = [...models, support, outside];
     if (transfer === 'streamed') models[0].polygonCount = 16_000_000;
 
-    const chunks: Uint8Array[] = [];
+    const store = fakeSliceMeshStore();
+    let sliceInput: Uint8Array | undefined;
     let metadata: { model_triangle_count: number; total_layers: number; mesh_encoding: string } | undefined;
     const reachedSlicer = new Error('captured boundary staging input');
-    const invoke = async (command: string, args?: unknown): Promise<unknown> => {
+    const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
       switch (command) {
-        case 'stage_mesh_binary_start':
-          assert.equal(transfer, 'streamed');
-          chunks.length = 0;
-          return;
-        case 'stage_mesh_binary_set':
-          assert.equal(transfer, 'single-shot');
-          chunks.length = 0;
-          chunks.push(new Uint8Array(args as Uint8Array));
-          return {};
-        case 'stage_mesh_binary_chunk':
-          assert.equal(transfer, 'streamed');
-          chunks.push(new Uint8Array(args as Uint8Array));
-          return {};
         case 'plugin:event|listen': return 1;
         case 'plugin:event|unlisten': return;
-        case 'slice_solid_native_to_temp_path':
-          assert.ok(args && typeof args === 'object' && 'jobJson' in args && typeof args.jobJson === 'string');
-          metadata = JSON.parse(args.jobJson);
+        case 'slice_solid_native_to_temp_path': {
+          const input = store.takeSliceInput(args);
+          sliceInput = input.bytes;
+          metadata = JSON.parse(input.jobJson);
           throw reachedSlicer;
-        default: throw new Error(`Unexpected native command: ${command}`);
+        }
+        default: {
+          const answered = store.answer(command, args, options);
+          if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+          return answered;
+        }
       }
     };
     const restoreWindow = installFakeWindow({
@@ -85,7 +80,16 @@ for (const transfer of ['single-shot', 'streamed'] as const) {
       assert.equal(metadata.mesh_encoding, 'raw_f32');
       assert.equal(metadata.model_triangle_count, 5 * 12);
       assert.equal(metadata.total_layers, 400, 'build height limits layers, not geometry coordinates');
-      const bytes = Buffer.concat(chunks);
+      assert.ok(sliceInput);
+      if (transfer === 'streamed') {
+        assert.ok(store.calls.includes('mesh_store_append'), 'a large mesh is uploaded in chunks');
+        assert.ok(!store.calls.includes('mesh_store_put'));
+      } else {
+        assert.ok(store.calls.includes('mesh_store_put'), 'a small mesh goes in with one put');
+        assert.ok(!store.calls.includes('mesh_store_begin'));
+      }
+      assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
+      const bytes = sliceInput;
       const vertices = new Float32Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 4);
       assert.equal(vertices.length, 6 * 12 * 9, 'five complete models and one support, without the fully-outside model');
 
