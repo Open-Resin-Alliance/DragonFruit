@@ -23,7 +23,7 @@ import { calculateDiskThickness } from './SupportPrimitives/ContactDisk/contactD
 import { emitSupportInteractionReset } from './interaction/supportInteractionReset';
 import { getJointDiameter, JOINT_DIAMETER_OFFSET_MM } from './constants';
 import { allSupportEntities, describedEntities, entitiesOfTypes, mapImportPayloadEntities, mapSupportEntities } from './supportCollections';
-import type { Kickstand, KickstandBuildResult } from './SupportTypes/Kickstand/types';
+import type { KickstandBuildResult } from './SupportTypes/Kickstand/types';
 import * as THREE from 'three';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { v4 as uuidv4 } from 'uuid';
@@ -1784,11 +1784,8 @@ export function transformSupportRecord(
 }
 
 /**
- * An inline root is the entity's own plate contact, and its joint sits a fixed
- * gap above it. A model transform moves both, lifting the base off the plate and
- * leaving the cone's length unchanged; seat them back and stretch the cone so
- * its socket stays on the joint. Only the model-transform paths call this — a
- * paste is a placement delta and moves the whole entity with the copy.
+ * Seat an inline root back on the plate after a model transform, stretching the
+ * cone so its socket stays on the joint. Model-transform paths only.
  */
 function seatInlineRootAfterTransform(
     inlineType: SupportTypeDescriptor,
@@ -1843,12 +1840,6 @@ function hasHostedMembers(
     return false;
 }
 
-/**
- * A stump whose tip has climbed past the near-plate band becomes a trunk: the
- * stretched cone is reset to its authored length and the rest of the span is a
- * real shaft over a plate root. Null when the authored cone already reaches the
- * root, where a trunk would have no shaft to add.
- */
 /** The field the band pair's plate-root side names its `Roots` record in. */
 function plateSideRootField(inlineType: SupportTypeDescriptor): string | undefined {
     const plateSide = inlineType.convertsAcrossAnchorBandTo
@@ -1857,6 +1848,7 @@ function plateSideRootField(inlineType: SupportTypeDescriptor): string | undefin
     return plateSide?.edges.find((edge) => edge.to === 'roots' && edge.ownership === 'owns')?.field;
 }
 
+/** Tip above the band: take a shared root. Null when the cone already reaches it. */
 function convertInlineRootToPlateRoot(
     inlineType: SupportTypeDescriptor,
     entity: Record<string, unknown>,
@@ -1919,10 +1911,8 @@ function convertInlineRootToPlateRoot(
 }
 
 /**
- * A bare, vertical, single-segment trunk whose tip has fallen back into the
- * near-plate band becomes a stump again. Anything diagonal, segmented or
- * carrying members is left alone: a stump's root sits directly under its cone,
- * and it cannot host.
+ * Tip back inside the band: take an inline root. Bare vertical single-segment
+ * only — an inline root sits under its own cone and cannot host.
  */
 function convertPlateRootToInlineRoot(
     inlineType: SupportTypeDescriptor,
@@ -1976,11 +1966,8 @@ function convertPlateRootToInlineRoot(
 }
 
 /**
- * Moves supports across the near-plate band after a Z move: an inline-root
- * support whose tip is above the band takes a shared root, and a bare vertical
- * one on a shared root whose tip has dropped into it takes an inline root
- * again. Runs on the transformed collections, so the conversion lands in the
- * same history step as the move.
+ * Convert supports whose tip crossed the near-plate band in a Z move, on the
+ * transformed collections so it lands in the same history step.
  */
 function convertSupportsAcrossAnchorBand(
     collections: Record<string, unknown>,
@@ -2768,7 +2755,6 @@ function isolateImportedSupportPayload(data: DragonfruitImportFormat): Dragonfru
         return next;
     };
 
-    // Every declared type, so a new one is isolated by being declared.
     for (const descriptor of SUPPORT_TYPES) {
         const key = descriptor.location.key;
         const incoming = (cloned as unknown as Record<string, Record<string, unknown>[] | undefined>)[key];

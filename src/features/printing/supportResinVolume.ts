@@ -282,9 +282,6 @@ export function computeSupportAndRaftResinMl({
     }
   }
 
-  // A type spanning two knots with no shaft prints as one bar between them. Its
-  // printed diameter comes from those knots, not from `profile.diameter`, which
-  // is the display width.
   for (const descriptor of SUPPORT_TYPES) {
     const spanEdges = descriptor.edges.filter((edge) => edge.to === 'knots');
     if (descriptor.hasSegments || spanEdges.length < 2) continue;

@@ -94,10 +94,7 @@ function positive(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
-/**
- * The diameter a base should take from the entity standing on it: the captured
- * baseline, else the first segment, else the body profile.
- */
+/** Base diameter: the captured baseline, else the first segment, else the body profile. */
 function resolveBaseDiameterMm(entity: unknown): number | null {
   const shaft = entity as Shafted;
   return positive(shaft.baseDiameterMm)
@@ -110,8 +107,6 @@ export function applyImportDefaultsToSupportPayload(
   defaults: ImportDefaultsSettings,
 ): DragonfruitImportFormat {
   const wire = payload as unknown as Record<string, unknown[] | undefined>;
-  // Every type standing on its own base, rather than only the two named here
-  // before: a new one would otherwise keep an oversized plate.
   const rootOwners = SUPPORT_TYPES.filter((descriptor) => descriptor.ownsRoot);
 
   const hasInlineRoots = INLINE_ROOT_TYPES.some((t) => (wire[t.collectionKey]?.length ?? 0) > 0);

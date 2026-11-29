@@ -419,9 +419,7 @@ describe('support clipboard remap isolation', () => {
       }
     }
 
-    // One pasted primitive per primitive the payload carried: a root or knot
-    // reached by two types is still one record, so a second clone would show
-    // up here as an extra position.
+    // One for one: a second clone of a shared primitive shows up as an extra position.
     assert.deepEqual(
       sorted(Object.values(state.roots).map((root) => at(root.transform.pos))),
       sorted(payload.roots.map((root) => moved(root.transform.pos))),

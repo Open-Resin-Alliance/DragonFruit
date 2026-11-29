@@ -37,13 +37,7 @@ const BUNDLED_TYPES = SUPPORT_TYPES.filter((descriptor) => descriptor.serialised
 const isBundle = (value: unknown, singular: string): boolean =>
     !!value && typeof value === 'object' && singular in (value as object);
 
-/**
- * Unwrap a nested entry into its entity, recovering the primitives it nests.
- *
- * The entity already references its root and host knot by id, so the nesting
- * duplicated the flat collections. One writer filled neither, so the nested
- * copies are moved rather than dropped.
- */
+/** Unwrap a nested entry into its entity, keeping the primitives it nests. */
 function flattenBundles(source: SupportPayload): SupportPayload | null {
     const nested = BUNDLED_TYPES.filter((descriptor) => {
         const entities = source[descriptor.location.key];
