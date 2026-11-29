@@ -16,16 +16,13 @@ import {
 } from '@/supports/autoSupport/orientationAdvisor';
 import type { OrientationToastReport } from '@/features/notifications/useEditorToasts';
 import {
-  getSupportBlockedCount,
   clearSupportBlockers,
   getSupportBlockedTriangles,
-  subscribeSupportBlockers,
-  getSupportBlockersVersion,
-  getSupportBlockerBrushSizeMm,
   setSupportBlockerBrushSizeMm,
   SUPPORT_BLOCKER_BRUSH_MIN_MM,
   SUPPORT_BLOCKER_BRUSH_MAX_MM,
 } from '@/supports/autoSupport/supportBlockers';
+import { useSupportBlockerView } from '@/features/support-blockers/useSupportBlockerView';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { withCleanup } from '@/utils/compilerControlFlow';
 
@@ -112,11 +109,11 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const brushSizeMm = getSupportBlockerBrushSizeMm();
   const [objective, setObjective] = React.useState<OrientationObjective>('supports');
-  // Support-blocker mask version for the active model (drives Clear).
-  React.useSyncExternalStore(subscribeSupportBlockers, getSupportBlockersVersion, getSupportBlockersVersion);
-  const blockedCount = activeModelId ? getSupportBlockedCount(activeModelId) : 0;
+  // The active model's blocked-triangle count drives Clear.
+  const blockerView = useSupportBlockerView();
+  const brushSizeMm = blockerView.brushSizeMm;
+  const blockedCount = activeModelId ? blockerView.masks.get(activeModelId)?.count ?? 0 : 0;
 
   // A new model or goal clears a stale error.
   React.useEffect(() => {
