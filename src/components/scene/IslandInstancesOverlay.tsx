@@ -1,9 +1,10 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useHoveredIslandId } from '@/volumeAnalysis/Islands/hoverStore';
 import { type IslandInstances } from '@/volumeAnalysis/Islands/islandInstances';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Renders island contact footprints as instanced discs.
@@ -227,24 +228,20 @@ export function IslandInstancesOverlay({
 
   useEffect(() => () => geometry.dispose(), [geometry]);
 
-  const uniforms = useMemo(
-    () => ({
-      uOpacity: { value: opacity },
-      uTime: { value: 0 },
-      uSelectedIslandId: { value: selectedIslandId ?? -1 },
-      uHoveredIslandId: { value: hoveredIslandId ?? -1 },
-      uViewportPx: { value: new THREE.Vector2(1, 1) },
-      uMinScreenRadiusPx: { value: MIN_SCREEN_RADIUS_CSS_PX },
-    }),
-    // Mutated in place below; a stable identity keeps the materials compiled.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [],
-  );
+  // Written in place below; one identity for the overlay's life keeps the materials compiled.
+  const [uniforms] = useState(() => ({
+    uOpacity: { value: opacity },
+    uTime: { value: 0 },
+    uSelectedIslandId: { value: selectedIslandId ?? -1 },
+    uHoveredIslandId: { value: hoveredIslandId ?? -1 },
+    uViewportPx: { value: new THREE.Vector2(1, 1) },
+    uMinScreenRadiusPx: { value: MIN_SCREEN_RADIUS_CSS_PX },
+  }));
 
   useLayoutEffect(() => {
-    uniforms.uOpacity.value = opacity;
-    uniforms.uSelectedIslandId.value = selectedIslandId ?? -1;
-    uniforms.uHoveredIslandId.value = hoveredIslandId ?? -1;
+    assignFields(uniforms.uOpacity, { value: opacity });
+    assignFields(uniforms.uSelectedIslandId, { value: selectedIslandId ?? -1 });
+    assignFields(uniforms.uHoveredIslandId, { value: hoveredIslandId ?? -1 });
   }, [uniforms, opacity, selectedIslandId, hoveredIslandId]);
 
   // Device pixels, because that is what rasterization coverage is counted in.
@@ -256,13 +253,13 @@ export function IslandInstancesOverlay({
     const drawingBuffer = new THREE.Vector2();
     gl.getDrawingBufferSize(drawingBuffer);
     uniforms.uViewportPx.value.copy(drawingBuffer);
-    uniforms.uMinScreenRadiusPx.value = MIN_SCREEN_RADIUS_CSS_PX * dpr;
+    assignFields(uniforms.uMinScreenRadiusPx, { value: MIN_SCREEN_RADIUS_CSS_PX * dpr });
   }, [gl, size, dpr, uniforms]);
 
   const timerRef = useRef(new THREE.Timer());
   useFrame(() => {
     timerRef.current.update();
-    uniforms.uTime.value = timerRef.current.getElapsed();
+    assignFields(uniforms.uTime, { value: timerRef.current.getElapsed() });
   });
 
   const occludedMaterial = useMemo(

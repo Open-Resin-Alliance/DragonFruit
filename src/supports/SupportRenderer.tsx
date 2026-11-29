@@ -597,8 +597,22 @@ export function SupportPlacementPreviewLayer({
  * are the collections themselves, which is what the derivation actually reads;
  * every collection a lookup can be asked for is in `SUPPORT_COLLECTION_KEYS`.
  */
-function supportCollectionRefs(state: SupportState, ...extra: unknown[]): readonly unknown[] {
-    return [...SUPPORT_COLLECTION_KEYS.map((key) => state[key]), ...extra];
+type SupportCollections = Pick<SupportState, SupportCollectionKey>;
+
+let cachedSupportCollections: SupportCollections | null = null;
+/**
+ * The support collections alone, as one object that only changes when one of
+ * them does: a hover or a selection leaves it alone, so what is derived from the
+ * collections is not rebuilt for them.
+ */
+function getSupportCollectionsSnapshot(): SupportCollections {
+    const next = getSnapshot();
+    const cached = cachedSupportCollections;
+    if (cached && SUPPORT_COLLECTION_KEYS.every((key) => cached[key] === next[key])) return cached;
+    const picked = {} as Record<string, unknown>;
+    for (const key of SUPPORT_COLLECTION_KEYS) picked[key] = next[key];
+    cachedSupportCollections = picked as SupportCollections;
+    return cachedSupportCollections;
 }
 
 /**
@@ -634,9 +648,96 @@ function getSnapshotWithoutHover(): SupportState {
     return next;
 }
 
+/**
+ * Whether a contact counts as interior. Cavity classification covers supports
+ * that carry no `placementSurface` (auto-generated and imported ones).
+ */
+function buildInteriorContactFilter(
+    interiorView: boolean,
+    cavityGeometryByModelId: Map<string, THREE.BufferGeometry> | undefined,
+    modelWorldInverseById: Map<string, THREE.Matrix4> | undefined,
+): InteriorContactFilter {
+    if (!interiorView) return () => true;
+    // Interior view needs a cavity; without one, keep the layer's old
+    // contract of showing everything rather than hiding it all.
+    if (!cavityGeometryByModelId || cavityGeometryByModelId.size === 0) return () => true;
+    // Built lazily per cavity and reused for every contact.
+    const cavityTester = createCavityTester(cavityGeometryByModelId, modelWorldInverseById);
+
+    return (contact, modelId) => {
+        if (!contact) return false;
+        if (contact.placementSurface === 'interior') return true;
+        if (contact.placementSurface === 'exterior') return false;
+        // Unstamped: ask the cavity, the same test the Prepare proxy uses.
+        return cavityTester.isOnInteriorSide(contact.pos, modelId);
+    };
+}
+
+/** Whether a brace counts as interior: its own surface, else the shafts its knots hang from. */
+function buildInteriorBraceFilter(
+    interiorView: boolean,
+    collections: SupportCollections,
+    matchesInteriorContact: InteriorContactFilter,
+): (brace: Brace) => boolean {
+    if (!interiorView) return (_brace: Brace) => true;
+
+    // Every shafted type, by its declared contacts.
+    const directSegmentInteriorById = new Map<string, boolean>();
+    for (const descriptor of SUPPORT_TYPES) {
+        if (!descriptor.hasSegments) continue;
+        const collection = collections[descriptor.location.key] as unknown as Record<string, { modelId: string; segments?: Segment[] }>;
+        for (const entity of Object.values(collection ?? {})) {
+            const isInterior = anyContactMatches(descriptor.id, entity, (contact: unknown) =>
+                matchesInteriorContact(contact as Parameters<typeof matchesInteriorContact>[0], entity.modelId));
+            for (const segment of entity.segments ?? []) directSegmentInteriorById.set(segment.id, isInterior);
+        }
+    }
+
+    const resolveKnotInterior = (knotId?: string, visitedBraceIds?: Set<string>): boolean => {
+        if (!knotId) return false;
+        const knot = collections.knots[knotId];
+        if (!knot) return false;
+        return resolveParentShaftInterior(knot.parentShaftId, visitedBraceIds);
+    };
+
+    const resolveParentShaftInterior = (parentShaftId?: string, visitedBraceIds?: Set<string>): boolean => {
+        if (!parentShaftId) return false;
+
+        const host = parseKnotHostId(parentShaftId);
+
+        if (host && isConeKnotHost(host.typeId)) {
+            const leaf = collections.leaves[host.entityId];
+            return !!leaf && matchesInteriorContact(leaf.contactCone, leaf.modelId);
+        }
+
+        if (host && isSpanKnotHost(host.typeId)) {
+            const braceId = host.entityId;
+            const brace = collections.braces[braceId];
+            if (!brace) return false;
+            if (brace.placementSurface === 'interior') return true;
+            if (brace.placementSurface === 'exterior') return false;
+
+            const nextVisited = visitedBraceIds ?? new Set<string>();
+            if (nextVisited.has(braceId)) return false;
+            nextVisited.add(braceId);
+            return resolveKnotInterior(brace.startKnotId, nextVisited)
+                || resolveKnotInterior(brace.endKnotId, nextVisited);
+        }
+
+        return directSegmentInteriorById.get(parentShaftId) ?? false;
+    };
+
+    return (brace: Brace) => {
+        if (brace.placementSurface === 'interior') return true;
+        if (brace.placementSurface === 'exterior') return false;
+        return resolveKnotInterior(brace.startKnotId) || resolveKnotInterior(brace.endKnotId);
+    };
+}
+
 export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ mode, navigationLodActive = false, hidePlateContactPrimitives = false, activeModelId = null, selectedModelIds = [], marqueeCandidateModelIds = EMPTY_SUPPORT_ID_LIST, hoverModelId = null, modelDropOffsetsById, modelFilterId = null, excludeModelId = null, excludeModelIds = [], passive = false, disableSelectionAndHover = false, ghostOpacity = 1, ghostRenderOrder = 100000, placementPreviews = EMPTY_PLACEMENT_PREVIEWS, interiorView = false, cavityGeometryByModelId, modelWorldInverseById, pointerSceneryModelIds }, ref) => {
     const state = useSyncExternalStore(subscribe, getSnapshot);
     const stableState = useSyncExternalStore(subscribe, getSnapshotWithoutHover);
+    const supportCollections = useSyncExternalStore(subscribe, getSupportCollectionsSnapshot);
     noteActivity('support-mode:renderer');
     const resolvedSelection = useResolvedSelectionState();
     // These debug flags are all this renderer reads from the support settings, and
@@ -738,7 +839,9 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     // handlers that already close over a dozen values, and what they ask ("is this model
     // scenery?") is answered by the current render either way.
     const pointerSceneryRef = React.useRef(pointerSceneryModelIds);
-    pointerSceneryRef.current = pointerSceneryModelIds;
+    React.useLayoutEffect(() => {
+        pointerSceneryRef.current = pointerSceneryModelIds;
+    }, [pointerSceneryModelIds]);
 
 
     const ghostOpacityClamped = Math.max(0.05, Math.min(1, ghostOpacity));
@@ -763,24 +866,17 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const marqueeHoveredSupportIdSet = useMemo(() => new Set(marqueeHoveredSupportIds), [marqueeHoveredSupportIds]);
     const activeKnotDragPreview = useActiveKnotDragPreview();
     const activeTwigDragPreview = useActiveTwigDragPreview();
-    // Collections picked by SUPPORT_COLLECTION_KEYS. `state` is the dependency
-    // because the picked object rebuilds whenever any collection identity changes.
-    const supportRenderLookupInput = useMemo(() => {
-        const picked = {} as Record<string, unknown>;
-        for (const key of SUPPORT_COLLECTION_KEYS) picked[key] = state[key];
-        return {
-            state: picked as Pick<typeof state, SupportCollectionKey>,
-            kickstandState: {
-                kickstands: state.kickstands,
-                knots: kickstandKnotsById,
-            },
-            // Keep worker lookups driven by committed state only.
-            // Drag previews are resolved locally in this renderer to avoid per-frame
-            // structured-clone payload churn during joint dragging.
-            activePreviewSupport: null,
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it copies, not the snapshot: keying on `state` rebuilt this input - and with it the worker request - on every hover, for collections that had not moved.
-    }, supportCollectionRefs(state, kickstandKnotsById));
+    const supportRenderLookupInput = useMemo(() => ({
+        state: supportCollections,
+        kickstandState: {
+            kickstands: supportCollections.kickstands,
+            knots: kickstandKnotsById,
+        },
+        // Keep worker lookups driven by committed state only.
+        // Drag previews are resolved locally in this renderer to avoid per-frame
+        // structured-clone payload churn during joint dragging.
+        activePreviewSupport: null,
+    }), [supportCollections, kickstandKnotsById]);
     const supportRenderLookup = useSupportRenderLookup(supportRenderLookupInput);
 
     const trunkList = useMemo(() => Object.values(state.trunks), [state.trunks]);
@@ -807,84 +903,15 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const braceList = useMemo(() => Object.values(state.braces), [state.braces]);
     const stumpList = useMemo(() => Object.values(state.stumps), [state.stumps]);
     const kickstandList = useMemo(() => Object.values(state.kickstands), [state.kickstands]);
-    // Cavity classification for supports that carry no `placementSurface`
-    // (auto-generated and imported ones). Built lazily per cavity and reused
-    // for every contact.
-    const cavityTester = useMemo(
-        () => createCavityTester(cavityGeometryByModelId, modelWorldInverseById),
-        [cavityGeometryByModelId, modelWorldInverseById],
+    const matchesInteriorContact = useMemo(
+        () => buildInteriorContactFilter(interiorView, cavityGeometryByModelId, modelWorldInverseById),
+        [interiorView, cavityGeometryByModelId, modelWorldInverseById],
     );
-    const matchesInteriorContact = useMemo<InteriorContactFilter>(() => {
-        if (!interiorView) return () => true;
-        // Interior view needs a cavity; without one, keep the layer's old
-        // contract of showing everything rather than hiding it all.
-        if (!cavityGeometryByModelId || cavityGeometryByModelId.size === 0) return () => true;
-
-        return (contact, modelId) => {
-            if (!contact) return false;
-            if (contact.placementSurface === 'interior') return true;
-            if (contact.placementSurface === 'exterior') return false;
-            // Unstamped: ask the cavity, the same test the Prepare proxy uses.
-            return cavityTester.isOnInteriorSide(contact.pos, modelId);
-        };
-    }, [interiorView, cavityGeometryByModelId, cavityTester]);
-    const matchesInteriorBrace = useMemo(() => {
-        if (!interiorView) return (_brace: Brace) => true;
-
-        // Every shafted type, by its declared contacts.
-        const directSegmentInteriorById = new Map<string, boolean>();
-        for (const descriptor of SUPPORT_TYPES) {
-            if (!descriptor.hasSegments) continue;
-            const collection = state[descriptor.location.key] as unknown as Record<string, { modelId: string; segments?: Segment[] }>;
-            for (const entity of Object.values(collection ?? {})) {
-                const isInterior = anyContactMatches(descriptor.id, entity, (contact: unknown) =>
-                    matchesInteriorContact(contact as Parameters<typeof matchesInteriorContact>[0], entity.modelId));
-                for (const segment of entity.segments ?? []) directSegmentInteriorById.set(segment.id, isInterior);
-            }
-        }
-
-        const resolveKnotInterior = (knotId?: string, visitedBraceIds?: Set<string>): boolean => {
-            if (!knotId) return false;
-            const knot = state.knots[knotId];
-            if (!knot) return false;
-            return resolveParentShaftInterior(knot.parentShaftId, visitedBraceIds);
-        };
-
-        const resolveParentShaftInterior = (parentShaftId?: string, visitedBraceIds?: Set<string>): boolean => {
-            if (!parentShaftId) return false;
-
-            const host = parseKnotHostId(parentShaftId);
-
-            if (host && isConeKnotHost(host.typeId)) {
-                const leaf = state.leaves[host.entityId];
-                return !!leaf && matchesInteriorContact(leaf.contactCone, leaf.modelId);
-            }
-
-            if (host && isSpanKnotHost(host.typeId)) {
-                const braceId = host.entityId;
-                const brace = state.braces[braceId];
-                if (!brace) return false;
-                if (brace.placementSurface === 'interior') return true;
-                if (brace.placementSurface === 'exterior') return false;
-
-                const nextVisited = visitedBraceIds ?? new Set<string>();
-                if (nextVisited.has(braceId)) return false;
-                nextVisited.add(braceId);
-                return resolveKnotInterior(brace.startKnotId, nextVisited)
-                    || resolveKnotInterior(brace.endKnotId, nextVisited);
-            }
-
-            return directSegmentInteriorById.get(parentShaftId) ?? false;
-        };
-
-        return (brace: Brace) => {
-            if (brace.placementSurface === 'interior') return true;
-            if (brace.placementSurface === 'exterior') return false;
-            return resolveKnotInterior(brace.startKnotId) || resolveKnotInterior(brace.endKnotId);
-        };
-        // The loop above walks every shafted type from the registry, so the
-        // whole snapshot is the dependency.
-    }, [interiorView, stableState, matchesInteriorContact]);
+    // Walks every shafted type from the registry, so every collection is the dependency.
+    const matchesInteriorBrace = useMemo(
+        () => buildInteriorBraceFilter(interiorView, supportCollections, matchesInteriorContact),
+        [interiorView, supportCollections, matchesInteriorContact],
+    );
 
     const knotList = useMemo(() => Object.values(state.knots), [state.knots]);
     const kickstandKnotList = useMemo(() => Object.values(kickstandKnotsById), [kickstandKnotsById]);
@@ -902,7 +929,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
 
         // Every type: its own modelId, the root it owns, then its `hostedBy` knots.
         for (const descriptor of SUPPORT_TYPES) {
-            const collection = (state as unknown as Record<string, Record<string, { modelId?: string }>>)[descriptor.location.key];
+            const collection = (stableState as unknown as Record<string, Record<string, { modelId?: string }>>)[descriptor.location.key];
             const entity = collection?.[supportId] as Record<string, unknown> | undefined;
             if (!entity) continue;
 
@@ -911,7 +938,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             // A root-owning type resolves its model from that root.
             if (descriptor.ownsRoot) {
                 const rootId = entity.rootId as string | undefined;
-                const rootModelId = rootId ? state.roots[rootId]?.modelId : undefined;
+                const rootModelId = rootId ? stableState.roots[rootId]?.modelId : undefined;
                 if (rootModelId) return rootModelId;
             }
 
@@ -1522,14 +1549,12 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         trunkIdByRootIdForSelection,
     ]);
 
-    // Selection resolution, derived. The kickstand collection still lives in
-    // its own store, so the lookup routes that one key there.
-    const selectionCollections = useCallback<CollectionLookup>((key) => (
-        key === 'kickstands'
-            ? (state.kickstands as unknown as Record<string, unknown>)
-            : ((state as unknown as Record<string, Record<string, unknown>>)[key])
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- the collections it reads, not the snapshot: keying on `state` rebuilt the knot index, the per-type selection sets and every batch partition on every hover.
-    ), supportCollectionRefs(state));
+    // Selection resolution, derived from the collections alone, so a hover does
+    // not rebuild the knot index, the per-type selection sets and every batch partition.
+    const selectionCollections = useCallback<CollectionLookup>(
+        (key) => (supportCollections as unknown as Record<string, Record<string, unknown>>)[key],
+        [supportCollections],
+    );
 
     const selectionKnotIndex = useMemo(
         () => buildKnotIndex(selectionCollections),
@@ -1939,7 +1964,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 continue;
             }
 
-            let list = Object.values(state[descriptor.location.key]) as readonly SupportEntityAny[];
+            let list = Object.values(stableState[descriptor.location.key]) as readonly SupportEntityAny[];
 
             // A knot drag can reflow several entities of a type at once.
             if (knotDragOverridesById.size > 0) {

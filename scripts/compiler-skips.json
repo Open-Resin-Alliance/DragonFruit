@@ -48,12 +48,6 @@
     "src/components/scene/CameraFocusController.tsx": [
       "CameraFocusController"
     ],
-    "src/components/scene/CrossSectionStencilCap.tsx": [
-      "CrossSectionStencilCapInner"
-    ],
-    "src/components/scene/IslandInstancesOverlay.tsx": [
-      "IslandInstancesOverlay"
-    ],
     "src/components/scene/SceneCanvas/SceneCanvas.tsx": [
       "SceneCanvas"
     ],
@@ -63,26 +57,14 @@
     "src/components/scene/SceneCanvas/SceneEnvironment.tsx": [
       "ViewHeadlight"
     ],
-    "src/components/scene/SceneCanvas/StlMesh.tsx": [
-      "StlMeshComponent"
-    ],
     "src/components/settings/BackupsSettingsTab.tsx": [
       "BackupsSettingsTab"
     ],
     "src/components/settings/ProfileSettingsModal.tsx": [
       "ProfileSettingsModal"
     ],
-    "src/features/organicCut/OrganicCutTenonGizmo.tsx": [
-      "OrganicCutTenonGizmo"
-    ],
     "src/features/slicing/components/LutCurveEditor.tsx": [
       "LutCurveEditorModal"
-    ],
-    "src/features/support-blockers/SupportBlockerCursor.tsx": [
-      "SupportBlockerCursor"
-    ],
-    "src/features/support-blockers/SupportBlockerOverlay.tsx": [
-      "SupportBlockerOverlay"
     ],
     "src/supports/RaftProxyMeshLayer.tsx": [
       "RaftProxyMeshLayer"
@@ -102,20 +84,11 @@
     "src/supports/Settings/AnatomyPreview/PreviewTypes/Raft/RaftPreview.tsx": [
       "RaftPreview"
     ],
-    "src/supports/Settings/SupportSidebar.tsx": [
-      "SupportSidebar"
-    ],
     "src/supports/Settings/components/PresetSelector.tsx": [
       "PresetSelector"
     ],
-    "src/supports/SupportPrimitives/Joint/JointGizmo.tsx": [
-      "JointGizmo"
-    ],
     "src/supports/SupportProxyMeshLayer.tsx": [
       "SupportProxyMeshLayer"
-    ],
-    "src/supports/SupportRenderer.tsx": [
-      "SupportRenderer"
     ],
     "src/supports/SupportTypes/Kickstand/KickstandPlacementController.tsx": [
       "KickstandPlacementController"
