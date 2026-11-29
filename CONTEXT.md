@@ -43,7 +43,7 @@ _Avoid_: renaming these in passing — they are persisted in scenes and matched 
 ### Native meshes
 
 **mesh store** vs **staging register**:
-Both hold a mesh on the Rust side for a native operation to read. The **staging register** is one slot for the whole process (`stage_mesh_binary_set`): the next command reads whatever the last caller put there. The **mesh store** holds any number of meshes under ids the caller passes back, and each operation returns its result's id (`src-tauri/src/mesh_store.rs`, `docs/dev/native-mesh-store.md`). Every family now uses the store and the frontend no longer writes the register; its slot goes in a final cleanup.
+Both hold a mesh on the Rust side for a native operation to read. The **staging register** is one slot for the whole process (`STAGED_MESH` in `src-tauri/src/main.rs`): the next command read whatever the last caller put there. The **mesh store** holds any number of meshes under ids the caller passes back, and each operation returns its result's id (`src-tauri/src/mesh_store.rs`, `docs/dev/native-mesh-store.md`). Every family now uses the store and the frontend no longer writes the register; its slot goes in a final cleanup.
 _Avoid_: staging buffer for the store, handle (the store's word is id)
 
 ### Slicing and 3DAA

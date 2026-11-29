@@ -130,9 +130,9 @@ the mesh grown again on the next save. The renderer refines a copy it draws inst
 (`refine_mesh_soup`, see docs/dev/tauri-ipc-bridge.md). A VOXL written while the
 loaders still refined stores that refined mesh, and is read as it stores it.
 
-**The repair passes run on the native mesh store.** `stage_mesh_binary_set` and the
-commands that read staging share one process-wide buffer, so a stage/read window is
-only meaningful while nothing else stages. The VOXL import builds four models
+**The repair passes run on the native mesh store.** The staging register they used
+before was one process-wide buffer, so a stage/read window was only meaningful while
+nothing else staged. The VOXL import builds four models
 concurrently, and a model whose stored classification does not address its payload runs
 `classifyFromGeometry` inside its own build; two of those interleaved and each read back
 the other's soup, which rendered as one model's geometry standing in another's place.

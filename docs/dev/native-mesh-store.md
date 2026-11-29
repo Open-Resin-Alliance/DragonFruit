@@ -3,7 +3,7 @@
 The native mesh store holds meshes on the Rust side under ids the caller passes back. Put a
 mesh, get an id, name the id in each command, and collect each result by the id the command
 returns. Reach for it whenever a native mesh operation needs a mesh from the frontend: passes
-that use it can run at the same time on different meshes, which the staging register cannot do.
+that use it can run at the same time on different meshes, which the staging register could not do.
 
 [ADR-0048](../adr/0048-native-mesh-store.md) records the decision and the migration order.
 
