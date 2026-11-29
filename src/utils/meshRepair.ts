@@ -376,7 +376,7 @@ export async function loadMeshFromPath(filePath: string): Promise<Float32Array |
   const core = await loadTauriCore();
   if (!core) return null;
   const clientId = await openNativeMeshClient(core);
-  const meshId = await core.invoke<string | null>('mesh_load_from_path', { filePath, clientId });
+  const meshId = await core.invoke<string>('mesh_load_from_path', { filePath, clientId });
   return takeResultPositions(core, { meshId }, 'mesh_load_from_path');
 }
 

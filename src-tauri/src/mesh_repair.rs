@@ -2,12 +2,11 @@
 //!
 //! Commands:
 //! - `mesh_analyze_from_path` — parse a mesh file and return the analysis JSON.
-//! - `mesh_repair_from_path` — parse + repair, replace the staging buffer with
-//!   repaired positions, return the health report JSON.
-//! - `mesh_repair_staged` — repair whatever is currently in the staging buffer
-//!   (in-memory or on-disk), replace the buffer with the cleaned mesh, return
-//!   the report JSON.
-//! - `mesh_classify_staged` — classify-only pass over staged mesh (no repair),
+//! - `mesh_repair_from_path` — parse + repair, store the repaired mesh for the
+//!   caller's client, return the health report JSON with its id as `meshId`.
+//! - `mesh_repair_staged` — repair the stored mesh a `mesh_id` names, store the
+//!   cleaned mesh, return the report JSON with its id as `meshId`.
+//! - `mesh_classify_staged` — classify-only pass over a stored mesh (no repair),
 //!   optionally reorders model/support sections and returns a report JSON.
 //! - `mesh_shrinkwrap_staged`, `mesh_tet_surface_staged`, `mesh_solid_remesh_staged` — the
 //!   three surfacing modes (deliberately separate from `repair`): rebuild the stored mesh a
@@ -17,11 +16,10 @@
 //!   build item for 3MF, a decimated single body for an oversized STL) in the
 //!   `DFMX` wire format.
 
-use std::collections::HashMap;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::Arc;
 
 use dragonfruit_mesh_repair::{
     analyze, classify_support_split, hollow_voxel, io, punch_cylinders, repair_auto_with_progress,
@@ -41,10 +39,6 @@ use tauri::Emitter;
 use crate::hollow_source::HollowSource;
 use crate::mesh_store;
 use crate::organic_cut_source::OrganicCutSource;
-use crate::{
-    staged_mesh, staged_mesh_file_appender, staged_mesh_file_path, staged_mesh_stats,
-    StageMeshStats,
-};
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -291,29 +285,6 @@ pub async fn mesh_analyze_from_path(file_path: String) -> Result<String, String>
     serde_json::to_string(&analysis).map_err(|e| format!("serialize analysis: {e}"))
 }
 
-/// Registers a cancel flag for this run, and returns it.
-///
-/// The frontend's token is what keeps two repairs from writing into each other's progress
-/// display, and what a cancel is addressed to.
-fn register_cancel(token: Option<&String>) -> Option<Arc<AtomicBool>> {
-    token.map(|token| {
-        let flag = Arc::new(AtomicBool::new(false));
-        if let Ok(mut registry) = cancels().lock() {
-            registry.insert(token.clone(), flag.clone());
-        }
-        flag
-    })
-}
-
-/// Forgets a finished run's cancel flag.
-fn release_cancel(token: Option<&String>) {
-    if let Some(token) = token {
-        if let Ok(mut registry) = cancels().lock() {
-            registry.remove(token);
-        }
-    }
-}
-
 /// The sink a repair runs with: it announces each stage to the frontend, and says no when
 /// this run has been asked to stop.
 fn progress_sink(
@@ -341,9 +312,10 @@ pub async fn mesh_repair_from_path(
     file_path: String,
     options_json: String,
     progress_token: Option<String>,
-    client_id: Option<String>,
+    client_id: String,
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
+    let owner = client_owner(&client_id, "mesh_repair_from_path")?;
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!(
@@ -353,7 +325,7 @@ pub async fn mesh_repair_from_path(
     }
     let options = parse_options(&options_json)?;
     let source_path = file_path.clone();
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let (mesh, mut report, load_ms) = tauri::async_runtime::spawn_blocking(move || {
         let started = std::time::Instant::now();
@@ -365,10 +337,10 @@ pub async fn mesh_repair_from_path(
     })
     .await
     .map_err(|e| format!("repair task panicked: {e}"))??;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     report.source_path = Some(source_path);
     log_repair_report("mesh_repair_from_path", &report, Some(load_ms));
-    let result_id = deliver_result(&mesh, &result_target(None, client_id.as_deref())?)?;
+    let result_id = deliver_result(&mesh, &owner);
     report_json(&report, result_id)
 }
 
@@ -399,20 +371,21 @@ fn log_repair_report(command: &str, report: &MeshHealthReport, load_ms: Option<f
 }
 
 /// Repairs a plate part by part: the shells that meet stay together as one object, each object is
-/// repaired on its own, and the result is staged as one mesh with a per-object verdict.
+/// repaired on its own, and the result is stored as one mesh with a per-object verdict.
 ///
 /// A plate is not one model — the reported one is 25 objects over 118 components — and repairing it
 /// whole returns one verdict for all of them, which tells a user nothing they can act on. This is
 /// the same flow the `parts` CLI command runs; the difference is that the app hands the joined
-/// result back through the staging buffer instead of writing files.
+/// result back through the native mesh store instead of writing files.
 #[tauri::command]
 pub async fn mesh_repair_parts_from_path(
     file_path: String,
     options_json: String,
     progress_token: Option<String>,
-    client_id: Option<String>,
+    client_id: String,
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
+    let owner = client_owner(&client_id, "mesh_repair_parts_from_path")?;
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!(
@@ -422,7 +395,7 @@ pub async fn mesh_repair_parts_from_path(
     }
     let options = parse_options(&options_json)?;
     let source_path = file_path.clone();
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let parts = tauri::async_runtime::spawn_blocking(move || {
         let mesh = io::load_mesh_from_path(&path).map_err(|e| e.to_string())?;
@@ -450,12 +423,12 @@ pub async fn mesh_repair_parts_from_path(
         .as_ref()
         .map(|flag| flag.load(Ordering::SeqCst))
         .unwrap_or(false);
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     let mesh = parts.combined_mesh();
     let mut report = parts.report(Some(source_path));
     report.cancelled = cancelled;
     log_repair_report("mesh_repair_parts_from_path", &report, None);
-    let result_id = deliver_result(&mesh, &result_target(None, client_id.as_deref())?)?;
+    let result_id = deliver_result(&mesh, &owner);
     report_json(&report, result_id)
 }
 
@@ -465,13 +438,10 @@ pub async fn mesh_repair_parts_from_path(
 /// back from the UI directly. This is the first half of [`mesh_repair_from_path`] on its own, for
 /// putting a model back to how it arrived.
 ///
-/// With a `client_id` the mesh goes into the store and its id comes back; without one it goes
-/// to the staging register and the result is `None`.
+/// The mesh goes into the store for `client_id`, and its id comes back.
 #[tauri::command]
-pub async fn mesh_load_from_path(
-    file_path: String,
-    client_id: Option<String>,
-) -> Result<Option<String>, String> {
+pub async fn mesh_load_from_path(file_path: String, client_id: String) -> Result<String, String> {
+    let owner = client_owner(&client_id, "mesh_load_from_path")?;
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!(
@@ -484,16 +454,7 @@ pub async fn mesh_load_from_path(
     })
     .await
     .map_err(|e| format!("load task panicked: {e}"))??;
-    deliver_result(&mesh, &result_target(None, client_id.as_deref())?)
-}
-
-/// Repairs in flight, by progress token.
-///
-/// A cancel flips the flag and the repair reads it at its next stage boundary, so a
-/// cancel never lands halfway through a pass.
-fn cancels() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
-    static CANCELS: OnceLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = OnceLock::new();
-    CANCELS.get_or_init(|| Mutex::new(HashMap::new()))
+    Ok(deliver_result(&mesh, &owner))
 }
 
 /// Asks the repair carrying this token to stop at its next stage boundary.
@@ -502,29 +463,22 @@ fn cancels() -> &'static Mutex<HashMap<String, Arc<AtomicBool>>> {
 /// after the repair finished is not an error, it is a no-op.
 #[tauri::command]
 pub async fn mesh_repair_cancel(progress_token: String) -> Result<bool, String> {
-    let registry = cancels().lock().map_err(|e| e.to_string())?;
-    Ok(registry
-        .get(&progress_token)
-        .map(|flag| {
-            flag.store(true, Ordering::SeqCst);
-            true
-        })
-        .unwrap_or(false))
+    crate::cancel_tokens::cancel(&progress_token)
 }
 
 #[tauri::command]
 pub async fn mesh_repair_staged(
     options_json: String,
     progress_token: Option<String>,
-    mesh_id: Option<String>,
+    mesh_id: String,
     client_id: Option<String>,
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_options(&options_json)?;
-    let target = result_target(mesh_id.as_deref(), client_id.as_deref())?;
-    let input = staged_input(mesh_id.as_deref())?;
+    let owner = result_owner(&mesh_id, client_id.as_deref())?;
+    let input = stored_input(&mesh_id)?;
 
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
 
     let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
@@ -535,24 +489,24 @@ pub async fn mesh_repair_staged(
     })
     .await
     .map_err(|e| format!("repair task panicked: {e}"))??;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     log_repair_report("mesh_repair_staged", &report, None);
 
-    let result_id = deliver_result(&mesh, &target)?;
+    let result_id = deliver_result(&mesh, &owner);
     report_json(&report, result_id)
 }
 
-/// Runs a lightweight model/support section classifier over a mesh without executing the
-/// heavy repair pipeline: the stored mesh `mesh_id` names, or the staging register without one.
+/// Runs a lightweight model/support section classifier over the stored mesh `mesh_id` names,
+/// without executing the heavy repair pipeline.
 #[tauri::command]
 pub async fn mesh_classify_staged(
     options_json: Option<String>,
-    mesh_id: Option<String>,
+    mesh_id: String,
     client_id: Option<String>,
 ) -> Result<String, String> {
     let options = parse_options(&options_json.unwrap_or_default())?;
-    let target = result_target(mesh_id.as_deref(), client_id.as_deref())?;
-    let input = staged_input(mesh_id.as_deref())?;
+    let owner = result_owner(&mesh_id, client_id.as_deref())?;
+    let input = stored_input(&mesh_id)?;
     let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
         let mesh = io::staged::load_positions_le(input.bytes()).map_err(|e| e.to_string())?;
         let outcome = classify_support_split(mesh, &options);
@@ -561,16 +515,15 @@ pub async fn mesh_classify_staged(
     .await
     .map_err(|e| format!("classify task panicked: {e}"))??;
 
-    let result_id = deliver_result(&mesh, &target)?;
+    let result_id = deliver_result(&mesh, &owner);
     report_json(&report, result_id)
 }
 
-/// Analyses a mesh without modifying it: the stored mesh `mesh_id` names, or the staging
-/// register without one. Used by the frontend to inspect mesh health before committing to a
-/// repair.
+/// Analyses the stored mesh `mesh_id` names without modifying it. Used by the frontend to
+/// inspect mesh health before committing to a repair.
 #[tauri::command]
-pub async fn mesh_analyze_staged(mesh_id: Option<String>) -> Result<String, String> {
-    let input = staged_input(mesh_id.as_deref())?;
+pub async fn mesh_analyze_staged(mesh_id: String) -> Result<String, String> {
+    let input = stored_input(&mesh_id)?;
     let analysis = tauri::async_runtime::spawn_blocking(move || {
         let mesh = io::staged::load_positions_le(input.bytes()).map_err(|e| e.to_string())?;
         Ok::<_, String>(analyze(&mesh))
@@ -624,7 +577,7 @@ where
     })
     .await
     .map_err(|e| format!("{what} task panicked: {e}"))??;
-    let result_id = deliver_result(&mesh, &ResultTarget::Store(owner))?;
+    let result_id = deliver_result(&mesh, &owner);
     report_json(&report, result_id)
 }
 
@@ -644,7 +597,7 @@ pub async fn mesh_shrinkwrap_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_shrinkwrap_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "shrinkwrap", move |mesh| {
         let mut sink = progress_sink("mesh-shrinkwrap-progress", token, cancel, app);
@@ -652,7 +605,7 @@ pub async fn mesh_shrinkwrap_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 
@@ -673,7 +626,7 @@ pub async fn mesh_tet_surface_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_tet_wrap_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "tet surface", move |mesh| {
         let mut sink = progress_sink("mesh-tet-surface-progress", token, cancel, app);
@@ -681,7 +634,7 @@ pub async fn mesh_tet_surface_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 
@@ -701,7 +654,7 @@ pub async fn mesh_solid_remesh_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_solid_remesh_options(&options_json)?;
-    let cancel = register_cancel(progress_token.as_ref());
+    let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
     let result = surface_stored(&mesh_id, "shrink-wrap", move |mesh| {
         let mut sink = progress_sink("mesh-solid-remesh-progress", token, cancel, app);
@@ -709,7 +662,7 @@ pub async fn mesh_solid_remesh_staged(
         (outcome.mesh, outcome.report)
     })
     .await;
-    release_cancel(progress_token.as_ref());
+    crate::cancel_tokens::release(progress_token.as_deref());
     result
 }
 
@@ -936,7 +889,7 @@ pub async fn mesh_punch_staged(options_json: String, mesh_id: String) -> Result<
     .await
     .map_err(|e| format!("punch task panicked: {e}"))??;
     let result_id = store.put(owner, mesh_store::Entry::Soup(result));
-    report_json(&report, Some(result_id))
+    report_json(&report, result_id)
 }
 
 // --- organic cut ---------------------------------------------------------
@@ -2143,103 +2096,45 @@ mod stl_preview_tests {
 
 // --- internal helpers ----------------------------------------------------
 
-fn read_staging_bytes() -> Result<Vec<u8>, String> {
-    // Prefer the in-memory staging buffer if present.
-    if let Some(bytes) = staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))?
-        .clone()
-    {
-        return Ok(bytes);
-    }
+/// A command's input mesh: a stored entry shared with the store (no copy).
+struct StoredInput(Arc<mesh_store::Entry>);
 
-    // Otherwise, flush any outstanding appender and read the on-disk path.
-    {
-        let mut appender_lock = staged_mesh_file_appender()
-            .lock()
-            .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))?;
-        if let Some(appender) = appender_lock.as_mut() {
-            use std::io::Write;
-            appender
-                .writer
-                .flush()
-                .map_err(|e| format!("flush staged mesh appender: {e}"))?;
-        }
-    }
-    let path = staged_mesh_file_path()
-        .lock()
-        .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))?
-        .clone();
-    match path {
-        Some(p) => std::fs::read(&p).map_err(|e| format!("read staged mesh file '{p}': {e}")),
-        None => {
-            Err("No staged mesh buffer — call stage_mesh_* or mesh_repair_from_path first".into())
-        }
-    }
-}
-
-/// A command's input mesh: a copy of the staging register, or a stored entry shared with the
-/// store (no copy).
-enum StagedInput {
-    Register(Vec<u8>),
-    Stored(Arc<mesh_store::Entry>),
-}
-
-impl StagedInput {
+impl StoredInput {
     fn bytes(&self) -> &[u8] {
-        match self {
-            StagedInput::Register(bytes) => bytes,
-            StagedInput::Stored(entry) => entry.soup_bytes().expect("get_soup returned a soup"),
-        }
+        self.0.soup_bytes().expect("get_soup returned a soup")
     }
 }
 
-/// The stored mesh `mesh_id` names, or the staging register when there is none.
-fn staged_input(mesh_id: Option<&str>) -> Result<StagedInput, String> {
-    match mesh_id {
-        Some(id) => Ok(StagedInput::Stored(mesh_store::global().get_soup(id)?)),
-        None => read_staging_bytes().map(StagedInput::Register),
+/// The stored soup `mesh_id` names.
+fn stored_input(mesh_id: &str) -> Result<StoredInput, String> {
+    Ok(StoredInput(mesh_store::global().get_soup(mesh_id)?))
+}
+
+/// The frontend client a command that loads its own mesh stores its result for.
+fn client_owner(client_id: &str, command: &str) -> Result<mesh_store::Owner, String> {
+    let client = client_id.trim();
+    if client.is_empty() {
+        return Err(format!("{command} requires a non-empty client id"));
+    }
+    Ok(mesh_store::Owner::Frontend(client.to_string()))
+}
+
+/// Who owns a command's result: the client it names, or whoever owns its input.
+fn result_owner(mesh_id: &str, client_id: Option<&str>) -> Result<mesh_store::Owner, String> {
+    match client_id.map(str::trim).filter(|c| !c.is_empty()) {
+        Some(client) => Ok(mesh_store::Owner::Frontend(client.to_string())),
+        None => Ok(mesh_store::global().owner_of(mesh_id)?),
     }
 }
 
-/// Where a command's result mesh goes.
-enum ResultTarget {
-    /// The staging register, replacing what was there: the legacy path.
-    Register,
-    /// A new store entry for this owner.
-    Store(mesh_store::Owner),
+/// Puts a result into the store for `owner` and returns its id.
+fn deliver_result(mesh: &IndexedMesh, owner: &mesh_store::Owner) -> String {
+    mesh_store::global().put(owner.clone(), mesh_store::Entry::Soup(soup_bytes(mesh)))
 }
 
-/// A command run with a client id, or on a stored mesh, leaves its result in the store: owned by
-/// that client, or by whoever owns the input. One run with neither stays on the register.
-fn result_target(mesh_id: Option<&str>, client_id: Option<&str>) -> Result<ResultTarget, String> {
-    if let Some(client) = client_id.map(str::trim).filter(|c| !c.is_empty()) {
-        return Ok(ResultTarget::Store(mesh_store::Owner::Frontend(
-            client.to_string(),
-        )));
-    }
-    match mesh_id {
-        Some(id) => Ok(ResultTarget::Store(mesh_store::global().owner_of(id)?)),
-        None => Ok(ResultTarget::Register),
-    }
-}
-
-/// Puts a result where `target` says, and returns its id when that is the store.
-fn deliver_result(mesh: &IndexedMesh, target: &ResultTarget) -> Result<Option<String>, String> {
-    match target {
-        ResultTarget::Register => replace_staging_with_mesh(mesh).map(|()| None),
-        ResultTarget::Store(owner) => Ok(Some(
-            mesh_store::global().put(owner.clone(), mesh_store::Entry::Soup(soup_bytes(mesh))),
-        )),
-    }
-}
-
-/// A report as JSON, with the result's id under `meshId` when the result went to the store.
-fn report_json<T: serde::Serialize>(report: &T, mesh_id: Option<String>) -> Result<String, String> {
-    report_json_with_ids(
-        report,
-        mesh_id.map(|id| ("meshId", id)).into_iter().collect(),
-    )
+/// A report as JSON, with the result's id under `meshId`.
+fn report_json<T: serde::Serialize>(report: &T, mesh_id: String) -> Result<String, String> {
+    report_json_with_ids(report, vec![("meshId", mesh_id)])
 }
 
 /// A report as JSON with each stored output's id added under its name.
@@ -2259,29 +2154,6 @@ fn report_json_with_ids<T: serde::Serialize>(
 fn soup_bytes(mesh: &IndexedMesh) -> Vec<u8> {
     let soup = mesh.to_triangle_soup();
     bytemuck::cast_slice::<f32, u8>(&soup).to_vec()
-}
-
-fn replace_staging_with_mesh(mesh: &IndexedMesh) -> Result<(), String> {
-    let bytes = soup_bytes(mesh);
-
-    // Clear any file-based staging; we put everything in-memory for the
-    // repaired mesh since it's already fully materialised.
-    *staged_mesh_file_appender()
-        .lock()
-        .map_err(|e| format!("staged mesh file appender lock poisoned: {e}"))? = None;
-    *staged_mesh_file_path()
-        .lock()
-        .map_err(|e| format!("staged mesh file-path lock poisoned: {e}"))? = None;
-    *staged_mesh_stats()
-        .lock()
-        .map_err(|e| format!("staged mesh stats lock poisoned: {e}"))? = StageMeshStats {
-        chunks_received: 1,
-        append_ns_total: 0,
-    };
-    *staged_mesh()
-        .lock()
-        .map_err(|e| format!("staged mesh lock poisoned: {e}"))? = Some(bytes);
-    Ok(())
 }
 
 #[cfg(test)]
@@ -2880,8 +2752,8 @@ mod tests {
     }
 }
 
-/// Two passes on two meshes: through the staging register they read each other's mesh, through
-/// store ids each one reads its own.
+/// Two passes on two meshes: through store ids each one reads its own, where the staging
+/// register they replaced handed each the other's mesh.
 #[cfg(test)]
 mod store_isolation_tests {
     use super::*;
@@ -2924,19 +2796,6 @@ mod store_isolation_tests {
     fn triangle_count(analysis_json: &str) -> u64 {
         let value: serde_json::Value = serde_json::from_str(analysis_json).unwrap();
         value["triangle_count"].as_u64().unwrap()
-    }
-
-    /// Characterises the hazard the store exists for, and goes when the register does. Caller A
-    /// stages its tetrahedron; before its analysis runs, caller B stages a cube; A's analysis
-    /// reports the cube. Nothing errors, so nothing on screen says it happened.
-    #[test]
-    fn the_staging_register_hands_a_pass_the_mesh_another_caller_staged() {
-        *staged_mesh().lock().unwrap() = Some(tetrahedron()); // caller A
-        *staged_mesh().lock().unwrap() = Some(cube()); // caller B, in between
-        let seen_by_a =
-            tauri::async_runtime::block_on(mesh_analyze_staged(None)).expect("analysis ran");
-        *staged_mesh().lock().unwrap() = None;
-        assert_eq!(triangle_count(&seen_by_a), 12, "A analysed B's cube");
     }
 
     /// Hollow sessions on two meshes, previewed at the same time and many times over: each
@@ -3193,7 +3052,7 @@ mod store_isolation_tests {
             let result_id = report["meshId"].as_str().expect("a result id").to_string();
             assert_eq!(store.owner_of(&result_id).unwrap(), owner);
             let analysis =
-                tauri::async_runtime::block_on(mesh_analyze_staged(Some(result_id.clone())))
+                tauri::async_runtime::block_on(mesh_analyze_staged(result_id.clone()))
                     .expect("analysis of the result ran");
             assert_eq!(
                 Some(triangle_count(&analysis)),
@@ -3461,7 +3320,7 @@ mod store_isolation_tests {
                     let id = store.put(Owner::Frontend(client.clone()), Entry::Soup(bytes));
 
                     let analysis =
-                        tauri::async_runtime::block_on(mesh_analyze_staged(Some(id.clone())))
+                        tauri::async_runtime::block_on(mesh_analyze_staged(id.clone()))
                             .expect("analysis ran");
                     assert_eq!(
                         triangle_count(&analysis),
@@ -3471,7 +3330,7 @@ mod store_isolation_tests {
 
                     let report_json = tauri::async_runtime::block_on(mesh_classify_staged(
                         None,
-                        Some(id.clone()),
+                        id.clone(),
                         None,
                     ))
                     .expect("classify ran");
@@ -3486,7 +3345,7 @@ mod store_isolation_tests {
                         "a result belongs to its input's owner"
                     );
                     let result_analysis = tauri::async_runtime::block_on(mesh_analyze_staged(
-                        Some(result_id.to_string()),
+                        result_id.to_string(),
                     ))
                     .expect("analysis of the result ran");
                     assert_eq!(

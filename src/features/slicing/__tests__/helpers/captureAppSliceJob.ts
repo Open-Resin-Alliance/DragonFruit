@@ -3,12 +3,13 @@ import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import type { MaterialProfile, PrinterProfile } from '@/features/profiles/profileStore';
 import { runSliceExportOrchestrator, type SliceExportOrchestratorOptions } from '../../sliceExportOrchestrator';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { fakeSliceMeshStore, NOT_A_STORE_COMMAND } from './fakeSliceMeshStore';
 
 /**
  * The job the app hands the native slicer, captured at the Tauri boundary.
  *
  * Runs the real `runSliceExportOrchestrator` against a stubbed `window` that
- * answers the staging commands and throws once `slice_solid_native_to_temp_path`
+ * answers the native mesh store's commands and throws once `slice_solid_native_to_temp_path`
  * receives the job. Everything the app assembles in TypeScript is exercised; only
  * the native side is skipped.
  */
@@ -52,19 +53,21 @@ export async function captureAppSliceJob(options: {
 }): Promise<CapturedSliceJob> {
   let captured: CapturedSliceJob | undefined;
   const reachedSlicer = new Error('captured native slice job');
-  const invoke = async (command: string, args?: unknown): Promise<unknown> => {
+  const store = fakeSliceMeshStore();
+  const invoke = async (command: string, args?: unknown, invokeOptions?: { headers?: Record<string, string> }): Promise<unknown> => {
     switch (command) {
-      case 'stage_mesh_binary_set':
-        return {};
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
         return;
       case 'slice_solid_native_to_temp_path':
-        captured = JSON.parse((args as { jobJson: string }).jobJson) as CapturedSliceJob;
+        captured = JSON.parse(store.takeSliceInput(args).jobJson) as CapturedSliceJob;
         throw reachedSlicer;
-      default:
-        throw new Error(`Unexpected native command: ${command}`);
+      default: {
+        const answered = store.answer(command, args, invokeOptions);
+        if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+        return answered;
+      }
     }
   };
 

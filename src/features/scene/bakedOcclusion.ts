@@ -94,9 +94,9 @@ export function isOcclusionUnavailable(geometry: THREE.BufferGeometry): boolean 
  * **The soup is sent in the request body, and it is built from the very geometry
  * the values are attached to.** The obvious alternative — stage the mesh, then
  * bake from the staging buffer — is what the island scanner used to do, and it
- * is wrong for the same reason there: staging is process-wide mutable state that
- * repair, hole punching and hollowing all write, so a bake landing after one of
- * those writes computes occlusion for a *different* mesh and indexes it into
+ * was wrong for the same reason there: staging was process-wide mutable state that
+ * repair, hole punching and hollowing all wrote, so a bake landing after one of
+ * those writes computed occlusion for a *different* mesh and indexed it into
  * this one. That renders as misaligned triangles, on exactly the models that
  * happened to touch the buffer in between.
  */
