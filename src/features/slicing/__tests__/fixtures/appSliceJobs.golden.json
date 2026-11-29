@@ -60,6 +60,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -192,6 +194,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -324,6 +328,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -457,6 +463,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -590,6 +598,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -723,6 +733,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -860,6 +872,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -987,6 +1001,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -1114,6 +1130,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -1241,6 +1259,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -1371,6 +1391,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -1501,6 +1523,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -1630,6 +1654,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -1778,6 +1804,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -1926,6 +1954,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -2073,6 +2103,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2186,6 +2218,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2299,6 +2333,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2412,6 +2448,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2525,6 +2563,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2638,6 +2678,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -2753,6 +2795,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -2880,6 +2924,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -3007,6 +3053,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.04,
         "normalExposureSec": 3.3,
         "bottomExposureSec": 41,
@@ -3395,6 +3443,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,
@@ -3778,6 +3828,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.03,
         "normalExposureSec": 2.3,
         "bottomExposureSec": 31,
@@ -3888,6 +3940,8 @@
       },
       "material": {
         "name": "Parity resin",
+        "brand": "Default",
+        "resinFamily": "standard",
         "layerHeightMm": 0.05,
         "normalExposureSec": 2,
         "bottomExposureSec": 25,

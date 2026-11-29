@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
+import { modelCavityGeometryOf } from '../../autoSupport/meshStore';
 import type { Vec3 } from '../../types';
 import { getClipBounds } from '@/components/scene/SceneCanvas/clipBoundsStore';
 import { setPickRayFromCamera } from '@/components/scene/camera/pickRay';
@@ -119,7 +120,7 @@ export function startContactDiskDragSession(options: ContactDiskDragSessionOptio
         if (!hit) return;
 
         if (placementSurface === 'interior') {
-            const cavityGeometry = (hit.object.userData as any)?.cavityGeometry as THREE.BufferGeometry | undefined;
+            const cavityGeometry = modelCavityGeometryOf(hit.object);
             const hitModelId = (hit.object.userData as any)?.modelId as string | undefined;
             if (cavityGeometry && hitModelId) {
                 const interiorHit = findInteriorCavityHit(raycaster.ray, hit.object, cavityGeometry, hitModelId);

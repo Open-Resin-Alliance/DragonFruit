@@ -214,6 +214,21 @@ impl FormatEncoder for SideloadedEncoder {
         .map_err(SlicerV3Error::LayerPreview)
     }
 
+    fn read_layer_preview_tank_pngs(
+        &self,
+        path: &Path,
+        layer_number: u32,
+    ) -> Result<Vec<(u32, Vec<u8>)>, SlicerV3Error> {
+        plugin_sideload_runtime::preview_tanks_with_plugin(
+            &self.root,
+            &self.manifest.id,
+            &self.manifest,
+            path,
+            layer_number,
+        )
+        .map_err(SlicerV3Error::LayerPreview)
+    }
+
     fn create_rle_stream_encoder(
         &self,
         job: &SliceJobV3,
@@ -380,6 +395,8 @@ mod tests {
                 layers: Some(package::LayerKind::Rle),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
@@ -435,6 +452,8 @@ mod tests {
                 layers: Some(package::LayerKind::Rle),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
@@ -474,6 +493,8 @@ mod tests {
                 layers: Some(package::LayerKind::Rle),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             file_types: vec![package::FileTypeDecl {
                 extension: ".echo".to_string(),
@@ -498,6 +519,7 @@ mod tests {
             manifest.clone(),
             ".exf",
             package::LayerKind::Rle,
+            false,
             false,
         );
         let output = root.join("job.exf");
@@ -552,6 +574,8 @@ mod tests {
                 layers: Some(package::LayerKind::Rle),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             job_metadata_payloads: vec![package::JobMetadataPayloadDecl {
                 setting_path: "echo.embedScene".to_string(),
@@ -570,6 +594,7 @@ mod tests {
             manifest.clone(),
             ".exf",
             package::LayerKind::Rle,
+            false,
             false,
         );
         let output = root.join("job.exf");
@@ -616,6 +641,8 @@ mod tests {
                 layers: Some(package::LayerKind::RawMask),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
@@ -629,6 +656,7 @@ mod tests {
             manifest.clone(),
             ".exf",
             package::LayerKind::RawMask,
+            false,
             false,
         );
         assert!(!encoder.requires_png_layers());
@@ -665,6 +693,8 @@ mod tests {
                 layers: Some(package::LayerKind::Png),
                 requires_area_stats: true,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
@@ -679,6 +709,7 @@ mod tests {
             ".exf",
             package::LayerKind::Png,
             true,
+            false,
         );
         assert!(encoder.requires_area_stats());
 
@@ -718,6 +749,8 @@ mod tests {
                 layers: Some(package::LayerKind::Rle),
                 requires_area_stats: false,
                 multi_tank: false,
+                format_versions: Vec::new(),
+                file_extension_from_version: false,
             }],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
@@ -732,6 +765,7 @@ mod tests {
             manifest.clone(),
             ".exf",
             package::LayerKind::Rle,
+            false,
             false,
         );
         let output = root.join("pipe.exf");
@@ -770,6 +804,7 @@ mod tests {
             manifest,
             ".exf",
             package::LayerKind::Png,
+            false,
             false,
         );
         assert!(encoder.requires_png_layers());

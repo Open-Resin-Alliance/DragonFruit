@@ -26,12 +26,12 @@ import {
   computeGeodesicLoop,
   computeMembranePreview,
   computePlaneTenonPreview,
-  cutFromCapturedSource,
-  isCutSourceStaged,
+  cutFromSource,
+  openCutSource,
   partToGeometry,
-  stageCutSource,
 } from './meshOrganicCut';
-import type { TenonPreviewKind, MembranePreviewResult } from './meshOrganicCut';
+import type { CutSource, TenonPreviewKind, MembranePreviewResult } from './meshOrganicCut';
+import { IDENTITY_CUT_SCALE, type CutScale } from './cutSpace';
 import { cutPlaneFromPoints } from './cutPlane';
 import { snapPointsToFeatureEdges } from './snapToEdges';
 import { planeMeshIntersection, type PlaneMeshCurve } from './planeMeshIntersection';
@@ -257,6 +257,11 @@ export interface UseOrganicCutSessionArgs {
   activeGeometryKey: string | null;
   /** The model waypoints are placed on; a surface pick elsewhere is ignored. */
   activeModelId: string | null;
+  /**
+   * The active model's scale on the plate. The tenon, its fit and the joint clearance
+   * are printed millimetres, so the cut runs on the model at this scale.
+   */
+  activeModelScale?: readonly [number, number, number] | null;
   /**
    * Commit the split parts to the scene: replace the active model's geometry with
    * `parts[0]` and add `parts[1..]` as new independent models. A multi-loop cut may
@@ -484,8 +489,13 @@ export function useOrganicCutSession({
   activeGeometry,
   activeGeometryKey,
   activeModelId,
+  activeModelScale,
   commitParts,
 }: UseOrganicCutSessionArgs): OrganicCutSession {
+  const [scaleX, scaleY, scaleZ] = activeModelScale ?? IDENTITY_CUT_SCALE;
+  const cutScale = React.useMemo<CutScale>(() => [scaleX, scaleY, scaleZ], [scaleX, scaleY, scaleZ]);
+  const cutScaleRef = React.useRef(cutScale);
+  React.useEffect(() => { cutScaleRef.current = cutScale; }, [cutScale]);
   // Drag state is the session's own, and is declared first: the preview and
   // undo-coalescing effects below read it, and they run before the waypoint
   // commands the rest of the interaction is built on exist.
@@ -716,6 +726,20 @@ export function useOrganicCutSession({
   const isDraggingRef = React.useRef(isDraggingPoint);
   const dragBaselineRef = React.useRef<{ loops: SessionLoop[]; active: number } | null>(null);
 
+  // The preview is too heavy to rebuild on every pointer move, so the last one
+  // stays up for the drag. A WAYPOINT drag moves the seam, and the cut face
+  // goes out from under the tenon: it would be left standing in mid-air, so it
+  // goes. Dragging the TENON does not move the face — the anchor and the lean
+  // are carried on the built soup, client-side — so it stays on screen for the
+  // whole gesture and Rust is asked once, when the handle is let go. It used to
+  // be dropped for both, which is why the tenon vanished the moment you took
+  // hold of it. Adjusted during render so the stale tenon never paints.
+  const [seenDraggingPoint, setSeenDraggingPoint] = React.useState(isDraggingPoint);
+  if (seenDraggingPoint !== isDraggingPoint) {
+    setSeenDraggingPoint(isDraggingPoint);
+    if (isDraggingPoint && !isDraggingTenon) setTenonPreview(null);
+  }
+
   React.useEffect(() => {
     const wasDragging = isDraggingRef.current;
     isDraggingRef.current = isDraggingPoint;
@@ -723,15 +747,6 @@ export function useOrganicCutSession({
     if (!wasDragging && isDraggingPoint) {
       flushEditRun();
       dragBaselineRef.current = { loops: loopsRef.current, active: activeLoopIndexRef.current };
-      // The preview is too heavy to rebuild on every pointer move, so the last one
-      // stays up for the drag. A WAYPOINT drag moves the seam, and the cut face
-      // goes out from under the tenon: it would be left standing in mid-air, so it
-      // goes. Dragging the TENON does not move the face — the anchor and the lean
-      // are carried on the built soup, client-side — so it stays on screen for the
-      // whole gesture and Rust is asked once, when the handle is let go. It used to
-      // be dropped for both, which is why the tenon vanished the moment you took
-      // hold of it.
-      if (!isDraggingTenon) setTenonPreview(null);
       return;
     }
     if (!wasDragging || isDraggingPoint) return;
@@ -1047,6 +1062,7 @@ export function useOrganicCutSession({
   const cutMode = panelState.cutMode;
   React.useEffect(() => {
     if (!toolActive || loop.length < 2 || !activeGeometry || !activeGeometryKey) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the seam preview is owned by this effect's cancellable solve; clearing it belongs with the request it would otherwise start.
       setGeodesicPolyline(null);
       setPlaneCurves(null);
       return;
@@ -1066,16 +1082,13 @@ export function useOrganicCutSession({
     setPlaneCurves(null);
     let cancelled = false;
     void (async () => {
-      // Skip the staging await on the hot path: if the source is already staged
-      // for this geometry (always true after the first call / during a drag), go
-      // straight to the single-hop geodesic call.
-      if (!isCutSourceStaged(activeGeometryKey, activeGeometry)) {
-        const staged = await stageCutSource(activeGeometry, activeGeometryKey);
-        if (cancelled || !staged) return;
-      }
+      // The session is open after the first call (always, during a drag), so this
+      // resolves at once and the geodesic is the only round-trip.
+      const source = await openCutSource(activeGeometry, activeGeometryKey, cutScale);
+      if (cancelled || !source) return;
       // Close the loop only once there are enough points to form one.
       const close = loop.length >= 3;
-      const poly = await computeGeodesicLoop(loop, close, panelState.smoothing);
+      const poly = await computeGeodesicLoop(source, loop, close, panelState.smoothing);
       if (cancelled) return;
       setGeodesicPolyline(poly);
       // Cache the dense seam into the active loop slot — for rendering this loop
@@ -1094,7 +1107,7 @@ export function useOrganicCutSession({
     return () => {
       cancelled = true;
     };
-  }, [toolActive, loop, activeGeometry, activeGeometryKey, panelState.smoothing, cutMode]);
+  }, [toolActive, loop, activeGeometry, activeGeometryKey, cutScale, panelState.smoothing, cutMode]);
 
   // THE cut preview: one effect for both modes.
   //
@@ -1114,7 +1127,7 @@ export function useOrganicCutSession({
     // Contour previews the cutter membrane with or without a tenon; the flat cut has
     // no membrane of its own (the seam is drawn locally), so it only has something
     // to ask for when a tenon is wanted.
-    const request = ((): (() => Promise<MembranePreviewResult>) | null => {
+    const request = ((): ((source: CutSource) => Promise<MembranePreviewResult>) | null => {
       if (!toolActive || isDraggingPoint || isDraggingTenon || !activeGeometry || !activeGeometryKey) return null;
       const ps = panelState;
       if (cutMode === 'contour') {
@@ -1124,8 +1137,9 @@ export function useOrganicCutSession({
           geodesicPolyline && geodesicPolyline.length >= 9
             ? geodesicPolylineToLoopPoints(geodesicPolyline)
             : loop;
-        return () =>
+        return (source) =>
           computeMembranePreview(
+            source,
             previewLoop,
             ps.membraneSmoothing,
             ps.density,
@@ -1145,8 +1159,9 @@ export function useOrganicCutSession({
       if (!ps.generateTenon || loop.length < MIN_LOOP_POINTS) return null;
       const plane = cutPlaneFromPoints(loop);
       if (!plane) return null;
-      return () =>
+      return (source) =>
         computePlaneTenonPreview(
+          source,
           [plane.normal.x, plane.normal.y, plane.normal.z],
           plane.offset,
           ps.generateTenon,
@@ -1164,6 +1179,7 @@ export function useOrganicCutSession({
       // Don't clear just because a drag started — keep the last preview up for the
       // duration of the drag (the lean is client-side, so no rebuild is needed until
       // the tenon/waypoint drag ends); only clear when there is truly nothing to show.
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- the cut preview is owned by this effect's cancellable Rust request; clearing it belongs with the request it would otherwise start.
       if (!isDraggingPoint && !isDraggingTenon) clearCutPreview();
       return;
     }
@@ -1179,6 +1195,7 @@ export function useOrganicCutSession({
     // the flat branch only the loop + plane).
     const cacheKey = JSON.stringify([
       geometryKey,
+      cutScale,
       cutMode,
       loop,
       cutMode === 'contour' ? (geodesicPolyline ? Array.from(geodesicPolyline) : null) : undefined,
@@ -1205,9 +1222,9 @@ export function useOrganicCutSession({
     let cancelled = false;
     const timer = setTimeout(() => {
       void (async () => {
-        const staged = await stageCutSource(geometry, geometryKey);
-        if (cancelled || !staged) return;
-        const result = await request();
+        const source = await openCutSource(geometry, geometryKey, cutScale);
+        if (cancelled || !source) return;
+        const result = await request(source);
         if (cancelled) return;
         setPreviewCache(cacheKey, geometry, result);
         // Every field, every time: the flat cut reports a null membrane, which is
@@ -1234,6 +1251,7 @@ export function useOrganicCutSession({
     loop,
     activeGeometry,
     activeGeometryKey,
+    cutScale,
     cutMode,
     geodesicPolyline,
     isDraggingPoint,
@@ -1445,8 +1463,8 @@ export function useOrganicCutSession({
     setCutLeakPoints([]);
     void (async () => {
       try {
-        const staged = await stageCutSource(geom, geomKey);
-        if (!staged) {
+        const source = await openCutSource(geom, geomKey, cutScaleRef.current);
+        if (!source) {
           // Not in the Tauri runtime (e.g. browser dev) — nothing to do.
           return;
         }
@@ -1475,7 +1493,7 @@ export function useOrganicCutSession({
               // the bare waypoints — four waypoints spanned by a membrane is a flat
               // quad metres away from the surface the user drew on, and it cuts
               // exactly like that.
-              const poly = await computeGeodesicLoop(l.points, l.points.length >= 3, ps.smoothing);
+              const poly = await computeGeodesicLoop(source, l.points, l.points.length >= 3, ps.smoothing);
               if (cancelled) return;
               if (poly && poly.length >= MIN_CONTOUR_POINTS * 3) {
                 pts = geodesicPolylineToLoopPoints(poly);
@@ -1547,7 +1565,7 @@ export function useOrganicCutSession({
             tenonRollRad: ps.tenonRollRad,
           };
         }
-        const result = await cutFromCapturedSource({ cut: cutSpec });
+        const result = await cutFromSource(source, { cut: cutSpec });
         if (cancelled || !result) return;
         setLastResult(result);
         // A cut that refused says why, on screen. `noop` is the engine's way of

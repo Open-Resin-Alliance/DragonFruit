@@ -30,6 +30,7 @@ import { JOINT_DIAMETER_OFFSET_MM } from '../../constants';
 import { buildBranchData } from './branchBuilder';
 import { branchPlacementStore, useBranchPlacementState } from './branchPlacementState';
 import { calculateSmoothedNormal, findClosestMeshToPoint } from '../../PlacementLogic/PlacementUtils';
+import { modelCavityGeometryOf } from '../../autoSupport/meshStore';
 import { supportDataForEntity, type SupportData } from '../../rendering/SupportBuilder';
 import { v4 as uuidv4 } from 'uuid';
 import { isContactDiskHudInteractionActive, shouldSuppressContactDiskHudPlacementCommit } from '../../SupportPrimitives/ContactDisk/contactDiskHudInteraction';
@@ -558,7 +559,7 @@ export function BranchPlacementController() {
                         meshHit = intersects[0];
 
                         if (placementSurface === 'interior') {
-                            const cavityGeometry = meshHit.object.userData?.cavityGeometry as THREE.BufferGeometry | undefined;
+                            const cavityGeometry = modelCavityGeometryOf(meshHit.object);
                             const hitModelId = meshHit.object.userData?.modelId as string | undefined;
                             if (cavityGeometry && hitModelId) {
                                 const interiorHit = findInteriorCavityHitForBranch(

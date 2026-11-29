@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect } from 'react';
+import React from 'react';
 import * as THREE from 'three';
 import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 import { MODEL_EDGE_OVERLAY_ENABLED } from '@/hooks/useStlGeometry';
@@ -19,8 +19,8 @@ import {
   recordMeshSmoothingEngineStrokeSample,
   ensureMeshSmoothingEngineReady,
 } from '@/features/mesh-smoothing/meshSmoothingEngine';
-import { clampMeshSmoothingBrushSizeMm, getMeshSmoothingSettings } from '@/features/mesh-smoothing/settings';
 import {
+  getSupportBlockerBrushSizeMm,
   paintSupportBlockers,
   beginSupportBlockerStroke,
   setSupportBlockerHover,
@@ -34,10 +34,25 @@ import { getSupportPlacementGuideZ } from './supportPlacementGuideStore';
 import { useOptimisticSelectedModelId } from './optimisticModelSelection';
 import { BAKED_OCCLUSION_ATTRIBUTE, bakedOcclusionStrength, bakedOcclusionVersion, getBakedOcclusionServerVersion, subscribeToBakedOcclusionVersions } from '@/features/scene/bakedOcclusion';
 import { prewarmSupportPlacementAsync } from '@/supports/PlacementLogicV3/supportPlacementPrewarm';
+import { modelGeometryOf, setModelNodeGeometries } from '@/supports/autoSupport/meshStore';
 
 // Scratch raycaster reused for clip-zone fallback raycasts.
-const _clipFallbackRaycaster = new THREE.Raycaster();
-const _interiorCavityRaycaster = new THREE.Raycaster();
+/** three-mesh-bvh reads `firstHitOnly` off the raycaster; three's own type lacks it. */
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+const _clipFallbackRaycaster: BvhRaycaster = new THREE.Raycaster();
+const _plateScale = new THREE.Vector3();
+
+/**
+ * Printed millimetres per unit of `object`'s mesh. The brushes are sized in millimetres
+ * and paint the mesh in its own units, so a model scaled on the plate needs its radius
+ * divided by this. A non-uniform scale gets the mean.
+ */
+function mmPerMeshUnit(object: THREE.Object3D): number {
+  _plateScale.setFromMatrixScale(object.matrixWorld);
+  const scale = Math.cbrt(Math.abs(_plateScale.x * _plateScale.y * _plateScale.z));
+  return Number.isFinite(scale) && scale > 0 ? scale : 1;
+}
+const _interiorCavityRaycaster: BvhRaycaster = new THREE.Raycaster();
 const _interiorCavityRaycastMesh = new THREE.Mesh();
 
 // Mini-cache for clip-aware fallback raycasts.  Near the clip boundary the
@@ -288,13 +303,13 @@ function findClipAwareHit(
   rc.near = primaryDistance + 0.05;
   // Bound the search — models fit within the build volume.
   rc.far = primaryDistance + 500;
-  (rc as any).firstHitOnly = true;
+  rc.firstHitOnly = true;
   const hits: THREE.Intersection[] = [];
   (mesh as THREE.Mesh).raycast(rc, hits);
   // Reset to safe defaults.
   rc.near = 0;
   rc.far = Infinity;
-  (rc as any).firstHitOnly = false;
+  rc.firstHitOnly = false;
   if (hits.length === 0) {
     _clipCacheKey = cacheKey;
     _clipCacheResult = null;
@@ -330,7 +345,7 @@ function findInteriorCavityHit(
   // like. `firstHitOnly` already makes this cheap, so there is no bound to keep.
   rc.near = 0;
   rc.far = Infinity;
-  (rc as any).firstHitOnly = true;
+  rc.firstHitOnly = true;
 
   const mesh = _interiorCavityRaycastMesh;
   mesh.geometry = cavityGeometry;
@@ -346,7 +361,7 @@ function findInteriorCavityHit(
 
   rc.near = 0;
   rc.far = Infinity;
-  (rc as any).firstHitOnly = false;
+  rc.firstHitOnly = false;
 
   if (hits.length === 0) return null;
   const hit = hits[0];
@@ -396,6 +411,7 @@ function hasVisibleHolePunchIntersection(
 
 function StlMeshComponent({
   geometry,
+  displayGeometry,
   clipLower,
   clipUpper,
   meshColor,
@@ -424,7 +440,6 @@ function StlMeshComponent({
   onSelectModeDragStart,
   disableRaycast,
   blockSupportPlacement,
-  suppressNextClickRef,
   modelId,
   isSelected,
   materialOutlineEnabled = false,
@@ -461,7 +476,10 @@ function StlMeshComponent({
   cavityGeometry,
   children,
 }: {
+  /** The model's own mesh: picking, painting, smoothing and the triangle-id overlays use it. */
   geometry: THREE.BufferGeometry;
+  /** What to draw instead, when the model has a display mesh (see `GeometryWithBounds`). */
+  displayGeometry?: THREE.BufferGeometry;
   clipLower?: number | null;
   clipUpper?: number | null;
   meshColor?: string;
@@ -644,7 +662,21 @@ function StlMeshComponent({
       intersects: THREE.Intersection[],
     ) {
       if (isSupportDimmedRef.current && supportDimRaycastBlockedRef.current) return;
-      THREE.Mesh.prototype.raycast.call(this, raycaster, intersects);
+      // Hit the model's own mesh, not the display mesh it draws, so every
+      // `faceIndex` a consumer reads addresses `geometry` — the mesh the scans,
+      // the blockers and the BVH are built on.
+      const own = modelGeometryOf(this);
+      const drawn = this.geometry;
+      if (own === drawn) {
+        THREE.Mesh.prototype.raycast.call(this, raycaster, intersects);
+        return;
+      }
+      this.geometry = own;
+      try {
+        THREE.Mesh.prototype.raycast.call(this, raycaster, intersects);
+      } finally {
+        this.geometry = drawn;
+      }
     } as THREE.Mesh['raycast'],
   );
 
@@ -678,6 +710,16 @@ function StlMeshComponent({
     );
   }, [geometry]);
 
+  // The viewport draws the display mesh: the same surface with its long faces split
+  // for the AO. Picking, painting, smoothing and the overlays keyed by triangle id
+  // stay on `geometry`, the model's own mesh — the raycast swaps it in. Two
+  // views draw `geometry` itself because they are about its triangles: the
+  // wireframe shader, and smoothing, which edits `geometry` in place mid-stroke.
+  const isSmoothingThisModel = mode === 'prepare' && transformMode === 'smoothing' && Boolean(isActiveModel);
+  const renderGeometry = displayGeometry && shaderType !== 'wireframe' && !isSmoothingThisModel
+    ? displayGeometry
+    : geometry;
+
   // Baked per-vertex occlusion (see docs/dev/backlog.md). The bake attaches the
   // attribute in the background, so a model can gain it while mounted, and the
   // geometry object keeps its identity — the store's per-geometry counter is what
@@ -686,15 +728,18 @@ function StlMeshComponent({
   // map and the raft with.
   const bakedAoVersion = React.useSyncExternalStore(
     subscribeToBakedOcclusionVersions,
-    () => bakedOcclusionVersion(geometry),
+    () => bakedOcclusionVersion(renderGeometry),
     getBakedOcclusionServerVersion,
   );
   const bakedAoStrength = React.useMemo(() => {
-    const occlusion = geometry.getAttribute(BAKED_OCCLUSION_ATTRIBUTE);
-    return occlusion && occlusion.count === geometry.getAttribute('position').count
+    const occlusion = renderGeometry.getAttribute(BAKED_OCCLUSION_ATTRIBUTE);
+    return occlusion && occlusion.count === renderGeometry.getAttribute('position').count
       ? bakedOcclusionStrength(bakedAoIntensity)
       : 0;
-  }, [geometry, bakedAoVersion, bakedAoIntensity]);
+    // The bake writes the attribute into `renderGeometry` in place: its version is the
+    // only thing that changes, so it is what tells this memo to read the attribute again.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [renderGeometry, bakedAoVersion, bakedAoIntensity]);
 
   const hasVertexColorAttribute = React.useMemo(() => {
     const colorAttr = geometry.getAttribute('color');
@@ -730,6 +775,17 @@ function StlMeshComponent({
   // Internal ref for the mesh element to control raycasting
   const internalMeshRef = React.useRef<THREE.Mesh>(null);
   const groupRef = React.useRef<THREE.Group | null>(null);
+
+  // The model's own mesh and its cavity live beside the node, not in its
+  // `userData`: three deep-copies `userData` through JSON on every clone, which
+  // would serialize both geometries (see setModelNodeGeometries). A layout
+  // effect, so they are in place before the first raycast reaches the node.
+  React.useLayoutEffect(() => {
+    const mesh = internalMeshRef.current;
+    if (!mesh) return;
+    setModelNodeGeometries(mesh, { raycast: geometry, cavity: cavityGeometry ?? null });
+    return () => setModelNodeGeometries(mesh, null);
+  }, [geometry, cavityGeometry]);
 
   const { register, unregister } = usePicking();
   const pickIdRef = React.useRef<number | null>(null);
@@ -1206,6 +1262,9 @@ if (uDitherAmount > 0.0) {
     });
 
     return material;
+    // Width, colour and opacity only seed the uniforms; the effect below keeps them
+    // current, so changing one does not rebuild the material and recompile its shader.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [planes, supportPlacementGuideEnabled]);
 
   React.useEffect(() => {
@@ -1316,8 +1375,8 @@ if (uDitherAmount > 0.0) {
           else if (actualMeshRef) (actualMeshRef as React.MutableRefObject<THREE.Mesh | null>).current = node;
           if (node) applyRaycastDisabledState();
         }}
-        userData={{ modelId, thumbnailTintTarget: 'modelMesh', cavityGeometry }}
-        geometry={geometry}
+        userData={{ modelId, thumbnailTintTarget: 'modelMesh' }}
+        geometry={renderGeometry}
         position={meshLocalOffset}
         renderOrder={baseShaderType === 'xray' ? 10010 : isSupportDimmed ? 2 : 0}
         onClick={(e) => {
@@ -1623,7 +1682,7 @@ if (uDitherAmount > 0.0) {
                 localPoint.copy(e.point);
                 e.object.worldToLocal(localPoint);
 
-                paintSupportBlockers(modelId, geometry, localPoint);
+                paintSupportBlockers(modelId, geometry, localPoint, getSupportBlockerBrushSizeMm() / mmPerMeshUnit(e.object));
               }
             }
           }
@@ -1779,7 +1838,7 @@ if (uDitherAmount > 0.0) {
             beginMeshSmoothingStroke(e.point.clone(), normal);
 
             onSmoothingGeometryActivate?.(geometry);
-            beginMeshSmoothingEngineStroke(geometry);
+            beginMeshSmoothingEngineStroke(geometry, mmPerMeshUnit(e.object));
           }
           if ((mode === 'prepare' || mode === 'support') && transformMode === 'supportBlockers' && isActiveModel && e.button === 0) {
             beginSupportBlockerStroke(modelId);
@@ -1788,7 +1847,7 @@ if (uDitherAmount > 0.0) {
             localPoint.copy(e.point);
             e.object.worldToLocal(localPoint);
 
-            paintSupportBlockers(modelId, geometry, localPoint);
+            paintSupportBlockers(modelId, geometry, localPoint, getSupportBlockerBrushSizeMm() / mmPerMeshUnit(e.object));
           }
         }}
       >
@@ -1889,7 +1948,7 @@ if (uDitherAmount > 0.0) {
           assigned resin. Hover gets a fainter grey rim instead of a tint. */}
       {materialOutlineEnabled && isEffectivelySelected && selectedBodyIndices.length === 0 && (
         <MaterialOutlineRim
-          geometry={geometry}
+          geometry={renderGeometry}
           position={meshLocalOffset}
           scale={materialOutlineScale}
           color="#ffffff"
@@ -1901,7 +1960,7 @@ if (uDitherAmount > 0.0) {
       )}
       {materialOutlineEnabled && !isEffectivelySelected && (isHoveredModel || isMarqueeHovered) && (
         <MaterialOutlineRim
-          geometry={geometry}
+          geometry={renderGeometry}
           position={meshLocalOffset}
           scale={materialHoverOutlineScale}
           color="#9aa0aa"
@@ -1953,13 +2012,13 @@ if (uDitherAmount > 0.0) {
       )}
 
       {outOfBoundsMaterial && (
-        <mesh geometry={geometry} position={meshLocalOffset} renderOrder={3} raycast={() => null}>
+        <mesh geometry={renderGeometry} position={meshLocalOffset} renderOrder={3} raycast={() => null}>
           <primitive object={outOfBoundsMaterial} attach="material" />
         </mesh>
       )}
 
       {supportPlacementGuideEnabled && supportPlacementGuideMaterial && (
-        <mesh geometry={geometry} position={meshLocalOffset} renderOrder={4} raycast={() => null}>
+        <mesh geometry={renderGeometry} position={meshLocalOffset} renderOrder={4} raycast={() => null}>
           <primitive object={supportPlacementGuideMaterial} attach="material" />
         </mesh>
       )}
@@ -1969,7 +2028,7 @@ if (uDitherAmount > 0.0) {
         // striped. Falls back to the full geometry when there is no model/support
         // split, in which case the whole mesh is the part.
         <mesh
-          geometry={modelSectionGeometry ?? geometry}
+          geometry={modelSectionGeometry ?? renderGeometry}
           position={meshLocalOffset}
           renderOrder={5}
           raycast={() => null}
