@@ -780,6 +780,10 @@ export interface GapFillOptions {
     source?: CandidatePoint['source'];
     /** Id prefix; default `gap` (span/perim variants derive from it). */
     idPrefix?: string;
+    /** Shallow micro-texture attractors eligible to snap uncovered cluster centers onto apices. */
+    microAttractors?: readonly DetectedIsland[];
+    /** Shared claimed micro-attractor ID set across gap-fill passes. */
+    claimedMicroIds?: Set<string>;
 }
 
 export function buildGapFillCandidates(
@@ -795,6 +799,16 @@ export function buildGapFillCandidates(
     const minCandidatesPerRegion = options.minCandidatesPerRegion ?? 0;
     const idPrefix = options.idPrefix;
     const candidateSource = options.source ?? 'overhang';
+    const sortedMicros = options.microAttractors && options.microAttractors.length > 0
+        ? [...options.microAttractors].sort(
+            (a, b) =>
+                (a.contact.z - b.contact.z)
+                || (a.contact.x - b.contact.x)
+                || (a.contact.y - b.contact.y)
+                || a.id.localeCompare(b.id),
+        )
+        : [];
+    const claimedMicros = options.claimedMicroIds ?? new Set<string>();
     for (const region of overhangIslands) {
         if (region.source !== 'overhang' && !options.includeNonOverhang) continue;
         // Internal ceilings use the sparser interior grid; re-densifying them
@@ -808,6 +822,7 @@ export function buildGapFillCandidates(
         const coverage = computeRegionCoverage(region, regionTips, radius, mesh);
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
+        const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
 
         if (coverage < coverageTarget) {
             const clusters = findUncoveredClusters(
@@ -820,20 +835,39 @@ export function buildGapFillCandidates(
                 mesh,
             );
             for (const c of clusters) {
-                emitted.push(c);
+                let emitPos = c;
+                let snappedMicroIslandId: string | undefined;
+                if (sortedMicros.length > 0) {
+                    const snapReach = Math.max(0.85, radius);
+                    for (const m of sortedMicros) {
+                        if (claimedMicros.has(m.id)) continue;
+                        if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== region.id) continue;
+                        if (Math.hypot(m.contact.x - c.x, m.contact.y - c.y) > snapReach) continue;
+                        if (m.contact.z > c.z + 0.25) continue;
+                        if (isPlanPointCovered(m.contact, regionTips, radius, shallowForSnap, mesh)) continue;
+                        if (emitted.some((other) => Math.hypot(other.x - m.contact.x, other.y - m.contact.y) < 0.75)) continue;
+                        if (mesh && !hasSolidSurfaceBridge(mesh, c, m.contact)) continue;
+                        claimedMicros.add(m.id);
+                        emitPos = { x: m.contact.x, y: m.contact.y, z: m.contact.z };
+                        snappedMicroIslandId = m.id;
+                        break;
+                    }
+                }
+                emitted.push(emitPos);
                 out.push({
                     id: idPrefix
-                        ? `${idPrefix}-${region.id}-${c.x.toFixed(2)}-${c.y.toFixed(2)}`
-                        : `gap-${region.id}-${c.x.toFixed(2)}-${c.y.toFixed(2)}`,
-                    tipPos: { x: c.x, y: c.y, z: c.z },
+                        ? `${idPrefix}-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`
+                        : `gap-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`,
+                    tipPos: { x: emitPos.x, y: emitPos.y, z: emitPos.z },
                     tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                     modelId: '',
                     source: candidateSource,
                     islandAreaMm2: settings.areaPerSupportMm2,
-                    zHeight: c.z,
+                    zHeight: emitPos.z,
                     priority: 0,
                     gridPoint: true,
                     interior: region.interior,
+                    ...(snappedMicroIslandId ? { snappedMicroIslandId } : {}),
                 });
             }
         }

@@ -68,6 +68,8 @@ export interface CandidatePoint {
     isDetached?: boolean;
     /** True when tipPos/tipNormal were resolved directly against model triangles. */
     preResolved?: boolean;
+    /** Id of a shallow overhang micro-texture attractor this candidate snapped onto. */
+    snappedMicroIslandId?: string;
 }
 
 /** Why a candidate was rejected. */

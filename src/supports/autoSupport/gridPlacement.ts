@@ -12,6 +12,7 @@ import {
 } from './constants';
 import { resolveEffectiveAutoNormalSynthesis, type AutoSupportSettings } from './settings';
 import { applyContactTipCaps } from './contactTipCap';
+import { hasSolidSurfaceBridge } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
 import { activeSizingBand } from './parameterSizing';
 import { getSettings } from '../Settings/state';
@@ -960,6 +961,10 @@ export function generateGridCandidates(
     pinnedIslands?: readonly DetectedIsland[],
     /** Optional world-grid alignment parameters when grid placement mode is active. */
     worldGrid?: { enabled?: boolean; spacingMm?: number },
+    /** Shallow micro-texture attractors eligible to snap non-primary grid/fill seeds onto apices. */
+    microAttractors?: readonly DetectedIsland[],
+    /** Optional shared claimed micro-attractor id set to avoid double-claiming across generators. */
+    claimedMicroIds?: Set<string>,
 ): CandidatePoint[] {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
     if (baseSpacing <= 0) return [];
@@ -975,6 +980,26 @@ export function generateGridCandidates(
         : null;
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
+
+    const sortedMicroAttractors = microAttractors && microAttractors.length > 0
+        ? [...microAttractors].sort(
+            (a, b) =>
+                (a.contact.z - b.contact.z)
+                || (a.contact.x - b.contact.x)
+                || (a.contact.y - b.contact.y)
+                || a.id.localeCompare(b.id),
+        )
+        : [];
+    const claimedMicro = claimedMicroIds ?? new Set<string>();
+    const snappedMicroPositions: Array<{ x: number; y: number; z: number }> = [];
+    const useWorldLattice = Boolean(worldGrid?.enabled && (worldGrid.spacingMm ?? 0) > 0);
+    const sGrid = useWorldLattice ? Math.min(10, Math.max(1, worldGrid!.spacingMm!)) : 0;
+    const isPrimaryWorldNode = (x: number, y: number): boolean => {
+        if (!useWorldLattice || !(sGrid > 0)) return false;
+        const gx = Math.round(x / sGrid) * sGrid;
+        const gy = Math.round(y / sGrid) * sGrid;
+        return Math.hypot(x - gx, y - gy) <= 1e-3;
+    };
 
     const candidates: CandidatePoint[] = [];
 
@@ -1028,49 +1053,6 @@ export function generateGridCandidates(
         // footprint whose cells map up its height.
         const anchorBandTop = steepFlatAnchorBandTop(island, slenderPart);
         let emittedForRegion = 0;
-
-        const emitPoint = (
-            x: number,
-            y: number,
-            z: number,
-            kind: 'grid' | 'fill',
-            faceIndex?: number | null,
-            priority = 0,
-        ) => {
-            if (z > anchorBandTop) return;
-            // Support blockers: refuse contacts painted as nogo. Lattice and
-            // ring points carry the sampler's face for free; voxel-fallback
-            // points resolve it with one raycast. Empty mask → no raycasts.
-            if (modelId && mesh && isSupportBlockedContact(modelId, mesh, x, y, z, faceIndex)) return;
-            // The contact leans into the face it actually lands on; the
-            // region-wide normal is only the fallback (voxel sampler, blockers).
-            const faceNormal = mesh && faceIndex != null ? faceNormalAt(mesh, faceIndex) : null;
-            const rawSurfaceNormal = faceNormal ?? surfaceNormal;
-            let tipNormal = rawSurfaceNormal;
-            let synthesisRegime: PlacementNormalRegime | undefined;
-            if (mesh && faceIndex != null && faceNormal && synthesisOpts) {
-                const synth = synthesizePlacementNormal(mesh, { x, y, z }, faceNormal, synthesisOpts, _gridSynthResult);
-                tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
-                synthesisRegime = synth.regime;
-            }
-            emittedForRegion++;
-            candidates.push({
-                id: `${kind}-${island.id}-${x.toFixed(2)}-${y.toFixed(2)}`,
-                tipPos: { x, y, z },
-                tipNormal,
-                surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
-                ...(synthesisRegime ? { synthesisRegime } : {}),
-                ...(mesh && faceIndex != null ? { preResolved: true } : {}),
-                modelId: '',
-                source: 'overhang',
-                islandAreaMm2: settings.areaPerSupportMm2,
-                zHeight: z,
-                priority,
-                gridPoint: true,
-                interior: island.interior,
-                nearBase: (isCompactNearPlate && (z - resolvedMinZ) <= resolvedWindowMm) || undefined,
-            });
-        };
 
         // Sliver test: nothing survives footprint erosion → ring only. A rib
         // thinner than one lattice cell is treated the same way — infilling it
@@ -1153,10 +1135,103 @@ export function generateGridCandidates(
             return false;
         };
 
-        const useWorldLattice = Boolean(worldGrid?.enabled && (worldGrid.spacingMm ?? 0) > 0);
+        const emitPoint = (
+            x: number,
+            y: number,
+            z: number,
+            kind: 'grid' | 'fill',
+            faceIndex?: number | null,
+            priority = 0,
+        ) => {
+            let emitX = x;
+            let emitY = y;
+            let emitZ = z;
+            let emitFaceIndex = faceIndex;
+            let snappedMicroIslandId: string | undefined;
+
+            const lockedPrimary = useWorldLattice && (priority === 2 || isPrimaryWorldNode(x, y));
+            if (!lockedPrimary && sortedMicroAttractors.length > 0 && z <= anchorBandTop) {
+                const snapReach = Math.min(0.45 * spacing, 0.85);
+                const snapReachSq = snapReach * snapReach;
+                const minInterSnap = Math.max(0.75 * spacing, 2.5 * bandTipDia);
+                const minInterSnapSq = minInterSnap * minInterSnap;
+                for (const m of sortedMicroAttractors) {
+                    if (claimedMicro.has(m.id)) continue;
+                    if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== island.id) continue;
+                    const dx = m.contact.x - x;
+                    const dy = m.contact.y - y;
+                    if (dx * dx + dy * dy > snapReachSq) continue;
+                    if (m.contact.z > z + 0.03) continue;
+                    if (isNearPinnedAnchor(m.contact.x, m.contact.y, m.contact.z)) continue;
+                    let tooCloseToPrevSnap = false;
+                    for (const sp of snappedMicroPositions) {
+                        const sdx = m.contact.x - sp.x;
+                        const sdy = m.contact.y - sp.y;
+                        if (Math.abs(m.contact.z - sp.z) <= 1.5 && sdx * sdx + sdy * sdy < minInterSnapSq) {
+                            tooCloseToPrevSnap = true;
+                            break;
+                        }
+                    }
+                    if (tooCloseToPrevSnap) continue;
+                    if (mesh && !hasSolidSurfaceBridge(mesh, { x, y, z }, m.contact)) continue;
+                    const reSample = surfaceAt(m.contact.x, m.contact.y);
+                    if (!reSample && m.coveredByOverhangId !== island.id) continue;
+                    const candidateFace = reSample && reSample.faceIndex != null && Math.abs(reSample.z - m.contact.z) <= 0.05
+                        ? reSample.faceIndex
+                        : null;
+                    const candidateZ = candidateFace != null ? reSample!.z : m.contact.z;
+                    if (candidateZ > anchorBandTop) continue;
+                    if (modelId && mesh && isSupportBlockedContact(modelId, mesh, m.contact.x, m.contact.y, candidateZ, candidateFace)) continue;
+
+                    emitX = m.contact.x;
+                    emitY = m.contact.y;
+                    emitZ = candidateZ;
+                    emitFaceIndex = candidateFace;
+                    snappedMicroIslandId = m.id;
+                    claimedMicro.add(m.id);
+                    snappedMicroPositions.push({ x: emitX, y: emitY, z: emitZ });
+                    break;
+                }
+            }
+
+            if (emitZ > anchorBandTop) return;
+            // Support blockers: refuse contacts painted as nogo. Lattice and
+            // ring points carry the sampler's face for free; voxel-fallback
+            // points resolve it with one raycast. Empty mask → no raycasts.
+            if (modelId && mesh && isSupportBlockedContact(modelId, mesh, emitX, emitY, emitZ, emitFaceIndex)) return;
+            // The contact leans into the face it actually lands on; the
+            // region-wide normal is only the fallback (voxel sampler, blockers).
+            const faceNormal = mesh && emitFaceIndex != null ? faceNormalAt(mesh, emitFaceIndex) : null;
+            const rawSurfaceNormal = faceNormal ?? surfaceNormal;
+            let tipNormal = rawSurfaceNormal;
+            let synthesisRegime: PlacementNormalRegime | undefined;
+            if (mesh && emitFaceIndex != null && faceNormal && synthesisOpts) {
+                const synth = synthesizePlacementNormal(mesh, { x: emitX, y: emitY, z: emitZ }, faceNormal, synthesisOpts, _gridSynthResult);
+                tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+                synthesisRegime = synth.regime;
+            }
+            emittedForRegion++;
+            candidates.push({
+                id: `${kind}-${island.id}-${emitX.toFixed(2)}-${emitY.toFixed(2)}`,
+                tipPos: { x: emitX, y: emitY, z: emitZ },
+                tipNormal,
+                surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
+                ...(synthesisRegime ? { synthesisRegime } : {}),
+                ...(mesh && emitFaceIndex != null ? { preResolved: true } : {}),
+                ...(snappedMicroIslandId ? { snappedMicroIslandId } : {}),
+                modelId: '',
+                source: 'overhang',
+                islandAreaMm2: settings.areaPerSupportMm2,
+                zHeight: emitZ,
+                priority,
+                gridPoint: true,
+                interior: island.interior,
+                nearBase: (isCompactNearPlate && (emitZ - resolvedMinZ) <= resolvedWindowMm) || undefined,
+            });
+        };
+
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
         if (useWorldLattice) {
-            const sGrid = Math.min(10, Math.max(1, worldGrid!.spacingMm!));
             let sSub: number;
             if (spacing <= sGrid) {
                 let nSub = Math.max(1, Math.ceil(sGrid / spacing));
@@ -1187,11 +1262,6 @@ export function generateGridCandidates(
             }
 
             const emittedLattice: Array<{ x: number; y: number }> = [];
-            const isPrimaryWorldNode = (x: number, y: number): boolean => {
-                const gx = Math.round(x / sGrid) * sGrid;
-                const gy = Math.round(y / sGrid) * sGrid;
-                return Math.hypot(x - gx, y - gy) <= 1e-3;
-            };
 
             if (!isSliver) {
                 const kxMin = Math.ceil((minX + inset - 1e-6) / sSub);

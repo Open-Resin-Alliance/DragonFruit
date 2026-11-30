@@ -698,3 +698,44 @@ test('4I2-2: resolveStartContactWidthPolicy clamps 0.14 mm thin diagonal fin wit
     assert.ok((arcPolicy2.minorWidthMm ?? 0) > 0.35 && (arcPolicy2.minorWidthMm ?? 99) < 1.20,
         `contactVoxels fallback resolves arc wall thickness accurately (got ${arcPolicy2.minorWidthMm})`);
 });
+
+test('4I3-3: countIslandContacts rejects upslope tips with tip.z > maxVoxelZ + 0.35 on non-overhang intersection/voxel islands', () => {
+    const voxels = footprintFromPoints([
+        { x: 0, y: 0, z: 10.0 },
+        { x: 0.25, y: 0, z: 10.1 },
+        { x: 0.50, y: 0, z: 10.25 },
+    ]);
+    const intIsland: DetectedIsland = {
+        id: 'non-oh-int',
+        source: 'voxel',
+        class: 'intersection',
+        contact: new THREE.Vector3(0, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 0.20,
+        contactVoxels: voxels,
+    };
+    const voxelIsland: DetectedIsland = {
+        ...intIsland,
+        id: 'non-oh-voxel',
+        class: 'voxelOnly',
+    };
+
+    // Valid tip at z = 10.50 (<= 10.25 + 0.35 = 10.60) counts
+    assert.equal(countIslandContacts(intIsland, [{ x: 0.25, y: 0, z: 10.50 }], 1.2), 1);
+    assert.equal(countIslandContacts(voxelIsland, [{ x: 0.25, y: 0, z: 10.50 }], 1.2), 1);
+
+    // Upslope tip at z = 10.70 (> 10.25 + 0.35) must be rejected on non-overhang intersection/voxel islands
+    assert.equal(countIslandContacts(intIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 0);
+    assert.equal(countIslandContacts(voxelIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 0);
+
+    // Overhang island keeps upslope coverage tolerance
+    const ohIsland: DetectedIsland = {
+        id: 'oh-sloped',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 0.20,
+        contactVoxels: voxels,
+    };
+    assert.equal(countIslandContacts(ohIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 1);
+});

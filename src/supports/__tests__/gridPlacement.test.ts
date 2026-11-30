@@ -710,3 +710,64 @@ test('4R-6: lifted large CAD plate honors Light density without 1.75 mm clamping
         assert.ok(Math.hypot(dx, dy) < 1e-6, `primary node (${p.tipPos.x}, ${p.tipPos.y}) lands on exact 4mm multiple`);
     }
 });
+
+test('4I3-3: generateGridCandidates snaps non-primary seeds onto lowest unclaimed microAttractors while preserving Wave R priority === 2 world-lattice lock', () => {
+    const med = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 6, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const plate = rectRegion('micro-snap-plate', -5, 5, -5, 5, 100, 10, 0);
+    const microNearPrimary: DetectedIsland = {
+        id: 'm-near-primary',
+        source: 'minima',
+        class: 'minimaOnly',
+        contact: new THREE.Vector3(0.42, 0.0, 9.88), // within 0.85 mm of primary node (0, 0)
+        baseZ: 9.88,
+        prominenceMm: 0.12,
+        coveredByOverhangId: 'micro-snap-plate',
+    };
+    const microNearSubHigh: DetectedIsland = {
+        id: 'm-sub-high',
+        source: 'minima',
+        class: 'minimaOnly',
+        contact: new THREE.Vector3(2.35, 0.1, 9.94), // higher Z near sub-harmonic node (2, 0)
+        baseZ: 9.94,
+        prominenceMm: 0.06,
+        coveredByOverhangId: 'micro-snap-plate',
+    };
+    const microNearSubLow: DetectedIsland = {
+        id: 'm-sub-low',
+        source: 'minima',
+        class: 'minimaOnly',
+        contact: new THREE.Vector3(2.35, -0.1, 9.87), // lowest Z near sub-harmonic node (2, 0)
+        baseZ: 9.87,
+        prominenceMm: 0.13,
+        coveredByOverhangId: 'micro-snap-plate',
+    };
+
+    const out = (generateGridCandidates as Function)(
+        [plate],
+        med,
+        undefined,
+        undefined,
+        false,
+        0,
+        0,
+        3.0,
+        undefined,
+        { enabled: true, spacingMm: 4 },
+        [microNearPrimary, microNearSubHigh, microNearSubLow],
+    ) as ReturnType<typeof generateGridCandidates>;
+
+    const primaryZero = out.find((c) => c.priority === 2 && Math.hypot(c.tipPos.x, c.tipPos.y) < 1e-4);
+    assert.ok(primaryZero, 'primary world-lattice (0, 0) node exists');
+    assert.equal(primaryZero.snappedMicroIslandId, undefined, 'Wave R priority === 2 node NEVER drifts onto microAttractors');
+    assert.ok(
+        !out.some((c) => c.snappedMicroIslandId === 'm-near-primary'),
+        'micro-attractor only within snap reach of primary world node does not hijack priority === 2 node',
+    );
+
+    const snappedLow = out.find((c) => c.snappedMicroIslandId === 'm-sub-low');
+    assert.ok(snappedLow, 'non-primary seed snaps onto lowest unclaimed microAttractor m-sub-low');
+    assert.equal(snappedLow.source, 'overhang');
+    assert.equal(snappedLow.gridPoint, true);
+    assert.ok(Math.hypot(snappedLow.tipPos.x - 2.35, snappedLow.tipPos.y - -0.1) < 1e-6);
+    assert.ok(!out.some((c) => c.snappedMicroIslandId === 'm-sub-high'), 'higher/too-close m-sub-high is not double-snapped');
+});

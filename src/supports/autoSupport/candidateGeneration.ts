@@ -1,11 +1,13 @@
 import * as THREE from 'three';
+import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { SMALL_ISLAND_TIP_AREA_MM2, SUPPORT_RESTSTACK_DELTA_MM, influenceRadiusMm, ISLAND_SUB_HEAD_MM, ISLAND_TWO_POINT_MIN_MM, ISLAND_TWO_POINT_MAX_MM, ISLAND_TWO_POINT_MAX_WIDTH_MM } from './constants';
 import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
 import { smallIslandTipDiameterMm } from './parameterSizing';
-import { TIP_COVERAGE_RADIUS_MM, hasSolidSurfaceBridge } from './coverage';
+import { TIP_COVERAGE_RADIUS_MM, coverageRadiusForRegion, hasSolidSurfaceBridge } from './coverage';
+import { baseOverhangWindowMm, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { isSupportBlockedContact } from './supportBlockers';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { extractSphericalCapDescriptor } from '../PlacementLogic/PlacementNormalSynthesis';
@@ -18,9 +20,17 @@ const _dedupDownDir = new THREE.Vector3(0, 0, -1);
 
 const CAP_SHALLOW_RAD = (35 * Math.PI) / 180;
 const CAP_SHALLOW_NZ_MAX = -Math.cos(CAP_SHALLOW_RAD);
+const MICRO_LOCAL_SLOPE_RADIUS_MM = 0.30;
+const MICRO_LOCAL_SLOPE_RAD = (38 * Math.PI) / 180;
+const MICRO_LOCAL_SLOPE_NZ_LIMIT = -Math.cos(MICRO_LOCAL_SLOPE_RAD);
+const MICRO_DOWNWARD_NZ_LIMIT = Math.sin((5 * Math.PI) / 180);
 const _microInvMat = new THREE.Matrix4();
 const _microRay = new THREE.Ray();
 const _microWorldP = new THREE.Vector3();
+const _microLocalP = new THREE.Vector3();
+const _microLocalBox = new THREE.Box3();
+const _microWorldTri = new THREE.Triangle();
+const _microClosestPt = new THREE.Vector3();
 const _microWorldEnd = new THREE.Vector3();
 const _microLocalEnd = new THREE.Vector3();
 const _microWorldHit = new THREE.Vector3();
@@ -38,7 +48,67 @@ type MicroBvh = {
         near?: number,
         far?: number,
     ) => THREE.Intersection | null;
+    shapecast?: MeshBVH['shapecast'];
 };
+
+function hasLocalSteepTriangleWithinRadius(
+    mesh: THREE.Mesh,
+    pt: Vec3,
+    radiusMm = MICRO_LOCAL_SLOPE_RADIUS_MM,
+    nzSlopeLimit = MICRO_LOCAL_SLOPE_NZ_LIMIT,
+): boolean {
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: MicroBvh })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+    const bvh = (geom as THREE.BufferGeometry & { boundsTree?: MicroBvh })?.boundsTree;
+    if (!bvh || typeof bvh.shapecast !== 'function') return false;
+
+    const det = mesh.matrixWorld.determinant();
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return false;
+    const detSign = det < 0 ? -1 : 1;
+
+    _microWorldP.set(pt.x, pt.y, pt.z);
+    _microInvMat.copy(mesh.matrixWorld).invert();
+    _microLocalP.copy(_microWorldP).applyMatrix4(_microInvMat);
+    const e = _microInvMat.elements;
+    const hx = radiusMm * Math.hypot(e[0], e[4], e[8]);
+    const hy = radiusMm * Math.hypot(e[1], e[5], e[9]);
+    const hz = radiusMm * Math.hypot(e[2], e[6], e[10]);
+    _microLocalBox.min.set(_microLocalP.x - hx, _microLocalP.y - hy, _microLocalP.z - hz);
+    _microLocalBox.max.set(_microLocalP.x + hx, _microLocalP.y + hy, _microLocalP.z + hz);
+
+    const rSq = radiusMm * radiusMm;
+    let foundSteep = false;
+    bvh.shapecast({
+        intersectsBounds: (box: THREE.Box3) => {
+            if (!_microLocalBox.intersectsBox(box)) return NOT_INTERSECTED;
+            return _microLocalBox.containsBox(box) ? CONTAINED : INTERSECTED;
+        },
+        intersectsTriangle: (tri) => {
+            _microWA.copy(tri.a).applyMatrix4(mesh.matrixWorld);
+            _microWB.copy(tri.b).applyMatrix4(mesh.matrixWorld);
+            _microWC.copy(tri.c).applyMatrix4(mesh.matrixWorld);
+            _microWorldTri.set(_microWA, _microWB, _microWC);
+            _microWorldTri.closestPointToPoint(_microWorldP, _microClosestPt);
+            if (_microClosestPt.distanceToSquared(_microWorldP) > rSq) return false;
+
+            _microEdgeAB.subVectors(_microWB, _microWA);
+            _microEdgeAC.subVectors(_microWC, _microWA);
+            _microTriN.crossVectors(_microEdgeAB, _microEdgeAC);
+            const lenSq = _microTriN.lengthSq();
+            if (!Number.isFinite(lenSq) || lenSq <= 1e-24) return false;
+            _microTriN.multiplyScalar(detSign / Math.sqrt(lenSq));
+
+            if (_microTriN.z <= MICRO_DOWNWARD_NZ_LIMIT && _microTriN.z > nzSlopeLimit) {
+                foundSteep = true;
+                return true;
+            }
+            return false;
+        },
+    });
+    return foundSteep;
+}
 
 function hasSolidThicknessAbove(mesh: THREE.Mesh, pt: Vec3, minThicknessMm = 0.20): boolean {
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
@@ -103,7 +173,7 @@ function hasSolidThicknessAbove(mesh: THREE.Mesh, pt: Vec3, minThicknessMm = 0.2
     return _microWorldHit.z - pt.z >= minThicknessMm - 1e-4;
 }
 
-function findOverhangBackingPoint(
+export function findOverhangBackingPoint(
     pt: Vec3,
     oh: DetectedIsland,
     maxXy: number,
@@ -178,7 +248,7 @@ export function isLowZNoiseMicroTextureIsland(
     }
     if (!backed) {
         for (const oh of overhangIslands) {
-            const matchPt = findOverhangBackingPoint(island.contact, oh, 1.0, 0.35);
+            const matchPt = findOverhangBackingPoint(island.contact, oh, 0.35, 0.25);
             if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
                 backed = true;
                 break;
@@ -206,6 +276,9 @@ export function isLowZNoiseMicroTextureIsland(
             ) {
                 return false;
             }
+            if (hasLocalSteepTriangleWithinRadius(mesh, island.contact)) {
+                return false;
+            }
         }
     }
 
@@ -226,6 +299,10 @@ export interface CandidatePruneContext {
     modelId?: string;
     /** Active print layer height (mm) for computing `unmergedSpanMm`. */
     layerHeightMm?: number;
+    /** Pre-classified shallow micro-texture attractors from autoPlace. */
+    microAttractors?: readonly DetectedIsland[];
+    /** Shared claimed micro-attractor ID set across sub-threshold overhang candidates. */
+    claimedMicroIds?: Set<string>;
 }
 
 export function generateCandidates(
@@ -244,19 +321,71 @@ export function generateCandidates(
         return area >= settings.minIslandAreaMm2;
     });
 
+    const overhangIslands = islands.filter((i) => i.source === 'overhang');
+    const detectedMicros = areaEligible.filter(
+        (isl) => !isl.startIsland && isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
+    );
+    const microAttractors = prune?.microAttractors ?? detectedMicros;
+    const microIds = new Set(microAttractors.map((m) => m.id));
+    const nonMicroAreaEligible = areaEligible.filter(
+        (isl) => !microIds.has(isl.id) && !isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
+    );
+
     const presentVoxelIds = new Set<string>();
-    for (const isl of areaEligible) {
+    for (const isl of nonMicroAreaEligible) {
         if (isl.source === 'voxel') presentVoxelIds.add(isl.id);
     }
 
-    const overhangIslands = islands.filter((i) => i.source === 'overhang');
-    const eligible = areaEligible.filter(
-        (isl) => !(isl.source === 'minima' && isl.class === 'intersection' && isl.matchedWith != null && presentVoxelIds.has(isl.matchedWith))
-            && !isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
+    const eligible = nonMicroAreaEligible.filter(
+        (isl) => !(isl.source === 'minima' && isl.class === 'intersection' && isl.matchedWith != null && presentVoxelIds.has(isl.matchedWith)),
     );
 
+    const sortedMicros = microAttractors.length > 0
+        ? [...microAttractors].sort(
+            (a, b) =>
+                (a.contact.z - b.contact.z)
+                || (a.contact.x - b.contact.x)
+                || (a.contact.y - b.contact.y)
+                || a.id.localeCompare(b.id),
+        )
+        : [];
+    const claimedMicroIds = prune?.claimedMicroIds ?? new Set<string>();
+    const meshZ = sortedMicros.length > 0 && prune?.mesh ? meshWorldZBounds(prune.mesh) : null;
+    const modelMinZ = meshZ ? meshZ.minZ : 0;
+    const baseWindowMm = meshZ ? baseOverhangWindowMm(meshZ.heightMm) : undefined;
+
     // Map to candidates
-    let candidates = eligible.flatMap(island => candidatesFromIsland(island, prune?.layerHeightMm, prune?.mesh));
+    let candidates: CandidatePoint[] = [];
+    for (const island of eligible) {
+        const islandCands = candidatesFromIsland(island, prune?.layerHeightMm, prune?.mesh);
+        if (
+            sortedMicros.length > 0
+            && island.source === 'overhang'
+            && !shouldUseDensityGrid(island, settings, modelMinZ, baseWindowMm)
+        ) {
+            const snapReach = Math.max(0.85, coverageRadiusForRegion(island));
+            for (const c of islandCands) {
+                for (const m of sortedMicros) {
+                    if (claimedMicroIds.has(m.id)) continue;
+                    const backedByOh = m.coveredByOverhangId === island.id
+                        || (m.coveredByOverhangId === undefined && findOverhangBackingPoint(m.contact, island, 0.35, 0.25) !== null);
+                    if (!backedByOh) continue;
+                    if (m.contact.z > c.tipPos.z + 0.03) continue;
+                    if (Math.hypot(m.contact.x - c.tipPos.x, m.contact.y - c.tipPos.y) > snapReach) continue;
+                    if (prune?.mesh && !hasSolidSurfaceBridge(prune.mesh, c.tipPos, m.contact)) continue;
+                    if (prune?.mesh && prune?.modelId && isSupportBlockedContact(prune.modelId, prune.mesh, m.contact.x, m.contact.y, m.contact.z)) {
+                        continue;
+                    }
+                    claimedMicroIds.add(m.id);
+                    c.tipPos = { x: m.contact.x, y: m.contact.y, z: m.contact.z };
+                    c.zHeight = m.contact.z;
+                    c.snappedMicroIslandId = m.id;
+                    break;
+                }
+            }
+        }
+        candidates.push(...islandCands);
+    }
     // Support blockers: refuse contacts painted as nogo. The mask check
     // early-outs internally, so unpainted models skip the raycasts.
     if (prune?.mesh && prune?.modelId) {

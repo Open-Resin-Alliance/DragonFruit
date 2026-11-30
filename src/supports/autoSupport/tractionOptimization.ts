@@ -1225,7 +1225,7 @@ export function optimizeContactsByTraction(
         // the paper's E_f term pays off.
         const cvTRegion = (region.areaMm2 ?? 0) >= 50 && (region.overhangAngleDeg ?? 0) <= 15;
         const cvtMovable = cvTRegion
-            ? seeds.map((seed) => organicId(seed.candidate.id) && !seed.candidate.nearBase)
+            ? seeds.map((seed) => organicId(seed.candidate.id) && !seed.candidate.nearBase && !seed.candidate.snappedMicroIslandId)
             : [];
         if (cvtMovable.some(Boolean)) {
             const moved = cvtRepositionPoints(
@@ -1432,26 +1432,29 @@ export function optimizeContactsByTraction(
             let removedAny = true;
             while (removedAny && seeds.length > 2) {
                 removedAny = false;
-                // Check smallest-load prunable interior seeds first.
+                // Check smallest-load prunable interior seeds first, preferring to keep
+                // `snappedMicroIslandId` seeds over near-tie (<= 25%) unsnapped valley seeds.
                 const order = seeds
-                    .map((s, idx) => ({ idx, load: cellStats[idx].tractionDemandMm2, prunable: s.prunable }))
+                    .map((s, idx) => ({
+                        idx,
+                        load: cellStats[idx].tractionDemandMm2,
+                        prunable: s.prunable,
+                        snapped: Boolean(s.candidate.snappedMicroIslandId),
+                    }))
                     .filter((entry) => entry.prunable)
                     .sort((a, b) => a.load - b.load);
 
-                for (const { idx } of order) {
-                    // Simulate handing idx's voxels to their 2nd-nearest seed.
+                const isSafeToPruneSeed = (idx: number): boolean => {
                     const addedDemand = new Map<number, number>();
-                    let safe = true;
                     for (let i = 0; i < si; i++) {
                         if (nearestIdx[i] !== idx) continue;
                         const alt = secondIdx[i];
-                        if (alt < 0) { safe = false; break; }
+                        if (alt < 0) return false;
                         const altPos = seeds[alt].candidate.tipPos;
                         const dx = sx[i] - altPos.x;
                         const dy = sy[i] - altPos.y;
                         if (dx * dx + dy * dy > pruneReachSqCap) {
-                            safe = false;
-                            break;
+                            return false;
                         }
                         const nextDemand = (addedDemand.get(alt) ?? cellStats[alt].tractionDemandMm2) + cellAreaMm2 * sTraction[i];
                         const demandCap = Math.min(
@@ -1459,15 +1462,41 @@ export function optimizeContactsByTraction(
                             settings.areaPerSupportMm2 * 0.85,
                         );
                         if (nextDemand > demandCap) {
-                            safe = false;
-                            break;
+                            return false;
                         }
                         addedDemand.set(alt, nextDemand);
                     }
-                    if (!safe) continue;
+                    return true;
+                };
 
-                    prunedSet.add(seeds[idx].candidate);
-                    seeds.splice(idx, 1);
+                const triedOrder = new Set<number>();
+                for (let oi = 0; oi < order.length; oi++) {
+                    const entry = order[oi];
+                    if (triedOrder.has(entry.idx)) continue;
+
+                    let pruneTargetIdx = -1;
+                    if (entry.snapped) {
+                        for (let oj = oi + 1; oj < order.length; oj++) {
+                            const altEntry = order[oj];
+                            if (altEntry.snapped || triedOrder.has(altEntry.idx)) continue;
+                            const maxLoad = Math.max(altEntry.load, entry.load, 1e-9);
+                            if (Math.abs(altEntry.load - entry.load) > 0.25 * maxLoad) break;
+                            triedOrder.add(altEntry.idx);
+                            if (isSafeToPruneSeed(altEntry.idx)) {
+                                pruneTargetIdx = altEntry.idx;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (pruneTargetIdx < 0) {
+                        triedOrder.add(entry.idx);
+                        if (!isSafeToPruneSeed(entry.idx)) continue;
+                        pruneTargetIdx = entry.idx;
+                    }
+
+                    prunedSet.add(seeds[pruneTargetIdx].candidate);
+                    seeds.splice(pruneTargetIdx, 1);
                     cellStats = computeVoronoi();
                     removedAny = true;
                     break;
@@ -1583,8 +1612,8 @@ export function optimizeContactsByTraction(
             || working[a].id.localeCompare(working[b].id),
         );
 
-        for (const i of order) {
-            if (!kept[i] || isAnchor[i]) continue;
+        const tryPruneCandidateInPassC = (i: number): boolean => {
+            if (!kept[i] || isAnchor[i]) return false;
             const c = working[i];
             const p = c.tipPos;
             const absNz = c.synthesisRegime === 'edge-bisector'
@@ -1654,8 +1683,9 @@ export function optimizeContactsByTraction(
                                 : capacityDemandFor(working[k]) * 0.85;
                             if (accumDemand[k] + accumDemand[i] > maxHostDemand) continue;
 
-                            // Prefer already-anchored/discrete hosts, then closest distance.
-                            const weightedDistSq = isAnchor[k] ? dist3Sq * 0.65 : dist3Sq;
+                            // Prefer already-anchored/discrete hosts, then snapped micro-attractors, then closest distance.
+                            const hostWeight = isAnchor[k] ? 0.65 : (hk.snappedMicroIslandId ? 0.75 : 1.0);
+                            const weightedDistSq = dist3Sq * hostWeight;
                             if (weightedDistSq < bestDistSq) {
                                 bestDistSq = weightedDistSq;
                                 bestHost = k;
@@ -1671,7 +1701,49 @@ export function optimizeContactsByTraction(
                 accumArea[bestHost] += accumArea[i];
                 accumDemand[bestHost] += accumDemand[i];
                 globalPruned++;
+                return true;
             }
+            return false;
+        };
+
+        const hasNearTieUnsnappedNeighbor = (i: number): boolean => {
+            const c = working[i];
+            const p = c.tipPos;
+            const bx = Math.floor(p.x / bucketSize);
+            const by = Math.floor(p.y / bucketSize);
+            const bz = Math.floor(p.z / bucketSize);
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dz = -1; dz <= 1; dz++) {
+                        const list = buckets.get(bucketKey(bx + dx, by + dy, bz + dz));
+                        if (!list) continue;
+                        for (const k of list) {
+                            if (k === i || !kept[k] || isAnchor[k]) continue;
+                            const hk = working[k];
+                            if (hk.snappedMicroIslandId || !hk.id.startsWith('grid-')) continue;
+                            if (Boolean(hk.interior) !== Boolean(c.interior)) continue;
+                            const maxD = Math.max(accumDemand[k], accumDemand[i], 1e-9);
+                            if (Math.abs(accumDemand[k] - accumDemand[i]) <= 0.25 * maxD) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        };
+
+        const deferredSnapped: number[] = [];
+        for (const i of order) {
+            if (!kept[i] || isAnchor[i]) continue;
+            if (working[i].snappedMicroIslandId && hasNearTieUnsnappedNeighbor(i)) {
+                deferredSnapped.push(i);
+                continue;
+            }
+            tryPruneCandidateInPassC(i);
+        }
+        for (const i of deferredSnapped) {
+            tryPruneCandidateInPassC(i);
         }
 
         if (globalPruned > 0) {

@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-import { footprintBounds, footprintX, footprintY } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { footprintBounds, footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { computeThinWallMaxSafePenetrationMm } from '../PlacementLogic/PlacementNormalSynthesis';
 import { CONTACT_WIDTH_PROBE_MM, FLAT_OVERHANG_BRIDGE_RADIUS_MM } from './constants';
@@ -116,8 +116,23 @@ export function countIslandContacts(
     const isSmallOrDiscretePoint = !bounds && (island.source === 'minima' || (island.areaMm2 ?? 0) <= 2.0);
     const isLowPromNonStartMinima = !island.startIsland && island.source === 'minima' && (island.prominenceMm ?? 1) < 0.16;
     const tinyXyLimit = isLowPromNonStartMinima ? radiusMm : START_SUPPORT_CONSTANTS.tinyRadiusMm;
+    let maxVoxelZ = -Infinity;
+    if (island.source !== 'overhang') {
+        if (voxels && voxels.count > 0) {
+            for (let i = 0; i < voxels.count; i++) {
+                const vz = footprintZ(voxels, i);
+                if (vz !== null && vz > maxVoxelZ) maxVoxelZ = vz;
+            }
+        }
+        if (maxVoxelZ === -Infinity) {
+            maxVoxelZ = island.maxZ ?? Math.max(island.baseZ, island.contact.z);
+        }
+    }
     let contacts = 0;
     for (const tip of tips) {
+        if (island.source !== 'overhang' && tip.z > maxVoxelZ + 0.35) {
+            continue;
+        }
         if (bounds && voxels && voxels.count > 0) {
             if (tip.x < bounds.minX - radiusMm || tip.x > bounds.maxX + radiusMm
                 || tip.y < bounds.minY - radiusMm || tip.y > bounds.maxY + radiusMm) {

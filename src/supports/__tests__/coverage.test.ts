@@ -724,3 +724,33 @@ test('4I3-1(c): isPlanPointCovered and longestFreeSpanCell reject same-height ti
         'isPlanPointCovered must reject leftTip across 0.45 mm air gap so sheathR perimeter receives candidates',
     );
 });
+
+test('4I3-3: buildGapFillCandidates snaps cluster points onto unclaimed microAttractors in cluster', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const region: DetectedIsland = {
+        ...rectRegion('gap-micro-reg', -2, 2, -2, 2, 12.0),
+        areaMm2: 16.0,
+        overhangAngleDeg: 0,
+    };
+    const mApex: DetectedIsland = {
+        id: 'gap-m1',
+        source: 'minima',
+        class: 'minimaOnly',
+        contact: new THREE.Vector3(0.45, -0.30, 11.88),
+        baseZ: 11.88,
+        prominenceMm: 0.12,
+        coveredByOverhangId: 'gap-micro-reg',
+    };
+    const gapCands = buildGapFillCandidates(
+        [region],
+        settings,
+        [],
+        0.05,
+        undefined,
+        { microAttractors: [mApex] } as never,
+    );
+    const snapped = gapCands.find((c) => c.snappedMicroIslandId === 'gap-m1');
+    assert.ok(snapped, 'buildGapFillCandidates cluster point snaps onto unclaimed microAttractor in cluster');
+    assert.ok(Math.hypot(snapped.tipPos.x - 0.45, snapped.tipPos.y - -0.30) < 1e-6);
+    assert.ok(Math.abs(snapped.tipPos.z - 11.88) < 1e-6);
+});

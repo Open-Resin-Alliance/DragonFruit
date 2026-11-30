@@ -489,3 +489,55 @@ test('4I2-2: Pass C does not coalesce two parallel-fin candidates at zDiff === 0
         clearSDFCacheForMesh(mesh.uuid);
     }
 });
+
+test('4I3-3: Pass B & Pass C prefer retaining snappedMicroIslandId seeds over near-tie (<=25%) valley grid-* seeds while pruning genuinely low-demand seeds', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4 };
+
+    // 1. Pass B near-tie (<= 25% demand delta): snapped grid-* carries slightly less Voronoi area than valley grid-*
+    //    Region x in [-2.5, 2.5], y in [-0.75, 0.75] (7.5 mm²) with outer anchor ends at x = ±2.4 and two close interior
+    //    candidates at x = -0.35 (snapped, slightly smaller cell) and x = +0.20 (valley, slightly larger cell).
+    const passBRegion = makeRectOverhang('passb-tie', 2.5, 0.75, 10, 0);
+    const leftAnchor = makeCandidate('fill-passb-tie-L', -2.4, 0, 10);
+    const rightAnchor = makeCandidate('fill-passb-tie-R', 2.4, 0, 10);
+    const snappedSeed = makeCandidate('grid-passb-tie-snapped', -0.35, 0, 10, {
+        snappedMicroIslandId: 'micro-apex-1',
+    });
+    const valleySeed = makeCandidate('grid-passb-tie-valley', 0.20, 0, 10);
+    const passBOut = optimizeContactsByTraction(
+        [leftAnchor, rightAnchor, snappedSeed, valleySeed],
+        [passBRegion],
+        settings,
+        undefined,
+        'm',
+    );
+    const passBIds = new Set(passBOut.candidates.map((c) => c.id));
+    assert.ok(passBIds.has('grid-passb-tie-snapped'), 'Pass B retains snappedMicroIslandId seed over near-tie valley seed');
+    assert.ok(!passBIds.has('grid-passb-tie-valley'), 'Pass B prunes near-tie valley grid-* seed instead of snapped apex');
+
+    // 2. Pass C near-tie (<= 25% demand delta) between two adjacent small overhangs (< 4 mm²)
+    const cSnapped = makeCandidate('grid-passc-snapped', 0, 0, 10, {
+        islandAreaMm2: 1.8,
+        snappedMicroIslandId: 'micro-apex-2',
+    });
+    const cValley = makeCandidate('grid-passc-valley', 0.9, 0, 10, {
+        islandAreaMm2: 2.0, // +10% demand, within 25% near-tie
+    });
+    const passCOut = optimizeContactsByTraction([cSnapped, cValley], [], settings, undefined, 'm');
+    const passCIds = new Set(passCOut.candidates.map((c) => c.id));
+    assert.ok(passCIds.has('grid-passc-snapped'), 'Pass C retains snappedMicroIslandId seed over near-tie valley grid-* seed');
+    assert.ok(!passCIds.has('grid-passc-valley'), 'Pass C prunes near-tie valley grid-* seed');
+
+    // 3. Genuinely low-demand snapped seed well under areaPerSupportMm2 (> 25% delta vs anchor) still prunes
+    const cTinySnapped = makeCandidate('grid-passc-tiny-snapped', 0, 0, 10, {
+        islandAreaMm2: 0.4,
+        snappedMicroIslandId: 'micro-tiny',
+    });
+    const cAnchor = makeCandidate('v-anchor', 0.8, 0, 10, {
+        source: 'voxel',
+        gridPoint: false,
+        islandAreaMm2: 3.5,
+    });
+    const pruneTinyOut = optimizeContactsByTraction([cTinySnapped, cAnchor], [], settings, undefined, 'm');
+    assert.equal(pruneTinyOut.candidates.some((c) => c.id === 'grid-passc-tiny-snapped'), false,
+        'genuinely low-demand snapped seed still prunes under areaPerSupportMm2');
+});
