@@ -154,15 +154,18 @@ export function useHollowingManager({
   const hollowingSourceByModelIdRef = React.useRef<Map<string, HollowingSourceEntry>>(new Map());
   const cavityGeometryByModelIdRef = React.useRef<Map<string, CavityGeometryEntry>>(new Map());
   /**
-   * Bumped whenever the cavity map above changes. The map is a ref, so a read of
-   * it does not subscribe anything: without this, a value derived from it —
-   * "is interior view available?" — keeps the answer it had on the last render
-   * that happened for some other reason, and the feature stayed enabled after the
-   * hollow that justified it was reset.
+   * A copy of the cavity map above, taken whenever it changes, for render to read.
+   * The map is a ref, so a read of it does not subscribe anything: without this, a
+   * value derived from it — "is interior view available?" — keeps the answer it had
+   * on the last render that happened for some other reason, and the feature stayed
+   * enabled after the hollow that justified it was reset. The copy is taken in the
+   * updater, so it holds every change made before the render that applies it.
    */
-  const [cavityGeometryVersion, setCavityGeometryVersion] = React.useState(0);
+  const [cavityGeometryByModelId, setCavityGeometryByModelId] = React.useState<ReadonlyMap<string, CavityGeometryEntry>>(
+    () => new Map(),
+  );
   const markCavityGeometryChanged = React.useCallback(() => {
-    setCavityGeometryVersion((version) => version + 1);
+    setCavityGeometryByModelId(() => new Map(cavityGeometryByModelIdRef.current));
   }, []);
   const bakedHollowingBeforeDraftRef = React.useRef<Map<string, ModelHollowingModifier>>(new Map());
 
@@ -1686,7 +1689,7 @@ export function useHollowingManager({
     // The warm-up exists so opening the hollowing panel is instant, and it is
     // speculative: nothing reads this cache until the panel asks. Running it on
     // the selection that a model drag produces put a ~300 ms task on that drag's
-    // commit frame (the trace: `stage_mesh_binary_set`, the preview capture, and
+    // commit frame (the trace: the mesh upload, the preview capture, and
     // every read-back). Wait for the interaction to finish — a fixed quiet
     // period, then idle — and cancel if the selection moves again.
     let idleHandle: number | null = null;
@@ -1744,7 +1747,7 @@ export function useHollowingManager({
     hollowPreviewWarmupKeyRef,
     hollowingSourceByModelIdRef,
     cavityGeometryByModelIdRef,
-    cavityGeometryVersion,
+    cavityGeometryByModelId,
     defaultHollowingState,
     isHollowingApplied,
     persistedHollowingSignature,

@@ -5,6 +5,7 @@ import { getSavedUvToolsSettings, resolveUvToolsExecutablePath } from '@/compone
 import type { SliceExportArtifact } from '@/features/slicing/sliceExportOrchestrator';
 import type { SliceIntent } from '@/features/slicing/components/SlicingPanel';
 import type { PrinterProfile } from '@/features/profiles/profileStore';
+import { registerPanelStack } from '@/components/layout/FloatingPanelStack';
 
 export type PrintingPanelStackProps = {
   printingArtifact: SliceExportArtifact | null;
@@ -14,6 +15,8 @@ export type PrintingPanelStackProps = {
   estimatedPrintTimeLabel: React.ComponentProps<typeof PrintingPanel>['estimatedPrintTimeLabel'];
   estimatedVolumeMlLabel: React.ComponentProps<typeof PrintingPanel>['estimatedVolumeLabel'];
   canDownloadPrintArtifact: boolean;
+  /** Whether the active format's slices are files at all; hides every file-shaped action. */
+  fileExportable: boolean;
   canSendToPrinter: boolean;
   printingSendBusy: boolean;
   printingSendStatusText: string | null;
@@ -37,6 +40,7 @@ export function PrintingPanelStack({
   estimatedPrintTimeLabel,
   estimatedVolumeMlLabel,
   canDownloadPrintArtifact,
+  fileExportable,
   canSendToPrinter,
   printingSendBusy,
   printingSendStatusText,
@@ -50,7 +54,7 @@ export function PrintingPanelStack({
   completedSliceIntent,
   completedSaveDestinationPath,
 }: PrintingPanelStackProps) {
-  // Invoked inline by Home (not as <JSX/>) so FloatingPanelStack can flatten these keyed panels as direct children for its layout-profile positioning. 'use no memo' keeps React Compiler from injecting a useMemoCache hook (the conditional inline call must stay hook-free).
+  // Called by FloatingPanelStack while it flattens its children (see registerPanelStack), not rendered as a component. 'use no memo' keeps React Compiler from injecting a useMemoCache hook: the call must stay hook-free.
   'use no memo';
   return (
     <>
@@ -63,6 +67,7 @@ export function PrintingPanelStack({
         estimatedPrintTimeLabel={estimatedPrintTimeLabel}
         estimatedVolumeLabel={estimatedVolumeMlLabel}
         canDownload={canDownloadPrintArtifact}
+        fileExportable={fileExportable}
         canSendToPrinter={canSendToPrinter}
         sendBusy={printingSendBusy}
         sendStatusText={printingSendStatusText}
@@ -75,7 +80,7 @@ export function PrintingPanelStack({
         onDownload={handleDownloadPrintArtifact}
         onSendToPrinter={handleSendToPrinter}
         onCancelSendToPrinter={handleCancelSendToPrinter}
-        canSendToUvTools={getSavedUvToolsSettings().enabled}
+        canSendToUvTools={fileExportable && getSavedUvToolsSettings().enabled}
         onSendToUvTools={() => {
           const fp = completedSaveDestinationPath;
           if (!fp) return;
@@ -90,3 +95,5 @@ export function PrintingPanelStack({
     </>
   );
 }
+
+registerPanelStack(PrintingPanelStack);

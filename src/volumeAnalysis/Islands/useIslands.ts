@@ -3,6 +3,8 @@ import * as THREE from 'three';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { remapOverhangTriangleIds } from './remapOverhangTriangles';
+import { withNativeSoup } from '@/utils/nativeMeshStore';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { detectVoxelIslands, type VoxelDetectParams } from './detect';
 import { contactEndpointsFor, SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
 import {
@@ -802,8 +804,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       // in pose-invariant local space before transforming.
       if (isTauri && local !== null) {
         try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const { listen } = await import('@tauri-apps/api/event');
+          const tauri = await loadTauriCore();
+          if (!tauri) throw new Error('the Tauri runtime is not available');
+          const { invoke, listen } = tauri;
           const unlisten = await listen<{ done: number; total: number }>(
             'island-scan-progress',
             (e) => {
@@ -815,18 +818,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             if (scanEpochRef.current !== epoch) return;
             setScanProgress({ done: 0, total: 100 });
 
-            const { positions } = local;
+            const positions = local.positions;
+            const matrix = local.matrix;
+            const center = local.center;
             const stageStart = performance.now();
-            await invoke(
-              'stage_mesh_binary_set',
-              new Uint8Array(positions.buffer, positions.byteOffset, positions.byteLength),
-              { headers: { 'Content-Type': 'application/octet-stream' } },
-            );
-            mark('stage', stageStart);
-            if (scanEpochRef.current !== epoch) return;
-
-            const scanStart = performance.now();
-            const combined = await invoke<CombinedNativeScanResult>('scan_islands_staged', {
+            const combined = await withNativeSoup(tauri, positions, (meshId) => invoke<CombinedNativeScanResult>('scan_islands_staged', {
+              meshId,
               layerHeightMm,
               pxMm,
               supportBufferMm: supportBufMm,
@@ -835,10 +832,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               overhangSelfSupportAngleDeg,
               overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
               hasRaft,
-              matrix: local.matrix,
-              center: local.center,
-            });
-            mark('scan', scanStart);
+              matrix,
+              center,
+            }));
+            mark('stage', stageStart);
             if (scanEpochRef.current !== epoch) return;
 
             perf.path = 'native';
@@ -899,7 +896,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
                 k: minimaK,
                 overhangSelfSupportAngleDeg,
                 overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
-                overhangFromStaged: false,
+                overhangMeshId: null,
                 hasRaft,
               },
             );
@@ -934,20 +931,17 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
         if (isTauri) {
           try {
-            const { invoke } = await import('@tauri-apps/api/core');
-            const { positions } = world;
-            await invoke(
-              'stage_mesh_binary_set',
-              new Uint8Array(positions.buffer, positions.byteOffset, positions.byteLength),
-              { headers: { 'Content-Type': 'application/octet-stream' } },
-            );
+            const tauri = await loadTauriCore();
+            if (!tauri) throw new Error('the Tauri runtime is not available');
+            const positions = world.positions;
             if (scanEpochRef.current !== epoch) return;
-            const scan = await invoke<OverhangScan>('scan_overhangs_staged', {
+            const scan = await withNativeSoup(tauri, positions, (meshId) => tauri.invoke<OverhangScan>('scan_overhangs_staged', {
+              meshId,
               selfSupportAngleDeg: overhangSelfSupportAngleDeg,
               pxMm: OVERHANG_FOOTPRINT_PX_MM,
               label: sourcePath ?? null,
               hasRaft,
-            });
+            }));
             if (scanEpochRef.current !== epoch) return;
             topple = scanNeedsCoverage(scan.stability);
             drag = scan.stability?.dragMomentMm3 ?? 0;

@@ -35,6 +35,7 @@ import { getSupportPlacementGuideZ } from './supportPlacementGuideStore';
 import { useOptimisticSelectedModelId } from './optimisticModelSelection';
 import { BAKED_OCCLUSION_ATTRIBUTE, bakedOcclusionStrength, bakedOcclusionVersion, getBakedOcclusionServerVersion, subscribeToBakedOcclusionVersions } from '@/features/scene/bakedOcclusion';
 import { prewarmSupportPlacementAsync } from '@/supports/PlacementLogicV3/supportPlacementPrewarm';
+import { modelGeometryOf, setModelNodeGeometries } from '@/supports/autoSupport/meshStore';
 
 // Scratch raycaster reused for clip-zone fallback raycasts.
 /** three-mesh-bvh reads `firstHitOnly` off the raycaster; three's own type lacks it. */
@@ -685,9 +686,9 @@ function StlMeshComponent({
       // Hit the model's own mesh, not the display mesh it draws, so every
       // `faceIndex` a consumer reads addresses `geometry` — the mesh the scans,
       // the blockers and the BVH are built on.
-      const own = this.userData.raycastGeometry as THREE.BufferGeometry | undefined;
+      const own = modelGeometryOf(this);
       const drawn = this.geometry;
-      if (!own || own === drawn) {
+      if (own === drawn) {
         THREE.Mesh.prototype.raycast.call(this, raycaster, intersects);
         return;
       }
@@ -795,6 +796,17 @@ function StlMeshComponent({
   // Internal ref for the mesh element to control raycasting
   const internalMeshRef = React.useRef<THREE.Mesh>(null);
   const groupRef = React.useRef<THREE.Group | null>(null);
+
+  // The model's own mesh and its cavity live beside the node, not in its
+  // `userData`: three deep-copies `userData` through JSON on every clone, which
+  // would serialize both geometries (see setModelNodeGeometries). A layout
+  // effect, so they are in place before the first raycast reaches the node.
+  React.useLayoutEffect(() => {
+    const mesh = internalMeshRef.current;
+    if (!mesh) return;
+    setModelNodeGeometries(mesh, { raycast: geometry, cavity: cavityGeometry ?? null });
+    return () => setModelNodeGeometries(mesh, null);
+  }, [geometry, cavityGeometry]);
 
   const { register, unregister } = usePicking();
   const pickIdRef = React.useRef<number | null>(null);
@@ -1385,7 +1397,7 @@ if (uDitherAmount > 0.0) {
           else if (actualMeshRef) (actualMeshRef as React.MutableRefObject<THREE.Mesh | null>).current = node;
           if (node) applyRaycastDisabledState();
         }}
-        userData={{ modelId, thumbnailTintTarget: 'modelMesh', cavityGeometry, raycastGeometry: geometry }}
+        userData={{ modelId, thumbnailTintTarget: 'modelMesh' }}
         geometry={renderGeometry}
         position={meshLocalOffset}
         renderOrder={baseShaderType === 'xray' ? 10010 : isSupportDimmed ? 2 : 0}

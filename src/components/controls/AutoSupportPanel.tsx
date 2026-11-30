@@ -284,6 +284,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     }
   }, [islands.scanning, islands.structuralIslands, islands.filteredIslands, activeModelId, runAutoSupports]);
 
+  const runIslandScan = islands.onRunScan;
   const doRun = React.useCallback((replace: boolean) => {
     if (!activeModelId) return;
     if (replace) {
@@ -354,7 +355,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     if (list.length === 0 && islands.voxelIslands.length === 0 && islands.minimaIslands.length === 0 && (islands.overhangIslands?.length ?? 0) === 0) {
       pendingRef.current = true;
       autoSupportDrivingScan = true;
-      void islandsRef.current.onRunScan();
+      void runIslandScan();
       return;
     }
     // Let React flush the busy state and the browser paint the modal
@@ -387,7 +388,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       }
       doRun(false);
     })();
-  }, [activeModelId, busy, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, doRun, onBeforeRun]);
+  }, [activeModelId, busy, doRun, onBeforeRun]);
 
   const canRun = hasGeometry && !!activeModelId && !busy && !islands.scanning;
   const summary = computeAutoSupportIslandSummary(islands.structuralIslands ?? islands.filteredIslands);

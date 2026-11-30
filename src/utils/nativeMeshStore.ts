@@ -2,8 +2,8 @@
  * The frontend's side of the native mesh store: the only module that puts meshes into it,
  * reads them back and drops them.
  *
- * The staging register (`stage_mesh_binary_set`) holds one mesh for the whole process, so
- * two passes in flight on different meshes read each other's. The store holds any number:
+ * The staging register held one mesh for the whole process, so two passes in flight on
+ * different meshes read each other's. The store holds any number:
  * a mesh goes in, an id comes back, each command is told which id to work on, and a command
  * that produces a mesh returns its result's id as `meshId` in its JSON. See
  * `docs/dev/native-mesh-store.md`.
@@ -82,12 +82,19 @@ export function openNativeMeshClient(core: TauriCoreModule): Promise<string> {
 }
 
 /** Puts a geometry into the store as a triangle soup and returns its id. */
-export async function putNativeMesh(
+export function putNativeMesh(
   core: TauriCoreModule,
   geometry: THREE.BufferGeometry,
 ): Promise<string> {
+  return putNativeSoup(core, expandGeometryToTriangleSoup(geometry));
+}
+
+/**
+ * Puts a triangle soup (nine floats per triangle) into the store and returns its id, for a
+ * caller that has to change the positions first, such as scaling them to printed size.
+ */
+export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): Promise<string> {
   const client = await openNativeMeshClient(core);
-  const soup = expandGeometryToTriangleSoup(geometry);
   const bytes = new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength);
   return core.invoke<string>('mesh_store_put', bytes, {
     headers: {
@@ -95,6 +102,44 @@ export async function putNativeMesh(
       'x-mesh-client-id': client,
     },
   });
+}
+
+/** A finished upload, as `mesh_store_finish` reports it. */
+export interface FinishedNativeUpload {
+  meshId: string;
+  bytes: number;
+}
+
+/**
+ * A triangle soup going into the store in chunks, for one command to take straight away (the
+ * slice mesh). Its entry costs the store's budget nothing, so it never pushes kept meshes out;
+ * anything kept goes through `putNativeSoup`. Nothing can read it before `finish`; dropping
+ * `meshId` before then abandons it.
+ */
+export interface NativeMeshUpload {
+  readonly meshId: string;
+  /** Appends a chunk and resolves to the bytes received so far. */
+  append(chunk: Uint8Array): Promise<number>;
+  finish(): Promise<FinishedNativeUpload>;
+}
+
+/** Starts an upload of about `totalBytes`, which Rust reserves up front when it can. */
+export async function beginNativeUpload(
+  core: TauriCoreModule,
+  totalBytes: number,
+): Promise<NativeMeshUpload> {
+  const clientId = await openNativeMeshClient(core);
+  const meshId = await core.invoke<string>('mesh_store_begin', { clientId, totalBytes });
+  return {
+    meshId,
+    append: (chunk) => core.invoke<number>('mesh_store_append', chunk, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-mesh-upload-id': meshId,
+      },
+    }),
+    finish: () => core.invoke<FinishedNativeUpload>('mesh_store_finish', { meshId }),
+  };
 }
 
 /**
@@ -152,8 +197,7 @@ export async function dropNativeMeshes(core: TauriCoreModule, meshIds: string[])
 }
 
 /**
- * The result id a command reported as `meshId` in its JSON. Throws when it is missing, which
- * means the command ran on the staging register instead of the store.
+ * The result id a command reported as `meshId` in its JSON. Throws when it is missing.
  */
 export function resultMeshId(commandResult: unknown, command: string): string {
   const meshId = commandResult != null && typeof commandResult === 'object'
@@ -184,6 +228,26 @@ export async function withNativeMesh<T>(
   pass: (meshId: string) => Promise<T>,
 ): Promise<T> {
   const meshId = await putNativeMesh(core, geometry);
+  try {
+    return await pass(meshId);
+  } catch (error) {
+    return rethrowNativeMeshStoreError(error);
+  } finally {
+    await dropNativeMeshes(core, [meshId]).catch(() => undefined);
+  }
+}
+
+/**
+ * Puts a triangle soup into the store for the length of `pass`, as `withNativeMesh` does for a
+ * geometry. A pass that consumes its input (the island and overhang scans) leaves nothing to
+ * drop; one that fails before it does still has its soup dropped.
+ */
+export async function withNativeSoup<T>(
+  core: TauriCoreModule,
+  soup: Float32Array,
+  pass: (meshId: string) => Promise<T>,
+): Promise<T> {
+  const meshId = await putNativeSoup(core, soup);
   try {
     return await pass(meshId);
   } catch (error) {

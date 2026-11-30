@@ -77,32 +77,35 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   `request: tauri::ipc::Request` has no JSON body, so any sibling parameter is
   rejected at the call site — *"expected a value for key … but the IPC call used
   a bytes payload"*. Put options in request headers, or keep them as crate
-  constants; `stage_mesh_binary_set` takes nothing else for this reason.
-- **Header values are visible ASCII — percent-encode anything else.** An HTTP
+  constants; `mesh_store_put`, `mesh_store_append` and `file_write_append` carry their
+  client, upload and file handles in headers for this reason.
+- **Header values are visible ASCII: keep user text out of them.** An HTTP
   header value may only hold bytes `0x20`–`0x7E`; `HeaderValue::to_str` rejects
   the rest, so a header carrying a *path* breaks the moment the path has an
-  umlaut, accent or CJK character. This shipped: the destination rode in
-  `x-mesh-stage-path` verbatim, and every save into a folder such as
-  `Tatsächliche Dokumente` failed on its first chunk. Senders encode with
-  `encodeStagePathHeader` (`nativeSlicerBridge.ts`), Rust decodes with
-  `decode_stage_path_header` (`main.rs`). Any new header that can hold
-  user-supplied text needs the same treatment — and because the decoder always
-  runs, a sender that skips the encode corrupts paths containing `%`.
+  umlaut, accent or CJK character. This shipped: the destination of a chunked
+  write rode in a header, and every save into a folder such as
+  `Tatsächliche Dokumente` failed on its first chunk. Pass the text once as a
+  JSON argument and put an ASCII id in the header instead: `file_write_open { path }`
+  returns the handle each `file_write_append` names.
 - **camelCase in TS → snake_case in Rust.** `serde(rename_all = "camelCase")`
   on the args struct handles the field names; keep payloads flat.
-- **Binary vs JSON.** Large binary payloads (mesh geometry, slice output) use a
-  two-step staging protocol rather than a giant JSON argument. The bridge
-  stages bytes (e.g. `x-mesh-stage-*` headers / chunk append commands) and then
-  references them by path or id in the actual command.
+- **Binary vs JSON.** Large binary payloads use raw-body chunks rather than a
+  giant JSON argument. A mesh goes into the native mesh store
+  (`mesh_store_begin`/`append`/`finish`) and the command names its id; an output
+  file goes through the file writer (`file_write_open`/`append`/`close`).
 - **Atomic writes.** File writes go through `scene_file_begin/commit/discard_atomic`
   so an interrupted save can't corrupt an existing file. Use these for any
   new write path, not `write_bytes_to_path` straight to a user file.
-- **Single-flight write lock.** `runExclusiveNativeWrite` serializes process-wide
-  writes. Two chunk sequences to different paths evict each other and re-truncate
-  — writers must be single-flight.
+- **File writes have a handle each.** `file_write_open` returns a handle per file
+  (`src-tauri/src/file_writer.rs`), so overlapping writes to different files never
+  touch each other. Scene-file writes still go through `runExclusiveNativeWrite`
+  so two saves of one scene commit in the order they were asked for. A page
+  reload mid-write leaves that file open until the app exits.
 - **Cancellation.** Long-running commands (slicing, SDF, A* pathfinding) support
-  a cancel command (`cancel_slicing`, …). Always offer cancellation for anything
-  that runs longer than a second.
+  a cancel command. A run takes a token its caller mints, and the cancel names it
+  (`cancel_slicing { cancelToken }`, `mesh_repair_cancel { progressToken }`), so a
+  cancel stops that run and no other (`src-tauri/src/cancel_tokens.rs`). Always
+  offer cancellation for anything that runs longer than a second.
 
 ## Baked ambient occlusion (`bake_vertex_occlusion`)
 
@@ -114,9 +117,9 @@ geometry it sent — through the index buffer, when the geometry has one.
 
 **Why the body and not the staging buffer.** It is an instance of the
 geometry-indexed rule in *Conventions to respect* above: staging is process-wide
-mutable state shared with the mesh passes still on it (organic cut, islands,
-slicing), so a bake that read it could compute occlusion for a different mesh than
-the one the values were attached to. Raw bytes rather than a JSON `Vec<f32>` because a print-sized soup
+mutable state shared with the mesh passes still on it (shrink-wrap, slicing), so a bake
+that read it could compute occlusion for a different mesh than the one the values were
+attached to. Raw bytes rather than a JSON `Vec<f32>` because a print-sized soup
 is millions of floats and the JS side already has a byte buffer.
 
 The command logs `soup corners -> welded vertices`; that ratio is this feature's
@@ -283,9 +286,10 @@ same meshes the app saves.
 
 The request is `refine_mesh_soup`: soup in the request body, a `DFMX` payload out
 (docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to split;
-otherwise one body, the refined mesh with its face normals, and the header's token
-naming it in the bake registry, so the AO asks for it by token instead of being
-sent the soup back. The command welds the mesh on the way in, which is what gives
+otherwise one body, the refined mesh with its face normals. When the request
+carries the caller's store client in `x-mesh-client-id` (it does when the AO will
+be baked), the refined mesh is also kept in the native mesh store and the payload
+names it, so the AO names it instead of being sent the soup back. The command welds the mesh on the way in, which is what gives
 the refinement shared edges to split. It is asked only below
 `DISPLAY_REFINE_MAX_TRIANGLES` (400k) and only when an edge is longer than the
 limit: the command costs the mesh in traffic, and a mesh with faces too long for
@@ -378,17 +382,17 @@ magnitude is off by two orders of magnitude at the ends of its range.
 
 A raw body is the soup — the mesh in the request, as above — and is what a geometry the
 loader never had sends: a plugin's geometry, a repaired one, a file out of a zip. A
-**JSON** body is `{ meshToken, expectedCorners, rays? }`: the token the loader put in the
-`DFMX` header for that model (or `refine_mesh_soup` put in a display mesh's), naming the
-mesh it kept in `mesh_repair`'s registry.
+**JSON** body is `{ meshId, expectedCorners, rays? }`: the native mesh store id the loader
+put in the `DFMX` payload for that model (or `refine_mesh_soup` put in a display mesh's),
+naming the `Indexed` entry it kept for this bake (`dev/native-mesh-store.md`).
 That path skips the upload (36 bytes a triangle, 430 MB across a scene) *and* the weld
-the native side would do, because the registered mesh is already welded and indexed; the
+the native side would do, because the kept mesh is already welded and indexed; the
 response is identical in shape (one `f32` per corner, in the mesh's triangle order, which
-is the caller's corner order). Both guards are the caller's protection: the token must
-still be registered, and its corner count must equal `expectedCorners` — otherwise the
-command refuses and the caller falls back to sending the soup. The registry holds the
-last eight meshes, and a mesh is registered by its load and taken by its bake moments
-later.
+is the caller's corner order). Both guards are the caller's protection: the id must still
+be in the store, and its corner count must equal `expectedCorners` — otherwise the command
+refuses and the caller falls back to sending the soup. The bake takes the entry either
+way. A loader keeps a mesh only when its caller will bake it, so the entry is taken
+moments after the load that kept it.
 
 ## Native mesh loading (`load_mesh_file`, `load_mesh_bytes`)
 
@@ -453,22 +457,15 @@ punch, and a model restored from a project.
 
 ## The Rust side of the seam
 
-Where the TS side is a set of wrappers, the native side keeps its cross-command
-state in process-wide `OnceLock` statics in `main.rs`:
+Where the TS side is a set of wrappers, the native side keeps little state across
+commands, and none of it is a single slot that two calls could share by accident:
 
-- `SLICER_POOL: OnceLock<ThreadPool>` — the Rayon pool jobs run on.
-- `CANCEL_FLAG: OnceLock<Arc<AtomicBool>>` — shared with the worker, checked in
-  hot loops; the cancel command just flips it.
-- `STAGED_MESH`, `STAGED_MESH_STATS`, `STAGED_MESH_FILE_PATH`,
-  `STAGED_MESH_FILE_APPENDER` — the staging protocol's buffer, counters,
-  scratch path and appender.
+- `SLICER_POOL: OnceLock<ThreadPool>` in `main.rs` — the Rayon pool jobs run on.
+- Meshes that operations read and produce live in the native mesh store
+  (`native-mesh-store.md`, ADR-0048), under ids the caller passes back.
+- Open output files live in the file writer (`file_writer.rs`), one handle per file.
 
-That the staging state is a **process-wide singleton, not per-call**, is the
-reason writers must be single-flight: two overlapping stage sequences share
-these statics. Meshes that operations read and produce are moving off it onto
-the native mesh store (`native-mesh-store.md`, ADR-0048), which holds any
-number of meshes under ids the caller passes back; the classify, analyze and
-repair commands already use it.
+Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
 
 **The runtime backend is a compile-time choice.** `src-tauri/Cargo.toml` builds
 Tauri with `default-features = false` and selects the backend by feature —

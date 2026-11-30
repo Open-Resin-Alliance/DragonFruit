@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import test from 'node:test';
 import * as THREE from 'three';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { msg } from '@lingui/core/macro';
-import { useMirrorManager } from '@/features/mirror/useMirrorManager';
+import { useMirrorManager, type MirrorSession } from '@/features/mirror/useMirrorManager';
 import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { serializeVoxlDocumentV2 } from '@/features/scene/voxl';
 import { useTransformManager } from '@/features/transform/useTransformManager';
@@ -115,10 +115,12 @@ const takePendingZContinue = () => {
 function Probe({ onRender }: { onRender: (mounted: Mounted) => void }) {
   const scene = useSceneCollectionManager();
   const transformMgr = useTransformManager({ geom: scene.geom, activeModel: scene.activeModel ?? null });
+  const mirrorSessionRef = useRef<MirrorSession | null>(null);
   const mirror = useMirrorManager({
     scene,
     transformMgr,
     mirrorToolActive: true,
+    mirrorSessionRef,
     suppressTransformPersistenceCycles: () => {},
     requestDestructiveTransformSupportDeletionWithContinuation: (_label, onContinue) => {
       if (zModalControl.defer) {

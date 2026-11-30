@@ -65,6 +65,13 @@ pub trait Importer {
     fn import(&mut self, input: &Path, output: &Path) -> Result<(), String>;
 }
 
+/// One tank's layer preview PNG returned by [`PluginCapabilities::preview_tanks`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewTank {
+    pub tank: u32,
+    pub png: Vec<u8>,
+}
+
 /// What a plugin can answer after the handshake. Capabilities are opt-in per
 /// method, so a plugin that only encodes does not have to know the network
 /// vocabulary, and vice versa.
@@ -95,6 +102,17 @@ pub trait PluginCapabilities {
     /// the default says so, and the host shows the preview it can get.
     fn preview(&self, _archive: &Path, _layer: u32) -> Result<Vec<u8>, String> {
         Err("this plugin does not provide layer previews".to_string())
+    }
+
+    /// Decodes one layer's per-tank preview PNGs from a multi-tank file.
+    /// Returning `Ok(None)` falls back to `preview` as Tank 1 (`tank: 0`);
+    /// returning `Ok(Some(vec![]))` represents an empty layer with no exposed pixels.
+    fn preview_tanks(
+        &self,
+        _archive: &Path,
+        _layer: u32,
+    ) -> Result<Option<Vec<PreviewTank>>, String> {
+        Ok(None)
     }
 }
 
@@ -134,21 +152,35 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
         Err(error) => return Err(io::Error::other(error.to_string())),
     };
     if hello.kind != FrameKind::Json {
-        return fail(&mut output, "malformed-handshake", "expected a JSON hello frame");
+        return fail(
+            &mut output,
+            "malformed-handshake",
+            "expected a JSON hello frame",
+        );
     }
 
     let message: HostMessage = match serde_json::from_slice(&hello.payload) {
         Ok(message) => message,
         Err(error) => {
-            return fail(&mut output, "malformed-handshake", &format!("hello is not a control message: {error}"));
+            return fail(
+                &mut output,
+                "malformed-handshake",
+                &format!("hello is not a control message: {error}"),
+            );
         }
     };
 
     let (proto, transport) = match message {
-        HostMessage::Hello { proto, transport, .. } => (proto, transport),
+        HostMessage::Hello {
+            proto, transport, ..
+        } => (proto, transport),
         HostMessage::Shutdown => return Ok(()),
         _ => {
-            return fail(&mut output, "unexpected-frame", "a request arrived before the handshake completed");
+            return fail(
+                &mut output,
+                "unexpected-frame",
+                "a request arrived before the handshake completed",
+            );
         }
     };
     if proto != PROTOCOL_VERSION {
@@ -176,20 +208,32 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
             Err(error) => return Err(io::Error::other(error.to_string())),
         };
         if frame.kind != FrameKind::Json {
-            return fail(&mut output, "unexpected-frame", "bulk frames are not part of the control protocol");
+            return fail(
+                &mut output,
+                "unexpected-frame",
+                "bulk frames are not part of the control protocol",
+            );
         }
 
         let message: HostMessage = match serde_json::from_slice(&frame.payload) {
             Ok(message) => message,
             Err(error) => {
-                return fail(&mut output, "malformed-message", &format!("not a control message: {error}"));
+                return fail(
+                    &mut output,
+                    "malformed-message",
+                    &format!("not a control message: {error}"),
+                );
             }
         };
 
         match message {
             HostMessage::Shutdown => return Ok(()),
             HostMessage::Hello { .. } => {
-                return fail(&mut output, "unexpected-frame", "the handshake was already answered");
+                return fail(
+                    &mut output,
+                    "unexpected-frame",
+                    "the handshake was already answered",
+                );
             }
             HostMessage::Network { id, request } => {
                 let (status, body) = capabilities.network(request);
@@ -203,13 +247,21 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                 job,
             } => {
                 if session.is_some() {
-                    return fail(&mut output, "encode-in-progress", "one encode session at a time");
+                    return fail(
+                        &mut output,
+                        "encode-in-progress",
+                        "one encode session at a time",
+                    );
                 }
                 let layout = if transport == Transport::Pipe {
                     None
                 } else {
                     let Some(ring_bytes) = ring.as_deref_mut() else {
-                        return fail(&mut output, "ring-required", "this host offered no ring for layer data");
+                        return fail(
+                            &mut output,
+                            "ring-required",
+                            "this host offered no ring for layer data",
+                        );
                     };
                     match read_layout(ring_bytes) {
                         Ok(layout) => Some(layout),
@@ -217,7 +269,11 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                     }
                 };
                 let Some(mut encoder) = capabilities.encoder() else {
-                    return fail(&mut output, "encoder-unsupported", "the plugin offers no encoder");
+                    return fail(
+                        &mut output,
+                        "encoder-unsupported",
+                        "the plugin offers no encoder",
+                    );
                 };
                 if let Err(message) = encoder.begin(EncodeStart {
                     format: &format,
@@ -252,12 +308,47 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                     Err(message) => return fail(&mut output, "preview-unsupported", &message),
                 }
             }
+            HostMessage::PreviewTanks { id, path, layer } => {
+                let archive = Path::new(&path);
+                let tanks = match capabilities.preview_tanks(archive, layer) {
+                    Ok(Some(tanks)) => tanks,
+                    Ok(None) => match capabilities.preview(archive, layer) {
+                        Ok(png) => vec![PreviewTank { tank: 0, png }],
+                        Err(message) => return fail(&mut output, "preview-unsupported", &message),
+                    },
+                    Err(message) => return fail(&mut output, "preview-unsupported", &message),
+                };
+                let entries = tanks
+                    .iter()
+                    .map(|item| crate::protocol::PreviewTankEntry {
+                        tank: item.tank,
+                        bytes: item.png.len() as u64,
+                    })
+                    .collect();
+                write_json(
+                    &mut output,
+                    &PluginMessage::PreviewTankPngs { id, tanks: entries },
+                )
+                .map_err(to_io)?;
+                for item in tanks {
+                    crate::frame::write_frame(&mut output, FrameKind::Bulk, &item.png)
+                        .map_err(to_io)?;
+                }
+            }
             HostMessage::EncodeEnd { id, output: target } => {
                 let Some(mut state) = session.take() else {
-                    return fail(&mut output, "unexpected-frame", "no encode session to finish");
+                    return fail(
+                        &mut output,
+                        "unexpected-frame",
+                        "no encode session to finish",
+                    );
                 };
                 if state.id != id {
-                    return fail(&mut output, "unexpected-frame", "end id does not match the session");
+                    return fail(
+                        &mut output,
+                        "unexpected-frame",
+                        "end id does not match the session",
+                    );
                 }
                 match state.encoder.finish(Path::new(&target)) {
                     Ok(bytes) => {
@@ -283,23 +374,43 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                 bytes,
             } => {
                 let Some(state) = session.as_mut() else {
-                    return fail(&mut output, "unexpected-frame", "a layer arrived with no encode session");
+                    return fail(
+                        &mut output,
+                        "unexpected-frame",
+                        "a layer arrived with no encode session",
+                    );
                 };
                 if state.id != id {
-                    return fail(&mut output, "unexpected-frame", "layer id does not match the session");
+                    return fail(
+                        &mut output,
+                        "unexpected-frame",
+                        "layer id does not match the session",
+                    );
                 }
 
                 if transport == Transport::Pipe {
                     // The bytes are the next frame, not a slot: the host writes the
                     // announcement and then one bulk frame with the layer payload.
                     let Some(bulk) = read_frame(&mut input).map_err(to_io)? else {
-                        return fail(&mut output, "layer-missing", "the layer announcement had no payload frame");
+                        return fail(
+                            &mut output,
+                            "layer-missing",
+                            "the layer announcement had no payload frame",
+                        );
                     };
                     if bulk.kind != FrameKind::Bulk {
-                        return fail(&mut output, "layer-malformed", "the layer payload must be a bulk frame");
+                        return fail(
+                            &mut output,
+                            "layer-malformed",
+                            "the layer payload must be a bulk frame",
+                        );
                     }
                     if bulk.payload.len() as u64 != bytes {
-                        return fail(&mut output, "layer-malformed", "the bulk frame does not match its announcement");
+                        return fail(
+                            &mut output,
+                            "layer-malformed",
+                            "the bulk frame does not match its announcement",
+                        );
                     }
                     if let Err(message) = state.encoder.layer(LayerRef {
                         index,
@@ -325,7 +436,11 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                 }
 
                 let Some(ring_bytes) = ring.as_deref_mut() else {
-                    return fail(&mut output, "ring-required", "this host offered no ring for layer data");
+                    return fail(
+                        &mut output,
+                        "ring-required",
+                        "this host offered no ring for layer data",
+                    );
                 };
 
                 {
@@ -333,12 +448,23 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                     let view = match slot_view(ring_bytes, layout, slot) {
                         Ok(Some(view)) => view,
                         Ok(None) => {
-                            return fail(&mut output, "slot-empty", "the published slot holds nothing");
+                            return fail(
+                                &mut output,
+                                "slot-empty",
+                                "the published slot holds nothing",
+                            );
                         }
                         Err(error) => return fail(&mut output, "ring-invalid", &error.to_string()),
                     };
-                    if view.layer_index != index || view.kind != kind || view.payload.len() as u64 != bytes {
-                        return fail(&mut output, "slot-mismatch", "the slot does not match its announcement");
+                    if view.layer_index != index
+                        || view.kind != kind
+                        || view.payload.len() as u64 != bytes
+                    {
+                        return fail(
+                            &mut output,
+                            "slot-mismatch",
+                            "the slot does not match its announcement",
+                        );
                     }
                     if let Err(message) = state.encoder.layer(LayerRef {
                         index: view.layer_index,
@@ -352,7 +478,11 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                     }
                 }
 
-                if let Err(error) = release_slot(ring_bytes, state.layout.as_ref().expect("ring layout"), slot) {
+                if let Err(error) = release_slot(
+                    ring_bytes,
+                    state.layout.as_ref().expect("ring layout"),
+                    slot,
+                ) {
                     return fail(&mut output, "ring-invalid", &error.to_string());
                 }
                 write_json(&mut output, &PluginMessage::SlotFree { slot }).map_err(to_io)?;
@@ -367,7 +497,6 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                     },
                 )
                 .map_err(to_io)?;
-
             }
             HostMessage::Import {
                 id,
@@ -375,20 +504,18 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
                 output: target,
             } => {
                 let Some(mut importer) = capabilities.importer() else {
-                    return fail(&mut output, "import-unsupported", "the plugin offers no importer");
+                    return fail(
+                        &mut output,
+                        "import-unsupported",
+                        "the plugin offers no importer",
+                    );
                 };
                 let input_path = PathBuf::from(&input);
                 let target_path = PathBuf::from(&target);
                 match importer.import(&input_path, &target_path) {
                     Ok(()) => {
-                        write_json(
-                            &mut output,
-                            &PluginMessage::ImportDone {
-                                id,
-                                path: target,
-                            },
-                        )
-                        .map_err(to_io)?;
+                        write_json(&mut output, &PluginMessage::ImportDone { id, path: target })
+                            .map_err(to_io)?;
                     }
                     Err(message) => return fail(&mut output, "import-failed", &message),
                 }
@@ -446,11 +573,17 @@ mod tests {
 
     impl PluginCapabilities for EchoNetwork {
         fn network(&self, request: serde_json::Value) -> (u16, serde_json::Value) {
-            let operation = request.get("operation").and_then(|value| value.as_str()).unwrap_or("");
+            let operation = request
+                .get("operation")
+                .and_then(|value| value.as_str())
+                .unwrap_or("");
             if operation == "printer/status" {
                 (200, serde_json::json!({ "state": "printing" }))
             } else {
-                (404, serde_json::json!({ "error": format!("unknown operation: {operation}") }))
+                (
+                    404,
+                    serde_json::json!({ "error": format!("unknown operation: {operation}") }),
+                )
             }
         }
     }
@@ -471,7 +604,11 @@ mod tests {
         }
         fn finish(&mut self, output: &Path) -> Result<u64, String> {
             self.last_output = Some(output.to_path_buf());
-            Ok(self.layers.iter().map(|(_, bytes)| bytes.len() as u64).sum())
+            Ok(self
+                .layers
+                .iter()
+                .map(|(_, bytes)| bytes.len() as u64)
+                .sum())
         }
     }
 
@@ -520,7 +657,11 @@ mod tests {
             Ok(())
         }
         fn layer(&mut self, layer: LayerRef<'_>) -> Result<(), String> {
-            self.0.layers.lock().expect("layers").push(layer.bytes.to_vec());
+            self.0
+                .layers
+                .lock()
+                .expect("layers")
+                .push(layer.bytes.to_vec());
             self.0.tanks.lock().expect("tanks").push(layer.tank);
             Ok(())
         }
@@ -528,7 +669,9 @@ mod tests {
             Ok(1)
         }
         fn cancel(&mut self) {
-            self.0.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            self.0
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -601,7 +744,10 @@ mod tests {
         )
         .expect("serve");
 
-        assert_eq!(seen.layers.lock().expect("layers").as_slice(), &[vec![1u8, 2, 3, 4]]);
+        assert_eq!(
+            seen.layers.lock().expect("layers").as_slice(),
+            &[vec![1u8, 2, 3, 4]]
+        );
         assert_eq!(
             seen.tanks.lock().expect("tanks").as_slice(),
             &[2],
@@ -610,7 +756,11 @@ mod tests {
         let messages = sent_messages(&output);
         assert!(messages.iter().any(|message| matches!(
             message,
-            PluginMessage::Progress { done: 1, total: 1, .. }
+            PluginMessage::Progress {
+                done: 1,
+                total: 1,
+                ..
+            }
         )));
         assert!(matches!(
             messages.last(),
@@ -646,10 +796,9 @@ mod tests {
 
         assert!(seen.cancelled.load(std::sync::atomic::Ordering::SeqCst));
         let messages = sent_messages(&output);
-        assert!(messages.iter().any(|message| matches!(
-            message,
-            PluginMessage::EncodeCancelled { id: 9 }
-        )));
+        assert!(messages
+            .iter()
+            .any(|message| matches!(message, PluginMessage::EncodeCancelled { id: 9 })));
     }
 
     #[test]
@@ -790,8 +939,18 @@ mod tests {
 
         for (index, payload) in layers.iter().enumerate() {
             let slot = index as u32;
-            publish_slot(&mut buffer.0, &LAYOUT, slot, SlotKind::Png, index as u32, 0, payload, 4096, 2560)
-                .expect("publish");
+            publish_slot(
+                &mut buffer.0,
+                &LAYOUT,
+                slot,
+                SlotKind::Png,
+                index as u32,
+                0,
+                payload,
+                4096,
+                2560,
+            )
+            .expect("publish");
             write_json(
                 &mut bytes,
                 &HostMessage::EncodeLayer {
@@ -858,5 +1017,141 @@ mod tests {
             crate::ring::slot_state(&buffer.0, &LAYOUT, 0).expect("state"),
             crate::ring::SlotState::Free
         );
+    }
+
+    struct MultiPreviewPlugin;
+
+    impl PluginCapabilities for MultiPreviewPlugin {
+        fn preview_tanks(
+            &self,
+            _archive: &Path,
+            layer: u32,
+        ) -> Result<Option<Vec<PreviewTank>>, String> {
+            if layer == 2 {
+                return Ok(Some(Vec::new()));
+            }
+            Ok(Some(vec![
+                PreviewTank {
+                    tank: 0,
+                    png: vec![0x89, b'P', b'N', b'G', layer as u8, 0],
+                },
+                PreviewTank {
+                    tank: 2,
+                    png: vec![0x89, b'P', b'N', b'G', layer as u8, 2],
+                },
+            ]))
+        }
+    }
+
+    struct SinglePreviewPlugin;
+
+    impl PluginCapabilities for SinglePreviewPlugin {
+        fn preview(&self, _archive: &Path, layer: u32) -> Result<Vec<u8>, String> {
+            Ok(vec![0x89, b'P', b'N', b'G', layer as u8])
+        }
+    }
+
+    #[test]
+    fn preview_tanks_streams_declared_tanks_empty_layers_and_single_fallback() {
+        let mut bytes = hello(2);
+        write_json(
+            &mut bytes,
+            &HostMessage::PreviewTanks {
+                id: 1,
+                path: "a.zip".to_string(),
+                layer: 5,
+            },
+        )
+        .expect("req1");
+        write_json(
+            &mut bytes,
+            &HostMessage::PreviewTanks {
+                id: 2,
+                path: "a.zip".to_string(),
+                layer: 2,
+            },
+        )
+        .expect("req2");
+        write_json(&mut bytes, &HostMessage::Shutdown).expect("shutdown");
+
+        let mut input = std::io::Cursor::new(bytes);
+        let mut output = Vec::new();
+        serve(
+            &mut input,
+            &mut output,
+            &TestPlugin,
+            &MultiPreviewPlugin,
+            None,
+        )
+        .expect("serve");
+
+        let mut cursor = std::io::Cursor::new(output);
+        let ready = read_frame(&mut cursor).unwrap().unwrap();
+        assert!(matches!(
+            serde_json::from_slice::<PluginMessage>(&ready.payload).unwrap(),
+            PluginMessage::Ready { .. }
+        ));
+
+        let hdr1 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(hdr1.kind, FrameKind::Json);
+        assert_eq!(
+            serde_json::from_slice::<PluginMessage>(&hdr1.payload).unwrap(),
+            PluginMessage::PreviewTankPngs {
+                id: 1,
+                tanks: vec![
+                    crate::protocol::PreviewTankEntry { tank: 0, bytes: 6 },
+                    crate::protocol::PreviewTankEntry { tank: 2, bytes: 6 },
+                ],
+            }
+        );
+        let b0 = read_frame(&mut cursor).unwrap().unwrap();
+        let b1 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(b0.kind, FrameKind::Bulk);
+        assert_eq!(b0.payload, vec![0x89, b'P', b'N', b'G', 5, 0]);
+        assert_eq!(b1.kind, FrameKind::Bulk);
+        assert_eq!(b1.payload, vec![0x89, b'P', b'N', b'G', 5, 2]);
+
+        let hdr2 = read_frame(&mut cursor).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PluginMessage>(&hdr2.payload).unwrap(),
+            PluginMessage::PreviewTankPngs {
+                id: 2,
+                tanks: Vec::new()
+            }
+        );
+        assert!(read_frame(&mut cursor).unwrap().is_none());
+
+        let mut fallback_in = hello(2);
+        write_json(
+            &mut fallback_in,
+            &HostMessage::PreviewTanks {
+                id: 3,
+                path: "b.apf".to_string(),
+                layer: 7,
+            },
+        )
+        .expect("req3");
+        write_json(&mut fallback_in, &HostMessage::Shutdown).expect("shutdown");
+        let mut fallback_out = Vec::new();
+        serve(
+            &mut std::io::Cursor::new(fallback_in),
+            &mut fallback_out,
+            &TestPlugin,
+            &SinglePreviewPlugin,
+            None,
+        )
+        .expect("serve fallback");
+        let mut fc = std::io::Cursor::new(fallback_out);
+        let _ready = read_frame(&mut fc).unwrap().unwrap();
+        let fhdr = read_frame(&mut fc).unwrap().unwrap();
+        assert_eq!(
+            serde_json::from_slice::<PluginMessage>(&fhdr.payload).unwrap(),
+            PluginMessage::PreviewTankPngs {
+                id: 3,
+                tanks: vec![crate::protocol::PreviewTankEntry { tank: 0, bytes: 5 }],
+            }
+        );
+        let fbulk = read_frame(&mut fc).unwrap().unwrap();
+        assert_eq!(fbulk.payload, vec![0x89, b'P', b'N', b'G', 7]);
     }
 }

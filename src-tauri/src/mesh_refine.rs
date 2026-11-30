@@ -11,8 +11,12 @@
 //!
 //! Out: a `DFMX` payload (`mesh_repair::encode_mesh_bodies`). No bodies when the mesh
 //! has nothing to split, so the caller draws its own mesh. Otherwise one body, the
-//! display mesh, with its face normals, and the header's token naming it in the bake
-//! registry so the AO is not sent the soup back.
+//! display mesh, with its face normals. When the request carries the caller's native
+//! mesh store client (`x-mesh-client-id`, sent when it will bake the AO), the display
+//! mesh is also kept for the bake and the payload names it, so the AO is not sent the
+//! soup back.
+
+use std::sync::Arc;
 
 use dragonfruit_mesh_core::mesh::IndexedMesh;
 use dragonfruit_mesh_repair::io::{refine_coarse_faces, DEFAULT_MERGE_EPSILON};
@@ -24,17 +28,27 @@ pub async fn refine_mesh_soup(request: Request<'_>) -> Result<Response, String> 
         InvokeBody::Raw(bytes) => bytes.clone(),
         InvokeBody::Json(_) => return Err("refine_mesh_soup expects a raw binary body".into()),
     };
+    let bake_client = request
+        .headers()
+        .get(crate::mesh_store_ipc::CLIENT_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|client| !client.is_empty())
+        .map(str::to_string);
 
-    tauri::async_runtime::spawn_blocking(move || refine_soup(&bytes).map(Response::new))
-        .await
-        .map_err(|e| format!("refine task panicked: {e}"))?
+    tauri::async_runtime::spawn_blocking(move || {
+        refine_soup(&bytes, bake_client.as_deref()).map(Response::new)
+    })
+    .await
+    .map_err(|e| format!("refine task panicked: {e}"))?
 }
 
-/// The command's work, apart from the IPC: a soup in, a `DFMX` payload out.
-fn refine_soup(bytes: &[u8]) -> Result<Vec<u8>, String> {
+/// The command's work, apart from the IPC: a soup in, a `DFMX` payload out, and the
+/// display mesh kept for `bake_client`'s AO bake when there is one.
+fn refine_soup(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, String> {
     let soup: &[f32] =
         bytemuck::try_cast_slice(bytes).map_err(|e| format!("positions cast: {e}"))?;
-    if soup.len() % 9 != 0 {
+    if !soup.len().is_multiple_of(9) {
         return Err(format!(
             "positions are not a multiple of 9 floats: {}",
             soup.len()
@@ -59,17 +73,24 @@ fn refine_soup(bytes: &[u8]) -> Result<Vec<u8>, String> {
         started.elapsed().as_millis(),
     );
 
-    let token = crate::mesh_repair::keep_for_bake(refined);
-    let kept = crate::mesh_repair::kept_for_bake(token)
-        .ok_or_else(|| "refine_mesh_soup: the display mesh was evicted at once".to_string())?;
-    crate::mesh_repair::encode_mesh_bodies(
-        std::slice::from_ref(&*kept),
+    let refined = Arc::new(refined);
+    let kept =
+        bake_client.map(|client| crate::ao_vertex::keep_mesh_for_bake(client, refined.clone()));
+    let encoded = crate::mesh_repair::encode_mesh_bodies(
+        std::slice::from_ref(&*refined),
         triangles as u32,
         false,
         None,
         None,
-        Some(token),
-    )
+        kept.as_deref(),
+    );
+    if encoded.is_err() {
+        // No payload names the kept mesh, so no bake will take it.
+        if let Some(id) = &kept {
+            crate::mesh_store::global().drop_ids(&[id]);
+        }
+    }
+    encoded
 }
 
 #[cfg(test)]
@@ -78,6 +99,14 @@ mod tests {
 
     fn header_u32(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    /// The kept mesh's id, which follows the body table.
+    fn kept_id(payload: &[u8]) -> String {
+        let bodies = header_u32(payload, 12) as usize;
+        let start = 32 + bodies * 8;
+        let len = header_u32(payload, 28) as usize;
+        String::from_utf8(payload[start..start + len].to_vec()).unwrap()
     }
 
     /// A flat unit square as a soup, split into `cells × cells` quads.
@@ -98,7 +127,7 @@ mod tests {
     #[test]
     fn a_fine_mesh_has_no_display_mesh() {
         // Edges of 1/60 against a diagonal of √2: well under the 2% the AO needs.
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(60))).unwrap();
+        let payload = refine_soup(bytemuck::cast_slice(&square_soup(60)), Some("c")).unwrap();
         assert_eq!(&payload[0..4], b"DFMX");
         assert_eq!(
             header_u32(&payload, 12),
@@ -110,7 +139,8 @@ mod tests {
 
     #[test]
     fn a_coarse_mesh_gets_a_finer_display_mesh_kept_for_the_bake() {
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(1))).unwrap();
+        let payload =
+            refine_soup(bytemuck::cast_slice(&square_soup(1)), Some("refine-test")).unwrap();
         assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
         let triangles = header_u32(&payload, 32) as usize;
         assert!(
@@ -118,9 +148,13 @@ mod tests {
             "the two-triangle panel is split, got {triangles}"
         );
 
-        let token = header_u32(&payload, 28);
-        assert_ne!(token, 0);
-        let kept = crate::mesh_repair::kept_for_bake(token).expect("the bake finds it");
+        let id = kept_id(&payload);
+        let store = crate::mesh_store::global();
+        assert_eq!(
+            store.owner_of(&id).unwrap(),
+            crate::mesh_store::Owner::Frontend("refine-test".into())
+        );
+        let kept = store.take_indexed(&id).expect("the bake finds it");
         assert_eq!(
             kept.triangles.len(),
             triangles,
@@ -129,9 +163,16 @@ mod tests {
     }
 
     #[test]
+    fn a_caller_that_will_not_bake_gets_the_display_mesh_and_nothing_is_kept() {
+        let payload = refine_soup(bytemuck::cast_slice(&square_soup(1)), None).unwrap();
+        assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
+        assert_eq!(header_u32(&payload, 28), 0, "nothing kept for the bake");
+    }
+
+    #[test]
     fn a_soup_that_is_not_whole_triangles_is_refused() {
         let soup = [0.0f32; 10];
-        assert!(refine_soup(bytemuck::cast_slice(&soup)).is_err());
-        assert!(refine_soup(&[]).is_err());
+        assert!(refine_soup(bytemuck::cast_slice(&soup), None).is_err());
+        assert!(refine_soup(&[], None).is_err());
     }
 }

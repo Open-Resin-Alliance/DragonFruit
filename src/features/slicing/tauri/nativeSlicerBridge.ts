@@ -1,5 +1,7 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { clampSliceJobNumber } from '../sliceJobLimits';
+import { beginNativeUpload, dropNativeMeshes } from '@/utils/nativeMeshStore';
+import { loadTauriCore as loadMeshStoreCore } from '@/utils/tauriMeshBridge';
 
 type TauriCoreModule = {
   invoke: <T>(cmd: string, args?: Record<string, unknown> | ArrayBuffer | Uint8Array, options?: { headers: HeadersInit }) => Promise<T>;
@@ -32,6 +34,7 @@ export type NativeSolidSliceJobEnvelope = {
   zBlurKernel?: 'box' | 'gaussian';
   zBlurSigma?: number;
   aaOnSupports: boolean;
+  aaPreserveMaterialBoundaries?: boolean;
   minimumAaAlphaPercent: number;
   mirrorX: boolean;
   mirrorY: boolean;
@@ -90,6 +93,7 @@ type NativeSolidSliceMetadataPayload = {
   z_blur_kernel: 'box' | 'gaussian';
   z_blur_sigma: number;
   aa_on_supports: boolean;
+  aa_preserve_material_boundaries?: boolean;
   minimum_aa_alpha_percent: number;
   mirror_x: boolean;
   mirror_y: boolean;
@@ -210,6 +214,7 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
       ? {
         tank_count: job.tankCount,
         triangle_tank_index: job.triangleTankIndex ? Array.from(job.triangleTankIndex) : [],
+        aa_preserve_material_boundaries: job.aaPreserveMaterialBoundaries ?? true,
       }
       : {}),
     container_compression_level: clampSliceJobNumber('containerCompressionLevel', job.containerCompressionLevel),
@@ -249,12 +254,29 @@ export async function getSlicerEngineVersion(): Promise<string | null> {
 
 export type SlicerProgressCallback = (done: number, total: number, phase: string) => void;
 
+/** How the slice took its mesh out of the native mesh store. */
+export type NativeSliceMeshInput = {
+  bytes: number;
+  /** Another holder still shared the bytes, so the slice had to copy them. */
+  takeCopied: boolean;
+  takeNs: number;
+};
+
 export type NativeSliceTempPathArtifact = {
   tempPath: string;
   byteLen: number;
   perf: NativeSlicerPerfMetrics | null;
   runtime: NativeSlicerRuntimeMetrics | null;
+  meshInput: NativeSliceMeshInput | null;
   bridge: NativeSlicerBridgeMetrics;
+};
+
+type NativeSliceTempPathResult = {
+  tempPath: string;
+  byteLen: number;
+  perf?: NativeSlicerPerfMetrics | null;
+  runtime?: NativeSlicerRuntimeMetrics | null;
+  meshInput?: NativeSliceMeshInput | null;
 };
 
 export type NativeOpenDialogCategory = 'mesh' | 'scene' | 'bundle';
@@ -306,7 +328,6 @@ export type NativeSlicerRuntimeMetrics = {
   daaPostBufferDepth?: number;
   buildProfile?: 'debug' | 'release' | string;
   artifactDir?: string;
-  meshStageDir?: string;
   metadataParseNs?: number;
   meshDecodeNs?: number;
   artifactMetadataNs?: number;
@@ -317,12 +338,13 @@ export type NativeSlicerRuntimeMetrics = {
  * Invoke the native slicer and keep the encoded artifact on disk,
  * returning temp file metadata instead of the full byte buffer.
  *
- * Uses a two-step binary staging protocol:
- *   1. Stage raw mesh bytes via efficient binary IPC (no JSON serialization)
- *   2. Send tiny metadata JSON to kick off slicing
+ * The mesh is already in the native mesh store under `meshId` (the orchestrator puts or
+ * uploads it); the slice takes that entry, so the id is spent once this is called. Only the
+ * job's metadata travels as JSON. An abort cancels this run alone, by its own token.
  */
 export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
   job: NativeSolidSliceJobEnvelope,
+  meshId: string,
   abortSignal?: AbortSignal,
   onProgress?: SlicerProgressCallback,
 ): Promise<NativeSliceTempPathArtifact> {
@@ -383,24 +405,20 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     }
 
     let settled = false;
+    const cancelToken = crypto.randomUUID();
     const invokeStart = performance.now();
-    const resultPromise = core.invoke<{
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }>('slice_solid_native_to_temp_path', { jobJson: metadataJson });
+    const resultPromise = core.invoke<NativeSliceTempPathResult>('slice_solid_native_to_temp_path', {
+      jobJson: metadataJson,
+      meshId,
+      cancelToken,
+    });
 
-    const buildResult = (result: {
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }): NativeSliceTempPathArtifact => ({
+    const buildResult = (result: NativeSliceTempPathResult): NativeSliceTempPathArtifact => ({
       tempPath: result.tempPath,
       byteLen: Number.isFinite(result.byteLen) ? result.byteLen : 0,
       perf: result.perf ?? null,
       runtime: result.runtime ?? null,
+      meshInput: result.meshInput ?? null,
       bridge: {
         payloadBuildMs,
         invokeRoundTripMs: performance.now() - invokeStart,
@@ -418,16 +436,11 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
       return buildResult(result);
     }
 
-    const result = await new Promise<{
-      tempPath: string;
-      byteLen: number;
-      perf?: NativeSlicerPerfMetrics | null;
-      runtime?: NativeSlicerRuntimeMetrics | null;
-    }>((resolve, reject) => {
+    const result = await new Promise<NativeSliceTempPathResult>((resolve, reject) => {
       const handleAbort = () => {
         if (settled) return;
         settled = true;
-        core.invoke('cancel_slicing').catch(() => {});
+        core.invoke('cancel_slicing', { cancelToken }).catch(() => {});
         reject(createAbortError());
       };
 
@@ -647,32 +660,18 @@ export async function writeBytesToNativePath(
 export type NativeWriteInvoke = TauriCoreModule['invoke'];
 
 /**
- * Writer single-flight (Ph0.1 sub-phase A, finding N2).
+ * Keeps scene-file writes in the order they were asked for.
  *
- * Rust keeps exactly ONE process-global chunk appender. Two chunk sequences to
- * different paths therefore evict each other and re-truncate on every
- * switch-back, destroying both files with no error. The live pairs are autosave,
- * explicit save, mesh staging for hollow/punch/repair/mirror, and native 3MF —
- * only slicing and printing were guarded (`page.tsx:811-813`).
+ * Each chunked write has a file handle of its own (`file_write_open`), so two writes to two
+ * files never touch each other and need no lock. Two atomic writes to the same scene file
+ * (autosave and Ctrl+S) still race to the rename: whichever commits last wins, and that
+ * could be the one that started first and holds the older scene. This promise chain makes
+ * them commit in call order. The webview runs one JS thread, so every scene write funnels
+ * through this module and a promise chain is a process-wide queue for them. A second writer
+ * waits rather than failing, so no caller needs to learn to retry.
  *
- * The lock is a module-level promise chain rather than a Rust-side mutex or a
- * per-path appender map because it is the least invasive mechanism that is
- * actually correct here: the webview runs one JS thread, so every caller of
- * every native write funnels through this one module and a promise chain *is* a
- * true process-wide mutex for them — with no change to
- * `append_mesh_stage_chunk`'s truncate-on-fresh-appender semantics, which mesh
- * staging, 3MF, and the atomic commit all depend on. A second writer defers
- * (queues) rather than failing, so no caller needs to learn to retry.
- *
- * It is a lock, not a fix for reentrancy: never call a queued function from
- * inside another queued function — compose at the `…Unlocked` layer instead
- * (see `writeFileAtomicWithInvoke`).
- *
- * The one native-write caller that does not funnel through here is
- * `sliceExportOrchestrator.handleMeshFileChunk`, which streams
- * `append_mesh_stage_chunk` directly from a geometry-collection callback. It is
- * covered instead by the Rust-side backstop in `stage_append_chunk`, which turns
- * an interleave into a loud error rather than two corrupt files.
+ * It is a queue, not a fix for reentrancy: never call a queued function from inside another
+ * queued function; compose at the `…Unlocked` layer instead.
  */
 let nativeWriteQueue: Promise<unknown> = Promise.resolve();
 
@@ -688,25 +687,35 @@ export function runExclusiveNativeWrite<T>(task: () => Promise<T>): Promise<T> {
 }
 
 /**
- * Percent-encodes a destination path for the `x-mesh-stage-path` IPC header.
- *
- * HTTP header values carry visible ASCII only. A path with an umlaut, accent or
- * CJK character (`C:\Users\…\Tatsächliche Dokumente\scene.voxl`) therefore made
- * `append_mesh_stage_chunk` reject its very first chunk — every save into such a
- * folder failed, and the fallback chain downgraded it to a browser download
- * instead of an error. Rust reverses this with `decode_stage_path_header`.
- *
- * Every sender of the header must use this: the Rust side always decodes, so an
- * unencoded path containing a literal `%` would be mangled.
+ * Opens `path` for a chunked write and returns a function that appends one chunk and one
+ * that closes the file. The path is a JSON argument, so a non-ASCII path (`Tatsächliche
+ * Dokumente`) arrives as it is; only the ASCII handle rides in the `x-file-write-handle`
+ * header of each chunk.
  */
-export function encodeStagePathHeader(path: string): string {
-  return encodeURIComponent(path);
+async function openNativeFile(invoke: NativeWriteInvoke, path: string) {
+  const handle = await invoke<string>('file_write_open', { path });
+  return {
+    append: (chunk: Uint8Array) => invoke<number>('file_write_append', chunk, {
+      headers: {
+        'Content-Type': 'application/octet-stream',
+        'x-file-write-handle': handle,
+      },
+    }),
+    // Always close, even after a failed chunk, so the OS handle is released at once
+    // (Explorer thumbnail reads, and the rename of an atomic write).
+    close: async () => {
+      try {
+        await invoke<number>('file_write_close', { handle });
+      } catch (error) {
+        console.warn('[nativeSlicerBridge] Failed closing a chunked write.', error);
+      }
+    },
+  };
 }
 
 /**
- * Chunked write with an explicit `invoke`, **without** taking the single-flight
- * lock. Internal composition seam — exported for the write-seam tests and for
- * `writeFileAtomicWithInvoke`, which holds the lock across its whole sequence.
+ * Chunked write with an explicit `invoke`. Internal composition seam, exported for the
+ * write-seam tests and for `writeFileAtomicUnlocked`.
  */
 export async function writeChunkedUnlocked(
   invoke: NativeWriteInvoke,
@@ -714,45 +723,26 @@ export async function writeChunkedUnlocked(
   bytes: Uint8Array,
   chunkSize = 4 * 1024 * 1024,
 ): Promise<void> {
+  const file = await openNativeFile(invoke, destinationPath);
   try {
     let offset = 0;
     while (offset < bytes.length) {
       const chunk = bytes.subarray(offset, Math.min(offset + chunkSize, bytes.length));
-      await invoke<number>('append_mesh_stage_chunk', chunk, {
-        headers: {
-          'Content-Type': 'application/octet-stream',
-          'x-mesh-stage-path': encodeStagePathHeader(destinationPath),
-          'x-mesh-stage-offset': String(offset),
-        },
-      });
+      await file.append(chunk);
       offset += chunk.length;
     }
   } finally {
-    // Always close the backend writer for this path so the destination file
-    // handle is released immediately (important for Explorer thumbnail reads).
-    try {
-      await invoke<number>('finish_mesh_stage_write', {
-        path: destinationPath,
-      });
-    } catch (error) {
-      console.warn('[nativeSlicerBridge] Failed finishing chunked write appender.', error);
-    }
+    await file.close();
   }
 }
 
 /**
- * Writes `bytes` to `destinationPath` using the raw-binary `append_mesh_stage_chunk` IPC command,
- * sending the data in chunks to avoid JSON-encoding the entire buffer over IPC.
- * Each call sequences through chunks of `chunkSize` bytes (default 4 MB).
- * The first chunk truncates/creates the file; subsequent chunks append to it.
+ * Writes `bytes` to `destinationPath` in chunks of `chunkSize` bytes (default 4 MB), so the
+ * buffer never goes through JSON. Opening the file truncates it.
  *
- * **Not crash-safe on its own** — the first chunk truncates the destination, so
- * an interrupted sequence leaves a truncated file with no fallback. Callers
- * writing a file the user would miss (scene files) must use
- * `writeFileAtomicToNativePath` instead. This raw form stays for staging files
- * and for formats written straight to a scratch destination.
- *
- * Serialized process-wide by `runExclusiveNativeWrite` — see its docs.
+ * **Not crash-safe on its own**: opening truncates the destination, so an interrupted write
+ * leaves a truncated file. Callers writing a file the user would miss (scene files) must use
+ * `writeFileAtomicToNativePath` instead. This raw form is for new-file exports.
  */
 export async function writeChunkedToNativePath(
   destinationPath: string,
@@ -764,14 +754,12 @@ export async function writeChunkedToNativePath(
     throw new Error('Chunked file writing is only available in DragonFruit Desktop (Tauri runtime).');
   }
 
-  return runExclusiveNativeWrite(() =>
-    writeChunkedUnlocked(core.invoke, destinationPath, bytes, chunkSize),
-  );
+  return writeChunkedUnlocked(core.invoke, destinationPath, bytes, chunkSize);
 }
 
 /**
- * Crash-safe write with an explicit `invoke`, **without** taking the
- * single-flight lock. Exported for the write-seam tests.
+ * Crash-safe write with an explicit `invoke`, **without** the scene-write queue. Exported
+ * for the write-seam tests.
  *
  * Write-to-temp → fsync → atomic rename. The destination is never opened for
  * write until the payload is complete on disk, so a crash, OOM-kill, or power
@@ -807,14 +795,12 @@ export async function writeFileAtomicUnlocked(
 }
 
 /**
- * Streaming counterpart of {@link writeFileAtomicUnlocked} (Ph0.1 sub-phase E),
- * **without** the single-flight lock. Exported for the write-seam tests.
+ * Streaming counterpart of {@link writeFileAtomicUnlocked} (Ph0.1 sub-phase E), **without**
+ * the scene-write queue. Exported for the write-seam tests.
  *
  * `produce` is handed an `emit` function and calls it as many times as it likes;
- * emissions are re-chunked at `chunkSize` and appended in order against a single
- * open appender, so the caller never has to materialise the whole payload. Only
- * the first IPC call carries offset 0, which is what tells Rust to open fresh —
- * every later emission appends.
+ * emissions are re-chunked at `chunkSize` and appended in order to one open file,
+ * so the caller never has to materialise the whole payload.
  *
  * The atomic contract is unchanged: temp → fsync → rename, destination untouched
  * until the payload is complete.
@@ -831,30 +817,20 @@ export async function writeFileAtomicStreamedUnlocked(
 
   let written = 0;
   try {
+    const file = await openNativeFile(invoke, tempPath);
     try {
       await produce(async (bytes: Uint8Array) => {
         let local = 0;
         while (local < bytes.length) {
           const chunk = bytes.subarray(local, Math.min(local + chunkSize, bytes.length));
-          await invoke<number>('append_mesh_stage_chunk', chunk, {
-            headers: {
-              'Content-Type': 'application/octet-stream',
-              'x-mesh-stage-path': encodeStagePathHeader(tempPath),
-              'x-mesh-stage-offset': String(written),
-            },
-          });
+          await file.append(chunk);
           local += chunk.length;
           written += chunk.length;
         }
       });
     } finally {
-      // Always close the backend writer for this path, exactly as the buffered
-      // form does — the handle must be released before the commit renames it.
-      try {
-        await invoke<number>('finish_mesh_stage_write', { path: tempPath });
-      } catch (error) {
-        console.warn('[nativeSlicerBridge] Failed finishing streamed write appender.', error);
-      }
+      // The handle must be released before the commit renames the file.
+      await file.close();
     }
   } catch (error) {
     try {
@@ -916,43 +892,46 @@ export async function writeFileAtomicToNativePath(
   );
 }
 
-/**
- * Asks the Rust backend to allocate a unique temporary staging file path.
- * The returned path lives in the system temp directory.
- */
-export async function allocateMeshStagePath(): Promise<string> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('allocateMeshStagePath is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-  return core.invoke<string>('allocate_mesh_stage_path');
-}
+/** Chunk size for uploading an export's soup to the native mesh store. */
+const EXPORT_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
 
 /**
- * Exports staged raw geometry to a properly formatted mesh file (STL / 3MF).
+ * Writes a triangle soup (9 × f32 LE per triangle: v0xyz, v1xyz, v2xyz) to a mesh file
+ * (STL / 3MF) at `destPath`.
  *
- * The staging file must contain raw triangle vertex data: 9 × f32 (LE) per
- * triangle (v0xyz, v1xyz, v2xyz), written via `writeChunkedToNativePath`.
- *
- * For 3MF, Rust uses the `zip` crate with DEFLATE compression — XML text
- * compresses ~10–20× so the output is compact (often smaller than STL).
+ * The soup goes into the native mesh store as an upload, which costs the store's budget
+ * nothing, and `export_mesh_file` takes it from there. For 3MF, Rust uses the `zip` crate
+ * with DEFLATE compression: XML text compresses ~10–20×, so the output is compact (often
+ * smaller than STL).
  *
  * @returns The destination path on success.
  */
-export async function exportMeshFile(
-  stagingPath: string,
+export async function exportSoupToMeshFile(
+  soup: Uint8Array,
   destPath: string,
   format: 'stl' | '3mf',
 ): Promise<string> {
-  const core = await loadTauriCore();
+  const core = await loadMeshStoreCore();
   if (!core) {
-    throw new Error('exportMeshFile is only available in DragonFruit Desktop (Tauri runtime).');
+    throw new Error('exportSoupToMeshFile is only available in DragonFruit Desktop (Tauri runtime).');
   }
-  return core.invoke<string>('export_mesh_file', {
-    stagingPath,
-    destPath,
-    format,
-  });
+  const upload = await beginNativeUpload(core, soup.byteLength);
+  try {
+    for (let offset = 0; offset < soup.byteLength; offset += EXPORT_UPLOAD_CHUNK_BYTES) {
+      await upload.append(soup.subarray(offset, Math.min(offset + EXPORT_UPLOAD_CHUNK_BYTES, soup.byteLength)));
+    }
+    await upload.finish();
+    return await core.invoke<string>('export_mesh_file', {
+      meshId: upload.meshId,
+      destPath,
+      format,
+    });
+  } finally {
+    // The export takes the entry; this only lets go of one left by a failure before it.
+    await dropNativeMeshes(core, [upload.meshId]).catch((error: unknown) => {
+      console.warn('[nativeSlicerBridge] Failed dropping an export upload.', error);
+    });
+  }
 }
 
 export async function readPrintArtifactBytesFromPath(sourcePath: string): Promise<Uint8Array> {
@@ -1025,6 +1004,50 @@ export async function readPrintLayerPreviewPngsFromPath(
   }
 
   return layers;
+}
+
+export interface TankLayerPreviewPng {
+  tankIndex: number;
+  pngBytes: Uint8Array;
+}
+
+/** Unpacks `[u32 LE tankIndex][u32 LE byteLength][pngBytes...]` pairs from `read_print_layer_tank_pngs`. */
+export function unpackTankLayerPreviewPngs(packed: Uint8Array): TankLayerPreviewPng[] {
+  const tanks: TankLayerPreviewPng[] = [];
+  const view = new DataView(packed.buffer, packed.byteOffset, packed.byteLength);
+  let offset = 0;
+  while (offset + 8 <= packed.byteLength) {
+    const tankIndex = view.getUint32(offset, true);
+    const length = view.getUint32(offset + 4, true);
+    offset += 8;
+    if (offset + length > packed.byteLength) break;
+    tanks.push({
+      tankIndex,
+      pngBytes: packed.slice(offset, offset + length),
+    });
+    offset += length;
+  }
+  return tanks;
+}
+
+export async function readPrintLayerTankPreviewPngsFromPath(
+  sourcePath: string,
+  layerNumber: number,
+  formatHint: string,
+): Promise<TankLayerPreviewPng[]> {
+  const core = await loadTauriCore();
+  if (!core) {
+    throw new Error('Native slicer is only available in DragonFruit Desktop (Tauri runtime).');
+  }
+
+  const safeLayerNumber = Math.max(1, Math.floor(layerNumber));
+  const packed = new Uint8Array(await core.invoke<ArrayBuffer>('read_print_layer_tank_pngs', {
+    sourcePath,
+    layerNumber: safeLayerNumber,
+    formatHint,
+  }));
+
+  return unpackTankLayerPreviewPngs(packed);
 }
 
 /**
