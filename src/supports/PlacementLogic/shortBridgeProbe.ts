@@ -1,8 +1,20 @@
 import * as THREE from 'three';
-import { getOrCreateSDFCache } from './Pathfinding/SDFCachePool';
+import { getOrCreateSDFCache, hasWarmSDFCache } from './Pathfinding/SDFCachePool';
 import type { SDFCache } from './Pathfinding/SDFCache';
 import { checkShortBridgeCollision } from './CollisionUtils';
+import { modelGeometryOf } from '../autoSupport/meshStore';
 import type { Vec3 } from '../types';
+
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
+interface ParityMeshBvh {
+    raycastFirst?: (
+        ray: THREE.Ray,
+        materialOrSide?: THREE.Side | THREE.Material | THREE.Material[],
+        near?: number,
+        far?: number,
+    ) => THREE.Intersection | null;
+}
 
 export interface ProbeAngledShortBridgeOptions {
     mesh: THREE.Mesh;
@@ -14,6 +26,8 @@ export interface ProbeAngledShortBridgeOptions {
     minDropZMm?: number;
     maxCantDeg?: number;
     requireInteriorBacking?: boolean;
+    /** When false, cold meshes verify bPos interior backing via read-only BVH ray parity without allocating SDFCache. */
+    allowColdSdf?: boolean;
     offsetsMm?: readonly number[];
     radiiMm?: readonly number[];
     anglesDeg?: readonly number[];
@@ -40,12 +54,61 @@ const AZIMUTH_SIN = Array.from({ length: AZIMUTHS }, (_, i) => Math.sin((i * Mat
 const FLOOR_PREFERENCE_NZ = 0.35;
 
 const DOUBLE_SIDED_PROBE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
-const _raycaster = new THREE.Raycaster();
+const _raycaster: BvhRaycaster = new THREE.Raycaster();
+_raycaster.firstHitOnly = true;
 const _origin = new THREE.Vector3();
 const _rayDir = new THREE.Vector3();
 const _aNorm = new THREE.Vector3();
 const _bNorm = new THREE.Vector3();
 const _normalMatrix = new THREE.Matrix3();
+const _parityInvMat = new THREE.Matrix4();
+const _parityWorldPt = new THREE.Vector3();
+const _parityWorldEnd = new THREE.Vector3();
+const _parityLocalEnd = new THREE.Vector3();
+const _parityRay = new THREE.Ray();
+
+function countAxisParityHits(bvh: NonNullable<ParityMeshBvh['raycastFirst']>, ppx: number, ppy: number, ppz: number, dz: number): number {
+    _parityWorldPt.set(ppx, ppy, ppz);
+    _parityRay.origin.copy(_parityWorldPt).applyMatrix4(_parityInvMat);
+    _parityWorldEnd.set(ppx, ppy, ppz + dz);
+    _parityLocalEnd.copy(_parityWorldEnd).applyMatrix4(_parityInvMat);
+    _parityRay.direction.subVectors(_parityLocalEnd, _parityRay.origin);
+    const len = _parityRay.direction.length();
+    if (!(len > 1e-12)) return 0;
+    _parityRay.direction.multiplyScalar(1 / len);
+
+    let hits = 0;
+    let curNear = 0;
+    for (let iter = 0; iter < 16; iter++) {
+        const hit = bvh(_parityRay, THREE.DoubleSide, curNear, Infinity);
+        if (!hit) break;
+        hits += 1;
+        curNear = hit.distance + Math.max(1e-5, hit.distance * 1e-4 + 1e-5);
+    }
+    return hits;
+}
+
+/**
+ * Read-only BVH odd-even ray-parity interior solid test along `+Z` and `-Z`
+ * (`0` `SDFCache` allocations). Both rays must cross an odd number of faces so
+ * single-sided open triangles/shells are rejected alongside open air.
+ */
+export function isPointSolidViaBvhRayParity(mesh: THREE.Mesh, pt: Vec3): boolean {
+    const geom = modelGeometryOf(mesh) as THREE.BufferGeometry & { boundsTree?: ParityMeshBvh };
+    const bvh = geom?.boundsTree;
+    if (!bvh || typeof bvh.raycastFirst !== 'function') return false;
+    const det = mesh.matrixWorld.determinant();
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return false;
+
+    _parityInvMat.copy(mesh.matrixWorld).invert();
+    const ppx = pt.x + 1.13e-5;
+    const ppy = pt.y + 2.47e-5;
+    const raycast = bvh.raycastFirst.bind(bvh);
+    const plusHits = countAxisParityHits(raycast, ppx, ppy, pt.z, 1);
+    if ((plusHits & 1) !== 1) return false;
+    const minusHits = countAxisParityHits(raycast, ppx, ppy, pt.z, -1);
+    return (minusHits & 1) === 1;
+}
 
 interface ScoredLanding {
     tier: 0 | 1;
@@ -84,6 +147,7 @@ export function probeAngledShortBridge(
         minDropZMm = 0.50,
         maxCantDeg = 45,
         requireInteriorBacking = true,
+        allowColdSdf = true,
         offsetsMm = DEFAULT_OFFSETS_MM,
         radiiMm = DEFAULT_RADII_MM,
         anglesDeg = DEFAULT_ANGLES_DEG,
@@ -105,7 +169,7 @@ export function probeAngledShortBridge(
     const aUnit: Vec3 = { x: _aNorm.x, y: _aNorm.y, z: _aNorm.z };
 
     const sdf = requireInteriorBacking
-        ? (options.sdf ?? getOrCreateSDFCache(mesh))
+        ? (options.sdf ?? (hasWarmSDFCache(mesh) || allowColdSdf ? getOrCreateSDFCache(mesh) : null))
         : null;
     if (sdf) sdf.refreshMatrix();
 
@@ -143,6 +207,10 @@ export function probeAngledShortBridge(
         if (_bNorm.z < minFloorNormalZ) return;
 
         const bNormal: Vec3 = { x: _bNorm.x, y: _bNorm.y, z: _bNorm.z };
+        const tier: 0 | 1 = bNormal.z >= FLOOR_PREFERENCE_NZ ? 0 : 1;
+        const candidate: ScoredLanding = { tier, spanMm, cantDeg, bPos, bNormal };
+        if (!isBetterLanding(candidate, best)) return;
+
         if (sdf) {
             const insideD = sdf.exactSignedDistanceAt(
                 bPos.x - 0.25 * bNormal.x,
@@ -150,6 +218,13 @@ export function probeAngledShortBridge(
                 bPos.z - 0.25 * bNormal.z,
             );
             if (!(insideD < 0)) return;
+        } else if (requireInteriorBacking) {
+            const solid = isPointSolidViaBvhRayParity(mesh, {
+                x: bPos.x - 0.12 * bNormal.x,
+                y: bPos.y - 0.12 * bNormal.y,
+                z: bPos.z - 0.12 * bNormal.z,
+            });
+            if (!solid) return;
         }
 
         const aStandOff: Vec3 = {
@@ -171,11 +246,7 @@ export function probeAngledShortBridge(
 
         if (isBridgeClear && !isBridgeClear(aPos, bPos, bNormal)) return;
 
-        const tier: 0 | 1 = bNormal.z >= FLOOR_PREFERENCE_NZ ? 0 : 1;
-        const candidate: ScoredLanding = { tier, spanMm, cantDeg, bPos, bNormal };
-        if (isBetterLanding(candidate, best)) {
-            best = candidate;
-        }
+        best = candidate;
     };
 
     const allAngles = [...anglesDeg, ...extraAnglesDeg];

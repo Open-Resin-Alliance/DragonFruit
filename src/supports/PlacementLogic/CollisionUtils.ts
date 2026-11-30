@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { Vec3 } from '../types';
 import { bezierToLineSegments } from '../Curves/BezierUtils';
 
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
 const DOUBLE_SIDED_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+const _defaultRaycaster: BvhRaycaster = new THREE.Raycaster();
+_defaultRaycaster.firstHitOnly = true;
 
 const WHISKER_DIAGONAL = 0.7071067811865476;
 const WHISKER_OFFSETS: ReadonlyArray<{ u: number; v: number }> = [
@@ -41,7 +45,7 @@ export function checkShaftCollision(
     end: Vec3,
     radius: number,
     mesh: THREE.Mesh,
-    raycaster: THREE.Raycaster = new THREE.Raycaster()
+    raycaster: BvhRaycaster = _defaultRaycaster
 ): CollisionResult {
     const startVec = new THREE.Vector3(start.x, start.y, start.z);
     const direction = new THREE.Vector3(end.x - start.x, end.y - start.y, end.z - start.z);
@@ -178,7 +182,7 @@ export function checkBezierCollision(
     p3: Vec3,
     radius: number,
     mesh: THREE.Mesh,
-    raycaster: THREE.Raycaster = new THREE.Raycaster(),
+    raycaster: BvhRaycaster = _defaultRaycaster,
     resolution: number = 8
 ): CollisionResult {
     // Convert to line segments

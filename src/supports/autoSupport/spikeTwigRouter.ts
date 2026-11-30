@@ -95,7 +95,7 @@ export function measureLocalFreeWidthBoundsMm(
     };
 }
 
-interface HorizontalCrossSection {
+export interface HorizontalCrossSection {
     minSpanMm: number;
     maxSpanMm: number;
     minHalfReachMm: number;
@@ -108,7 +108,7 @@ interface HorizontalCrossSection {
  * along the XY plane at height `z` (`reachMm = 1.8` default). Detects rounded lobes,
  * wide medallions, and shallow overhangs whose area flares before merging into greater model bulk.
  */
-function measureHorizontalCrossSectionAtZ(
+export function measureHorizontalCrossSectionAtZ(
     sdf: SDFCache,
     x: number,
     y: number,

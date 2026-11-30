@@ -106,6 +106,49 @@ export function maxStableAngleForSpanDeg(
 }
 
 /**
+ * True when an auto-placed routed trunk contains an angled diagonal leg that
+ * exceeds the cantilever stability envelope (`MAX_ROUTED_TRUNK_DIAGONAL_SPAN_MM`
+ * or `maxStableAngleForSpanDeg`). Vertical risers (`lateral <= 0.5 mm`) are always
+ * stable and skipped.
+ */
+export function trunkHasUnstableDiagonal(
+    trunk: { segments: Array<{ diameter?: number; bottomJoint?: { pos: Vec3 } | null; topJoint?: { pos: Vec3 } | null }>; contactCone?: { pos: Vec3 } },
+    root: { transform: { pos: Vec3 }; diskHeight?: number; coneHeight?: number } | undefined,
+    baseMaxAngleDeg: number,
+): boolean {
+    let prevPos: Vec3 | undefined = root
+        ? {
+            x: root.transform.pos.x,
+            y: root.transform.pos.y,
+            z: root.transform.pos.z + (root.diskHeight ?? 0) + (root.coneHeight ?? 0),
+        }
+        : undefined;
+
+    for (const seg of trunk.segments ?? []) {
+        const start = seg.bottomJoint?.pos ?? prevPos;
+        const end = seg.topJoint?.pos ?? trunk.contactCone?.pos;
+        if (start && end) {
+            const lateral = Math.hypot(end.x - start.x, end.y - start.y);
+            if (lateral > 0.5) {
+                const vertical = Math.abs(end.z - start.z);
+                const span = Math.hypot(lateral, vertical);
+                const segDia = seg.diameter ?? 1.0;
+                const maxSpan = Math.min(MAX_ROUTED_TRUNK_DIAGONAL_SPAN_MM, maxEulerBucklingSpanMm(segDia));
+                const angleDeg = vertical > 1e-4 ? (Math.atan2(lateral, vertical) * 180) / Math.PI : 90;
+                if (
+                    span > maxSpan
+                    || angleDeg > maxStableAngleForSpanDeg(span, baseMaxAngleDeg, segDia * 1.19) + 0.5
+                ) {
+                    return true;
+                }
+            }
+            prevPos = end;
+        }
+    }
+    return false;
+}
+
+/**
  * Minimum vertical rise (mm) for an angled segment of horizontal run `lateralMm`
  * to satisfy both Euler-Bernoulli deflection (`maxStableAngleForSpanDeg`) and
  * `maxSpanMm` (Euler buckling). Returns `null` when `lateralMm` cannot satisfy
