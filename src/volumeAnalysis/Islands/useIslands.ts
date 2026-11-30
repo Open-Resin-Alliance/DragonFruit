@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { remapOverhangTriangleIds } from './remapOverhangTriangles';
-import { withNativeSoup } from '@/utils/nativeMeshStore';
+import { dropNativeMeshes, putNativeSoup } from '@/utils/nativeMeshStore';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { detectVoxelIslands, type VoxelDetectParams } from './detect';
 import { contactEndpointsFor, SUPPORT_TYPES } from '@/supports/supportTypeRegistry';
@@ -822,7 +822,17 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             const matrix = local.matrix;
             const center = local.center;
             const stageStart = performance.now();
-            const combined = await withNativeSoup(tauri, positions, (meshId) => invoke<CombinedNativeScanResult>('scan_islands_staged', {
+            const meshId = await putNativeSoup(tauri, positions);
+            mark('stage', stageStart);
+            // A superseded scan never reaches the command; the store entry would
+            // otherwise sit there until its budget reclaims it.
+            if (scanEpochRef.current !== epoch) {
+              await dropNativeMeshes(tauri, [meshId]).catch(() => undefined);
+              return;
+            }
+
+            const scanStart = performance.now();
+            const combined = await invoke<CombinedNativeScanResult>('scan_islands_staged', {
               meshId,
               layerHeightMm,
               pxMm,
@@ -834,8 +844,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               hasRaft,
               matrix,
               center,
-            }));
-            mark('stage', stageStart);
+            });
+            mark('scan', scanStart);
             if (scanEpochRef.current !== epoch) return;
 
             perf.path = 'native';
@@ -933,15 +943,18 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           try {
             const tauri = await loadTauriCore();
             if (!tauri) throw new Error('the Tauri runtime is not available');
-            const positions = world.positions;
-            if (scanEpochRef.current !== epoch) return;
-            const scan = await withNativeSoup(tauri, positions, (meshId) => tauri.invoke<OverhangScan>('scan_overhangs_staged', {
+            const meshId = await putNativeSoup(tauri, world.positions);
+            if (scanEpochRef.current !== epoch) {
+              await dropNativeMeshes(tauri, [meshId]).catch(() => undefined);
+              return;
+            }
+            const scan = await tauri.invoke<OverhangScan>('scan_overhangs_staged', {
               meshId,
               selfSupportAngleDeg: overhangSelfSupportAngleDeg,
               pxMm: OVERHANG_FOOTPRINT_PX_MM,
               label: sourcePath ?? null,
               hasRaft,
-            }));
+            });
             if (scanEpochRef.current !== epoch) return;
             topple = scanNeedsCoverage(scan.stability);
             drag = scan.stability?.dragMomentMm3 ?? 0;

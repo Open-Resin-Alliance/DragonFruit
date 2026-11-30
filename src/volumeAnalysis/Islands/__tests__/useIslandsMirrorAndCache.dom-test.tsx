@@ -111,11 +111,13 @@ function installTauriMock(options?: {
       commands.push(cmd);
       if (cmd === 'plugin:event|listen') return nextCallbackId;
       if (cmd === 'plugin:event|unlisten') return null;
-      if (cmd === 'stage_mesh_binary_set') {
+      if (cmd === 'mesh_store_open_client') return 0;
+      if (cmd === 'mesh_store_drop') return 0;
+      if (cmd === 'mesh_store_put') {
         const bytes = args as Uint8Array;
         const copy = bytes.slice();
         stagedPositions.push(new Float32Array(copy.buffer, copy.byteOffset, copy.byteLength / 4));
-        return null;
+        return `mesh-${stagedPositions.length}`;
       }
       if (cmd === 'scan_overhangs_staged') {
         if (options?.onScanOverhangsStaged) {
@@ -200,7 +202,7 @@ function soupBounds(positions: Float32Array): { min: [number, number, number]; m
   return { min: [minX, minY, minZ], max: [maxX, maxY, maxZ] };
 }
 
-test('MIR-01 & MIR-01b: sourcePath + geom stages pre-TRS local soup + matrix/center and invokes scan_islands_staged', async () => {
+test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/center and invokes scan_islands_staged', async () => {
   const tauri = installTauriMock();
   const geom = createOutwardTetrahedronGeometry();
   let latest: UseIslandsReturn | null = null;
@@ -268,7 +270,7 @@ test('MIR-01 & MIR-01b: sourcePath + geom stages pre-TRS local soup + matrix/cen
   }
 });
 
-test('MIR-01b fallback: when scan_islands_staged rejects, re-stages world winding-flipped soup before scan_overhangs_staged', async () => {
+test('MIR-01b fallback: when scan_islands_staged rejects, stores the world winding-flipped soup before scan_overhangs_staged', async () => {
   const origWorker = (globalThis as { Worker?: unknown }).Worker;
   const OrigURL = globalThis.URL;
   class InlineScanlineWorker {
@@ -327,14 +329,14 @@ test('MIR-01b fallback: when scan_islands_staged rejects, re-stages world windin
     });
     await settle(40);
 
-    const firstStageIdx = tauri.commands.indexOf('stage_mesh_binary_set');
+    const firstStageIdx = tauri.commands.indexOf('mesh_store_put');
     const scanIslandsIdx = tauri.commands.indexOf('scan_islands_staged');
-    const secondStageIdx = tauri.commands.indexOf('stage_mesh_binary_set', firstStageIdx + 1);
+    const secondStageIdx = tauri.commands.indexOf('mesh_store_put', firstStageIdx + 1);
     const scanOverhangsIdx = tauri.commands.indexOf('scan_overhangs_staged');
 
     assert.ok(firstStageIdx >= 0 && scanIslandsIdx > firstStageIdx);
-    assert.ok(secondStageIdx > scanIslandsIdx, 'must re-stage soup after scan_islands_staged rejects');
-    assert.ok(scanOverhangsIdx > secondStageIdx, 'must re-stage world soup BEFORE scan_overhangs_staged');
+    assert.ok(secondStageIdx > scanIslandsIdx, 'must store the world soup after scan_islands_staged rejects');
+    assert.ok(scanOverhangsIdx > secondStageIdx, 'must store the world soup BEFORE scan_overhangs_staged');
     assert.equal(tauri.stagedPositions.length, 2);
 
     // First stage: local pre-TRS soup [0..4]^3; second stage: centered/scaled/flipped world soup [-2..2]^3
@@ -777,7 +779,7 @@ test('hasTauriRuntime treats window.__TAURI_INTERNALS__ = undefined as non-Tauri
   }
 });
 
-test('fallback stage_mesh_binary_set aborts before scan_overhangs_staged when superseded and filter prefers peakAreaMm2', async () => {
+test('fallback soup store aborts before scan_overhangs_staged when superseded and filter prefers peakAreaMm2', async () => {
   let stageCall = 0;
   let resolveFallbackStage!: () => void;
   let overhangCalls = 0;
@@ -790,14 +792,16 @@ test('fallback stage_mesh_binary_set aborts before scan_overhangs_staged when su
     invoke: async (cmd: string) => {
       if (cmd === 'plugin:event|listen') return nextCallbackId;
       if (cmd === 'plugin:event|unlisten') return null;
-      if (cmd === 'stage_mesh_binary_set') {
+      if (cmd === 'mesh_store_open_client') return 0;
+      if (cmd === 'mesh_store_drop') return 0;
+      if (cmd === 'mesh_store_put') {
         stageCall += 1;
         if (stageCall === 2) {
-          return new Promise<null>((resolve) => {
-            resolveFallbackStage = () => resolve(null);
+          return new Promise<string>((resolve) => {
+            resolveFallbackStage = () => resolve(`mesh-${stageCall}`);
           });
         }
-        return null;
+        return `mesh-${stageCall}`;
       }
       if (cmd === 'scan_overhangs_staged') {
         overhangCalls += 1;
@@ -869,7 +873,7 @@ test('fallback stage_mesh_binary_set aborts before scan_overhangs_staged when su
       firstScan = latest!.onRunScan();
     });
     await settle(25);
-    assert.equal(stageCall, 2, 'first scan suspended inside fallback stage_mesh_binary_set');
+    assert.equal(stageCall, 2, 'first scan suspended inside the fallback soup store');
 
     await act(async () => {
       await latest!.onRunScan();
