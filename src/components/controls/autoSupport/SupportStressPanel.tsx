@@ -2,7 +2,7 @@
 
 import React from 'react';
 import * as THREE from 'three';
-import { msg } from '@lingui/core/macro';
+import { msg, plural } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import {
   Activity,
@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { MessageDescriptor } from '@lingui/core';
 import { Button, Card, CardHeader, IconButton } from '@/components/atoms';
+import { computeAutoSupportIslandSummary } from '@/components/controls/AutoSupportPanel';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
@@ -74,6 +75,19 @@ interface SupportAnalysisUiState {
   done: number;
   total: number;
   error: string | null;
+}
+
+/**
+ * The island breakdown under the count: "65 voxel · 5 minima". Module level
+ * because the message interpolates — React Compiler renames locals inside
+ * components before the Lingui macro derives the id.
+ */
+function islandBreakdownLabel(
+  voxel: number,
+  minima: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(msg`(${voxel} voxel · ${minima} minima)`);
 }
 
 const ANALYSIS_STEPS: ReadonlyArray<{ phase: string; label: MessageDescriptor }> = [
@@ -192,6 +206,14 @@ function formatStatusTitle(_: Translate, level: SupportStressStatusLevel): strin
   }
 }
 
+/** "70 islands have no supports." Module level: the message interpolates. */
+function formatUnsupportedIslandsSubtitle(
+  count: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(msg`${plural(count, { one: '# island has no supports.', other: '# islands have no supports.' })}`);
+}
+
 function formatPrimaryIssueSubtitle(
   _: Translate,
   fmt: LocaleFmt,
@@ -199,6 +221,7 @@ function formatPrimaryIssueSubtitle(
   printability?: PrintabilityReport,
   topple?: ToppleRiskReport,
   modelMinZMm?: number | null,
+  unsupportedIslands?: number,
 ): string {
   switch (summary.primaryIssue) {
     case 'none':
@@ -226,6 +249,8 @@ function formatPrimaryIssueSubtitle(
       const area = fmt.quantity(printability?.uncoveredAreaMm2 ?? 0, 1, 'mm2');
       return _(msg`${area} of overhang surface is unsupported.`);
     }
+    case 'unsupportedIslands':
+      return formatUnsupportedIslandsSubtitle(unsupportedIslands ?? 0, _);
     case 'highLoad': {
       const peak = fmt.quantity(summary.peakUtilizationPct, 0, 'percent');
       return _(msg`Peak support load reaches ${peak}.`);
@@ -850,6 +875,13 @@ function SupportStressPanelImpl({
     };
   }, [inspectedZMm]);
 
+  // What the run has to work with. The auto panel used to print this as a split
+  // line of its own; it belongs here, beside the coverage it decides.
+  const islandSummary = React.useMemo(
+    () => computeAutoSupportIslandSummary(islands),
+    [islands],
+  );
+
   const summary = React.useMemo(
     () => summarizeSupportStress({
       modelId: activeModelId,
@@ -859,11 +891,14 @@ function SupportStressPanelImpl({
       floatingUnsupported: isFloatingUnsupported,
       modelMinZMm: modelMinZMm ?? undefined,
       hasScan: hasScanned,
+      unsupportedIslands: islandSummary.total,
     }),
-    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned],
+    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandSummary.total],
   );
 
-  const issueSubtitle = formatPrimaryIssueSubtitle(_, fmt, summary, printability, topple, modelMinZMm);
+  const issueSubtitle = formatPrimaryIssueSubtitle(
+    _, fmt, summary, printability, topple, modelMinZMm, islandSummary.total,
+  );
 
   const reportText = React.useMemo(
     () => (showStressReport
@@ -903,8 +938,33 @@ function SupportStressPanelImpl({
     : summary.level === 'attention'
       ? 'warning'
       : 'neutral';
+  const verdictAccent = statusAccentColor(summary.level);
   const peakForceForHeader = report?.peakLayerPeelForceN ?? printability?.peakPeelForceN ?? 0;
   const analysisStepIndex = ANALYSIS_STEPS.findIndex((step) => step.phase === analysis.phase);
+
+  const headerActions = (
+    <div className="flex items-center gap-0.5">
+      <IconButton
+        onClick={() => setStressOverlayEnabled(!overlayEnabled)}
+        aria-pressed={overlayEnabled}
+        disabled={!hasAnyData}
+        title={_(msg`Show unsupported areas and support stress on the model`)}
+        className="!p-1.5 disabled:opacity-40"
+      >
+        {overlayEnabled
+          ? <Eye className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
+          : <EyeOff className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />}
+      </IconButton>
+      <IconButton
+        onClick={() => setShowStressReport(true)}
+        disabled={!hasAnyData}
+        title={_(msg`Open the full Printability Report`)}
+        className="!p-1.5 disabled:opacity-40"
+      >
+        <FileText className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+      </IconButton>
+    </div>
+  );
 
   return (
     <>
@@ -918,45 +978,28 @@ function SupportStressPanelImpl({
               </h3>
             </>
           )}
-          right={(
-            <div className="flex items-center gap-0.5">
-              <IconButton
-                onClick={() => setStressOverlayEnabled(!overlayEnabled)}
-                aria-pressed={overlayEnabled}
-                disabled={!hasAnyData}
-                title={_(msg`Show unsupported areas and support stress on the model`)}
-                className="!p-1.5 disabled:opacity-40"
-              >
-                {overlayEnabled
-                  ? <Eye className="h-3.5 w-3.5" style={{ color: 'var(--accent)' }} />
-                  : <EyeOff className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />}
-              </IconButton>
-              <IconButton
-                onClick={() => setShowStressReport(true)}
-                disabled={!hasAnyData}
-                title={_(msg`Open the full Printability Report`)}
-                className="!p-1.5 disabled:opacity-40"
-              >
-                <FileText className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-              </IconButton>
-            </div>
-          )}
+          right={headerActions}
         />
 
         {expanded && (
           <div className="px-2.5 pb-3 space-y-2">
-            {/* 1. Hero Verdict Banner */}
+            {/* 1. Verdict banner: a tinted badge, the verdict in the status
+                colour, and the reason under it. The bare glyph on a flat box read
+                as a warning pasted onto the panel rather than as this model's
+                result. */}
             {hasAnyData && (
               <div
-                className={`rounded-md border p-2.5 flex gap-2 ${issueSubtitle ? 'items-start' : 'items-center'}`}
+                className="rounded-md border flex gap-2.5 p-2.5"
                 style={statusBannerStyle(summary.level)}
               >
-                <StatusGlyph
-                  level={summary.level}
-                  className={`h-4 w-4 shrink-0${issueSubtitle ? ' mt-0.5' : ' -translate-y-px'}`}
-                />
+                {/* Centred across both lines, with no chip of its own: the
+                    banner is already tinted, so a badge inside it read as a box
+                    in a box. */}
+                <span className="inline-flex w-5 shrink-0 items-center justify-center self-stretch">
+                  <StatusGlyph level={summary.level} className="h-4 w-4" />
+                </span>
                 <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="text-xs font-semibold leading-tight" style={{ color: 'var(--text-strong)' }}>
+                  <div className="text-sm font-bold leading-tight" style={{ color: verdictAccent }}>
                     {formatStatusTitle(_, summary.level)}
                   </div>
                   {issueSubtitle && (
@@ -1019,8 +1062,10 @@ function SupportStressPanelImpl({
               </div>
             )}
 
-            {/* 2. Unified 3-Row Status Checklist */}
-            {hasAnyData && (
+            {/* 2. Unified Status Checklist — the island count leads it: it is what
+                coverage is measured against, so it reads as part of the report
+                rather than as a counter on the run controls. */}
+            {(hasAnyData || islandSummary.total > 0) && (
               <div
                 className="rounded-md border text-[11px]"
                 style={{
@@ -1028,6 +1073,33 @@ function SupportStressPanelImpl({
                   borderColor: 'var(--border-subtle)',
                 }}
               >
+                {/* Unsupported islands: the same failure coverage measures, counted
+                    instead of squared. Red while any exist, green at none. */}
+                {(islandSummary.total > 0 || hasScanned === true) && (
+                  <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="inline-block h-2 w-2 rounded-full shrink-0"
+                        style={{ backgroundColor: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                      />
+                      <span style={{ color: 'var(--text-muted)' }}>{_(msg`Islands`)}</span>
+                    </div>
+                    <span
+                      className="font-medium tabular-nums truncate"
+                      style={{ color: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                    >
+                      {islandSummary.total > 0 ? (
+                        <>
+                          {islandSummary.total}
+                          <span className="ml-1.5" style={{ color: 'var(--text-muted)' }}>
+                            {islandBreakdownLabel(islandSummary.voxel, islandSummary.minima, _)}
+                          </span>
+                        </>
+                      ) : _(msg`None`)}
+                    </span>
+                  </div>
+                )}
+
                 {showCoverageRow && (
                   <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2 min-w-0">

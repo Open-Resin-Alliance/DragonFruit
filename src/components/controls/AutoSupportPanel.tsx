@@ -3,7 +3,7 @@
 import React from 'react';
 import type * as THREE from 'three';
 import { createPortal } from 'react-dom';
-import { Settings, Settings2, X } from 'lucide-react';
+import { Pencil, Settings2, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Button, Card, CardHeader, IconButton } from '@/components/atoms';
@@ -30,7 +30,8 @@ import { captureSupportEditSnapshot, flushSupportEditHistory, pushSupportEditHis
 import { REPLACE_SUPPORTS_LABEL } from '@/supports/history/supportHistoryLabels';
 import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
-import { AutoSupportPresetRow } from './autoSupport/AutoSupportPresetRow';
+import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
+import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
 import { selectAutoSupportPreset, useAutoSupportDialogChanges } from './autoSupport/AutoSupportPresets';
 import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupportPanelTabs';
 /** Set to true while auto-support is busy (scanning or placing).
@@ -397,7 +398,6 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   }, [activeModelId, busy, doRun, onBeforeRun]);
 
   const canRun = hasGeometry && !!activeModelId && !busy && !islands.scanning;
-  const summary = computeAutoSupportIslandSummary(islands.structuralIslands ?? islands.filteredIslands);
 
   return (
     <>
@@ -411,8 +411,8 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               </>
             )}
             right={(
-              <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Auto-support settings`)}>
-                <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+              <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Edit auto-support settings`)}>
+                <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
               </IconButton>
             )}
           />
@@ -421,61 +421,37 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
         {(bare || expanded) && (
           <div className="px-2.5 pb-3 space-y-2.5">
-            {/* Run button — always at top */}
+            {/* Run policy: every preset the store holds, built-in and custom
+                alike, so a profile a user saved is pickable from the panel rather
+                than only from the dialog. Selecting one applies the whole block
+                (the store's contract) and copies it into the dialog's draft; the
+                trunk preset (manual placement) is deliberately not touched. The
+                settings button opens the dialog that edits that policy. */}
             <div className="flex items-center gap-1.5">
-            <Button
-              onClick={() => { void handleRun(); }}
-              disabled={!canRun}
-              title={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
-              variant="secondary"
-              size="auto"
-              className={`${bare ? 'flex-1' : 'w-full'} !h-8 text-[11px] disabled:opacity-50`}
-              style={{
-                borderColor: 'var(--accent)',
-                background: 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)',
-                color: 'var(--accent)',
-              }}
-            >
-              {busy ? _(msg`Running…`) : _(msg`Generate Supports`)}
-            </Button>
-            {bare && (
-              <IconButton onClick={openSettings} className="!p-1.5 shrink-0" title={_(msg`Auto-support settings`)}>
-                <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-              </IconButton>
-            )}
-            </div>
-
-            {/* Island counts */}
-            <div className="rounded-md border p-2" style={AUTO_SUPPORT_SECTION_CARD}>
-              <div className="grid grid-cols-3 gap-2 text-center">
-                {([
-                  { id: 'voxel', label: _(msg`Voxel`), count: summary.voxel },
-                  { id: 'minima', label: _(msg`Minima`), count: summary.minima },
-                  { id: 'total', label: _(msg`Total`), count: summary.total },
-                ]).map((s) => (
-                  <div key={s.id}>
-                    <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>{s.label}</div>
-                    <div className="text-sm font-bold" style={{ color: s.id === 'total' ? 'var(--accent)' : 'var(--text-strong)' }}>
-                      {islands.scanning ? '…' : s.count}
-                    </div>
-                  </div>
-                ))}
+              <div className="min-w-0 flex-1">
+                <AutoSupportPresetSelect
+                  presets={presets}
+                  activeId={activePresetId}
+                  onSelect={(id) => selectAutoSupportPreset(id, setDraft)}
+                  activeHint={activePresetId ? TIER_HINTS[activePresetId] : undefined}
+                />
               </div>
+              {bare && (
+                <IconButton onClick={openSettings} className="!p-1.5 shrink-0" title={_(msg`Edit auto-support settings`)}>
+                  <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                </IconButton>
+              )}
             </div>
 
-            {/* Run-policy selector: every preset the store holds, built-in and
-                custom alike, so a profile a user saved is pickable from the panel
-                rather than only from the dialog. Selecting one applies the whole
-                block (the store's contract) and copies it into the dialog's draft;
-                the trunk preset (manual placement) is deliberately not touched.
-                Beside it, the Auto-Lift flag the run's clearance depends on. */}
-            <AutoSupportPresetRow
-              presets={presets}
-              activeId={activePresetId}
-              onSelect={(id) => selectAutoSupportPreset(id, setDraft)}
-              activeHint={activePresetId ? TIER_HINTS[activePresetId] : undefined}
+            {/* The two actions a run needs, in the order they are used: hold the
+                models clear of the plate, then generate into that gap. */}
+            <AutoSupportActionsRow
               autoLift={autoLift}
               onAutoLiftChange={onAutoLiftChange}
+              busy={busy}
+              canRun={canRun}
+              onRun={() => { void handleRun(); }}
+              runTitle={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
             />
 
             {/* The last run's diagnostics, behind Debug mode in the settings

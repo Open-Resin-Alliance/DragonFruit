@@ -18,6 +18,7 @@ export type SupportStressPrimaryIssue =
     | 'floatingUnsupported'
     | 'overloadedSupports'
     | 'uncoveredOverhangs'
+    | 'unsupportedIslands'
     | 'pastBearingEdge'
     | 'highLoad'
     | 'rocking'
@@ -42,6 +43,11 @@ export interface SupportStressReportInput {
     modelMinZMm?: number;
     /** Whether an island/overhang scan has completed for the current model pose. */
     hasScan?: boolean;
+    /**
+     * Islands the scan found with nothing under them. Coverage measures the area
+     * that is unsupported; this is the count, so either one alone is a failure.
+     */
+    unsupportedIslands?: number;
 }
 
 /**
@@ -66,7 +72,19 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
         };
     }
 
+    const scanned = hasScan !== false;
+
     if (!frame && !printability && !topple) {
+        // No analysis yet, but a scan that found unsupported islands is already
+        // a failure: there is nothing holding those islands up.
+        if (scanned && (input.unsupportedIslands ?? 0) > 0) {
+            return {
+                level: 'critical',
+                primaryIssue: 'unsupportedIslands',
+                peakUtilizationPct: 0,
+                overloadedCount: 0,
+            };
+        }
         return {
             level: 'unanalyzed',
             primaryIssue: 'unanalyzed',
@@ -74,8 +92,6 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
             overloadedCount: 0,
         };
     }
-
-    const scanned = hasScan !== false;
 
     if (overloadedCount > 0 || peakUtilizationPct > 100) {
         return {
@@ -97,6 +113,17 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
         return {
             level: 'critical',
             primaryIssue: 'uncoveredOverhangs',
+            peakUtilizationPct,
+            overloadedCount,
+        };
+    }
+    // Coverage and islands measure the same defect two ways, so whichever the
+    // scan reported fails the verdict; the area names the size, the count names
+    // the pieces.
+    if (scanned && (input.unsupportedIslands ?? 0) > 0) {
+        return {
+            level: 'critical',
+            primaryIssue: 'unsupportedIslands',
             peakUtilizationPct,
             overloadedCount,
         };

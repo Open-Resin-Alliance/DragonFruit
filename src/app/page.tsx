@@ -11036,8 +11036,14 @@ export default function Home() {
                   />
                 ) : undefined}
               />
+              {/* Printability is its own panel, not a section of the studio card:
+                  it reports on whatever supports exist, whether a run placed them
+                  or the user did. Shown with the Automatic half. */}
               {autoSupportsExperimentEnabled && (
-                <div style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}>
+                <div
+                  key="support-stress"
+                  style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}
+                >
                   <SupportStressPanel
                     activeModelId={scene.activeModelId ?? undefined}
                     hasScanned={islandsPoc.hasScanned}

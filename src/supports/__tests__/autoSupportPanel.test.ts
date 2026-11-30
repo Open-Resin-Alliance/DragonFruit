@@ -52,13 +52,19 @@ let autoSupportPresetOptions: (
   activeId: string | null,
   translate: (descriptor: MessageDescriptor) => string,
 ) => Array<{ value: string; label: string; disabled?: boolean; rightContent: string }>;
-let AutoSupportPresetRow: React.ComponentType<{
+let AutoSupportPresetSelect: React.ComponentType<{
   presets: readonly AutoSupportPreset[];
   activeId: string | null;
   onSelect: (id: string) => void;
   activeHint?: MessageDescriptor;
+}>;
+let AutoSupportActionsRow: React.ComponentType<{
   autoLift: boolean;
   onAutoLiftChange: (enabled: boolean) => void;
+  busy: boolean;
+  canRun: boolean;
+  onRun: () => void;
+  runTitle: string;
 }>;
 let autoSupportSections: ReadonlyArray<AutoSupportSectionDef>;
 let policySections: ReadonlyArray<AutoSupportSectionDef>;
@@ -71,7 +77,8 @@ before(async () => {
   ({ AutoSupportRunDiagnostics } = await import('@/components/controls/autoSupport/AutoSupportRunDiagnostics'));
   ({ selectAutoSupportPreset, deleteActiveAutoSupportPreset } = await import('@/components/controls/autoSupport/AutoSupportPresets'));
   ({ autoSupportPresetOptions } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
-  ({ AutoSupportPresetRow } = await import('@/components/controls/autoSupport/AutoSupportPresetRow'));
+  ({ AutoSupportPresetSelect } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
+  ({ AutoSupportActionsRow } = await import('@/components/controls/autoSupport/AutoSupportActionsRow'));
   ({
     AUTO_SUPPORT_SECTIONS: autoSupportSections,
     AUTO_SUPPORT_POLICY_SECTIONS: policySections,
@@ -454,18 +461,34 @@ test('Save refuses a built-in preset and is offered for a custom one', () => {
   assert.ok(!saveButton(custom).includes('disabled=""'), 'Save must be offered for a custom preset');
 });
 
-/** The panel's own preset row, mounted without a DOM like the dialog's body. */
-function renderPresetRow(activeId: string | null, autoLift = false): string {
+/** The panel's preset selector, mounted without a DOM like the dialog's body. */
+function renderPresetSelect(activeId: string | null): string {
   return renderToStaticMarkup(
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId,
         onSelect: () => {},
+      }),
+    ),
+  );
+}
+
+/** The panel's action row: Lift/Drop and Generate, mounted without a DOM. */
+function renderActionsRow(autoLift: boolean, busy = false, canRun = true): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportActionsRow, {
         autoLift,
         onAutoLiftChange: () => {},
+        busy,
+        canRun,
+        onRun: () => {},
+        runTitle: 'Scan for islands if needed, then place automatic supports on this model',
       }),
     ),
   );
@@ -505,7 +528,7 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
 
   // The trigger renders the selected option's label, so a custom profile being
   // active is what the panel reads while it is selected.
-  const markup = renderPresetRow(mine.id);
+  const markup = renderPresetSelect(mine.id);
   assert.ok(markup.includes('aria-label="Auto-support preset"'));
   assert.ok(markup.includes('Panel Profile'), 'the panel must show the custom profile it is on');
 
@@ -514,61 +537,74 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId: 'light',
         onSelect: () => {},
         activeHint: tierHints.light,
-        autoLift: false,
-        onAutoLiftChange: () => {},
       }),
     ),
   );
   assert.ok(onBuiltIn.includes('Sparse supports'), 'selecting a built-in must explain what it is for');
 });
 
-test('the panel’s preset row is the selector and the Auto-Lift toggle, one to one', () => {
-  const off = renderPresetRow(null, false);
-  const on = renderPresetRow(null, true);
+test('the panel’s run actions pair Lift/Drop with Generate, one to one', () => {
+  const dropped = renderActionsRow(false);
+  const lifted = renderActionsRow(true);
 
-  // The toggle is the row's last button (the dropdown renders its trigger and, while
-  // closed, nothing else), so its own markup is what the state assertions read.
-  const toggle = (markup: string) => markup.slice(markup.lastIndexOf('<button'));
+  // The lift control is the row's first button; Generate is the second.
+  const liftButton = (markup: string) => markup.slice(0, markup.indexOf('</button>') + 9);
 
   // A toggle button in the app's standard shape: the pressed state is the
   // accessibility fact, the accent fill is what carries it visually, and the label
   // says which way the flag is set.
-  assert.ok(off.includes('Auto-Lift OFF'), 'the off label must state the state');
-  assert.ok(on.includes('Auto-Lift ON'), 'the on label must state the state');
-  assert.ok(off.includes('aria-pressed="false"'), 'auto-lift off must be announced as not pressed');
-  assert.ok(on.includes('aria-pressed="true"'), 'auto-lift on must be announced as pressed');
+  // The label is the action a press performs, not the state it leaves behind.
+  assert.ok(dropped.includes('Lift Model'), 'a model on the plate offers Lift Model');
+  assert.ok(lifted.includes('Drop Model'), 'a lifted model offers Drop Model');
+  assert.ok(dropped.includes('aria-pressed="false"'), 'a dropped model is announced as not lifted');
+  assert.ok(lifted.includes('aria-pressed="true"'), 'a lifted model is announced as lifted');
   assert.ok(
-    toggle(on).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the accent fill is what marks the toggle as on',
+    liftButton(lifted).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the accent fill is what marks the model as lifted',
   );
   assert.ok(
-    !toggle(off).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the off state must not carry the accent fill',
+    !liftButton(dropped).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the dropped state must not carry the accent fill',
   );
 
-  // Off keeps the lighter fill the dropdown beside it uses, so the row holds
+  // Dropped keeps the lighter fill the dropdown above uses, so the column holds
   // together. Nothing is struck through: the state is in the words.
-  assert.ok(toggle(off).includes('background:var(--surface-1)'), 'off takes the dropdown’s lighter fill');
-  assert.ok(toggle(on).includes('background:color-mix'), 'on takes the accent fill instead');
-  assert.ok(!off.includes('line-through'), 'the label must not be crossed out');
+  assert.ok(liftButton(dropped).includes('background:var(--surface-1)'), 'dropped takes the dropdown’s lighter fill');
+  assert.ok(liftButton(lifted).includes('background:color-mix'), 'lifted takes the accent fill instead');
+  assert.ok(!dropped.includes('line-through'), 'the label must not be crossed out');
   assert.ok(
-    off.includes('Lift the selected models to this distance'),
-    'the toggle must say what lifting the model does for a run',
+    dropped.includes('Lift the selected models to the lift distance'),
+    'a press must say what lifting the model does for a run',
+  );
+  assert.ok(
+    lifted.includes('Return the selected models to the height'),
+    'and what dropping it undoes',
   );
 
   // Sentence case: the upper-case pill it started as reads as shouting beside a
   // quiet dropdown.
-  assert.ok(!off.includes('uppercase'), 'the label must not be all caps');
+  assert.ok(!dropped.includes('uppercase'), 'the label must not be all caps');
 
-  // The dropdown keeps the Auto Orientation panel's objective-dropdown theme: the
-  // lighter surface-1 fill rather than the input's own, content centred.
-  assert.ok(off.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
-  assert.ok(off.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
+  // Generate sits beside it, in the accent outline, and reports a run in flight.
+  assert.ok(dropped.includes('Generate'), 'the run button is in the same row');
+  assert.equal((dropped.match(/<svg/g) ?? []).length, 2, 'both buttons carry an icon');
+  assert.ok(renderActionsRow(false, true).includes('Running…'), 'a run in flight reads Running…');
+  assert.ok(
+    renderActionsRow(false, false, false).includes('disabled=""'),
+    'Generate is disabled while no run is possible',
+  );
+});
+
+test('the panel’s selector keeps the Auto Orientation dropdown’s theme', () => {
+  const markup = renderPresetSelect('light');
+  // The lighter surface-1 fill rather than the input's own, content centred.
+  assert.ok(markup.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
+  assert.ok(markup.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
 });
 
 test('the panel’s selector names the unselected state instead of rendering an empty trigger', () => {
@@ -581,7 +617,7 @@ test('the panel’s selector names the unselected state instead of rendering an 
   assert.equal(options[0].value, '', 'the placeholder is the unmatched value the trigger falls back to');
   assert.equal(options[0].disabled, true, 'the state itself is not a choice');
   assert.equal(options[0].label, 'Custom — not a preset');
-  assert.ok(renderPresetRow(null).includes('Custom — not a preset'));
+  assert.ok(renderPresetSelect(null).includes('Custom — not a preset'));
 });
 
 test('MED-03[b] every numeric knob in KNOBS and KNOBS_BY_SECTION aligns with AUTO_SUPPORT_CONSTRAINTS', () => {

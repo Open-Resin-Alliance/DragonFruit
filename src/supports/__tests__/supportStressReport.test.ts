@@ -210,6 +210,35 @@ test('summarizeSupportStress ranks critical, attention, ready, and unanalyzed co
     });
     assert.equal(scannedPassing.level, 'ready');
     assert.equal(scannedPassing.primaryIssue, 'none');
+
+    // Unsupported islands fail the verdict on their own — a scan is all it takes.
+    // Without any analysis the panel used to read "Not Checked".
+    const islandsOnly = summarizeSupportStress({ hasScan: true, unsupportedIslands: 70 });
+    assert.equal(islandsOnly.level, 'critical');
+    assert.equal(islandsOnly.primaryIssue, 'unsupportedIslands');
+
+    // And they fail a passing report too: coverage and the island count are the
+    // same defect measured two ways.
+    const islandsWithPassingReport = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+    });
+    assert.equal(islandsWithPassingReport.level, 'critical');
+    assert.equal(islandsWithPassingReport.primaryIssue, 'unsupportedIslands');
+
+    // Zero islands is not a defect: the passing report stays ready.
+    const zeroIslands = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 0,
+    });
+    assert.equal(zeroIslands.level, 'ready');
+    assert.equal(zeroIslands.primaryIssue, 'none');
 });
 
 test('supportStressReportToText renders full, printability-only, and empty reports deterministically', () => {
