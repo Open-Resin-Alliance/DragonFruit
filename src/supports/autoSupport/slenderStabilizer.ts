@@ -17,6 +17,7 @@ const MIN_ELIGIBLE_SPAN_MM = 4.5;
 const MIN_ELIGIBLE_VOL_MM3 = 1.0;
 const MIN_SPLIT_SPAN_MM = 6.5;
 const MIN_FOLD_LOOP_SPAN_MM = 8.0;
+const MIN_AXIAL_SLENDERNESS_RATIO = 4.0;
 const F_LAT_EFF_FLOOR_N = 0.002;
 const SLICE_Z_BAND_HALF_MM = 0.75;
 const CONTOUR_XY_MARGIN_MM = 0.20;
@@ -54,6 +55,17 @@ export interface SlenderStabilizerRung {
     sliceHalfMajorMm: number;
     sliceHalfMinorMm: number;
     candidates: SlenderStabilizerCrestCandidate[];
+}
+
+/** Linear-interpolated p-th percentile in [0, 1] over numeric samples. */
+function percentileOf(values: readonly number[], p: number): number {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const idx = Math.max(0, Math.min(1, p)) * (sorted.length - 1);
+    const lo = Math.floor(idx);
+    const hi = Math.ceil(idx);
+    const t = idx - lo;
+    return sorted[lo]! * (1 - t) + sorted[hi]! * t;
 }
 
 /** True when cross-section is a wide thin sheet rather than a slender stem/blade. */
@@ -296,6 +308,11 @@ export function computeSlenderCantileverQuota(
     }
 
     const [ax, ay, az] = branch.axisUnit;
+    const axialSpanMm = branch.hSpanMm / Math.max(0.25, Math.abs(az));
+    if (axialSpanMm / Math.max(0.1, branch.thicknessMinorMm) < MIN_AXIAL_SLENDERNESS_RATIO) {
+        return empty('non-slender-block');
+    }
+
     const fPeel = NOMINAL_PEEL_PRESSURE_MPA * branch.areaP50Mm2;
     const tanAlpha = Math.hypot(ax, ay) / Math.max(0.15, Math.abs(az));
     const wEff = Math.min(branch.widthMajorMm, 2.0 * branch.radiusP50Mm);
@@ -306,11 +323,35 @@ export function computeSlenderCantileverQuota(
             0.25 * fPeel * Math.min(0.8, tanAlpha) +
             qW * wEff * Math.min(branch.hSpanMm, 10),
     );
-    const iGov = Math.max(1e-5, branch.iMinP10Mm4);
+
+    let iGov: number;
+    let zModGov: number;
+    if (branch.slices.length >= 5) {
+        const trim = Math.floor(branch.slices.length * 0.10);
+        const coreSlices = branch.slices.slice(trim, branch.slices.length - trim);
+        iGov = Math.max(1e-5, percentileOf(coreSlices.map((s) => s.iMinMm4), 0.20));
+        zModGov = Math.max(
+            1e-5,
+            percentileOf(
+                coreSlices.map((s) => s.iMinMm4 / Math.max(0.25, s.halfMinorMm)),
+                0.20,
+            ),
+        );
+    } else {
+        iGov = Math.max(1e-5, branch.iMinP10Mm4);
+        const effHalfMinor = Math.max(
+            0.25,
+            Math.min(
+                branch.thicknessMinorMm * 0.5,
+                2 * Math.sqrt(iGov / Math.max(0.05, branch.areaP50Mm2)),
+            ),
+        );
+        zModGov = iGov / effHalfMinor;
+    }
+
     const lDeflect = Math.cbrt((3 * GREEN_RESIN_MODULUS_MPA * iGov * MAX_TIP_DEFLECTION_MM) / fLatEff);
     const sigmaTensile = Math.max(0.01, options?.bulkTensileMpa ?? DEFAULT_BULK_TENSILE_MPA);
-    const lStress =
-        (0.5 * sigmaTensile * iGov) / (fLatEff * Math.max(0.25, branch.thicknessMinorMm * 0.5));
+    const lStress = (0.5 * sigmaTensile * zModGov) / fLatEff;
     const lCrit = Math.min(lDeflect, lStress);
 
     if (!(branch.hSpanMm > lCrit)) {

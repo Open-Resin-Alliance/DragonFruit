@@ -568,3 +568,118 @@ test('K-B5 assessStartSupport blindness: detached start island near origin="stab
         Object.keys(plan.support.branches).length > 0;
     assert.equal(hasPlateStartSupport, true, 'stabilizer twig near detached start island must not suppress plate-anchored start support');
 });
+
+test('Opt C Euler-Bernoulli slenderness gate and core section-modulus consistency', () => {
+    resetTestEnv();
+    const geo = new THREE.BoxGeometry(10, 10, 10).toNonIndexed();
+    geo.rotateX(THREE.MathUtils.degToRad(50));
+    geo.translate(0, 0, 15);
+    geo.computeVertexNormals();
+    const mesh = makeMesh(geo, 'rotated-10mm-block');
+
+    const rad50 = THREE.MathUtils.degToRad(50);
+    const yLocal = -4.85;
+    const zLocal = -5;
+    const contactY = yLocal * Math.cos(rad50) - zLocal * Math.sin(rad50);
+    const contactZ = yLocal * Math.sin(rad50) + zLocal * Math.cos(rad50) + 15;
+    const steepFlankIsland: DetectedIsland = {
+        id: 'steep-50',
+        source: 'voxel',
+        class: 'voxelOnly',
+        isDetached: false,
+        interior: false,
+        contact: new THREE.Vector3(0, contactY, contactZ),
+        baseZ: contactZ,
+        areaMm2: 0.5,
+    };
+
+    const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+    assert.ok(branches.length >= 1, 'rotated 10mm box produces a Reeb branch');
+    for (const branch of branches) {
+        const quota = computeSlenderCantileverQuota(branch, branches);
+        assert.equal(quota.eligible, false);
+        assert.equal(quota.skipReason, 'non-slender-block');
+    }
+    assert.deepEqual(extractSlenderStabilizerRungs(mesh, branches, []), []);
+
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+        normalSynthesisMode: 'raw' as const,
+        leafCapOrbit: false,
+    };
+    const plan = computeAutoSupportPlan([steepFlankIsland], 'rotated-10mm-block', settings, getSnapshot(), mesh);
+    assert.ok(plan);
+    assert.equal(plan.result.status, 'no-candidates');
+    assert.equal(plan.result.changed, false);
+
+    // Pointed/beveled end-caps in outer 10% must not poison core iGov / zModGov on a sturdy 3x3x16 mm beam.
+    const beveledBeamSlices: SubVolumeSliceEnvelope[] = Array.from({ length: 10 }, (_, idx) => {
+        const isEndCap = idx === 0 || idx === 9;
+        const dim = isEndCap ? 0.3 : 3.0;
+        return makeSlice(2.0 + (idx / 9) * 16.0, [0, 0], dim, dim);
+    });
+    const beveledBeam = makeSyntheticBranch({
+        id: 'beveled-sturdy-beam',
+        zBirthMm: 2.0,
+        zMergeMm: 18.0,
+        hSpanMm: 16.0,
+        widthMajorMm: 3.0,
+        thicknessMinorMm: 3.0,
+        iMinP10Mm4: (0.3 * 0.3 ** 3) / 12,
+        slices: beveledBeamSlices,
+    });
+    const beveledQuota = computeSlenderCantileverQuota(beveledBeam);
+    assert.equal(beveledQuota.eligible, false);
+    assert.equal(beveledQuota.skipReason, 'below-lcrit');
+
+    // 1:10-scale slender greatsword (4.0 x 1.5 x 35 mm, slenderness = 23.3) remains eligible.
+    const swordSlices = Array.from({ length: 10 }, (_, idx) =>
+        makeSlice(2.0 + (idx / 9) * 35.0, [0, 0], 4.0, 1.5),
+    );
+    const greatsword = makeSyntheticBranch({
+        id: 'slender-greatsword',
+        zBirthMm: 2.0,
+        zMergeMm: 37.0,
+        hSpanMm: 35.0,
+        widthMajorMm: 4.0,
+        thicknessMinorMm: 1.5,
+        slices: swordSlices,
+    });
+    assert.equal(computeSlenderCantileverQuota(greatsword).eligible, true);
+
+    // Hollow barrel (OD=2.0 mm, ID=1.0 mm, L=16 mm, slenderness = 8.0) remains eligible.
+    const rOut = 1.0;
+    const rIn = 0.5;
+    const annulusArea = Math.PI * (rOut ** 2 - rIn ** 2);
+    const annulusIMin = (Math.PI * (rOut ** 4 - rIn ** 4)) / 4;
+    const barrelSlices: SubVolumeSliceEnvelope[] = Array.from({ length: 10 }, (_, idx) => ({
+        zMm: 2.0 + (idx / 9) * 16.0,
+        cXy: [0, 0],
+        radiusMm: Math.sqrt(annulusArea / Math.PI),
+        halfMajorMm: rOut,
+        halfMinorMm: rOut,
+        areaMm2: annulusArea,
+        iMinMm4: annulusIMin,
+        iMaxMm4: annulusIMin,
+        hasHole: true,
+        weakAxisXy: [0, 1],
+    }));
+    const hollowBarrel = makeSyntheticBranch({
+        id: 'hollow-barrel',
+        zBirthMm: 2.0,
+        zMergeMm: 18.0,
+        hSpanMm: 16.0,
+        widthMajorMm: 2.0,
+        thicknessMinorMm: 2.0,
+        areaP50Mm2: annulusArea,
+        iMinP10Mm4: annulusIMin,
+        iMaxP50Mm4: annulusIMin,
+        radiusP50Mm: Math.sqrt(annulusArea / Math.PI),
+        hasInteriorHole: true,
+        slices: barrelSlices,
+    });
+    assert.equal(computeSlenderCantileverQuota(hollowBarrel).eligible, true);
+});
