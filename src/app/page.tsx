@@ -270,7 +270,7 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
-import { SupportStudioModeSwitch, type SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
+import type { SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
 import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
 import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
@@ -11015,17 +11015,17 @@ export default function Home() {
               key="support-studio"
               style={{ display: supportRailMode === 'studio' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
             >
-              {autoSupportsExperimentEnabled && (
-                <SupportStudioModeSwitch value={supportStudioMode} onChange={setSupportStudioMode} />
-              )}
-              {/* Both halves stay mounted: their drafts, scroll position and the
-                  layout profiles' anchored panels all survive the switch. */}
-              <div style={{ display: supportStudioMode === 'manual' ? undefined : 'none' }}>
-                <SupportSidebar activeModelId={scene.activeModelId} />
-              </div>
-              {autoSupportsExperimentEnabled && (
-                <div style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}>
+              {/* One card: Support Studio owns the header and the switch under
+                  it, and the automatic half renders into it as a body. Both
+                  halves stay mounted, so drafts, scroll position and a pending
+                  run survive the flip. */}
+              <SupportSidebar
+                activeModelId={scene.activeModelId}
+                studioMode={supportStudioMode}
+                onStudioModeChange={autoSupportsExperimentEnabled ? setSupportStudioMode : undefined}
+                automaticBody={autoSupportsExperimentEnabled ? (
                   <AutoSupportPanel
+                    bare
                     islands={islandsPoc}
                     hasGeometry={!!scene.geom}
                     activeModelId={scene.activeModelId ?? undefined}
@@ -11034,6 +11034,10 @@ export default function Home() {
                     onBeforeRun={requestModifierDecisionBeforeSupports}
                     getCavityGeometry={getCavityGeometryForModel}
                   />
+                ) : undefined}
+              />
+              {autoSupportsExperimentEnabled && (
+                <div style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}>
                   <SupportStressPanel
                     activeModelId={scene.activeModelId ?? undefined}
                     hasScanned={islandsPoc.hasScanned}

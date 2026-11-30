@@ -149,9 +149,15 @@ interface AutoSupportPanelProps {
    *  `onBeforeRun` has applied any pending hollowing, so it must be a getter
    *  rather than a prop value captured when the panel rendered. */
   getCavityGeometry?: (modelId: string) => THREE.BufferGeometry | null;
+  /**
+   * Render as the body of another card: no header, no card chrome, always
+   * expanded. Support Studio hosts this inside its own card when Automatic is
+   * selected, and moves the settings button beside Generate.
+   */
+  bare?: boolean;
 }
 
-export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry }: AutoSupportPanelProps) {
+export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry, bare = false }: AutoSupportPanelProps) {
   const { _ } = useLingui();
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
@@ -395,32 +401,35 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
   return (
     <>
-      <Card>
-        <CardHeader
-          left={(
-            <>
-              <PanelCollapseToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports (Beta)`)}</h3>
-            </>
-          )}
-          right={(
-            <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Auto-support settings`)}>
-              <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-            </IconButton>
-          )}
-        />
+      <Card className={bare ? '!border-0 !bg-transparent !shadow-none !rounded-none' : undefined}>
+        {!bare && (
+          <CardHeader
+            left={(
+              <>
+                <PanelCollapseToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports (Beta)`)}</h3>
+              </>
+            )}
+            right={(
+              <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Auto-support settings`)}>
+                <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+              </IconButton>
+            )}
+          />
+        )}
 
 
-        {expanded && (
+        {(bare || expanded) && (
           <div className="px-2.5 pb-3 space-y-2.5">
             {/* Run button — always at top */}
+            <div className="flex items-center gap-1.5">
             <Button
               onClick={() => { void handleRun(); }}
               disabled={!canRun}
               title={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
               variant="secondary"
               size="auto"
-              className="w-full !h-8 text-[11px] disabled:opacity-50"
+              className={`${bare ? 'flex-1' : 'w-full'} !h-8 text-[11px] disabled:opacity-50`}
               style={{
                 borderColor: 'var(--accent)',
                 background: 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)',
@@ -429,6 +438,12 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
             >
               {busy ? _(msg`Running…`) : _(msg`Generate Supports`)}
             </Button>
+            {bare && (
+              <IconButton onClick={openSettings} className="!p-1.5 shrink-0" title={_(msg`Auto-support settings`)}>
+                <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+              </IconButton>
+            )}
+            </div>
 
             {/* Island counts */}
             <div className="rounded-md border p-2" style={AUTO_SUPPORT_SECTION_CARD}>

@@ -43,6 +43,7 @@ import {
     SidebarPanelTabs,
 } from './components';
 import { Card, CardHeader, IconButton, BlockingOverlay } from '@/components/atoms';
+import { SupportStudioModeSwitch, type SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
@@ -212,7 +213,28 @@ function SupportNormalSynthesisControls({
  * Main settings panel for support mode.
  * Displays presets and editable settings for tip, shaft, roots, base flare, and grid.
  */
-export function SupportSidebar({ activeModelId = null }: { activeModelId?: string | null }) {
+/**
+ * Support Studio: automatic generation and the manual parameter editor in one
+ * card.
+ *
+ * `studioMode`/`onStudioModeChange` add the switch under the header; while that
+ * is supplied, `automaticBody` is the other half of the card (the auto-support
+ * panel, rendered without its own card chrome) and the manual fields hide when
+ * Automatic is selected. Both halves stay mounted, so a draft or a scroll
+ * position survives the flip. Without `onStudioModeChange` this is the plain
+ * manual editor it always was.
+ */
+export function SupportSidebar({
+    activeModelId = null,
+    studioMode = 'manual',
+    onStudioModeChange,
+    automaticBody,
+}: {
+    activeModelId?: string | null;
+    studioMode?: SupportStudioMode;
+    onStudioModeChange?: (mode: SupportStudioMode) => void;
+    automaticBody?: React.ReactNode;
+}) {
     const { _ } = useLingui();
     usePresetHotkeys();
     const autoBracingHotkeyActive = useActionActive('SUPPORTS', 'AUTO_BRACING');
@@ -1265,7 +1287,21 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
             />
 
             {expanded && (
-                <div className="px-2 pb-2 space-y-2 sm:px-2.5 sm:pb-2.5 flex flex-col flex-1 min-h-0">
+                <>
+                    {onStudioModeChange && (
+                        <div className="px-2 pt-1">
+                            <SupportStudioModeSwitch value={studioMode} onChange={onStudioModeChange} />
+                        </div>
+                    )}
+                    {automaticBody !== undefined && (
+                        <div style={{ display: studioMode === 'automatic' ? undefined : 'none' }}>
+                            {automaticBody}
+                        </div>
+                    )}
+                <div
+                    style={{ display: studioMode === 'automatic' ? 'none' : undefined }}
+                    className="px-2 pb-2 space-y-2 sm:px-2.5 sm:pb-2.5 flex flex-col flex-1 min-h-0"
+                >
                     <div ref={scrollViewportRef} className={sectionScrollClass}>
                         <div ref={scrollContentRef} className="space-y-2">
                             {showCurvePage ? (
@@ -1403,6 +1439,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
                     </div>
 
                 </div>
+                </>
             )}
         </Card>
         </div>
