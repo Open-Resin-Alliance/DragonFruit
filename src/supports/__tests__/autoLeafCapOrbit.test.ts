@@ -480,7 +480,7 @@ test('2. Convex 90° ridge with inward knot: leafCapOrbit orbits leaf surfaceNor
     }
 });
 
-test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node leaf orbits when knotWeightedLeafNormals: true and skips when false or smoothContactNormals: false', () => {
+test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node leaf orbits when knotWeightedLeafNormals: true and skips when false', () => {
     const prevSettings = getSettings();
     resetStore();
     resetKickstandsInState();
@@ -500,7 +500,6 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
         const tipNormal = { x: 1 / Math.SQRT2, y: 0, z: -1 / Math.SQRT2 };
 
         const makeGridSettings = (opts: {
-            smooth: boolean;
             knotWeighted: boolean;
             devToolsEnabled?: boolean;
             leafRimSlackDeg?: number;
@@ -510,8 +509,6 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
             s.grid.spacingMm = 4;
             s.grid.minBranchAngleDeg = 45;
             s.grid.attachSearchStepMm = 0.25;
-            s.smoothContactNormals = opts.smooth;
-            s.autoSupport.smoothContactNormals = opts.smooth;
             s.autoSupport.knotWeightedLeafNormals = opts.knotWeighted;
             s.devToolsEnabled = opts.devToolsEnabled ?? false;
             s.devTools.leafRimSlackDeg = opts.leafRimSlackDeg ?? 0;
@@ -531,7 +528,7 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
             placement,
         );
 
-        const settingsOn = makeGridSettings({ smooth: true, knotWeighted: true });
+        const settingsOn = makeGridSettings({ knotWeighted: true });
         setSettings(settingsOn);
         const decOn = decideGridPlacement({
             settings: settingsOn,
@@ -551,7 +548,7 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
             `expected grid leaf surfaceNormal.x < ${tipNormal.x.toFixed(3)}, got ${leafOn.contactCone.surfaceNormal!.x.toFixed(3)}`,
         );
 
-        const settingsKnotOff = makeGridSettings({ smooth: true, knotWeighted: false });
+        const settingsKnotOff = makeGridSettings({ knotWeighted: false });
         setSettings(settingsKnotOff);
         const decKnotOff = decideGridPlacement({
             settings: settingsKnotOff,
@@ -568,25 +565,8 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
         assert.equal(leafKnotOff.contactCone?.capAnchor, undefined);
         assert.ok(angleDeg(leafKnotOff.contactCone!.surfaceNormal!, tipNormal) < 1e-6);
 
-        const settingsSmoothOff = makeGridSettings({ smooth: false, knotWeighted: true });
-        setSettings(settingsSmoothOff);
-        const decSmoothOff = decideGridPlacement({
-            settings: settingsSmoothOff,
-            snapshot,
-            candidate: candidateBuild,
-            tipPos,
-            tipNormal,
-            modelId,
-            mesh,
-        });
-        assert.equal(decSmoothOff.kind, 'place');
-        assert.equal(decSmoothOff.placed.typeId, 'leaf');
-        const leafSmoothOff = decSmoothOff.placed.entity as SupportState['leaves'][string];
-        assert.equal(leafSmoothOff.contactCone?.capAnchor, undefined);
-        assert.ok(angleDeg(leafSmoothOff.contactCone!.surfaceNormal!, tipNormal) < 1e-6);
-
         // DevTools leafRimSlackDeg gating
-        const settingsDevOff = makeGridSettings({ smooth: true, knotWeighted: true, devToolsEnabled: false, leafRimSlackDeg: 15 });
+        const settingsDevOff = makeGridSettings({ knotWeighted: true, devToolsEnabled: false, leafRimSlackDeg: 15 });
         setSettings(settingsDevOff);
         const decDevOff = decideGridPlacement({
             settings: settingsDevOff,
@@ -600,7 +580,7 @@ test('3. PlacementLogic/Grid/gridPlacement.ts (decideGridPlacement) lattice-node
         assert.equal(decDevOff.kind, 'place');
         assert.equal((decDevOff.placed.entity as SupportState['leaves'][string]).contactCone?.capAnchor?.rimSlackRad, 0);
 
-        const settingsDevOn = makeGridSettings({ smooth: true, knotWeighted: true, devToolsEnabled: true, leafRimSlackDeg: 15 });
+        const settingsDevOn = makeGridSettings({ knotWeighted: true, devToolsEnabled: true, leafRimSlackDeg: 15 });
         setSettings(settingsDevOn);
         const decDevOn = decideGridPlacement({
             settings: settingsDevOn,

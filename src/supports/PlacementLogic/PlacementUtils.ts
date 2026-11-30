@@ -54,7 +54,7 @@ function buildPlacementSynthesisOptions(
 ): PlacementNormalSynthesisOptions {
     const devTools = settings.devToolsEnabled === true ? settings.devTools : undefined;
     return {
-        mode: settings.normalSynthesisPreset,
+        mode: 'bisector',
         contactRadiusMm: options?.contactRadiusMm ?? settings.tip.contactDiameterMm * 0.5,
         prevNormal: options?.prevNormal,
         isDiskHudDrag: options?.isDiskHudDrag,
@@ -153,8 +153,9 @@ export function calculateRawWorldNormal(hit: THREE.Intersection): { x: number, y
 }
 
 /**
- * Calculates the smoothed normal at a mesh intersection point, delegating to
- * BVH placement normal synthesis when `smoothContactNormals` is enabled.
+ * Calculates the smoothed normal at a mesh intersection point by delegating to
+ * the BVH placement normal synthesis kernel. Synthesis is always on; `forceRaw`
+ * is the one way to ask for the triangle normal.
  */
 export function calculateSmoothedNormal(
     hit: THREE.Intersection,
@@ -164,7 +165,6 @@ export function calculateSmoothedNormal(
     const settings = getSettings();
     if (
         options?.forceRaw
-        || !settings.smoothContactNormals
         || !hit.face
         || !hit.point
         || !(hit.object instanceof THREE.Mesh)
@@ -202,7 +202,6 @@ export function resolveManualLeafTipAndCap(
 
     if (
         options?.forceRaw
-        || settings.smoothContactNormals === false
         || !(hit.object instanceof THREE.Mesh)
         || !hit.face
         || !hit.point

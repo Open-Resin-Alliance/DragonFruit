@@ -83,8 +83,6 @@ test('1. G2 resolveManualLeafTipAndCap executes 1 shapecast for overhang, omits 
         const defaults = createDefaultSettings();
         setSettings({
             ...defaults,
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'bisector',
             devToolsEnabled: false,
             tip: { ...defaults.tip, contactDiameterMm: 0.4 },
         });
@@ -116,16 +114,7 @@ test('1. G2 resolveManualLeafTipAndCap executes 1 shapecast for overhang, omits 
         assert.equal(forcedRaw.capAnchor, undefined);
         assert.ok(forcedRaw.surfaceNormal.z < -0.9999);
 
-        // smoothContactNormals: false skips shapecast and returns capAnchor: undefined
-        setSettings({ ...getSettings(), smoothContactNormals: false });
-        shapecastCount = 0;
-        const smoothOff = resolveManualLeafTipAndCap(overhangHit);
-        assert.equal(shapecastCount, 0);
-        assert.equal(smoothOff.capAnchor, undefined);
-        assert.ok(smoothOff.surfaceNormal.z < -0.9999);
-
-        // Re-enable smooth and verify useLeafPlacement.onModelClick + syncSproutTipFromRaycast populate tipCapAnchor
-        setSettings({ ...getSettings(), smoothContactNormals: true });
+        // useLeafPlacement.onModelClick + syncSproutTipFromRaycast populate tipCapAnchor
         leafPlacementStore.setHotkeyActive(true);
         let hookApi: ReturnType<typeof useLeafPlacement> | null = null;
         function Probe() {
@@ -168,8 +157,6 @@ test('2. awaitingBase/awaitingSproutTip orbiting, LeafPlacementController G4 col
         const defaults = createDefaultSettings();
         setSettings({
             ...defaults,
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'bisector',
             devToolsEnabled: false,
             tip: { ...defaults.tip, contactDiameterMm: 0.4 },
         });
@@ -215,13 +202,10 @@ test('2. awaitingBase/awaitingSproutTip orbiting, LeafPlacementController G4 col
         );
         assert.equal(movedCone.capAnchor, undefined);
 
-        // LeafRenderer onCommit helper refreshes capAnchor at moved tip when smoothContactNormals is on
+        // LeafRenderer onCommit helper refreshes capAnchor at moved tip
         const refreshed = refreshMovedLeafCapAnchor(movedCone, 'cube-orbit', mesh);
         assert.ok(refreshed.capAnchor, 'LeafRenderer commit helper must refresh capAnchor at moved tip');
         assert.deepEqual(refreshed.capAnchor.tipPos, movedCone.pos);
-        setSettings({ ...getSettings(), smoothContactNormals: false });
-        const refreshedRaw = refreshMovedLeafCapAnchor(refreshed, 'cube-orbit', mesh);
-        assert.equal(refreshedRaw.capAnchor, undefined, 'smoothContactNormals: false clears capAnchor on commit');
 
         // Structural verification of LeafPlacementController (G4 + orbiting + signature) & LeafRenderer (commit cap refresh)
         const controllerSrc = readFileSync(new URL('../SupportTypes/Leaf/LeafPlacementController.tsx', import.meta.url), 'utf8');
@@ -249,7 +233,7 @@ test('3. G3 recomputeLeafPreviewContactCone performs 0 BVH/SDF calls and complet
     }) as MeshBVH['shapecast'];
 
     try {
-        setSettings({ ...createDefaultSettings(), smoothContactNormals: true });
+        setSettings(createDefaultSettings());
         const hit = raycastMesh(mesh, new THREE.Vector3(4.95, 0, -5), new THREE.Vector3(0, 0, 1));
         const { capAnchor } = resolveManualLeafTipAndCap(hit);
         assert.ok(capAnchor);
@@ -307,7 +291,7 @@ test('4. state.ts recomputeKnotDependentGeometry re-orbits surfaceNormal, preser
     clearHistory();
 
     try {
-        setSettings({ ...createDefaultSettings(), smoothContactNormals: true });
+        setSettings(createDefaultSettings());
         const mesh = makeCubeMesh(10, 'cube-settle', 10);
         const hit = raycastMesh(mesh, new THREE.Vector3(4.95, 0, -5), new THREE.Vector3(0, 0, 1));
         const { capAnchor } = resolveManualLeafTipAndCap(hit);

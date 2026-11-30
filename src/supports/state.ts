@@ -416,7 +416,6 @@ export function recomputeKnotDependentGeometry(
     const knotIds = Object.keys(updatedKnotPosById);
     if (knotIds.length === 0) return leaves;
 
-    const smoothContactNormals = getSettings().smoothContactNormals !== false;
     let changed = false;
     let nextLeaves = leaves;
 
@@ -426,7 +425,7 @@ export function recomputeKnotDependentGeometry(
         const cone = leaf.contactCone;
         if (!cone?.surfaceNormal) continue;
 
-        const nextSurfaceNormal = (cone.capAnchor && smoothContactNormals)
+        const nextSurfaceNormal = cone.capAnchor
             ? orbitLeafCapAnchorTowardKnot(cone.pos, knotPos, cone.capAnchor)
             : cone.surfaceNormal;
 

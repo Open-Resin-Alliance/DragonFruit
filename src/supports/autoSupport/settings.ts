@@ -1,8 +1,6 @@
 import { MIN_LEAF_FAN_RADIUS_MM } from './constants';
 import type { PlacementNormalSynthesisMode } from './types';
-import type { NormalSynthesisPreset } from '../Settings/types';
 
-export type { NormalSynthesisPreset };
 
 /**
  * The seven numbers a run sizes every shaft, tip and root from — a Support
@@ -163,10 +161,6 @@ export interface AutoSupportSettings {
      *  load falls with L², so the cap bounds how much a tall support thickens.
      *  **Calibration, not a preference.** Read by `sizeParameters`. */
     heightFactorCap: number;
-    /** Synthesize smoothed contact normals instead of raw triangle normals. */
-    smoothContactNormals: boolean;
-    /** Active Q3 normal synthesis preset when smoothContactNormals is on. */
-    normalSynthesisPreset: NormalSynthesisPreset;
     /** Wave D knot-weighted leaf cap orbit. */
     knotWeightedLeafNormals: boolean;
     /** Optional A/B placement normal synthesis mode (never in defaults). */
@@ -282,15 +276,6 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
     return typeof value === 'boolean' ? value : fallback;
 }
 
-function normalizeNormalSynthesisPresetValue(
-    value: unknown,
-    fallback: NormalSynthesisPreset,
-): NormalSynthesisPreset {
-    return value === 'bisector' || value === 'crease-lock' || value === 'macro-smooth'
-        ? value
-        : fallback;
-}
-
 function isPlacementNormalSynthesisMode(value: unknown): value is PlacementNormalSynthesisMode {
     return value === 'raw' || value === 'bisector' || value === 'crease-lock' || value === 'macro-smooth';
 }
@@ -323,8 +308,6 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         debugSkipAutoBracing: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
-        smoothContactNormals: true,
-        normalSynthesisPreset: 'bisector',
         knotWeightedLeafNormals: true,
     };
 }
@@ -378,11 +361,6 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
             source.minimaReinforcementEnabled,
             defaults.minimaReinforcementEnabled,
         ),
-        smoothContactNormals: normalizeBoolean(source.smoothContactNormals, defaults.smoothContactNormals),
-        normalSynthesisPreset: normalizeNormalSynthesisPresetValue(
-            source.normalSynthesisPreset,
-            defaults.normalSynthesisPreset,
-        ),
         knotWeightedLeafNormals: normalizeBoolean(
             source.knotWeightedLeafNormals,
             defaults.knotWeightedLeafNormals,
@@ -394,21 +372,25 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
     };
 }
 
-/** Resolve effective placement normal synthesis mode, leaf cap orbit, rim slack, and edge safeguards, letting CLI fields and gated DevTools override UI defaults. */
+/**
+ * Resolve effective placement normal synthesis mode, leaf cap orbit, rim slack,
+ * and edge safeguards.
+ *
+ * Synthesis is not optional any more: contact normals are always synthesized,
+ * and bisector is the mode — it is the one that averages across a crease without
+ * smoothing it away. `normalSynthesisMode` survives only as the internal A/B
+ * override the bench and tests drive; no UI writes it.
+ */
 export function resolveEffectiveAutoNormalSynthesis(
     settings?: Partial<AutoSupportSettings> | null,
     devTools?: { enabled?: boolean; leafRimSlackDeg?: number } | null,
 ): { mode: PlacementNormalSynthesisMode; leafCapOrbit: boolean; leafRimSlackDeg: number; edgeSafeguards: boolean } {
-    const smoothContactNormals = settings?.smoothContactNormals ?? true;
-    const uiMode: PlacementNormalSynthesisMode = smoothContactNormals
-        ? normalizeNormalSynthesisPresetValue(settings?.normalSynthesisPreset, 'bisector')
-        : 'raw';
-    const mode = isPlacementNormalSynthesisMode(settings?.normalSynthesisMode)
+    const mode: PlacementNormalSynthesisMode = isPlacementNormalSynthesisMode(settings?.normalSynthesisMode)
         ? settings.normalSynthesisMode
-        : uiMode;
+        : 'bisector';
     const leafCapOrbit = typeof settings?.leafCapOrbit === 'boolean'
         ? settings.leafCapOrbit
-        : Boolean(smoothContactNormals && (settings?.knotWeightedLeafNormals ?? true));
+        : Boolean(settings?.knotWeightedLeafNormals ?? true);
     let leafRimSlackDeg = 0;
     if (typeof settings?.leafRimSlackDeg === 'number' && Number.isFinite(settings.leafRimSlackDeg)) {
         leafRimSlackDeg = Math.min(35, Math.max(0, settings.leafRimSlackDeg));

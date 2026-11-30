@@ -125,7 +125,6 @@ export type ToggleDef = {
 export type BooleanAutoSupportSettingKey =
   | 'enabled'
   | 'prioritizeIntersection'
-  | 'smoothContactNormals'
   | 'knotWeightedLeafNormals'
   | 'stabilizationEnabled'
   | 'minimaReinforcementEnabled'
@@ -211,7 +210,6 @@ export const ADVANCED_CALIBRATION_KNOBS: readonly KnobDef[] = CALIBRATION_KNOB_S
 const TOGGLES: readonly ToggleDef[] = [
   { key: 'enabled', section: 'detection', label: msg`Enabled`, hint: msg`Enable automatic support generation on explicit run` },
   { key: 'prioritizeIntersection', section: 'detection', label: msg`Prioritize Dual`, hint: msg`Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)` },
-  { key: 'smoothContactNormals', section: 'distribution', label: msg`Smooth Contact Normals`, hint: msg`Synthesize stable local contact normals instead of raw triangle normals (default on)` },
   { key: 'knotWeightedLeafNormals', section: 'distribution', label: msg`Leaf Cap Orbiting`, hint: msg`Orbit leaf contact disks inside the local downward surface cap toward their host knot to reduce standoff cylinders on edges and corners.` },
   { key: 'stabilizationEnabled', section: 'stability', label: msg`Stabilization Anchors`, hint: msg`Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)` },
   { key: 'minimaReinforcementEnabled', section: 'stability', label: msg`Minima Reinforcement`, hint: msg`Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)` },
@@ -275,11 +273,6 @@ export const SIZING_TIER_FIELD = {
 } as const;
 
 /** The Normal Preset control's own label and tooltip. */
-export const NORMAL_PRESET_FIELD = {
-  label: msg`Normal Preset`,
-  hint: msg`How contact normals are synthesized across flat regions, creases, and smooth curves when Smooth Contact Normals is enabled.`,
-} as const;
-
 /**
  * Why a built-in profile's fields are locked, shown on hover.
  *

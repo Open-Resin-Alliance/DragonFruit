@@ -43,17 +43,6 @@ import {
 
 // --- Profile Types ---
 
-export type NormalSynthesisPreset = 'bisector' | 'crease-lock' | 'macro-smooth';
-
-export function normalizeNormalSynthesisPreset(
-    value: unknown,
-    fallback: NormalSynthesisPreset = 'bisector',
-): NormalSynthesisPreset {
-    return value === 'bisector' || value === 'crease-lock' || value === 'macro-smooth'
-        ? value
-        : fallback;
-}
-
 export interface TipProfile {
     shape: 'cone';
     type?: 'disk' | 'sphere'; // Phase 1 Contact Primitives
@@ -184,10 +173,6 @@ export interface SupportSettings {
     autoSupport: AutoSupportSettings;
     devToolsEnabled: boolean;
     devTools: DevToolsSettings;
-    /** Synthesize smoothed contact normals instead of raw triangle normals. */
-    smoothContactNormals: boolean;
-    /** Active Q3 normal synthesis preset when smoothContactNormals is enabled. */
-    normalSynthesisPreset: NormalSynthesisPreset;
     /** Debug: only render contact disk/cone + line vector for shaft (like J×2 pathfinding debug). */
     debugSimpleSupportRender: boolean;
     /**
@@ -284,8 +269,6 @@ export function createDefaultSettings(): SupportSettings {
             normalDeadbandScale: 1.0,
             leafRimSlackDeg: 0,
         },
-        smoothContactNormals: true,
-        normalSynthesisPreset: 'bisector',
         debugSimpleSupportRender: false,
         navigationDiscsOnly: false,
     };
@@ -332,13 +315,6 @@ export function mergeSettingsWithDefaults(base?: SupportSettings): SupportSettin
         autoSupport: { ...defaults.autoSupport, ...base.autoSupport },
         devToolsEnabled: typeof base.devToolsEnabled === 'boolean' ? base.devToolsEnabled : defaults.devToolsEnabled,
         devTools: normalizeDevToolsSettings(base.devTools, defaults.devTools),
-        smoothContactNormals: typeof base.smoothContactNormals === 'boolean'
-            ? base.smoothContactNormals
-            : defaults.smoothContactNormals,
-        normalSynthesisPreset: normalizeNormalSynthesisPreset(
-            base.normalSynthesisPreset,
-            defaults.normalSynthesisPreset,
-        ),
         debugSimpleSupportRender: typeof base.debugSimpleSupportRender === 'boolean'
             ? base.debugSimpleSupportRender
             : defaults.debugSimpleSupportRender,

@@ -150,7 +150,7 @@ function withMockWindowAndRaf<T>(
     }
 }
 
-test('1. 90° sharp cube edge hover & sprout return bisector when smoothContactNormals: true and bit-for-bit raw when false', () => {
+test('1. 90° sharp cube edge hover & sprout return bisector, and forceRaw returns the triangle normal', () => {
     const prevSettings = getSettings();
     const mesh = makeCubeMesh(10, 'cube-hover');
     const faceDown = { x: 0, y: 0, z: -1 };
@@ -160,8 +160,6 @@ test('1. 90° sharp cube edge hover & sprout return bisector when smoothContactN
         const defaults = createDefaultSettings();
         setSettings({
             ...defaults,
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'bisector',
             devToolsEnabled: false,
             tip: { ...defaults.tip, contactDiameterMm: 0.3 }, // contactRadiusMm = 0.15 -> D_disk = 0.30, W_blend = 0.30, deadband = 0.1125
         });
@@ -196,17 +194,6 @@ test('1. 90° sharp cube edge hover & sprout return bisector when smoothContactN
         const sproutSmooth = syncSproutTipFromRaycast(sproutRay, [mesh]);
         assert.ok(sproutSmooth.surfaceNormal);
         assert.ok(angleDeg(sproutSmooth.surfaceNormal, bisector45) < 1.0);
-
-        // Toggle smoothContactNormals off -> bit-for-bit match to calculateRawWorldNormal
-        setSettings({
-            ...getSettings(),
-            smoothContactNormals: false,
-        });
-        const disabledNormal = calculateSmoothedNormal(edgeHit);
-        assert.deepEqual(disabledNormal, raw, 'smoothContactNormals: false must match calculateRawWorldNormal bit-for-bit');
-
-        const sproutRaw = syncSproutTipFromRaycast(sproutRay, [mesh]);
-        assert.deepEqual(sproutRaw.surfaceNormal, raw);
     } finally {
         leafPlacementStore.setHotkeyActive(false);
         leafPlacementStore.reset();
@@ -225,8 +212,6 @@ test('2. devTools synthesis fields affect calculateSmoothedNormal ONLY when devT
         // contactDiameterMm = 0.5 -> contactRadiusMm = 0.25, D_disk = 0.5, W_blend = 0.375, deadband = 0.1875
         setSettings({
             ...defaults,
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'bisector',
             tip: { ...defaults.tip, contactDiameterMm: 0.5 },
             devToolsEnabled: false,
             devTools: {
@@ -312,8 +297,6 @@ test('3. contactDiskDragController applies S-A3 (zero deadband + <=15° SLERP cl
         const defaults = createDefaultSettings();
         setSettings({
             ...defaults,
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'bisector',
             devToolsEnabled: false,
             tip: { ...defaults.tip, contactDiameterMm: 0.3 },
         });
@@ -543,14 +526,7 @@ test('4. autoPlace resolveSurfaceNormal synthesizes bisector in 3D when enabled,
         ];
 
         const defaults = createDefaultSettings();
-        setSettings({
-            ...defaults,
-            autoSupport: {
-                ...defaults.autoSupport,
-                smoothContactNormals: true,
-                normalSynthesisPreset: 'bisector',
-            },
-        });
+        setSettings(defaults);
         const planSmoothOn = computeAutoSupportPlan(
             islands,
             'auto-3d-synth',
@@ -567,43 +543,20 @@ test('4. autoPlace resolveSurfaceNormal synthesizes bisector in 3D when enabled,
             mesh,
         );
 
-        setSettings({
-            ...defaults,
-            autoSupport: {
-                ...defaults.autoSupport,
-                smoothContactNormals: false,
-                normalSynthesisPreset: 'bisector',
-            },
-        });
-        const planSmoothOff = computeAutoSupportPlan(
-            islands,
-            'auto-3d-synth',
-            { debugSkipAutoBracing: true },
-            undefined,
-            mesh,
-        );
-
-        assert.ok(planSmoothOn && planCliRaw && planSmoothOff);
+        assert.ok(planSmoothOn && planCliRaw);
         const trunksOn = Object.values(planSmoothOn.support.trunks);
         const trunksCliRaw = Object.values(planCliRaw.support.trunks);
-        const trunksOff = Object.values(planSmoothOff.support.trunks);
         assert.equal(trunksOn.length, 1);
         assert.equal(trunksCliRaw.length, 1);
-        assert.equal(trunksOff.length, 1);
 
         const expectedBisector = new THREE.Vector3(1, 0, -1).normalize();
         const bisectorNormal = trunksOn[0].contactCone?.surfaceNormal;
         assert.ok(bisectorNormal, 'bisector trunk must carry surfaceNormal');
         assert.ok(
             angleDeg(bisectorNormal, expectedBisector) < 1e-6,
-            `autoPlace must synthesize 45° edge bisector when smoothContactNormals=true, got (${bisectorNormal.x}, ${bisectorNormal.y}, ${bisectorNormal.z})`,
+            `autoPlace must synthesize 45° edge bisector, got (${bisectorNormal.x}, ${bisectorNormal.y}, ${bisectorNormal.z})`,
         );
 
-        assert.deepEqual(
-            trunksOff[0].contactCone?.surfaceNormal,
-            { x: 0, y: 0, z: -1 },
-            'autoPlace must return exact raw underside normal (0,0,-1) when autoSupport.smoothContactNormals=false',
-        );
         assert.deepEqual(
             trunksCliRaw[0].contactCone?.surfaceNormal,
             { x: 0, y: 0, z: -1 },

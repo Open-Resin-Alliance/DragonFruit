@@ -173,7 +173,7 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
 
     const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, tipProfile.lengthMm, mesh);
     const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, tipProfile.lengthMm, mesh);
-    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? (settings.smoothContactNormals !== false)));
+    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
     const capA = runEdgeSafeguards
         ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, surfaceNormalA)
         : undefined;

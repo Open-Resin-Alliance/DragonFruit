@@ -424,7 +424,7 @@ function resolveGridLeafCapAnchor(
     tipNormal: Vec3,
     settings: DecideGridPlacementArgs['settings'],
 ): LeafCapAnchor | undefined {
-    if (!mesh || settings.smoothContactNormals === false || tipNormal.z > LEAF_CAP_DOWNWARD_NZ_LIMIT) {
+    if (!mesh || tipNormal.z > LEAF_CAP_DOWNWARD_NZ_LIMIT) {
         return undefined;
     }
     const appSettings = getSettings();

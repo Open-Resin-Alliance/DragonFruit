@@ -27,7 +27,6 @@ import type { CSSProperties } from 'react';
 import { LabeledNumberInput, LabeledToggleInput } from '@/components/settings/profileFormAtoms';
 import type { AutoSupportSettings, AutoSupportDiagnosticKey } from '@/supports/autoSupport';
 import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './AutoSupportPresets';
-import { AutoSupportNormalPresetField } from './AutoSupportNormalPresetField';
 import { AutoSupportSizingTierField } from './AutoSupportSizingTierField';
 import { Tooltip } from '@/components/ui/Tooltip';
 import {
@@ -127,14 +126,9 @@ function ToggleField({
   locked?: boolean;
 }) {
   const { _ } = useLingui();
-  const masterDisabled = toggle.key === 'knotWeightedLeafNormals' && !draft.smoothContactNormals;
-  const disabled = Boolean(locked || masterDisabled);
+  const disabled = Boolean(locked);
   const hint = _(toggle.hint);
-  const help = locked
-    ? _(LOCKED_PROFILE_HINT)
-    : masterDisabled
-      ? _(msg`Enable Smooth Contact Normals to orbit leaf caps toward host knots.`)
-      : hint;
+  const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
   const field = (
     <LabeledToggleInput
@@ -307,9 +301,6 @@ export function AutoSupportSettingsBody({
               {TOGGLES_BY_SECTION[section.key].map((toggle) => (
                 <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
               ))}
-              {section.key === 'distribution' && (
-                <AutoSupportNormalPresetField draft={draft} setDraft={setDraft} presetLocked={presetLocked} />
-              )}
               {section.key === 'density' && (
                 <AutoSupportSizingTierField draft={draft} setDraft={setDraft} disabled={presetLocked} />
               )}

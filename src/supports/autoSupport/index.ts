@@ -28,7 +28,6 @@ export type {
   NumericAutoSupportSettingKey,
   SizingBand,
   SizingPreset,
-  NormalSynthesisPreset,
 } from "./settings";
 
 export {

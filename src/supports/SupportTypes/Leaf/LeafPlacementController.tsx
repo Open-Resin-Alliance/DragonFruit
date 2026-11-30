@@ -387,7 +387,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
             const settings = getSettings();
             const fallbackHostDiameterMm = settings.shaft.diameterMm;
             const resolvedHostDiameter = hostDiameterMm ?? fallbackHostDiameterMm;
-            const orbitedNormal = (finalCapAnchor && settings.smoothContactNormals !== false)
+            const orbitedNormal = finalCapAnchor
                 ? orbitLeafCapAnchorTowardKnot(finalTipPos, knotPos, finalCapAnchor)
                 : finalNormal;
 
@@ -616,7 +616,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 if (parentKnot.pos.z > liveTipPos.z + epsilonZ) return;
                 if (angleFromUpDeg > maxAngleDeg) return;
 
-                const orbitedNormal = (liveCapAnchor && settings.smoothContactNormals !== false)
+                const orbitedNormal = liveCapAnchor
                     ? orbitLeafCapAnchorTowardKnot(liveTipPos, parentKnot.pos, liveCapAnchor)
                     : liveNormal;
 
@@ -695,7 +695,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 if (parentKnot.pos.z > tipPosition.z + epsilonZ) return;
                 if (angleFromUpDeg > maxAngleDeg) return;
 
-                const orbitedNormal = (tipCapAnchor && settings.smoothContactNormals !== false)
+                const orbitedNormal = tipCapAnchor
                     ? orbitLeafCapAnchorTowardKnot(tipPosition, parentKnot.pos, tipCapAnchor)
                     : surfaceNormal;
 

@@ -29,23 +29,21 @@ export function refreshMovedLeafCapAnchor(
 ): ContactCone {
     const settings = getSettings();
     let nextCapAnchor: LeafCapAnchor | undefined;
-    if (settings.smoothContactNormals !== false) {
-        const baseNormal = nextCone.surfaceNormal ?? nextCone.normal;
-        const capMesh = dragMesh
-            ?? (nextCone.placementSurface !== 'interior' && modelId ? getModelMesh(modelId) ?? undefined : undefined);
-        if (capMesh && baseNormal.z <= TOP_FACE_NZ_LIMIT) {
-            const contactRadiusMm = (nextCone.profile.contactDiameterMm ?? settings.tip.contactDiameterMm) * 0.5;
-            const leafRimSlackDeg = settings.devToolsEnabled ? (settings.devTools.leafRimSlackDeg ?? 0) : 0;
-            const cap = extractSphericalCapDescriptor(
-                capMesh,
-                nextCone.pos,
-                baseNormal,
-                contactRadiusMm,
-                leafRimSlackDeg,
-            );
-            if (cap.downwardTriCount > 0) {
-                nextCapAnchor = buildLeafCapAnchor(nextCone.pos, cap, baseNormal);
-            }
+    const baseNormal = nextCone.surfaceNormal ?? nextCone.normal;
+    const capMesh = dragMesh
+        ?? (nextCone.placementSurface !== 'interior' && modelId ? getModelMesh(modelId) ?? undefined : undefined);
+    if (capMesh && baseNormal.z <= TOP_FACE_NZ_LIMIT) {
+        const contactRadiusMm = (nextCone.profile.contactDiameterMm ?? settings.tip.contactDiameterMm) * 0.5;
+        const leafRimSlackDeg = settings.devToolsEnabled ? (settings.devTools.leafRimSlackDeg ?? 0) : 0;
+        const cap = extractSphericalCapDescriptor(
+            capMesh,
+            nextCone.pos,
+            baseNormal,
+            contactRadiusMm,
+            leafRimSlackDeg,
+        );
+        if (cap.downwardTriCount > 0) {
+            nextCapAnchor = buildLeafCapAnchor(nextCone.pos, cap, baseNormal);
         }
     }
     return {

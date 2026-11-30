@@ -466,20 +466,12 @@ test('computeAutoSupportPlan --normal-synthesis raw matches Arm 0 placement/metr
             undefined,
             mesh,
         );
-        const planUiOff = computeAutoSupportPlan(
-            islands,
-            'arm0-m',
-            { debugSkipAutoBracing: true, smoothContactNormals: false },
-            undefined,
-            mesh,
-        );
         const planNoopDefault = computeAutoSupportPlan([], 'arm0-m', {}, undefined, mesh);
         const planNoopOverride = computeAutoSupportPlan([], 'arm0-m', { normalSynthesisMode: 'crease-lock', leafCapOrbit: true }, undefined, mesh);
 
-        assert.ok(planDefault && planRaw && planUiOff && planNoopDefault && planNoopOverride);
+        assert.ok(planDefault && planRaw && planNoopDefault && planNoopOverride);
         assert.ok(planDefault.analytics.normalSynthesisMetrics);
         assert.ok(planRaw.analytics.normalSynthesisMetrics);
-        assert.ok(planUiOff.analytics.normalSynthesisMetrics);
         assert.ok(planNoopDefault.analytics.normalSynthesisMetrics);
         assert.ok(planNoopOverride.analytics.normalSynthesisMetrics);
 
@@ -503,13 +495,6 @@ test('computeAutoSupportPlan --normal-synthesis raw matches Arm 0 placement/metr
             planRaw.analytics.normalSynthesisMetrics.overall.count,
         );
         assert.equal(planRaw.analytics.normalSynthesisMetrics.surfaceLeanFromDownDeg.oblique30To60Count, 0);
-
-        assert.equal(planUiOff.analytics.normalSynthesisMetrics.mode, 'raw');
-        assert.equal(planUiOff.analytics.normalSynthesisMetrics.leafCapOrbit, false);
-        assert.equal(planUiOff.analytics.normalSynthesisMetrics.capSplit, undefined);
-        assert.equal('capSplit' in planUiOff.analytics.normalSynthesisMetrics, false);
-        assert.deepEqual(planUiOff.result.placed, planRaw.result.placed);
-        assert.deepEqual(planUiOff.analytics.normalSynthesisMetrics, planRaw.analytics.normalSynthesisMetrics);
 
         assert.equal(planNoopDefault.analytics.normalSynthesisMetrics.mode, 'bisector');
         assert.equal(planNoopDefault.analytics.normalSynthesisMetrics.leafCapOrbit, true);
@@ -728,7 +713,7 @@ test('gridPlacement.generateGridCandidates synthesizes grid tipNormals when bise
 
         const bisCands = generateGridCandidates(
             [island],
-            { ...createDefaultAutoSupportSettings(), smoothContactNormals: true, normalSynthesisPreset: 'bisector' },
+            createDefaultAutoSupportSettings(),
             mesh,
         );
         assert.equal(bisCands.length, rawCands.length);
@@ -744,7 +729,7 @@ test('gridPlacement.generateGridCandidates synthesizes grid tipNormals when bise
         });
         const devOffCands = generateGridCandidates(
             [island],
-            { ...createDefaultAutoSupportSettings(), smoothContactNormals: true, normalSynthesisPreset: 'bisector' },
+            createDefaultAutoSupportSettings(),
             mesh,
         );
         assert.ok(
@@ -759,7 +744,7 @@ test('gridPlacement.generateGridCandidates synthesizes grid tipNormals when bise
         });
         const devOnCands = generateGridCandidates(
             [island],
-            { ...createDefaultAutoSupportSettings(), smoothContactNormals: true, normalSynthesisPreset: 'bisector' },
+            createDefaultAutoSupportSettings(),
             mesh,
         );
         for (const c of devOnCands) {

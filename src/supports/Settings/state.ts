@@ -9,8 +9,6 @@ import {
     SupportSettings,
     createDefaultSettings,
     normalizeDevToolsSettings,
-    normalizeNormalSynthesisPreset,
-    type NormalSynthesisPreset,
 } from './types';
 import {
     DEFAULT_ROOTS_CONE_HEIGHT_MM,
@@ -122,11 +120,6 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
         }),
         devToolsEnabled: coerceBoolean(settings.devToolsEnabled, defaults.devToolsEnabled),
         devTools: normalizeDevToolsSettings(settings.devTools, defaults.devTools),
-        smoothContactNormals: coerceBoolean(settings.smoothContactNormals, defaults.smoothContactNormals),
-        normalSynthesisPreset: normalizeNormalSynthesisPreset(
-            settings.normalSynthesisPreset,
-            defaults.normalSynthesisPreset,
-        ),
         debugSimpleSupportRender: typeof settings.debugSimpleSupportRender === 'boolean' ? settings.debugSimpleSupportRender : defaults.debugSimpleSupportRender,
         navigationDiscsOnly: typeof settings.navigationDiscsOnly === 'boolean' ? settings.navigationDiscsOnly : defaults.navigationDiscsOnly,
     });
@@ -287,22 +280,6 @@ export function updateDevToolsSettings(devTools: Partial<SupportSettings['devToo
     currentSettings = {
         ...currentSettings,
         devTools: normalizeDevToolsSettings({ ...currentSettings.devTools, ...devTools }, currentSettings.devTools),
-    };
-    notify();
-}
-
-export function updateSmoothContactNormals(enabled: boolean): void {
-    currentSettings = {
-        ...currentSettings,
-        smoothContactNormals: Boolean(enabled),
-    };
-    notify();
-}
-
-export function updateNormalSynthesisPreset(preset: NormalSynthesisPreset): void {
-    currentSettings = {
-        ...currentSettings,
-        normalSynthesisPreset: normalizeNormalSynthesisPreset(preset, currentSettings.normalSynthesisPreset),
     };
     notify();
 }

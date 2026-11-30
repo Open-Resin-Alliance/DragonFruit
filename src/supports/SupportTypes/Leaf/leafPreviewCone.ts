@@ -30,7 +30,7 @@ export function recomputeLeafPreviewContactCone(
     if (!cone?.surfaceNormal) return leaf;
 
     const previewKnotPos = previewKnot.pos;
-    const useOrbit = !!(cone.capAnchor && getSettings().smoothContactNormals !== false);
+    const useOrbit = !!cone.capAnchor;
     const effectiveSurfaceNormal = useOrbit
         ? orbitLeafCapAnchorTowardKnot(cone.pos, previewKnotPos, cone.capAnchor!, undefined, _orbitSurfaceScratch)
         : cone.surfaceNormal;

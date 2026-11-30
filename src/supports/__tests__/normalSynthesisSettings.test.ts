@@ -4,7 +4,6 @@ import test from 'node:test';
 import {
     createDefaultSettings,
     mergeSettingsWithDefaults,
-    type NormalSynthesisPreset,
     type SupportSettings,
 } from '../Settings/types';
 import {
@@ -15,8 +14,6 @@ import {
     subscribeToSettings,
     updateDevToolsEnabled,
     updateDevToolsSettings,
-    updateNormalSynthesisPreset,
-    updateSmoothContactNormals,
 } from '../Settings/state';
 import {
     ANCHOR_PRESET,
@@ -68,11 +65,13 @@ function removeMemoryLocalStorage(): void {
     delete (globalThis as { localStorage?: unknown }).localStorage;
 }
 
-test('SupportSettings defaults expose root normal synthesis fields, not on TipProfile, plus DevTools fields', () => {
+test('SupportSettings defaults carry the DevTools synthesis knobs and no on/off or preset field', () => {
     const defaults = createDefaultSettings();
 
-    assert.equal(defaults.smoothContactNormals, true);
-    assert.equal(defaults.normalSynthesisPreset, 'bisector');
+    // Synthesis is always on and always bisector now; nothing in the settings
+    // tree may reintroduce a switch for it.
+    assert.equal('smoothContactNormals' in defaults, false);
+    assert.equal('normalSynthesisPreset' in defaults, false);
     assert.equal('smoothContactNormals' in defaults.tip, false);
     assert.equal('normalSynthesisPreset' in defaults.tip, false);
 
@@ -83,12 +82,12 @@ test('SupportSettings defaults expose root normal synthesis fields, not on TipPr
     assert.equal(defaults.devTools.leafRimSlackDeg, 0);
 });
 
-test('mergeSettingsWithDefaults normalizes root synthesis fields and deep-merges partial devTools', () => {
+test('mergeSettingsWithDefaults deep-merges partial devTools and tolerates a stale synthesis switch', () => {
     const defaults = createDefaultSettings();
     const partialBase = {
         ...defaults,
+        // A stored profile from before the switch was removed.
         smoothContactNormals: undefined,
-        normalSynthesisPreset: 'invalid-preset',
         devTools: {
             normalFlatThresholdDeg: 8,
             leafRimSlackDeg: 3,
@@ -96,22 +95,15 @@ test('mergeSettingsWithDefaults normalizes root synthesis fields and deep-merges
     } as unknown as SupportSettings;
 
     const normalized = mergeSettingsWithDefaults(partialBase);
-    assert.equal(normalized.smoothContactNormals, true);
-    assert.equal(normalized.normalSynthesisPreset, 'bisector');
+    // The switch is gone from the type; a profile stored before that may still
+    // carry the key. Nothing may read it again — resolution ignores it (see the
+    // resolveEffectiveAutoNormalSynthesis test).
     assert.equal(normalized.devTools.normalFlatThresholdDeg, 8);
     assert.equal(normalized.devTools.leafRimSlackDeg, 3);
     assert.equal(normalized.devTools.normalSampleRadiusScale, 1.0);
     assert.equal(normalized.devTools.normalCreaseThresholdDeg, 0);
     assert.equal(normalized.devTools.normalDeadbandScale, 1.0);
     assert.equal(normalized.devTools.clearanceMm, defaults.devTools.clearanceMm);
-
-    const custom = mergeSettingsWithDefaults({
-        ...defaults,
-        smoothContactNormals: false,
-        normalSynthesisPreset: 'macro-smooth',
-    });
-    assert.equal(custom.smoothContactNormals, false);
-    assert.equal(custom.normalSynthesisPreset, 'macro-smooth');
 });
 
 test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, updates helpers, and preserves devTools reset on persistence', () => {
@@ -121,7 +113,6 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
         const legacy = {
             ...createDefaultSettings(),
             smoothContactNormals: 'yes',
-            normalSynthesisPreset: 'unknown',
             devTools: {
                 normalSampleRadiusScale: 1.75,
                 normalCreaseThresholdDeg: 65,
@@ -130,8 +121,6 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
 
         setSettings(legacy);
         const merged = getSettings();
-        assert.equal(merged.smoothContactNormals, true);
-        assert.equal(merged.normalSynthesisPreset, 'bisector');
         assert.equal(merged.devTools.normalSampleRadiusScale, 1.75);
         assert.equal(merged.devTools.normalCreaseThresholdDeg, 65);
         assert.equal(merged.devTools.normalFlatThresholdDeg, 5);
@@ -143,17 +132,13 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
             notifications += 1;
         });
         try {
-            updateSmoothContactNormals(false);
-            updateNormalSynthesisPreset('crease-lock');
             updateDevToolsEnabled(true);
             updateDevToolsSettings({ normalDeadbandScale: 1.5 });
         } finally {
             unsub();
         }
 
-        assert.equal(notifications, 4);
-        assert.equal(getSettings().smoothContactNormals, false);
-        assert.equal(getSettings().normalSynthesisPreset, 'crease-lock');
+        assert.equal(notifications, 2);
         assert.equal(getSettings().devToolsEnabled, true);
         assert.equal(getSettings().devTools.normalDeadbandScale, 1.5);
 
@@ -162,8 +147,6 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
         assert.equal(loadSettingsFromLocalStorage(), true);
 
         const reloaded = getSettings();
-        assert.equal(reloaded.smoothContactNormals, false);
-        assert.equal(reloaded.normalSynthesisPreset, 'crease-lock');
         assert.equal(reloaded.devToolsEnabled, false, 'devToolsEnabled still resets on load');
         assert.equal(reloaded.devTools.normalDeadbandScale, 1.0, 'devTools values still reset on load');
     } finally {
@@ -172,32 +155,22 @@ test('state.ts mergeWithDefaults normalizes fields, deep-merges devTools, update
     }
 });
 
-test('presets include defaults, preserve root normal synthesis across applyPreset, and normalize custom presets', () => {
+test('presets include defaults and normalize custom presets', () => {
     const prev = getSettings();
     installMemoryLocalStorage();
     try {
         for (const preset of [DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET]) {
-            assert.equal(preset.settings.smoothContactNormals, true);
-            assert.equal(preset.settings.normalSynthesisPreset, 'bisector');
+            assert.equal('smoothContactNormals' in preset.settings, false);
+            assert.equal(preset.settings.devTools.normalFlatThresholdDeg, 5);
         }
 
-        updateSmoothContactNormals(false);
-        updateNormalSynthesisPreset('macro-smooth');
-
         setActivePreset('anchor');
-        assert.equal(getSettings().smoothContactNormals, false);
-        assert.equal(getSettings().normalSynthesisPreset, 'macro-smooth');
-
         setActivePreset('detail');
-        assert.equal(getSettings().smoothContactNormals, false);
-        assert.equal(getSettings().normalSynthesisPreset, 'macro-smooth');
 
         const created = createPreset('Normal Test Custom');
         try {
             const stored = getPresetById(created.id);
             assert.ok(stored);
-            assert.equal(stored.settings.smoothContactNormals, false);
-            assert.equal(stored.settings.normalSynthesisPreset, 'macro-smooth');
             assert.equal(stored.settings.devTools.normalFlatThresholdDeg, 5);
         } finally {
             deletePreset(created.id);
@@ -208,15 +181,13 @@ test('presets include defaults, preserve root normal synthesis across applyPrese
     }
 });
 
-test('supportSettingsCodec 42-byte share hex is invariant across normal synthesis and DevTools fields', () => {
+test('supportSettingsCodec 42-byte share hex is invariant across DevTools fields', () => {
     const base = createDefaultSettings();
     const baseHex = encodeSupportSettingsHex(base);
     assert.equal(baseHex.length, 84, '42 bytes = 84 hex chars');
 
     const modified: SupportSettings = {
         ...base,
-        smoothContactNormals: false,
-        normalSynthesisPreset: 'crease-lock',
         devToolsEnabled: true,
         devTools: {
             ...base.devTools,
@@ -232,27 +203,24 @@ test('supportSettingsCodec 42-byte share hex is invariant across normal synthesi
 
     const decoded = decodeSupportSettingsHex(baseHex, modified);
     assert.ok(decoded);
-    assert.equal(decoded.smoothContactNormals, false);
-    assert.equal(decoded.normalSynthesisPreset, 'crease-lock');
+    assert.equal(decoded.devToolsEnabled, true);
 });
 
 test('AutoSupportSettings defaults, normalizeAutoSupportSettings, and diagnostic key boundary', () => {
     const defaults = createDefaultAutoSupportSettings();
-    assert.equal(defaults.smoothContactNormals, true);
-    assert.equal(defaults.normalSynthesisPreset, 'bisector');
+    assert.equal('smoothContactNormals' in defaults, false, 'synthesis is no longer optional');
+    assert.equal('normalSynthesisPreset' in defaults, false, 'the mode is fixed, not a preset');
     assert.equal(defaults.knotWeightedLeafNormals, true, 'Wave D flips Leaf Cap Orbiting default on');
     assert.equal('normalSynthesisMode' in defaults, false);
     assert.equal('leafCapOrbit' in defaults, false);
     assert.equal('leafRimSlackDeg' in defaults, false);
     assert.equal('edgeSafeguards' in defaults, false);
 
-    assert.equal((DIAGNOSTIC_AUTO_SUPPORT_KEYS as readonly string[]).includes('smoothContactNormals'), false);
-    assert.equal((DIAGNOSTIC_AUTO_SUPPORT_KEYS as readonly string[]).includes('normalSynthesisPreset'), false);
     assert.equal((DIAGNOSTIC_AUTO_SUPPORT_KEYS as readonly string[]).includes('knotWeightedLeafNormals'), false);
 
     const normalizedEmpty = normalizeAutoSupportSettings({});
-    assert.equal(normalizedEmpty.smoothContactNormals, true);
-    assert.equal(normalizedEmpty.normalSynthesisPreset, 'bisector');
+    assert.equal('smoothContactNormals' in normalizedEmpty, false);
+    assert.equal('normalSynthesisPreset' in normalizedEmpty, false);
     assert.equal(normalizedEmpty.knotWeightedLeafNormals, true);
     assert.equal('normalSynthesisMode' in normalizedEmpty, false, 'must omit normalSynthesisMode when absent');
     assert.equal('leafCapOrbit' in normalizedEmpty, false, 'must omit leafCapOrbit when absent');
@@ -260,14 +228,10 @@ test('AutoSupportSettings defaults, normalizeAutoSupportSettings, and diagnostic
     assert.equal('edgeSafeguards' in normalizedEmpty, false, 'must omit edgeSafeguards when absent');
 
     const normalizedInvalid = normalizeAutoSupportSettings({
-        smoothContactNormals: 'nope' as unknown as boolean,
-        normalSynthesisPreset: 'bogus' as unknown as NormalSynthesisPreset,
         knotWeightedLeafNormals: 1 as unknown as boolean,
         leafRimSlackDeg: Number.NaN,
         edgeSafeguards: 'yes' as unknown as boolean,
     } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean });
-    assert.equal(normalizedInvalid.smoothContactNormals, true);
-    assert.equal(normalizedInvalid.normalSynthesisPreset, 'bisector');
     assert.equal(normalizedInvalid.knotWeightedLeafNormals, true);
     assert.equal('normalSynthesisMode' in normalizedInvalid, false);
     assert.equal('leafRimSlackDeg' in normalizedInvalid, false);
@@ -291,19 +255,14 @@ test('AutoSupportSettings defaults, normalizeAutoSupportSettings, and diagnostic
     assert.equal(normalizeAutoSupportSettings({ leafRimSlackDeg: -8 }).leafRimSlackDeg, 0);
     assert.equal(normalizeAutoSupportSettings({ leafRimSlackDeg: 55 }).leafRimSlackDeg, 35);
 
-    const patched = applyAutoSupportSettingsPatch(defaults, {
-        smoothContactNormals: false,
-        normalSynthesisPreset: 'macro-smooth',
-    });
-    assert.equal(patched.smoothContactNormals, false);
-    assert.equal(patched.normalSynthesisPreset, 'macro-smooth');
+    const patched = applyAutoSupportSettingsPatch(defaults, {});
     assert.equal('normalSynthesisMode' in patched, false);
     assert.equal('leafCapOrbit' in patched, false);
     assert.equal('leafRimSlackDeg' in patched, false);
     assert.equal('edgeSafeguards' in patched, false);
 });
 
-test('resolveEffectiveAutoNormalSynthesis resolves UI defaults, master gating, CLI overrides, edgeSafeguards, and devTools.leafRimSlackDeg gating', () => {
+test('resolveEffectiveAutoNormalSynthesis fixes bisector, honours the CLI mode override, edgeSafeguards, and devTools.leafRimSlackDeg gating', () => {
     assert.deepEqual(resolveEffectiveAutoNormalSynthesis(undefined), {
         mode: 'bisector',
         leafCapOrbit: true,
@@ -323,37 +282,27 @@ test('resolveEffectiveAutoNormalSynthesis resolves UI defaults, master gating, C
         edgeSafeguards: true,
     });
 
+    // Leaf Cap Orbiting follows knotWeightedLeafNormals until it is set explicitly.
     assert.deepEqual(
-        resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: false,
-            normalSynthesisPreset: 'crease-lock',
-            knotWeightedLeafNormals: true,
-        }),
-        { mode: 'raw', leafCapOrbit: false, leafRimSlackDeg: 0, edgeSafeguards: false },
+        resolveEffectiveAutoNormalSynthesis({ knotWeightedLeafNormals: false }),
+        { mode: 'bisector', leafCapOrbit: false, leafRimSlackDeg: 0, edgeSafeguards: true },
+    );
+    assert.deepEqual(
+        resolveEffectiveAutoNormalSynthesis({ knotWeightedLeafNormals: true }),
+        { mode: 'bisector', leafCapOrbit: true, leafRimSlackDeg: 0, edgeSafeguards: true },
     );
 
+    // A profile stored before the switch was removed still carries
+    // `smoothContactNormals: false`. Synthesis is not optional, so it is ignored.
     assert.deepEqual(
-        resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'macro-smooth',
-            knotWeightedLeafNormals: false,
-        }),
-        { mode: 'macro-smooth', leafCapOrbit: false, leafRimSlackDeg: 0, edgeSafeguards: true },
+        resolveEffectiveAutoNormalSynthesis({ smoothContactNormals: false } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>>),
+        { mode: 'bisector', leafCapOrbit: true, leafRimSlackDeg: 0, edgeSafeguards: true },
     );
 
+    // The mode is bisector regardless of anything else; only the internal A/B
+    // override (bench, tests) may select another one.
     assert.deepEqual(
         resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'macro-smooth',
-            knotWeightedLeafNormals: true,
-        }),
-        { mode: 'macro-smooth', leafCapOrbit: true, leafRimSlackDeg: 0, edgeSafeguards: true },
-    );
-
-    assert.deepEqual(
-        resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: false,
-            normalSynthesisPreset: 'bisector',
             normalSynthesisMode: 'crease-lock',
             knotWeightedLeafNormals: false,
             leafCapOrbit: true,
@@ -364,8 +313,6 @@ test('resolveEffectiveAutoNormalSynthesis resolves UI defaults, master gating, C
 
     assert.deepEqual(
         resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: true,
-            normalSynthesisPreset: 'macro-smooth',
             normalSynthesisMode: 'raw',
             knotWeightedLeafNormals: true,
             leafCapOrbit: false,
@@ -377,13 +324,6 @@ test('resolveEffectiveAutoNormalSynthesis resolves UI defaults, master gating, C
     assert.deepEqual(
         resolveEffectiveAutoNormalSynthesis({ edgeSafeguards: false } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean }),
         { mode: 'bisector', leafCapOrbit: true, leafRimSlackDeg: 0, edgeSafeguards: false },
-    );
-    assert.deepEqual(
-        resolveEffectiveAutoNormalSynthesis({
-            smoothContactNormals: false,
-            edgeSafeguards: true,
-        } as Partial<ReturnType<typeof createDefaultAutoSupportSettings>> & { edgeSafeguards?: boolean }),
-        { mode: 'raw', leafCapOrbit: false, leafRimSlackDeg: 0, edgeSafeguards: false },
     );
     assert.deepEqual(
         resolveEffectiveAutoNormalSynthesis({
