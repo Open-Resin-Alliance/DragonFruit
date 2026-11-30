@@ -816,6 +816,12 @@ type TaperPathRecord =
         b: Vec3;
         radius: number;
         minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number;
+    }
+    | {
+        kind: 'tapered';
+        id: string;
+        segments: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number }>;
+        minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number;
     };
 
 interface TaperPathIndex {
@@ -969,6 +975,111 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
             maxY: Math.max(a.y, b.y) + radius,
             maxZ: Math.max(a.z, b.z) + radius,
         });
+    }
+
+    const pushTaperedSegments = (
+        id: string,
+        segments: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number }>,
+    ) => {
+        if (segments.length === 0) return;
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (const s of segments) {
+            const r = Math.max(s.startRadius, s.endRadius);
+            minX = Math.min(minX, s.start.x - r, s.end.x - r);
+            minY = Math.min(minY, s.start.y - r, s.end.y - r);
+            minZ = Math.min(minZ, s.start.z - r, s.end.z - r);
+            maxX = Math.max(maxX, s.start.x + r, s.end.x + r);
+            maxY = Math.max(maxY, s.start.y + r, s.end.y + r);
+            maxZ = Math.max(maxZ, s.start.z + r, s.end.z + r);
+        }
+        records.push({ kind: 'tapered', id, segments, minX, minY, minZ, maxX, maxY, maxZ });
+    };
+
+    for (const stickId in draft.sticks ?? {}) {
+        const stick = draft.sticks[stickId];
+        if (!stick) continue;
+        const segs: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number }> = [];
+        const stickSegs = stick.segments ?? [];
+        let prevEnd = stick.contactConeA?.pos;
+        let firstStart: Vec3 | undefined;
+        let firstR = 0.5;
+        let lastEnd: Vec3 | undefined;
+        let lastR = 0.5;
+        for (let i = 0; i < stickSegs.length; i++) {
+            const seg = stickSegs[i];
+            const isLast = i === stickSegs.length - 1;
+            const start = seg.bottomJoint?.pos ?? prevEnd;
+            const end = seg.topJoint?.pos ?? (isLast ? stick.contactConeB?.pos : undefined);
+            if (!start || !end) {
+                prevEnd = seg.topJoint?.pos ?? prevEnd;
+                continue;
+            }
+            const radius = Math.max(0.08, (seg.diameter ?? stick.contactConeA?.profile?.bodyDiameterMm ?? 1.0) * 0.5);
+            segs.push({ start, end, startRadius: radius, endRadius: radius });
+            if (!firstStart) {
+                firstStart = start;
+                firstR = radius;
+            }
+            lastEnd = end;
+            lastR = radius;
+            prevEnd = end;
+        }
+        const coneA = stick.contactConeA;
+        const coneB = stick.contactConeB;
+        if (stickSegs.length === 0 && coneA?.pos && coneB?.pos) {
+            const rA = Math.max(0.08, (coneA.profile?.bodyDiameterMm ?? coneA.profile?.contactDiameterMm ?? 1.0) * 0.5);
+            const rB = Math.max(0.08, (coneB.profile?.bodyDiameterMm ?? coneB.profile?.contactDiameterMm ?? 1.0) * 0.5);
+            segs.push({ start: coneA.pos, end: coneB.pos, startRadius: rA, endRadius: rB });
+        } else {
+            if (coneA?.pos && firstStart && Math.hypot(coneA.pos.x - firstStart.x, coneA.pos.y - firstStart.y, coneA.pos.z - firstStart.z) > 1e-3) {
+                const tipR = Math.max(0.08, (coneA.profile?.contactDiameterMm ?? 0.28) * 0.5);
+                const bodyR = Math.max(tipR, (coneA.profile?.bodyDiameterMm ?? firstR * 2) * 0.5);
+                segs.push({ start: coneA.pos, end: firstStart, startRadius: tipR, endRadius: bodyR });
+            }
+            if (coneB?.pos && lastEnd && Math.hypot(coneB.pos.x - lastEnd.x, coneB.pos.y - lastEnd.y, coneB.pos.z - lastEnd.z) > 1e-3) {
+                const bodyR = Math.max(0.08, (coneB.profile?.bodyDiameterMm ?? lastR * 2) * 0.5);
+                const tipR = Math.max(0.08, (coneB.profile?.contactDiameterMm ?? 0.28) * 0.5);
+                segs.push({ start: lastEnd, end: coneB.pos, startRadius: bodyR, endRadius: tipR });
+            }
+        }
+        pushTaperedSegments(stickId, segs);
+    }
+
+    for (const ksId in draft.kickstands ?? {}) {
+        const ks = draft.kickstands[ksId];
+        if (!ks) continue;
+        const root = ks.rootId ? draft.roots?.[ks.rootId] : undefined;
+        const rootTop = root ? {
+            x: root.transform.pos.x,
+            y: root.transform.pos.y,
+            z: root.transform.pos.z + (root.diskHeight ?? 0) + (root.coneHeight ?? 0),
+        } : undefined;
+        const hostKnotPos = ks.hostKnotId ? knots[ks.hostKnotId]?.pos : undefined;
+        const ksSegs = ks.segments ?? [];
+        const segs: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number }> = [];
+        let prevEnd: Vec3 | undefined;
+        for (let i = 0; i < ksSegs.length; i++) {
+            const seg = ksSegs[i];
+            const isFirst = i === 0;
+            const isLast = i === ksSegs.length - 1;
+            const start = seg.bottomJoint?.pos ?? (isFirst ? rootTop : prevEnd);
+            const end = seg.topJoint?.pos ?? (isLast ? hostKnotPos : undefined);
+            if (!start || !end) {
+                prevEnd = seg.topJoint?.pos ?? prevEnd;
+                continue;
+            }
+            const baseR = Math.max(0.08, (seg.diameter ?? ks.profile?.bodyDiameterMm ?? 1.0) * 0.5);
+            const startRadius = isLast && ks.profile
+                ? Math.max(0.08, (ks.profile.terminalStartDiameterMm ?? seg.diameter ?? ks.profile.bodyDiameterMm ?? 1.0) * 0.5)
+                : baseR;
+            const endRadius = isLast && ks.profile
+                ? Math.max(0.08, (ks.profile.terminalEndDiameterMm ?? seg.diameter ?? ks.profile.bodyDiameterMm ?? 1.0) * 0.5)
+                : baseR;
+            segs.push({ start, end, startRadius, endRadius });
+            prevEnd = end;
+        }
+        pushTaperedSegments(ksId, segs);
     }
 
     const buckets = new Map<string, number[]>();
@@ -1326,6 +1437,14 @@ export function leafConeCrossesSupports(
         }
 
         if (record.id === excludeMemberId) continue;
+        if (record.kind === 'tapered') {
+            for (const seg of record.segments) {
+                if (frustumCrossesTaperedObstacle(knotPos, tipPos, rBase, rTipCyl, seg.start, seg.end, seg.startRadius, seg.endRadius)) {
+                    return true;
+                }
+            }
+            continue;
+        }
         if (frustumCrossesTaperedObstacle(knotPos, tipPos, rBase, rTipCyl, record.a, record.b, record.radius, record.radius)) {
             return true;
         }

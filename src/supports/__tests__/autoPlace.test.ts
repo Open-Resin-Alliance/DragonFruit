@@ -1,4 +1,4 @@
-import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { footprintFromPoints, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 /** No auto leaf may be a tapered spike: past the branch threshold it must be a
  *  branch, whichever surface its tip touches and whichever pass attached it. */
 function assertNoLeafPastBranchThreshold(): void {
@@ -36,6 +36,7 @@ import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { createPreset, deletePreset } from '../Settings/presets';
 import { getContactConeLowestZ } from '../SupportPrimitives/ContactCone/contactConeUtils';
+import { corpusEntry } from '../../../scripts/bench-auto-support-corpus';
 import {
     contactBridgeTypes,
     createEmptySupportCollections,
@@ -2526,4 +2527,65 @@ test('syncContactConeDiameters never widens a contact cone body into an adjacent
     } finally {
         clearSDFCacheForMesh(mesh.uuid);
     }
+});
+
+test('4I3-4: steep-flat-wedge corpus contactVoxels and contact lie cleanly on rotated/seated mesh bottom face (<= 0.25 mm)', () => {
+    initializeBVH();
+    const entry = corpusEntry('steep-flat-wedge');
+    const geo = entry.geometry();
+    accelerateGeometry(geo);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const island = entry.islands!()[0];
+    const bvh = (geo as THREE.BufferGeometry & {
+        boundsTree?: {
+            closestPointToPoint: (
+                pt: THREE.Vector3,
+                target: { point: THREE.Vector3; distance: number; faceIndex: number },
+            ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+        };
+    }).boundsTree!;
+    assert.ok(bvh, 'mesh BVH required');
+
+    const contactHit = bvh.closestPointToPoint(
+        island.contact.clone(),
+        { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+    );
+    assert.ok(contactHit && contactHit.distance <= 0.25,
+        `steep-flat-wedge contact must lie on mesh (dist=${contactHit?.distance.toFixed(3)})`);
+
+    const voxels = island.contactVoxels!;
+    assert.ok(voxels && voxels.count > 0, 'contactVoxels required');
+    const expectedNormal = new THREE.Vector3(0, -Math.sin(Math.PI / 3), -Math.cos(Math.PI / 3)).normalize();
+    const raycaster = new THREE.Raycaster();
+    let maxBvhDist = 0;
+    let maxRayErr = 0;
+    let checked = 0;
+    for (let i = 0; i < voxels.count; i++) {
+        const vx = footprintX(voxels, i);
+        const vy = footprintY(voxels, i);
+        const vz = footprintZ(voxels, i);
+        assert.ok(vz !== null, 'voxel must carry Z');
+
+        const hit = bvh.closestPointToPoint(
+            new THREE.Vector3(vx, vy, vz),
+            { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+        );
+        assert.ok(hit, 'BVH hit expected');
+        maxBvhDist = Math.max(maxBvhDist, hit.distance);
+
+        if (Math.abs(vx - Math.round(vx / 4) * 4) < 0.05 && Math.abs(vy - Math.round(vy / 2) * 2) < 0.05) {
+            raycaster.set(new THREE.Vector3(vx, vy, 0.01), new THREE.Vector3(0, 0, 1));
+            const hits = raycaster.intersectObject(mesh, false);
+            const undersideHit = hits.find((h) => h.face && h.face.normal.dot(expectedNormal) > 0.98);
+            assert.ok(undersideHit, `expected upward ray hit on rotated underside at (${vx}, ${vy})`);
+            maxRayErr = Math.max(maxRayErr, Math.abs(undersideHit.point.z - vz));
+            checked++;
+        }
+    }
+    assert.ok(checked >= 10, `expected >= 10 raycast parity samples, got ${checked}`);
+    assert.ok(maxBvhDist <= 0.25, `steep-flat-wedge max voxel-to-mesh distance ${maxBvhDist.toFixed(3)} mm exceeds 0.25 mm`);
+    assert.ok(maxRayErr <= 0.05, `steep-flat-wedge max raycast underside Z error ${maxRayErr.toFixed(3)} mm exceeds 0.05 mm`);
+    assert.ok((island.maxZ ?? 0) > island.baseZ, 'maxZ must exceed baseZ');
 });

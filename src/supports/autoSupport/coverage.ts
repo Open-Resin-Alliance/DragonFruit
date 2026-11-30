@@ -50,20 +50,24 @@ export function coverageRadiusForRegion(
 export function collectSupportTips(
     snapshot: SupportState,
     modelId?: string,
-    options?: { excludeEntityIds?: ReadonlySet<string> },
+    options?: { excludeEntityIds?: ReadonlySet<string>; includeNonBridgingTwigs?: boolean },
 ): Array<{ x: number; y: number; z: number }> {
     const tips: Array<{ x: number; y: number; z: number }> = [];
     const excludeIds = options?.excludeEntityIds;
+    const includeNonBridgingTwigs = options?.includeNonBridgingTwigs === true;
     // A collection may be absent on a partially built state (tests, drafts),
     // the same tolerance `collectContactPositions` keeps.
     for (const descriptor of SUPPORT_STATE_TYPES) {
         const endpoints = contactEndpointsFor(descriptor.id);
         if (endpoints.length === 0) continue;
-        const collection = snapshot[descriptor.location.key] as Record<string, { id?: string; modelId?: string }> | undefined;
+        const collection = snapshot[descriptor.location.key] as Record<string, { id?: string; modelId?: string; origin?: string }> | undefined;
         if (!collection) continue;
         for (const entity of Object.values(collection)) {
             if (modelId !== undefined && entity.modelId !== modelId) continue;
             if (excludeIds && typeof entity.id === 'string' && excludeIds.has(entity.id)) continue;
+            if (!includeNonBridgingTwigs && descriptor.id === 'twig' && (entity.origin === 'spike' || entity.origin === 'stabilizer')) {
+                continue;
+            }
             const record = entity as Record<string, { pos?: TipPos } | undefined>;
             if (endpoints.length === 1) {
                 const pos = record[endpoints[0].field]?.pos;

@@ -737,3 +737,92 @@ test('VOXL V2 binary roundtrip preserves maxSafePenetrationMm and keeps absent c
         resetKickstandsInState();
     }
 });
+
+test('4I3-4: VOXL V2 binary roundtrip preserves Twig.origin (spike, stabilizer, overhang) and undefined legacy origin', async () => {
+    resetStore();
+    resetKickstandsInState();
+
+    try {
+        const makeDisk = (id: string, pos: Vec3, surfaceNormal: Vec3) => ({
+            id,
+            pos,
+            surfaceNormal,
+            coneAxis: surfaceNormal,
+            diskLengthOverride: 0.2,
+            contactDiameterMm: 0.36,
+            profile: {
+                type: 'disk' as const,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 0.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        });
+        const makeTwig = (id: string, x: number, origin?: string) => ({
+            id,
+            modelId: 'model-1',
+            ...(origin !== undefined ? { origin: origin as never } : {}),
+            segments: [
+                {
+                    id: `${id}-seg`,
+                    type: 'straight' as const,
+                    diameter: 0.36,
+                    bottomJoint: { id: `${id}-bj`, pos: { x, y: 0, z: 3.2 }, diameter: 0.42 },
+                    topJoint: { id: `${id}-tj`, pos: { x, y: 0, z: 5.8 }, diameter: 0.42 },
+                },
+            ],
+            contactDiskA: makeDisk(`${id}-da`, { x, y: 0, z: 3 }, { x: 0, y: 0, z: 1 }),
+            contactDiskB: makeDisk(`${id}-db`, { x, y: 0, z: 6 }, { x: 0, y: 0, z: -1 }),
+        });
+
+        const imported: DragonfruitImportFormat = {
+            ...emptyWireCollections(),
+            version: 1,
+            meta: { source: 'unit-test-twig-origin', objectCenter: { x: 0, y: 0, z: 0 } },
+            roots: [],
+            knots: [],
+        };
+        setCollection(imported, 'twig', [
+            makeTwig('twig-spike', 0, 'spike'),
+            makeTwig('twig-stabilizer', 3, 'stabilizer'),
+            makeTwig('twig-bridge', 6, 'overhang'),
+            makeTwig('twig-legacy', 9),
+        ]);
+
+        loadFromImportFormat(imported);
+        const supports = buildSupportExportFromStores(getSnapshot());
+        const binary = await serializeVoxlDocumentV2({
+            models: [
+                {
+                    id: 'model-1',
+                    name: 'Model 1',
+                    visible: true,
+                    color: '#ffffff',
+                    polygonCount: 0,
+                    transform: {
+                        position: { x: 0, y: 0, z: 0 },
+                        rotation: { x: 0, y: 0, z: 0 },
+                        scale: { x: 1, y: 1, z: 1 },
+                    },
+                },
+            ],
+            activeModelId: 'model-1',
+            selectedModelIds: ['model-1'],
+            supports,
+        }, new Map());
+
+        const parsed = (await parseVoxlBinaryV2(binary)).document;
+        resetStore();
+        resetKickstandsInState();
+        loadFromImportFormat(parsed.supports);
+
+        const rtTwigs = getSnapshot().twigs;
+        assert.strictEqual(rtTwigs['twig-spike']?.origin, 'spike');
+        assert.strictEqual(rtTwigs['twig-stabilizer']?.origin, 'stabilizer');
+        assert.strictEqual(rtTwigs['twig-bridge']?.origin, 'overhang');
+        assert.strictEqual(rtTwigs['twig-legacy']?.origin, undefined);
+        assert.strictEqual('origin' in (rtTwigs['twig-legacy'] ?? {}), false);
+    } finally {
+        resetStore();
+        resetKickstandsInState();
+    }
+});

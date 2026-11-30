@@ -11,6 +11,7 @@ import { MAX_LEAF_FALLBACK_SPAN_MM } from '../autoSupport/constants';
 import { setModelMesh } from '../autoSupport/meshStore';
 import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { buildTrunkData } from '../SupportTypes/Trunk/trunkBuilder';
+import { buildKickstandData } from '../SupportTypes/Kickstand/kickstandBuilder';
 import { computeForestDiameterProfile } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
 import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { draftAddEntity, draftAddPrimitive } from '../autoSupport/supportDraft';
@@ -2009,4 +2010,109 @@ test('4I2-4: Phase 4 post-cull re-closure recovers uncovered non-start islands h
     } finally {
         setSettings(prev);
     }
+});
+
+test('4I3-4: buildTaperPathIndex / leafConeCrossesSupports avoids draft.sticks and draft.kickstands taper envelopes', async () => {
+    setSettings(createDefaultSettings());
+    const lcMod = await import('../autoSupport/leafConsolidation');
+    const leafConeCrossesSupports = lcMod.leafConeCrossesSupports;
+
+    // 1) draft.sticks: shaft + tapered contact cones
+    const stickDraft = trunkDraft('T1', 0, 0, 0, 20, 1.0);
+    stickDraft.sticks['st-1'] = {
+        id: 'st-1',
+        modelId: 'm',
+        segments: [{
+            id: 'st-seg-1',
+            diameter: 1.0,
+            bottomJoint: { id: 'st-bj', pos: { x: 1.2, y: 0, z: 11.5 }, diameter: 1.1 },
+            topJoint: { id: 'st-tj', pos: { x: 1.2, y: 0, z: 14.5 }, diameter: 1.1 },
+        }],
+        contactConeA: {
+            id: 'st-ca',
+            pos: { x: 1.2, y: 0, z: 10.0 },
+            normal: { x: 0, y: 0, z: 1 },
+            surfaceNormal: { x: 0, y: 0, z: 1 },
+            profile: { type: 'disk', contactDiameterMm: 0.3, bodyDiameterMm: 1.0, lengthMm: 1.5, penetrationMm: 0 },
+        },
+        contactConeB: {
+            id: 'st-cb',
+            pos: { x: 1.2, y: 0, z: 16.0 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.3, bodyDiameterMm: 1.0, lengthMm: 1.5, penetrationMm: 0 },
+        },
+    } as never;
+
+    assert.equal(
+        leafConeCrossesSupports({ x: 0, y: 0, z: 12.0 }, { x: 2.4, y: 0, z: 14.0 }, 0.45, 0.14, stickDraft, 'T1'),
+        true,
+        'leaf cone crossing draft.sticks shaft must be detected',
+    );
+    assert.equal(
+        leafConeCrossesSupports({ x: 0, y: 0, z: 14.2 }, { x: 2.4, y: 0, z: 16.2 }, 0.45, 0.14, stickDraft, 'T1'),
+        true,
+        'leaf cone crossing draft.sticks upper contactConeB taper must be detected',
+    );
+    assert.equal(
+        leafConeCrossesSupports({ x: 0, y: 0, z: 12.0 }, { x: -2.4, y: 0, z: 14.0 }, 0.45, 0.14, stickDraft, 'T1'),
+        false,
+        'leaf cone clear of stick on opposite side stays allowed',
+    );
+
+    // 2) draft.kickstands: column + terminal taper ending at hostKnot.pos
+    const ksDraft = trunkDraft('T2', 10, 0, 0, 20, 1.0);
+    const ksBuilt = buildKickstandData({
+        modelId: 'm',
+        rootPos: { x: 13.0, y: 0, z: 0 },
+        host: {
+            segmentId: 'seg-T2',
+            supportKind: 'trunk',
+            t: 0.5,
+            pos: { x: 10, y: 0, z: 10 },
+            diameterMm: 1.0,
+        },
+        idSeed: 'taper-ks',
+    });
+    ksDraft.roots[ksBuilt.root.id] = ksBuilt.root as never;
+    ksDraft.knots[ksBuilt.hostKnot.id] = ksBuilt.hostKnot as never;
+    ksDraft.kickstands[ksBuilt.kickstand.id] = ksBuilt.kickstand as never;
+
+    const j2Pos = ksBuilt.kickstand.segments[1].topJoint!.pos;
+    assert.equal(
+        leafConeCrossesSupports(
+            { x: 10, y: 0, z: j2Pos.z - 0.5 },
+            { x: j2Pos.x + 1.5, y: 0, z: j2Pos.z + 1.5 },
+            0.45,
+            0.14,
+            ksDraft,
+            'T2',
+        ),
+        true,
+        'leaf cone crossing draft.kickstands shaft must be detected',
+    );
+    assert.equal(
+        leafConeCrossesSupports(
+            { x: 10, y: 0, z: 8.0 },
+            { x: 13.0, y: 0, z: 10.5 },
+            0.45,
+            0.14,
+            ksDraft,
+            'T2',
+        ),
+        true,
+        'leaf cone crossing draft.kickstands terminal taper segment (j3 -> hostKnot) must be detected',
+    );
+    assert.equal(
+        leafConeCrossesSupports(
+            { x: 10, y: 0, z: 8.0 },
+            { x: 7.0, y: 0, z: 10.5 },
+            0.45,
+            0.14,
+            ksDraft,
+            'T2',
+        ),
+        false,
+        'leaf cone clear of kickstand on opposite side stays allowed',
+    );
 });

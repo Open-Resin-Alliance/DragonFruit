@@ -16,6 +16,14 @@ import {
     REGION_COVERAGE_TARGET,
 } from '../autoSupport/coverage';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
+import { collectContactPositions, computeAutoSupportPlan } from '../autoSupport/autoPlace';
+import { assessStartSupport } from '../autoSupport/startIslands';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { getSettings, setSettings } from '../Settings/state';
+import { createDefaultSettings } from '../Settings/types';
+import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
+import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell, MAX_FREE_SPAN_MM } from '../autoSupport/supportSpan';
 import { DEFAULT_TIP_PROFILE } from '../SupportPrimitives/ContactCone/types';
 import type { ContactCone, ContactDiskProfile } from '../SupportPrimitives/ContactCone/types';
@@ -753,4 +761,138 @@ test('4I3-3: buildGapFillCandidates snaps cluster points onto unclaimed microAtt
     assert.ok(snapped, 'buildGapFillCandidates cluster point snaps onto unclaimed microAttractor in cluster');
     assert.ok(Math.hypot(snapped.tipPos.x - 0.45, snapped.tipPos.y - -0.30) < 1e-6);
     assert.ok(Math.abs(snapped.tipPos.z - 11.88) < 1e-6);
+});
+
+test('4I3-4: collectSupportTips, collectContactPositions, and assessStartSupport exclude spike/stabilizer twigs while preserving legacy origin:undefined twigs', () => {
+    initializeBVH();
+    const state: SupportState = {
+        ...createEmptySupportCollections(),
+        twigs: {
+            'tw-spike': {
+                id: 'tw-spike',
+                modelId: 'model-a',
+                origin: 'spike' as never,
+                segments: [],
+                contactDiskA: makeDisk('d-spike-lo', { x: 0, y: 0, z: 7 }),
+                contactDiskB: makeDisk('d-spike-hi', { x: 0, y: 0, z: 10 }),
+            },
+            'tw-stab': {
+                id: 'tw-stab',
+                modelId: 'model-a',
+                origin: 'stabilizer' as never,
+                segments: [],
+                contactDiskA: makeDisk('d-stab-lo', { x: 1.5, y: 0, z: 7 }),
+                contactDiskB: makeDisk('d-stab-hi', { x: 1.5, y: 0, z: 10 }),
+            },
+            'tw-legacy': {
+                id: 'tw-legacy',
+                modelId: 'model-a',
+                segments: [],
+                contactDiskA: makeDisk('d-leg-lo', { x: 10, y: 0, z: 7 }),
+                contactDiskB: makeDisk('d-leg-hi', { x: 10, y: 0, z: 10 }),
+            },
+            'tw-bridge': {
+                id: 'tw-bridge',
+                modelId: 'model-a',
+                origin: 'overhang',
+                segments: [],
+                contactDiskA: makeDisk('d-br-lo', { x: 16, y: 0, z: 7 }),
+                contactDiskB: makeDisk('d-br-hi', { x: 16, y: 0, z: 10 }),
+            },
+        },
+        selectedId: null,
+        hoveredId: null,
+    };
+
+    const tips = collectSupportTips(state, 'model-a');
+    assert.deepEqual(
+        tips.map((t) => t.x).sort((a, b) => a - b),
+        [10, 16],
+        'collectSupportTips excludes spike and stabilizer twigs while keeping legacy and bridge twigs',
+    );
+
+    const contacts = collectContactPositions(state, 'model-a');
+    assert.deepEqual(
+        contacts.map((c) => c.x).sort((a, b) => a - b),
+        [10, 10, 16, 16],
+        'collectContactPositions excludes spike and stabilizer twigs while keeping legacy and bridge twigs',
+    );
+
+    const startUnderSpike: DetectedIsland = {
+        ...rectRegion('start-under-spike', -1, 1, -1, 1, 10),
+        startIsland: true,
+    };
+    const startStatus = assessStartSupport(startUnderSpike, tips);
+    assert.equal(startStatus.contacts, 0, 'spike/stabilizer twigs never satisfy assessStartSupport');
+    assert.equal(startStatus.pancakeRisk, true);
+    assert.equal(computeRegionCoverage(startUnderSpike, tips), 0, 'spike/stabilizer twigs yield 0 overhang coverage');
+
+    const legacyStart: DetectedIsland = {
+        ...rectRegion('start-legacy', 9.5, 10.5, -0.5, 0.5, 10),
+        startIsland: true,
+    };
+    const legacyStatus = assessStartSupport(legacyStart, tips);
+    assert.equal(legacyStatus.contacts, 1, 'legacy origin:undefined twig still bridges cavity and counts');
+
+    // End-to-end re-run check: pre-existing origin:'spike' twig in baseState is seeded into
+    // spikeTwigEntityIds and excluded from assessStartSupport & overhang coverage closure.
+    const prevSettings = getSettings();
+    const prevSnapshot = getSnapshot();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+    resetStore();
+    resetKickstandsInState();
+
+    const slabMesh = new THREE.Mesh(
+        new THREE.BoxGeometry(3.0, 3.0, 1.0).translate(0, 0, 10.5),
+        new THREE.MeshBasicMaterial(),
+    );
+    slabMesh.updateMatrixWorld(true);
+    setModelMesh('m-spike-start', slabMesh);
+
+    try {
+        const base: SupportState = {
+            ...createEmptySupportCollections(),
+            twigs: {
+                'pre-spike-twig': {
+                    id: 'pre-spike-twig',
+                    modelId: 'm-spike-start',
+                    origin: 'spike' as never,
+                    segments: [],
+                    contactDiskA: makeDisk('pre-da', { x: 0, y: 0, z: 7.5 }),
+                    contactDiskB: makeDisk('pre-db', { x: 0, y: 0, z: 10.0 }),
+                },
+            },
+            selectedId: null,
+            hoveredId: null,
+        };
+        const startIsland: DetectedIsland = {
+            ...rectRegion('s-pre-spike', -1.2, 1.2, -1.2, 1.2, 10.0),
+            startIsland: true,
+        };
+        const plan = computeAutoSupportPlan(
+            [startIsland],
+            'm-spike-start',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            base,
+            slabMesh,
+        );
+        assert.ok(plan);
+        assert.ok(
+            Object.keys(plan.support.trunks).length >= 1,
+            'pre-existing spike twig must not suppress start island trunk placement',
+        );
+        assert.equal(
+            plan.analytics.forestReport?.starts?.underSupported,
+            0,
+            'start island receives real non-twig support so forestReport.starts.underSupported === 0',
+        );
+    } finally {
+        clearSDFCacheForMesh(slabMesh.uuid);
+        setModelMesh('m-spike-start', null);
+        setSnapshot(prevSnapshot);
+        resetKickstandsInState();
+        setSettings(prevSettings);
+    }
 });

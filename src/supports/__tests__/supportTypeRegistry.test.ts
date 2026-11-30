@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import '../state';
 import {
   SUPPORT_TYPES,
+  SUPPORT_ORIGINS,
+  isOriginConvertibleToTree,
+  buildContactBridge,
   SUPPORT_STATE_COLLECTIONS,
   SUPPORT_PRIMITIVE_COLLECTIONS,
   createEmptySupportCollections,
@@ -14,6 +18,8 @@ import {
   getSupportTypeDescriptor,
   getSupportTypeBySelectionCategory,
 } from '../supportTypeRegistry';
+import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
+import * as supportRenderer from '../SupportRenderer';
 import * as actionTypes from '../history/actionTypes';
 
 test('every support type is declared exactly once', () => {
@@ -120,4 +126,56 @@ test("a type's display label names the same type its id does", () => {
       `${descriptor.id}: label "${descriptor.label}" does not look like a name for this type`,
     );
   }
+});
+
+test('4I3-4: SUPPORT_ORIGINS includes spike & stabilizer, ORIGIN_COLORS covers every origin distinctly, and twig carries origin', () => {
+  const originKeys = Object.keys(SUPPORT_ORIGINS);
+  assert.ok(originKeys.includes('spike'), 'SUPPORT_ORIGINS must include spike');
+  assert.ok(originKeys.includes('stabilizer'), 'SUPPORT_ORIGINS must include stabilizer');
+  assert.equal(isOriginConvertibleToTree('spike'), false, 'spike twigs must not convert to trees');
+  assert.equal(isOriginConvertibleToTree('stabilizer'), false, 'stabilizer twigs must not convert to trees');
+
+  const twigDescriptor = getSupportTypeDescriptor('twig');
+  assert.equal(twigDescriptor.hasOrigin, true, 'twig descriptor must declare hasOrigin: true');
+
+  const originColors: Record<string, string> = supportRenderer.ORIGIN_COLORS;
+  assert.ok(originColors && typeof originColors === 'object', 'SupportRenderer must export ORIGIN_COLORS');
+  const seenColors = new Set<string>();
+  for (const key of originKeys) {
+    const hex: string = originColors[key];
+    assert.ok(typeof hex === 'string' && /^#[0-9a-f]{6}$/i.test(hex), `ORIGIN_COLORS.${key} must be a 6-digit hex color`);
+    assert.equal(seenColors.has(hex.toLowerCase()), false, `ORIGIN_COLORS.${key} (${hex}) must be distinct`);
+    seenColors.add(hex.toLowerCase());
+  }
+
+  const builtSpike = buildTwig({
+    modelId: 'm-origin',
+    aPos: { x: 0, y: 0, z: 4 },
+    aNormal: { x: 0, y: 0, z: 1 },
+    bPos: { x: 0, y: 0, z: 6 },
+    bNormal: { x: 0, y: 0, z: -1 },
+    origin: 'spike',
+  });
+  assert.equal(builtSpike.twig.origin, 'spike', 'buildTwig must persist explicit origin');
+
+  const builtPlain = buildTwig({
+    modelId: 'm-origin',
+    aPos: { x: 0, y: 0, z: 4 },
+    aNormal: { x: 0, y: 0, z: 1 },
+    bPos: { x: 0, y: 0, z: 6 },
+    bNormal: { x: 0, y: 0, z: -1 },
+  });
+  assert.equal(builtPlain.twig.origin, undefined, 'buildTwig without origin leaves origin undefined');
+  assert.equal('origin' in builtPlain.twig, false, 'absent origin omits property cleanly');
+
+  const bridged = buildContactBridge('twig', {
+    modelId: 'm-origin',
+    aPos: { x: 0, y: 0, z: 4 },
+    aNormal: { x: 0, y: 0, z: 1 },
+    bPos: { x: 0, y: 0, z: 6 },
+    bNormal: { x: 0, y: 0, z: -1 },
+    origin: 'stabilizer',
+  });
+  assert.ok(bridged, 'buildContactBridge(twig) builds entity');
+  assert.equal((bridged.entity as { origin?: string }).origin, 'stabilizer', 'twigRegistration must forward ContactBridgeRequest.origin');
 });

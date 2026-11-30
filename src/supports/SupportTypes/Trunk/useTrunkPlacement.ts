@@ -12,7 +12,7 @@ import type { LimitationCode, Segment, WarningCode } from '../../types';
 import { calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
 import { getSettings } from '../../Settings/state';
 import { decideGridPlacement } from '../../PlacementLogic/Grid';
-import { cascadeExtras, getSupportTypeDescriptor, bridgeMayLandSideways, buildContactBridge, buildContactOverride, resolveSupportTypeIdOf, selectTypeForPlacement, type SupportTypeId, updateSupportEntity } from '../../supportTypeRegistry';
+import { cascadeExtras, getSupportTypeDescriptor, bridgeMayLandSideways, buildContactBridge, buildContactOverride, resolveSupportTypeIdOf, selectTypeForPlacement, type SupportOriginId, type SupportTypeId, updateSupportEntity } from '../../supportTypeRegistry';
 import { clearSupportSelection } from '../../interaction/shared/selection/selectionController';
 import { isContactDiskHudInteractionActive, shouldSuppressContactDiskHudPlacementCommit } from '../../SupportPrimitives/ContactDisk/contactDiskHudInteraction';
 import { perfMark, perfMeasureWithSpike, perfEndFrame } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
@@ -95,7 +95,7 @@ export function buildCavityBridge(
     tipNormal: { x: number; y: number; z: number },
     modelId: string,
     mesh: THREE.Mesh,
-    sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number },
+    sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number; origin?: SupportOriginId },
 ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null {
     // Offset origin slightly inward along tip normal so we don't self-hit the
     // surface we just clicked.
@@ -208,6 +208,7 @@ export function buildCavityBridge(
         bNormal,
         shaftDiameterMm: sizing?.shaftDiameterMm,
         tipContactDiameterMm: sizing?.tipContactDiameterMm,
+        ...(sizing?.origin ? { origin: sizing.origin } : {}),
     });
     if (!built) return null;
     const entity = built.entity as BridgingEntity;

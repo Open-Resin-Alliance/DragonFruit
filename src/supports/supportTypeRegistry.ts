@@ -787,7 +787,7 @@ const SUPPORT_TYPE_DECLARATIONS: readonly Omit<SupportTypeDescriptor, 'historyAd
         jointDragCanCurveShaft: false,
         contactFields: ['contactDiskA', 'contactDiskB'],
         shaftFallback: { stubLengthMm: 5, startFallsBackToSplitPoint: true },
-        hasOrigin: false,
+        hasOrigin: true,
         shaftTaper: { segments: 'all', from: ['contactDiskA.contactDiameterMm', 'contactDiskB.contactDiameterMm'] },
         hasPlacementPreview: false,
         claimsModelSurfaceGestures: false,
@@ -1578,6 +1578,8 @@ export interface ContactBridgeRequest {
      * callers leave this unset and keep the caps.
      */
     manual?: boolean;
+    /** Optional auto-support origin stamped onto origin-capable bridge types (e.g. twig). */
+    origin?: SupportOriginId;
 }
 
 /**
@@ -1853,6 +1855,12 @@ export const SUPPORT_ORIGINS = {
     // the closest neighbours in the whole forest. Converting them onto the
     // pillar they ring turns a crown of pillars into one plate contact.
     reinforcement: { convertibleToTree: true },
+    // Spike auto-twigs and stress-strut twigs: non-bridging secondary struts
+    // excluded from overhang and start-support coverage checks.
+    spike: { convertibleToTree: false },
+    // Stabilizer twigs/anchors: non-bridging stabilization struts excluded
+    // from overhang and start-support coverage checks.
+    stabilizer: { convertibleToTree: false },
 } as const;
 
 export type SupportOriginId = keyof typeof SUPPORT_ORIGINS;

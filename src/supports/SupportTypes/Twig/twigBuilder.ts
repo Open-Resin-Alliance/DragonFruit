@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { ContactDisk, Joint, Segment, Twig, Vec3, LimitationCode } from '../../types';
+import { ContactDisk, Joint, Segment, SupportOrigin, Twig, Vec3, LimitationCode } from '../../types';
 import type { ContactDiskProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSettings } from '../../Settings/state';
 import { twigDiskJointStandoff } from './twigJointStandoff';
@@ -26,6 +26,8 @@ export interface TwigBuildInput {
     tipContactDiameterMm?: number;
     /** Enable Pen-A1 thin-wall penetration clamping on disk profiles. */
     edgeSafeguards?: boolean;
+    /** Auto-support origin stamped onto the built Twig entity when present. */
+    origin?: SupportOrigin;
 }
 
 export interface TwigBuildResult {
@@ -178,6 +180,7 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
     const twig: Twig = {
         id: twigId,
         modelId,
+        ...(input.origin ? { origin: input.origin } : {}),
         segments: [segment],
         contactDiskA: swap ? contactDiskB : contactDiskA,
         contactDiskB: swap ? contactDiskA : contactDiskB,

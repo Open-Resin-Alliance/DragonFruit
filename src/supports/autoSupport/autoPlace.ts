@@ -843,16 +843,20 @@ function resolveSurfaceNormal(
 export function collectContactPositions(
     snapshot: SupportState,
     modelId?: string,
-    options?: { excludeEntityIds?: ReadonlySet<string> },
+    options?: { excludeEntityIds?: ReadonlySet<string>; includeNonBridgingTwigs?: boolean },
 ): Array<{ x: number; y: number; z: number }> {
     const positions: Array<{ x: number; y: number; z: number }> = [];
     const excludeIds = options?.excludeEntityIds;
+    const includeNonBridgingTwigs = options?.includeNonBridgingTwigs === true;
 
     for (const descriptor of SUPPORT_TYPES) {
         const collection = snapshot[descriptor.location.key] as unknown as Record<string, Record<string, unknown>>;
         for (const entity of Object.values(collection ?? {})) {
             if (modelId !== undefined && entity.modelId !== modelId) continue;
             if (excludeIds && typeof entity.id === 'string' && excludeIds.has(entity.id)) continue;
+            if (!includeNonBridgingTwigs && descriptor.id === 'twig' && (entity.origin === 'spike' || entity.origin === 'stabilizer')) {
+                continue;
+            }
             for (const contact of contactEndpointsFor(descriptor.id)) {
                 const pos = (entity[contact.field] as { pos?: { x: number; y: number; z: number } } | undefined)?.pos;
                 if (pos) positions.push(pos);
@@ -5047,17 +5051,17 @@ function computeCoverageAnalyticsSnapshot(
     const SUPPORT_COVERAGE_RADIUS_MM = 4.0;
     const covR2 = SUPPORT_COVERAGE_RADIUS_MM * SUPPORT_COVERAGE_RADIUS_MM;
     const spikeTwigExclude = spikeTwigEntityIds.size > 0 ? { excludeEntityIds: spikeTwigEntityIds } : undefined;
-    const allTips = collectContactPositions(currentDraft, modelId);
+    const allTips = collectContactPositions(currentDraft, modelId, { includeNonBridgingTwigs: true });
     const nonSpikeTwigAnalyticsTips = spikeTwigExclude
         ? collectContactPositions(currentDraft, modelId, spikeTwigExclude)
-        : allTips;
+        : collectContactPositions(currentDraft, modelId);
 
     let coveredArea = 0;
     let totalArea = 0;
     for (const island of islands) {
         const area = island.areaMm2 ?? 0;
         totalArea += area;
-        const tipsForIsland = (island.source === 'overhang' || island.coveredByOverhangId !== undefined)
+        const tipsForIsland = (island.source === 'overhang' || island.coveredByOverhangId !== undefined || island.startIsland === true)
             ? nonSpikeTwigAnalyticsTips
             : allTips;
         let fraction: number;
@@ -7231,6 +7235,11 @@ export function computeAutoSupportPlan(
     let forestLedger: ForestLedgerEntry[] = [];
     const slimSpikeCandidateIds = new Set<string>();
     const spikeTwigEntityIds = new Set<string>();
+    for (const tw of Object.values(draft.twigs ?? {})) {
+        if (tw.modelId === modelId && (tw.origin === 'spike' || tw.origin === 'stabilizer')) {
+            spikeTwigEntityIds.add(tw.id);
+        }
+    }
 
     // Analytics accumulators
     const presets = { detail: 0, structure: 0, anchor: 0 };
@@ -7556,6 +7565,7 @@ export function computeAutoSupportPlan(
                     mesh: resolvedMesh,
                     tipContactDiameterMm: clampedTipDiaMm,
                     edgeSafeguards: effective.edgeSafeguards,
+                    origin: 'spike',
                 });
                 if (!built.error) {
                     const twig = effective.edgeSafeguards
@@ -8261,16 +8271,16 @@ export function computeAutoSupportPlan(
     let closureContactsAdded = 0;
     if (closureIslands.length > 0) {
         for (let pass = 0; pass < START_SUPPORT_CONSTANTS.maxPasses; pass++) {
-            let tips = collectSupportTips(draft, modelId);
+            let tips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
             let nonSpikeTwigClosureTips = spikeTwigExclude
                 ? collectSupportTips(draft, modelId, spikeTwigExclude)
-                : tips;
+                : collectSupportTips(draft, modelId);
             let placedThisPass = 0;
             for (const island of closureIslands) {
                 const isMicro = skippedMicroIds.has(island.id);
                 if (isMicro && isMicroAttractorSatisfied(island, nonSpikeTwigClosureTips)) continue;
                 const isStart = !isMicro && island.startIsland === true;
-                const islandTips = (isMicro || (!isStart && (island.source === 'overhang' || island.coveredByOverhangId !== undefined)))
+                const islandTips = (isMicro || isStart || island.source === 'overhang' || island.coveredByOverhangId !== undefined)
                     ? nonSpikeTwigClosureTips
                     : tips;
                 const area = startFootprintAreaMm2(island);
@@ -8403,14 +8413,14 @@ export function computeAutoSupportPlan(
                 for (const candidate of candidates) {
                     if (placeOne(candidate) === 'reject') continue;
                     placedThisPass++;
-                    tips = collectSupportTips(draft, modelId);
+                    tips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
                     nonSpikeTwigClosureTips = spikeTwigExclude
                         ? collectSupportTips(draft, modelId, spikeTwigExclude)
-                        : tips;
+                        : collectSupportTips(draft, modelId);
                     if (isStart) {
                         const after = assessStartSupport(
                             island,
-                            tips,
+                            nonSpikeTwigClosureTips,
                             resolvedMesh,
                             { tipDiameterMm: activeBand.tipContactDiameterMm },
                         );
@@ -10003,10 +10013,8 @@ export function computeAutoSupportPlan(
                                 };
 
                                 for (const isl of postCullNonStarts) {
-                                    const allTips = collectSupportTips(draft, modelId);
-                                    const nonSpikeTwigTips = phase4SpikeTwigExclude
-                                        ? collectSupportTips(draft, modelId, phase4SpikeTwigExclude)
-                                        : allTips;
+                                    const allTips = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
+                                    const nonSpikeTwigTips = collectSupportTips(draft, modelId, phase4SpikeTwigExclude);
                                     const initialCov = isNonStartCovered(isl, allTips, nonSpikeTwigTips);
                                     if (initialCov.covered) continue;
 
@@ -10068,10 +10076,8 @@ export function computeAutoSupportPlan(
                                     applyContactTipCaps(recovCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
                                     for (const rc of recovCandidates) {
                                         if (!tryPlacePostCullCandidate(rc, 'postcull', Boolean(rc.preResolved))) continue;
-                                        const nextAll = collectSupportTips(draft, modelId);
-                                        const nextNonSpike = phase4SpikeTwigExclude
-                                            ? collectSupportTips(draft, modelId, phase4SpikeTwigExclude)
-                                            : nextAll;
+                                        const nextAll = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
+                                        const nextNonSpike = collectSupportTips(draft, modelId, phase4SpikeTwigExclude);
                                         if (isNonStartCovered(isl, nextAll, nextNonSpike).covered) break;
                                     }
                                 }
@@ -10652,6 +10658,7 @@ export function computeAutoSupportPlan(
                                     shaftDiameterMm,
                                     tipContactDiameterMm: cone.profile?.maxContactDiameterMm
                                         ?? activeSizingBand(autoSettings).tipContactDiameterMm,
+                                    origin: 'spike',
                                 },
                             );
                             if (!bridge) continue;
