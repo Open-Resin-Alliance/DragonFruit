@@ -17,7 +17,7 @@ const MAX_FRAME_SOLVE_FREE_NODES = 4500;
 /** Extra stages the per-component pass may add beyond the global critical layers. */
 const MAX_COMPONENT_STAGE_LAYERS = 8;
 /** Lateral peel drag fraction during release from flexible FEP film. */
-const LATERAL_PEEL_DRAG_RATIO = 0.08;
+export const LATERAL_PEEL_DRAG_RATIO = 0.08;
 /** Minimum spatial merge tolerance (mm) when connecting shared endpoints & knots. */
 const NODE_MERGE_TOL_MM = 0.15;
 /** Knots weld into any node within this distance. A "member" shorter than this

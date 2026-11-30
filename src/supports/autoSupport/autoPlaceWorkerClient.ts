@@ -10,7 +10,7 @@
  * browser), so callers never have to know which path they got.
  */
 
-import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import type { DetectedIsland, SubVolumeBranch } from '@/volumeAnalysis/Islands/types';
 import { getSettings } from '../Settings/state';
 import { getActiveMaterialProfile } from '@/features/profiles/profileStore';
 import { getSnapshot } from '../state';
@@ -251,6 +251,7 @@ export function buildAutoPlaceWorkerPayload(
     modelId: string,
     settingsOverride?: Partial<AutoSupportSettings>,
     cavityGeometry?: THREE.BufferGeometry | null,
+    subVolumeBranches?: SubVolumeBranch[],
 ): AutoPlaceWorkerPayload {
     const appSettings = getSettings();
     const baseState = getSnapshot();
@@ -299,6 +300,7 @@ export function buildAutoPlaceWorkerPayload(
         ...(encodedPrimary.meshKey ? { meshKey: encodedPrimary.meshKey } : {}),
         ...(encodedCavity.cavityMesh ? { cavityMesh: encodedCavity.cavityMesh } : {}),
         ...(encodedCavity.cavityMeshKey !== undefined ? { cavityMeshKey: encodedCavity.cavityMeshKey } : {}),
+        ...(subVolumeBranches !== undefined ? { subVolumeBranches } : {}),
         siblingMeshes,
     };
 }
@@ -442,6 +444,7 @@ export async function runAutoPlaceInWorker(
     onProgress?: (progress: { phase: string; done: number; total: number }) => void,
     cavityGeometry?: THREE.BufferGeometry | null,
     beforeOverride?: SupportState,
+    subVolumeBranches?: SubVolumeBranch[],
 ): Promise<AutoPlaceResult> {
     const target = ensureWorker();
     const cavityPose = cavityGeometry ? getModelMesh(modelId) : null;
@@ -451,7 +454,7 @@ export async function runAutoPlaceInWorker(
     if (!target) {
         // No worker in this environment (tests, plain browser), or one that has
         // already failed: the plan is still correct, it just runs on this thread.
-        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa);
+        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa, subVolumeBranches);
     }
 
     let plan: AutoSupportPlan | null;
@@ -461,6 +464,7 @@ export async function runAutoPlaceInWorker(
             modelId,
             settingsOverride,
             cavityGeometry,
+            subVolumeBranches,
         );
         plan = await requestPlan(target, payload, onProgress);
     } catch (error) {
@@ -470,7 +474,7 @@ export async function runAutoPlaceInWorker(
             'Later runs this session go straight to in-process.',
             error,
         );
-        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa);
+        return runAutoPlace(islands, modelId, settingsOverride, cavityMesh, beforeOverride, getActiveMaterialProfile()?.layerHeightMm, getActiveMaterialProfile()?.tensileStrengthMpa, subVolumeBranches);
     }
 
     // The worker's own logs do not reach `dragonfruit.log`, and the run's

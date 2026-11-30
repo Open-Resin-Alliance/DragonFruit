@@ -1,0 +1,570 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+import { MeshBVH } from 'three-mesh-bvh';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { SYNTHETIC_CORPUS, corpusEntry } from '../../../scripts/bench-auto-support-corpus';
+import { clearHistory } from '../../history/historyStore';
+import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint';
+import type { DetectedIsland, SubVolumeBranch, SubVolumeSliceEnvelope } from '../../volumeAnalysis/Islands/types';
+import {
+    computeAutoSupportPlan,
+} from '../autoSupport/autoPlace';
+import {
+    resetAutoPlaceWorkerCache,
+    runAutoPlaceRequest,
+} from '../autoSupport/autoPlace.worker.shared';
+import { buildAutoPlaceWorkerPayload } from '../autoSupport/autoPlaceWorkerClient';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
+import { detectSlenderSubVolumes } from '../autoSupport/slenderSubVolume';
+import {
+    computeSlenderCantileverQuota,
+    extractSlenderStabilizerRungs,
+} from '../autoSupport/slenderStabilizer';
+import {
+    getSettings,
+    setSettings,
+    subscribeToSettings,
+    withScopedTipConePolicy,
+} from '../Settings/state';
+import { createDefaultSettings } from '../Settings/types';
+import {
+    getSnapshot,
+    resetKickstandsInState,
+    resetStore,
+    setSnapshot,
+} from '../state';
+import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
+import type { SupportEntity, Twig } from '../types';
+import { getOrCreateCollisionSdf } from '../PlacementLogic/CollisionAvoidance';
+import {
+    isContactConeFrustumClearOnMesh,
+    isSurfaceContactValid,
+} from '../PlacementLogic/contactConeInvariant';
+import { computeThinWallMaxSafePenetrationMm } from '../PlacementLogic/PlacementNormalSynthesis';
+import { probeAngledShortBridge } from '../PlacementLogic/shortBridgeProbe';
+
+type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
+
+function makeMesh(geom: THREE.BufferGeometry, modelId?: string): THREE.Mesh {
+    const g = geom as BvhGeometry;
+    if (!g.boundsTree) {
+        g.boundsTree = new MeshBVH(g);
+    }
+    const mesh = new THREE.Mesh(g, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    if (modelId) {
+        setModelMesh(modelId, mesh);
+    }
+    return mesh;
+}
+
+function resetTestEnv(): void {
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    resetAutoPlaceWorkerCache();
+    setSettings(createDefaultSettings());
+}
+
+function collectStabilizerEntities(plan: NonNullable<ReturnType<typeof computeAutoSupportPlan>>): {
+    all: SupportEntity[];
+    trunks: SupportEntity[];
+    leaves: SupportEntity[];
+    twigs: Twig[];
+} {
+    const trunks = Object.values(plan.support.trunks).filter((e) => e.origin === 'stabilizer');
+    const branches = Object.values(plan.support.branches).filter((e) => e.origin === 'stabilizer');
+    const leaves = Object.values(plan.support.leaves).filter((e) => e.origin === 'stabilizer');
+    const twigs = Object.values(plan.support.twigs).filter((e) => e.origin === 'stabilizer');
+    return {
+        all: [...trunks, ...branches, ...leaves, ...twigs],
+        trunks,
+        leaves,
+        twigs,
+    };
+}
+
+function makeSlice(
+    zMm: number,
+    cXy: [number, number],
+    widthMajorMm: number,
+    thicknessMinorMm: number,
+    hasHole = false,
+): SubVolumeSliceEnvelope {
+    const areaMm2 = widthMajorMm * thicknessMinorMm;
+    return {
+        zMm,
+        cXy,
+        radiusMm: Math.sqrt(areaMm2 / Math.PI),
+        halfMajorMm: widthMajorMm * 0.5,
+        halfMinorMm: thicknessMinorMm * 0.5,
+        areaMm2,
+        iMinMm4: (widthMajorMm * thicknessMinorMm ** 3) / 12,
+        iMaxMm4: (thicknessMinorMm * widthMajorMm ** 3) / 12,
+        hasHole,
+        weakAxisXy: [0, 1],
+    };
+}
+
+function makeSyntheticBranch(overrides: Partial<SubVolumeBranch>): SubVolumeBranch {
+    const zBirthMm = overrides.zBirthMm ?? 2.0;
+    const zMergeMm = overrides.zMergeMm ?? 18.0;
+    const hSpanMm = overrides.hSpanMm ?? (zMergeMm - zBirthMm);
+    const widthMajorMm = overrides.widthMajorMm ?? 1.8;
+    const thicknessMinorMm = overrides.thicknessMinorMm ?? 0.5;
+    const areaP50Mm2 = overrides.areaP50Mm2 ?? widthMajorMm * thicknessMinorMm;
+    const cBirthXy = overrides.cBirthXy ?? [0, 0];
+    const cMergeXy = overrides.cMergeXy ?? [0, 0];
+    const slices = overrides.slices ?? [
+        makeSlice(zBirthMm, cBirthXy, widthMajorMm, thicknessMinorMm, overrides.hasInteriorHole ?? false),
+        makeSlice(
+            (zBirthMm + zMergeMm) * 0.5,
+            [(cBirthXy[0] + cMergeXy[0]) * 0.5, (cBirthXy[1] + cMergeXy[1]) * 0.5],
+            widthMajorMm,
+            thicknessMinorMm,
+            overrides.hasInteriorHole ?? false,
+        ),
+        makeSlice(zMergeMm, cMergeXy, widthMajorMm, thicknessMinorMm, overrides.hasInteriorHole ?? false),
+    ];
+    return {
+        id: 'mock-branch',
+        zBirthMm,
+        zMergeMm,
+        hSpanMm,
+        volMm3: areaP50Mm2 * hSpanMm,
+        birthAreaMm2: areaP50Mm2,
+        minAreaMm2: areaP50Mm2,
+        areaP50Mm2,
+        iMinP10Mm4: (widthMajorMm * thicknessMinorMm ** 3) / 12,
+        iMaxP50Mm4: (thicknessMinorMm * widthMajorMm ** 3) / 12,
+        widthMajorMm,
+        thicknessMinorMm,
+        radiusP50Mm: Math.sqrt(areaP50Mm2 / Math.PI),
+        grounded: false,
+        bottomAnchored: false,
+        splitFromParent: false,
+        mergedIntoRoot: false,
+        hasInteriorHole: false,
+        cBirthXy,
+        cMergeXy,
+        axisUnit: [0, 0, 1],
+        weakAxisXy: [0, 1],
+        slices,
+        ...overrides,
+    };
+}
+
+function pointInExpandedSliceXy(
+    p: { x: number; y: number },
+    branch: SubVolumeBranch,
+    zMm: number,
+    marginMm: number,
+): boolean {
+    if (zMm < branch.zBirthMm - 0.5 || zMm > branch.zMergeMm + 0.5) return false;
+    let best = branch.slices[0];
+    let bestDz = Infinity;
+    for (const s of branch.slices) {
+        const dz = Math.abs(s.zMm - zMm);
+        if (dz < bestDz) {
+            bestDz = dz;
+            best = s;
+        }
+    }
+    if (!best) return false;
+    const dx = p.x - best.cXy[0];
+    const dy = p.y - best.cXy[1];
+    const [wx, wy] = best.weakAxisXy;
+    const wLen = Math.hypot(wx, wy) || 1;
+    const nx = wx / wLen;
+    const ny = wy / wLen;
+    const tx = -ny;
+    const ty = nx;
+    const minorProj = Math.abs(dx * nx + dy * ny);
+    const majorProj = Math.abs(dx * tx + dy * ty);
+    return minorProj <= best.halfMinorMm + marginMm && majorProj <= best.halfMajorMm + marginMm;
+}
+
+test('K-B1/K-B2: 0-island upward vertical sword bypasses no-candidates and places outward stabilizer rungs', () => {
+    resetTestEnv();
+    const geom = new THREE.BoxGeometry(1.8, 0.5, 16).translate(0, 0, 8);
+    const mesh = makeMesh(geom, 'sword-vertical');
+    const sdf = getOrCreateCollisionSdf(mesh);
+    assert.ok(sdf);
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const plan = computeAutoSupportPlan([], 'sword-vertical', settings, getSnapshot(), mesh);
+    assert.ok(plan);
+    assert.equal(plan.result.changed, true);
+
+    const stab = collectStabilizerEntities(plan);
+    assert.ok(stab.all.length > 0, 'expected origin="stabilizer" entities on 16x1.8x0.5 vertical sword');
+
+    for (const leaf of Object.values(plan.support.leaves)) {
+        if (leaf.origin !== 'stabilizer') continue;
+        assert.equal(
+            isSurfaceContactValid(sdf, leaf.contactCone.pos, leaf.contactCone.surfaceNormal ?? leaf.contactCone.normal),
+            true,
+            'stabilizer leaf surfaceNormal must point outward (0 inward-flipped normals)',
+        );
+    }
+    for (const trunk of Object.values(plan.support.trunks)) {
+        if (trunk.origin !== 'stabilizer' || !trunk.contactCone) continue;
+        assert.equal(
+            isSurfaceContactValid(sdf, trunk.contactCone.pos, trunk.contactCone.surfaceNormal ?? trunk.contactCone.normal),
+            true,
+            'stabilizer trunk surfaceNormal must point outward',
+        );
+    }
+});
+
+test('K-B2 parity: 0-island squat cube, flat-base, and short <5 mm horn return noopPlan with no-candidates', () => {
+    resetTestEnv();
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const squatMesh = makeMesh(new THREE.BoxGeometry(10, 10, 8).translate(0, 0, 4), 'squat-cube');
+    const squatPlan = computeAutoSupportPlan([], 'squat-cube', settings, getSnapshot(), squatMesh);
+    assert.ok(squatPlan);
+    assert.equal(squatPlan.result.changed, false);
+    assert.equal(squatPlan.result.status, 'no-candidates');
+    assert.equal(collectStabilizerEntities(squatPlan).all.length, 0);
+
+    const flatBase = corpusEntry('flat-base');
+    const flatMesh = makeMesh(flatBase.geometry(), 'flat-base-zero');
+    const flatPlan = computeAutoSupportPlan([], 'flat-base-zero', settings, getSnapshot(), flatMesh);
+    assert.ok(flatPlan);
+    assert.equal(flatPlan.result.changed, false);
+    assert.equal(flatPlan.result.status, 'no-candidates');
+    assert.equal(collectStabilizerEntities(flatPlan).all.length, 0);
+
+    const shortHorn = makeMesh(new THREE.ConeGeometry(0.6, 4.2, 16).rotateX(Math.PI / 2).translate(0, 0, 2.1), 'short-horn');
+    const hornPlan = computeAutoSupportPlan([], 'short-horn', settings, getSnapshot(), shortHorn);
+    assert.ok(hornPlan);
+    assert.equal(hornPlan.result.changed, false);
+    assert.equal(hornPlan.result.status, 'no-candidates');
+    assert.equal(collectStabilizerEntities(hornPlan).all.length, 0);
+});
+
+test('60-deg tilted rapier (bottomAnchored=false, hSpanMm=18 > L_crit) places external stabilizer rungs without cone violations', () => {
+    resetTestEnv();
+    // Separate plate-grounded base block (layer 0) so the detached 60-deg tilted rapier above it has bottomAnchored === false.
+    const plateAnchor = new THREE.BoxGeometry(8, 8, 2).translate(0, -10, 1);
+    const blade = new THREE.BoxGeometry(1.4, 0.45, 20.8)
+        .rotateX(Math.PI / 6)
+        .translate(0, 2, 13.5);
+    const mesh = makeMesh(mergeGeometries([plateAnchor, blade])!, 'tilted-rapier');
+    const bladeBox = new THREE.Box3().setFromBufferAttribute(blade.getAttribute('position') as THREE.BufferAttribute);
+    const bladeMinZ = bladeBox.min.z;
+
+    const islands: DetectedIsland[] = [{
+        id: 'rapier-base',
+        source: 'voxel',
+        contact: new THREE.Vector3(0, -3.2, bladeMinZ),
+        baseZ: bladeMinZ,
+        areaMm2: 1.2,
+        overhangAngleDeg: 60,
+        surfaceNormal: { x: 0, y: -0.5, z: -0.866 },
+        isDetached: true,
+    }];
+
+    const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+    assert.ok(branches.length >= 1, 'rapier must yield at least one slender branch');
+    assert.equal(branches.some((b) => !b.bottomAnchored && b.hSpanMm > 15), true);
+
+    const sdf = getOrCreateCollisionSdf(mesh);
+    assert.ok(sdf);
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const plan = computeAutoSupportPlan(islands, 'tilted-rapier', settings, getSnapshot(), mesh, undefined, undefined, undefined, undefined, branches);
+    assert.ok(plan);
+    assert.equal(plan.result.changed, true);
+
+    const stab = collectStabilizerEntities(plan);
+    assert.ok(stab.leaves.length + stab.trunks.length > 0, 'tilted rapier must get external Leaf/Trunk stabilizer rungs');
+
+    for (const leaf of Object.values(plan.support.leaves)) {
+        if (leaf.origin !== 'stabilizer') continue;
+        assert.equal(isSurfaceContactValid(sdf, leaf.contactCone.pos, leaf.contactCone.surfaceNormal ?? leaf.contactCone.normal), true);
+        assert.notEqual(isContactConeFrustumClearOnMesh(leaf.contactCone, mesh), false);
+    }
+    for (const trunk of Object.values(plan.support.trunks)) {
+        if (trunk.origin !== 'stabilizer' || !trunk.contactCone) continue;
+        assert.equal(isSurfaceContactValid(sdf, trunk.contactCone.pos, trunk.contactCone.surfaceNormal ?? trunk.contactCone.normal), true);
+        assert.notEqual(isContactConeFrustumClearOnMesh(trunk.contactCone, mesh), false);
+    }
+});
+
+test('K-B5 scabbard guard: micro blade beside >=2.0mm thick hip wall places safe Twig; beside <1.0mm thin wall or twin blade forbids internal Twig and routes externally', () => {
+    resetTestEnv();
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    // Subcase A: 1->2->1 sword-in-sheath slot: base (z=0..1.5), micro blade (1.4x0.5mm at y=0, z=1.5..15.5),
+    // thick 3.0mm hip wall (6x3.0mm at y=2.0 -> 0.5mm gap from y=0.25 to y=0.5? Use y_blade=[-0.25,0.25], y_wall=[0.75,3.75] -> exact 0.5mm gap!), cap at top (z=15.5..16.5) optional or open slot.
+    // Let's keep hip wall non-slender (radius > 3.5 or 10x4x17 mm) and blade attached to a bottom/top bridge or bottom plate:
+    const hipWall = new THREE.BoxGeometry(10, 4.0, 17).translate(0, 2.75, 8.5); // y = [0.75, 4.75], wall thickness = 4.0mm >= 2.0mm
+    const microBlade = new THREE.BoxGeometry(1.4, 0.5, 16).translate(0, 0, 8.0); // y = [-0.25, 0.25] -> 0.5mm gap to y=0.75!
+    const topJoin = new THREE.BoxGeometry(1.4, 1.5, 1.0).translate(0, 0.5, 16.5); // top 1->2->1 loop closure
+    const hipGeom = mergeGeometries([hipWall, microBlade, topJoin])!;
+    const hipMesh = makeMesh(hipGeom, 'sheath-thick-hip');
+    const hipBranches = detectSlenderSubVolumes(hipMesh, { layerHeightMm: 0.05 });
+
+    const hipPlan = computeAutoSupportPlan([], 'sheath-thick-hip', settings, getSnapshot(), hipMesh, undefined, undefined, undefined, undefined, hipBranches);
+    assert.ok(hipPlan);
+    const hipStab = collectStabilizerEntities(hipPlan);
+    assert.ok(hipStab.all.length > 0, 'micro blade beside thick hip wall must get stabilizer support');
+    assert.ok(hipStab.twigs.length > 0, 'micro blade facing 4.0mm thick hip wall with 0.5mm gap should place scabbard-safe Twig');
+    const slenderBranches = hipBranches.filter(
+        (b) => b.thicknessMinorMm < 2.0 || computeSlenderCantileverQuota(b, hipBranches).eligible,
+    );
+    assert.ok(slenderBranches.length >= 1, 'sheath-thick-hip must yield slender micro blade branch');
+    for (const twig of hipStab.twigs) {
+        const aInBlade = slenderBranches.some((b) => pointInExpandedSliceXy(twig.contactDiskA.pos, b, twig.contactDiskA.pos.z, 0.35));
+        const bInBlade = slenderBranches.some((b) => pointInExpandedSliceXy(twig.contactDiskB.pos, b, twig.contactDiskB.pos.z, 0.35));
+        assert.notEqual(aInBlade && bInBlade, true, 'twig must not bridge two slender envelopes');
+        const bladeDisk = aInBlade ? twig.contactDiskA : twig.contactDiskB;
+        const hipDisk = aInBlade ? twig.contactDiskB : twig.contactDiskA;
+        const hipPen = computeThinWallMaxSafePenetrationMm(hipMesh, hipDisk.pos, hipDisk.surfaceNormal, 1.2);
+        assert.equal(hipPen, undefined, `hip wall disk must have >= 1.2 mm safe thickness (got ${hipPen})`);
+        const probed = probeAngledShortBridge({
+            mesh: hipMesh,
+            aPos: bladeDisk.pos,
+            aNormal: bladeDisk.surfaceNormal,
+            twigRadiusMm: 0.15,
+            minSpanMm: 0.35,
+            maxSpanMm: 4.5,
+            minDropZMm: -0.15,
+            maxCantDeg: 95,
+            extraAnglesDeg: [60, 75, 90],
+        });
+        assert.ok(probed !== null, 'probeAngledShortBridge should confirm clear short bridge across 0.5mm sheath gap');
+    }
+
+    // Subcase B: twin parallel slender blades 0.5mm apart (AND/OR micro blade beside 0.8mm thin scabbard wall)
+    resetTestEnv();
+    const blade1 = new THREE.BoxGeometry(1.6, 0.5, 16).translate(0, -0.5, 8.0); // y = [-0.75, -0.25]
+    const blade2 = new THREE.BoxGeometry(1.6, 0.5, 16).translate(0, 0.5, 8.0);  // y = [0.25, 0.75] -> 0.5mm gap, wall thickness = 0.5mm < 1.2mm!
+    const thinPairMesh = makeMesh(mergeGeometries([blade1, blade2])!, 'twin-slender-blades');
+    const thinPairBranches = detectSlenderSubVolumes(thinPairMesh, { layerHeightMm: 0.05 });
+    assert.ok(thinPairBranches.length >= 2, 'twin parallel blades must detect as distinct branches');
+
+    const thinPlan = computeAutoSupportPlan([], 'twin-slender-blades', settings, getSnapshot(), thinPairMesh, undefined, undefined, undefined, undefined, thinPairBranches);
+    assert.ok(thinPlan);
+    const thinStab = collectStabilizerEntities(thinPlan);
+    assert.equal(thinStab.twigs.length, 0, 'FORBID Twig bridging between twin parallel slender blades');
+    assert.ok(thinStab.leaves.length + thinStab.trunks.length > 0, 'twin blades must fall back to external Leaf/Trunk routing');
+
+    // Subcase C: micro blade beside thin < 1.0 mm wide scabbard wall (0.5 mm gap)
+    resetTestEnv();
+    const thinScabbardWall = new THREE.BoxGeometry(10, 0.8, 17).translate(0, 1.15, 8.5); // y = [0.75, 1.55], 0.8mm < 1.2mm
+    const sheathMicroBlade = new THREE.BoxGeometry(1.4, 0.5, 16).translate(0, 0, 8.0); // y = [-0.25, 0.25], 0.5mm gap
+    const sheathTopJoin = new THREE.BoxGeometry(1.4, 1.5, 1.0).translate(0, 0.5, 16.5);
+    const thinWallMesh = makeMesh(mergeGeometries([thinScabbardWall, sheathMicroBlade, sheathTopJoin])!, 'sheath-thin-wall');
+    const thinWallBranches = detectSlenderSubVolumes(thinWallMesh, { layerHeightMm: 0.05 });
+
+    const thinWallPlan = computeAutoSupportPlan([], 'sheath-thin-wall', settings, getSnapshot(), thinWallMesh, undefined, undefined, undefined, undefined, thinWallBranches);
+    assert.ok(thinWallPlan);
+    const thinWallStab = collectStabilizerEntities(thinWallPlan);
+    assert.equal(thinWallStab.twigs.length, 0, 'FORBID Twig landing on < 1.2 mm thin scabbard wall');
+    assert.ok(thinWallStab.leaves.length + thinWallStab.trunks.length > 0, 'thin scabbard wall case must route externally via Leaf/Trunk');
+});
+
+test('K-B4 anti-spam negative fixtures & all 7 SYNTHETIC_CORPUS models emit 0 stabilizer rungs', () => {
+    resetTestEnv();
+    // 1. Wide thin cape (aspect > 5.5 && widthMajor > 4.0)
+    const capeMesh = makeMesh(new THREE.BoxGeometry(12.0, 0.8, 18.0).translate(0, 0, 9));
+    const capeBranches = detectSlenderSubVolumes(capeMesh, { layerHeightMm: 0.05 });
+    assert.equal(extractSlenderStabilizerRungs(capeMesh, capeBranches, []).length, 0, 'wide thin cape -> 0 rungs');
+
+    // 2. Wide hollow body shell (hasInteriorHole && radiusP50 > 3.5)
+    const hollowShape = new THREE.Shape().absarc(0, 0, 6.0, 0, Math.PI * 2, false);
+    hollowShape.holes.push(new THREE.Path().absarc(0, 0, 4.0, 0, Math.PI * 2, true));
+    const hollowGeom = new THREE.ExtrudeGeometry(hollowShape, { depth: 18.0, bevelEnabled: false, curveSegments: 24 });
+    const hollowMesh = makeMesh(hollowGeom);
+    const hollowBranches = detectSlenderSubVolumes(hollowMesh, { layerHeightMm: 0.05 });
+    assert.equal(extractSlenderStabilizerRungs(hollowMesh, hollowBranches, []).length, 0, 'wide hollow shell -> 0 rungs');
+
+    // 3. Grounded Ø5 mm dual boots (hSpan <= L_crit)
+    const boot1 = new THREE.CylinderGeometry(2.5, 2.5, 18, 20).rotateX(Math.PI / 2).translate(-4, 0, 9);
+    const boot2 = new THREE.CylinderGeometry(2.5, 2.5, 18, 20).rotateX(Math.PI / 2).translate(4, 0, 9);
+    const bootsMesh = makeMesh(mergeGeometries([boot1, boot2])!);
+    const bootsBranches = detectSlenderSubVolumes(bootsMesh, { layerHeightMm: 0.05 });
+    assert.equal(extractSlenderStabilizerRungs(bootsMesh, bootsBranches, []).length, 0, 'grounded O5mm boots -> 0 rungs');
+
+    // 4. Short < 5 mm fingers/feathers split off hand/wing
+    const shortBranch = makeSyntheticBranch({ id: 'short-finger', zBirthMm: 10, zMergeMm: 14.2, hSpanMm: 4.2, splitFromParent: true });
+    assert.equal(computeSlenderCantileverQuota(shortBranch).rungCount, 0);
+    const shortSplitBranch = makeSyntheticBranch({ id: 'short-split', zBirthMm: 10, zMergeMm: 15.8, hSpanMm: 5.8, splitFromParent: true, thicknessMinorMm: 0.4, widthMajorMm: 1.0 });
+    assert.equal(computeSlenderCantileverQuota(shortSplitBranch).rungCount, 0);
+
+    // 5. Sheet-parent pleat child (splitFromParent near wide sheet parent, hSpan < 3 * parentWidthMajor)
+    const parentSheet = makeSyntheticBranch({ id: 'cape-sheet', zBirthMm: 1.0, zMergeMm: 20.0, hSpanMm: 19.0, widthMajorMm: 8.0, thicknessMinorMm: 0.8, cBirthXy: [0, 0], cMergeXy: [0, 0] });
+    const pleatChild = makeSyntheticBranch({ id: 'pleat-child', zBirthMm: 10.0, zMergeMm: 22.0, hSpanMm: 12.0, splitFromParent: true, widthMajorMm: 1.4, thicknessMinorMm: 0.4, cBirthXy: [0.5, 0], cMergeXy: [0.5, 0] });
+    assert.equal(computeSlenderCantileverQuota(pleatChild, [parentSheet, pleatChild]).rungCount, 0, 'pleat child with hSpan < 3*parentWidthMajor -> 0 rungs');
+
+    // 6. < 8.0 mm 1->2->1 fold loop
+    const foldLoop = makeSyntheticBranch({ id: 'fold-loop', zBirthMm: 5.0, zMergeMm: 12.2, hSpanMm: 7.2, splitFromParent: true, mergedIntoRoot: true, widthMajorMm: 1.2, thicknessMinorMm: 0.4 });
+    assert.equal(computeSlenderCantileverQuota(foldLoop).rungCount, 0, '<8.0mm fold loop -> 0 rungs');
+
+    // 7. All 7 SYNTHETIC_CORPUS geometries
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+    for (const entry of SYNTHETIC_CORPUS) {
+        resetTestEnv();
+        const mesh = makeMesh(entry.geometry(), entry.name);
+        const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+        const rungs = extractSlenderStabilizerRungs(mesh, branches, []);
+        assert.equal(rungs.length, 0, `corpus "${entry.name}" extractSlenderStabilizerRungs must emit 0 rungs`);
+
+        if (entry.islands) {
+            const plan = computeAutoSupportPlan(entry.islands(), entry.name, settings, getSnapshot(), mesh, undefined, undefined, undefined, undefined, branches);
+            assert.ok(plan);
+            assert.equal(collectStabilizerEntities(plan).all.length, 0, `corpus "${entry.name}" computeAutoSupportPlan must emit 0 stabilizer entities`);
+        }
+    }
+});
+
+test('K-B5 withScopedTipConePolicy restores settings on throw and fires 0 subscribeToSettings listeners', () => {
+    resetTestEnv();
+    const initial = getSettings();
+    let notifyCount = 0;
+    const unsubscribe = subscribeToSettings(() => {
+        notifyCount++;
+    });
+
+    try {
+        assert.throws(() => {
+            withScopedTipConePolicy('adaptive', 30, () => {
+                const inside = getSettings();
+                assert.equal(inside.tip.coneAngleMode, 'adaptive');
+                assert.ok((inside.tip.adaptiveConeAngleOffsetDeg ?? 0) >= 30);
+                throw new Error('intentional-failure');
+            });
+        }, /intentional-failure/);
+
+        const restored = getSettings();
+        assert.equal(restored.tip.coneAngleMode, initial.tip.coneAngleMode);
+        assert.equal(restored.tip.adaptiveConeAngleOffsetDeg, initial.tip.adaptiveConeAngleOffsetDeg);
+        assert.equal(notifyCount, 0, 'withScopedTipConePolicy must fire 0 store listeners');
+    } finally {
+        unsubscribe();
+    }
+});
+
+test('Worker IPC round-trips subVolumeBranches: [] skips Opt D fallback while undefined triggers fallback', () => {
+    resetTestEnv();
+    const geom = new THREE.BoxGeometry(1.8, 0.5, 16).translate(0, 0, 8);
+    const mesh = makeMesh(geom, 'ipc-sword');
+    const settingsOverride = {
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const payloadExplicitEmpty = buildAutoPlaceWorkerPayload([], 'ipc-sword', settingsOverride, null, []);
+    assert.deepEqual(payloadExplicitEmpty.subVolumeBranches, []);
+    const planExplicitEmpty = runAutoPlaceRequest(payloadExplicitEmpty);
+    assert.ok(planExplicitEmpty);
+    assert.equal(planExplicitEmpty.result.changed, false);
+    assert.equal(planExplicitEmpty.result.status, 'no-candidates');
+    assert.equal(collectStabilizerEntities(planExplicitEmpty).all.length, 0);
+
+    const payloadFallback = buildAutoPlaceWorkerPayload([], 'ipc-sword', settingsOverride, null, undefined);
+    assert.equal(payloadFallback.subVolumeBranches, undefined);
+    const planFallback = runAutoPlaceRequest(payloadFallback);
+    assert.ok(planFallback);
+    assert.equal(planFallback.result.changed, true);
+    assert.ok(collectStabilizerEntities(planFallback).all.length > 0, 'undefined subVolumeBranches must trigger Opt D fallback');
+});
+
+test('K-B5 assessStartSupport blindness: detached start island near origin="stabilizer" Twig still receives plate-anchored support', () => {
+    resetTestEnv();
+    // Vertical wall + detached small horizontal plate at z=3.5 near a stabilizer twig
+    const wall = new THREE.BoxGeometry(10, 4, 16).translate(0, 3.0, 8.0);
+    const plate = new THREE.BoxGeometry(4, 4, 0.8).translate(0, -1.0, 3.9); // underside at z=3.5, y=[-3, 1]
+    const mesh = makeMesh(mergeGeometries([wall, plate])!, 'detached-near-twig');
+
+    const prevState = getSnapshot();
+    const builtTwig = buildTwig({
+        modelId: 'detached-near-twig',
+        origin: 'stabilizer',
+        aPos: { x: 0, y: -0.8, z: 3.5 },
+        aNormal: { x: 0, y: 0, z: -1 },
+        bPos: { x: 0, y: 1.0, z: 3.5 },
+        bNormal: { x: 0, y: -1, z: 0 },
+    });
+    assert.ok(!builtTwig.error);
+    const twig = builtTwig.twig;
+    setSnapshot({
+        ...prevState,
+        twigs: {
+            ...prevState.twigs,
+            [twig.id]: twig,
+        },
+    });
+
+    const startIsland: DetectedIsland = {
+        id: 'detached-start-plate',
+        source: 'voxel',
+        contact: new THREE.Vector3(0, -1.0, 3.5),
+        baseZ: 3.5,
+        areaMm2: 16,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        isDetached: true,
+        startIsland: true,
+        contactVoxels: footprintFromPoints([
+            { x: -1.5, y: -2.5, z: 3.5 },
+            { x: -0.5, y: -2.5, z: 3.5 },
+            { x: 0.5, y: -2.5, z: 3.5 },
+            { x: 1.5, y: -2.5, z: 3.5 },
+            { x: -1.5, y: -1.0, z: 3.5 },
+            { x: 0, y: -1.0, z: 3.5 },
+            { x: 1.5, y: -1.0, z: 3.5 },
+            { x: -1.5, y: 0.5, z: 3.5 },
+            { x: 0, y: 0.5, z: 3.5 },
+            { x: 1.5, y: 0.5, z: 3.5 },
+        ]),
+    };
+
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const plan = computeAutoSupportPlan([startIsland], 'detached-near-twig', settings, getSnapshot(), mesh, undefined, undefined, undefined, undefined, []);
+    assert.ok(plan);
+    const hasPlateStartSupport =
+        Object.keys(plan.support.trunks).length > 0 ||
+        Object.keys(plan.support.sticks).length > 0 ||
+        Object.keys(plan.support.stumps).length > 0 ||
+        Object.keys(plan.support.leaves).length > 0 ||
+        Object.keys(plan.support.branches).length > 0;
+    assert.equal(hasPlateStartSupport, true, 'stabilizer twig near detached start island must not suppress plate-anchored start support');
+});

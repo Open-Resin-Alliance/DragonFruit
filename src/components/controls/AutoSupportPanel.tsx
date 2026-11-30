@@ -237,6 +237,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         setAutoSupportProgress,
         getCavityGeometry?.(activeModelId) ?? null,
         replaceBefore ?? undefined,
+        islandsRef.current.subVolumeBranches,
       );
       handleReplaceSupportsOutcome(replaceBefore, result);
       if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
@@ -270,7 +271,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     pendingRef.current = false;
     autoSupportDrivingScan = false;
     const list = islands.structuralIslands ?? islands.filteredIslands;
-    if (list.length > 0 && getSettings().autoSupport.enabled) {
+    const canRunAutoSupports =
+      list.length > 0 ||
+      (islands.subVolumeBranches?.length ?? 0) > 0 ||
+      islands.subVolumeBranches === undefined;
+    if (canRunAutoSupports && getSettings().autoSupport.enabled) {
       void runAutoSupports(list).finally(() => {
         setAutoSupportBusy(false);
         setBusy(false);
@@ -282,7 +287,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       setAutoSupportBusy(false);
       setBusy(false);
     }
-  }, [islands.scanning, islands.structuralIslands, islands.filteredIslands, activeModelId, runAutoSupports]);
+  }, [islands.scanning, islands.structuralIslands, islands.filteredIslands, islands.subVolumeBranches, activeModelId, runAutoSupports]);
 
   const doRun = React.useCallback((replace: boolean) => {
     if (!activeModelId) return;
@@ -313,13 +318,17 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
             try {
               const list = islandsRef.current.structuralIslands ?? islandsRef.current.filteredIslands;
               const cur = islandsRef.current;
-              if (list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0 && (cur.overhangIslands?.length ?? 0) === 0) {
+              if (!cur.hasScanned && list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0 && (cur.overhangIslands?.length ?? 0) === 0) {
                 pendingRef.current = true;
                 autoSupportDrivingScan = true;
                 void cur.onRunScan();
                 return;
               }
-              if (list.length > 0 && getSettings().autoSupport.enabled) {
+              const canRunAutoSupports =
+                list.length > 0 ||
+                (cur.subVolumeBranches?.length ?? 0) > 0 ||
+                cur.subVolumeBranches === undefined;
+              if (canRunAutoSupports && getSettings().autoSupport.enabled) {
                 void runAutoSupports(list).finally(() => {
                   if (!pendingRef.current) {
                     setAutoSupportBusy(false);
@@ -351,7 +360,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     setAutoSupportBusy(true);
     const list = islands.structuralIslands ?? islands.filteredIslands;
     // Need to scan first?
-    if (list.length === 0 && islands.voxelIslands.length === 0 && islands.minimaIslands.length === 0 && (islands.overhangIslands?.length ?? 0) === 0) {
+    if (!islands.hasScanned && list.length === 0 && islands.voxelIslands.length === 0 && islands.minimaIslands.length === 0 && (islands.overhangIslands?.length ?? 0) === 0) {
       pendingRef.current = true;
       autoSupportDrivingScan = true;
       void islandsRef.current.onRunScan();
@@ -361,7 +370,11 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     // before the heavy synchronous work blocks the main thread.
     requestAnimationFrame(() => {
       setTimeout(() => {
-        if (list.length > 0 && getSettings().autoSupport.enabled) {
+        const canRunAutoSupports =
+          list.length > 0 ||
+          (islands.subVolumeBranches?.length ?? 0) > 0 ||
+          islands.subVolumeBranches === undefined;
+        if (canRunAutoSupports && getSettings().autoSupport.enabled) {
           void runAutoSupports(list).finally(() => {
             setAutoSupportBusy(false);
             setBusy(false);
@@ -372,7 +385,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         }
       }, 0);
     });
-  }, [activeModelId, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, runAutoSupports]);
+  }, [activeModelId, islands.hasScanned, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, islands.subVolumeBranches, runAutoSupports]);
 
   const handleRun = React.useCallback(() => {
     if (!activeModelId || busy) return;

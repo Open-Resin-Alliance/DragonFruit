@@ -187,6 +187,30 @@ export function getAutoSupportSettings() {
     return currentSettings.autoSupport;
 }
 
+export function withScopedTipConePolicy<T>(
+    coneAngleMode: 'normal' | 'adaptive' | 'locked',
+    adaptiveConeAngleOffsetDeg: number,
+    fn: () => T,
+): T {
+    const prev = currentSettings;
+    currentSettings = {
+        ...prev,
+        tip: {
+            ...prev.tip,
+            coneAngleMode,
+            adaptiveConeAngleOffsetDeg: Math.max(
+                prev.tip.adaptiveConeAngleOffsetDeg ?? 30,
+                adaptiveConeAngleOffsetDeg,
+            ),
+        },
+    };
+    try {
+        return fn();
+    } finally {
+        currentSettings = prev;
+    }
+}
+
 // --- Setters ---
 
 export function setSettings(settings: SupportSettings): void {
