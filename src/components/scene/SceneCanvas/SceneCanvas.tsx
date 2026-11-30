@@ -1792,6 +1792,8 @@ export function SceneCanvas({
   const selectModelFromPointerHit = React.useCallback((modelId: string | null | undefined) => {
     if (mode !== 'prepare') return;
     if (!modelId || !onActiveModelChange) return;
+    // A press on the transformed model belongs to its gizmo, as on the model mesh.
+    if (transformMode === 'transform' && modelId === activeModelId) return;
 
     selectModelFromScene(modelId);
     window.__modelClickGuardUntil = performance.now() + 48;
@@ -1800,7 +1802,7 @@ export function SceneCanvas({
     window.setTimeout(() => {
       window.__modelClickedThisFrame = false;
     }, 0);
-  }, [mode, onActiveModelChange, selectModelFromScene]);
+  }, [activeModelId, mode, onActiveModelChange, selectModelFromScene, transformMode]);
 
   React.useEffect(() => {
     const handleSupportModelPointerSelect = (event: Event) => {
@@ -2409,8 +2411,6 @@ export function SceneCanvas({
     return '#a3a3a3';
   }, [activeModelId, hoveredModelId]);
   const supportHoverModelId = modelPickerEnabled ? hoveredModelId : null;
-
-  const suppressSupportSelectionAndHover = !modelPickerEnabled || (mode === 'prepare' && transformMode === 'transform');
 
   const supportHoverTargetActive = isSupportTargetHoverCategory(supportStateForBounds.hoveredCategory);
   // When a placement mode is active, hovering a support is *intentional*
@@ -5088,7 +5088,6 @@ export function SceneCanvas({
   const hidePlateContactPrimitives = plateContactCullActive || ((mode === 'prepare' || mode === 'support') && transformMode === 'hollowing');
   const hideRaftPrimitives = (mode === 'support' && plateContactCullActive) || ((mode === 'prepare' || mode === 'support') && transformMode === 'hollowing');
   const hideGridHelpers = false;
-  const modifyToolActive = mode === 'prepare' && transformMode === 'transform';
   // A layer scrub is not a camera gesture: it moves the cross-section, and
   // switching the scene's level of detail for it rebuilt the model geometry on
   // both ends of every drag. That rebuild cost far more than the scrub saved.
@@ -5108,7 +5107,10 @@ export function SceneCanvas({
    */
   const worldSupportExcludeModelId = activeModelId;
   const worldSupportExcludeModelIds = supportProxyExcludeModelIds;
-  const suppressSupportProxyPointerInteraction = supportCreationModeActive || suppressSupportSelectionAndHover || modifyToolActive;
+  const suppressSupportProxyPointerInteraction = supportCreationModeActive || !modelPickerEnabled;
+  // Supports and raft answer hover and presses like their model in the tools that
+  // select by clicking the model: Select and Move.
+  const supportsAnswerPointer = transformMode === 'select' || transformMode === 'transform';
 
   const updateOrbitControlSpeeds = React.useCallback(() => {
     const controls = orbitControlsRef.current;
@@ -7048,7 +7050,7 @@ export function SceneCanvas({
                             disableSelectionAndHover={suppressSupportProxyPointerInteraction}
                             raftColorized={raftColorized}
                             raftHoverized={raftHoverized}
-                            passive={transformMode !== 'select'}
+                            passive={!supportsAnswerPointer}
                             onModelPointerSelect={(modelId) => selectModelFromPointerHit(modelId)}
                             onModelPointerDragStart={handleSelectModeSupportDragStart}
                             supportRenderRefreshNonce={supportRenderRefreshNonce}
@@ -7541,7 +7543,7 @@ export function SceneCanvas({
                   pointerSceneryModelIds={plateSceneryModelIds}
                   raftColorized={raftColorized}
                   raftHoverized={raftHoverized}
-                  passive={transformMode !== 'select'}
+                  passive={!supportsAnswerPointer}
                   onModelPointerSelect={(modelId) => selectModelFromPointerHit(modelId)}
                   onModelPointerDragStart={handleSelectModeSupportDragStart}
                   supportRenderRefreshNonce={supportRenderRefreshNonce}
