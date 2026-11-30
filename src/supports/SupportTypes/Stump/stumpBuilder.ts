@@ -145,6 +145,8 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         tipNormal,
         guessedSocketPos,
         mesh,
+        // Manual placement (no auto tier overrides) gets the Pen-A1 safeguards.
+        { edgeSafeguards: Boolean(mesh && !overrides && baseSettings.smoothContactNormals !== false) },
     );
     const socketPos = getFinalSocketPosition(authoredCone);
 

@@ -41,6 +41,7 @@ function computeLeafConeAxisAndLength(
     knotPos: Vec3,
     baseProfile: SupportTipProfile,
     mesh?: THREE.Mesh,
+    edgeSafeguards = false,
 ): { axis: Vec3; lengthMm: number; diskThicknessMm: number } {
     const cone = recomputeContactConeForMovedDisk(
         {
@@ -54,6 +55,7 @@ function computeLeafConeAxisAndLength(
         surfaceNormal,
         knotPos,
         mesh,
+        { edgeSafeguards },
     );
 
     return {
@@ -84,12 +86,16 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
         standoffAngleThreshold: Math.PI / 4,
     };
 
+    // Manual placement (no auto tier contact) gets the Pen-A1 safeguards;
+    // auto placement applies its own per-run edgeSafeguards setting.
+    const edgeSafeguards = Boolean(mesh && input.tipContactDiameterMm === undefined && settings.smoothContactNormals !== false);
     const { axis, lengthMm } = computeLeafConeAxisAndLength(
         tipPos,
         surfaceNormal,
         parentKnot.pos,
         baseProfile,
         mesh,
+        edgeSafeguards,
     );
 
     const profile: SupportTipProfile = {
@@ -112,6 +118,7 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
             surfaceNormal,
             parentKnot.pos,
             mesh,
+            { edgeSafeguards },
         ),
         id: uuidv4(),
         ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),

@@ -761,18 +761,40 @@ function appendContactConePrimitive(
   const socket = getFinalSocketPosition(cone as any);
   const effectiveNormal = cone.surfaceNormal ?? cone.normal;
   const clampedPenetrationMm = clampContactPenetration(penetrationMm, cone.profile.maxSafePenetrationMm);
+  const segments = Math.max(4, Math.floor(radialSegments));
+  const contactRadius = Math.max(0.05, cone.profile.contactDiameterMm * 0.5);
+  const tipRadius = Math.max(0.05, cone.profile.contactDiameterMm * 0.5 * tipScale);
   const start = new THREE.Vector3(
     cone.pos.x - effectiveNormal.x * clampedPenetrationMm,
     cone.pos.y - effectiveNormal.y * clampedPenetrationMm,
     cone.pos.z - effectiveNormal.z * clampedPenetrationMm,
   );
+  // Disk profiles mirror SupportGeometryGenerator: a ContactDisk cylinder from the
+  // penetrated contact up to coneStart, then the cone body from coneStart to the socket.
+  // Tip shrink narrows only the contact face; the coneStart seam keeps the authored radius.
+  let coneStart = start;
+  let coneStartRadius = tipRadius;
+  if (cone.profile.type === 'disk') {
+    const thickness = cone.diskLengthOverride ?? calculateDiskThickness(effectiveNormal, cone.normal, cone.profile as any);
+    coneStart = new THREE.Vector3(
+      cone.pos.x + effectiveNormal.x * thickness,
+      cone.pos.y + effectiveNormal.y * thickness,
+      cone.pos.z + effectiveNormal.z * thickness,
+    );
+    coneStartRadius = contactRadius;
+    const disk = createFrustumGeometryBetween(start, coneStart, tipRadius, contactRadius, segments);
+    if (disk) {
+      appendGeometryTriangles(sink, disk);
+      disk.dispose();
+    }
+  }
   const end = new THREE.Vector3(socket.x, socket.y, socket.z);
   const g = createFrustumGeometryBetween(
-    start,
+    coneStart,
     end,
-    Math.max(0.05, cone.profile.contactDiameterMm * 0.5 * tipScale),
+    coneStartRadius,
     Math.max(0.05, cone.profile.bodyDiameterMm * 0.5),
-    Math.max(4, Math.floor(radialSegments)),
+    segments,
   );
   if (!g) return;
   appendGeometryTriangles(sink, g);

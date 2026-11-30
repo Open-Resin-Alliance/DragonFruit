@@ -87,7 +87,6 @@ function resolveCollisionAwareDiskThickness(
 
     const surfaceNormalObj = { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z };
     const socketTargetObj = { x: socketTarget.x, y: socketTarget.y, z: socketTarget.z };
-    const capEps = 1e-6;
     let thickness: number;
     if (useCornerExactSweep) {
         const safeThickness = calculateSafeOffset(
@@ -110,9 +109,9 @@ function resolveCollisionAwareDiskThickness(
                 maxOffsetScale,
             },
         );
-        thickness = safeThickness >= (effectiveMaxStandoff - capEps)
-            ? effectiveMinThickness
-            : safeThickness;
+        // Persistent collision through effectiveMaxStandoff keeps the
+        // least-penetrating standoff instead of collapsing to the minimum.
+        thickness = safeThickness;
     } else {
         const safeThickness = calculateSafeOffset(
             contactPos,
@@ -128,9 +127,7 @@ function resolveCollisionAwareDiskThickness(
                 endRadius: bodyRadius + CONTACT_CONE_COLLISION_SAFETY_MM,
             },
         );
-        thickness = safeThickness >= (baseMaxStandoff - capEps)
-            ? effectiveMinThickness
-            : safeThickness;
+        thickness = safeThickness;
     }
     if (!cache) {
         cache = new Map<string, number>();

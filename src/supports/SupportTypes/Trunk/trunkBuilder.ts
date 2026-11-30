@@ -333,6 +333,9 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         tipNormal,
         solverSocketPos,
         mesh,
+        // Manual placement (no auto tier overrides) gets the Pen-A1 safeguards;
+        // auto placement applies its own per-run edgeSafeguards setting.
+        { edgeSafeguards: Boolean(mesh && !overrides && settings.smoothContactNormals !== false) },
     );
     const resolvedSocketPos = getFinalSocketPosition(contactConeTemplate);
     const jointDiameter = getJointDiameter(shaftDiameter);

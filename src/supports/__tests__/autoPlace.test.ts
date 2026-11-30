@@ -20,7 +20,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { clearHistory, getUndoCount, undo, registerHistoryHandler } from '../../history/historyStore';
 import { SUPPORT_AUTO_PLACE } from '../history/actionTypes';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
-import { computeAutoSupportPlan, commitAutoPlacePlan, runAutoPlace } from '../autoSupport/autoPlace';
+import { computeAutoSupportPlan, commitAutoPlacePlan, runAutoPlace, syncContactConeDiameters } from '../autoSupport/autoPlace';
 import { collectSupportTips } from '../autoSupport/coverage';
 import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
@@ -38,6 +38,7 @@ import { createPreset, deletePreset } from '../Settings/presets';
 import { getContactConeLowestZ } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import {
     contactBridgeTypes,
+    createEmptySupportCollections,
     defaultPlacementToolTypeId,
     getSupportTypeDescriptor,
     selectTypeForPlacement,
@@ -2464,3 +2465,65 @@ test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfac
 });
 
 
+
+test('syncContactConeDiameters never widens a contact cone body into an adjacent wall', () => {
+    initializeBVH();
+    // Ceiling underside at z=10 with a wall face hanging down at x=0.6.
+    const geometry = mergeGeometries([
+        new THREE.BoxGeometry(20, 20, 2).translate(0, 0, 11),
+        new THREE.BoxGeometry(2, 20, 6).translate(1.6, 0, 7),
+    ], false)!;
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const draft: SupportState = { ...createEmptySupportCollections(), selectedId: null, hoveredId: null };
+    draft.roots['r-wall'] = {
+        id: 'r-wall',
+        modelId: 'm-wall',
+        transform: { pos: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+        diameter: 2,
+        diskHeight: 0.5,
+        coneHeight: 1.0,
+    };
+    draft.trunks['t-wall'] = {
+        id: 't-wall',
+        modelId: 'm-wall',
+        rootId: 'r-wall',
+        segments: [{
+            id: 'seg-wall',
+            diameter: 1.6,
+            bottomJoint: { id: 'jb-wall', pos: { x: 0, y: 0, z: 1.5 }, diameter: 1.7 },
+            topJoint: { id: 'jt-wall', pos: { x: 0, y: 0, z: 7.4 }, diameter: 1.7 },
+        }],
+        contactCone: {
+            id: 'cc-wall',
+            pos: { x: 0, y: 0, z: 10 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.4,
+                bodyDiameterMm: 0.8,
+                lengthMm: 2.5,
+                penetrationMm: 0.1,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    };
+
+    try {
+        const synced = syncContactConeDiameters(draft, 'm-wall', undefined, mesh);
+        const body = synced.trunks['t-wall'].contactCone!.profile.bodyDiameterMm;
+        assert.ok(body >= 0.8 - 1e-6, `body must not shrink below its placed 0.8 mm, got ${body}`);
+        assert.ok(body <= 2 * (0.6 - 0.035) + 0.02, `body must stay clear of the wall at x=0.6, got ${body}`);
+
+        // Without a mesh the cone still follows its shaft.
+        const free = syncContactConeDiameters(draft, 'm-wall');
+        assert.ok(free.trunks['t-wall'].contactCone!.profile.bodyDiameterMm > 1.5);
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});

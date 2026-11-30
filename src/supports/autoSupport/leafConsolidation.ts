@@ -1431,7 +1431,7 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         const attachResult = options.tryAttachCloserLeaf({
             draftWithoutOld,
             tipPos,
-            tipNormal: leaf.contactCone?.surfaceNormal ?? leaf.contactCone?.normal,
+            tipNormal: leaf.contactCone?.capAnchor?.baseNormal ?? leaf.contactCone?.surfaceNormal ?? leaf.contactCone?.normal,
             oldSpanMm,
             origin: leaf.origin,
             tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
@@ -1504,7 +1504,7 @@ function liveHostedMemberById(
         modelId?: string;
         origin?: SupportOrigin;
         segments?: Segment[];
-        contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number } };
+        contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; capAnchor?: { baseNormal: Vec3 }; profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number } };
     };
 } | null {
     for (const { typeId, knotField, collectionKey } of SHAFT_HOSTED_MEMBER_TYPES) {
@@ -1675,7 +1675,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
             id: o.id,
             kind: live.memberTypeId,
             tipPos: ownCone.pos,
-            tipNormal: ownCone.surfaceNormal ?? ownCone.normal,
+            tipNormal: ownCone.capAnchor?.baseNormal ?? ownCone.surfaceNormal ?? ownCone.normal,
             origin: live.member.origin ?? 'overhang',
             tipDiameterMm: ownCone.profile?.maxContactDiameterMm ?? ownCone.profile?.contactDiameterMm,
             hostId: o.hostId,
@@ -1709,6 +1709,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
                             pos?: Vec3;
                             normal?: Vec3;
                             surfaceNormal?: Vec3;
+                            capAnchor?: { baseNormal: Vec3 };
                             profile?: { maxContactDiameterMm?: number; contactDiameterMm?: number };
                         } | undefined;
                         if (cCone?.pos) {
@@ -1720,7 +1721,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
                                     id: cid,
                                     kind: typeId,
                                     tipPos: cCone.pos,
-                                    tipNormal: cCone.surfaceNormal ?? cCone.normal,
+                                    tipNormal: cCone.capAnchor?.baseNormal ?? cCone.surfaceNormal ?? cCone.normal,
                                     origin: (cMember.origin as SupportOrigin | undefined) ?? 'overhang',
                                     tipDiameterMm: cCone.profile?.maxContactDiameterMm ?? cCone.profile?.contactDiameterMm,
                                     hostId: o.id,

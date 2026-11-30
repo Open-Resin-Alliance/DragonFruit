@@ -16,7 +16,9 @@ import {
     type TrunkBuildInput,
     type TrunkBuildResult,
 } from '../SupportTypes/Trunk/trunkBuilder';
-import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { isContactConeBlocked, isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
@@ -1179,5 +1181,92 @@ test('4R-7: runAutoPlace preserves world-lattice columns on 2/4/8 mm grids with 
         setModelMesh(MODEL_ID, null);
         setSettings(createDefaultSettings());
         disposeHandlers();
+    }
+});
+
+test('decideGridPlacement never commits an auto-leaf whose contact cone frustum clips the model', () => {
+    initializeBVH();
+    // Underside at z=10 (x in [-6.55, 1.45]) plus a 0.3 mm block hanging midway
+    // between the tip and the host's top knot, clear of the knot->socket shaft probe.
+    const geometry = mergeGeometries([
+        new THREE.BoxGeometry(8, 8, 8).translate(-2.55, 0, 14),
+        new THREE.BoxGeometry(0.3, 0.3, 0.3).translate(0.7, 0, 9.3),
+    ], false)!;
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const modelId = 'grid-leaf-frustum';
+
+    const snapshot = makeEmptySnapshot();
+    snapshot.roots['r-host'] = {
+        id: 'r-host',
+        modelId,
+        transform: { pos: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+        diameter: 2,
+        diskHeight: 0.5,
+        coneHeight: 1.0,
+    } as Roots;
+    snapshot.trunks['t-host'] = {
+        id: 't-host',
+        modelId,
+        rootId: 'r-host',
+        segments: [{
+            id: 'seg-host',
+            diameter: 1.0,
+            bottomJoint: { id: 'jb-host', pos: { x: 0, y: 0, z: 1.5 }, diameter: 1.1 },
+            topJoint: { id: 'jt-host', pos: { x: 0, y: 0, z: 8.6 }, diameter: 1.1 },
+        }],
+        contactCone: {
+            id: 'cc-host',
+            pos: { x: 0, y: 0, z: 9.2 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.3,
+                bodyDiameterMm: 1.0,
+                lengthMm: 2.5,
+                penetrationMm: 0.1,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    } as Trunk;
+
+    const tipPos = { x: 1.4, y: 0, z: 10 };
+    const tipNormal = { x: 1 / Math.SQRT2, y: 0, z: -1 / Math.SQRT2 };
+    const settings = makeSettings();
+    settings.smoothContactNormals = false;
+    settings.autoSupport.smoothContactNormals = false;
+    setSettings(settings);
+    try {
+        const candidate = buildTrunkDataFromPlacement({ tipPos, tipNormal, modelId }, {
+            basePos: { x: 0, y: 0, z: 0 },
+            socketPos: { x: 1.4, y: 0, z: 9 },
+            unsnappedBottomPos: { x: 0, y: 0, z: 0 },
+            snappedNodeKey: '0,0',
+            joints: [],
+            constructionJoints: [],
+        });
+        const decision = decideGridPlacement({ settings, snapshot, candidate, tipPos, tipNormal, modelId, mesh });
+        if (decision.kind === 'place' && decision.placed.typeId === 'leaf') {
+            const cone = (decision.placed.entity as SupportState['leaves'][string]).contactCone;
+            const n = cone.surfaceNormal ?? cone.normal;
+            const thickness = cone.diskLengthOverride
+                ?? (cone.profile.type === 'disk' ? calculateDiskThickness(n, cone.normal, cone.profile) : 0);
+            const sdf = getOrCreateSDFCache(mesh);
+            sdf.refreshMatrix();
+            const blocked = isContactConeBlocked(sdf, {
+                start: { x: cone.pos.x + n.x * thickness, y: cone.pos.y + n.y * thickness, z: cone.pos.z + n.z * thickness },
+                end: getFinalSocketPosition(cone),
+                startRadius: cone.profile.contactDiameterMm / 2,
+                endRadius: cone.profile.bodyDiameterMm / 2,
+            });
+            assert.equal(blocked, false, 'grid auto-leaf cone must clear the model');
+        }
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setSettings(createDefaultSettings());
     }
 });

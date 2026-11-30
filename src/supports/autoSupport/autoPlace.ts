@@ -169,7 +169,12 @@ import {
     type PlacementNormalSynthesisResult,
     type SphericalCapDescriptor,
 } from '../PlacementLogic/PlacementNormalSynthesis';
-import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { getOrCreateCollisionSdf, isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import {
+    contactConeSweepOf,
+    isContactConeFrustumClearOnMesh,
+    maxClearConeBodyRadiusMm,
+} from '../PlacementLogic/contactConeInvariant';
 import { addTargetedStressBraces, buildAutoBracedSnapshot, BRACE_CANOPY_KEEP_OUT_MM, type StressBraceRequest } from '../autoBracing/autoBrace';
 import { buildKickstandData } from '../SupportTypes/Kickstand/kickstandBuilder';
 import { pushSupportHistory } from '../history/supportHistory';
@@ -913,14 +918,26 @@ export interface MergeHost {
 const _leafRaycaster = new THREE.Raycaster();
 
 /** Check whether a leaf cone from `knotPos` to `cone` intersects the model.
- *  Raycasts from the knot toward a point just before the tip (offset inward
- *  along the surface normal), excluding the tip contact itself.  Returns true
- *  if the ray hits a model triangle before reaching the offset point. */
+ *  A built cone (one carrying its profile) is checked as its exact frustum,
+ *  disk-offset start to the knot, on the SDF. Otherwise — or when the mesh
+ *  has no BVH/SDF — raycasts from the knot toward a point just before the tip
+ *  (offset inward along the surface normal), excluding the tip contact itself,
+ *  and returns true if a ray hits a model triangle before reaching it. */
 function contactConeCollides(
     knotPos: { x: number; y: number; z: number },
-    cone: { pos: { x: number; y: number; z: number }; surfaceNormal?: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number } },
+    cone: {
+        pos: { x: number; y: number; z: number };
+        surfaceNormal?: { x: number; y: number; z: number };
+        normal: { x: number; y: number; z: number };
+        profile?: ContactCone['profile'];
+        diskLengthOverride?: number;
+    },
     mesh: THREE.Mesh,
 ): boolean {
+    if (cone.profile) {
+        const clear = isContactConeFrustumClearOnMesh({ ...cone, profile: cone.profile }, mesh, knotPos);
+        if (clear !== null) return !clear;
+    }
     // Ray from knot toward tip. The tip is ON the surface — the first
     // hit should be the tip surface at ~totalDist.  If the first hit
     // is significantly closer, there's geometry between shaft and tip.
@@ -1928,7 +1945,18 @@ function trunkContactConeRejectionMessage(
     candidateId: string,
 ): string | null {
     if (!cone) return null;
-    const isSideWall = cone.normal
+    // A standoff disk is part of the rendered contact: when it is lengthened,
+    // the tip->socket chord leans too, not only the cone body past the disk.
+    let chordIsSideWall = false;
+    if (cone.diskLengthOverride !== undefined) {
+        const socket = getFinalSocketPosition(cone);
+        const cx = socket.x - cone.pos.x;
+        const cy = socket.y - cone.pos.y;
+        const cz = socket.z - cone.pos.z;
+        const cl = Math.hypot(cx, cy, cz);
+        chordIsSideWall = cl > 1e-6 && isRenderedConeSideWall({ x: cx / cl, y: cy / cl, z: cz / cl });
+    }
+    const isSideWall = chordIsSideWall || (cone.normal
         ? isRenderedConeSideWall(cone.normal)
         : (cone.surfaceNormal
             ? isSideWallContact(
@@ -1936,7 +1964,7 @@ function trunkContactConeRejectionMessage(
                 getSettings().tip.coneAngleMode ?? 'normal',
                 getSettings().tip.adaptiveConeAngleOffsetDeg,
             )
-            : false);
+            : false));
     if (isSideWall) {
         return `Rejected ${candidateId}: side-wall trunk too shallow (cone within ${90 - MAX_SIDE_WALL_CONTACT_LEAN_DEG}° of flat)`;
     }
@@ -3887,6 +3915,18 @@ export function syncContactConeDiameters(
     }
 
     let changed = false;
+    // Widening a cone body to a thickened shaft must not push it into an
+    // adjacent wall or spike: cap the widened body at the closed-form SDF
+    // clearance of the cone's own axis. A body already wider stays as placed.
+    let clampSdf: ReturnType<typeof getOrCreateCollisionSdf> | undefined;
+    const clampWidenedBody = (c: ContactCone, rContact: number, desired: number, current: number): number => {
+        if (!collisionMesh || desired <= current + 1e-6) return desired;
+        clampSdf ??= getOrCreateCollisionSdf(collisionMesh);
+        if (!clampSdf) return desired;
+        const sweep = contactConeSweepOf(c);
+        const clearBody = 2 * maxClearConeBodyRadiusMm(clampSdf, sweep.start, sweep.end, rContact);
+        return Math.max(current, Math.min(desired, clearBody));
+    };
     const syncCone = (cone: ContactCone | undefined, hostDia: number | undefined): ContactCone | undefined => {
         const body = cone?.profile?.bodyDiameterMm;
         if (!cone || body === undefined || hostDia === undefined) return cone;
@@ -3910,7 +3950,10 @@ export function syncContactConeDiameters(
             socketPos: originalSocket,
             tipPos: cone.pos,
         }) - 0.005;
-        const candidateBody = Math.max(nextContact, Math.min(cappedHostDia, maxBody));
+        const candidateBody = Math.max(
+            nextContact,
+            clampWidenedBody(cone, nextContact / 2, Math.min(cappedHostDia, maxBody), body),
+        );
         if (Math.abs(body - candidateBody) <= 1e-6 && Math.abs(contact - nextContact) <= 1e-6) {
             return cone;
         }
@@ -3934,7 +3977,10 @@ export function syncContactConeDiameters(
             socketPos: getFinalSocketPosition(recomputed),
             tipPos: recomputed.pos,
         }) - 0.005;
-        const nextBody = Math.max(nextContact, Math.min(cappedHostDia, recomputedMaxBody));
+        const nextBody = Math.max(
+            nextContact,
+            clampWidenedBody(recomputed, nextContact / 2, Math.min(cappedHostDia, recomputedMaxBody), body),
+        );
         if (Math.abs(recomputed.profile.bodyDiameterMm - nextBody) <= 1e-6) {
             return recomputed;
         }
@@ -6020,7 +6066,7 @@ export function mergeNearbyTrunkRoots(
                     if (!cone?.pos || !knot) continue;
                     if (contactConeCollides(
                         knot.pos,
-                        { pos: cone.pos, normal: cone.normal ?? { x: 0, y: 0, z: -1 }, surfaceNormal: cone.surfaceNormal },
+                        { ...cone, normal: cone.normal ?? { x: 0, y: 0, z: -1 } },
                         options.mesh,
                     )) {
                         passRefused = 'blocked';
@@ -9109,8 +9155,8 @@ export function computeAutoSupportPlan(
                     ...collectFanShaftPoints(d, near, radiusMm),
                     ...collectBranchFanShaftPoints(d, modelId, undefined, near, radiusMm),
                 ],
-                tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, tipNormal, oldSpanMm, origin, tipDiameterMm, oldLeafId, pool }) =>
-                    fanLeafToHost(
+                tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, tipNormal, oldSpanMm, origin, tipDiameterMm, oldLeafId, pool }) => {
+                    const attached = fanLeafToHost(
                         tipPos,
                         modelId,
                         pool,
@@ -9137,7 +9183,18 @@ export function computeAutoSupportPlan(
                             preResolvedTip: true,
                             preResolvedNormal: tipNormal,
                         },
-                    ),
+                    );
+                    // A shorter leaf is only worth it when its built cone frustum
+                    // clears the model; otherwise the original leaf stays.
+                    if (attached.ok && resolvedMesh) {
+                        const leaf = attached.draft.leaves[attached.entityId];
+                        const knot = leaf ? attached.draft.knots[leaf.parentKnotId] : undefined;
+                        if (leaf && knot && contactConeCollides(knot.pos, leaf.contactCone, resolvedMesh)) {
+                            return { ok: false as const, reason: 'blocked' as const };
+                        }
+                    }
+                    return attached;
+                },
                 onBeforeMemberRemove: (oldLeafId) => {
                     unregisterEntityTips(tipIndex, oldLeafId);
                 },
@@ -10588,6 +10645,16 @@ export function computeAutoSupportPlan(
                 }
                 if (reinforcedTotal > 0) {
                     frameStress = { ...frameStress, reinforcedCount: reinforcedTotal };
+                }
+                // Leaf promotions and stress struts build cones after the
+                // resize pass safeguarded them: re-run the edge safeguards.
+                if (effective.edgeSafeguards && resolvedMesh && (stressLeafPromotions > 0 || stressTwigStruts > 0)) {
+                    const safeguarded = applyEdgeSafeguardsToDraftCones(draft, modelId, resolvedMesh, effective);
+                    if (safeguarded.draft !== draft) {
+                        bumpDraftVersion(safeguarded.draft);
+                        draft = safeguarded.draft;
+                    }
+                    concaveFloorCount = safeguarded.concaveFloorCount;
                 }
                 // Report the contact cones along their real taper. The action
                 // loop above deliberately keeps the effective cone member:

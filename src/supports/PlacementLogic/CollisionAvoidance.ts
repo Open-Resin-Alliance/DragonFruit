@@ -26,7 +26,8 @@ export interface CollisionFrustumProfile {
     segmentCount?: number;
 }
 
-function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
+/** Pooled SDF for a mesh with a BVH, matrix refreshed; null when there is no BVH. */
+export function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
     const geometry = mesh.geometry as any;
     if (!geometry?.boundsTree) {
         return null;
@@ -156,6 +157,17 @@ export interface ContactConeSweep {
     endRadius: number;
 }
 
+/** The exact distance queries the contact-cone gates need from an SDF. */
+export type ContactConeSdf = Pick<SDFCache, 'exactSignedDistanceAt' | 'cellSize'>;
+
+/** Axis length from the cone start that the body sweep skips as tangent tip region. */
+export function contactConeTipIgnoreMm(startRadius: number): number {
+    return Math.max(
+        CONTACT_CONE_TIP_IGNORE_MM,
+        startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
+    );
+}
+
 /**
  * The contact cone's own collision gate: does the cone body intersect the model?
  *
@@ -171,7 +183,7 @@ export interface ContactConeSweep {
  * @param cone - Cone start, socket, and the two radii, in world space.
  * @returns true when the cone body intersects the model.
  */
-export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boolean {
+export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep): boolean {
     const dx = cone.end.x - cone.start.x;
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
@@ -184,10 +196,7 @@ export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boo
         Math.min(CONTACT_CONE_COLLISION_SAMPLE_STEP_MM, sdf.cellSize * 0.8),
         0.1,
     );
-    const tipIgnore = Math.max(
-        CONTACT_CONE_TIP_IGNORE_MM,
-        cone.startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
-    );
+    const tipIgnore = contactConeTipIgnoreMm(cone.startRadius);
     const startT = Math.min(1, tipIgnore / length);
     // Sphere-trace the axis instead of stepping it at a fixed 0.1 mm.
     //

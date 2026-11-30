@@ -22,6 +22,7 @@ import type { DecideGridPlacementArgs, GridPlacementDecision, GridPlacementRejec
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { calculateKnotPositionOnSegmentFromT } from '../../SupportPrimitives/Knot/knotUtils';
 import { isShaftBlocked } from '../CollisionAvoidance';
+import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
 import { buildLeafData } from '../../SupportTypes/Leaf/leafBuilder';
@@ -493,6 +494,8 @@ function tryBuildAutoLeafDecision(args: {
         mesh,
         ...(capAnchor ? { capAnchor } : {}),
     });
+    // A leaf is one tapered cone: refuse it when that frustum clips the model.
+    if (mesh && isContactConeFrustumClearOnMesh(leaf.contactCone, mesh) === false) return null;
 
     return {
         kind: 'place',

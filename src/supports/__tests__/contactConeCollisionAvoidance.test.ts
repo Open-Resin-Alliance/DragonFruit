@@ -162,6 +162,64 @@ test('recomputeContactConeForMovedDisk with allowColdCollision: false skips cold
     }
 });
 
+test('recomputeContactConeForMovedDisk keeps the least-penetrating standoff when collision persists through effectiveMaxStandoff', () => {
+    initializeBVH();
+    // A wide 0.1 mm plate 0.95-1.05 mm above the contact, under the socket:
+    // every standoff up to maxStandoff (0.35 mm) still drives the cone through it.
+    const geometry = new THREE.BoxGeometry(20, 20, 0.1);
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.position.set(0, 0, 1.0);
+    mesh.updateMatrixWorld(true);
+    const clearGeometry = new THREE.BoxGeometry(2, 2, 2);
+    accelerateGeometry(clearGeometry);
+    const clearMesh = new THREE.Mesh(clearGeometry, new THREE.MeshBasicMaterial());
+    clearMesh.position.set(10, 10, -5);
+    clearMesh.updateMatrixWorld(true);
+
+    const cone: ContactCone = {
+        id: 'persistent-collision-cone',
+        pos: { x: 0, y: 0, z: 0 },
+        normal: { x: 0, y: 0, z: 1 },
+        surfaceNormal: { x: 0, y: 0, z: 1 },
+        profile: {
+            type: 'disk',
+            contactDiameterMm: 0.4,
+            bodyDiameterMm: 1.2,
+            lengthMm: 3,
+            penetrationMm: 0.05,
+            diskThicknessMm: 0.1,
+            maxStandoffMm: 0.35,
+            standoffAngleThreshold: Math.PI / 4,
+        },
+    };
+    const contactPos = { x: 0, y: 0, z: 0 };
+    const surfaceNormal = { x: 0, y: 0, z: 1 };
+    const socketTarget = { x: 0, y: 0, z: 4 };
+
+    try {
+        // Legacy frustum path.
+        const legacy = recomputeContactConeForMovedDisk(cone, contactPos, surfaceNormal, socketTarget, mesh);
+        assert.ok(legacy.diskLengthOverride !== undefined, 'legacy path must not collapse to effectiveMinThickness');
+        assert.ok(Math.abs(legacy.diskLengthOverride - 0.35) < 1e-6, `expected 0.35 mm, got ${legacy.diskLengthOverride}`);
+
+        // Exact corner sweep path (edge safeguards, convex 40° corner: scale 1).
+        const exact = recomputeContactConeForMovedDisk(cone, contactPos, surfaceNormal, socketTarget, mesh, {
+            edgeSafeguards: true,
+            cornerMeta: { thetaSpreadRad: (40 * Math.PI) / 180, isConcave: false },
+        });
+        assert.ok(exact.diskLengthOverride !== undefined, 'exact path must not collapse to effectiveMinThickness');
+        assert.ok(Math.abs(exact.diskLengthOverride - 0.35) < 1e-6, `expected 0.35 mm, got ${exact.diskLengthOverride}`);
+
+        // Clear case still resolves to the uncollided disk.
+        const clear = recomputeContactConeForMovedDisk(cone, contactPos, surfaceNormal, socketTarget, clearMesh);
+        assert.equal(clear.diskLengthOverride, undefined);
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        clearSDFCacheForMesh(clearMesh.uuid);
+    }
+});
+
 test('SmartPlacementV3 detects a thin feature between the tip and the plate', () => {
     initializeBVH();
     const settings = createDefaultSettings();
