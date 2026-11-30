@@ -270,7 +270,11 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
-import type { SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
+import {
+  loadSupportStudioMode,
+  saveSupportStudioMode,
+  type SupportStudioMode,
+} from '@/supports/Settings/supportStudioMode';
 import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
 import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
@@ -981,12 +985,6 @@ export default function Home() {
   const recentOpenedFiles = scene.recentOpenedFiles;
   const reopenRecentOpenedFile = scene.reopenRecentOpenedFile;
   const profileState = React.useSyncExternalStore(subscribeToProfileStore, getProfileStoreSnapshot, getProfileStoreServerSnapshot);
-  const autoSupportsExperimentEnabled = React.useSyncExternalStore(
-    subscribeToExperiments,
-    () => isExperimentEnabled('auto-supports'),
-    // SSR: no localStorage → the manifest default (disabled).
-    () => false,
-  );
   const autoRotationExperimentEnabled = React.useSyncExternalStore(
     subscribeToExperiments,
     () => isExperimentEnabled('auto-rotation'),
@@ -1718,8 +1716,13 @@ export default function Home() {
   // the set of mounted panels.
   const [supportRailMode, setSupportRailMode] = React.useState<SupportRailMode>('studio');
   // Automatic generation and the manual editor are two halves of one panel; the
-  // rail no longer separates them.
-  const [supportStudioMode, setSupportStudioMode] = React.useState<SupportStudioMode>('manual');
+  // rail no longer separates them. The half is remembered per install, factory
+  // default automatic.
+  const [supportStudioMode, setSupportStudioMode] = React.useState<SupportStudioMode>(loadSupportStudioMode);
+  const updateSupportStudioMode = React.useCallback((mode: SupportStudioMode) => {
+    setSupportStudioMode(mode);
+    saveSupportStudioMode(mode);
+  }, []);
   const [editorContextMenuSupportTarget, setEditorContextMenuSupportTarget] = React.useState<{
     segmentId: string;
     point: { x: number; y: number; z: number };
@@ -11022,8 +11025,8 @@ export default function Home() {
               <SupportSidebar
                 activeModelId={scene.activeModelId}
                 studioMode={supportStudioMode}
-                onStudioModeChange={autoSupportsExperimentEnabled ? setSupportStudioMode : undefined}
-                automaticBody={autoSupportsExperimentEnabled ? (
+                onStudioModeChange={updateSupportStudioMode}
+                automaticBody={(
                   <AutoSupportPanel
                     bare
                     islands={islandsPoc}
@@ -11034,26 +11037,22 @@ export default function Home() {
                     onBeforeRun={requestModifierDecisionBeforeSupports}
                     getCavityGeometry={getCavityGeometryForModel}
                   />
-                ) : undefined}
+                )}
               />
               {/* Printability is its own panel, not a section of the studio card:
                   it reports on whatever supports exist, whether a run placed them
-                  or the user did. Shown with the Automatic half. */}
-              {autoSupportsExperimentEnabled && (
-                <div
-                  key="support-stress"
-                  style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}
-                >
-                  <SupportStressPanel
-                    activeModelId={scene.activeModelId ?? undefined}
-                    hasScanned={islandsPoc.hasScanned}
-                    poseKey={islandsPoc.poseKey}
-                    islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
-                    poseDragMomentMm3={islandsPoc.dragTotalMm3}
-                    toppleCoverageNeeded={islandsPoc.toppleCoverage}
-                  />
-                </div>
-              )}
+                  or the user placed them by hand, so it sits under both halves of
+                  Support Studio. */}
+              <div key="support-stress">
+                <SupportStressPanel
+                  activeModelId={scene.activeModelId ?? undefined}
+                  hasScanned={islandsPoc.hasScanned}
+                  poseKey={islandsPoc.poseKey}
+                  islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
+                  poseDragMomentMm3={islandsPoc.dragTotalMm3}
+                  toppleCoverageNeeded={islandsPoc.toppleCoverage}
+                />
+              </div>
             </div>
             <div
               key="support-islands"

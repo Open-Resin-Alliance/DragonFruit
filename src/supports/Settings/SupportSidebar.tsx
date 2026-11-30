@@ -43,7 +43,8 @@ import {
     SidebarPanelTabs,
 } from './components';
 import { Card, CardHeader, IconButton, BlockingOverlay } from '@/components/atoms';
-import { SupportStudioModeSwitch, type SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
+import { SupportStudioModeSwitch } from '@/components/controls/SupportStudioModeSwitch';
+import type { SupportStudioMode } from './supportStudioMode';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';

@@ -5,14 +5,12 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { SegmentedControl } from '@/components/atoms';
 
-/**
- * Which half of Support Studio is showing: automatic generation, or the manual
- * parameter editor. One panel, one rail tool — the two used to be separate rail
- * modes, which made them read as separate features instead of two ways to work
- * on the same supports.
- */
-export type SupportStudioMode = 'automatic' | 'manual';
+import type { SupportStudioMode } from '@/supports/Settings/supportStudioMode';
 
+/**
+ * One panel, one rail tool: automatic generation and the manual parameter
+ * editor are a switch inside Support Studio, not two rail modes.
+ */
 /**
  * The switch at the top of Support Studio.
  *

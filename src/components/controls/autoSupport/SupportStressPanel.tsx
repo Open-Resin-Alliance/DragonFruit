@@ -1091,7 +1091,9 @@ function SupportStressPanelImpl({
                       {islandSummary.total > 0 ? (
                         <>
                           {islandSummary.total}
-                          <span className="ml-1.5" style={{ color: 'var(--text-muted)' }}>
+                          {/* The breakdown is part of the failure, not context:
+                              it takes the row's colour with the count. */}
+                          <span className="ml-1.5">
                             {islandBreakdownLabel(islandSummary.voxel, islandSummary.minima, _)}
                           </span>
                         </>
