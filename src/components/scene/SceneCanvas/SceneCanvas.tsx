@@ -42,6 +42,10 @@ import { installPerfProfilerHandle, perfLayerEnabled, perfMark, perfMeasure } fr
 import { EMPTY_PLACEMENT_ACTIVE, EMPTY_PLACEMENT_PREVIEWS, type SupportPlacementActive, type SupportPlacementPreviews } from '@/supports/rendering';
 import { collectRaftBaseCirclesByModel, raftFootprintSourceRefs, RAFT_UNASSIGNED_MODEL_KEY, type RaftBaseCirclesByModel } from '@/supports/Rafts/Crenelated/raftFootprintCircles';
 import { collectSupportMarqueeShapes, type SupportMarqueeShape } from './supportMarqueeShapes';
+import {
+  collectSupportProxyExcludeModelIds,
+  collectSupportWorldExcludeModelIds,
+} from './supportWorldExcludeIds';
 import type { SupportData } from '@/supports/rendering';
 import { subscribe as subscribeSupportState, getSnapshot as getSupportSnapshot } from '@/supports/state';
 import { getModelIdForSupportEntityId } from '@/supports/state';
@@ -3257,11 +3261,18 @@ export function SceneCanvas({
     }
   }, [composeModelTransformMatrix]);
 
-  const supportProxyExcludeModelIds = React.useMemo(() => {
-    const ids = [...multiGizmoSupportPreviewIds];
-    if (activeModelId) ids.push(activeModelId);
-    return Array.from(new Set(ids));
-  }, [activeModelId, multiGizmoSupportPreviewIds]);
+  // Keyed on the hidden ids rather than `models`, so a transform commit does
+  // not hand the world layer a new exclude list (see worldSupportExcludeModelIds).
+  const hiddenModelIdsKey = React.useMemo(
+    () => models.filter((model) => !model.visible).map((model) => model.id).join('\u0000'),
+    [models],
+  );
+
+  const supportProxyExcludeModelIds = React.useMemo(() => collectSupportProxyExcludeModelIds({
+    hiddenModelIds: hiddenModelIdsKey ? hiddenModelIdsKey.split('\u0000') : [],
+    multiGizmoSupportPreviewIds,
+    activeModelId,
+  }), [activeModelId, hiddenModelIdsKey, multiGizmoSupportPreviewIds]);
 
   // World-to-local inverse matrices per model, used by interior support
   // filtering to transform world-space support positions into the cavity
@@ -3942,22 +3953,15 @@ export function SceneCanvas({
     return new Set(arrangeArrayPreviewItems.map((item) => item.model.id));
   }, [arrangeArrayPreviewItems]);
 
-  const supportBaseExcludeModelIds = React.useMemo(() => {
-    const ids = [...multiGizmoSupportPreviewIds];
-    if (arrangeSupportPreviewModelIds.length > 0) {
-      ids.push(...arrangeSupportPreviewModelIds);
-    }
-    if (renderDuplicateSourceSupportGhostPreview && duplicateSourceSupportPreviewModelId) {
-      ids.push(duplicateSourceSupportPreviewModelId);
-    }
-    if (useActiveModelAttachedSupportProxy && activeModelId) ids.push(activeModelId);
-    // When a model is hidden via the model manager panel, its supports should
-    // also be hidden so they don't float orphaned in the scene.
-    for (const model of models) {
-      if (!model.visible) ids.push(model.id);
-    }
-    return Array.from(new Set(ids));
-  }, [
+  const supportBaseExcludeModelIds = React.useMemo(() => collectSupportWorldExcludeModelIds({
+    models,
+    multiGizmoSupportPreviewIds,
+    arrangeSupportPreviewModelIds,
+    duplicateSourceSupportPreviewModelId,
+    renderDuplicateSourceSupportGhostPreview,
+    attachActiveModelSupports: useActiveModelAttachedSupportProxy,
+    activeModelId,
+  }), [
     activeModelId,
     arrangeSupportPreviewModelIds,
     duplicateSourceSupportPreviewModelId,
