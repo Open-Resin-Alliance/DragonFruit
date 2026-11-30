@@ -474,29 +474,42 @@ function buildLayerGrowth(
     return { growth, grid };
 }
 
-/**
- * Fast single-pass representative-layer slicer (Cao et al. 2025, Algorithm 1).
- *
- * Samples horizontal planes through the world-frame mesh — at the print
- * profile's layer height when `options.layerHeightMm` is given, otherwise one
- * plane per millimetre (24–72 planes) — computes exact closed cross-section
- * area per slice via Green's theorem on triangle-plane intersections, and
- * clusters consecutive coherent slices by coarse 2D IoU and relative area
- * delta. Emits the peak-load representative layer per cluster for the Stefan
- * PDE solve, plus every sampled plane as `samples` for the per-layer curve.
- */
-export function extractRepresentativeLayers(
+export interface WorldMeshBounds {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+}
+
+export interface MeshContourSlice {
+    zMm: number;
+    segments: number[];
+}
+
+export interface MeshContourSlicesResult {
+    bounds: WorldMeshBounds;
+    slices: MeshContourSlice[];
+}
+
+interface WorldMeshTriangles {
+    wx: Float32Array | Float64Array;
+    wy: Float32Array | Float64Array;
+    wz: Float32Array | Float64Array;
+    vCount: number;
+    index: THREE.BufferAttribute | null;
+    triCount: number;
+    bounds: WorldMeshBounds;
+}
+
+function transformWorldMeshTriangles(
     mesh: THREE.Mesh | undefined | null,
-    planeCountOverride?: number,
-    options?: { layerHeightMm?: number },
-): RepresentativeLayerProfile {
-    if (!mesh || !mesh.geometry) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
+    highPrecision: boolean,
+): WorldMeshTriangles | null {
+    if (!mesh || !mesh.geometry) return null;
     const posAttr = mesh.geometry.getAttribute('position');
-    if (!posAttr || posAttr.count < 3) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
+    if (!posAttr || posAttr.count < 3) return null;
 
     mesh.updateMatrixWorld(true);
     const m = mesh.matrixWorld.elements;
@@ -506,9 +519,9 @@ export function extractRepresentativeLayers(
     const m12 = m[12], m13 = m[13], m14 = m[14];
 
     const vCount = posAttr.count;
-    const wx = new Float32Array(vCount);
-    const wy = new Float32Array(vCount);
-    const wz = new Float32Array(vCount);
+    const wx = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
+    const wy = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
+    const wz = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
 
     let minZ = Infinity;
     let maxZ = -Infinity;
@@ -534,35 +547,34 @@ export function extractRepresentativeLayers(
         if (z > maxZ) maxZ = z;
     }
 
-    const spanZ = maxZ - minZ;
-    if (!Number.isFinite(spanZ) || spanZ < 0.5) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
-
-    const layerHeightMm = options?.layerHeightMm && options.layerHeightMm > 0 ? options.layerHeightMm : null;
-    const planeCount = planeCountOverride !== undefined
-        ? Math.max(4, Math.min(128, Math.round(planeCountOverride)))
-        : layerHeightMm !== null
-            ? Math.max(2, Math.min(MAX_SAMPLED_PLANES, Math.round(spanZ / layerHeightMm)))
-            : Math.max(24, Math.min(72, Math.round(spanZ / 1.0)));
-
-    const zStart = minZ + Math.min(0.25, spanZ * 0.05);
-    const zEnd = maxZ - Math.min(0.25, spanZ * 0.05);
-    const zStep = planeCount > 1 ? (zEnd - zStart) / (planeCount - 1) : 1;
-    const invStep = zStep > 1e-6 ? 1 / zStep : 0;
-
-    const planeZ = new Float64Array(planeCount);
-    const signedArea2 = new Float64Array(planeCount);
-    const occSets: Array<Set<number>> = new Array(planeCount);
-    const sliceSegments: number[][] = new Array(planeCount);
-    for (let k = 0; k < planeCount; k++) {
-        planeZ[k] = zStart + k * zStep;
-        occSets[k] = new Set<number>();
-        sliceSegments[k] = [];
-    }
-
     const index = mesh.geometry.getIndex();
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(vCount / 3);
+    return {
+        wx,
+        wy,
+        wz,
+        vCount,
+        index,
+        triCount,
+        bounds: { minX, maxX, minY, maxY, minZ, maxZ },
+    };
+}
+
+function sliceWorldMeshAtPlanes(
+    world: WorldMeshTriangles,
+    planeZ: ArrayLike<number>,
+    uniformSchedule?: { zStart: number; zEnd: number; invStep: number },
+): number[][] {
+    const planeCount = planeZ.length;
+    const sliceSegments: number[][] = new Array(planeCount);
+    for (let k = 0; k < planeCount; k++) {
+        sliceSegments[k] = [];
+    }
+    if (planeCount === 0 || world.triCount <= 0) return sliceSegments;
+
+    const { wx, wy, wz, index, triCount } = world;
+    const zFirst = planeZ[0];
+    const zLast = planeZ[planeCount - 1];
 
     for (let t = 0; t < triCount; t++) {
         const i0 = index ? index.getX(t * 3) : t * 3;
@@ -572,10 +584,32 @@ export function extractRepresentativeLayers(
         const z0 = wz[i0], z1 = wz[i1], z2 = wz[i2];
         const triMinZ = z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2);
         const triMaxZ = z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2);
-        if (triMaxZ <= zStart || triMinZ >= zEnd) continue;
 
-        const kStart = Math.max(0, Math.floor((triMinZ - zStart) * invStep) + 1);
-        const kEnd = Math.min(planeCount - 1, Math.floor((triMaxZ - zStart) * invStep));
+        let kStart: number;
+        let kEnd: number;
+        if (uniformSchedule) {
+            if (triMaxZ <= uniformSchedule.zStart || triMinZ >= uniformSchedule.zEnd) continue;
+            kStart = Math.max(0, Math.floor((triMinZ - uniformSchedule.zStart) * uniformSchedule.invStep) + 1);
+            kEnd = Math.min(planeCount - 1, Math.floor((triMaxZ - uniformSchedule.zStart) * uniformSchedule.invStep));
+        } else {
+            if (triMaxZ < zFirst || triMinZ >= zLast) continue;
+            let lo = 0;
+            let hi = planeCount;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (planeZ[mid] <= triMinZ) lo = mid + 1;
+                else hi = mid;
+            }
+            kStart = lo;
+            lo = kStart;
+            hi = planeCount;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (planeZ[mid] <= triMaxZ) lo = mid + 1;
+                else hi = mid;
+            }
+            kEnd = lo - 1;
+        }
         if (kStart > kEnd) continue;
 
         const x0 = wx[i0], y0 = wy[i0];
@@ -629,19 +663,108 @@ export function extractRepresentativeLayers(
                 qx = tx; qy = ty;
             }
 
-            signedArea2[k] += px * qy - qx * py;
             sliceSegments[k].push(px, py, qx, qy);
-            const occ = occSets[k];
+        }
+    }
+
+    return sliceSegments;
+}
+
+/**
+ * Extract outward-oriented 2D triangle-plane intersection segments `[px, py, qx, qy, ...]`
+ * across arbitrary monotonically non-decreasing world Z planes in one pass over the mesh.
+ */
+export function extractMeshContourSlices(
+    mesh: THREE.Mesh | undefined | null,
+    planeZOrResolver: ArrayLike<number> | ((bounds: WorldMeshBounds) => ArrayLike<number>),
+): MeshContourSlicesResult {
+    const world = transformWorldMeshTriangles(mesh, true);
+    if (!world) {
+        return {
+            bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 },
+            slices: [],
+        };
+    }
+    const planeZ = typeof planeZOrResolver === 'function'
+        ? planeZOrResolver(world.bounds)
+        : planeZOrResolver;
+    const rawSegments = sliceWorldMeshAtPlanes(world, planeZ);
+    const slices: MeshContourSlice[] = new Array(planeZ.length);
+    for (let k = 0; k < planeZ.length; k++) {
+        slices[k] = { zMm: planeZ[k], segments: rawSegments[k] };
+    }
+    return { bounds: world.bounds, slices };
+}
+
+/**
+ * Fast single-pass representative-layer slicer (Cao et al. 2025, Algorithm 1).
+ *
+ * Samples horizontal planes through the world-frame mesh — at the print
+ * profile's layer height when `options.layerHeightMm` is given, otherwise one
+ * plane per millimetre (24–72 planes) — computes exact closed cross-section
+ * area per slice via Green's theorem on triangle-plane intersections, and
+ * clusters consecutive coherent slices by coarse 2D IoU and relative area
+ * delta. Emits the peak-load representative layer per cluster for the Stefan
+ * PDE solve, plus every sampled plane as `samples` for the per-layer curve.
+ */
+export function extractRepresentativeLayers(
+    mesh: THREE.Mesh | undefined | null,
+    planeCountOverride?: number,
+    options?: { layerHeightMm?: number },
+): RepresentativeLayerProfile {
+    const world = transformWorldMeshTriangles(mesh, false);
+    if (!world) {
+        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
+    }
+
+    const { minX, maxX, minY, maxY, minZ, maxZ } = world.bounds;
+    const spanZ = maxZ - minZ;
+    if (!Number.isFinite(spanZ) || spanZ < 0.5) {
+        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
+    }
+
+    const layerHeightMm = options?.layerHeightMm && options.layerHeightMm > 0 ? options.layerHeightMm : null;
+    const planeCount = planeCountOverride !== undefined
+        ? Math.max(4, Math.min(128, Math.round(planeCountOverride)))
+        : layerHeightMm !== null
+            ? Math.max(2, Math.min(MAX_SAMPLED_PLANES, Math.round(spanZ / layerHeightMm)))
+            : Math.max(24, Math.min(72, Math.round(spanZ / 1.0)));
+
+    const zStart = minZ + Math.min(0.25, spanZ * 0.05);
+    const zEnd = maxZ - Math.min(0.25, spanZ * 0.05);
+    const zStep = planeCount > 1 ? (zEnd - zStart) / (planeCount - 1) : 1;
+    const invStep = zStep > 1e-6 ? 1 / zStep : 0;
+
+    const planeZ = new Float64Array(planeCount);
+    const signedArea2 = new Float64Array(planeCount);
+    const occSets: Array<Set<number>> = new Array(planeCount);
+    for (let k = 0; k < planeCount; k++) {
+        planeZ[k] = zStart + k * zStep;
+        occSets[k] = new Set<number>();
+    }
+
+    const sliceSegments = sliceWorldMeshAtPlanes(world, planeZ, { zStart, zEnd, invStep });
+    for (let k = 0; k < planeCount; k++) {
+        const segs = sliceSegments[k];
+        const occ = occSets[k];
+        let area2 = 0;
+        for (let s = 0; s + 3 < segs.length; s += 4) {
+            const px = segs[s];
+            const py = segs[s + 1];
+            const qx = segs[s + 2];
+            const qy = segs[s + 3];
+            area2 += px * qy - qx * py;
             const segLen = Math.hypot(qx - px, qy - py);
             const steps = Math.max(1, Math.ceil(segLen / LAYER_IOU_CELL_MM));
-            for (let s = 0; s <= steps; s++) {
-                const f = s / steps;
+            for (let step = 0; step <= steps; step++) {
+                const f = step / steps;
                 occ.add(packCell(
                     Math.round((px + (qx - px) * f) / LAYER_IOU_CELL_MM),
                     Math.round((py + (qy - py) * f) / LAYER_IOU_CELL_MM),
                 ));
             }
         }
+        signedArea2[k] = area2;
     }
 
     const areas = new Float64Array(planeCount);
