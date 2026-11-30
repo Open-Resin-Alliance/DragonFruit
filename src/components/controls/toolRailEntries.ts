@@ -8,7 +8,7 @@ import {
   Move3D,
 } from 'lucide-react';
 import type { TransformMode } from '@/hooks/useModelTransform';
-import { AutoSupportIcon, CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
+import { CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, SupportsIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
 
 /**
  * The Support tools the rail can select. One is active at a time, and its panel is
@@ -169,7 +169,7 @@ export function buildSupportToolRailEntries({
     studio: {
       label: msg({ message: 'Supports', comment: 'Tool rail label in Support mode. One panel for both automatic generation and the manual support settings.' }),
       hint: msg({ message: 'Support Studio: automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
-      icon: AutoSupportIcon,
+      icon: SupportsIcon,
     },
   };
 

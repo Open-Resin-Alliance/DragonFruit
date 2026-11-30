@@ -337,24 +337,46 @@ export function IslandPalmIcon(props: React.SVGProps<SVGSVGElement>) {
  * already reach x=2 and x=22: 1.07 leaves 0.3 units either side, and much more
  * clips them against the viewBox.
  */
-export function AutoSupportIcon(props: React.SVGProps<SVGSVGElement>) {
+/**
+ * Supports: the model on its corner, held up from underneath.
+ *
+ * The cube is solid — it is the mass — and each support is drawn the way one is
+ * printed: a vertical shaft from the plate up, then a 45° contact cone into the
+ * underside of the low face. Two of them, one either side of the apex, because a
+ * single strut under a tilted model is the case this tool exists to avoid.
+ */
+export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
     <svg
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={2}
+      strokeWidth={1.4}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       {...props}
     >
-      <path d="M12 7.72V3.44H7.72" />
-      <rect width="17.12" height="12.84" x="3.44" y="7.72" rx="2.14" />
-      <path d="M1.3 14.14h2.14" />
-      <path d="M20.56 14.14h2.14" />
-      <path d="M15.21 13.07v2.14" />
-      <path d="M8.79 13.07v2.14" />
+      {/* The model: a solid cube at 45°. */}
+      <path d="M12 2.6 19.4 10 12 17.4 4.6 10Z" fill="currentColor" stroke="none" />
+      {/* Three supports a side, each a vertical shaft to the plate and a 45°
+          contact cone — with the cone tips held a unit clear of the underside,
+          because a tip that touches the cube at icon size welds into one blob.
+          Each shaft top sits three units below its face, which the cone spends
+          two of, leaving the one-unit gap. */}
+      <path d="M6.6 21V15" />
+      <path d="M6.6 15 7.6 14" />
+      <path d="M8.4 21V16.8" />
+      <path d="M8.4 16.8 9.4 15.8" />
+      <path d="M10.2 21V18.6" />
+      <path d="M10.2 18.6 11.2 17.6" />
+      {/* Right side, mirrored on x = 12. */}
+      <path d="M17.4 21V15" />
+      <path d="M17.4 15 16.4 14" />
+      <path d="M15.6 21V16.8" />
+      <path d="M15.6 16.8 14.6 15.8" />
+      <path d="M13.8 21V18.6" />
+      <path d="M13.8 18.6 12.8 17.6" />
     </svg>
   );
 }
