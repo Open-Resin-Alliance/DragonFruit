@@ -19,6 +19,7 @@ import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { setSnapshot } from '../state';
 import { setSettings } from '../Settings/state';
 import type { AutoPlaceProgressCallback } from './autoPlace';
+import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import type { SupportSettings } from '../Settings/types';
 import type { SupportState } from '../types';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
@@ -117,7 +118,7 @@ export type AutoPlaceWorkerRequest =
 
 export type AutoPlaceWorkerResponse =
     | { type: 'started'; requestId: number }
-    | { type: 'progress'; requestId: number; phase: string; done: number; total: number }
+    | { type: 'progress'; requestId: number; progress: AutoPlaceProgress }
     | { type: 'result'; requestId: number; plan: AutoSupportPlan | null }
     | { type: 'analysis'; requestId: number; result: SupportAnalysisResult }
     | { type: 'error'; requestId: number; error: string; stack?: string };
@@ -347,9 +348,9 @@ export function runAutoPlaceRequest(
 ): AutoSupportPlan | null {
     // Seeding rebuilds the mesh and its BVH (hundreds of milliseconds on a
     // large model); the bar must already be on screen for that.
-    onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
+    onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
     const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload);
-    onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
+    onProgress?.(autoPlaceProgress('Preparing model', 1, 1));
     const islands: DetectedIsland[] = payload.islands.map((island) => ({
         ...island,
         contact: new THREE.Vector3(island.contact.x, island.contact.y, island.contact.z),
@@ -374,7 +375,7 @@ export function runAutoPlaceRequest(
 /** Seed this thread, then run the frame/printability/topple pass. */
 export function runSupportAnalysisRequest(
     payload: AutoPlaceWorkerPayload,
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void,
+    onProgress?: (progress: AutoPlaceProgress) => void,
 ): SupportAnalysisResult {
     onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
     const { mesh } = seedAutoPlaceEnvironment(payload);

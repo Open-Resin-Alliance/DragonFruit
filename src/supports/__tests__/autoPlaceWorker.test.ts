@@ -12,6 +12,7 @@ import { clearHistory } from '../../history/historyStore';
 import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { computeAutoSupportPlan, runAutoPlace } from '../autoSupport/autoPlace';
+import { AUTO_PLACE_STEP_COUNT } from '../autoSupport/autoPlaceProgress';
 import { collectSupportTips } from '../autoSupport/coverage';
 import { setModelMesh } from '../autoSupport/meshStore';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
@@ -208,6 +209,34 @@ function payloadFor(
         meshKey: modelMeshKey(mesh),
     };
 }
+
+test('every reported pass carries its position in the run', () => {
+    const { mesh, island } = rotatedUnderside();
+    const seen: Array<{ phase: string; phaseNumber?: number; phaseCount?: number }> = [];
+
+    withStore(null, () => runAutoPlaceRequest(
+        structuredClone(payloadFor(island, mesh)),
+        (progress) => seen.push(progress),
+    ));
+
+    assert.ok(seen.length > 0, 'the run reports progress');
+    assert.deepEqual(
+        seen.filter((p) => p.phaseNumber === undefined).map((p) => p.phase),
+        [],
+        'every pass is in AUTO_PLACE_STEPS — one missing reports no number and the modal bar falls back',
+    );
+    assert.ok(seen.every((p) => p.phaseCount === AUTO_PLACE_STEP_COUNT), "the count is the run's pass count");
+
+    // The bar is monotonic across the run, so the numbers may repeat (the
+    // placement pass reports per candidate) but never go backwards, and every
+    // step up to the last one is reported.
+    const numbers = seen.map((p) => p.phaseNumber!);
+    for (let i = 1; i < numbers.length; i += 1) {
+        assert.ok(numbers[i] >= numbers[i - 1], `step went backwards: ${numbers[i - 1]} -> ${numbers[i]}`);
+    }
+    assert.equal(new Set(numbers).size, numbers[numbers.length - 1], 'no pass is skipped');
+    assert.equal(numbers[numbers.length - 1], AUTO_PLACE_STEP_COUNT, 'the run ends on the last pass');
+});
 
 test('the worker produces the same plan as an in-process run', () => {
     const { mesh, island } = rotatedUnderside();

@@ -39,6 +39,7 @@ import { applyContactTipCaps } from './contactTipCap';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
 import { computeMinimaReinforcementPoints } from './minimaReinforcement';
+import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import {
     isSlenderPart,
     measurePoseStability,
@@ -5347,7 +5348,6 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
 }
 
 /** Progress the pipeline reports while it runs; see `computeAutoSupportPlan`. */
-export type AutoPlaceProgress = { phase: string; done: number; total: number };
 export type AutoPlaceProgressCallback = (progress: AutoPlaceProgress) => void;
 
 export function isExemptFromSteepWallCull(
@@ -5520,9 +5520,10 @@ export function computeAutoSupportPlan(
 
     // The modal's bar used to start at the placement pass, so the worker
     // startup, the BVH build, the pose measurement and candidate generation
-    // looked like a freeze. Every pass reports its own short progress now.
+    // looked like a freeze. Every pass reports its own short progress now, and
+    // carries its position in the run's sequence so the bar can span the run.
     const reportPhase = (phase: string, done: number, total: number) => {
-        onProgress?.({ phase, done, total });
+        onProgress?.(autoPlaceProgress(phase, done, total));
     };
     reportPhase('Preparing model', 0, 1);
 
@@ -6152,7 +6153,7 @@ export function computeAutoSupportPlan(
     const tickProgress = () => {
         if (onProgress !== undefined
             && (placementIndex % 16 === 0 || placementIndex + 1 === placementTotal)) {
-            onProgress({ phase: 'Placing supports', done: placementIndex + 1, total: placementTotal });
+            onProgress(autoPlaceProgress('Placing supports', placementIndex + 1, placementTotal));
         }
         placementIndex++;
     };

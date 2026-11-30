@@ -19,6 +19,7 @@ import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStor
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { commitAutoPlacePlan, logAutoPlaceTimings, runAutoPlace } from './autoPlace';
+import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh } from './meshStore';
 import { resolvedSizingBandsForRun } from './parameterSizing';
@@ -45,7 +46,7 @@ const pending = new Map<number, {
     /** Cleared by the worker's ack; fires if the worker never gets that far. */
     startupTimer: ReturnType<typeof setTimeout>;
     /** Called for each progress message the run posts. */
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void;
+    onProgress?: (progress: AutoPlaceProgress) => void;
 }>();
 
 /**
@@ -113,7 +114,7 @@ const ensureWorker = (): Worker | null => {
                 return;
             }
             if (msg.type === 'progress') {
-                entry.onProgress?.(msg);
+                entry.onProgress?.(msg.progress);
                 return;
             }
             pending.delete(msg.requestId);
@@ -306,7 +307,7 @@ export function buildAutoPlaceWorkerPayload(
 const requestPlan = (
     target: Worker,
     payload: AutoPlaceWorkerPayload,
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void,
+    onProgress?: (progress: AutoPlaceProgress) => void,
 ): Promise<AutoSupportPlan | null> => {
     const requestId = requestSeq++;
     return new Promise<AutoSupportPlan | null>((resolve, reject) => {
@@ -329,7 +330,7 @@ const requestPlan = (
         });
         // Serialising the mesh and structured-cloning the payload happen
         // before the worker can report anything. Put the bar up now.
-        onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
+        onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
         try {
             target.postMessage({ type: 'run', requestId, payload });
         } catch (err) {
@@ -344,7 +345,7 @@ const requestPlan = (
 const requestAnalysis = (
     target: Worker,
     payload: AutoPlaceWorkerPayload,
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void,
+    onProgress?: (progress: AutoPlaceProgress) => void,
 ): Promise<SupportAnalysisResult> => {
     const requestId = requestSeq++;
     return new Promise<SupportAnalysisResult>((resolve, reject) => {
@@ -411,7 +412,7 @@ export async function analyzeSupportState(
     modelId: string,
     islands: readonly DetectedIsland[],
     analysis: { poseDragMomentMm3?: number; toppleCoverageNeeded?: boolean; areaPerSupportMm2?: number },
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void,
+    onProgress?: (progress: AutoPlaceProgress) => void,
 ): Promise<SupportAnalysisResult> {
     const payload = buildSupportAnalysisPayload(modelId, islands, analysis);
     const target = ensureWorker();
@@ -439,7 +440,7 @@ export async function runAutoPlaceInWorker(
     islands: DetectedIsland[],
     modelId: string,
     settingsOverride?: Partial<AutoSupportSettings>,
-    onProgress?: (progress: { phase: string; done: number; total: number }) => void,
+    onProgress?: (progress: AutoPlaceProgress) => void,
     cavityGeometry?: THREE.BufferGeometry | null,
     beforeOverride?: SupportState,
 ): Promise<AutoPlaceResult> {

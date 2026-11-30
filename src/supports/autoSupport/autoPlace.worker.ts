@@ -11,6 +11,7 @@ import {
     type AutoPlaceWorkerRequest,
     type AutoPlaceWorkerResponse,
 } from './autoPlace.worker.shared';
+import type { AutoPlaceProgress } from './autoPlaceProgress';
 
 self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     const msg = event.data;
@@ -22,13 +23,11 @@ self.onmessage = (event: MessageEvent<AutoPlaceWorkerRequest>) => {
     // coming.
     self.postMessage({ type: 'started', requestId: msg.requestId } satisfies AutoPlaceWorkerResponse);
 
-    const reportProgress = (progress: { phase: string; done: number; total: number }) => {
+    const reportProgress = (progress: AutoPlaceProgress) => {
         self.postMessage({
             type: 'progress',
             requestId: msg.requestId,
-            phase: progress.phase,
-            done: progress.done,
-            total: progress.total,
+            progress,
         } satisfies AutoPlaceWorkerResponse);
     };
 

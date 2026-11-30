@@ -14,6 +14,7 @@ import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack
 import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
+import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
 import {
@@ -54,16 +55,15 @@ function setAutoSupportBusy(v: boolean) {
 
 /** What the worker last reported, for the modal's progress bar. `null` while
  *  nothing is known (before the run starts, or after it ends). */
-export type AutoSupportProgress = { phase: string; done: number; total: number };
-let _autoSupportProgress: AutoSupportProgress | null = null;
+let _autoSupportProgress: AutoPlaceProgress | null = null;
 const _progressListeners = new Set<() => void>();
 
-export function getAutoSupportProgress(): AutoSupportProgress | null { return _autoSupportProgress; }
+export function getAutoSupportProgress(): AutoPlaceProgress | null { return _autoSupportProgress; }
 export function subscribeAutoSupportProgress(fn: () => void): () => void {
   _progressListeners.add(fn);
   return () => _progressListeners.delete(fn);
 }
-export function setAutoSupportProgress(p: AutoSupportProgress | null) {
+export function setAutoSupportProgress(p: AutoPlaceProgress | null) {
   _autoSupportProgress = p;
   for (const fn of _progressListeners) fn();
 }

@@ -125,10 +125,18 @@ Two details that are not obvious:
   loading its graph left the caller waiting forever. The plan blocks its own
   thread, so the run reports progress from *inside* it: `computeAutoSupportPlan`
   takes an optional `AutoPlaceProgressCallback`, the shell posts
-  `{type:'progress', phase, done, total}` for each one, and the client forwards
-  them to the panel's store. A worker that dies mid-run is still
-  indistinguishable from a slow one, though — the timeout deliberately does not
-  cover that.
+  `{type:'progress', progress}` for each one, and the client forwards them to
+  the panel's store. A worker that dies mid-run is still indistinguishable from
+  a slow one, though — the timeout deliberately does not cover that.
+- **Progress carries its position in the run, not just a fraction.**
+  `AutoPlaceProgress` is `{phase, done, total, phaseNumber?, phaseCount?}`:
+  `done`/`total` count inside one pass, while `phaseNumber`/`phaseCount` place
+  that pass in `AUTO_PLACE_STEPS` (`autoPlaceProgress.ts`), the ordered list the
+  run reports through. A pass missing from that list reports no number. The
+  modal turns the pair into one monotonic bar — each pass owns a share of the
+  track — and offsets the placement steps by the island scan's pass count when
+  the same click had to scan first, so the counter runs across the whole
+  Generate action rather than restarting at every pass.
 - **A worker failure falls back to the in-process run**, loudly and one-way:
   `runAutoPlaceInWorker` logs the failure (with the worker's own stack, which is
   what names the module) and retries on the main thread, and the client retires
@@ -143,8 +151,8 @@ Two details that are not obvious:
   candidate through `computeAutoSupportPlan`'s callback, the shell posts it as
   `{type:'progress'}`, the client forwards it to the panel's store
   (`setAutoSupportProgress`), and the modal shows a ticking elapsed counter
-  (`OrientElapsed`) plus the candidate fraction. The store clears when the run
-  ends. Cancel is still missing, and the modal is still modal — there is no way
+  (`OrientElapsed`) plus the pass counter and the run's overall share. The store
+  clears when the run ends. Cancel is still missing, and the modal is still modal — there is no way
   out of a long run but to wait. It is safe by construction: terminate the
   worker, reject the pending request, and the store is untouched.
 - **A failed run is only reported in the console.** The panel logs the error and

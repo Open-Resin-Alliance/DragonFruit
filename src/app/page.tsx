@@ -83,7 +83,7 @@ import { PrintingPanel } from '@/features/printing/components/PrintingPanel';
 import { usePrintingPreviewManager } from '@/features/printing/usePrintingPreviewManager';
 import { useEditorToasts, useTrailingMount } from '@/features/notifications/useEditorToasts';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
-import { ScanProgressBar } from '@/components/scene/ScanProgressBar';
+import { ScanProgressBar, type ScanProgress } from '@/components/scene/ScanProgressBar';
 import { SliceMetricsDebugModal } from '@/features/slicing/components/SliceMetricsDebugModal';
 import { MeshSmoothingSettingsPanel } from '@/features/mesh-smoothing/MeshSmoothingSettingsPanel';
 import { MeshSmoothingBrushCursor } from '@/features/mesh-smoothing/MeshSmoothingBrushCursor';
@@ -269,6 +269,7 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
+import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
 import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
 import { getUnappliedModifiers } from '@/features/mesh-modifiers/unappliedModifiers';
@@ -7412,6 +7413,36 @@ export default function Home() {
 
   // Blocking progress overlays are modal: while one is up it owns Escape, so
   // the key never reaches whatever is behind it.
+  // Generating Supports is one run made of ordered passes: the island scan's,
+  // when the model had no islands yet, and then the placement pipeline's. Each
+  // channel numbers its own passes from 1, so placement continues the count by
+  // however many scan passes this run covered.
+  const [autoSupportScanSteps, setAutoSupportScanSteps] = React.useState(0);
+  const scanPhaseCount = islandsPoc.scanProgress?.phaseCount ?? 0;
+  React.useEffect(() => {
+    if (!autoSupportBusy) {
+      setAutoSupportScanSteps(0);
+      return;
+    }
+    if (islandsPoc.scanning && scanPhaseCount > 0) setAutoSupportScanSteps(scanPhaseCount);
+  }, [autoSupportBusy, islandsPoc.scanning, scanPhaseCount]);
+
+  const autoSupportRunProgress = React.useMemo<ScanProgress | null>(() => {
+    if (islandsPoc.scanning) {
+      const scan = islandsPoc.scanProgress;
+      if (!scan?.phaseCount) return scan;
+      return { ...scan, phaseCount: scan.phaseCount + AUTO_PLACE_STEP_COUNT };
+    }
+    const placement = autoSupportProgress;
+    if (!placement) return null;
+    if (!placement.phaseNumber) return placement;
+    return {
+      ...placement,
+      phaseNumber: autoSupportScanSteps + placement.phaseNumber,
+      phaseCount: autoSupportScanSteps + (placement.phaseCount ?? AUTO_PLACE_STEP_COUNT),
+    };
+  }, [islandsPoc.scanning, islandsPoc.scanProgress, autoSupportProgress, autoSupportScanSteps]);
+
   useEscapeToClose(islandsPoc.scanning && !autoSupportDrivingScan, undefined);
   useEscapeToClose(autoSupportBusy, undefined);
   useEscapeToClose(orientationBusy, undefined);
@@ -11957,7 +11988,7 @@ export default function Home() {
           footnote={_(msg`Processing 1 model`)}
           zIndexClassName="z-[122]"
         >
-          <ScanProgressBar progress={islandsPoc.scanning ? islandsPoc.scanProgress : autoSupportProgress} />
+          <ScanProgressBar progress={autoSupportRunProgress} />
         </BlockingOverlay>
       )}
       {orientationBusy && (
