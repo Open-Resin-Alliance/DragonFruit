@@ -333,6 +333,9 @@ at hand-back, after re-seating `controls.target`: `OrthoFrustumSync` resumes on
 that report, and resuming during the idle frames before hand-back derived the
 frustum from the stale target — a zoom bump at the end of a gesture, largest
 after a sideways pan.
+That re-seated target sits on the view axis, not at the picked pivot, so in ortho
+the mouse orbits around that axis point after a SpaceMouse gesture; the
+perspective path hands back its own look target instead.
 
 The native path also **reports a perspective view to navlib while the camera is
 orthographic** (`FORCE_PERSPECTIVE_IN_ORTHO`, plus a synthetic `view.focusDistance`

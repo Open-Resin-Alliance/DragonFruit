@@ -291,6 +291,8 @@ export function SpaceMouseController({
     }
 
     if (weDisabledOrbitRef.current && isOrbitLikeControls(controls)) {
+      // Re-seat the target like every other hand-back, or ortho resumes from a stale one.
+      controls.target.copy(getHandoffTarget());
       clearCursorPivotAnchor(controls);
       controls.enabled = true;
       controls.update();
@@ -302,7 +304,7 @@ export function SpaceMouseController({
     if (pivotMarkerRef.current) {
       pivotMarkerRef.current.visible = false;
     }
-  }, [controls, onNavigationActiveChange, settings.enabled]);
+  }, [controls, getHandoffTarget, onNavigationActiveChange, settings.enabled]);
 
   useFrame((_, delta) => {
     if (pivotMarkerRef.current) {
@@ -503,7 +505,7 @@ export function SpaceMouseController({
       // Real dolly in both projections: move the camera along its view axis. For
       // ortho the derived frustum (below) turns that into scale.
       camera.position.addScaledVector(forward, dolly * zoomScale);
-      orthoRadiusRef.current -= dolly * zoomScale;
+      if (orthoCamera) orthoRadiusRef.current -= dolly * zoomScale;
     }
 
     // ── Rotation (orbit around pivot with free orientation) ──
