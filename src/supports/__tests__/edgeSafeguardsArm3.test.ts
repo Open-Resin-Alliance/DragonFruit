@@ -19,6 +19,7 @@ import { clearHistory } from '@/history/historyStore';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { setModelNodeGeometries } from '../autoSupport/meshStore';
 import { isContactConeBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { getSettings, setSettings } from '../Settings/state';
@@ -119,7 +120,7 @@ test('Test 1 (Pen-A1): 0.20 mm closed FrontSide blade stamps maxSafePenetrationM
     accelerateGeometry(raycastGeom);
 
     const bladeMesh = new THREE.Mesh(renderGeom, new THREE.MeshBasicMaterial({ side: THREE.FrontSide }));
-    bladeMesh.userData = { raycastGeometry: raycastGeom };
+    setModelNodeGeometries(bladeMesh, { raycast: raycastGeom });
     bladeMesh.updateMatrixWorld(true);
 
     try {

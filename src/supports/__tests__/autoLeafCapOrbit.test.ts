@@ -19,6 +19,7 @@ import {
     fanLeafToHost,
 } from '../autoSupport/autoPlace';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
+import { modelGeometryOf, setModelNodeGeometries } from '../autoSupport/meshStore';
 import { resetKickstandsInState, resetStore } from '../state';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState, Vec3 } from '../types';
@@ -62,7 +63,7 @@ function makeBoxMesh(
     const raycastGeo = buildGeo();
     const mesh = new THREE.Mesh(renderGeo, new THREE.MeshBasicMaterial());
     mesh.raycast = acceleratedRaycast;
-    mesh.userData = { raycastGeometry: raycastGeo };
+    setModelNodeGeometries(mesh, { raycast: raycastGeo });
     mesh.updateMatrixWorld(true);
     return mesh;
 }
@@ -137,7 +138,7 @@ function addHostTrunk(
 }
 
 function spyShapecasts(mesh: THREE.Mesh): { count: () => number; reset: () => void } {
-    const synthGeo = (mesh.userData?.raycastGeometry as BvhGeometry | undefined) ?? (mesh.geometry as BvhGeometry);
+    const synthGeo = modelGeometryOf(mesh) as BvhGeometry;
     const bvh = synthGeo.boundsTree!;
     let calls = 0;
     const orig = bvh.shapecast.bind(bvh);
@@ -707,7 +708,7 @@ test('5. { normalSynthesisMode: "raw", leafCapOrbit: false } performs 0 synthesi
 
         const mesh = new THREE.Mesh(renderGeo, new THREE.MeshBasicMaterial());
         mesh.raycast = acceleratedRaycast;
-        mesh.userData = { raycastGeometry: raycastGeo };
+        setModelNodeGeometries(mesh, { raycast: raycastGeo });
         mesh.updateMatrixWorld(true);
 
         const synthBvh = (raycastGeo as BvhGeometry).boundsTree!;
