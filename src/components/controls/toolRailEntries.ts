@@ -6,7 +6,6 @@ import {
   Hand,
   LayoutGrid,
   Move3D,
-  PencilRuler,
 } from 'lucide-react';
 import type { TransformMode } from '@/hooks/useModelTransform';
 import { AutoSupportIcon, CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
@@ -14,8 +13,11 @@ import { AutoSupportIcon, CutSeamIcon, HollowShellIcon, InteriorViewIcon, Island
 /**
  * The Support tools the rail can select. One is active at a time, and its panel is
  * the one shown.
+ *
+ * `studio` is the one support panel: automatic generation and the manual
+ * parameter editor are a switch inside it, not two rail modes.
  */
-export type SupportRailMode = 'auto' | 'manual' | 'islands';
+export type SupportRailMode = 'studio' | 'islands';
 
 /**
  * The rail's entries for each mode. They live here rather than in the rail
@@ -164,15 +166,10 @@ export function buildSupportToolRailEntries({
       hint: msg({ message: 'Scan the model for unsupported islands', comment: 'Tool rail entry in Support mode. Selecting it shows the Islands panel.' }),
       icon: IslandPalmIcon,
     },
-    auto: {
-      label: msg({ message: 'Automatic', comment: 'Tool rail label in Support mode. Short for the Auto Supports panel, which generates supports automatically.' }),
-      hint: msg({ message: 'Auto support generation', comment: 'Tool rail entry in Support mode. Selecting it shows the Auto Supports panel, which generates supports.' }),
+    studio: {
+      label: msg({ message: 'Supports', comment: 'Tool rail label in Support mode. One panel for both automatic generation and the manual support settings.' }),
+      hint: msg({ message: 'Support Studio: automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
       icon: AutoSupportIcon,
-    },
-    manual: {
-      label: msg({ message: 'Manual', comment: 'Tool rail label in Support mode. Short for the manual support settings panel (tip, shaft, roots, bracing).' }),
-      hint: msg({ message: 'Support settings and presets', comment: 'Tool rail entry in Support mode. Selecting it shows the support parameter sidebar (tip, shaft, roots, bracing).' }),
-      icon: PencilRuler,
     },
   };
 
@@ -206,8 +203,7 @@ export function buildSupportToolRailEntries({
   return [
     ...(modelsEntry === null ? [] : [modelsEntry]),
     panelTool('islands'),
-    panelTool('manual', 'above'),
-    panelTool('auto'),
+    panelTool('studio', 'above'),
     {
       id: 'hollowing',
       label: msg({ message: 'Hollow', comment: 'Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).' }),

@@ -270,6 +270,7 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
+import { SupportStudioModeSwitch, type SupportStudioMode } from '@/components/controls/SupportStudioModeSwitch';
 import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
 import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
@@ -1715,7 +1716,10 @@ export default function Home() {
   // transform mode: the selected tool's panel is the one shown and the others are
   // hidden with `display: none`, because the window layout profiles resolve against
   // the set of mounted panels.
-  const [supportRailMode, setSupportRailMode] = React.useState<SupportRailMode>('manual');
+  const [supportRailMode, setSupportRailMode] = React.useState<SupportRailMode>('studio');
+  // Automatic generation and the manual editor are two halves of one panel; the
+  // rail no longer separates them.
+  const [supportStudioMode, setSupportStudioMode] = React.useState<SupportStudioMode>('manual');
   const [editorContextMenuSupportTarget, setEditorContextMenuSupportTarget] = React.useState<{
     segmentId: string;
     point: { x: number; y: number; z: number };
@@ -8213,7 +8217,7 @@ export default function Home() {
   // Prepare keeps one of its rail modes; Support keeps either Hollowing or its
   // last panel mode.
   const prepareToolMemoryRef = React.useRef<TransformMode>('select');
-  const supportToolMemoryRef = React.useRef<{ hollowing: boolean; panelMode: SupportRailMode }>({ hollowing: false, panelMode: 'manual' });
+  const supportToolMemoryRef = React.useRef<{ hollowing: boolean; panelMode: SupportRailMode }>({ hollowing: false, panelMode: 'studio' });
   const lastWorkspaceModeRef = React.useRef(scene.mode);
 
   // Restore on the transition itself. Declared before the recorders so it reads
@@ -11008,17 +11012,19 @@ export default function Home() {
               bottomClearancePx={modelStatsBottomClearancePx}
             />
             <div
-              key="support-settings"
-              style={{ display: supportRailMode === 'manual' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
+              key="support-studio"
+              style={{ display: supportRailMode === 'studio' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
             >
-              <SupportSidebar activeModelId={scene.activeModelId} />
-            </div>
-            {autoSupportsExperimentEnabled && (
-              <>
-                <div
-                  key="support-auto"
-                  style={{ display: supportRailMode === 'auto' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
-                >
+              {autoSupportsExperimentEnabled && (
+                <SupportStudioModeSwitch value={supportStudioMode} onChange={setSupportStudioMode} />
+              )}
+              {/* Both halves stay mounted: their drafts, scroll position and the
+                  layout profiles' anchored panels all survive the switch. */}
+              <div style={{ display: supportStudioMode === 'manual' ? undefined : 'none' }}>
+                <SupportSidebar activeModelId={scene.activeModelId} />
+              </div>
+              {autoSupportsExperimentEnabled && (
+                <div style={{ display: supportStudioMode === 'automatic' ? undefined : 'none' }}>
                   <AutoSupportPanel
                     islands={islandsPoc}
                     hasGeometry={!!scene.geom}
@@ -11028,11 +11034,6 @@ export default function Home() {
                     onBeforeRun={requestModifierDecisionBeforeSupports}
                     getCavityGeometry={getCavityGeometryForModel}
                   />
-                </div>
-                <div
-                  key="support-stress"
-                  style={{ display: supportRailMode === 'auto' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
-                >
                   <SupportStressPanel
                     activeModelId={scene.activeModelId ?? undefined}
                     hasScanned={islandsPoc.hasScanned}
@@ -11042,8 +11043,8 @@ export default function Home() {
                     toppleCoverageNeeded={islandsPoc.toppleCoverage}
                   />
                 </div>
-              </>
-            )}
+              )}
+            </div>
             <div
               key="support-islands"
               style={{ display: supportRailMode === 'islands' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}

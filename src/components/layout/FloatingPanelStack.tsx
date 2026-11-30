@@ -181,9 +181,9 @@ const DEFAULT_PANEL_DOCKS: Record<string, PanelDock> = {
   'analysis-island-voxel': 'right',
   'analysis-volumes': 'right',
   'support-islands': 'right',
-  'support-settings': 'right',
-  'support-auto': 'right',
-  'support-stress': 'right',
+  // Automatic generation, the stress report and the manual editor are one
+  // panel with a switch inside, so they dock as one.
+  'support-studio': 'right',
   'support-hollowing': 'right',
   'support-hole-punch': 'right',
   'export-slicing': 'right',
