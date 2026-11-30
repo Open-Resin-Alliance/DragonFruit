@@ -81,11 +81,11 @@ test('4C-1: fanLeafToHost gates span and branch-promotion against resolved.point
     initializeBVH();
     setSettings(createDefaultSettings());
 
-    // Box underside sits at z = 19.2 while raw target sits at z = 14.5.
+    // Box underside sits at z = 17.90 (+1.45 mm <= 1.50 mm upHit cap) while raw target sits at z = 16.45.
     // Over host sample (0, 0, 12.0):
-    //   raw span      = hypot(2.2, 2.5) = 3.33 mm (<= 4.5 branch threshold!)
-    //   resolved span = hypot(2.2, 7.2) = 7.53 mm (> 5.9 slim-leaf cap!)
-    const slabGeo = new THREE.BoxGeometry(20, 20, 1).translate(0, 0, 19.7);
+    //   raw span      = hypot(0.5, 4.45) = 4.48 mm (<= 4.5 branch threshold!)
+    //   resolved span = hypot(0.5, 5.90) = 5.92 mm (> 5.9 slim-leaf cap!)
+    const slabGeo = new THREE.BoxGeometry(20, 20, 1).translate(0, 0, 18.4);
     accelerateGeometry(slabGeo);
     const slabMesh = new THREE.Mesh(slabGeo, new THREE.MeshBasicMaterial());
 
@@ -99,10 +99,10 @@ test('4C-1: fanLeafToHost gates span and branch-promotion against resolved.point
     };
     const draft = trunkDraft('host', 0, 0, 1, 19);
 
-    // Case A: tight reach where 7.53 mm exceeds even derived rescue (5.2 / sin(45°) = 7.35 mm).
-    // Before 4C-1 this built a 7.53 mm Leaf; after 4C-1 it must refuse cleanly.
+    // Case A: tight reach where 5.92 mm exceeds fanRadiusMm=5.2 (rescue derives <= 7.35 mm).
+    // Must promote to Branch or refuse — never emit a > 5.9 mm Leaf from raw target pre-resolution.
     const gatedOut = autoPlace.fanLeafToHost(
-        { x: 2.2, y: 0, z: 14.5 },
+        { x: 0.5, y: 0, z: 16.45 },
         'm',
         [sp],
         new Set(),
@@ -121,9 +121,9 @@ test('4C-1: fanLeafToHost gates span and branch-promotion against resolved.point
         }
     }
 
-    // Case B: wider reach (8 mm) must promote 7.53 mm to a Branch, never a 7.53 mm Leaf.
+    // Case B: wider reach (8 mm) must promote 5.92 mm to a Branch, never a 5.92 mm Leaf.
     const promoted = autoPlace.fanLeafToHost(
-        { x: 2.2, y: 0, z: 14.5 },
+        { x: 0.5, y: 0, z: 16.45 },
         'm',
         [sp],
         new Set(),
@@ -135,7 +135,7 @@ test('4C-1: fanLeafToHost gates span and branch-promotion against resolved.point
         draft,
         slabMesh,
     );
-    assert.equal(promoted.ok, true, '8 mm reach promotes resolved 7.53 mm span');
+    assert.equal(promoted.ok, true, '8 mm reach promotes resolved 5.92 mm span');
     if (promoted.ok) {
         assert.equal(promoted.kind, 'branch', 'resolved > 4.5 mm trunk span promotes to branch instead of oversized leaf');
         assert.equal(Object.keys(promoted.draft.leaves).length, 0);

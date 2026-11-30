@@ -588,6 +588,23 @@ const _surfaceCapDescriptor: SphericalCapDescriptor = {
 };
 
 const LEAF_CAP_DOWNWARD_NZ_LIMIT = Math.sin(THREE.MathUtils.degToRad(5));
+const DOUBLE_RAY_MISS_CLOSEST_MM = 0.75;
+
+type ResolveSurfaceBvh = {
+    closestPointToPoint?: (
+        point: THREE.Vector3,
+        target: { point: THREE.Vector3; distance: number; faceIndex: number },
+        minThreshold?: number,
+        maxThreshold?: number,
+    ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+};
+
+function bvhGeometryOf(mesh: THREE.Mesh): THREE.BufferGeometry {
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    return (rawGeom as THREE.BufferGeometry & { boundsTree?: unknown })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+}
 
 function resolveSurfaceNormal(
     tipPos: CandidatePoint['tipPos'],
@@ -605,6 +622,7 @@ function resolveSurfaceNormal(
     // A contact never sits BELOW its own candidate: a hit further down than
     // this came through a hole or gap, not from the surface being supported.
     const SAME_SIDE_TOLERANCE_MM = 0.5;
+    const maxUpZ = tipPos.z + (anchorAtRadiusZero ? 0.25 : 1.50);
 
     /**
      * Cast `direction` from the tip's height (±2 mm) at each offset, nearest
@@ -612,6 +630,9 @@ function resolveSurfaceNormal(
      */
     const castFromDisc = (directionZ: 1 | -1): { hit: THREE.Intersection; radiusMm: number } | null => {
         const seedZ = directionZ === 1 ? tipPos.z - 2 : tipPos.z + 2;
+        const maxZ = directionZ === 1
+            ? maxUpZ
+            : (anchorAtRadiusZero ? tipPos.z + 0.25 : Number.POSITIVE_INFINITY);
         for (const radiusMm of SEARCH_RADII_MM) {
             const steps = radiusMm === 0 ? 1 : 8;
             for (let i = 0; i < steps; i++) {
@@ -624,27 +645,38 @@ function resolveSurfaceNormal(
                     ),
                     new THREE.Vector3(0, 0, directionZ),
                 );
-                const hit = raycaster.intersectObject(mesh, false)
-                    .find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM
-                        && (!anchorAtRadiusZero || h.point.z <= tipPos.z + 0.25));
+                const hits = raycaster.intersectObject(mesh, false);
+                let hit: THREE.Intersection | undefined;
+                if (directionZ === 1 && radiusMm === 0) {
+                    let bestDz = Infinity;
+                    for (const h of hits) {
+                        if (h.point.z < tipPos.z - SAME_SIDE_TOLERANCE_MM || h.point.z > maxZ) continue;
+                        const dz = Math.abs(h.point.z - tipPos.z);
+                        if (dz < bestDz) {
+                            bestDz = dz;
+                            hit = h;
+                        }
+                    }
+                } else {
+                    hit = hits.find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM && h.point.z <= maxZ);
+                }
                 if (hit) return { hit, radiusMm };
             }
         }
         return null;
     };
 
-    // Primary: upward ray from just below the tip (underside contact).
-    const upHitResult = castFromDisc(1);
-    if (upHitResult) {
-        const { hit: upHit, radiusMm: hitRadiusMm } = upHitResult;
-        const raw = calculateRawWorldNormal(upHit);
+    const resolveAtHit = (
+        pointWorld: THREE.Vector3,
+        raw: { x: number; y: number; z: number },
+    ): { normal: { x: number; y: number; z: number }; synthesisRegime: PlacementNormalRegime; capAnchor?: LeafCapAnchor } => {
         let normal = raw;
         let synthesisRegime: PlacementNormalRegime = 'raw';
         let capAnchor: LeafCapAnchor | undefined;
         if (capOptions?.extractCap) {
             const { synthesis, cap } = resolvePlacementNormalAndCap(
                 mesh,
-                upHit.point,
+                pointWorld,
                 raw,
                 {
                     ...(synthesisOptions ?? { mode: 'raw', contactRadiusMm: 0.14 }),
@@ -656,24 +688,26 @@ function resolveSurfaceNormal(
             normal = { x: synthesis.normal.x, y: synthesis.normal.y, z: synthesis.normal.z };
             synthesisRegime = synthesis.regime;
             if (cap.downwardTriCount > 0) {
-                capAnchor = buildLeafCapAnchor(upHit.point, cap, normal);
+                capAnchor = buildLeafCapAnchor(pointWorld, cap, normal);
             }
         } else if (synthesisOptions && synthesisOptions.mode !== 'raw') {
-            const synth = synthesizePlacementNormal(mesh, upHit.point, raw, synthesisOptions, _surfaceSynthResult);
+            const synth = synthesizePlacementNormal(mesh, pointWorld, raw, synthesisOptions, _surfaceSynthResult);
             normal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
             synthesisRegime = synth.regime;
         }
+        return { normal, synthesisRegime, capAnchor };
+    };
+
+    // Primary: upward ray from just below the tip (underside contact).
+    const upHitResult = castFromDisc(1);
+    if (upHitResult) {
+        const { hit: upHit, radiusMm: hitRadiusMm } = upHitResult;
+        const raw = calculateRawWorldNormal(upHit);
+        const { normal, synthesisRegime, capAnchor } = resolveAtHit(upHit.point, raw);
         let anchorZ = upHit.point.z;
         if (anchorAtRadiusZero && hitRadiusMm > 0 && upHit.point.z > tipPos.z + 0.02) {
-            type ClosestPointBvh = {
-                closestPointToPoint?: (
-                    point: THREE.Vector3,
-                    target: { point: THREE.Vector3; distance: number; faceIndex: number },
-                ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
-            };
-            const rawGeom = (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
-            const rawBvh = (rawGeom as THREE.BufferGeometry & { boundsTree?: ClosestPointBvh })?.boundsTree;
-            const bvh = rawBvh ?? (mesh.geometry as THREE.BufferGeometry & { boundsTree?: ClosestPointBvh })?.boundsTree;
+            const geom = bvhGeometryOf(mesh);
+            const bvh = (geom as THREE.BufferGeometry & { boundsTree?: ResolveSurfaceBvh })?.boundsTree;
             const det = mesh.matrixWorld.determinant();
             if (bvh && typeof bvh.closestPointToPoint === 'function' && Number.isFinite(det) && Math.abs(det) >= 1e-18) {
                 const tipWorld = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z);
@@ -697,33 +731,95 @@ function resolveSurfaceNormal(
     }
 
     // Fallback: downward ray from above (top-surface contact), normal flipped
-    // so the support still grows away from the face.
+    // only for steep/side faces (raw.z <= 0.10); upward top skins (raw.z > 0.10)
+    // are rejected unconditionally so supports never negate through solid fins.
     const downHitResult = castFromDisc(-1);
     if (downHitResult) {
         const { hit: downHit } = downHitResult;
         const raw = calculateRawWorldNormal(downHit);
-        if (anchorAtRadiusZero && raw.z > 0.10) {
-            return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
+        if (raw.z <= 0.10) {
+            // Synthesize on the outward normal BEFORE negating inward.
+            const synth = (synthesisOptions && synthesisOptions.mode !== 'raw')
+                ? synthesizePlacementNormal(mesh, downHit.point, raw, synthesisOptions, _surfaceSynthResult)
+                : null;
+            const outward = synth ? synth.normal : raw;
+            return {
+                point: anchorAtRadiusZero
+                    ? { x: tipPos.x, y: tipPos.y, z: downHit.point.z }
+                    : { x: downHit.point.x, y: downHit.point.y, z: downHit.point.z },
+                normal: { x: -outward.x, y: -outward.y, z: -outward.z },
+                rawNormal: { x: -raw.x, y: -raw.y, z: -raw.z },
+                synthesisRegime: synth ? synth.regime : 'raw',
+                hit: true,
+                capAnchor: undefined,
+            };
         }
-        // Synthesize on the outward normal (z > 0) BEFORE negating inward.
-        const synth = (synthesisOptions && synthesisOptions.mode !== 'raw')
-            ? synthesizePlacementNormal(mesh, downHit.point, raw, synthesisOptions, _surfaceSynthResult)
-            : null;
-        const outward = synth ? synth.normal : raw;
-        return {
-            point: anchorAtRadiusZero
-                ? { x: tipPos.x, y: tipPos.y, z: downHit.point.z }
-                : { x: downHit.point.x, y: downHit.point.y, z: downHit.point.z },
-            normal: { x: -outward.x, y: -outward.y, z: -outward.z },
-            rawNormal: { x: -raw.x, y: -raw.y, z: -raw.z },
-            synthesisRegime: synth ? synth.regime : 'raw',
-            hit: true,
-            capAnchor: undefined,
-        };
     }
 
-    // Fallback: keep the existing normal. `hit` says so, so the steepness
-    // check can ask the nearest triangle instead of trusting "down".
+    // Double-ray miss fallback: bounded BVH closestPointToPoint (<= 0.75 mm)
+    // accepting only downward/side-wall triangles (n_tri.z <= sin(5 deg)).
+    const cpGeom = bvhGeometryOf(mesh);
+    const cpBvh = (cpGeom as THREE.BufferGeometry & { boundsTree?: ResolveSurfaceBvh })?.boundsTree;
+    const det = mesh.matrixWorld.determinant();
+    if (
+        cpBvh
+        && typeof cpBvh.closestPointToPoint === 'function'
+        && Number.isFinite(det)
+        && Math.abs(det) >= 1e-18
+    ) {
+        const posAttr = cpGeom.getAttribute('position');
+        const idxAttr = cpGeom.getIndex();
+        if (posAttr && posAttr.count > 0) {
+            const invMat = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+            const e = invMat.elements;
+            const invScaleBound = Math.hypot(e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
+            if (Number.isFinite(invScaleBound) && invScaleBound > 0) {
+                const tipWorld = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z);
+                const localTip = tipWorld.clone().applyMatrix4(invMat);
+                const cpHit = cpBvh.closestPointToPoint(
+                    localTip,
+                    { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+                    0,
+                    DOUBLE_RAY_MISS_CLOSEST_MM * invScaleBound,
+                );
+                if (cpHit && cpHit.faceIndex >= 0) {
+                    const fi = cpHit.faceIndex;
+                    const i0 = idxAttr ? idxAttr.getX(fi * 3) : fi * 3;
+                    const i1 = idxAttr ? idxAttr.getX(fi * 3 + 1) : fi * 3 + 1;
+                    const i2 = idxAttr ? idxAttr.getX(fi * 3 + 2) : fi * 3 + 2;
+                    if (i2 < posAttr.count) {
+                        const wA = new THREE.Vector3().fromBufferAttribute(posAttr, i0).applyMatrix4(mesh.matrixWorld);
+                        const wB = new THREE.Vector3().fromBufferAttribute(posAttr, i1).applyMatrix4(mesh.matrixWorld);
+                        const wC = new THREE.Vector3().fromBufferAttribute(posAttr, i2).applyMatrix4(mesh.matrixWorld);
+                        const triN = new THREE.Vector3().crossVectors(wB.sub(wA), wC.sub(wA));
+                        const lenSq = triN.lengthSq();
+                        if (Number.isFinite(lenSq) && lenSq > 1e-24) {
+                            triN.multiplyScalar((det < 0 ? -1 : 1) / Math.sqrt(lenSq));
+                            const worldPt = cpHit.point.clone().applyMatrix4(mesh.matrixWorld);
+                            const worldDist = worldPt.distanceTo(tipWorld);
+                            if (worldDist <= DOUBLE_RAY_MISS_CLOSEST_MM && triN.z <= LEAF_CAP_DOWNWARD_NZ_LIMIT) {
+                                const raw = { x: triN.x, y: triN.y, z: triN.z };
+                                const { normal, synthesisRegime, capAnchor } = resolveAtHit(worldPt, raw);
+                                return {
+                                    point: anchorAtRadiusZero && worldDist <= 0.035
+                                        ? { x: tipPos.x, y: tipPos.y, z: tipPos.z }
+                                        : { x: worldPt.x, y: worldPt.y, z: worldPt.z },
+                                    normal,
+                                    rawNormal: raw,
+                                    synthesisRegime,
+                                    hit: true,
+                                    ...(capAnchor ? { capAnchor } : {}),
+                                };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Fallback: keep the existing normal. `hit` says so, so callers can reject
+    // interior points via SDF or widen disc search as appropriate.
     return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
 }
 
@@ -1898,6 +1994,27 @@ function unregisterCulledOrphans(
     }
 }
 
+function isUnresolvedTipInsideMesh(
+    mesh: THREE.Mesh,
+    tipPos: { x: number; y: number; z: number },
+    isMinima: boolean,
+): boolean {
+    if ((mesh.geometry?.getAttribute('position')?.count ?? 0) === 0) return false;
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+    if (sdf.exactSignedDistanceAt(tipPos.x, tipPos.y, tipPos.z) >= -0.035) return false;
+    if (!isMinima) return true;
+    // Open thin-rim test meshes above a minima report negative SDF below the top skin even in open air;
+    // require a real underside surface strictly below tipPos before treating a minima as buried.
+    const ray = new THREE.Raycaster(
+        new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z - 100),
+        new THREE.Vector3(0, 0, 1),
+        0,
+        99.95,
+    );
+    return ray.intersectObject(mesh, false).length > 0;
+}
+
 function placeOneCandidate(
     candidate: CandidatePoint,
     draft: SupportState,
@@ -1927,13 +2044,11 @@ function placeOneCandidate(
     const snapshot = draft;
     let d = draft;
 
-    // Grid points carry the region's exact surface position and normal (from
-    // the classifier's own triangles, world space). Re-resolving via a
-    // whole-mesh raycast hits the wrong face on sloped geometry (side walls
-    // below the region face at the same XY), so trust the region data.
-    const resolved = (preResolvedCandidates?.has(candidate)
-        || (candidate.gridPoint && candidate.tipNormal && candidate.tipNormal.z < 0))
-        ? { point: candidate.tipPos, normal: candidate.tipNormal }
+    // Bypass raycast resolution ONLY for candidates explicitly pre-resolved
+    // against model triangles (never gap-*, span-*, perim-*, force-*, or
+    // voxel-fallback grid-* candidates).
+    const resolved = preResolvedCandidates?.has(candidate)
+        ? { point: candidate.tipPos, normal: candidate.tipNormal, hit: true as const }
         : resolveSurfaceNormal(
             candidate.tipPos,
             mesh,
@@ -1946,6 +2061,11 @@ function placeOneCandidate(
     // Determine preset band for analytics + empirical sizing.
     const area = candidate.islandAreaMm2;
     const preset = presetForArea(area);
+
+    if (mesh && !resolved.hit && isUnresolvedTipInsideMesh(mesh, tipPos, candidate.source === 'minima')) {
+        logPlacement(`Rejected ${candidate.id}: unresolved tip inside mesh (SDF < -0.035)`);
+        return { kind: 'reject', rejectedReason: 'grid_reject_collision', preset, draft: d };
+    }
 
     const defaultTipDiaMm = activeSizingBand(auto).tipContactDiameterMm;
     const tipRadiusMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm ?? defaultTipDiaMm) * 0.5;
@@ -6831,7 +6951,8 @@ export function computeAutoSupportPlan(
     const preResolvedCandidates = new WeakSet<CandidatePoint>();
     if (resolvedMesh) {
         for (const c of candidates) {
-            if (!(c.gridPoint && c.tipNormal && c.tipNormal.z < 0)) {
+            let resolvedHit = c.preResolved === true;
+            if (!resolvedHit && !(c.gridPoint && c.tipNormal && c.tipNormal.z < 0)) {
                 const resolved = resolveSurfaceNormal(
                     c.tipPos,
                     resolvedMesh,
@@ -6844,9 +6965,12 @@ export function computeAutoSupportPlan(
                 if (resolved.hit) {
                     c.tipPos = resolved.point;
                     c.zHeight = resolved.point.z;
+                    resolvedHit = true;
                 }
             }
-            preResolvedCandidates.add(c);
+            if (c.preResolved === true || (!c.gridPoint && resolvedHit)) {
+                preResolvedCandidates.add(c);
+            }
         }
     }
 
@@ -6886,6 +7010,14 @@ export function computeAutoSupportPlan(
         candidates = tractionResult.candidates;
         tractionStats = tractionResult.stats;
         tractionProfile = tractionResult.profile;
+        if (tractionResult.cvtMovedCandidates) {
+            for (const moved of tractionResult.cvtMovedCandidates) {
+                preResolvedCandidates.delete(moved);
+                delete moved.preResolved;
+                delete moved.surfaceNormal;
+                delete moved.synthesisRegime;
+            }
+        }
         if (resolvedMesh) {
             for (const c of candidates) {
                 if (!preResolvedCandidates.has(c)) {
@@ -6901,8 +7033,10 @@ export function computeAutoSupportPlan(
                     if (resolved.hit) {
                         c.tipPos = resolved.point;
                         c.zHeight = resolved.point.z;
+                        if (!c.gridPoint) {
+                            preResolvedCandidates.add(c);
+                        }
                     }
-                    preResolvedCandidates.add(c);
                 }
             }
         }
@@ -7683,8 +7817,30 @@ export function computeAutoSupportPlan(
         tickProgress();
         const preset = presetForArea(candidate.islandAreaMm2);
 
+        let skipUnresolvedBuriedRescue = false;
+        if (resolvedMesh && !candidate.interior && !preResolvedCandidates.has(candidate)) {
+            const res = resolveSurfaceNormal(
+                candidate.tipPos,
+                resolvedMesh,
+                synthesisOpts,
+                candidate.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+            );
+            if (res.hit) {
+                candidate.tipNormal = res.normal;
+                if (res.rawNormal) candidate.surfaceNormal = res.rawNormal;
+                if (res.synthesisRegime) candidate.synthesisRegime = res.synthesisRegime;
+                if (!candidate.gridPoint) {
+                    candidate.tipPos = res.point;
+                    candidate.zHeight = res.point.z;
+                    preResolvedCandidates.add(candidate);
+                }
+            } else if (isUnresolvedTipInsideMesh(resolvedMesh, candidate.tipPos, candidate.source === 'minima')) {
+                skipUnresolvedBuriedRescue = true;
+            }
+        }
+
         // Tier 1: Wide branch/leaf onto any unobstructed trunk in the full skeleton.
-        if (resolvedMesh && !candidate.interior) {
+        if (resolvedMesh && !candidate.interior && !skipUnresolvedBuriedRescue) {
             if (!rescuePool) rescuePool = collectFanShaftPoints(draft);
             const fan = fanLeafToHost(
                 candidate.tipPos,
@@ -9527,7 +9683,7 @@ export function computeAutoSupportPlan(
                                 }
                             }
                             if (culledTotal > 0 && resolvedMesh) {
-                                const tryPlacePostCullCandidate = (rc: CandidatePoint, displaySuffix: string): boolean => {
+                                const tryPlacePostCullCandidate = (rc: CandidatePoint, displaySuffix: string, preResolvedTip = true): boolean => {
                                     const pool = [
                                         ...collectFanShaftPoints(draft, rc.tipPos, CROSS_REHOST_RADIUS_MM + 1),
                                         ...collectBranchFanShaftPoints(draft, modelId, undefined, rc.tipPos, CROSS_REHOST_RADIUS_MM + 1),
@@ -9555,7 +9711,7 @@ export function computeAutoSupportPlan(
                                             tipIndex,
                                             deferTipIndexUpdate: false,
                                             allowSupersede: false,
-                                            preResolvedTip: true,
+                                            preResolvedTip,
                                             preResolvedNormal: rc.tipNormal,
                                         },
                                     );
@@ -9577,6 +9733,13 @@ export function computeAutoSupportPlan(
                                             });
                                         }
                                         return true;
+                                    }
+                                    if (!preResolvedTip && (resolvedMesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+                                        const sdf = getOrCreateSDFCache(resolvedMesh);
+                                        sdf.refreshMatrix();
+                                        if (sdf.exactSignedDistanceAt(rc.tipPos.x, rc.tipPos.y, rc.tipPos.z) < -0.035) {
+                                            return false;
+                                        }
                                     }
                                     const tf = tryStandaloneTrunkForContact(draft, {
                                         id: rc.id,
@@ -9706,46 +9869,53 @@ export function computeAutoSupportPlan(
                                         }).map((c): CandidatePoint => ({ ...c, modelId, interior: false }))
                                         : [];
                                     if (recovCandidates.length === 0) {
-                                        const fallbackNormal = isl.surfaceNormal
-                                            ?? resolveSurfaceNormal(
-                                                isl.contact,
-                                                resolvedMesh,
-                                                synthesisOpts,
-                                                isl.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
-                                            ).normal;
+                                        const seedZ = isl.contact.z || isl.baseZ;
                                         recovCandidates = [{
                                             id: `postcull-${isl.id}-point`,
-                                            tipPos: { x: isl.contact.x, y: isl.contact.y, z: isl.contact.z },
-                                            tipNormal: fallbackNormal,
+                                            tipPos: { x: isl.contact.x, y: isl.contact.y, z: seedZ },
+                                            tipNormal: isl.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                                             modelId,
                                             source: isl.source,
                                             islandAreaMm2: Math.max(0.05, isl.areaMm2 ?? autoSettings.areaPerSupportMm2),
-                                            zHeight: isl.contact.z,
+                                            zHeight: seedZ,
                                             priority: 0,
                                             gridPoint: true,
                                             interior: false,
                                         }];
                                     }
-                                    if (!isl.surfaceNormal) {
-                                        for (const rc of recovCandidates) {
-                                            const res = resolveSurfaceNormal(
-                                                rc.tipPos,
-                                                resolvedMesh,
-                                                synthesisOpts,
-                                                isl.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
-                                            );
+                                    for (const rc of recovCandidates) {
+                                        const seedPos = {
+                                            x: rc.tipPos.x,
+                                            y: rc.tipPos.y,
+                                            z: rc.tipPos.z || isl.baseZ,
+                                        };
+                                        const res = resolveSurfaceNormal(
+                                            seedPos,
+                                            resolvedMesh,
+                                            synthesisOpts,
+                                            isl.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                                        );
+                                        const maxSnapDzMm = isl.source === 'minima'
+                                            ? START_SUPPORT_CONSTANTS.sameLayerBandMm
+                                            : 1.55;
+                                        let snapped = false;
+                                        if (res.hit) {
                                             rc.tipNormal = res.normal;
                                             if (res.rawNormal) rc.surfaceNormal = res.rawNormal;
                                             if (res.synthesisRegime) rc.synthesisRegime = res.synthesisRegime;
-                                            if (res.hit && Math.abs(res.point.z - isl.baseZ) <= START_SUPPORT_CONSTANTS.sameLayerBandMm) {
+                                            if (Math.abs(res.point.z - seedPos.z) <= maxSnapDzMm) {
                                                 rc.tipPos = { x: res.point.x, y: res.point.y, z: res.point.z };
                                                 rc.zHeight = res.point.z;
+                                                snapped = true;
                                             }
+                                        } else if (!isl.surfaceNormal) {
+                                            rc.tipNormal = res.normal;
                                         }
+                                        rc.preResolved = snapped;
                                     }
                                     applyContactTipCaps(recovCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
                                     for (const rc of recovCandidates) {
-                                        if (!tryPlacePostCullCandidate(rc, 'postcull')) continue;
+                                        if (!tryPlacePostCullCandidate(rc, 'postcull', Boolean(rc.preResolved))) continue;
                                         const nextAll = collectSupportTips(draft, modelId);
                                         const nextNonSpike = phase4SpikeTwigExclude
                                             ? collectSupportTips(draft, modelId, phase4SpikeTwigExclude)

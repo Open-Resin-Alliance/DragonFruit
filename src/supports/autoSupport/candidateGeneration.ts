@@ -44,9 +44,7 @@ function hasSolidThicknessAbove(mesh: THREE.Mesh, pt: Vec3, minThicknessMm = 0.2
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
         getOrCreateSDFCache(mesh);
     }
-    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined)
-        ?? (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined)
-        ?? mesh.geometry;
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
     const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: MicroBvh })?.boundsTree
         ? rawGeom
         : mesh.geometry;
@@ -193,7 +191,10 @@ export function isLowZNoiseMicroTextureIsland(
         if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
             getOrCreateSDFCache(mesh);
         }
-        const geom = (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+        const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+        const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: unknown })?.boundsTree
+            ? rawGeom
+            : mesh.geometry;
         const bvh = (geom as THREE.BufferGeometry & { boundsTree?: unknown })?.boundsTree;
         if (bvh) {
             if (!hasSolidThicknessAbove(mesh, island.contact, 0.20)) return false;

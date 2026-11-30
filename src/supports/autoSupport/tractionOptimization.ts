@@ -145,6 +145,8 @@ export interface TractionOptimizationResult {
     candidates: CandidatePoint[];
     stats: TractionOptimizationStats;
     profile: RepresentativeLayerProfile;
+    /** Candidates moved by CVT whose surface positions/normals must be re-snapped. */
+    cvtMovedCandidates?: CandidatePoint[];
 }
 
 /** Modified Bessel function I_0(x) via power series (machine precision for x <= 10). */
@@ -1112,6 +1114,7 @@ export function optimizeContactsByTraction(
 
     const prunedSet = new Set<CandidatePoint>();
     const addedCandidates: CandidatePoint[] = [];
+    const cvtMovedCandidates = new Set<CandidatePoint>();
     const effectiveAreaByCandidate = new Map<CandidatePoint, number>();
     const largeRegionOwnerByCandidate = new Map<CandidatePoint, string>();
     const downwardLoadProtected = computeDownwardLoadProtected(
@@ -1235,9 +1238,14 @@ export function optimizeContactsByTraction(
             );
             for (let j = 0; j < seeds.length; j++) {
                 if (!cvtMovable[j]) continue;
+                const cand = seeds[j].candidate;
+                const prev = cand.tipPos;
                 const p = moved[j];
-                seeds[j].candidate.tipPos = { x: p.x, y: p.y, z: p.z };
-                seeds[j].candidate.zHeight = p.z;
+                if (Math.abs(p.x - prev.x) > 1e-9 || Math.abs(p.y - prev.y) > 1e-9 || Math.abs(p.z - prev.z) > 1e-9) {
+                    cand.tipPos = { x: p.x, y: p.y, z: p.z };
+                    cand.zHeight = p.z;
+                    cvtMovedCandidates.add(cand);
+                }
             }
         }
 
@@ -1680,6 +1688,7 @@ export function optimizeContactsByTraction(
                     pruned: prunedSet.size + globalPruned,
                 },
                 profile,
+                ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
             };
         }
     }
@@ -1694,6 +1703,7 @@ export function optimizeContactsByTraction(
                 pruned: 0,
             },
             profile,
+            ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
         };
     }
 
@@ -1706,5 +1716,6 @@ export function optimizeContactsByTraction(
             pruned: prunedSet.size,
         },
         profile,
+        ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
     };
 }

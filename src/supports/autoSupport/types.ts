@@ -66,6 +66,8 @@ export interface CandidatePoint {
     unmergedSpanMm?: number;
     /** True when the enclosing solid component is mid-air detached. */
     isDetached?: boolean;
+    /** True when tipPos/tipNormal were resolved directly against model triangles. */
+    preResolved?: boolean;
 }
 
 /** Why a candidate was rejected. */

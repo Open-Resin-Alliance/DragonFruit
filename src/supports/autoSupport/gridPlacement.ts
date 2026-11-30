@@ -1060,6 +1060,7 @@ export function generateGridCandidates(
                 tipNormal,
                 surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
                 ...(synthesisRegime ? { synthesisRegime } : {}),
+                ...(mesh && faceIndex != null ? { preResolved: true } : {}),
                 modelId: '',
                 source: 'overhang',
                 islandAreaMm2: settings.areaPerSupportMm2,

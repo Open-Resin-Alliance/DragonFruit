@@ -16,7 +16,7 @@ import {
     REGION_COVERAGE_TARGET,
 } from '../autoSupport/coverage';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
-import { HIGH_LEVERAGE_SPAN_MM } from '../autoSupport/supportSpan';
+import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell, MAX_FREE_SPAN_MM } from '../autoSupport/supportSpan';
 import { DEFAULT_TIP_PROFILE } from '../SupportPrimitives/ContactCone/types';
 import type { ContactCone, ContactDiskProfile } from '../SupportPrimitives/ContactCone/types';
 import type { ContactDisk, SupportState, Vec3 } from '../types';
@@ -624,5 +624,103 @@ test('4I2-2: hasSolidSurfaceBridge & computeRegionCoverage pass on 0.10 mm thin 
         ),
         false,
         'opposing faces across 0.10 mm fin fail surface bridge',
+    );
+});
+
+test('4I3-1(a): sloped perimeter loop sampleLoopByArc interpolates Z linearly', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const slopedPts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 6.0; x += 0.25) {
+        for (let y = 0; y <= 1.0; y += 0.25) {
+            slopedPts.push({ x, y, z: 10 + x });
+        }
+    }
+    const slopedRegion: DetectedIsland = {
+        id: 'sloped-loop',
+        source: 'overhang',
+        contact: new THREE.Vector3(3, 0.5, 13),
+        baseZ: 10,
+        maxZ: 16,
+        areaMm2: 6.0,
+        overhangAngleDeg: 45,
+        surfaceNormal: { x: Math.SQRT1_2, y: 0, z: -Math.SQRT1_2 },
+        contactVoxels: footprintFromPoints(slopedPts),
+        perimeterLoops: [
+            [[0, 0, 10], [6, 0, 16], [6, 1, 16], [0, 1, 10]],
+        ],
+    };
+    const perimCands = buildGapFillCandidates(
+        [slopedRegion],
+        settings,
+        [{ x: 100, y: 100, z: 10 }],
+        0.05,
+        undefined,
+        { coverageTarget: 0 },
+    ).filter((c) => c.id.startsWith('perim-'));
+    assert.ok(perimCands.length >= 2, 'sloped loop emits perimeter candidates');
+    const midEdgeCand = perimCands.find((c) => Math.abs(c.tipPos.y) < 1e-6 && c.tipPos.x > 0.5 && c.tipPos.x < 5.5);
+    assert.ok(midEdgeCand, 'expected perimeter sample along sloped y=0 edge');
+    assert.ok(
+        Math.abs(midEdgeCand.tipPos.z - (10 + midEdgeCand.tipPos.x)) < 1e-4,
+        `expected sloped perimeter Z=${(10 + midEdgeCand.tipPos.x).toFixed(3)}, got ${midEdgeCand.tipPos.z.toFixed(3)}`,
+    );
+});
+
+test('4I3-1(b): findUncoveredClusters falls back to region.baseZ (never 0) when voxels lack Z', () => {
+    const flatNoZPts: Array<{ x: number; y: number }> = [];
+    for (let x = -2; x <= 2; x += 0.25) {
+        for (let y = -2; y <= 2; y += 0.25) {
+            flatNoZPts.push({ x, y });
+        }
+    }
+    const noZVoxelRegion: DetectedIsland = {
+        id: 'no-voxel-z',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 14.5),
+        baseZ: 14.5,
+        areaMm2: 16,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(flatNoZPts),
+    };
+    const clusters = findUncoveredClusters(noZVoxelRegion, [{ x: 40, y: 40, z: 14.5 }], TIP_COVERAGE_RADIUS_MM, 0.25);
+    assert.equal(clusters.length, 1);
+    assert.equal(clusters[0].z, 14.5, `cluster fallback Z must equal region.baseZ (14.5), got ${clusters[0].z}`);
+});
+
+test('4I3-1(c): isPlanPointCovered and longestFreeSpanCell reject same-height tips separated across an air gap via hasSolidSurfaceBridge', () => {
+    initializeBVH();
+    const settings = createDefaultAutoSupportSettings();
+    const sheathL = new THREE.BoxGeometry(2.0, 2.0, 1.0).translate(-1.225, 0, 10.5);
+    const sheathR = new THREE.BoxGeometry(2.0, 2.0, 1.0).translate(1.225, 0, 10.5);
+    const sheathMesh = new THREE.Mesh(mergeGeometries([sheathL, sheathR])!);
+    sheathMesh.updateMatrixWorld(true);
+
+    const sheathRRegion: DetectedIsland = {
+        ...rectRegion('sheath-r-gap', 0.25, 2.0, -0.75, 0.75, 10.0),
+        areaMm2: 4.0,
+        perimeterLoops: [
+            [[0.35, -0.6, 10.0], [1.9, -0.6, 10.0], [1.9, 0.6, 10.0], [0.35, 0.6, 10.0]],
+        ],
+    };
+    const leftTip = { x: -0.5, y: 0, z: 10.0 };
+    const spanIndex = new HoldingTipIndex([leftTip]);
+    const bridgedDist = spanIndex.nearestBelow(0.5, 0, 10.0, sheathMesh);
+    assert.equal(
+        bridgedDist,
+        MAX_FREE_SPAN_MM,
+        `HoldingTipIndex.nearestBelow must reject tip across 0.45 mm air gap, got ${bridgedDist}`,
+    );
+    const freeSpan = longestFreeSpanCell(
+        sheathRRegion,
+        spanIndex,
+        10.0,
+        sheathMesh,
+    );
+    assert.ok(freeSpan && freeSpan.spanMm >= HIGH_LEVERAGE_SPAN_MM, `longestFreeSpanCell must exceed threshold across air gap, got ${freeSpan?.spanMm}`);
+
+    const gapCands = buildGapFillCandidates([sheathRRegion], settings, [leftTip], 0.05, sheathMesh, { coverageTarget: 0 });
+    assert.ok(
+        gapCands.some((c) => c.id.startsWith('perim-')),
+        'isPlanPointCovered must reject leftTip across 0.45 mm air gap so sheathR perimeter receives candidates',
     );
 });

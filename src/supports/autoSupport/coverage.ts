@@ -670,7 +670,7 @@ export function findUncoveredClusters(
         clusters.push({
             x: useVoxel ? best!.x : cx,
             y: useVoxel ? best!.y : cy,
-            z: best?.z ?? 0,
+            z: best?.z ?? region.baseZ,
         });
     }
 
@@ -730,7 +730,7 @@ function sampleLoopByArc(
         if (len < 1e-6) continue;
         for (let d = carry; d < len; d += spacingMm) {
             const t = d / len;
-            points.push({ x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, z: a[2] });
+            points.push({ x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, z: a[2] + (b[2] - a[2]) * t });
         }
         carry = (carry - len) % spacingMm;
         if (carry < 0) carry += spacingMm;
@@ -745,6 +745,7 @@ function isPlanPointCovered(
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number,
     shallowRegion: boolean,
+    mesh?: THREE.Mesh,
 ): boolean {
     for (const tip of tips) {
         if (tip.z - point.z > 1.0) continue;
@@ -754,7 +755,12 @@ function isPlanPointCovered(
         const reach = radiusMm + growth;
         const dx = point.x - tip.x;
         const dy = point.y - tip.y;
-        if (dx * dx + dy * dy <= reach * reach) return true;
+        const xySq = dx * dx + dy * dy;
+        if (xySq > reach * reach) continue;
+        if (mesh && (xySq > 0.35 * 0.35 || Math.abs(point.z - tip.z) > 0.25)) {
+            if (!hasSolidSurfaceBridge(mesh, point, tip)) continue;
+        }
+        return true;
     }
     return false;
 }
@@ -836,7 +842,7 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanCell = longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ);
+        const spanCell = longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh);
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
             const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);
@@ -891,7 +897,7 @@ export function buildGapFillCandidates(
                 for (const point of sampleLoopByArc(loop, spacingMm)) {
                     if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
                     const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
-                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow)) continue;
+                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow, mesh)) continue;
                     if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;
                     addPoint(point, 'perim');
                     added++;
