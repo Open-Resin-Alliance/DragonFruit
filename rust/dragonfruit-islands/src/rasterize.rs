@@ -246,6 +246,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
         };
         let batch_scan = run_island_scan(&job, &batch_masks, None);
         let stream_scan =
@@ -378,6 +379,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
         };
         let stream_scan =
             run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
@@ -532,6 +534,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
         };
         let stream_scan =
             run_island_scan_streaming(&job, &triangles, 0.0, 10.0, false, None);
@@ -593,6 +596,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
         };
         let scan = run_island_scan(&job, &masks, None);
         let elevated_idx = scan

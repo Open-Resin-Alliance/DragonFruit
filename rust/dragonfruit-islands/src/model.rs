@@ -422,6 +422,8 @@ pub struct IslandScanJob {
     pub overlap_neighborhood_px: i32,
     #[serde(default)]
     pub candidate_only: bool,
+    #[serde(default)]
+    pub bbox_min_z: f64,
 }
 
 impl IslandScanJob {
@@ -454,6 +456,55 @@ pub struct ScanLayerResult {
 }
 
 // ---------------------------------------------------------------------------
+// Sub-Volume Branch & Slice Envelope (Value Objects, Reeb solid tracker)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubVolumeSliceEnvelope {
+    pub z_mm: f64,
+    pub c_xy: [f64; 2],
+    pub radius_mm: f64,
+    pub half_major_mm: f64,
+    pub half_minor_mm: f64,
+    pub area_mm2: f64,
+    pub i_min_mm4: f64,
+    pub i_max_mm4: f64,
+    pub has_hole: bool,
+    pub weak_axis_xy: [f64; 2],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contour_xy: Option<Vec<f64>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubVolumeBranch {
+    pub id: String,
+    pub z_birth_mm: f64,
+    pub z_merge_mm: f64,
+    pub h_span_mm: f64,
+    pub vol_mm3: f64,
+    pub birth_area_mm2: f64,
+    pub min_area_mm2: f64,
+    pub area_p50_mm2: f64,
+    pub i_min_p10_mm4: f64,
+    pub i_max_p50_mm4: f64,
+    pub width_major_mm: f64,
+    pub thickness_minor_mm: f64,
+    pub radius_p50_mm: f64,
+    pub grounded: bool,
+    pub bottom_anchored: bool,
+    pub split_from_parent: bool,
+    pub merged_into_root: bool,
+    pub has_interior_hole: bool,
+    pub c_birth_xy: [f64; 2],
+    pub c_merge_xy: [f64; 2],
+    pub axis_unit: [f64; 3],
+    pub weak_axis_xy: [f64; 2],
+    pub slices: Vec<SubVolumeSliceEnvelope>,
+}
+
+// ---------------------------------------------------------------------------
 // Island Scan Result (Value Object)
 // ---------------------------------------------------------------------------
 
@@ -462,6 +513,8 @@ pub struct IslandScanResult {
     pub grid: GridRef,
     pub islands: Vec<Island>,
     pub island_labels_per_layer: Vec<RleLabels>,
+    #[serde(default)]
+    pub sub_volume_branches: Vec<SubVolumeBranch>,
 }
 
 impl IslandScanResult {
@@ -629,6 +682,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
         };
 
         assert_eq!(base_job.support_buffer_px(), 5);
@@ -672,5 +726,63 @@ mod tests {
         c_lower.is_detached = false;
         island.update(2, 0.02, Some(&c_lower));
         assert!(!island.is_detached);
+    }
+
+    #[test]
+    fn sub_volume_wire_serde_camel_case_and_omits_none_contour() {
+        let env_no_contour = SubVolumeSliceEnvelope {
+            z_mm: 1.25,
+            c_xy: [2.0, -3.0],
+            radius_mm: 0.5,
+            half_major_mm: 0.8,
+            half_minor_mm: 0.3,
+            area_mm2: 0.78,
+            i_min_mm4: 0.01,
+            i_max_mm4: 0.08,
+            has_hole: true,
+            weak_axis_xy: [-0.5, 0.866],
+            contour_xy: None,
+        };
+        let json_none = serde_json::to_string(&env_no_contour).unwrap();
+        assert!(!json_none.contains("contourXy"), "None contourXy must be omitted: {json_none}");
+        assert!(json_none.contains("\"zMm\""));
+        assert!(json_none.contains("\"cXy\""));
+        assert!(json_none.contains("\"iMinMm4\""));
+        assert!(json_none.contains("\"weakAxisXy\""));
+
+        let branch = SubVolumeBranch {
+            id: "svb_1".to_string(),
+            z_birth_mm: 1.25,
+            z_merge_mm: 5.5,
+            h_span_mm: 4.25,
+            vol_mm3: 3.1,
+            birth_area_mm2: 0.78,
+            min_area_mm2: 0.60,
+            area_p50_mm2: 0.75,
+            i_min_p10_mm4: 0.01,
+            i_max_p50_mm4: 0.08,
+            width_major_mm: 1.6,
+            thickness_minor_mm: 0.6,
+            radius_p50_mm: 0.5,
+            grounded: false,
+            bottom_anchored: true,
+            split_from_parent: true,
+            merged_into_root: true,
+            has_interior_hole: true,
+            c_birth_xy: [2.0, -3.0],
+            c_merge_xy: [2.5, -3.0],
+            axis_unit: [0.1, 0.0, 0.995],
+            weak_axis_xy: [-0.5, 0.866],
+            slices: vec![env_no_contour],
+        };
+        let branch_json = serde_json::to_string(&branch).unwrap();
+        assert!(branch_json.contains("\"zBirthMm\""));
+        assert!(branch_json.contains("\"areaP50Mm2\""));
+        assert!(branch_json.contains("\"iMinP10Mm4\""));
+        assert!(branch_json.contains("\"iMaxP50Mm4\""));
+        assert!(branch_json.contains("\"radiusP50Mm\""));
+        assert!(branch_json.contains("\"mergedIntoRoot\""));
+        let roundtrip: SubVolumeBranch = serde_json::from_str(&branch_json).unwrap();
+        assert_eq!(roundtrip, branch);
     }
 }

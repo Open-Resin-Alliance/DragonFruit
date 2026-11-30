@@ -9,7 +9,7 @@
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
-    model::{Connectivity, GridRef, IslandScanJob},
+    model::{Connectivity, GridRef, IslandScanJob, SubVolumeBranch},
     pipeline::run_island_scan,
     rasterize::rasterize_for_island_scan,
     stream::run_island_scan_streaming,
@@ -749,6 +749,7 @@ pub async fn scan_voxel_islands_from_path(
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: bbox.min.z as f64,
         };
 
         let scan_result =
@@ -945,6 +946,8 @@ pub struct CombinedIslandScanResult {
     /// need a second overhang pass just for stability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stability: Option<overhang::StabilityReport>,
+    #[serde(default)]
+    pub sub_volume_branches: Vec<SubVolumeBranch>,
 }
 
 /// Single Tauri command that loads the mesh once and runs both the voxel island
@@ -1002,6 +1005,7 @@ fn scan_islands_from_mesh(
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
         candidate_only: true,
+        bbox_min_z: bbox.min.z as f64,
     };
 
     // ── 2. Run voxel rasterization + scan, minima scan, AND overhang
@@ -1014,7 +1018,7 @@ fn scan_islands_from_mesh(
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
-    let (voxel_islands, minima_islands, overhang_islands, stability) = std::thread::scope(|s| {
+    let ((voxel_islands, sub_volume_branches), minima_islands, overhang_islands, stability) = std::thread::scope(|s| {
         // Thread A: voxel rasterization + scan, then the surface snap. The snap
         // only needs the voxel result, so it runs here and overlaps the minima
         // and overhang threads instead of starting after they join.
@@ -1116,7 +1120,7 @@ fn scan_islands_from_mesh(
                 snap_start.elapsed().as_secs_f64(),
                 voxel_islands.len(),
             );
-            voxel_islands
+            (voxel_islands, scan_result.sub_volume_branches)
         });
 
         // Thread B: mesh minima scan (uses rayon internally)
@@ -1171,6 +1175,7 @@ fn scan_islands_from_mesh(
         minima_islands,
         overhang_islands,
         stability,
+        sub_volume_branches,
     })
 }
 
@@ -2314,6 +2319,7 @@ mod scan_profile {
                 min_overlap_px: 1,
                 overlap_neighborhood_px: 1,
                 candidate_only: true,
+                bbox_min_z: bbox.min.z as f64,
             };
             let result = run_island_scan(&job, &masks, None);
             let scan = scan_start.elapsed().as_secs_f64();

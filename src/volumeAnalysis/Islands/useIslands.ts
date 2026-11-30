@@ -16,7 +16,7 @@ import { buildIslandPucks, markerIdFor } from './islandPuckMarkers';
 import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR, type IslandVisual } from './islandInstances';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import { scanMeshMinima } from './meshMinima';
-import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type Vec3Loop, SUPPORTED_RADIUS_MM } from './types';
+import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM } from './types';
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
 import { getSnapshot } from '@/supports/state';
 import { getSettings } from '@/supports/Settings/state';
@@ -471,6 +471,7 @@ type CachedScan = {
   overhang: DetectedIsland[];
   toppleCoverage: boolean;
   dragTotalMm3: number;
+  subVolumeBranches: SubVolumeBranch[] | undefined;
 };
 
 type CombinedNativeScanResult = {
@@ -494,6 +495,7 @@ type CombinedNativeScanResult = {
   }>;
   overhangIslands: OverhangRegion[];
   stability?: PoseStabilityWire | null;
+  subVolumeBranches?: SubVolumeBranch[];
 };
 
 function hasTauriRuntime(): boolean {
@@ -552,6 +554,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   /** The pose's total drag moment, so the overlay can weigh a patch's share of
    *  it exactly as the placement does. */
   const [dragTotalMm3, setDragTotalMm3] = useState(0);
+  const [subVolumeBranches, setSubVolumeBranches] = useState<SubVolumeBranch[] | undefined>(undefined);
   
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -770,12 +773,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       ).map(overhangRegionToIsland);
       const topple = scanNeedsCoverage(combined.stability);
       const drag = combined.stability?.dragMomentMm3 ?? 0;
+      const branches = combined.subVolumeBranches ?? [];
 
       setVoxelIslands(voxelMapped);
       setMinimaIslands(minimaMapped);
       setToppleCoverage(topple);
       setDragTotalMm3(drag);
       setOverhangIslands(overhangMapped);
+      setSubVolumeBranches(branches);
       setHasScanned(true);
 
       if (cacheKey) {
@@ -785,6 +790,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           overhang: overhangMapped,
           toppleCoverage: topple,
           dragTotalMm3: drag,
+          subVolumeBranches: branches,
         });
       }
       mark('commit', commitStart);
@@ -1023,6 +1029,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
         if (scanEpochRef.current !== epoch) return;
         setMinimaIslands(minima);
+        setSubVolumeBranches(undefined);
         setHasScanned(true);
         if (cacheKey) {
           scanCacheRef.current.set(cacheKey, {
@@ -1031,6 +1038,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             overhang: mappedOverhangs,
             toppleCoverage: topple,
             dragTotalMm3: drag,
+            subVolumeBranches: undefined,
           });
         }
         mark('scan', clientStart);
@@ -1442,6 +1450,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setVoxelIslands([]);
     setMinimaIslands([]);
     setOverhangIslands([]);
+    setSubVolumeBranches(undefined);
     setHasScanned(false);
     setToppleCoverage(true);
     setDragTotalMm3(0);
@@ -1465,6 +1474,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         setVoxelIslands(cached.voxel);
         setMinimaIslands(cached.minima);
         setOverhangIslands(cached.overhang);
+        setSubVolumeBranches(cached.subVolumeBranches);
         setHasScanned(true);
         setToppleCoverage(cached.toppleCoverage);
         setDragTotalMm3(cached.dragTotalMm3);
@@ -1484,6 +1494,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         setVoxelIslands(cached.voxel);
         setMinimaIslands(cached.minima);
         setOverhangIslands(cached.overhang);
+        setSubVolumeBranches(cached.subVolumeBranches);
         setHasScanned(true);
         setToppleCoverage(cached.toppleCoverage);
         setDragTotalMm3(cached.dragTotalMm3);
@@ -1607,6 +1618,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     voxelIslands,
     minimaIslands,
     overhangIslands,
+    subVolumeBranches,
     toppleCoverage,
     dragTotalMm3,
     filteredIslands,

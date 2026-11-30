@@ -657,6 +657,453 @@ pub fn mark_detached_and_rescue_candidates(
 }
 
 // ---------------------------------------------------------------------------
+// Component Moments & Topology (O(1)-per-run shifted i128 + complement UF)
+// ---------------------------------------------------------------------------
+
+/// Geometric moments, principal second moments, OBB half-extents, boundary
+/// contour, and interior-hole flag for a single connected component.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ComponentMoments {
+    pub component_id: i32,
+    pub area_px: i32,
+    pub area_mm2: f64,
+    pub centroid_px: (f64, f64),
+    pub c_xy: [f64; 2],
+    pub radius_mm: f64,
+    pub half_major_mm: f64,
+    pub half_minor_mm: f64,
+    pub i_min_mm4: f64,
+    pub i_max_mm4: f64,
+    pub i_xx_mm4: f64,
+    pub i_yy_mm4: f64,
+    pub mu_xy_world_mm4: f64,
+    pub weak_axis_xy: [f64; 2],
+    pub major_axis_xy: [f64; 2],
+    pub has_hole: bool,
+    pub contour_xy: Option<Vec<f64>>,
+    pub bbox_px: (i32, i32, i32, i32),
+}
+
+/// Run `rle_label_components` on `mask` and compute exact O(1)-per-run shifted
+/// `i128` moments, world-frame second moments / eigen-axes, rotated OBB
+/// half-extents, `<= 32`-point boundary contour, and tight-bbox complement-run
+/// Union-Find interior hole flag.
+pub fn compute_mask_component_moments(
+    mask: &RleMask,
+    grid: &GridRef,
+    connectivity: Connectivity,
+) -> (RleLabels, Vec<ComponentInfo>, Vec<ComponentMoments>) {
+    let (labels, comps) = rle_label_components(mask, connectivity);
+    let moments = compute_labels_component_moments(&labels, &comps, grid, connectivity);
+    (labels, comps, moments)
+}
+
+/// Compute per-component moments and interior-hole topology over pre-labeled RLE.
+pub fn compute_labels_component_moments(
+    labels: &RleLabels,
+    components: &[ComponentInfo],
+    grid: &GridRef,
+    connectivity: Connectivity,
+) -> Vec<ComponentMoments> {
+    if components.is_empty() {
+        return Vec::new();
+    }
+
+    #[derive(Clone)]
+    struct CompAcc {
+        anchor: Option<(i32, i32)>,
+        n: i128,
+        m10: i128,
+        m01: i128,
+        m20: i128,
+        m02: i128,
+        m11: i128,
+        min_x: i32,
+        max_x: i32,
+        min_y: i32,
+        max_y: i32,
+        last_row: i32,
+        cur_row_runs: usize,
+        max_runs_per_row: usize,
+        runs: Vec<(i32, i32, i32)>, // (y, start, end_exclusive)
+    }
+
+    impl CompAcc {
+        fn new() -> Self {
+            Self {
+                anchor: None,
+                n: 0,
+                m10: 0,
+                m01: 0,
+                m20: 0,
+                m02: 0,
+                m11: 0,
+                min_x: i32::MAX,
+                max_x: i32::MIN,
+                min_y: i32::MAX,
+                max_y: i32::MIN,
+                last_row: i32::MIN,
+                cur_row_runs: 0,
+                max_runs_per_row: 0,
+                runs: Vec::new(),
+            }
+        }
+    }
+
+    let sequential_ids = components
+        .iter()
+        .enumerate()
+        .all(|(idx, c)| c.id == idx as i32 + 1);
+    let id_lookup: std::collections::HashMap<i32, usize> = if sequential_ids {
+        std::collections::HashMap::new()
+    } else {
+        components
+            .iter()
+            .enumerate()
+            .map(|(idx, c)| (c.id, idx))
+            .collect()
+    };
+
+    let mut accs = vec![CompAcc::new(); components.len()];
+    let height = labels.height.max(0).min(labels.rows.len() as i32) as usize;
+
+    for y in 0..height {
+        let y_i = y as i32;
+        for run in &labels.rows[y] {
+            if run.id <= 0 || run.length <= 0 {
+                continue;
+            }
+            let idx = if sequential_ids {
+                (run.id - 1) as usize
+            } else {
+                match id_lookup.get(&run.id) {
+                    Some(&i) => i,
+                    None => continue,
+                }
+            };
+            let acc = &mut accs[idx];
+            let (x0, y0) = *acc.anchor.get_or_insert((run.start, y_i));
+            let a = (run.start - x0) as i128;
+            let v = (y_i - y0) as i128;
+            let l = run.length as i128;
+            let s1 = l * (l - 1) / 2;
+            let s2 = (l - 1) * l * (2 * l - 1) / 6;
+            let sum_u = l * a + s1;
+            let sum_u2 = l * a * a + 2 * a * s1 + s2;
+
+            acc.n += l;
+            acc.m10 += sum_u;
+            acc.m01 += l * v;
+            acc.m20 += sum_u2;
+            acc.m02 += l * v * v;
+            acc.m11 += sum_u * v;
+
+            let end = run.start + run.length;
+            acc.min_x = acc.min_x.min(run.start);
+            acc.max_x = acc.max_x.max(end - 1);
+            acc.min_y = acc.min_y.min(y_i);
+            acc.max_y = acc.max_y.max(y_i);
+
+            if acc.last_row == y_i {
+                acc.cur_row_runs += 1;
+            } else {
+                acc.last_row = y_i;
+                acc.cur_row_runs = 1;
+            }
+            acc.max_runs_per_row = acc.max_runs_per_row.max(acc.cur_row_runs);
+            acc.runs.push((y_i, run.start, end));
+        }
+    }
+
+    let px = grid.px_mm;
+    let px2 = px * px;
+    let px4 = px2 * px2;
+
+    components
+        .iter()
+        .zip(accs.iter())
+        .map(|(comp, acc)| {
+            if acc.n <= 0 {
+                return ComponentMoments {
+                    component_id: comp.id,
+                    area_px: 0,
+                    area_mm2: 0.0,
+                    centroid_px: (0.0, 0.0),
+                    c_xy: [0.0, 0.0],
+                    radius_mm: 0.0,
+                    half_major_mm: 0.0,
+                    half_minor_mm: 0.0,
+                    i_min_mm4: 0.0,
+                    i_max_mm4: 0.0,
+                    i_xx_mm4: 0.0,
+                    i_yy_mm4: 0.0,
+                    mu_xy_world_mm4: 0.0,
+                    weak_axis_xy: [0.0, 1.0],
+                    major_axis_xy: [1.0, 0.0],
+                    has_hole: false,
+                    contour_xy: None,
+                    bbox_px: (0, 0, 0, 0),
+                };
+            }
+
+            let (x0, y0) = acc.anchor.unwrap();
+            let n_f = acc.n as f64;
+            let cx_px = x0 as f64 + (acc.m10 as f64) / n_f;
+            let cy_px = y0 as f64 + (acc.m01 as f64) / n_f;
+            let (cx_w, cy_w) = grid.pixel_center_to_world_xy(cx_px, cy_px);
+            let area_mm2 = n_f * px2;
+            let radius_mm = (area_mm2 / std::f64::consts::PI).sqrt();
+
+            let mu_20_px = ((acc.n * acc.m20 - acc.m10 * acc.m10) as f64 / n_f).max(0.0);
+            let mu_02_px = ((acc.n * acc.m02 - acc.m01 * acc.m01) as f64 / n_f).max(0.0);
+            let mu_11_px = (acc.n * acc.m11 - acc.m10 * acc.m01) as f64 / n_f;
+
+            let self_inertia = area_mm2 * px2 / 12.0;
+            // Engineering moments: I_xx = integral (y - cy)^2 dA, I_yy = integral (x - cx)^2 dA
+            let i_xx_mm4 = mu_02_px * px4 + self_inertia;
+            let i_yy_mm4 = mu_20_px * px4 + self_inertia;
+            // World Y = -mask Y => negate cross moment sign
+            let raw_mu_xy = -mu_11_px * px4;
+            let mu_xy_world_mm4 = if raw_mu_xy == 0.0 { 0.0 } else { raw_mu_xy };
+
+            // Eigendecomposition of 2x2 covariance tensor [[i_yy, mu_xy], [mu_xy, i_xx]]
+            let trace_half = 0.5 * (i_yy_mm4 + i_xx_mm4);
+            let diff_half = 0.5 * (i_yy_mm4 - i_xx_mm4);
+            let disc = (diff_half * diff_half + mu_xy_world_mm4 * mu_xy_world_mm4).sqrt();
+            let i_max_mm4 = (trace_half + disc).max(0.0);
+            let i_min_mm4 = (trace_half - disc).max(0.0);
+
+            let (major_axis_xy, weak_axis_xy) = if disc <= 1e-18 * trace_half.max(1e-18) {
+                ([1.0, 0.0], [0.0, 1.0])
+            } else {
+                let theta = 0.5 * (2.0 * mu_xy_world_mm4).atan2(i_yy_mm4 - i_xx_mm4);
+                ([theta.cos(), theta.sin()], [-theta.sin(), theta.cos()])
+            };
+
+            // OBB half-extents along rotated principal axes (only run endpoints needed)
+            let mut min_maj = f64::INFINITY;
+            let mut max_maj = f64::NEG_INFINITY;
+            let mut min_min = f64::INFINITY;
+            let mut max_min = f64::NEG_INFINITY;
+            for &(y, start, end) in &acc.runs {
+                let (_, wy) = grid.pixel_center_to_world_xy(0.0, y as f64);
+                let dy = wy - cy_w;
+                for col in [start, end - 1] {
+                    let (wx, _) = grid.pixel_center_to_world_xy(col as f64, 0.0);
+                    let dx = wx - cx_w;
+                    let pmaj = dx * major_axis_xy[0] + dy * major_axis_xy[1];
+                    let pmin = dx * weak_axis_xy[0] + dy * weak_axis_xy[1];
+                    min_maj = min_maj.min(pmaj);
+                    max_maj = max_maj.max(pmaj);
+                    min_min = min_min.min(pmin);
+                    max_min = max_min.max(pmin);
+                }
+            }
+            let pad_maj = px * (major_axis_xy[0].abs() + major_axis_xy[1].abs());
+            let pad_min = px * (weak_axis_xy[0].abs() + weak_axis_xy[1].abs());
+            let half_major_mm = 0.5 * ((max_maj - min_maj) + pad_maj);
+            let half_minor_mm = 0.5 * ((max_min - min_min) + pad_min);
+
+            let has_hole = if acc.max_runs_per_row <= 1 {
+                false
+            } else {
+                detect_component_interior_hole(
+                    &acc.runs,
+                    acc.min_x,
+                    acc.max_x,
+                    acc.min_y,
+                    acc.max_y,
+                    px2,
+                    connectivity,
+                )
+            };
+
+            let contour_xy = extract_component_contour_xy(&acc.runs, grid);
+
+            ComponentMoments {
+                component_id: comp.id,
+                area_px: acc.n as i32,
+                area_mm2,
+                centroid_px: (cx_px, cy_px),
+                c_xy: [cx_w, cy_w],
+                radius_mm,
+                half_major_mm,
+                half_minor_mm,
+                i_min_mm4,
+                i_max_mm4,
+                i_xx_mm4,
+                i_yy_mm4,
+                mu_xy_world_mm4,
+                weak_axis_xy,
+                major_axis_xy,
+                has_hole,
+                contour_xy,
+                bbox_px: (acc.min_x, acc.max_x, acc.min_y, acc.max_y),
+            }
+        })
+        .collect()
+}
+
+/// Tight-bbox `[min_x - 1 ..= max_x + 1, min_y - 1 ..= max_y + 1]` complement-run
+/// Union-Find from exterior border. Dual connectivity (`Four` complement for
+/// `Eight` foreground and vice versa) preserves diagonal thin-wall holes.
+fn detect_component_interior_hole(
+    runs: &[(i32, i32, i32)],
+    min_x: i32,
+    max_x: i32,
+    min_y: i32,
+    max_y: i32,
+    px2: f64,
+    connectivity: Connectivity,
+) -> bool {
+    const MIN_HOLE_AREA_MM2: f64 = 0.04;
+    let bx0 = min_x - 1;
+    let bx1 = max_x + 1;
+    let by0 = min_y - 1;
+    let by1 = max_y + 1;
+    let comp_expand = if connectivity == Connectivity::Eight {
+        0
+    } else {
+        1
+    };
+
+    fn find(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+
+    let mut parent: Vec<usize> = Vec::new();
+    let mut area: Vec<i64> = Vec::new();
+    let mut exterior: Vec<bool> = Vec::new();
+    let mut prev_comp_runs: Vec<(i32, i32, usize)> = Vec::new();
+    let mut cur_comp_runs: Vec<(i32, i32, usize)> = Vec::new();
+    let mut ri = 0usize;
+
+    for y in by0..=by1 {
+        cur_comp_runs.clear();
+        let mut cur_x = bx0;
+        while ri < runs.len() && runs[ri].0 == y {
+            let (_, rs, re) = runs[ri];
+            if rs > cur_x {
+                let id = parent.len();
+                parent.push(id);
+                area.push((rs - cur_x) as i64);
+                exterior.push(y == by0 || y == by1 || cur_x == bx0 || rs == bx1 + 1);
+                cur_comp_runs.push((cur_x, rs, id));
+            }
+            cur_x = cur_x.max(re);
+            ri += 1;
+        }
+        if cur_x <= bx1 {
+            let end_x = bx1 + 1;
+            let id = parent.len();
+            parent.push(id);
+            area.push((end_x - cur_x) as i64);
+            exterior.push(y == by0 || y == by1 || cur_x == bx0 || end_x == bx1 + 1);
+            cur_comp_runs.push((cur_x, end_x, id));
+        }
+
+        let mut pi = 0usize;
+        for &(cs, ce, cid) in &cur_comp_runs {
+            let search_s = cs - comp_expand;
+            let search_e = ce + comp_expand;
+            while pi < prev_comp_runs.len() && prev_comp_runs[pi].1 <= search_s {
+                pi += 1;
+            }
+            let mut tpi = pi;
+            while tpi < prev_comp_runs.len() && prev_comp_runs[tpi].0 < search_e {
+                let pid = prev_comp_runs[tpi].2;
+                let ra = find(&mut parent, cid);
+                let rb = find(&mut parent, pid);
+                if ra != rb {
+                    parent[rb] = ra;
+                    area[ra] += area[rb];
+                    exterior[ra] |= exterior[rb];
+                }
+                tpi += 1;
+            }
+        }
+
+        std::mem::swap(&mut prev_comp_runs, &mut cur_comp_runs);
+    }
+
+    for i in 0..parent.len() {
+        if parent[i] == i && !exterior[i] && (area[i] as f64) * px2 >= MIN_HOLE_AREA_MM2 - 1e-12 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Extract closed boundary polygon in world XY (<= 32 points flattened `[x0, y0, ...]`).
+fn extract_component_contour_xy(runs: &[(i32, i32, i32)], grid: &GridRef) -> Option<Vec<f64>> {
+    if runs.is_empty() {
+        return None;
+    }
+    let mut row_bounds: Vec<(i32, i32, i32)> = Vec::new(); // (y, min_start, max_end_inclusive)
+    for &(y, s, e) in runs {
+        if let Some(last) = row_bounds.last_mut() {
+            if last.0 == y {
+                last.1 = last.1.min(s);
+                last.2 = last.2.max(e - 1);
+                continue;
+            }
+        }
+        row_bounds.push((y, s, e - 1));
+    }
+
+    let mut ring: Vec<[f64; 2]> = Vec::with_capacity(row_bounds.len() * 2);
+    let push_unique = |ring: &mut Vec<[f64; 2]>, pt: [f64; 2]| {
+        if let Some(prev) = ring.last() {
+            if (prev[0] - pt[0]).abs() < 1e-12 && (prev[1] - pt[1]).abs() < 1e-12 {
+                return;
+            }
+        }
+        ring.push(pt);
+    };
+
+    for &(y, _, right_x) in &row_bounds {
+        let (wx, wy) = grid.pixel_center_to_world_xy(right_x as f64, y as f64);
+        push_unique(&mut ring, [wx, wy]);
+    }
+    for &(y, left_x, _) in row_bounds.iter().rev() {
+        let (wx, wy) = grid.pixel_center_to_world_xy(left_x as f64, y as f64);
+        push_unique(&mut ring, [wx, wy]);
+    }
+    if ring.len() >= 2 {
+        let first = ring[0];
+        let last = *ring.last().unwrap();
+        if (first[0] - last[0]).abs() < 1e-12 && (first[1] - last[1]).abs() < 1e-12 {
+            ring.pop();
+        }
+    }
+
+    if ring.len() < 3 {
+        return None;
+    }
+
+    const MAX_PTS: usize = 32;
+    let mut flat = Vec::with_capacity(ring.len().min(MAX_PTS) * 2);
+    if ring.len() <= MAX_PTS {
+        for p in ring {
+            flat.push(p[0]);
+            flat.push(p[1]);
+        }
+    } else {
+        for k in 0..MAX_PTS {
+            let idx = (k * ring.len()) / MAX_PTS;
+            let p = ring[idx];
+            flat.push(p[0]);
+            flat.push(p[1]);
+        }
+    }
+    Some(flat)
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -1032,5 +1479,200 @@ mod tests {
         assert_eq!(comps[0].area_px, 4);
         assert!(comps[0].is_detached);
         assert_eq!(cand_mask.pixel_count(), 4);
+    }
+
+    #[test]
+    fn opt_a_world_frame_y_inversion_and_30deg_bar_analytic_moments() {
+        let px_mm = 0.02;
+        let w = 200;
+        let h = 200;
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -4.0, // world Y in [0, 4], mask Y = -world Y
+            width: w,
+            height: h,
+            px_mm,
+        };
+        let theta = 30.0_f64.to_radians();
+        let (cos_t, sin_t) = (theta.cos(), theta.sin());
+        let mut data = vec![0u8; (w * h) as usize];
+        for row in 0..h {
+            for col in 0..w {
+                let (wx, wy) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                let dx = wx - 2.0;
+                let dy = wy - 2.0;
+                let u = dx * cos_t + dy * sin_t;
+                let v = -dx * sin_t + dy * cos_t;
+                if u.abs() <= 1.0 && v.abs() <= 0.3 {
+                    data[(row * w + col) as usize] = 1;
+                }
+            }
+        }
+        let mask = rle_encode(&data, w, h);
+        let (_, _, moments) = compute_mask_component_moments(&mask, &grid, Connectivity::Eight);
+        assert_eq!(moments.len(), 1, "expected 1 bar component");
+        let m = &moments[0];
+        assert!((m.c_xy[0] - 2.0).abs() < 1e-2, "cx={}", m.c_xy[0]);
+        assert!((m.c_xy[1] - 2.0).abs() < 1e-2, "cy={}", m.c_xy[1]);
+        assert!(
+            m.mu_xy_world_mm4 > 0.0,
+            "world +30deg bar must have positive mu_xy_world (-mu_11*px^4): {}",
+            m.mu_xy_world_mm4
+        );
+        // Analytic rectangle moments: I_max = t * L^3 / 12 = 0.6 * 8 / 12 = 0.40,
+        // I_min = L * t^3 / 12 = 2.0 * 0.216 / 12 = 0.036
+        assert!(
+            (m.i_max_mm4 - 0.40).abs() < 0.03,
+            "i_max_mm4={} expected ~0.40",
+            m.i_max_mm4
+        );
+        assert!(
+            (m.i_min_mm4 - 0.036).abs() < 0.005,
+            "i_min_mm4={} expected ~0.036",
+            m.i_min_mm4
+        );
+        let dot_major = (m.weak_axis_xy[0] * cos_t + m.weak_axis_xy[1] * sin_t).abs();
+        assert!(
+            dot_major < 0.03,
+            "weak_axis_xy {:?} must be perpendicular to +30deg major axis",
+            m.weak_axis_xy
+        );
+        let dot_self =
+            (m.weak_axis_xy[0] * m.major_axis_xy[0] + m.weak_axis_xy[1] * m.major_axis_xy[1]).abs();
+        assert!(dot_self < 1e-12);
+        assert!(
+            (2.0 * m.half_major_mm - 2.0).abs() < 0.08,
+            "widthMajorMm={} expected ~2.0",
+            2.0 * m.half_major_mm
+        );
+        assert!(
+            (2.0 * m.half_minor_mm - 0.6).abs() < 0.08,
+            "thicknessMinorMm={} expected ~0.6",
+            2.0 * m.half_minor_mm
+        );
+        let contour = m.contour_xy.as_ref().expect("contour_xy present");
+        assert!(contour.len() >= 6 && contour.len() <= 64 && contour.len() % 2 == 0);
+    }
+
+    #[test]
+    fn opt_a_thin_blade_pixel_self_inertia_nonzero() {
+        let px_mm = 0.05;
+        let w = 40;
+        let h = 4;
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -0.2,
+            width: w,
+            height: h,
+            px_mm,
+        };
+        // 1-px thick horizontal blade (40x1 px = 2.0 x 0.05 mm)
+        let mut d1 = vec![0u8; (w * h) as usize];
+        for x in 0..w {
+            d1[(w + x) as usize] = 1;
+        }
+        let m1 = rle_encode(&d1, w, h);
+        let (_, _, mom1) = compute_mask_component_moments(&m1, &grid, Connectivity::Eight);
+        assert_eq!(mom1.len(), 1);
+        let area1 = 40.0 * px_mm * px_mm;
+        let expected_self_inertia = area1 * px_mm * px_mm / 12.0;
+        assert!(mom1[0].i_min_mm4 > 0.0, "1-px blade must have i_min_mm4 > 0");
+        assert!(
+            (mom1[0].i_min_mm4 - expected_self_inertia).abs() < 1e-12,
+            "i_min={} expected {}",
+            mom1[0].i_min_mm4,
+            expected_self_inertia
+        );
+        assert!((mom1[0].i_xx_mm4 - expected_self_inertia).abs() < 1e-12);
+        assert!(mom1[0].i_yy_mm4 > mom1[0].i_xx_mm4);
+
+        // 2-px thick horizontal blade (40x2 px = 2.0 x 0.10 mm)
+        let mut d2 = d1;
+        for x in 0..w {
+            d2[(2 * w + x) as usize] = 1;
+        }
+        let m2 = rle_encode(&d2, w, h);
+        let (_, _, mom2) = compute_mask_component_moments(&m2, &grid, Connectivity::Eight);
+        assert_eq!(mom2.len(), 1);
+        let expected_i_min_2 = 2.0 * (0.10_f64).powi(3) / 12.0;
+        assert!((mom2[0].i_min_mm4 - expected_i_min_2).abs() < 1e-12);
+    }
+
+    #[test]
+    fn opt_a_closed_annulus_vs_open_c_crescent_and_pinhole_noise() {
+        let px_mm = 0.05; // 1 px = 0.0025 mm^2 -> 0.04 mm^2 = 16 px
+        let w = 24;
+        let h = 24;
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -(h as f64) * px_mm,
+            width: w,
+            height: h,
+            px_mm,
+        };
+
+        // 1. Closed annulus: solid [2..20, 2..20] with 6x6 hole [8..14, 8..14] (36 px = 0.09 mm^2 >= 0.04)
+        let mut annulus = vec![0u8; (w * h) as usize];
+        for y in 2..20 {
+            for x in 2..20 {
+                if !(8..14).contains(&x) || !(8..14).contains(&y) {
+                    annulus[(y * w + x) as usize] = 1;
+                }
+            }
+        }
+        let mask_annulus = rle_encode(&annulus, w, h);
+        for conn in [Connectivity::Eight, Connectivity::Four] {
+            let (_, _, mom) = compute_mask_component_moments(&mask_annulus, &grid, conn);
+            assert_eq!(mom.len(), 1);
+            assert!(mom[0].has_hole, "closed annulus must have has_hole == true ({conn:?})");
+        }
+
+        // 2. Open C-crescent: cut a 2-px channel on right wall [14..20, 10..12]
+        let mut crescent = annulus;
+        for y in 10..12 {
+            for x in 14..20 {
+                crescent[(y * w + x) as usize] = 0;
+            }
+        }
+        let mask_crescent = rle_encode(&crescent, w, h);
+        for conn in [Connectivity::Eight, Connectivity::Four] {
+            let (_, _, mom) = compute_mask_component_moments(&mask_crescent, &grid, conn);
+            assert_eq!(mom.len(), 1);
+            assert!(!mom[0].has_hole, "open C-crescent must have has_hole == false ({conn:?})");
+        }
+
+        // 3. 1-px pinhole noise (0.0025 mm^2 < 0.04) inside solid block -> has_hole == false
+        let mut pinhole = vec![0u8; (w * h) as usize];
+        for y in 2..20 {
+            for x in 2..20 {
+                if !(x == 10 && y == 10) {
+                    pinhole[(y * w + x) as usize] = 1;
+                }
+            }
+        }
+        let mask_pinhole = rle_encode(&pinhole, w, h);
+        let (_, _, mom_pin) =
+            compute_mask_component_moments(&mask_pinhole, &grid, Connectivity::Eight);
+        assert_eq!(mom_pin.len(), 1);
+        assert!(!mom_pin[0].has_hole, "1-px pinhole < 0.04 mm^2 must be ignored");
+
+        // 4. Diagonal 8-connected diamond ring enclosing >= 16 interior pixels
+        let mut diamond = vec![0u8; (w * h) as usize];
+        for r in 0..=4i32 {
+            let cx = 12;
+            let cy = 12;
+            diamond[((cy - 4 + r) * w + (cx + r)) as usize] = 1;
+            diamond[((cy - 4 + r) * w + (cx - r)) as usize] = 1;
+            diamond[((cy + 4 - r) * w + (cx + r)) as usize] = 1;
+            diamond[((cy + 4 - r) * w + (cx - r)) as usize] = 1;
+        }
+        let mask_diamond = rle_encode(&diamond, w, h);
+        let (_, _, mom_dia) =
+            compute_mask_component_moments(&mask_diamond, &grid, Connectivity::Eight);
+        assert_eq!(mom_dia.len(), 1);
+        assert!(
+            mom_dia[0].has_hole,
+            "8-connected diagonal diamond encloses 25 interior pixels (0.0625 mm^2 >= 0.04)"
+        );
     }
 }

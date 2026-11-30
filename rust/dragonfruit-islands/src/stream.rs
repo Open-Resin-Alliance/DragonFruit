@@ -2,7 +2,7 @@ use crate::model::*;
 use crate::pipeline::postprocess_with_mode;
 use crate::rasterize::rasterize_triangles_for_island_scan;
 use crate::scan::scan_layer;
-use crate::tracker::IslandTracker;
+use crate::tracker::{IslandTracker, SolidBranchTracker};
 use dragonfruit_slicing_engine::geometry::Triangle;
 use rayon::prelude::*;
 
@@ -49,6 +49,13 @@ pub fn run_island_scan_streaming(
         job.overlap_neighborhood_px,
         job.cantilever_overlap_neighborhood_px(),
         job.connectivity,
+    );
+    let mut branch_tracker = SolidBranchTracker::new(
+        job.grid.clone(),
+        job.layer_height_mm,
+        bbox_min_z,
+        job.connectivity,
+        num_layers as u32,
     );
 
     // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
@@ -144,6 +151,7 @@ pub fn run_island_scan_streaming(
                 &lr.solid_mask,
                 job.candidate_only,
             );
+            branch_tracker.process_layer(l as u32, &lr.solid_mask);
 
             // Update window (older layers are dropped from memory here)
             prev_mask = Some(current_mask);
@@ -165,14 +173,16 @@ pub fn run_island_scan_streaming(
 
     // Phase 3: Volume calculation, max-area, placeholder resolution, and
     // min-area filtering — shared with the batch pipeline.
-    postprocess_with_mode(
+    let mut result = postprocess_with_mode(
         job.grid.clone(),
         tracker.get_islands(),
         island_labels_per_layer,
         job.layer_height_mm,
         job.min_island_area_mm2,
         job.candidate_only,
-    )
+    );
+    result.sub_volume_branches = branch_tracker.finalize();
+    result
 }
 
 #[cfg(test)]
@@ -201,6 +211,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
         };
 
         // No triangles means empty scan result
@@ -272,6 +283,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
         };
 
         // Streaming (Z-bucketed) pipeline
@@ -398,6 +410,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
         };
         assert_eq!(job.connectivity, Connectivity::Eight);
         assert_eq!(job.cantilever_overlap_neighborhood_px(), 6);
@@ -450,6 +463,7 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
         };
         let res = run_island_scan_streaming(&job, &tris, 0.0, 0.30, false, None);
         assert_eq!(
@@ -459,5 +473,66 @@ mod tests {
         );
         let rescued = res.islands.iter().find(|i| i.first_layer > 0).unwrap();
         assert!(rescued.is_detached);
+    }
+
+    #[test]
+    fn opt_a_nonzero_bbox_min_z_accuracy_in_streaming_scan() {
+        let mut flat: Vec<f32> = Vec::new();
+        let (x0, x1, y0, y1, z0, z1) = (0.0_f32, 2.0_f32, 0.0_f32, 2.0_f32, 12.5_f32, 17.5_f32);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+        flat.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+        flat.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+        flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+        flat.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+
+        let tris = parse_triangles(&flat);
+        let px_mm = 0.1;
+        let layer_height_mm = 0.05;
+        let bbox_min_z = 12.5;
+        let bbox_max_z = 17.5;
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -2.0,
+                width: 20,
+                height: 20,
+                px_mm,
+            },
+            num_layers: 100,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z,
+        };
+        let res = run_island_scan_streaming(&job, &tris, bbox_min_z, bbox_max_z, false, None);
+        assert_eq!(res.sub_volume_branches.len(), 1);
+        let b = &res.sub_volume_branches[0];
+        assert!(b.grounded);
+        assert!(
+            (b.z_birth_mm - (bbox_min_z + layer_height_mm + 1e-6)).abs() < 1e-4,
+            "z_birth_mm={} expected ~{}",
+            b.z_birth_mm,
+            bbox_min_z + layer_height_mm
+        );
+        assert!(
+            (b.z_merge_mm - bbox_max_z).abs() < 0.30,
+            "z_merge_mm={} expected ~{}",
+            b.z_merge_mm,
+            bbox_max_z
+        );
+        assert!(b.h_span_mm >= 4.5, "h_span={}", b.h_span_mm);
+        assert!((b.slices[0].z_mm - b.z_birth_mm).abs() < 1e-9);
     }
 }

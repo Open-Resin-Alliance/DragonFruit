@@ -143,6 +143,7 @@ fn main() {
         num_layers: num_layers as u32,
         min_overlap_px, overlap_neighborhood_px,
         candidate_only: false,
+        bbox_min_z: min_z as f64,
     };
 
     let t1 = Instant::now();

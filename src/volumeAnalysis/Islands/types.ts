@@ -188,6 +188,48 @@ export interface TipInfo {
   diameterMm: number;
 }
 
+/** Wire shape of a 2D slice envelope inside `SubVolumeBranch` (camelCase). */
+export interface SubVolumeSliceEnvelope {
+  zMm: number;
+  cXy: [number, number];
+  radiusMm: number;
+  halfMajorMm: number;
+  halfMinorMm: number;
+  areaMm2: number;
+  iMinMm4: number;
+  iMaxMm4: number;
+  hasHole: boolean;
+  weakAxisXy: [number, number];
+  contourXy?: number[];
+}
+
+/** Wire shape of a Reeb solid sub-volume branch emitted by Rust native scan (camelCase). */
+export interface SubVolumeBranch {
+  id: string;
+  zBirthMm: number;
+  zMergeMm: number;
+  hSpanMm: number;
+  volMm3: number;
+  birthAreaMm2: number;
+  minAreaMm2: number;
+  areaP50Mm2: number;
+  iMinP10Mm4: number;
+  iMaxP50Mm4: number;
+  widthMajorMm: number;
+  thicknessMinorMm: number;
+  radiusP50Mm: number;
+  grounded: boolean;
+  bottomAnchored: boolean;
+  splitFromParent: boolean;
+  mergedIntoRoot: boolean;
+  hasInteriorHole: boolean;
+  cBirthXy: [number, number];
+  cMergeXy: [number, number];
+  axisUnit: [number, number, number];
+  weakAxisXy: [number, number];
+  slices: SubVolumeSliceEnvelope[];
+}
+
 /**
  * Default proximity (mm) for the "already supported" dedupe. Applies to both
  * detectors; mirrors the alt-branch Support Painter minima filter. Tunable in
