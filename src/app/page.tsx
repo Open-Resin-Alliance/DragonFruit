@@ -11039,20 +11039,22 @@ export default function Home() {
                   />
                 )}
               />
-              {/* Printability is its own panel, not a section of the studio card:
-                  it reports on whatever supports exist, whether a run placed them
-                  or the user placed them by hand, so it sits under both halves of
-                  Support Studio. */}
-              <div key="support-stress">
-                <SupportStressPanel
-                  activeModelId={scene.activeModelId ?? undefined}
-                  hasScanned={islandsPoc.hasScanned}
-                  poseKey={islandsPoc.poseKey}
-                  islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
-                  poseDragMomentMm3={islandsPoc.dragTotalMm3}
-                  toppleCoverageNeeded={islandsPoc.toppleCoverage}
-                />
-              </div>
+            </div>
+            {/* Printability is its own panel — its own dock entry, dragged and
+                placed on its own — because it reports on whatever supports exist,
+                whether a run placed them or the user did. */}
+            <div
+              key="support-stress"
+              style={{ display: transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
+            >
+              <SupportStressPanel
+                activeModelId={scene.activeModelId ?? undefined}
+                hasScanned={islandsPoc.hasScanned}
+                poseKey={islandsPoc.poseKey}
+                islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
+                poseDragMomentMm3={islandsPoc.dragTotalMm3}
+                toppleCoverageNeeded={islandsPoc.toppleCoverage}
+              />
             </div>
             <div
               key="support-islands"
