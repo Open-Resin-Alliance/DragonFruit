@@ -14,7 +14,7 @@ import {
   subscribeDisplayGeometry,
   wasEditedInPlace,
 } from './displayMesh';
-import { solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
+import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
 import type { MeshHealthReport, MeshAnalysisJson, MeshRepairProgressSink } from '@/utils/meshRepair';
@@ -8483,7 +8483,7 @@ export function useSceneCollectionManager(options?: {
    */
   const tetSurfaceModelInPlace = useCallback(async (
     modelId: string,
-    options: TetWrapOptions,
+    options: TetWrapOptions = TET_SURFACE_DEFAULT_OPTIONS,
     progressSink?: TetSurfaceProgressSink,
   ): Promise<boolean> => {
     const model = modelsRef.current.find((entry) => entry.id === modelId);
@@ -8538,7 +8538,7 @@ export function useSceneCollectionManager(options?: {
    */
   const solidRemeshModelInPlace = useCallback(async (
     modelId: string,
-    options: SolidRemeshOptions,
+    options: SolidRemeshOptions = SOLID_REMESH_DEFAULT_OPTIONS,
     progressSink?: SolidRemeshProgressSink,
   ): Promise<boolean> => {
     const model = modelsRef.current.find((entry) => entry.id === modelId);
