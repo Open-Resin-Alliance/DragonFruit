@@ -468,14 +468,6 @@ export type UseIslandsReturn = ReturnType<typeof useIslands>;
  */
 const AUTO_SCAN_SETTLE_MS = 320;
 
-/**
- * Above this the automatic pass waits for the user. The Rust scan is cheap; the
- * browser-side soup copy that feeds it is not, and a scene-sized VOXL mesh (or a
- * multi-million-triangle import) turned the "invisible" pass into a freeze. The
- * Islands panel's Scan button still runs it, off the load path.
- */
-const AUTO_SCAN_MAX_TRIANGLES = 1_500_000;
-
 /** A background pass that outlives this is not coming back; abandon it. */
 const AUTO_SCAN_WATCHDOG_MS = 25_000;
 
@@ -1558,23 +1550,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     if (scanning) return undefined;
     if (readCachedIslandScan(cacheKey) || isIslandScanPending(cacheKey)) return undefined;
     if (lastAutoScanKeyRef.current === cacheKey) return undefined;
-    const triangleCount = geom?.geometry.getAttribute('position')?.count ?? 0;
-    if (triangleCount > AUTO_SCAN_MAX_TRIANGLES) {
-      // Marked as attempted so the guard does not run on every render, but the
-      // pass is left to the user's Scan button.
-      lastAutoScanKeyRef.current = cacheKey;
-      console.warn(
-        `[Islands] auto scan skipped: ${triangleCount.toLocaleString()} vertices `
-        + `> ${AUTO_SCAN_MAX_TRIANGLES.toLocaleString()}; use Scan in the Islands panel`,
-      );
-      return undefined;
-    }
     const start = () => {
       // Marked when the attempt starts, not when it is scheduled: React calls an
       // effect twice under StrictMode in development, and a mark set on the
       // first schedule would make the second — the one that survives — a no-op.
       lastAutoScanKeyRef.current = cacheKey;
-      console.log(`[Islands] auto scan (${triangleCount.toLocaleString()} vertices, ${sourcePath ? 'file' : 'staged'})`);
+      const vertices = geom?.geometry.getAttribute('position')?.count ?? 0;
+      console.log(`[Islands] auto scan (${vertices.toLocaleString()} vertices, ${sourcePath ? 'file' : 'staged'})`);
       void onRunScan({ background: true });
     };
     // The settle timer decides *which* pose; the idle callback decides *when* —
