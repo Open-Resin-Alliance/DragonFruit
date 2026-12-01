@@ -1,4 +1,3 @@
-import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { formatPhaseStep, translateScanPhase } from '@/components/scene/scanProgressMessages';
@@ -14,12 +13,18 @@ export type ScanProgress = {
 };
 
 /**
- * Determinate progress for the island scan, phase by phase.
+ * Determinate progress for one run made of ordered passes — the island scan,
+ * and the auto-support run (scan passes then placement passes).
  *
- * The scan is a sequence of passes and each one restarts at zero, so a single
- * bar would appear to go backwards. It shows which pass is running out of how
- * many — a count that travels with the report, because the two scan paths have
- * a different number of phases — and fills for the current one.
+ * Both pass pipelines report a fraction *within* the current pass, so a bar
+ * rebuilt from that fraction restarts at every pass and reads as a sequence of
+ * separate bars. When the report carries its position in the run the fill spans
+ * the whole run instead: every pass owns one share of the track and the bar only
+ * moves forward. The line under the bar then counts passes, not units — "Step 4
+ * of 13" is the progress a user watching a multi-minute run is asking for.
+ *
+ * Without a position (a pass the step list does not know) it falls back to that
+ * pass's own fraction and its done/total count.
  *
  * Before the first report it simply sits at zero. An indeterminate animation
  * here was worse than nothing: it reads as the value moving on its own.
@@ -28,19 +33,19 @@ export function ScanProgressBar({ progress }: { progress: ScanProgress | null })
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const total = progress?.total ?? 0;
-  const percent = total > 0
-    ? Math.min(100, Math.max(0, (progress!.done / total) * 100))
+  const fraction = total > 0
+    ? Math.min(1, Math.max(0, progress!.done / total))
     : 0;
+  const stepNumber = progress?.phaseNumber ?? 0;
+  const stepCount = progress?.phaseCount ?? 0;
+  const percent = stepCount > 0
+    ? ((Math.max(1, stepNumber) - 1 + fraction) / stepCount) * 100
+    : fraction * 100;
 
   return (
     <div className="mt-3 space-y-1">
       <div className="flex items-baseline justify-between text-[11px]" style={{ color: 'var(--text-muted)' }}>
-        <span>
-          {translateScanPhase(progress?.phase, _)}
-          {progress?.phaseNumber && progress?.phaseCount
-            ? ` · ${formatPhaseStep(progress.phaseNumber, progress.phaseCount, _)}`
-            : ''}
-        </span>
+        <span>{translateScanPhase(progress?.phase, _)}</span>
         <span style={{ fontVariantNumeric: 'tabular-nums' }}>
           {total > 0 ? fmt.quantity(percent, 0, 'percent') : ''}
         </span>
@@ -51,7 +56,11 @@ export function ScanProgressBar({ progress }: { progress: ScanProgress | null })
         ariaLabel={progress?.phase ? translateScanPhase(progress.phase, _) : _(msg`Scan progress`)}
       />
 
-      {total > 0 && (
+      {stepCount > 0 ? (
+        <div className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+          {formatPhaseStep(stepNumber, stepCount, _)}
+        </div>
+      ) : total > 0 && (
         <div className="text-[11px]" style={{ color: 'var(--text-muted)', fontVariantNumeric: 'tabular-nums' }}>
           {progress!.done.toLocaleString()} / {total.toLocaleString()}
         </div>

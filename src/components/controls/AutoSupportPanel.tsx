@@ -3,7 +3,7 @@
 import React from 'react';
 import type * as THREE from 'three';
 import { createPortal } from 'react-dom';
-import { Settings, Settings2, X } from 'lucide-react';
+import { Pencil, Settings2, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Button, Card, CardHeader, IconButton } from '@/components/atoms';
@@ -12,7 +12,9 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import type { UseIslandsReturn } from '@/volumeAnalysis/Islands/useIslands';
-import { forestReportToText, runAutoPlaceInWorker } from '@/supports/autoSupport';
+import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import { clearModelFrameStress, clearModelToppleRisk, forestReportToText, runAutoPlaceInWorker, setModelFrameStress, setModelToppleRisk } from '@/supports/autoSupport';
+import type { AutoPlaceProgress } from '@/supports/autoSupport/autoPlaceProgress';
 import type { SizingDebugInfo, ForestReport } from '@/supports/autoSupport';
 import { getSettings, subscribeToSettings, updateAutoSupportDiagnostic, updateDebugSimpleSupportRender } from '@/supports/Settings/state';
 import {
@@ -21,12 +23,15 @@ import {
   getAutoSupportPresetsSnapshot,
   subscribeToAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
-import { getSnapshot, removeSupportEntitiesForModel } from '@/supports/state';
-import { captureSupportEditSnapshot, pushSupportEditHistory } from '@/supports/history/supportEditHistory';
+import { cloneSupportState, getSnapshot, removeSupportEntitiesForModel, setSnapshot } from '@/supports/state';
+import { SUPPORT_STATE_TYPES, type SupportCollectionKey } from '@/supports/supportTypeRegistry';
+import type { SupportState } from '@/supports/types';
+import { captureSupportEditSnapshot, flushSupportEditHistory, pushSupportEditHistory } from '@/supports/history/supportEditHistory';
 import { REPLACE_SUPPORTS_LABEL } from '@/supports/history/supportHistoryLabels';
 import { AutoSupportSettingsBody } from './autoSupport/AutoSupportSettingsBody';
 import { AutoSupportRunDiagnostics } from './autoSupport/AutoSupportRunDiagnostics';
-import { AutoSupportPresetRow } from './autoSupport/AutoSupportPresetRow';
+import { AutoSupportPresetSelect } from './autoSupport/AutoSupportPresetSelect';
+import { AutoSupportActionsRow } from './autoSupport/AutoSupportActionsRow';
 import { selectAutoSupportPreset, useAutoSupportDialogChanges } from './autoSupport/AutoSupportPresets';
 import { AUTO_SUPPORT_SECTION_CARD, TIER_HINTS } from './autoSupport/autoSupportPanelTabs';
 /** Set to true while auto-support is busy (scanning or placing).
@@ -51,16 +56,15 @@ function setAutoSupportBusy(v: boolean) {
 
 /** What the worker last reported, for the modal's progress bar. `null` while
  *  nothing is known (before the run starts, or after it ends). */
-export type AutoSupportProgress = { phase: string; done: number; total: number };
-let _autoSupportProgress: AutoSupportProgress | null = null;
+let _autoSupportProgress: AutoPlaceProgress | null = null;
 const _progressListeners = new Set<() => void>();
 
-export function getAutoSupportProgress(): AutoSupportProgress | null { return _autoSupportProgress; }
+export function getAutoSupportProgress(): AutoPlaceProgress | null { return _autoSupportProgress; }
 export function subscribeAutoSupportProgress(fn: () => void): () => void {
   _progressListeners.add(fn);
   return () => _progressListeners.delete(fn);
 }
-export function setAutoSupportProgress(p: AutoSupportProgress | null) {
+export function setAutoSupportProgress(p: AutoPlaceProgress | null) {
   _autoSupportProgress = p;
   for (const fn of _progressListeners) fn();
 }
@@ -68,6 +72,67 @@ export function setAutoSupportProgress(p: AutoSupportProgress | null) {
 /** Set to true while auto-support is driving its own scan, so the
  *  native island-scan overlay can be suppressed. */
 export let autoSupportDrivingScan = false;
+
+/**
+ * Returns true if the model has any existing supports across all support types
+ * (trunks, branches, leaves, sticks, twigs, stumps, braces, kickstands),
+ * checking either the entity's modelId or its referenced root's modelId.
+ */
+export function modelHasExistingSupports(snap: SupportState, modelId: string): boolean {
+  for (const descriptor of SUPPORT_STATE_TYPES) {
+    const collection = snap[descriptor.location.key as SupportCollectionKey];
+    if (!collection) continue;
+    for (const entity of Object.values(collection)) {
+      const e = entity as unknown as { modelId?: string; rootId?: string };
+      if (e.modelId === modelId || (e.rootId && snap.roots?.[e.rootId]?.modelId === modelId)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+export function prepareReplaceSupports(modelId: string): { replaceBefore: SupportState; removedCount: number } {
+  const replaceBefore = cloneSupportState(getSnapshot());
+  const removedCount = removeSupportEntitiesForModel(modelId);
+  return { replaceBefore, removedCount };
+}
+
+export function handleReplaceSupportsOutcome(
+  replaceBefore: SupportState | null,
+  result?: { changed: boolean } | null,
+): void {
+  if (!replaceBefore) return;
+  if (!result?.changed) {
+    pushSupportEditHistory(REPLACE_SUPPORTS_LABEL, { support: replaceBefore }, captureSupportEditSnapshot());
+    flushSupportEditHistory();
+  }
+}
+
+export function handleReplaceSupportsError(
+  replaceBefore: SupportState | null,
+  _error: unknown,
+): void {
+  if (replaceBefore) {
+    setSnapshot(replaceBefore);
+  }
+}
+
+export function computeAutoSupportIslandSummary(
+  islands: readonly DetectedIsland[] | undefined,
+): { voxel: number; minima: number; total: number } {
+  if (!islands || islands.length === 0) return { voxel: 0, minima: 0, total: 0 };
+  let voxel = 0;
+  let minima = 0;
+  for (const i of islands) {
+    if (i.source === 'voxel') {
+      voxel++;
+    } else if (i.source === 'minima' && i.class !== 'intersection') {
+      minima++;
+    }
+  }
+  return { voxel, minima, total: voxel + minima };
+}
 
 interface AutoSupportPanelProps {
   islands: UseIslandsReturn;
@@ -85,9 +150,15 @@ interface AutoSupportPanelProps {
    *  `onBeforeRun` has applied any pending hollowing, so it must be a getter
    *  rather than a prop value captured when the panel rendered. */
   getCavityGeometry?: (modelId: string) => THREE.BufferGeometry | null;
+  /**
+   * Render as the body of another card: no header, no card chrome, always
+   * expanded. Support Studio hosts this inside its own card when Automatic is
+   * selected, and moves the settings button beside Generate.
+   */
+  bare?: boolean;
 }
 
-export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry }: AutoSupportPanelProps) {
+export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry, bare = false }: AutoSupportPanelProps) {
   const { _ } = useLingui();
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
@@ -152,13 +223,19 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
 
   const pendingRef = React.useRef(false);
+  const pendingReplaceBeforeRef = React.useRef<SupportState | null>(null);
+  React.useEffect(() => {
+    pendingReplaceBeforeRef.current = null;
+  }, [activeModelId]);
   const islandsRef = React.useRef(islands);
   islandsRef.current = islands;
 
   // Runs on a worker thread: the plan is seconds of work on a big model, and
   // the panel used to block the main thread (and the modal) for all of it.
-  const runAutoSupports = React.useCallback(async (list: UseIslandsReturn['filteredIslands']) => {
+  const runAutoSupports = React.useCallback(async (list: UseIslandsReturn['structuralIslands']) => {
     if (!activeModelId) return;
+    const replaceBefore = pendingReplaceBeforeRef.current;
+    pendingReplaceBeforeRef.current = null;
     try {
       const result = await runAutoPlaceInWorker(
         list,
@@ -166,10 +243,27 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         getSettings().autoSupport,
         setAutoSupportProgress,
         getCavityGeometry?.(activeModelId) ?? null,
+        replaceBefore ?? undefined,
       );
+      handleReplaceSupportsOutcome(replaceBefore, result);
       if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
-      if (result.analytics?.forestReport) setForestReportState(result.analytics.forestReport);
+      if (result.analytics?.forestReport) {
+        setForestReportState(result.analytics.forestReport);
+        if (result.analytics.forestReport.frameStress) {
+          setModelFrameStress(activeModelId, result.analytics.forestReport.frameStress);
+        } else {
+          clearModelFrameStress(activeModelId);
+        }
+        // Pose-dependent, so it belongs to the run: a later edit only refreshes
+        // the compliance term, which the panel takes from the live frame report.
+        if (result.analytics.forestReport.toppleRisk) {
+          setModelToppleRisk(activeModelId, result.analytics.forestReport.toppleRisk);
+        } else {
+          clearModelToppleRisk(activeModelId);
+        }
+      }
     } catch (e) {
+      handleReplaceSupportsError(replaceBefore, e);
       console.error('[AutoSupport] runAutoPlace failed:', e);
     }
   }, [activeModelId, getCavityGeometry]);
@@ -182,39 +276,52 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     if (islands.scanning) return;
     pendingRef.current = false;
     autoSupportDrivingScan = false;
-    const list = islands.filteredIslands;
+    const list = islands.structuralIslands ?? islands.filteredIslands;
     if (list.length > 0 && getSettings().autoSupport.enabled) {
       void runAutoSupports(list).finally(() => {
         setAutoSupportBusy(false);
         setBusy(false);
       });
     } else {
+      const replaceBefore = pendingReplaceBeforeRef.current;
+      pendingReplaceBeforeRef.current = null;
+      handleReplaceSupportsOutcome(replaceBefore, null);
       setAutoSupportBusy(false);
       setBusy(false);
     }
-  }, [islands.scanning, islands.filteredIslands, activeModelId, runAutoSupports]);
+  }, [islands.scanning, islands.structuralIslands, islands.filteredIslands, activeModelId, runAutoSupports]);
 
   const runIslandScan = islands.onRunScan;
   const doRun = React.useCallback((replace: boolean) => {
     if (!activeModelId) return;
     if (replace) {
-      // One cascade, so a dependent of another model goes too; the entry is a
-      // snapshot because the auto-place that follows pushes its own.
-      const before = captureSupportEditSnapshot();
-      if (removeSupportEntitiesForModel(activeModelId) > 0) {
-        pushSupportEditHistory(REPLACE_SUPPORTS_LABEL, before, captureSupportEditSnapshot());
+      let replaceBefore: SupportState | null = null;
+      try {
+        const prep = prepareReplaceSupports(activeModelId);
+        if (prep.removedCount > 0) {
+          replaceBefore = prep.replaceBefore;
+          pendingReplaceBeforeRef.current = replaceBefore;
+        } else {
+          pendingReplaceBeforeRef.current = null;
+        }
+      } catch (err) {
+        if (replaceBefore) {
+          setSnapshot(replaceBefore);
+        }
+        pendingReplaceBeforeRef.current = null;
+        throw err;
       }
       // rAF fires after React flushes the snapshot, giving us
-      // fresh islands.filteredIslands with updated supported flags.
+      // fresh structural islands with updated supported flags.
       requestAnimationFrame(() => {
         setBusy(true);
         setAutoSupportBusy(true);
         requestAnimationFrame(() => {
           setTimeout(() => {
             try {
-              const list = islandsRef.current.filteredIslands;
+              const list = islandsRef.current.structuralIslands ?? islandsRef.current.filteredIslands;
               const cur = islandsRef.current;
-              if (list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0) {
+              if (list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0 && (cur.overhangIslands?.length ?? 0) === 0) {
                 pendingRef.current = true;
                 autoSupportDrivingScan = true;
                 void cur.onRunScan();
@@ -228,11 +335,17 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
                   }
                 });
               } else {
+                const replaceBeforeCurrent = pendingReplaceBeforeRef.current;
+                pendingReplaceBeforeRef.current = null;
+                handleReplaceSupportsOutcome(replaceBeforeCurrent, null);
                 setAutoSupportBusy(false);
                 setBusy(false);
               }
             } catch (e) {
               console.error('[AutoSupport] run failed:', e);
+              const replaceBeforeCurrent = pendingReplaceBeforeRef.current;
+              pendingReplaceBeforeRef.current = null;
+              handleReplaceSupportsError(replaceBeforeCurrent, e);
               setAutoSupportBusy(false);
               setBusy(false);
             }
@@ -241,11 +354,12 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       });
       return;
     }
+    pendingReplaceBeforeRef.current = null;
     setBusy(true);
     setAutoSupportBusy(true);
-    const list = islands.filteredIslands;
+    const list = islands.structuralIslands ?? islands.filteredIslands;
     // Need to scan first?
-    if (list.length === 0 && islands.voxelIslands.length === 0 && islands.minimaIslands.length === 0) {
+    if (list.length === 0 && islands.voxelIslands.length === 0 && islands.minimaIslands.length === 0 && (islands.overhangIslands?.length ?? 0) === 0) {
       pendingRef.current = true;
       autoSupportDrivingScan = true;
       void runIslandScan();
@@ -266,7 +380,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         }
       }, 0);
     });
-  }, [activeModelId, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, runAutoSupports, runIslandScan]);
+  }, [activeModelId, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, runAutoSupports]);
 
   const handleRun = React.useCallback(() => {
     if (!activeModelId || busy) return;
@@ -275,17 +389,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       // be placed against — ask before generating, not after.
       if (onBeforeRun && !(await onBeforeRun())) return;
       // Check for existing supports.
-      const snap = getSnapshot();
-      let hasSupports = false;
-      for (const t of Object.values(snap.trunks)) {
-        if (t.modelId === activeModelId) { hasSupports = true; break; }
-      }
-      if (!hasSupports) {
-        for (const b of Object.values(snap.branches)) {
-          if (b.modelId === activeModelId) { hasSupports = true; break; }
-        }
-      }
-      if (hasSupports) {
+      if (modelHasExistingSupports(getSnapshot(), activeModelId)) {
         setShowReplaceDialog(true);
         return;
       }
@@ -297,72 +401,57 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
 
   return (
     <>
-      <Card>
-        <CardHeader
-          left={(
-            <>
-              <PanelCollapseToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
-              <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports (Beta)`)}</h3>
-            </>
-          )}
-          right={(
-            <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Auto-support settings`)}>
-              <Settings className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
-            </IconButton>
-          )}
-        />
+      <Card className={bare ? '!border-0 !bg-transparent !shadow-none !rounded-none' : undefined}>
+        {!bare && (
+          <CardHeader
+            left={(
+              <>
+                <PanelCollapseToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports (Beta)`)}</h3>
+              </>
+            )}
+            right={(
+              <IconButton onClick={openSettings} className="!p-1.5" title={_(msg`Edit auto-support settings`)}>
+                <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+              </IconButton>
+            )}
+          />
+        )}
 
 
-        {expanded && (
+        {(bare || expanded) && (
           <div className="px-2.5 pb-3 space-y-2.5">
-            {/* Run button — always at top */}
-            <Button
-              onClick={() => { void handleRun(); }}
-              disabled={!canRun}
-              title={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
-              variant="secondary"
-              size="auto"
-              className="w-full !h-8 text-[11px] disabled:opacity-50"
-              style={{
-                borderColor: 'var(--accent)',
-                background: 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)',
-                color: 'var(--accent)',
-              }}
-            >
-              {busy ? _(msg`Running…`) : _(msg`Generate Supports`)}
-            </Button>
-
-            {/* Island counts */}
-            <div className="rounded-md border p-2" style={AUTO_SUPPORT_SECTION_CARD}>
-              <div className="grid grid-cols-3 gap-2 text-center">
-                {([
-                  { id: 'voxel', label: _(msg`Voxel`), count: islands.voxelIslands.length },
-                  { id: 'minima', label: _(msg`Minima`), count: islands.minimaIslands.length },
-                  { id: 'total', label: _(msg`Total`), count: islands.filteredIslands.length },
-                ]).map((s) => (
-                  <div key={s.id}>
-                    <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>{s.label}</div>
-                    <div className="text-sm font-bold" style={{ color: s.id === 'total' ? 'var(--accent)' : 'var(--text-strong)' }}>
-                      {islands.scanning ? '…' : s.count}
-                    </div>
-                  </div>
-                ))}
+            {/* Run policy: every preset the store holds, built-in and custom
+                alike, so a profile a user saved is pickable from the panel rather
+                than only from the dialog. Selecting one applies the whole block
+                (the store's contract) and copies it into the dialog's draft; the
+                trunk preset (manual placement) is deliberately not touched. The
+                settings button opens the dialog that edits that policy. */}
+            <div className="flex items-center gap-1.5">
+              <div className="min-w-0 flex-1">
+                <AutoSupportPresetSelect
+                  presets={presets}
+                  activeId={activePresetId}
+                  onSelect={(id) => selectAutoSupportPreset(id, setDraft)}
+                  activeHint={activePresetId ? TIER_HINTS[activePresetId] : undefined}
+                />
               </div>
+              {bare && (
+                <IconButton onClick={openSettings} className="!p-1.5 shrink-0" title={_(msg`Edit auto-support settings`)}>
+                  <Pencil className="h-3.5 w-3.5" style={{ color: 'var(--text-muted)' }} />
+                </IconButton>
+              )}
             </div>
 
-            {/* Run-policy selector: every preset the store holds, built-in and
-                custom alike, so a profile a user saved is pickable from the panel
-                rather than only from the dialog. Selecting one applies the whole
-                block (the store's contract) and copies it into the dialog's draft;
-                the trunk preset (manual placement) is deliberately not touched.
-                Beside it, the Auto-Lift flag the run's clearance depends on. */}
-            <AutoSupportPresetRow
-              presets={presets}
-              activeId={activePresetId}
-              onSelect={(id) => selectAutoSupportPreset(id, setDraft)}
-              activeHint={activePresetId ? TIER_HINTS[activePresetId] : undefined}
+            {/* The two actions a run needs, in the order they are used: hold the
+                models clear of the plate, then generate into that gap. */}
+            <AutoSupportActionsRow
               autoLift={autoLift}
               onAutoLiftChange={onAutoLiftChange}
+              busy={busy}
+              canRun={canRun}
+              onRun={() => { void handleRun(); }}
+              runTitle={_(msg`Scan for islands if needed, then place automatic supports on this model`)}
             />
 
             {/* The last run's diagnostics, behind Debug mode in the settings

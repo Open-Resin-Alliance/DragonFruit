@@ -5,7 +5,11 @@
  * Uses a simple subscription pattern for React integration.
  */
 
-import { SupportSettings, createDefaultSettings } from './types';
+import {
+    SupportSettings,
+    createDefaultSettings,
+    normalizeDevToolsSettings,
+} from './types';
 import {
     DEFAULT_ROOTS_CONE_HEIGHT_MM,
     DEFAULT_ROOTS_DIAMETER_MM,
@@ -114,8 +118,8 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
             ...defaults.autoSupport,
             ...((settings as any).autoSupport ?? {}),
         }),
-        devToolsEnabled: settings.devToolsEnabled !== undefined ? settings.devToolsEnabled : defaults.devToolsEnabled,
-        devTools: settings.devTools ? { ...defaults.devTools, ...settings.devTools } : defaults.devTools,
+        devToolsEnabled: coerceBoolean(settings.devToolsEnabled, defaults.devToolsEnabled),
+        devTools: normalizeDevToolsSettings(settings.devTools, defaults.devTools),
         debugSimpleSupportRender: typeof settings.debugSimpleSupportRender === 'boolean' ? settings.debugSimpleSupportRender : defaults.debugSimpleSupportRender,
         navigationDiscsOnly: typeof settings.navigationDiscsOnly === 'boolean' ? settings.navigationDiscsOnly : defaults.navigationDiscsOnly,
     });
@@ -275,7 +279,7 @@ export function updateAutoSupportSettings(autoSupport: Partial<SupportSettings['
 export function updateDevToolsSettings(devTools: Partial<SupportSettings['devTools']>): void {
     currentSettings = {
         ...currentSettings,
-        devTools: { ...currentSettings.devTools, ...devTools },
+        devTools: normalizeDevToolsSettings({ ...currentSettings.devTools, ...devTools }, currentSettings.devTools),
     };
     notify();
 }

@@ -1,4 +1,6 @@
 import { MIN_LEAF_FAN_RADIUS_MM } from './constants';
+import type { PlacementNormalSynthesisMode } from './types';
+
 
 /**
  * The seven numbers a run sizes every shaft, tip and root from — a Support
@@ -159,6 +161,16 @@ export interface AutoSupportSettings {
      *  load falls with L², so the cap bounds how much a tall support thickens.
      *  **Calibration, not a preference.** Read by `sizeParameters`. */
     heightFactorCap: number;
+    /** Wave D knot-weighted leaf cap orbit. */
+    knotWeightedLeafNormals: boolean;
+    /** Optional A/B placement normal synthesis mode (never in defaults). */
+    normalSynthesisMode?: PlacementNormalSynthesisMode;
+    /** Optional A/B leaf cap orbit toggle (never in defaults). */
+    leafCapOrbit?: boolean;
+    /** Optional CLI/diagnostic leaf cap rim slack in degrees [0, 35] (never in defaults). */
+    leafRimSlackDeg?: number;
+    /** Optional CLI/A-B edge safeguards toggle (Pen-A1/A2, Safe-B1/B2; never in defaults). */
+    edgeSafeguards?: boolean;
 }
 
 /**
@@ -219,7 +231,7 @@ export const AUTO_SUPPORT_CONSTRAINTS = {
     tipInfluenceRadiusMm: { min: 0.1, max: 10, step: 0.1, defaultValue: 0.5 },
     maxAttachmentsPerTrunk: { min: 2, max: 50, step: 1, defaultValue: 12, integer: true },
     areaPerSupportMm2: { min: 1, max: 30, step: 0.5, defaultValue: 10 },
-    gridAreaThresholdMm2: { min: 5, max: 200, step: 5, defaultValue: 25 },
+    gridAreaThresholdMm2: { min: 2, max: 200, step: 1, defaultValue: 4 },
     overhangSelfSupportAngleDeg: { min: 20, max: 75, step: 5, defaultValue: 45 },
     sizeScale: { min: 0.5, max: 2, step: 0.05, defaultValue: 1 },
     flatDensityBoost: { min: 0.5, max: 1, step: 0.05, defaultValue: 0.7 },
@@ -264,6 +276,10 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
     return typeof value === 'boolean' ? value : fallback;
 }
 
+function isPlacementNormalSynthesisMode(value: unknown): value is PlacementNormalSynthesisMode {
+    return value === 'raw' || value === 'bisector' || value === 'crease-lock' || value === 'macro-smooth';
+}
+
 export function createDefaultAutoSupportSettings(): AutoSupportSettings {
     return {
         enabled: true,
@@ -292,6 +308,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         debugSkipAutoBracing: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
+        knotWeightedLeafNormals: true,
     };
 }
 
@@ -301,6 +318,18 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
     // the preset id: migrating here means every read path (the settings store's own
     // load, a preset payload applied through it, a direct patch) lands on the id.
     const source = migrateLegacySizingPreset(input ?? defaults);
+    const cliMode = input?.normalSynthesisMode !== undefined && isPlacementNormalSynthesisMode(source.normalSynthesisMode)
+        ? source.normalSynthesisMode
+        : undefined;
+    const cliLeafCapOrbit = input?.leafCapOrbit !== undefined && typeof source.leafCapOrbit === 'boolean'
+        ? source.leafCapOrbit
+        : undefined;
+    const cliRimSlack = typeof source.leafRimSlackDeg === 'number' && Number.isFinite(source.leafRimSlackDeg)
+        ? Math.min(35, Math.max(0, source.leafRimSlackDeg))
+        : undefined;
+    const cliEdgeSafeguards = input?.edgeSafeguards !== undefined && typeof source.edgeSafeguards === 'boolean'
+        ? source.edgeSafeguards
+        : undefined;
 
     return {
         enabled: normalizeBoolean(source.enabled, defaults.enabled),
@@ -332,7 +361,48 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
             source.minimaReinforcementEnabled,
             defaults.minimaReinforcementEnabled,
         ),
+        knotWeightedLeafNormals: normalizeBoolean(
+            source.knotWeightedLeafNormals,
+            defaults.knotWeightedLeafNormals,
+        ),
+        ...(cliMode !== undefined ? { normalSynthesisMode: cliMode } : {}),
+        ...(cliLeafCapOrbit !== undefined ? { leafCapOrbit: cliLeafCapOrbit } : {}),
+        ...(cliRimSlack !== undefined ? { leafRimSlackDeg: cliRimSlack } : {}),
+        ...(cliEdgeSafeguards !== undefined ? { edgeSafeguards: cliEdgeSafeguards } : {}),
     };
+}
+
+/**
+ * Resolve effective placement normal synthesis mode, leaf cap orbit, rim slack,
+ * and edge safeguards.
+ *
+ * Synthesis is not optional any more: contact normals are always synthesized,
+ * and bisector is the mode — it is the one that averages across a crease without
+ * smoothing it away. `normalSynthesisMode` survives only as the internal A/B
+ * override the bench and tests drive; no UI writes it.
+ */
+export function resolveEffectiveAutoNormalSynthesis(
+    settings?: Partial<AutoSupportSettings> | null,
+    devTools?: { enabled?: boolean; leafRimSlackDeg?: number } | null,
+): { mode: PlacementNormalSynthesisMode; leafCapOrbit: boolean; leafRimSlackDeg: number; edgeSafeguards: boolean } {
+    const mode: PlacementNormalSynthesisMode = isPlacementNormalSynthesisMode(settings?.normalSynthesisMode)
+        ? settings.normalSynthesisMode
+        : 'bisector';
+    const leafCapOrbit = typeof settings?.leafCapOrbit === 'boolean'
+        ? settings.leafCapOrbit
+        : Boolean(settings?.knotWeightedLeafNormals ?? true);
+    let leafRimSlackDeg = 0;
+    if (typeof settings?.leafRimSlackDeg === 'number' && Number.isFinite(settings.leafRimSlackDeg)) {
+        leafRimSlackDeg = Math.min(35, Math.max(0, settings.leafRimSlackDeg));
+    } else if (
+        devTools?.enabled === true
+        && typeof devTools.leafRimSlackDeg === 'number'
+        && Number.isFinite(devTools.leafRimSlackDeg)
+    ) {
+        leafRimSlackDeg = Math.min(35, Math.max(0, devTools.leafRimSlackDeg));
+    }
+    const edgeSafeguards = mode !== 'raw' && (typeof settings?.edgeSafeguards === 'boolean' ? settings.edgeSafeguards : true);
+    return { mode, leafCapOrbit, leafRimSlackDeg, edgeSafeguards };
 }
 
 export function applyAutoSupportSettingsPatch(

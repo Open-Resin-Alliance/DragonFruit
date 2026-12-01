@@ -18,6 +18,11 @@ import { migrateLegacySupportPayload } from './importMigrations';
 import type { SupportCollectionKey } from './supportTypeRegistry';
 import type { ContactCone, SupportTipProfile } from './SupportPrimitives/ContactCone/types';
 import { getFinalSocketPosition } from './SupportPrimitives/ContactCone/contactConeUtils';
+import { recomputeContactConeForMovedDisk } from './SupportPrimitives/ContactDisk/ContactDiskInteraction';
+import { getModelMesh } from './autoSupport/meshStore';
+import { hasWarmSDFCache } from './PlacementLogic/Pathfinding/SDFCachePool';
+import { orbitLeafCapAnchorTowardKnot } from './PlacementLogic/PlacementNormalSynthesis';
+import { getSettings } from './Settings/state';
 import { resolveSegmentEndpoints, type ShaftEntity } from './SupportPrimitives/Knot/segmentEndpoints';
 import { calculateDiskThickness } from './SupportPrimitives/ContactDisk/contactDiskUtils';
 import { emitSupportInteractionReset } from './interaction/supportInteractionReset';
@@ -417,23 +422,54 @@ export function recomputeKnotDependentGeometry(
     for (const leaf of Object.values(leaves)) {
         const knotPos = updatedKnotPosById[leaf.parentKnotId];
         if (!knotPos) continue;
-        if (!leaf.contactCone?.surfaceNormal) continue;
+        const cone = leaf.contactCone;
+        if (!cone?.surfaceNormal) continue;
 
-        const { axis, lengthMm } = recomputeLeafContactConeAxisAndLength(
-            leaf.contactCone.pos,
-            leaf.contactCone.surfaceNormal,
-            knotPos,
-            leaf.contactCone.profile
-        );
+        const nextSurfaceNormal = cone.capAnchor
+            ? orbitLeafCapAnchorTowardKnot(cone.pos, knotPos, cone.capAnchor)
+            : cone.surfaceNormal;
 
-        const oldNormal = leaf.contactCone.normal;
-        const oldLen = leaf.contactCone.profile.lengthMm;
+        const modelMesh = leaf.modelId ? getModelMesh(leaf.modelId) : null;
+        const warmMesh = modelMesh && hasWarmSDFCache(modelMesh) ? modelMesh : undefined;
+
+        let axis: Vec3;
+        let lengthMm: number;
+        let nextOverride: number | undefined;
+        if (warmMesh && nextSurfaceNormal) {
+            const recomputed = recomputeContactConeForMovedDisk(
+                cone,
+                cone.pos,
+                nextSurfaceNormal,
+                knotPos,
+                warmMesh,
+                { allowColdCollision: false },
+            );
+            lengthMm = Math.max(0.1, recomputed.profile.lengthMm);
+            axis = recomputed.normal;
+            nextOverride = recomputed.diskLengthOverride;
+        } else {
+            ({ axis, lengthMm } = recomputeLeafContactConeAxisAndLength(
+                cone.pos,
+                nextSurfaceNormal,
+                knotPos,
+                cone.profile,
+            ));
+            nextOverride = undefined;
+        }
+
+        const oldNormal = cone.normal;
+        const oldSurfaceNormal = cone.surfaceNormal;
+        const oldLen = cone.profile.lengthMm;
 
         if (
             oldLen === lengthMm &&
+            cone.diskLengthOverride === nextOverride &&
             oldNormal.x === axis.x &&
             oldNormal.y === axis.y &&
-            oldNormal.z === axis.z
+            oldNormal.z === axis.z &&
+            oldSurfaceNormal.x === nextSurfaceNormal.x &&
+            oldSurfaceNormal.y === nextSurfaceNormal.y &&
+            oldSurfaceNormal.z === nextSurfaceNormal.z
         ) {
             continue;
         }
@@ -446,10 +482,13 @@ export function recomputeKnotDependentGeometry(
         nextLeaves[leaf.id] = {
             ...leaf,
             contactCone: {
-                ...leaf.contactCone,
+                ...cone,
                 normal: axis,
+                surfaceNormal: nextSurfaceNormal,
+                ...(cone.capAnchor ? { capAnchor: cone.capAnchor } : {}),
+                diskLengthOverride: nextOverride,
                 profile: {
-                    ...leaf.contactCone.profile,
+                    ...cone.profile,
                     lengthMm,
                 },
             },
@@ -1623,11 +1662,31 @@ function transformContactCone(
     matrix: THREE.Matrix4,
     normalMatrix: THREE.Matrix3,
 ) {
+    let nextCapAnchor = cone.capAnchor;
+    if (cone.capAnchor) {
+        const nMeanNext = transformDirection(cone.capAnchor.nMean, normalMatrix);
+        const baseNormalNext = transformDirection(cone.capAnchor.baseNormal, normalMatrix);
+        if (
+            Math.abs(nMeanNext.z - cone.capAnchor.nMean.z) <= 1e-5
+            && Math.abs(baseNormalNext.z - cone.capAnchor.baseNormal.z) <= 1e-5
+        ) {
+            nextCapAnchor = {
+                ...cone.capAnchor,
+                tipPos: transformVec3(cone.capAnchor.tipPos, matrix),
+                nMean: nMeanNext,
+                baseNormal: baseNormalNext,
+            };
+        } else {
+            nextCapAnchor = undefined;
+        }
+    }
+
     return {
         ...cone,
         pos: transformVec3(cone.pos, matrix),
         normal: transformDirection(cone.normal, normalMatrix),
         surfaceNormal: cone.surfaceNormal ? transformDirection(cone.surfaceNormal, normalMatrix) : cone.surfaceNormal,
+        ...(cone.capAnchor ? { capAnchor: nextCapAnchor } : {}),
     };
 }
 

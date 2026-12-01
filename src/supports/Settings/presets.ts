@@ -4,7 +4,13 @@
  * Built-in presets + dynamically created custom presets.
  */
 
-import { SupportPreset, PresetCollection, SupportSettings, createDefaultSettings } from './types';
+import {
+    SupportPreset,
+    PresetCollection,
+    SupportSettings,
+    createDefaultSettings,
+    normalizeDevToolsSettings,
+} from './types';
 import { getSettings, setSettings, saveSettingsToLocalStorage } from './state';
 import { createDefaultAutoBracingSettings } from '../autoBracing/settings';
 import { createDefaultAutoSupportSettings, migrateLegacySizingPreset } from '../autoSupport/settings';
@@ -76,6 +82,10 @@ function normalizePresetSettings(
             // comparison below compares like with like).
             ...migrateLegacySizingPreset(source.autoSupport ?? {}),
         },
+        devTools: normalizeDevToolsSettings(
+            source.devTools,
+            normalizeDevToolsSettings(fallback.devTools, defaults.devTools),
+        ),
     };
 }
 

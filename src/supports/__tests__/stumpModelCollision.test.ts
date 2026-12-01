@@ -8,6 +8,9 @@ import { buildContactOverride } from '../supportTypeRegistry';
 import { initializeBVH, accelerateGeometry } from '@/utils/bvh';
 import { setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
+import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
+import { buildStumpData } from '../SupportTypes/Stump/stumpBuilder';
+import type { Stump } from '../types';
 
 /**
  * A stump must not print through the model.
@@ -105,4 +108,118 @@ test('a stump on a model lifted well clear of the plate is placed', () => {
 
   const result = placeStumpOn(30);
   assert.equal(result?.refusal, undefined);
+});
+
+test('a stump aligns joint.pos and socketJointId with getFinalSocketPosition under wall standoff and short spans', () => {
+  resetStore();
+  const defaults = createDefaultSettings();
+  setSettings({
+    ...defaults,
+    tip: {
+      ...defaults.tip,
+      coneAngleMode: 'adaptive',
+      adaptiveConeAngleOffsetDeg: 30,
+      maxStandoffMm: 1.0,
+    },
+  });
+
+  try {
+    initializeBVH();
+    const wall = new THREE.BoxGeometry(1, 2, 1).translate(-0.85, 0, 2.2);
+    accelerateGeometry(wall);
+    const mesh = new THREE.Mesh(wall, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const override = buildContactOverride('stump');
+    assert.ok(override, 'the stump registers a contact override');
+
+    const tipNormal = { x: Math.sin(Math.PI / 3), y: 0, z: -Math.cos(Math.PI / 3) };
+    const result = override({
+      tipPos: { x: 0, y: 0, z: 2.0 },
+      tipNormal,
+      modelId: 'model-a',
+      mesh,
+    });
+    assert.equal(result?.refusal, undefined);
+
+    const stump = result?.placed.entity as Stump;
+    const finalSocket = getFinalSocketPosition(stump.contactCone);
+    assert.ok((stump.contactCone.diskLengthOverride ?? 0) > 0.15,
+      `wall box triggers standoff backoff (got ${stump.contactCone.diskLengthOverride})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(stump.joint.pos[axis] - finalSocket[axis]) < 1e-9,
+        `stump.joint.pos.${axis} (${stump.joint.pos[axis]}) matches getFinalSocketPosition (${finalSocket[axis]})`,
+      );
+    }
+    assert.equal(stump.contactCone.socketJointId, stump.joint.id);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('an uncollided side-wall or short-span stump converges socket.z to 1.1 without diskLengthOverride and aligns joint.pos', () => {
+  resetStore();
+  setSettings(createDefaultSettings());
+
+  try {
+    const sideSpan = buildStumpData({
+      tipPos: { x: 0, y: 0, z: 1.5 },
+      tipNormal: { x: 1, y: 0, z: 0 },
+      modelId: 'model-a',
+    }).stump;
+    const sideSocket = getFinalSocketPosition(sideSpan.contactCone);
+    assert.equal(sideSpan.contactCone.diskLengthOverride, undefined);
+    assert.ok(sideSocket.x > 0.6, `side socket.x extended laterally > 0.6 (got ${sideSocket.x})`);
+    assert.ok(Math.abs(sideSocket.z - 1.1) < 1e-6, `side socket.z converged to 1.1 (got ${sideSocket.z})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(sideSpan.joint.pos[axis] - sideSocket[axis]) < 1e-9,
+        `side stump joint.pos.${axis} (${sideSpan.joint.pos[axis]}) matches getFinalSocketPosition (${sideSocket[axis]})`,
+      );
+    }
+    assert.equal(sideSpan.contactCone.socketJointId, sideSpan.joint.id);
+
+    const shortSpan = buildStumpData({
+      tipPos: { x: 0, y: 0, z: 1.23 },
+      tipNormal: { x: 0, y: 0, z: -1 },
+      modelId: 'model-a',
+    }).stump;
+    const shortSocket = getFinalSocketPosition(shortSpan.contactCone);
+    assert.equal(shortSpan.contactCone.diskLengthOverride, undefined);
+    assert.ok(Math.abs(shortSocket.z - 1.1) < 1e-6, `short socket.z converged to 1.1 (got ${shortSocket.z})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(shortSpan.joint.pos[axis] - shortSocket[axis]) < 1e-9,
+        `short stump joint.pos.${axis} (${shortSpan.joint.pos[axis]}) matches getFinalSocketPosition (${shortSocket[axis]})`,
+      );
+    }
+    assert.equal(shortSpan.contactCone.socketJointId, shortSpan.joint.id);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('a stump whose contact sits below the root top at tipZ = 0.5 is refused as STUMP_BELOW_ROOT', () => {
+  resetStore();
+  const defaults = createDefaultSettings();
+  setSettings({
+    ...defaults,
+    tip: {
+      ...defaults.tip,
+      lengthMm: 6,
+    },
+  });
+
+  try {
+    const result = placeStumpOn(0.5);
+    assert.equal(result?.refusal, 'STUMP_BELOW_ROOT');
+    const stump = result?.placed.entity as Stump;
+    assert.equal(stump.joint.pos.z, 1.1);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
 });

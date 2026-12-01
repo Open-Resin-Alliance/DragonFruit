@@ -83,7 +83,7 @@ import { PrintingPanel } from '@/features/printing/components/PrintingPanel';
 import { usePrintingPreviewManager } from '@/features/printing/usePrintingPreviewManager';
 import { useEditorToasts, useTrailingMount } from '@/features/notifications/useEditorToasts';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
-import { ScanProgressBar } from '@/components/scene/ScanProgressBar';
+import { ScanProgressBar, type ScanProgress } from '@/components/scene/ScanProgressBar';
 import { SliceMetricsDebugModal } from '@/features/slicing/components/SliceMetricsDebugModal';
 import { MeshSmoothingSettingsPanel } from '@/features/mesh-smoothing/MeshSmoothingSettingsPanel';
 import { MeshSmoothingBrushCursor } from '@/features/mesh-smoothing/MeshSmoothingBrushCursor';
@@ -258,7 +258,9 @@ import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, p
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
-import { useSceneCollectionManager, getSceneSnapshotRegistryBytes } from '@/features/scene/useSceneCollectionManager';
+import { useSceneCollectionManager, getSceneSnapshotRegistryBytes, type LoadedModel } from '@/features/scene/useSceneCollectionManager';
+import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
+import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
@@ -270,6 +272,13 @@ import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
 import { useIslands } from '@/volumeAnalysis/Islands/useIslands';
 import { IslandsPanel } from '@/components/controls/IslandsPanel';
 import { AutoSupportPanel, getAutoSupportBusy, subscribeAutoSupportBusy, autoSupportDrivingScan, getAutoSupportProgress, subscribeAutoSupportProgress } from '@/components/controls/AutoSupportPanel';
+import {
+  loadSupportStudioMode,
+  saveSupportStudioMode,
+  type SupportStudioMode,
+} from '@/supports/Settings/supportStudioMode';
+import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
+import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
 import { getUnappliedModifiers } from '@/features/mesh-modifiers/unappliedModifiers';
 import type { UnappliedModifierAction } from '@/components/organisms/modals/ModifierModals';
@@ -860,6 +869,7 @@ const importTauriEvent = () => import('@tauri-apps/api/event');
 const importAthenaNetwork = () => import('../../plugins/athena/network');
 
 export default function Home() {
+  'use no memo';
   const { _, i18n } = useLingui();
   const fmt = useLocaleFormat();
   const { stage, sproutParentingLockHeld } = useLeafPlacementState();
@@ -882,7 +892,12 @@ export default function Home() {
   const [plateTrashIntent, setPlateTrashIntent] = React.useState<'delete' | 'clear' | null>(null);
   const plateLockedNoticeTimerRef = React.useRef<number | null>(null);
   const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
-  const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
+  // Assigned below, once the slicing and raft settings the scan needs exist.
+  const prefetchIslandScanRef = React.useRef<(model: LoadedModel) => void>(() => {});
+  const scene = useSceneCollectionManager({
+    onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId),
+    onModelAdded: (model) => prefetchIslandScanRef.current(model),
+  });
   // Methods read off the manager once: a call written `scene.x()` inside a hook makes the
   // React Compiler depend on the whole `scene` object, which is new on every render.
   const {
@@ -978,12 +993,6 @@ export default function Home() {
   const recentOpenedFiles = scene.recentOpenedFiles;
   const reopenRecentOpenedFile = scene.reopenRecentOpenedFile;
   const profileState = React.useSyncExternalStore(subscribeToProfileStore, getProfileStoreSnapshot, getProfileStoreServerSnapshot);
-  const autoSupportsExperimentEnabled = React.useSyncExternalStore(
-    subscribeToExperiments,
-    () => isExperimentEnabled('auto-supports'),
-    // SSR: no localStorage → the manifest default (disabled).
-    () => false,
-  );
   const autoRotationExperimentEnabled = React.useSyncExternalStore(
     subscribeToExperiments,
     () => isExperimentEnabled('auto-rotation'),
@@ -1713,7 +1722,15 @@ export default function Home() {
   // transform mode: the selected tool's panel is the one shown and the others are
   // hidden with `display: none`, because the window layout profiles resolve against
   // the set of mounted panels.
-  const [supportRailMode, setSupportRailMode] = React.useState<SupportRailMode>('manual');
+  const [supportRailMode, setSupportRailMode] = React.useState<SupportRailMode>('studio');
+  // Automatic generation and the manual editor are two halves of one panel; the
+  // rail no longer separates them. The half is remembered per install, factory
+  // default automatic.
+  const [supportStudioMode, setSupportStudioMode] = React.useState<SupportStudioMode>(loadSupportStudioMode);
+  const updateSupportStudioMode = React.useCallback((mode: SupportStudioMode) => {
+    setSupportStudioMode(mode);
+    saveSupportStudioMode(mode);
+  }, []);
   const [editorContextMenuSupportTarget, setEditorContextMenuSupportTarget] = React.useState<{
     segmentId: string;
     point: { x: number; y: number; z: number };
@@ -1747,6 +1764,7 @@ export default function Home() {
     segmentId: null,
     point: null,
   });
+  const supportShaftHoverDebugRef = React.useRef<ShaftHoverDebugDetail>(supportShaftHoverDebug);
 
   const activeSliceProfileFingerprint = sliceProfileFingerprint(activePrinterProfile?.id, activeMaterialProfile?.id);
   const slicedPlatesView = useSlicedPlates({
@@ -2474,34 +2492,29 @@ export default function Home() {
       const nextSegmentId = detail?.segmentId ?? null;
       const nextPoint = detail?.point ?? null;
 
-      setSupportShaftHoverDebug((prev) => {
-        if (
-          prev.segmentId === nextSegmentId &&
-          prev.point?.x === nextPoint?.x &&
-          prev.point?.y === nextPoint?.y &&
-          prev.point?.z === nextPoint?.z
-        ) {
-          return prev;
-        }
-
-        return {
-          segmentId: nextSegmentId,
-          point: nextPoint,
-        };
-      });
+      const prev = supportShaftHoverDebugRef.current;
+      if (
+        prev.segmentId === nextSegmentId
+        && prev.point?.x === nextPoint?.x
+        && prev.point?.y === nextPoint?.y
+        && prev.point?.z === nextPoint?.z
+      ) {
+        return;
+      }
+      const next = { segmentId: nextSegmentId, point: nextPoint };
+      supportShaftHoverDebugRef.current = next;
+      setSupportShaftHoverDebug(next);
     };
 
     const handleShaftLeave = (evt: Event) => {
       const detail = (evt as CustomEvent<{ segmentId?: string | null }>).detail;
-      setSupportShaftHoverDebug((prev) => {
-        if (!detail?.segmentId || prev.segmentId === detail.segmentId) {
-          if (prev.segmentId === null && prev.point === null) {
-            return prev;
-          }
-          return { segmentId: null, point: null };
-        }
-        return prev;
-      });
+      const prev = supportShaftHoverDebugRef.current;
+      if (!detail?.segmentId || prev.segmentId === detail.segmentId) {
+        if (prev.segmentId === null && prev.point === null) return;
+        const next = { segmentId: null, point: null };
+        supportShaftHoverDebugRef.current = next;
+        setSupportShaftHoverDebug(next);
+      }
     };
 
     window.addEventListener('shaft-hover', handleShaftHover as EventListener);
@@ -7209,6 +7222,29 @@ export default function Home() {
     layerHeightMm: crossSectionLayerHeightMm,
   });
 
+  // Scan an imported model while its blocking dialog is up, so the scene does
+  // not start an island scan a beat after it appears. Small meshes only: the
+  // scan is linear in triangles and the dialog must not sit on it for seconds.
+  React.useLayoutEffect(() => {
+    prefetchIslandScanRef.current = (model) => {
+      const sourcePath = model.sourcePath?.trim();
+      if (!sourcePath) return;
+      if ((model.polygonCount ?? 0) > ISLAND_SCAN_PREFETCH_MAX_TRIANGLES) return;
+      void prefetchIslandScanForImport({
+        modelId: model.id,
+        sourcePath,
+        geometryUuid: model.geometry.geometry.uuid,
+        center: model.geometry.center,
+        transform: model.transform,
+        settings: {
+          layerHeightMm: slicing.layerHeightMm,
+          ...ISLAND_SCAN_DEFAULTS,
+          hasRaft: getRaftSettingsForModel(model.id).bottomMode !== 'off',
+        },
+      });
+    };
+  }, [slicing.layerHeightMm]);
+
   const estimatedSlicerLayerCount = React.useMemo(() => {
     if (slicingModels.length === 0) return 0;
 
@@ -7448,6 +7484,7 @@ export default function Home() {
   // injected (no src/supports coupling in the Islands module).
   const modelRaycastRef = React.useRef<((start: THREE.Vector3, end: THREE.Vector3) => boolean) | null>(null);
   const [supportTips, setSupportTips] = React.useState<THREE.Vector3[]>([]);
+  const supportTipsRef = React.useRef<THREE.Vector3[]>([]);
 
   React.useEffect(() => {
     const updateSupportTips = () => {
@@ -7455,7 +7492,10 @@ export default function Home() {
       const tips: THREE.Vector3[] = [];
       const activeModelId = scene.activeModel?.id;
       if (!activeModelId) {
-        setSupportTips([]);
+        if (supportTipsRef.current.length > 0) {
+          supportTipsRef.current = [];
+          setSupportTips([]);
+        }
         return;
       }
 
@@ -7480,13 +7520,15 @@ export default function Home() {
         }
       }
 
-      setSupportTips(prevTips => {
-        if (prevTips.length !== tips.length) return tips;
-        for (let i = 0; i < tips.length; i++) {
-          if (!prevTips[i].equals(tips[i])) return tips;
-        }
-        return prevTips;
-      });
+      // A hover writes the support state (and notifies) without moving a tip.
+      // Calling setState here on every notification schedules a page render
+      // even when the updater returns the previous array; compare first.
+      const previous = supportTipsRef.current;
+      const unchanged = previous.length === tips.length
+        && tips.every((tip, index) => previous[index].equals(tip));
+      if (unchanged) return;
+      supportTipsRef.current = tips;
+      setSupportTips(tips);
     };
 
     updateSupportTips();
@@ -7508,6 +7550,7 @@ export default function Home() {
     layerHeightMm: slicing.layerHeightMm,
     supportTips,
     plateZ: 0,
+    modelId: scene.activeModel?.id,
     sourcePath: scene.activeModel?.sourcePath,
     activeTab: scene.mode,
     hasRaft: getRaftSettingsForModel(scene.activeModel?.id).bottomMode !== 'off',
@@ -7515,13 +7558,48 @@ export default function Home() {
 
   // Blocking progress overlays are modal: while one is up it owns Escape, so
   // the key never reaches whatever is behind it.
-  useEscapeToClose(islandsPoc.scanning && !autoSupportDrivingScan, undefined);
+  // Generating Supports is one run made of ordered passes: the island scan's,
+  // when the model had no islands yet, and then the placement pipeline's. Each
+  // channel numbers its own passes from 1, so placement continues the count by
+  // however many scan passes this run covered.
+  const [autoSupportScanSteps, setAutoSupportScanSteps] = React.useState(0);
+  const scanPhaseCount = islandsPoc.scanProgress?.phaseCount ?? 0;
+  React.useEffect(() => {
+    if (!autoSupportBusy) {
+      setAutoSupportScanSteps(0);
+      return;
+    }
+    if (islandsPoc.scanning && scanPhaseCount > 0) setAutoSupportScanSteps(scanPhaseCount);
+  }, [autoSupportBusy, islandsPoc.scanning, scanPhaseCount]);
+
+  const autoSupportRunProgress = React.useMemo<ScanProgress | null>(() => {
+    if (islandsPoc.scanning) {
+      const scan = islandsPoc.scanProgress;
+      if (!scan?.phaseCount) return scan;
+      return { ...scan, phaseCount: scan.phaseCount + AUTO_PLACE_STEP_COUNT };
+    }
+    const placement = autoSupportProgress;
+    if (!placement) return null;
+    if (!placement.phaseNumber) return placement;
+    return {
+      ...placement,
+      phaseNumber: autoSupportScanSteps + placement.phaseNumber,
+      phaseCount: autoSupportScanSteps + (placement.phaseCount ?? AUTO_PLACE_STEP_COUNT),
+    };
+  }, [islandsPoc.scanning, islandsPoc.scanProgress, autoSupportProgress, autoSupportScanSteps]);
+
+  // Only a scan the user asked for owns the screen; the background pass a model
+  // edit starts reports through the panels and never blocks.
+  const islandsScanBlocks = islandsPoc.scanning && islandsPoc.scanKind !== 'auto';
+  useEscapeToClose(islandsScanBlocks && !autoSupportDrivingScan, undefined);
   useEscapeToClose(autoSupportBusy, undefined);
   useEscapeToClose(orientationBusy, undefined);
   useEscapeToClose(isExporting, undefined);
 
   // 5. Supports
   const supports = useSupportInteractionManager({ mode: scene.mode });
+
+  const finalizeMirrorSessionRef = React.useRef<() => void>(() => {});
 
   const handleModeChange = React.useCallback((nextMode: typeof scene.mode) => {
     if (scene.models.length === 0 && nextMode !== 'prepare') {
@@ -7538,8 +7616,12 @@ export default function Home() {
       setShowPrintingResliceModal(true);
       return;
     }
+    if (scene.mode === 'prepare' && nextMode !== 'prepare') {
+      suppressTransformPersistenceCycles(10);
+      finalizeMirrorSessionRef.current();
+    }
     setMode(nextMode);
-  }, [hasSlicedPlate, isActiveSliceStale, scene, setMode]);
+  }, [hasSlicedPlate, isActiveSliceStale, scene, setMode, suppressTransformPersistenceCycles]);
 
   const handleAddPrinterFromOnboarding = React.useCallback(() => {
     openProfileSettingsModal('printer', { openPrinterLibrary: true });
@@ -8090,7 +8172,6 @@ export default function Home() {
     handleFillPlateDuplicate,
   } = arrange;
 
-  const finalizeMirrorSessionRef = React.useRef<() => void>(() => {});
   const setTransformModeWithMirrorFinalize = React.useCallback((nextMode: TransformMode) => {
     if (transformMgr.transformMode === 'mirror' && nextMode !== 'mirror') {
       suppressTransformPersistenceCycles(10);
@@ -8156,6 +8237,10 @@ export default function Home() {
       if (isAppMode(origin.appMode) && origin.appMode !== scene.mode) {
         // The workspace switch must not put back the workspace's remembered tool over this one.
         historyOriginToolPendingRef.current = isTransformMode(origin.transformMode);
+        if (scene.mode === 'prepare' && origin.appMode !== 'prepare') {
+          suppressTransformPersistenceCycles(10);
+          finalizeMirrorSessionRef.current();
+        }
         setMode(origin.appMode);
       }
       if (isTransformMode(origin.transformMode) && origin.transformMode !== transformMgr.transformMode) {
@@ -8169,7 +8254,7 @@ export default function Home() {
   // Prepare keeps one of its rail modes; Support keeps either Hollowing or its
   // last panel mode.
   const prepareToolMemoryRef = React.useRef<TransformMode>('select');
-  const supportToolMemoryRef = React.useRef<{ hollowing: boolean; panelMode: SupportRailMode }>({ hollowing: false, panelMode: 'manual' });
+  const supportToolMemoryRef = React.useRef<{ hollowing: boolean; panelMode: SupportRailMode }>({ hollowing: false, panelMode: 'studio' });
   const lastWorkspaceModeRef = React.useRef(scene.mode);
 
   // Restore on the transition itself. Declared before the recorders so it reads
@@ -10964,27 +11049,47 @@ export default function Home() {
               bottomClearancePx={modelStatsBottomClearancePx}
             />
             <div
-              key="support-settings"
-              style={{ display: supportRailMode === 'manual' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
+              key="support-studio"
+              style={{ display: supportRailMode === 'studio' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
             >
-              <SupportSidebar activeModelId={scene.activeModelId} />
+              {/* One card: Support Studio owns the header and the switch under
+                  it, and the automatic half renders into it as a body. Both
+                  halves stay mounted, so drafts, scroll position and a pending
+                  run survive the flip. */}
+              <SupportSidebar
+                activeModelId={scene.activeModelId}
+                studioMode={supportStudioMode}
+                onStudioModeChange={updateSupportStudioMode}
+                automaticBody={(
+                  <AutoSupportPanel
+                    bare
+                    islands={islandsPoc}
+                    hasGeometry={!!scene.geom}
+                    activeModelId={scene.activeModelId ?? undefined}
+                    autoLift={selectionLifted}
+                    onAutoLiftChange={handleAutoLiftChange}
+                    onBeforeRun={requestModifierDecisionBeforeSupports}
+                    getCavityGeometry={getCavityGeometryForModel}
+                  />
+                )}
+              />
             </div>
-            {autoSupportsExperimentEnabled && (
-              <div
-                key="support-auto"
-                style={{ display: supportRailMode === 'auto' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
-              >
-                <AutoSupportPanel
-                  islands={islandsPoc}
-                  hasGeometry={!!scene.geom}
-                  activeModelId={scene.activeModelId ?? undefined}
-                  autoLift={selectionLifted}
-                  onAutoLiftChange={handleAutoLiftChange}
-                  onBeforeRun={requestModifierDecisionBeforeSupports}
-                  getCavityGeometry={getCavityGeometryForModel}
-                />
-              </div>
-            )}
+            {/* Printability is its own panel — its own dock entry, dragged and
+                placed on its own — because it reports on whatever supports exist,
+                whether a run placed them or the user did. */}
+            <div
+              key="support-stress"
+              style={{ display: transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
+            >
+              <SupportStressPanel
+                activeModelId={scene.activeModelId ?? undefined}
+                hasScanned={islandsPoc.hasScanned}
+                poseKey={islandsPoc.poseKey}
+                islands={islandsPoc.structuralIslands ?? islandsPoc.filteredIslands}
+                poseDragMomentMm3={islandsPoc.dragTotalMm3}
+                toppleCoverageNeeded={islandsPoc.toppleCoverage}
+              />
+            </div>
             <div
               key="support-islands"
               style={{ display: supportRailMode === 'islands' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}
@@ -10992,6 +11097,7 @@ export default function Home() {
               <IslandsPanel
                 islands={islandsPoc}
                 hasGeometry={!!scene.geom}
+                modelName={scene.activeModel?.name}
                 bottomClearancePx={modelStatsBottomClearancePx}
               />
             </div>
@@ -12020,7 +12126,7 @@ export default function Home() {
 
       <SystemNotificationStack />
 
-      {islandsPoc.scanning && !autoSupportDrivingScan && (
+      {islandsScanBlocks && !autoSupportDrivingScan && (
         <BlockingOverlay
           title={_(msg`Analyzing Model Islands & Minima`)}
           details={[_(msg`Slicing and analysis in progress...`)]}
@@ -12040,7 +12146,7 @@ export default function Home() {
           footnote={_(msg`Processing 1 model`)}
           zIndexClassName="z-[122]"
         >
-          <ScanProgressBar progress={islandsPoc.scanning ? islandsPoc.scanProgress : autoSupportProgress} />
+          <ScanProgressBar progress={autoSupportRunProgress} />
         </BlockingOverlay>
       )}
       {orientationBusy && (

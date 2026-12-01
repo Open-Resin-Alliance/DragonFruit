@@ -126,6 +126,7 @@ function ToggleField({
   locked?: boolean;
 }) {
   const { _ } = useLingui();
+  const disabled = Boolean(locked);
   const hint = _(toggle.hint);
   const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
@@ -133,8 +134,8 @@ function ToggleField({
     <LabeledToggleInput
       label={_(toggle.label)}
       helpText={help}
-      title={locked ? undefined : hint}
-      disabled={locked}
+      title={locked ? undefined : help}
+      disabled={disabled}
       checked={draft[toggle.key]}
       onChange={(next) => setDraft((current) => ({ ...current, [toggle.key]: next }))}
     />

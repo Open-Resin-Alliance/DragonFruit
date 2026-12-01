@@ -17,6 +17,19 @@ import {
   getAutoSupportPreset,
   getAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
+import { KNOBS, KNOBS_BY_SECTION } from '@/components/controls/autoSupport/autoSupportPanelTabs';
+import { AUTO_SUPPORT_CONSTRAINTS } from '@/supports/autoSupport/settings';
+import {
+  modelHasExistingSupports,
+  prepareReplaceSupports,
+  handleReplaceSupportsOutcome,
+  handleReplaceSupportsError,
+} from '@/components/controls/AutoSupportPanel';
+import { clearHistory, getUndoCount, undo } from '../../history/historyStore';
+import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
+import { commitAutoPlacePlan } from '../autoSupport/autoPlace';
+import { resetStore, getSnapshot, setSnapshot } from '../state';
+import type { SupportState } from '../types';
 
 /**
  * The panel's settings dialog, mounted without a DOM.
@@ -39,13 +52,19 @@ let autoSupportPresetOptions: (
   activeId: string | null,
   translate: (descriptor: MessageDescriptor) => string,
 ) => Array<{ value: string; label: string; disabled?: boolean; rightContent: string }>;
-let AutoSupportPresetRow: React.ComponentType<{
+let AutoSupportPresetSelect: React.ComponentType<{
   presets: readonly AutoSupportPreset[];
   activeId: string | null;
   onSelect: (id: string) => void;
   activeHint?: MessageDescriptor;
+}>;
+let AutoSupportActionsRow: React.ComponentType<{
   autoLift: boolean;
   onAutoLiftChange: (enabled: boolean) => void;
+  busy: boolean;
+  canRun: boolean;
+  onRun: () => void;
+  runTitle: string;
 }>;
 let autoSupportSections: ReadonlyArray<AutoSupportSectionDef>;
 let policySections: ReadonlyArray<AutoSupportSectionDef>;
@@ -58,7 +77,8 @@ before(async () => {
   ({ AutoSupportRunDiagnostics } = await import('@/components/controls/autoSupport/AutoSupportRunDiagnostics'));
   ({ selectAutoSupportPreset, deleteActiveAutoSupportPreset } = await import('@/components/controls/autoSupport/AutoSupportPresets'));
   ({ autoSupportPresetOptions } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
-  ({ AutoSupportPresetRow } = await import('@/components/controls/autoSupport/AutoSupportPresetRow'));
+  ({ AutoSupportPresetSelect } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
+  ({ AutoSupportActionsRow } = await import('@/components/controls/autoSupport/AutoSupportActionsRow'));
   ({
     AUTO_SUPPORT_SECTIONS: autoSupportSections,
     AUTO_SUPPORT_POLICY_SECTIONS: policySections,
@@ -441,18 +461,34 @@ test('Save refuses a built-in preset and is offered for a custom one', () => {
   assert.ok(!saveButton(custom).includes('disabled=""'), 'Save must be offered for a custom preset');
 });
 
-/** The panel's own preset row, mounted without a DOM like the dialog's body. */
-function renderPresetRow(activeId: string | null, autoLift = false): string {
+/** The panel's preset selector, mounted without a DOM like the dialog's body. */
+function renderPresetSelect(activeId: string | null): string {
   return renderToStaticMarkup(
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId,
         onSelect: () => {},
+      }),
+    ),
+  );
+}
+
+/** The panel's action row: Lift/Drop and Generate, mounted without a DOM. */
+function renderActionsRow(autoLift: boolean, busy = false, canRun = true): string {
+  return renderToStaticMarkup(
+    React.createElement(
+      I18nProvider,
+      { i18n },
+      React.createElement(AutoSupportActionsRow, {
         autoLift,
         onAutoLiftChange: () => {},
+        busy,
+        canRun,
+        onRun: () => {},
+        runTitle: 'Scan for islands if needed, then place automatic supports on this model',
       }),
     ),
   );
@@ -492,7 +528,7 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
 
   // The trigger renders the selected option's label, so a custom profile being
   // active is what the panel reads while it is selected.
-  const markup = renderPresetRow(mine.id);
+  const markup = renderPresetSelect(mine.id);
   assert.ok(markup.includes('aria-label="Auto-support preset"'));
   assert.ok(markup.includes('Panel Profile'), 'the panel must show the custom profile it is on');
 
@@ -501,61 +537,74 @@ test('the panel’s selector offers the profiles a user saved, not only the buil
     React.createElement(
       I18nProvider,
       { i18n },
-      React.createElement(AutoSupportPresetRow, {
+      React.createElement(AutoSupportPresetSelect, {
         presets: getAutoSupportPresets(),
         activeId: 'light',
         onSelect: () => {},
         activeHint: tierHints.light,
-        autoLift: false,
-        onAutoLiftChange: () => {},
       }),
     ),
   );
   assert.ok(onBuiltIn.includes('Sparse supports'), 'selecting a built-in must explain what it is for');
 });
 
-test('the panel’s preset row is the selector and the Auto-Lift toggle, one to one', () => {
-  const off = renderPresetRow(null, false);
-  const on = renderPresetRow(null, true);
+test('the panel’s run actions pair Lift/Drop with Generate, one to one', () => {
+  const dropped = renderActionsRow(false);
+  const lifted = renderActionsRow(true);
 
-  // The toggle is the row's last button (the dropdown renders its trigger and, while
-  // closed, nothing else), so its own markup is what the state assertions read.
-  const toggle = (markup: string) => markup.slice(markup.lastIndexOf('<button'));
+  // The lift control is the row's first button; Generate is the second.
+  const liftButton = (markup: string) => markup.slice(0, markup.indexOf('</button>') + 9);
 
   // A toggle button in the app's standard shape: the pressed state is the
   // accessibility fact, the accent fill is what carries it visually, and the label
   // says which way the flag is set.
-  assert.ok(off.includes('Auto-Lift OFF'), 'the off label must state the state');
-  assert.ok(on.includes('Auto-Lift ON'), 'the on label must state the state');
-  assert.ok(off.includes('aria-pressed="false"'), 'auto-lift off must be announced as not pressed');
-  assert.ok(on.includes('aria-pressed="true"'), 'auto-lift on must be announced as pressed');
+  // The label is the action a press performs, not the state it leaves behind.
+  assert.ok(dropped.includes('Lift Model'), 'a model on the plate offers Lift Model');
+  assert.ok(lifted.includes('Drop Model'), 'a lifted model offers Drop Model');
+  assert.ok(dropped.includes('aria-pressed="false"'), 'a dropped model is announced as not lifted');
+  assert.ok(lifted.includes('aria-pressed="true"'), 'a lifted model is announced as lifted');
   assert.ok(
-    toggle(on).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the accent fill is what marks the toggle as on',
+    liftButton(lifted).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the accent fill is what marks the model as lifted',
   );
   assert.ok(
-    !toggle(off).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
-    'the off state must not carry the accent fill',
+    !liftButton(dropped).includes('color-mix(in srgb, var(--accent), var(--surface-1) 85%)'),
+    'the dropped state must not carry the accent fill',
   );
 
-  // Off keeps the lighter fill the dropdown beside it uses, so the row holds
+  // Dropped keeps the lighter fill the dropdown above uses, so the column holds
   // together. Nothing is struck through: the state is in the words.
-  assert.ok(toggle(off).includes('background:var(--surface-1)'), 'off takes the dropdown’s lighter fill');
-  assert.ok(toggle(on).includes('background:color-mix'), 'on takes the accent fill instead');
-  assert.ok(!off.includes('line-through'), 'the label must not be crossed out');
+  assert.ok(liftButton(dropped).includes('background:var(--surface-1)'), 'dropped takes the dropdown’s lighter fill');
+  assert.ok(liftButton(lifted).includes('background:color-mix'), 'lifted takes the accent fill instead');
+  assert.ok(!dropped.includes('line-through'), 'the label must not be crossed out');
   assert.ok(
-    off.includes('Lift the selected models to this distance'),
-    'the toggle must say what lifting the model does for a run',
+    dropped.includes('Lift the selected models to the lift distance'),
+    'a press must say what lifting the model does for a run',
+  );
+  assert.ok(
+    lifted.includes('Return the selected models to the height'),
+    'and what dropping it undoes',
   );
 
   // Sentence case: the upper-case pill it started as reads as shouting beside a
   // quiet dropdown.
-  assert.ok(!off.includes('uppercase'), 'the label must not be all caps');
+  assert.ok(!dropped.includes('uppercase'), 'the label must not be all caps');
 
-  // The dropdown keeps the Auto Orientation panel's objective-dropdown theme: the
-  // lighter surface-1 fill rather than the input's own, content centred.
-  assert.ok(off.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
-  assert.ok(off.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
+  // Generate sits beside it, in the accent outline, and reports a run in flight.
+  assert.ok(dropped.includes('Generate'), 'the run button is in the same row');
+  assert.equal((dropped.match(/<svg/g) ?? []).length, 2, 'both buttons carry an icon');
+  assert.ok(renderActionsRow(false, true).includes('Running…'), 'a run in flight reads Running…');
+  assert.ok(
+    renderActionsRow(false, false, false).includes('disabled=""'),
+    'Generate is disabled while no run is possible',
+  );
+});
+
+test('the panel’s selector keeps the Auto Orientation dropdown’s theme', () => {
+  const markup = renderPresetSelect('light');
+  // The lighter surface-1 fill rather than the input's own, content centred.
+  assert.ok(markup.includes('background:var(--surface-1)'), 'the selector takes the surface-1 fill');
+  assert.ok(markup.includes('text-align:center'), 'the row follows the centred Auto Orientation dropdown');
 });
 
 test('the panel’s selector names the unselected state instead of rendering an empty trigger', () => {
@@ -568,5 +617,185 @@ test('the panel’s selector names the unselected state instead of rendering an 
   assert.equal(options[0].value, '', 'the placeholder is the unmatched value the trigger falls back to');
   assert.equal(options[0].disabled, true, 'the state itself is not a choice');
   assert.equal(options[0].label, 'Custom — not a preset');
-  assert.ok(renderPresetRow(null).includes('Custom — not a preset'));
+  assert.ok(renderPresetSelect(null).includes('Custom — not a preset'));
 });
+
+test('MED-03[b] every numeric knob in KNOBS and KNOBS_BY_SECTION aligns with AUTO_SUPPORT_CONSTRAINTS', () => {
+  for (const knob of KNOBS) {
+    const constraint = AUTO_SUPPORT_CONSTRAINTS[knob.key];
+    assert.ok(constraint, `Constraint must exist for knob ${knob.key}`);
+    assert.equal(knob.min, constraint.min, `Knob ${knob.key} min should match constraint min`);
+    assert.equal(knob.max, constraint.max, `Knob ${knob.key} max should match constraint max`);
+    assert.equal(knob.step, constraint.step, `Knob ${knob.key} step should match constraint step`);
+  }
+
+  for (const [sectionKey, sectionKnobs] of Object.entries(KNOBS_BY_SECTION)) {
+    for (const knob of sectionKnobs) {
+      const constraint = AUTO_SUPPORT_CONSTRAINTS[knob.key];
+      assert.ok(constraint, `Constraint must exist for knob ${knob.key} in section ${sectionKey}`);
+      assert.equal(knob.min, constraint.min, `Knob ${knob.key} min in section ${sectionKey} should match constraint min`);
+      assert.equal(knob.max, constraint.max, `Knob ${knob.key} max in section ${sectionKey} should match constraint max`);
+      assert.equal(knob.step, constraint.step, `Knob ${knob.key} step in section ${sectionKey} should match constraint step`);
+    }
+  }
+});
+
+test('MED-03[b] modelHasExistingSupports detects all support types per model', () => {
+  resetStore();
+  const baseSnap = getSnapshot();
+
+  // False when store is empty
+  assert.equal(modelHasExistingSupports(baseSnap, 'model-1'), false);
+
+  // False when supports exist for a different model
+  const otherModelSnap: SupportState = {
+    ...baseSnap,
+    stumps: {
+      stump1: { id: 'stump1', modelId: 'model-2', typeId: 'stump' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(otherModelSnap, 'model-1'), false);
+  assert.equal(modelHasExistingSupports(otherModelSnap, 'model-2'), true);
+
+  // True when model has ONLY stumps
+  const stumpsOnly: SupportState = {
+    ...baseSnap,
+    stumps: {
+      stump1: { id: 'stump1', modelId: 'model-1', typeId: 'stump' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(stumpsOnly, 'model-1'), true);
+
+  // True when model has ONLY sticks
+  const sticksOnly: SupportState = {
+    ...baseSnap,
+    sticks: {
+      stick1: { id: 'stick1', modelId: 'model-1', typeId: 'stick' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(sticksOnly, 'model-1'), true);
+
+  // True when model has ONLY twigs
+  const twigsOnly: SupportState = {
+    ...baseSnap,
+    twigs: {
+      twig1: { id: 'twig1', modelId: 'model-1', typeId: 'twig' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(twigsOnly, 'model-1'), true);
+
+  // True when model has braces
+  const bracesOnly: SupportState = {
+    ...baseSnap,
+    braces: {
+      brace1: { id: 'brace1', modelId: 'model-1', typeId: 'brace' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(bracesOnly, 'model-1'), true);
+
+  // True when model has kickstands
+  const kickstandsOnly: SupportState = {
+    ...baseSnap,
+    kickstands: {
+      ks1: { id: 'ks1', modelId: 'model-1', typeId: 'kickstand' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(kickstandsOnly, 'model-1'), true);
+
+  // True when entity references a root owned by model-1
+  const rootOnly: SupportState = {
+    ...baseSnap,
+    roots: {
+      root1: { id: 'root1', modelId: 'model-1' } as any,
+    },
+    trunks: {
+      trunk1: { id: 'trunk1', rootId: 'root1', typeId: 'trunk' } as any,
+    },
+  };
+  assert.equal(modelHasExistingSupports(rootOnly, 'model-1'), true);
+});
+
+test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and undo() restores pre-replace supports', () => {
+  const disposeHandlers = registerSupportHistoryHandlers();
+  try {
+    clearHistory();
+    resetStore();
+
+    // 1. Set up an existing support in the snapshot
+    const initialTrunk = {
+      id: 'pre-existing-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      contactCone: { pos: { x: 0, y: 0, z: 10 } },
+    } as any;
+    setSnapshot({
+      ...getSnapshot(),
+      trunks: { [initialTrunk.id]: initialTrunk },
+    });
+
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), true);
+    assert.equal(getUndoCount(), 0);
+
+    // Immediate replace: prepareReplaceSupports removes supports and captures replaceBefore
+    const prep = prepareReplaceSupports('model-1');
+    assert.equal(prep.removedCount, 1);
+    assert.ok(prep.replaceBefore);
+    assert.equal(getUndoCount(), 0, 'Must NOT push history during prepare/removal');
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), false);
+
+    // Simulate successful auto-place with replaceBefore override
+    const newTrunk = {
+      id: 'new-auto-trunk',
+      modelId: 'model-1',
+      typeId: 'trunk',
+      contactCone: { pos: { x: 5, y: 5, z: 10 } },
+    } as any;
+    const fakePlan: any = {
+      before: getSnapshot(),
+      support: { ...getSnapshot(), trunks: { [newTrunk.id]: newTrunk } },
+      analytics: { timings: {} },
+      result: { changed: true, placed: { trunks: 1 }, rejected: 0, status: 'success' },
+    };
+
+    const res = commitAutoPlacePlan(fakePlan, prep.replaceBefore);
+    handleReplaceSupportsOutcome(prep.replaceBefore, res);
+
+    // Assert EXACTLY 1 history entry pushed
+    assert.equal(getUndoCount(), 1, 'Replace all must push exactly 1 history entry');
+    assert.ok(getSnapshot().trunks['new-auto-trunk'], 'New trunk should be live');
+    assert.ok(!getSnapshot().trunks['pre-existing-trunk'], 'Old trunk should be replaced');
+
+    // Single undo() restores pre-replace state
+    undo();
+    assert.equal(getUndoCount(), 0);
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Old trunk must be restored on single undo');
+    assert.ok(!getSnapshot().trunks['new-auto-trunk'], 'New trunk must be undone');
+
+    // 2. Deferred post-scan replace where 0 islands placed (!changed)
+    clearHistory();
+    const prep2 = prepareReplaceSupports('model-1');
+    assert.equal(prep2.removedCount, 1);
+    assert.equal(getUndoCount(), 0);
+
+    // simulate no islands / no changes
+    handleReplaceSupportsOutcome(prep2.replaceBefore, { changed: false } as any);
+    assert.equal(getUndoCount(), 1, 'Even when unchanged, stripping supports must push exactly 1 edit history entry');
+    assert.equal(modelHasExistingSupports(getSnapshot(), 'model-1'), false);
+
+    // Single undo() restores pre-replace state
+    undo();
+    assert.equal(getUndoCount(), 0);
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Old trunk must be restored on single undo after 0-islands/unchanged');
+
+    // 3. Error case restores state cleanly
+    clearHistory();
+    const prep3 = prepareReplaceSupports('model-1');
+    assert.equal(prep3.removedCount, 1);
+    handleReplaceSupportsError(prep3.replaceBefore, new Error('placement failed'));
+    assert.equal(getUndoCount(), 0, 'No history entry on error');
+    assert.ok(getSnapshot().trunks['pre-existing-trunk'], 'Pre-replace supports restored on error');
+  } finally {
+    disposeHandlers();
+  }
+});
+

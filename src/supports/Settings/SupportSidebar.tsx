@@ -21,6 +21,7 @@ import {
     updateAutoBracingSettings,
     updateAutoSupportSettings,
     updateDevToolsEnabled,
+    updateDevToolsSettings,
 } from './state';
 import {
     subscribe as subscribeToSupportState,
@@ -30,7 +31,7 @@ import {
     type EditableSupportTarget,
 } from '../state';
 import { checkPresetDrift, findMatchingPresetIdForSettings, getPresetById } from './presets';
-import { createDefaultSettings, type SupportSettings } from './types';
+import { createDefaultSettings, type SupportSettings, type DevToolsSettings } from './types';
 import { SUPPORT_PROFILE_LIMITS } from './defaults';
 import { applySettingsToSelectedSupports } from './applySettingsToSelectedSupports';
 import { areSupportGeometrySettingsEqual } from './supportSettingsCodec';
@@ -42,6 +43,8 @@ import {
     SidebarPanelTabs,
 } from './components';
 import { Card, CardHeader, IconButton, BlockingOverlay } from '@/components/atoms';
+import { SupportStudioModeSwitch } from '@/components/controls/SupportStudioModeSwitch';
+import type { SupportStudioMode } from './supportStudioMode';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
@@ -142,13 +145,97 @@ function fieldFocusProps(
     };
 }
 
+/* i18n-ignore-start */
+const DEVTOOLS_SYNTHESIS_FIELDS: ReadonlyArray<{
+    key: 'normalSampleRadiusScale' | 'normalFlatThresholdDeg' | 'normalCreaseThresholdDeg' | 'normalDeadbandScale' | 'leafRimSlackDeg';
+    label: string;
+    step: number;
+    min: number;
+    max: number;
+    span2?: boolean;
+}> = [
+    { key: 'normalSampleRadiusScale', label: 'Radius Scale', step: 0.1, min: 0.1, max: 5 },
+    { key: 'normalFlatThresholdDeg', label: 'Flat Deg', step: 1, min: 0, max: 45 },
+    { key: 'normalCreaseThresholdDeg', label: 'Crease Deg', step: 5, min: 0, max: 180 },
+    { key: 'normalDeadbandScale', label: 'Deadband', step: 0.1, min: 0, max: 5 },
+    { key: 'leafRimSlackDeg', label: 'Rim Slack', step: 1, min: 0, max: 45, span2: true },
+];
+/* i18n-ignore-end */
+
+/** DevTools knobs over the contact-normal synthesis kernel. Synthesis itself is
+ *  always on and always bisector — there is nothing left to switch here. */
+function SupportNormalSynthesisControls({
+    devToolsEnabled,
+    devTools,
+}: {
+    devToolsEnabled: boolean;
+    devTools: DevToolsSettings;
+}) {
+    return (
+        <div className="space-y-1.5 min-w-0">
+            {/* i18n-ignore-start */}
+            {devToolsEnabled && (
+                <div
+                    className="rounded border p-1.5 space-y-1.5"
+                    style={{
+                        borderColor: 'var(--border-subtle)',
+                        background: 'var(--surface-0)',
+                    }}
+                >
+                    <div className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+                        DevTools Synthesis
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                        {DEVTOOLS_SYNTHESIS_FIELDS.map((field) => (
+                            <label key={field.key} className={`space-y-0.5 min-w-0 ${field.span2 ? 'col-span-2' : ''}`}>
+                                <span className="block text-[10px] truncate" style={{ color: 'var(--text-muted)' }}>{field.label}</span>
+                                <NumberInput
+                                    value={devTools[field.key]}
+                                    onChange={(val) => updateDevToolsSettings({ [field.key]: val })}
+                                    step={field.step}
+                                    min={field.min}
+                                    max={field.max}
+                                    showStepper={false}
+                                    className={INPUT_CLASS}
+                                />
+                            </label>
+                        ))}
+                    </div>
+                </div>
+            )}
+            {/* i18n-ignore-end */}
+        </div>
+    );
+}
+
 /**
  * SupportSidebar
  * 
  * Main settings panel for support mode.
  * Displays presets and editable settings for tip, shaft, roots, base flare, and grid.
  */
-export function SupportSidebar({ activeModelId = null }: { activeModelId?: string | null }) {
+/**
+ * Support Studio: automatic generation and the manual parameter editor in one
+ * card.
+ *
+ * `studioMode`/`onStudioModeChange` add the switch under the header; while that
+ * is supplied, `automaticBody` is the other half of the card (the auto-support
+ * panel, rendered without its own card chrome) and the manual fields hide when
+ * Automatic is selected. Both halves stay mounted, so a draft or a scroll
+ * position survives the flip. Without `onStudioModeChange` this is the plain
+ * manual editor it always was.
+ */
+export function SupportSidebar({
+    activeModelId = null,
+    studioMode = 'manual',
+    onStudioModeChange,
+    automaticBody,
+}: {
+    activeModelId?: string | null;
+    studioMode?: SupportStudioMode;
+    onStudioModeChange?: (mode: SupportStudioMode) => void;
+    automaticBody?: React.ReactNode;
+}) {
     const { _ } = useLingui();
     usePresetHotkeys();
     const autoBracingHotkeyActive = useActionActive('SUPPORTS', 'AUTO_BRACING');
@@ -921,6 +1008,13 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
                 </div>
             )}
 
+            {panelHas(activePanel, 'tip') && (
+                <SupportNormalSynthesisControls
+                    devToolsEnabled={settings.devToolsEnabled}
+                    devTools={settings.devTools}
+                />
+            )}
+
             {panelHas(activePanel, 'shaft') && (
                 <div className="space-y-1 min-w-0" {...makeRowFocusHandlers('shaft.diameterMm')}>
                     <div className={compactFieldLabelClass} style={{ color: 'var(--text-muted)' }} title={_(msg`Trunk Diameter`)}>{_(msg`Trunk Diameter`)}</div>
@@ -1083,6 +1177,11 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
                 </div>
             </div>
 
+            <SupportNormalSynthesisControls
+                devToolsEnabled={settings.devToolsEnabled}
+                devTools={settings.devTools}
+            />
+
             <div className={compactTrunkPairClass}>
                 <div className="space-y-1 min-w-0" {...makeRowFocusHandlers('shaft.diameterMm')}>
                     <div className={compactFieldLabelClass} style={{ color: 'var(--text-muted)' }} title={_(msg`Trunk Diameter`)}>{_(msg`Trunk Diameter`)}</div>
@@ -1189,7 +1288,21 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
             />
 
             {expanded && (
-                <div className="px-2 pb-2 space-y-2 sm:px-2.5 sm:pb-2.5 flex flex-col flex-1 min-h-0">
+                <>
+                    {onStudioModeChange && (
+                        <div className="px-2 pb-2 pt-1 sm:px-2.5">
+                            <SupportStudioModeSwitch value={studioMode} onChange={onStudioModeChange} />
+                        </div>
+                    )}
+                    {automaticBody !== undefined && (
+                        <div style={{ display: studioMode === 'automatic' ? undefined : 'none' }}>
+                            {automaticBody}
+                        </div>
+                    )}
+                <div
+                    style={{ display: studioMode === 'automatic' ? 'none' : undefined }}
+                    className="px-2 pb-2 space-y-2 sm:px-2.5 sm:pb-2.5 flex flex-col flex-1 min-h-0"
+                >
                     <div ref={scrollViewportRef} className={sectionScrollClass}>
                         <div ref={scrollContentRef} className="space-y-2">
                             {showCurvePage ? (
@@ -1327,6 +1440,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
                     </div>
 
                 </div>
+                </>
             )}
         </Card>
         </div>
