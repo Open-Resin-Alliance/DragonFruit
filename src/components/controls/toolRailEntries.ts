@@ -204,6 +204,19 @@ export function buildSupportToolRailEntries({
     ...(modelsEntry === null ? [] : [modelsEntry]),
     panelTool('islands'),
     panelTool('studio', 'above'),
+    // The support display toggle sits with the Supports tool it changes, not at the
+    // bottom of the rail next to nothing it touches.
+    {
+      id: 'viewMode',
+      label: msg({ message: 'View Mode', comment: 'Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.' }),
+      hint: msg({ message: 'How the support forest is drawn', comment: 'Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.' }),
+      // The tile wears the icon of the mode in use as well as the lit state, so the
+      // rail answers "how am I looking at this?" at a glance.
+      icon: viewMode === 'lines' ? LineSupportIcon : SolidSupportIcon,
+      active: viewMode === 'lines',
+      tone: 'tool',
+      onSelect: () => onViewModeChange(viewMode === 'lines' ? 'full' : 'lines'),
+    },
     {
       id: 'hollowing',
       label: msg({ message: 'Hollow', comment: 'Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).' }),
@@ -225,18 +238,6 @@ export function buildSupportToolRailEntries({
       tone: 'tool',
       disabled: !interiorViewAvailable,
       onSelect: onToggleInteriorView,
-    },
-    {
-      id: 'viewMode',
-      label: msg({ message: 'View Mode', comment: 'Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.' }),
-      hint: msg({ message: 'How the support forest is drawn', comment: 'Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.' }),
-      // The tile wears the icon of the mode in use as well as the lit state, so the
-      // rail answers "how am I looking at this?" at a glance.
-      icon: viewMode === 'lines' ? LineSupportIcon : SolidSupportIcon,
-      active: viewMode === 'lines',
-      tone: 'tool',
-      separated: 'above',
-      onSelect: () => onViewModeChange(viewMode === 'lines' ? 'full' : 'lines'),
     },
   ];
 }
