@@ -340,10 +340,11 @@ export function IslandPalmIcon(props: React.SVGProps<SVGSVGElement>) {
 /**
  * Supports: the model on its corner, held up from underneath.
  *
- * The cube is solid — it is the mass — and each support is drawn the way one is
- * printed: a vertical shaft from the plate up, then a 45° contact cone into the
- * underside of the low face. Two of them, one either side of the apex, because a
- * single strut under a tilted model is the case this tool exists to avoid.
+ * The cube is solid — it is the mass — and the supports are the tripod a tilted
+ * model actually needs: one under each upper corner, one under the centre of the
+ * front face. Each is drawn the way it prints, a vertical shaft from the plate
+ * then a 45° contact cone, with the tips a unit clear of the underside: a tip
+ * that touches the cube at rail size welds into one blob.
  */
 export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
@@ -351,32 +352,22 @@ export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
       viewBox="0 0 24 24"
       fill="none"
       stroke="currentColor"
-      strokeWidth={1.4}
+      strokeWidth={2}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
       {...props}
     >
       {/* The model: a solid cube at 45°. */}
-      <path d="M12 2.6 19.4 10 12 17.4 4.6 10Z" fill="currentColor" stroke="none" />
-      {/* Three supports a side, each a vertical shaft to the plate and a 45°
-          contact cone — with the cone tips held a unit clear of the underside,
-          because a tip that touches the cube at icon size welds into one blob.
-          Each shaft top sits three units below its face, which the cone spends
-          two of, leaving the one-unit gap. */}
-      <path d="M6.6 21V15" />
-      <path d="M6.6 15 7.6 14" />
-      <path d="M8.4 21V16.8" />
-      <path d="M8.4 16.8 9.4 15.8" />
-      <path d="M10.2 21V18.6" />
-      <path d="M10.2 18.6 11.2 17.6" />
-      {/* Right side, mirrored on x = 12. */}
-      <path d="M17.4 21V15" />
-      <path d="M17.4 15 16.4 14" />
-      <path d="M15.6 21V16.8" />
-      <path d="M15.6 16.8 14.6 15.8" />
-      <path d="M13.8 21V18.6" />
-      <path d="M13.8 18.6 12.8 17.6" />
+      <path d="M12 2.4 19.4 9.1 12 15.8 4.6 9.1Z" fill="currentColor" stroke="none" />
+      {/* Corner supports: shaft, then the 45° cone into the low face. */}
+      <path d="M5 21V12.5" />
+      <path d="M5 12.5 6 11.5" />
+      <path d="M19 21V12.5" />
+      <path d="M19 12.5 18 11.5" />
+      {/* Face support: the stub under the apex, held off it by the same gap. */}
+      <path d="M12 21V17.8" />
+      <path d="M12 17.8 11 16.8" />
     </svg>
   );
 }
