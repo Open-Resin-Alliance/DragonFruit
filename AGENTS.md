@@ -169,15 +169,10 @@ Rust follows the same rule with rustfmt and Clippy together:
 
 ## React Compiler skips
 
-The React Compiler memoises components and hooks automatically, but it skips a
-whole function when it meets a construct it can't handle (`try…finally`, a
-dynamic `import()`, a ref read during render, a disabled react-hooks rule, …).
-A skipped function's hand-written dependency lists are then taken literally,
-so a missing dependency is a stale closure (#941). `npm run check:compiler-skips`
-fails on any skipped function not listed in `scripts/compiler-skips.json`, and
-on any listed one that now compiles. `--report` prints every skip with its
-reason. When you fix one, run the script with `--write` to drop it from the
-list; never use `--write` to add one without saying why in the PR.
+A component or hook the React Compiler skips loses its memoisation, and its
+dependency lists become stale closures (#941). `npm run check:compiler-skips`
+fails on a new skip; `docs/dev/react-compiler.md` has the fix for each reason
+it prints, and the codemod for `try` and `import()`.
 
 ## Consult the developer docs first
 

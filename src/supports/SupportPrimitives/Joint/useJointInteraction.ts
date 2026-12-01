@@ -36,6 +36,17 @@ import {
     type JointDragSlotEntity,
 } from '../../instanced/instanceDragWriter';
 import { suppressPrimitivesForJointDrag } from '../../instanced/dragSuppression';
+import { assignFields } from '@/utils/compilerControlFlow';
+
+const DRAG_SNAP_MM = 0.001;
+
+/** Rounds a drag position, in place, to the drag snap grid. */
+function snapDragPos(pos: THREE.Vector3): THREE.Vector3 {
+    pos.x = Math.round(pos.x / DRAG_SNAP_MM) * DRAG_SNAP_MM;
+    pos.y = Math.round(pos.y / DRAG_SNAP_MM) * DRAG_SNAP_MM;
+    pos.z = Math.round(pos.z / DRAG_SNAP_MM) * DRAG_SNAP_MM;
+    return pos;
+}
 
 /**
  * Hook to handle joint interaction (dragging/moving).
@@ -50,7 +61,6 @@ export function useJointInteraction(
 ) {
     const MIN_DRAG_DELTA_SQ = 1e-6; // ~0.001mm positional epsilon to drop high-frequency jitter churn
     const MIN_PUBLISHED_CLAMPED_DELTA_SQ = 1e-8;
-    const DRAG_SNAP_MM = 0.001;
     const WARNING_DISTANCE_THRESHOLD = 0.05; // mm
     const WARNING_EVAL_INTERVAL_MS = 48; // ~20Hz warning updates during drag
     const JOINT_PARENT_CACHE_MAX_ENTRIES = 12000;
@@ -294,7 +304,7 @@ export function useJointInteraction(
 
         if (controls && savedControlsEnabledRef.current !== null) {
             const c: any = controls;
-            c.enabled = savedControlsEnabledRef.current;
+            assignFields(c, { enabled: savedControlsEnabledRef.current });
             savedControlsEnabledRef.current = null;
         }
 
@@ -457,7 +467,7 @@ export function useJointInteraction(
                 if (controls && savedControlsEnabledRef.current === null) {
                     const c: any = controls;
                     savedControlsEnabledRef.current = !!c.enabled;
-                    c.enabled = false;
+                    assignFields(c, { enabled: false });
                 }
 
                 activeSupport.current = { typeId: owner.typeId, id: owner.id };
@@ -730,7 +740,7 @@ export function useJointInteraction(
             // Restore OrbitControls enabled state
             if (controls && savedControlsEnabledRef.current !== null) {
                 const c: any = controls;
-                c.enabled = savedControlsEnabledRef.current;
+                assignFields(c, { enabled: savedControlsEnabledRef.current });
                 savedControlsEnabledRef.current = null;
             }
 
@@ -764,13 +774,6 @@ export function useJointInteraction(
 
         if (unchanged || instancedDragRef.current) return;
         emitJointDragPositionPreview(activeJointId.current!, stablePos);
-    };
-
-    const snapDragPos = (pos: THREE.Vector3) => {
-        pos.x = Math.round(pos.x / DRAG_SNAP_MM) * DRAG_SNAP_MM;
-        pos.y = Math.round(pos.y / DRAG_SNAP_MM) * DRAG_SNAP_MM;
-        pos.z = Math.round(pos.z / DRAG_SNAP_MM) * DRAG_SNAP_MM;
-        return pos;
     };
 
     // Update loop

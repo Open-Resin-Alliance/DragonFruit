@@ -130,13 +130,13 @@ function BuiltinPreviewMesh({
         break;
     }
     g.computeVertexNormals();
-    applyUniformVertexColor(g, new THREE.Color(meshColor));
     return g;
   }, [shape]);
 
-  React.useEffect(() => {
+  // Before paint, so the first frame already has the colour. It sets a fresh
+  // attribute, which uploads without needsUpdate.
+  React.useLayoutEffect(() => {
     applyUniformVertexColor(geom, new THREE.Color(meshColor));
-    geom.attributes.color.needsUpdate = true;
   }, [geom, meshColor]);
 
   return (
@@ -267,13 +267,13 @@ function StlPreviewMesh({
     const g = baseGeom.clone();
     g.computeVertexNormals();
     normalizeGeometryToUnitSize(g);
-    applyUniformVertexColor(g, new THREE.Color(meshColor));
     return g;
   }, [baseGeom]);
 
-  React.useEffect(() => {
+  // Before paint, so the first frame already has the colour. It sets a fresh
+  // attribute, which uploads without needsUpdate.
+  React.useLayoutEffect(() => {
     applyUniformVertexColor(geom, new THREE.Color(meshColor));
-    geom.attributes.color.needsUpdate = true;
   }, [geom, meshColor]);
 
   return (

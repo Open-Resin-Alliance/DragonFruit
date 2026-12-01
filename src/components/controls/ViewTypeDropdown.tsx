@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { MESH_SHADER_OPTIONS, type MeshShaderType } from '@/features/shaders/mesh';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { AlertDiamondIcon } from '@/components/atoms/AlertDiamondIcon';
@@ -44,6 +45,12 @@ function getViewTypeIcon(type: MeshShaderType) {
   }
 }
 
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatViewModeTitle(translate: (descriptor: MessageDescriptor) => string, currentLabel: string): string {
+  return translate(msg`Camera view mode: ${currentLabel}`);
+}
+
 export function ViewTypeDropdown({
   value,
   onChange,
@@ -69,7 +76,7 @@ export function ViewTypeDropdown({
   );
 
   const resolvedTitle = title
-    ?? (iconOnly ? _(msg`Camera view mode: ${currentLabel}`) : _(msg`View type`));
+    ?? (iconOnly ? formatViewModeTitle(_, currentLabel) : _(msg`View type`));
 
   // Icon-only triggers carry the camera, since the mode's name does not fit. With
   // room, the name and the chevron read as the dropdown on their own: the chevron

@@ -12,6 +12,7 @@ import { getProfileStoreSnapshot } from '@/features/profiles/profileStore';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { v4 as uuidv4 } from 'uuid';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type Translate = (descriptor: MessageDescriptor, values?: Record<string, unknown>) => string;
 
@@ -400,16 +401,20 @@ export function LocalBackupsSettingsTab() {
     }
 
     setHistoryLoading(true);
-    try {
-      const items = await invokeDesktop<LocalBackupHistoryEntry[]>('local_backup_list_history', {
-        directoryPath: targetDirectory,
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const items = await invokeDesktop<LocalBackupHistoryEntry[]>('local_backup_list_history', {
+          directoryPath: targetDirectory,
+        });
+        setHistoryItems(items);
       });
-      setHistoryItems(items);
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load local backup history.`) });
-    } finally {
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load local backup history.`) });
+      }
+    }, () => {
       setHistoryLoading(false);
-    }
+    });
   }, [_, selectedDirectory]);
 
   const runSync = React.useCallback(async () => {
@@ -422,54 +427,62 @@ export function LocalBackupsSettingsTab() {
     setBusy('sync');
     setMessage({ kind: 'idle', text: '' });
 
-    try {
-      const snapshot = collectSnapshot();
-      const document: BackupDocument = {
-        source: 'dragonfruit',
-        schemaVersion: 1,
-        updatedAt: snapshot.updatedAt,
-        snapshot,
-      };
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const snapshot = collectSnapshot();
+        const document: BackupDocument = {
+          source: 'dragonfruit',
+          schemaVersion: 1,
+          updatedAt: snapshot.updatedAt,
+          snapshot,
+        };
 
-      const payload = await invokeDesktop<LocalBackupSyncResponse>('local_backup_sync', {
-        directoryPath: targetDirectory,
-        documentJson: JSON.stringify(document),
+        const payload = await invokeDesktop<LocalBackupSyncResponse>('local_backup_sync', {
+          directoryPath: targetDirectory,
+          documentJson: JSON.stringify(document),
+        });
+
+        const syncedAt = payload.syncedAt?.trim() || snapshot.updatedAt;
+        if (typeof window !== 'undefined') {
+          window.localStorage.setItem(LAST_SYNC_AT_KEY, syncedAt);
+        }
+        setLastLocalSyncAt(syncedAt);
+        setStateUpdatedAt(syncedAt);
+
+        setMessage({ kind: 'success', text: _(msg`Backup saved to local disk.`) });
+        await loadHistory(targetDirectory);
       });
-
-      const syncedAt = payload.syncedAt?.trim() || snapshot.updatedAt;
-      if (typeof window !== 'undefined') {
-        window.localStorage.setItem(LAST_SYNC_AT_KEY, syncedAt);
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Local backup sync failed.`) });
       }
-      setLastLocalSyncAt(syncedAt);
-      setStateUpdatedAt(syncedAt);
-
-      setMessage({ kind: 'success', text: _(msg`Backup saved to local disk.`) });
-      await loadHistory(targetDirectory);
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Local backup sync failed.`) });
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadHistory, selectedDirectory]);
 
   const handleChooseDirectory = React.useCallback(async () => {
     setBusy('choose-directory');
     setMessage({ kind: 'idle', text: '' });
 
-    try {
-      const nextDirectory = await invokeDesktop<string>('local_backup_pick_directory', {
-        currentPath: selectedDirectory || defaultDirectory || undefined,
-      });
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const nextDirectory = await invokeDesktop<string>('local_backup_pick_directory', {
+          currentPath: selectedDirectory || defaultDirectory || undefined,
+        });
 
-      const trimmed = nextDirectory.trim();
-      setSelectedDirectory(trimmed);
-      await Promise.all([loadState(trimmed), loadHistory(trimmed)]);
-      setMessage({ kind: 'success', text: _(msg`Local backup directory updated.`) });
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to choose local backup directory.`) });
-    } finally {
+        const trimmed = nextDirectory.trim();
+        setSelectedDirectory(trimmed);
+        await Promise.all([loadState(trimmed), loadHistory(trimmed)]);
+        setMessage({ kind: 'success', text: _(msg`Local backup directory updated.`) });
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to choose local backup directory.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, defaultDirectory, loadHistory, loadState, selectedDirectory]);
 
   const handleUseDefaultDirectory = React.useCallback(async () => {
@@ -486,13 +499,17 @@ export function LocalBackupsSettingsTab() {
     if (!targetDirectory) return;
 
     setBusy('reveal');
-    try {
-      await invokeDesktop('reveal_in_file_manager', { path: targetDirectory });
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to open folder in file manager.`) });
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        await invokeDesktop('reveal_in_file_manager', { path: targetDirectory });
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to open folder in file manager.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, selectedDirectory]);
 
   const handleViewHistory = React.useCallback(async (id: string) => {
@@ -505,7 +522,7 @@ export function LocalBackupsSettingsTab() {
     setSnapshotModalTab('overview');
     setShowSnapshotModal(true);
 
-    try {
+    const attempted = await attemptAsync(async () => {
       const payload = await invokeDesktop<LocalBackupReadHistoryResponse>('local_backup_read_history_item', {
         directoryPath: targetDirectory,
         id,
@@ -517,7 +534,9 @@ export function LocalBackupsSettingsTab() {
       }
 
       setSelectedHistoryDocument(parsed);
-    } catch (error) {
+    });
+    if (!attempted.ok) {
+      const error = attempted.error;
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load backup snapshot.`) });
       setShowSnapshotModal(false);
       setSelectedHistoryId(null);
@@ -554,25 +573,28 @@ export function LocalBackupsSettingsTab() {
 
     setBusy('restore');
 
-    try {
-      await invokeDesktop('local_backup_restore_history_item', {
-        directoryPath: targetDirectory,
-        id,
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        await invokeDesktop('local_backup_restore_history_item', {
+          directoryPath: targetDirectory,
+          id,
+        });
+
+        const restoredSnapshot = selectedHistoryId === id ? selectedHistoryDocument?.snapshot ?? null : null;
+        if (restoredSnapshot) {
+          applySnapshotToLocalApp(restoredSnapshot);
+          return;
+        }
+
+        await Promise.all([loadState(targetDirectory), loadHistory(targetDirectory)]);
+        setMessage({ kind: 'success', text: _(msg`Snapshot restored to current local backup state.`) });
       });
-
-      const restoredSnapshot = selectedHistoryId === id ? selectedHistoryDocument?.snapshot ?? null : null;
-      if (restoredSnapshot) {
-        applySnapshotToLocalApp(restoredSnapshot);
-        return;
-      }
-
-      await Promise.all([loadState(targetDirectory), loadHistory(targetDirectory)]);
-      setMessage({ kind: 'success', text: _(msg`Snapshot restored to current local backup state.`) });
-    } catch (error) {
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to restore backup snapshot.`) });
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadHistory, loadState, selectedDirectory, selectedHistoryDocument, selectedHistoryId]);
 
   React.useEffect(() => {
@@ -585,26 +607,29 @@ export function LocalBackupsSettingsTab() {
 
     const init = async () => {
       setLoadingStatus(true);
-      try {
-        const defaultPath = await invokeDesktop<string>('local_backup_default_directory');
-        if (cancelled) return;
+      return await withCleanupAsync(async () => {
+        const attempted = await attemptAsync(async () => {
+          const defaultPath = await invokeDesktop<string>('local_backup_default_directory');
+          if (cancelled) return;
 
-        const normalizedDefaultPath = defaultPath.trim();
-        setDefaultDirectory(normalizedDefaultPath);
+          const normalizedDefaultPath = defaultPath.trim();
+          setDefaultDirectory(normalizedDefaultPath);
 
-        const nextDirectory = (selectedDirectory.trim() || normalizedDefaultPath);
-        setSelectedDirectory(nextDirectory);
+          const nextDirectory = (selectedDirectory.trim() || normalizedDefaultPath);
+          setSelectedDirectory(nextDirectory);
 
-        await Promise.all([loadState(nextDirectory), loadHistory(nextDirectory)]);
-      } catch (error) {
+          await Promise.all([loadState(nextDirectory), loadHistory(nextDirectory)]);
+        });
+        if (attempted.ok) return attempted.value;
+        const error = attempted.error;
         if (!cancelled) {
           setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to initialize local backups.`) });
         }
-      } finally {
+      }, () => {
         if (!cancelled) {
           setLoadingStatus(false);
         }
-      }
+      });
     };
 
     void init();

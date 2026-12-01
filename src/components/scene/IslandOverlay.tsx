@@ -4,6 +4,7 @@ import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 import { useFrame } from '@react-three/fiber';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import type { ModelTransform } from '@/hooks/useModelTransform';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type IslandOverlayProps = {
   markers: IslandMarker[];
@@ -102,7 +103,7 @@ export function IslandOverlay({
   const timerRef = useRef(new THREE.Timer());
   useFrame(() => {
     timerRef.current.update();
-    globalTimeUniform.value = timerRef.current.getElapsed();
+    assignFields(globalTimeUniform, { value: timerRef.current.getElapsed() });
   });
 
   // Filter unselected vs selected markers, and handle utility markers (negative IDs)

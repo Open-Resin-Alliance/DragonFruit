@@ -35,14 +35,25 @@ export function MiniStepperField({
     onChange(normalized);
   }, [max, min, onChange]);
 
-  return (
-    <div className="min-w-0" onWheel={(e) => {
-      if (disabled) return;
-      const direction = wheelStepDirection(e);
+  // Native and non-passive, unlike React's onWheel, so preventDefault() keeps
+  // the panel from scrolling. The input steps itself when focused or with Shift
+  // and stops the event there; this steps the row on any other wheel over it.
+  const rowRef = React.useRef<HTMLDivElement | null>(null);
+  React.useEffect(() => {
+    const row = rowRef.current;
+    if (!row || disabled) return undefined;
+    const handleWheel = (event: WheelEvent) => {
+      const direction = wheelStepDirection(event);
       if (direction === 0) return;
-      e.preventDefault();
+      event.preventDefault();
       apply(clamped + direction);
-    }}>
+    };
+    row.addEventListener('wheel', handleWheel, { passive: false });
+    return () => row.removeEventListener('wheel', handleWheel);
+  }, [apply, clamped, disabled]);
+
+  return (
+    <div className="min-w-0" ref={rowRef}>
       <NumberInput
         value={clamped}
         onChange={apply}

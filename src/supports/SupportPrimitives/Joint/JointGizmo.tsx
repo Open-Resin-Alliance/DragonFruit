@@ -7,7 +7,7 @@ import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { captureSupportEditSnapshot, pushSupportEditHistory } from '../../history/supportEditHistory';
 import { useCurveInteractionState } from '../../Curves/curveInteractionState';
 import { calculateDiskThickness } from '../ContactDisk/contactDiskUtils';
-import { Trunk, Twig, Joint, Segment } from '../../types';
+import { Trunk, Twig, Joint, Segment, type SupportState } from '../../types';
 import type { Kickstand } from '../../SupportTypes/Kickstand/types';
 import { useJointDragPosition } from '../../interaction/jointDragPosition';
 import { clearSupportDragPreview, emitSupportDragPreview, setJointInteractionLock } from './jointDragRuntime';
@@ -30,6 +30,36 @@ import {
     type JointDragSlotEntity,
 } from '../../instanced/instanceDragWriter';
 import { suppressPrimitivesForJointDrag } from '../../instanced/dragSuppression';
+
+/**
+ * The selected joint and the support that owns it, over every shafted type.
+ * It takes the snapshot, not the id, so a compiled render looks again whenever
+ * the store moves: the lookups below read the store directly.
+ */
+function findSelectedJoint(snapshot: SupportState): {
+    joint: Joint;
+    typeId: SupportTypeId;
+    id: string;
+    entity: JointDragSupport;
+} | null {
+    const selectedId = snapshot.selectedId;
+    if (!selectedId) return null;
+
+    const owner = findShaftOwnerOfJoint(selectedId);
+    if (!owner) return null;
+
+    const entity = getSupportEntity(owner.typeId, owner.id) as { segments?: Segment[] } | null;
+    if (!entity) return null;
+
+    let joint: Joint | null = null;
+    for (const seg of entity.segments ?? []) {
+        if (seg.topJoint?.id === selectedId) { joint = seg.topJoint; break; }
+        if (seg.bottomJoint?.id === selectedId) { joint = seg.bottomJoint; break; }
+    }
+    if (!joint) return null;
+
+    return { joint, typeId: owner.typeId, id: owner.id, entity: entity as JointDragSupport };
+}
 
 export function JointGizmo({
     sceneRef,
@@ -108,35 +138,6 @@ export function JointGizmo({
         return null;
     }, []);
 
-    /** The dragged joint and the support that owns it, over every shafted type. */
-    const findJointAndParent = useCallback((): {
-        joint: Joint;
-        typeId: SupportTypeId;
-        id: string;
-        entity: JointDragSupport;
-    } | null => {
-        if (!selectedId) return null;
-
-        const owner = findShaftOwnerOfJoint(selectedId);
-        if (!owner) return null;
-
-        const entity = getSupportEntity(owner.typeId, owner.id) as { segments?: Segment[] } | null;
-        if (!entity) return null;
-
-        let joint: Joint | null = null;
-        for (const seg of entity.segments ?? []) {
-            if (seg.topJoint?.id === selectedId) { joint = seg.topJoint; break; }
-            if (seg.bottomJoint?.id === selectedId) { joint = seg.bottomJoint; break; }
-        }
-        if (!joint) return null;
-
-        return { joint, typeId: owner.typeId, id: owner.id, entity: entity as JointDragSupport };
-        // `findShaftOwnerOfJoint` and `getSupportEntity` read the store directly, so
-        // `state` invalidates this even though the body never names it. ESLint cannot
-        // see through those calls.
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [selectedId, state]);
-
     useEffect(() => {
         if (!jointDragPosition) return;
         if (gizmoTargetRef.current) {
@@ -144,7 +145,7 @@ export function JointGizmo({
         }
     }, [jointDragPosition]);
 
-    const result = findJointAndParent();
+    const result = findSelectedJoint(state);
     const joint = result?.joint ?? null;
     const owner = result ? { typeId: result.typeId, id: result.id } : null;
     const descriptor = result ? getSupportTypeDescriptor(result.typeId) : null;
@@ -202,7 +203,7 @@ export function JointGizmo({
         writeJointDragFrame(entity as JointDragSlotEntity);
     };
 
-    const applyMoveDelta = useCallback((delta: THREE.Vector3) => {
+    const applyMoveDelta = (delta: THREE.Vector3) => {
         if (!joint) return;
         if (!dragPosRef.current) {
             // Fallback if move start missed (shouldn't happen)
@@ -275,26 +276,14 @@ export function JointGizmo({
             const effectivePos = gizmoPos ?? newPos;
             gizmoTargetRef.current.position.set(effectivePos.x, effectivePos.y, effectivePos.z);
         }
-    }, [
-        owner?.typeId,
-        owner?.id,
-        descriptor,
-        result,
-        isCurveMode,
-        joint?.id,
-        joint?.pos.x,
-        joint?.pos.y,
-        joint?.pos.z,
-        state.roots,
-        updateSegmentsJointPos,
-    ]);
+    };
 
-    const flushPendingMove = useCallback(() => {
+    const flushPendingMove = () => {
         if (pendingDeltaRef.current.lengthSq() <= MOVE_DELTA_EPS_SQ) return;
         const delta = pendingDeltaRef.current.clone();
         pendingDeltaRef.current.set(0, 0, 0);
         applyMoveDelta(delta);
-    }, [applyMoveDelta]);
+    };
 
     const handleMove = (delta: THREE.Vector3) => {
         if (!joint) return;
