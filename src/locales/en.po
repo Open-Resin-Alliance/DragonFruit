@@ -994,7 +994,7 @@ msgstr "Analysis"
 msgid "Analyzing"
 msgstr "Analyzing"
 
-#: src/app/page.tsx:12097
+#: src/app/page.tsx:12095
 msgid "Analyzing Model Islands & Minima"
 msgstr "Analyzing Model Islands & Minima"
 
@@ -1093,7 +1093,7 @@ msgstr "Applying to model {current} of {total}"
 msgid "Applying…"
 msgstr "Applying…"
 
-#: src/app/page.tsx:12238
+#: src/app/page.tsx:12236
 msgid "Are you sure you want to remove every model from the plate?"
 msgstr "Are you sure you want to remove every model from the plate?"
 
@@ -1327,6 +1327,11 @@ msgstr "Auto-support settings"
 #: src/components/controls/SupportStudioModeSwitch.tsx:42
 msgid "Automatic"
 msgstr "Automatic"
+
+#. Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.
+#: src/components/controls/toolRailEntries.ts:171
+msgid "Automatic and manual supports"
+msgstr "Automatic and manual supports"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1212
 msgid "Automatic backups"
@@ -1745,8 +1750,8 @@ msgstr "Camera view mode: {currentLabel}"
 msgid "Can't open this scene"
 msgstr "Can't open this scene"
 
-#: src/app/page.tsx:12152
-#: src/app/page.tsx:12201
+#: src/app/page.tsx:12150
+#: src/app/page.tsx:12199
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:470
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:666
 #: src/components/controls/AutoSupportPanel.tsx:653
@@ -2079,12 +2084,12 @@ msgstr "Clear All failed. Check console for details."
 
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
-#: src/app/page.tsx:11310
+#: src/app/page.tsx:11308
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1960
 msgid "Clear build plate"
 msgstr "Clear build plate"
 
-#: src/app/page.tsx:12190
+#: src/app/page.tsx:12188
 msgid "Clear Build Plate?"
 msgstr "Clear Build Plate?"
 
@@ -2102,7 +2107,7 @@ msgstr "Clear hollowing"
 msgid "Clear Override"
 msgstr "Clear Override"
 
-#: src/app/page.tsx:12229
+#: src/app/page.tsx:12227
 msgid "Clear Plate"
 msgstr "Clear Plate"
 
@@ -2173,7 +2178,7 @@ msgstr "Client ID"
 msgid "Close"
 msgstr "Close"
 
-#: src/app/page.tsx:12196
+#: src/app/page.tsx:12194
 msgid "Close clear-plate confirmation"
 msgstr "Close clear-plate confirmation"
 
@@ -2491,7 +2496,7 @@ msgstr "Confirm Cancel"
 msgid "Confirm cancel print"
 msgstr "Confirm cancel print"
 
-#: src/app/page.tsx:12189
+#: src/app/page.tsx:12187
 msgid "Confirm clearing the build plate"
 msgstr "Confirm clearing the build plate"
 
@@ -2511,7 +2516,7 @@ msgstr "Confirm delete recent file"
 msgid "Confirm delete snapshot"
 msgstr "Confirm delete snapshot"
 
-#: src/app/page.tsx:12188
+#: src/app/page.tsx:12186
 msgid "Confirm deleting the plate"
 msgstr "Confirm deleting the plate"
 
@@ -2637,7 +2642,7 @@ msgid "Contents"
 msgstr "Contents"
 
 #. Confirms proceeding with the profile change despite the re-slice warning above (paired with "Keep current profiles", which cancels).
-#: src/app/page.tsx:12164
+#: src/app/page.tsx:12162
 #: src/components/layout/FirstRunOnboarding.tsx:287
 #: src/components/layout/TopBar.tsx:1207
 #: src/components/organisms/modals/SceneFileModals.tsx:542
@@ -2790,7 +2795,7 @@ msgstr "Create a custom alpha response profile"
 msgid "Create a snapshot now and refresh history."
 msgstr "Create a snapshot now and refresh history."
 
-#: src/components/controls/toolRailEntries.ts:210
+#: src/components/controls/toolRailEntries.ts:223
 msgid "Create cavity or open-face shell"
 msgstr "Create cavity or open-face shell"
 
@@ -3097,7 +3102,7 @@ msgctxt "Undo history entry"
 msgid "Delete models and plates"
 msgstr "Delete models and plates"
 
-#: src/app/page.tsx:12229
+#: src/app/page.tsx:12227
 #: src/components/controls/ModelManagerPanel.tsx:486
 #: src/components/controls/ModelManagerPanel.tsx:858
 #: src/components/controls/ModelManagerPanel.tsx:879
@@ -3167,11 +3172,11 @@ msgid "Delete this model's existing supports and place the new ones"
 msgstr "Delete this model's existing supports and place the new ones"
 
 #. Tooltip on the bin beside the build plate when the plate can go: it removes the bed and the models standing on it. Undo brings them back.
-#: src/app/page.tsx:11309
+#: src/app/page.tsx:11307
 msgid "Delete this plate"
 msgstr "Delete this plate"
 
-#: src/app/page.tsx:12190
+#: src/app/page.tsx:12188
 #: src/components/controls/ModelManagerPanel.tsx:859
 msgid "Delete this plate?"
 msgstr "Delete this plate?"
@@ -3325,7 +3330,7 @@ msgstr "Disconnected GitHub account."
 msgid "Discovered Printers"
 msgstr "Discovered Printers"
 
-#: src/app/page.tsx:12286
+#: src/app/page.tsx:12284
 #: src/components/modals/ManifoldWarningModal.tsx:38
 #: src/components/organisms/SystemNotificationStack.tsx:285
 #: src/components/scene/MeshRepairReportModal.tsx:347
@@ -3499,7 +3504,7 @@ msgstr "Drop"
 msgid "Drop Model"
 msgstr "Drop Model"
 
-#: src/app/page.tsx:11255
+#: src/app/page.tsx:11253
 msgid "Drop supported files to import"
 msgstr "Drop supported files to import"
 
@@ -3607,7 +3612,7 @@ msgstr "Editor"
 msgid "Editor context menu"
 msgstr "Editor context menu"
 
-#: src/components/controls/ToolRail.tsx:513
+#: src/components/controls/ToolRail.tsx:520
 msgid "Editor tools"
 msgstr "Editor tools"
 
@@ -3889,7 +3894,7 @@ msgstr "Export selected curve"
 msgid "Export the selected preset as a JSON file"
 msgstr "Export the selected preset as a JSON file"
 
-#: src/app/page.tsx:12130
+#: src/app/page.tsx:12128
 #: src/features/export/components/ExportPanel.tsx:761
 msgid "Exporting…"
 msgstr "Exporting…"
@@ -4270,7 +4275,7 @@ msgstr "Generate supports or analyze existing ones to inspect peel loads."
 msgid "Generated file"
 msgstr "Generated file"
 
-#: src/app/page.tsx:12109
+#: src/app/page.tsx:12107
 msgid "Generating Supports"
 msgstr "Generating Supports"
 
@@ -4303,7 +4308,7 @@ msgstr "Give this build plate a name"
 msgid "Go back to the settings dialog"
 msgstr "Go back to the settings dialog"
 
-#: src/app/page.tsx:12278
+#: src/app/page.tsx:12276
 msgid "Go to Settings → 3D Mouse to configure or block it."
 msgstr "Go to Settings → 3D Mouse to configure or block it."
 
@@ -4507,12 +4512,12 @@ msgid "holes {holesBefore} → {holesAfter}"
 msgstr "holes {holesBefore} → {holesAfter}"
 
 #. Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).
-#: src/components/controls/toolRailEntries.ts:209
+#: src/components/controls/toolRailEntries.ts:222
 msgid "Hollow"
 msgstr "Hollow"
 
 #. Tool rail entry in Support mode, shown greyed when the model has no cavity yet.
-#: src/components/controls/toolRailEntries.ts:222
+#: src/components/controls/toolRailEntries.ts:235
 msgid "Hollow the model first to look inside it"
 msgstr "Hollow the model first to look inside it"
 
@@ -4541,7 +4546,7 @@ msgctxt "Undo history entry"
 msgid "Hollowing settings"
 msgstr "Hollowing settings"
 
-#: src/components/controls/ToolRail.tsx:500
+#: src/components/controls/ToolRail.tsx:507
 msgid "Horizontal"
 msgstr "Horizontal"
 
@@ -4608,7 +4613,7 @@ msgid "How the part is held against toppling and peel — self-support angle, st
 msgstr "How the part is held against toppling and peel — self-support angle, stabilization anchors and minima reinforcement"
 
 #. Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.
-#: src/components/controls/toolRailEntries.ts:232
+#: src/components/controls/toolRailEntries.ts:212
 msgid "How the support forest is drawn"
 msgstr "How the support forest is drawn"
 
@@ -4981,7 +4986,7 @@ msgid "Interface scale"
 msgstr "Interface scale"
 
 #. Tool rail label in Support mode. Toggles looking inside a hollowed model instead of at its outside.
-#: src/components/controls/toolRailEntries.ts:219
+#: src/components/controls/toolRailEntries.ts:232
 msgid "Interior View"
 msgstr "Interior View"
 
@@ -5046,7 +5051,7 @@ msgstr "It's a trap! ...just kidding, drop your STL."
 msgid "Iterations"
 msgstr "Iterations"
 
-#: src/app/page.tsx:12171
+#: src/app/page.tsx:12169
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene and its models are shown in their normal colour while this printer is selected."
 msgstr "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene and its models are shown in their normal colour while this printer is selected."
 
@@ -5054,7 +5059,7 @@ msgstr "Its materials are split across several tanks, which the printer selected
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene, hidden while this printer is selected — switch to a multi-material printer to print them."
 msgstr "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene, hidden while this printer is selected — switch to a multi-material printer to print them."
 
-#: src/app/page.tsx:12141
+#: src/app/page.tsx:12139
 msgid "Its materials stay hidden until you switch back"
 msgstr "Its materials stay hidden until you switch back"
 
@@ -5149,7 +5154,7 @@ msgstr "Keep the existing supports and do nothing"
 msgid "Keep the existing supports and place the new ones around them"
 msgstr "Keep the existing supports and place the new ones around them"
 
-#: src/app/page.tsx:12144
+#: src/app/page.tsx:12142
 msgid "Keep the Multi-Tank printer"
 msgstr "Keep the Multi-Tank printer"
 
@@ -5326,11 +5331,11 @@ msgstr "Leaf"
 msgid "Leaf Cap Orbiting"
 msgstr "Leaf Cap Orbiting"
 
-#: src/app/page.tsx:12296
+#: src/app/page.tsx:12294
 msgid "Leaf Fanning Active: Click model to sprout leaf"
 msgstr "Leaf Fanning Active: Click model to sprout leaf"
 
-#: src/app/page.tsx:12297
+#: src/app/page.tsx:12295
 msgid "Leaf Fanning: Click a support shaft to lock anchor knot"
 msgstr "Leaf Fanning: Click a support shaft to lock anchor knot"
 
@@ -5644,7 +5649,7 @@ msgid "Long unsupported span ({span})."
 msgstr "Long unsupported span ({span})."
 
 #. Tool rail entry in Support mode, enabled once the model has been hollowed.
-#: src/components/controls/toolRailEntries.ts:221
+#: src/components/controls/toolRailEntries.ts:234
 msgid "Look inside the hollow, at the cavity and its drain holes"
 msgstr "Look inside the hollow, at the cavity and its drain holes"
 
@@ -6167,7 +6172,7 @@ msgstr "Move, rotate, and scale"
 msgid "Moved off centre"
 msgstr "Moved off centre"
 
-#: src/app/page.tsx:12139
+#: src/app/page.tsx:12137
 msgid "Multi-Material scene on a single-material printer"
 msgstr "Multi-Material scene on a single-material printer"
 
@@ -6266,7 +6271,7 @@ msgstr "Never"
 msgid "New Curve"
 msgstr "New Curve"
 
-#: src/app/page.tsx:12277
+#: src/app/page.tsx:12275
 msgid "New input device detected."
 msgstr "New input device detected."
 
@@ -6959,7 +6964,7 @@ msgstr "Orient flat against plate"
 msgid "Orient Model"
 msgstr "Orient Model"
 
-#: src/app/page.tsx:12120
+#: src/app/page.tsx:12118
 msgid "Orienting Model"
 msgstr "Orienting Model"
 
@@ -7245,7 +7250,7 @@ msgstr "Placement Anchor"
 msgid "Placement message."
 msgstr "Placement message."
 
-#: src/app/page.tsx:12110
+#: src/app/page.tsx:12108
 msgid "Placing and bracing supports…"
 msgstr "Placing and bracing supports…"
 
@@ -7671,8 +7676,8 @@ msgid "Processing {count, plural, one {# model} other {# models}}"
 msgstr "Processing {count, plural, one {# model} other {# models}}"
 
 #: src/app/page.tsx:2198
-#: src/app/page.tsx:12100
-#: src/app/page.tsx:12112
+#: src/app/page.tsx:12098
+#: src/app/page.tsx:12110
 msgid "Processing 1 model"
 msgstr "Processing 1 model"
 
@@ -7827,7 +7832,7 @@ msgstr "Rebuilding the surface"
 msgid "Rebuilding the surface into a solid"
 msgstr "Rebuilding the surface into a solid"
 
-#: src/app/page.tsx:11978
+#: src/app/page.tsx:11976
 msgid "Rebuilding the surface."
 msgstr "Rebuilding the surface."
 
@@ -7982,8 +7987,8 @@ msgstr "Remaining hotspots are at clearance or size limit"
 msgid "Remember window positions"
 msgstr "Remember window positions"
 
+#: src/app/page.tsx:11975
 #: src/app/page.tsx:11977
-#: src/app/page.tsx:11979
 #: src/components/modals/TetrahedralRemeshConfirmModal.tsx:49
 #: src/components/ui/EditorContextMenu.tsx:130
 msgid "Remesh"
@@ -8007,7 +8012,7 @@ msgstr "Remesh failed: {message}"
 msgid "Remesh needs the desktop app."
 msgstr "Remesh needs the desktop app."
 
-#: src/app/page.tsx:11980
+#: src/app/page.tsx:11978
 msgid "Remesh progress"
 msgstr "Remesh progress"
 
@@ -8457,7 +8462,7 @@ msgstr "Resolution"
 msgid "Resolved {resolvedSelfIntersections, plural, one {# self-intersection} other {# self-intersections}}."
 msgstr "Resolved {resolvedSelfIntersections, plural, one {# self-intersection} other {# self-intersections}}."
 
-#: src/app/page.tsx:12036
+#: src/app/page.tsx:12034
 msgid "Resolving the surface into a solid."
 msgstr "Resolving the surface into a solid."
 
@@ -8856,7 +8861,7 @@ msgstr "Scanned {modelName}."
 msgid "Scanning for Supports…"
 msgstr "Scanning for Supports…"
 
-#: src/app/page.tsx:12110
+#: src/app/page.tsx:12108
 msgid "Scanning islands & minima…"
 msgstr "Scanning islands & minima…"
 
@@ -9459,8 +9464,8 @@ msgstr "Shows \"Cannot Place Support\" and \"Stability Warning\" tooltips."
 msgid "Shows the Voxels, Minima, Coincident, and Overhangs layer toggles."
 msgstr "Shows the Voxels, Minima, Coincident, and Overhangs layer toggles."
 
+#: src/app/page.tsx:12033
 #: src/app/page.tsx:12035
-#: src/app/page.tsx:12037
 #: src/components/modals/ShrinkWrapConfirmModal.tsx:49
 #: src/components/ui/EditorContextMenu.tsx:131
 msgid "Shrink-Wrap"
@@ -9483,7 +9488,7 @@ msgstr "Shrink-Wrap failed: {message}"
 msgid "Shrink-Wrap needs the desktop app."
 msgstr "Shrink-Wrap needs the desktop app."
 
-#: src/app/page.tsx:12038
+#: src/app/page.tsx:12036
 msgid "Shrink-Wrap progress"
 msgstr "Shrink-Wrap progress"
 
@@ -9604,7 +9609,7 @@ msgstr "Slicer encoder"
 msgid "Slicing"
 msgstr "Slicing"
 
-#: src/app/page.tsx:12098
+#: src/app/page.tsx:12096
 msgid "Slicing and analysis in progress..."
 msgstr "Slicing and analysis in progress..."
 
@@ -10025,14 +10030,11 @@ msgstr "Support placement is outside the build volume."
 msgid "Support Size"
 msgstr "Support Size"
 
+#. Tool rail label in Support mode. The one panel for both automatic generation and the manual support settings.
+#: src/components/controls/toolRailEntries.ts:170
 #: src/supports/Settings/SupportSidebar.tsx:1267
 msgid "Support Studio"
 msgstr "Support Studio"
-
-#. Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.
-#: src/components/controls/toolRailEntries.ts:171
-msgid "Support Studio: automatic and manual supports"
-msgstr "Support Studio: automatic and manual supports"
 
 #: src/supports/PlacementLogic/SupportLimitations.tsx:14
 msgid "Support would collide with the model geometry."
@@ -10042,10 +10044,8 @@ msgstr "Support would collide with the model geometry."
 msgid "Supported: {extensions}"
 msgstr "Supported: {extensions}"
 
-#. Tool rail label in Support mode. One panel for both automatic generation and the manual support settings.
 #: src/app/page.tsx:2936
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:96
-#: src/components/controls/toolRailEntries.ts:170
 #: src/components/ui/EditorContextMenu.tsx:138
 msgid "Supports"
 msgstr "Supports"
@@ -10090,7 +10090,7 @@ msgstr "Suspiciously empty in here."
 msgid "Swap which cut half receives the tenon and which receives the mortise."
 msgstr "Swap which cut half receives the tenon and which receives the mortise."
 
-#: src/app/page.tsx:12121
+#: src/app/page.tsx:12119
 msgid "Sweeping orientations…"
 msgstr "Sweeping orientations…"
 
@@ -10114,7 +10114,7 @@ msgstr "Switch to {recordedLabel}"
 msgid "Switch to <0>{recordedLabel}</0> before importing?"
 msgstr "Switch to <0>{recordedLabel}</0> before importing?"
 
-#: src/app/page.tsx:12178
+#: src/app/page.tsx:12176
 msgid "Switch to a multi-material printer later and the assignments come back."
 msgstr "Switch to a multi-material printer later and the assignments come back."
 
@@ -10290,7 +10290,7 @@ msgstr "The hole carved in the other half."
 msgid "The inputs and factors the last run sized the supports with"
 msgstr "The inputs and factors the last run sized the supports with"
 
-#: src/app/page.tsx:12237
+#: src/app/page.tsx:12235
 msgid "The models on this plate are deleted with it."
 msgstr "The models on this plate are deleted with it."
 
@@ -10385,8 +10385,8 @@ msgstr "the printer this scene was built for"
 msgid "The rebuilt surface will replace this model in your current scene. A model that cannot be resolved is left untouched, and you can undo this afterwards."
 msgstr "The rebuilt surface will replace this model in your current scene. A model that cannot be resolved is left untouched, and you can undo this afterwards."
 
-#: src/app/page.tsx:11989
-#: src/app/page.tsx:12047
+#: src/app/page.tsx:11987
+#: src/app/page.tsx:12045
 #: src/components/modals/TetrahedralRemeshConfirmModal.tsx:67
 msgid "The rebuilt surface will replace this model in your current scene. Large models take longer, and some models cannot be rebuilt at all and are left untouched. You can undo this afterwards."
 msgstr "The rebuilt surface will replace this model in your current scene. Large models take longer, and some models cannot be rebuilt at all and are left untouched. You can undo this afterwards."
@@ -10602,7 +10602,7 @@ msgstr "This scene is aggressively unoccupied."
 msgid "This scene is already saved."
 msgstr "This scene is already saved."
 
-#: src/app/page.tsx:12140
+#: src/app/page.tsx:12138
 #: src/components/modals/ScenePrinterMismatchModal.tsx:93
 msgid "This scene is made for a multi-material printer"
 msgstr "This scene is made for a multi-material printer"
@@ -10727,8 +10727,8 @@ msgstr "Toggles between internal centroid (OFF) and surface neighbor (ON) logic.
 msgid "Too close to an existing support."
 msgstr "Too close to an existing support."
 
-#: src/components/controls/ToolRail.tsx:582
-#: src/components/controls/ToolRail.tsx:583
+#: src/components/controls/ToolRail.tsx:589
+#: src/components/controls/ToolRail.tsx:590
 msgid "Tool layout"
 msgstr "Tool layout"
 
@@ -10840,7 +10840,7 @@ msgstr "Unavailable"
 msgid "Uncovered area"
 msgstr "Uncovered area"
 
-#: src/app/page.tsx:12193
+#: src/app/page.tsx:12191
 msgid "Undo brings the models back"
 msgstr "Undo brings the models back"
 
@@ -10917,7 +10917,7 @@ msgstr "Unlink X and Y"
 msgid "Unlock build plate"
 msgstr "Unlock build plate"
 
-#: src/app/page.tsx:12260
+#: src/app/page.tsx:12258
 msgid "Unlock it to add or move models."
 msgstr "Unlock it to add or move models."
 
@@ -10955,7 +10955,7 @@ msgstr "Unsaved Scene Found"
 msgid "Unseal and install"
 msgstr "Unseal and install"
 
-#: src/app/page.tsx:11255
+#: src/app/page.tsx:11253
 msgid "Unsupported file format"
 msgstr "Unsupported file format"
 
@@ -11210,7 +11210,7 @@ msgstr "Version info and project details"
 msgid "Vertex Colors"
 msgstr "Vertex Colors"
 
-#: src/components/controls/ToolRail.tsx:499
+#: src/components/controls/ToolRail.tsx:506
 msgid "Vertical"
 msgstr "Vertical"
 
@@ -11237,7 +11237,7 @@ msgid "View mode"
 msgstr "View mode"
 
 #. Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.
-#: src/components/controls/toolRailEntries.ts:231
+#: src/components/controls/toolRailEntries.ts:211
 msgid "View Mode"
 msgstr "View Mode"
 
@@ -11501,7 +11501,7 @@ msgstr "Write these settings to the auto-support settings"
 msgid "Write these settings, and overwrite the selected preset with them"
 msgstr "Write these settings, and overwrite the selected preset with them"
 
-#: src/app/page.tsx:12131
+#: src/app/page.tsx:12129
 msgid "Writing mesh geometry and support data to file…"
 msgstr "Writing mesh geometry and support data to file…"
 

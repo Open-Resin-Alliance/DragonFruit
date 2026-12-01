@@ -167,8 +167,8 @@ export function buildSupportToolRailEntries({
       icon: IslandPalmIcon,
     },
     studio: {
-      label: msg({ message: 'Supports', comment: 'Tool rail label in Support mode. One panel for both automatic generation and the manual support settings.' }),
-      hint: msg({ message: 'Support Studio: automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
+      label: msg({ message: 'Support Studio', comment: 'Tool rail label in Support mode. The one panel for both automatic generation and the manual support settings.' }),
+      hint: msg({ message: 'Automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
       icon: SupportsIcon,
     },
   };
