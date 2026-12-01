@@ -15,7 +15,7 @@
 
 use clap::{Parser, Subcommand};
 use std::io::Read as IoRead;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use dragonfruit_cli::io::*;
@@ -37,6 +37,8 @@ struct Cli {
 }
 
 #[derive(Subcommand)]
+// Parsed once per run; boxing the large variant would need its own `Args` struct.
+#[allow(clippy::large_enum_variant)]
 enum Commands {
     /// Mesh I/O (STL read/write, bounding box, stats)
     Mesh {
@@ -293,6 +295,8 @@ enum IslandCommands {
 // ===========================================================================
 
 #[derive(Subcommand)]
+// Parsed once per run; boxing the large variant would need its own `Args` struct.
+#[allow(clippy::large_enum_variant)]
 enum SliceCommands {
     /// Slice STL or positions.bin → rasterize → encode → archive file
     Run {
@@ -476,7 +480,7 @@ enum PrintCommands {
 // Mesh command implementations — wraps cli.rs
 // ===========================================================================
 
-fn cmd_mesh_read_stl(input: &PathBuf, output: &PathBuf) -> Result<(), String> {
+fn cmd_mesh_read_stl(input: &PathBuf, output: &Path) -> Result<(), String> {
     ensure_dir(output)?;
 
     let flat = load_binary_stl(input)?;
@@ -505,7 +509,7 @@ fn cmd_mesh_read_stl(input: &PathBuf, output: &PathBuf) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_mesh_info(input: &PathBuf, json_output: bool) -> Result<(), String> {
+fn cmd_mesh_info(input: &Path, json_output: bool) -> Result<(), String> {
     let (flat, source) = if input.is_dir() {
         (
             read_positions_bin(&input.join("positions.bin"))?,
@@ -568,7 +572,7 @@ fn cmd_mesh_info(input: &PathBuf, json_output: bool) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_mesh_export_stl(input: &PathBuf, output: &PathBuf) -> Result<(), String> {
+fn cmd_mesh_export_stl(input: &Path, output: &Path) -> Result<(), String> {
     let positions = read_positions_bin(&input.join("positions.bin"))?;
     write_binary_stl(output, &positions)?;
     eprintln!(
@@ -579,7 +583,7 @@ fn cmd_mesh_export_stl(input: &PathBuf, output: &PathBuf) -> Result<(), String> 
     Ok(())
 }
 
-fn cmd_mesh_export_3mf(input: &PathBuf, output: &PathBuf) -> Result<(), String> {
+fn cmd_mesh_export_3mf(input: &Path, output: &Path) -> Result<(), String> {
     let positions = read_positions_bin(&input.join("positions.bin"))?;
     write_3mf(output, &positions)?;
     eprintln!(
@@ -594,12 +598,7 @@ fn cmd_mesh_export_3mf(input: &PathBuf, output: &PathBuf) -> Result<(), String> 
 // Island command implementations — wraps islands::* (unchanged from original)
 // ===========================================================================
 
-fn cmd_rasterize(
-    input: &PathBuf,
-    output: &PathBuf,
-    px_mm: f64,
-    layer_height: f64,
-) -> Result<(), String> {
+fn cmd_rasterize(input: &Path, output: &Path, px_mm: f64, layer_height: f64) -> Result<(), String> {
     ensure_dir(output)?;
     ensure_dir(&output.join("layers"))?;
 
@@ -740,12 +739,7 @@ fn cmd_scan(
     Ok(())
 }
 
-fn cmd_track(
-    input: &PathBuf,
-    output: &PathBuf,
-    overlap: i32,
-    neighborhood: i32,
-) -> Result<(), String> {
+fn cmd_track(input: &Path, output: &Path, overlap: i32, neighborhood: i32) -> Result<(), String> {
     ensure_dir(&output.join("layers"))?;
     ensure_dir(&output.join("tracker-state"))?;
 
@@ -823,7 +817,7 @@ fn cmd_track(
     Ok(())
 }
 
-fn cmd_analyze(input: &PathBuf, output: &PathBuf, min_area: f64) -> Result<(), String> {
+fn cmd_analyze(input: &Path, output: &Path, min_area: f64) -> Result<(), String> {
     ensure_dir(output)?;
 
     let params: serde_json::Value = read_json(&input.join("params.json"))?;
@@ -869,9 +863,11 @@ fn cmd_analyze(input: &PathBuf, output: &PathBuf, min_area: f64) -> Result<(), S
     Ok(())
 }
 
+// One parameter per command-line flag.
+#[allow(clippy::too_many_arguments)]
 fn cmd_island_full(
-    input: &PathBuf,
-    output: &PathBuf,
+    input: &Path,
+    output: &Path,
     px_mm: f64,
     layer_height: f64,
     buffer: f64,
@@ -1096,8 +1092,10 @@ fn cmd_island_full(
     Ok(())
 }
 
+// One parameter per command-line flag.
+#[allow(clippy::too_many_arguments)]
 fn cmd_island_bench(
-    input: &PathBuf,
+    input: &Path,
     px_mm: f64,
     layer_height: f64,
     buffer: f64,
@@ -1300,8 +1298,8 @@ fn cmd_island_bench(
 // ===========================================================================
 
 fn cmd_rle_label(
-    input: &PathBuf,
-    output: &PathBuf,
+    input: &Path,
+    output: &Path,
     connectivity: u8,
     json_output: bool,
 ) -> Result<(), String> {
@@ -1339,7 +1337,7 @@ fn cmd_rle_label(
     Ok(())
 }
 
-fn cmd_rle_subtract(mask_a: &PathBuf, mask_b: &PathBuf, output: &PathBuf) -> Result<(), String> {
+fn cmd_rle_subtract(mask_a: &Path, mask_b: &Path, output: &Path) -> Result<(), String> {
     let a = read_rle_mask_json(mask_a)?;
     let b = read_rle_mask_json(mask_b)?;
     let result = rle::rle_subtract(&a, &b);
@@ -1491,9 +1489,11 @@ fn capture_resources(
     })
 }
 
+// One parameter per command-line flag.
+#[allow(clippy::too_many_arguments)]
 fn cmd_slice_run(
-    input: &PathBuf,
-    output: &PathBuf,
+    input: &Path,
+    output: &Path,
     layer_height: f32,
     build_width_mm: f32,
     build_depth_mm: f32,
@@ -1527,7 +1527,7 @@ fn cmd_slice_run(
     let width_px = match x_packing_mode {
         "none" => source_width_px,
         "rgb8_div3" => {
-            if source_width_px % 3 != 0 {
+            if !source_width_px.is_multiple_of(3) {
                 return Err(format!(
                     "source_width_px ({source_width_px}) must be divisible by 3 for x_packing_mode=rgb8_div3"
                 ));
@@ -1535,7 +1535,7 @@ fn cmd_slice_run(
             source_width_px / 3
         }
         "gray3_div2" => {
-            if source_width_px % 2 != 0 {
+            if !source_width_px.is_multiple_of(2) {
                 return Err(format!(
                     "source_width_px ({source_width_px}) must be divisible by 2 for x_packing_mode=gray3_div2"
                 ));
@@ -1584,7 +1584,7 @@ fn cmd_slice_run(
         (f, count, "stl".to_string())
     };
 
-    if flat.len() % 9 != 0 {
+    if !flat.len().is_multiple_of(9) {
         return Err(format!("Invalid triangle buffer length: {}", flat.len()));
     }
 
@@ -1850,11 +1850,8 @@ fn cmd_slice_formats() {
                 "requires_raw_mask_layers": enc.requires_raw_mask_layers(),
             });
             // Add known version info for specific formats
-            match *name {
-                ".ctb" => {
-                    info["versions"] = serde_json::json!(["v4", "v5", "v5enc"]);
-                }
-                _ => {}
+            if *name == ".ctb" {
+                info["versions"] = serde_json::json!(["v4", "v5", "v5enc"]);
             }
             formats.push(info);
         }
@@ -1959,9 +1956,11 @@ fn cmd_print_inspect(input: &PathBuf, json_output: bool) -> Result<(), String> {
     Ok(())
 }
 
+// One parameter per command-line flag.
+#[allow(clippy::too_many_arguments)]
 fn cmd_island_batch(
     inputs: &[PathBuf],
-    output: &PathBuf,
+    output: &Path,
     px_mm: f64,
     layer_height: f64,
     buffer: f64,
@@ -2189,6 +2188,8 @@ fn cmd_print_cleanup(
 // Info
 // ===========================================================================
 
+// One parameter per command-line flag.
+#[allow(clippy::too_many_arguments)]
 fn cmd_benchmark(
     layers: u32,
     width_px: u32,
@@ -2216,7 +2217,6 @@ fn cmd_benchmark(
         blur_brush_radius_px: 1,
         minimum_aa_alpha_percent: 35.0,
         dither_enabled: false,
-        ..Default::default()
     };
 
     if !json_output {

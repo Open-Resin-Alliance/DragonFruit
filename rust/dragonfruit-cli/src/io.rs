@@ -110,7 +110,7 @@ pub fn write_positions_bin(path: &Path, flat: &[f32]) -> Result<(), String> {
 /// Read raw f32 positions from a binary file.
 pub fn read_positions_bin(path: &Path) -> Result<Vec<f32>, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("Failed to read positions.bin: {e}"))?;
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(format!(
             "positions.bin size {} not multiple of 4",
             bytes.len()
@@ -314,7 +314,7 @@ pub fn read_rle_labels_json(path: &Path) -> Result<RleLabels, String> {
 /// Positions must be a multiple of 9 (3 vertices × 3 coords per triangle).
 /// Computes face normals via cross product.
 pub fn write_binary_stl(path: &Path, positions: &[f32]) -> Result<(), String> {
-    if positions.len() % 9 != 0 {
+    if !positions.len().is_multiple_of(9) {
         return Err(format!(
             "Position count {} is not a multiple of 9",
             positions.len()
@@ -378,7 +378,7 @@ pub fn write_binary_stl(path: &Path, positions: &[f32]) -> Result<(), String> {
 pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
     use std::io::Write;
 
-    if positions.len() % 9 != 0 {
+    if !positions.len().is_multiple_of(9) {
         return Err(format!(
             "Position count {} is not a multiple of 9",
             positions.len()
@@ -396,7 +396,7 @@ pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
     for t in 0..num_triangles {
         let base = t * 9;
         let mut face = [0usize; 3];
-        for v in 0..3 {
+        for (v, corner) in face.iter_mut().enumerate() {
             let vb = base + v * 3;
             let key = [
                 positions[vb].to_bits(),
@@ -408,7 +408,7 @@ pub fn write_3mf(path: &Path, positions: &[f32]) -> Result<(), String> {
                 vertices.push([positions[vb], positions[vb + 1], positions[vb + 2]]);
                 i
             });
-            face[v] = *idx;
+            *corner = *idx;
         }
         tri_indices.push(face);
     }
@@ -537,11 +537,9 @@ pub fn parse_binary_stl_bytes(data: &[u8]) -> Result<Vec<f32>, String> {
 pub fn is_voxl_file(path: &Path) -> bool {
     if let Ok(mut file) = std::fs::File::open(path) {
         let mut header = [0u8; 6];
-        if std::io::Read::read_exact(&mut file, &mut header).is_ok() {
-            if &header[0..4] == b"VOXL" {
-                let ver = u16::from_le_bytes([header[4], header[5]]);
-                return ver >= 2;
-            }
+        if std::io::Read::read_exact(&mut file, &mut header).is_ok() && &header[0..4] == b"VOXL" {
+            let ver = u16::from_le_bytes([header[4], header[5]]);
+            return ver >= 2;
         }
     }
     false
@@ -746,18 +744,20 @@ pub fn parse_mesh_bytes(data: &[u8]) -> Result<Vec<f32>, String> {
     if data.len() >= 84 {
         let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
         let expected_stl = 84 + num_triangles * 50;
-        if data.len() == expected_stl || (data.len() >= expected_stl && data.len() % 4 != 0) {
+        if data.len() == expected_stl
+            || (data.len() >= expected_stl && !data.len().is_multiple_of(4))
+        {
             return load_binary_stl_from_bytes(data);
         }
     }
-    if data.len() % 36 == 0 {
+    if data.len().is_multiple_of(36) {
         return read_positions_bin_from_bytes(data);
     }
     load_binary_stl_from_bytes(data)
 }
 
 pub fn read_positions_bin_from_bytes(bytes: &[u8]) -> Result<Vec<f32>, String> {
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(format!(
             "positions.bin size {} not multiple of 4",
             bytes.len()
@@ -1139,10 +1139,6 @@ mod tests {
                 std::env::temp_dir().join(format!("df-cli-test-{}-{}", std::process::id(), n));
             std::fs::create_dir_all(&dir).unwrap();
             Self(dir)
-        }
-
-        fn path(&self) -> &Path {
-            &self.0
         }
 
         fn join(&self, name: &str) -> PathBuf {

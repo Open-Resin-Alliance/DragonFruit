@@ -5,6 +5,7 @@
   },
   "directories": [
     "rust/dragonfruit-ao-gpu",
+    "rust/dragonfruit-cli",
     "rust/dragonfruit-mesh-core",
     "rust/dragonfruit-organic-cut",
     "rust/dragonfruit-plugin-package",
