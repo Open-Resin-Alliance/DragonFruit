@@ -340,11 +340,8 @@ export function IslandPalmIcon(props: React.SVGProps<SVGSVGElement>) {
 /**
  * Supports: the model on its corner, held up from underneath.
  *
- * The cube is solid — it is the mass — and the supports are the tripod a tilted
- * model actually needs: one under each upper corner, one under the centre of the
- * front face. Each is drawn the way it prints, a vertical shaft from the plate
- * then a 45° contact cone, with the tips a unit clear of the underside: a tip
- * that touches the cube at rail size welds into one blob.
+ * A solid cube and four vertical lines — the silhouette of a support forest,
+ * with nothing in it that has to be read.
  */
 export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
   return (
@@ -358,16 +355,13 @@ export function SupportsIcon(props: React.SVGProps<SVGSVGElement>) {
       aria-hidden="true"
       {...props}
     >
-      {/* The model: a solid cube at 45°. */}
-      <path d="M12 2.4 19.4 9.1 12 15.8 4.6 9.1Z" fill="currentColor" stroke="none" />
-      {/* Corner supports: shaft, then the 45° cone into the low face. */}
-      <path d="M5 21V12.5" />
-      <path d="M5 12.5 6 11.5" />
-      <path d="M19 21V12.5" />
-      <path d="M19 12.5 18 11.5" />
-      {/* Face support: the stub under the apex, held off it by the same gap. */}
-      <path d="M12 21V17.8" />
-      <path d="M12 17.8 11 16.8" />
+      {/* The model: a solid cube at 45°, filling the tile like the other glyphs. */}
+      <path d="M12 1.6 21 9.2 12 16.8 3 9.2Z" fill="currentColor" stroke="none" />
+      {/* The supports: four verticals from the plate, held a touch clear of the faces. */}
+      <path d="M4.4 22V12.2" />
+      <path d="M9.4 22V16.4" />
+      <path d="M14.6 22V16.4" />
+      <path d="M19.6 22V12.2" />
     </svg>
   );
 }
