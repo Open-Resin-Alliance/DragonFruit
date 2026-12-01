@@ -654,7 +654,7 @@ msgstr "Desfase adaptativo (grados)"
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:109
 msgid "Add <0>msedgewebview2.exe</0> as a <1>Desktop app</1>."
-msgstr ""
+msgstr "Añade <0>msedgewebview2.exe</0> como <1>aplicación de escritorio</1>."
 
 #: src/features/organicCut/OrganicCutPanel.tsx:836
 msgid "Add another loop and start drawing it. On Cut, every loop is cut together — use it to free a part attached in several places (e.g. a tail joined at two posts)."
@@ -2915,7 +2915,7 @@ msgstr "Se ha detectado una pantalla de {bitsLabel} que no coincide con ninguna 
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:133
 msgid "Detected renderer"
-msgstr ""
+msgstr "Renderizador detectado"
 
 #: src/components/controls/AutoSupportPanel.tsx:552
 msgid "Detected surfaces, density and sizing, stability, and the saved presets a run follows"
@@ -3060,7 +3060,7 @@ msgstr "No añade espiga de registro: las mitades se separan sin forma de volver
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:73
 msgid "Don't show again"
-msgstr ""
+msgstr "No volver a mostrar"
 
 #: src/components/controls/AutoRotationPanel.tsx:76
 #: src/features/hollowing/HollowingPanel.tsx:316
@@ -3129,7 +3129,7 @@ msgstr "DragonFruit es un laminador libre y de código abierto para impresión 3
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:64
 msgid "DragonFruit may run slowly"
-msgstr ""
+msgstr "DragonFruit puede ir lento"
 
 #. "DragonFruit" is the product name and should stay untranslated/unchanged; only "menu" needs translating.
 #: src/components/layout/TopBar.tsx:730
@@ -3905,7 +3905,7 @@ msgstr "Posición en el degradado"
 #: src/components/modals/GpuPerformanceWarningModal.tsx:62
 #: src/components/modals/GpuPerformanceWarningModal.tsx:63
 msgid "Graphics performance warning"
-msgstr ""
+msgstr "Aviso de rendimiento gráfico"
 
 #: src/features/slicing/components/SlicingPanel.tsx:2564
 msgid "Grey"
@@ -6151,7 +6151,7 @@ msgstr "Opaca empieza en el 55 % y sube hasta el 90 %."
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:104
 msgid "Open <0>Settings → System → Display → Graphics</0>."
-msgstr ""
+msgstr "Abre <0>Configuración → Sistema → Pantalla → Gráficos</0>."
 
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:399
 msgid "Open Autosave Location"
@@ -8347,7 +8347,7 @@ msgstr "Pon <1>{oauthHomepageUrl}</1> en <0>Homepage URL</0>."
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:114
 msgid "Set it to <0>High performance</0>, then restart DragonFruit."
-msgstr ""
+msgstr "Ponlo en <0>Alto rendimiento</0> y después reinicia DragonFruit."
 
 #: src/components/settings/BackupsSettingsTab.tsx:972
 #: src/components/settings/BackupsSettingsTab.tsx:1596
@@ -9503,7 +9503,7 @@ msgstr "Esta compilación propia necesita tu propia aplicación OAuth de GitHub 
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:120
 msgid "This setting applies to every app that uses WebView2."
-msgstr ""
+msgstr "Este ajuste afecta a todas las aplicaciones que usan WebView2."
 
 #: src/components/modals/DestructiveTransformModal.tsx:75
 msgid "This transform invalidates existing supports. If you continue, all supports for this model will be deleted."
@@ -9951,7 +9951,7 @@ msgstr "Usar el que ya existe"
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:97
 msgid "Use the faster GPU"
-msgstr ""
+msgstr "Usa la GPU más rápida"
 
 #. Tooltip on the Arrange panel's plate mode choice. It fills partly used plates around the models already on them.
 #: src/components/controls/ArrangePanel.tsx:192
@@ -10287,7 +10287,7 @@ msgstr "Controles de ventana"
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:82
 msgid "Windows is rendering DragonFruit on an integrated or software GPU. If this computer also has a discrete graphics card, Windows may not be using it — the viewport can feel much slower than it should."
-msgstr ""
+msgstr "Windows está renderizando DragonFruit con una GPU integrada o por software. Si este ordenador también tiene una tarjeta gráfica dedicada, puede que Windows no la esté usando, y la vista irá mucho más lenta de lo que debería."
 
 #. View mode: only the mesh edges are drawn, so the surface between them shows through.
 #: src/features/shaders/mesh/types.ts:46
