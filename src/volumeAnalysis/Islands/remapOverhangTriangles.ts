@@ -127,34 +127,43 @@ export function remapOverhangTriangleIds(
     return null;
   };
 
-  return regions.map((region) => {
+  // One summary line per call, not one per region: a scan can return hundreds of
+  // thousands of regions, and a console.warn each is a log storm through the
+  // bridge that outlasts the scan it describes.
+  let resolvedTotal = 0;
+  let centroidTotal = 0;
+  let keptRegions = 0;
+  const remappedRegions = regions.map((region) => {
     const centroids = region.triangleCentroids;
     if (!centroids || centroids.length === 0 || centroids.length !== region.triangleIds.length) {
       return region;
     }
+    centroidTotal += centroids.length;
     const remapped: number[] = [];
+    const seen = new Set<number>();
     let resolved = 0;
     for (const centroid of centroids) {
       const mapped = find(centroid);
       if (mapped === null) continue;
       resolved++;
-      if (!remapped.includes(mapped)) remapped.push(mapped);
-    }
-    if (resolved < centroids.length * 0.5) {
-      if (process.env.NODE_ENV !== 'production') {
-        console.warn(
-          `[IslandsPerf] overhang remap matched ${resolved}/${centroids.length} triangle(s) `
-          + `on geometry ${geometry.uuid}; keeping the scan ids so the overlay still renders`,
-        );
+      if (!seen.has(mapped)) {
+        seen.add(mapped);
+        remapped.push(mapped);
       }
-      return region;
     }
-    if (resolved < centroids.length && process.env.NODE_ENV !== 'production') {
-      console.warn(
-        `[IslandsPerf] overhang remap resolved ${resolved}/${centroids.length} triangle(s) `
-        + `on geometry ${geometry.uuid}`,
-      );
+    resolvedTotal += resolved;
+    if (resolved < centroids.length * 0.5) {
+      keptRegions++;
+      return region;
     }
     return { ...region, triangleIds: remapped };
   });
+  if (process.env.NODE_ENV !== 'production' && (resolvedTotal < centroidTotal || keptRegions > 0)) {
+    console.warn(
+      `[IslandsPerf] overhang remap resolved ${resolvedTotal}/${centroidTotal} triangle(s) `
+      + `on geometry ${geometry.uuid}`
+      + (keptRegions > 0 ? `; ${keptRegions} region(s) kept the scan ids so the overlay still renders` : ''),
+    );
+  }
+  return remappedRegions;
 }

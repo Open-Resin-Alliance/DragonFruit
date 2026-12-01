@@ -190,7 +190,7 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
     let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh);
     let k_val = k.unwrap_or(2);
 
-    (0..vert_count)
+    let minima: Vec<LocalMinimum> = (0..vert_count)
         .into_par_iter()
         .filter_map(|vi| {
             SCAN_CONTEXT.with(|cell| {
@@ -243,7 +243,20 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 }
             })
         })
-        .collect()
+        .collect();
+    // A welded surface has a handful of basins per island; one minima per dozen
+    // vertices means the k-ring is the triangle the vertex happens to sit in, i.e.
+    // the soup did not weld. That is a mesh problem, not a support problem, and it
+    // must not reach the UI as 400k support points in silence.
+    if vert_count > 1000 && minima.len() * 8 > vert_count {
+        log::warn!(
+            "[islands-combined] {} minima from {} vertices ({} triangles) — the mesh looks              unwelded; islands will be per-triangle",
+            minima.len(),
+            vert_count,
+            tri_count,
+        );
+    }
+    minima
 }
 
 /// Tauri IPC command: weld a world-space triangle soup (9 floats per triangle)
@@ -381,8 +394,13 @@ fn build_staged_mesh(
     matrix: Option<[f32; 16]>,
     center: Option<[f32; 3]>,
 ) -> IndexedMesh {
-    // Pose-invariant 1e-6 weld in local space before TRS so rotation never splits seams.
-    let mut mesh = IndexedMesh::from_triangle_soup(soup, 1e-6);
+    // Pose-invariant weld in local space before TRS so rotation never splits seams.
+    // The epsilon is relative to the bbox diagonal. 1e-6 sat *below* f32 noise at
+    // model scale (a shared corner computed twice differs by ~1e-7 relative), so a
+    // soup whose corners were not copied verbatim — a VOXL scene's decoded mesh —
+    // welded almost nothing and every triangle became its own island. 1e-5 is
+    // still sub-micron-scale on a 200 mm model, far under any real feature.
+    let mut mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
     if let Some(m) = matrix {
         apply_transform_and_winding(&mut mesh, m, center);
     } else if let Some(c) = center {
@@ -1035,7 +1053,14 @@ pub async fn scan_islands_staged(
 ) -> Result<CombinedIslandScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let soup = crate::take_stored_soup(&mesh_id, "Staged island scan")?;
+        let corners = soup.len() / 3;
         let mesh = build_staged_mesh(&soup, matrix, center);
+        log::info!(
+            "[islands-staged] soup: {} corners welded to {} vertices ({} triangles)",
+            corners,
+            mesh.vertex_count(),
+            mesh.triangle_count(),
+        );
         scan_islands_from_mesh(
             app,
             mesh,
