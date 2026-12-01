@@ -259,7 +259,7 @@ import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, p
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
-import { useSceneCollectionManager, getSceneSnapshotRegistryBytes } from '@/features/scene/useSceneCollectionManager';
+import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
@@ -289,21 +289,15 @@ import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { matchesConfiguredHotkeyDown, matchesConfiguredHotkeyUp } from '@/hotkeys/hotkeyConfig';
 import {
-  clearHistory,
-  clearHistoryDebugEvents,
-  getHistoryDebugEvents,
   getRedoCount,
   getUndoCount,
-  getHistoryStackBytes,
   redo,
   subscribeHistory,
-  subscribeHistoryDebug,
-  setHistoryDebugDetailsEnabled,
   setHistoryOriginProvider,
   subscribeHistoryOperations,
   undo,
 } from '@/history/historyStore';
-import type { HistoryDebugEvent, HistoryOrigin, HistorySelection } from '@/history/types';
+import type { HistoryOrigin, HistorySelection } from '@/history/types';
 import { resolveHistorySelection, sameHistorySelection } from '@/features/scene/historySelection';
 import { getSavedCameraProjectionSettings, saveCameraProjectionSettings } from '@/components/settings/cameraProjectionPreferences';
 import {
@@ -1746,10 +1740,6 @@ export default function Home() {
   // Repair Now — instead of waiting in the Repair Mesh dialog for a second confirmation.
   const [autoStartRepair, setAutoStartRepair] = React.useState(false);
   const [isManualRepairing, setIsManualRepairing] = React.useState(false);
-  const [isDiagnosticsOpen, setIsDiagnosticsOpen] = React.useState(false);
-  const [isSliceMetricsDebugOpen, setIsSliceMetricsDebugOpen] = React.useState(false);
-
-  const [isHistoryDebugOpen, setIsHistoryDebugOpen] = React.useState(false);
   const [supportsInfoModelId, setSupportsInfoModelId] = React.useState<string | null>(null);
   const [isTransformDebugOverlayOpen, setIsTransformDebugOverlayOpen] = React.useState(false);
 
@@ -1908,24 +1898,6 @@ export default function Home() {
   const [printingDeviceProcessingStartedAtMs, setPrintingDeviceProcessingStartedAtMs] = React.useState<number | null>(null);
   const [printingDeviceProcessingElapsedSec, setPrintingDeviceProcessingElapsedSec] = React.useState(0);
   const lastOwnedPrintTempPathRef = React.useRef<string | null>(null);
-  const [historyDebugEvents, setHistoryDebugEvents] = React.useState<HistoryDebugEvent[]>([]);
-  // Sizes for the history debug panel. Recomputed only while the panel is open —
-  // walking every payload on each push would tax the hot path for a readout
-  // nobody is looking at.
-  const [historyStackBytes, setHistoryStackBytes] = React.useState<{ undo: number; redo: number; total: number }>({
-    undo: 0,
-    redo: 0,
-    total: 0,
-  });
-  const [sceneSnapshotBytes, setSceneSnapshotBytes] = React.useState(0);
-  const isHistoryDebugOpenRef = React.useRef(false);
-  const [historyStackCounts, setHistoryStackCounts] = React.useState<{ undo: number; redo: number }>({
-    undo: 0,
-    redo: 0,
-  });
-  const [historyPreviewTargetEventId, setHistoryPreviewTargetEventId] = React.useState<number | null>(null);
-  const [isHistoryPreviewActive, setIsHistoryPreviewActive] = React.useState(false);
-  const historyPreviewBaselineRef = React.useRef<{ undo: number; redo: number } | null>(null);
   const [isSelectAllModelsActive, setIsSelectAllModelsActive] = React.useState(false);
   const [isTemporarilyDisablingCrossSectionForThumbnail, setIsTemporarilyDisablingCrossSectionForThumbnail] = React.useState(false);
   const [isCrossSectionEnabled, setIsCrossSectionEnabled] = React.useState(true);
@@ -6267,128 +6239,21 @@ export default function Home() {
     deleteModels,
   ]);
 
-  React.useEffect(() => {
-    const refreshHistoryDebug = () => {
-      // The panel is the only reader, and this copies up to 600 events into
-      // React state — a root re-render of this component on every push, even
-      // with the panel closed.
-      if (!isHistoryDebugOpenRef.current) return;
-      setHistoryDebugEvents(getHistoryDebugEvents());
-      setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
-      setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
-    };
-
-    if (isHistoryDebugOpenRef.current) refreshHistoryDebug();
-
-    const unsubHistory = subscribeHistory(refreshHistoryDebug);
-    const unsubHistoryDebug = subscribeHistoryDebug(refreshHistoryDebug);
-
-    return () => {
-      unsubHistory();
-      unsubHistoryDebug();
-    };
-  }, []);
 
   React.useEffect(() => {
-    isHistoryDebugOpenRef.current = isHistoryDebugOpen;
-    setHistoryDebugDetailsEnabled(isHistoryDebugOpen);
-    // Opening the panel must not wait for the next push to show a number.
-    if (isHistoryDebugOpen) {
-      setHistoryDebugEvents(getHistoryDebugEvents());
-      setHistoryStackCounts({ undo: getUndoCount(), redo: getRedoCount() });
-      setHistoryStackBytes(getHistoryStackBytes());
-      setSceneSnapshotBytes(getSceneSnapshotRegistryBytes());
-    }
-  }, [isHistoryDebugOpen]);
-
-  React.useEffect(() => {
-    if (isHistoryDebugOpen) {
-      historyPreviewBaselineRef.current = {
-        undo: getUndoCount(),
-        redo: getRedoCount(),
-      };
-      setIsHistoryPreviewActive(false);
-      setHistoryPreviewTargetEventId(null);
-      return;
-    }
-
-    historyPreviewBaselineRef.current = null;
-    setIsHistoryPreviewActive(false);
-    setHistoryPreviewTargetEventId(null);
-  }, [isHistoryDebugOpen]);
-
-  const jumpHistoryToCounts = React.useCallback((targetUndoCount: number) => {
-    let safety = 800;
-
-    while (getUndoCount() > targetUndoCount && safety > 0) {
-      const before = getUndoCount();
-      undo();
-      const after = getUndoCount();
-      safety -= 1;
-      if (after >= before) break;
-    }
-
-    while (getUndoCount() < targetUndoCount && safety > 0) {
-      const before = getUndoCount();
-      redo();
-      const after = getUndoCount();
-      safety -= 1;
-      if (after <= before) break;
-    }
-  }, []);
-
-  const handleHistoryJumpToEvent = React.useCallback((event: HistoryDebugEvent) => {
-    const currentTotal = getUndoCount() + getRedoCount();
-    const targetTotal = event.undoCount + event.redoCount;
-
-    // We can only jump safely within the same undo/redo universe.
-    if (currentTotal !== targetTotal) return;
-
-    jumpHistoryToCounts(event.undoCount);
-    setIsHistoryPreviewActive(true);
-    setHistoryPreviewTargetEventId(event.id);
-  }, [jumpHistoryToCounts]);
-
-  const handleHistoryCancelPreview = React.useCallback(() => {
-    const baseline = historyPreviewBaselineRef.current;
-    if (!baseline) return;
-    jumpHistoryToCounts(baseline.undo);
-    setIsHistoryPreviewActive(false);
-    setHistoryPreviewTargetEventId(null);
-  }, [jumpHistoryToCounts]);
-
-  React.useEffect(() => {
-    let wasDiagnostics = false;
-    let wasHistory = false;
     let wasTransform = false;
-    let wasSliceMetrics = false;
     let wasPrintMonitor = false;
     let wasPrintRtsp = false;
     let wasRenderProfiler = false;
 
     const unsubscribe = hotkeyStore.subscribe((state) => {
-      const isDiagnosticsActive = isActionActiveSync('DEBUG', 'DIAGNOSTICS');
-      const isHistoryActive = isActionActiveSync('DEBUG', 'HISTORY');
       const isTransformActive = isActionActiveSync('DEBUG', 'TRANSFORM');
-      const isSliceMetricsActive = isActionActiveSync('DEBUG', 'SLICE_METRICS');
       const isPrintMonitorActive = isActionActiveSync('DEBUG', 'PRINT_MONITOR');
       const isPrintRtspActive = isActionActiveSync('DEBUG', 'PRINT_RTSP');
       const isRenderProfilerActive = isActionActiveSync('DEBUG', 'RENDER_PROFILER');
 
-      if (isDiagnosticsActive && !wasDiagnostics) {
-        setIsDiagnosticsOpen((prev) => !prev);
-      }
-      if (isHistoryActive && !wasHistory) {
-        setIsHistoryDebugOpen((prev) => !prev);
-      }
       if (isTransformActive && !wasTransform) {
         setIsTransformDebugOverlayOpen((prev) => !prev);
-      }
-      if (isSliceMetricsActive && !wasSliceMetrics) {
-        if (printingSlicingBenchmark) {
-          setIsSliceMetricsDebugOpen((prev) => !prev);
-        }
       }
       if (isPrintMonitorActive && !wasPrintMonitor) {
         if (printingMonitorModalOpen) {
@@ -6404,17 +6269,14 @@ export default function Home() {
         toggleRenderProfilerEnabled();
       }
 
-      wasDiagnostics = isDiagnosticsActive;
-      wasHistory = isHistoryActive;
       wasTransform = isTransformActive;
-      wasSliceMetrics = isSliceMetricsActive;
       wasPrintMonitor = isPrintMonitorActive;
       wasPrintRtsp = isPrintRtspActive;
       wasRenderProfiler = isRenderProfilerActive;
     });
 
     return unsubscribe;
-  }, [printingMonitorModalOpen, printingSlicingBenchmark]);
+  }, [printingMonitorModalOpen]);
 
 
 
@@ -7351,18 +7213,6 @@ export default function Home() {
       .filter((model) => !outsideSet.has(model.id))
       .map((model) => model.id);
   }, [outsidePlateModelIds, scene.models]);
-
-  const totalPolygons = React.useMemo(() => {
-    return scene.models.reduce((sum, model) => sum + (model.polygonCount || 0), 0);
-  }, [scene.models]);
-
-  const selectedPolygons = React.useMemo(() => {
-    if (scene.selectedModelIds.length === 0) return 0;
-    const selectedIdSet = new Set(scene.selectedModelIds);
-    return scene.models
-      .filter((model) => selectedIdSet.has(model.id))
-      .reduce((sum, model) => sum + (model.polygonCount || 0), 0);
-  }, [scene.models, scene.selectedModelIds]);
 
   const getArrangeTransform = React.useCallback((model: (typeof scene.models)[number]) => {
     if (
@@ -11261,28 +11111,10 @@ export default function Home() {
       <RenderProfilerOverlay />
 
       <DiagnosticsModals
-        clearHistory={clearHistory}
-        clearHistoryDebugEvents={clearHistoryDebugEvents}
-        handleHistoryCancelPreview={handleHistoryCancelPreview}
-        handleHistoryJumpToEvent={handleHistoryJumpToEvent}
-        historyDebugEvents={historyDebugEvents}
-        historyPreviewTargetEventId={historyPreviewTargetEventId}
-        historyStackCounts={historyStackCounts}
-        historyStackBytes={historyStackBytes}
-        sceneSnapshotBytes={sceneSnapshotBytes}
-        isDiagnosticsOpen={isDiagnosticsOpen}
-        isHistoryDebugOpen={isHistoryDebugOpen}
-        isHistoryPreviewActive={isHistoryPreviewActive}
-        isSliceMetricsDebugOpen={isSliceMetricsDebugOpen}
         printingArtifact={printingArtifact}
         printingOutputSizeLabel={printingOutputSizeLabel}
         printingSlicingBenchmark={printingSlicingBenchmark}
         scene={scene}
-        selectedPolygons={selectedPolygons}
-        setIsDiagnosticsOpen={setIsDiagnosticsOpen}
-        setIsHistoryDebugOpen={setIsHistoryDebugOpen}
-        setIsSliceMetricsDebugOpen={setIsSliceMetricsDebugOpen}
-        totalPolygons={totalPolygons}
       />
 
       <PrintingModals
