@@ -3695,214 +3695,7 @@ export default function Home() {
   }, [activePrinterProfile?.network?.ipAddress, selectedKnownPrinterDevice?.ipAddress, selectedKnownPrinterDevice?.port]);
 
   // Printing-monitor domain (webcam/device/plates/upload/dashboard/debug/relay) — see usePrintingMonitorManager.
-  const {
-    printingTargetPickerOpen,
-    setPrintingTargetPickerOpen,
-    printingTargetPickerMode,
-    setPrintingTargetPickerMode,
-    printingTargetDeviceId,
-    setPrintingTargetDeviceId,
-    printingTargetMaterialId,
-    setPrintingTargetMaterialId,
-    printingTargetMaterialOptions,
-    setPrintingTargetMaterialOptions,
-    isPrintingTargetMaterialsLoading,
-    setIsPrintingTargetMaterialsLoading,
-    printingTargetMaterialError,
-    setPrintingTargetMaterialError,
-    printingTargetMaterialsCacheRef,
-    printingMonitorSnapshot,
-    setPrintingMonitorSnapshot,
-    printingMonitorWebcamInfo,
-    setPrintingMonitorWebcamInfo,
-    printingMonitorRelayBaseWsUrl,
-    setPrintingMonitorRelayBaseWsUrl,
-    printingMonitorRelaySetupError,
-    setPrintingMonitorRelaySetupError,
-    printingMonitorRelayDebugTransport,
-    setPrintingMonitorRelayDebugTransport,
-    printingMonitorRelayReclaimDebug,
-    setPrintingMonitorRelayReclaimDebug,
-    isPrintingMonitorThumbnailLoaded,
-    setIsPrintingMonitorThumbnailLoaded,
-    printingMonitorThumbnailDisplayUrl,
-    setPrintingMonitorThumbnailDisplayUrl,
-    isPrintingMonitorWebcamLoaded,
-    setIsPrintingMonitorWebcamLoaded,
-    printingMonitorWebcamLoadError,
-    setPrintingMonitorWebcamLoadError,
-    printingMonitorWebcamAspectRatio,
-    setPrintingMonitorWebcamAspectRatio,
-    printingMonitorWebcamRefreshNonce,
-    setPrintingMonitorWebcamRefreshNonce,
-    isPrintingMonitorWebcamResetBusy,
-    setIsPrintingMonitorWebcamResetBusy,
-    isPrintingMonitorWebcamSnapshotSaving,
-    setIsPrintingMonitorWebcamSnapshotSaving,
-    printingMonitorWebcamExpanded,
-    setPrintingMonitorWebcamExpanded,
-    printingMonitorRecentPlates,
-    setPrintingMonitorRecentPlates,
-    isPrintingMonitorRecentPlatesLoading,
-    setIsPrintingMonitorRecentPlatesLoading,
-    printingMonitorRecentPlatesError,
-    setPrintingMonitorRecentPlatesError,
-    printingMonitorPlatesStoragePath,
-    setPrintingMonitorPlatesStoragePath,
-    printingMonitorSelectedPlateId,
-    setPrintingMonitorSelectedPlateId,
-    isPrintingMonitorPolling,
-    setIsPrintingMonitorPolling,
-    isPrintingMonitorStatusRequestInFlight,
-    setIsPrintingMonitorStatusRequestInFlight,
-    printingMonitorLastStatusSuccessAtMs,
-    setPrintingMonitorLastStatusSuccessAtMs,
-    printingMonitorNowEpochMs,
-    setPrintingMonitorNowEpochMs,
-    printingMonitorActionBusy,
-    setPrintingMonitorActionBusy,
-    printingMonitorControlPendingAction,
-    setPrintingMonitorControlPendingAction,
-    printingMonitorActionStatus,
-    setPrintingMonitorActionStatus,
-    printingMonitorPendingConfirmation,
-    setPrintingMonitorPendingConfirmation,
-    printingMonitorDeviceId,
-    setPrintingMonitorDeviceId,
-    printingMonitorViewMode,
-    setPrintingMonitorViewMode,
-    printingMonitorDashboardSnapshots,
-    setPrintingMonitorDashboardSnapshots,
-    isPrintingMonitorDashboardRefreshing,
-    setIsPrintingMonitorDashboardRefreshing,
-    isPrintingMonitorPrinterMenuOpen,
-    setIsPrintingMonitorPrinterMenuOpen,
-    isPrintingMonitorPrinterThumbnailFailed,
-    setIsPrintingMonitorPrinterThumbnailFailed,
-    printingMonitorModalOpen,
-    setPrintingMonitorModalOpen,
-    isPrintingMonitorDebugOpen,
-    setIsPrintingMonitorDebugOpen,
-    isPrintingMonitorRtspDebugOpen,
-    setIsPrintingMonitorRtspDebugOpen,
-    printingMonitorDebugCopyState,
-    setPrintingMonitorDebugCopyState,
-    printingMonitorLastFeatureToggleResponse,
-    setPrintingMonitorLastFeatureToggleResponse,
-    printingMonitorDebugState,
-    setPrintingMonitorDebugState,
-    printingMonitorPrinterMenuRef,
-    printingMonitorWebcamViewportRef,
-    printingMonitorThumbnailCacheRef,
-    printingMonitorWebcamRequestInFlightRef,
-    printingMonitorWebcamBusyUntilEpochMsRef,
-    printingMonitorWebcamAutoPollBlockedRef,
-    printingMonitorWebcamConsecutiveTimeoutsRef,
-    printingMonitorRelayAutoRetryCountRef,
-    printingMonitorRelayAutoRetryTimeoutRef,
-    printingMonitorWebcamReadinessTokenRef,
-    printingMonitorWebcamReadinessTimeoutRef,
-    printingMonitorStartFocusDeviceIdRef,
-    printingMonitorRecentPlatesRequestIdRef,
-    printingMonitorRecentPlatesRef,
-    printingMonitorSelectedPlateIdRef,
-    printingMonitorRecentPlatesCacheRef,
-    printingMonitorLeftColumnRef,
-    printingMonitorWebcamSectionRef,
-    printingMonitorWebcamFollowerHeightPxRef,
-    monitorReachabilityInconclusiveCountsRef,
-    selectedPrinterMonitorSnapshot,
-    setSelectedPrinterMonitorSnapshot,
-    printingMonitoringAdapter,
-    printingTargetDevice,
-    monitorSelectableDevices,
-    dashboardMonitorDevices,
-    dashboardOnlineMonitorDevices,
-    monitoringDevice,
-    monitoringDeviceId,
-    monitoringDeviceHost,
-    monitoringDevicePort,
-    monitoringDeviceMainboardId,
-    printingMonitorRecentPlatesCacheKey,
-    printingTargetMaterialGroups,
-    requiresRemoteMaterialSelectionForUpload,
-    isPreSliceTargetPicker,
-    printingMonitorPlateId,
-    printingMonitorThumbnailUrl,
-    printingMonitorThumbnailCacheKey,
-    printingMonitorInlineWebcamUrl,
-    printingMonitorRtspSourceUrl,
-    printingMonitorIsDesktopRuntime,
-    printingMonitorWebcamUrl,
-    printingMonitorWebcamUsesRelayWs,
-    printingMonitorRtspDebugSummary,
-    printingMonitorHasCamera,
-    printingMonitorUsesTwoColumnDetailLayout,
-    printingMonitorModalWidthClass,
-    printingMonitorWebcamStatusPresentation,
-    printingMonitorWebcamDisplayPresentation,
-    printingMonitorUiPolicy,
-    printingMonitorBusyGraceMs,
-    printingMonitorReachabilityMaxInconclusivePolls,
-    printingMonitorSupportsWebcamStreamSlotReset,
-    printingMonitorWebcamMaxConsecutiveTimeouts,
-    printingMonitorWebcamTimeoutCooldownMs,
-    printingMonitorWebcamFailureCooldownMs,
-    printingMonitorWebcamCanResetStreamSlot,
-    monitorWebcamRotationDeg,
-    shouldSwapMonitorWebcamAspect,
-    monitorWebcamTransform,
-    printingMonitorCanExpandWebcam,
-    printingMonitorDetailWebcamExpanded,
-    monitorWebcamDisplayAspectRatio,
-    printingMonitorStateTextNormalized,
-    printingMonitorIsPauseTransition,
-    printingMonitorIsCancelTransition,
-    printingMonitorHasActivePrint,
-    printingMonitorAnyActionBusy,
-    printingMonitorCancelButtonAnimating,
-    printingMonitorPauseButtonAnimating,
-    printingMonitorPauseButtonDisabled,
-    printingMonitorCancelButtonDisabled,
-    printingMonitorEmergencyStopDisabled,
-    printingMonitorDisplayProgressPct,
-    printingMonitorDisplayCurrentLayer,
-    printingMonitorDisplayTotalLayers,
-    printingMonitorDisplayMaterialProfile,
-    isPrintingMonitorSelectedPrinterOfflineRaw,
-    isPrintingMonitorWithinSlowResponseGrace,
-    printingMonitorSlowResponseGraceRemainingSec,
-    shouldShowPrintingMonitorSlowResponseCard,
-    isPrintingMonitorSelectedPrinterOffline,
-    hasMonitorSelectableTarget,
-    hasPrintingMonitorFleet,
-    printingMonitorPrinterThumbnailSrc,
-    printingMonitorHeaderUsesFleetLabelOrder,
-    printingMonitorHeaderTopLabel,
-    printingMonitorHeaderBottomLabel,
-    printingMonitorHeaderTitle,
-    showTopbarMonitorButton,
-    refreshPrintingMonitorRecentPlates,
-    handlePrintingMonitorStoragePathChange,
-    cancelPrintingMonitorWebcamReadinessCheck,
-    schedulePrintingMonitorMjpegReadinessCheck,
-    triggerPrintingMonitorWebcamRetry,
-    handleSavePrintingMonitorWebcamSnapshot,
-    flushMonitors,
-    handleResetPrintingMonitorWebcamStreamSlot,
-    openPrintingMonitorForTargetDevice,
-    executeStartMonitorRecentPlate,
-    handleStartMonitorRecentPlate,
-    executeDeleteMonitorRecentPlate,
-    handleDeleteMonitorRecentPlate,
-    executePrintingMonitorControlAction,
-    executePrintingMonitorFeatureToggle,
-    executePrintingMonitorSdcpDebugCommand,
-    handlePrintingMonitorControlAction,
-    printingMonitorDebugBundle,
-    printingMonitorDebugPanels,
-    handleCopyPrintingMonitorDebugBundle,
-  } = usePrintingMonitorManager({
+  const monitor = usePrintingMonitorManager({
     activePrinterProfile,
     setPrintingMonitorError,
     printingReadyPlateId,
@@ -3914,6 +3707,23 @@ export default function Home() {
     printableConnectedPrinterFleet,
     selectedPrinterProbeTarget,
   });
+  const {
+    printingTargetDevice,
+    printingMonitoringAdapter,
+    requiresRemoteMaterialSelectionForUpload,
+    setPrintingTargetPickerMode,
+    setPrintingTargetPickerOpen,
+    selectedPrinterMonitorSnapshot,
+    setPrintingTargetDeviceId,
+    printingTargetDeviceId,
+    printingTargetMaterialOptions,
+    openPrintingMonitorForTargetDevice,
+    printingMonitorModalOpen,
+    setIsPrintingMonitorDebugOpen,
+    setIsPrintingMonitorRtspDebugOpen,
+    showTopbarMonitorButton,
+    setPrintingMonitorModalOpen,
+  } = monitor;
 
   const allReachabilityProbeTargets = React.useMemo(() => {
     const targets = new Map<string, PrinterReachabilityTarget>();
@@ -11478,44 +11288,11 @@ export default function Home() {
         activePrinterProfile={activePrinterProfile}
         canPrintNow={canPrintNow}
         canSendToPrinter={canSendToPrinter}
-        cancelPrintingMonitorWebcamReadinessCheck={cancelPrintingMonitorWebcamReadinessCheck}
-        dashboardMonitorDevices={dashboardMonitorDevices}
-        executeDeleteMonitorRecentPlate={executeDeleteMonitorRecentPlate}
-        executePrintingMonitorControlAction={executePrintingMonitorControlAction}
-        executePrintingMonitorFeatureToggle={executePrintingMonitorFeatureToggle}
-        executePrintingMonitorSdcpDebugCommand={executePrintingMonitorSdcpDebugCommand}
-        executeStartMonitorRecentPlate={executeStartMonitorRecentPlate}
         fileExportable={canExportSliceFile}
-        handleCopyPrintingMonitorDebugBundle={handleCopyPrintingMonitorDebugBundle}
-        handleDeleteMonitorRecentPlate={handleDeleteMonitorRecentPlate}
         handlePrintNow={handlePrintNow}
-        handlePrintingMonitorControlAction={handlePrintingMonitorControlAction}
-        handlePrintingMonitorStoragePathChange={handlePrintingMonitorStoragePathChange}
-        handleResetPrintingMonitorWebcamStreamSlot={handleResetPrintingMonitorWebcamStreamSlot}
-        handleSavePrintingMonitorWebcamSnapshot={handleSavePrintingMonitorWebcamSnapshot}
         handleSendToPrinter={handleSendToPrinter}
-        handleStartMonitorRecentPlate={handleStartMonitorRecentPlate}
-        hasPrintingMonitorFleet={hasPrintingMonitorFleet}
-        isPreSliceTargetPicker={isPreSliceTargetPicker}
-        isPrintingMonitorDebugOpen={isPrintingMonitorDebugOpen}
-        isPrintingMonitorPolling={isPrintingMonitorPolling}
-        isPrintingMonitorPrinterMenuOpen={isPrintingMonitorPrinterMenuOpen}
-        isPrintingMonitorRecentPlatesLoading={isPrintingMonitorRecentPlatesLoading}
-        isPrintingMonitorRtspDebugOpen={isPrintingMonitorRtspDebugOpen}
-        isPrintingMonitorSelectedPrinterOffline={isPrintingMonitorSelectedPrinterOffline}
-        isPrintingMonitorStatusRequestInFlight={isPrintingMonitorStatusRequestInFlight}
-        isPrintingMonitorThumbnailLoaded={isPrintingMonitorThumbnailLoaded}
-        isPrintingMonitorWebcamLoaded={isPrintingMonitorWebcamLoaded}
-        isPrintingMonitorWebcamResetBusy={isPrintingMonitorWebcamResetBusy}
-        isPrintingMonitorWebcamSnapshotSaving={isPrintingMonitorWebcamSnapshotSaving}
-        isPrintingMonitorWithinSlowResponseGrace={isPrintingMonitorWithinSlowResponseGrace}
-        isPrintingTargetMaterialsLoading={isPrintingTargetMaterialsLoading}
         modeBeforePrintingRef={modeBeforePrintingRef}
-        monitorSelectableDevices={monitorSelectableDevices}
-        monitorWebcamDisplayAspectRatio={monitorWebcamDisplayAspectRatio}
-        monitorWebcamTransform={monitorWebcamTransform}
-        monitoringDevice={monitoringDevice}
-        openPrintingMonitorForTargetDevice={openPrintingMonitorForTargetDevice}
+        monitor={monitor}
         performSendToPrinter={performSendToPrinter}
         preSlicePrintConfirmOpen={preSlicePrintConfirmOpen}
         preSlicePrintConfirmResolverRef={preSlicePrintConfirmResolverRef}
@@ -11526,112 +11303,25 @@ export default function Home() {
         printingDialogIsIndeterminate={printingDialogIsIndeterminate}
         printingDialogProgressPercent={printingDialogProgressPercent}
         printingDialogStageLabel={printingDialogStageLabel}
-        printingMonitorActionBusy={printingMonitorActionBusy}
-        printingMonitorActionStatus={printingMonitorActionStatus}
-        printingMonitorAnyActionBusy={printingMonitorAnyActionBusy}
-        printingMonitorCanExpandWebcam={printingMonitorCanExpandWebcam}
-        printingMonitorCancelButtonAnimating={printingMonitorCancelButtonAnimating}
-        printingMonitorCancelButtonDisabled={printingMonitorCancelButtonDisabled}
-        printingMonitorControlPendingAction={printingMonitorControlPendingAction}
-        printingMonitorDashboardSnapshots={printingMonitorDashboardSnapshots}
-        printingMonitorDebugBundle={printingMonitorDebugBundle}
-        printingMonitorDebugCopyState={printingMonitorDebugCopyState}
-        printingMonitorDebugPanels={printingMonitorDebugPanels}
-        printingMonitorDetailWebcamExpanded={printingMonitorDetailWebcamExpanded}
-        printingMonitorDisplayCurrentLayer={printingMonitorDisplayCurrentLayer}
-        printingMonitorDisplayMaterialProfile={printingMonitorDisplayMaterialProfile}
-        printingMonitorDisplayProgressPct={printingMonitorDisplayProgressPct}
-        printingMonitorDisplayTotalLayers={printingMonitorDisplayTotalLayers}
-        printingMonitorEmergencyStopDisabled={printingMonitorEmergencyStopDisabled}
-        printingMonitorHasActivePrint={printingMonitorHasActivePrint}
-        printingMonitorHasCamera={printingMonitorHasCamera}
-        printingMonitorHeaderBottomLabel={printingMonitorHeaderBottomLabel}
-        printingMonitorHeaderTitle={printingMonitorHeaderTitle}
-        printingMonitorHeaderTopLabel={printingMonitorHeaderTopLabel}
-        printingMonitorHeaderUsesFleetLabelOrder={printingMonitorHeaderUsesFleetLabelOrder}
-        printingMonitorInlineWebcamUrl={printingMonitorInlineWebcamUrl}
-        printingMonitorIsPauseTransition={printingMonitorIsPauseTransition}
-        printingMonitorLastFeatureToggleResponse={printingMonitorLastFeatureToggleResponse}
-        printingMonitorLeftColumnRef={printingMonitorLeftColumnRef}
-        printingMonitorModalOpen={printingMonitorModalOpen}
-        printingMonitorModalWidthClass={printingMonitorModalWidthClass}
-        printingMonitorPauseButtonAnimating={printingMonitorPauseButtonAnimating}
-        printingMonitorPauseButtonDisabled={printingMonitorPauseButtonDisabled}
-        printingMonitorPendingConfirmation={printingMonitorPendingConfirmation}
-        printingMonitorPlatesStoragePath={printingMonitorPlatesStoragePath}
-        printingMonitorPrinterMenuRef={printingMonitorPrinterMenuRef}
-        printingMonitorPrinterThumbnailSrc={printingMonitorPrinterThumbnailSrc}
-        printingMonitorRecentPlates={printingMonitorRecentPlates}
-        printingMonitorRecentPlatesError={printingMonitorRecentPlatesError}
-        printingMonitorRelayAutoRetryCountRef={printingMonitorRelayAutoRetryCountRef}
-        printingMonitorRelayAutoRetryTimeoutRef={printingMonitorRelayAutoRetryTimeoutRef}
-        printingMonitorRelayBaseWsUrl={printingMonitorRelayBaseWsUrl}
-        printingMonitorRelayDebugTransport={printingMonitorRelayDebugTransport}
-        printingMonitorRelayReclaimDebug={printingMonitorRelayReclaimDebug}
-        printingMonitorRtspDebugSummary={printingMonitorRtspDebugSummary}
-        printingMonitorRtspSourceUrl={printingMonitorRtspSourceUrl}
-        printingMonitorSlowResponseGraceRemainingSec={printingMonitorSlowResponseGraceRemainingSec}
-        printingMonitorSnapshot={printingMonitorSnapshot}
-        printingMonitorThumbnailDisplayUrl={printingMonitorThumbnailDisplayUrl}
-        printingMonitorThumbnailUrl={printingMonitorThumbnailUrl}
-        printingMonitorUsesTwoColumnDetailLayout={printingMonitorUsesTwoColumnDetailLayout}
-        printingMonitorViewMode={printingMonitorViewMode}
-        printingMonitorWebcamCanResetStreamSlot={printingMonitorWebcamCanResetStreamSlot}
-        printingMonitorWebcamDisplayPresentation={printingMonitorWebcamDisplayPresentation}
-        printingMonitorWebcamLoadError={printingMonitorWebcamLoadError}
-        printingMonitorWebcamSectionRef={printingMonitorWebcamSectionRef}
-        printingMonitorWebcamStatusPresentation={printingMonitorWebcamStatusPresentation}
-        printingMonitorWebcamUrl={printingMonitorWebcamUrl}
-        printingMonitorWebcamUsesRelayWs={printingMonitorWebcamUsesRelayWs}
-        printingMonitorWebcamViewportRef={printingMonitorWebcamViewportRef}
-        printingMonitoringAdapter={printingMonitoringAdapter}
         printingPrintNowBusy={printingPrintNowBusy}
         printingProcessingElapsedLabel={printingProcessingElapsedLabel}
         printingReadyPlateId={printingReadyPlateId}
         printingSendBusy={printingSendBusy}
         printingSendStatusText={printingSendStatusText}
-        printingTargetDevice={printingTargetDevice}
-        printingTargetDeviceId={printingTargetDeviceId}
-        printingTargetMaterialError={printingTargetMaterialError}
-        printingTargetMaterialGroups={printingTargetMaterialGroups}
-        printingTargetMaterialId={printingTargetMaterialId}
-        printingTargetMaterialOptions={printingTargetMaterialOptions}
-        printingTargetPickerOpen={printingTargetPickerOpen}
         printingUploadDialogOpen={printingUploadDialogOpen}
         printingUploadDialogStage={printingUploadDialogStage}
         printingUploadTelemetry={printingUploadTelemetry}
-        refreshPrintingMonitorRecentPlates={refreshPrintingMonitorRecentPlates}
-        requiresRemoteMaterialSelectionForUpload={requiresRemoteMaterialSelectionForUpload}
         scene={scene}
-        schedulePrintingMonitorMjpegReadinessCheck={schedulePrintingMonitorMjpegReadinessCheck}
-        setIsPrintingMonitorDebugOpen={setIsPrintingMonitorDebugOpen}
-        setIsPrintingMonitorPrinterMenuOpen={setIsPrintingMonitorPrinterMenuOpen}
-        setIsPrintingMonitorPrinterThumbnailFailed={setIsPrintingMonitorPrinterThumbnailFailed}
-        setIsPrintingMonitorRtspDebugOpen={setIsPrintingMonitorRtspDebugOpen}
-        setIsPrintingMonitorWebcamLoaded={setIsPrintingMonitorWebcamLoaded}
         setPreSlicePrintConfirmOpen={setPreSlicePrintConfirmOpen}
-        setPrintingMonitorDeviceId={setPrintingMonitorDeviceId}
-        setPrintingMonitorModalOpen={setPrintingMonitorModalOpen}
-        setPrintingMonitorPendingConfirmation={setPrintingMonitorPendingConfirmation}
-        setPrintingMonitorViewMode={setPrintingMonitorViewMode}
-        setPrintingMonitorWebcamAspectRatio={setPrintingMonitorWebcamAspectRatio}
-        setPrintingMonitorWebcamExpanded={setPrintingMonitorWebcamExpanded}
-        setPrintingMonitorWebcamLoadError={setPrintingMonitorWebcamLoadError}
-        setPrintingTargetDeviceId={setPrintingTargetDeviceId}
-        setPrintingTargetMaterialId={setPrintingTargetMaterialId}
-        setPrintingTargetPickerMode={setPrintingTargetPickerMode}
-        setPrintingTargetPickerOpen={setPrintingTargetPickerOpen}
         setPrintingUploadDialogOpen={setPrintingUploadDialogOpen}
         setShouldAutoSliceOnExportEntry={setShouldAutoSliceOnExportEntry}
         setShowPrintingResliceModal={setShowPrintingResliceModal}
         setShowSliceCompletedModal={setShowSliceCompletedModal}
         shouldReturnToPrintingAfterSliceRef={shouldReturnToPrintingAfterSliceRef}
-        shouldShowPrintingMonitorSlowResponseCard={shouldShowPrintingMonitorSlowResponseCard}
         showPrintingResliceModal={showPrintingResliceModal}
         showSliceCompletedModal={showSliceCompletedModal}
         sliceCompletedModalData={sliceCompletedModalData}
         slicedLayerHeightMm={slicedLayerHeightMm}
-        triggerPrintingMonitorWebcamRetry={triggerPrintingMonitorWebcamRetry}
         uvToolsLaunchingPath={uvToolsLaunchingPath}
       />
 
