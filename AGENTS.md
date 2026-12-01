@@ -174,6 +174,17 @@ dependency lists become stale closures (#941). `npm run check:compiler-skips`
 fails on a new skip; `docs/dev/react-compiler.md` has the fix for each reason
 it prints, and the codemod for `try` and `import()`.
 
+## page.tsx — Home is wiring only
+
+`Home` in `src/app/page.tsx` is being split into components that own their
+state (#1110), and stays uncompiled until then. Leave it the same size or smaller:
+
+- New UI owns its state. Its `useState`, effects and store subscriptions live in
+  the component that renders it, and that component reads stores itself instead
+  of taking snapshots as props from `Home`. `Home` passes ids and callbacks.
+- Rules go to pure modules (ADR-0045). A manager hook that hands its state back
+  to `Home` moves code without shrinking what `Home` renders.
+
 ## Consult the developer docs first
 
 Before reverse-engineering how a system works from the source, check the
