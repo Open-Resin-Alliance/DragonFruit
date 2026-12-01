@@ -1,6 +1,9 @@
 {
   "comment": "Components and hooks the React Compiler skips, by file. `accepted`: must stay uncompiled, with the reason. `debt`: to fix, see docs/dev/react-compiler.md; only ever shrink it. Checked by scripts/check-compiler-skips.mjs.",
   "accepted": {
+    "src/app/page.tsx": {
+      "Home": "Compiling it made the viewport hitch with single 70-100 ms frames while orbiting. It compiles again only after it is split and the conditions in #1110 hold."
+    },
     "src/components/organisms/panels/AnalysisPanelStack.tsx": {
       "AnalysisPanelStack": "Called as a function while FloatingPanelStack flattens its children, not rendered: it must stay hook-free, so 'use no memo' keeps the compiler from adding useMemoCache."
     },

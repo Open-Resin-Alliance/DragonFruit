@@ -4,8 +4,8 @@ The React Compiler memoises every component and hook it can, but it skips a
 whole function when it meets a construct it cannot model, and it skips
 silently. A skipped function gets no memoisation and its hand-written
 dependency lists are taken literally, so a missing dependency is a stale
-closure (#941). Home compiles only because of the compiler; without it
-`page.tsx` re-rendered in a loop.
+closure (#941). The app relies on the compiler: with it turned off, `page.tsx`
+re-rendered in a loop. `Home` itself stays uncompiled until #1110 splits it.
 
 `npm run check:compiler-skips` runs the compiler over `src` and fails when a
 function it skips is not listed in `scripts/compiler-skips.json`, or when a
