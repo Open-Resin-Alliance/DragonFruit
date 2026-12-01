@@ -29,6 +29,7 @@ import {
     getSupportSettingsForTarget,
     type EditableSupportTarget,
 } from '../state';
+import { getSupportTypeDescriptor } from '../supportTypeRegistry';
 import { checkPresetDrift, findMatchingPresetIdForSettings, getPresetById } from './presets';
 import { createDefaultSettings, type SupportSettings } from './types';
 import { SUPPORT_PROFILE_LIMITS } from './defaults';
@@ -148,6 +149,29 @@ function fieldFocusProps(
  * Main settings panel for support mode.
  * Displays presets and editable settings for tip, shaft, roots, base flare, and grid.
  */
+/**
+ * The target's settings, decoded from `entity`, its row in the store. Taking the
+ * row keys a memoized read on it, so every edit to the support reads them again.
+ */
+function settingsOfTarget(target: EditableSupportTarget | null, entity: unknown): SupportSettings | null {
+    return target && entity ? getSupportSettingsForTarget(target) : null;
+}
+
+type AutoBraceStatus = { kind: 'success' | 'warning' | 'error'; message: string };
+
+/** Runs Auto Brace and words the outcome for the status line. */
+function runAutoBraceForStatus(translate: Parameters<typeof formatAutoBraceStatus>[1]): AutoBraceStatus {
+    try {
+        const result = runAutoBracing();
+        const message = formatAutoBraceStatus(result, translate);
+        const partial = !result.changed || result.skippedSupportCount > 0;
+        return { kind: partial ? 'warning' : 'success', message };
+    } catch (err) {
+        console.error('[SupportSidebar] Auto Brace failed:', err);
+        return { kind: 'error', message: translate(msg`Auto Brace failed. Check console for details.`) };
+    }
+}
+
 export function SupportSidebar({ activeModelId = null }: { activeModelId?: string | null }) {
     const { _ } = useLingui();
     usePresetHotkeys();
@@ -155,7 +179,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
     const settings = useSyncExternalStore(subscribeToSettings, getSettings, getSettings);
     const [saveStatus, setSaveStatus] = useState<'idle' | 'saved' | 'error'>('idle');
     const [presetSaveTrigger, setPresetSaveTrigger] = useState(0);
-    const [autoBraceStatus, setAutoBraceStatus] = useState<{ kind: 'success' | 'warning' | 'error'; message: string } | null>(null);
+    const [autoBraceStatus, setAutoBraceStatus] = useState<AutoBraceStatus | null>(null);
     const [clearingBraces, setClearingBraces] = useState(false);
     const [defaultsAnimating, setDefaultsAnimating] = useState(false);
     const [expanded, setExpanded] = React.useState(true);
@@ -183,16 +207,20 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
         () => resolveEditableSupportTarget(supportState.selectedId, selectedCategory),
         [supportState.selectedId, selectedCategory],
     );
-    const editableTargetKey = resolvedTarget ? `${resolvedTarget.kind}:${resolvedTarget.id}` : null;
-    const editableTarget = React.useMemo(
-        () => resolvedTarget,
-        // eslint-disable-next-line react-hooks/exhaustive-deps -- identity follows the key
-        [editableTargetKey],
+    // A new target only when the kind or id changes, not on every resolve.
+    const targetKind = resolvedTarget?.kind ?? null;
+    const targetId = resolvedTarget?.id ?? null;
+    const editableTarget = React.useMemo<EditableSupportTarget | null>(
+        () => (targetKind && targetId ? { kind: targetKind, id: targetId } : null),
+        [targetKind, targetId],
     );
-    const selectedSupportSettings = React.useMemo(() => {
-        if (!editableTarget) return null;
-        return getSupportSettingsForTarget(editableTarget);
-    }, [editableTarget, supportState]);
+    const targetEntity = editableTarget
+        ? supportState[getSupportTypeDescriptor(editableTarget.kind).location.key][editableTarget.id]
+        : undefined;
+    const selectedSupportSettings = React.useMemo(
+        () => settingsOfTarget(editableTarget, targetEntity),
+        [editableTarget, targetEntity],
+    );
     const selectedPresetIdOverride = React.useMemo(() => {
         if (!editableTarget || !selectedSupportSettings) return undefined;
         return findMatchingPresetIdForSettings(selectedSupportSettings);
@@ -573,18 +601,7 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
     }, []);
 
     const handleAutoBrace = React.useCallback(() => {
-        try {
-            const result = runAutoBracing();
-            const message = formatAutoBraceStatus(result, _);
-            if (!result.changed || result.skippedSupportCount > 0) {
-                setAutoBraceStatus({ kind: 'warning', message });
-            } else {
-                setAutoBraceStatus({ kind: 'success', message });
-            }
-        } catch (err) {
-            console.error('[SupportSidebar] Auto Brace failed:', err);
-            setAutoBraceStatus({ kind: 'error', message: _(msg`Auto Brace failed. Check console for details.`) });
-        }
+        setAutoBraceStatus(runAutoBraceForStatus(_));
 
         if (autoBraceStatusTimeoutRef.current !== null) {
             window.clearTimeout(autoBraceStatusTimeoutRef.current);
@@ -618,6 +635,9 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
         }, 2800);
     }, [activeModelId, _]);
 
+    // The hotkey's rising edge runs the same UI action as clicking the Auto Brace button.
+    const runAutoBraceFromHotkey = React.useEffectEvent(() => handleAutoBrace());
+
     useEffect(() => {
         if (shouldRunAutoBracingHotkey({
             active: autoBracingHotkeyActive,
@@ -627,14 +647,11 @@ export function SupportSidebar({ activeModelId = null }: { activeModelId?: strin
             curvePageVisible: showCurvePage,
             modalOpen: document.querySelector('[role="dialog"][aria-modal="true"]') !== null,
         })) {
-            // This effect translates the centralized hotkey's rising edge into
-            // the same UI action as clicking the Auto Brace button.
-            // eslint-disable-next-line react-hooks/set-state-in-effect
-            handleAutoBrace();
+            runAutoBraceFromHotkey();
         }
 
         autoBracingHotkeyWasActiveRef.current = autoBracingHotkeyActive;
-    }, [activePanel, autoBracingHotkeyActive, expanded, handleAutoBrace, showCurvePage]);
+    }, [activePanel, autoBracingHotkeyActive, expanded, showCurvePage]);
 
     const getInputProps = React.useCallback((key: string, baseClass: string) => {
         const isActive = activeKey === key;

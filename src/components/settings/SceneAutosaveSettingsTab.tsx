@@ -13,6 +13,7 @@ import {
   saveSceneAutosaveSettings,
   type SceneAutosaveSettings,
 } from '@/components/settings/sceneAutosavePreferences';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type AutosavePaths = {
   voxlPath: string;
@@ -75,18 +76,22 @@ export function SceneAutosaveSettingsTab() {
     setLoadingStatus(true);
     setMessage({ kind: 'idle', text: '' });
 
-    try {
-      const [nextPaths, nextManifest] = await Promise.all([
-        invokeDesktop<AutosavePaths>('scene_autosave_get_paths'),
-        invokeDesktop<AutosaveManifest | null>('scene_autosave_read_manifest'),
-      ]);
-      setPaths(nextPaths);
-      setManifest(nextManifest);
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load autosave status.`) });
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const [nextPaths, nextManifest] = await Promise.all([
+          invokeDesktop<AutosavePaths>('scene_autosave_get_paths'),
+          invokeDesktop<AutosaveManifest | null>('scene_autosave_read_manifest'),
+        ]);
+        setPaths(nextPaths);
+        setManifest(nextManifest);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load autosave status.`) });
+      }
+    }, () => {
       setLoadingStatus(false);
-    }
+    });
   }, [desktopAvailable, _]);
 
   React.useEffect(() => {
@@ -95,12 +100,12 @@ export function SceneAutosaveSettingsTab() {
 
   const handleRefresh = React.useCallback(async () => {
     setBusy('refresh');
-    try {
+    await withCleanupAsync(async () => {
       await loadStatus();
       setMessage({ kind: 'success', text: _(msg`Autosave status refreshed.`) });
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [loadStatus, _]);
 
   const handleMarkClean = React.useCallback(async () => {
@@ -109,23 +114,27 @@ export function SceneAutosaveSettingsTab() {
     setBusy('mark-clean');
     setMessage({ kind: 'idle', text: '' });
 
-    try {
-      // This is the settings-level explicit discard, so it deletes the payload
-      // as well as clearing the flag — the same rule as the recovery prompt's
-      // Discard. A `_autosave.voxl` the user has just declared stale should not
-      // stay on disk next to their project.
-      await invokeDesktop('scene_autosave_write_manifest', {
-        savedAt: manifest?.savedAt ?? new Date().toISOString(),
-        clean: true,
-        deletePayload: true,
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        // This is the settings-level explicit discard, so it deletes the payload
+        // as well as clearing the flag — the same rule as the recovery prompt's
+        // Discard. A `_autosave.voxl` the user has just declared stale should not
+        // stay on disk next to their project.
+        await invokeDesktop('scene_autosave_write_manifest', {
+          savedAt: manifest?.savedAt ?? new Date().toISOString(),
+          clean: true,
+          deletePayload: true,
+        });
+        await loadStatus();
+        setMessage({ kind: 'success', text: _(msg`Autosave recovery state marked clean.`) });
       });
-      await loadStatus();
-      setMessage({ kind: 'success', text: _(msg`Autosave recovery state marked clean.`) });
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to mark autosave as clean.`) });
-    } finally {
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to mark autosave as clean.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [desktopAvailable, loadStatus, manifest?.savedAt, _]);
 
   /**
@@ -143,13 +152,17 @@ export function SceneAutosaveSettingsTab() {
     if (!desktopAvailable || !resolvedAutosavePath) return;
 
     setBusy('reveal');
-    try {
-      await invokeDesktop('reveal_in_file_manager', { path: resolvedAutosavePath });
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to open autosave location.`) });
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        await invokeDesktop('reveal_in_file_manager', { path: resolvedAutosavePath });
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to open autosave location.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [desktopAvailable, resolvedAutosavePath, _]);
 
   const debounceSeconds = Math.round(settings.debounceMs / 1000);

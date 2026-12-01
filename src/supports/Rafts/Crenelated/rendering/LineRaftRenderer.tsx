@@ -17,6 +17,7 @@ import { generateChamferedBeam } from '../geometry/generateChamferedBeam';
 import { generatePerimeterWall } from '../geometry/generatePerimeterWall';
 import { generateCrenelatedWallManual } from '../geometry/generateCrenelatedWallManual';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey } from '../raftFootprintCircles';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type EdgeKey = string;
 
@@ -433,29 +434,28 @@ export default function LineRaftRenderer({
       }
 
       if (material.transparent !== raftTransparent) {
-        material.transparent = raftTransparent;
+        assignFields(material, { transparent: raftTransparent });
       }
 
       if (material.clippingPlanes !== clippingPlanes) {
-        material.clippingPlanes = clippingPlanes;
-        material.needsUpdate = true;
+        assignFields(material, { clippingPlanes, needsUpdate: true });
       }
 
       if (!material.depthTest) {
-        material.depthTest = true;
+        assignFields(material, { depthTest: true });
       }
 
       if (Math.abs(material.opacity - raftOpacity) > 1e-4) {
-        material.opacity = raftOpacity;
+        assignFields(material, { opacity: raftOpacity });
       }
 
       const nextDepthWrite = true;
       if (material.depthWrite !== nextDepthWrite) {
-        material.depthWrite = nextDepthWrite;
+        assignFields(material, { depthWrite: nextDepthWrite });
       }
 
       if (mesh.renderOrder !== ghostRenderOrder) {
-        mesh.renderOrder = ghostRenderOrder;
+        assignFields(mesh, { renderOrder: ghostRenderOrder });
       }
     }
   }, [colorized, effectiveHoverModelId, effectiveVisualActiveModelId, hasSelectedModels, hoverized, raft.lineHeightMm, raftOpacity, raftTransparent, ghostRenderOrder, raftMeshes, selectedModelIdSet, clippingPlanes]);

@@ -8,6 +8,7 @@ import { getRaftSettings, subscribeToRaftStore } from '../RaftState';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import type { ModelTransform } from '@/hooks/useModelTransform';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { recomputeOn } from '@/utils/compilerControlFlow';
 import { convexHull2d } from '../geometry/convexHull2d';
 import { signedArea2d } from '../geometry/signedArea2d';
 
@@ -624,14 +625,14 @@ export default function SliceSatBoundingMeshRenderer({
   interactionActive = false,
 }: SliceSatBoundingMeshRendererProps) {
   const raft = useSyncExternalStore(subscribeToRaftStore, getRaftSettings, getRaftSettings);
-  const cachedGeometriesRef = React.useRef<{
-    meshGeometry: THREE.BufferGeometry | null;
-    wireGeometry: THREE.BufferGeometry | null;
-    hullGeometry: THREE.BufferGeometry | null;
-    hullEdgeGeometry: THREE.BufferGeometry | null;
-  } | null>(null);
-  const cachedSourceIdRef = React.useRef<string | null>(null);
-  const cachedRenderModeRef = React.useRef<string | null>(null);
+  // While the gizmo drags, the slice proxy keeps the transform it was built with and is
+  // rebuilt once the drag ends: slicing the model every frame is too slow. Carried over
+  // from render, the way React advises for a value from an earlier render.
+  const [settledTransform, setSettledTransform] = React.useState(modelTransform);
+  if (!interactionActive && settledTransform !== modelTransform) {
+    setSettledTransform(modelTransform);
+  }
+  const buildTransform = interactionActive ? settledTransform : modelTransform;
   const [hullCacheRevision, setHullCacheRevision] = React.useState(0);
 
   const ensureHullCacheEntry = React.useCallback((geometry: GeometryWithBounds): {
@@ -737,13 +738,14 @@ export default function SliceSatBoundingMeshRenderer({
   }, [enabled, ensureHullCacheEntry, interactionActive, modelGeometry, renderMode]);
 
   const satGeometries = React.useMemo(() => {
-    if (!enabled || !modelGeometry || !modelTransform) return null;
+    if (!enabled || !modelGeometry || !buildTransform) return null;
 
     const sourceId = modelGeometry.geometry.uuid;
 
     // ── Hull mode: cache-only on render path (build happens in idle effect). ─
     if (renderMode === 'hull') {
-      const cachedEntry = sharedHullGeometryCache.get(sourceId);
+      // The revision counts the hulls this renderer built, so a build re-reads the cache.
+      const cachedEntry = recomputeOn(hullCacheRevision, () => sharedHullGeometryCache.get(sourceId));
       if (!cachedEntry) return null;
 
       return {
@@ -754,15 +756,6 @@ export default function SliceSatBoundingMeshRenderer({
       };
     }
 
-    if (
-      interactionActive
-      && cachedGeometriesRef.current
-      && cachedSourceIdRef.current === sourceId
-      && cachedRenderModeRef.current === renderMode
-    ) {
-      return cachedGeometriesRef.current;
-    }
-
     const bbox = modelGeometry.geometry.boundingBox
       ?? new THREE.Box3().setFromBufferAttribute(
         modelGeometry.geometry.getAttribute('position') as THREE.BufferAttribute,
@@ -771,9 +764,9 @@ export default function SliceSatBoundingMeshRenderer({
 
     const transformMatrix = new THREE.Matrix4();
     transformMatrix.compose(
-      modelTransform.position,
-      quaternionFromGlobalEuler(modelTransform.rotation),
-      modelTransform.scale,
+      buildTransform.position,
+      quaternionFromGlobalEuler(buildTransform.rotation),
+      buildTransform.scale,
     );
     transformMatrix.multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
 
@@ -947,17 +940,13 @@ export default function SliceSatBoundingMeshRenderer({
     const meshGeometry = buildSliceMeshGeometry(finalRings, zPadding);
     if (!meshGeometry) return null;
     const wireGeometry = buildSliceWireframeGeometry(finalRings, zPadding);
-    const next = {
+    return {
       meshGeometry,
       wireGeometry,
       hullGeometry: null as THREE.BufferGeometry | null,
       hullEdgeGeometry: null as THREE.BufferGeometry | null,
     };
-    cachedGeometriesRef.current = next;
-    cachedSourceIdRef.current = sourceId;
-    cachedRenderModeRef.current = renderMode;
-    return next;
-  }, [enabled, modelGeometry, modelTransform, raft.footprintBorderMargin, interactionActive, renderMode, hullCacheRevision]);
+  }, [enabled, modelGeometry, buildTransform, raft.footprintBorderMargin, renderMode, hullCacheRevision]);
 
   React.useEffect(() => {
     return () => {

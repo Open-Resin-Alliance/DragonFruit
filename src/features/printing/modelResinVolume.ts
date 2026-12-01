@@ -70,22 +70,32 @@ function yieldToMainThreadIdle(): Promise<void> {
  * attributes' versions, so an edit (a cut, a smoothing pass) invalidates it.
  */
 export function resinVolumeGeometryInputs(geometry: BufferGeometry): ResinVolumeGeometryInputs | null {
-  const positionAttr = geometry.getAttribute('position');
-  if (!positionAttr) return null;
+  const cacheKey = resinVolumeCacheKey(geometry);
+  if (cacheKey == null) return null;
 
-  const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
   geometry.userData = {
     ...geometry.userData,
-    resinVolumeSourceKey: sourceKey,
+    resinVolumeSourceKey: String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid),
   };
 
-  const position = positionAttr as unknown as ResinVolumePositionAttribute;
+  const position = geometry.getAttribute('position') as unknown as ResinVolumePositionAttribute;
   const index = (geometry.getIndex() as unknown as ResinVolumeIndexAttribute | null) ?? null;
+  return { position, index, cacheKey };
+}
 
+/**
+ * The cache key `resinVolumeGeometryInputs` returns, read without pinning the
+ * source key on the geometry, so a render can call it. Null without positions.
+ */
+export function resinVolumeCacheKey(geometry: BufferGeometry): string | null {
+  const position = geometry.getAttribute('position') as unknown as ResinVolumePositionAttribute | undefined;
+  if (!position) return null;
+  const index = geometry.getIndex() as unknown as ResinVolumeIndexAttribute | null;
+
+  const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
   const positionVersion = position.version ?? position.data?.version ?? 0;
   const indexVersion = index?.version ?? 0;
-
-  return { position, index, cacheKey: `${sourceKey}:${positionVersion}:${indexVersion}` };
+  return `${sourceKey}:${positionVersion}:${indexVersion}`;
 }
 
 /**

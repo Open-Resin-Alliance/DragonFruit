@@ -7,6 +7,10 @@ import { ChevronDown, Download, ExternalLink, FolderOpen, Printer, RotateCcw, X 
 import { Button, Card, CardHeader, Spinner } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
+
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
 
 type PrintingPanelProps = {
   outputName: string | null;
@@ -90,14 +94,18 @@ export function PrintingPanel({
 
     setRevealingSavedPath(true);
     setRevealSavedPathError(null);
-    try {
-      const { invoke } = await import('@tauri-apps/api/core');
-      await invoke('reveal_in_file_manager', { path: savedPathForReveal });
-    } catch (error) {
-      setRevealSavedPathError(error instanceof Error ? error.message : String(error));
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const { invoke } = await loadCore();
+        await invoke('reveal_in_file_manager', { path: savedPathForReveal });
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setRevealSavedPathError(error instanceof Error ? error.message : String(error));
+      }
+    }, () => {
       setRevealingSavedPath(false);
-    }
+    });
   }, [isDesktopRuntime, savedPathForReveal]);
 
   const showSendActionButton = sendBusy;

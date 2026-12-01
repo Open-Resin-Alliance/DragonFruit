@@ -379,7 +379,8 @@ export function ModelManagerPanel({
 
   // Flips what the row shows. A plate the user has not touched has no entry yet and is shown
   // folded unless it is the active one, so flipping the bare entry folded it again.
-  const toggleGroupCollapsed = (groupId: string, collapsedNow = !!collapsedGroupIds[groupId]) => {
+  const toggleGroupCollapsed = (groupId: string, shownCollapsed?: boolean) => {
+    const collapsedNow = shownCollapsed ?? !!collapsedGroupIds[groupId];
     setCollapsedGroupIds((prev) => ({
       ...prev,
       [groupId]: !collapsedNow,

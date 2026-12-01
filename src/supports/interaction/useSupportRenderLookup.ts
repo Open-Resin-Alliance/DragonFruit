@@ -260,7 +260,7 @@ export function useSupportRenderLookup(options: UseSupportRenderLookupOptions): 
       }
       restartTimerRef.current = window.setTimeout(() => {
         restartTimerRef.current = null;
-        workerRef.current = createWorker();
+        // The next request starts a fresh worker: terminateWorker left none behind.
         if (postLatestRequestRef.current) {
           postLatestRequestRef.current();
         }
