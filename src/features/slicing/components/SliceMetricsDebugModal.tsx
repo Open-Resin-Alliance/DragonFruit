@@ -3,6 +3,7 @@ import { Activity, Cpu, Layers3, Timer, X } from 'lucide-react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import type { SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
 import type { NativeMeshStoreStats } from '@/utils/nativeMeshStore';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 type SliceMetricsDebugModalProps = {
   isOpen: boolean;
@@ -88,14 +89,15 @@ export function SliceMetricsDebugModal({
   const handleCopyMetrics = React.useCallback(async () => {
     if (!copyPayload) return;
 
-    try {
+    const attempted = await attemptAsync(async () => {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
 
       await navigator.clipboard.writeText(copyPayload);
       setCopyState('copied');
-    } catch {
+    });
+    if (!attempted.ok) {
       setCopyState('error');
     }
   }, [copyPayload]);
@@ -122,7 +124,8 @@ export function SliceMetricsDebugModal({
 
   const wallVsNativePct = ratioPercent(benchmark.totalElapsedMs, benchmark.nativePerf.totalMs);
   const coreVsNativePct = ratioPercent(benchmark.coreSlicingMs, benchmark.nativePerf.totalMs);
-  const workerCpuAggregateMs = ((benchmark.nativePerf.renderCpuMs ?? 0) + (benchmark.nativePerf.pngEncodeCpuMs ?? 0)) || null;
+  const workerCpuTotalMs = (benchmark.nativePerf.renderCpuMs ?? 0) + (benchmark.nativePerf.pngEncodeCpuMs ?? 0);
+  const workerCpuAggregateMs = workerCpuTotalMs || null;
   const workerCpuVsRenderWallPct = ratioPercent(workerCpuAggregateMs, benchmark.nativePerf.renderWallMs);
   const meshPrepVsWallPct = ratioPercent(benchmark.meshPrepMs, benchmark.totalElapsedMs);
   const coreVsWallPct = ratioPercent(benchmark.coreSlicingMs, benchmark.totalElapsedMs);

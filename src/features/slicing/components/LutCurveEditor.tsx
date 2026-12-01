@@ -22,6 +22,7 @@ import {
   type CurvePoint,
   type SavedCurve,
 } from '@/features/slicing/lutCurves';
+import { attempt, attemptAsync } from '@/utils/compilerControlFlow';
 
 export {
   DEFAULT_CLEAR_EXP_100_CURVE,
@@ -681,6 +682,78 @@ interface LutCurveEditorModalProps {
   onClose: () => void;
 }
 
+/**
+ * Saves the curve through the native dialog, as a DragonFruit curve or a UVTools LUT
+ * by the extension picked; outside the desktop app, downloads the JSON instead.
+ */
+async function exportLutCurve(exportName: string, points: CurvePoint[]): Promise<void> {
+  const safeName = exportName
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'dragonfruit-lut-curve';
+  const defaultFilename = `${safeName}.lutcurve.json`;
+
+  try {
+    const selectedPath = await pickSavePathWithNativeDialogOptions(defaultFilename, {
+      filters: [
+        { name: 'DragonFruit LUT Curve', extensions: ['lutcurve.json', 'json'] },
+        { name: 'UVTools LUT', extensions: ['lut'] },
+      ],
+    });
+
+    const trimmedPath = selectedPath.trim();
+    if (!trimmedPath) return;
+
+    const selectedTarget = resolveLutCurveExportTargetFromPath(trimmedPath);
+    const selectedPayload = selectedTarget === 'uvtools-lut'
+      ? exportLutCurveProfileToUvToolsLut({ points })
+      : exportLutCurveProfileToJson({
+          name: exportName,
+          points,
+          appVersion: DRAGONFRUIT_VERSION,
+        });
+
+    const hasExplicitExtension = /\.[^\\/]+$/.test(trimmedPath);
+    const destinationPath = hasExplicitExtension
+      ? trimmedPath
+      : `${trimmedPath}${selectedTarget === 'uvtools-lut' ? '.lut' : '.lutcurve.json'}`;
+
+    const selectedBytes = new TextEncoder().encode(selectedPayload);
+    await writeBytesToNativePath(destinationPath, selectedBytes);
+    return;
+  } catch (nativeError) {
+    const nativeMessage = nativeError instanceof Error ? nativeError.message : String(nativeError ?? '');
+    const loweredNativeMessage = nativeMessage.toLowerCase();
+    if (loweredNativeMessage.includes('cancel')) return;
+
+    const nativeUnavailable = loweredNativeMessage.includes('only available in dragonfruit desktop')
+      || loweredNativeMessage.includes('tauri runtime');
+    if (!nativeUnavailable) {
+      throw nativeError;
+    }
+  }
+
+  const exportPayload = exportLutCurveProfileToJson({
+    name: exportName,
+    points,
+    appVersion: DRAGONFRUIT_VERSION,
+  });
+  const fileName = `${safeName}.lutcurve.json`;
+
+  const blob = new Blob([exportPayload], { type: 'application/json;charset=utf-8' });
+  const blobUrl = window.URL.createObjectURL(blob);
+
+  const anchor = document.createElement('a');
+  anchor.href = blobUrl;
+  anchor.download = fileName;
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+
+  window.URL.revokeObjectURL(blobUrl);
+}
+
 export function LutCurveEditorModal({
   isOpen,
   savedCurves,
@@ -707,14 +780,14 @@ export function LutCurveEditorModal({
   const [draftCreateCustomMax, setDraftCreateCustomMax] = useState<number>(90);
   const [alphaUnitMode, setAlphaUnitMode] = useState<AlphaUnitMode>(() => {
     if (typeof window === 'undefined') return 'percent';
-    try {
+    const attempted = attempt(() => {
       const saved = window.localStorage.getItem(LUT_ALPHA_UNIT_MODE_STORAGE_KEY);
       return saved === 'u8' ? 'u8' : 'percent';
-    } catch {
-      return 'percent';
-    }
+    });
+    if (attempted.ok) return attempted.value;
+    return 'percent';
   });
-  const initialSnapshotRef = useRef<{ name: string; points: CurvePoint[] } | null>(null);
+  const [initialSnapshot, setInitialSnapshot] = useState<{ name: string; points: CurvePoint[] } | null>(null);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -751,20 +824,19 @@ export function LutCurveEditorModal({
     setDraftCreatePreset('opaque');
     setDraftCreateCustomMin(55);
     setDraftCreateCustomMax(90);
-    initialSnapshotRef.current = {
+    setInitialSnapshot({
       name: normalizeDraftName(initialName),
       points: initialPoints.map((p) => ({ ...p })),
-    };
+    });
   }, [_, editingCurve, isOpen, normalizeDraftName]);
 
   const isDirty = useMemo(() => {
-    const initialSnapshot = initialSnapshotRef.current;
     if (!initialSnapshot) return false;
     return (
       normalizeDraftName(draftName) !== initialSnapshot.name
       || !pointsEqual(draftPoints, initialSnapshot.points)
     );
-  }, [draftName, draftPoints, normalizeDraftName, pointsEqual]);
+  }, [draftName, draftPoints, initialSnapshot, normalizeDraftName, pointsEqual]);
 
   const requestClose = useCallback(() => {
     if (isDirty) {
@@ -980,13 +1052,12 @@ export function LutCurveEditorModal({
   }, [draftName, draftPoints, editingCurve, normalizeDraftName, onSave]);
 
   const handleResetDraft = useCallback(() => {
-    const initialSnapshot = initialSnapshotRef.current;
     if (!initialSnapshot) return;
     setDraftName(initialSnapshot.name);
     setDraftPoints(initialSnapshot.points.map((p) => ({ ...p })));
     setSelectedIdx(null);
     setShowDeleteConfirm(false);
-  }, []);
+  }, [initialSnapshot]);
 
   const handleRemoveSelected = useCallback(() => {
     if (selectedIdx === null || draftPoints.length <= 2) return;
@@ -1051,77 +1122,13 @@ export function LutCurveEditorModal({
     if (typeof window === 'undefined') return;
 
     void (async () => {
-      try {
-        const exportName = normalizeDraftName(draftName);
-        const safeName = exportName
-          .trim()
-          .toLowerCase()
-          .replace(/[^a-z0-9]+/g, '-')
-          .replace(/^-+|-+$/g, '') || 'dragonfruit-lut-curve';
-        const defaultFilename = `${safeName}.lutcurve.json`;
-
-        try {
-          const selectedPath = await pickSavePathWithNativeDialogOptions(defaultFilename, {
-            filters: [
-              { name: 'DragonFruit LUT Curve', extensions: ['lutcurve.json', 'json'] },
-              { name: 'UVTools LUT', extensions: ['lut'] },
-            ],
-          });
-
-          const trimmedPath = selectedPath.trim();
-          if (!trimmedPath) return;
-
-          const selectedTarget = resolveLutCurveExportTargetFromPath(trimmedPath);
-          const selectedPayload = selectedTarget === 'uvtools-lut'
-            ? exportLutCurveProfileToUvToolsLut({ points: draftPoints })
-            : exportLutCurveProfileToJson({
-                name: exportName,
-                points: draftPoints,
-                appVersion: DRAGONFRUIT_VERSION,
-              });
-
-          const hasExplicitExtension = /\.[^\\/]+$/.test(trimmedPath);
-          const destinationPath = hasExplicitExtension
-            ? trimmedPath
-            : `${trimmedPath}${selectedTarget === 'uvtools-lut' ? '.lut' : '.lutcurve.json'}`;
-
-          const selectedBytes = new TextEncoder().encode(selectedPayload);
-          await writeBytesToNativePath(destinationPath, selectedBytes);
-          return;
-        } catch (nativeError) {
-          const nativeMessage = nativeError instanceof Error ? nativeError.message : String(nativeError ?? '');
-          const loweredNativeMessage = nativeMessage.toLowerCase();
-          if (loweredNativeMessage.includes('cancel')) return;
-
-          const nativeUnavailable = loweredNativeMessage.includes('only available in dragonfruit desktop')
-            || loweredNativeMessage.includes('tauri runtime');
-          if (!nativeUnavailable) {
-            throw nativeError;
-          }
-        }
-
-        const exportPayload = exportLutCurveProfileToJson({
-          name: exportName,
-          points: draftPoints,
-          appVersion: DRAGONFRUIT_VERSION,
-        });
-        const fileName = `${safeName}.lutcurve.json`;
-
-        const blob = new Blob([exportPayload], { type: 'application/json;charset=utf-8' });
-        const blobUrl = window.URL.createObjectURL(blob);
-
-        const anchor = document.createElement('a');
-        anchor.href = blobUrl;
-        anchor.download = fileName;
-        document.body.appendChild(anchor);
-        anchor.click();
-        anchor.remove();
-
-        window.URL.revokeObjectURL(blobUrl);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : _(msg`Unknown export error`);
-        window.alert(formatExportFailedMessage(_, message));
-      }
+      const attempted = await attemptAsync(async () => {
+        await exportLutCurve(normalizeDraftName(draftName), draftPoints);
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      const message = error instanceof Error ? error.message : _(msg`Unknown export error`);
+      window.alert(formatExportFailedMessage(_, message));
     })();
   }, [_, draftName, draftPoints, normalizeDraftName]);
 

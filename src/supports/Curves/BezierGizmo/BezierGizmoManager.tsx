@@ -12,6 +12,7 @@ import { clearSupportDragPreview, emitSupportDragPreview } from '../../SupportPr
 import { clearTwigDragPreview, computeTwigDragAttachmentUpdates, emitTwigDragPreview } from '../../SupportTypes/Twig/twigDragPreview';
 import { getSupportTypeBySelectionCategory, getSupportTypeDescriptor, parsePrefixedSegmentId, updateSupportEntity, type SupportTypeId } from '../../supportTypeRegistry';
 import { editCurveLabel } from '@/supports/history/supportHistoryLabels';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Whether the type carries its curve on the entity rather than on segments. A
@@ -119,7 +120,7 @@ export function BezierGizmoManager() {
         curveInteractionStore.setIsDraggingHandle(false);
         setBezierGizmoInteractionFlags(false);
         // Prevent canvas click (deselect)
-        (window as any).__gizmoDragEndedThisFrame = true;
+        assignFields(window, { __gizmoDragEndedThisFrame: true });
 
         // A type recording its own before/after entry. The action's payload type
         // is per-action, so this stays typed rather than dispatched.

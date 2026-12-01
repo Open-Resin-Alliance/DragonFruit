@@ -124,6 +124,7 @@ import {
   ReplacementMaterialEditorShell,
   clampNonNegativeNumber,
 } from './profileFormAtoms';
+import { attemptAsync, recomputeOn, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 const tankMaterialsMatchMessage = msg({
   message: 'Tank materials have compatible settings.',
@@ -395,6 +396,165 @@ function mergeWithLocalSettingsDefaults(
   return base;
 }
 
+/** Whether the material library explainer was dismissed for good; false when storage is unavailable. */
+function isMaterialLibraryExplainerDismissed(): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem('dragonfruit.materialLibraryExplainerDismissed') === 'true';
+  } catch {
+    return false;
+  }
+}
+
+/** The first pair of assigned tanks whose layer stacks disagree, in tank order. */
+function firstTankMismatch(
+  tankMaterials: ReadonlyArray<MaterialProfile | null>,
+  outputFormat: Parameters<typeof tankMaterialsDisagree>[2],
+): { leftId: string; rightId: string } | null {
+  const assigned = tankMaterials.filter((material): material is MaterialProfile => material !== null);
+  for (let leftIndex = 0; leftIndex < assigned.length; leftIndex += 1) {
+    for (let rightIndex = leftIndex + 1; rightIndex < assigned.length; rightIndex += 1) {
+      const left = assigned[leftIndex];
+      const right = assigned[rightIndex];
+      if (tankMaterialsDisagree(left, right, outputFormat)) {
+        return { leftId: left.id, rightId: right.id };
+      }
+    }
+  }
+  return null;
+}
+
+type PrinterRailCardOptions = {
+  active: boolean;
+  /** Greyed out and inert: the profile's plugin is gone. */
+  muted?: boolean;
+  draggable?: boolean;
+  dragging?: boolean;
+  onClick: () => void;
+  onDoubleClick?: () => void;
+  onDragStart?: React.DragEventHandler<HTMLDivElement>;
+  onDragEnd?: React.DragEventHandler<HTMLDivElement>;
+  onDragOver?: React.DragEventHandler<HTMLDivElement>;
+  onDrop?: React.DragEventHandler<HTMLDivElement>;
+  imageDataUrl?: string;
+  imageAlt: string;
+  imageFallback: React.ReactNode;
+  imageOverlay?: React.ReactNode;
+  useTrimmedImage?: boolean;
+  imageFitClassName?: string;
+  imageInsetClassName?: string;
+  topBadge?: React.ReactNode;
+  bottomRightBadge?: React.ReactNode;
+  title: string;
+  subtitle: string;
+  footer?: React.ReactNode;
+  activeStyles: React.CSSProperties;
+  inactiveStyles: React.CSSProperties;
+};
+
+/** One card of the printer rail: an image well over a title, a subtitle and an optional footer. */
+function PrinterRailCard({ card, imageWellBackground }: { card: PrinterRailCardOptions; imageWellBackground: string }) {
+  const {
+    active,
+    muted,
+    draggable,
+    dragging,
+    onClick,
+    onDoubleClick,
+    onDragStart,
+    onDragEnd,
+    onDragOver,
+    onDrop,
+    imageDataUrl,
+    imageAlt,
+    imageFallback,
+    imageOverlay,
+    useTrimmedImage = true,
+    imageFitClassName = 'object-contain',
+    imageInsetClassName = 'inset-1',
+    topBadge,
+    bottomRightBadge,
+    title,
+    subtitle,
+    footer,
+    activeStyles,
+    inactiveStyles,
+  } = card;
+
+  return (
+    <div
+      draggable={draggable}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+      onDragOver={onDragOver}
+      onDrop={onDrop}
+      className={`min-w-0 w-full rounded-md border p-2 transition-all duration-150 ${draggable ? (dragging ? 'opacity-60' : 'cursor-grab active:cursor-grabbing') : ''}`}
+      aria-disabled={muted || undefined}
+      onDoubleClick={onDoubleClick}
+      style={active ? activeStyles : inactiveStyles}
+    >
+      <button
+        type="button"
+        onClick={muted ? undefined : onClick}
+        aria-disabled={muted || undefined}
+        className={muted ? 'w-full text-left leading-none cursor-not-allowed' : 'w-full text-left leading-none'}
+      >
+        <div
+          className={`h-[128px] min-h-[128px] max-h-[128px] shrink-0 rounded-md border overflow-hidden relative ${muted ? 'opacity-60 grayscale' : ''}`}
+          style={{
+            borderColor: 'var(--border-subtle)',
+            background: imageWellBackground,
+            height: 128,
+            minHeight: 128,
+            maxHeight: 128,
+          }}
+        >
+          {imageDataUrl ? (
+            <div className={`absolute ${imageInsetClassName}`}>
+              {useTrimmedImage ? (
+                <AutoTrimmedImage src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName}`} />
+              ) : (
+                <img src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName} transition-opacity duration-150 opacity-100`} />
+              )}
+            </div>
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center px-2" style={{ color: 'var(--text-muted)' }}>
+              <div className="flex flex-col items-center justify-center gap-1 text-[11px] text-center leading-tight">
+                {imageFallback}
+              </div>
+            </div>
+          )}
+          {imageOverlay}
+          {topBadge}
+          {bottomRightBadge && (
+            <div className="absolute bottom-1 right-1 z-10">
+              {bottomRightBadge}
+            </div>
+          )}
+        </div>
+      </button>
+
+      <div className="mt-0.5 flex items-center justify-between gap-1.5">
+        <button
+          type="button"
+          onClick={muted ? undefined : onClick}
+          aria-disabled={muted || undefined}
+          className={`min-w-0 flex-1 text-left ${muted ? 'opacity-60 grayscale cursor-not-allowed' : ''}`}
+        >
+          <div className="flex items-center gap-1.5">
+            <div className="text-xs leading-snug font-semibold truncate min-w-0" style={{ color: 'var(--text-strong)' }}>
+              {title}
+            </div>
+          </div>
+          <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
+            {subtitle}
+          </div>
+        </button>
+        {footer}
+      </div>
+    </div>
+  );
+}
+
 export function ProfileSettingsModal({
   isOpen,
   onClose,
@@ -563,10 +723,11 @@ export function ProfileSettingsModal({
     };
   }, []);
 
-  const availablePrinterPresets = React.useMemo(() => getAvailablePrinterPresets(), [profileState]);
+  // The profile snapshot moves with the plugin registry, which these presets come from.
+  const availablePrinterPresets = React.useMemo(() => recomputeOn(profileState, getAvailablePrinterPresets), [profileState]);
   // Library grid shows family presets only; hidden variants remain available
   // for the networkFilter-hint resolution above via `availablePrinterPresets`.
-  const libraryPrinterPresets = React.useMemo(() => getLibraryPrinterPresets(), [profileState]);
+  const libraryPrinterPresets = React.useMemo(() => recomputeOn(profileState, getLibraryPrinterPresets), [profileState]);
   const variantChooserVariants = React.useMemo(
     () => (variantChooserPreset ? getPrinterPresetVariants(variantChooserPreset.presetId) : []),
     [variantChooserPreset],
@@ -675,16 +836,16 @@ export function ProfileSettingsModal({
     // The plugin format registry is loaded after the profile store on a cold start,
     // so this has to recompute when that snapshot arrives instead of pinning the
     // answer to the extension string alone.
-    void sideloadedFormats;
-    return outputFormatSupportsMultiTank(selectedPrinter?.display.outputFormat);
+    const outputFormat = selectedPrinter?.display.outputFormat;
+    return recomputeOn(sideloadedFormats, () => outputFormatSupportsMultiTank(outputFormat));
   }, [selectedPrinter?.display.outputFormat, sideloadedFormats]);
   // Multi-Tank assigns materials per tank; the Material Settings list is then a
   // library, not a chooser, so rows carry no selection of their own.
   const multiTankMaterialPicker = supportsMultiTankFormat && selectedPrinter?.materialMode === 'multiTank';
   const selectedFormatVersionOptions = React.useMemo(() => {
     if (!selectedPrinter) return [] as Array<{ value: string; label: string; isDefault?: boolean }>;
-    void sideloadedFormats;
-    return getAvailableFormatVersionOptions(selectedPrinter.display.outputFormat);
+    const outputFormat = selectedPrinter.display.outputFormat;
+    return recomputeOn(sideloadedFormats, () => getAvailableFormatVersionOptions(outputFormat));
   }, [selectedPrinter, sideloadedFormats]);
 
   const selectedResolvedFormatVersion = React.useMemo(() => {
@@ -992,17 +1153,7 @@ export function ProfileSettingsModal({
   /** The first adjacent assigned pair whose layer stacks disagree, in tank order. */
   const unresolvedTankMismatch = React.useMemo(() => {
     if (!multiTankMaterialPicker || !selectedPrinter) return null;
-    const assigned = tankAssignedMaterials.filter((material): material is MaterialProfile => material !== null);
-    for (let leftIndex = 0; leftIndex < assigned.length; leftIndex += 1) {
-      for (let rightIndex = leftIndex + 1; rightIndex < assigned.length; rightIndex += 1) {
-        const left = assigned[leftIndex];
-        const right = assigned[rightIndex];
-        if (tankMaterialsDisagree(left, right, selectedPrinter.display.outputFormat)) {
-          return { leftId: left.id, rightId: right.id };
-        }
-      }
-    }
-    return null;
+    return firstTankMismatch(tankAssignedMaterials, selectedPrinter.display.outputFormat);
   }, [multiTankMaterialPicker, selectedPrinter, tankAssignedMaterials]);
 
   const tankMismatchShapes = React.useMemo(() => {
@@ -1106,7 +1257,7 @@ export function ProfileSettingsModal({
 
   const availableMaterialPresets = React.useMemo(() => {
     const printerPresetId = selectedPrinter?.officialPresetId?.trim() ?? '';
-    return getRuntimeMaterialPresets(printerPresetId.length > 0 ? printerPresetId : undefined);
+    return recomputeOn(profileState, () => getRuntimeMaterialPresets(printerPresetId.length > 0 ? printerPresetId : undefined));
   }, [profileState, selectedPrinter?.officialPresetId]);
 
   const materialPresetBrands = React.useMemo(() => {
@@ -1241,7 +1392,7 @@ export function ProfileSettingsModal({
 
   const selectedPrinterSupportsNetworkSettings = Boolean(selectedPrinter?.networkSupport);
   const registeredNetworkModeOptions = React.useMemo<Array<{ value: PrinterOutputFormat; label: string }>>(() => {
-    const modes = getAvailableProfileNetworkModes();
+    const modes = recomputeOn(profileState, getAvailableProfileNetworkModes);
     return [
       { value: '', label: 'None (Local only)' },
       ...modes.map((mode) => ({
@@ -1264,7 +1415,10 @@ export function ProfileSettingsModal({
     ];
   }, [registeredNetworkModeOptions, selectedPrinter?.networkSupport]);
   const networkUiAdapter = React.useMemo(
-    () => getProfileNetworkUiAdapter(selectedPrinter?.networkSupport),
+    () => {
+      const networkSupport = selectedPrinter?.networkSupport;
+      return recomputeOn(profileState, () => getProfileNetworkUiAdapter(networkSupport));
+    },
     [profileState, selectedPrinter?.networkSupport],
   );
   const effectiveNetworkUiAdapter = React.useMemo(
@@ -1670,137 +1824,6 @@ export function ProfileSettingsModal({
 
     movePrinterProfile(selectedPrinter.id, direction > 0 ? profileState.printerProfiles[targetIndex + 1]?.id : targetPrinter.id);
   }, [profileState.printerProfiles, selectedPrinter, selectedPrinterRailIndex, shouldRenderFleetRail]);
-  const renderPrinterRailCard = React.useCallback((options: {
-    key: string;
-    active: boolean;
-    /** Greyed out and inert: the profile's plugin is gone. */
-    muted?: boolean;
-    draggable?: boolean;
-    dragging?: boolean;
-    onClick: () => void;
-    onDoubleClick?: () => void;
-    onDragStart?: React.DragEventHandler<HTMLDivElement>;
-    onDragEnd?: React.DragEventHandler<HTMLDivElement>;
-    onDragOver?: React.DragEventHandler<HTMLDivElement>;
-    onDrop?: React.DragEventHandler<HTMLDivElement>;
-    imageDataUrl?: string;
-    imageAlt: string;
-    imageFallback: React.ReactNode;
-    imageOverlay?: React.ReactNode;
-    useTrimmedImage?: boolean;
-    imageFitClassName?: string;
-    imageInsetClassName?: string;
-    topBadge?: React.ReactNode;
-    bottomRightBadge?: React.ReactNode;
-    title: string;
-    subtitle: string;
-    footer?: React.ReactNode;
-    activeStyles: React.CSSProperties;
-    inactiveStyles: React.CSSProperties;
-  }) => {
-    const {
-      key,
-      active,
-      muted,
-      draggable,
-      dragging,
-      onClick,
-      onDoubleClick,
-      onDragStart,
-      onDragEnd,
-      onDragOver,
-      onDrop,
-      imageDataUrl,
-      imageAlt,
-      imageFallback,
-      imageOverlay,
-      useTrimmedImage = true,
-      imageFitClassName = 'object-contain',
-      imageInsetClassName = 'inset-1',
-      topBadge,
-      bottomRightBadge,
-      title,
-      subtitle,
-      footer,
-      activeStyles,
-      inactiveStyles,
-    } = options;
-
-    return (
-      <div
-        key={key}
-        draggable={draggable}
-        onDragStart={onDragStart}
-        onDragEnd={onDragEnd}
-        onDragOver={onDragOver}
-        onDrop={onDrop}
-        className={`min-w-0 w-full rounded-md border p-2 transition-all duration-150 ${draggable ? (dragging ? 'opacity-60' : 'cursor-grab active:cursor-grabbing') : ''}`}
-        aria-disabled={muted || undefined}
-        onDoubleClick={onDoubleClick}
-        style={active ? activeStyles : inactiveStyles}
-      >
-        <button
-          type="button"
-          onClick={muted ? undefined : onClick}
-          aria-disabled={muted || undefined}
-          className={muted ? 'w-full text-left leading-none cursor-not-allowed' : 'w-full text-left leading-none'}
-        >
-          <div
-            className={`h-[128px] min-h-[128px] max-h-[128px] shrink-0 rounded-md border overflow-hidden relative ${muted ? 'opacity-60 grayscale' : ''}`}
-            style={{
-              borderColor: 'var(--border-subtle)',
-              background: printerImageWellBackground,
-              height: 128,
-              minHeight: 128,
-              maxHeight: 128,
-            }}
-          >
-            {imageDataUrl ? (
-              <div className={`absolute ${imageInsetClassName}`}>
-                {useTrimmedImage ? (
-                  <AutoTrimmedImage src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName}`} />
-                ) : (
-                  <img src={imageDataUrl} alt={imageAlt} className={`h-full w-full ${imageFitClassName} transition-opacity duration-150 opacity-100`} />
-                )}
-              </div>
-            ) : (
-              <div className="absolute inset-0 flex items-center justify-center px-2" style={{ color: 'var(--text-muted)' }}>
-                <div className="flex flex-col items-center justify-center gap-1 text-[11px] text-center leading-tight">
-                  {imageFallback}
-                </div>
-              </div>
-            )}
-            {imageOverlay}
-            {topBadge}
-            {bottomRightBadge && (
-              <div className="absolute bottom-1 right-1 z-10">
-                {bottomRightBadge}
-              </div>
-            )}
-          </div>
-        </button>
-
-        <div className="mt-0.5 flex items-center justify-between gap-1.5">
-          <button
-            type="button"
-            onClick={muted ? undefined : onClick}
-            aria-disabled={muted || undefined}
-            className={`min-w-0 flex-1 text-left ${muted ? 'opacity-60 grayscale cursor-not-allowed' : ''}`}
-          >
-            <div className="flex items-center gap-1.5">
-              <div className="text-xs leading-snug font-semibold truncate min-w-0" style={{ color: 'var(--text-strong)' }}>
-                {title}
-              </div>
-            </div>
-            <div className="text-xs truncate" style={{ color: 'var(--text-muted)' }}>
-              {subtitle}
-            </div>
-          </button>
-          {footer}
-        </div>
-      </div>
-    );
-  }, [printerImageWellBackground]);
   const activeManagedNetworkPrinter = React.useMemo(
     () => managedNetworkPrinters.find((device) => device.id === selectedPrinter?.activeNetworkDeviceId) ?? null,
     [managedNetworkPrinters, selectedPrinter?.activeNetworkDeviceId],
@@ -1998,10 +2021,7 @@ export function ProfileSettingsModal({
 
   React.useEffect(() => {
     if (!showMaterialPresetPicker) return;
-    try {
-      const dismissed = typeof window !== 'undefined' ? window.localStorage.getItem('dragonfruit.materialLibraryExplainerDismissed') : null;
-      if (dismissed === 'true') return;
-    } catch {}
+    if (isMaterialLibraryExplainerDismissed()) return;
     setShowMaterialLibraryExplainer(true);
   }, [showMaterialPresetPicker]);
 
@@ -2144,7 +2164,7 @@ export function ProfileSettingsModal({
       return;
     }
     onClose();
-  }, [assignedTankCount, multiTankMaterialPicker, onClose, unresolvedTankMismatch]);
+  }, [assignedTankCount, multiTankMaterialPicker, onClose, setShowUnassignedTanksWarning, unresolvedTankMismatch]);
 
   // Escape unwinds this modal's own nested dialogs one at a time before it
   // closes the modal itself; nested dialogs of their own take precedence.
@@ -2310,68 +2330,72 @@ export function ProfileSettingsModal({
       setRemoteMaterialsError(null);
     }
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: networkUiAdapter.pluginId,
-        operation: networkUiAdapter.operations.materials,
-        host,
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: networkUiAdapter.pluginId,
+          operation: networkUiAdapter.operations.materials,
+          host,
+        });
+
+        const payload = await response.json().catch(() => null) as any;
+        const materials = Array.isArray(payload?.materials)
+          ? payload.materials.filter((item: any) => typeof item?.id === 'string' && typeof item?.name === 'string')
+          : [];
+
+        setRemoteMaterials(materials);
+
+        const storedId = selectedPrinterResolvedId ? (readRemoteMaterialByPrinter()[selectedPrinterResolvedId] ?? '') : '';
+        const preferredId = storedId
+          || persistedRemoteMaterialIdForSelectedPrinter
+          || selectedRemoteMaterialIdRef.current;
+        const nextSelected = materials.find((item: any) => item.id === preferredId)
+          ?? materials.find((item: any) => item.locked !== true)
+          ?? materials[0]
+          ?? null;
+
+        if (nextSelected) {
+          const processValues = effectiveNetworkUiAdapter.resolveMaterialProcessValues((nextSelected as RemoteMaterialProfile).meta ?? {});
+          setSelectedRemoteMaterialId(nextSelected.id);
+          updatePrinterNetworkConnectionStatus(selectedPrinterResolvedId, {
+            selectedMaterialId: nextSelected.id,
+            selectedMaterialName: nextSelected.name,
+            selectedMaterialLayerHeightMm: processValues.layerHeightMm,
+            selectedMaterialNormalExposureSec: processValues.normalExposureSec,
+            selectedMaterialBottomExposureSec: processValues.bottomExposureSec,
+            selectedMaterialBottomLayerCount: processValues.bottomLayerCount,
+          });
+        } else {
+          setSelectedRemoteMaterialId('');
+        }
+
+        if (remoteMaterialsCacheKey) {
+          remoteMaterialsCacheRef.current.set(remoteMaterialsCacheKey, {
+            materials,
+            selectedMaterialId: nextSelected?.id ?? '',
+            fetchedAt: Date.now(),
+          });
+        }
+
+        const errorMessage = typeof payload?.error === 'string' ? payload.error : '';
+        if (errorMessage) {
+          setRemoteMaterialsError(errorMessage);
+        } else {
+          setRemoteMaterialsError(null);
+        }
       });
-
-      const payload = await response.json().catch(() => null) as any;
-      const materials = Array.isArray(payload?.materials)
-        ? payload.materials.filter((item: any) => typeof item?.id === 'string' && typeof item?.name === 'string')
-        : [];
-
-      setRemoteMaterials(materials);
-
-      const storedId = selectedPrinterResolvedId ? (readRemoteMaterialByPrinter()[selectedPrinterResolvedId] ?? '') : '';
-      const preferredId = storedId
-        || persistedRemoteMaterialIdForSelectedPrinter
-        || selectedRemoteMaterialIdRef.current;
-      const nextSelected = materials.find((item: any) => item.id === preferredId)
-        ?? materials.find((item: any) => item.locked !== true)
-        ?? materials[0]
-        ?? null;
-
-      if (nextSelected) {
-        const processValues = effectiveNetworkUiAdapter.resolveMaterialProcessValues((nextSelected as RemoteMaterialProfile).meta ?? {});
-        setSelectedRemoteMaterialId(nextSelected.id);
-        updatePrinterNetworkConnectionStatus(selectedPrinterResolvedId, {
-          selectedMaterialId: nextSelected.id,
-          selectedMaterialName: nextSelected.name,
-          selectedMaterialLayerHeightMm: processValues.layerHeightMm,
-          selectedMaterialNormalExposureSec: processValues.normalExposureSec,
-          selectedMaterialBottomExposureSec: processValues.bottomExposureSec,
-          selectedMaterialBottomLayerCount: processValues.bottomLayerCount,
-        });
-      } else {
-        setSelectedRemoteMaterialId('');
+      if (!attempted.ok) {
+        const error = attempted.error;
+        const message = error instanceof Error ? error.message : `Failed to load ${selectedNetworkModeLabel} materials.`;
+        if (!cachedEntry?.materials?.length) {
+          setRemoteMaterials([]);
+        }
+        setRemoteMaterialsError(message);
       }
-
-      if (remoteMaterialsCacheKey) {
-        remoteMaterialsCacheRef.current.set(remoteMaterialsCacheKey, {
-          materials,
-          selectedMaterialId: nextSelected?.id ?? '',
-          fetchedAt: Date.now(),
-        });
-      }
-
-      const errorMessage = typeof payload?.error === 'string' ? payload.error : '';
-      if (errorMessage) {
-        setRemoteMaterialsError(errorMessage);
-      } else {
-        setRemoteMaterialsError(null);
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : `Failed to load ${selectedNetworkModeLabel} materials.`;
-      if (!cachedEntry?.materials?.length) {
-        setRemoteMaterials([]);
-      }
-      setRemoteMaterialsError(message);
-    } finally {
+    }, () => {
       setIsLoadingRemoteMaterials(false);
-    }
-  }, [effectiveNetworkUiAdapter, networkUiAdapter, remoteMaterialsCacheKey, selectedNetworkModeLabel, selectedRemoteMaterialHost, selectedPrinterResolvedId]);
+    });
+  }, [effectiveNetworkUiAdapter, networkUiAdapter, persistedRemoteMaterialIdForSelectedPrinter, remoteMaterialsCacheKey, selectedNetworkModeLabel, selectedRemoteMaterialHost, selectedPrinterResolvedId]);
 
   React.useEffect(() => {
     if (!shouldUseRemoteOnDeviceMaterials || !selectedPrinterResolvedId) {
@@ -2448,31 +2472,35 @@ export function ProfileSettingsModal({
     setIsSavingRemoteMaterialEdit(true);
     setRemoteMaterialsError(null);
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: networkUiAdapter.pluginId,
-        operation: networkUiAdapter.operations.materialsEdit,
-        host,
-        profileId,
-        fields: effectiveNetworkUiAdapter.denormalizeEditDraftForBackend(remoteMaterialEditDraft),
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: networkUiAdapter.pluginId,
+          operation: networkUiAdapter.operations.materialsEdit,
+          host,
+          profileId,
+          fields: effectiveNetworkUiAdapter.denormalizeEditDraftForBackend(remoteMaterialEditDraft),
+        });
+
+        const payload = await response.json().catch(() => null) as any;
+        if (!response.ok || payload?.ok !== true) {
+          throw new Error(typeof payload?.error === 'string' ? payload.error : `Failed to save ${selectedNetworkModeLabel} material profile.`);
+        }
+
+        setIsRemoteMaterialEditDialogOpen(false);
+        setNetworkConnectionMessage(`${selectedNetworkModeLabel} profile updated. Refreshing materials…`);
+        await loadRemoteMaterials();
       });
-
-      const payload = await response.json().catch(() => null) as any;
-      if (!response.ok || payload?.ok !== true) {
-        throw new Error(typeof payload?.error === 'string' ? payload.error : `Failed to save ${selectedNetworkModeLabel} material profile.`);
+      if (!attempted.ok) {
+        const error = attempted.error;
+        const message = error instanceof Error ? error.message : `Failed to save ${selectedNetworkModeLabel} profile.`;
+        setRemoteMaterialsError(message);
+        setNetworkConnectionMessage(message);
       }
-
-      setIsRemoteMaterialEditDialogOpen(false);
-      setNetworkConnectionMessage(`${selectedNetworkModeLabel} profile updated. Refreshing materials…`);
-      await loadRemoteMaterials();
-    } catch (error) {
-      const message = error instanceof Error ? error.message : `Failed to save ${selectedNetworkModeLabel} profile.`;
-      setRemoteMaterialsError(message);
-      setNetworkConnectionMessage(message);
-    } finally {
+    }, () => {
       setIsSavingRemoteMaterialEdit(false);
-    }
-  }, [effectiveNetworkUiAdapter, loadRemoteMaterials, remoteMaterialEditDraft, networkUiAdapter, selectedRemoteMaterial, selectedPrinter]);
+    });
+  }, [effectiveNetworkUiAdapter, loadRemoteMaterials, remoteMaterialEditDraft, networkUiAdapter, selectedNetworkModeLabel, selectedRemoteMaterial, selectedPrinter]);
 
   const handleRunNetworkDiscovery = React.useCallback(async () => {
     if (!selectedPrinter) return;
@@ -2495,234 +2523,107 @@ export function ProfileSettingsModal({
     setNetworkConnectionMessage('Resolving friendly .local hostnames…');
     setNetworkScanProgressPct(8);
 
-    try {
-      const configuredHost = networkIpAddress.trim();
-      const seedDevices: Array<{ id: string; name: string; ipAddress: string; status: 'online' | 'reachable' }> = [];
-      const carryForwardDiscovered = [...discoveredPrinters, ...cachedDiscoveredPrinters].filter((item, index, array) => (
-        array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
-      ));
+    await withCleanupAsync(async () => {
+      const attempted2 = await attemptAsync(async () => {
+        const configuredHost = networkIpAddress.trim();
+        const seedDevices: Array<{ id: string; name: string; ipAddress: string; status: 'online' | 'reachable' }> = [];
+        const carryForwardDiscovered = [...discoveredPrinters, ...cachedDiscoveredPrinters].filter((item, index, array) => (
+          array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
+        ));
 
-      if (isCurrentRun() && carryForwardDiscovered.length > 0) {
-        setDiscoveredPrinters(carryForwardDiscovered);
-      }
-
-      logNetworkScanDebug('discover/request', {
-        printerId: selectedPrinter.id,
-        printerName: selectedPrinter.name,
-        printerManufacturer: selectedPrinter.manufacturer ?? null,
-        printerOfficialPresetId: resolveOfficialPresetIdFromProfile(selectedPrinter),
-        printerResolutionX: selectedPrinter.display?.resolutionX ?? null,
-        printerResolutionY: selectedPrinter.display?.resolutionY ?? null,
-        printerPixelX: selectedPrinter.pixelSize?.x ?? null,
-        printerPixelY: selectedPrinter.pixelSize?.y ?? null,
-        scanScope: 'local-hostnames+subnet(progressive)',
-        configuredHost,
-        networkFilter: selectedPrinterNetworkFilterHint || null,
-        modelHint: selectedPrinterModelHint ?? null,
-        localHostnamesPresetCount: effectiveNetworkUiAdapter.defaultLocalHostnames.length,
-      });
-
-      if (configuredHost.length > 0) {
-        const connectResponse = await pluginNetworkFetch({
-          pluginId: networkUiAdapter.pluginId,
-          operation: networkUiAdapter.operations.connect,
-          host: configuredHost,
-          networkFilter: selectedPrinterNetworkFilterHint || undefined,
-          modelHint: selectedPrinterModelHint,
-        });
-
-        const connectPayload = await connectResponse.json().catch(() => null) as any;
-        logNetworkScanDebug('connect/configured-host-response', {
-          ok: connectResponse.ok,
-          status: connectResponse.status,
-          requestHost: configuredHost,
-          requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
-          requestedModelHint: selectedPrinterModelHint ?? null,
-          connected: connectPayload?.connected === true,
-          ipAddress: connectPayload?.ipAddress,
-          hostName: connectPayload?.hostName,
-          printerName: connectPayload?.printerName,
-          printerModel: connectPayload?.printerModel,
-          statusText: connectPayload?.statusText,
-        });
-        if (connectPayload?.connected === true && typeof connectPayload?.ipAddress === 'string') {
-          const resolvedName = resolveNetworkDiscoveryDisplayName({
-            printerName: connectPayload.printerName,
-            hostName: connectPayload.hostName,
-            printerModel: connectPayload.printerModel,
-            modeLabel: selectedNetworkModeLabel,
-            networkSupport: selectedPrinter.networkSupport,
-            fallbackName: typeof connectPayload.ipAddress === 'string' && connectPayload.ipAddress.trim().length > 0
-              ? connectPayload.ipAddress.trim()
-              : configuredHost,
-          });
-
-          seedDevices.push({
-            id: `${selectedPrinter.id}-configured-host`,
-            name: resolvedName,
-            ipAddress: connectPayload.ipAddress,
-            status: 'online',
-          });
+        if (isCurrentRun() && carryForwardDiscovered.length > 0) {
+          setDiscoveredPrinters(carryForwardDiscovered);
         }
-      }
 
-      const localHostnameCandidates = Array.from(new Set([
-        ...effectiveNetworkUiAdapter.defaultLocalHostnames,
-        (selectedPrinter.name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '.local',
-        configuredHost.toLowerCase().endsWith('.local') ? configuredHost.toLowerCase() : '',
-      ].filter((value) => value && value.endsWith('.local'))));
+        logNetworkScanDebug('discover/request', {
+          printerId: selectedPrinter.id,
+          printerName: selectedPrinter.name,
+          printerManufacturer: selectedPrinter.manufacturer ?? null,
+          printerOfficialPresetId: resolveOfficialPresetIdFromProfile(selectedPrinter),
+          printerResolutionX: selectedPrinter.display?.resolutionX ?? null,
+          printerResolutionY: selectedPrinter.display?.resolutionY ?? null,
+          printerPixelX: selectedPrinter.pixelSize?.x ?? null,
+          printerPixelY: selectedPrinter.pixelSize?.y ?? null,
+          scanScope: 'local-hostnames+subnet(progressive)',
+          configuredHost,
+          networkFilter: selectedPrinterNetworkFilterHint || null,
+          modelHint: selectedPrinterModelHint ?? null,
+          localHostnamesPresetCount: effectiveNetworkUiAdapter.defaultLocalHostnames.length,
+        });
 
-      const localResponse = await pluginNetworkFetch({
-        pluginId: networkUiAdapter.pluginId,
-        operation: networkUiAdapter.operations.discover,
-        mode: selectedPrinter.networkSupport,
-        scanScope: 'local-hostnames',
-        host: networkIpAddress.trim() || undefined,
-        networkFilter: selectedPrinterNetworkFilterHint || undefined,
-        modelHint: selectedPrinterModelHint,
-        debugNetworkFilter: true,
-        localHostnames: localHostnameCandidates,
-        ports: [80, 8080],
-      });
+        if (configuredHost.length > 0) {
+          const connectResponse = await pluginNetworkFetch({
+            pluginId: networkUiAdapter.pluginId,
+            operation: networkUiAdapter.operations.connect,
+            host: configuredHost,
+            networkFilter: selectedPrinterNetworkFilterHint || undefined,
+            modelHint: selectedPrinterModelHint,
+          });
 
-      const localPayload = await localResponse.json().catch(() => null) as any;
-      logNetworkScanDebug('discover/local-response', {
-        ok: localResponse.ok,
-        status: localResponse.status,
-        requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
-        requestedModelHint: selectedPrinterModelHint ?? null,
-        localHostnames: localHostnameCandidates,
-        foundCount: Array.isArray(localPayload?.devices) ? localPayload.devices.length : 0,
-        devices: Array.isArray(localPayload?.devices)
-          ? localPayload.devices.map((device: any) => ({
-            ipAddress: device?.ipAddress,
-            hostName: device?.hostName,
-            printerName: device?.printerName,
-            printerModel: device?.printerModel,
-            statusText: device?.statusText,
-          }))
-          : [],
-      });
-      const localDevices: any[] = Array.isArray(localPayload?.devices) ? localPayload.devices : [];
-      const localDiscovered = localDevices.map((device, index) => {
-        const hostName = typeof device?.hostName === 'string' ? device.hostName.trim() : '';
-        const printerName = typeof device?.printerName === 'string' ? device.printerName.trim() : '';
-        const printerModel = typeof device?.printerModel === 'string' ? device.printerModel.trim() : '';
-        const ipAddress = typeof device?.ipAddress === 'string' ? device.ipAddress.trim() : '';
+          const connectPayload = await connectResponse.json().catch(() => null) as any;
+          logNetworkScanDebug('connect/configured-host-response', {
+            ok: connectResponse.ok,
+            status: connectResponse.status,
+            requestHost: configuredHost,
+            requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
+            requestedModelHint: selectedPrinterModelHint ?? null,
+            connected: connectPayload?.connected === true,
+            ipAddress: connectPayload?.ipAddress,
+            hostName: connectPayload?.hostName,
+            printerName: connectPayload?.printerName,
+            printerModel: connectPayload?.printerModel,
+            statusText: connectPayload?.statusText,
+          });
+          if (connectPayload?.connected === true && typeof connectPayload?.ipAddress === 'string') {
+            const resolvedName = resolveNetworkDiscoveryDisplayName({
+              printerName: connectPayload.printerName,
+              hostName: connectPayload.hostName,
+              printerModel: connectPayload.printerModel,
+              modeLabel: selectedNetworkModeLabel,
+              networkSupport: selectedPrinter.networkSupport,
+              fallbackName: typeof connectPayload.ipAddress === 'string' && connectPayload.ipAddress.trim().length > 0
+                ? connectPayload.ipAddress.trim()
+                : configuredHost,
+            });
 
-        return {
-          id: `${selectedPrinter.id}-local-scan-${index}`,
-          name: resolveNetworkDiscoveryDisplayName({
-            printerName,
-            hostName,
-            printerModel,
-            modeLabel: selectedNetworkModeLabel,
-            networkSupport: selectedPrinter.networkSupport,
-            fallbackName: `${selectedNetworkModeLabel} Printer`,
-          }),
-          ipAddress,
-          status: 'online' as const,
-        };
-      }).filter((item) => item.ipAddress.length > 0);
+            seedDevices.push({
+              id: `${selectedPrinter.id}-configured-host`,
+              name: resolvedName,
+              ipAddress: connectPayload.ipAddress,
+              status: 'online',
+            });
+          }
+        }
 
-      const baseDiscovered = [...seedDevices, ...localDiscovered].filter((item, index, array) => (
-        array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
-      ));
+        const localHostnameCandidates = Array.from(new Set([
+          ...effectiveNetworkUiAdapter.defaultLocalHostnames,
+          (selectedPrinter.name || '').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)/g, '') + '.local',
+          configuredHost.toLowerCase().endsWith('.local') ? configuredHost.toLowerCase() : '',
+        ].filter((value) => value && value.endsWith('.local'))));
 
-      setNetworkScanProgressPct(44);
-      setNetworkScanPhaseLabel('Scanning local subnet…');
-      setNetworkConnectionMessage(`Scanning local subnet for ${selectedNetworkModeLabel} devices…`);
-            setNetworkScanProgressPct(42);
-            setNetworkScanPhaseLabel('Verifying previously discovered printers…');
-            setNetworkConnectionMessage('Checking if previously discovered printers are still available…');
-
-            const verifiedCachedPrinters: typeof baseDiscovered = [];
-            if (carryForwardDiscovered.length > 0) {
-              for (const cachedPrinter of carryForwardDiscovered) {
-                try {
-                  const reachResponse = await pluginNetworkFetch({
-                    pluginId: networkUiAdapter.pluginId,
-                    operation: networkUiAdapter.operations.connect,
-                    host: cachedPrinter.ipAddress,
-                    networkFilter: selectedPrinterNetworkFilterHint || undefined,
-                    modelHint: selectedPrinterModelHint,
-                  });
-
-                  const reachPayload = await reachResponse.json().catch(() => null) as any;
-                  if (reachPayload?.connected === true) {
-                    verifiedCachedPrinters.push({
-                      ...cachedPrinter,
-                      status: 'online',
-                    });
-                    logNetworkScanDebug('discover/cached-printer-verified', {
-                      ipAddress: cachedPrinter.ipAddress,
-                      name: cachedPrinter.name,
-                    });
-                  } else {
-                    logNetworkScanDebug('discover/cached-printer-unreachable', {
-                      ipAddress: cachedPrinter.ipAddress,
-                      name: cachedPrinter.name,
-                      reachable: false,
-                    });
-                  }
-                } catch (err) {
-                  logNetworkScanDebug('discover/cached-printer-check-error', {
-                    ipAddress: cachedPrinter.ipAddress,
-                    name: cachedPrinter.name,
-                    error: err instanceof Error ? err.message : 'Unknown error',
-                  });
-                }
-              }
-            }
-
-            const baseWithVerifiedCache = [...verifiedCachedPrinters, ...baseDiscovered].filter((item, index, array) => (
-              array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
-            ));
-            if (isCurrentRun() && baseWithVerifiedCache.length > 0) setDiscoveredPrinters(baseWithVerifiedCache);
-
-      setNetworkScanProgressPct(56);
-
-      const subnetDiscovered: Array<{ id: string; name: string; ipAddress: string; status: 'online' | 'reachable' }> = [];
-      let subnetPayloadLast: any = null;
-      let subnetBatchStart = 0;
-      let subnetTotalEndpoints = 0;
-      let subnetScannedEndpoints = 0;
-
-      while (true) {
-        const response = await pluginNetworkFetch({
+        const localResponse = await pluginNetworkFetch({
           pluginId: networkUiAdapter.pluginId,
           operation: networkUiAdapter.operations.discover,
           mode: selectedPrinter.networkSupport,
-          scanScope: 'subnet',
-          progressive: true,
-          batchStart: subnetBatchStart,
-          batchSize: 96,
-          probeTimeoutMs: 1200,
-          subnetConcurrency: 84,
+          scanScope: 'local-hostnames',
           host: networkIpAddress.trim() || undefined,
           networkFilter: selectedPrinterNetworkFilterHint || undefined,
           modelHint: selectedPrinterModelHint,
           debugNetworkFilter: true,
-          excludeHosts: localDiscovered.map((item) => item.ipAddress),
-          seedIps: localDiscovered.map((item) => item.ipAddress),
+          localHostnames: localHostnameCandidates,
           ports: [80, 8080],
         });
 
-        const payload = await response.json().catch(() => null) as any;
-        subnetPayloadLast = payload;
-        logNetworkScanDebug('discover/subnet-batch-response', {
-          ok: response.ok,
-          status: response.status,
-          batchStart: subnetBatchStart,
-          nextBatchStart: payload?.nextBatchStart,
-          done: payload?.done === true,
-          scannedEndpoints: payload?.scannedEndpoints,
-          totalEndpoints: payload?.totalEndpoints,
+        const localPayload = await localResponse.json().catch(() => null) as any;
+        logNetworkScanDebug('discover/local-response', {
+          ok: localResponse.ok,
+          status: localResponse.status,
           requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
           requestedModelHint: selectedPrinterModelHint ?? null,
-          foundCount: Array.isArray(payload?.devices) ? payload.devices.length : 0,
-          devices: Array.isArray(payload?.devices)
-            ? payload.devices.map((device: any) => ({
+          localHostnames: localHostnameCandidates,
+          foundCount: Array.isArray(localPayload?.devices) ? localPayload.devices.length : 0,
+          devices: Array.isArray(localPayload?.devices)
+            ? localPayload.devices.map((device: any) => ({
               ipAddress: device?.ipAddress,
               hostName: device?.hostName,
               printerName: device?.printerName,
@@ -2731,16 +2632,15 @@ export function ProfileSettingsModal({
             }))
             : [],
         });
-
-        const devices: any[] = Array.isArray(payload?.devices) ? payload.devices : [];
-        const discoveredBatch = devices.map((device, index) => {
+        const localDevices: any[] = Array.isArray(localPayload?.devices) ? localPayload.devices : [];
+        const localDiscovered = localDevices.map((device, index) => {
           const hostName = typeof device?.hostName === 'string' ? device.hostName.trim() : '';
           const printerName = typeof device?.printerName === 'string' ? device.printerName.trim() : '';
           const printerModel = typeof device?.printerModel === 'string' ? device.printerModel.trim() : '';
           const ipAddress = typeof device?.ipAddress === 'string' ? device.ipAddress.trim() : '';
 
           return {
-            id: `${selectedPrinter.id}-scan-batch-${subnetBatchStart}-${index}`,
+            id: `${selectedPrinter.id}-local-scan-${index}`,
             name: resolveNetworkDiscoveryDisplayName({
               printerName,
               hostName,
@@ -2754,85 +2654,219 @@ export function ProfileSettingsModal({
           };
         }).filter((item) => item.ipAddress.length > 0);
 
-        subnetDiscovered.push(...discoveredBatch);
-
-        const liveMerged = [...baseWithVerifiedCache, ...subnetDiscovered].filter((item, index, array) => (
+        const baseDiscovered = [...seedDevices, ...localDiscovered].filter((item, index, array) => (
           array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
         ));
-        if (isCurrentRun()) setDiscoveredPrinters(liveMerged);
 
-        subnetTotalEndpoints = Number.isFinite(Number(payload?.totalEndpoints)) ? Number(payload.totalEndpoints) : subnetTotalEndpoints;
-        subnetScannedEndpoints = Number.isFinite(Number(payload?.scannedEndpoints)) ? Number(payload.scannedEndpoints) : subnetScannedEndpoints;
+        setNetworkScanProgressPct(44);
+        setNetworkScanPhaseLabel('Scanning local subnet…');
+        setNetworkConnectionMessage(`Scanning local subnet for ${selectedNetworkModeLabel} devices…`);
+              setNetworkScanProgressPct(42);
+              setNetworkScanPhaseLabel('Verifying previously discovered printers…');
+              setNetworkConnectionMessage('Checking if previously discovered printers are still available…');
 
-        const subnetProgressRatio = subnetTotalEndpoints > 0
-          ? Math.min(1, subnetScannedEndpoints / subnetTotalEndpoints)
-          : 1;
-        const progressPct = Math.round(56 + (subnetProgressRatio * 42));
+              const verifiedCachedPrinters: typeof baseDiscovered = [];
+              if (carryForwardDiscovered.length > 0) {
+                for (const cachedPrinter of carryForwardDiscovered) {
+                  const attempted = await attemptAsync(async () => {
+                    const reachResponse = await pluginNetworkFetch({
+                      pluginId: networkUiAdapter.pluginId,
+                      operation: networkUiAdapter.operations.connect,
+                      host: cachedPrinter.ipAddress,
+                      networkFilter: selectedPrinterNetworkFilterHint || undefined,
+                      modelHint: selectedPrinterModelHint,
+                    });
 
-        setNetworkScanProgressPct(Math.max(56, Math.min(98, progressPct)));
-        setNetworkScanPhaseLabel(`Scanning local subnet… ${subnetScannedEndpoints}/${subnetTotalEndpoints || 0} endpoints`);
+                    const reachPayload = await reachResponse.json().catch(() => null) as any;
+                    if (reachPayload?.connected === true) {
+                      verifiedCachedPrinters.push({
+                        ...cachedPrinter,
+                        status: 'online',
+                      });
+                      logNetworkScanDebug('discover/cached-printer-verified', {
+                        ipAddress: cachedPrinter.ipAddress,
+                        name: cachedPrinter.name,
+                      });
+                    } else {
+                      logNetworkScanDebug('discover/cached-printer-unreachable', {
+                        ipAddress: cachedPrinter.ipAddress,
+                        name: cachedPrinter.name,
+                        reachable: false,
+                      });
+                    }
+                  });
+                  if (!attempted.ok) {
+                    const err = attempted.error;
+                    logNetworkScanDebug('discover/cached-printer-check-error', {
+                      ipAddress: cachedPrinter.ipAddress,
+                      name: cachedPrinter.name,
+                      error: err instanceof Error ? err.message : 'Unknown error',
+                    });
+                  }
+                }
+              }
 
-        const done = payload?.done === true;
-        const nextBatchStart = Number.isFinite(Number(payload?.nextBatchStart)) ? Number(payload.nextBatchStart) : subnetScannedEndpoints;
-        if (done || nextBatchStart <= subnetBatchStart) {
-          break;
+              const baseWithVerifiedCache = [...verifiedCachedPrinters, ...baseDiscovered].filter((item, index, array) => (
+                array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
+              ));
+              if (isCurrentRun() && baseWithVerifiedCache.length > 0) setDiscoveredPrinters(baseWithVerifiedCache);
+
+        setNetworkScanProgressPct(56);
+
+        const subnetDiscovered: Array<{ id: string; name: string; ipAddress: string; status: 'online' | 'reachable' }> = [];
+        let subnetPayloadLast: any = null;
+        let subnetBatchStart = 0;
+        let subnetTotalEndpoints = 0;
+        let subnetScannedEndpoints = 0;
+
+        while (true) {
+          const response = await pluginNetworkFetch({
+            pluginId: networkUiAdapter.pluginId,
+            operation: networkUiAdapter.operations.discover,
+            mode: selectedPrinter.networkSupport,
+            scanScope: 'subnet',
+            progressive: true,
+            batchStart: subnetBatchStart,
+            batchSize: 96,
+            probeTimeoutMs: 1200,
+            subnetConcurrency: 84,
+            host: networkIpAddress.trim() || undefined,
+            networkFilter: selectedPrinterNetworkFilterHint || undefined,
+            modelHint: selectedPrinterModelHint,
+            debugNetworkFilter: true,
+            excludeHosts: localDiscovered.map((item) => item.ipAddress),
+            seedIps: localDiscovered.map((item) => item.ipAddress),
+            ports: [80, 8080],
+          });
+
+          const payload = await response.json().catch(() => null) as any;
+          subnetPayloadLast = payload;
+          logNetworkScanDebug('discover/subnet-batch-response', {
+            ok: response.ok,
+            status: response.status,
+            batchStart: subnetBatchStart,
+            nextBatchStart: payload?.nextBatchStart,
+            done: payload?.done === true,
+            scannedEndpoints: payload?.scannedEndpoints,
+            totalEndpoints: payload?.totalEndpoints,
+            requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
+            requestedModelHint: selectedPrinterModelHint ?? null,
+            foundCount: Array.isArray(payload?.devices) ? payload.devices.length : 0,
+            devices: Array.isArray(payload?.devices)
+              ? payload.devices.map((device: any) => ({
+                ipAddress: device?.ipAddress,
+                hostName: device?.hostName,
+                printerName: device?.printerName,
+                printerModel: device?.printerModel,
+                statusText: device?.statusText,
+              }))
+              : [],
+          });
+
+          const devices: any[] = Array.isArray(payload?.devices) ? payload.devices : [];
+          const discoveredBatch = devices.map((device, index) => {
+            const hostName = typeof device?.hostName === 'string' ? device.hostName.trim() : '';
+            const printerName = typeof device?.printerName === 'string' ? device.printerName.trim() : '';
+            const printerModel = typeof device?.printerModel === 'string' ? device.printerModel.trim() : '';
+            const ipAddress = typeof device?.ipAddress === 'string' ? device.ipAddress.trim() : '';
+
+            return {
+              id: `${selectedPrinter.id}-scan-batch-${subnetBatchStart}-${index}`,
+              name: resolveNetworkDiscoveryDisplayName({
+                printerName,
+                hostName,
+                printerModel,
+                modeLabel: selectedNetworkModeLabel,
+                networkSupport: selectedPrinter.networkSupport,
+                fallbackName: `${selectedNetworkModeLabel} Printer`,
+              }),
+              ipAddress,
+              status: 'online' as const,
+            };
+          }).filter((item) => item.ipAddress.length > 0);
+
+          subnetDiscovered.push(...discoveredBatch);
+
+          const liveMerged = [...baseWithVerifiedCache, ...subnetDiscovered].filter((item, index, array) => (
+            array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
+          ));
+          if (isCurrentRun()) setDiscoveredPrinters(liveMerged);
+
+          subnetTotalEndpoints = Number.isFinite(Number(payload?.totalEndpoints)) ? Number(payload.totalEndpoints) : subnetTotalEndpoints;
+          subnetScannedEndpoints = Number.isFinite(Number(payload?.scannedEndpoints)) ? Number(payload.scannedEndpoints) : subnetScannedEndpoints;
+
+          const subnetProgressRatio = subnetTotalEndpoints > 0
+            ? Math.min(1, subnetScannedEndpoints / subnetTotalEndpoints)
+            : 1;
+          const progressPct = Math.round(56 + (subnetProgressRatio * 42));
+
+          setNetworkScanProgressPct(Math.max(56, Math.min(98, progressPct)));
+          setNetworkScanPhaseLabel(`Scanning local subnet… ${subnetScannedEndpoints}/${subnetTotalEndpoints || 0} endpoints`);
+
+          const done = payload?.done === true;
+          const nextBatchStart = Number.isFinite(Number(payload?.nextBatchStart)) ? Number(payload.nextBatchStart) : subnetScannedEndpoints;
+          if (done || nextBatchStart <= subnetBatchStart) {
+            break;
+          }
+
+          subnetBatchStart = nextBatchStart;
         }
 
-        subnetBatchStart = nextBatchStart;
-      }
+        const scannedHosts = Number.isFinite(Number(subnetPayloadLast?.scannedHosts)) ? Number(subnetPayloadLast.scannedHosts) : 0;
+        const scannedEndpoints = subnetScannedEndpoints;
+        const scannedLocalHostnames = Number.isFinite(Number(localPayload?.scannedLocalHostnames)) ? Number(localPayload.scannedLocalHostnames) : localHostnameCandidates.length;
+        const scannedSubnetHosts = Number.isFinite(Number(subnetPayloadLast?.scannedSubnetHosts)) ? Number(subnetPayloadLast.scannedSubnetHosts) : scannedHosts;
 
-      const scannedHosts = Number.isFinite(Number(subnetPayloadLast?.scannedHosts)) ? Number(subnetPayloadLast.scannedHosts) : 0;
-      const scannedEndpoints = subnetScannedEndpoints;
-      const scannedLocalHostnames = Number.isFinite(Number(localPayload?.scannedLocalHostnames)) ? Number(localPayload.scannedLocalHostnames) : localHostnameCandidates.length;
-      const scannedSubnetHosts = Number.isFinite(Number(subnetPayloadLast?.scannedSubnetHosts)) ? Number(subnetPayloadLast.scannedSubnetHosts) : scannedHosts;
+        const merged = [...baseWithVerifiedCache, ...subnetDiscovered].filter((item, index, array) => (
+          array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
+        ));
 
-      const merged = [...baseWithVerifiedCache, ...subnetDiscovered].filter((item, index, array) => (
-        array.findIndex((candidate) => candidate.ipAddress === item.ipAddress) === index
-      ));
-
-      if (isCurrentRun()) {
-        setDiscoveredPrinters(merged);
-        setNetworkScanProgressPct(100);
-        setNetworkScanPhaseLabel('Scan complete');
-        setCachedDiscoveredPrinters(merged);
-      }
-
-      logNetworkScanDebug('discover/summary', {
-        mergedCount: merged.length,
-        scannedHosts,
-        scannedEndpoints,
-        scannedLocalHostnames,
-        scannedSubnetHosts,
-      });
-
-      if (merged.length > 0) {
         if (isCurrentRun()) {
-          setNetworkConnectionMessage(
-            `Found ${merged.length} ${selectedNetworkModeLabel} device${merged.length === 1 ? '' : 's'} (resolved ${scannedLocalHostnames} .local hostnames, scanned ${scannedSubnetHosts} subnet hosts / ${scannedEndpoints} endpoints).`,
-          );
+          setDiscoveredPrinters(merged);
+          setNetworkScanProgressPct(100);
+          setNetworkScanPhaseLabel('Scan complete');
+          setCachedDiscoveredPrinters(merged);
         }
-      } else {
-        if (isCurrentRun()) {
-          setNetworkConnectionMessage(
-            scannedSubnetHosts > 0 || scannedLocalHostnames > 0
-              ? `No ${selectedNetworkModeLabel} devices found (resolved ${scannedLocalHostnames} .local hostnames, scanned ${scannedSubnetHosts} subnet hosts / ${scannedEndpoints} endpoints).`
-              : 'No local IPv4 subnet detected by the scanner. Try entering printer IP and scanning again.',
-          );
+
+        logNetworkScanDebug('discover/summary', {
+          mergedCount: merged.length,
+          scannedHosts,
+          scannedEndpoints,
+          scannedLocalHostnames,
+          scannedSubnetHosts,
+        });
+
+        if (merged.length > 0) {
+          if (isCurrentRun()) {
+            setNetworkConnectionMessage(
+              `Found ${merged.length} ${selectedNetworkModeLabel} device${merged.length === 1 ? '' : 's'} (resolved ${scannedLocalHostnames} .local hostnames, scanned ${scannedSubnetHosts} subnet hosts / ${scannedEndpoints} endpoints).`,
+            );
+          }
+        } else {
+          if (isCurrentRun()) {
+            setNetworkConnectionMessage(
+              scannedSubnetHosts > 0 || scannedLocalHostnames > 0
+                ? `No ${selectedNetworkModeLabel} devices found (resolved ${scannedLocalHostnames} .local hostnames, scanned ${scannedSubnetHosts} subnet hosts / ${scannedEndpoints} endpoints).`
+                : 'No local IPv4 subnet detected by the scanner. Try entering printer IP and scanning again.',
+            );
+          }
         }
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : 'Discovery failed';
-      logNetworkScanDebug('discover/error', {
-        message,
-        requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
-        requestedModelHint: selectedPrinterModelHint ?? null,
       });
-      if (isCurrentRun()) {
-        setNetworkConnectionMessage(message);
-        setNetworkScanPhaseLabel('Scan failed');
-        setNetworkScanProgressPct(100);
+      if (!attempted2.ok) {
+        const error = attempted2.error;
+        const message = error instanceof Error ? error.message : 'Discovery failed';
+        logNetworkScanDebug('discover/error', {
+          message,
+          requestedNetworkFilter: selectedPrinterNetworkFilterHint || null,
+          requestedModelHint: selectedPrinterModelHint ?? null,
+        });
+        if (isCurrentRun()) {
+          setNetworkConnectionMessage(message);
+          setNetworkScanPhaseLabel('Scan failed');
+          setNetworkScanProgressPct(100);
+        }
       }
-    } finally {
+    }, () => {
       if (isCurrentRun()) {
         setIsNetworkScanning(false);
         window.setTimeout(() => {
@@ -2842,7 +2876,7 @@ export function ProfileSettingsModal({
         }, 500);
       }
       discoveryInFlightRef.current = false;
-    }
+    });
   }, [
     cachedDiscoveredPrinters,
     discoveredPrinters,
@@ -2855,6 +2889,7 @@ export function ProfileSettingsModal({
     networkUiAdapter,
     selectedPrinter,
     selectedPrinterModelHint,
+    selectedNetworkModeLabel,
     selectedPrinterNetworkFilterHint,
   ]);
 
@@ -2934,129 +2969,132 @@ export function ProfileSettingsModal({
     setIsNetworkConnecting(true);
     setNetworkConnectionMessage(`Connecting to ${selectedNetworkModeLabel} host…`);
 
-    try {
-      const response = await pluginNetworkFetch({
-        pluginId: effectiveNetworkUiAdapter.pluginId,
-        operation: effectiveNetworkUiAdapter.operations.connect,
-        host,
-        networkFilter: selectedPrinterNetworkFilterHint || undefined,
-        modelHint: selectedPrinterModelHint,
-      });
-
-      const payload = await response.json().catch(() => null) as any;
-      const now = new Date().toISOString();
-
-      if (payload?.connected === true) {
-        const resolvedIpAddress = typeof payload.ipAddress === 'string' ? payload.ipAddress : host;
-        const normalizedResolvedIp = normalizeAddress(resolvedIpAddress);
-        const normalizedRequestedHost = normalizeAddress(host);
-
-        const knownDevice = managedNetworkPrinters.find((device) => {
-          const deviceIp = normalizeAddress(device.ipAddress);
-          return deviceIp.length > 0 && (deviceIp === normalizedResolvedIp || deviceIp === normalizedRequestedHost);
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await pluginNetworkFetch({
+          pluginId: effectiveNetworkUiAdapter.pluginId,
+          operation: effectiveNetworkUiAdapter.operations.connect,
+          host,
+          networkFilter: selectedPrinterNetworkFilterHint || undefined,
+          modelHint: selectedPrinterModelHint,
         });
 
-        const discoveredDevice = discoveredPrinters.find((device) => {
-          const candidateIp = normalizeAddress((device as any)?.ipAddress);
-          return candidateIp.length > 0 && (candidateIp === normalizedResolvedIp || candidateIp === normalizedRequestedHost);
-        });
+        const payload = await response.json().catch(() => null) as any;
+        const now = new Date().toISOString();
 
-        const preferredKnownName = [
-          normalizeName(knownDevice?.displayName),
-          normalizeName(knownDevice?.hostName),
-          normalizeName((discoveredDevice as any)?.name),
-        ].find((value) => value.length > 0 && !looksLikeGenericNetworkDiscoveryName(value, {
-          modeLabel: selectedNetworkModeLabel,
-          networkSupport: selectedPrinter.networkSupport,
-          printerModel: normalizeName(payload.printerModel),
-        }));
+        if (payload?.connected === true) {
+          const resolvedIpAddress = typeof payload.ipAddress === 'string' ? payload.ipAddress : host;
+          const normalizedResolvedIp = normalizeAddress(resolvedIpAddress);
+          const normalizedRequestedHost = normalizeAddress(host);
 
-        const preferredPayloadName = [
-          normalizeName(payload.printerName),
-          normalizeName(payload.hostName),
-        ].find((value) => {
-          if (!value) return false;
-          if (looksLikeGenericNetworkDiscoveryName(value, {
+          const knownDevice = managedNetworkPrinters.find((device) => {
+            const deviceIp = normalizeAddress(device.ipAddress);
+            return deviceIp.length > 0 && (deviceIp === normalizedResolvedIp || deviceIp === normalizedRequestedHost);
+          });
+
+          const discoveredDevice = discoveredPrinters.find((device) => {
+            const candidateIp = normalizeAddress((device as any)?.ipAddress);
+            return candidateIp.length > 0 && (candidateIp === normalizedResolvedIp || candidateIp === normalizedRequestedHost);
+          });
+
+          const preferredKnownName = [
+            normalizeName(knownDevice?.displayName),
+            normalizeName(knownDevice?.hostName),
+            normalizeName((discoveredDevice as any)?.name),
+          ].find((value) => value.length > 0 && !looksLikeGenericNetworkDiscoveryName(value, {
             modeLabel: selectedNetworkModeLabel,
             networkSupport: selectedPrinter.networkSupport,
             printerModel: normalizeName(payload.printerModel),
-          })) return false;
-          const normalizedValue = normalizeAddress(value);
-          return normalizedValue !== normalizedRequestedHost && normalizedValue !== normalizedResolvedIp;
-        });
+          }));
 
-        const fallbackPayloadName = resolveNetworkDiscoveryDisplayName({
-          printerName: payload.printerName,
-          hostName: payload.hostName,
-          printerModel: payload.printerModel,
-          modeLabel: selectedNetworkModeLabel,
-          networkSupport: selectedPrinter.networkSupport,
-          fallbackName: resolvedIpAddress,
-        });
+          const preferredPayloadName = [
+            normalizeName(payload.printerName),
+            normalizeName(payload.hostName),
+          ].find((value) => {
+            if (!value) return false;
+            if (looksLikeGenericNetworkDiscoveryName(value, {
+              modeLabel: selectedNetworkModeLabel,
+              networkSupport: selectedPrinter.networkSupport,
+              printerModel: normalizeName(payload.printerModel),
+            })) return false;
+            const normalizedValue = normalizeAddress(value);
+            return normalizedValue !== normalizedRequestedHost && normalizedValue !== normalizedResolvedIp;
+          });
 
-        const resolvedHostName = preferredPayloadName
-          || (preferredOptionName && !looksLikeGenericNetworkDiscoveryName(preferredOptionName, {
+          const fallbackPayloadName = resolveNetworkDiscoveryDisplayName({
+            printerName: payload.printerName,
+            hostName: payload.hostName,
+            printerModel: payload.printerModel,
             modeLabel: selectedNetworkModeLabel,
             networkSupport: selectedPrinter.networkSupport,
-            printerModel: normalizeName(payload.printerModel),
-          }) ? preferredOptionName : '')
-          || preferredKnownName
-          || fallbackPayloadName
-          || host;
+            fallbackName: resolvedIpAddress,
+          });
 
-        upsertPrinterNetworkDevice(selectedPrinter.id, {
-          ipAddress: resolvedIpAddress,
-          hostName: resolvedHostName,
-          connected: true,
-          mode: selectedPrinter.networkSupport,
-          port: Number.isFinite(Number(payload.port)) ? Number(payload.port) : 80,
-          lastCheckedAt: now,
-          statusText: typeof payload.statusText === 'string' ? payload.statusText : 'Connected',
-          displayName: resolvedHostName,
-        }, { select: true });
+          const resolvedHostName = preferredPayloadName
+            || (preferredOptionName && !looksLikeGenericNetworkDiscoveryName(preferredOptionName, {
+              modeLabel: selectedNetworkModeLabel,
+              networkSupport: selectedPrinter.networkSupport,
+              printerModel: normalizeName(payload.printerModel),
+            }) ? preferredOptionName : '')
+            || preferredKnownName
+            || fallbackPayloadName
+            || host;
 
-        updatePrinterNetworkSettings(selectedPrinter.id, {
-          discoveryEnabled: networkDiscoveryEnabled,
-          ipAddress: resolvedIpAddress,
-        });
+          upsertPrinterNetworkDevice(selectedPrinter.id, {
+            ipAddress: resolvedIpAddress,
+            hostName: resolvedHostName,
+            connected: true,
+            mode: selectedPrinter.networkSupport,
+            port: Number.isFinite(Number(payload.port)) ? Number(payload.port) : 80,
+            lastCheckedAt: now,
+            statusText: typeof payload.statusText === 'string' ? payload.statusText : 'Connected',
+            displayName: resolvedHostName,
+          }, { select: true });
 
-        setNetworkIpAddress(resolvedIpAddress);
+          updatePrinterNetworkSettings(selectedPrinter.id, {
+            discoveryEnabled: networkDiscoveryEnabled,
+            ipAddress: resolvedIpAddress,
+          });
 
-        updatePrinterNetworkConnectionStatus(selectedPrinter.id, {
-          mode: selectedPrinter.networkSupport,
-          connected: true,
-          hostName: resolvedHostName,
-          ipAddress: resolvedIpAddress,
-          port: Number.isFinite(Number(payload.port)) ? Number(payload.port) : 80,
-          lastCheckedAt: now,
-          statusText: typeof payload.statusText === 'string' ? payload.statusText : 'Connected',
-        });
+          setNetworkIpAddress(resolvedIpAddress);
 
-        setNetworkConnectionMessage(`Connected to ${resolvedHostName}`);
-        setIsAddingNetworkPrinter(false);
-        if (options?.closeOnSuccess) {
-          setIsNetworkSettingsOpen(false);
+          updatePrinterNetworkConnectionStatus(selectedPrinter.id, {
+            mode: selectedPrinter.networkSupport,
+            connected: true,
+            hostName: resolvedHostName,
+            ipAddress: resolvedIpAddress,
+            port: Number.isFinite(Number(payload.port)) ? Number(payload.port) : 80,
+            lastCheckedAt: now,
+            statusText: typeof payload.statusText === 'string' ? payload.statusText : 'Connected',
+          });
+
+          setNetworkConnectionMessage(`Connected to ${resolvedHostName}`);
+          setIsAddingNetworkPrinter(false);
+          if (options?.closeOnSuccess) {
+            setIsNetworkSettingsOpen(false);
+          }
+          return true;
+        } else {
+          const statusText = typeof payload?.statusText === 'string'
+            ? payload.statusText
+            : `${selectedNetworkModeLabel} host unreachable.`;
+
+          updatePrinterNetworkConnectionStatus(selectedPrinter.id, {
+            mode: selectedPrinter.networkSupport,
+            connected: false,
+            hostName: '',
+            ipAddress: host,
+            port: Number.isFinite(Number(payload?.port)) ? Number(payload.port) : 80,
+            lastCheckedAt: now,
+            statusText,
+          });
+
+          setNetworkConnectionMessage(statusText);
+          return false;
         }
-        return true;
-      } else {
-        const statusText = typeof payload?.statusText === 'string'
-          ? payload.statusText
-          : `${selectedNetworkModeLabel} host unreachable.`;
-
-        updatePrinterNetworkConnectionStatus(selectedPrinter.id, {
-          mode: selectedPrinter.networkSupport,
-          connected: false,
-          hostName: '',
-          ipAddress: host,
-          port: Number.isFinite(Number(payload?.port)) ? Number(payload.port) : 80,
-          lastCheckedAt: now,
-          statusText,
-        });
-
-        setNetworkConnectionMessage(statusText);
-        return false;
-      }
-    } catch (error) {
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       const now = new Date().toISOString();
       const statusText = error instanceof Error ? error.message : 'Connection failed';
 
@@ -3072,9 +3110,9 @@ export function ProfileSettingsModal({
 
       setNetworkConnectionMessage(statusText);
       return false;
-    } finally {
+    }, () => {
       setIsNetworkConnecting(false);
-    }
+    });
   }, [
     discoveredPrinters,
     effectiveNetworkUiAdapter,
@@ -3660,7 +3698,7 @@ export function ProfileSettingsModal({
 
   const handleImportSelectedPrinterBundle = React.useCallback(() => {
     void (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
         const picked = await pickOpenFilesWithNativeDialog('bundle', false);
         const sourcePath = picked[0]?.path?.trim();
         if (!sourcePath) return;
@@ -3668,11 +3706,12 @@ export function ProfileSettingsModal({
         const bytes = await readPrintArtifactBytesFromPath(sourcePath);
         const payload = JSON.parse(new TextDecoder().decode(bytes)) as unknown;
         importPrinterBundle(payload);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error ?? '');
-        if (message.toLowerCase().includes('cancel')) return;
-        console.warn('[ProfileSettingsModal] Failed to import printer bundle', error);
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      if (message.toLowerCase().includes('cancel')) return;
+      console.warn('[ProfileSettingsModal] Failed to import printer bundle', error);
     })();
   }, []);
 
@@ -3702,7 +3741,7 @@ export function ProfileSettingsModal({
 
   const handleImportSelectedMaterialBundle = React.useCallback(() => {
     void (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
         if (!selectedPrinter) return;
 
         const picked = await pickOpenFilesWithNativeDialog('bundle', false);
@@ -3767,11 +3806,12 @@ export function ProfileSettingsModal({
         setSelectedResinFamily(importedFamily);
         setSelectedMaterialId(importedId);
         setActiveMaterialProfile(importedId);
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error ?? '');
-        if (message.toLowerCase().includes('cancel')) return;
-        console.warn('[ProfileSettingsModal] Failed to import material bundle', error);
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      const message = error instanceof Error ? error.message : String(error ?? '');
+      if (message.toLowerCase().includes('cancel')) return;
+      console.warn('[ProfileSettingsModal] Failed to import material bundle', error);
     })();
   }, [printerMaterials.length, selectedPrinter, selectedResolvedSettingsMode]);
 
@@ -4102,8 +4142,10 @@ export function ProfileSettingsModal({
                     const cardTitle = device.displayName || device.hostName || device.ipAddress;
                     const statusLabel = online ? 'Online' : device.connected ? 'Limited' : 'Offline';
 
-                    return renderPrinterRailCard({
-                      key: device.id,
+                    return <PrinterRailCard
+                      key={device.id}
+                      imageWellBackground={printerImageWellBackground}
+                      card={{
                       active,
                       onClick: () => handleSelectManagedPrinter(device),
                       onDoubleClick: () => {
@@ -4167,7 +4209,7 @@ export function ProfileSettingsModal({
                         borderColor: 'var(--border-subtle)',
                         background: 'var(--surface-2)',
                       },
-                    });
+                    }} />;
                   })
                   : profileState.printerProfiles.map((printer) => {
                   const active = printer.id === selectedPrinter?.id;
@@ -4200,8 +4242,10 @@ export function ProfileSettingsModal({
                     ? `${bitDepthBits} Bit`
                     : null;
 
-                  const card = renderPrinterRailCard({
-                    key: printer.id,
+                  const card = <PrinterRailCard
+                    key={printer.id}
+                    imageWellBackground={printerImageWellBackground}
+                    card={{
                     active,
                     muted: Boolean(missingPlugin),
                     draggable: !missingPlugin,
@@ -4347,7 +4391,7 @@ export function ProfileSettingsModal({
                       borderColor: 'var(--border-subtle)',
                       background: 'var(--surface-2)',
                     },
-                  });
+                  }} />;
 
                   if (!missingPlugin) return card;
                   return (
@@ -7270,78 +7314,86 @@ function isLikelyBackgroundPixel(pixel: Rgba, background: Rgba | null): boolean 
   return pixel.a >= 220 && colorDelta <= 20;
 }
 
-async function normalizeUploadedPrinterImageDataUrl(src: string): Promise<string> {
-  try {
-    const image = new Image();
-    image.decoding = 'async';
-    image.src = src;
-    await image.decode();
+/**
+ * The image cropped to its content, with a little padding, as a PNG data URL; `src`
+ * itself when there is nothing to crop. Throws when the image cannot be decoded or read.
+ */
+async function trimImageBackground(src: string): Promise<string> {
+  const image = new Image();
+  image.decoding = 'async';
+  image.src = src;
+  await image.decode();
 
-    const width = image.naturalWidth;
-    const height = image.naturalHeight;
-    if (!width || !height) return src;
+  const width = image.naturalWidth;
+  const height = image.naturalHeight;
+  if (!width || !height) return src;
 
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return src;
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return src;
 
-    ctx.drawImage(image, 0, 0);
-    const imageData = ctx.getImageData(0, 0, width, height);
-    const pixels = imageData.data;
-    const background = resolveUniformBackgroundColor(width, height, pixels);
+  ctx.drawImage(image, 0, 0);
+  const imageData = ctx.getImageData(0, 0, width, height);
+  const pixels = imageData.data;
+  const background = resolveUniformBackgroundColor(width, height, pixels);
 
-    let minX = width;
-    let minY = height;
-    let maxX = -1;
-    let maxY = -1;
+  let minX = width;
+  let minY = height;
+  let maxX = -1;
+  let maxY = -1;
 
-    for (let y = 0; y < height; y += 1) {
-      for (let x = 0; x < width; x += 1) {
-        const pixel = readPixelRgba(pixels, width, x, y);
-        if (!isLikelyBackgroundPixel(pixel, background)) {
-          if (x < minX) minX = x;
-          if (y < minY) minY = y;
-          if (x > maxX) maxX = x;
-          if (y > maxY) maxY = y;
-        }
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const pixel = readPixelRgba(pixels, width, x, y);
+      if (!isLikelyBackgroundPixel(pixel, background)) {
+        if (x < minX) minX = x;
+        if (y < minY) minY = y;
+        if (x > maxX) maxX = x;
+        if (y > maxY) maxY = y;
       }
     }
+  }
 
-    if (maxX < minX || maxY < minY) return src;
+  if (maxX < minX || maxY < minY) return src;
 
-    const trimmedWidth = maxX - minX + 1;
-    const trimmedHeight = maxY - minY + 1;
-    const pad = Math.max(2, Math.round(Math.max(trimmedWidth, trimmedHeight) * 0.04));
-    const paddedMinX = Math.max(0, minX - pad);
-    const paddedMinY = Math.max(0, minY - pad);
-    const paddedMaxX = Math.min(width - 1, maxX + pad);
-    const paddedMaxY = Math.min(height - 1, maxY + pad);
-    const paddedWidth = paddedMaxX - paddedMinX + 1;
-    const paddedHeight = paddedMaxY - paddedMinY + 1;
+  const trimmedWidth = maxX - minX + 1;
+  const trimmedHeight = maxY - minY + 1;
+  const pad = Math.max(2, Math.round(Math.max(trimmedWidth, trimmedHeight) * 0.04));
+  const paddedMinX = Math.max(0, minX - pad);
+  const paddedMinY = Math.max(0, minY - pad);
+  const paddedMaxX = Math.min(width - 1, maxX + pad);
+  const paddedMaxY = Math.min(height - 1, maxY + pad);
+  const paddedWidth = paddedMaxX - paddedMinX + 1;
+  const paddedHeight = paddedMaxY - paddedMinY + 1;
 
-    if (paddedWidth >= width * 0.99 && paddedHeight >= height * 0.99) return src;
+  if (paddedWidth >= width * 0.99 && paddedHeight >= height * 0.99) return src;
 
-    const trimmedCanvas = document.createElement('canvas');
-    trimmedCanvas.width = paddedWidth;
-    trimmedCanvas.height = paddedHeight;
-    const trimmedCtx = trimmedCanvas.getContext('2d');
-    if (!trimmedCtx) return src;
+  const trimmedCanvas = document.createElement('canvas');
+  trimmedCanvas.width = paddedWidth;
+  trimmedCanvas.height = paddedHeight;
+  const trimmedCtx = trimmedCanvas.getContext('2d');
+  if (!trimmedCtx) return src;
 
-    trimmedCtx.drawImage(
-      canvas,
-      paddedMinX,
-      paddedMinY,
-      paddedWidth,
-      paddedHeight,
-      0,
-      0,
-      paddedWidth,
-      paddedHeight,
-    );
+  trimmedCtx.drawImage(
+    canvas,
+    paddedMinX,
+    paddedMinY,
+    paddedWidth,
+    paddedHeight,
+    0,
+    0,
+    paddedWidth,
+    paddedHeight,
+  );
 
-    return trimmedCanvas.toDataURL('image/png');
+  return trimmedCanvas.toDataURL('image/png');
+}
+
+async function normalizeUploadedPrinterImageDataUrl(src: string): Promise<string> {
+  try {
+    return await trimImageBackground(src);
   } catch {
     return src;
   }
@@ -7385,131 +7437,15 @@ function AutoTrimmedImage({ src, alt, className }: AutoTrimmedImageProps) {
           setIsLoading(true);
         }
 
-        try {
-          const image = new Image();
-          image.decoding = 'async';
-          image.src = candidate;
-          await image.decode();
-
-          const width = image.naturalWidth;
-          const height = image.naturalHeight;
-          if (!width || !height) {
-            cacheTrimmedImage(src, candidate);
-            cacheTrimmedImage(candidate, candidate);
-            if (!cancelled) {
-              setDisplaySrc(candidate);
-              setIsLoading(false);
-            }
-            return;
-          }
-
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            cacheTrimmedImage(src, candidate);
-            cacheTrimmedImage(candidate, candidate);
-            if (!cancelled) {
-              setDisplaySrc(candidate);
-              setIsLoading(false);
-            }
-            return;
-          }
-
-          ctx.drawImage(image, 0, 0);
-          const imageData = ctx.getImageData(0, 0, width, height);
-          const pixels = imageData.data;
-          const background = resolveUniformBackgroundColor(width, height, pixels);
-
-          let minX = width;
-          let minY = height;
-          let maxX = -1;
-          let maxY = -1;
-
-          for (let y = 0; y < height; y += 1) {
-            for (let x = 0; x < width; x += 1) {
-              const pixel = readPixelRgba(pixels, width, x, y);
-              if (!isLikelyBackgroundPixel(pixel, background)) {
-                if (x < minX) minX = x;
-                if (y < minY) minY = y;
-                if (x > maxX) maxX = x;
-                if (y > maxY) maxY = y;
-              }
-            }
-          }
-
-          if (maxX < minX || maxY < minY) {
-            cacheTrimmedImage(src, candidate);
-            cacheTrimmedImage(candidate, candidate);
-            if (!cancelled) {
-              setDisplaySrc(candidate);
-              setIsLoading(false);
-            }
-            return;
-          }
-
-          const trimmedWidth = maxX - minX + 1;
-          const trimmedHeight = maxY - minY + 1;
-
-          const pad = Math.max(2, Math.round(Math.max(trimmedWidth, trimmedHeight) * 0.04));
-          const paddedMinX = Math.max(0, minX - pad);
-          const paddedMinY = Math.max(0, minY - pad);
-          const paddedMaxX = Math.min(width - 1, maxX + pad);
-          const paddedMaxY = Math.min(height - 1, maxY + pad);
-          const paddedWidth = paddedMaxX - paddedMinX + 1;
-          const paddedHeight = paddedMaxY - paddedMinY + 1;
-
-          if (
-            paddedWidth >= width * 0.99
-            && paddedHeight >= height * 0.99
-          ) {
-            cacheTrimmedImage(src, candidate);
-            cacheTrimmedImage(candidate, candidate);
-            if (!cancelled) {
-              setDisplaySrc(candidate);
-              setIsLoading(false);
-            }
-            return;
-          }
-
-          const trimmedCanvas = document.createElement('canvas');
-          trimmedCanvas.width = paddedWidth;
-          trimmedCanvas.height = paddedHeight;
-          const trimmedCtx = trimmedCanvas.getContext('2d');
-          if (!trimmedCtx) {
-            cacheTrimmedImage(src, candidate);
-            cacheTrimmedImage(candidate, candidate);
-            if (!cancelled) {
-              setDisplaySrc(candidate);
-              setIsLoading(false);
-            }
-            return;
-          }
-
-          trimmedCtx.drawImage(
-            canvas,
-            paddedMinX,
-            paddedMinY,
-            paddedWidth,
-            paddedHeight,
-            0,
-            0,
-            paddedWidth,
-            paddedHeight,
-          );
-
-          const next = trimmedCanvas.toDataURL('image/png');
-          cacheTrimmedImage(src, next);
-          cacheTrimmedImage(candidate, next);
-          if (!cancelled) {
-            setDisplaySrc(next);
-            setIsLoading(false);
-          }
-          return;
-        } catch {
-          continue;
+        const trimmed = await attemptAsync(() => trimImageBackground(candidate));
+        if (!trimmed.ok) continue;
+        cacheTrimmedImage(src, trimmed.value);
+        cacheTrimmedImage(candidate, trimmed.value);
+        if (!cancelled) {
+          setDisplaySrc(trimmed.value);
+          setIsLoading(false);
         }
+        return;
       }
 
       cacheTrimmedImage(src, src);

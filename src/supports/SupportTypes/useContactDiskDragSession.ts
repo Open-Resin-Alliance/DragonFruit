@@ -94,10 +94,13 @@ export function useContactDiskDragSession<TPreview>(
     const beforeRef = React.useRef<SupportEditHistorySnapshot | null>(null);
     /** True while this hook owns the live cone session, so teardown clears only its own. */
     const coneDragRef = React.useRef(false);
-    const [, setTick] = React.useState(0);
+    // What renders; the cone fast path draws its frames itself and leaves this alone.
+    const [preview, setPreview] = React.useState<TPreview | null>(null);
 
     const handlersRef = React.useRef(handlers);
-    handlersRef.current = handlers;
+    React.useLayoutEffect(() => {
+        handlersRef.current = handlers;
+    });
 
     React.useEffect(() => () => {
         sessionRef.current?.stop();
@@ -159,7 +162,7 @@ export function useContactDiskDragSession<TPreview>(
                     if (cone) writeConeDragFrame(cone);
                     return;
                 }
-                setTick((t) => t + 1);
+                setPreview(next);
             },
             onEnd: () => {
                 const preview = previewRef.current;
@@ -190,10 +193,10 @@ export function useContactDiskDragSession<TPreview>(
                     clearConeDragSessionAfterFrame();
                     return;
                 }
-                setTick((t) => t + 1);
+                setPreview(null);
             },
         });
     }, [typeId]);
 
-    return { preview: previewRef.current, start, stop };
+    return { preview, start, stop };
 }

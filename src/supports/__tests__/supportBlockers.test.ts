@@ -15,6 +15,8 @@ import {
     finishSupportBlockerStroke,
     endSupportBlockerStroke,
     getSupportBlockersVersion,
+    getSupportBlockerView,
+    setSupportBlockerHover,
 } from '../autoSupport/supportBlockers';
 
 /** Unit square in XY: two triangles, indices (0,1,2) and (0,2,3). */
@@ -125,4 +127,31 @@ test('brush size clamps to its range', async () => {
     } finally {
         setSupportBlockerBrushSizeMm(initial);
     }
+});
+
+test('the view stays the same object until the store changes, then hands out a new mask', () => {
+    const id = 'view-tracks-paint';
+    const geo = squareGeometry();
+    paintSupportBlockers(id, geo, new THREE.Vector3(9.9, 0.1, 0), 0.5);
+    const before = getSupportBlockerView();
+    assert.equal(getSupportBlockerView(), before, 'unchanged store, same view');
+    const maskBefore = before.masks.get(id);
+    assert.equal(maskBefore?.count, 1);
+
+    setSupportBlockerHover(new THREE.Vector3(1, 2, 3), new THREE.Vector3(0, 0, 1));
+    const hovered = getSupportBlockerView();
+    assert.notEqual(hovered, before);
+    assert.equal(hovered.hoverPoint?.y, 2);
+    assert.equal(hovered.masks.get(id), maskBefore, 'a hover leaves the mask alone');
+
+    endSupportBlockerStroke(id);
+    paintSupportBlockers(id, geo, new THREE.Vector3(0.1, 9.9, 0), 0.5);
+    const painted = getSupportBlockerView().masks.get(id);
+    assert.notEqual(painted, maskBefore, 'paint replaces the mask');
+    assert.equal(painted?.count, 2);
+    assert.equal(maskBefore?.count, 1, 'an old mask keeps its count');
+
+    setSupportBlockerHover(null, null);
+    deleteSupportBlockers(id);
+    assert.equal(getSupportBlockerView().masks.has(id), false);
 });

@@ -58,3 +58,24 @@ export async function withCleanupAsync<T>(
     await cleanup();
   }
 }
+
+/**
+ * `Object.assign(target, fields)`, as a call. The compiler treats what a hook
+ * returns as frozen and skips a function that assigns to it, but the camera,
+ * renderer, controls and materials that R3F hands out are mutated by design:
+ * their fields are the API. Assigning through this call compiles.
+ */
+export function assignFields<T extends object>(target: T, fields: Partial<T>): T {
+  return Object.assign(target, fields);
+}
+
+/**
+ * `compute()`, recomputed whenever `signal` changes. The compiler keys a memo on
+ * the values its body reads, so a dependency the body only names (`void counter`,
+ * or a store snapshot listed beside a registry read) is dropped and the read runs
+ * once per mount. Passing the snapshot or revision here makes it an argument, and
+ * arguments are read: the memo recomputes when it moves.
+ */
+export function recomputeOn<T>(signal: unknown, compute: () => T): T {
+  return compute();
+}

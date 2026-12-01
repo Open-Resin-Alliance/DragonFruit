@@ -288,6 +288,24 @@ export function useActiveJointDragPreview() {
   return preview;
 }
 
+function createJointDragPreviewRuntime(): SupportComputeRuntime {
+  return new SupportComputeRuntime({
+    runners: {
+      'joint-drag-preview': (payload) => {
+        const p = payload as {
+          preview: JointDragPreviewSnapshot;
+          context: JointDragPreviewContext;
+          candidateKnots: JointDragPreviewCandidateKnots;
+        };
+        return computeJointDragPreviewKnots(p.preview, p.context, p.candidateKnots);
+      },
+    },
+    onError: (_kind, error) => {
+      console.error('[JointDragPreview] Runtime compute failed:', error);
+    },
+  });
+}
+
 export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, candidateKnots }: UseJointDragPreviewOverridesOptions) {
   const workerCapabilities = React.useMemo(() => getSupportWorkerRuntimeCapabilities(), []);
   const supportsWorkerSafeMode = React.useMemo(() => isSupportWorkerSafetyModeEnabled(), []);
@@ -305,23 +323,15 @@ export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, can
   const latestMainThreadComputeGenerationRef = React.useRef(0);
   const previewRuntimeRef = React.useRef<SupportComputeRuntime | null>(null);
 
-  if (!previewRuntimeRef.current) {
-    previewRuntimeRef.current = new SupportComputeRuntime({
-      runners: {
-        'joint-drag-preview': (payload) => {
-          const p = payload as {
-            preview: JointDragPreviewSnapshot;
-            context: JointDragPreviewContext;
-            candidateKnots: JointDragPreviewCandidateKnots;
-          };
-          return computeJointDragPreviewKnots(p.preview, p.context, p.candidateKnots);
-        },
-      },
-      onError: (_kind, error) => {
-        console.error('[JointDragPreview] Runtime compute failed:', error);
-      },
-    });
-  }
+  // Declared before the effects that compute, so the runtime is there for their first run.
+  React.useEffect(() => {
+    const runtime = createJointDragPreviewRuntime();
+    previewRuntimeRef.current = runtime;
+    return () => {
+      runtime.dispose();
+      if (previewRuntimeRef.current === runtime) previewRuntimeRef.current = null;
+    };
+  }, []);
 
   const cancelOutstandingWorkerRequest = React.useCallback(() => {
     const cancelView = cancelSignalViewRef.current;
@@ -539,8 +549,6 @@ export function useJointDragPreviewOverrides({ roots, knots, kickstandKnots, can
     return () => {
       canAcceptWorkerResultsRef.current = false;
       latestMainThreadComputeGenerationRef.current += 1;
-      previewRuntimeRef.current?.dispose();
-      previewRuntimeRef.current = null;
       cancelOutstandingWorkerRequest();
       if (workerRef.current) {
         workerRef.current.terminate();

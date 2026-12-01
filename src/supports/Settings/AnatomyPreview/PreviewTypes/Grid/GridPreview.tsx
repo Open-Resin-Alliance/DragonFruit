@@ -19,13 +19,12 @@ const PREVIEW_HEIGHT_MM = 15;
 export function GridPreview({
     settings,
     liveConfig,
-    activePanel,
     previewState,
     anatomyOverrides
 }: GridPreviewProps) {
     const gridPreviewSupports = React.useMemo(() => {
         return buildGridPreviewSupports({ settings, liveConfig });
-    }, [activePanel, settings.grid.spacingMm, liveConfig, settings.tip]);
+    }, [settings, liveConfig]);
 
     const spacing = settings.grid.spacingMm;
     const sphereRadius = Math.max(5, spacing * 1.5);

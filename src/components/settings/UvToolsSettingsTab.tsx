@@ -10,6 +10,7 @@ import { Button, SegmentedControl, SettingRow, Spinner } from '@/components/atom
 import type { UvToolsSettings } from '@/components/settings/uvToolsPreferences';
 import { autoDiscoverUvToolsPath } from '@/components/settings/uvToolsPreferences';
 import { detectPlatform } from '@/hooks/usePlatform';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 interface UvToolsSettingsTabProps {
   uvToolsSettings: UvToolsSettings;
@@ -64,31 +65,34 @@ export function UvToolsSettingsTab({
     if (foundGlowTimerRef.current) clearTimeout(foundGlowTimerRef.current);
     if (notFoundTimerRef.current) clearTimeout(notFoundTimerRef.current);
 
-    try {
-      const foundPath = await autoDiscoverUvToolsPath();
-      if (foundPath) {
-        onUvToolsSettingsChange({ ...uvToolsSettings, customPath: foundPath });
-        setShowFoundGlow(true);
-        foundGlowTimerRef.current = setTimeout(() => {
-          setShowFoundGlow(false);
-          foundGlowTimerRef.current = null;
-        }, FOUND_GLOW_DURATION_MS);
-      } else {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const foundPath = await autoDiscoverUvToolsPath();
+        if (foundPath) {
+          onUvToolsSettingsChange({ ...uvToolsSettings, customPath: foundPath });
+          setShowFoundGlow(true);
+          foundGlowTimerRef.current = setTimeout(() => {
+            setShowFoundGlow(false);
+            foundGlowTimerRef.current = null;
+          }, FOUND_GLOW_DURATION_MS);
+        } else {
+          setShowNotFound(true);
+          notFoundTimerRef.current = setTimeout(() => {
+            setShowNotFound(false);
+            notFoundTimerRef.current = null;
+          }, FOUND_GLOW_DURATION_MS);
+        }
+      });
+      if (!attempted.ok) {
         setShowNotFound(true);
         notFoundTimerRef.current = setTimeout(() => {
           setShowNotFound(false);
           notFoundTimerRef.current = null;
         }, FOUND_GLOW_DURATION_MS);
       }
-    } catch {
-      setShowNotFound(true);
-      notFoundTimerRef.current = setTimeout(() => {
-        setShowNotFound(false);
-        notFoundTimerRef.current = null;
-      }, FOUND_GLOW_DURATION_MS);
-    } finally {
+    }, () => {
       setDiscoveryBusy(false);
-    }
+    });
   }, [onUvToolsSettingsChange, uvToolsSettings]);
 
   return (

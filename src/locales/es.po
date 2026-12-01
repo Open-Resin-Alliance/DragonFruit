@@ -358,12 +358,12 @@ msgstr "{supportType, select, trunk {Cambiar los ajustes del tronco} branch {Cam
 #: src/supports/history/supportHistoryLabels.ts:78
 msgctxt "Undo history entry"
 msgid "{supportType, select, trunk {Create trunk joint} branch {Create branch joint} leaf {Create leaf joint} twig {Create twig joint} stick {Create stick joint} brace {Create brace joint} stump {Create stump joint} kickstand {Create kickstand joint} other {Create support joint}}"
-msgstr "{supportType, select, trunk {Crear unión del tronco} branch {Crear unión de la rama} leaf {Crear unión de la hoja} twig {Crear unión de la ramita} stick {Crear unión de la varilla} brace {Crear unión del arriostre} stump {Crear unión del tocón} kickstand {Crear unión de la pata lateral} other {Crear unión del soporte}}"
+msgstr "{supportType, select, trunk {Crear articulación del tronco} branch {Crear articulación de la rama} leaf {Crear articulación de la hoja} twig {Crear articulación de la ramita} stick {Crear articulación de la varilla} brace {Crear articulación del arriostre} stump {Crear articulación del tocón} kickstand {Crear articulación de la pata lateral} other {Crear articulación del soporte}}"
 
 #: src/supports/history/supportHistoryLabels.ts:61
 msgctxt "Undo history entry"
 msgid "{supportType, select, trunk {Delete trunk joint} branch {Delete branch joint} leaf {Delete leaf joint} twig {Delete twig joint} stick {Delete stick joint} brace {Delete brace joint} stump {Delete stump joint} kickstand {Delete kickstand joint} other {Delete support joint}}"
-msgstr "{supportType, select, trunk {Eliminar unión del tronco} branch {Eliminar unión de la rama} leaf {Eliminar unión de la hoja} twig {Eliminar unión de la ramita} stick {Eliminar unión de la varilla} brace {Eliminar unión del arriostre} stump {Eliminar unión del tocón} kickstand {Eliminar unión de la pata lateral} other {Eliminar unión del soporte}}"
+msgstr "{supportType, select, trunk {Eliminar articulación del tronco} branch {Eliminar articulación de la rama} leaf {Eliminar articulación de la hoja} twig {Eliminar articulación de la ramita} stick {Eliminar articulación de la varilla} brace {Eliminar articulación del arriostre} stump {Eliminar articulación del tocón} kickstand {Eliminar articulación de la pata lateral} other {Eliminar articulación del soporte}}"
 
 #: src/supports/history/supportHistoryLabels.ts:95
 msgctxt "Undo history entry"
@@ -373,7 +373,7 @@ msgstr "{supportType, select, trunk {Editar curva del tronco} branch {Editar cur
 #: src/supports/history/supportHistoryLabels.ts:44
 msgctxt "Undo history entry"
 msgid "{supportType, select, trunk {Move trunk joint} branch {Move branch joint} leaf {Move leaf joint} twig {Move twig joint} stick {Move stick joint} brace {Move brace joint} stump {Move stump joint} kickstand {Move kickstand joint} other {Move support joint}}"
-msgstr "{supportType, select, trunk {Mover unión del tronco} branch {Mover unión de la rama} leaf {Mover unión de la hoja} twig {Mover unión de la ramita} stick {Mover unión de la varilla} brace {Mover unión del arriostre} stump {Mover unión del tocón} kickstand {Mover unión de la pata lateral} other {Mover unión del soporte}}"
+msgstr "{supportType, select, trunk {Mover articulación del tronco} branch {Mover articulación de la rama} leaf {Mover articulación de la hoja} twig {Mover articulación de la ramita} stick {Mover articulación de la varilla} brace {Mover articulación del arriostre} stump {Mover articulación del tocón} kickstand {Mover articulación de la pata lateral} other {Mover articulación del soporte}}"
 
 #: src/supports/history/supportHistoryLabels.ts:129
 msgctxt "Undo history entry"
@@ -734,7 +734,7 @@ msgstr "Añadir agujero"
 
 #: src/app/page.tsx:2925
 msgid "Add joint"
-msgstr "Añadir unión"
+msgstr "Añadir articulación"
 
 #: src/supports/history/supportHistoryLabels.ts:21
 msgctxt "Undo history entry"
@@ -2542,7 +2542,7 @@ msgstr "Disco de contacto"
 
 #: src/supports/PlacementLogic/SupportLimitations.tsx:13
 msgid "Contact point is lower than the stump root — the shaft would extend below the root joint."
-msgstr "El punto de contacto está más bajo que la raíz del tocón: el vástago quedaría por debajo de la unión con la raíz."
+msgstr "El punto de contacto está más bajo que la raíz del tocón: el vástago quedaría por debajo de la articulación con la raíz."
 
 #: src/components/settings/PluginsSettingsTab.tsx:979
 msgid "Contents"
@@ -4930,7 +4930,7 @@ msgstr "Holgura de la junta en milímetros"
 
 #: src/supports/Curves/CurveSettingsCard.tsx:161
 msgid "Joint curve"
-msgstr "Curva de unión"
+msgstr "Curva de articulación"
 
 #: src/components/controls/IslandScanCard.tsx:167
 msgid "JSON loaded. Now select the original STL file."
@@ -8706,7 +8706,7 @@ msgstr "Seleccionar"
 
 #: src/supports/Curves/CurveSettingsCard.tsx:90
 msgid "Select a curve segment or joint in the viewport to adjust tension, bias, and remove curves."
-msgstr "Selecciona un segmento de curva o una unión en la vista para ajustar la tensión, el sesgo y quitar curvas."
+msgstr "Selecciona un segmento de curva o una articulación en la vista para ajustar la tensión, el sesgo y quitar curvas."
 
 #: src/components/settings/BackupsSettingsTab.tsx:1459
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1195

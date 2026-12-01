@@ -1,5 +1,5 @@
 import { toVector3 } from '@/supports/Curves/BezierUtils';
-import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
@@ -369,7 +369,9 @@ export function KickstandPlacementController() {
     const { getHotkey } = useHotkeyConfig();
     const forcePlaceActive = useActionActive('SUPPORTS', 'FORCE_PLACE_SUPPORT');
     const forcePlaceRef = useRef(false);
-    forcePlaceRef.current = forcePlaceActive;
+    useLayoutEffect(() => {
+        forcePlaceRef.current = forcePlaceActive;
+    });
     const hoverPointBySegmentRef = useRef<Map<string, Vec3>>(new Map());
     const hoveredSegmentIdRef = useRef<string | null>(null);
     const desiredBandRef = useRef<DesiredBand>('front');

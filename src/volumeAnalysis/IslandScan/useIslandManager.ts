@@ -6,6 +6,7 @@ import { computeIslandMarkers, type IslandMarker } from './islandOverlayLogic';
 import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR } from '@/volumeAnalysis/Islands/islandInstances';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { withCleanupAsync } from '@/utils/compilerControlFlow';
 
 interface TransformState {
   position: THREE.Vector3;
@@ -103,7 +104,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
 
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
-    try {
+    await withCleanupAsync(async () => {
       const res = await runIslandScan(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -119,9 +120,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
         (done, total, phase, phaseNumber, phaseCount) => setScanProgress({ done, total, phase, phaseNumber, phaseCount })
       );
       setScanData(res);
-    } finally {
-      setScanning(false);
-    }
+    }, () => setScanning(false));
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
   const onRunScanlineScan = useCallback(async () => {
@@ -136,7 +135,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
     const startTime = performance.now();
-    try {
+    await withCleanupAsync(async () => {
       const res = await runScanlineScan(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -154,9 +153,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       const endTime = performance.now();
       console.log(`Scanline Scan took ${(endTime - startTime).toFixed(2)}ms`);
       setScanData(res);
-    } finally {
-      setScanning(false);
-    }
+    }, () => setScanning(false));
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
   const onRunNativeIslandScan = useCallback(async () => {
@@ -172,7 +169,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: numLayers });
 
     const startTime = performance.now();
-    try {
+    await withCleanupAsync(async () => {
       const res = await runIslandScanNative(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -189,9 +186,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       const endTime = performance.now();
       console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
       setScanData(res);
-    } finally {
-      setScanning(false);
-    }
+    }, () => setScanning(false));
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx]);
 
   // Compute markers

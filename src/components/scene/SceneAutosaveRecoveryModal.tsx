@@ -7,6 +7,7 @@ import { Trans } from '@lingui/react/macro';
 import { AlertTriangle, ArchiveRestore, Trash2 } from 'lucide-react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { Button, IconChip } from '@/components/atoms';
+import { withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type Props = {
   savedAt: string;
@@ -59,20 +60,20 @@ export function SceneAutosaveRecoveryModal({ savedAt, voxlPath, origin, onRestor
 
   const handleRestore = async () => {
     setBusy('restore');
-    try {
+    await withCleanupAsync(async () => {
       await onRestore();
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   };
 
   const handleDiscard = async () => {
     setBusy('discard');
-    try {
+    await withCleanupAsync(async () => {
       await onDiscard();
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   };
 
   return (

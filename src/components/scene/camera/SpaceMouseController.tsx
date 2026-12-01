@@ -11,6 +11,7 @@ import {
 import { ORTHO_MAX_RADIUS, ORTHO_MIN_RADIUS, applyOrthoFrustum, orthoAspectOf } from './orthoDolly';
 import { clearCursorPivotAnchor } from './orbitControlsPivot';
 import { getWindowFocused, retainWindowFocus } from './windowFocus';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type OrbitLikeControls = {
   target: THREE.Vector3;
@@ -111,10 +112,12 @@ export function SpaceMouseController({
 }) {
   const { camera, controls, scene } = useThree();
 
-  const defaultPivot = React.useMemo(
-    () => fallbackPivot?.clone() ?? new THREE.Vector3(0, 0, 0),
-    [fallbackPivot?.x, fallbackPivot?.y, fallbackPivot?.z],
-  );
+  // Keyed on the coordinates, not the vector, so a new vector at the same point
+  // keeps the pivot.
+  const pivotX = fallbackPivot?.x ?? 0;
+  const pivotY = fallbackPivot?.y ?? 0;
+  const pivotZ = fallbackPivot?.z ?? 0;
+  const defaultPivot = React.useMemo(() => new THREE.Vector3(pivotX, pivotY, pivotZ), [pivotX, pivotY, pivotZ]);
 
   const settings = React.useSyncExternalStore(
     subscribeToSpaceMouseSettings,
@@ -294,7 +297,7 @@ export function SpaceMouseController({
       // Re-seat the target like every other hand-back, or ortho resumes from a stale one.
       controls.target.copy(getHandoffTarget());
       clearCursorPivotAnchor(controls);
-      controls.enabled = true;
+      assignFields(controls, { enabled: true });
       controls.update();
       weDisabledOrbitRef.current = false;
     }
@@ -335,7 +338,7 @@ export function SpaceMouseController({
         const handoffTarget = getHandoffTarget();
         controls.target.copy(handoffTarget);
         clearCursorPivotAnchor(controls);
-        controls.enabled = true;
+        assignFields(controls, { enabled: true });
         controls.update();
         weDisabledOrbitRef.current = false;
       }
@@ -380,7 +383,7 @@ export function SpaceMouseController({
         const handoffTarget = getHandoffTarget();
         controls.target.copy(handoffTarget);
         clearCursorPivotAnchor(controls);
-        controls.enabled = true;
+        assignFields(controls, { enabled: true });
         controls.update();
         weDisabledOrbitRef.current = false;
       }
@@ -420,7 +423,7 @@ export function SpaceMouseController({
           const handoffTarget = getHandoffTarget();
           controls.target.copy(handoffTarget);
           clearCursorPivotAnchor(controls);
-          controls.enabled = true;
+          assignFields(controls, { enabled: true });
           controls.update();
           weDisabledOrbitRef.current = false;
         }
@@ -450,7 +453,7 @@ export function SpaceMouseController({
         ORTHO_MIN_RADIUS,
         ORTHO_MAX_RADIUS,
       );
-      controls.enabled = false;
+      assignFields(controls, { enabled: false });
       weDisabledOrbitRef.current = true;
     }
 

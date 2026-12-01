@@ -11,6 +11,7 @@ import { Button, IconButton, SegmentedControl, SettingRow, Spinner } from '@/com
 import { getProfileStoreSnapshot } from '@/features/profiles/profileStore';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { v4 as uuidv4 } from 'uuid';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type Translate = (descriptor: MessageDescriptor, values?: Record<string, unknown>) => string;
 
@@ -182,6 +183,24 @@ const KNOWN_LOCAL_STORAGE_KEYS = [
   CLIENT_ID_KEY,
   LAST_SYNC_AT_KEY,
 ];
+
+/**
+ * This page's URL moved to `sourceOrigin` when both are loopback on the same port
+ * (the sign-in came back to 127.0.0.1 while the app runs on localhost, say).
+ */
+function loopbackRedirectTo(sourceOrigin: string): string | null {
+  try {
+    const source = new URL(sourceOrigin);
+    const current = new URL(window.location.href);
+    if (!isLoopbackHost(source.hostname) || !isLoopbackHost(current.hostname) || source.port !== current.port) return null;
+    current.protocol = source.protocol;
+    current.hostname = source.hostname;
+    current.port = source.port;
+    return current.toString();
+  } catch {
+    return null;
+  }
+}
 
 function getOrCreateClientId(): string {
   if (typeof window === 'undefined') return 'server';
@@ -481,145 +500,168 @@ export function BackupsSettingsTab() {
   }, []);
 
   const statusRef = React.useRef<StatusResponse | null>(null);
-  statusRef.current = status;
+  React.useLayoutEffect(() => {
+    statusRef.current = status;
+  });
 
   const loadStatus = React.useCallback(async (showSpinner = true) => {
     if (showSpinner) {
       setLoadingStatus(true);
     }
 
-    try {
-      const response = await fetch(`/api/backups/github/auth/status?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { cache: 'no-store' });
-      const next = await response.json() as StatusResponse;
-      const alignedUrl = shouldAlignToExpectedOrigin(next.expectedOrigin);
-      if (alignedUrl) {
-        window.location.assign(alignedUrl);
-        return;
-      }
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await fetch(`/api/backups/github/auth/status?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { cache: 'no-store' });
+        const next = await response.json() as StatusResponse;
+        const alignedUrl = shouldAlignToExpectedOrigin(next.expectedOrigin);
+        if (alignedUrl) {
+          window.location.assign(alignedUrl);
+          return;
+        }
 
-      setStatus(next);
-      if (next.ok) {
-        writeCachedStatus(next);
-      }
-      if (!next.ok && next.error) {
-        setMessage({ kind: 'error', text: next.error });
-      }
-    } catch (error) {
+        setStatus(next);
+        if (next.ok) {
+          writeCachedStatus(next);
+        }
+        if (!next.ok && next.error) {
+          setMessage({ kind: 'error', text: next.error });
+        }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       setStatus({ ok: false, configured: false, authenticated: false, error: _(msg`Failed to load backup status.`) });
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load backup status.`) });
-    } finally {
+    }, () => {
       if (showSpinner) {
         setLoadingStatus(false);
       }
-    }
+    });
   }, [_, selectedBackupRepoName]);
 
   const loadHistory = React.useCallback(async () => {
     setHistoryLoading(true);
-    try {
-      const response = await fetch(`/api/backups/github/history?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { cache: 'no-store' });
-      const payload = await response.json().catch(() => null) as HistoryListResponse | null;
-      if (!response.ok || !payload?.ok || !payload.items) {
-        throw new Error(payload?.error || _(msg`Failed to load backup history.`));
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await fetch(`/api/backups/github/history?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { cache: 'no-store' });
+        const payload = await response.json().catch(() => null) as HistoryListResponse | null;
+        if (!response.ok || !payload?.ok || !payload.items) {
+          throw new Error(payload?.error || _(msg`Failed to load backup history.`));
+        }
+        setHistoryItems(payload.items);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load backup history.`) });
       }
-      setHistoryItems(payload.items);
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load backup history.`) });
-    } finally {
+    }, () => {
       setHistoryLoading(false);
-    }
+    });
   }, [_, selectedBackupRepoName]);
 
   const runSync = React.useCallback(async (forcePush = false) => {
     setBusy('sync');
     setMessage({ kind: 'idle', text: '' });
 
-    try {
-      const snapshot = collectSnapshot();
-      const response = await fetch('/api/backups/github/sync', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ snapshot, forcePush, repoName: selectedBackupRepoName }),
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const snapshot = collectSnapshot();
+        const response = await fetch('/api/backups/github/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ snapshot, forcePush, repoName: selectedBackupRepoName }),
+        });
+
+        const payload = await response.json().catch(() => null) as SyncResponse | null;
+        if (!response.ok || !payload?.ok) {
+          throw new Error(payload?.error || _(msg`Backup sync failed.`));
+        }
+
+        if (payload.conflict && payload.remoteSnapshot) {
+          setRemoteConflictSnapshot(payload.remoteSnapshot);
+          setMessage({ kind: 'error', text: payload.reason || _(msg`Remote backup is newer. Choose restore or force sync.`) });
+          return;
+        }
+
+        window.localStorage.setItem(LAST_SYNC_AT_KEY, payload.syncedAt ?? new Date().toISOString());
+        setLastLocalSyncAt(payload.syncedAt ?? new Date().toISOString());
+        setRemoteConflictSnapshot(null);
+        setMessage({ kind: 'success', text: _(msg`Backup synced to GitHub repository.`) });
+        await loadStatus();
       });
-
-      const payload = await response.json().catch(() => null) as SyncResponse | null;
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || _(msg`Backup sync failed.`));
-      }
-
-      if (payload.conflict && payload.remoteSnapshot) {
-        setRemoteConflictSnapshot(payload.remoteSnapshot);
-        setMessage({ kind: 'error', text: payload.reason || _(msg`Remote backup is newer. Choose restore or force sync.`) });
-        return;
-      }
-
-      window.localStorage.setItem(LAST_SYNC_AT_KEY, payload.syncedAt ?? new Date().toISOString());
-      setLastLocalSyncAt(payload.syncedAt ?? new Date().toISOString());
-      setRemoteConflictSnapshot(null);
-      setMessage({ kind: 'success', text: _(msg`Backup synced to GitHub repository.`) });
-      await loadStatus();
-    } catch (error) {
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Backup sync failed.`) });
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadStatus, selectedBackupRepoName]);
 
   const handleConnectGithub = React.useCallback(async () => {
     setBusy('auth');
-    try {
-      const popup = await startGithubAuthPopup(_);
-      setMessage({ kind: 'success', text: _(msg`GitHub OAuth popup opened.`) });
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const popup = await startGithubAuthPopup(_);
+        setMessage({ kind: 'success', text: _(msg`GitHub OAuth popup opened.`) });
 
-      if (popup) {
-        const startedAt = Date.now();
-        const watcher = window.setInterval(() => {
-          const timedOut = Date.now() - startedAt > 120000;
-          if (popup.closed || timedOut) {
-            window.clearInterval(watcher);
-            void loadStatus();
-          }
-        }, 500);
+        if (popup) {
+          const startedAt = Date.now();
+          const watcher = window.setInterval(() => {
+            const timedOut = Date.now() - startedAt > 120000;
+            if (popup.closed || timedOut) {
+              window.clearInterval(watcher);
+              void loadStatus();
+            }
+          }, 500);
+        }
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to start OAuth.`) });
       }
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to start OAuth.`) });
-    } finally {
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadStatus]);
 
   const handleEnsureRepo = React.useCallback(async () => {
     setBusy('ensure');
     setMessage({ kind: 'idle', text: '' });
-    try {
-      const response = await fetch('/api/backups/github/repo/ensure', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ repoName: selectedBackupRepoName }),
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await fetch('/api/backups/github/repo/ensure', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ repoName: selectedBackupRepoName }),
+        });
+        const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+        if (!response.ok || !payload?.ok) throw new Error(payload?.error || _(msg`Failed to ensure repository.`));
+        setMessage({ kind: 'success', text: _(msg`Backup repository is ready.`) });
+        await loadStatus();
       });
-      const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || _(msg`Failed to ensure repository.`));
-      setMessage({ kind: 'success', text: _(msg`Backup repository is ready.`) });
-      await loadStatus();
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to ensure repository.`) });
-    } finally {
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to ensure repository.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadStatus, selectedBackupRepoName]);
 
   const handleDisconnect = React.useCallback(async () => {
     setBusy('logout');
-    try {
-      await fetch('/api/backups/github/auth/logout', { method: 'POST' });
-      setRemoteConflictSnapshot(null);
-      setMessage({ kind: 'success', text: _(msg`Disconnected GitHub account.`) });
-      await loadStatus();
-    } catch {
-      setMessage({ kind: 'error', text: _(msg`Failed to disconnect GitHub account.`) });
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        await fetch('/api/backups/github/auth/logout', { method: 'POST' });
+        setRemoteConflictSnapshot(null);
+        setMessage({ kind: 'success', text: _(msg`Disconnected GitHub account.`) });
+        await loadStatus();
+      });
+      if (!attempted.ok) {
+        setMessage({ kind: 'error', text: _(msg`Failed to disconnect GitHub account.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadStatus]);
 
   const handleViewHistory = React.useCallback(async (id: string) => {
@@ -628,14 +670,16 @@ export function BackupsSettingsTab() {
     setSelectedStorageKey(null);
     setSnapshotModalTab('overview');
     setShowSnapshotModal(true);
-    try {
+    const attempted = await attemptAsync(async () => {
       const response = await fetch(`/api/backups/github/history/${encodeURIComponent(id)}?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { cache: 'no-store' });
       const payload = await response.json().catch(() => null) as HistoryItemResponse | null;
       if (!response.ok || !payload?.ok || !payload.item) {
         throw new Error(payload?.error || _(msg`Failed to load backup snapshot.`));
       }
       setSelectedHistoryDocument(payload.item.document);
-    } catch (error) {
+    });
+    if (!attempted.ok) {
+      const error = attempted.error;
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to load backup snapshot.`) });
       setShowSnapshotModal(false);
       setSelectedHistoryId(null);
@@ -645,7 +689,7 @@ export function BackupsSettingsTab() {
   const handleDeleteHistory = React.useCallback(async (id: string) => {
     if (!window.confirm(_(msg`Delete this backup snapshot from GitHub history? This cannot be undone.`))) return;
 
-    try {
+    const attempted = await attemptAsync(async () => {
       const response = await fetch(`/api/backups/github/history/${encodeURIComponent(id)}?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { method: 'DELETE' });
       const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
       if (!response.ok || !payload?.ok) {
@@ -660,27 +704,33 @@ export function BackupsSettingsTab() {
 
       await loadHistory();
       setMessage({ kind: 'success', text: _(msg`Backup snapshot deleted.`) });
-    } catch (error) {
+    });
+    if (!attempted.ok) {
+      const error = attempted.error;
       setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to delete backup snapshot.`) });
     }
   }, [_, loadHistory, selectedBackupRepoName, selectedHistoryId]);
 
   const handleRestoreHistory = React.useCallback(async (id: string) => {
     setBusy('restore');
-    try {
-      const response = await fetch(`/api/backups/github/history/${encodeURIComponent(id)}/restore?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { method: 'POST' });
-      const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
-      if (!response.ok || !payload?.ok) {
-        throw new Error(payload?.error || _(msg`Failed to restore backup snapshot.`));
-      }
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const response = await fetch(`/api/backups/github/history/${encodeURIComponent(id)}/restore?repoName=${encodeURIComponent(selectedBackupRepoName)}`, { method: 'POST' });
+        const payload = await response.json().catch(() => null) as { ok?: boolean; error?: string } | null;
+        if (!response.ok || !payload?.ok) {
+          throw new Error(payload?.error || _(msg`Failed to restore backup snapshot.`));
+        }
 
-      setMessage({ kind: 'success', text: _(msg`Backup restored. Run "Restore Remote" in conflict mode or sync this device if needed.`) });
-      await Promise.all([loadStatus(false), loadHistory()]);
-    } catch (error) {
-      setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to restore backup snapshot.`) });
-    } finally {
+        setMessage({ kind: 'success', text: _(msg`Backup restored. Run "Restore Remote" in conflict mode or sync this device if needed.`) });
+        await Promise.all([loadStatus(false), loadHistory()]);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setMessage({ kind: 'error', text: error instanceof Error ? error.message : _(msg`Failed to restore backup snapshot.`) });
+      }
+    }, () => {
       setBusy('none');
-    }
+    });
   }, [_, loadHistory, loadStatus, selectedBackupRepoName]);
 
   React.useEffect(() => {
@@ -704,18 +754,10 @@ export function BackupsSettingsTab() {
       if (!isTrustedBackupAuthOrigin(event.origin)) return;
 
       if (data.success && data.sourceOrigin && data.sourceOrigin !== window.location.origin) {
-        try {
-          const source = new URL(data.sourceOrigin);
-          const current = new URL(window.location.href);
-          if (isLoopbackHost(source.hostname) && isLoopbackHost(current.hostname) && source.port === current.port) {
-            current.protocol = source.protocol;
-            current.hostname = source.hostname;
-            current.port = source.port;
-            window.location.assign(current.toString());
-            return;
-          }
-        } catch {
-          // fall through to normal status refresh
+        const redirect = loopbackRedirectTo(data.sourceOrigin);
+        if (redirect) {
+          window.location.assign(redirect);
+          return;
         }
       }
 

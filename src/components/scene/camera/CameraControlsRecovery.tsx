@@ -3,6 +3,7 @@
 import React from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type OrbitLikeControls = {
   target: THREE.Vector3;
@@ -59,8 +60,6 @@ export function CameraControlsRecovery({ interactionEnabled }: { interactionEnab
   const wasDisabledRef = React.useRef(false);
   const lastPosRef = React.useRef<THREE.Vector3 | null>(null);
   const lastTargetRef = React.useRef<THREE.Vector3 | null>(null);
-  const interactionEnabledRef = React.useRef(interactionEnabled);
-  interactionEnabledRef.current = interactionEnabled;
 
   useFrame(() => {
     if (!isOrbitLikeControls(controls)) return;
@@ -70,7 +69,7 @@ export function CameraControlsRecovery({ interactionEnabled }: { interactionEnab
     // gizmo drag, a placement — so any disable is deliberate and nothing here is
     // stale. Forget the window as well: a later legitimate disable should not
     // inherit movement that happened under this one.
-    if (!interactionEnabledRef.current) {
+    if (!interactionEnabled) {
       stillFramesRef.current = 0;
       movedWhileDisabledRef.current = false;
       wasDisabledRef.current = false;
@@ -120,10 +119,10 @@ export function CameraControlsRecovery({ interactionEnabled }: { interactionEnab
     stillFramesRef.current += 1;
 
     if (stillFramesRef.current >= STILL_FRAMES_TO_RECOVER && movedWhileDisabledRef.current) {
-      if (typeof orbit.enabled === 'boolean') orbit.enabled = true;
-      if (typeof orbit.enableRotate === 'boolean') orbit.enableRotate = true;
-      if (typeof orbit.enablePan === 'boolean') orbit.enablePan = true;
-      if (typeof orbit.enableZoom === 'boolean') orbit.enableZoom = true;
+      if (typeof orbit.enabled === 'boolean') assignFields(orbit, { enabled: true });
+      if (typeof orbit.enableRotate === 'boolean') assignFields(orbit, { enableRotate: true });
+      if (typeof orbit.enablePan === 'boolean') assignFields(orbit, { enablePan: true });
+      if (typeof orbit.enableZoom === 'boolean') assignFields(orbit, { enableZoom: true });
       stillFramesRef.current = 0;
       movedWhileDisabledRef.current = false;
     }

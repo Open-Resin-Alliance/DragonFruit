@@ -26,11 +26,8 @@ export function useIslandScanWorkflow(islands: ReturnType<typeof useIslandManage
 
   const runStep1Scanline = React.useCallback(async () => {
     setStep1Scan('running');
-    try {
-      await islands.onRunScanlineScan();
-    } finally {
-      // Completion is driven by scanData effect.
-    }
+    // Completion is driven by the scanData adjustment above.
+    await islands.onRunScanlineScan();
   }, [islands]);
 
   const runStep2EnableVisuals = React.useCallback(() => {
