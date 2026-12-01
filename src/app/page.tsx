@@ -860,6 +860,10 @@ const importTauriEvent = () => import('@tauri-apps/api/event');
 const importAthenaNetwork = () => import('../../plugins/athena/network');
 
 export default function Home() {
+  // Do not remove. Compiling Home (#1081) made the viewport hitch: single 70–100 ms
+  // frames while orbiting in tauri:dev, where the uncompiled Home had none. Home
+  // compiles again only after it is split and the conditions in #1110 hold.
+  'use no memo';
   const { _, i18n } = useLingui();
   const fmt = useLocaleFormat();
   const { stage, sproutParentingLockHeld } = useLeafPlacementState();
