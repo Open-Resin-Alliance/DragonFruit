@@ -446,9 +446,23 @@ export interface UseIslandsInput {
   hasRaft?: boolean;
   /** Active mode / tab. */
   activeTab?: string;
+  /**
+   * Scan without being asked: once the model's pose first appears, and again
+   * after a transform edit settles. Scans supersede each other through
+   * `scanEpochRef`, so an in-flight one for an older pose discards itself.
+   * Tests that drive `onRunScan` themselves pass `false`.
+   */
+  autoScan?: boolean;
 }
 
 export type UseIslandsReturn = ReturnType<typeof useIslands>;
+
+/**
+ * How long a pose has to hold still before the background scan starts. Long
+ * enough that a drag or a scale handle only scans where it stops, short enough
+ * that the results are there before the user asks for them.
+ */
+const AUTO_SCAN_SETTLE_MS = 320;
 
 type CachedScan = {
   voxel: DetectedIsland[];
@@ -523,8 +537,11 @@ async function reportSlowStep(label: string, elapsedMs: number): Promise<void> {
   }
 }
 
-export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ = 0, modelId, sourcePath, activeTab, hasRaft = false }: UseIslandsInput) {
+export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ = 0, modelId, sourcePath, activeTab, hasRaft = false, autoScan = true }: UseIslandsInput) {
   const [scanning, setScanning] = useState(false);
+  /** Which scan is running: one the user asked for, or the background pass a
+   *  model edit starts. The blocking overlay only belongs to the first. */
+  const [scanKind, setScanKind] = useState<'manual' | 'auto' | null>(null);
   const [hasScanned, setHasScanned] = useState(false);
   const [scanProgress, setScanProgress] = useState<{ done: number; total: number; phase?: string; phaseNumber?: number; phaseCount?: number } | null>(null);
   const [voxelIslands, setVoxelIslands] = useState<DetectedIsland[]>([]);
@@ -706,8 +723,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
    * pool; minima is a single Rust IPC call. A minima failure (e.g. non-Tauri
    * context) is non-fatal — voxel results still stand.
    */
-  const onRunScan = useCallback(async () => {
+  const onRunScan = useCallback(async (options?: { background?: boolean }) => {
+    // A background pass owns no UI: its progress would re-render the page on
+    // every tick for a bar nothing is showing.
+    const background = options?.background === true;
     setScanning(true);
+    setScanKind(background ? 'auto' : 'manual');
     // Clear any progress left by a previous model's scan — the modal must
     // not show the old "layer X of Y" until this scan reports its own.
     setScanProgress(null);
@@ -780,12 +801,20 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       if (scanEpochRef.current !== epoch) return;
 
       const isTauri = hasTauriRuntime();
+      // A background pass on a model whose rendered mesh is still the file's own
+      // reads that file in Rust (`scan_islands_from_path`) instead of copying a
+      // triangle soup here first — the copy is the load jank, and the file is the
+      // same triangles.
+      const backgroundFromFile = background
+        && Boolean(sourcePath)
+        && geom !== null
+        && loadedGeomRef.current?.uuid === geom.geometry.uuid;
       let local: {
         positions: Float32Array;
         matrix: number[];
         center: [number, number, number];
       } | null = null;
-      if (isTauri) {
+      if (isTauri && !backgroundFromFile) {
         try {
           const prepStart = performance.now();
           local = prepareLocalGeom();
@@ -811,12 +840,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             'island-scan-progress',
             (e) => {
               if (scanEpochRef.current !== epoch) return;
-              setScanProgress({ done: e.payload.done, total: e.payload.total });
+              if (!background) setScanProgress({ done: e.payload.done, total: e.payload.total });
             },
           );
           try {
             if (scanEpochRef.current !== epoch) return;
-            setScanProgress({ done: 0, total: 100 });
+            if (!background) setScanProgress({ done: 0, total: 100 });
 
             const positions = local.positions;
             const matrix = local.matrix;
@@ -884,12 +913,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             'island-scan-progress',
             (e) => {
               if (scanEpochRef.current !== epoch) return;
-              setScanProgress({ done: e.payload.done, total: e.payload.total });
+              if (!background) setScanProgress({ done: e.payload.done, total: e.payload.total });
             },
           );
           try {
             if (scanEpochRef.current !== epoch) return;
-            setScanProgress({ done: 0, total: 100 });
+            if (!background) setScanProgress({ done: 0, total: 100 });
 
             console.log(`[Islands] Sideloading combined island scan from path: ${sourcePath}`);
             const scanStart = performance.now();
@@ -979,10 +1008,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
 
         if (scanEpochRef.current !== epoch) return;
-        setScanProgress({
-          done: 0,
-          total: Math.max(1, Math.ceil((world.bbox.max.z - world.bbox.min.z) / layerHeightMm)),
-        });
+        if (!background) {
+          setScanProgress({
+            done: 0,
+            total: Math.max(1, Math.ceil((world.bbox.max.z - world.bbox.min.z) / layerHeightMm)),
+          });
+        }
 
         const params: VoxelDetectParams = {
           pxMm,
@@ -996,7 +1027,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           params,
           (done, total, phase, phaseNumber, phaseCount) => {
             if (scanEpochRef.current !== epoch) return;
-            setScanProgress({ done, total, phase, phaseNumber, phaseCount });
+            if (!background) setScanProgress({ done, total, phase, phaseNumber, phaseCount });
           },
         );
         if (scanEpochRef.current !== epoch) return;
@@ -1438,10 +1469,23 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
   // Per-model scan cache: (modelId/sourcePath + geometry uuid + transform signature) → CachedScan.
   const scanCacheRef = useRef<Map<string, CachedScan>>(new Map());
+  // The geometry the model arrived with. While the rendered mesh is still that
+  // one, a background scan can read the file in Rust instead of uploading a soup
+  // copy the main thread had to build first; once an edit replaces the mesh
+  // (repair, hollow, mirror bake) the file no longer describes it.
+  const loadedGeomRef = useRef<{ key: string; uuid: string } | null>(null);
   const prevCacheKeyRef = useRef<string | null | undefined>(undefined);
   // Bumped on every cacheKey change; an in-flight scan captures the
   // epoch and discards its results if the model or transform changed while it ran.
   const scanEpochRef = useRef(0);
+
+  useEffect(() => {
+    if (!geom) return;
+    const key = `${modelId ?? sourcePath ?? ''}`;
+    if (loadedGeomRef.current?.key !== key) {
+      loadedGeomRef.current = { key, uuid: geom.geometry.uuid };
+    }
+  }, [geom, modelId, sourcePath]);
 
   // Unified restore/invalidate effect keyed on cacheKey (modelId + geometry.uuid + transform).
   useEffect(() => {
@@ -1481,6 +1525,37 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       }
     }
   }, [cacheKey, clear]);
+
+  // Auto scan. The scan is cheap enough to run unprompted, but not on every
+  // frame of a drag: the pose signature changes continuously, so wait for it to
+  // settle, then scan the pose the user stopped on. One attempt per pose —
+  // `lastAutoScanKeyRef` is what stops a finished scan from asking again.
+  const lastAutoScanKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!autoScan || !cacheKey) return undefined;
+    if (scanning) return undefined;
+    if (scanCacheRef.current.has(cacheKey)) return undefined;
+    if (lastAutoScanKeyRef.current === cacheKey) return undefined;
+    const start = () => {
+      // Marked when the attempt starts, not when it is scheduled: React calls an
+      // effect twice under StrictMode in development, and a mark set on the
+      // first schedule would make the second — the one that survives — a no-op.
+      lastAutoScanKeyRef.current = cacheKey;
+      void onRunScan({ background: true });
+    };
+    // The settle timer decides *which* pose; the idle callback decides *when* —
+    // the scan's first step is a triangle-soup copy on the main thread, and it
+    // must not land in the middle of the frame that is still drawing the import.
+    const timer = window.setTimeout(() => {
+      if (typeof window.requestIdleCallback === 'function') {
+        const idle = window.requestIdleCallback(start, { timeout: AUTO_SCAN_SETTLE_MS * 6 });
+        return () => window.cancelIdleCallback(idle);
+      }
+      start();
+      return undefined;
+    }, AUTO_SCAN_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [autoScan, cacheKey, scanning, onRunScan]);
 
   const selectNext = useCallback(() => {
     if (orderedIslands.length === 0) return;
@@ -1588,6 +1663,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
   return {
     scanning,
+    scanKind,
     hasScanned,
     poseKey: cacheKey,
     scanProgress,

@@ -7557,7 +7557,10 @@ export default function Home() {
     };
   }, [islandsPoc.scanning, islandsPoc.scanProgress, autoSupportProgress, autoSupportScanSteps]);
 
-  useEscapeToClose(islandsPoc.scanning && !autoSupportDrivingScan, undefined);
+  // Only a scan the user asked for owns the screen; the background pass a model
+  // edit starts reports through the panels and never blocks.
+  const islandsScanBlocks = islandsPoc.scanning && islandsPoc.scanKind !== 'auto';
+  useEscapeToClose(islandsScanBlocks && !autoSupportDrivingScan, undefined);
   useEscapeToClose(autoSupportBusy, undefined);
   useEscapeToClose(orientationBusy, undefined);
   useEscapeToClose(isExporting, undefined);
@@ -12092,7 +12095,7 @@ export default function Home() {
 
       <SystemNotificationStack />
 
-      {islandsPoc.scanning && !autoSupportDrivingScan && (
+      {islandsScanBlocks && !autoSupportDrivingScan && (
         <BlockingOverlay
           title={_(msg`Analyzing Model Islands & Minima`)}
           details={[_(msg`Slicing and analysis in progress...`)]}

@@ -216,6 +216,7 @@ test('MIR-01 & MIR-01b: sourcePath + geom stores pre-TRS local soup + matrix/cen
           transform: makeTransform(-1),
           layerHeightMm: 0.05,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'model-1',
           sourcePath: 'C:\\models\\tet.stl',
@@ -314,6 +315,7 @@ test('MIR-01b fallback: when scan_islands_staged rejects, stores the world windi
           transform: makeTransform(-1),
           layerHeightMm: 0.25,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'fallback-model',
           sourcePath: 'C:\\models\\tet.stl',
@@ -418,6 +420,7 @@ test('C2 native mapping: propagates rawBaseZ/peakAreaMm2/isDetached, keeps isDet
           transform: makeTransform(1),
           layerHeightMm: 0.05,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'c2-meta-model',
           sourcePath: 'C:\\models\\tet.stl',
@@ -505,6 +508,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-A',
       sourcePath: 'C:\\models\\shared.stl',
@@ -523,6 +527,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-B',
       sourcePath: 'C:\\models\\shared.stl',
@@ -537,6 +542,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-A',
       sourcePath: 'C:\\models\\shared.stl',
@@ -552,6 +558,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-A',
       sourcePath: 'C:\\models\\shared.stl',
@@ -564,6 +571,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-B',
       sourcePath: 'C:\\models\\shared.stl',
@@ -573,6 +581,7 @@ test('MIR-03: swapping geom.geometry (mirror bake) with identical sourcePath and
       transform: identity,
       layerHeightMm: 0.05,
       supportTips: [],
+      autoScan: false,
       plateZ: 0,
       modelId: 'model-A',
       sourcePath: 'C:\\models\\shared.stl',
@@ -634,6 +643,7 @@ test('overlapping onRunScan() on the same cacheKey keeps scanning=true until lat
           transform: identity,
           layerHeightMm: 0.05,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'overlap-model',
           sourcePath: 'C:\\models\\overlap.stl',
@@ -752,6 +762,7 @@ test('hasTauriRuntime treats window.__TAURI_INTERNALS__ = undefined as non-Tauri
           transform: makeTransform(1),
           layerHeightMm: 0.05,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'undef-tauri',
           sourcePath: 'C:\\models\\empty.stl',
@@ -858,6 +869,7 @@ test('fallback soup store aborts before scan_overhangs_staged when superseded an
           transform: makeTransform(1),
           layerHeightMm: 0.05,
           supportTips: [],
+          autoScan: false,
           plateZ: 0,
           modelId: 'fallback-epoch-model',
           sourcePath: 'C:\\models\\tet.stl',
@@ -896,5 +908,53 @@ test('fallback soup store aborts before scan_overhangs_staged when superseded an
     else win.__TAURI_INTERNALS__ = prevInternals;
     if (prevEventInternals === undefined) delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
     else win.__TAURI_EVENT_PLUGIN_INTERNALS__ = prevEventInternals;
+  }
+});
+
+test('a fresh pose scans itself once it settles, as a background pass', async () => {
+  const tauri = installTauriMock();
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: Awaited<ReturnType<typeof renderWithProviders>> | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: true,
+          plateZ: 0,
+          modelId: 'auto-scan-model',
+          sourcePath: 'C:\\models\\tet.stl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    // Nothing is pressed: the settle timer starts the scan on its own.
+    const hook = () => latest!;
+    const deadline = Date.now() + 4000;
+    while (Date.now() < deadline && !(hook().hasScanned && !hook().scanning)) {
+      await settle(50);
+    }
+
+    // The model still renders the mesh it was loaded from, so the pass reads the
+    // file in Rust instead of uploading a soup the main thread had to build.
+    assert.ok(
+      tauri.commands.includes('scan_islands_from_path'),
+      `the background pass scans the file in Rust, got: ${tauri.commands.join(', ')}`,
+    );
+    assert.equal(tauri.stagedPositions.length, 0, 'and uploads no soup for it');
+    assert.equal(hook().scanKind, 'auto', 'and reports itself as the background kind, so no dialog claims it');
+    assert.equal(hook().voxelIslands.length, 1, 'and commits the islands it found');
+  } finally {
+    await tree?.unmount();
+    geom.geometry.dispose();
+    tauri.uninstall();
   }
 });

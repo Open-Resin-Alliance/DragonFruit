@@ -285,6 +285,15 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
 
 ## Design Notes
 
+### Frontend: scans run unprompted
+
+`useIslands` (`src/volumeAnalysis/Islands/useIslands.ts`) no longer waits to be asked. It scans a pose once it first appears — import, scene load, model switch — and again after a transform edit settles (scale, rotate, move), debounced by `AUTO_SCAN_SETTLE_MS` (320 ms) so dragging scans only where it stops and a superseded pass discards itself through `scanEpochRef`.
+
+The pass carries `scanKind: 'auto'`; only `scanKind: 'manual'` — the panel's own Scan button — raises the blocking dialog, so an import or a rotate is reported through the panels and never covers the viewport. A background pass also reports no progress at all: the state update per tick would re-render the page for a bar nothing is showing.
+
+It runs on idle (`requestIdleCallback`, 320 ms settle first) and, while the rendered mesh is still the one the model was loaded with, it does **not** build a triangle soup in the browser — it asks Rust to read the file (`scan_islands_from_path`), which is the same triangles without a copy or a main-thread pause. Once an edit replaces the mesh (repair, hollow, mirror bake), the file no longer describes it and the pass falls back to the staged-soup path. Results are cached per `modelId|geometry.uuid|transform`, so returning to a pose costs nothing.
+
+
 ### GPU acceleration — evaluated and rejected
 
 An experimental GPU path (wgpu compute shaders) was prototyped and removed because CPU+RLE is consistently faster:
