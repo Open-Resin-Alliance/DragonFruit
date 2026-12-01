@@ -110,18 +110,20 @@ const TAGLINES: MessageDescriptor[] = [
   msg({ message: "Not all slicers are created equal. This one's free!", comment: 'Play on "all men are created equal" from the United States Declaration of Independence (1776).' }),
 ];
 
+type Translate = (descriptor: MessageDescriptor) => string;
+
 /** Build chip under the welcome title; reuses the updater's "Version {version}" wording. */
-function formatVersionChip(translate: (descriptor: MessageDescriptor) => string, version: string, beta: boolean): string {
+function formatVersionChip(translate: Translate, version: string, beta: boolean): string {
   return beta ? translate(msg`Version ${version} — Beta`) : translate(msg`Version ${version}`);
 }
 
 // Interpolating messages live at module level so React Compiler cannot rename their
 // placeholders (see AGENTS.md).
-function formatReopenTitle(translate: (descriptor: MessageDescriptor) => string, entry: Pick<RecentOpenedFileEntry, 'name'>): string {
+function formatReopenTitle(translate: Translate, entry: Pick<RecentOpenedFileEntry, 'name'>): string {
   return translate(msg`Reopen ${entry.name}`);
 }
 
-function formatLastOpened(translate: (descriptor: MessageDescriptor) => string, period: string): string {
+function formatLastOpened(translate: Translate, period: string): string {
   return translate(msg`last opened ${period} ago`);
 }
 

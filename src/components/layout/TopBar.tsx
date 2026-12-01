@@ -110,13 +110,15 @@ interface TopBarProps {
   hideWorkflowControls?: boolean;
 }
 
+type Translate = (descriptor: MessageDescriptor) => string;
+
 // Interpolating messages live at module level so React Compiler cannot rename their
 // placeholders (see AGENTS.md).
-function formatPrinterProfileTitle(translate: (descriptor: MessageDescriptor) => string, activePrinterProfile: { name: string }): string {
+function formatPrinterProfileTitle(translate: Translate, activePrinterProfile: { name: string }): string {
   return translate(msg`Printer profile: ${activePrinterProfile.name}`);
 }
 
-function formatPrinterProfileAriaLabel(translate: (descriptor: MessageDescriptor) => string, activePrinterProfile: { name: string }): string {
+function formatPrinterProfileAriaLabel(translate: Translate, activePrinterProfile: { name: string }): string {
   return translate(msg`Printer profile ${activePrinterProfile.name}`);
 }
 
