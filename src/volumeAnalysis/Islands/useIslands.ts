@@ -18,7 +18,16 @@ import { buildIslandPucks, markerIdFor } from './islandPuckMarkers';
 import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR, type IslandVisual } from './islandInstances';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import { scanMeshMinima } from './meshMinima';
-import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type Vec3Loop, SUPPORTED_RADIUS_MM } from './types';
+import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type Vec3Loop, SUPPORTED_RADIUS_MM, OVERHANG_SELF_SUPPORT_ANGLE_DEG, OVERHANG_FOOTPRINT_PX_MM } from './types';
+import {
+  ISLAND_SCAN_DEFAULTS,
+  isIslandScanPending,
+  islandScanCacheKey,
+  readCachedIslandScan,
+  subscribeIslandScan,
+  writeCachedIslandScan,
+  type CachedIslandScan,
+} from './scanCache';
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
 import { getSnapshot } from '@/supports/state';
 import { getSettings } from '@/supports/Settings/state';
@@ -34,11 +43,6 @@ import {
 
 export { scanNeedsCoverage };
 
-/** Self-support angle for mesh-normal overhang detection (surfaces flatter
- *  than this from horizontal get supports). Tunable per resin later. */
-const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
-/** Resolution of the projected-footprint masks emitted by the classifier. */
-const OVERHANG_FOOTPRINT_PX_MM = 0.25;
 
 export interface OverhangMergeOptions {
   voxelPxMm?: number;
@@ -464,15 +468,18 @@ export type UseIslandsReturn = ReturnType<typeof useIslands>;
  */
 const AUTO_SCAN_SETTLE_MS = 320;
 
-type CachedScan = {
-  voxel: DetectedIsland[];
-  minima: DetectedIsland[];
-  overhang: DetectedIsland[];
-  toppleCoverage: boolean;
-  dragTotalMm3: number;
-};
+/**
+ * Above this the automatic pass waits for the user. The Rust scan is cheap; the
+ * browser-side soup copy that feeds it is not, and a scene-sized VOXL mesh (or a
+ * multi-million-triangle import) turned the "invisible" pass into a freeze. The
+ * Islands panel's Scan button still runs it, off the load path.
+ */
+const AUTO_SCAN_MAX_TRIANGLES = 1_500_000;
 
-type CombinedNativeScanResult = {
+/** A background pass that outlives this is not coming back; abandon it. */
+const AUTO_SCAN_WATCHDOG_MS = 25_000;
+
+export type CombinedNativeScanResult = {
   voxelIslands: Array<{
     id: string;
     contact: { x: number; y: number; z: number };
@@ -578,9 +585,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   // (Part C) intersection classification across voxel + minima.
 
   // Active settings states used in calculations
-  const [pxMm, setPxMm] = useState(0.05);
-  const [supportBufMm, setSupportBufMm] = useState(0.25);
-  const [connectivity, setConnectivity] = useState<4 | 8>(8);
+  const [pxMm, setPxMm] = useState(ISLAND_SCAN_DEFAULTS.pxMm);
+  const [supportBufMm, setSupportBufMm] = useState(ISLAND_SCAN_DEFAULTS.supportBufMm);
+  const [connectivity, setConnectivity] = useState<4 | 8>(ISLAND_SCAN_DEFAULTS.connectivity);
   const [consolidateVoxel, setConsolidateVoxel] = useState<boolean>(false);
   const [consolidationDistance, setConsolidationDistance] = useState<number>(0.2);
   const [reduceIntersection, setReduceIntersection] = useState<boolean>(false);
@@ -591,8 +598,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   const [maxContourRegions, setMaxContourRegions] = useState<number>(20);
   const [removeSupportedAreaClusters, setRemoveSupportedAreaClusters] = useState<boolean>(false);
   const [areaPerSupport, setAreaPerSupport] = useState<number>(4.0);
-  const [minAreaMm2, setMinAreaMm2] = useState<number>(0.02);
-  const [minimaK, setMinimaK] = useState<number>(2);
+  const [minAreaMm2, setMinAreaMm2] = useState<number>(ISLAND_SCAN_DEFAULTS.minAreaMm2);
+  const [minimaK, setMinimaK] = useState<number>(ISLAND_SCAN_DEFAULTS.minimaK);
 
   // Draft settings states bound to UI inputs
   const [draftPxMm, setDraftPxMm] = useState(0.05);
@@ -703,17 +710,16 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     }
   }, [geom, transform]);
 
-  // World-space transform signature for the scan cache. Island coordinates are
-  // world-space, so a cached scan is only valid for the transform it was made
-  // under; rotating/repositioning the model must invalidate it.
-  const transformKey = [
-    transform.position.x, transform.position.y, transform.position.z,
-    transform.rotation.x, transform.rotation.y, transform.rotation.z,
-    transform.scale.x, transform.scale.y, transform.scale.z,
-  ].map((v) => v.toFixed(3)).join(',');
-  const cacheKey = geom
-    ? `${modelId ?? sourcePath ?? ''}|${geom.geometry?.uuid ?? ''}|${transformKey}`
-    : null;
+  // The scan result is world-space and produced under these settings, so the
+  // key carries the pose and every input that changes the answer. The import
+  // prefetch builds the same key, which is how its result is found here.
+  const cacheKey = islandScanCacheKey({
+    modelId,
+    sourcePath,
+    geometryUuid: geom?.geometry.uuid,
+    transform,
+    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
+  });
 
 
 
@@ -723,12 +729,69 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
    * pool; minima is a single Rust IPC call. A minima failure (e.g. non-Tauri
    * context) is non-fatal — voxel results still stand.
    */
+  const commitCombinedResult = useCallback((combined: CombinedNativeScanResult, idsIndexGeometry: boolean) => {
+    const voxelMapped: DetectedIsland[] = combined.voxelIslands
+      .filter((v) => {
+        const peak = v.peakAreaMm2 ?? v.maxAreaMm2 ?? v.areaMm2 ?? 0;
+        return (v.isDetached && peak > 0) || peak >= minAreaMm2;
+      })
+      .map((v) => ({
+        id: v.id,
+        source: 'voxel',
+        contact: new THREE.Vector3(v.contact.x, v.contact.y, v.contact.z),
+        baseZ: v.baseZ,
+        rawBaseZ: v.rawBaseZ,
+        areaMm2: v.areaMm2,
+        peakAreaMm2: v.peakAreaMm2 ?? v.maxAreaMm2,
+        isDetached: v.isDetached,
+        layerSpan: v.layerSpan,
+        contactVoxels: v.contactVoxels && v.contactVoxels.length >= 2
+          ? { xy: new Float32Array(v.contactVoxels), z: null, count: v.contactVoxels.length / 2 }
+          : undefined,
+      }));
+    const minimaMapped: DetectedIsland[] = combined.minimaIslands.map((m, i) => ({
+      id: `m${i}`,
+      source: 'minima',
+      contact: new THREE.Vector3(m.position.x, m.position.y, m.position.z),
+      baseZ: m.position.z,
+      vertexIndex: m.vertexIndex,
+      seedTriangleId: m.seedTriangleId,
+    }));
+    const overhangMapped = remapOverhangTriangleIds(
+      combined.overhangIslands ?? [],
+      geom?.geometry,
+      transform,
+      { idsIndexGeometry },
+    ).map(overhangRegionToIsland);
+    const topple = scanNeedsCoverage(combined.stability);
+    const drag = combined.stability?.dragMomentMm3 ?? 0;
+
+    setVoxelIslands(voxelMapped);
+    setMinimaIslands(minimaMapped);
+    setToppleCoverage(topple);
+    setDragTotalMm3(drag);
+    setOverhangIslands(overhangMapped);
+    setHasScanned(true);
+
+    if (cacheKey && !readCachedIslandScan(cacheKey)) {
+      writeCachedIslandScan(cacheKey, { kind: 'native', combined });
+    }
+  
+  }, [cacheKey, geom, minAreaMm2, transform]);
+
   const onRunScan = useCallback(async (options?: { background?: boolean }) => {
     // A background pass owns no UI: its progress would re-render the page on
     // every tick for a bar nothing is showing.
     const background = options?.background === true;
     setScanning(true);
     setScanKind(background ? 'auto' : 'manual');
+    const watchdog = background
+      ? window.setTimeout(() => {
+        console.warn('[Islands] background scan watchdog fired; abandoning the pass');
+        scanEpochRef.current += 1;
+        setScanning(false);
+      }, AUTO_SCAN_WATCHDOG_MS)
+      : null;
     // Clear any progress left by a previous model's scan — the modal must
     // not show the old "layer X of Y" until this scan reports its own.
     setScanProgress(null);
@@ -736,62 +799,6 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     const perf = { start: performance.now(), prep: 0, stage: 0, scan: 0, commit: 0, path: 'none' };
     const mark = (key: 'prep' | 'stage' | 'scan' | 'commit', from: number) => {
       perf[key] += performance.now() - from;
-    };
-
-    const commitCombinedResult = (combined: CombinedNativeScanResult) => {
-      const commitStart = performance.now();
-      const voxelMapped: DetectedIsland[] = combined.voxelIslands
-        .filter((v) => {
-          const peak = v.peakAreaMm2 ?? v.maxAreaMm2 ?? v.areaMm2 ?? 0;
-          return (v.isDetached && peak > 0) || peak >= minAreaMm2;
-        })
-        .map((v) => ({
-          id: v.id,
-          source: 'voxel',
-          contact: new THREE.Vector3(v.contact.x, v.contact.y, v.contact.z),
-          baseZ: v.baseZ,
-          rawBaseZ: v.rawBaseZ,
-          areaMm2: v.areaMm2,
-          peakAreaMm2: v.peakAreaMm2 ?? v.maxAreaMm2,
-          isDetached: v.isDetached,
-          layerSpan: v.layerSpan,
-          contactVoxels: v.contactVoxels && v.contactVoxels.length >= 2
-            ? { xy: new Float32Array(v.contactVoxels), z: null, count: v.contactVoxels.length / 2 }
-            : undefined,
-        }));
-      const minimaMapped: DetectedIsland[] = combined.minimaIslands.map((m, i) => ({
-        id: `m${i}`,
-        source: 'minima',
-        contact: new THREE.Vector3(m.position.x, m.position.y, m.position.z),
-        baseZ: m.position.z,
-        vertexIndex: m.vertexIndex,
-        seedTriangleId: m.seedTriangleId,
-      }));
-      const overhangMapped = remapOverhangTriangleIds(
-        combined.overhangIslands ?? [],
-        geom?.geometry,
-        transform,
-      ).map(overhangRegionToIsland);
-      const topple = scanNeedsCoverage(combined.stability);
-      const drag = combined.stability?.dragMomentMm3 ?? 0;
-
-      setVoxelIslands(voxelMapped);
-      setMinimaIslands(minimaMapped);
-      setToppleCoverage(topple);
-      setDragTotalMm3(drag);
-      setOverhangIslands(overhangMapped);
-      setHasScanned(true);
-
-      if (cacheKey) {
-        scanCacheRef.current.set(cacheKey, {
-          voxel: voxelMapped,
-          minima: minimaMapped,
-          overhang: overhangMapped,
-          toppleCoverage: topple,
-          dragTotalMm3: drag,
-        });
-      }
-      mark('commit', commitStart);
     };
 
     try {
@@ -878,7 +885,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             if (scanEpochRef.current !== epoch) return;
 
             perf.path = 'native';
-            commitCombinedResult(combined);
+            const commitStart = performance.now();
+            commitCombinedResult(combined, true);
+            mark('commit', commitStart);
             usedNative = true;
           } finally {
             await unlisten();
@@ -943,7 +952,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             if (scanEpochRef.current !== epoch) return;
 
             perf.path = 'sideload';
-            commitCombinedResult(combined);
+            const commitStart = performance.now();
+            commitCombinedResult(combined, false);
+            mark('commit', commitStart);
             usedNative = true;
           } finally {
             await unlisten();
@@ -991,6 +1002,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               scan.regions,
               geom?.geometry,
               transform,
+              { idsIndexGeometry: true },
             ).map(overhangRegionToIsland);
             setToppleCoverage(topple);
             setDragTotalMm3(drag);
@@ -1043,18 +1055,18 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         if (scanEpochRef.current !== epoch) return;
         setMinimaIslands(minima);
         setHasScanned(true);
-        if (cacheKey) {
-          scanCacheRef.current.set(cacheKey, {
-            voxel,
-            minima,
-            overhang: mappedOverhangs,
-            toppleCoverage: topple,
-            dragTotalMm3: drag,
-          });
-        }
+        writeCachedIslandScan(cacheKey, {
+          kind: 'client',
+          voxel,
+          minima,
+          overhang: mappedOverhangs,
+          toppleCoverage: topple,
+          dragTotalMm3: drag,
+        });
         mark('scan', clientStart);
       }
     } finally {
+      if (watchdog !== null) window.clearTimeout(watchdog);
       if (scanEpochRef.current === epoch) {
         setScanning(false);
         if (process.env.NODE_ENV !== 'production') {
@@ -1065,7 +1077,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
       }
     }
-  }, [geom, transform, modelId, sourcePath, cacheKey, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft]);
+  }, [geom, transform, modelId, sourcePath, cacheKey, commitCombinedResult, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft]);
 
   // Pass 1: Proposed consolidation & classification
   const proposedConsolidated = useMemo(() => timed('proposedConsolidated', () => {
@@ -1467,8 +1479,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setSelectedMarkerId(null);
   }, []);
 
-  // Per-model scan cache: (modelId/sourcePath + geometry uuid + transform signature) → CachedScan.
-  const scanCacheRef = useRef<Map<string, CachedScan>>(new Map());
+  // The per-model scan cache lives in `scanCache` so the import prefetch can
+  // fill it before this hook mounts. A settling prefetch bumps `cacheVersion`.
+  const [cacheVersion, setCacheVersion] = useState(0);
   // The geometry the model arrived with. While the rendered mesh is still that
   // one, a background scan can read the file in Rust instead of uploading a soup
   // copy the main thread had to build first; once an edit replaces the mesh
@@ -1487,21 +1500,38 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     }
   }, [geom, modelId, sourcePath]);
 
-  // Unified restore/invalidate effect keyed on cacheKey (modelId + geometry.uuid + transform).
+  const applyCachedScan = useCallback((cached: CachedIslandScan) => {
+    if (cached.kind === 'native') {
+      commitCombinedResult(cached.combined, false);
+      return;
+    }
+    setVoxelIslands(cached.voxel);
+    setMinimaIslands(cached.minima);
+    setOverhangIslands(cached.overhang);
+    setHasScanned(true);
+    setToppleCoverage(cached.toppleCoverage);
+    setDragTotalMm3(cached.dragTotalMm3);
+    setSelectedMarkerId(null);
+  }, [commitCombinedResult]);
+
+  // A prefetch started during import settles here; the auto-scan stays out of
+  // its way while the entry is still pending.
+  useEffect(() => subscribeIslandScan(cacheKey, () => setCacheVersion((version) => version + 1)), [cacheKey]);
+
+  // Applied once per (key, version): the applier's identity moves with the
+  // model's objects, and re-applying the same entry would be a render loop.
+  const appliedCacheRef = useRef<string | null>(null);
+
+  // Unified restore/invalidate effect keyed on cacheKey (modelId + geometry uuid + pose + settings).
   useEffect(() => {
+    const stamp = `${cacheKey ?? ''}|${cacheVersion}`;
+    if (appliedCacheRef.current === stamp) return;
+    appliedCacheRef.current = stamp;
     const prev = prevCacheKeyRef.current;
+    const cached = readCachedIslandScan(cacheKey);
     if (prev === undefined) {
       prevCacheKeyRef.current = cacheKey;
-      const cached = cacheKey ? scanCacheRef.current.get(cacheKey) : undefined;
-      if (cached) {
-        setVoxelIslands(cached.voxel);
-        setMinimaIslands(cached.minima);
-        setOverhangIslands(cached.overhang);
-        setHasScanned(true);
-        setToppleCoverage(cached.toppleCoverage);
-        setDragTotalMm3(cached.dragTotalMm3);
-        setSelectedMarkerId(null);
-      }
+      if (cached) applyCachedScan(cached);
       return;
     }
 
@@ -1510,21 +1540,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       scanEpochRef.current += 1;
       setScanning(false);
       setScanProgress(null);
-
-      const cached = cacheKey ? scanCacheRef.current.get(cacheKey) : undefined;
-      if (cached) {
-        setVoxelIslands(cached.voxel);
-        setMinimaIslands(cached.minima);
-        setOverhangIslands(cached.overhang);
-        setHasScanned(true);
-        setToppleCoverage(cached.toppleCoverage);
-        setDragTotalMm3(cached.dragTotalMm3);
-        setSelectedMarkerId(null);
-      } else {
-        clear();
-      }
+      if (cached) applyCachedScan(cached);
+      else clear();
+      return;
     }
-  }, [cacheKey, clear]);
+
+    if (cached) applyCachedScan(cached);
+  }, [cacheKey, cacheVersion, applyCachedScan, clear]);
 
   // Auto scan. The scan is cheap enough to run unprompted, but not on every
   // frame of a drag: the pose signature changes continuously, so wait for it to
@@ -1534,13 +1556,25 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   useEffect(() => {
     if (!autoScan || !cacheKey) return undefined;
     if (scanning) return undefined;
-    if (scanCacheRef.current.has(cacheKey)) return undefined;
+    if (readCachedIslandScan(cacheKey) || isIslandScanPending(cacheKey)) return undefined;
     if (lastAutoScanKeyRef.current === cacheKey) return undefined;
+    const triangleCount = geom?.geometry.getAttribute('position')?.count ?? 0;
+    if (triangleCount > AUTO_SCAN_MAX_TRIANGLES) {
+      // Marked as attempted so the guard does not run on every render, but the
+      // pass is left to the user's Scan button.
+      lastAutoScanKeyRef.current = cacheKey;
+      console.warn(
+        `[Islands] auto scan skipped: ${triangleCount.toLocaleString()} vertices `
+        + `> ${AUTO_SCAN_MAX_TRIANGLES.toLocaleString()}; use Scan in the Islands panel`,
+      );
+      return undefined;
+    }
     const start = () => {
       // Marked when the attempt starts, not when it is scheduled: React calls an
       // effect twice under StrictMode in development, and a mark set on the
       // first schedule would make the second — the one that survives — a no-op.
       lastAutoScanKeyRef.current = cacheKey;
+      console.log(`[Islands] auto scan (${triangleCount.toLocaleString()} vertices, ${sourcePath ? 'file' : 'staged'})`);
       void onRunScan({ background: true });
     };
     // The settle timer decides *which* pose; the idle callback decides *when* —
@@ -1555,7 +1589,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       return undefined;
     }, AUTO_SCAN_SETTLE_MS);
     return () => window.clearTimeout(timer);
-  }, [autoScan, cacheKey, scanning, onRunScan]);
+  }, [autoScan, cacheKey, cacheVersion, scanning, onRunScan, geom, sourcePath]);
 
   const selectNext = useCallback(() => {
     if (orderedIslands.length === 0) return;

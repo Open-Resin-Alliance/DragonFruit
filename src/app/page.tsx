@@ -258,7 +258,9 @@ import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, p
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
-import { useSceneCollectionManager, getSceneSnapshotRegistryBytes } from '@/features/scene/useSceneCollectionManager';
+import { useSceneCollectionManager, getSceneSnapshotRegistryBytes, type LoadedModel } from '@/features/scene/useSceneCollectionManager';
+import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
+import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
@@ -867,6 +869,7 @@ const importTauriEvent = () => import('@tauri-apps/api/event');
 const importAthenaNetwork = () => import('../../plugins/athena/network');
 
 export default function Home() {
+  'use no memo';
   const { _, i18n } = useLingui();
   const fmt = useLocaleFormat();
   const { stage, sproutParentingLockHeld } = useLeafPlacementState();
@@ -889,7 +892,12 @@ export default function Home() {
   const [plateTrashIntent, setPlateTrashIntent] = React.useState<'delete' | 'clear' | null>(null);
   const plateLockedNoticeTimerRef = React.useRef<number | null>(null);
   const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
-  const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
+  // Assigned below, once the slicing and raft settings the scan needs exist.
+  const prefetchIslandScanRef = React.useRef<(model: LoadedModel) => void>(() => {});
+  const scene = useSceneCollectionManager({
+    onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId),
+    onModelAdded: (model) => prefetchIslandScanRef.current(model),
+  });
   // Methods read off the manager once: a call written `scene.x()` inside a hook makes the
   // React Compiler depend on the whole `scene` object, which is new on every render.
   const {
@@ -7213,6 +7221,29 @@ export default function Home() {
     zRange: sceneZRange,
     layerHeightMm: crossSectionLayerHeightMm,
   });
+
+  // Scan an imported model while its blocking dialog is up, so the scene does
+  // not start an island scan a beat after it appears. Small meshes only: the
+  // scan is linear in triangles and the dialog must not sit on it for seconds.
+  React.useLayoutEffect(() => {
+    prefetchIslandScanRef.current = (model) => {
+      const sourcePath = model.sourcePath?.trim();
+      if (!sourcePath) return;
+      if ((model.polygonCount ?? 0) > ISLAND_SCAN_PREFETCH_MAX_TRIANGLES) return;
+      void prefetchIslandScanForImport({
+        modelId: model.id,
+        sourcePath,
+        geometryUuid: model.geometry.geometry.uuid,
+        center: model.geometry.center,
+        transform: model.transform,
+        settings: {
+          layerHeightMm: slicing.layerHeightMm,
+          ...ISLAND_SCAN_DEFAULTS,
+          hasRaft: getRaftSettingsForModel(model.id).bottomMode !== 'off',
+        },
+      });
+    };
+  }, [slicing.layerHeightMm]);
 
   const estimatedSlicerLayerCount = React.useMemo(() => {
     if (slicingModels.length === 0) return 0;

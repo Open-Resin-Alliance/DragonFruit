@@ -12,6 +12,53 @@ const cellKey = (x: number, y: number, z: number): string => (
   `${Math.round(x / CELL_MM)},${Math.round(y / CELL_MM)},${Math.round(z / CELL_MM)}`
 );
 
+/** How many (region, triangle) pairs are checked before trusting the scan ids. */
+const SAMPLE_LIMIT = 24;
+
+/**
+ * Whether the scan's triangle ids already index the rendered geometry, judged
+ * from a sample instead of the whole mesh. The full map costs ~650 ms per
+ * million triangles (string keys), and the scan that produced these ids usually
+ * ran on this very geometry.
+ */
+function idsAlreadyIndexRendered(
+  regions: readonly OverhangRegion[],
+  triCount: number,
+  position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+  index: THREE.BufferAttribute | null,
+  center: THREE.Vector3,
+  matrix: THREE.Matrix4,
+): boolean {
+  const a = new THREE.Vector3();
+  const b = new THREE.Vector3();
+  const c = new THREE.Vector3();
+  let sampled = 0;
+  const step = Math.max(1, Math.floor(regions.length / 8));
+  for (let r = 0; r < regions.length && sampled < SAMPLE_LIMIT; r += step) {
+    const region = regions[r];
+    const centroids = region.triangleCentroids;
+    if (!centroids || centroids.length === 0 || centroids.length !== region.triangleIds.length) continue;
+    const take = Math.min(3, centroids.length);
+    for (let k = 0; k < take && sampled < SAMPLE_LIMIT; k++) {
+      const ti = region.triangleIds[k];
+      if (!Number.isInteger(ti) || ti < 0 || ti >= triCount) return false;
+      const i0 = index ? index.getX(ti * 3) : ti * 3;
+      const i1 = index ? index.getX(ti * 3 + 1) : ti * 3 + 1;
+      const i2 = index ? index.getX(ti * 3 + 2) : ti * 3 + 2;
+      a.fromBufferAttribute(position, i0).sub(center).applyMatrix4(matrix);
+      b.fromBufferAttribute(position, i1).sub(center).applyMatrix4(matrix);
+      c.fromBufferAttribute(position, i2).sub(center).applyMatrix4(matrix);
+      const scanned = centroids[k];
+      // Mirrors `find`'s ±1 cell neighbourhood.
+      if (Math.abs(Math.round((a.x + b.x + c.x) / 3 / CELL_MM) - Math.round(scanned[0] / CELL_MM)) > 1) return false;
+      if (Math.abs(Math.round((a.y + b.y + c.y) / 3 / CELL_MM) - Math.round(scanned[1] / CELL_MM)) > 1) return false;
+      if (Math.abs(Math.round((a.z + b.z + c.z) / 3 / CELL_MM) - Math.round(scanned[2] / CELL_MM)) > 1) return false;
+      sampled++;
+    }
+  }
+  return true;
+}
+
 /**
  * Remap scan triangle ids onto the rendered geometry by triangle centroid.
  *
@@ -26,10 +73,13 @@ export function remapOverhangTriangleIds(
   regions: readonly OverhangRegion[],
   geometry: THREE.BufferGeometry | null | undefined,
   transform: IslandTransform,
+  options?: { idsIndexGeometry?: boolean },
 ): OverhangRegion[] {
   if (!geometry || regions.length === 0) return [...regions];
   const position = geometry.getAttribute('position');
   if (!position) return [...regions];
+  // The ids came from a soup this geometry produced, so they already index it.
+  if (options?.idsIndexGeometry) return [...regions];
   const index = geometry.index;
   const triCount = index ? index.count / 3 : position.count / 3;
   if (!geometry.boundingBox) geometry.computeBoundingBox();
@@ -39,6 +89,9 @@ export function remapOverhangTriangleIds(
     new THREE.Quaternion().setFromEuler(new THREE.Euler(transform.rotation.x, transform.rotation.y, transform.rotation.z)),
     new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z),
   );
+  // Sampling costs a handful of triangles; the full map costs ~650 ms per
+  // million, and it is only needed when a loader reordered the mesh.
+  if (idsAlreadyIndexRendered(regions, triCount, position, index, center, matrix)) return [...regions];
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();

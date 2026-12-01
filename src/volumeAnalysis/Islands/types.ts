@@ -192,3 +192,10 @@ export interface TipInfo {
  * the advanced modal.
  */
 export const SUPPORTED_RADIUS_MM = 0.3;
+
+/** Self-support angle for mesh-normal overhang detection (surfaces flatter
+ *  than this from horizontal get supports). Tunable per resin later. */
+export const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
+
+/** Resolution of the projected-footprint masks emitted by the classifier. */
+export const OVERHANG_FOOTPRINT_PX_MM = 0.25;

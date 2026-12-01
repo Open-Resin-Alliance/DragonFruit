@@ -31,3 +31,26 @@ const [remapped] = remapOverhangTriangleIds(
   { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
 );
 assert.deepEqual(remapped.triangleIds, [0, 1], 'ids follow the rendered index order');
+
+// A loader that reordered the mesh: id 0's centroid belongs to rendered
+// triangle 1, so the sample check must fall through to the full map.
+const reordered: OverhangRegion = {
+  ...region,
+  triangleIds: [0],
+  triangleCentroids: [[-1 / 6, -1 / 6, -0.5]],
+};
+const [remappedReordered] = remapOverhangTriangleIds(
+  [reordered],
+  geometry,
+  { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+);
+assert.deepEqual(remappedReordered.triangleIds, [1], 'a reordered mesh still gets remapped');
+
+// The staged scan read this geometry's own triangles, so its ids are trusted.
+const [trusted] = remapOverhangTriangleIds(
+  [reordered],
+  geometry,
+  { position: { x: 0, y: 0, z: 0 }, rotation: { x: 0, y: 0, z: 0 }, scale: { x: 1, y: 1, z: 1 } },
+  { idsIndexGeometry: true },
+);
+assert.equal(trusted, reordered, 'a staged scan skips the map entirely');
