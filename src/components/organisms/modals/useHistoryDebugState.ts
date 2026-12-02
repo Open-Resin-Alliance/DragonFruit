@@ -21,11 +21,8 @@ const EMPTY_COUNTS: HistoryStackCounts = { undo: 0, redo: 0 };
 const EMPTY_BYTES: HistoryStackBytes = { undo: 0, redo: 0, total: 0 };
 
 /**
- * Readout and preview state for the history debug panel.
- *
- * Pass `isOpen` false while the panel is closed: open, it subscribes to every
- * history push and copies up to 600 events into state, re-rendering the caller
- * each time.
+ * Readout and preview state for the history debug panel. Only subscribes while
+ * `isOpen`, since open it re-renders the caller on every history push.
  */
 export function useHistoryDebugState(isOpen: boolean) {
     const [events, setEvents] = React.useState<HistoryDebugEvent[]>([]);

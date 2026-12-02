@@ -1,11 +1,7 @@
 import { useEffect } from 'react';
 import { hotkeyStore, isActionActiveSync } from './hotkeyStore';
 
-/**
- * Rising-edge toggles for the debug panels. The store is read inside the
- * subscription rather than through `useActionActive` so a keypress does not
- * re-render the caller on every key.
- */
+/** Toggles for the debug panels. Does not re-render the caller on keypress. */
 export function useDebugPanelHotkeys(toggles: {
     onToggleDiagnostics: () => void;
     onToggleHistory: () => void;
@@ -32,8 +28,7 @@ export function useDebugPanelHotkeys(toggles: {
             wasSliceMetrics = isSliceMetrics;
         };
 
-        // The key may already be down when this mounts, so read once before
-        // listening.
+        // The key may already be down at mount.
         applyRisingEdges();
         return hotkeyStore.subscribe(applyRisingEdges);
     }, [onToggleDiagnostics, onToggleHistory, onToggleSliceMetrics]);
