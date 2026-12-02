@@ -1,9 +1,8 @@
 import type { MaterialProfile, PrinterProfile } from './profileStore';
 
 /**
- * Whether a scene carries tank assignments, on a model or on one of its bodies.
- * Such a scene cannot print on a single-material printer: one film has nowhere
- * to put the other tanks' materials.
+ * Whether a scene carries tank assignments, on a model or one of its bodies.
+ * Such a scene cannot print on a single-material printer.
  */
 export function sceneUsesMultiTankMaterials(
   // `null` as well as `undefined`: a VOXL entry round-trips through JSON.

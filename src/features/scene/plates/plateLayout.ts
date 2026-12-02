@@ -272,10 +272,7 @@ export function modelsOnPlate<M extends PlateMember>({
   return models.filter((model) => resolveModelPlateId({ model, frames }) === plateId);
 }
 
-/**
- * What the bin beside the build plate does: delete the bed, or clear what is on
- * it. `confirm` is false when nothing would be lost, and the caller acts at once.
- */
+/** `confirm` is false when nothing would be lost: the caller acts at once. */
 export interface PlateTrashAction {
   intent: 'delete' | 'clear';
   plateId: string;
@@ -286,8 +283,7 @@ export interface PlateTrashAction {
 /**
  * The bin's decision, taken once so the button and its confirmation cannot
  * disagree about which plate they act on. A plate that can go is deleted with
- * its models; the last one is cleared instead. An empty bed has nothing to
- * lose, so a delete takes it straight away and a clear has nothing to do.
+ * its models; the last one is cleared instead.
  */
 export function plateTrashAction<M extends PlateMember & { id: string }>({
   plates,

@@ -1,5 +1,5 @@
 // Module level so the transform handlers can stamp it without Home holding a
-// ref for the overlay's benefit. A readout only: nothing here feeds behaviour.
+// ref for the overlay. A readout only: nothing here feeds behaviour.
 
 type DebugStamp = { perfMs: number; epochMs: number };
 

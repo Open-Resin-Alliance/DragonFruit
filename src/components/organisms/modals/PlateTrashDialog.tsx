@@ -7,7 +7,7 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { plateTrashAction, type PlateFrame, type PlateMember, type PlateTrashAction } from '@/features/scene/plates/plateLayout';
 
 export type PlateTrashDialogHandle = {
-  /** The bin beside the build plate. Acts at once when nothing would be lost. */
+  /** Acts at once when nothing would be lost, else opens the confirmation. */
   requestTrash: (plateId: string) => void;
 };
 
@@ -20,9 +20,8 @@ export type PlateTrashDialogProps<M extends PlateMember & { id: string }> = {
 };
 
 /**
- * The bin's confirmation. It holds the decision `plateTrashAction` returned, so
- * the plate it asks about is the plate it acts on even if the active plate
- * changes while it is open.
+ * Holds the decision `plateTrashAction` returned, so the plate it asks about is
+ * the plate it acts on even if the active plate changes while it is open.
  */
 function PlateTrashDialogInner<M extends PlateMember & { id: string }>(
   { plates, models, frames, removePlate, deleteModels }: PlateTrashDialogProps<M>,
@@ -33,16 +32,12 @@ function PlateTrashDialogInner<M extends PlateMember & { id: string }>(
 
   const apply = React.useCallback((action: PlateTrashAction) => {
     if (action.intent === 'delete') {
-      // The bed goes with what is on it; `removePlate` carries the models away
-      // rather than leaving them behind on a plate that is gone.
+      // `removePlate` carries the models away with the bed.
       removePlate(action.plateId);
       return;
     }
-    // Straight to `deleteModels`, deliberately not through
-    // `dispatchDeleteModelAction`: that resolves *the selection*, or one
-    // fallback model, and never "the plate" — so routing a clear through it
-    // deleted whatever happened to be selected (or nothing, with no active
-    // model) while looking like it worked.
+    // Not `dispatchDeleteModelAction`: that resolves the selection, never the
+    // plate, so a clear deleted whatever happened to be selected.
     deleteModels(action.modelIds);
   }, [removePlate, deleteModels]);
 
@@ -67,8 +62,7 @@ function PlateTrashDialogInner<M extends PlateMember & { id: string }>(
         ? _(msg`Confirm deleting the plate`)
         : _(msg`Confirm clearing the build plate`)}
       title={isDelete ? _(msg`Delete this plate?`) : _(msg`Clear Build Plate?`)}
-      // Undo does bring them back, unlike the app's other destructive confirmation,
-      // so it says that instead of "this can't be undone".
+      // Undo does bring them back, unlike the app's other destructive confirmation.
       subtitle={_(msg`Undo brings the models back`)}
       icon={<Trash2 className="h-4 w-4" />}
       iconTone={isDelete ? 'danger' : 'warning'}

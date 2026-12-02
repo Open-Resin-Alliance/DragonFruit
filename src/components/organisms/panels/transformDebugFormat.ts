@@ -1,5 +1,4 @@
-// Developer debug readout, kept in English: these deliberately avoid the
-// locale-aware helpers in @/utils/localeNumber.
+// Developer readout, kept in English: deliberately not @/utils/localeNumber.
 
 type DebugStamp = { perfMs: number; epochMs: number };
 type Vec3Like = { x: number; y: number; z: number };

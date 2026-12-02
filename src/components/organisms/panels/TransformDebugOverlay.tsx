@@ -8,7 +8,7 @@ import { Card, CardHeader } from '@/components/atoms/Card';
 import { bracePlacementStore } from '@/supports/SupportTypes/Brace/bracePlacementState';
 import { getModelIdForSupportEntityId } from '@/supports/state';
 import { recomputeOn } from '@/utils/compilerControlFlow';
-import { hotkeyStore, isActionActiveSync } from '@/hotkeys/hotkeyStore';
+import { useTransformDebugHotkey } from '@/hotkeys/useTransformDebugHotkey';
 import { readTransformDebugTimeline } from './transformDebugTimeline';
 import {
     formatDebugLatencyMs,
@@ -21,9 +21,8 @@ type DebugStamp = { perfMs: number; epochMs: number };
 type Vec3Like = { x: number; y: number; z: number };
 
 /**
- * The parts of the transform/history commit pipeline the readout shows. Home
- * still owns these refs, so it supplies a reader rather than the values: the
- * handlers that write them are moving (#1114, #937, #936) and this stays put.
+ * What the readout shows of the transform/history commit pipeline. Home still
+ * owns those refs, so it supplies a reader rather than the values.
  */
 export type TransformPipelineDebug = {
     dragGroup: THREE.Object3D | null;
@@ -109,27 +108,6 @@ function useShaftHoverReadout(isOpen: boolean) {
     return hover;
 }
 
-/** Ctrl+Shift+X, on the rising edge so holding the key toggles once. */
-function useTransformDebugHotkey() {
-    const [isOpen, setIsOpen] = React.useState(false);
-
-    React.useEffect(() => {
-        let wasActive = false;
-
-        const applyRisingEdge = () => {
-            const isActive = isActionActiveSync('DEBUG', 'TRANSFORM');
-            if (isActive && !wasActive) setIsOpen((prev) => !prev);
-            wasActive = isActive;
-        };
-
-        // The key may already be down at mount.
-        applyRisingEdge();
-        return hotkeyStore.subscribe(applyRisingEdge);
-    }, []);
-
-    return [isOpen, setIsOpen] as const;
-}
-
 export function TransformDebugOverlay({
     scene,
     transformMgr,
@@ -154,8 +132,9 @@ export function TransformDebugOverlay({
     printingSendStatusText,
     printingSlicingBenchmark,
 }: TransformDebugOverlayProps) {
-    const [isOpen, setIsOpen] = useTransformDebugHotkey();
+    const [isOpen, setIsOpen] = React.useState(false);
     const [tick, setTick] = React.useState(0);
+    useTransformDebugHotkey(React.useCallback(() => { setIsOpen((prev) => !prev); }, []));
     const shaftHover = useShaftHoverReadout(isOpen);
     const bracePlacement = React.useSyncExternalStore(
         bracePlacementStore.subscribe,
@@ -173,8 +152,7 @@ export function TransformDebugOverlay({
     const storeTransform = activeModel?.transform ?? null;
     const liveTransform = transformMgr.transform;
 
-    // The tick, not a store, is what makes these refresh: most of it comes from
-    // refs and a renderer global that announce nothing.
+    // Refreshed by the tick: refs and a renderer global announce nothing.
     const pipeline = recomputeOn(tick, readTransformPipelineDebug);
     const timeline = recomputeOn(tick, readTransformDebugTimeline);
     const nowPerfMs = recomputeOn(tick, () => performance.now());

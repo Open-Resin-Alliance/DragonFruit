@@ -24,8 +24,7 @@ export type MultiTankConflictDialogProps = {
 
 /**
  * A scene authored for a Multi-Tank printer cannot print on a single-material
- * one: its bodies carry tank assignments that a single film has nowhere to put.
- * Switching printers raises this instead of letting the mismatch reach slicing.
+ * one: a single film has nowhere to put the other tanks' materials.
  */
 export function MultiTankConflictDialog({ models }: MultiTankConflictDialogProps) {
   const { _ } = useLingui();
@@ -38,11 +37,8 @@ export function MultiTankConflictDialog({ models }: MultiTankConflictDialogProps
   const sceneUsesMultiTank = React.useMemo(() => sceneUsesMultiTankMaterials(models), [models]);
 
   const previousPrinterRef = React.useRef<{ id: string; materialMode?: string } | null>(null);
-  // The printer to go back to, and the one the warning was raised for.
   const [raised, setRaised] = React.useState<{ previousId: string; printerId: string; raiseId: number } | null>(null);
-  // The raise this was accepted for, not just the printer: returning to a
-  // compatible printer and leaving Multi-Tank again is a new raise, so it asks
-  // again rather than staying silent for the rest of the session.
+  // Per raise, not per printer, so leaving Multi-Tank again asks again.
   const [acknowledgedRaiseId, setAcknowledgedRaiseId] = React.useState(0);
   const raiseIdRef = React.useRef(0);
 
@@ -60,26 +56,19 @@ export function MultiTankConflictDialog({ models }: MultiTankConflictDialogProps
       : null;
     if (!printer || !isIncompatible) return;
 
-    // Only *leaving* Multi-Tank raises the warning — by switching printers or by
-    // editing this profile's material mode. Loading a saved scene under a
-    // single-material profile must not flash the dialog before the scene puts its
-    // own printer back.
+    // Only *leaving* Multi-Tank raises it, so loading a saved scene under a
+    // single-material profile does not flash the dialog.
     if (previous !== null && previous.materialMode === 'multiTank') {
       raiseIdRef.current += 1;
       setRaised({ previousId: previous.id, printerId: printer.id, raiseId: raiseIdRef.current });
     }
   }, [activePrinterProfile, isIncompatible]);
 
-  // Both values mean nothing once the printer is compatible again, so the dialog
-  // derives its state instead of an effect clearing them on that transition.
+  // Derived, not reset by an effect: both mean nothing once compatible again.
   const raisedNow = isIncompatible && raised?.printerId === activePrinterProfile?.id ? raised : null;
   const conflict = raisedNow !== null && acknowledgedRaiseId !== raisedNow.raiseId ? raisedNow : null;
 
-  /**
-   * Undo the incompatible choice: go back to the printer that was active, or —
-   * when the same profile's material mode was the change — switch that profile
-   * back to Multi-Tank.
-   */
+  /** Back to the previous printer, or back to Multi-Tank if it was the same one. */
   const keepMultiTankPrinter = React.useCallback(() => {
     setRaised(null);
     const previousId = conflict?.previousId;
@@ -112,9 +101,7 @@ export function MultiTankConflictDialog({ models }: MultiTankConflictDialogProps
           <Button
             variant="tinted-accent"
             onClick={() => {
-              // Non-destructive: the assignments stay on the models and come back
-              // when a Multi-Tank printer is selected again. Only this raise is
-              // acknowledged, so the dialog does not re-open for the same choice.
+              // The assignments stay on the models; only this raise is dismissed.
               if (conflict) setAcknowledgedRaiseId(conflict.raiseId);
             }}
           >
