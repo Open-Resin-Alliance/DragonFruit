@@ -53,6 +53,10 @@ msgstr "{0, plural, one {Add # printer} other {Add # printers}}"
 msgid "{0} of {1, plural, one {# model carries an interior cavity.} other {# models carry an interior cavity.}}"
 msgstr "{0} of {1, plural, one {# model carries an interior cavity.} other {# models carry an interior cavity.}}"
 
+#: src/components/settings/settingsMessages.ts:24
+msgid "{channel} Build"
+msgstr "{channel} Build"
+
 #. How many layers an island spans, shown in parentheses after its layer range.
 #: src/components/modals/IslandHierarchyModal.tsx:32
 msgid "{count, plural, one {(# layer)} other {(# layers)}}"
@@ -595,11 +599,11 @@ msgstr "1-2-3-4 across, then the next row. Adding a bed never moves the ones alr
 msgid "2D Blur"
 msgstr "2D Blur"
 
-#: src/components/settings/SettingsModal.tsx:1276
+#: src/components/settings/SettingsModal.tsx:1283
 msgid "3D Mouse"
 msgstr "3D Mouse"
 
-#: src/components/settings/SettingsModal.tsx:1277
+#: src/components/settings/SettingsModal.tsx:1284
 msgid "3D mouse navigation controls"
 msgstr "3D mouse navigation controls"
 
@@ -631,7 +635,7 @@ msgstr "A cut needs at least one loop."
 msgid "A file this run writes is already in that folder. Slicing replaces it."
 msgstr "A file this run writes is already in that folder. Slicing replaces it."
 
-#: src/components/settings/GeneralSettingsTab.tsx:276
+#: src/components/settings/GeneralSettingsTab.tsx:279
 msgid "A left column or a bar centred under the app bar."
 msgstr "A left column or a bar centred under the app bar."
 
@@ -652,7 +656,7 @@ msgstr "A recovery copy is written beside each saved project, as <name>_autosave
 msgid "A sideloaded package is a native program, not a profile pack."
 msgstr "A sideloaded package is a native program, not a profile pack."
 
-#: src/components/settings/SettingsModal.tsx:1324
+#: src/components/settings/SettingsModal.tsx:1331
 msgid "About"
 msgstr "About"
 
@@ -837,6 +841,10 @@ msgctxt "Undo history entry"
 msgid "Adjust curve tension"
 msgstr "Adjust curve tension"
 
+#: src/components/settings/GeneralSettingsTab.tsx:202
+msgid "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
+msgstr "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
+
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:92
 msgid "Advanced (calibration)"
 msgstr "Advanced (calibration)"
@@ -908,6 +916,10 @@ msgstr "Ambient Occlusion"
 msgid "An older install with this ID and publisher is replaced."
 msgstr "An older install with this ID and publisher is replaced."
 
+#: src/components/settings/SettingsModal.tsx:1634
+msgid "An Open Resin Alliance Project"
+msgstr "An Open Resin Alliance Project"
+
 #: src/components/scene/scanProgressMessages.ts:34
 msgid "Analysing supports"
 msgstr "Analysing supports"
@@ -946,17 +958,30 @@ msgstr "Anti-aliasing: nothing to anti-alias."
 msgid "Applied {0, plural, one {# automated repair step} other {# automated repair steps}} and re-validated the mesh."
 msgstr "Applied {0, plural, one {# automated repair step} other {# automated repair steps}} and re-validated the mesh."
 
-#: src/components/settings/GeneralSettingsTab.tsx:171
+#: src/components/settings/GeneralSettingsTab.tsx:432
+msgid "Applied automatically when importing Scene Files."
+msgstr "Applied automatically when importing Scene Files."
+
+#: src/components/settings/GeneralSettingsTab.tsx:174
 msgid "Applied immediately across the app."
 msgstr "Applied immediately across the app."
 
 #: src/components/controls/IslandsPanel.tsx:313
+#: src/components/settings/SettingsModal.tsx:1839
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
 #: src/features/updater/UpdatesSettingsTab.tsx:125
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:236
 msgid "Apply"
 msgstr "Apply"
+
+#: src/components/settings/SettingsModal.tsx:1884
+msgid "Apply experiments"
+msgstr "Apply experiments"
+
+#: src/components/settings/SettingsModal.tsx:1885
+msgid "Apply Experiments"
+msgstr "Apply Experiments"
 
 #: src/features/slicing/components/SlicingPanel.tsx:3024
 msgid "Apply for Session"
@@ -1213,14 +1238,14 @@ msgid "Auto-Lift ON"
 msgstr "Auto-Lift ON"
 
 #: src/app/page.tsx:2916
-#: src/components/settings/GeneralSettingsTab.tsx:500
-#: src/components/settings/GeneralSettingsTab.tsx:504
+#: src/components/settings/GeneralSettingsTab.tsx:503
+#: src/components/settings/GeneralSettingsTab.tsx:507
 #: src/components/ui/EditorContextMenu.tsx:129
 msgid "Auto-Repair"
 msgstr "Auto-Repair"
 
-#: src/components/settings/GeneralSettingsTab.tsx:517
-#: src/components/settings/GeneralSettingsTab.tsx:521
+#: src/components/settings/GeneralSettingsTab.tsx:520
+#: src/components/settings/GeneralSettingsTab.tsx:524
 msgid "Auto-Repair Scenes"
 msgstr "Auto-Repair Scenes"
 
@@ -1287,11 +1312,11 @@ msgstr "Automatically open sliced print files in UVTools for further inspection 
 msgid "Automatically recalculates territory when toggled."
 msgstr "Automatically recalculates territory when toggled."
 
-#: src/components/settings/GeneralSettingsTab.tsx:518
+#: src/components/settings/GeneralSettingsTab.tsx:521
 msgid "Automatically runs native mesh auto-repair for scene-file imports."
 msgstr "Automatically runs native mesh auto-repair for scene-file imports."
 
-#: src/components/settings/GeneralSettingsTab.tsx:501
+#: src/components/settings/GeneralSettingsTab.tsx:504
 msgid "Automatically runs native mesh auto-repair for standard mesh imports."
 msgstr "Automatically runs native mesh auto-repair for standard mesh imports."
 
@@ -1316,7 +1341,7 @@ msgstr "Automatically write snapshots to local disk on an interval."
 msgid "Automation"
 msgstr "Automation"
 
-#: src/components/settings/SettingsModal.tsx:1295
+#: src/components/settings/SettingsModal.tsx:1302
 msgid "Autosave and crash recovery behavior"
 msgstr "Autosave and crash recovery behavior"
 
@@ -1442,7 +1467,7 @@ msgstr "Backup synced to GitHub repository."
 msgid "BACKUP_COOKIE_SECRET helper"
 msgstr "BACKUP_COOKIE_SECRET helper"
 
-#: src/components/settings/SettingsModal.tsx:1300
+#: src/components/settings/SettingsModal.tsx:1307
 msgid "Backups"
 msgstr "Backups"
 
@@ -1470,6 +1495,10 @@ msgstr "Balanced supports for general use"
 msgid "Base Flare"
 msgstr "Base Flare"
 
+#: src/components/settings/SettingsModal.tsx:2039
+msgid "Base preset"
+msgstr "Base preset"
+
 #: src/components/settings/MultiPlateSettingsTab.tsx:95
 msgid "Beds per row"
 msgstr "Beds per row"
@@ -1487,6 +1516,10 @@ msgstr "Before/after analysis and repair steps."
 #: src/components/settings/MultiPlateSettingsTab.tsx:52
 msgid "Behaviour across the beds of a scene."
 msgstr "Behaviour across the beds of a scene."
+
+#: src/components/settings/SettingsModal.tsx:1348
+msgid "BETA VERSION"
+msgstr "BETA VERSION"
 
 #: src/supports/Curves/CurveSettingsCard.tsx:193
 msgid "Bias (Bottom - Top)"
@@ -1615,7 +1648,7 @@ msgstr "Build plate and resin vat are properly seated and secured."
 msgid "Build plate is clean and clear, and the printer cover is fully closed."
 msgstr "Build plate is clean and clear, and the printer cover is fully closed."
 
-#: src/components/settings/SettingsModal.tsx:1253
+#: src/components/settings/SettingsModal.tsx:1260
 msgid "Build volume bounds, origin, and 3D view resolution"
 msgstr "Build volume bounds, origin, and 3D view resolution"
 
@@ -1668,7 +1701,7 @@ msgstr "Bypassed"
 msgid "cached"
 msgstr "cached"
 
-#: src/components/settings/SettingsModal.tsx:1234
+#: src/components/settings/SettingsModal.tsx:1241
 msgid "Camera"
 msgstr "Camera"
 
@@ -1704,6 +1737,9 @@ msgstr "Can't open this scene"
 #: src/components/settings/PluginsSettingsTab.tsx:1145
 #: src/components/settings/PluginsSettingsTab.tsx:1209
 #: src/components/settings/PluginsSettingsTab.tsx:1330
+#: src/components/settings/SettingsModal.tsx:1826
+#: src/components/settings/SettingsModal.tsx:1936
+#: src/components/settings/SettingsModal.tsx:2008
 #: src/features/printing/components/PrintingPanel.tsx:113
 #: src/features/slicing/components/LutCurveEditor.tsx:1507
 #: src/features/slicing/components/LutCurveEditor.tsx:1650
@@ -1851,7 +1887,7 @@ msgstr "Changing printer profile requires re-slice"
 msgid "Check Again"
 msgstr "Check Again"
 
-#: src/components/settings/SettingsModal.tsx:1319
+#: src/components/settings/SettingsModal.tsx:1326
 msgid "Check for new versions and manage channels"
 msgstr "Check for new versions and manage channels"
 
@@ -1879,6 +1915,10 @@ msgstr "Chitubox File Import"
 #: src/components/settings/LocalBackupsSettingsTab.tsx:423
 msgid "Choose a local backup directory before syncing."
 msgstr "Choose a local backup directory before syncing."
+
+#: src/components/settings/SettingsModal.tsx:1995
+msgid "Choose a name for your new custom theme profile."
+msgstr "Choose a name for your new custom theme profile."
 
 #: src/components/layout/OnboardingPrinterLibrary.tsx:394
 msgid "Choose a printer to add"
@@ -1916,6 +1956,10 @@ msgstr "Choose target before slicing"
 msgid "Choose target printer"
 msgstr "Choose target printer"
 
+#: src/components/settings/GeneralSettingsTab.tsx:165
+msgid "Choose the interface language. Detected from your system on first run; your choice is remembered."
+msgstr "Choose the interface language. Detected from your system on first run; your choice is remembered."
+
 #: src/features/printing/components/PrintingPanel.tsx:255
 #: src/features/printing/components/PrintingPanel.tsx:256
 msgid "Choose upload target printer"
@@ -1941,7 +1985,7 @@ msgstr "Choose which update feed to check for new versions."
 msgid "Choose your theme"
 msgstr "Choose your theme"
 
-#: src/components/settings/GeneralSettingsTab.tsx:438
+#: src/components/settings/GeneralSettingsTab.tsx:441
 msgid "Chooses raft bottom mode for imported supports."
 msgstr "Chooses raft bottom mode for imported supports."
 
@@ -2065,6 +2109,7 @@ msgid "Click the face you want to open in the scene."
 msgstr "Click the face you want to open in the scene."
 
 #: src/components/layout/EmptySceneState.tsx:479
+#: src/components/settings/SettingsModal.tsx:1643
 msgid "Click to copy build info"
 msgstr "Click to copy build info"
 
@@ -2086,6 +2131,7 @@ msgstr "Client ID"
 #: src/components/printers/PrinterVariantPickerModal.tsx:471
 #: src/components/scene/MeshRepairReportModal.tsx:306
 #: src/components/settings/PluginsSettingsTab.tsx:1405
+#: src/components/settings/SettingsModal.tsx:1408
 #: src/features/slicing/components/LutCurveEditor.tsx:1276
 msgid "Close"
 msgstr "Close"
@@ -2098,9 +2144,17 @@ msgstr "Close clear-plate confirmation"
 msgid "Close create curve profile dialog"
 msgstr "Close create curve profile dialog"
 
+#: src/components/settings/SettingsModal.tsx:1999
+msgid "Close create custom theme dialog"
+msgstr "Close create custom theme dialog"
+
 #: src/features/slicing/components/LutCurveEditor.tsx:1734
 msgid "Close delete confirmation"
 msgstr "Close delete confirmation"
+
+#: src/components/settings/SettingsModal.tsx:1963
+msgid "Close delete theme confirmation"
+msgstr "Close delete theme confirmation"
 
 #: src/components/controls/AutoSupportPanel.tsx:485
 msgid "Close dialog"
@@ -2182,13 +2236,29 @@ msgstr "Close program"
 msgid "Close rename curve profile dialog"
 msgstr "Close rename curve profile dialog"
 
+#: src/components/settings/SettingsModal.tsx:1999
+msgid "Close rename custom theme dialog"
+msgstr "Close rename custom theme dialog"
+
 #: src/components/organisms/modals/MeshRepairModals.tsx:304
 msgid "Close repair mesh dialog"
 msgstr "Close repair mesh dialog"
 
+#: src/components/settings/SettingsModal.tsx:1891
+msgid "Close restart prompt"
+msgstr "Close restart prompt"
+
+#: src/components/settings/SettingsModal.tsx:1854
+msgid "Close restore defaults confirmation"
+msgstr "Close restore defaults confirmation"
+
 #: src/components/organisms/modals/SceneFileModals.tsx:665
 msgid "Close save scene options"
 msgstr "Close save scene options"
+
+#: src/components/settings/SettingsModal.tsx:1927
+msgid "Close save theme confirmation"
+msgstr "Close save theme confirmation"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:424
 msgid "Close scene import hollowing prompt"
@@ -2395,6 +2465,10 @@ msgstr "Confirm clearing the build plate"
 msgid "Confirm Delete"
 msgstr "Confirm Delete"
 
+#: src/components/settings/SettingsModal.tsx:1957
+msgid "Confirm delete custom theme"
+msgstr "Confirm delete custom theme"
+
 #: src/features/slicing/components/LutCurveEditor.tsx:1727
 msgid "Confirm delete LUT curve"
 msgstr "Confirm delete LUT curve"
@@ -2423,9 +2497,17 @@ msgstr "Confirm Emergency Stop"
 msgid "Confirm printer is ready to print"
 msgstr "Confirm printer is ready to print"
 
+#: src/components/settings/SettingsModal.tsx:1847
+msgid "Confirm restore defaults"
+msgstr "Confirm restore defaults"
+
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1038
 msgid "Confirm restore snapshot"
 msgstr "Confirm restore snapshot"
+
+#: src/components/settings/SettingsModal.tsx:1921
+msgid "Confirm save custom theme"
+msgstr "Confirm save custom theme"
 
 #: src/components/organisms/modals/PrintingModals.tsx:488
 msgid "Confirm Start"
@@ -2572,6 +2654,7 @@ msgid "Copied"
 msgstr "Copied"
 
 #: src/components/layout/EmptySceneState.tsx:508
+#: src/components/settings/SettingsModal.tsx:1661
 msgid "Copied!"
 msgstr "Copied!"
 
@@ -2661,6 +2744,7 @@ msgid "Crash Recovery"
 msgstr "Crash Recovery"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:485
+#: src/components/settings/SettingsModal.tsx:2018
 #: src/features/slicing/components/LutCurveEditor.tsx:1516
 msgid "Create"
 msgstr "Create"
@@ -2680,6 +2764,14 @@ msgstr "Create a snapshot now and refresh history."
 #: src/components/controls/toolRailEntries.ts:214
 msgid "Create cavity or open-face shell"
 msgstr "Create cavity or open-face shell"
+
+#: src/components/settings/SettingsModal.tsx:1993
+msgid "Create custom theme"
+msgstr "Create custom theme"
+
+#: src/components/settings/SettingsModal.tsx:1994
+msgid "Create Custom Theme"
+msgstr "Create Custom Theme"
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1491
 msgid "Create New Curve"
@@ -2765,6 +2857,7 @@ msgstr "Curves"
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:286
 #: src/components/controls/autoSupport/AutoSupportPresetSelect.tsx:57
 #: src/components/controls/autoSupport/AutoSupportSizingTierField.tsx:110
+#: src/components/settings/GeneralSettingsTab.tsx:216
 #: src/features/slicing/components/LutCurveEditor.tsx:1571
 msgid "Custom"
 msgstr "Custom"
@@ -2774,6 +2867,10 @@ msgstr "Custom"
 msgid "Custom — not a preset"
 msgstr "Custom — not a preset"
 
+#: src/components/settings/GeneralSettingsTab.tsx:239
+msgid "Custom interface scale"
+msgstr "Custom interface scale"
+
 #: src/features/slicing/components/LutCurveEditor.tsx:1613
 msgid "Custom maximum alpha"
 msgstr "Custom maximum alpha"
@@ -2781,6 +2878,18 @@ msgstr "Custom maximum alpha"
 #: src/features/slicing/components/LutCurveEditor.tsx:1593
 msgid "Custom minimum alpha"
 msgstr "Custom minimum alpha"
+
+#: src/components/settings/GeneralSettingsTab.tsx:230
+msgid "Custom scale"
+msgstr "Custom scale"
+
+#: src/components/settings/SettingsModal.tsx:2032
+msgid "Custom Theme"
+msgstr "Custom Theme"
+
+#: src/components/settings/SettingsModal.tsx:1401
+msgid "Customize DragonFruit behavior, visuals, and controls."
+msgstr "Customize DragonFruit behavior, visuals, and controls."
 
 #: src/components/ui/EditorContextMenu.tsx:117
 #: src/features/organicCut/OrganicCutPanel.tsx:901
@@ -2832,6 +2941,7 @@ msgid "Cutting..."
 msgstr "Cutting..."
 
 #: src/components/layout/FirstRunOnboarding.tsx:228
+#: src/components/settings/SettingsModal.tsx:2066
 msgid "Dark"
 msgstr "Dark"
 
@@ -2891,12 +3001,14 @@ msgstr "Decrease value"
 msgid "Default directory"
 msgstr "Default directory"
 
-#: src/components/settings/GeneralSettingsTab.tsx:437
+#: src/components/settings/GeneralSettingsTab.tsx:440
+#: src/components/settings/GeneralSettingsTab.tsx:455
+#: src/components/settings/GeneralSettingsTab.tsx:456
 msgid "Default Raft Base"
 msgstr "Default Raft Base"
 
-#: src/components/settings/GeneralSettingsTab.tsx:463
-#: src/components/settings/GeneralSettingsTab.tsx:467
+#: src/components/settings/GeneralSettingsTab.tsx:466
+#: src/components/settings/GeneralSettingsTab.tsx:470
 msgid "Default Raft Wall"
 msgstr "Default Raft Wall"
 
@@ -2948,6 +3060,11 @@ msgstr "Delete {modelName}"
 msgid "Delete & Continue"
 msgstr "Delete & Continue"
 
+#. placeholder {0}: draftCustomThemeName.trim() || _(msg`this custom theme`)
+#: src/components/settings/SettingsModal.tsx:1987
+msgid "Delete <0>{0}</0>? DragonFruit will switch back to a built-in preset."
+msgstr "Delete <0>{0}</0>? DragonFruit will switch back to a built-in preset."
+
 #: src/components/settings/LocalBackupsSettingsTab.tsx:995
 msgid "Delete Backup Snapshot"
 msgstr "Delete Backup Snapshot"
@@ -2959,6 +3076,10 @@ msgstr "Delete Curve"
 #: src/features/slicing/components/LutCurveEditor.tsx:1728
 msgid "Delete Curve Preset"
 msgstr "Delete Curve Preset"
+
+#: src/components/settings/SettingsModal.tsx:1958
+msgid "Delete Custom Theme?"
+msgstr "Delete Custom Theme?"
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:19
 msgctxt "Undo history entry"
@@ -3032,6 +3153,10 @@ msgstr "Delete supports of {modelName}"
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:611
 msgid "Delete the selected preset"
 msgstr "Delete the selected preset"
+
+#: src/components/settings/SettingsModal.tsx:1981
+msgid "Delete Theme"
+msgstr "Delete Theme"
 
 #: src/components/settings/BackupsSettingsTab.tsx:690
 msgid "Delete this backup snapshot from GitHub history? This cannot be undone."
@@ -3410,7 +3535,7 @@ msgstr "Each object was repaired on its own."
 msgid "Early access · May be unstable"
 msgstr "Early access · May be unstable"
 
-#: src/components/settings/SettingsModal.tsx:1289
+#: src/components/settings/SettingsModal.tsx:1296
 msgid "Early-access and experimental features"
 msgstr "Early-access and experimental features"
 
@@ -3532,7 +3657,7 @@ msgstr "Enable automatic backups"
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 
-#: src/components/settings/GeneralSettingsTab.tsx:464
+#: src/components/settings/GeneralSettingsTab.tsx:467
 msgid "Enable perimeter wall for imported solid rafts."
 msgstr "Enable perimeter wall for imported solid rafts."
 
@@ -3671,12 +3796,16 @@ msgstr "Expand webcam view"
 msgid "Experiment changes apply after you restart DragonFruit or reload the window."
 msgstr "Experiment changes apply after you restart DragonFruit or reload the window."
 
+#: src/components/settings/SettingsModal.tsx:1886
+msgid "Experiment changes take effect after a restart."
+msgstr "Experiment changes take effect after a restart."
+
 #: src/components/settings/ExperimentsSettingsTab.tsx:67
 msgid "Experimental Features"
 msgstr "Experimental Features"
 
 #: src/components/settings/ExperimentsSettingsTab.tsx:167
-#: src/components/settings/SettingsModal.tsx:1288
+#: src/components/settings/SettingsModal.tsx:1295
 msgid "Experiments"
 msgstr "Experiments"
 
@@ -3798,9 +3927,17 @@ msgstr "Failed to ensure repository."
 msgid "Failed to export LUT curve profile. {reason}"
 msgstr "Failed to export LUT curve profile. {reason}"
 
+#: src/components/settings/settingsMessages.ts:29
+msgid "Failed to export theme profile. {reason}"
+msgstr "Failed to export theme profile. {reason}"
+
 #: src/features/slicing/components/LutCurveEditor.tsx:1154
 msgid "Failed to import LUT profile."
 msgstr "Failed to import LUT profile."
+
+#: src/components/settings/settingsMessages.ts:34
+msgid "Failed to import theme profile. {reason}"
+msgstr "Failed to import theme profile. {reason}"
 
 #: src/components/settings/LocalBackupsSettingsTab.tsx:626
 msgid "Failed to initialize local backups."
@@ -4016,6 +4153,10 @@ msgstr "Flip model stats card"
 msgid "Flip Tenon"
 msgstr "Flip Tenon"
 
+#: src/components/settings/GeneralSettingsTab.tsx:318
+msgid "Floating Windows"
+msgstr "Floating Windows"
+
 #: src/components/settings/MultiPlateSettingsTab.tsx:26
 msgid "Follow the plate a model lands on"
 msgstr "Follow the plate a model lands on"
@@ -4037,7 +4178,7 @@ msgstr "Force Push Local"
 msgid "Forest Report"
 msgstr "Forest Report"
 
-#: src/components/settings/GeneralSettingsTab.tsx:344
+#: src/components/settings/GeneralSettingsTab.tsx:347
 msgid "Forget all stored panel positions and return to seeded layout."
 msgstr "Forget all stored panel positions and return to seeded layout."
 
@@ -4080,7 +4221,7 @@ msgid "Gap Width"
 msgstr "Gap Width"
 
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
-#: src/components/settings/SettingsModal.tsx:1228
+#: src/components/settings/SettingsModal.tsx:1235
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:20
 msgid "General"
 msgstr "General"
@@ -4384,7 +4525,7 @@ msgstr "Horizontal"
 msgid "Horizontal angles are not good for holding up overhangs. They are only good for lateral stability."
 msgstr "Horizontal angles are not good for holding up overhangs. They are only good for lateral stability."
 
-#: src/components/settings/SettingsModal.tsx:1270
+#: src/components/settings/SettingsModal.tsx:1277
 msgid "Hotkeys"
 msgstr "Hotkeys"
 
@@ -4540,6 +4681,10 @@ msgstr "Import complete • Plate #{plateId}. Click Print Now when ready."
 #: src/app/page.tsx:556
 msgid "Import complete. Click Print Now when ready."
 msgstr "Import complete. Click Print Now when ready."
+
+#: src/components/settings/GeneralSettingsTab.tsx:429
+msgid "Import Defaults"
+msgstr "Import Defaults"
 
 #: src/components/modals/ScenePluginMissingModal.tsx:47
 #: src/components/modals/ScenePrinterMismatchModal.tsx:115
@@ -4795,11 +4940,13 @@ msgstr "Installing Update…"
 msgid "Installing…"
 msgstr "Installing…"
 
-#: src/components/settings/GeneralSettingsTab.tsx:170
+#: src/components/settings/GeneralSettingsTab.tsx:173
 msgid "Interface language"
 msgstr "Interface language"
 
-#: src/components/settings/GeneralSettingsTab.tsx:206
+#: src/components/settings/GeneralSettingsTab.tsx:209
+#: src/components/settings/GeneralSettingsTab.tsx:219
+#: src/components/settings/GeneralSettingsTab.tsx:220
 msgid "Interface scale"
 msgstr "Interface scale"
 
@@ -4929,6 +5076,10 @@ msgstr "Keep {currentPrinterName}"
 msgid "Keep {previousPrinterName}"
 msgstr "Keep {previousPrinterName}"
 
+#: src/components/settings/SettingsModal.tsx:1863
+msgid "Keep Current"
+msgstr "Keep Current"
+
 #. Cancels the pending profile change and closes this warning dialog, leaving the previous profile selection untouched. Paired with the "Continue" button below.
 #: src/components/layout/TopBar.tsx:1212
 msgid "Keep current profiles"
@@ -4950,6 +5101,10 @@ msgstr "Keep going without a printer. You can add one later."
 #: src/components/organisms/modals/SceneFileModals.tsx:473
 msgid "Keep Hollow"
 msgstr "Keep Hollow"
+
+#: src/components/settings/GeneralSettingsTab.tsx:321
+msgid "Keep moved panel positions between sessions, or always start from the default workspace layout."
+msgstr "Keep moved panel positions between sessions, or always start from the default workspace layout."
 
 #: src/components/organisms/modals/MeshRepairModals.tsx:372
 msgid "Keep Original"
@@ -4975,11 +5130,15 @@ msgstr "Keep the Multi-Tank printer"
 msgid "Keep the preset"
 msgstr "Keep the preset"
 
+#: src/components/settings/SettingsModal.tsx:1972
+msgid "Keep Theme"
+msgstr "Keep Theme"
+
 #: src/components/scene/repairProgressMessages.ts:33
 msgid "Keeping the largest pieces"
 msgstr "Keeping the largest pieces"
 
-#: src/components/settings/SettingsModal.tsx:1271
+#: src/components/settings/SettingsModal.tsx:1278
 msgid "Keyboard bindings and presets"
 msgstr "Keyboard bindings and presets"
 
@@ -4988,12 +5147,13 @@ msgstr "Keyboard bindings and presets"
 msgid "Knot"
 msgstr "Knot"
 
+#: src/components/settings/GeneralSettingsTab.tsx:162
 #: src/components/ui/LanguageSwitcher.tsx:38
 #: src/components/ui/LanguageSwitcher.tsx:39
 msgid "Language"
 msgstr "Language"
 
-#: src/components/settings/GeneralSettingsTab.tsx:207
+#: src/components/settings/GeneralSettingsTab.tsx:210
 msgid "Larger percentages magnify the whole UI."
 msgstr "Larger percentages magnify the whole UI."
 
@@ -5153,7 +5313,7 @@ msgstr "Leave the collection as it is"
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1996
-#: src/components/settings/GeneralSettingsTab.tsx:282
+#: src/components/settings/GeneralSettingsTab.tsx:285
 msgid "Left"
 msgstr "Left"
 
@@ -5196,6 +5356,7 @@ msgid "Lift the selected models to this distance so a support can stand under th
 msgstr "Lift the selected models to this distance so a support can stand under them; off returns them to the height they were at."
 
 #: src/components/layout/FirstRunOnboarding.tsx:259
+#: src/components/settings/SettingsModal.tsx:2066
 msgid "Light"
 msgstr "Light"
 
@@ -5210,7 +5371,7 @@ msgid "Lightness"
 msgstr "Lightness"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:444
+#: src/components/settings/GeneralSettingsTab.tsx:447
 #: src/supports/Settings/components/RaftSettingsCard.tsx:120
 msgid "Line"
 msgstr "Line"
@@ -5270,7 +5431,7 @@ msgstr "Load share"
 msgid "Load Support Data (V2)"
 msgstr "Load Support Data (V2)"
 
-#: src/components/settings/SettingsModal.tsx:1283
+#: src/components/settings/SettingsModal.tsx:1290
 msgid "Load vendor profile plugins"
 msgstr "Load vendor profile plugins"
 
@@ -5372,7 +5533,7 @@ msgstr "Local backup directory updated."
 msgid "Local backup sync failed."
 msgstr "Local backup sync failed."
 
-#: src/components/settings/SettingsModal.tsx:1301
+#: src/components/settings/SettingsModal.tsx:1308
 msgid "Local on-disk backup snapshots"
 msgstr "Local on-disk backup snapshots"
 
@@ -5419,11 +5580,11 @@ msgstr "Locked"
 msgid "Locked materials cannot be changed. Unlock or make a custom copy before applying settings."
 msgstr "Locked materials cannot be changed. Unlock or make a custom copy before applying settings."
 
-#: src/components/settings/SettingsModal.tsx:1313
+#: src/components/settings/SettingsModal.tsx:1320
 msgid "Log file location and verbosity"
 msgstr "Log file location and verbosity"
 
-#: src/components/settings/SettingsModal.tsx:1312
+#: src/components/settings/SettingsModal.tsx:1319
 msgid "Logging"
 msgstr "Logging"
 
@@ -5476,6 +5637,10 @@ msgstr "LUT: {curveName}"
 #: src/components/scene/MeshRepairReportModal.tsx:175
 msgid "Made the mesh watertight."
 msgstr "Made the mesh watertight."
+
+#: src/components/settings/SettingsModal.tsx:1350
+msgid "Mainline Build"
+msgstr "Mainline Build"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1295
 #: src/components/settings/LocalBackupsSettingsTab.tsx:926
@@ -5655,7 +5820,7 @@ msgstr "Merging Supports…"
 #. File type badge on the recent files list. Noun — labels a mesh file (.stl, .obj, .3mf).
 #. View mode: mesh edges drawn over a solid surface, so back edges stay hidden.
 #: src/components/layout/EmptySceneState.tsx:703
-#: src/components/settings/SettingsModal.tsx:1240
+#: src/components/settings/SettingsModal.tsx:1247
 #: src/features/shaders/mesh/types.ts:45
 msgid "Mesh"
 msgstr "Mesh"
@@ -5937,7 +6102,7 @@ msgid "Multi-Material scene on a single-material printer"
 msgstr "Multi-Material scene on a single-material printer"
 
 #: src/components/controls/ArrangePanel.tsx:194
-#: src/components/settings/SettingsModal.tsx:1258
+#: src/components/settings/SettingsModal.tsx:1265
 msgid "Multi-Plate"
 msgstr "Multi-Plate"
 
@@ -6331,6 +6496,10 @@ msgstr "Not connected"
 msgid "Not created yet"
 msgstr "Not created yet"
 
+#: src/components/settings/SettingsModal.tsx:1900
+msgid "Not Now"
+msgstr "Not Now"
+
 #: src/components/settings/LocalBackupsSettingsTab.tsx:766
 msgid "Not selected"
 msgstr "Not selected"
@@ -6368,7 +6537,7 @@ msgstr "off"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #. Toggle state shown uppercase on the grid switch in the support settings.
-#: src/components/settings/GeneralSettingsTab.tsx:443
+#: src/components/settings/GeneralSettingsTab.tsx:446
 #: src/components/settings/PerformanceSettingsTab.tsx:226
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 #: src/supports/Settings/components/RaftSettingsCard.tsx:118
@@ -6385,12 +6554,12 @@ msgstr "Off"
 #: src/components/controls/TerritoryVoxelControls.tsx:67
 #: src/components/settings/BackupsSettingsTab.tsx:1258
 #: src/components/settings/ExperimentsSettingsTab.tsx:200
-#: src/components/settings/GeneralSettingsTab.tsx:332
-#: src/components/settings/GeneralSettingsTab.tsx:394
-#: src/components/settings/GeneralSettingsTab.tsx:469
-#: src/components/settings/GeneralSettingsTab.tsx:488
-#: src/components/settings/GeneralSettingsTab.tsx:506
-#: src/components/settings/GeneralSettingsTab.tsx:523
+#: src/components/settings/GeneralSettingsTab.tsx:335
+#: src/components/settings/GeneralSettingsTab.tsx:397
+#: src/components/settings/GeneralSettingsTab.tsx:472
+#: src/components/settings/GeneralSettingsTab.tsx:491
+#: src/components/settings/GeneralSettingsTab.tsx:509
+#: src/components/settings/GeneralSettingsTab.tsx:526
 #: src/components/settings/LocalBackupsSettingsTab.tsx:887
 #: src/components/settings/MeshSettingsTab.tsx:368
 #: src/components/settings/MultiPlateSettingsTab.tsx:67
@@ -6405,7 +6574,7 @@ msgstr "Off"
 msgid "OFF"
 msgstr "OFF"
 
-#: src/components/settings/GeneralSettingsTab.tsx:483
+#: src/components/settings/GeneralSettingsTab.tsx:486
 msgid "OFF makes imported root diameter match trunk diameter."
 msgstr "OFF makes imported root diameter match trunk diameter."
 
@@ -6465,12 +6634,12 @@ msgstr "On"
 #: src/components/controls/TerritoryVoxelControls.tsx:66
 #: src/components/settings/BackupsSettingsTab.tsx:1259
 #: src/components/settings/ExperimentsSettingsTab.tsx:204
-#: src/components/settings/GeneralSettingsTab.tsx:333
-#: src/components/settings/GeneralSettingsTab.tsx:395
-#: src/components/settings/GeneralSettingsTab.tsx:470
-#: src/components/settings/GeneralSettingsTab.tsx:489
-#: src/components/settings/GeneralSettingsTab.tsx:507
-#: src/components/settings/GeneralSettingsTab.tsx:524
+#: src/components/settings/GeneralSettingsTab.tsx:336
+#: src/components/settings/GeneralSettingsTab.tsx:398
+#: src/components/settings/GeneralSettingsTab.tsx:473
+#: src/components/settings/GeneralSettingsTab.tsx:492
+#: src/components/settings/GeneralSettingsTab.tsx:510
+#: src/components/settings/GeneralSettingsTab.tsx:527
 #: src/components/settings/LocalBackupsSettingsTab.tsx:888
 #: src/components/settings/MeshSettingsTab.tsx:369
 #: src/components/settings/MultiPlateSettingsTab.tsx:66
@@ -6821,6 +6990,10 @@ msgstr "Paint support blocker"
 msgid "Parent-child merges across detected islands"
 msgstr "Parent-child merges across detected islands"
 
+#: src/components/settings/GeneralSettingsTab.tsx:270
+msgid "Park the tools in a column on the left edge, or in a bar centred under the app bar."
+msgstr "Park the tools in a column on the left edge, or in a bar centred under the app bar."
+
 #. placeholder {0}: part.index + 1
 #. placeholder {1}: part.triangles_after
 #: src/components/scene/MeshRepairReportModal.tsx:371
@@ -6879,7 +7052,7 @@ msgstr "Pausing…"
 msgid "Pending"
 msgstr "Pending"
 
-#: src/components/settings/GeneralSettingsTab.tsx:327
+#: src/components/settings/GeneralSettingsTab.tsx:330
 msgid "Persist dragged panel positions in local storage."
 msgstr "Persist dragged panel positions in local storage."
 
@@ -6983,7 +7156,7 @@ msgstr "Plate {index}"
 msgid "Plate 1"
 msgstr "Plate 1"
 
-#: src/components/settings/SettingsModal.tsx:1259
+#: src/components/settings/SettingsModal.tsx:1266
 msgid "Plate behaviour across several beds"
 msgstr "Plate behaviour across several beds"
 
@@ -7076,11 +7249,11 @@ msgid "Plugin repository URL"
 msgstr "Plugin repository URL"
 
 #: src/components/settings/PluginsSettingsTab.tsx:812
-#: src/components/settings/SettingsModal.tsx:1282
+#: src/components/settings/SettingsModal.tsx:1289
 msgid "Plugins"
 msgstr "Plugins"
 
-#: src/components/settings/SettingsModal.tsx:1247
+#: src/components/settings/SettingsModal.tsx:1254
 msgid "PNG compression and engine metadata"
 msgstr "PNG compression and engine metadata"
 
@@ -7189,6 +7362,10 @@ msgstr "Preview Model"
 #: src/components/controls/IslandsPanel.tsx:221
 msgid "Previous (B)"
 msgstr "Previous (B)"
+
+#: src/components/settings/SettingsModal.tsx:2076
+msgid "Primary branding"
+msgstr "Primary branding"
 
 #: src/components/settings/FleetManagement.tsx:134
 msgid "Primary printer assigned to this profile."
@@ -7416,7 +7593,7 @@ msgstr "Progress"
 msgid "Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)"
 msgstr "Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)"
 
-#: src/components/settings/SettingsModal.tsx:1235
+#: src/components/settings/SettingsModal.tsx:1242
 msgid "Projection and navigation behavior"
 msgstr "Projection and navigation behavior"
 
@@ -7645,6 +7822,14 @@ msgstr "Releases"
 msgid "Reload DragonFruit now"
 msgstr "Reload DragonFruit now"
 
+#: src/components/settings/SettingsModal.tsx:1915
+msgid "Reload DragonFruit now to apply your experiment changes? Any unsaved changes to the current scene will be lost."
+msgstr "Reload DragonFruit now to apply your experiment changes? Any unsaved changes to the current scene will be lost."
+
+#: src/components/settings/SettingsModal.tsx:1909
+msgid "Reload Now"
+msgstr "Reload Now"
+
 #: src/components/settings/PluginsSettingsTab.tsx:98
 msgid "Reload Now ({seconds}s)"
 msgstr "Reload Now ({seconds}s)"
@@ -7665,8 +7850,8 @@ msgstr "Reloading loads an installed plugin's code, or releases a removed one's 
 msgid "Remaining"
 msgstr "Remaining"
 
-#: src/components/settings/GeneralSettingsTab.tsx:326
-#: src/components/settings/GeneralSettingsTab.tsx:330
+#: src/components/settings/GeneralSettingsTab.tsx:329
+#: src/components/settings/GeneralSettingsTab.tsx:333
 msgid "Remember window positions"
 msgstr "Remember window positions"
 
@@ -7856,6 +8041,14 @@ msgstr "Rename build plate"
 msgid "Rename Curve Profile"
 msgstr "Rename Curve Profile"
 
+#: src/components/settings/SettingsModal.tsx:1993
+msgid "Rename custom theme"
+msgstr "Rename custom theme"
+
+#: src/components/settings/SettingsModal.tsx:1994
+msgid "Rename Custom Theme"
+msgstr "Rename Custom Theme"
+
 #: src/components/controls/ModelManagerPanel.tsx:497
 #: src/components/controls/ModelManagerPanel.tsx:1041
 msgid "Rename folder"
@@ -8039,6 +8232,7 @@ msgid "Requires connected printer with supported upload capability and a generat
 msgstr "Requires connected printer with supported upload capability and a generated print file"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:630
+#: src/components/settings/GeneralSettingsTab.tsx:356
 #: src/features/hole-punching/HolePunchPanel.tsx:242
 #: src/features/hollowing/HollowingPanel.tsx:332
 #: src/features/organicCut/OrganicCutPanel.tsx:759
@@ -8078,7 +8272,7 @@ msgstr "Reset Layout"
 msgid "Reset Rotation"
 msgstr "Reset Rotation"
 
-#: src/components/settings/GeneralSettingsTab.tsx:343
+#: src/components/settings/GeneralSettingsTab.tsx:346
 msgid "Reset saved window layout"
 msgstr "Reset saved window layout"
 
@@ -8153,9 +8347,15 @@ msgstr "Restore as Current"
 msgid "Restore defaults"
 msgstr "Restore defaults"
 
+#: src/components/settings/SettingsModal.tsx:1813
+#: src/components/settings/SettingsModal.tsx:1872
 #: src/supports/Settings/components/PresetSelector.tsx:652
 msgid "Restore Defaults"
 msgstr "Restore Defaults"
+
+#: src/components/settings/SettingsModal.tsx:1848
+msgid "Restore Defaults?"
+msgstr "Restore Defaults?"
 
 #: src/supports/Settings/components/PresetSelector.tsx:906
 #: src/supports/Settings/components/PresetSelector.tsx:907
@@ -8254,8 +8454,8 @@ msgstr "Roots"
 msgid "Roots Diameter"
 msgstr "Roots Diameter"
 
-#: src/components/settings/GeneralSettingsTab.tsx:482
-#: src/components/settings/GeneralSettingsTab.tsx:486
+#: src/components/settings/GeneralSettingsTab.tsx:485
+#: src/components/settings/GeneralSettingsTab.tsx:489
 msgid "Roots Enabled on Import"
 msgstr "Roots Enabled on Import"
 
@@ -8352,6 +8552,11 @@ msgstr "Save & Close"
 msgid "Save & New Scene"
 msgstr "Save & New Scene"
 
+#. placeholder {0}: draftCustomThemeName.trim() || _(msg`this custom theme`)
+#: src/components/settings/SettingsModal.tsx:1951
+msgid "Save <0>{0}</0> with the current scheme and palette values?"
+msgstr "Save <0>{0}</0> with the current scheme and palette values?"
+
 #: src/supports/Settings/components/PresetSelector.tsx:610
 msgid "Save Changes"
 msgstr "Save Changes"
@@ -8377,6 +8582,7 @@ msgid "Save Material"
 msgstr "Save Material"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:485
+#: src/components/settings/SettingsModal.tsx:2018
 #: src/features/slicing/components/LutCurveEditor.tsx:1660
 msgid "Save Name"
 msgstr "Save Name"
@@ -8404,6 +8610,14 @@ msgstr "Save settings"
 #: src/components/settings/LocalBackupsSettingsTab.tsx:840
 msgid "Save snapshots to your local backup folder, then review and restore any point-in-time snapshot in-app."
 msgstr "Save snapshots to your local backup folder, then review and restore any point-in-time snapshot in-app."
+
+#: src/components/settings/SettingsModal.tsx:1945
+msgid "Save Theme"
+msgstr "Save Theme"
+
+#: src/components/settings/SettingsModal.tsx:1922
+msgid "Save Theme Changes?"
+msgstr "Save Theme Changes?"
 
 #: src/components/organisms/modals/PrintingModals.tsx:1950
 #: src/components/organisms/modals/PrintingModals.tsx:1951
@@ -8535,7 +8749,7 @@ msgid "Scene"
 msgstr "Scene"
 
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:180
-#: src/components/settings/SettingsModal.tsx:1294
+#: src/components/settings/SettingsModal.tsx:1301
 msgid "Scene Autosave"
 msgstr "Scene Autosave"
 
@@ -8645,6 +8859,10 @@ msgstr "Search printers"
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:253
 msgid "sec"
 msgstr "sec"
+
+#: src/components/settings/SettingsModal.tsx:2096
+msgid "Secondary branding"
+msgstr "Secondary branding"
 
 #: src/supports/Curves/CurveSettingsCard.tsx:161
 msgid "Segment curve"
@@ -8845,7 +9063,7 @@ msgstr "Send generated print file to connected printer"
 msgid "Send generated print file to selected printer"
 msgstr "Send generated print file to selected printer"
 
-#: src/components/settings/SettingsModal.tsx:1307
+#: src/components/settings/SettingsModal.tsx:1314
 msgid "Send sliced files to UVTools for analysis"
 msgstr "Send sliced files to UVTools for analysis"
 
@@ -8927,6 +9145,7 @@ msgstr "Setting"
 
 #: src/components/layout/TopBar.tsx:1122
 #: src/components/layout/TopBar.tsx:1123
+#: src/components/settings/SettingsModal.tsx:1399
 msgid "Settings"
 msgstr "Settings"
 
@@ -8942,7 +9161,7 @@ msgstr "Shader & Preview"
 msgid "Shader Type"
 msgstr "Shader Type"
 
-#: src/components/settings/SettingsModal.tsx:1241
+#: src/components/settings/SettingsModal.tsx:1248
 msgid "Shader, rendering options, and selection behavior"
 msgstr "Shader, rendering options, and selection behavior"
 
@@ -9059,6 +9278,10 @@ msgstr "Show Nodes In Voxels"
 msgid "Show or hide the model list"
 msgstr "Show or hide the model list"
 
+#: src/components/settings/GeneralSettingsTab.tsx:383
+msgid "Show placement tooltips next to the cursor while adding supports."
+msgstr "Show placement tooltips next to the cursor while adding supports."
+
 #: src/components/controls/IslandsPanel.tsx:379
 msgid "Show plate-contact islands"
 msgstr "Show plate-contact islands"
@@ -9079,8 +9302,8 @@ msgstr "Show Report"
 msgid "Show restore/discard prompt if a dirty autosave is detected at startup."
 msgstr "Show restore/discard prompt if a dirty autosave is detected at startup."
 
-#: src/components/settings/GeneralSettingsTab.tsx:388
-#: src/components/settings/GeneralSettingsTab.tsx:392
+#: src/components/settings/GeneralSettingsTab.tsx:391
+#: src/components/settings/GeneralSettingsTab.tsx:395
 msgid "Show support tooltips"
 msgstr "Show support tooltips"
 
@@ -9092,7 +9315,7 @@ msgstr "Show the cut preview"
 msgid "Show Tuner"
 msgstr "Show Tuner"
 
-#: src/components/settings/GeneralSettingsTab.tsx:389
+#: src/components/settings/GeneralSettingsTab.tsx:392
 msgid "Shows \"Cannot Place Support\" and \"Stability Warning\" tooltips."
 msgstr "Shows \"Cannot Place Support\" and \"Stability Warning\" tooltips."
 
@@ -9220,7 +9443,7 @@ msgid "Slicer encoder"
 msgstr "Slicer encoder"
 
 #: src/components/scene/scanProgressMessages.ts:20
-#: src/components/settings/SettingsModal.tsx:1246
+#: src/components/settings/SettingsModal.tsx:1253
 #: src/features/slicing/components/SlicingPanel.tsx:2390
 #: src/features/slicing/components/SlicingPanel.tsx:2409
 msgid "Slicing"
@@ -9320,7 +9543,7 @@ msgid "Soft organic curves."
 msgstr "Soft organic curves."
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:445
+#: src/components/settings/GeneralSettingsTab.tsx:448
 #: src/supports/Settings/components/RaftSettingsCard.tsx:119
 msgid "Solid"
 msgstr "Solid"
@@ -9611,6 +9834,10 @@ msgstr "Support Size"
 msgid "Support Studio"
 msgstr "Support Studio"
 
+#: src/components/settings/GeneralSettingsTab.tsx:380
+msgid "Support Tooltips"
+msgstr "Support Tooltips"
+
 #: src/supports/PlacementLogic/SupportLimitations.tsx:14
 msgid "Support would collide with the model geometry."
 msgstr "Support would collide with the model geometry."
@@ -9758,6 +9985,10 @@ msgstr "Target material (matching sliced layer height)"
 #: src/components/organisms/modals/PrintingModals.tsx:872
 msgid "Target printer"
 msgstr "Target printer"
+
+#: src/components/settings/SettingsModal.tsx:1676
+msgid "Team & Credits"
+msgstr "Team & Credits"
 
 #: src/components/scene/MeshRepairReportModal.tsx:496
 msgid "Technical details"
@@ -10036,9 +10267,13 @@ msgstr "The update is being installed. DragonFruit will restart automatically."
 msgid "The webcam image could not be loaded."
 msgstr "The webcam image could not be loaded."
 
-#: src/components/settings/SettingsModal.tsx:1265
+#: src/components/settings/SettingsModal.tsx:1272
 msgid "Theme and custom UI token customization"
 msgstr "Theme and custom UI token customization"
+
+#: src/components/settings/SettingsModal.tsx:2025
+msgid "Theme name"
+msgstr "Theme name"
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:137
 msgid "Thickness"
@@ -10046,6 +10281,7 @@ msgstr "Thickness"
 
 #: src/components/organisms/modals/PrintingModals.tsx:387
 #: src/components/settings/LocalBackupsSettingsTab.tsx:996
+#: src/components/settings/SettingsModal.tsx:1959
 #: src/supports/Settings/components/PresetSelector.tsx:864
 #: src/supports/Settings/components/PresetSelector.tsx:957
 msgid "This action cannot be undone."
@@ -10062,6 +10298,11 @@ msgstr "This backup snapshot will be permanently removed from disk."
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:656
 msgid "This cannot be undone."
 msgstr "This cannot be undone."
+
+#: src/components/settings/SettingsModal.tsx:1951
+#: src/components/settings/SettingsModal.tsx:1987
+msgid "this custom theme"
+msgstr "this custom theme"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:501
 msgid "This feature is still under development."
@@ -10149,6 +10390,10 @@ msgstr "This printer works over the network only. Connect it to upload or print.
 msgid "This removes the plugin from your profile library."
 msgstr "This removes the plugin from your profile library."
 
+#: src/components/settings/SettingsModal.tsx:1849
+msgid "This resets settings in this dialog to their default values."
+msgstr "This resets settings in this dialog to their default values."
+
 #: src/components/layout/EmptySceneState.tsx:81
 msgid "This scene is aggressively unoccupied."
 msgstr "This scene is aggressively unoccupied."
@@ -10193,6 +10438,10 @@ msgstr "This setting applies to every app that uses WebView2."
 #: src/components/modals/DestructiveTransformModal.tsx:75
 msgid "This transform invalidates existing supports. If you continue, all supports for this model will be deleted."
 msgstr "This transform invalidates existing supports. If you continue, all supports for this model will be deleted."
+
+#: src/components/settings/SettingsModal.tsx:1923
+msgid "This updates the selected custom theme profile."
+msgstr "This updates the selected custom theme profile."
 
 #: src/components/organisms/modals/PrintingModals.tsx:388
 msgid "This will immediately halt the printer."
@@ -10284,13 +10533,19 @@ msgstr "Too close to an existing support."
 msgid "Tool layout"
 msgstr "Tool layout"
 
-#: src/components/settings/GeneralSettingsTab.tsx:275
+#: src/components/settings/GeneralSettingsTab.tsx:267
+msgid "Toolbar"
+msgstr "Toolbar"
+
+#: src/components/settings/GeneralSettingsTab.tsx:278
+#: src/components/settings/GeneralSettingsTab.tsx:288
+#: src/components/settings/GeneralSettingsTab.tsx:289
 msgid "Toolbar position"
 msgstr "Toolbar position"
 
 #. View cube face (seen from above), rendered uppercase inside a small 3D cube. Keep it as short as possible.
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1997
-#: src/components/settings/GeneralSettingsTab.tsx:281
+#: src/components/settings/GeneralSettingsTab.tsx:284
 msgid "Top"
 msgstr "Top"
 
@@ -10360,9 +10615,13 @@ msgstr "Trusted sources"
 msgid "Try again"
 msgstr "Try again"
 
-#: src/components/settings/SettingsModal.tsx:1264
+#: src/components/settings/SettingsModal.tsx:1271
 msgid "UI & Theme"
 msgstr "UI & Theme"
+
+#: src/components/settings/GeneralSettingsTab.tsx:199
+msgid "UI Scale"
+msgstr "UI Scale"
 
 #: src/app/page.tsx:7971
 msgid "Unapplied Changes"
@@ -10426,9 +10685,14 @@ msgstr "Unknown error"
 msgid "Unknown error installing the update."
 msgstr "Unknown error installing the update."
 
+#: src/components/settings/SettingsModal.tsx:725
 #: src/features/slicing/components/LutCurveEditor.tsx:1130
 msgid "Unknown export error"
 msgstr "Unknown export error"
+
+#: src/components/settings/SettingsModal.tsx:755
+msgid "Unknown import error"
+msgstr "Unknown import error"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1546
 #: src/components/settings/BackupsSettingsTab.tsx:1565
@@ -10554,11 +10818,15 @@ msgstr "Update failed"
 msgid "Update installed. DragonFruit will restart."
 msgstr "Update installed. DragonFruit will restart."
 
+#: src/components/settings/SettingsModal.tsx:1995
+msgid "Update the display name for this custom theme profile."
+msgstr "Update the display name for this custom theme profile."
+
 #: src/features/slicing/components/LutCurveEditor.tsx:1635
 msgid "Update the display name for this LUT curve profile."
 msgstr "Update the display name for this LUT curve profile."
 
-#: src/components/settings/SettingsModal.tsx:1318
+#: src/components/settings/SettingsModal.tsx:1325
 msgid "Updates"
 msgstr "Updates"
 
@@ -10692,7 +10960,7 @@ msgstr "Using Material Settings"
 msgid "Using SAT-based 2.5D nesting to pack duplicates onto the plate."
 msgstr "Using SAT-based 2.5D nesting to pack duplicates onto the plate."
 
-#: src/components/settings/SettingsModal.tsx:1306
+#: src/components/settings/SettingsModal.tsx:1313
 msgid "UVTools"
 msgstr "UVTools"
 
@@ -10722,6 +10990,7 @@ msgid "Version"
 msgstr "Version"
 
 #: src/components/layout/EmptySceneState.tsx:117
+#: src/components/settings/settingsMessages.ts:19
 #: src/features/updater/updaterMessages.ts:29
 msgid "Version {version}"
 msgstr "Version {version}"
@@ -10738,7 +11007,7 @@ msgstr "Version {version} • update ready"
 msgid "Version {version} is ready to install"
 msgstr "Version {version} is ready to install"
 
-#: src/components/settings/SettingsModal.tsx:1325
+#: src/components/settings/SettingsModal.tsx:1332
 msgid "Version info and project details"
 msgstr "Version info and project details"
 
@@ -11018,11 +11287,11 @@ msgstr "Wireframe"
 msgid "With great resin comes great responsibility."
 msgstr "With great resin comes great responsibility."
 
-#: src/components/settings/SettingsModal.tsx:1252
+#: src/components/settings/SettingsModal.tsx:1259
 msgid "Workspace"
 msgstr "Workspace"
 
-#: src/components/settings/SettingsModal.tsx:1229
+#: src/components/settings/SettingsModal.tsx:1236
 msgid "Workspace behavior and panel layout"
 msgstr "Workspace behavior and panel layout"
 
@@ -11095,6 +11364,10 @@ msgstr "You can replace all existing supports with auto-placed ones, or incorpor
 #: src/components/modals/SceneMaterialReassignModal.tsx:281
 msgid "You can share materials with printers that use the same material settings and output format in Material Settings."
 msgstr "You can share materials with printers that use the same material settings and output format in Material Settings."
+
+#: src/components/settings/SettingsModal.tsx:1878
+msgid "You can still review the changes before saving. Nothing is written until you click <0>Apply</0>."
+msgstr "You can still review the changes before saving. Nothing is written until you click <0>Apply</0>."
 
 #: src/components/organisms/modals/SceneFileModals.tsx:574
 #: src/components/organisms/modals/SceneFileModals.tsx:598
