@@ -557,6 +557,10 @@ msgstr ""
 msgid "<0>Auto-Arrange</0> will reposition imported models onto free space on the plate."
 msgstr ""
 
+#: src/features/updater/UpdatesSettingsTab.tsx:171
+msgid "<0>Development Previews</0> are built from the <1>dev</1> branch for early testing. Expect bugs and breaking changes — switch back to Stable Builds at any time."
+msgstr ""
+
 #: src/components/scene/MeshRepairConfirmModal.tsx:131
 msgid "<0>Disclaimer:</0> Repair is recommended. Loading this mesh as-is may cause slicing errors or print failures, and successful output cannot be guaranteed."
 msgstr ""
@@ -949,6 +953,7 @@ msgstr ""
 #: src/components/controls/IslandsPanel.tsx:313
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
+#: src/features/updater/UpdatesSettingsTab.tsx:125
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:236
 msgid "Apply"
 msgstr ""
@@ -1708,6 +1713,7 @@ msgstr ""
 #: src/features/slicing/components/SlicingPanel.tsx:3221
 #: src/features/slicing/components/SlicingPanel.tsx:3260
 #: src/features/updater/UpdateCheckerSection.tsx:265
+#: src/features/updater/UpdatesSettingsTab.tsx:103
 #: src/supports/Settings/components/PresetSelector.tsx:835
 #: src/supports/Settings/components/PresetSelector.tsx:878
 #: src/supports/Settings/components/PresetSelector.tsx:927
@@ -1925,6 +1931,10 @@ msgstr ""
 
 #: src/components/modals/SceneMaterialReassignModal.tsx:151
 msgid "Choose which materials on <0>{newPrinterName}</0> the scene should use."
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:91
+msgid "Choose which update feed to check for new versions."
 msgstr ""
 
 #: src/components/layout/FirstRunOnboarding.tsx:200
@@ -3117,6 +3127,10 @@ msgstr ""
 msgid "Detection"
 msgstr ""
 
+#: src/features/updater/UpdatesSettingsTab.tsx:160
+msgid "Development Previews"
+msgstr ""
+
 #: src/app/page.tsx:5188
 msgid "Device still processing"
 msgstr ""
@@ -3390,6 +3404,10 @@ msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:454
 msgid "Each object was repaired on its own."
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:163
+msgid "Early access · May be unstable"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1289
@@ -7522,6 +7540,10 @@ msgstr "Zuletzt verwendete Dateien"
 msgid "Recombining model and support geometry…"
 msgstr ""
 
+#: src/features/updater/UpdatesSettingsTab.tsx:146
+msgid "Recommended · Production"
+msgstr ""
+
 #: src/components/organisms/modals/PrintingModals.tsx:1542
 msgid "Reconnect this printer in Network Settings, or choose a different online printer from the selector above."
 msgstr ""
@@ -7598,6 +7620,20 @@ msgstr ""
 
 #: src/features/updater/updaterMessages.ts:24
 msgid "Release {releaseDate}"
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:131
+msgid "Release channel"
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:90
+msgid "Release Channel"
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:77
+#: src/features/updater/UpdatesSettingsTab.tsx:78
+#: src/features/updater/UpdatesSettingsTab.tsx:89
+msgid "Release channel settings"
 msgstr ""
 
 #: src/features/updater/UpdateCheckerSection.tsx:425
@@ -9386,6 +9422,10 @@ msgstr ""
 msgid "Stabilization Anchors"
 msgstr ""
 
+#: src/features/updater/UpdatesSettingsTab.tsx:143
+msgid "Stable Builds"
+msgstr ""
+
 #: src/components/organisms/modals/PrintingModals.tsx:866
 msgid "Stage"
 msgstr ""
@@ -9656,6 +9696,10 @@ msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1236
 msgid "Switch to detailed single-printer view"
+msgstr ""
+
+#: src/features/updater/UpdatesSettingsTab.tsx:122
+msgid "Switch to Previews"
 msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1268

@@ -557,6 +557,10 @@ msgstr "<0>{recordedLabel}</0> tiene un volumen de impresión de {0} × {1} × {
 msgid "<0>Auto-Arrange</0> will reposition imported models onto free space on the plate."
 msgstr "<0>Organizar automáticamente</0> recolocará los modelos importados en el espacio libre de la placa."
 
+#: src/features/updater/UpdatesSettingsTab.tsx:171
+msgid "<0>Development Previews</0> are built from the <1>dev</1> branch for early testing. Expect bugs and breaking changes — switch back to Stable Builds at any time."
+msgstr "Las <0>versiones de desarrollo</0> se compilan desde la rama <1>dev</1> para pruebas tempranas. Espera errores y cambios que rompen la compatibilidad; puedes volver a las versiones estables cuando quieras."
+
 #: src/components/scene/MeshRepairConfirmModal.tsx:131
 msgid "<0>Disclaimer:</0> Repair is recommended. Loading this mesh as-is may cause slicing errors or print failures, and successful output cannot be guaranteed."
 msgstr "<0>Aviso:</0> Se recomienda repararla. Cargar esta malla tal cual puede provocar errores de laminado o fallos de impresión, y no se garantiza un resultado correcto."
@@ -949,6 +953,7 @@ msgstr "Se aplica de inmediato en toda la aplicación."
 #: src/components/controls/IslandsPanel.tsx:313
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
+#: src/features/updater/UpdatesSettingsTab.tsx:125
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:236
 msgid "Apply"
 msgstr "Aplicar"
@@ -1708,6 +1713,7 @@ msgstr "No se puede abrir esta escena"
 #: src/features/slicing/components/SlicingPanel.tsx:3221
 #: src/features/slicing/components/SlicingPanel.tsx:3260
 #: src/features/updater/UpdateCheckerSection.tsx:265
+#: src/features/updater/UpdatesSettingsTab.tsx:103
 #: src/supports/Settings/components/PresetSelector.tsx:835
 #: src/supports/Settings/components/PresetSelector.tsx:878
 #: src/supports/Settings/components/PresetSelector.tsx:927
@@ -1926,6 +1932,10 @@ msgstr "Elige si quieres conservar el vaciado."
 #: src/components/modals/SceneMaterialReassignModal.tsx:151
 msgid "Choose which materials on <0>{newPrinterName}</0> the scene should use."
 msgstr "Elige qué materiales de <0>{newPrinterName}</0> debe usar la escena."
+
+#: src/features/updater/UpdatesSettingsTab.tsx:91
+msgid "Choose which update feed to check for new versions."
+msgstr "Elige qué canal de actualizaciones consultar para buscar versiones nuevas."
 
 #: src/components/layout/FirstRunOnboarding.tsx:200
 msgid "Choose your theme"
@@ -3117,6 +3127,10 @@ msgstr "Detectando el modelo…"
 msgid "Detection"
 msgstr "Detección"
 
+#: src/features/updater/UpdatesSettingsTab.tsx:160
+msgid "Development Previews"
+msgstr "Versiones de desarrollo"
+
 #: src/app/page.tsx:5188
 msgid "Device still processing"
 msgstr "La impresora sigue procesando"
@@ -3391,6 +3405,10 @@ msgstr "Dinámica"
 #: src/components/scene/MeshRepairReportModal.tsx:454
 msgid "Each object was repaired on its own."
 msgstr "Cada objeto se ha reparado por separado."
+
+#: src/features/updater/UpdatesSettingsTab.tsx:163
+msgid "Early access · May be unstable"
+msgstr "Acceso anticipado · Puede ser inestable"
 
 #: src/components/settings/SettingsModal.tsx:1289
 msgid "Early-access and experimental features"
@@ -7523,6 +7541,10 @@ msgstr "Archivos recientes"
 msgid "Recombining model and support geometry…"
 msgstr "Recombinando la geometría del modelo y la de los soportes…"
 
+#: src/features/updater/UpdatesSettingsTab.tsx:146
+msgid "Recommended · Production"
+msgstr "Recomendada · Producción"
+
 #: src/components/organisms/modals/PrintingModals.tsx:1542
 msgid "Reconnect this printer in Network Settings, or choose a different online printer from the selector above."
 msgstr "Vuelve a conectar esta impresora en los ajustes de red, o elige otra impresora conectada en el selector de arriba."
@@ -7600,6 +7622,20 @@ msgstr "Regiones donde se solapan las islas de vóxeles y las geométricas"
 #: src/features/updater/updaterMessages.ts:24
 msgid "Release {releaseDate}"
 msgstr "Publicada el {releaseDate}"
+
+#: src/features/updater/UpdatesSettingsTab.tsx:131
+msgid "Release channel"
+msgstr "Canal de versiones"
+
+#: src/features/updater/UpdatesSettingsTab.tsx:90
+msgid "Release Channel"
+msgstr "Canal de versiones"
+
+#: src/features/updater/UpdatesSettingsTab.tsx:77
+#: src/features/updater/UpdatesSettingsTab.tsx:78
+#: src/features/updater/UpdatesSettingsTab.tsx:89
+msgid "Release channel settings"
+msgstr "Ajustes del canal de versiones"
 
 #: src/features/updater/UpdateCheckerSection.tsx:425
 msgid "Releases"
@@ -9388,6 +9424,10 @@ msgstr "Aviso de estabilidad"
 msgid "Stabilization Anchors"
 msgstr "Anclajes de estabilización"
 
+#: src/features/updater/UpdatesSettingsTab.tsx:143
+msgid "Stable Builds"
+msgstr "Versiones estables"
+
 #: src/components/organisms/modals/PrintingModals.tsx:866
 msgid "Stage"
 msgstr "Fase"
@@ -9659,6 +9699,10 @@ msgstr "Cambiar a la vista de panel con todas las impresoras de la flota"
 #: src/components/organisms/modals/PrintingModals.tsx:1236
 msgid "Switch to detailed single-printer view"
 msgstr "Cambiar a la vista detallada de una sola impresora"
+
+#: src/features/updater/UpdatesSettingsTab.tsx:122
+msgid "Switch to Previews"
+msgstr "Cambiar a las versiones de desarrollo"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1268
 #: src/components/settings/LocalBackupsSettingsTab.tsx:899
