@@ -525,6 +525,10 @@ msgstr ""
 msgid "• Volume shows each island’s individual contribution"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:303
+msgid "+ New Theme"
+msgstr ""
+
 #. Shown when the estimated print time rounds down to under one minute. Keep the "<" comparison symbol.
 #: src/features/printing/printingMonitorFormat.ts:25
 msgid "< 1 min"
@@ -604,12 +608,28 @@ msgstr ""
 msgid "2D Blur"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:81
+msgid "3D gradient mid"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:80
+msgid "3D gradient top"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1283
 msgid "3D Mouse"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1284
 msgid "3D mouse navigation controls"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:79
+msgid "3D radial glow"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:77
+msgid "3D view gradient treatment and scene chrome."
 msgstr ""
 
 #: src/features/export/components/ExportPanel.tsx:118
@@ -663,6 +683,22 @@ msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1331
 msgid "About"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:56
+msgid "Accent"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:59
+msgid "Accent contrast"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:57
+msgid "Accent hover"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:68
+msgid "Accent secondary"
 msgstr ""
 
 #. Badge next to the currently-selected printer in the fleet list (adjective describing the device, e.g. "the active one").
@@ -957,6 +993,14 @@ msgstr ""
 #: src/components/layout/EmptySceneState.tsx:106
 msgid "Anti-aliasing: nothing to anti-alias."
 msgstr "Anti-aliasing: niets om te anti-aliasen."
+
+#: src/components/settings/UISettingsTab.tsx:32
+msgid "App background"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:33
+msgid "App foreground"
+msgstr ""
 
 #. placeholder {0}: report.steps.length
 #: src/components/scene/MeshRepairReportModal.tsx:195
@@ -1567,6 +1611,14 @@ msgstr ""
 msgid "Boolean operation requires a manifold mesh"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:48
+msgid "Border strong"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:47
+msgid "Border subtle"
+msgstr ""
+
 #. View cube face (seen from below), rendered uppercase inside a small 3D cube. Keep it as short as possible.
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1998
 msgid "Bottom"
@@ -1677,6 +1729,7 @@ msgstr ""
 #: src/components/controls/autoSupport/AutoSupportPresetSelect.tsx:57
 #: src/components/controls/autoSupport/AutoSupportSizingTierField.tsx:110
 #: src/components/settings/PluginsSettingsTab.tsx:1416
+#: src/components/settings/UISettingsTab.tsx:168
 msgid "Built-in"
 msgstr ""
 
@@ -2382,6 +2435,10 @@ msgctxt "Undo history entry"
 msgid "Color {modelName}"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:312
+msgid "Color scheme"
+msgstr ""
+
 #: src/components/controls/IslandVoxelControls.tsx:85
 msgid "Color Scheme"
 msgstr ""
@@ -2615,6 +2672,10 @@ msgstr ""
 msgid "Contact point is lower than the stump root — the shaft would extend below the root joint."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:41
+msgid "Content contrast"
+msgstr ""
+
 #: src/components/settings/PluginsSettingsTab.tsx:1000
 msgid "Contents"
 msgstr ""
@@ -2695,6 +2756,10 @@ msgstr ""
 
 #: src/components/controls/AutoSupportPanel.tsx:419
 msgid "Copy the whole report to the clipboard"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:30
+msgid "Core app backgrounds and panel surfaces."
 msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:187
@@ -2863,6 +2928,7 @@ msgstr ""
 #: src/components/controls/autoSupport/AutoSupportPresetSelect.tsx:57
 #: src/components/controls/autoSupport/AutoSupportSizingTierField.tsx:110
 #: src/components/settings/GeneralSettingsTab.tsx:216
+#: src/components/settings/UISettingsTab.tsx:173
 #: src/features/slicing/components/LutCurveEditor.tsx:1571
 msgid "Custom"
 msgstr ""
@@ -2941,12 +3007,21 @@ msgstr ""
 msgid "Cutting hole punches into the current model geometry."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:437
+msgid "Cutting Tool"
+msgstr ""
+
 #: src/features/organicCut/OrganicCutPanel.tsx:901
 msgid "Cutting..."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:90
+msgid "Danger"
+msgstr ""
+
 #: src/components/layout/FirstRunOnboarding.tsx:228
 #: src/components/settings/SettingsModal.tsx:2066
+#: src/components/settings/UISettingsTab.tsx:319
 msgid "Dark"
 msgstr ""
 
@@ -3031,6 +3106,7 @@ msgstr ""
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:614
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:683
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1024
+#: src/components/settings/UISettingsTab.tsx:425
 #: src/components/ui/EditorContextMenu.tsx:116
 #: src/features/slicing/components/LutCurveEditor.tsx:1753
 #: src/supports/Settings/components/PresetSelector.tsx:659
@@ -3215,6 +3291,10 @@ msgstr ""
 
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:319
 msgid "Desktop-only diagnostics for autosave files and recovery state."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:90
+msgid "Destructive actions, warnings, and errors."
 msgstr ""
 
 #: src/components/modals/DestructiveTransformModal.tsx:30
@@ -3828,6 +3908,7 @@ msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:411
 #: src/components/layout/TopBar.tsx:647
+#: src/components/settings/UISettingsTab.tsx:392
 #: src/features/export/components/ExportPanel.tsx:540
 #: src/features/export/components/ExportPanel.tsx:562
 #: src/features/slicing/components/LutCurveEditor.tsx:1332
@@ -4028,6 +4109,10 @@ msgstr ""
 msgid "Far faces, darker so the shape reads solid."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:87
+msgid "Feedback colors for success and destructive actions."
+msgstr ""
+
 #: src/components/controls/AutoRotationPanel.tsx:67
 msgid "Fewest Supports"
 msgstr ""
@@ -4052,6 +4137,14 @@ msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:3245
 msgid "Files will be overwritten"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:58
+msgid "Filled primary buttons and pills."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:70
+msgid "Filled secondary buttons and badges."
 msgstr ""
 
 #: src/components/scene/scanProgressMessages.ts:33
@@ -4191,6 +4284,10 @@ msgstr ""
 msgid "Found!"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:29
+msgid "Foundation surfaces"
+msgstr ""
+
 #: src/components/layout/FirstRunOnboarding.tsx:180
 msgid "From the community, for the community. Free to use, open to contribute, and shaped by the people who print with it."
 msgstr ""
@@ -4229,6 +4326,10 @@ msgstr ""
 #: src/components/settings/SettingsModal.tsx:1235
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:20
 msgid "General"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:435
+msgid "General UI"
 msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1681
@@ -4282,6 +4383,10 @@ msgstr ""
 #. Tooltip on the build plate's name widget while it is still unnamed.
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1898
 msgid "Give this build plate a name"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:60
+msgid "Glow and accent wash used by the app bar."
 msgstr ""
 
 #: src/components/controls/AutoSupportPanel.tsx:532
@@ -4445,6 +4550,10 @@ msgstr ""
 msgid "High-Precision mode requires Z-rotation and keeps it enabled"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:48
+msgid "Higher-contrast structural dividers."
+msgstr ""
+
 #. Section heading: the colour that marks the area the smoothing brush touches.
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:165
 msgid "Highlight"
@@ -4539,8 +4648,20 @@ msgctxt "Tint intensity"
 msgid "Hover"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:99
+msgid "Hover color"
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:544
 msgid "Hover Color"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:69
+msgid "Hover/pressed state for green actions."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:57
+msgid "Hover/pressed state for primary accent actions."
 msgstr ""
 
 #: src/components/settings/MeshSettingsTab.tsx:632
@@ -4665,6 +4786,8 @@ msgid "If you want them, a few follow-up notes are tucked below."
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:427
+#: src/components/settings/UISettingsTab.tsx:343
+#: src/components/settings/UISettingsTab.tsx:401
 #: src/features/slicing/components/LutCurveEditor.tsx:1342
 msgid "Import"
 msgstr "Importeren"
@@ -4814,6 +4937,10 @@ msgstr ""
 
 #: src/components/ui/NumberInput.tsx:185
 msgid "Increase value"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:46
+msgid "Indicator"
 msgstr ""
 
 #: src/components/controls/IslandsPanel.tsx:258
@@ -5362,6 +5489,7 @@ msgstr ""
 
 #: src/components/layout/FirstRunOnboarding.tsx:259
 #: src/components/settings/SettingsModal.tsx:2066
+#: src/components/settings/UISettingsTab.tsx:320
 msgid "Light"
 msgstr ""
 
@@ -5631,6 +5759,10 @@ msgctxt "Cluster spacing"
 msgid "Low"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:47
+msgid "Low-contrast panel and input outlines."
+msgstr ""
+
 #: src/components/layout/FirstRunOnboarding.tsx:233
 msgid "Low-glare surfaces for late-night printing."
 msgstr ""
@@ -5641,6 +5773,10 @@ msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:175
 msgid "Made the mesh watertight."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:34
+msgid "Main modal and panel base surface."
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1350
@@ -5839,6 +5975,11 @@ msgstr ""
 msgid "Mesh Color"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:436
+#: src/components/settings/UISettingsTab.tsx:490
+msgid "Mesh Highlights"
+msgstr ""
+
 #: src/components/modals/ManifoldWarningModal.tsx:26
 #: src/components/modals/ManifoldWarningModal.tsx:27
 msgid "Mesh Issue detected"
@@ -5869,6 +6010,10 @@ msgstr ""
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:189
 msgctxt "Cluster spacing"
 msgid "Mid"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:81
+msgid "Middle stop of the linear scene gradient."
 msgstr ""
 
 #. Unit suffix after a minutes input box. Keep it abbreviated.
@@ -6177,6 +6322,10 @@ msgstr ""
 msgid "Neutral"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:46
+msgid "Neutral dots, markers, and status indicators."
+msgstr ""
+
 #: src/components/settings/BackupsSettingsTab.tsx:1288
 #: src/components/settings/LocalBackupsSettingsTab.tsx:919
 msgid "never"
@@ -6450,6 +6599,15 @@ msgstr "Voor een lege scène zijn geen supports vereist."
 
 #: src/features/organicCut/OrganicCutPanel.tsx:557
 msgid "No Tenon"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:355
+#: src/components/settings/UISettingsTab.tsx:413
+msgid "No theme changes to reset"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:372
+msgid "No unsaved custom theme changes"
 msgstr ""
 
 #: src/features/updater/UpdateCheckerSection.tsx:93
@@ -6888,6 +7046,10 @@ msgstr ""
 #. LUT curve axis end: the outer edge of the anti-aliasing gradient.
 #: src/features/slicing/components/LutCurveEditor.tsx:489
 msgid "Outer"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:32
+msgid "Outer app frame and page background."
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:2473
@@ -7360,6 +7522,10 @@ msgstr ""
 msgid "Preview"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:285
+msgid "Preview is live. <0>Apply</0> saves it."
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:229
 msgid "Preview Model"
 msgstr ""
@@ -7368,8 +7534,28 @@ msgstr ""
 msgid "Previous (B)"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:54
+msgid "Primary action styling, highlights, and key brand colors."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:53
+msgid "Primary brand accent"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:2076
 msgid "Primary branding"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:58
+msgid "Primary button surface"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:44
+msgid "Primary headings and high-contrast labels."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:56
+msgid "Primary highlight, active icons, and focus color."
 msgstr ""
 
 #: src/components/settings/FleetManagement.tsx:134
@@ -7641,9 +7827,17 @@ msgstr ""
 msgid "Quit Without Saving"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:79
+msgid "Radial color bloom in the scene backdrop."
+msgstr ""
+
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:21
 msgid "Raft"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:35
+msgid "Raised cards, tool panes, and section fills."
 msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1422
@@ -8027,6 +8221,7 @@ msgid "Removing faces inside the model"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:380
+#: src/components/settings/UISettingsTab.tsx:383
 #: src/features/slicing/components/LutCurveEditor.tsx:1321
 #: src/supports/Settings/components/PresetSelector.tsx:603
 msgid "Rename"
@@ -8238,6 +8433,8 @@ msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:630
 #: src/components/settings/GeneralSettingsTab.tsx:356
+#: src/components/settings/UISettingsTab.tsx:357
+#: src/components/settings/UISettingsTab.tsx:415
 #: src/features/hole-punching/HolePunchPanel.tsx:242
 #: src/features/hollowing/HollowingPanel.tsx:332
 #: src/features/organicCut/OrganicCutPanel.tsx:759
@@ -8248,6 +8445,11 @@ msgstr ""
 
 #: src/components/settings/MeshSettingsTab.tsx:518
 msgid "Reset colors to default"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:355
+#: src/components/settings/UISettingsTab.tsx:413
+msgid "Reset current theme edits to selected preset values"
 msgstr ""
 
 #: src/features/organicCut/OrganicCutPanel.tsx:433
@@ -8544,6 +8746,7 @@ msgid "Samples"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:647
+#: src/components/settings/UISettingsTab.tsx:374
 #: src/features/slicing/components/LutCurveEditor.tsx:1482
 #: src/supports/Settings/components/PresetSelector.tsx:849
 msgid "Save"
@@ -8564,6 +8767,10 @@ msgstr ""
 
 #: src/supports/Settings/components/PresetSelector.tsx:610
 msgid "Save Changes"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:372
+msgid "Save current custom theme changes"
 msgstr ""
 
 #: src/supports/Settings/components/PresetCard.tsx:79
@@ -8753,6 +8960,10 @@ msgstr ""
 msgid "Scene"
 msgstr "Scène"
 
+#: src/components/settings/UISettingsTab.tsx:76
+msgid "Scene accents"
+msgstr ""
+
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:180
 #: src/components/settings/SettingsModal.tsx:1301
 msgid "Scene Autosave"
@@ -8864,8 +9075,36 @@ msgstr ""
 msgid "sec"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:68
+msgid "Secondary accent and approved-action color."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:66
+msgid "Secondary action styling, complementary highlights, and secondary brand colors."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:65
+msgid "Secondary brand accent"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:2096
 msgid "Secondary branding"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:70
+msgid "Secondary button surface"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:71
+msgid "Secondary contrast"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:69
+msgid "Secondary hover"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:36
+msgid "Secondary tiles and inset controls."
 msgstr ""
 
 #: src/supports/Curves/CurveSettingsCard.tsx:161
@@ -9022,6 +9261,14 @@ msgstr ""
 msgid "Selection & Hover"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:493
+msgid "Selection and hover tint for models in the 3D view. Also editable from the Mesh tab, which mirrors these two theme colors."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:98
+msgid "Selection color"
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:527
 msgid "Selection Color"
 msgstr ""
@@ -9053,6 +9300,10 @@ msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
 msgid "Self-Support Angle"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:86
+msgid "Semantic status colors"
 msgstr ""
 
 #: src/app/page.tsx:550
@@ -9776,6 +10027,14 @@ msgstr ""
 msgid "Structure"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:89
+msgid "Success"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:89
+msgid "Success states, confirmations, and healthy signals."
+msgstr ""
+
 #. {modelName} is the display name of the model that was reoriented.
 #: src/components/organisms/NotificationStack.tsx:19
 msgid "Successfully oriented {modelName}"
@@ -9850,6 +10109,10 @@ msgstr ""
 msgid "Supported: {extensions}"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:45
+msgid "Supporting labels, hints, and metadata."
+msgstr ""
+
 #: src/app/page.tsx:2876
 #: src/components/ui/EditorContextMenu.tsx:138
 msgid "Supports"
@@ -9873,6 +10136,18 @@ msgstr ""
 
 #: src/components/modals/DestructiveTransformModal.tsx:32
 msgid "Supports will be deleted before continuing"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:34
+msgid "Surface 0"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:35
+msgid "Surface 1"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:36
+msgid "Surface 2"
 msgstr ""
 
 #: src/supports/PlacementLogic/SupportLimitations.tsx:11
@@ -10048,6 +10323,22 @@ msgstr ""
 
 #: src/components/controls/TerritoryVoxelControls.tsx:44
 msgid "Territory Voxels"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:45
+msgid "Text muted"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:44
+msgid "Text strong"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:71
+msgid "Text/icons shown on green fills."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:59
+msgid "Text/icons shown on primary accent fills."
 msgstr ""
 
 #: src/components/settings/ProfileSettingsModal.tsx:354
@@ -10271,12 +10562,20 @@ msgstr ""
 msgid "The webcam image could not be loaded."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:282
+msgid "Theme"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1272
 msgid "Theme and custom UI token customization"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:2025
 msgid "Theme name"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:293
+msgid "Theme preset"
 msgstr ""
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:137
@@ -10480,6 +10779,14 @@ msgstr ""
 msgid "Time to make something real."
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:99
+msgid "Tint applied to hovered models."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:98
+msgid "Tint applied to selected models."
+msgstr ""
+
 #: src/components/settings/MeshSettingsTab.tsx:564
 msgid "Tint Intensity"
 msgstr ""
@@ -10553,6 +10860,18 @@ msgstr ""
 msgid "Top"
 msgstr ""
 
+#: src/components/settings/UISettingsTab.tsx:60
+msgid "Top bar accent"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:80
+msgid "Top stop of the linear scene gradient."
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:33
+msgid "Top-level body text fallback color."
+msgstr ""
+
 #: src/components/controls/AutoSupportPanel.tsx:353
 #: src/components/modals/ModelSupportsModal.tsx:172
 msgid "Total"
@@ -10617,6 +10936,10 @@ msgstr ""
 
 #: src/features/updater/GlobalUpdateIndicator.tsx:239
 msgid "Try again"
+msgstr ""
+
+#: src/components/settings/UISettingsTab.tsx:42
+msgid "Typography, borders, and neutral UI signals."
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1271
