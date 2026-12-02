@@ -35,12 +35,14 @@ interface SelectionSpotlightProps {
  * reaching the build plate (z = 0 plane). The cone is auto-fitted to the
  * model's bounding box with generous margin.
  */
+const DEFAULT_SPOTLIGHT_ANGLE = Math.PI / 6;
+
 export function SelectionSpotlight({
   meshRef,
   enabled = true,
   color = "#82ccff",
   intensity = 0.9,
-  angle = Math.PI / 6,
+  angle = DEFAULT_SPOTLIGHT_ANGLE,
   penumbra = 0.35,
   elevation = 120,
   radius = 160,

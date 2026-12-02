@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 let jsmpegBundleLoadPromise: Promise<void> | null = null;
 const JSMPEG_SCRIPT_SOURCES = [
@@ -237,7 +238,7 @@ export function RtspRelayCanvasPlayer({
     lifecycleListenersAttached = true;
 
     void (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
         await ensureJsmpegBundleLoaded();
         if (disposed) return;
 
@@ -284,11 +285,12 @@ export function RtspRelayCanvasPlayer({
           emitError('RTSP relay websocket disconnected.');
           safeDestroyPlayer();
         }, 7_500);
-      } catch (error: unknown) {
-        if (disposed) return;
-        const message = normalizePlayerErrorMessage(error);
-        emitError(message);
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      if (disposed) return;
+      const message = normalizePlayerErrorMessage(error);
+      emitError(message);
     })();
 
     return () => {

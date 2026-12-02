@@ -16,6 +16,7 @@ import { reportPickingRenderSample } from './pickingDiagnostics';
 import { getClipBounds } from '@/components/scene/SceneCanvas/clipBoundsStore';
 import { clonePickSubtree, shouldExcludeFromPickClone } from './pickClone';
 import type { PickableRegistration, PickingConfig } from './types';
+import { attempt } from '@/utils/compilerControlFlow';
 
 /**
  * Hover picking never needs the display rate. Each pick renders the hovered
@@ -120,13 +121,13 @@ export function PickingRenderer({
   const lastSlowPickLogRef = useRef(0);
 
   const webgl2Context = useCallback((): WebGL2RenderingContext | null => {
-    try {
+    const attempted = attempt(() => {
       const context = gl.getContext();
       if (!context || typeof (context as WebGL2RenderingContext).fenceSync !== 'function') return null;
       return context as WebGL2RenderingContext;
-    } catch {
-      return null;
-    }
+    });
+    if (attempted.ok) return attempted.value;
+    return null;
   }, [gl]);
 
   const disposePickObject = useCallback((pickId: number) => {
@@ -328,7 +329,7 @@ export function PickingRenderer({
     // for a frame and costs nothing.
     if (asyncReadbacksRef.current.length >= 3) return 'skipped';
 
-    try {
+    const attempted = attempt(() => {
       let pbo = pboPoolRef.current.pop();
       if (!pbo) {
         pbo = context.createBuffer() ?? undefined;
@@ -352,11 +353,11 @@ export function PickingRenderer({
       context.flush();
       asyncReadbacksRef.current.push({ pbo, sync, ndcX, ndcY });
       return 'queued';
-    } catch {
-      // The context lost the extension or the buffer; never try again this session.
-      asyncReadbackDisabledRef.current = true;
-      return 'unavailable';
-    }
+    });
+    if (attempted.ok) return attempted.value;
+    // The context lost the extension or the buffer; never try again this session.
+    asyncReadbackDisabledRef.current = true;
+    return 'unavailable';
   }, []);
 
   const pollAsyncReadbacks = useCallback((context: WebGL2RenderingContext, report: boolean) => {

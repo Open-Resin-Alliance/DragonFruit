@@ -10,7 +10,9 @@
  *
  * This runs the compiler over `src` with the options Next gives it
  * (`reactCompiler: true`, i.e. the defaults) and compares the functions it skips
- * with scripts/compiler-skips.json. Like check-lint-clean.mjs it is a ratchet:
+ * with scripts/compiler-skips.json. The list has two sections: `accepted`, the
+ * functions that must stay uncompiled, each with its reason, written by hand;
+ * and `debt`, everything else. Like check-lint-clean.mjs it is a ratchet:
  *   - a skipped function missing from the list fails (new debt);
  *   - a listed function that now compiles, or no longer exists, also fails, so
  *     the entry is removed and the slot cannot be quietly refilled later.
@@ -22,8 +24,9 @@
  *   node scripts/check-compiler-skips.mjs --report   # every skip, with its reason
  *   node scripts/check-compiler-skips.mjs --write    # rewrite the list from the current state
  *
- * `--write` is for removing entries after a fix. Adding one means accepting a
- * component without memoisation; say why in the PR.
+ * `--write` rewrites `debt` and drops `accepted` entries that now compile; it
+ * never adds to `accepted`. docs/dev/react-compiler.md has the fix for each
+ * skip reason.
  */
 import fs from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -36,8 +39,11 @@ const compilerPlugin = require.resolve('babel-plugin-react-compiler');
 const projectRoot = process.cwd();
 const SRC_ROOT = path.join(projectRoot, 'src');
 const LIST_FILE = 'scripts/compiler-skips.json';
+const RECIPES_DOC = 'docs/dev/react-compiler.md';
+const CODEMOD = 'node scripts/codemods/compiler-control-flow.mjs --skipped';
 const LIST_COMMENT =
-      'Components and hooks the React Compiler skips, by file. Checked by scripts/check-compiler-skips.mjs; only ever shrink it.';
+      'Components and hooks the React Compiler skips, by file. `accepted`: must stay uncompiled, with the reason. '
+      + '`debt`: to fix, see docs/dev/react-compiler.md; only ever shrink it. Checked by scripts/check-compiler-skips.mjs.';
 
 /** Event kinds that mean the compiler left a function as written. */
 const SKIP_EVENTS = new Set(['CompileError', 'CompileSkip', 'PipelineError']);
@@ -160,14 +166,23 @@ async function collect() {
       return { fileCount: files.length, result };
 }
 
+/** The list's two sections: accepted as { file: { name: reason } }, debt as { file: [name] }. */
 async function readList() {
       try {
             const parsed = JSON.parse(await fs.readFile(path.join(projectRoot, LIST_FILE), 'utf8'));
-            return parsed.files ?? {};
+            return { accepted: parsed.accepted ?? {}, debt: parsed.debt ?? {} };
       } catch (error) {
-            if (error.code === 'ENOENT') return {};
+            if (error.code === 'ENOENT') return { accepted: {}, debt: {} };
             throw error;
       }
+}
+
+/** Every listed name per file, both sections together. */
+function listedNames({ accepted, debt }) {
+      const names = {};
+      for (const [file, reasons] of Object.entries(accepted)) names[file] = [...Object.keys(reasons)];
+      for (const [file, list] of Object.entries(debt)) names[file] = [...(names[file] ?? []), ...list];
+      return names;
 }
 
 /** Names in `a` beyond those in `b`, counting duplicates. */
@@ -198,18 +213,37 @@ async function main() {
             return;
       }
 
+      const list = await readList();
+
       if (args.has('--write')) {
-            const files = {};
-            for (const [file, list] of result) files[file] = list.map((fn) => fn.name).sort();
+            const accepted = {};
+            const debt = {};
+            let acceptedCount = 0;
+            for (const [file, fns] of result) {
+                  const reasons = list.accepted[file] ?? {};
+                  const debtNames = [];
+                  for (const name of fns.map((fn) => fn.name).sort()) {
+                        if (Object.hasOwn(reasons, name) && !Object.hasOwn(accepted[file] ?? {}, name)) {
+                              accepted[file] = { ...accepted[file], [name]: reasons[name] };
+                              acceptedCount += 1;
+                        } else {
+                              debtNames.push(name);
+                        }
+                  }
+                  if (debtNames.length > 0) debt[file] = debtNames;
+            }
             await fs.writeFile(
                   path.join(projectRoot, LIST_FILE),
-                  `${JSON.stringify({ comment: LIST_COMMENT, files }, null, 2)}\n`,
+                  `${JSON.stringify({ comment: LIST_COMMENT, accepted, debt }, null, 2)}\n`,
             );
-            console.log(`[compiler-skips] Wrote ${total} skipped functions in ${result.size} files to ${LIST_FILE}.`);
+            console.log(
+                  `[compiler-skips] Wrote ${total} skipped functions to ${LIST_FILE}: `
+                  + `${acceptedCount} accepted, ${total - acceptedCount} debt.`,
+            );
             return;
       }
 
-      const listed = await readList();
+      const listed = listedNames(list);
       const added = [];
       const stale = [];
       for (const [file, list] of result) {
@@ -227,8 +261,9 @@ async function main() {
       if (added.length > 0) {
             console.error('[compiler-skips] The React Compiler now skips these, so their memoisation is gone:');
             console.error(added.join('\n'));
-            console.error('Fix the construct named after each one. If a skip is truly unavoidable, run');
-            console.error(`\`node scripts/check-compiler-skips.mjs --write\` and say why in the PR.`);
+            console.error(`Fix the construct named after each one: ${RECIPES_DOC} has the fix for each reason.`);
+            console.error(`For try statements and import(), run \`${CODEMOD}\` first.`);
+            console.error(`A function that must stay uncompiled goes under \`accepted\` in ${LIST_FILE}, with the reason.`);
       }
       if (stale.length > 0) {
             console.error('[compiler-skips] These are listed but now compile (or are gone). Take them off the list:');
@@ -239,7 +274,11 @@ async function main() {
             process.exitCode = 1;
             return;
       }
-      console.log(`[compiler-skips] OK: ${total} skipped functions, all listed (${fileCount} files checked).`);
+      const acceptedCount = Object.values(list.accepted).reduce((sum, reasons) => sum + Object.keys(reasons).length, 0);
+      console.log(
+            `[compiler-skips] OK: ${total} skipped functions, all listed: ${acceptedCount} accepted, `
+            + `${total - acceptedCount} debt (${fileCount} files checked).`,
+      );
 }
 
 main().catch((error) => {

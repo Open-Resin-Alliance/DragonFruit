@@ -262,6 +262,10 @@
             {
               "label": "Render Profiler",
               "slug": "dev/render-profiler"
+            },
+            {
+              "label": "React Compiler",
+              "slug": "dev/react-compiler"
             }
           ]
         },

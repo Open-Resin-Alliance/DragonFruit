@@ -7,6 +7,7 @@ import { AxisLabels } from '@/components/scene/AxisLabels';
 import { fitFontToWidth } from '@/utils/canvasTextFit';
 import { PlateNameLabel } from './PlateNameLabel';
 import { PlateSideButtons } from './PlateSideButtons';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Front-marker texture is 256px wide. The word is fitted to 200 of those pixels, not
@@ -85,7 +86,7 @@ function FrontMarkerDecal({ marker, dimFactor }: { marker: FrontMarker; dimFacto
 export function EnableLocalClipping({ enabled = true }: { enabled?: boolean }) {
   const { gl } = useThree();
   useEffect(() => {
-    gl.localClippingEnabled = enabled;
+    assignFields(gl, { localClippingEnabled: enabled });
   }, [enabled, gl]);
   return null;
 }
@@ -119,8 +120,7 @@ export function CameraClipPlaneStabilizer() {
     const desiredFar = Math.min(5000, Math.max(200, dist * 50));
 
     if (Math.abs(perspective.near - desiredNear) > 1e-6 || Math.abs(perspective.far - desiredFar) > 1e-3) {
-      perspective.near = desiredNear;
-      perspective.far = desiredFar;
+      assignFields(perspective, { near: desiredNear, far: desiredFar });
       perspective.updateProjectionMatrix();
     }
   });
@@ -131,14 +131,13 @@ export function CameraClipPlaneStabilizer() {
 function ViewHeadlight({ intensity }: { intensity: number }) {
   const { camera } = useThree();
   const lightRef = React.useRef<THREE.DirectionalLight | null>(null);
-  const targetRef = React.useRef<THREE.Object3D>(new THREE.Object3D());
+  const [target] = React.useState(() => new THREE.Object3D());
   const viewDirectionRef = React.useRef(new THREE.Vector3());
 
   useFrame(() => {
     if (!lightRef.current) return;
 
     const light = lightRef.current;
-    const target = targetRef.current;
     camera.getWorldDirection(viewDirectionRef.current);
 
     light.position.copy(camera.position);
@@ -159,7 +158,7 @@ function ViewHeadlight({ intensity }: { intensity: number }) {
         color="#ffffff"
         userData={{ followCaptureCamera: true, followCaptureCameraDirection: true }}
       />
-      <primitive object={targetRef.current} />
+      <primitive object={target} />
     </>
   );
 }

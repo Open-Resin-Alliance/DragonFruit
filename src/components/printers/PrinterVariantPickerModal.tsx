@@ -15,6 +15,7 @@ import {
   matchPrinterVariantByBitDepth,
   type PrinterPreset,
 } from '@/features/profiles/profileStore';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 // Interpolated message helpers MUST stay at module scope (see AGENTS.md): React
 // Compiler renames interpolated locals inside component bodies, desyncing Lingui
@@ -218,81 +219,84 @@ export function PrinterVariantPickerModal({
       setDevices(Array.from(foundByAddress.values()));
     };
 
-    try {
-      // Run the fast local/mDNS pass and the progressive subnet scan
-      // concurrently. Athena printers don't advertise mDNS, so the subnet scan
-      // is what actually finds them; the local pass adds any Bonjour-advertising
-      // devices without delaying the subnet scan.
-      await Promise.all([
-        (async () => {
-          const localResponse = await pluginNetworkFetch({
-            pluginId: networkAdapter.pluginId,
-            operation: networkAdapter.operations.discover,
-            mode: preset.networkSupport,
-            scanScope: 'local-hostnames',
-            networkFilter: preset.networkFilter ?? undefined,
-            ports: [80, 8080],
-          });
-          const localPayload = (await localResponse.json().catch(() => null)) as { devices?: unknown; error?: unknown } | null;
-          if (!localResponse.ok) {
-            const rawError = typeof localPayload?.error === 'string' && localPayload.error.trim() ? localPayload.error.trim() : '';
-            setScanError(rawError || _(msg`Network scan failed.`));
-            return;
-          }
-          if (Array.isArray(localPayload?.devices)) collectDevices(localPayload.devices);
-        })(),
-        (async () => {
-          let batchStart = 0;
-          while (true) {
-            const response = await pluginNetworkFetch({
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        // Run the fast local/mDNS pass and the progressive subnet scan
+        // concurrently. Athena printers don't advertise mDNS, so the subnet scan
+        // is what actually finds them; the local pass adds any Bonjour-advertising
+        // devices without delaying the subnet scan.
+        await Promise.all([
+          (async () => {
+            const localResponse = await pluginNetworkFetch({
               pluginId: networkAdapter.pluginId,
               operation: networkAdapter.operations.discover,
               mode: preset.networkSupport,
-              scanScope: 'subnet',
-              progressive: true,
-              batchStart,
-              batchSize: 96,
+              scanScope: 'local-hostnames',
               networkFilter: preset.networkFilter ?? undefined,
               ports: [80, 8080],
             });
-            const payload = (await response.json().catch(() => null)) as {
-              devices?: unknown;
-              error?: unknown;
-              done?: unknown;
-              nextBatchStart?: unknown;
-            } | null;
-            if (!response.ok) {
-              const rawError = typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : '';
+            const localPayload = (await localResponse.json().catch(() => null)) as { devices?: unknown; error?: unknown } | null;
+            if (!localResponse.ok) {
+              const rawError = typeof localPayload?.error === 'string' && localPayload.error.trim() ? localPayload.error.trim() : '';
               setScanError(rawError || _(msg`Network scan failed.`));
-              break;
+              return;
             }
+            if (Array.isArray(localPayload?.devices)) collectDevices(localPayload.devices);
+          })(),
+          (async () => {
+            let batchStart = 0;
+            while (true) {
+              const response = await pluginNetworkFetch({
+                pluginId: networkAdapter.pluginId,
+                operation: networkAdapter.operations.discover,
+                mode: preset.networkSupport,
+                scanScope: 'subnet',
+                progressive: true,
+                batchStart,
+                batchSize: 96,
+                networkFilter: preset.networkFilter ?? undefined,
+                ports: [80, 8080],
+              });
+              const payload = (await response.json().catch(() => null)) as {
+                devices?: unknown;
+                error?: unknown;
+                done?: unknown;
+                nextBatchStart?: unknown;
+              } | null;
+              if (!response.ok) {
+                const rawError = typeof payload?.error === 'string' && payload.error.trim() ? payload.error.trim() : '';
+                setScanError(rawError || _(msg`Network scan failed.`));
+                break;
+              }
 
-            if (Array.isArray(payload?.devices)) collectDevices(payload.devices);
+              if (Array.isArray(payload?.devices)) collectDevices(payload.devices);
 
-            // ARP priority puts the likely printer in the first batch — stop
-            // scanning once a matching device is found so discovery completes
-            // in a couple of seconds instead of a full subnet sweep.
-            if (foundByAddress.size > 0) break;
-            if (scanAbortRef.current) break;
-            const done = payload?.done === true;
-            const nextBatchRaw = Number(payload?.nextBatchStart);
-            const nextBatchStart = Number.isFinite(nextBatchRaw) ? nextBatchRaw : batchStart;
-            if (done || nextBatchStart <= batchStart) break;
-            batchStart = nextBatchStart;
-          }
-        })(),
-      ]);
+              // ARP priority puts the likely printer in the first batch — stop
+              // scanning once a matching device is found so discovery completes
+              // in a couple of seconds instead of a full subnet sweep.
+              if (foundByAddress.size > 0) break;
+              if (scanAbortRef.current) break;
+              const done = payload?.done === true;
+              const nextBatchRaw = Number(payload?.nextBatchStart);
+              const nextBatchStart = Number.isFinite(nextBatchRaw) ? nextBatchRaw : batchStart;
+              if (done || nextBatchStart <= batchStart) break;
+              batchStart = nextBatchStart;
+            }
+          })(),
+        ]);
 
-      if (foundByAddress.size === 0) {
-        setScanError(formatNoDevicesFoundMessage(_, preset.name));
+        if (foundByAddress.size === 0) {
+          setScanError(formatNoDevicesFoundMessage(_, preset.name));
+        }
+      });
+      if (!attempted.ok) {
+        setScanError(_(msg`Network scan failed.`));
       }
-    } catch {
-      setScanError(_(msg`Network scan failed.`));
-    } finally {
+    }, () => {
       setScanning(false);
       // Whether or not the scan found anything, offer the offline fallback.
       setShowConfigureLater(true);
-    }
+    });
   }, [networkAdapter, preset.networkSupport, preset.networkFilter, preset.name, _]);
 
   // If the scan has been going ~25s without a detection, offer to skip
@@ -324,93 +328,95 @@ export function PrinterVariantPickerModal({
     setConnectingHost(targetHost);
     pendingNetworkRef.current = undefined;
 
-    try {
-      const connectResponse = await pluginNetworkFetch({
-        pluginId: networkAdapter.pluginId,
-        operation: networkAdapter.operations.connect,
-        host: targetHost,
-        port: portInput,
-        networkFilter: preset.networkFilter ?? undefined,
-      });
-      const connectPayload = (await connectResponse.json().catch(() => null)) as Record<string, unknown> | null;
-      if (connectPayload?.connected !== true) {
-        const reason = typeof connectPayload?.statusText === 'string' && connectPayload.statusText.trim()
-          ? connectPayload.statusText.trim()
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const connectResponse = await pluginNetworkFetch({
+          pluginId: networkAdapter.pluginId,
+          operation: networkAdapter.operations.connect,
+          host: targetHost,
+          port: portInput,
+          networkFilter: preset.networkFilter ?? undefined,
+        });
+        const connectPayload = (await connectResponse.json().catch(() => null)) as Record<string, unknown> | null;
+        if (connectPayload?.connected !== true) {
+          const reason = typeof connectPayload?.statusText === 'string' && connectPayload.statusText.trim()
+            ? connectPayload.statusText.trim()
+            : null;
+          setDetectError(reason || formatConnectError(_, targetHost));
+          return;
+        }
+
+        const resolvedHost = typeof connectPayload?.ipAddress === 'string' && connectPayload.ipAddress.trim()
+          ? connectPayload.ipAddress.trim()
+          : targetHost;
+        const resolvedPortRaw = Number(connectPayload?.port);
+        const resolvedPort = Number.isFinite(resolvedPortRaw) && resolvedPortRaw > 0 ? resolvedPortRaw : portInput;
+
+        const connectedPrinterName = typeof connectPayload?.printerName === 'string' && connectPayload.printerName.trim()
+          ? connectPayload.printerName.trim()
+          : typeof connectPayload?.hostName === 'string' && connectPayload.hostName.trim()
+            ? connectPayload.hostName.trim()
+            : null;
+
+        // Without a variant-detect path the preset is already the concrete model:
+        // the connection itself is the whole setup.
+        if (!canDetectVariant) {
+          setDetectedVariant(preset);
+          setDetectedDeviceName(connectedPrinterName);
+          pendingNetworkRef.current = {
+            host: resolvedHost,
+            port: resolvedPort,
+            printerName: connectedPrinterName ?? undefined,
+            mode: preset.networkSupport,
+          };
+          return;
+        }
+
+        const dataResponse = await pluginNetworkFetch({
+          pluginId: networkAdapter.pluginId,
+          operation: networkAdapter.operations.printerData,
+          host: resolvedHost,
+          port: resolvedPort,
+          path: preset.modelVariantDetectPath,
+        });
+        const dataPayload = (await dataResponse.json().catch(() => null)) as Record<string, unknown> | null;
+        if (dataPayload?.ok !== true) {
+          const rawError = typeof dataPayload?.error === 'string' && dataPayload.error.trim()
+            ? dataPayload.error.trim()
+            : '';
+          setDetectError(rawError || _(msg`Could not read printer data.`));
+          return;
+        }
+
+        const detectedBits = Number(dataPayload?.bitdepth);
+        // Multi-variant presets resolve the concrete variant from the reported
+        // bit depth. Presets without variants (e.g. other Athena models) are
+        // "detected" as themselves — the networking setup is the point.
+        const matched = variants.length > 0
+          ? matchPrinterVariantByBitDepth(variants, Number.isFinite(detectedBits) ? detectedBits : null)
           : null;
-        setDetectError(reason || formatConnectError(_, targetHost));
-        return;
-      }
+        if (variants.length > 0 && !matched) {
+          setDetectError(formatUnmatchedBitDepthError(_, Number.isFinite(detectedBits) ? detectedBits : null, preset.name));
+          return;
+        }
 
-      const resolvedHost = typeof connectPayload?.ipAddress === 'string' && connectPayload.ipAddress.trim()
-        ? connectPayload.ipAddress.trim()
-        : targetHost;
-      const resolvedPortRaw = Number(connectPayload?.port);
-      const resolvedPort = Number.isFinite(resolvedPortRaw) && resolvedPortRaw > 0 ? resolvedPortRaw : portInput;
-
-      const connectedPrinterName = typeof connectPayload?.printerName === 'string' && connectPayload.printerName.trim()
-        ? connectPayload.printerName.trim()
-        : typeof connectPayload?.hostName === 'string' && connectPayload.hostName.trim()
-          ? connectPayload.hostName.trim()
-          : null;
-
-      // Without a variant-detect path the preset is already the concrete model:
-      // the connection itself is the whole setup.
-      if (!canDetectVariant) {
-        setDetectedVariant(preset);
-        setDetectedDeviceName(connectedPrinterName);
+        const reportedPrinterName = typeof dataPayload?.printerName === 'string' && dataPayload.printerName.trim()
+          ? dataPayload.printerName.trim()
+          : connectedPrinterName;
+        setDetectedVariant(matched ?? preset);
+        setDetectedDeviceName(reportedPrinterName);
         pendingNetworkRef.current = {
           host: resolvedHost,
           port: resolvedPort,
-          printerName: connectedPrinterName ?? undefined,
+          printerName: reportedPrinterName ?? undefined,
           mode: preset.networkSupport,
         };
-        return;
-      }
-
-      const dataResponse = await pluginNetworkFetch({
-        pluginId: networkAdapter.pluginId,
-        operation: networkAdapter.operations.printerData,
-        host: resolvedHost,
-        port: resolvedPort,
-        path: preset.modelVariantDetectPath,
       });
-      const dataPayload = (await dataResponse.json().catch(() => null)) as Record<string, unknown> | null;
-      if (dataPayload?.ok !== true) {
-        const rawError = typeof dataPayload?.error === 'string' && dataPayload.error.trim()
-          ? dataPayload.error.trim()
-          : '';
-        setDetectError(rawError || _(msg`Could not read printer data.`));
-        return;
-      }
-
-      const detectedBits = Number(dataPayload?.bitdepth);
-      // Multi-variant presets resolve the concrete variant from the reported
-      // bit depth. Presets without variants (e.g. other Athena models) are
-      // "detected" as themselves — the networking setup is the point.
-      const matched = variants.length > 0
-        ? matchPrinterVariantByBitDepth(variants, Number.isFinite(detectedBits) ? detectedBits : null)
-        : null;
-      if (variants.length > 0 && !matched) {
-        setDetectError(formatUnmatchedBitDepthError(_, Number.isFinite(detectedBits) ? detectedBits : null, preset.name));
-        return;
-      }
-
-      const reportedPrinterName = typeof dataPayload?.printerName === 'string' && dataPayload.printerName.trim()
-        ? dataPayload.printerName.trim()
-        : connectedPrinterName;
-      setDetectedVariant(matched ?? preset);
-      setDetectedDeviceName(reportedPrinterName);
-      pendingNetworkRef.current = {
-        host: resolvedHost,
-        port: resolvedPort,
-        printerName: reportedPrinterName ?? undefined,
-        mode: preset.networkSupport,
-      };
-    } catch {
+      if (attempted.ok) return attempted.value;
       setDetectError(formatConnectError(_, targetHost));
-    } finally {
+    }, () => {
       setBusy(false);
-    }
+    });
   }, [networkAdapter, canDetectVariant, preset, variants, _]);
 
   const handleManualIpConnect = React.useCallback(() => {
