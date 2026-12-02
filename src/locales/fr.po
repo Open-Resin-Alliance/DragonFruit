@@ -8,7 +8,7 @@ msgstr ""
 "Language: fr\n"
 "Project-Id-Version: dragonfruit\n"
 "Report-Msgid-Bugs-To: \n"
-"PO-Revision-Date: 2026-12-02 01:00\n"
+"PO-Revision-Date: 2026-12-02 01:08\n"
 "Last-Translator: \n"
 "Language-Team: French\n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
@@ -739,7 +739,7 @@ msgstr ""
 
 #: src/app/page.tsx:2870
 msgid "Add joint"
-msgstr ""
+msgstr "Ajouter une jonction"
 
 #: src/supports/history/supportHistoryLabels.ts:21
 msgctxt "Undo history entry"
@@ -758,7 +758,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:585
 msgid "Add or switch printer anytime from the top bar."
-msgstr "Ajouter ou changer d'imprimante à tout moment à partir de la barre supérieure."
+msgstr "Ajoutez ou changez d'imprimante à tout moment depuis la barre supérieure."
 
 #. Accessible name of the button beside the build plate that will add another plate. Inert for now, so it reads as unavailable to a screen reader too.
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1899
@@ -940,7 +940,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:106
 msgid "Anti-aliasing: nothing to anti-alias."
-msgstr "Anti-aliasing : rien à faire"
+msgstr "Anticrénelage : rien à lisser."
 
 #. placeholder {0}: report.steps.length
 #: src/components/scene/MeshRepairReportModal.tsx:195
@@ -1023,7 +1023,7 @@ msgstr ""
 #. Cross-sectional area stats for the current print layer: "Area Σ" = total/summed solid area (Σ is the mathematical summation symbol, usually kept as-is); "Min"/"Max" = smallest/largest single contiguous area, abbreviating "Minimum"/"Maximum".
 #: src/components/organisms/modals/PrintingModals.tsx:119
 msgid "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
-msgstr "Zone Σ  {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
+msgstr "Aire Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 
 #: src/components/controls/ArrangePanel.tsx:142
 #: src/components/controls/toolRailEntries.ts:60
@@ -1049,7 +1049,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:634
 msgid "Arrange model and transforms"
-msgstr "Orienter et mettre à l'échelle"
+msgstr "Disposer le modèle et les transformations"
 
 #. Tool rail entry. The tool that auto-packs the models onto the plate.
 #: src/components/controls/toolRailEntries.ts:60
@@ -1574,7 +1574,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:513
 msgid "Bring in a mesh or scene to start preparing, analyzing, supporting, and exporting your print."
-msgstr "Fournir un maillage ou une scène pour commencer à préparer, analyser, soutenir et exporter vos impressions."
+msgstr "Importez un maillage ou une scène pour commencer à préparer, analyser, ajouter des soutiens et exporter votre impression."
 
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:101
 msgid "Brush"
@@ -1596,7 +1596,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:642
 msgid "Build and tune supports"
-msgstr "Créer et ajuster les supports"
+msgstr "Créer et ajuster les soutiens"
 
 #: src/volumeAnalysis/IslandVolumes/components/IslandVolumesHierarchyCard.tsx:901
 msgid "Build Hierarchy"
@@ -1840,11 +1840,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1198
 msgid "Changing print settings invalidates the current sliced file."
-msgstr "La modification des paramètres d'impression invalide le fichier tranché actuel."
+msgstr "Modifier les paramètres d'impression invalide le fichier actuellement laminé."
 
 #: src/components/layout/TopBar.tsx:1196
 msgid "Changing printer profile requires re-slice"
-msgstr "La modification du profil de l'imprimante requiert un nouveau tranchage"
+msgstr "Changer de profil d'imprimante nécessite un nouveau laminage"
 
 #: src/features/updater/UpdateCheckerSection.tsx:159
 msgid "Check Again"
@@ -2171,7 +2171,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:706
 msgid "Close program"
-msgstr ""
+msgstr "Fermer le programme"
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1640
 msgid "Close rename curve profile dialog"
@@ -2735,7 +2735,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:84
 msgid "Currently displaying nothing at maximum fidelity."
-msgstr ""
+msgstr "Affichage de rien, en fidélité maximale."
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1351
 msgid "Curve Canvas"
@@ -3230,7 +3230,7 @@ msgstr ""
 #. Paraphrase of Yoda's line from Star Wars: The Empire Strikes Back (1980): "Do or do not. There is no try."
 #: src/components/layout/EmptySceneState.tsx:89
 msgid "Do or do not. There is no try... oh wait, just click Load mesh."
-msgstr ""
+msgstr "Faire, ou ne pas faire. Il n'y a pas d'essai... ah non, attends, clique juste sur Charger un maillage."
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1690
 msgid "Do you wanna quit?"
@@ -3293,7 +3293,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:87
 msgid "Drag a file in. The platform is judging you."
-msgstr "Faites glisser un fichier ici. La plateforme vous juge."
+msgstr "Glissez-déposez un fichier. La plateforme vous juge."
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:15
 msgctxt "Undo history entry"
@@ -3312,7 +3312,7 @@ msgstr ""
 #. "DragonFruit" is the product name and should stay untranslated/unchanged.
 #: src/components/layout/TopBar.tsx:886
 msgid "DragonFruit app menu"
-msgstr "Menu de DragonFruit"
+msgstr "Menu de l'application DragonFruit"
 
 #: src/components/settings/PluginsSettingsTab.tsx:909
 msgid "DragonFruit cannot confirm who published this repository."
@@ -3489,7 +3489,7 @@ msgstr ""
 #. Paraphrase of "Elementary, my dear Watson", the line associated with Sherlock Holmes (Arthur Conan Doyle stories; multiple film and TV adaptations).
 #: src/components/layout/EmptySceneState.tsx:100
 msgid "Elementary, my dear user — load a model."
-msgstr "Élémentaire, mon cher utilisateur — charger un modèle."
+msgstr "Élémentaire, cher utilisateur — chargez un modèle."
 
 #: src/components/organisms/modals/PrintingModals.tsx:380
 #: src/components/organisms/modals/PrintingModals.tsx:1910
@@ -3620,7 +3620,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:76
 msgid "Every great print starts with an empty scene."
-msgstr "Toutes les grandes impressions commencent par une scène vide."
+msgstr "Toute grande impression commence par une scène vide."
 
 #: src/features/organicCut/OrganicCutColorsSection.tsx:29
 msgid "Every other point on the loop."
@@ -3979,7 +3979,7 @@ msgstr ""
 #. "Fleet" means the set of physical network printers discovered under the current printer profile, not a literal fleet of vehicles.
 #: src/components/layout/TopBar.tsx:917
 msgid "Fleet quick switch"
-msgstr ""
+msgstr "Changement rapide de flotte"
 
 #: src/components/organisms/modals/PrintingModals.tsx:1061
 #: src/components/organisms/modals/PrintingModals.tsx:1062
@@ -3989,7 +3989,7 @@ msgstr ""
 #. Section heading above the list of network printers belonging to the current profile. "Units" = individual printers.
 #: src/components/layout/TopBar.tsx:920
 msgid "Fleet units"
-msgstr ""
+msgstr "Unités de la flotte"
 
 #: src/components/organisms/modals/PrintingModals.tsx:587
 msgid "Fleet Upload"
@@ -4106,7 +4106,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:542
 msgid "Get started"
-msgstr "C'est parti !"
+msgstr "Commencer"
 
 #: src/components/layout/FirstRunOnboarding.tsx:190
 msgid "Get Started"
@@ -4446,7 +4446,7 @@ msgstr ""
 #. Paraphrase of Walter White's line from Breaking Bad, S04E06 "Cornered": "I am the one who knocks."
 #: src/components/layout/EmptySceneState.tsx:92
 msgid "I am the one who slices."
-msgstr "Je suis celui qui tranche."
+msgstr "C'est moi qui lamine."
 
 #: src/components/settings/BackupsSettingsTab.tsx:1045
 msgid "I configured it"
@@ -4459,7 +4459,7 @@ msgstr ""
 #. Paraphrase of the Terminator's line from The Terminator (1984): "I'll be back."
 #: src/components/layout/EmptySceneState.tsx:97
 msgid "I'll be back. (Drop a file and I really will be.)"
-msgstr "Je reviendrai. (Déposer un fichier et je le serai vraiment.)"
+msgstr "Je reviendrai. (Déposez un fichier et je reviendrai vraiment.)"
 
 #. Sort order for the island list: by island id. One of three narrow buttons (ID / Volume / Layers).
 #: src/components/controls/IslandListCard.tsx:161
@@ -4491,7 +4491,7 @@ msgstr ""
 #. Adaptation of the English proverb "Idle hands are the devil's workshop".
 #: src/components/layout/EmptySceneState.tsx:85
 msgid "Idle hands do no slicing."
-msgstr ""
+msgstr "Les mains oisives ne laminent pas."
 
 #: src/components/settings/BackupsSettingsTab.tsx:1168
 msgid "If GitHub has a newer backup, DragonFruit pauses sync and asks whether to restore remote or force-push local."
@@ -4535,7 +4535,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:693
 msgid "Import mesh…"
-msgstr ""
+msgstr "Importer un maillage…"
 
 #: src/components/settings/PluginsSettingsTab.tsx:852
 msgid "Import package"
@@ -4547,7 +4547,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:700
 msgid "Import scene…"
-msgstr ""
+msgstr "Importer une scène…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:466
 msgid "Import Solid"
@@ -4596,12 +4596,12 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:525
 msgid "Importing your file…"
-msgstr "Importation du fichier…"
+msgstr "Importation de votre fichier…"
 
 #. Parody of the tagline for Alien (1979): "In space, no one can hear you scream."
 #: src/components/layout/EmptySceneState.tsx:90
 msgid "In space, no one can hear you slice."
-msgstr "Dans l'espace, personne ne vous entendra trancher."
+msgstr "Dans l'espace, personne ne vous entend laminer."
 
 #: src/features/export/components/ExportPanel.tsx:729
 msgid "Include Model Mesh"
@@ -4707,7 +4707,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:658
 msgid "Inspect sliced layers before printing"
-msgstr "Vérifier les couches tranchées avant impression"
+msgstr "Inspecter les couches laminées avant impression"
 
 #: src/features/scene/sceneImportMessages.ts:115
 msgid "Inspecting {fileName}"
@@ -4849,7 +4849,7 @@ msgstr ""
 #. Paraphrase of Admiral Ackbar's line from Star Wars: Return of the Jedi (1983): "It's a trap!"
 #: src/components/layout/EmptySceneState.tsx:98
 msgid "It's a trap! ...just kidding, drop your STL."
-msgstr "C'est un piège ! ... je rigole, filez votre STL."
+msgstr "C'est un piège ! ...je plaisante, déposez votre STL."
 
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:132
 msgid "Iterations"
@@ -4919,7 +4919,7 @@ msgstr ""
 #. Cancels the pending profile change and closes this warning dialog, leaving the previous profile selection untouched. Paired with the "Continue" button below.
 #: src/components/layout/TopBar.tsx:1212
 msgid "Keep current profiles"
-msgstr ""
+msgstr "Conserver les profils actuels"
 
 #: src/components/controls/AutoSupportPanel.tsx:534
 #: src/features/slicing/components/LutCurveEditor.tsx:1706
@@ -5009,12 +5009,12 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:127
 msgid "last opened {period} ago"
-msgstr "dernière ouverture il y a {period}"
+msgstr "ouvert il y a {period}"
 
 # Shows when a recent file was last accessed. {relativeOpenedAt} is a translated relative time (e.g. "just now", "5m ago"). Place {relativeOpenedAt} wherever the time fits in your language.
 #: src/components/layout/EmptySceneState.tsx:711
 msgid "last opened just now"
-msgstr "dernière ouverture à l'instant"
+msgstr "ouvert à l'instant"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1143
 msgid "Last remote backup"
@@ -5078,7 +5078,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:105
 msgid "Layer 0 of 0. Living dangerously."
-msgstr "Couche 0 de 0. Vivez dangereusement."
+msgstr "Couche 0 sur 0. On vit dangereusement."
 
 #: src/features/slicing/components/SlicingPanel.tsx:2459
 msgid "Layer Height"
@@ -5234,7 +5234,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1051
 msgid "Load a model in Prepare to unlock this stage"
-msgstr "Charger un modèle dans Préparer pour débloquer cette étape"
+msgstr "Chargez un modèle dans Préparer pour déverrouiller cette étape"
 
 #: src/components/controls/AutoRotationPanel.tsx:70
 msgid "Load a model to get an orientation suggestion."
@@ -5339,7 +5339,7 @@ msgstr ""
 #. Shown in place of file size while a recent file is being reopened. Keep it short.
 #: src/components/layout/EmptySceneState.tsx:718
 msgid "loading…"
-msgstr "chargement..."
+msgstr "chargement…"
 
 #: src/components/controls/TransformControls.tsx:154
 msgctxt "Gizmo space toggle"
@@ -5549,7 +5549,7 @@ msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1683
 msgid "Material profile unavailable"
-msgstr "Profil de matériel indisponible"
+msgstr "Profil de matériau indisponible"
 
 #: src/components/controls/ModelStatsCard.tsx:395
 #: src/components/organisms/modals/PrintingModals.tsx:1820
@@ -5597,11 +5597,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1162
 msgid "Maximize"
-msgstr "Maximiser"
+msgstr "Agrandir"
 
 #: src/components/layout/TopBar.tsx:1163
 msgid "Maximize window"
-msgstr "Maximiser la fenêtre"
+msgstr "Agrandir la fenêtre"
 
 #: src/components/settings/SceneAutosaveSettingsTab.tsx:259
 msgid "Maximum autosave interval"
@@ -5735,11 +5735,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1144
 msgid "Minimize"
-msgstr "Minimiser"
+msgstr "Réduire"
 
 #: src/components/layout/TopBar.tsx:1145
 msgid "Minimize window"
-msgstr "Minimiser la fenêtre"
+msgstr "Réduire la fenêtre"
 
 #: src/components/settings/LocalBackupsSettingsTab.tsx:900
 msgid "Minutes between automatic local backups."
@@ -6139,7 +6139,7 @@ msgstr ""
 #: src/components/organisms/modals/PrintingModals.tsx:1211
 #: src/components/organisms/modals/PrintingModals.tsx:1408
 msgid "No IP"
-msgstr "Pas d'IP"
+msgstr "Aucune IP"
 
 #: src/components/modals/IslandHierarchyModal.tsx:102
 msgid "No islands found."
@@ -6263,7 +6263,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:104
 msgid "No supports needed for an empty scene."
-msgstr "Aucun support requis pour une scène vide."
+msgstr "Aucun soutien nécessaire pour une scène vide."
 
 #: src/features/organicCut/OrganicCutPanel.tsx:557
 msgid "No Tenon"
@@ -6308,7 +6308,7 @@ msgstr ""
 #. Play on "all men are created equal" from the United States Declaration of Independence (1776).
 #: src/components/layout/EmptySceneState.tsx:110
 msgid "Not all slicers are created equal. This one's free!"
-msgstr "Tous les trancheurs ne sont pas égaux. Celui-ci est libre !"
+msgstr "Tous les logiciels de laminage ne se valent pas. Celui-ci est gratuit !"
 
 #: src/components/settings/BackupsSettingsTab.tsx:1128
 msgid "Not connected"
@@ -6496,7 +6496,7 @@ msgstr ""
 #. Paraphrase of Boromir's line from The Lord of the Rings: The Fellowship of the Ring (2001): "One does not simply walk into Mordor."
 #: src/components/layout/EmptySceneState.tsx:96
 msgid "One does not simply import a mesh... or actually, you just click a button."
-msgstr "On ne se contente pas d'importer un maillage... en vérité, on clique simplement sur un bouton."
+msgstr "On n'importe pas un maillage aussi simplement... enfin si, il suffit de cliquer sur un bouton."
 
 #: src/features/export/components/ExportPanel.tsx:95
 msgid "One file holding every plate together"
@@ -6579,7 +6579,7 @@ msgstr ""
 #. "DragonFruit" is the product name and should stay untranslated/unchanged.
 #: src/components/layout/TopBar.tsx:773
 msgid "Open DragonFruit menu"
-msgstr "Ouvrir le menu de DragonFruit"
+msgstr "Ouvrir le menu DragonFruit"
 
 #: src/features/hollowing/HollowingPanel.tsx:269
 msgid "Open Face"
@@ -6616,12 +6616,12 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:560
 msgid "Open printer library and add one now."
-msgstr "Ouvrir la bibliothèque d'imprimantes et en ajouter une."
+msgstr "Ouvrez la bibliothèque d'imprimantes et ajoutez-en une maintenant."
 
 #: src/components/layout/TopBar.tsx:859
 #: src/components/layout/TopBar.tsx:860
 msgid "Open printer monitor"
-msgstr "Ouvrir le moniteur de l'imprimante"
+msgstr "Ouvrir le moniteur d'imprimante"
 
 #: src/components/controls/ModelStatsCard.tsx:390
 #: src/features/slicing/components/SlicingPanel.tsx:2424
@@ -6634,7 +6634,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:687
 msgid "Open scene…"
-msgstr ""
+msgstr "Ouvrir une scène…"
 
 #: src/features/slicing/components/SlicingPanel.tsx:3183
 msgid "Open Settings..."
@@ -7014,7 +7014,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:528
 msgid "Please hang tight while we prepare your scene."
-msgstr "Veuillez patienter pendant que nous préparons votre scène."
+msgstr "Merci de patienter pendant que nous préparons votre scène."
 
 #: src/components/modals/PrintingResliceModal.tsx:28
 msgid "Please re-slice before printing"
@@ -7471,7 +7471,7 @@ msgstr ""
 #. "Slice"/"re-slice" is the 3D-printing step that converts a model into printer instructions (G-code). This dialog warns that switching printer profile invalidates the already-sliced file.
 #: src/components/layout/TopBar.tsx:1197
 msgid "Re-slice required after profile change"
-msgstr "Un nouveau tranchage est nécessaire après un changement de profil."
+msgstr "Nouveau laminage requis après changement de profil"
 
 #: src/app/page.tsx:4385
 msgid "Reading autosaved scene…"
@@ -8199,7 +8199,7 @@ msgstr ""
 #. Paraphrase of Doc Brown's line from Back to the Future (1985): "Roads? Where we're going, we don't need roads."
 #: src/components/layout/EmptySceneState.tsx:101
 msgid "Roads? Where we're printing, we don't need roads."
-msgstr "La route ? Là où on va imprimer, on n'a pas besoin de route."
+msgstr "Des routes ? Là où nous imprimons, nous n'avons pas besoin de routes."
 
 #. Abbreviated label for the root disk height, in a three-column grid of narrow number inputs. Keep it short.
 #: src/supports/Settings/components/RootsSettingsCard.tsx:32
@@ -8281,7 +8281,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1050
 msgid "Run slicing in Export to unlock Printing preview"
-msgstr "Exécuter le découpage dans Export pour déverrouiller l'aperçu d'impression"
+msgstr "Lancez le laminage dans Exporter pour déverrouiller l'aperçu Impression"
 
 #: src/components/controls/IslandScanCard.tsx:154
 msgid "Run TypeScript scanline scan"
@@ -8356,11 +8356,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:674
 msgid "Save scene"
-msgstr ""
+msgstr "Enregistrer la scène"
 
 #: src/components/layout/TopBar.tsx:681
 msgid "Save scene as…"
-msgstr ""
+msgstr "Enregistrer la scène sous…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:638
 msgid "Save scene options"
@@ -8695,7 +8695,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:534
 msgid "Select printer"
-msgstr "Sélectionner une imprimante"
+msgstr "Sélectionner l'imprimante"
 
 #: src/components/layout/TopBar.tsx:542
 #: src/components/layout/TopBar.tsx:550
@@ -9010,7 +9010,7 @@ msgstr ""
 #. Opens the printer manager screen (printer profile settings), reached from this quick-switch popover. "Manager" refers to that screen.
 #: src/components/layout/TopBar.tsx:996
 msgid "Show manager"
-msgstr ""
+msgstr "Afficher le gestionnaire"
 
 #: src/components/controls/IslandVoxelControls.tsx:123
 msgid "Show Merged Islands"
@@ -9208,7 +9208,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1047
 msgid "Slicing in progress. Topbar actions are temporarily disabled."
-msgstr "Tranchage en cours. Les actions de la barre de navigation sont temporairement désactivées."
+msgstr "Laminage en cours. Les actions de la barre supérieure sont temporairement désactivées."
 
 #: src/components/controls/IslandsPanel.tsx:257
 msgid "Slicing islands and suspended areas detected from layer contours"
@@ -9347,7 +9347,7 @@ msgstr ""
 #. Context-menu command that detaches the generated support scaffolding at the clicked point. "Supports" = the temporary print scaffolding structures, not customer support.
 #: src/components/ui/EditorContextMenu.tsx:142
 msgid "Split supports"
-msgstr ""
+msgstr "Diviser les soutiens"
 
 #: src/features/scene/sceneHistoryLabels.ts:125
 msgctxt "Undo history entry"
@@ -9528,7 +9528,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:639
 msgid "Support"
-msgstr "Support"
+msgstr "Soutiens"
 
 #: src/supports/PlacementLogic/SupportLimitations.tsx:21
 msgid "Support angle is too flat (must be >10° from horizontal)."
@@ -9622,7 +9622,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:80
 msgid "Suspiciously empty in here."
-msgstr "C'est bien vide ici."
+msgstr "Suspicieusement vide ici."
 
 #: src/features/organicCut/OrganicCutPanel.tsx:737
 msgid "Swap which cut half receives the tenon and which receives the mortise."
@@ -9794,11 +9794,11 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:73
 msgid "The build plate awaits."
-msgstr "La plaque de construction vous attend."
+msgstr "Le plateau d'impression vous attend."
 
 #: src/components/layout/EmptySceneState.tsx:86
 msgid "The build volume misses you."
-msgstr "Il manque du volume d'impression."
+msgstr "Le volume d'impression s'ennuie de vous."
 
 #: src/features/organicCut/OrganicCutColorsSection.tsx:20
 msgid "The contour membrane and the flat cut plane."
@@ -9933,7 +9933,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:83
 msgid "The resin is ready. Are you?"
-msgstr "La résine est prête. Êtes-vous prêt ?"
+msgstr "La résine est prête. Et vous ?"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:351
 msgid "The saved run policy the settings below are. Selecting one applies it immediately; the rest of the dialog stays staged until you save."
@@ -9974,7 +9974,7 @@ msgstr ""
 #. Paraphrase of "The spice must flow" from Dune (novel by Frank Herbert, 1965; films 1984 and 2021).
 #: src/components/layout/EmptySceneState.tsx:99
 msgid "The spice must flow. The resin must cure."
-msgstr "L'épice doit couler. La résine doit être traitée."
+msgstr "L'épice doit couler. La résine doit durcir."
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:254
 msgid "The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run."
@@ -10111,7 +10111,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:81
 msgid "This scene is aggressively unoccupied."
-msgstr "Cette scène est gravement inoccupée."
+msgstr "Cette scène est agressivement inoccupée."
 
 #: src/components/organisms/modals/SceneFileModals.tsx:575
 #: src/components/organisms/modals/SceneFileModals.tsx:599
@@ -10185,7 +10185,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:75
 msgid "Time to make something real."
-msgstr "Il est temps de faire quelque chose de réel."
+msgstr "Il est temps de créer quelque chose de réel."
 
 #: src/components/settings/MeshSettingsTab.tsx:564
 msgid "Tint Intensity"
@@ -10209,7 +10209,7 @@ msgstr ""
 
 #: src/app/page.tsx:2865
 msgid "Toggle curve"
-msgstr ""
+msgstr "Basculer la courbe"
 
 #: src/features/organicCut/OrganicCutPanel.tsx:421
 msgid "Toggle cut preview"
@@ -10458,7 +10458,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:754
 msgid "Unsupported file type"
-msgstr "Format de fichier non supporté"
+msgstr "Type de fichier non pris en charge"
 
 #: src/components/layout/EmptySceneState.tsx:759
 msgid "Unsupported format detected."
@@ -10836,7 +10836,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:103
 msgid "Waiting for first layer adhesion... to reality."
-msgstr "Attente de l'adhérence de la première couche ... à la réalité."
+msgstr "En attente de l'adhérence de la première couche... à la réalité."
 
 #: src/components/organisms/modals/PrintingModals.tsx:968
 msgid "Waiting for metadata readiness"
@@ -10906,7 +10906,7 @@ msgstr ""
 #. Paraphrase of Chief Brody's line from Jaws (1975): "You're gonna need a bigger boat."
 #: src/components/layout/EmptySceneState.tsx:95
 msgid "We're gonna need a bigger build plate."
-msgstr "On va avoir besoin d'une plus grande plaque."
+msgstr "Il va nous falloir un plus grand plateau d'impression."
 
 #: src/components/organisms/modals/PrintingModals.tsx:1929
 msgid "Webcam"
@@ -10943,7 +10943,7 @@ msgstr ""
 #. Paraphrase of the Joker's line from The Dark Knight (2008): "Why so serious?"
 #: src/components/layout/EmptySceneState.tsx:94
 msgid "Why so empty?"
-msgstr "Pourquoi cet air si vide ?"
+msgstr "Pourquoi si vide ?"
 
 #: src/components/scene/MeshRepairReportModal.tsx:133
 msgctxt "Mesh repair summary"
@@ -10962,7 +10962,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1130
 msgid "Window controls"
-msgstr "Contrôles de fenêtres"
+msgstr "Contrôles de la fenêtre"
 
 #: src/components/modals/GpuPerformanceWarningModal.tsx:92
 msgid "Windows is rendering DragonFruit on an integrated or software GPU. If this computer also has a discrete graphics card, Windows may not be using it — the viewport can feel much slower than it should."
@@ -10976,7 +10976,7 @@ msgstr ""
 #. Paraphrase of the Spider-Man motto, originating in Amazing Fantasy #15 (1962): "With great power comes great responsibility."
 #: src/components/layout/EmptySceneState.tsx:93
 msgid "With great resin comes great responsibility."
-msgstr "Avec une grande résine vient de grandes responsabilités."
+msgstr "Avec une grande résine vient une grande responsabilité."
 
 #: src/components/settings/SettingsModal.tsx:1252
 msgid "Workspace"
@@ -11038,7 +11038,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:1229
 msgid "You can continue to adjust profiles, but you’ll be prompted to re-slice before printing with the updated settings."
-msgstr "Vous pouvez continuer à ajuster les profils, mais vous serez invité à recadrer avant d’imprimer avec les paramètres mis à jour."
+msgstr "Vous pouvez continuer à ajuster les profils, mais il vous sera demandé de relaminer avant d'imprimer avec les paramètres mis à jour."
 
 #: src/components/settings/BackupsSettingsTab.tsx:991
 msgid "You can disconnect GitHub at any time. OAuth access is used only for repository checks and syncing backup files."
@@ -11096,7 +11096,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:79
 msgid "Your models called. They want to be sliced."
-msgstr "On appelle vos modèles. Ils vont être tranchés."
+msgstr "Vos modèles ont appelé. Ils veulent être laminés."
 
 #: src/components/settings/SponsorsCarousel.tsx:523
 msgid "Your name spins here when you back us."
@@ -11116,7 +11116,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:82
 msgid "Zero polygons. Infinite potential."
-msgstr "Aucun polygone. Potentiel infini."
+msgstr "Zéro polygone. Potentiel infini."
 
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:101
 msgid "Zig Zag"
