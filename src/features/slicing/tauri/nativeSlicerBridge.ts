@@ -50,6 +50,14 @@ export type NativeSolidSliceJobEnvelope = {
   tankCount?: number;
   /** Tank per triangle, aligned with `trianglesXYZ`. */
   triangleTankIndex?: Uint32Array | number[];
+  supportHaloEnabled?: boolean;
+  supportHaloRadiusPx?: number;
+  supportHaloRadiusMm?: number;
+  supportHaloInverseScalePercent?: number;
+  supportHaloMaxIntensityPercent?: number;
+  supportHaloProfile?: 'donut' | 'linear' | 'exponential' | 'gaussian';
+  supportHaloScope?: 'tips_only' | 'full_supports';
+  supportHaloMaxTipDiameterMm?: number;
   containerCompressionLevel?: number;
   buildWidthMm: number;
   buildDepthMm: number;
@@ -108,6 +116,14 @@ type NativeSolidSliceMetadataPayload = {
   /** Present only for a multi-tank job; absent keeps a single-material payload byte-identical. */
   tank_count?: number;
   triangle_tank_index?: number[];
+  support_halo_enabled: boolean;
+  support_halo_radius_px: number;
+  support_halo_radius_mm: number;
+  support_halo_inverse_scale_percent: number;
+  support_halo_max_intensity_percent: number;
+  support_halo_profile: 'donut' | 'linear' | 'exponential' | 'gaussian';
+  support_halo_scope: 'tips_only' | 'full_supports';
+  support_halo_max_tip_diameter_mm: number;
   container_compression_level: number;
   build_width_mm: number;
   build_depth_mm: number;
@@ -147,7 +163,6 @@ function createAbortError(message = 'Slicing canceled by user.'): Error {
   error.name = 'AbortError';
   return error;
 }
-
 
 async function loadTauriCore(): Promise<TauriCoreModule | null> {
   if (!isTauriRuntime()) return null;
@@ -217,6 +232,23 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
         aa_preserve_material_boundaries: job.aaPreserveMaterialBoundaries ?? true,
       }
       : {}),
+    support_halo_enabled: job.supportHaloEnabled ?? false,
+    support_halo_radius_px: clampSliceJobNumber('supportHaloRadiusPx', job.supportHaloRadiusPx),
+    support_halo_radius_mm: clampSliceJobNumber('supportHaloRadiusMm', job.supportHaloRadiusMm),
+    support_halo_inverse_scale_percent: clampSliceJobNumber(
+      'supportHaloInverseScalePercent',
+      job.supportHaloInverseScalePercent
+    ),
+    support_halo_max_intensity_percent: clampSliceJobNumber(
+      'supportHaloMaxIntensityPercent',
+      job.supportHaloMaxIntensityPercent
+    ),
+    support_halo_profile: job.supportHaloProfile ?? 'donut',
+    support_halo_scope: job.supportHaloScope ?? 'tips_only',
+    support_halo_max_tip_diameter_mm: clampSliceJobNumber(
+      'supportHaloMaxTipDiameterMm',
+      job.supportHaloMaxTipDiameterMm
+    ),
     container_compression_level: clampSliceJobNumber('containerCompressionLevel', job.containerCompressionLevel),
     build_width_mm: job.buildWidthMm,
     build_depth_mm: job.buildDepthMm,

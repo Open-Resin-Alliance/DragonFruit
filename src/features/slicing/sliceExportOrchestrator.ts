@@ -24,6 +24,8 @@ import {
     type NativeMeshStoreStats,
     type NativeMeshUpload,
 } from '@/utils/nativeMeshStore';
+import { isExperimentEnabled } from '@/features/experiments/experimentsRegistry';
+import { hasWindow } from '@/utils/dom';
 import { assembleSliceJob, buildNativeSliceJob, resolveSliceRasterSettings } from './sliceJobAssembly';
 import { resolveSliceJobAntiAliasing, type SliceJobAntiAliasingRequest } from './sliceAntiAliasing';
 
@@ -174,6 +176,13 @@ export type SliceExportResult = {
             zaaPattern?: 'uniform' | 'halton' | 'base2';
             zaaDuplicateZ?: boolean;
             modelTriangleCount: number;
+            supportHaloEnabled: boolean;
+            supportHaloRadiusMm: number;
+            supportHaloInverseScalePercent: number;
+            supportHaloMaxIntensityPercent: number;
+            supportHaloProfile: 'donut' | 'linear' | 'exponential' | 'gaussian';
+            supportHaloScope: 'tips_only' | 'full_supports';
+            supportHaloMaxTipDiameterMm: number;
             triangleFloatCount: number;
             buildWidthMm: number;
             buildDepthMm: number;
@@ -502,7 +511,7 @@ async function sliceAndExport(
 
     const perfSettings = getSavedSlicingPerformanceSettings();
 
-    const assembled = assembleSliceJob({
+    const rawAssembled = assembleSliceJob({
         printerProfile: options.printerProfile,
         materialProfile: options.materialProfile,
         scene: {
@@ -513,6 +522,15 @@ async function sliceAndExport(
         dither: options,
         antiAliasing: options.antiAliasing,
     });
+    const assembled = hasWindow() && !isExperimentEnabled('support-halo')
+        ? {
+            ...rawAssembled,
+            antiAliasing: {
+                ...rawAssembled.antiAliasing,
+                supportHaloEnabled: false,
+            },
+        }
+        : rawAssembled;
 
     const nativeJob = {
         ...buildNativeSliceJob(assembled, {
@@ -546,6 +564,13 @@ async function sliceAndExport(
         zaaKernel: nativeJob.zaaKernel,
         zaaPattern: nativeJob.zaaPattern,
         zaaDuplicateZ: nativeJob.zaaDuplicateZ,
+        supportHaloEnabled: nativeJob.supportHaloEnabled,
+        supportHaloRadiusMm: nativeJob.supportHaloRadiusMm,
+        supportHaloInverseScalePercent: nativeJob.supportHaloInverseScalePercent,
+        supportHaloMaxIntensityPercent: nativeJob.supportHaloMaxIntensityPercent,
+        supportHaloProfile: nativeJob.supportHaloProfile,
+        supportHaloScope: nativeJob.supportHaloScope,
+        supportHaloMaxTipDiameterMm: nativeJob.supportHaloMaxTipDiameterMm,
     });
 
     let progressTotal = solidMesh.totalLayers;
@@ -646,6 +671,13 @@ async function sliceAndExport(
                 zaaPattern: nativeJob.zaaPattern,
                 zaaDuplicateZ: nativeJob.zaaDuplicateZ,
                 modelTriangleCount: nativeJob.modelTriangleCount,
+                supportHaloEnabled: nativeJob.supportHaloEnabled,
+                supportHaloRadiusMm: nativeJob.supportHaloRadiusMm,
+                supportHaloInverseScalePercent: nativeJob.supportHaloInverseScalePercent,
+                supportHaloMaxIntensityPercent: nativeJob.supportHaloMaxIntensityPercent,
+                supportHaloProfile: nativeJob.supportHaloProfile,
+                supportHaloScope: nativeJob.supportHaloScope,
+                supportHaloMaxTipDiameterMm: nativeJob.supportHaloMaxTipDiameterMm,
                 triangleFloatCount: nativeJob.trianglesXYZ.length,
                 buildWidthMm: nativeJob.buildWidthMm,
                 buildDepthMm: nativeJob.buildDepthMm,
