@@ -205,7 +205,7 @@ proptest! {
         let result = run_island_scan(&job, &masks, None);
 
         // With 4-connectivity, each pixel is its own island
-        prop_assert!(result.islands.len() > 0);
+        prop_assert!(!result.islands.is_empty());
 
         // Every island should have valid layer bounds
         for island in &result.islands {
@@ -226,7 +226,6 @@ fn gen_growing_overhang(w: i32, h: i32, layers: usize) -> Vec<RleMask> {
     (0..layers)
         .map(|l| {
             let mut data = vec![0u8; (w * h) as usize];
-            let margin = ((layers - l) as i32).max(0);
             let x0 = (w / 2 - l as i32 * 2).max(0);
             let x1 = (w / 2 + l as i32 * 2).min(w);
             let y0 = (h / 2 - l as i32 * 2).max(0);
@@ -254,7 +253,7 @@ proptest! {
         let result = run_island_scan(&job, &masks, None);
 
         // Layer 0 is fully unsupported (island)
-        prop_assert!(result.islands.len() >= 1);
+        prop_assert!(!result.islands.is_empty());
 
         // Islands should have positive volume
         for island in &result.islands {
@@ -334,7 +333,7 @@ proptest! {
 fn max_rle_density_ccl() {
     let w = 100;
     let h = 100;
-    let mut data = vec![0u8; (w * h) as usize];
+    let mut data = vec![0u8; w * h];
     for y in 0..h {
         for x in 0..w {
             if x % 2 == 0 {

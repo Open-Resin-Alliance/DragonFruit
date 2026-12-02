@@ -241,7 +241,7 @@ impl Island {
         self.total_area_mm2 += area_mm2;
         self.per_layer_area_mm2.insert(layer, area_mm2);
 
-        if self.max_area_mm2.map_or(true, |m| area_mm2 > m) {
+        if self.max_area_mm2.is_none_or(|m| area_mm2 > m) {
             self.max_area_mm2 = Some(area_mm2);
             self.max_area_layer = Some(layer);
         }

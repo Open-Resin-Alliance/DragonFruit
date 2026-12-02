@@ -189,11 +189,9 @@ fn resolve_true_parent(
 
 #[cfg(test)]
 mod tests {
-    use crate::model::*;
+
     use crate::pipeline::*;
     use crate::rle::rle_encode;
-    use crate::rle::*;
-    use crate::scan::*;
 
     fn make_job(width: i32, height: i32, num_layers: u32) -> IslandScanJob {
         IslandScanJob {
@@ -277,6 +275,6 @@ mod tests {
         let result = run_island_scan(&job, &masks, None);
 
         // Should have the base island from layer 0, plus overhang candidates from layer 1
-        assert!(result.islands.len() >= 1);
+        assert!(!result.islands.is_empty());
     }
 }

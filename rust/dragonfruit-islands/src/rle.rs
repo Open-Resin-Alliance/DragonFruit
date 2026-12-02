@@ -330,8 +330,8 @@ pub fn rle_label_components(
 
     use std::collections::HashMap;
 
-    for y in 0..height {
-        for run in &mut label_rows[y] {
+    for row in label_rows.iter_mut().take(height) {
+        for run in row {
             let old_id = run.id as usize;
             let root = find(&mut parent, old_id);
 
@@ -390,7 +390,7 @@ fn merge_intervals(intervals: &[(i32, i32)]) -> Vec<(i32, i32)> {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::*;
+
     use crate::rle::*;
 
     // Test-local decode helpers (the crate no longer exports decode functions;

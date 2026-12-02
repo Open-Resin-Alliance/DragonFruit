@@ -380,7 +380,7 @@ fn run_stage_tracker(fixture_dir: &Path, output_dir: &Path, input: &InputJson) {
 
         // Snapshot tracker state
         let islands = tracker.get_islands();
-        let islands_json: Vec<IslandJson> = islands.iter().map(|i| island_to_json(i)).collect();
+        let islands_json: Vec<IslandJson> = islands.iter().map(island_to_json).collect();
         fs::write(
             output_dir
                 .join("tracker-state")
@@ -394,7 +394,7 @@ fn run_stage_tracker(fixture_dir: &Path, output_dir: &Path, input: &InputJson) {
     let islands = tracker.get_islands();
     let result = ResultJson {
         num_islands: islands.len(),
-        islands: islands.iter().map(|i| island_to_json(i)).collect(),
+        islands: islands.iter().map(island_to_json).collect(),
     };
     fs::write(
         output_dir.join("result.json"),
@@ -461,7 +461,7 @@ fn run_stage_full(fixture_dir: &Path, output_dir: &Path, input: &InputJson) {
     // Write final result
     let result_json = ResultJson {
         num_islands: result.islands.len(),
-        islands: result.islands.iter().map(|i| island_to_json(i)).collect(),
+        islands: result.islands.iter().map(island_to_json).collect(),
     };
     fs::write(
         output_dir.join("result.json"),

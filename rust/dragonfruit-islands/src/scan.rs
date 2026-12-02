@@ -41,9 +41,9 @@ pub fn scan_layer(
 
 #[cfg(test)]
 mod tests {
-    use crate::model::*;
+
     use crate::rle::rle_encode;
-    use crate::rle::*;
+
     use crate::scan::*;
 
     #[test]

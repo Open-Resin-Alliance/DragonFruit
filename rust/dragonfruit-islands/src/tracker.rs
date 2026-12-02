@@ -84,15 +84,9 @@ impl IslandTracker {
                     width,
                     height,
                 ),
-                Some(prev) => self.process_subsequent_layer(
-                    layer_index,
-                    current_labels,
-                    current_components,
-                    prev,
-                    solid_mask,
-                    width,
-                    height,
-                ),
+                Some(prev) => {
+                    self.process_subsequent_layer(layer_index, prev, solid_mask, width, height)
+                }
             }
         }
     }
@@ -119,8 +113,6 @@ impl IslandTracker {
     fn process_subsequent_layer(
         &mut self,
         layer_index: u32,
-        _current_labels: &RleLabels,
-        _current_components: &[ComponentInfo],
         prev_island_labels: &RleLabels,
         solid_mask: &RleMask,
         width: i32,
@@ -149,7 +141,7 @@ impl IslandTracker {
                 .filter(|id| {
                     self.islands
                         .get(id)
-                        .map_or(false, |i| i.status == IslandStatus::Active)
+                        .is_some_and(|i| i.status == IslandStatus::Active)
                 })
                 .collect();
 
@@ -226,7 +218,7 @@ impl IslandTracker {
                 .filter(|id| {
                     self.islands
                         .get(id)
-                        .map_or(false, |i| i.status == IslandStatus::Active)
+                        .is_some_and(|i| i.status == IslandStatus::Active)
                 })
                 .collect();
 
@@ -315,11 +307,7 @@ impl IslandTracker {
         let pre_merge_labels = RleLabels {
             width: prev_island_labels.width,
             height: prev_island_labels.height,
-            rows: prev_island_labels
-                .rows
-                .iter()
-                .map(|row| row.clone())
-                .collect(),
+            rows: prev_island_labels.rows.to_vec(),
         };
 
         // Mark merging islands as complete
@@ -420,7 +408,7 @@ impl IslandTracker {
                 for (&layer, &area_mm2) in &merged.per_layer_area_mm2 {
                     parent.per_layer_area_mm2.insert(layer, area_mm2);
                     parent.total_area_mm2 += area_mm2;
-                    if parent.max_area_mm2.map_or(true, |m| area_mm2 > m) {
+                    if parent.max_area_mm2.is_none_or(|m| area_mm2 > m) {
                         parent.max_area_mm2 = Some(area_mm2);
                         parent.max_area_layer = Some(layer);
                     }
@@ -674,9 +662,9 @@ impl IslandTracker {
 
 #[cfg(test)]
 mod tests {
-    use crate::model::*;
+
     use crate::rle::rle_encode;
-    use crate::rle::*;
+
     use crate::scan::scan_layer;
     use crate::tracker::*;
 
@@ -746,9 +734,9 @@ mod tests {
         {
             let mut tracker = IslandTracker::new(0.05, 1, 0);
             // Layer 0: middle base [0,0,0,1,1,1,1,0,0,0]
-            let base = rle_encode(&vec![0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
+            let base = rle_encode(&[0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
             // Layer 1: wider overhangs on both sides [0,1,1,1,1,1,1,1,1,0]
-            let wide = rle_encode(&vec![0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
+            let wide = rle_encode(&[0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
 
             let r0 = scan_layer(&base, None, 0.05, 0.0, Connectivity::Four);
             let il0 =
@@ -773,9 +761,9 @@ mod tests {
         {
             let mut tracker = IslandTracker::new(0.05, 1, 0);
             // Layer 0: middle base [0,0,0,1,1,1,1,0,0,0]
-            let base = rle_encode(&vec![0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
+            let base = rle_encode(&[0, 0, 0, 1, 1, 1, 1, 0, 0, 0], w, h);
             // Layer 1: wider overhangs on both sides [0,1,1,1,1,1,1,1,1,0]
-            let wide = rle_encode(&vec![0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
+            let wide = rle_encode(&[0, 1, 1, 1, 1, 1, 1, 1, 1, 0], w, h);
 
             let r0 = scan_layer(&base, None, 0.05, 0.0, Connectivity::Four);
             let il0 =

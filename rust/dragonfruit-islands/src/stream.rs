@@ -81,8 +81,8 @@ pub fn run_island_scan_streaming(
         } else {
             num_z_buckets - 1
         };
-        for b in b_start..=b_end {
-            z_buckets[b].push(ti as u32);
+        for bucket in z_buckets.iter_mut().take(b_end + 1).skip(b_start) {
+            bucket.push(ti as u32);
         }
     }
 
