@@ -5,6 +5,7 @@ import {
   isBoundsDisjointFromVolume,
   isBoundsOutsideVolume,
   computePreciseModelWorldBounds,
+  modelsWorldMaxZ,
   type TransformLike,
 } from '../modelBounds';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
@@ -155,4 +156,25 @@ test('moving a model translates its precise bounds rather than changing them', (
   // the orientation's - is what this catches.
   assertBoxEqual(second, first.clone().translate(new THREE.Vector3(-8, 9, -0.5)), 'translated');
   assertBoxEqual(second, oracle(data, to), 'still exact');
+});
+
+test('the models\' max Z is the highest vertex any of them reaches', () => {
+  const tilted = { geometry: geometryData(), transform: transformAt(new THREE.Vector3(5, -2, 1), new THREE.Euler(0.4, -0.9, 0.25), new THREE.Vector3(1.5, 2, 0.75)) };
+  const raised = { geometry: geometryData(), transform: transformAt(new THREE.Vector3(0, 0, 6), new THREE.Euler(-0.3, 0.2, 1.1)) };
+  const expected = Math.max(oracle(tilted.geometry, tilted.transform).max.z, oracle(raised.geometry, raised.transform).max.z);
+
+  assert.ok(Math.abs(modelsWorldMaxZ([tilted, raised]) - expected) < 1e-5);
+  // Asked again, as Home does after a selection: the cached orientation must
+  // still land where a fresh walk would.
+  raised.transform = transformAt(new THREE.Vector3(1, 1, 9), raised.transform.rotation);
+  const moved = Math.max(oracle(tilted.geometry, tilted.transform).max.z, oracle(raised.geometry, raised.transform).max.z);
+  assert.ok(Math.abs(modelsWorldMaxZ([tilted, raised]) - moved) < 1e-5);
+});
+
+test('the models\' max Z never goes below the plate and skips models without vertices', () => {
+  const sunk = { geometry: geometryData(), transform: transformAt(new THREE.Vector3(0, 0, -100), new THREE.Euler(0.4, -0.9, 0.25)) };
+  const empty = { geometry: { geometry: new THREE.BufferGeometry(), bbox: box([0, 0, 50], [1, 1, 60]), center: new THREE.Vector3() }, transform: transformAt(new THREE.Vector3(), new THREE.Euler()) };
+
+  assert.equal(modelsWorldMaxZ([]), 0);
+  assert.equal(modelsWorldMaxZ([sunk, empty]), 0);
 });

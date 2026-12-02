@@ -196,6 +196,27 @@ export function computePreciseModelWorldBounds(
   return target.translate(transform.position);
 }
 
+/**
+ * The highest world Z any vertex of `models` reaches, never below the plate (0).
+ *
+ * Read through the precise bounds cache, so only a new orientation or scale
+ * walks the vertices. Home asks again whenever its model list changes, and a
+ * selection click changes it: a fresh walk each time cost ~30 ms on a
+ * 500k-triangle model.
+ */
+export function modelsWorldMaxZ(
+  models: ReadonlyArray<{ geometry: GeometryLike; transform: TransformLike }>,
+): number {
+  let maxZ = 0;
+  const box = new THREE.Box3();
+  for (const model of models) {
+    if (!model.geometry.geometry.getAttribute('position')) continue;
+    const worldMaxZ = computePreciseModelWorldBounds(model.geometry, model.transform, box).max.z;
+    if (worldMaxZ > maxZ) maxZ = worldMaxZ;
+  }
+  return maxZ;
+}
+
 export function isBoundsOutsideVolume(bounds: THREE.Box3, volume: THREE.Box3, epsilonMm: number): boolean {
   return (
     bounds.min.x < (volume.min.x - epsilonMm)
