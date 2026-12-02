@@ -18,7 +18,9 @@ import { PreparePanelStack } from '@/components/organisms/panels/PreparePanelSta
 import { AnalysisPanelStack } from '@/components/organisms/panels/AnalysisPanelStack';
 import { ExportPanelStack } from '@/components/organisms/panels/ExportPanelStack';
 import { PrintingPanelStack } from '@/components/organisms/panels/PrintingPanelStack';
-import { SharedPanelStack, type TransformDebugStats } from '@/components/organisms/panels/SharedPanelStack';
+import { SharedPanelStack } from '@/components/organisms/panels/SharedPanelStack';
+import type { TransformPipelineDebug } from '@/components/organisms/panels/TransformDebugOverlay';
+import { recordTransformDebug, stampNow } from '@/components/organisms/panels/transformDebugTimeline';
 import { TopBar } from '@/components/layout/TopBar';
 import { NotificationStack } from '@/components/organisms/NotificationStack';
 import { SystemNotificationStack } from '@/components/organisms/SystemNotificationStack';
@@ -67,7 +69,7 @@ import {
 } from '@/components/controls/ArrangePanel';
 import { DuplicatePanel, type DuplicateLayoutMode } from '../components/controls/DuplicatePanel';
 import { CrossSliderPanel } from '@/components/controls/CrossSliderPanel';
-import { contactEndpointsFor, countSupportCollections, knotHostId, spanKnotHostType, getSupportTypeDescriptor, MODEL_ID_COLLECTION_KEYS, SUPPORT_COLLECTION_KEYS, SUPPORT_TYPES, updateSupportEntity, type SupportCollectionKey } from '@/supports/supportTypeRegistry';
+import { contactEndpointsFor, knotHostId, spanKnotHostType, getSupportTypeDescriptor, MODEL_ID_COLLECTION_KEYS, SUPPORT_COLLECTION_KEYS, SUPPORT_TYPES, updateSupportEntity, type SupportCollectionKey } from '@/supports/supportTypeRegistry';
 import { LayerSlider } from '@/components/controls/LayerSlider';
 import { PrintingLayerGpuPreview } from '@/components/controls/PrintingLayerGpuPreview';
 import { SupportSidebar } from '@/supports/Settings/SupportSidebar';
@@ -1318,25 +1320,6 @@ export default function Home() {
   const supportStoreVersionRef = React.useRef(0);
   const kickstandStoreVersionRef = React.useRef(0);
   const supportSyncFallbackTimeoutRef = React.useRef<number | null>(null);
-  const transformDebugTimelineRef = React.useRef<{
-    lastOperation: 'move' | 'rotate' | 'scale' | null;
-    dragReleasedAt: { perfMs: number; epochMs: number } | null;
-    liveCalculatedAt: { perfMs: number; epochMs: number } | null;
-    storeUpdateStartedAt: { perfMs: number; epochMs: number } | null;
-    storeUpdatedAt: { perfMs: number; epochMs: number } | null;
-    supportStoreUpdatedAt: { perfMs: number; epochMs: number } | null;
-    kickstandStoreUpdatedAt: { perfMs: number; epochMs: number } | null;
-    activeModelStoreObservedAt: { perfMs: number; epochMs: number } | null;
-  }>({
-    lastOperation: null,
-    dragReleasedAt: null,
-    liveCalculatedAt: null,
-    storeUpdateStartedAt: null,
-    storeUpdatedAt: null,
-    supportStoreUpdatedAt: null,
-    kickstandStoreUpdatedAt: null,
-    activeModelStoreObservedAt: null,
-  });
   const activeModelStoreTransformKeyRef = React.useRef<string | null>(null);
 
   // Local state to coordinate transform sync with active model switching
@@ -1695,9 +1678,6 @@ export default function Home() {
 
   const [isHistoryDebugOpen, setIsHistoryDebugOpen] = React.useState(false);
   const [supportsInfoModelId, setSupportsInfoModelId] = React.useState<string | null>(null);
-  const [isTransformDebugOverlayOpen, setIsTransformDebugOverlayOpen] = React.useState(false);
-
-  const [transformDebugTick, setTransformDebugTick] = React.useState(0);
   const [supportShaftHoverDebug, setSupportShaftHoverDebug] = React.useState<ShaftHoverDebugDetail>({
     segmentId: null,
     point: null,
@@ -2335,18 +2315,12 @@ export default function Home() {
   }, [clearSupportSyncFallbackTimeout]);
 
   React.useEffect(() => {
-    transformDebugTimelineRef.current.supportStoreUpdatedAt = {
-      perfMs: performance.now(),
-      epochMs: Date.now(),
-    };
+    recordTransformDebug('supportStoreUpdatedAt', stampNow());
     supportStoreVersionRef.current += 1;
   }, [supportStateSnapshot]);
 
   React.useEffect(() => {
-    transformDebugTimelineRef.current.kickstandStoreUpdatedAt = {
-      perfMs: performance.now(),
-      epochMs: Date.now(),
-    };
+    recordTransformDebug('kickstandStoreUpdatedAt', stampNow());
     kickstandStoreVersionRef.current += 1;
   }, [kickstandStateSnapshot]);
 
@@ -2396,23 +2370,8 @@ export default function Home() {
 
     if (activeModelStoreTransformKeyRef.current === key) return;
     activeModelStoreTransformKeyRef.current = key;
-    transformDebugTimelineRef.current.activeModelStoreObservedAt = {
-      perfMs: performance.now(),
-      epochMs: Date.now(),
-    };
+    recordTransformDebug('activeModelStoreObservedAt', stampNow());
   }, [scene.activeModelId, scene.models]);
-
-  React.useEffect(() => {
-    if (!isTransformDebugOverlayOpen) return;
-
-    const intervalId = window.setInterval(() => {
-      setTransformDebugTick((prev) => prev + 1);
-    }, 120);
-
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [isTransformDebugOverlayOpen]);
 
   React.useEffect(() => {
     const handleShaftHover = (evt: Event) => {
@@ -2458,201 +2417,50 @@ export default function Home() {
     };
   }, []);
 
-  // Read on the overlay's own tick, inside the effect: most of it comes from refs the
-  // transform pipeline writes, and reading those in render would keep Home out of the
-  // React Compiler.
-  const [transformDebugStats, setTransformDebugStats] = React.useState<TransformDebugStats | null>(null);
-  React.useEffect(() => {
-    if (!isTransformDebugOverlayOpen) return;
-    const readTransformDebugStats = () => {
-      const activeModel = scene.models.find((m) => m.id === scene.activeModelId) ?? null;
-      const storeTransform = activeModel?.transform ?? null;
-      const liveTransform = transformMgr.transform;
-
-      const posDelta = storeTransform
-        ? liveTransform.position.distanceTo(storeTransform.position)
-        : 0;
-      const rotDelta = storeTransform
-        ? Math.max(
-          Math.abs(liveTransform.rotation.x - storeTransform.rotation.x),
-          Math.abs(liveTransform.rotation.y - storeTransform.rotation.y),
-          Math.abs(liveTransform.rotation.z - storeTransform.rotation.z),
-        )
-        : 0;
-      const scaleDelta = storeTransform
-        ? liveTransform.scale.distanceTo(storeTransform.scale)
-        : 0;
-
-      const dragGroup = supportDragGroupRef.current;
-      let dragGroupPos: THREE.Vector3 | null = null;
-      let dragGroupScale: THREE.Vector3 | null = null;
-      if (dragGroup) {
-        const pos = new THREE.Vector3();
-        const quat = new THREE.Quaternion();
-        const scale = new THREE.Vector3();
-        dragGroup.matrix.decompose(pos, quat, scale);
-        dragGroupPos = pos;
-        dragGroupScale = scale;
-      }
-
-      const timeline = transformDebugTimelineRef.current;
-      const pendingHistory = pendingTransformHistoryRef.current;
-      const historyDebug = transformHistoryDebugRef.current;
-
-      setTransformDebugStats({
-        activeModel,
-        storeTransform,
-        liveTransform,
-        posDelta,
-        rotDelta,
-        scaleDelta,
-        dragGroupAutoUpdate: dragGroup?.matrixAutoUpdate ?? null,
-        dragGroupPos,
-        dragGroupScale,
-        timeline: {
-          lastOperation: timeline.lastOperation,
-          dragReleasedAt: timeline.dragReleasedAt,
-          liveCalculatedAt: timeline.liveCalculatedAt,
-          storeUpdateStartedAt: timeline.storeUpdateStartedAt,
-          storeUpdatedAt: timeline.storeUpdatedAt,
-          supportStoreUpdatedAt: timeline.supportStoreUpdatedAt,
-          kickstandStoreUpdatedAt: timeline.kickstandStoreUpdatedAt,
-          activeModelStoreObservedAt: timeline.activeModelStoreObservedAt,
-          nowPerfMs: performance.now(),
-        },
-        historyCommit: {
-          pendingModelId: pendingHistory?.modelId ?? null,
-          pendingDescription: pendingHistory?.description ? _(pendingHistory.description) : null,
-          pendingHasAfter: Boolean(pendingHistory?.after),
-          pendingBeforeRotation: pendingHistory
-            ? {
-                x: pendingHistory.before.rotation.x,
-                y: pendingHistory.before.rotation.y,
-                z: pendingHistory.before.rotation.z,
-              }
-            : null,
-          pendingAfterRotation: pendingHistory?.after
-            ? {
-                x: pendingHistory.after.rotation.x,
-                y: pendingHistory.after.rotation.y,
-                z: pendingHistory.after.rotation.z,
-              }
-            : null,
-          commitRequested: transformHistoryCommitRequestedRef.current,
-          commitNonce: transformHistoryCommitNonceRef.current,
-          pendingResync: pendingHistoryTransformResyncRef.current,
-          suppressNextPersistence: suppressNextTransformPersistenceRef.current,
-          skipToken: skipNextTransformEndCommitRef.current,
-          pendingRotateGizmoModelId: pendingRotateGizmoCommitRef.current?.modelId ?? null,
-          lastResult: historyDebug.lastResult,
-          lastReason: historyDebug.lastReason,
-          lastModelId: historyDebug.lastModelId,
-          lastDescription: historyDebug.lastDescription ? _(historyDebug.lastDescription) : null,
-          lastExpectedNonce: historyDebug.lastExpectedNonce,
-          lastScheduledNonce: historyDebug.lastScheduledNonce,
-          lastUndoCountBefore: historyDebug.lastUndoCountBefore,
-          lastUndoCountAfter: historyDebug.lastUndoCountAfter,
-          lastPushApplied: historyDebug.lastPushApplied,
-          lastAt: historyDebug.lastAt,
-        },
-        supportCounts: countSupportCollections(supportStateSnapshot),
-      });
-    };
-    readTransformDebugStats();
-    const intervalId = window.setInterval(readTransformDebugStats, 120);
-    return () => {
-      window.clearInterval(intervalId);
-    };
-  }, [_, isTransformDebugOverlayOpen, scene.activeModelId, scene.models, supportStateSnapshot, transformMgr.transform]);
-
-  const supportDebugStats = React.useMemo(() => {
-    const snapTarget = bracePlacementSnapshot.snapTarget;
-    const preview = bracePlacementSnapshot.preview;
-    const hoveredSegmentId = supportShaftHoverDebug.segmentId;
-    const snappedSegmentId = snapTarget?.kind === 'shaft' ? (snapTarget.segmentId ?? null) : null;
-    const hoveredVsSnapMismatch = Boolean(
-      hoveredSegmentId
-      && snappedSegmentId
-      && hoveredSegmentId !== snappedSegmentId,
-    );
-
-    // The tick polls the renderer's debug global, which no store announces.
-    const supportRendererDebug = (typeof window !== 'undefined')
-      ? (recomputeOn(transformDebugTick, () => (window as any).__supportRendererDebug) as {
-        supportInteractionSuppressed?: boolean;
-        disableSelectionAndHover?: boolean;
-        gizmoInteractionLockActive?: boolean;
-        knotGizmoDragging?: boolean;
-        jointGizmoDragging?: boolean;
-        knotGizmoGuardUntil?: number;
-        knotOnlyGuardUntil?: number;
-        jointOnlyGuardUntil?: number;
-        immediateModelHoverId?: string | null;
-        externalHoverModelId?: string | null;
-        effectiveHoverModelId?: string | null;
-        sceneHoveredSupportId?: string | null;
-        hoveredSupportModelId?: string | null;
-        hoveredSupportOwnedByActiveModel?: boolean | null;
-        marqueeHoveredSupportId?: string | null;
-        rawHoveredCategory?: string | null;
-        rawHoveredId?: string | null;
-        hoveredCategoryForVisual?: string | null;
-        hoveredIdForVisual?: string | null;
-      } | undefined)
-      : undefined;
-
-    const nowEpoch = Date.now();
-    const knotGuardUntil = supportRendererDebug?.knotGizmoGuardUntil ?? 0;
-    const knotGuardRemainingMs = Math.max(0, knotGuardUntil - nowEpoch);
-    const knotOnlyGuardRemainingMs = Math.max(0, (supportRendererDebug?.knotOnlyGuardUntil ?? 0) - nowEpoch);
-    const jointOnlyGuardRemainingMs = Math.max(0, (supportRendererDebug?.jointOnlyGuardUntil ?? 0) - nowEpoch);
+  // The debug overlay's window into the transform/history commit refs. Called on
+  // the overlay's own tick, so nothing here is read during Home's render.
+  const readTransformPipelineDebug = React.useCallback((): TransformPipelineDebug => {
+    const pendingHistory = pendingTransformHistoryRef.current;
+    const historyDebug = transformHistoryDebugRef.current;
 
     return {
-      hoveredCategory: supportRendererDebug?.rawHoveredCategory ?? null,
-      hoveredId: supportRendererDebug?.rawHoveredId ?? null,
-      shaftHoveredSegmentId: hoveredSegmentId,
-      shaftHoverPoint: supportShaftHoverDebug.point,
-      braceAltActive: bracePlacementSnapshot.altActive,
-      braceStage: bracePlacementSnapshot.stage,
-      braceStartKind: bracePlacementSnapshot.start?.kind ?? null,
-      braceStartSegmentId: bracePlacementSnapshot.start?.kind === 'shaft'
-        ? (bracePlacementSnapshot.start.segmentId ?? null)
+      dragGroup: supportDragGroupRef.current,
+      pendingModelId: pendingHistory?.modelId ?? null,
+      pendingDescription: pendingHistory?.description ? _(pendingHistory.description) : null,
+      pendingHasAfter: Boolean(pendingHistory?.after),
+      pendingBeforeRotation: pendingHistory
+        ? {
+            x: pendingHistory.before.rotation.x,
+            y: pendingHistory.before.rotation.y,
+            z: pendingHistory.before.rotation.z,
+          }
         : null,
-      braceSnapKind: snapTarget?.kind ?? null,
-      braceSnapSegmentId: snappedSegmentId,
-      braceSnapPrimitiveId: snapTarget?.entityId ?? null,
-      previewStart: preview?.start ?? null,
-      previewEnd: preview?.end ?? null,
-      hoveredVsSnapMismatch,
-
-      supportInteractionSuppressed: !!supportRendererDebug?.supportInteractionSuppressed,
-      disableSelectionAndHover: !!supportRendererDebug?.disableSelectionAndHover,
-      gizmoInteractionLockActive: !!supportRendererDebug?.gizmoInteractionLockActive,
-      knotGizmoDragging: !!supportRendererDebug?.knotGizmoDragging,
-      jointGizmoDragging: !!supportRendererDebug?.jointGizmoDragging,
-      knotGuardRemainingMs,
-      knotOnlyGuardRemainingMs,
-      jointOnlyGuardRemainingMs,
-      immediateModelHoverId: supportRendererDebug?.immediateModelHoverId ?? null,
-      externalHoverModelId: supportRendererDebug?.externalHoverModelId ?? null,
-      effectiveHoverModelId: supportRendererDebug?.effectiveHoverModelId ?? null,
-      sceneHoveredSupportId: supportRendererDebug?.sceneHoveredSupportId ?? null,
-      // Ownership of the hovered support: which model it is bound to, and
-      // whether that is the model currently active. This is the association the
-      // import bridge establishes (payload modelId -> every support's modelId);
-      // nothing else in the UI surfaces it.
-      hoveredSupportModelId: getModelIdForSupportEntityId(supportRendererDebug?.sceneHoveredSupportId),
-      hoveredSupportOwnedByActiveModel: (() => {
-        const owner = getModelIdForSupportEntityId(supportRendererDebug?.sceneHoveredSupportId);
-        return owner ? owner === scene.activeModelId : null;
-      })(),
-      marqueeHoveredSupportId: supportRendererDebug?.marqueeHoveredSupportId ?? null,
-      rawHoveredCategory: supportRendererDebug?.rawHoveredCategory ?? null,
-      rawHoveredId: supportRendererDebug?.rawHoveredId ?? null,
-      hoveredCategoryForVisual: supportRendererDebug?.hoveredCategoryForVisual ?? null,
-      hoveredIdForVisual: supportRendererDebug?.hoveredIdForVisual ?? null,
+      pendingAfterRotation: pendingHistory?.after
+        ? {
+            x: pendingHistory.after.rotation.x,
+            y: pendingHistory.after.rotation.y,
+            z: pendingHistory.after.rotation.z,
+          }
+        : null,
+      commitRequested: transformHistoryCommitRequestedRef.current,
+      commitNonce: transformHistoryCommitNonceRef.current,
+      pendingResync: pendingHistoryTransformResyncRef.current,
+      suppressNextPersistence: suppressNextTransformPersistenceRef.current,
+      skipToken: skipNextTransformEndCommitRef.current,
+      pendingRotateGizmoModelId: pendingRotateGizmoCommitRef.current?.modelId ?? null,
+      lastResult: historyDebug.lastResult,
+      lastReason: historyDebug.lastReason,
+      lastModelId: historyDebug.lastModelId,
+      lastDescription: historyDebug.lastDescription ? _(historyDebug.lastDescription) : null,
+      lastExpectedNonce: historyDebug.lastExpectedNonce,
+      lastScheduledNonce: historyDebug.lastScheduledNonce,
+      lastUndoCountBefore: historyDebug.lastUndoCountBefore,
+      lastUndoCountAfter: historyDebug.lastUndoCountAfter,
+      lastPushApplied: historyDebug.lastPushApplied,
+      lastAt: historyDebug.lastAt,
     };
-  }, [bracePlacementSnapshot, scene.activeModelId, supportShaftHoverDebug.point, supportShaftHoverDebug.segmentId, transformDebugTick]);
+  }, [_]);
+
 
   // Reads the live stores directly: Home's subscribed snapshot is an empty
   // stub in support mode (trackSupportCollectionsInHome), so counting from it
@@ -6305,7 +6113,6 @@ export default function Home() {
   React.useEffect(() => {
     let wasDiagnostics = false;
     let wasHistory = false;
-    let wasTransform = false;
     let wasSliceMetrics = false;
     let wasPrintMonitor = false;
     let wasPrintRtsp = false;
@@ -6314,7 +6121,6 @@ export default function Home() {
     const unsubscribe = hotkeyStore.subscribe((state) => {
       const isDiagnosticsActive = isActionActiveSync('DEBUG', 'DIAGNOSTICS');
       const isHistoryActive = isActionActiveSync('DEBUG', 'HISTORY');
-      const isTransformActive = isActionActiveSync('DEBUG', 'TRANSFORM');
       const isSliceMetricsActive = isActionActiveSync('DEBUG', 'SLICE_METRICS');
       const isPrintMonitorActive = isActionActiveSync('DEBUG', 'PRINT_MONITOR');
       const isPrintRtspActive = isActionActiveSync('DEBUG', 'PRINT_RTSP');
@@ -6325,9 +6131,6 @@ export default function Home() {
       }
       if (isHistoryActive && !wasHistory) {
         setIsHistoryDebugOpen((prev) => !prev);
-      }
-      if (isTransformActive && !wasTransform) {
-        setIsTransformDebugOverlayOpen((prev) => !prev);
       }
       if (isSliceMetricsActive && !wasSliceMetrics) {
         if (printingSlicingBenchmark) {
@@ -6350,7 +6153,6 @@ export default function Home() {
 
       wasDiagnostics = isDiagnosticsActive;
       wasHistory = isHistoryActive;
-      wasTransform = isTransformActive;
       wasSliceMetrics = isSliceMetricsActive;
       wasPrintMonitor = isPrintMonitorActive;
       wasPrintRtsp = isPrintRtspActive;
@@ -6361,44 +6163,6 @@ export default function Home() {
   }, [printingMonitorModalOpen, printingSlicingBenchmark]);
 
 
-
-  const formatDebugVec3 = React.useCallback((v: THREE.Vector3 | null | undefined) => {
-    if (!v) return 'n/a';
-    const f = (n: number) => (Number.isFinite(n) ? n.toFixed(3) : 'NaN'); // i18n-ignore: debug readout
-    return `${f(v.x)}, ${f(v.y)}, ${f(v.z)}`;
-  }, []);
-
-  const formatDebugVec3Like = React.useCallback((v: { x: number; y: number; z: number } | null | undefined) => {
-    if (!v) return 'n/a';
-    const f = (n: number) => (Number.isFinite(n) ? n.toFixed(3) : 'NaN'); // i18n-ignore: debug readout
-    return `${f(v.x)}, ${f(v.y)}, ${f(v.z)}`;
-  }, []);
-
-  const formatDebugNumber = React.useCallback((value: number, digits = 4) => {
-    if (!Number.isFinite(value)) return 'NaN';
-    return value.toFixed(digits);
-  }, []);
-
-  const formatDebugTime = React.useCallback((stamp: { perfMs: number; epochMs: number } | null, nowPerfMs: number) => {
-    if (!stamp) return 'n/a';
-    const d = new Date(stamp.epochMs);
-    const hh = d.getHours().toString().padStart(2, '0');
-    const mm = d.getMinutes().toString().padStart(2, '0');
-    const ss = d.getSeconds().toString().padStart(2, '0');
-    const mmm = d.getMilliseconds().toString().padStart(3, '0');
-    const wall = `${hh}:${mm}:${ss}.${mmm}`;
-    const ageMs = Math.max(0, Math.round(nowPerfMs - stamp.perfMs));
-    return `${wall} (${ageMs} ms ago)`;
-  }, []);
-
-  const formatDebugLatencyMs = React.useCallback(
-    (start: { perfMs: number; epochMs: number } | null, end: { perfMs: number; epochMs: number } | null) => {
-      if (!start || !end) return 'n/a';
-      const deltaMs = Math.max(0, Math.round(end.perfMs - start.perfMs));
-      return `${deltaMs} ms`;
-    },
-    [],
-  );
 
   // Sync transform manager when active model changes
   React.useEffect(() => {
@@ -8351,16 +8115,12 @@ export default function Home() {
   ) => {
     isScaleGestureRef.current = false;
     transformMgr.setSnapEnabled(true);
-    const stampNow = () => ({ perfMs: performance.now(), epochMs: Date.now() });
     const releasePerf = performance.now();
 
-    transformDebugTimelineRef.current.lastOperation = operation;
-    transformDebugTimelineRef.current.dragReleasedAt = {
-      perfMs: releasePerf,
-      epochMs: Date.now(),
-    };
+    recordTransformDebug('lastOperation', operation);
+    recordTransformDebug('dragReleasedAt', { perfMs: releasePerf, epochMs: Date.now() });
     if (finalTransform) {
-      transformDebugTimelineRef.current.liveCalculatedAt = stampNow();
+      recordTransformDebug('liveCalculatedAt', stampNow());
     }
 
     if (options?.skipStoreCommit) {
@@ -8436,7 +8196,7 @@ export default function Home() {
             : transformMgr.transform;
       if (isFiniteTransform(current)) {
         if (!finalTransform) {
-          transformDebugTimelineRef.current.liveCalculatedAt = stampNow();
+          recordTransformDebug('liveCalculatedAt', stampNow());
         }
 
         // Keep drag delta active through store commit so live preview remains
@@ -8453,7 +8213,7 @@ export default function Home() {
             }
           : undefined;
 
-        transformDebugTimelineRef.current.storeUpdateStartedAt = stampNow();
+        recordTransformDebug('storeUpdateStartedAt', stampNow());
         const committedTransform = {
           position: current.position.clone(),
           rotation: current.rotation.clone(),
@@ -8471,7 +8231,7 @@ export default function Home() {
           explicitBeforeTransform,
           spawnedPlateId ? { landedPlateId: spawnedPlateId } : undefined,
         );
-        transformDebugTimelineRef.current.storeUpdatedAt = stampNow();
+        recordTransformDebug('storeUpdatedAt', stampNow());
 
         if (expectSupportTransform && (!transformCommitResult.updated || !transformCommitResult.supportLocalFramePreserved)) {
           cancelPrepareMergedSupportRebuildSkip();
@@ -10651,16 +10411,8 @@ export default function Home() {
         <SharedPanelStack
           scene={scene}
           transformMgr={transformMgr}
-          isTransformDebugOverlayOpen={isTransformDebugOverlayOpen}
-          setIsTransformDebugOverlayOpen={setIsTransformDebugOverlayOpen}
           displayActiveModelId={displayActiveModelId}
-          transformDebugStats={transformDebugStats}
-          supportDebugStats={supportDebugStats}
-          formatDebugVec3={formatDebugVec3}
-          formatDebugVec3Like={formatDebugVec3Like}
-          formatDebugNumber={formatDebugNumber}
-          formatDebugTime={formatDebugTime}
-          formatDebugLatencyMs={formatDebugLatencyMs}
+          readTransformPipelineDebug={readTransformPipelineDebug}
           printingPreviewTotalLayers={printingPreviewTotalLayers}
           printingSelectedLayer={printingSelectedLayer}
           printingDisplayedLayer={printingDisplayedLayer}
