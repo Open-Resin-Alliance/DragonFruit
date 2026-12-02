@@ -8,7 +8,7 @@ msgstr ""
 "Language: it\n"
 "Project-Id-Version: dragonfruit\n"
 "Report-Msgid-Bugs-To: \n"
-"PO-Revision-Date: 2026-12-02 01:00\n"
+"PO-Revision-Date: 2026-12-02 01:08\n"
 "Last-Translator: \n"
 "Language-Team: Italian\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
@@ -2171,7 +2171,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:706
 msgid "Close program"
-msgstr ""
+msgstr "Chiudi il programma"
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1640
 msgid "Close rename curve profile dialog"
@@ -3230,7 +3230,7 @@ msgstr ""
 #. Paraphrase of Yoda's line from Star Wars: The Empire Strikes Back (1980): "Do or do not. There is no try."
 #: src/components/layout/EmptySceneState.tsx:89
 msgid "Do or do not. There is no try... oh wait, just click Load mesh."
-msgstr ""
+msgstr "Fare o non fare. Non c'è provare… Aspetta, basta cliccare su Carica Modello."
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1690
 msgid "Do you wanna quit?"
@@ -4535,7 +4535,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:693
 msgid "Import mesh…"
-msgstr ""
+msgstr "Importa modello…"
 
 #: src/components/settings/PluginsSettingsTab.tsx:852
 msgid "Import package"
@@ -4543,11 +4543,11 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:621
 msgid "Import Scene"
-msgstr ""
+msgstr "Importa scena"
 
 #: src/components/layout/TopBar.tsx:700
 msgid "Import scene…"
-msgstr ""
+msgstr "Importa scena…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:466
 msgid "Import Solid"
@@ -4919,7 +4919,7 @@ msgstr ""
 #. Cancels the pending profile change and closes this warning dialog, leaving the previous profile selection untouched. Paired with the "Continue" button below.
 #: src/components/layout/TopBar.tsx:1212
 msgid "Keep current profiles"
-msgstr ""
+msgstr "Mantieni i profili attuali"
 
 #: src/components/controls/AutoSupportPanel.tsx:534
 #: src/features/slicing/components/LutCurveEditor.tsx:1706
@@ -5247,7 +5247,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:603
 msgid "Load Mesh"
-msgstr ""
+msgstr "Carica modello"
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:67
 msgid "Load share"
@@ -6634,7 +6634,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:687
 msgid "Open scene…"
-msgstr ""
+msgstr "Apri scena…"
 
 #: src/features/slicing/components/SlicingPanel.tsx:3183
 msgid "Open Settings..."
@@ -8356,11 +8356,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:674
 msgid "Save scene"
-msgstr ""
+msgstr "Salva scena"
 
 #: src/components/layout/TopBar.tsx:681
 msgid "Save scene as…"
-msgstr ""
+msgstr "Salva scena come…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:638
 msgid "Save scene options"
@@ -9347,7 +9347,7 @@ msgstr ""
 #. Context-menu command that detaches the generated support scaffolding at the clicked point. "Supports" = the temporary print scaffolding structures, not customer support.
 #: src/components/ui/EditorContextMenu.tsx:142
 msgid "Split supports"
-msgstr ""
+msgstr "Dividi supporti"
 
 #: src/features/scene/sceneHistoryLabels.ts:125
 msgctxt "Undo history entry"
