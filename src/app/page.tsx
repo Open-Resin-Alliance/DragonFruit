@@ -124,7 +124,7 @@ import { RtspRelayCanvasPlayer } from '@/components/monitoring/RtspRelayCanvasPl
 import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/components/atoms';
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
-import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
+import { eulerFromGlobalEuler } from '@/utils/rotation';
 import { attemptAsync, raise, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { DiagnosticsModal } from '@/components/modals/DiagnosticsModal';
 import { RenderProfilerOverlay } from '@/components/debug/RenderProfilerOverlay';
@@ -153,6 +153,7 @@ import {
   computePreciseModelWorldBounds,
   isBoundsDisjointFromVolume,
   isBoundsOutsideVolume,
+  modelsWorldMaxZ,
   shouldUsePreciseBoundsForTransform,
 } from '@/utils/modelBounds';
 import { computeProjectedFootprintHull, computeProjectedFootprintSize } from '@/utils/modelFootprint';
@@ -7037,33 +7038,7 @@ export default function Home() {
   // Compute an accurate max Z from actual geometry vertices to match the slicing
   // engine's own max-Z computation.  The legacy sceneBounds path uses
   // Box3.applyMatrix4 which overestimates the envelope for rotated models.
-  const accurateMaxZ = React.useMemo(() => {
-    let maxZ = 0;
-    for (const model of slicingModels) {
-      const position = model.geometry.geometry.getAttribute('position');
-      if (!position) continue;
-      const center = model.geometry.center;
-      const t = model.transform;
-      const matrix = new THREE.Matrix4().compose(
-        t.position,
-        quaternionFromGlobalEuler(t.rotation),
-        t.scale,
-      );
-      const me = matrix.elements;
-      // worldZ = me[2]*vcx + me[6]*vcy + me[10]*vcz + me[14]
-      const a = me[2], b = me[6], c = me[10], d = me[14];
-      const src = position.array as Float32Array | number[];
-      const count = position.count;
-      for (let i = 0; i < count; i++) {
-        const vx = src[i * 3] - center.x;
-        const vy = src[i * 3 + 1] - center.y;
-        const vz = src[i * 3 + 2] - center.z;
-        const worldZ = a * vx + b * vy + c * vz + d;
-        if (worldZ > maxZ) maxZ = worldZ;
-      }
-    }
-    return maxZ;
-  }, [slicingModels]);
+  const accurateMaxZ = React.useMemo(() => modelsWorldMaxZ(slicingModels), [slicingModels]);
 
   const fallbackZRange = React.useMemo(() => ({
     min: hasSupportOrRaftGeometry ? 0 : (scene.sceneBounds?.min.z ?? 0),
