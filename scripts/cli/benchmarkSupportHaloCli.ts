@@ -28,93 +28,35 @@ const DEFAULT_PRINTER = resolve(
 interface BenchCaseSpec {
   id: string;
   label: string;
-  cliArgs: string[];
+  preset: 'raw' | 'sharp' | 'balanced' | 'smooth';
+  /** Anti-aliasing settings for `--aa-settings`, as the panel's override would hold them. */
+  aaSettings?: Record<string, unknown>;
+}
+
+function blurOverride(level: string, blurBrushRadiusPx: number): Record<string, unknown> {
+  return { mode: 'Blur', level, useCustomLevel: true, blurBrushRadiusPx, useCustomBlurBrushRadius: true };
+}
+
+function daaOverride(level: string, blurBrushRadiusPx: number, zBlurRadiusLayers: number): Record<string, unknown> {
+  return {
+    ...blurOverride(level, blurBrushRadiusPx),
+    mode: '3DAA',
+    zBlurRadiusLayers,
+    useCustomZBlurRadius: true,
+  };
 }
 
 const AA_CASES: BenchCaseSpec[] = [
-  {
-    id: 'raw',
-    label: 'raw (No AA / Coverage Off)',
-    cliArgs: ['--aa-preset', 'raw'],
-  },
-  {
-    id: 'sharp',
-    label: 'sharp (Auto Preset)',
-    cliArgs: ['--aa-preset', 'sharp'],
-  },
-  {
-    id: 'balanced',
-    label: 'balanced (Auto Preset)',
-    cliArgs: ['--aa-preset', 'balanced'],
-  },
-  {
-    id: 'smooth',
-    label: 'smooth (Auto Preset)',
-    cliArgs: ['--aa-preset', 'smooth'],
-  },
-  {
-    id: '2daa-2x',
-    label: '2DAA 2x (Custom Override)',
-    cliArgs: ['--aa-mode', '2DAA', '--aa-level', '2x', '--blur-radius-px', '1'],
-  },
-  {
-    id: '2daa-4x',
-    label: '2DAA 4x (Custom Override)',
-    cliArgs: ['--aa-mode', '2DAA', '--aa-level', '4x', '--blur-radius-px', '2'],
-  },
-  {
-    id: '2daa-8x',
-    label: '2DAA 8x (Custom Override)',
-    cliArgs: ['--aa-mode', '2DAA', '--aa-level', '8x', '--blur-radius-px', '2'],
-  },
-  {
-    id: '3daa-2x',
-    label: '3DAA 2x (Custom Override)',
-    cliArgs: [
-      '--aa-mode',
-      '3DAA',
-      '--aa-level',
-      '2x',
-      '--blur-radius-px',
-      '1',
-      '--z-blur-radius-layers',
-      '1',
-      '--z-blend-lookback',
-      '1',
-    ],
-  },
-  {
-    id: '3daa-4x',
-    label: '3DAA 4x (Custom Override)',
-    cliArgs: [
-      '--aa-mode',
-      '3DAA',
-      '--aa-level',
-      '4x',
-      '--blur-radius-px',
-      '2',
-      '--z-blur-radius-layers',
-      '2',
-      '--z-blend-lookback',
-      '2',
-    ],
-  },
-  {
-    id: '3daa-16x',
-    label: '3DAA 16x (Custom Override)',
-    cliArgs: [
-      '--aa-mode',
-      '3DAA',
-      '--aa-level',
-      '16x',
-      '--blur-radius-px',
-      '3',
-      '--z-blur-radius-layers',
-      '2',
-      '--z-blend-lookback',
-      '3',
-    ],
-  },
+  { id: 'raw', label: 'raw (No AA / Coverage Off)', preset: 'raw' },
+  { id: 'sharp', label: 'sharp (Auto Preset)', preset: 'sharp' },
+  { id: 'balanced', label: 'balanced (Auto Preset)', preset: 'balanced' },
+  { id: 'smooth', label: 'smooth (Auto Preset)', preset: 'smooth' },
+  { id: '2daa-2x', label: '2DAA 2x (Custom Override)', preset: 'balanced', aaSettings: blurOverride('2x', 1) },
+  { id: '2daa-4x', label: '2DAA 4x (Custom Override)', preset: 'balanced', aaSettings: blurOverride('4x', 2) },
+  { id: '2daa-8x', label: '2DAA 8x (Custom Override)', preset: 'balanced', aaSettings: blurOverride('8x', 2) },
+  { id: '3daa-2x', label: '3DAA 2x (Custom Override)', preset: 'balanced', aaSettings: daaOverride('2x', 1, 1) },
+  { id: '3daa-4x', label: '3DAA 4x (Custom Override)', preset: 'balanced', aaSettings: daaOverride('4x', 2, 2) },
+  { id: '3daa-16x', label: '3DAA 16x (Custom Override)', preset: 'balanced', aaSettings: daaOverride('16x', 3, 2) },
 ];
 
 export interface BenchRunRecord {
@@ -167,7 +109,11 @@ function runSingleCase(
   haloState: 'off' | 'on',
 ): BenchRunRecord {
   const outPath = join(scratchDir, `${spec.id}-${haloState}.ctb`);
-  const haloArgs = haloState === 'on' ? ['--support-halo'] : ['--no-support-halo'];
+  const aaSettingsPath = join(scratchDir, `${spec.id}-${haloState}.aa.json`);
+  writeFileSync(aaSettingsPath, JSON.stringify({
+    antiAliasingSettings: { ...spec.aaSettings, supportHaloEnabled: haloState === 'on' },
+  }));
+  const cliArgs = ['--aa-preset', spec.preset, '--aa-settings', aaSettingsPath];
   const fullArgs = [
     '--expose-gc',
     './node_modules/tsx/dist/cli.mjs',
@@ -179,8 +125,7 @@ function runSingleCase(
     outPath,
     '--printer',
     printerPath,
-    ...spec.cliArgs,
-    ...haloArgs,
+    ...cliArgs,
     '--json',
   ];
 
@@ -210,7 +155,7 @@ function runSingleCase(
       caseId: spec.id,
       caseLabel: spec.label,
       haloState,
-      cliArgs: [...spec.cliArgs, ...haloArgs],
+      cliArgs,
       totalCliMs: parsed._perf?.elapsed_ms ?? totalCliMs,
       sliceWallMs:
         typeof parsed.wall_s === 'number'

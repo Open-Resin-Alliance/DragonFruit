@@ -20,6 +20,7 @@ import {
     DEFAULT_WEBCAM_ROTATION_DEG,
 } from '@/features/profiles/outputFormatUtils';
 import { isExperimentEnabled } from '@/features/experiments/experimentsRegistry';
+import { calibratedSupportHalo, resolveSupportHalo, SUPPORT_HALO_DEFAULTS, type SupportHaloSettings } from '@/features/slicing/supportHalo';
 import { hasWindow } from '@/utils/dom';
 
 export type PrinterOutputFormat = string;
@@ -301,17 +302,7 @@ export type MaterialAntiAliasingSettings = {
     tipOffsetMm: number;
     tipOffsetDisplayInUi: boolean;
     supportTipShrinkPercent: number;
-    supportHaloEnabled: boolean;
-    supportHaloAuto: boolean;
-    supportHaloRadiusMm: number;
-    supportHaloInverseScalePercent: number;
-    /** Optional legacy field migrated on read to `supportHaloRadiusMm`. */
-    supportHaloRadiusPx?: number;
-    supportHaloMaxIntensityPercent: number;
-    supportHaloProfile: 'donut' | 'linear' | 'exponential' | 'gaussian';
-    supportHaloScope: 'tips_only' | 'full_supports';
-    supportHaloMaxTipDiameterMm: number;
-};
+} & SupportHaloSettings;
 
 export const DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS: MaterialAntiAliasingSettings = {
     enableCustomSettings: false,
@@ -345,36 +336,8 @@ export const DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS: MaterialAntiAliasingSettin
     tipOffsetMm: 0.05,
     tipOffsetDisplayInUi: false,
     supportTipShrinkPercent: 10,
-    supportHaloEnabled: false,
-    supportHaloAuto: true,
-    supportHaloRadiusMm: 0.15,
-    supportHaloInverseScalePercent: 100,
-    supportHaloMaxIntensityPercent: 25,
-    supportHaloProfile: 'donut',
-    supportHaloScope: 'tips_only',
-    supportHaloMaxTipDiameterMm: 0.8,
+    ...SUPPORT_HALO_DEFAULTS,
 };
-
-export function getAutoSupportHaloResetPatch(): Pick<
-    MaterialAntiAliasingSettings,
-    | 'supportHaloRadiusMm'
-    | 'supportHaloInverseScalePercent'
-    | 'supportHaloMaxIntensityPercent'
-    | 'supportHaloProfile'
-    | 'supportHaloScope'
-    | 'supportHaloMaxTipDiameterMm'
-> {
-    return {
-        supportHaloRadiusMm: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloRadiusMm,
-        supportHaloInverseScalePercent: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloInverseScalePercent,
-        supportHaloMaxIntensityPercent: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxIntensityPercent,
-        supportHaloProfile: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloProfile,
-        supportHaloScope: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloScope,
-        supportHaloMaxTipDiameterMm: DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxTipDiameterMm,
-    };
-}
-
-export const buildAutoSupportHaloDefaults = getAutoSupportHaloResetPatch;
 
 export type SupportHaloReferenceRow = {
     tipDiameterMm: number;
@@ -399,22 +362,12 @@ export function computeSupportHaloReferenceRow(
     pitchXMm = 0.019,
     pitchYMm = 0.024,
 ): SupportHaloReferenceRow {
-    const isAuto = settings.supportHaloAuto !== false;
-    const refRadiusMm = isAuto
-        ? DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloRadiusMm
-        : clampNumber(settings.supportHaloRadiusMm, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloRadiusMm, 0.02, 0.50);
-    const inverseScalePct = isAuto
-        ? DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloInverseScalePercent
-        : clampNumber(settings.supportHaloInverseScalePercent, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloInverseScalePercent, 0, 200);
-    const maxIntensityPct = isAuto
-        ? DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxIntensityPercent
-        : clampNumber(settings.supportHaloMaxIntensityPercent, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxIntensityPercent, 0, 100);
-    const scope = isAuto
-        ? 'tips_only'
-        : (settings.supportHaloScope === 'full_supports' ? 'full_supports' : 'tips_only');
-    const dMaxMm = isAuto
-        ? DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxTipDiameterMm
-        : clampNumber(settings.supportHaloMaxTipDiameterMm, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxTipDiameterMm, 0.1, 5.0);
+    const halo = resolveSupportHalo(settings);
+    const refRadiusMm = halo.supportHaloRadiusMm;
+    const inverseScalePct = halo.supportHaloInverseScalePercent;
+    const maxIntensityPct = halo.supportHaloMaxIntensityPercent;
+    const scope = halo.supportHaloScope;
+    const dMaxMm = halo.supportHaloMaxTipDiameterMm;
 
     const safePitchX = Math.max(0.0001, Number.isFinite(Number(pitchXMm)) && Number(pitchXMm) > 0 ? Number(pitchXMm) : 0.019);
     const safePitchY = Math.max(0.0001, Number.isFinite(Number(pitchYMm)) && Number(pitchYMm) > 0 ? Number(pitchYMm) : 0.024);
@@ -585,28 +538,6 @@ export function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAn
     const tipOffsetMode = source.tipOffsetMode === 'auto' || source.tipOffsetMode === 'manual' || source.tipOffsetMode === 'disabled'
         ? source.tipOffsetMode
         : defaults.tipOffsetMode;
-    const supportHaloAuto = typeof source.supportHaloAuto === 'boolean'
-        ? source.supportHaloAuto
-        : defaults.supportHaloAuto;
-    const supportHaloProfile = supportHaloAuto
-        ? defaults.supportHaloProfile
-        : (source.supportHaloProfile === 'donut'
-            || source.supportHaloProfile === 'linear'
-            || source.supportHaloProfile === 'exponential'
-            || source.supportHaloProfile === 'gaussian'
-            ? source.supportHaloProfile
-            : defaults.supportHaloProfile);
-    const supportHaloScope = supportHaloAuto
-        ? defaults.supportHaloScope
-        : (source.supportHaloScope === 'full_supports'
-            ? 'full_supports'
-            : defaults.supportHaloScope);
-    const rawSupportHaloRadiusMm = source.supportHaloRadiusMm != null
-        ? source.supportHaloRadiusMm
-        : (source.supportHaloRadiusPx != null && Number.isFinite(Number(source.supportHaloRadiusPx))
-            ? Math.round(Number(source.supportHaloRadiusPx) * 0.025 * 100) / 100
-            : null);
-
     const enableCustomSettings = typeof source.enableCustomSettings === 'boolean'
         ? source.enableCustomSettings
         : (typeof source.enableOverride === 'boolean' ? source.enableOverride : defaults.enableCustomSettings);
@@ -647,24 +578,7 @@ export function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAn
         supportTipShrinkPercent: source.supportTipShrinkPercent == null
             ? defaults.supportTipShrinkPercent
             : Math.round(clampNumber(source.supportTipShrinkPercent, defaults.supportTipShrinkPercent, 0, 90)),
-        supportHaloEnabled: typeof source.supportHaloEnabled === 'boolean'
-            ? source.supportHaloEnabled
-            : defaults.supportHaloEnabled,
-        supportHaloAuto,
-        supportHaloRadiusMm: supportHaloAuto || rawSupportHaloRadiusMm == null
-            ? defaults.supportHaloRadiusMm
-            : clampNumber(rawSupportHaloRadiusMm, defaults.supportHaloRadiusMm, 0.02, 0.50),
-        supportHaloInverseScalePercent: supportHaloAuto || source.supportHaloInverseScalePercent == null
-            ? defaults.supportHaloInverseScalePercent
-            : Math.round(clampNumber(source.supportHaloInverseScalePercent, defaults.supportHaloInverseScalePercent, 0, 200)),
-        supportHaloMaxIntensityPercent: supportHaloAuto || source.supportHaloMaxIntensityPercent == null
-            ? defaults.supportHaloMaxIntensityPercent
-            : clampNumber(source.supportHaloMaxIntensityPercent, defaults.supportHaloMaxIntensityPercent, 5, 100),
-        supportHaloProfile,
-        supportHaloScope,
-        supportHaloMaxTipDiameterMm: supportHaloAuto || source.supportHaloMaxTipDiameterMm == null
-            ? defaults.supportHaloMaxTipDiameterMm
-            : clampNumber(source.supportHaloMaxTipDiameterMm, defaults.supportHaloMaxTipDiameterMm, 0.1, 5.0),
+        ...resolveSupportHalo(source),
     };
 }
 
@@ -2640,7 +2554,7 @@ export function applySupportHaloExperimentState(enabled: boolean): void {
         ? {
             supportHaloEnabled: true,
             supportHaloAuto: true,
-            ...getAutoSupportHaloResetPatch(),
+            ...calibratedSupportHalo(),
         }
         : {
             supportHaloEnabled: false,

@@ -23,9 +23,17 @@ import {
     type PrinterOutputFormat,
     computeSupportHaloReferenceRow,
     getActivePrinterProfile,
-    getAutoSupportHaloResetPatch,
     getProfileStoreSnapshot,
 } from '@/features/profiles/profileStore';
+import {
+    calibratedSupportHalo,
+    clampSupportHaloNumber,
+    resolveSupportHalo,
+    SUPPORT_HALO_BOUNDS,
+    SUPPORT_HALO_DEFAULTS,
+    type SupportHaloProfile,
+    type SupportHaloScope,
+} from '@/features/slicing/supportHalo';
 import {
     getProfileLocalMaterialSettingsAdapter,
     type ProfileLocalMaterialSettingsAdapter,
@@ -1299,7 +1307,7 @@ function SupportHaloReferenceTable({ settings }: { settings: MaterialAntiAliasin
         >
             <div className="flex items-center justify-between gap-2">
                 <span className="font-semibold" style={{ color: 'var(--text-strong)' }}>
-                    Effective Halo by 2D Blob Ø ({isFixedMode ? 'Fixed Radius Mode' : `${settings.supportHaloAuto !== false ? 100 : Math.round(settings.supportHaloInverseScalePercent)}% Inverse Scaling`})
+                    Effective Halo by 2D Blob Ø ({isFixedMode ? 'Fixed Radius Mode' : `${resolveSupportHalo(settings).supportHaloInverseScalePercent}% Inverse Scaling`})
                 </span>
                 <span style={{ color: 'var(--text-muted)' }}>
                     Pitch {(pxX * 1000).toFixed(0)}×{(pxY * 1000).toFixed(0)} µm
@@ -1326,7 +1334,7 @@ function SupportHaloReferenceTable({ settings }: { settings: MaterialAntiAliasin
                                 <td className="py-1 pr-2 font-medium">{label}</td>
                                 {metrics.gatedOff ? (
                                     <td colSpan={4} className="py-1 px-1.5 italic" style={{ color: 'var(--text-muted)' }}>
-                                        Gated Off (≥ {(settings.supportHaloAuto !== false ? 0.8 : settings.supportHaloMaxTipDiameterMm).toFixed(2)} mm)
+                                        Gated Off (≥ {resolveSupportHalo(settings).supportHaloMaxTipDiameterMm.toFixed(2)} mm)
                                     </td>
                                 ) : (
                                     <>
@@ -1950,7 +1958,7 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                                 checked={settings.supportHaloEnabled}
                                 onChange={(value) => {
                                     if (value && settings.supportHaloAuto !== false) {
-                                        updateAaSettings({ supportHaloEnabled: true, supportHaloAuto: true, ...getAutoSupportHaloResetPatch() });
+                                        updateAaSettings({ supportHaloEnabled: true, supportHaloAuto: true, ...calibratedSupportHalo() });
                                     } else {
                                         updateAaSettings({ supportHaloEnabled: value });
                                     }
@@ -1960,43 +1968,43 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                                 <>
                                     <LabeledToggleInput
                                         label="Automatic Halo Settings"
-                                        helpText="Automatically applies the calibrated Donut anti-dilation moat profile, 0.15 mm reference radius @ 0.40mm tip, 100% inverse blob-size scaling, 25% peak intensity, and 0.80 mm tip cutoff. Toggling resets halo parameters to defaults."
+                                        helpText={`Automatically applies the calibrated ${SUPPORT_HALO_DEFAULTS.supportHaloProfile} profile, ${SUPPORT_HALO_DEFAULTS.supportHaloRadiusMm} mm reference radius @ 0.40mm tip, ${SUPPORT_HALO_DEFAULTS.supportHaloInverseScalePercent}% inverse blob-size scaling, ${SUPPORT_HALO_DEFAULTS.supportHaloMaxIntensityPercent}% peak intensity, and ${SUPPORT_HALO_DEFAULTS.supportHaloMaxTipDiameterMm} mm tip cutoff. Toggling resets halo parameters to defaults.`}
                                         checked={settings.supportHaloAuto !== false}
-                                        onChange={(value) => updateAaSettings({ supportHaloAuto: value, ...getAutoSupportHaloResetPatch() })}
+                                        onChange={(value) => updateAaSettings({ supportHaloAuto: value, ...calibratedSupportHalo() })}
                                     />
                                     <LabeledNumberInput
                                         label="Halo Radius @ 0.40mm Tip (mm)"
-                                        helpText="Reference outward radial collar width in millimeters around a 0.40 mm 2D support blob (0.02 to 0.50 mm)."
+                                        helpText={`Reference outward radial collar width in millimeters around a 0.40 mm 2D support blob (${SUPPORT_HALO_BOUNDS.supportHaloRadiusMm.min} to ${SUPPORT_HALO_BOUNDS.supportHaloRadiusMm.max} mm).`}
                                         disabled={settings.supportHaloAuto !== false}
                                         step={0.01}
                                         precision={2}
                                         value={settings.supportHaloRadiusMm}
-                                        onChange={(value) => updateAaSettings({ supportHaloRadiusMm: Number(clampAaNumber(value, 0.15, 0.02, 0.50).toFixed(2)) })}
+                                        onChange={(value) => updateAaSettings({ supportHaloRadiusMm: Number(clampSupportHaloNumber('supportHaloRadiusMm', value).toFixed(2)) })}
                                     />
                                     <LabeledNumberInput
                                         label="Inverse Blob-Size Scaling (%)"
-                                        helpText="100% = inverse blob-size scaling (0.20mm -> 0.20mm, 0.40mm -> 0.15mm, 0.60mm -> 0.08mm); 0% = fixed radius across all gated tips."
+                                        helpText="100% scales the radius inversely with tip size, wider below a 0.40 mm tip and narrower above it; 0% keeps it fixed across all gated tips."
                                         disabled={settings.supportHaloAuto !== false || settings.supportHaloScope === 'full_supports'}
                                         step={10}
                                         precision={0}
                                         value={settings.supportHaloInverseScalePercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloInverseScalePercent: Math.round(clampAaNumber(value, 100, 0, 200)) })}
+                                        onChange={(value) => updateAaSettings({ supportHaloInverseScalePercent: Math.round(clampSupportHaloNumber('supportHaloInverseScalePercent', value)) })}
                                     />
                                     <LabeledNumberInput
                                         label="Halo Max Intensity (%)"
-                                        helpText="Peak grayscale intensity at the annular peak of the support collar (5% to 100%)."
+                                        helpText={`Peak grayscale intensity at the annular peak of the support collar (${SUPPORT_HALO_BOUNDS.supportHaloMaxIntensityPercent.min}% to ${SUPPORT_HALO_BOUNDS.supportHaloMaxIntensityPercent.max}%).`}
                                         disabled={settings.supportHaloAuto !== false}
                                         step={5}
                                         precision={0}
                                         value={settings.supportHaloMaxIntensityPercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloMaxIntensityPercent: Math.round(clampAaNumber(value, 25, 5, 100)) })}
+                                        onChange={(value) => updateAaSettings({ supportHaloMaxIntensityPercent: Math.round(clampSupportHaloNumber('supportHaloMaxIntensityPercent', value)) })}
                                     />
                                     <AaSelectDropdown
                                         label="Halo Falloff Profile"
                                         value={settings.supportHaloProfile}
                                         disabled={settings.supportHaloAuto !== false}
                                         helpText="Radial attenuation curve from support boundary to outer halo edge."
-                                        onChange={(value) => updateAaSettings({ supportHaloProfile: value as 'donut' | 'linear' | 'exponential' | 'gaussian' })}
+                                        onChange={(value) => updateAaSettings({ supportHaloProfile: value as SupportHaloProfile })}
                                         options={[
                                             { value: 'donut', label: 'Donut (Anti-Dilation Moat)' },
                                             { value: 'linear', label: 'Linear' },
@@ -2009,7 +2017,7 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                                         value={settings.supportHaloScope}
                                         disabled={settings.supportHaloAuto !== false}
                                         helpText="Restricts the halo collar to narrow contact tips or applies it across all support geometry."
-                                        onChange={(value) => updateAaSettings({ supportHaloScope: value as 'tips_only' | 'full_supports' })}
+                                        onChange={(value) => updateAaSettings({ supportHaloScope: value as SupportHaloScope })}
                                         options={[
                                             { value: 'tips_only', label: 'Contact Tips Only' },
                                             { value: 'full_supports', label: 'Full Support Geometry' },
@@ -2023,7 +2031,7 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                                             step={0.05}
                                             precision={2}
                                             value={settings.supportHaloMaxTipDiameterMm}
-                                            onChange={(value) => updateAaSettings({ supportHaloMaxTipDiameterMm: clampAaNumber(value, 0.8, 0.1, 5.0) })}
+                                            onChange={(value) => updateAaSettings({ supportHaloMaxTipDiameterMm: clampSupportHaloNumber('supportHaloMaxTipDiameterMm', value) })}
                                         />
                                     )}
                                     <SupportHaloReferenceTable settings={settings} />
@@ -2054,7 +2062,6 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
 }
 
 function MaterialAntiAliasingSectionDense({ draft, onChange }: MaterialAntiAliasingSectionProps) {
-    const supportHaloExperimentEnabled = useSupportHaloExperimentEnabled();
     const settings = {
         ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
         ...(draft.antiAliasingSettings ?? {}),
@@ -2414,95 +2421,6 @@ function MaterialAntiAliasingSectionDense({ draft, onChange }: MaterialAntiAlias
                             onChange={(value) => updateAaSettings({ tipOffsetDisplayInUi: value })}
                         />
                     )}
-                    {supportHaloExperimentEnabled && (
-                        <>
-                            <LabeledToggleInput
-                                label="Support Contact Halo"
-                                helpText="Generates an outward radial sub-threshold exposure collar around support contacts in Void space to reinforce tips against peel forces without changing model boundaries."
-                                checked={settings.supportHaloEnabled}
-                                onChange={(value) => {
-                                    if (value && settings.supportHaloAuto !== false) {
-                                        updateAaSettings({ supportHaloEnabled: true, supportHaloAuto: true, ...getAutoSupportHaloResetPatch() });
-                                    } else {
-                                        updateAaSettings({ supportHaloEnabled: value });
-                                    }
-                                }}
-                            />
-                            {settings.supportHaloEnabled && (
-                                <>
-                                    <LabeledToggleInput
-                                        label="Automatic Halo Settings"
-                                        helpText="Automatically applies the calibrated Donut anti-dilation moat profile, 0.15 mm reference radius @ 0.40mm tip, 100% inverse blob-size scaling, 25% peak intensity, and 0.80 mm tip cutoff. Toggling resets halo parameters to defaults."
-                                        checked={settings.supportHaloAuto !== false}
-                                        onChange={(value) => updateAaSettings({ supportHaloAuto: value, ...getAutoSupportHaloResetPatch() })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Halo Radius @ 0.40mm Tip (mm)"
-                                        helpText="Reference outward radial collar width in millimeters around a 0.40 mm 2D support blob (0.02 to 0.50 mm)."
-                                        disabled={settings.supportHaloAuto !== false}
-                                        step={0.01}
-                                        precision={2}
-                                        value={settings.supportHaloRadiusMm}
-                                        onChange={(value) => updateAaSettings({ supportHaloRadiusMm: Number(clampAaNumber(value, 0.15, 0.02, 0.50).toFixed(2)) })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Inverse Blob-Size Scaling (%)"
-                                        helpText="100% = inverse blob-size scaling (0.20mm -> 0.20mm, 0.40mm -> 0.15mm, 0.60mm -> 0.08mm); 0% = fixed radius across all gated tips."
-                                        disabled={settings.supportHaloAuto !== false || settings.supportHaloScope === 'full_supports'}
-                                        step={10}
-                                        precision={0}
-                                        value={settings.supportHaloInverseScalePercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloInverseScalePercent: Math.round(clampAaNumber(value, 100, 0, 200)) })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Halo Max Intensity (%)"
-                                        helpText="Peak grayscale intensity at the annular peak of the support collar (5% to 100%)."
-                                        disabled={settings.supportHaloAuto !== false}
-                                        step={5}
-                                        precision={0}
-                                        value={settings.supportHaloMaxIntensityPercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloMaxIntensityPercent: Math.round(clampAaNumber(value, 25, 5, 100)) })}
-                                    />
-                                    <AaSelectDropdown
-                                        label="Halo Falloff Profile"
-                                        value={settings.supportHaloProfile}
-                                        disabled={settings.supportHaloAuto !== false}
-                                        helpText="Radial attenuation curve from support boundary to outer halo edge."
-                                        onChange={(value) => updateAaSettings({ supportHaloProfile: value as 'donut' | 'linear' | 'exponential' | 'gaussian' })}
-                                        options={[
-                                            { value: 'donut', label: 'Donut (Anti-Dilation Moat)' },
-                                            { value: 'linear', label: 'Linear' },
-                                            { value: 'exponential', label: 'Exponential (Cure-Matched)' },
-                                            { value: 'gaussian', label: 'Gaussian' },
-                                        ]}
-                                    />
-                                    <AaSelectDropdown
-                                        label="Halo Target Scope"
-                                        value={settings.supportHaloScope}
-                                        disabled={settings.supportHaloAuto !== false}
-                                        helpText="Restricts the halo collar to narrow contact tips or applies it across all support geometry."
-                                        onChange={(value) => updateAaSettings({ supportHaloScope: value as 'tips_only' | 'full_supports' })}
-                                        options={[
-                                            { value: 'tips_only', label: 'Contact Tips Only' },
-                                            { value: 'full_supports', label: 'Full Support Geometry' },
-                                        ]}
-                                    />
-                                    {settings.supportHaloScope === 'tips_only' && (
-                                        <LabeledNumberInput
-                                            label="Max Tip Diameter (mm)"
-                                            helpText="Maximum 2D area-equivalent blob diameter of support islands eligible for tip halo generation."
-                                            disabled={settings.supportHaloAuto !== false}
-                                            step={0.05}
-                                            precision={2}
-                                            value={settings.supportHaloMaxTipDiameterMm}
-                                            onChange={(value) => updateAaSettings({ supportHaloMaxTipDiameterMm: clampAaNumber(value, 0.8, 0.1, 5.0) })}
-                                        />
-                                    )}
-                                    <SupportHaloReferenceTable settings={settings} />
-                                </>
-                            )}
-                        </>
-                    )}
                 </div>
             </AaCard>
         </div>
@@ -2510,7 +2428,6 @@ function MaterialAntiAliasingSectionDense({ draft, onChange }: MaterialAntiAlias
 }
 
 function MaterialAntiAliasingSectionLegacy({ draft, onChange }: MaterialAntiAliasingSectionProps) {
-    const supportHaloExperimentEnabled = useSupportHaloExperimentEnabled();
     const settings = {
         ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
         ...(draft.antiAliasingSettings ?? {}),
@@ -2754,96 +2671,6 @@ function MaterialAntiAliasingSectionLegacy({ draft, onChange }: MaterialAntiAlia
                             checked={settings.tipOffsetDisplayInUi}
                             onChange={(value) => updateAaSettings({ tipOffsetDisplayInUi: value })}
                         />
-                    )}
-
-                    {supportHaloExperimentEnabled && (
-                        <>
-                            <LabeledToggleInput
-                                label="Support Contact Halo"
-                                checked={settings.supportHaloEnabled}
-                                onChange={(value) => {
-                                    if (value && settings.supportHaloAuto !== false) {
-                                        updateAaSettings({ supportHaloEnabled: true, supportHaloAuto: true, ...getAutoSupportHaloResetPatch() });
-                                    } else {
-                                        updateAaSettings({ supportHaloEnabled: value });
-                                    }
-                                }}
-                            />
-                            <AaInlineHelp>Generates an outward radial sub-threshold exposure collar around support contacts in Void space to reinforce tips against peel forces without changing model boundaries.</AaInlineHelp>
-
-                            {settings.supportHaloEnabled && (
-                                <>
-                                    <LabeledToggleInput
-                                        label="Automatic Halo Settings"
-                                        checked={settings.supportHaloAuto !== false}
-                                        onChange={(value) => updateAaSettings({ supportHaloAuto: value, ...getAutoSupportHaloResetPatch() })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Halo Radius @ 0.40mm Tip (mm)"
-                                        disabled={settings.supportHaloAuto !== false}
-                                        step={0.01}
-                                        precision={2}
-                                        value={settings.supportHaloRadiusMm}
-                                        onChange={(value) => updateAaSettings({ supportHaloRadiusMm: Number(clampAaNumber(value, 0.15, 0.02, 0.50).toFixed(2)) })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Inverse Blob-Size Scaling (%)"
-                                        disabled={settings.supportHaloAuto !== false || settings.supportHaloScope === 'full_supports'}
-                                        step={10}
-                                        precision={0}
-                                        value={settings.supportHaloInverseScalePercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloInverseScalePercent: Math.round(clampAaNumber(value, 100, 0, 200)) })}
-                                    />
-                                    <LabeledNumberInput
-                                        label="Halo Max Intensity (%)"
-                                        disabled={settings.supportHaloAuto !== false}
-                                        step={5}
-                                        precision={0}
-                                        value={settings.supportHaloMaxIntensityPercent}
-                                        onChange={(value) => updateAaSettings({ supportHaloMaxIntensityPercent: Math.round(clampAaNumber(value, 25, 5, 100)) })}
-                                    />
-                                    <SelectDropdown
-                                        label="Halo Falloff Profile"
-                                        value={settings.supportHaloProfile}
-                                        disabled={settings.supportHaloAuto !== false}
-                                        onChange={(value) => updateAaSettings({ supportHaloProfile: value as 'donut' | 'linear' | 'exponential' | 'gaussian' })}
-                                        options={[
-                                            { value: 'donut', label: 'Donut (Anti-Dilation Moat)' },
-                                            { value: 'linear', label: 'Linear' },
-                                            { value: 'exponential', label: 'Exponential (Cure-Matched)' },
-                                            { value: 'gaussian', label: 'Gaussian' },
-                                        ]}
-                                        className="space-y-1 block"
-                                        labelClassName="font-medium"
-                                        selectClassName="w-full h-[36px] px-2.5 pr-10 leading-tight text-sm"
-                                    />
-                                    <SelectDropdown
-                                        label="Halo Target Scope"
-                                        value={settings.supportHaloScope}
-                                        disabled={settings.supportHaloAuto !== false}
-                                        onChange={(value) => updateAaSettings({ supportHaloScope: value as 'tips_only' | 'full_supports' })}
-                                        options={[
-                                            { value: 'tips_only', label: 'Contact Tips Only' },
-                                            { value: 'full_supports', label: 'Full Support Geometry' },
-                                        ]}
-                                        className="space-y-1 block"
-                                        labelClassName="font-medium"
-                                        selectClassName="w-full h-[36px] px-2.5 pr-10 leading-tight text-sm"
-                                    />
-                                    {settings.supportHaloScope === 'tips_only' && (
-                                        <LabeledNumberInput
-                                            label="Max Tip Diameter (mm)"
-                                            disabled={settings.supportHaloAuto !== false}
-                                            step={0.05}
-                                            precision={2}
-                                            value={settings.supportHaloMaxTipDiameterMm}
-                                            onChange={(value) => updateAaSettings({ supportHaloMaxTipDiameterMm: clampAaNumber(value, 0.8, 0.1, 5.0) })}
-                                        />
-                                    )}
-                                    <SupportHaloReferenceTable settings={settings} />
-                                </>
-                            )}
-                        </>
                     )}
                 </div>
             </AaCard>

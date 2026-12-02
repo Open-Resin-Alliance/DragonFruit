@@ -6393,6 +6393,8 @@ mod tests {
             build_depth_mm: (height as f32) * 0.025,
             support_halo_enabled: true,
             support_halo_radius_px: 6,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 25.0,
             support_halo_profile: "donut".to_string(),
             support_halo_scope: "full_supports".to_string(),
@@ -6451,6 +6453,8 @@ mod tests {
             build_depth_mm: (height as f32) * pitch_y,
             support_halo_enabled: true,
             support_halo_radius_px: 8, // R_ref_mm = 8 * 0.019 = 0.152 mm
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 25.0,
             support_halo_profile: "donut".to_string(),
             support_halo_scope: "full_supports".to_string(),
@@ -6544,6 +6548,8 @@ mod tests {
             build_depth_mm: (height as f32) * 0.025,
             support_halo_enabled: true,
             support_halo_radius_px: 6, // R_ref = 0.15 mm
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 25.0,
             support_halo_profile: "donut".to_string(),
             support_halo_scope: "tips_only".to_string(),
@@ -8817,6 +8823,8 @@ mod tests {
             build_depth_mm: (height as f32) * pitch_mm,
             support_halo_enabled: true,
             support_halo_radius_px: 6,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 25.0,
             support_halo_profile: "donut".to_string(),
             support_halo_scope: "tips_only".to_string(),

@@ -5,9 +5,7 @@ import test from 'node:test';
 
 import {
   DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
-  buildAutoSupportHaloDefaults,
   computeSupportHaloReferenceRow,
-  getAutoSupportHaloResetPatch,
   sanitizeMaterialAntiAliasingSettings,
   type MaterialAntiAliasingSettings,
   type MaterialProfile,
@@ -25,6 +23,7 @@ import {
   type SliceAntiAliasingOverride,
 } from '../sliceAntiAliasing';
 import { assembleSliceJob, buildNativeSliceJob } from '../sliceJobAssembly';
+import { resolveSupportHalo, SUPPORT_HALO_DEFAULTS } from '../supportHalo';
 import { MATERIALS, PRINTERS, appMaterial, material } from './helpers/sliceJobFixtures';
 
 /**
@@ -278,105 +277,23 @@ test('multi-tank printer plumbs aaPreserveMaterialBoundaries (default true) and 
   assert.equal(fromOverride.options.aaPreserveMaterialBoundaries, true);
 });
 
-test('sanitizeMaterialAntiAliasingSettings populates Stage 5 Option A calibrated defaults, migrates legacy supportHaloRadiusPx, and clamps Support Halo fields', () => {
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloEnabled, false);
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloAuto, true);
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloRadiusMm, 0.15);
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloInverseScalePercent, 100);
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxIntensityPercent, 25);
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloProfile, 'donut');
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloScope, 'tips_only');
-  assert.equal(DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS.supportHaloMaxTipDiameterMm, 0.8);
-
-  const defaults = sanitizeMaterialAntiAliasingSettings({});
-  assert.equal(defaults.supportHaloEnabled, false);
-  assert.equal(defaults.supportHaloAuto, true);
-  assert.equal(defaults.supportHaloRadiusMm, 0.15);
-  assert.equal(defaults.supportHaloInverseScalePercent, 100);
-  assert.equal(defaults.supportHaloMaxIntensityPercent, 25);
-  assert.equal(defaults.supportHaloProfile, 'donut');
-  assert.equal(defaults.supportHaloScope, 'tips_only');
-  assert.equal(defaults.supportHaloMaxTipDiameterMm, 0.8);
-
-  // Legacy supportHaloRadiusPx migration when supportHaloRadiusMm is absent (8 px * 0.025 = 0.20 mm)
-  const migratedFromLegacyPx = sanitizeMaterialAntiAliasingSettings({
-    supportHaloEnabled: true,
-    supportHaloAuto: false,
-    supportHaloRadiusPx: 8,
-  });
-  assert.equal(migratedFromLegacyPx.supportHaloRadiusMm, 0.20);
-  assert.equal(migratedFromLegacyPx.supportHaloInverseScalePercent, 100);
-
-  // When supportHaloAuto is true, sanitize forces calibrated auto defaults even if custom fields were passed
-  const autoForced = sanitizeMaterialAntiAliasingSettings({
-    supportHaloEnabled: true,
-    supportHaloAuto: true,
-    supportHaloRadiusMm: 0.35,
-    supportHaloInverseScalePercent: 40,
-    supportHaloMaxIntensityPercent: 80,
-    supportHaloProfile: 'linear',
-    supportHaloScope: 'full_supports',
-    supportHaloMaxTipDiameterMm: 2.0,
-  });
-  assert.equal(autoForced.supportHaloEnabled, true);
-  assert.equal(autoForced.supportHaloAuto, true);
-  assert.equal(autoForced.supportHaloRadiusMm, 0.15);
-  assert.equal(autoForced.supportHaloInverseScalePercent, 100);
-  assert.equal(autoForced.supportHaloMaxIntensityPercent, 25);
-  assert.equal(autoForced.supportHaloProfile, 'donut');
-  assert.equal(autoForced.supportHaloScope, 'tips_only');
-  assert.equal(autoForced.supportHaloMaxTipDiameterMm, 0.8);
-
-  const clampedHigh = sanitizeMaterialAntiAliasingSettings({
+test('sanitizeMaterialAntiAliasingSettings resolves the halo fields through resolveSupportHalo', () => {
+  const stored = {
     supportHaloEnabled: true,
     supportHaloAuto: false,
     supportHaloRadiusMm: 9.9,
-    supportHaloInverseScalePercent: 500,
-    supportHaloMaxIntensityPercent: 250,
-    supportHaloProfile: 'exponential',
-    supportHaloScope: 'full_supports',
-    supportHaloMaxTipDiameterMm: 12.5,
-  });
-  assert.equal(clampedHigh.supportHaloEnabled, true);
-  assert.equal(clampedHigh.supportHaloAuto, false);
-  assert.equal(clampedHigh.supportHaloRadiusMm, 0.50);
-  assert.equal(clampedHigh.supportHaloInverseScalePercent, 200);
-  assert.equal(clampedHigh.supportHaloMaxIntensityPercent, 100);
-  assert.equal(clampedHigh.supportHaloProfile, 'exponential');
-  assert.equal(clampedHigh.supportHaloScope, 'full_supports');
-  assert.equal(clampedHigh.supportHaloMaxTipDiameterMm, 5.0);
-
-  const clampedLow = sanitizeMaterialAntiAliasingSettings({
-    supportHaloEnabled: false,
-    supportHaloAuto: false,
-    supportHaloRadiusMm: -0.3,
-    supportHaloInverseScalePercent: -50,
-    supportHaloMaxIntensityPercent: -15,
-    supportHaloProfile: 'invalid-profile',
-    supportHaloScope: 'invalid-scope',
-    supportHaloMaxTipDiameterMm: 0.01,
-  });
-  assert.equal(clampedLow.supportHaloEnabled, false);
-  assert.equal(clampedLow.supportHaloAuto, false);
-  assert.equal(clampedLow.supportHaloRadiusMm, 0.02);
-  assert.equal(clampedLow.supportHaloInverseScalePercent, 0);
-  assert.equal(clampedLow.supportHaloMaxIntensityPercent, 5);
-  assert.equal(clampedLow.supportHaloProfile, 'donut');
-  assert.equal(clampedLow.supportHaloScope, 'tips_only');
-  assert.equal(clampedLow.supportHaloMaxTipDiameterMm, 0.1);
-});
-
-test('getAutoSupportHaloResetPatch and buildAutoSupportHaloDefaults reset all Support Halo parameters without pitch dependency', () => {
-  const defaultReset = getAutoSupportHaloResetPatch();
-  assert.deepEqual(defaultReset, {
-    supportHaloRadiusMm: 0.15,
-    supportHaloInverseScalePercent: 100,
-    supportHaloMaxIntensityPercent: 25,
-    supportHaloProfile: 'donut',
-    supportHaloScope: 'tips_only',
-    supportHaloMaxTipDiameterMm: 0.8,
-  });
-  assert.deepEqual(buildAutoSupportHaloDefaults(), defaultReset);
+    supportHaloProfile: 'linear',
+  };
+  const sanitized = sanitizeMaterialAntiAliasingSettings(stored);
+  const resolved = resolveSupportHalo(stored);
+  for (const key of Object.keys(SUPPORT_HALO_DEFAULTS) as Array<keyof typeof SUPPORT_HALO_DEFAULTS>) {
+    assert.equal(sanitized[key], resolved[key], key);
+  }
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(SUPPORT_HALO_DEFAULTS).map((key) => [key, sanitizeMaterialAntiAliasingSettings({})[key as keyof typeof SUPPORT_HALO_DEFAULTS]])),
+    SUPPORT_HALO_DEFAULTS,
+    'a profile with nothing stored gets the calibrated halo, switched off',
+  );
 });
 
 test('computeSupportHaloReferenceRow computes exact Option A Inverse Mode (100%) and Fixed Mode (0%) preview metrics', () => {

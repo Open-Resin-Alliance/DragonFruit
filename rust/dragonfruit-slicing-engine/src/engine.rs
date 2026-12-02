@@ -7741,6 +7741,8 @@ mod tests {
             blur_brush_radius_px: 0,
             support_halo_enabled: true,
             support_halo_radius_px: 2,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             ..Default::default()
         };
         assert!(job.produces_grayscale_output());
@@ -7774,6 +7776,8 @@ mod tests {
             model_triangle_count: 12,
             support_halo_enabled: true,
             support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 50.0,
             support_halo_profile: "linear".to_string(),
             support_halo_scope: "full_supports".to_string(),
@@ -7902,6 +7906,8 @@ mod tests {
             model_triangle_count: 12,
             support_halo_enabled: true,
             support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 50.0,
             support_halo_profile: "linear".to_string(),
             support_halo_scope: "tips_only".to_string(),
@@ -7997,6 +8003,8 @@ mod tests {
             model_triangle_count: 12,
             support_halo_enabled: true,
             support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 50.0,
             support_halo_profile: "linear".to_string(),
             support_halo_scope: "tips_only".to_string(),
@@ -8085,6 +8093,8 @@ mod tests {
                 model_triangle_count: 12,
                 support_halo_enabled: true,
                 support_halo_radius_px: 6,
+                // The legacy pixel radius only counts once the millimetre one is zero.
+                support_halo_radius_mm: 0.0,
                 support_halo_max_intensity_percent: 25.0,
                 support_halo_profile: "donut".to_string(),
                 support_halo_scope: "tips_only".to_string(),
@@ -8597,6 +8607,8 @@ mod tests {
             model_triangle_count: 12,
             support_halo_enabled: true,
             support_halo_radius_px: 6,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
             support_halo_max_intensity_percent: 25.0,
             support_halo_profile: "donut".to_string(),
             support_halo_scope: "tips_only".to_string(),
@@ -8695,6 +8707,8 @@ mod tests {
                 model_triangle_count: 12,
                 support_halo_enabled: true,
                 support_halo_radius_px: 6,
+                // The legacy pixel radius only counts once the millimetre one is zero.
+                support_halo_radius_mm: 0.0,
                 support_halo_max_intensity_percent: 25.0,
                 support_halo_profile: "donut".to_string(),
                 support_halo_scope: "tips_only".to_string(),

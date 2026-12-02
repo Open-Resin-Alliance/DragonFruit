@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 use crate::metrics::SlicingPerfV3;
+use crate::support_halo;
 
 fn default_png_compression_strategy() -> String {
     "balanced".to_string()
@@ -87,30 +88,6 @@ fn default_tank_count() -> u32 {
 
 fn default_dither_device_gamma() -> f64 {
     3.0
-}
-
-fn default_support_halo_radius_mm() -> f32 {
-    0.0
-}
-
-fn default_support_halo_inverse_scale_percent() -> f32 {
-    100.0
-}
-
-fn default_support_halo_max_intensity_percent() -> f32 {
-    25.0
-}
-
-fn default_support_halo_profile() -> String {
-    "donut".to_string()
-}
-
-fn default_support_halo_scope() -> String {
-    "tips_only".to_string()
-}
-
-fn default_support_halo_max_tip_diameter_mm() -> f32 {
-    0.80
 }
 
 fn dynamic_minimum_alpha_lut(percent: f32) -> Option<[u8; 256]> {
@@ -256,22 +233,22 @@ pub struct SliceJobV3 {
     #[serde(default)]
     pub support_halo_radius_px: u32,
     /// Reference outer Euclidean radius of the support halo in millimeters at a 0.40 mm tip (0.02..=0.50).
-    #[serde(default = "default_support_halo_radius_mm")]
+    #[serde(default = "support_halo::default_radius_mm")]
     pub support_halo_radius_mm: f32,
     /// Inverse tip-diameter scaling strength in percent (0..=200; 100% = full dynamic scaling, 0% = fixed radius).
-    #[serde(default = "default_support_halo_inverse_scale_percent")]
+    #[serde(default = "support_halo::default_inverse_scale_percent")]
     pub support_halo_inverse_scale_percent: f32,
     /// Peak grayscale intensity at the first halo ring as a percentage of 255 (0..=100).
-    #[serde(default = "default_support_halo_max_intensity_percent")]
+    #[serde(default = "support_halo::default_max_intensity_percent")]
     pub support_halo_max_intensity_percent: f32,
     /// Radial falloff curve (`donut`, `linear`, `exponential`, `gaussian`).
-    #[serde(default = "default_support_halo_profile")]
+    #[serde(default = "support_halo::default_profile")]
     pub support_halo_profile: String,
     /// Target support geometry scope (`tips_only`, `full_supports`).
-    #[serde(default = "default_support_halo_scope")]
+    #[serde(default = "support_halo::default_scope")]
     pub support_halo_scope: String,
     /// Maximum cross-section diameter (in millimeters) for `tips_only` support halo gating.
-    #[serde(default = "default_support_halo_max_tip_diameter_mm")]
+    #[serde(default = "support_halo::default_max_tip_diameter_mm")]
     pub support_halo_max_tip_diameter_mm: f32,
     /// Minimum grayscale alpha (0-100%) for non-zero AA pixels.
     ///
@@ -374,12 +351,12 @@ impl Default for SliceJobV3 {
             all_triangles_are_supports: false,
             support_halo_enabled: false,
             support_halo_radius_px: 0,
-            support_halo_radius_mm: default_support_halo_radius_mm(),
-            support_halo_inverse_scale_percent: default_support_halo_inverse_scale_percent(),
-            support_halo_max_intensity_percent: default_support_halo_max_intensity_percent(),
-            support_halo_profile: default_support_halo_profile(),
-            support_halo_scope: default_support_halo_scope(),
-            support_halo_max_tip_diameter_mm: default_support_halo_max_tip_diameter_mm(),
+            support_halo_radius_mm: support_halo::default_radius_mm(),
+            support_halo_inverse_scale_percent: support_halo::default_inverse_scale_percent(),
+            support_halo_max_intensity_percent: support_halo::default_max_intensity_percent(),
+            support_halo_profile: support_halo::default_profile(),
+            support_halo_scope: support_halo::default_scope(),
+            support_halo_max_tip_diameter_mm: support_halo::default_max_tip_diameter_mm(),
             minimum_aa_alpha_percent: 0.0,
             mirror_x: false,
             mirror_y: false,
@@ -454,11 +431,9 @@ impl SliceJobV3 {
 
     #[inline]
     pub fn effective_support_halo_inverse_scale_percent(&self) -> f32 {
-        if self.support_halo_inverse_scale_percent.is_finite() {
-            self.support_halo_inverse_scale_percent.clamp(0.0, 200.0)
-        } else {
-            default_support_halo_inverse_scale_percent()
-        }
+        support_halo::calibration()
+            .inverse_scale_percent
+            .clamp(self.support_halo_inverse_scale_percent)
     }
 
     #[inline]
@@ -468,7 +443,9 @@ impl SliceJobV3 {
         }
         if self.support_halo_radius_mm.is_finite() && self.support_halo_radius_mm > 0.0 {
             let (px, py) = self.effective_output_pixel_pitch_mm();
-            let ref_mm = self.support_halo_radius_mm.clamp(0.02, 0.50);
+            let ref_mm = support_halo::calibration()
+                .radius_mm
+                .clamp(self.support_halo_radius_mm);
             let max_scale = if self.support_halo_is_tips_only() {
                 (1.0 + (1.0 / 3.0) * (self.effective_support_halo_inverse_scale_percent() / 100.0))
                     .clamp(1.0, 2.5)
@@ -482,11 +459,9 @@ impl SliceJobV3 {
 
     #[inline]
     pub fn effective_support_halo_max_intensity_percent(&self) -> f32 {
-        if self.support_halo_max_intensity_percent.is_finite() {
-            self.support_halo_max_intensity_percent.clamp(0.0, 100.0)
-        } else {
-            default_support_halo_max_intensity_percent()
-        }
+        support_halo::calibration()
+            .max_intensity_percent
+            .clamp(self.support_halo_max_intensity_percent)
     }
 
     #[inline]
@@ -521,11 +496,9 @@ impl SliceJobV3 {
 
     #[inline]
     pub fn effective_support_halo_max_tip_diameter_mm(&self) -> f32 {
-        if self.support_halo_max_tip_diameter_mm.is_finite() {
-            self.support_halo_max_tip_diameter_mm.clamp(0.10, 5.0)
-        } else {
-            default_support_halo_max_tip_diameter_mm()
-        }
+        support_halo::calibration()
+            .max_tip_diameter_mm
+            .clamp(self.support_halo_max_tip_diameter_mm)
     }
 
     #[inline]
@@ -579,7 +552,9 @@ impl SliceJobV3 {
             return 0.0;
         }
         if self.support_halo_radius_mm.is_finite() && self.support_halo_radius_mm > 0.0 {
-            return self.support_halo_radius_mm.clamp(0.0, 0.50);
+            return support_halo::calibration()
+                .radius_mm
+                .clamp(self.support_halo_radius_mm);
         }
         if self.support_halo_radius_px > 0 {
             let (px, py) = self.effective_output_pixel_pitch_mm();
@@ -815,12 +790,13 @@ mod tests {
         assert!(!job.all_triangles_are_supports);
         assert!(!job.support_halo_enabled);
         assert_eq!(job.support_halo_radius_px, 0);
-        assert_eq!(job.support_halo_radius_mm, 0.0);
-        assert_eq!(job.support_halo_inverse_scale_percent, 100.0);
-        assert_eq!(job.support_halo_max_intensity_percent, 25.0);
-        assert_eq!(job.support_halo_profile, "donut");
-        assert_eq!(job.support_halo_scope, "tips_only");
-        assert_eq!(job.support_halo_max_tip_diameter_mm, 0.80);
+        let calibration = crate::support_halo::calibration();
+        assert_eq!(job.support_halo_radius_mm, calibration.radius_mm.default);
+        assert_eq!(job.support_halo_inverse_scale_percent, calibration.inverse_scale_percent.default);
+        assert_eq!(job.support_halo_max_intensity_percent, calibration.max_intensity_percent.default);
+        assert_eq!(job.support_halo_profile, calibration.profile);
+        assert_eq!(job.support_halo_scope, calibration.scope);
+        assert_eq!(job.support_halo_max_tip_diameter_mm, calibration.max_tip_diameter_mm.default);
 
         let raw_halo_job = SliceJobV3 {
             anti_aliasing_level: "Off".to_string(),

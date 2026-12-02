@@ -9,7 +9,7 @@ import {
   type SceneSliceGeometry,
   type SceneSliceJobOptions,
 } from '../sceneSliceJob';
-import { boolOrStringFlag, parseArgs } from '../../dragonfruit-ts-cli';
+import { SUPPORT_HALO_DEFAULTS } from '../../../src/features/slicing/supportHalo';
 
 const REPO_ROOT = join(__dirname, '../../..');
 const S4U_16K_BUNDLE = JSON.parse(
@@ -33,6 +33,8 @@ const TEST_GEOMETRY: SceneSliceGeometry = {
   ],
 };
 
+const HALO_ON = { antiAliasingSettings: { supportHaloEnabled: true } };
+
 function assembleJobPayload(options: SceneSliceJobOptions): Record<string, unknown> {
   const job = resolveSceneSliceJob({
     printer: S4U_16K_BUNDLE,
@@ -43,174 +45,75 @@ function assembleJobPayload(options: SceneSliceJobOptions): Record<string, unkno
   return JSON.parse(run.jobJson) as Record<string, unknown>;
 }
 
-test('sceneSliceJob: --support-halo with --aa-preset raw enables Stage 5 calibrated defaults while preserving Off/Coverage AA', () => {
+test('scene slice: a Support Adjustments file turns the halo on with the calibrated values and leaves the preset in charge', () => {
   const noHalo = assembleJobPayload({ aaPreset: 'raw' });
-  const withHalo = assembleJobPayload({ aaPreset: 'raw', supportHalo: 'on' });
+  const withHalo = assembleJobPayload({ aaPreset: 'raw', aaSettings: HALO_ON });
 
   assert.equal(noHalo.support_halo_enabled, false);
-  assert.equal(noHalo.anti_aliasing_level, 'Off');
-  assert.equal(noHalo.anti_aliasing_mode, 'Coverage');
-
   assert.equal(withHalo.support_halo_enabled, true);
-  assert.equal(withHalo.support_halo_radius_mm, 0.15);
-  assert.equal(withHalo.support_halo_inverse_scale_percent, 100);
-  assert.equal(withHalo.support_halo_max_intensity_percent, 25);
-  assert.equal(withHalo.support_halo_profile, 'donut');
-  assert.equal(withHalo.support_halo_scope, 'tips_only');
-  assert.equal(withHalo.support_halo_max_tip_diameter_mm, 0.8);
+  assert.equal(withHalo.support_halo_radius_mm, SUPPORT_HALO_DEFAULTS.supportHaloRadiusMm);
+  assert.equal(withHalo.support_halo_inverse_scale_percent, SUPPORT_HALO_DEFAULTS.supportHaloInverseScalePercent);
+  assert.equal(withHalo.support_halo_max_intensity_percent, SUPPORT_HALO_DEFAULTS.supportHaloMaxIntensityPercent);
+  assert.equal(withHalo.support_halo_profile, SUPPORT_HALO_DEFAULTS.supportHaloProfile);
+  assert.equal(withHalo.support_halo_scope, SUPPORT_HALO_DEFAULTS.supportHaloScope);
+  assert.equal(withHalo.support_halo_max_tip_diameter_mm, SUPPORT_HALO_DEFAULTS.supportHaloMaxTipDiameterMm);
 
-  // Critical: enabling --support-halo MUST NOT clobber --aa-preset raw
-  assert.equal(withHalo.anti_aliasing_level, 'Off');
-  assert.equal(withHalo.anti_aliasing_mode, 'Coverage');
-  assert.equal(withHalo.blur_brush_radius_px, 0);
-  assert.equal(withHalo.z_blur_radius_layers, 0);
-});
-
-test('sceneSliceJob: --support-halo is orthogonal to --aa-preset sharp, balanced, and smooth', () => {
-  for (const preset of ['sharp', 'balanced', 'smooth'] as const) {
-    const base = assembleJobPayload({ aaPreset: preset });
-    const halo = assembleJobPayload({ aaPreset: preset, supportHalo: true });
-
-    assert.equal(base.support_halo_enabled, false, `${preset} base should have halo disabled`);
-    assert.equal(halo.support_halo_enabled, true, `${preset} + supportHalo should have halo enabled`);
-    assert.equal(halo.support_halo_profile, 'donut');
-    assert.equal(halo.support_halo_radius_mm, 0.15);
-    assert.equal(halo.support_halo_inverse_scale_percent, 100);
-    assert.equal(halo.support_halo_max_intensity_percent, 25);
-
-    // Every core AA parameter of the preset must remain untouched
-    assert.equal(halo.anti_aliasing_mode, base.anti_aliasing_mode, `${preset} mode mismatch`);
-    assert.equal(halo.anti_aliasing_level, base.anti_aliasing_level, `${preset} level mismatch`);
-    assert.equal(halo.blur_brush_radius_px, base.blur_brush_radius_px, `${preset} blur radius mismatch`);
-    assert.equal(halo.z_blur_radius_layers, base.z_blur_radius_layers, `${preset} z-blur mismatch`);
-    assert.equal(halo.z_blend_look_back, base.z_blend_look_back, `${preset} z-lookback mismatch`);
+  for (const field of ['anti_aliasing_level', 'anti_aliasing_mode', 'blur_brush_radius_px', 'z_blur_radius_layers']) {
+    assert.equal(withHalo[field], noHalo[field], `the halo leaves ${field} to the raw preset`);
   }
 });
 
-test('sceneSliceJob: granular --support-halo-* flags implicitly enable supportHaloEnabled and override defaults', () => {
-  const payload = assembleJobPayload({
-    aaPreset: 'balanced',
-    supportHaloRadiusMm: '0.25',
-    supportHaloInverseScalePercent: '50',
-    supportHaloMaxIntensityPercent: '40',
-    supportHaloProfile: 'exp_decay',
-    supportHaloScope: 'full_supports',
-    supportHaloMaxTipDiameterMm: '1.2',
-  });
-
-  assert.equal(payload.support_halo_enabled, true);
-  assert.equal(payload.support_halo_radius_mm, 0.25);
-  assert.equal(payload.support_halo_inverse_scale_percent, 50);
-  assert.equal(payload.support_halo_max_intensity_percent, 40);
-  assert.equal(payload.support_halo_profile, 'gaussian');
-  assert.equal(payload.support_halo_scope, 'full_supports');
-  assert.equal(payload.support_halo_max_tip_diameter_mm, 1.2);
-  // Preserves balanced 3DAA mode
-  assert.equal(payload.anti_aliasing_mode, 'Vertical2');
+test('scene slice: the halo is orthogonal to the sharp, balanced and smooth presets', () => {
+  for (const aaPreset of ['sharp', 'balanced', 'smooth'] as const) {
+    const plain = assembleJobPayload({ aaPreset });
+    const withHalo = assembleJobPayload({ aaPreset, aaSettings: HALO_ON });
+    assert.equal(withHalo.support_halo_enabled, true, aaPreset);
+    for (const field of ['anti_aliasing_level', 'anti_aliasing_mode', 'blur_brush_radius_px', 'z_blur_radius_layers', 'z_blend_look_back']) {
+      assert.equal(withHalo[field], plain[field], `${aaPreset}: ${field}`);
+    }
+  }
 });
 
-test('sceneSliceJob: --no-support-halo (supportHalo: "off") disables halo even when --aa-settings enables it', () => {
-  const payload = assembleJobPayload({
-    aaPreset: 'sharp',
+test('scene slice: manual halo settings reach the job once Auto is off', () => {
+  const job = assembleJobPayload({
     aaSettings: {
       antiAliasingSettings: {
         supportHaloEnabled: true,
+        supportHaloAuto: false,
         supportHaloRadiusMm: 0.22,
+        supportHaloInverseScalePercent: 50,
+        supportHaloMaxIntensityPercent: 40,
+        supportHaloProfile: 'gaussian',
+        supportHaloScope: 'full_supports',
+        supportHaloMaxTipDiameterMm: 1.2,
       },
     },
-    supportHalo: 'off',
   });
-
-  assert.equal(payload.support_halo_enabled, false);
-  // Also verify that aaSettings with only supportHalo* fields did not force balanced/default override over sharp
-  assert.equal(payload.anti_aliasing_mode, 'Blur');
+  assert.equal(job.support_halo_radius_mm, 0.22);
+  assert.equal(job.support_halo_inverse_scale_percent, 50);
+  assert.equal(job.support_halo_max_intensity_percent, 40);
+  assert.equal(job.support_halo_profile, 'gaussian');
+  assert.equal(job.support_halo_scope, 'full_supports');
+  assert.equal(job.support_halo_max_tip_diameter_mm, 1.2);
 });
 
-test('sceneSliceJob: inline 2DAA and 3DAA override flags configure explicit UI modes cleanly with and without halo', () => {
-  const blur8x = assembleJobPayload({
-    aaMode: 'Blur',
-    aaLevel: '8x',
-    blurRadiusPx: '2',
-    supportHalo: 'on',
+test('scene slice: anti-aliasing settings in the same file turn the override on, as the panel does', () => {
+  const daa = assembleJobPayload({
+    aaSettings: {
+      antiAliasingSettings: {
+        mode: '3DAA',
+        level: '16x',
+        useCustomLevel: true,
+        zBlurRadiusLayers: 2,
+        useCustomZBlurRadius: true,
+        supportHaloEnabled: true,
+      },
+    },
   });
-  assert.equal(blur8x.anti_aliasing_mode, 'Blur');
-  assert.equal(blur8x.anti_aliasing_level, '8x');
-  assert.equal(blur8x.blur_brush_radius_px, 2);
-  assert.equal(blur8x.support_halo_enabled, true);
-
-  const daa16x = assembleJobPayload({
-    aaMode: '3DAA',
-    aaLevel: '16x',
-    blurRadiusPx: '2',
-    zBlurRadiusLayers: '2',
-    zBlendLookBack: '4',
-    supportHalo: 'on',
-  });
-  assert.equal(daa16x.anti_aliasing_mode, 'Vertical2');
-  assert.equal(daa16x.anti_aliasing_level, '16x');
-  assert.equal(daa16x.blur_brush_radius_px, 2);
-  assert.equal(daa16x.z_blur_radius_layers, 2);
-  assert.equal(daa16x.z_blend_look_back, 4);
-  assert.equal(daa16x.support_halo_enabled, true);
-});
-
-test('parseArgs + sceneSliceJob: --support-halo and --aa-on-supports followed immediately by -o out.ctb preserve both boolean flag and output path', () => {
-  const haloAdjacent = parseArgs([
-    'scene',
-    'slice',
-    'cube.voxl',
-    '--aa-preset',
-    'raw',
-    '--support-halo',
-    '-o',
-    'out.ctb',
-  ]);
-  assert.equal(haloAdjacent.command, 'scene');
-  assert.equal(haloAdjacent.subcommand, 'slice');
-  assert.deepEqual(haloAdjacent.positional, ['cube.voxl']);
-  assert.equal(haloAdjacent.flags['support-halo'], true);
-  assert.equal(haloAdjacent.flags['output'], 'out.ctb');
-
-  const haloPayload = assembleJobPayload({
-    aaPreset: haloAdjacent.flags['aa-preset'] as 'raw',
-    supportHalo: boolOrStringFlag(haloAdjacent.flags, 'support-halo', 'no-support-halo'),
-  });
-  assert.equal(haloPayload.support_halo_enabled, true);
-  assert.equal(haloPayload.anti_aliasing_level, 'Off');
-
-  const aaSupportsAdjacent = parseArgs([
-    'scene',
-    'slice',
-    'cube.voxl',
-    '--aa-on-supports',
-    '-o',
-    'supports.ctb',
-  ]);
-  assert.equal(aaSupportsAdjacent.flags['aa-on-supports'], true);
-  assert.equal(aaSupportsAdjacent.flags['output'], 'supports.ctb');
-
-  const explicitOffAdjacent = parseArgs([
-    'scene',
-    'slice',
-    'cube.voxl',
-    '--support-halo',
-    'off',
-    '-o',
-    'off.ctb',
-  ]);
-  assert.equal(explicitOffAdjacent.flags['support-halo'], 'off');
-  assert.equal(explicitOffAdjacent.flags['output'], 'off.ctb');
-
-  // Legacy --o spelling and negative Vec3 values must continue to work without collision
-  const legacyAndNegativeVec = parseArgs([
-    'scene',
-    'transform-model',
-    'cube.voxl',
-    '--position',
-    '-10,20,0',
-    '--o',
-    'legacy.voxl',
-  ]);
-  assert.equal(legacyAndNegativeVec.flags['position'], '-10,20,0');
-  assert.equal(legacyAndNegativeVec.flags['output'], 'legacy.voxl');
+  assert.equal(daa.anti_aliasing_mode, 'Vertical2');
+  assert.equal(daa.anti_aliasing_level, '16x');
+  assert.equal(daa.z_blur_radius_layers, 2);
+  // The look-back is not a setting: the app always takes the balanced preset's.
+  assert.equal(daa.z_blend_look_back, assembleJobPayload({ aaPreset: 'balanced' }).z_blend_look_back);
+  assert.equal(daa.support_halo_enabled, true);
 });

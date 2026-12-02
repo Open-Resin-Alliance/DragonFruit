@@ -25,6 +25,7 @@ import {
     type NativeMeshUpload,
 } from '@/utils/nativeMeshStore';
 import { isExperimentEnabled } from '@/features/experiments/experimentsRegistry';
+import type { SupportHaloProfile, SupportHaloScope } from './supportHalo';
 import { hasWindow } from '@/utils/dom';
 import { assembleSliceJob, buildNativeSliceJob, resolveSliceRasterSettings } from './sliceJobAssembly';
 import { resolveSliceJobAntiAliasing, type SliceJobAntiAliasingRequest } from './sliceAntiAliasing';
@@ -180,8 +181,8 @@ export type SliceExportResult = {
             supportHaloRadiusMm: number;
             supportHaloInverseScalePercent: number;
             supportHaloMaxIntensityPercent: number;
-            supportHaloProfile: 'donut' | 'linear' | 'exponential' | 'gaussian';
-            supportHaloScope: 'tips_only' | 'full_supports';
+            supportHaloProfile: SupportHaloProfile;
+            supportHaloScope: SupportHaloScope;
             supportHaloMaxTipDiameterMm: number;
             triangleFloatCount: number;
             buildWidthMm: number;

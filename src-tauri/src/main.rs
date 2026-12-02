@@ -73,30 +73,6 @@ fn default_true() -> bool {
     true
 }
 
-fn default_support_halo_radius_mm() -> f32 {
-    0.0
-}
-
-fn default_support_halo_inverse_scale_percent() -> f32 {
-    100.0
-}
-
-fn default_support_halo_max_intensity_percent() -> f32 {
-    25.0
-}
-
-fn default_support_halo_profile() -> String {
-    "donut".to_string()
-}
-
-fn default_support_halo_scope() -> String {
-    "tips_only".to_string()
-}
-
-fn default_support_halo_max_tip_diameter_mm() -> f32 {
-    0.80
-}
-
 mod experiments;
 #[cfg(all(target_os = "linux", target_env = "gnu"))]
 mod mallinfo_shim;
@@ -637,19 +613,17 @@ struct SliceJobMetadata {
     aa_preserve_material_boundaries: bool,
     #[serde(default)]
     support_halo_enabled: bool,
-    #[serde(default)]
-    support_halo_radius_px: u32,
-    #[serde(default = "default_support_halo_radius_mm")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_radius_mm")]
     support_halo_radius_mm: f32,
-    #[serde(default = "default_support_halo_inverse_scale_percent")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_inverse_scale_percent")]
     support_halo_inverse_scale_percent: f32,
-    #[serde(default = "default_support_halo_max_intensity_percent")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_intensity_percent")]
     support_halo_max_intensity_percent: f32,
-    #[serde(default = "default_support_halo_profile")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_profile")]
     support_halo_profile: String,
-    #[serde(default = "default_support_halo_scope")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_scope")]
     support_halo_scope: String,
-    #[serde(default = "default_support_halo_max_tip_diameter_mm")]
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_tip_diameter_mm")]
     support_halo_max_tip_diameter_mm: f32,
     #[serde(default = "default_minimum_aa_alpha_percent")]
     minimum_aa_alpha_percent: f32,
@@ -1234,7 +1208,6 @@ async fn slice_solid_native_to_temp_path(
             aa_on_supports: meta.aa_on_supports,
             aa_preserve_material_boundaries: meta.aa_preserve_material_boundaries,
             support_halo_enabled: meta.support_halo_enabled,
-            support_halo_radius_px: meta.support_halo_radius_px,
             support_halo_radius_mm: meta.support_halo_radius_mm,
             support_halo_inverse_scale_percent: meta.support_halo_inverse_scale_percent,
             support_halo_max_intensity_percent: meta.support_halo_max_intensity_percent,

@@ -6,6 +6,7 @@ import {
   toNativeMetadataPayload,
   type NativeSolidSliceJobEnvelope,
 } from '../tauri/nativeSlicerBridge';
+import { SUPPORT_HALO_DEFAULTS } from '../supportHalo';
 
 /**
  * Guards the TS→Rust slice-job crossing.
@@ -97,7 +98,6 @@ function completeEnvelope(): NativeSolidSliceJobEnvelope {
     zaaDuplicateZ: false,
     modelTriangleCount: 10_000_000,
     supportHaloEnabled: true,
-    supportHaloRadiusPx: 4,
     supportHaloRadiusMm: 0.22,
     supportHaloInverseScalePercent: 80,
     supportHaloMaxIntensityPercent: 60,
@@ -154,7 +154,6 @@ test('every Rust field without a serde default is one the mapper sends', () => {
 test('maps and clamps support halo fields with safe defaults', () => {
   const full = toNativeMetadataPayload(completeEnvelope());
   assert.equal(full.support_halo_enabled, true);
-  assert.equal(full.support_halo_radius_px, 4);
   assert.equal(full.support_halo_radius_mm, 0.22);
   assert.equal(full.support_halo_inverse_scale_percent, 80);
   assert.equal(full.support_halo_max_intensity_percent, 60);
@@ -165,7 +164,6 @@ test('maps and clamps support halo fields with safe defaults', () => {
   const defaulted = toNativeMetadataPayload({
     ...completeEnvelope(),
     supportHaloEnabled: undefined,
-    supportHaloRadiusPx: undefined,
     supportHaloRadiusMm: undefined,
     supportHaloInverseScalePercent: undefined,
     supportHaloMaxIntensityPercent: undefined,
@@ -174,13 +172,12 @@ test('maps and clamps support halo fields with safe defaults', () => {
     supportHaloMaxTipDiameterMm: undefined,
   });
   assert.equal(defaulted.support_halo_enabled, false);
-  assert.equal(defaulted.support_halo_radius_px, 0);
-  assert.equal(defaulted.support_halo_radius_mm, 0.15);
-  assert.equal(defaulted.support_halo_inverse_scale_percent, 100);
-  assert.equal(defaulted.support_halo_max_intensity_percent, 25);
-  assert.equal(defaulted.support_halo_profile, 'donut');
-  assert.equal(defaulted.support_halo_scope, 'tips_only');
-  assert.equal(defaulted.support_halo_max_tip_diameter_mm, 0.8);
+  assert.equal(defaulted.support_halo_radius_mm, SUPPORT_HALO_DEFAULTS.supportHaloRadiusMm);
+  assert.equal(defaulted.support_halo_inverse_scale_percent, SUPPORT_HALO_DEFAULTS.supportHaloInverseScalePercent);
+  assert.equal(defaulted.support_halo_max_intensity_percent, SUPPORT_HALO_DEFAULTS.supportHaloMaxIntensityPercent);
+  assert.equal(defaulted.support_halo_profile, SUPPORT_HALO_DEFAULTS.supportHaloProfile);
+  assert.equal(defaulted.support_halo_scope, SUPPORT_HALO_DEFAULTS.supportHaloScope);
+  assert.equal(defaulted.support_halo_max_tip_diameter_mm, SUPPORT_HALO_DEFAULTS.supportHaloMaxTipDiameterMm);
 });
 
 test('the struct parser actually found the crossing', () => {
