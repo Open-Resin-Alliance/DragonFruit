@@ -10,7 +10,7 @@ import { detectIsIOS } from '@/hooks/usePlatform';
 import { useUiScale } from '@/hooks/useUiScale';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
-import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, Gamepad2, LayoutGrid, Loader2, Lock, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { CheckCircle2, ChevronDown, ClipboardList, Download, Gamepad2, LayoutGrid, Loader2, Lock, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Undo2, Wrench, X } from 'lucide-react';
 import { SceneCanvas } from '@/components/scene/SceneCanvas';
 import { SceneOverlays } from '@/components/organisms/scene/SceneOverlays';
 import { FloatingPanelStack } from '@/components/layout/FloatingPanelStack';
@@ -125,7 +125,8 @@ import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { RtspRelayCanvasPlayer } from '@/components/monitoring/RtspRelayCanvasPlayer';
 import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/components/atoms';
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
-import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
+import { MultiTankConflictDialog } from '@/components/organisms/modals/MultiTankConflictDialog';
+import { PlateTrashDialog, type PlateTrashDialogHandle } from '@/components/organisms/modals/PlateTrashDialog';
 import { eulerFromGlobalEuler } from '@/utils/rotation';
 import { attemptAsync, raise, recomputeOn, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { clearList, keepIfShallowEqual, replaceList } from '@/utils/stateUpdaters';
@@ -348,7 +349,7 @@ import {
   setPrinterReachabilityMap,
   subscribeToPrinterReachability,
 } from '@/features/network/printerReachabilityStore';
-import { matchSceneMaterialsToTanks, resolveTankMaterialProfiles } from '@/features/profiles/tankMaterials';
+import { matchSceneMaterialsToTanks, resolveTankMaterialProfiles, sceneUsesMultiTankMaterials } from '@/features/profiles/tankMaterials';
 import type { SliceExportArtifact, SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
 import { sliceProfileFingerprint } from '@/features/printing/slicedPlates';
 import { useSlicedPlatePreviewLoading, useSlicedPlates } from '@/features/printing/useSlicedPlates';
@@ -846,7 +847,7 @@ export default function Home() {
   const [plateLockedNoticePlateId, setPlateLockedNoticePlateId] = React.useState<string | null>(null);
   // What the plate bin is about to do: take the bed you are standing at, or — when
   // it is the only one left, which has to stay — only empty it.
-  const [plateTrashIntent, setPlateTrashIntent] = React.useState<'delete' | 'clear' | null>(null);
+  const plateTrashDialogRef = React.useRef<PlateTrashDialogHandle | null>(null);
   const plateLockedNoticeTimerRef = React.useRef<number | null>(null);
   const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
   const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
@@ -984,18 +985,10 @@ export default function Home() {
    */
   const canExportSliceFile = outputFormatIsFileExportable(activePrinterProfile?.display.outputFormat);
   const activeMaterialProfile = React.useMemo(() => getActiveMaterialProfile(profileState), [profileState]);
-  /**
-   * A scene authored for a Multi-Tank printer cannot print on a single-material
-   * one: its bodies carry tank assignments that a single film has nowhere to put.
-   * Switching printers raises this instead of letting the mismatch reach slicing.
-   */
-  const sceneUsesMultiTankMaterials = React.useMemo(
-    () => scene.models.some((model) => (
-      !!model.materialProfileId || (model.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
-    )),
+  const sceneUsesMultiTank = React.useMemo(
+    () => sceneUsesMultiTankMaterials(scene.models),
     [scene.models],
   );
-  const previousPrinterRef = React.useRef<{ id: string; materialMode?: string } | null>(null);
   type MaterialReassignPrompt = {
     previous: { id: string; name: string; materialMode?: string };
     previousName: string;
@@ -1010,41 +1003,6 @@ export default function Home() {
   };
   const materialReassignPreviousRef = React.useRef<{ id: string; name: string; materialMode?: string } | null>(null);
   const [materialReassignPrompt, setMaterialReassignPrompt] = React.useState<MaterialReassignPrompt | null>(null);
-  const [printerSceneConflictPreviousId, setPrinterSceneConflictPreviousId] = React.useState<string | null>(null);
-  // A printer the user chose to keep despite the mismatch; the warning must not
-  // re-raise for the same choice on every render.
-  const [conflictAcknowledgedPrinterId, setConflictAcknowledgedPrinterId] = React.useState<string | null>(null);
-  React.useEffect(() => {
-    const printer = activePrinterProfile;
-    const previous = previousPrinterRef.current;
-    previousPrinterRef.current = printer
-      ? { id: printer.id, materialMode: printer.materialMode }
-      : null;
-    if (!printer) return;
-
-    if (printer.materialMode === 'multiTank') {
-      // The compatible state again — nothing to warn about.
-      setPrinterSceneConflictPreviousId(null);
-      setConflictAcknowledgedPrinterId(null);
-      return;
-    }
-    if (!sceneUsesMultiTankMaterials) {
-      setPrinterSceneConflictPreviousId(null);
-      setConflictAcknowledgedPrinterId(null);
-      return;
-    }
-    if (conflictAcknowledgedPrinterId === printer.id) return;
-
-    // Only *leaving* Multi-Tank raises the warning — by switching printers or by
-    // editing this profile's material mode. Loading a saved scene under a
-    // single-material profile must not flash the dialog before the scene puts its
-    // own printer back.
-    const leftMultiTank = previous !== null && previous.materialMode === 'multiTank';
-    if (leftMultiTank) {
-      setPrinterSceneConflictPreviousId(previous.id);
-    }
-  }, [activePrinterProfile, conflictAcknowledgedPrinterId, sceneUsesMultiTankMaterials]);
-
   // A different multi-tank printer keeps its own material profiles. Any scene
   // references that do not resolve on the new printer must be mapped or cleared
   // before the scene can slice.
@@ -1055,7 +1013,7 @@ export default function Home() {
       ? { id: current.id, name: current.name, materialMode: current.materialMode }
       : null;
     if (!current || !previous || previous.id === current.id) return;
-    if (!sceneUsesMultiTankMaterials) return;
+    if (!sceneUsesMultiTank) return;
     if (previous.materialMode !== 'multiTank' || current.materialMode !== 'multiTank') return;
 
     const sceneMaterialIds = new Set<string>();
@@ -1141,7 +1099,7 @@ export default function Home() {
       tankMaterials,
       canAssignTanks: assignments.length === unassignedSceneMaterials.length,
     });
-  }, [activePrinterProfile, profileState, scene.models, sceneUsesMultiTankMaterials]);
+  }, [activePrinterProfile, profileState, scene.models, sceneUsesMultiTank]);
 
   const applyMaterialReassignment = React.useCallback((mapping: Map<string, SceneMaterialReassignOption>) => {
     const next = new Map<string, { id: string; color?: string }>();
@@ -1170,21 +1128,6 @@ export default function Home() {
     setActivePrinterProfile(prompt.previous.id);
   }, [materialReassignPrompt]);
 
-  /**
-   * Undo the incompatible choice: go back to the printer that was active, or —
-   * when the same profile's material mode was the change — switch that profile
-   * back to Multi-Tank.
-   */
-  const keepMultiTankPrinter = React.useCallback(() => {
-    const previousId = printerSceneConflictPreviousId;
-    setPrinterSceneConflictPreviousId(null);
-    if (!previousId) return;
-    if (previousId !== activePrinterProfile?.id) {
-      setActivePrinterProfile(previousId);
-      return;
-    }
-    updatePrinterProfile(previousId, { materialMode: 'multiTank' });
-  }, [activePrinterProfile?.id, printerSceneConflictPreviousId]);
   const hasActivePrinterProfile = Boolean(activePrinterProfile);
   const activePrinterAllowsMultiPlate = activePrinterProfile?.allowMultiPlate !== false;
   const hasPrinterProfiles = React.useMemo(
@@ -10574,16 +10517,7 @@ export default function Home() {
               ? _(msg({ message: 'Delete this plate', comment: 'Tooltip on the bin beside the build plate when the plate can go: it removes the bed and the models standing on it. Undo brings them back.' }))
               : _(msg({ message: 'Clear build plate', comment: 'Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.' }))}
             onClearPlate={() => {
-              const plateId = scene.activePlateId;
-              const intent = plateCanBeRemoved({ plates: scene.plates, plateId }) ? 'delete' : 'clear';
-              // An empty bed has nothing to lose: a delete takes it straight away, and
-              // a clear has nothing to do. The confirmation is for the models either
-              // one takes with it.
-              if (modelsOnPlate({ models: scene.models, plateId, frames: scene.plateFrames }).length === 0) {
-                if (intent === 'delete') scene.removePlate(plateId);
-                return;
-              }
-              setPlateTrashIntent(intent);
+              plateTrashDialogRef.current?.requestTrash(scene.activePlateId);
             }}
             cavityGeometryByModelId={sceneCanvasCavityGeometryByModelId}
             disableRaycast={transformMgr.isTransforming}
@@ -11163,111 +11097,16 @@ export default function Home() {
         />
       )}
 
-      <StructuredDialogModal
-        open={printerSceneConflictPreviousId !== null}
-        ariaLabel={_(msg`Multi-Material scene on a single-material printer`)}
-        title={_(msg`This scene is made for a multi-material printer`)}
-        subtitle={_(msg`Its materials stay hidden until you switch back`)}
-        icon={<AlertTriangle className="h-4 w-4" />}
-        iconTone="warning"
-        closeAriaLabel={_(msg`Keep the Multi-Tank printer`)}
-        onClose={keepMultiTankPrinter}
-        actions={(
-          <>
-            <Button
-              variant="secondary"
-              onClick={keepMultiTankPrinter}
-            >
-              <Trans>Cancel</Trans>
-            </Button>
-            <Button
-              variant="tinted-accent"
-              onClick={() => {
-                setPrinterSceneConflictPreviousId(null);
-                // Non-destructive: the assignments stay on the models and come back
-                // when a Multi-Tank printer is selected again. Only this choice is
-                // acknowledged, so picking the printer again does not re-ask.
-                setConflictAcknowledgedPrinterId(activePrinterProfile?.id ?? null);
-              }}
-            >
-              <Trans>Continue</Trans>
-            </Button>
-          </>
-        )}
-      >
-        <div className="space-y-2">
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            <Trans>
-              Its materials are split across several tanks, which the printer selected
-              now cannot print. The assignments stay with the scene and its models are
-              shown in their normal colour while this printer is selected.
-            </Trans>
-          </p>
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            <Trans>
-              Switch to a multi-material printer later and the assignments come back.
-            </Trans>
-          </p>
-        </div>
-      </StructuredDialogModal>
+      <MultiTankConflictDialog models={scene.models} />
 
-      <StructuredDialogModal
-        open={plateTrashIntent !== null}
-        ariaLabel={plateTrashIntent === 'delete'
-          ? _(msg`Confirm deleting the plate`)
-          : _(msg`Confirm clearing the build plate`)}
-        title={plateTrashIntent === 'delete' ? _(msg`Delete this plate?`) : _(msg`Clear Build Plate?`)}
-        // Undo does bring them back, unlike the app's other destructive confirmation,
-        // so it says that instead of "this can't be undone".
-        subtitle={_(msg`Undo brings the models back`)}
-        icon={<Trash2 className="h-4 w-4" />}
-        iconTone={plateTrashIntent === 'delete' ? 'danger' : 'warning'}
-        closeAriaLabel={_(msg`Close clear-plate confirmation`)}
-        onClose={() => setPlateTrashIntent(null)}
-        actions={(
-          <>
-            <Button variant="secondary" onClick={() => setPlateTrashIntent(null)}>
-              {_(msg`Cancel`)}
-            </Button>
-            <Button
-              variant="tinted-danger"
-              className="inline-flex items-center justify-center gap-1.5"
-              onClick={() => {
-                const intent = plateTrashIntent;
-                setPlateTrashIntent(null);
-                if (intent === 'delete') {
-                  // The bed goes with what is on it; `removePlate` carries the models
-                  // away rather than leaving them behind on a plate that is gone.
-                  scene.removePlate(scene.activePlateId);
-                  return;
-                }
-                // Straight to `deleteModels`, deliberately not through
-                // `dispatchDeleteModelAction`: that resolves *the selection*, or one
-                // fallback model, and never "the plate" — so routing a clear through
-                // it deleted whatever happened to be selected (or nothing, with no
-                // active model) while looking like it worked.
-                //
-                // The plate, not the scene: with more than one bed, the bin empties
-                // the one you are working on and leaves the others alone.
-                void deleteModels(
-                  modelsOnPlate({ models: scene.models, plateId: scene.activePlateId, frames: scene.plateFrames }).map((model) => model.id),
-                );
-              }}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {plateTrashIntent === 'delete' ? _(msg`Delete plate`) : _(msg`Clear Plate`)}
-            </Button>
-          </>
-        )}
-      >
-        <div className="space-y-2">
-          <p className="text-xs leading-relaxed" style={{ color: 'var(--text-muted)' }}>
-            {plateTrashIntent === 'delete'
-              ? _(msg`The models on this plate are deleted with it.`)
-              : _(msg`Are you sure you want to remove every model from the plate?`)}
-          </p>
-        </div>
-      </StructuredDialogModal>
+      <PlateTrashDialog
+        ref={plateTrashDialogRef}
+        plates={scene.plates}
+        models={scene.models}
+        frames={scene.plateFrames}
+        removePlate={scene.removePlate}
+        deleteModels={(modelIds) => { void deleteModels(modelIds); }}
+      />
 
       {plateLockedNoticeMounted && (
         <ToastViewport zIndex={127} offset="1.25rem">
