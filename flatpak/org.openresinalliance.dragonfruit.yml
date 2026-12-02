@@ -43,6 +43,13 @@ finish-args:
   # GPU acceleration for Three.js / react-three-fiber preview
   - --device=dri
 
+  # 3D mouse through the Gamepad-API fallback (used when spacenavd is not
+  # reachable). --device=input exposes /dev/input (needs Flatpak >= 1.15.6);
+  # Chromium enumerates gamepads through udev, so /run/udev must be visible
+  # too or nothing is detected even with the nodes present. See #1048.
+  - --device=input
+  - --filesystem=/run/udev:ro
+
   # File open/save via xdg-desktop-portal (rfd crate uses portal automatically
   # when /.flatpak-info is present; no --filesystem=host needed)
   - --filesystem=xdg-documents
