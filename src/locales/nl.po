@@ -8,7 +8,7 @@ msgstr ""
 "Language: nl\n"
 "Project-Id-Version: dragonfruit\n"
 "Report-Msgid-Bugs-To: \n"
-"PO-Revision-Date: 2026-12-02 01:00\n"
+"PO-Revision-Date: 2026-12-02 01:08\n"
 "Last-Translator: \n"
 "Language-Team: Dutch\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
@@ -739,7 +739,7 @@ msgstr ""
 
 #: src/app/page.tsx:2870
 msgid "Add joint"
-msgstr ""
+msgstr "Elleboog toevoegen"
 
 #: src/supports/history/supportHistoryLabels.ts:21
 msgctxt "Undo history entry"
@@ -2171,7 +2171,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:706
 msgid "Close program"
-msgstr ""
+msgstr "Programma afsluiten"
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1640
 msgid "Close rename curve profile dialog"
@@ -3989,7 +3989,7 @@ msgstr ""
 #. Section heading above the list of network printers belonging to the current profile. "Units" = individual printers.
 #: src/components/layout/TopBar.tsx:920
 msgid "Fleet units"
-msgstr ""
+msgstr "Apparaten in de vloot"
 
 #: src/components/organisms/modals/PrintingModals.tsx:587
 msgid "Fleet Upload"
@@ -4535,7 +4535,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:693
 msgid "Import mesh…"
-msgstr ""
+msgstr "Importeer mesh…"
 
 #: src/components/settings/PluginsSettingsTab.tsx:852
 msgid "Import package"
@@ -4543,11 +4543,11 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:621
 msgid "Import Scene"
-msgstr ""
+msgstr "Importeer scène"
 
 #: src/components/layout/TopBar.tsx:700
 msgid "Import scene…"
-msgstr ""
+msgstr "Importeer scène…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:466
 msgid "Import Solid"
@@ -4919,7 +4919,7 @@ msgstr ""
 #. Cancels the pending profile change and closes this warning dialog, leaving the previous profile selection untouched. Paired with the "Continue" button below.
 #: src/components/layout/TopBar.tsx:1212
 msgid "Keep current profiles"
-msgstr ""
+msgstr "Huidige profielen behouden"
 
 #: src/components/controls/AutoSupportPanel.tsx:534
 #: src/features/slicing/components/LutCurveEditor.tsx:1706
@@ -5247,7 +5247,7 @@ msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:603
 msgid "Load Mesh"
-msgstr ""
+msgstr "Mesh laden"
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:67
 msgid "Load share"
@@ -6634,7 +6634,7 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:687
 msgid "Open scene…"
-msgstr ""
+msgstr "Scène openen…"
 
 #: src/features/slicing/components/SlicingPanel.tsx:3183
 msgid "Open Settings..."
@@ -8356,11 +8356,11 @@ msgstr ""
 
 #: src/components/layout/TopBar.tsx:674
 msgid "Save scene"
-msgstr ""
+msgstr "Scène opslaan"
 
 #: src/components/layout/TopBar.tsx:681
 msgid "Save scene as…"
-msgstr ""
+msgstr "Scène opslaan als…"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:638
 msgid "Save scene options"
@@ -9010,7 +9010,7 @@ msgstr ""
 #. Opens the printer manager screen (printer profile settings), reached from this quick-switch popover. "Manager" refers to that screen.
 #: src/components/layout/TopBar.tsx:996
 msgid "Show manager"
-msgstr ""
+msgstr "Printerbeheer openen"
 
 #: src/components/controls/IslandVoxelControls.tsx:123
 msgid "Show Merged Islands"
@@ -9347,7 +9347,7 @@ msgstr ""
 #. Context-menu command that detaches the generated support scaffolding at the clicked point. "Supports" = the temporary print scaffolding structures, not customer support.
 #: src/components/ui/EditorContextMenu.tsx:142
 msgid "Split supports"
-msgstr ""
+msgstr "Supports uitsplitsen"
 
 #: src/features/scene/sceneHistoryLabels.ts:125
 msgctxt "Undo history entry"
@@ -10209,7 +10209,7 @@ msgstr ""
 
 #: src/app/page.tsx:2865
 msgid "Toggle curve"
-msgstr ""
+msgstr "Curve aan/uit zetten"
 
 #: src/features/organicCut/OrganicCutPanel.tsx:421
 msgid "Toggle cut preview"
