@@ -611,6 +611,20 @@ struct SliceJobMetadata {
     aa_on_supports: bool,
     #[serde(default = "default_true")]
     aa_preserve_material_boundaries: bool,
+    #[serde(default)]
+    support_halo_enabled: bool,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_radius_mm")]
+    support_halo_radius_mm: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_inverse_scale_percent")]
+    support_halo_inverse_scale_percent: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_intensity_percent")]
+    support_halo_max_intensity_percent: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_profile")]
+    support_halo_profile: String,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_scope")]
+    support_halo_scope: String,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_tip_diameter_mm")]
+    support_halo_max_tip_diameter_mm: f32,
     #[serde(default = "default_minimum_aa_alpha_percent")]
     minimum_aa_alpha_percent: f32,
     #[serde(default)]
@@ -1193,6 +1207,13 @@ async fn slice_solid_native_to_temp_path(
             z_blur_sigma: meta.z_blur_sigma,
             aa_on_supports: meta.aa_on_supports,
             aa_preserve_material_boundaries: meta.aa_preserve_material_boundaries,
+            support_halo_enabled: meta.support_halo_enabled,
+            support_halo_radius_mm: meta.support_halo_radius_mm,
+            support_halo_inverse_scale_percent: meta.support_halo_inverse_scale_percent,
+            support_halo_max_intensity_percent: meta.support_halo_max_intensity_percent,
+            support_halo_profile: meta.support_halo_profile,
+            support_halo_scope: meta.support_halo_scope,
+            support_halo_max_tip_diameter_mm: meta.support_halo_max_tip_diameter_mm,
             model_triangle_count: meta.model_triangle_count,
             tank_count: meta.tank_count,
             triangle_tank_index: meta.triangle_tank_index,
@@ -1217,6 +1238,7 @@ async fn slice_solid_native_to_temp_path(
             export_thumbnail_png_base64: meta.export_thumbnail_png_base64,
             triangles_xyz,
             metadata_json: meta.metadata_json,
+            ..Default::default()
         };
 
         eprintln!(
