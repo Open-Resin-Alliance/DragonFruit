@@ -33,6 +33,19 @@ import {
     microRasterizeGroup,
 } from '../autoSupport/slenderSubVolume';
 import { extractMeshContourSlices } from '../autoSupport/tractionOptimization';
+import {
+    getTaperPathIndexBuildCount,
+    leafConeCrossesSupports,
+    rehostLongLeavesToCloserHosts,
+} from '../autoSupport/leafConsolidation';
+import { findOffsetSilhouetteRoute } from '../autoSupport/treeSynthesis';
+import { linePassesMeshClearance } from '../autoBracing/meshClearance';
+import {
+    getMeshEntryForAutoBrace,
+    registerMeshForAutoBrace,
+    unregisterMeshForAutoBrace,
+} from '../autoBracing/meshGeometryStore';
+import { createOwnedDraft, draftAddEntity, draftAddPrimitive } from '../autoSupport/supportDraft';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import type { CandidatePoint } from '../autoSupport/types';
 import type { SupportState, Vec3 } from '../types';
@@ -846,5 +859,235 @@ test('L4: microRasterizeGroup caps grid at MAX_MICRO_GRID_DIM=256 and extractMes
     for (let k = 0; k < refSliced.slices.length; k++) {
         assert.equal(optSliced.slices[k].zMm, refSliced.slices[k].zMm);
         assert.deepEqual(optSliced.slices[k].segments, refSliced.slices[k].segments, `slice ${k} mismatch`);
+    }
+});
+
+// ---------------------------------------------------------------------------
+// L5: leafConsolidation parent TaperPathIndex reuse, columnBlocked riser, firstHitOnly
+// ---------------------------------------------------------------------------
+
+test('L5: rehostLongLeavesToCloserHosts reuses parent TaperPathIndex with 0 rebuilds on rejected candidates and 0 OwnedDraft aliasing', () => {
+    const modelId = 'model-l5';
+    const base = createOwnedDraft(emptyDraft());
+    // Add one trunk host
+    const trunk = {
+        id: 'trunk-1',
+        modelId,
+        rootId: 'root-1',
+        segments: [{ id: 'seg-1', start: { x: 0, y: 0, z: 0.8 }, end: { x: 0, y: 0, z: 12 }, diameter: 1.0 }],
+        contactCone: { pos: { x: 0, y: 0, z: 12 }, normal: { x: 0, y: 0, z: -1 } },
+    };
+    draftAddEntity(base, 'trunk', trunk as unknown as SupportState['trunks'][string]);
+
+    // Add 3 long leaves (> 3.2 mm span): leaf-1 and leaf-2 will be rejected, leaf-3 will commit.
+    const makeLongLeaf = (id: string, knotId: string, tipX: number, tipZ: number) => {
+        draftAddPrimitive(base, 'knots', {
+            id: knotId,
+            parentShaftId: 'seg-1',
+            t: 0.5,
+            pos: { x: 0, y: 0, z: tipZ - 4.0 },
+            diameter: 1.0,
+        } as unknown as SupportState['knots'][string]);
+        draftAddEntity(base, 'leaf', {
+            id,
+            modelId,
+            parentKnotId: knotId,
+            contactCone: {
+                pos: { x: tipX, y: 0, z: tipZ },
+                normal: { x: 0, y: 0, z: -1 },
+                profile: { bodyDiameterMm: 0.8, contactDiameterMm: 0.3 },
+            },
+        } as unknown as SupportState['leaves'][string]);
+    };
+    makeLongLeaf('leaf-1', 'k-1', 2.0, 10.0);
+    makeLongLeaf('leaf-2', 'k-2', 2.2, 11.0);
+    makeLongLeaf('leaf-3', 'k-3', 2.5, 12.0);
+
+    // Pre-warm TaperPathIndex on parent OwnedDraft.
+    leafConeCrossesSupports(
+        { x: 0, y: 0, z: 6 },
+        { x: 2, y: 0, z: 10 },
+        0.4,
+        0.15,
+        base,
+        'trunk-1',
+        { excludeMemberId: 'leaf-1' },
+    );
+    const buildsBefore = getTaperPathIndexBuildCount();
+
+    let buildsAfterRejected = -1;
+    let rejectedCount = 0;
+
+    const result = rehostLongLeavesToCloserHosts(base, modelId, {
+        rehostRadiusMm: 8,
+        collectShaftPoints: () => [{
+            hostTypeId: 'trunk' as const,
+            hostId: 'trunk-1',
+            segmentId: 'seg-1',
+            t: 0.8,
+            pos: { x: 0, y: 0, z: 10 },
+            diameter: 1.0,
+        }],
+        tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, oldLeafId }) => {
+            // Exercise TaperPathIndex crossing query with excludeMemberId: oldLeafId.
+            leafConeCrossesSupports(
+                { x: 0, y: 0, z: tipPos.z - 2.0 },
+                tipPos,
+                0.4,
+                0.15,
+                draftWithoutOld,
+                'trunk-1',
+                { excludeMemberId: oldLeafId },
+            );
+
+            if (oldLeafId === 'leaf-1' || oldLeafId === 'leaf-2') {
+                // Attempt speculative mutation onto draftWithoutOld then reject — must NEVER alias `base`!
+                draftAddEntity(draftWithoutOld, 'leaf', {
+                    id: `speculative-${oldLeafId}`,
+                    modelId,
+                    parentKnotId: 'k-1',
+                    contactCone: { pos: tipPos, normal: { x: 0, y: 0, z: -1 } },
+                } as unknown as SupportState['leaves'][string]);
+                rejectedCount++;
+                buildsAfterRejected = getTaperPathIndexBuildCount();
+                return { ok: false as const };
+            }
+
+            // Commit winning rehost for leaf-3 onto a new knot k-new-3.
+            let committed = draftAddPrimitive(draftWithoutOld, 'knots', {
+                id: 'k-new-3',
+                parentShaftId: 'seg-1',
+                t: 0.85,
+                pos: { x: 0, y: 0, z: 10.5 },
+                diameter: 1.0,
+            } as unknown as SupportState['knots'][string]);
+            committed = draftAddEntity(committed, 'leaf', {
+                id: 'leaf-3-rehosted',
+                modelId,
+                parentKnotId: 'k-new-3',
+                contactCone: {
+                    pos: tipPos,
+                    normal: { x: 0, y: 0, z: -1 },
+                    profile: { bodyDiameterMm: 0.8, contactDiameterMm: 0.3 },
+                },
+            } as unknown as SupportState['leaves'][string]);
+            return {
+                ok: true as const,
+                kind: 'leaf' as const,
+                draft: committed,
+                entityId: 'leaf-3-rehosted',
+                distMm: 2.0,
+            };
+        },
+    });
+
+    assert.equal(rejectedCount, 2);
+    assert.equal(
+        buildsAfterRejected - buildsBefore,
+        0,
+        `expected 0 TaperPathIndex rebuilds on rejected candidates, got ${buildsAfterRejected - buildsBefore}`,
+    );
+    // Zero OwnedDraft aliasing: speculative leaves must NOT exist on `base` or `result.draft`.
+    assert.equal(base.leaves['speculative-leaf-1'], undefined, 'speculative mutation aliased parent OwnedDraft');
+    assert.equal(base.leaves['speculative-leaf-2'], undefined, 'speculative mutation aliased parent OwnedDraft');
+    assert.equal(result.rehostedCount, 1);
+    assert.ok(result.draft.leaves['leaf-1'], 'rejected leaf-1 must remain');
+    assert.ok(result.draft.leaves['leaf-2'], 'rejected leaf-2 must remain');
+    assert.equal(result.draft.leaves['leaf-3'], undefined, 'old rehosted leaf-3 must be removed');
+    assert.equal(result.draft.knots['k-3'], undefined, 'unreferenced old knot k-3 must be removed');
+    assert.ok(result.draft.leaves['leaf-3-rehosted'], 'new rehosted leaf must exist');
+    assert.ok(result.draft.knots['k-new-3'], 'new knot must exist');
+});
+
+test('L5: findOffsetSilhouetteRoute uses sdf.columnBlocked and sdf.segmentBlocked instead of dense exactSignedDistanceAt', () => {
+    // Blocking pillar centered at (0, 0, 5) of 3x3x8 (z in [1, 9]) underneath socket at (0, 0, 12).
+    const mesh = makeBoxMesh(3, 3, 8, 0, 0, 5);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+
+    const origExact = sdf.exactSignedDistanceAt.bind(sdf);
+    const origCol = sdf.columnBlocked.bind(sdf);
+    const origSeg = sdf.segmentBlocked.bind(sdf);
+    let exactCalls = 0;
+    let colCalls = 0;
+    let segCalls = 0;
+
+    sdf.exactSignedDistanceAt = (x, y, z) => {
+        exactCalls++;
+        return origExact(x, y, z);
+    };
+    sdf.columnBlocked = (x, y, zTop, zBot, c) => {
+        colCalls++;
+        return origCol(x, y, zTop, zBot, c);
+    };
+    sdf.segmentBlocked = (ax, ay, az, bx, by, bz, c) => {
+        segCalls++;
+        return origSeg(ax, ay, az, bx, by, bz, c);
+    };
+
+    let route: ReturnType<typeof findOffsetSilhouetteRoute>;
+    try {
+        route = findOffsetSilhouetteRoute(
+            { x: 0, y: 0, z: 12 },
+            mesh,
+            0.4,
+            65,
+            [],
+        );
+    } finally {
+        sdf.exactSignedDistanceAt = origExact;
+        sdf.columnBlocked = origCol;
+        sdf.segmentBlocked = origSeg;
+    }
+
+    assert.ok(route !== null, 'expected a valid offset silhouette route around blocking pillar');
+    assert.ok(colCalls > 0, `expected sdf.columnBlocked calls > 0, got ${colCalls}`);
+    assert.ok(segCalls > 0, `expected sdf.segmentBlocked calls > 0, got ${segCalls}`);
+    assert.equal(exactCalls, 0, `expected 0 direct exactSignedDistanceAt calls, got ${exactCalls}`);
+    // Verify route base clears the 3x3 pillar (half-width 1.5 + clearance 0.55 = 2.05 mm).
+    assert.ok(Math.hypot(route.basePos.x, route.basePos.y) >= 2.0);
+});
+
+test('L5: meshClearance sets scratchRaycaster.firstHitOnly = true on brace whisker rays', () => {
+    const modelId = 'brace-l5-test';
+    const box = makeBoxMesh(4, 4, 4, 0, 0, 10);
+    registerMeshForAutoBrace(modelId, box.geometry, box.matrixWorld);
+    try {
+        const entry = getMeshEntryForAutoBrace(modelId);
+        assert.ok(entry, 'mesh entry should be registered');
+        const origRaycast = entry.mesh.raycast.bind(entry.mesh);
+        const seenFirstHitOnly: boolean[] = [];
+        entry.mesh.raycast = (raycaster, intersects) => {
+            seenFirstHitOnly.push(Boolean((raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly));
+            return origRaycast(raycaster, intersects);
+        };
+        try {
+            // Segment piercing through the box at z = 10 -> blocked.
+            const blocked = linePassesMeshClearance(
+                { x: -5, y: 0, z: 10 },
+                { x: 5, y: 0, z: 10 },
+                modelId,
+                0.8,
+            );
+            assert.equal(blocked, false);
+            assert.ok(seenFirstHitOnly.length > 0, 'expected raycast calls');
+            assert.ok(
+                seenFirstHitOnly.every((v) => v === true),
+                `expected firstHitOnly=true on all whisker rays, saw ${JSON.stringify(seenFirstHitOnly)}`,
+            );
+
+            // Segment completely outside box -> clear.
+            const clear = linePassesMeshClearance(
+                { x: -5, y: 10, z: 10 },
+                { x: 5, y: 10, z: 10 },
+                modelId,
+                0.8,
+            );
+            assert.equal(clear, true);
+        } finally {
+            entry.mesh.raycast = origRaycast;
+        }
+    } finally {
+        unregisterMeshForAutoBrace(modelId);
     }
 });

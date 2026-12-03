@@ -830,6 +830,12 @@ interface TaperPathIndex {
 }
 
 const taperPathIndexCache = new WeakMap<SupportState, { version: number; index: TaperPathIndex }>();
+let taperPathIndexBuildCount = 0;
+let activeRehostExcludedMemberId: string | undefined;
+
+export function getTaperPathIndexBuildCount(): number {
+    return taperPathIndexBuildCount;
+}
 
 function taperCellKey(ix: number, iy: number, iz: number): string {
     return `${ix},${iy},${iz}`;
@@ -1145,6 +1151,7 @@ function taperPathIndexFor(draft: SupportState): TaperPathIndex {
     const cached = taperPathIndexCache.get(draft);
     if (cached && cached.version === version) return cached.index;
     const index = buildTaperPathIndex(draft);
+    taperPathIndexBuildCount++;
     taperPathIndexCache.set(draft, { version, index });
     return index;
 }
@@ -1304,7 +1311,7 @@ export function leafConeCrossesSupports(
     },
 ): boolean {
     const excludedObstacleHostIds = options?.excludedObstacleHostIds;
-    const excludeMemberId = options?.excludeMemberId;
+    const excludeMemberId = options?.excludeMemberId ?? activeRehostExcludedMemberId;
     const marginMm = options?.marginMm ?? 0.05;
 
     const rBase = Math.max(0.05, baseRadiusMm) + marginMm;
@@ -1510,7 +1517,19 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         .sort((a, b) => a.z - b.z || a.x - b.x || a.y - b.y || a.idx - b.idx)
         .map((entry) => entry.id);
 
+    const makeReadOnlyParent = (src: SupportState): SupportState => {
+        const view = immutableScratchDraft(src);
+        if (view !== src) {
+            const parentCached = taperPathIndexCache.get(src);
+            if (parentCached && parentCached.version === draftVersion(src)) {
+                taperPathIndexCache.set(view, { version: draftVersion(view), index: parentCached.index });
+            }
+        }
+        return view;
+    };
+
     let nextDraft = draft;
+    let readOnlyParent = makeReadOnlyParent(nextDraft);
     let rehostedCount = 0;
 
     for (const leafId of candidateLeafIds) {
@@ -1539,34 +1558,48 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         );
         if (oldSpanMm <= minSpanToConsiderMm) continue;
 
-        let draftWithoutOld = draftRemoveEntity(immutableScratchDraft(nextDraft), 'leaf', leafId);
-        if (oldKnotId && draftWithoutOld.knots[oldKnotId] && !isKnotReferencedInDraft(draftWithoutOld, oldKnotId)) {
-            draftWithoutOld = draftRemovePrimitive(draftWithoutOld, 'knots', oldKnotId);
-        }
-
-        const pool = options.collectShaftPoints(draftWithoutOld, { x: tipPos.x, y: tipPos.y }, options.rehostRadiusMm);
+        // Reuse the stable non-owned parent draft & its cached TaperPathIndex across
+        // read-only candidate scans (callers exclude `oldLeafId` via `excludeMemberId`
+        // / `excludeEntityIds`), cloning/removing only when committing a winning rehost.
+        const pool = options.collectShaftPoints(readOnlyParent, { x: tipPos.x, y: tipPos.y }, options.rehostRadiusMm);
         if (pool.length === 0) continue;
 
-        const attachResult = options.tryAttachCloserLeaf({
-            draftWithoutOld,
-            tipPos,
-            tipNormal: leaf.contactCone?.capAnchor?.baseNormal ?? leaf.contactCone?.surfaceNormal ?? leaf.contactCone?.normal,
-            oldSpanMm,
-            origin: leaf.origin,
-            tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
-            oldLeafId: leafId,
-            pool,
-        });
+        const prevExcluded = activeRehostExcludedMemberId;
+        activeRehostExcludedMemberId = leafId;
+        let attachResult: ReturnType<RehostLongLeavesOptions<TPoolSample>['tryAttachCloserLeaf']>;
+        try {
+            attachResult = options.tryAttachCloserLeaf({
+                draftWithoutOld: readOnlyParent,
+                tipPos,
+                tipNormal: leaf.contactCone?.capAnchor?.baseNormal ?? leaf.contactCone?.surfaceNormal ?? leaf.contactCone?.normal,
+                oldSpanMm,
+                origin: leaf.origin,
+                tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
+                oldLeafId: leafId,
+                pool,
+            });
+        } finally {
+            activeRehostExcludedMemberId = prevExcluded;
+        }
         if (!attachResult.ok || attachResult.kind !== 'leaf') continue;
         if (attachResult.distMm > oldSpanMm - minSpanReductionMm) continue;
 
-        const addedColl = attachResult.draft[getSupportTypeDescriptor(attachResult.kind).location.key] as unknown as
+        let committedDraft = attachResult.draft;
+        if (committedDraft.leaves?.[leafId]) {
+            committedDraft = draftRemoveEntity(immutableScratchDraft(committedDraft), 'leaf', leafId);
+        }
+        if (oldKnotId && committedDraft.knots?.[oldKnotId] && !isKnotReferencedInDraft(committedDraft, oldKnotId)) {
+            committedDraft = draftRemovePrimitive(committedDraft, 'knots', oldKnotId);
+        }
+
+        const addedColl = committedDraft[getSupportTypeDescriptor(attachResult.kind).location.key] as unknown as
             | Record<string, unknown>
             | undefined;
         const newEntity = addedColl?.[attachResult.entityId];
-        nextDraft = preserveOwned && !isOwnedDraft(attachResult.draft)
-            ? createOwnedDraft(attachResult.draft)
-            : attachResult.draft;
+        nextDraft = preserveOwned && !isOwnedDraft(committedDraft)
+            ? createOwnedDraft(committedDraft)
+            : committedDraft;
+        readOnlyParent = makeReadOnlyParent(nextDraft);
         options.onBeforeMemberRemove?.(leafId);
         if (newEntity) options.onMemberAdded?.(attachResult.kind, attachResult.entityId, newEntity);
         options.onEntityReplacedInLedger?.(leafId, attachResult.kind, attachResult.entityId);

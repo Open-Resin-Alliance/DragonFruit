@@ -759,22 +759,6 @@ export function findOffsetSilhouetteRoute(
     const clearanceMm = Math.max(0.25, shaftRadiusMm + 0.15);
     const bvhRadiusMm = Math.max(0.2, shaftRadiusMm);
 
-    const isSegmentClear = (a: Vec3, b: Vec3, skipEndFraction = 0): boolean => {
-        const dx = b.x - a.x;
-        const dy = b.y - a.y;
-        const dz = b.z - a.z;
-        const len = Math.hypot(dx, dy, dz);
-        if (len < 1e-4) return true;
-        const steps = Math.max(4, Math.ceil(len / 0.75));
-        const maxStep = Math.max(1, Math.floor(steps * (1 - skipEndFraction)));
-        for (let s = 1; s <= maxStep; s++) {
-            const t = s / steps;
-            const d = sdf.exactSignedDistanceAt(a.x + dx * t, a.y + dy * t, a.z + dz * t);
-            if (d < clearanceMm) return false;
-        }
-        return true;
-    };
-
     const insetEndpoint = (a: Vec3, b: Vec3, insetMm: number): Vec3 => {
         const dx = b.x - a.x;
         const dy = b.y - a.y;
@@ -840,8 +824,11 @@ export function findOffsetSilhouetteRoute(
 
                     const bendJoint: Vec3 = { x: rx, y: ry, z: actualBendZ };
                     // Both vertical riser and upper angled leg must clear SDF and exact BVH checks.
-                    if (!isSegmentClear(baseTop, bendJoint, 0)) continue;
-                    if (!isSegmentClear(bendJoint, socketPos, 0.04)) continue;
+                    if (sdf.columnBlocked(rx, ry, bendJoint.z, baseTop.z, clearanceMm)) continue;
+                    const legEndX = bendJoint.x + (socketPos.x - bendJoint.x) * 0.96;
+                    const legEndY = bendJoint.y + (socketPos.y - bendJoint.y) * 0.96;
+                    const legEndZ = bendJoint.z + (socketPos.z - bendJoint.z) * 0.96;
+                    if (sdf.segmentBlocked(bendJoint.x, bendJoint.y, bendJoint.z, legEndX, legEndY, legEndZ, clearanceMm)) continue;
                     if (isSegmentBlocked) {
                         if (isSegmentBlocked(baseTop, bendJoint, bvhRadiusMm)) continue;
                         const insetSocket = insetEndpoint(bendJoint, socketPos, 0.15);
