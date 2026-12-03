@@ -16,6 +16,7 @@ import {
     contactConeTipIgnoreMm,
     getOrCreateCollisionSdf,
     isContactConeBlocked,
+    isUniformPositiveScaleSdf,
     type ContactConeSdf,
     type ContactConeSweep,
 } from './CollisionAvoidance';
@@ -95,14 +96,56 @@ export function isConeFrustumClear(
     const dz = cone.end.z - cone.start.z;
     const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
     if (length <= 1e-6) return true;
-    const windowT = Math.min(1, contactConeTipIgnoreMm(cone.startRadius) / length);
+    const windowLen = Math.min(length, contactConeTipIgnoreMm(cone.startRadius));
     const minClear = options?.tipAxisClearanceMm ?? 0;
-    const steps = Math.max(1, Math.ceil((windowT * length) / TIP_WINDOW_SAMPLE_STEP_MM));
-    for (let i = 0; i <= steps; i++) {
-        const t = (windowT * i) / steps;
-        if (sdf.exactSignedDistanceAt(cone.start.x + dx * t, cone.start.y + dy * t, cone.start.z + dz * t) <= minClear) {
-            return false;
+    const reqClear = Math.max(0, minClear) + 1e-4;
+    const cs = sdf.cellSize;
+    const hasGrid = typeof sdf.distanceAt === 'function' && cs > 0;
+    const canUseTightBound = hasGrid && isUniformPositiveScaleSdf(sdf);
+
+    let s = 0;
+    for (;;) {
+        const t = s / length;
+        const px = cone.start.x + dx * t;
+        const py = cone.start.y + dy * t;
+        const pz = cone.start.z + dz * t;
+        let advanceMm: number;
+
+        if (hasGrid) {
+            const cx = Math.round(px / cs) * cs;
+            const cy = Math.round(py / cs) * cs;
+            const cz = Math.round(pz / cs) * cs;
+            const g = Math.hypot(px - cx, py - cy, pz - cz);
+            const dGrid = sdf.distanceAt!(cx, cy, cz);
+
+            if (dGrid - g >= reqClear) {
+                if (s >= windowLen) break;
+                advanceMm = Math.max(TIP_WINDOW_SAMPLE_STEP_MM, (dGrid - g) - minClear);
+                s = Math.min(windowLen, s + advanceMm);
+                continue;
+            }
+            if (dGrid + g <= minClear) {
+                return false;
+            }
+            const bound = canUseTightBound
+                ? Math.max(reqClear, g - dGrid) + 1e-4
+                : Infinity;
+            const d = sdf.exactSignedDistanceAt(px, py, pz, bound);
+            if (d <= minClear) {
+                return false;
+            }
+            if (s >= windowLen) break;
+            advanceMm = Math.max(TIP_WINDOW_SAMPLE_STEP_MM, d - minClear);
+        } else {
+            const d = sdf.exactSignedDistanceAt(px, py, pz);
+            if (d <= minClear) {
+                return false;
+            }
+            if (s >= windowLen) break;
+            advanceMm = Math.max(TIP_WINDOW_SAMPLE_STEP_MM, d - minClear);
         }
+
+        s = Math.min(windowLen, s + advanceMm);
     }
     return true;
 }

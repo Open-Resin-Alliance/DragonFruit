@@ -12,6 +12,13 @@ import { buildBranchData } from '../SupportTypes/Branch/branchBuilder';
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import { buildTrunkData } from '../SupportTypes/Trunk/trunkBuilder';
+import {
+    contactConeTipIgnoreMm,
+    isContactConeBlocked,
+    type ContactConeSdf,
+    type ContactConeSweep,
+} from '../PlacementLogic/CollisionAvoidance';
+import { isConeFrustumClear } from '../PlacementLogic/contactConeInvariant';
 import type { ContactCone, SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import type { Knot, SupportState } from '../types';
 
@@ -324,5 +331,118 @@ test('L1.1e (K7): gridPlacement passes explicit tipContactDiameterMm to buildLea
         }
     } finally {
         setSettings(prevSettings);
+    }
+});
+
+/** Unbounded reference implementation of isContactConeBlocked (pre-L1.2). */
+function referenceIsContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep): boolean {
+    const dx = cone.end.x - cone.start.x;
+    const dy = cone.end.y - cone.start.y;
+    const dz = cone.end.z - cone.start.z;
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (length <= 0.000001) return false;
+    const minStep = Math.max(Math.min(0.1, sdf.cellSize * 0.8), 0.1);
+    const startT = Math.min(1, contactConeTipIgnoreMm(cone.startRadius) / length);
+    const maxRadius = cone.endRadius + 0.05;
+    let t = startT;
+    for (;;) {
+        const radius = cone.startRadius + (cone.endRadius - cone.startRadius) * t + 0.05;
+        const d = sdf.exactSignedDistanceAt(cone.start.x + dx * t, cone.start.y + dy * t, cone.start.z + dz * t);
+        if (d < radius) return true;
+        if (t >= 1) break;
+        const advanceMm = Math.max(d - maxRadius, minStep);
+        t = Math.min(1, t + advanceMm / length);
+    }
+    return false;
+}
+
+/** Unbounded reference implementation of isConeFrustumClear (pre-L1.2). */
+function referenceIsConeFrustumClear(sdf: ContactConeSdf, cone: ContactConeSweep): boolean {
+    if (referenceIsContactConeBlocked(sdf, cone)) return false;
+    const dx = cone.end.x - cone.start.x;
+    const dy = cone.end.y - cone.start.y;
+    const dz = cone.end.z - cone.start.z;
+    const length = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (length <= 1e-6) return true;
+    const windowT = Math.min(1, contactConeTipIgnoreMm(cone.startRadius) / length);
+    const steps = Math.max(1, Math.ceil((windowT * length) / 0.025));
+    for (let i = 0; i <= steps; i++) {
+        const t = (windowT * i) / steps;
+        if (sdf.exactSignedDistanceAt(cone.start.x + dx * t, cone.start.y + dy * t, cone.start.z + dz * t) <= 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+test('L1.2: grid-Lipschitz fast-skip & B_exact match unbounded reference (exterior, grazing, deep interior) with >=5x fewer BVH calls on clear frustums', () => {
+    // Solid 20x20x10 block spanning z in [-10, 0] plus a side wall at x in [1.5, 5], z in [0, 10]
+    const block = new THREE.BoxGeometry(20, 20, 10).translate(0, 0, -5);
+    const wall = new THREE.BoxGeometry(3.5, 20, 10).translate(3.25, 0, 5);
+    const mesh = makeBvhMesh(block, wall);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+    const probe = instrumentBvhClosestPoint(mesh);
+
+    try {
+        const cases: Array<{ label: string; cone: ContactConeSweep; mustBeBlocked?: boolean }> = [
+            // Clear exterior cones
+            { label: 'clear-open-1', cone: { start: { x: -4, y: 0, z: 1.5 }, end: { x: -4, y: 0, z: 4.5 }, startRadius: 0.15, endRadius: 0.45 } },
+            { label: 'clear-open-2', cone: { start: { x: -2, y: 2, z: 0.12 }, end: { x: -2, y: 2, z: 3.12 }, startRadius: 0.15, endRadius: 0.5 } },
+            { label: 'clear-open-3', cone: { start: { x: -3, y: -3, z: 2.0 }, end: { x: -3, y: -2, z: 5.0 }, startRadius: 0.2, endRadius: 0.55 } },
+            // Grazing cones (0.01 - 0.30 mm from wall at x = 1.5)
+            { label: 'grazing-clear-0.02', cone: { start: { x: 0.93, y: 0, z: 2.0 }, end: { x: 0.93, y: 0, z: 5.0 }, startRadius: 0.15, endRadius: 0.5 } },
+            { label: 'grazing-clip-0.01', cone: { start: { x: 0.96, y: 0, z: 2.0 }, end: { x: 0.96, y: 0, z: 5.0 }, startRadius: 0.15, endRadius: 0.5 } },
+            { label: 'grazing-clear-0.15', cone: { start: { x: 0.80, y: 0, z: 2.0 }, end: { x: 0.80, y: 0, z: 5.0 }, startRadius: 0.15, endRadius: 0.5 } },
+            { label: 'grazing-clear-0.30', cone: { start: { x: 0.65, y: 0, z: 2.0 }, end: { x: 0.65, y: 0, z: 5.0 }, startRadius: 0.15, endRadius: 0.5 } },
+            // Deep solid interior (d = -2.5 mm buried inside block z in [-10, 0]) — MUST NEVER false clear!
+            { label: 'deep-interior-vertical', cone: { start: { x: 0, y: 0, z: -2.5 }, end: { x: 0, y: 0, z: -5.5 }, startRadius: 0.15, endRadius: 0.5 }, mustBeBlocked: true },
+            { label: 'deep-interior-horizontal', cone: { start: { x: -2, y: 0, z: -3.0 }, end: { x: 1, y: 0, z: -3.0 }, startRadius: 0.15, endRadius: 0.5 }, mustBeBlocked: true },
+            { label: 'deep-interior-tip-only', cone: { start: { x: 0, y: 0, z: -2.5 }, end: { x: 0, y: 0, z: 1.5 }, startRadius: 0.15, endRadius: 0.5 }, mustBeBlocked: true },
+        ];
+
+        // 1. Differential parity check across all cases
+        for (const c of cases) {
+            const refBlocked = referenceIsContactConeBlocked(sdf, c.cone);
+            const gotBlocked = isContactConeBlocked(sdf, c.cone);
+            assert.equal(gotBlocked, refBlocked, `${c.label}: isContactConeBlocked parity mismatch`);
+
+            const refClear = referenceIsConeFrustumClear(sdf, c.cone);
+            const gotClear = isConeFrustumClear(sdf, c.cone);
+            assert.equal(gotClear, refClear, `${c.label}: isConeFrustumClear parity mismatch`);
+
+            if (c.mustBeBlocked) {
+                assert.equal(gotBlocked, true, `${c.label}: deep interior must be blocked`);
+                assert.equal(gotClear, false, `${c.label}: deep interior must NOT false-clear`);
+            }
+        }
+
+        // 2. BVH call reduction >= 5x on clear frustums (fan of clear candidate sockets from a tip)
+        const clearCones: ContactConeSweep[] = [
+            { start: { x: -5, y: 0, z: 1.5 }, end: { x: -5, y: 0, z: 4.5 }, startRadius: 0.15, endRadius: 0.5 },
+            { start: { x: -5, y: 0, z: 1.5 }, end: { x: -4.7, y: 0.2, z: 4.5 }, startRadius: 0.15, endRadius: 0.5 },
+            { start: { x: -5, y: 0, z: 1.5 }, end: { x: -5.3, y: -0.2, z: 4.5 }, startRadius: 0.15, endRadius: 0.5 },
+            { start: { x: -5, y: 0, z: 1.5 }, end: { x: -5, y: 0.3, z: 4.8 }, startRadius: 0.15, endRadius: 0.5 },
+        ];
+
+        probe.reset();
+        for (const cone of clearCones) {
+            assert.equal(referenceIsConeFrustumClear(sdf, cone), true);
+        }
+        const refCalls = probe.count();
+
+        probe.reset();
+        for (const cone of clearCones) {
+            assert.equal(isConeFrustumClear(sdf, cone), true);
+        }
+        const optCalls = probe.count();
+
+        assert.ok(
+            refCalls >= optCalls * 5,
+            `expected >= 5x BVH reduction on clear frustums (ref=${refCalls}, opt=${optCalls})`,
+        );
+    } finally {
+        probe.restore();
+        clearSDFCacheForMesh(mesh.uuid);
     }
 });
