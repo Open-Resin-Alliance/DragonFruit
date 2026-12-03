@@ -25,6 +25,14 @@ import {
     classifyAndRouteSpikeTwig,
     measureHorizontalCrossSectionAtZ,
 } from '../autoSupport/spikeTwigRouter';
+import { resolveNativeSubVolumeBranches } from '@/volumeAnalysis/Islands/useIslands';
+import {
+    bridgeOpenChainsSpatial,
+    computeMicroRasterGrid,
+    MAX_MICRO_GRID_DIM,
+    microRasterizeGroup,
+} from '../autoSupport/slenderSubVolume';
+import { extractMeshContourSlices } from '../autoSupport/tractionOptimization';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import type { CandidatePoint } from '../autoSupport/types';
 import type { SupportState, Vec3 } from '../types';
@@ -678,4 +686,165 @@ test('L3: measureHorizontalCrossSectionAtZ 1-Lipschitz stepping matches referenc
     assert.ok(Math.abs(cylCross.maxSpanMm - 2.2) <= 0.06, `expected maxSpanMm ≈ 2.2, got ${cylCross.maxSpanMm}`);
     // Fixed 0.20mm stepping took 6 steps * 16 half-axes = 96 queries; 1-Lipschitz should take <= 45.
     assert.ok(cylCalls <= 45, `expected 1-Lipschitz stepping <= 45 SDF calls (vs 96), got ${cylCalls}`);
+});
+
+// ---------------------------------------------------------------------------
+// L4: useIslands K6 undefined preservation + slenderSubVolume optimizations
+// ---------------------------------------------------------------------------
+
+test('L4: resolveNativeSubVolumeBranches preserves undefined (K6) and marks explicit [] as subVolumeScanned=true', () => {
+    // 1. Native scan omits Rust branch tracker -> preserve undefined, subVolumeScanned: false.
+    const omitted = resolveNativeSubVolumeBranches({ subVolumeBranches: undefined });
+    assert.equal(omitted.subVolumeBranches, undefined);
+    assert.equal(omitted.subVolumeScanned, false);
+
+    // 2. Explicit empty Rust result [] -> preserve [], subVolumeScanned: true (0 ms TS re-scan).
+    const emptyRes = resolveNativeSubVolumeBranches({ subVolumeBranches: [] });
+    assert.deepEqual(emptyRes.subVolumeBranches, []);
+    assert.equal(emptyRes.subVolumeScanned, true);
+
+    // 3. Explicit non-empty Rust result -> preserve array ref, subVolumeScanned: true.
+    const dummyBranch = { id: 'b1' } as unknown as import('@/volumeAnalysis/Islands/types').SubVolumeBranch;
+    const populated = resolveNativeSubVolumeBranches({ subVolumeBranches: [dummyBranch] });
+    assert.equal(populated.subVolumeBranches?.length, 1);
+    assert.equal(populated.subVolumeBranches?.[0].id, 'b1');
+    assert.equal(populated.subVolumeScanned, true);
+});
+
+function legacyBridgeOpenChains(
+    openChains: Array<{ coords: number[]; alive: boolean }>,
+    closedRings: number[][],
+    maxGapMm: number,
+): void {
+    const maxGapSq = maxGapMm * maxGapMm;
+    while (true) {
+        let bestI = -1;
+        let bestJ = -1;
+        let bestD2 = maxGapSq;
+        for (let i = 0; i < openChains.length; i++) {
+            const ci = openChains[i];
+            if (!ci.alive) continue;
+            const im = ci.coords.length;
+            const ex = ci.coords[im - 2];
+            const ey = ci.coords[im - 1];
+            for (let j = 0; j < openChains.length; j++) {
+                const cj = openChains[j];
+                if (!cj.alive) continue;
+                if (i === j && ci.coords.length < 6) continue;
+                const dx = cj.coords[0] - ex;
+                const dy = cj.coords[1] - ey;
+                const d2 = dx * dx + dy * dy;
+                if (d2 <= bestD2) {
+                    bestD2 = d2;
+                    bestI = i;
+                    bestJ = j;
+                }
+            }
+        }
+        if (bestI < 0) break;
+        if (bestI === bestJ) {
+            openChains[bestI].alive = false;
+            closedRings.push(openChains[bestI].coords);
+        } else {
+            const dst = openChains[bestI].coords;
+            const src = openChains[bestJ].coords;
+            for (let k = 0; k < src.length; k++) dst.push(src[k]);
+            openChains[bestJ].alive = false;
+        }
+    }
+}
+
+function polygonArea2D(coords: number[]): number {
+    const n = coords.length >>> 1;
+    let s = 0;
+    for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        s += coords[i * 2] * coords[j * 2 + 1] - coords[j * 2] * coords[i * 2 + 1];
+    }
+    return 0.5 * s;
+}
+
+test('L4: bridgeOpenChainsSpatial matches legacy while(true) closure on multi-chain open contours', () => {
+    // Two disjoint squares broken into 4 and 3 open chains with <= 0.05 mm gaps,
+    // plus one stray open segment > 0.5 mm away.
+    const makeChains = () => [
+        // Square A (0..10, 0..10) split into 4 chains (scrambled order)
+        { coords: [10, 0.02, 10, 10], alive: true },
+        { coords: [0, 0, 9.97, 0], alive: true },
+        { coords: [0.02, 9.98, 0, 0.03], alive: true },
+        { coords: [9.98, 10.02, 0.04, 10], alive: true },
+        // Square B (20..26, 0..6) split into 3 chains
+        { coords: [26, 0.01, 26, 6, 20.02, 6], alive: true },
+        { coords: [20, 0, 25.97, 0], alive: true },
+        { coords: [20, 5.97, 20, 0.02], alive: true },
+        // Stray unclosed chain
+        { coords: [50, 50, 52, 50], alive: true },
+    ];
+
+    const refChains = makeChains();
+    const refRings: number[][] = [];
+    legacyBridgeOpenChains(refChains, refRings, 0.08);
+
+    const optChains = makeChains();
+    const optRings: number[][] = [];
+    bridgeOpenChainsSpatial(optChains, optRings, 0.08);
+
+    assert.equal(optRings.length, refRings.length);
+    assert.equal(optRings.length, 2);
+
+    const refAreas = refRings.map(polygonArea2D).sort((a, b) => a - b);
+    const optAreas = optRings.map(polygonArea2D).sort((a, b) => a - b);
+    for (let i = 0; i < refAreas.length; i++) {
+        assert.ok(Math.abs(optAreas[i] - refAreas[i]) < 1e-6, `ring ${i} area mismatch: ${optAreas[i]} vs ${refAreas[i]}`);
+    }
+    const refAlive = refChains.filter((c) => c.alive).length;
+    const optAlive = optChains.filter((c) => c.alive).length;
+    assert.equal(optAlive, refAlive);
+});
+
+test('L4: microRasterizeGroup caps grid at MAX_MICRO_GRID_DIM=256 and extractMeshContourSlices supports uniformSchedule in O(T)', () => {
+    assert.equal(MAX_MICRO_GRID_DIM, 256);
+    const grid = computeMicroRasterGrid(0, 100, 0, 100);
+    assert.ok(grid.w <= 256 && grid.h <= 256, `expected <=256x256, got ${grid.w}x${grid.h}`);
+    assert.ok(grid.px >= 100 / 256 - 1e-9);
+
+    // Two overlapping 60x60 rectangles spanning 100mm wide: [0,60]x[0,60] U [40,100]x[0,60] = [0,100]x[0,60] (area = 6000 mm^2).
+    const makeRectLoop = (x0: number, y0: number, x1: number, y1: number) => ({
+        pts: new Float64Array([x0, y0, x1, y0, x1, y1, x0, y1]),
+        signedArea: (x1 - x0) * (y1 - y0),
+        minX: x0,
+        maxX: x1,
+        minY: y0,
+        maxY: y1,
+        interiorPt: [(x0 + x1) * 0.5, (y0 + y1) * 0.5] as [number, number],
+    });
+    const r1 = makeRectLoop(0, 0, 60, 60);
+    const r2 = makeRectLoop(40, 0, 100, 60);
+    const comp = microRasterizeGroup([r1, r2], r1, []);
+    assert.ok(Math.abs(comp.areaMm2 - 6000) / 6000 < 0.02, `expected union area ~6000, got ${comp.areaMm2}`);
+    assert.ok(Math.abs(comp.cXy[0] - 50) < 0.5, `expected cx ~50, got ${comp.cXy[0]}`);
+    assert.ok(Math.abs(comp.cXy[1] - 30) < 0.5, `expected cy ~30, got ${comp.cXy[1]}`);
+
+    // Uniform schedule parity with binary search in extractMeshContourSlices (including non-uniform clamped top plane).
+    const boxMesh = makeBoxMesh(10, 10, 12, 0, 0, 6); // z in [0, 12]
+    const baseZMm = 0.05 + 1e-6;
+    const stepMm = 0.25;
+    const planes: number[] = [];
+    for (let k = 0; k < 48; k++) {
+        planes.push(baseZMm + k * stepMm);
+    }
+    // Add clamped top plane (non-uniform last step, matching slenderSubVolume).
+    planes.push(12 - 1e-6);
+
+    const refSliced = extractMeshContourSlices(boxMesh, planes);
+    const optSliced = extractMeshContourSlices(boxMesh, () => ({
+        planes,
+        uniformSchedule: { baseZMm, stepMm },
+    }));
+
+    assert.equal(optSliced.slices.length, refSliced.slices.length);
+    for (let k = 0; k < refSliced.slices.length; k++) {
+        assert.equal(optSliced.slices[k].zMm, refSliced.slices[k].zMm);
+        assert.deepEqual(optSliced.slices[k].segments, refSliced.slices[k].segments, `slice ${k} mismatch`);
+    }
 });

@@ -560,10 +560,14 @@ function transformWorldMeshTriangles(
     };
 }
 
-function sliceWorldMeshAtPlanes(
+export type UniformPlaneSchedule =
+    | { baseZMm: number; stepMm: number }
+    | { zStart: number; zEnd: number; invStep: number };
+
+export function sliceWorldMeshAtPlanes(
     world: WorldMeshTriangles,
     planeZ: ArrayLike<number>,
-    uniformSchedule?: { zStart: number; zEnd: number; invStep: number },
+    uniformSchedule?: UniformPlaneSchedule,
 ): number[][] {
     const planeCount = planeZ.length;
     const sliceSegments: number[][] = new Array(planeCount);
@@ -575,6 +579,15 @@ function sliceWorldMeshAtPlanes(
     const { wx, wy, wz, index, triCount } = world;
     const zFirst = planeZ[0];
     const zLast = planeZ[planeCount - 1];
+    const uBaseZ = uniformSchedule !== undefined
+        ? ('baseZMm' in uniformSchedule ? uniformSchedule.baseZMm : uniformSchedule.zStart)
+        : 0;
+    const uInvStep = uniformSchedule !== undefined
+        ? ('baseZMm' in uniformSchedule
+            ? (uniformSchedule.stepMm > 1e-9 ? 1 / uniformSchedule.stepMm : 0)
+            : uniformSchedule.invStep)
+        : 0;
+    const useUniform = uniformSchedule !== undefined && uInvStep > 0;
 
     for (let t = 0; t < triCount; t++) {
         const i0 = index ? index.getX(t * 3) : t * 3;
@@ -585,14 +598,18 @@ function sliceWorldMeshAtPlanes(
         const triMinZ = z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2);
         const triMaxZ = z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2);
 
+        if (triMaxZ < zFirst || triMinZ >= zLast) continue;
+
         let kStart: number;
         let kEnd: number;
-        if (uniformSchedule) {
-            if (triMaxZ <= uniformSchedule.zStart || triMinZ >= uniformSchedule.zEnd) continue;
-            kStart = Math.max(0, Math.floor((triMinZ - uniformSchedule.zStart) * uniformSchedule.invStep) + 1);
-            kEnd = Math.min(planeCount - 1, Math.floor((triMaxZ - uniformSchedule.zStart) * uniformSchedule.invStep));
+        if (useUniform) {
+            kStart = Math.max(0, Math.min(planeCount, Math.floor((triMinZ - uBaseZ) * uInvStep) + 1));
+            while (kStart > 0 && planeZ[kStart - 1] > triMinZ) kStart--;
+            while (kStart < planeCount && planeZ[kStart] <= triMinZ) kStart++;
+            kEnd = Math.max(-1, Math.min(planeCount - 1, Math.floor((triMaxZ - uBaseZ) * uInvStep)));
+            while (kEnd + 1 < planeCount && planeZ[kEnd + 1] <= triMaxZ) kEnd++;
+            while (kEnd >= 0 && planeZ[kEnd] > triMaxZ) kEnd--;
         } else {
-            if (triMaxZ < zFirst || triMinZ >= zLast) continue;
             let lo = 0;
             let hi = planeCount;
             while (lo < hi) {
@@ -670,13 +687,17 @@ function sliceWorldMeshAtPlanes(
     return sliceSegments;
 }
 
+export type MeshContourPlanePlan =
+    | ArrayLike<number>
+    | { planes: ArrayLike<number>; uniformSchedule?: UniformPlaneSchedule };
+
 /**
  * Extract outward-oriented 2D triangle-plane intersection segments `[px, py, qx, qy, ...]`
  * across arbitrary monotonically non-decreasing world Z planes in one pass over the mesh.
  */
 export function extractMeshContourSlices(
     mesh: THREE.Mesh | undefined | null,
-    planeZOrResolver: ArrayLike<number> | ((bounds: WorldMeshBounds) => ArrayLike<number>),
+    planeZOrResolver: MeshContourPlanePlan | ((bounds: WorldMeshBounds) => MeshContourPlanePlan),
 ): MeshContourSlicesResult {
     const world = transformWorldMeshTriangles(mesh, true);
     if (!world) {
@@ -685,10 +706,12 @@ export function extractMeshContourSlices(
             slices: [],
         };
     }
-    const planeZ = typeof planeZOrResolver === 'function'
+    const resolved = typeof planeZOrResolver === 'function'
         ? planeZOrResolver(world.bounds)
         : planeZOrResolver;
-    const rawSegments = sliceWorldMeshAtPlanes(world, planeZ);
+    const planeZ = 'planes' in resolved ? resolved.planes : resolved;
+    const uniformSchedule = 'planes' in resolved ? resolved.uniformSchedule : undefined;
+    const rawSegments = sliceWorldMeshAtPlanes(world, planeZ, uniformSchedule);
     const slices: MeshContourSlice[] = new Array(planeZ.length);
     for (let k = 0; k < planeZ.length; k++) {
         slices[k] = { zMm: planeZ[k], segments: rawSegments[k] };

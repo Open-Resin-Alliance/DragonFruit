@@ -472,9 +472,10 @@ type CachedScan = {
   toppleCoverage: boolean;
   dragTotalMm3: number;
   subVolumeBranches: SubVolumeBranch[] | undefined;
+  subVolumeScanned: boolean;
 };
 
-type CombinedNativeScanResult = {
+export type CombinedNativeScanResult = {
   voxelIslands: Array<{
     id: string;
     contact: { x: number; y: number; z: number };
@@ -496,7 +497,24 @@ type CombinedNativeScanResult = {
   overhangIslands: OverhangRegion[];
   stability?: PoseStabilityWire | null;
   subVolumeBranches?: SubVolumeBranch[];
+  subVolumeScanned?: boolean;
 };
+
+/**
+ * Resolve native Rust sub-volume branch output without masking `undefined` as `[]` (K6).
+ * - `subVolumeBranches === undefined` (and `subVolumeScanned !== true`) -> preserves `undefined`, `subVolumeScanned: false`
+ * - `subVolumeBranches === []` -> preserves `[]`, `subVolumeScanned: true` (0 ms TS fallback re-scan)
+ */
+export function resolveNativeSubVolumeBranches(
+  combined: Pick<CombinedNativeScanResult, 'subVolumeBranches' | 'subVolumeScanned'>,
+): { subVolumeBranches: SubVolumeBranch[] | undefined; subVolumeScanned: boolean } {
+  const hasBranches = Array.isArray(combined.subVolumeBranches);
+  const subVolumeScanned = combined.subVolumeScanned ?? hasBranches;
+  return {
+    subVolumeBranches: subVolumeScanned ? (combined.subVolumeBranches ?? []) : undefined,
+    subVolumeScanned,
+  };
+}
 
 function hasTauriRuntime(): boolean {
   return (
@@ -555,6 +573,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
    *  it exactly as the placement does. */
   const [dragTotalMm3, setDragTotalMm3] = useState(0);
   const [subVolumeBranches, setSubVolumeBranches] = useState<SubVolumeBranch[] | undefined>(undefined);
+  const [subVolumeScanned, setSubVolumeScanned] = useState(false);
   
   const [elapsedSec, setElapsedSec] = useState(0);
 
@@ -773,7 +792,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       ).map(overhangRegionToIsland);
       const topple = scanNeedsCoverage(combined.stability);
       const drag = combined.stability?.dragMomentMm3 ?? 0;
-      const branches = combined.subVolumeBranches ?? [];
+      const { subVolumeBranches: branches, subVolumeScanned: scanned } = resolveNativeSubVolumeBranches(combined);
 
       setVoxelIslands(voxelMapped);
       setMinimaIslands(minimaMapped);
@@ -781,6 +800,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       setDragTotalMm3(drag);
       setOverhangIslands(overhangMapped);
       setSubVolumeBranches(branches);
+      setSubVolumeScanned(scanned);
       setHasScanned(true);
 
       if (cacheKey) {
@@ -791,6 +811,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           toppleCoverage: topple,
           dragTotalMm3: drag,
           subVolumeBranches: branches,
+          subVolumeScanned: scanned,
         });
       }
       mark('commit', commitStart);
@@ -1030,6 +1051,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         if (scanEpochRef.current !== epoch) return;
         setMinimaIslands(minima);
         setSubVolumeBranches(undefined);
+        setSubVolumeScanned(false);
         setHasScanned(true);
         if (cacheKey) {
           scanCacheRef.current.set(cacheKey, {
@@ -1039,6 +1061,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             toppleCoverage: topple,
             dragTotalMm3: drag,
             subVolumeBranches: undefined,
+            subVolumeScanned: false,
           });
         }
         mark('scan', clientStart);
@@ -1451,6 +1474,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setMinimaIslands([]);
     setOverhangIslands([]);
     setSubVolumeBranches(undefined);
+    setSubVolumeScanned(false);
     setHasScanned(false);
     setToppleCoverage(true);
     setDragTotalMm3(0);
@@ -1475,6 +1499,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         setMinimaIslands(cached.minima);
         setOverhangIslands(cached.overhang);
         setSubVolumeBranches(cached.subVolumeBranches);
+        setSubVolumeScanned(cached.subVolumeScanned);
         setHasScanned(true);
         setToppleCoverage(cached.toppleCoverage);
         setDragTotalMm3(cached.dragTotalMm3);
@@ -1495,6 +1520,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         setMinimaIslands(cached.minima);
         setOverhangIslands(cached.overhang);
         setSubVolumeBranches(cached.subVolumeBranches);
+        setSubVolumeScanned(cached.subVolumeScanned);
         setHasScanned(true);
         setToppleCoverage(cached.toppleCoverage);
         setDragTotalMm3(cached.dragTotalMm3);
@@ -1619,6 +1645,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     minimaIslands,
     overhangIslands,
     subVolumeBranches,
+    subVolumeScanned,
     toppleCoverage,
     dragTotalMm3,
     filteredIslands,

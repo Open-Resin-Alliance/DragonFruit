@@ -17,6 +17,7 @@ const TARGET_Z_STEP_MM = 0.25;
 const STITCH_TOL_MM = 1e-4;
 const CRACK_BRIDGE_MM = 0.08;
 const MICRO_RASTER_PX_MM = 0.08;
+export const MAX_MICRO_GRID_DIM = 256;
 const MIN_HOLE_AREA_MM2 = 0.04;
 const MIN_LOOP_AREA_MM2 = 1e-8;
 const LINK_MAX_ANGLE_RAD = (68 * Math.PI) / 180;
@@ -347,51 +348,9 @@ function stitchSliceSegments(segments: readonly number[]): ContourLoop[] {
     }
 
     // Merge / close remaining open chains first at 1e-4 mm, then bridge micro-cracks <= 0.08 mm.
-    const bridgeOpenChains = (maxGapMm: number) => {
-        const maxGapSq = maxGapMm * maxGapMm;
-        while (true) {
-            let bestI = -1;
-            let bestJ = -1;
-            let bestD2 = maxGapSq;
-            for (let i = 0; i < openChains.length; i++) {
-                const ci = openChains[i];
-                if (!ci.alive) continue;
-                const im = ci.coords.length;
-                const ex = ci.coords[im - 2];
-                const ey = ci.coords[im - 1];
-                for (let j = 0; j < openChains.length; j++) {
-                    const cj = openChains[j];
-                    if (!cj.alive) continue;
-                    if (i === j && ci.coords.length < 6) continue;
-                    const dx = cj.coords[0] - ex;
-                    const dy = cj.coords[1] - ey;
-                    const d2 = dx * dx + dy * dy;
-                    if (d2 <= bestD2) {
-                        bestD2 = d2;
-                        bestI = i;
-                        bestJ = j;
-                    }
-                }
-            }
-            if (bestI < 0) break;
-
-            if (bestI === bestJ) {
-                openChains[bestI].alive = false;
-                closedRings.push(openChains[bestI].coords);
-            } else {
-                const dst = openChains[bestI].coords;
-                const src = openChains[bestJ].coords;
-                for (let k = 0; k < src.length; k++) {
-                    dst.push(src[k]);
-                }
-                openChains[bestJ].alive = false;
-            }
-        }
-    };
-
     if (openChains.length > 0) {
-        bridgeOpenChains(STITCH_TOL_MM);
-        bridgeOpenChains(CRACK_BRIDGE_MM);
+        bridgeOpenChainsSpatial(openChains, closedRings, STITCH_TOL_MM);
+        bridgeOpenChainsSpatial(openChains, closedRings, CRACK_BRIDGE_MM);
     }
 
     const loops: ContourLoop[] = [];
@@ -660,15 +619,178 @@ function computeGreenComponent(
     };
 }
 
+/**
+ * O(C_open) 2D spatial-hash open-chain bridger (`cellSize = maxGapMm`, `active: Uint8Array`).
+ * Indexes active chain start endpoints and greedily extends each chain tail to its nearest
+ * start within `maxGapMm`, closing loops when a chain meets its own start.
+ */
+export function bridgeOpenChainsSpatial(
+    openChains: Array<{ coords: number[]; alive: boolean }>,
+    closedRings: number[][],
+    maxGapMm: number,
+): void {
+    const n = openChains.length;
+    if (n === 0 || !(maxGapMm > 0)) return;
+    const maxGapSq = maxGapMm * maxGapMm;
+    const invCell = 1 / maxGapMm;
+    const active = new Uint8Array(n);
+    const startBuckets = new Map<number, number[]>();
+
+    for (let i = 0; i < n; i++) {
+        const c = openChains[i];
+        if (!c.alive || c.coords.length < 4) continue;
+        active[i] = 1;
+        const cx = Math.floor(c.coords[0] * invCell);
+        const cy = Math.floor(c.coords[1] * invCell);
+        const key = (cx + HASH_BIAS) * HASH_STRIDE + (cy + HASH_BIAS);
+        let bucket = startBuckets.get(key);
+        if (!bucket) {
+            bucket = [];
+            startBuckets.set(key, bucket);
+        }
+        bucket.push(i);
+    }
+
+    for (let i = 0; i < n; i++) {
+        if (!active[i]) continue;
+        const ci = openChains[i];
+        while (active[i]) {
+            const im = ci.coords.length;
+            const ex = ci.coords[im - 2];
+            const ey = ci.coords[im - 1];
+            const ecx = Math.floor(ex * invCell);
+            const ecy = Math.floor(ey * invCell);
+
+            let bestJ = -1;
+            let bestD2 = maxGapSq;
+            for (let dxCell = -1; dxCell <= 1; dxCell++) {
+                const rowBase = (ecx + dxCell + HASH_BIAS) * HASH_STRIDE;
+                for (let dyCell = -1; dyCell <= 1; dyCell++) {
+                    const bucket = startBuckets.get(rowBase + (ecy + dyCell + HASH_BIAS));
+                    if (!bucket) continue;
+                    for (let b = bucket.length - 1; b >= 0; b--) {
+                        const j = bucket[b];
+                        if (!active[j]) {
+                            // Lazy-compact dead entries to keep bucket scans O(1).
+                            bucket[b] = bucket[bucket.length - 1];
+                            bucket.pop();
+                            continue;
+                        }
+                        if (j === i && ci.coords.length < 6) continue;
+                        const cj = openChains[j];
+                        const dx = cj.coords[0] - ex;
+                        const dy = cj.coords[1] - ey;
+                        const d2 = dx * dx + dy * dy;
+                        if (d2 <= bestD2) {
+                            bestD2 = d2;
+                            bestJ = j;
+                        }
+                    }
+                }
+            }
+
+            if (bestJ < 0) break;
+            if (bestJ === i) {
+                active[i] = 0;
+                ci.alive = false;
+                closedRings.push(ci.coords);
+                break;
+            } else {
+                const src = openChains[bestJ].coords;
+                for (let k = 0; k < src.length; k++) {
+                    ci.coords.push(src[k]);
+                }
+                active[bestJ] = 0;
+                openChains[bestJ].alive = false;
+            }
+        }
+    }
+}
+
+export function computeMicroRasterGrid(
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+): { px: number; w: number; h: number } {
+    const spanX = Math.max(0, maxX - minX);
+    const spanY = Math.max(0, maxY - minY);
+    const maxSpan = Math.max(spanX, spanY);
+    const px = Math.max(MICRO_RASTER_PX_MM, maxSpan / MAX_MICRO_GRID_DIM);
+    const w = Math.max(1, Math.min(MAX_MICRO_GRID_DIM, Math.ceil(spanX / px)));
+    const h = Math.max(1, Math.min(MAX_MICRO_GRID_DIM, Math.ceil(spanY / px)));
+    return { px, w, h };
+}
+
+// Pooled typed-array scratch buffers for microRasterizeGroup (capped at MAX_MICRO_GRID_DIM = 256 rows).
+const _microRowCounts = new Int32Array(MAX_MICRO_GRID_DIM);
+const _microRowOffsets = new Int32Array(MAX_MICRO_GRID_DIM + 1);
+const _microRowCursor = new Int32Array(MAX_MICRO_GRID_DIM);
+let _microEdgeRow = new Int32Array(1024);
+let _microEdgeX = new Float64Array(1024);
+let _microEdgeDelta = new Int8Array(1024);
+let _microBucketX = new Float64Array(1024);
+let _microBucketDelta = new Int8Array(1024);
+let _microRunsBuf = new Int32Array(1024 * 3);
+
+function ensureMicroEdgeCapacity(needed: number): void {
+    if (needed <= _microEdgeRow.length) return;
+    let cap = _microEdgeRow.length;
+    while (cap < needed) cap <<= 1;
+    const nextRow = new Int32Array(cap);
+    nextRow.set(_microEdgeRow);
+    _microEdgeRow = nextRow;
+    const nextX = new Float64Array(cap);
+    nextX.set(_microEdgeX);
+    _microEdgeX = nextX;
+    const nextDelta = new Int8Array(cap);
+    nextDelta.set(_microEdgeDelta);
+    _microEdgeDelta = nextDelta;
+}
+
+function ensureMicroBucketCapacity(needed: number): void {
+    if (needed <= _microBucketX.length) return;
+    let cap = _microBucketX.length;
+    while (cap < needed) cap <<= 1;
+    _microBucketX = new Float64Array(cap);
+    _microBucketDelta = new Int8Array(cap);
+}
+
+function ensureMicroRunsCapacity(neededInts: number): void {
+    if (neededInts <= _microRunsBuf.length) return;
+    let cap = _microRunsBuf.length;
+    while (cap < neededInts) cap <<= 1;
+    const next = new Int32Array(cap);
+    next.set(_microRunsBuf);
+    _microRunsBuf = next;
+}
+
+function sortRowCrossingsInPlace(xs: Float64Array, ds: Int8Array, lo: number, hi: number): void {
+    // Insertion sort is optimal for typical contour rows (2–16 crossings) and avoids allocations.
+    for (let i = lo + 1; i < hi; i++) {
+        const xv = xs[i];
+        const dv = ds[i];
+        let j = i - 1;
+        while (j >= lo && xs[j] > xv) {
+            xs[j + 1] = xs[j];
+            ds[j + 1] = ds[j];
+            j--;
+        }
+        xs[j + 1] = xv;
+        ds[j + 1] = dv;
+    }
+}
+
 function detectRleRunsInteriorHole(
-    runs: ReadonlyArray<readonly [number, number, number]>,
+    runs: Int32Array,
+    runCount: number,
     minX: number,
     maxX: number,
     minY: number,
     maxY: number,
     px2: number,
 ): boolean {
-    if (runs.length === 0) return false;
+    if (runCount === 0) return false;
     const bx0 = minX - 1;
     const bx1 = maxX + 1;
     const by0 = minY - 1;
@@ -693,9 +815,9 @@ function detectRleRunsInteriorHole(
     for (let y = by0; y <= by1; y++) {
         curCompRuns = [];
         let curX = bx0;
-        while (ri < runs.length && runs[ri][0] === y) {
-            const rs = runs[ri][1];
-            const re = runs[ri][2];
+        while (ri < runCount && runs[ri * 3] === y) {
+            const rs = runs[ri * 3 + 1];
+            const re = runs[ri * 3 + 2];
             if (rs > curX) {
                 const id = parent.length;
                 parent.push(id);
@@ -746,15 +868,18 @@ function detectRleRunsInteriorHole(
 }
 
 function extractRleContourXy(
-    runs: ReadonlyArray<readonly [number, number, number]>,
+    runs: Int32Array,
+    runCount: number,
     minX: number,
     minY: number,
     px: number,
 ): number[] | undefined {
-    if (runs.length === 0) return undefined;
+    if (runCount === 0) return undefined;
     const rowBounds: Array<[number, number, number]> = [];
-    for (let i = 0; i < runs.length; i++) {
-        const [y, s, e] = runs[i];
+    for (let i = 0; i < runCount; i++) {
+        const y = runs[i * 3];
+        const s = runs[i * 3 + 1];
+        const e = runs[i * 3 + 2];
         const last = rowBounds.length > 0 ? rowBounds[rowBounds.length - 1] : undefined;
         if (last && last[0] === y) {
             if (s < last[1]) last[1] = s;
@@ -802,10 +927,11 @@ function extractRleContourXy(
 }
 
 /**
- * Union overlapping multi-shell kitbash loops via a tight local 0.08 mm
- * positive-winding micro-raster, adding `+ area * px^2 / 12` self-inertia to match Opt A.
+ * Union overlapping multi-shell kitbash loops via a tight local positive-winding
+ * micro-raster capped at `MAX_MICRO_GRID_DIM = 256` with adaptive `pxMm` and
+ * pooled typed-array buffers, adding `+ area * px^2 / 12` self-inertia to match Opt A.
  */
-function microRasterizeGroup(
+export function microRasterizeGroup(
     allLoops: readonly ContourLoop[],
     fallbackOuter: ContourLoop,
     fallbackHoles: readonly ContourLoop[],
@@ -821,12 +947,11 @@ function microRasterizeGroup(
         if (loop.maxY > gMaxY) gMaxY = loop.maxY;
     }
 
-    const px = MICRO_RASTER_PX_MM;
-    const w = Math.max(1, Math.ceil((gMaxX - gMinX) / px));
-    const h = Math.max(1, Math.ceil((gMaxY - gMinY) / px));
+    const { px, w, h } = computeMicroRasterGrid(gMinX, gMaxX, gMinY, gMaxY);
+    _microRowCounts.fill(0, 0, h);
 
-    // Bucket active non-horizontal edges into rows they straddle.
-    const rowEdgeBuckets: Array<number[]> = Array.from({ length: h }, () => []);
+    // Collect active non-horizontal edge crossings into pooled typed arrays.
+    let edgeCount = 0;
     for (const loop of allLoops) {
         const pts = loop.pts;
         const n = pts.length >>> 1;
@@ -849,14 +974,34 @@ function microRasterizeGroup(
                 const y = gMinY + (r + 0.5) * px;
                 if ((y0 <= y && y1 > y) || (y1 <= y && y0 > y)) {
                     const xCross = x0 + (y - y0) * invDy * (x1 - x0);
-                    rowEdgeBuckets[r].push(xCross, delta);
+                    if (edgeCount >= _microEdgeRow.length) {
+                        ensureMicroEdgeCapacity(edgeCount + 1);
+                    }
+                    _microEdgeRow[edgeCount] = r;
+                    _microEdgeX[edgeCount] = xCross;
+                    _microEdgeDelta[edgeCount] = delta;
+                    edgeCount++;
+                    _microRowCounts[r]++;
                 }
             }
         }
     }
 
-    const runs: Array<[number, number, number]> = [];
-    const crossings: Array<[number, number]> = [];
+    // Prefix-sum into contiguous per-row buckets.
+    _microRowOffsets[0] = 0;
+    for (let r = 0; r < h; r++) {
+        _microRowCursor[r] = _microRowOffsets[r];
+        _microRowOffsets[r + 1] = _microRowOffsets[r] + _microRowCounts[r];
+    }
+    ensureMicroBucketCapacity(edgeCount);
+    for (let k = 0; k < edgeCount; k++) {
+        const r = _microEdgeRow[k];
+        const dst = _microRowCursor[r]++;
+        _microBucketX[dst] = _microEdgeX[k];
+        _microBucketDelta[dst] = _microEdgeDelta[k];
+    }
+
+    let runCount = 0;
     let anchorX = 0;
     let anchorY = 0;
     let hasAnchor = false;
@@ -873,13 +1018,10 @@ function microRasterizeGroup(
     let maxRunsPerRow = 0;
 
     for (let r = 0; r < h; r++) {
-        const bucket = rowEdgeBuckets[r];
-        if (bucket.length < 4) continue;
-        crossings.length = 0;
-        for (let k = 0; k < bucket.length; k += 2) {
-            crossings.push([bucket[k], bucket[k + 1]]);
-        }
-        crossings.sort((a, b) => a[0] - b[0]);
+        const lo = _microRowOffsets[r];
+        const hi = _microRowOffsets[r + 1];
+        if (hi - lo < 2) continue;
+        sortRowCrossingsInPlace(_microBucketX, _microBucketDelta, lo, hi);
 
         let winding = 0;
         let spanStart = 0;
@@ -889,7 +1031,14 @@ function microRasterizeGroup(
 
         const flushPixelRun = (c0: number, c1: number) => {
             if (c0 >= c1) return;
-            runs.push([r, c0, c1]);
+            const base = runCount * 3;
+            if (base + 3 > _microRunsBuf.length) {
+                ensureMicroRunsCapacity(base + 3);
+            }
+            _microRunsBuf[base] = r;
+            _microRunsBuf[base + 1] = c0;
+            _microRunsBuf[base + 2] = c1;
+            runCount++;
             rowRunsCount++;
             if (!hasAnchor) {
                 anchorX = c0;
@@ -915,8 +1064,9 @@ function microRasterizeGroup(
             if (r > runMaxY) runMaxY = r;
         };
 
-        for (let k = 0; k < crossings.length; k++) {
-            const [xCross, delta] = crossings[k];
+        for (let k = lo; k < hi; k++) {
+            const xCross = _microBucketX[k];
+            const delta = _microBucketDelta[k];
             const prevW = winding;
             winding += delta;
             if (prevW <= 0 && winding > 0) {
@@ -976,10 +1126,13 @@ function microRasterizeGroup(
     let maxMaj = -Infinity;
     let minMin = Infinity;
     let maxMin = -Infinity;
-    for (let i = 0; i < runs.length; i++) {
-        const [ry, rs, re] = runs[i];
+    for (let i = 0; i < runCount; i++) {
+        const ry = _microRunsBuf[i * 3];
+        const rs = _microRunsBuf[i * 3 + 1];
+        const re = _microRunsBuf[i * 3 + 2];
         const dy = gMinY + (ry + 0.5) * px - cyW;
-        for (const col of [rs, re - 1]) {
+        for (let end = 0; end < 2; end++) {
+            const col = end === 0 ? rs : re - 1;
             const dx = gMinX + (col + 0.5) * px - cxW;
             const pMaj = dx * majorAxisXy[0] + dy * majorAxisXy[1];
             const pMin = dx * weakAxisXy[0] + dy * weakAxisXy[1];
@@ -993,7 +1146,7 @@ function microRasterizeGroup(
     const padMin = px * (Math.abs(weakAxisXy[0]) + Math.abs(weakAxisXy[1]));
 
     const hasHole = maxRunsPerRow > 1
-        ? detectRleRunsInteriorHole(runs, runMinX, runMaxX, runMinY, runMaxY, px2)
+        ? detectRleRunsInteriorHole(_microRunsBuf, runCount, runMinX, runMaxX, runMinY, runMaxY, px2)
         : false;
 
     return {
@@ -1008,7 +1161,7 @@ function microRasterizeGroup(
         hasHole,
         majorAxisXy,
         weakAxisXy,
-        contourXy: extractRleContourXy(runs, gMinX, gMinY, px),
+        contourXy: extractRleContourXy(_microRunsBuf, runCount, gMinX, gMinY, px),
         minX: gMinX,
         maxX: gMaxX,
         minY: gMinY,
@@ -1447,7 +1600,13 @@ export function detectSlenderSubVolumes(
             }
         }
         sampledLayers = keptLayers;
-        return planes;
+        return {
+            planes,
+            uniformSchedule: {
+                baseZMm: minZ + layerHeightMm + 1e-6,
+                stepMm: stride * layerHeightMm,
+            },
+        };
     });
 
     if (sliced.slices.length === 0) return [];
