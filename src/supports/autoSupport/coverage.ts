@@ -161,7 +161,142 @@ type BridgeBvh = {
     ) => THREE.Intersection | null;
 };
 
-const _bridgeInvMat = new THREE.Matrix4();
+interface CachedBridgeMeshContext {
+    elements: Float64Array;
+    geom: THREE.BufferGeometry;
+    bvh: BridgeBvh | null;
+    posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    idxAttr: THREE.BufferAttribute | null;
+    invMat: THREE.Matrix4;
+    detSign: number;
+    invScaleBound: number;
+    valid: boolean;
+}
+
+const _bridgeMeshContextCache = new WeakMap<THREE.Mesh, CachedBridgeMeshContext>();
+
+/**
+ * Tight upper bound on the spectral norm ||A||_2 of the 3x3 linear part of `invMat`.
+ * When columns or rows are mutually orthogonal (rigid, uniform scale, or T*R*S
+ * non-uniform scale), returns the exact max column/row norm (with 1e-6 guard).
+ * Falls back to Frobenius norm on sheared transforms.
+ */
+function computeInvScaleBound(invMat: THREE.Matrix4): number {
+    const e = invMat.elements;
+    const c00 = e[0], c10 = e[1], c20 = e[2];
+    const c01 = e[4], c11 = e[5], c21 = e[6];
+    const c02 = e[8], c12 = e[9], c22 = e[10];
+
+    const cn0Sq = c00 * c00 + c10 * c10 + c20 * c20;
+    const cn1Sq = c01 * c01 + c11 * c11 + c21 * c21;
+    const cn2Sq = c02 * c02 + c12 * c12 + c22 * c22;
+
+    const cd01 = c00 * c01 + c10 * c11 + c20 * c21;
+    const cd02 = c00 * c02 + c10 * c12 + c20 * c22;
+    const cd12 = c01 * c02 + c11 * c12 + c21 * c22;
+    if (
+        cd01 * cd01 <= 1e-10 * cn0Sq * cn1Sq
+        && cd02 * cd02 <= 1e-10 * cn0Sq * cn2Sq
+        && cd12 * cd12 <= 1e-10 * cn1Sq * cn2Sq
+    ) {
+        return Math.sqrt(Math.max(cn0Sq, cn1Sq, cn2Sq)) * (1 + 1e-6);
+    }
+
+    const rn0Sq = c00 * c00 + c01 * c01 + c02 * c02;
+    const rn1Sq = c10 * c10 + c11 * c11 + c12 * c12;
+    const rn2Sq = c20 * c20 + c21 * c21 + c22 * c22;
+    const rd01 = c00 * c10 + c01 * c11 + c02 * c12;
+    const rd02 = c00 * c20 + c01 * c21 + c02 * c22;
+    const rd12 = c10 * c20 + c11 * c21 + c12 * c22;
+    if (
+        rd01 * rd01 <= 1e-10 * rn0Sq * rn1Sq
+        && rd02 * rd02 <= 1e-10 * rn0Sq * rn2Sq
+        && rd12 * rd12 <= 1e-10 * rn1Sq * rn2Sq
+    ) {
+        return Math.sqrt(Math.max(rn0Sq, rn1Sq, rn2Sq)) * (1 + 1e-6);
+    }
+
+    return Math.sqrt(cn0Sq + cn1Sq + cn2Sq);
+}
+
+function getBridgeMeshContext(mesh: THREE.Mesh): CachedBridgeMeshContext | null {
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    let geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+    let bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
+    if (!bvh && (mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+        getOrCreateSDFCache(mesh);
+        const refreshedRaw = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+        geom = (refreshedRaw as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
+            ? refreshedRaw
+            : mesh.geometry;
+        bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
+    }
+    if (!bvh || typeof bvh.closestPointToPoint !== 'function' || typeof bvh.raycastFirst !== 'function') {
+        return null;
+    }
+
+    const posAttr = geom.getAttribute('position');
+    const idxAttr = geom.getIndex();
+    const me = mesh.matrixWorld.elements;
+    const existing = _bridgeMeshContextCache.get(mesh);
+    if (
+        existing
+        && existing.geom === geom
+        && existing.bvh === bvh
+        && existing.posAttr === posAttr
+        && existing.idxAttr === idxAttr
+    ) {
+        const ce = existing.elements;
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+            if (ce[i] !== me[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return existing.valid ? existing : null;
+        }
+    }
+
+    const det = mesh.matrixWorld.determinant();
+    const validGeom = Boolean(posAttr && posAttr.count > 0 && Number.isFinite(det) && Math.abs(det) >= 1e-18);
+    const invMat = existing ? existing.invMat : new THREE.Matrix4();
+    let invScaleBound = 0;
+    let valid = false;
+    if (validGeom) {
+        invMat.copy(mesh.matrixWorld).invert();
+        invScaleBound = computeInvScaleBound(invMat);
+        valid = Number.isFinite(invScaleBound) && invScaleBound > 0;
+    }
+
+    const elements = existing ? existing.elements : new Float64Array(16);
+    for (let i = 0; i < 16; i++) elements[i] = me[i];
+
+    const ctx: CachedBridgeMeshContext = existing ?? {
+        elements,
+        geom,
+        bvh,
+        posAttr,
+        idxAttr,
+        invMat,
+        detSign: det < 0 ? -1 : 1,
+        invScaleBound,
+        valid,
+    };
+    ctx.geom = geom;
+    ctx.bvh = bvh;
+    ctx.posAttr = posAttr;
+    ctx.idxAttr = idxAttr;
+    ctx.detSign = det < 0 ? -1 : 1;
+    ctx.invScaleBound = invScaleBound;
+    ctx.valid = valid;
+    if (!existing) _bridgeMeshContextCache.set(mesh, ctx);
+    return valid ? ctx : null;
+}
+
 const _bridgeLocalP = new THREE.Vector3();
 const _bridgeWorldP = new THREE.Vector3();
 const _bridgeWorldQ = new THREE.Vector3();
@@ -215,25 +350,9 @@ export function hasSolidSurfaceBridge(
     options?: { aNormal?: TipPos; bNormal?: TipPos },
 ): boolean {
     if (!mesh) return true;
-    if ((mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
-        getOrCreateSDFCache(mesh);
-    }
-    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
-    const geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
-        ? rawGeom
-        : mesh.geometry;
-    const bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
-    if (!bvh || typeof bvh.closestPointToPoint !== 'function' || typeof bvh.raycastFirst !== 'function') {
-        return true;
-    }
-
-    const posAttr = geom.getAttribute('position');
-    const det = mesh.matrixWorld.determinant();
-    if (!posAttr || posAttr.count === 0 || !Number.isFinite(det) || Math.abs(det) < 1e-18) {
-        return true;
-    }
-    const detSign = det < 0 ? -1 : 1;
-    const idxAttr = geom.getIndex();
+    const ctx = getBridgeMeshContext(mesh);
+    if (!ctx || !ctx.bvh || !ctx.posAttr) return true;
+    const { bvh, posAttr, idxAttr, invMat, detSign, invScaleBound } = ctx;
 
     let hasA = false;
     if (options?.aNormal) {
@@ -280,11 +399,6 @@ export function hasSolidSurfaceBridge(
     if (!Number.isFinite(L) || L <= 0.25) return true;
     _bridgeU.set(dx / L, dy / L, dz / L);
 
-    _bridgeInvMat.copy(mesh.matrixWorld).invert();
-    const e = _bridgeInvMat.elements;
-    const invScaleBound = Math.hypot(e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10]);
-    if (!Number.isFinite(invScaleBound) || invScaleBound <= 0) return true;
-
     const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
     const sagCap = Math.min(0.42, (L * L) / 22.4);
 
@@ -296,7 +410,7 @@ export function hasSolidSurfaceBridge(
         const tauSag = 0.035 + 4 * t * (1 - t) * sagCap;
 
         _bridgeWorldP.set(px, py, pz);
-        _bridgeLocalP.copy(_bridgeWorldP).applyMatrix4(_bridgeInvMat);
+        _bridgeLocalP.copy(_bridgeWorldP).applyMatrix4(invMat);
 
         let samplePassed = false;
 
@@ -331,8 +445,8 @@ export function hasSolidSurfaceBridge(
         if (!samplePassed) {
             _bridgeWorldQ.set(px, py, pz + tauSag);
             _bridgeWorldEnd.set(px, py, pz - tauSag);
-            _bridgeRay.origin.copy(_bridgeWorldQ).applyMatrix4(_bridgeInvMat);
-            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+            _bridgeRay.origin.copy(_bridgeWorldQ).applyMatrix4(invMat);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
             _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
             const farLocal = _bridgeRay.direction.length();
             if (farLocal > 1e-12) {
@@ -361,10 +475,10 @@ export function hasSolidSurfaceBridge(
             const ppx = px + 1.13e-5;
             const ppy = py + 2.47e-5;
             _bridgeWorldP.set(ppx, ppy, pz);
-            _bridgeRay.origin.copy(_bridgeWorldP).applyMatrix4(_bridgeInvMat);
+            _bridgeRay.origin.copy(_bridgeWorldP).applyMatrix4(invMat);
 
             _bridgeWorldEnd.set(ppx, ppy, pz - 1);
-            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
             _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
             const downLen = _bridgeRay.direction.length();
             let downOk = false;
@@ -379,7 +493,7 @@ export function hasSolidSurfaceBridge(
 
             if (downOk) {
                 _bridgeWorldEnd.set(ppx, ppy, pz + 1);
-                _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(_bridgeInvMat);
+                _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
                 _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
                 const upLen = _bridgeRay.direction.length();
                 if (upLen > 1e-12) {
@@ -559,32 +673,40 @@ export function computeRegionCoverage(
 }
 
 /**
- * Uncovered clusters of an overhang region's footprint (BFS over footprint
- * voxels not covered by any tip). Returns cluster centroids with the surface
- * Z of the nearest voxel in the cluster.
+ * Single-pass voxel coverage evaluation returning both fractional coverage and
+ * the uncovered voxel list so callers do not traverse `visitVoxelCoverage` twice.
  */
-export function findUncoveredClusters(
+export function collectCoverageAndUncoveredCells(
     region: DetectedIsland,
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
-    minClusterMm2: number = MIN_GAP_CLUSTER_MM2,
-    allowZeroTips: boolean = false,
-    layerHeightMm: number = 0.05,
     mesh?: THREE.Mesh,
-    minClusterSpanMm: number = HIGH_LEVERAGE_SPAN_MM,
-): Array<{ x: number; y: number; z: number }> {
+): { coverage: number; uncoveredCells: Array<{ x: number; y: number; z?: number }> } {
     const voxels = region.contactVoxels;
-    if (!voxels || voxels.count === 0) return [];
-    if (tips.length === 0 && !allowZeroTips) {
-        // No tips at all — a single cluster covering everything is not useful;
-        // return [] so the caller's main grid handles the region instead.
-        return [];
+    if (!voxels || voxels.count === 0) {
+        return { coverage: 0, uncoveredCells: [] };
     }
 
-    const cells: Array<{ x: number; y: number; z?: number }> = [];
+    let covered = 0;
+    const uncoveredCells: Array<{ x: number; y: number; z?: number }> = [];
     visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
-        if (!isCovered) cells.push({ x: vx, y: vy, z: vz ?? undefined });
+        if (isCovered) covered++;
+        else uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
     });
+    return {
+        coverage: covered / voxels.count,
+        uncoveredCells,
+    };
+}
+
+function clusterUncoveredCells(
+    region: DetectedIsland,
+    cells: Array<{ x: number; y: number; z?: number }>,
+    minClusterMm2: number,
+    layerHeightMm: number,
+    minClusterSpanMm: number,
+): Array<{ x: number; y: number; z: number }> {
+    if (cells.length === 0) return [];
 
     const visited = new Set<number>();
     const clusters: Array<{ x: number; y: number; z: number }> = [];
@@ -679,6 +801,33 @@ export function findUncoveredClusters(
     }
 
     return clusters;
+}
+
+/**
+ * Uncovered clusters of an overhang region's footprint (BFS over footprint
+ * voxels not covered by any tip). Returns cluster centroids with the surface
+ * Z of the nearest voxel in the cluster.
+ */
+export function findUncoveredClusters(
+    region: DetectedIsland,
+    tips: Array<{ x: number; y: number; z: number }>,
+    radiusMm: number = TIP_COVERAGE_RADIUS_MM,
+    minClusterMm2: number = MIN_GAP_CLUSTER_MM2,
+    allowZeroTips: boolean = false,
+    layerHeightMm: number = 0.05,
+    mesh?: THREE.Mesh,
+    minClusterSpanMm: number = HIGH_LEVERAGE_SPAN_MM,
+): Array<{ x: number; y: number; z: number }> {
+    const voxels = region.contactVoxels;
+    if (!voxels || voxels.count === 0) return [];
+    if (tips.length === 0 && !allowZeroTips) {
+        // No tips at all — a single cluster covering everything is not useful;
+        // return [] so the caller's main grid handles the region instead.
+        return [];
+    }
+
+    const { uncoveredCells } = collectCoverageAndUncoveredCells(region, tips, radiusMm, mesh);
+    return clusterUncoveredCells(region, uncoveredCells, minClusterMm2, layerHeightMm, minClusterSpanMm);
 }
 
 function tipBelongsToLowerFlatRegion(
@@ -823,20 +972,18 @@ export function buildGapFillCandidates(
             ? tips
             : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
         const radius = options.radiusMm ?? coverageRadiusForRegion(region);
-        const coverage = computeRegionCoverage(region, regionTips, radius, mesh);
+        const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
         const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
 
         if (coverage < coverageTarget) {
-            const clusters = findUncoveredClusters(
+            const clusters = clusterUncoveredCells(
                 region,
-                regionTips,
-                radius,
+                uncoveredCells,
                 options.minClusterMm2 ?? MIN_GAP_CLUSTER_MM2,
-                true,
                 layerHeightMm,
-                mesh,
+                HIGH_LEVERAGE_SPAN_MM,
             );
             for (const c of clusters) {
                 let emitPos = c;
