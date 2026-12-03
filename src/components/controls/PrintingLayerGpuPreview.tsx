@@ -246,7 +246,7 @@ export function PrintingLayerGpuPreview({
           <CrossSectionStencilCap
             key={group.color}
             entries={group.entries}
-            sourceObject={supportGroupRef?.current ?? null}
+            sourceObjectRef={supportGroupRef}
             sourceObjectVersion={supportVersion}
             y={clipZ}
             color={group.color}

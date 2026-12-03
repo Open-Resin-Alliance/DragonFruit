@@ -1338,6 +1338,25 @@ export function getSnapshot() {
     return state;
 }
 
+/** The entity collections of the support store, without its hover or selection. */
+export type SupportCollections = Pick<SupportState, SupportCollectionKey>;
+
+let cachedSupportCollections: SupportCollections | null = null;
+
+/**
+ * The support collections alone, as one object that only changes when one of them
+ * does. A hover or a selection writes the same store but leaves this alone, so what
+ * is derived from the collections is not rebuilt for them.
+ */
+export function getSupportCollectionsSnapshot(): SupportCollections {
+    const cached = cachedSupportCollections;
+    if (cached && SUPPORT_COLLECTION_KEYS.every((key) => cached[key] === state[key])) return cached;
+    const picked = {} as Record<string, unknown>;
+    for (const key of SUPPORT_COLLECTION_KEYS) picked[key] = state[key];
+    cachedSupportCollections = picked as SupportCollections;
+    return cachedSupportCollections;
+}
+
 /**
  * Deep-copy a whole support state.
  *

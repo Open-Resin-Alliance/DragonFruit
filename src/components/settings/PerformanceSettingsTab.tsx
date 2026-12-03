@@ -7,6 +7,10 @@ import { Cpu, ImageIcon, Trash2, Zap } from 'lucide-react';
 import { SegmentedControl, SettingRow } from '@/components/atoms';
 import type { SlicingPerformanceSettings } from '@/components/settings/performancePreferences';
 import { cleanupAllPrintTempArtifacts, cleanupStalePrintTempArtifacts } from '@/features/slicing/tauri/nativeSlicerBridge';
+import { attemptAsync } from '@/utils/compilerControlFlow';
+
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
 
 const SLICING_ENGINE_CRATE = 'dragonfruit-slicing-engine';
 
@@ -48,11 +52,12 @@ export function PerformanceSettingsTab({
   React.useEffect(() => {
     let cancelled = false;
     (async () => {
-      try {
-        const { invoke } = await import('@tauri-apps/api/core');
+      const attempted = await attemptAsync(async () => {
+        const { invoke } = await loadCore();
         const v = await invoke<string>('get_slicer_engine_version');
         if (!cancelled && typeof v === 'string' && v.trim()) setEngineVersion(v.trim());
-      } catch {}
+      });
+      if (!attempted.ok) {}
     })();
     return () => { cancelled = true; };
   }, []);

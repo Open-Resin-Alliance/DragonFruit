@@ -12,6 +12,7 @@ import { collectModelPlateFootprint, type PlateFootprintSource } from '../geomet
 import { raftBandTopMm } from '../geometry/computeRaftFootprint';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey } from '../raftFootprintCircles';
 import { noteActivity } from '@/utils/debug/heartbeatContext';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * RaftRenderer
@@ -279,25 +280,24 @@ export default function RaftRenderer({
       }
 
       if (material.transparent !== raftTransparent) {
-        material.transparent = raftTransparent;
+        assignFields(material, { transparent: raftTransparent });
       }
 
       if (material.clippingPlanes !== clippingPlanes) {
-        material.clippingPlanes = clippingPlanes;
-        material.needsUpdate = true;
+        assignFields(material, { clippingPlanes, needsUpdate: true });
       }
 
       if (Math.abs(material.opacity - raftOpacity) > 1e-4) {
-        material.opacity = raftOpacity;
+        assignFields(material, { opacity: raftOpacity });
       }
 
       const nextDepthWrite = !raftTransparent;
       if (material.depthWrite !== nextDepthWrite) {
-        material.depthWrite = nextDepthWrite;
+        assignFields(material, { depthWrite: nextDepthWrite });
       }
 
       if (mesh.renderOrder !== ghostRenderOrder) {
-        mesh.renderOrder = ghostRenderOrder;
+        assignFields(mesh, { renderOrder: ghostRenderOrder });
       }
     }
   }, [colorized, effectiveHoverModelId, effectiveVisualActiveModelId, hasSelectedModels, hoverized, raft.thickness, raftOpacity, raftTransparent, ghostRenderOrder, raftMeshes, selectedModelIdSet, clippingPlanes, pointerSceneryModelIds]);

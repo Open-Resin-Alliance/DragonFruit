@@ -110,6 +110,7 @@ The Flatpak is granted:
 | `--socket=wayland` `--socket=fallback-x11` | Display |
 | `--socket=pulseaudio` | (benign; no audio currently used) |
 | `--device=dri` | GPU acceleration for Three.js preview |
+| `--device=input` `--filesystem=/run/udev:ro` | 3D mouse via the Gamepad API (needs Flatpak 1.15.6+; udev is how Chromium finds gamepads) |
 | `--filesystem=xdg-documents` `--filesystem=xdg-download` | Initial read/write for common save locations |
 | `--filesystem=/mnt:ro` `--filesystem=/media:ro` `--filesystem=/run/media:ro` | Drag and drop from network shares and removable drives |
 | `--filesystem=/run/spnav.sock` | 3D mice through spacenavd (see `docs/dev/camera-navigation.md`); bound as a file, so a spacenavd (re)started after the app needs an app restart |

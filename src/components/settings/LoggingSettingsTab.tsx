@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { invoke } from '@tauri-apps/api/core';
 import { Spinner } from '@/components/atoms';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -245,29 +246,35 @@ export function LoggingSettingsTab({ logLevel, onLogLevelChange }: LoggingSettin
   const handleReveal = useCallback(async () => {
     if (!logPath || !isTauri) return;
     setRevealing(true); setRevealError(null);
-    try { await revealLogFile(logPath); }
-    catch (err) { setRevealError(String(err)); }
-    finally { setRevealing(false); }
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => { await revealLogFile(logPath); });
+      if (!attempted.ok) {
+        const err = attempted.error; setRevealError(String(err)); }
+    }, () => { setRevealing(false); });
   }, [logPath]);
 
   const handleOpen = useCallback(async () => {
     if (!isTauri) return;
     setOpening(true); setOpenError(null);
-    try { await openLogFile(); }
-    catch (err) { setOpenError(String(err)); }
-    finally { setOpening(false); }
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => { await openLogFile(); });
+      if (!attempted.ok) {
+        const err = attempted.error; setOpenError(String(err)); }
+    }, () => { setOpening(false); });
   }, []);
 
   const handleDelete = useCallback(async () => {
     if (!isTauri) return;
     setDeleting(true); setDeleteError(null);
-    try {
-      await deleteLogFile();
-      setLines([]);
-      // Re-resolve path display (file gone but path is still valid)
-    }
-    catch (err) { setDeleteError(String(err)); }
-    finally { setDeleting(false); }
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        await deleteLogFile();
+        setLines([]);
+        // Re-resolve path display (file gone but path is still valid)
+      });
+      if (!attempted.ok) {
+        const err = attempted.error; setDeleteError(String(err)); }
+    }, () => { setDeleting(false); });
   }, []);
 
   const handleClearViewer = useCallback(() => setLines([]), []);

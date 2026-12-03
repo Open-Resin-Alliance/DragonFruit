@@ -26,7 +26,7 @@ export type PrintingPreviewPaneProps = {
 
   printingPreviewViewportRef: React.RefObject<HTMLDivElement | null>;
   printingPreviewCursor: React.CSSProperties['cursor'];
-  handlePrintingPreviewWheel: (event: React.WheelEvent<HTMLDivElement>) => void;
+  handlePrintingPreviewWheel: (event: WheelEvent) => void;
   handlePrintingPreviewPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
   handlePrintingPreviewPointerMove: (event: React.PointerEvent<HTMLDivElement>) => void;
   handlePrintingPreviewPointerEnd: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -93,6 +93,16 @@ export function PrintingPreviewPane({
   isPrintingSettledCanvasReady,
 }: PrintingPreviewPaneProps) {
   const { _ } = useLingui();
+
+  // A native, non-passive listener: React listens to wheel passively, so a
+  // preventDefault from onWheel is ignored and the zoom scrolls the page too.
+  React.useEffect(() => {
+    const viewport = printingPreviewViewportRef.current;
+    if (!viewport) return;
+    viewport.addEventListener('wheel', handlePrintingPreviewWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handlePrintingPreviewWheel);
+  }, [printingPreviewViewportRef, handlePrintingPreviewWheel]);
+
   return (
     <div
       className="absolute right-0 w-1/2 min-w-0 grid overflow-hidden"
@@ -142,7 +152,6 @@ export function PrintingPreviewPane({
             // The layer box below sizes itself from this one's content box.
             containerType: 'size',
           }}
-          onWheel={handlePrintingPreviewWheel}
           onPointerDown={handlePrintingPreviewPointerDown}
           onPointerMove={handlePrintingPreviewPointerMove}
           onPointerUp={handlePrintingPreviewPointerEnd}

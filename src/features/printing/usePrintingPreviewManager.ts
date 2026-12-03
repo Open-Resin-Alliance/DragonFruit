@@ -1,4 +1,5 @@
 import React from 'react';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import {
   getProfileStoreServerSnapshot,
@@ -71,7 +72,7 @@ async function composeMultiTankLayerPreview(
     await image.decode();
     return { ...entry, image, url };
   }));
-  try {
+  return withCleanupAsync(async () => {
     const width = Math.max(1, decoded[0]?.image.naturalWidth || 1);
     const height = Math.max(1, decoded[0]?.image.naturalHeight || 1);
     const canvas = document.createElement('canvas');
@@ -109,9 +110,9 @@ async function composeMultiTankLayerPreview(
     const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/png'));
     if (!blob) throw new Error('the preview could not be encoded');
     return URL.createObjectURL(blob);
-  } finally {
+  }, () => {
     for (const tank of decoded) URL.revokeObjectURL(tank.url);
-  }
+  });
 }
 
 export function usePrintingPreviewManager({
@@ -346,7 +347,7 @@ export function usePrintingPreviewManager({
     const targetColourKey = colourKey;
     let cancelled = false;
     void (async () => {
-      try {
+      const outcome = await attemptAsync(async () => {
         const tankPngs = await readPrintLayerTankPreviewPngsFromPath(
           multiTankArtifactPath,
           layer,
@@ -385,9 +386,9 @@ export function usePrintingPreviewManager({
           }
         }
         setMultiTankPreview(next);
-      } catch {
-        if (!cancelled) setMultiTankPreview(null);
-      }
+      });
+      if (outcome.ok) return outcome.value;
+      if (!cancelled) setMultiTankPreview(null);
     })();
 
     return () => {
@@ -444,10 +445,7 @@ export function usePrintingPreviewManager({
   }, [printingPngLoadedUrl, selectedPrintingLayerPreviewUrl]);
 
   React.useEffect(() => {
-    if (!selectedPrintingLayerPreviewUrl) {
-      setPrintingPngLoadedUrl(null);
-      return;
-    }
+    if (!selectedPrintingLayerPreviewUrl) return;
 
     const loadNonce = ++printingPreviewLoadNonceRef.current;
     let cancelled = false;
@@ -472,7 +470,8 @@ export function usePrintingPreviewManager({
     };
   }, [selectedPrintingLayerPreviewUrl]);
 
-  const handlePrintingPreviewWheel = React.useCallback((event: React.WheelEvent<HTMLDivElement>) => {
+  /** Takes a native event: the pane listens with `passive: false`, since React's own wheel listener is passive and its `preventDefault` would be ignored. */
+  const handlePrintingPreviewWheel = React.useCallback((event: WheelEvent) => {
     if (printingPreviewTotalLayers <= 0) return;
     event.preventDefault();
 
@@ -628,33 +627,36 @@ export function usePrintingPreviewManager({
     return 'zoom-in';
   }, [isPrintingPreviewPanning, printingPreviewZoom, selectedPrintingLayerPreviewUrl]);
 
-  React.useEffect(() => {
-    if (scene.mode !== 'printing') {
-      setIsPrintingLayerScrubbing(false);
-      setIsPrintingSettledCanvasReady(false);
-      printingPreviewSettledRef.current = false;
-      setIsPrintingPreviewSettled(false);
-      setPrintingPreviewZoom(1);
-      queuePrintingPreviewPan({ x: 0, y: 0 });
-      setIsPrintingPreviewPanning(false);
-      printingPreviewDragRef.current = null;
-      setPrintingDisplayedLayer(1);
-      if (printingPreviewSettleTimeoutRef.current !== null) {
-        window.clearTimeout(printingPreviewSettleTimeoutRef.current);
-        printingPreviewSettleTimeoutRef.current = null;
-      }
-    }
-  }, [queuePrintingPreviewPan, scene.mode]);
-
-  React.useEffect(() => {
-    if (scene.mode !== 'printing') return;
-    // Reset transform state on entering printing so scrub/PNG views stay in sync.
+  // Entering or leaving printing starts the preview over, and a new layer image needs
+  // its own canvas. The state is reset while rendering, so nothing draws the old
+  // preview first; the refs and timers follow in the effects below.
+  const [previewSceneMode, setPreviewSceneMode] = React.useState(scene.mode);
+  if (previewSceneMode !== scene.mode) {
+    setPreviewSceneMode(scene.mode);
     setIsPrintingSettledCanvasReady(false);
-    printingPreviewSettledRef.current = false;
     setIsPrintingPreviewSettled(false);
     setPrintingPreviewZoom(1);
-    queuePrintingPreviewPan({ x: 0, y: 0 });
     setIsPrintingPreviewPanning(false);
+    if (scene.mode !== 'printing') {
+      setIsPrintingLayerScrubbing(false);
+      setIsSceneLayerScrubbing(false);
+      setPrintingDisplayedLayer(1);
+    }
+  }
+
+  const [previewLayerUrl, setPreviewLayerUrl] = React.useState(selectedPrintingLayerPreviewUrl);
+  if (previewLayerUrl !== selectedPrintingLayerPreviewUrl) {
+    setPreviewLayerUrl(selectedPrintingLayerPreviewUrl);
+    setIsPrintingSettledCanvasReady(false);
+    if (!selectedPrintingLayerPreviewUrl) {
+      setPrintingPngLoadedUrl(null);
+      if (scene.mode === 'printing') setIsPrintingPreviewSettled(false);
+    }
+  }
+
+  React.useEffect(() => {
+    printingPreviewSettledRef.current = false;
+    queuePrintingPreviewPan({ x: 0, y: 0 });
     printingPreviewDragRef.current = null;
     if (printingPreviewSettleTimeoutRef.current !== null) {
       window.clearTimeout(printingPreviewSettleTimeoutRef.current);
@@ -663,24 +665,13 @@ export function usePrintingPreviewManager({
   }, [queuePrintingPreviewPan, scene.mode]);
 
   React.useEffect(() => {
-    if (scene.mode === 'printing') return;
-    setIsSceneLayerScrubbing(false);
-  }, [scene.mode]);
-
-  React.useEffect(() => {
     if (scene.mode !== 'printing') return;
     if (!selectedPrintingLayerPreviewUrl) {
       printingPreviewSettledRef.current = false;
-      setIsPrintingPreviewSettled(false);
-      setIsPrintingSettledCanvasReady(false);
       return;
     }
     schedulePrintingPreviewSettle();
   }, [scene.mode, schedulePrintingPreviewSettle, selectedPrintingLayerPreviewUrl]);
-
-  React.useEffect(() => {
-    setIsPrintingSettledCanvasReady(false);
-  }, [selectedPrintingLayerPreviewUrl]);
 
   // ---- moved: layerChangeHiRes ----
   const handlePrintingLayerChange = React.useCallback((nextLayer: number) => {

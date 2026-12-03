@@ -60,10 +60,10 @@ export function SetupMethodChooser({ onAutoDetect, onManualIp }: SetupMethodChoo
           <Search className="h-4 w-4" />
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>
+          <span className="block text-sm font-semibold leading-snug" style={{ color: 'var(--text-strong)' }}>
             {_(msg`Auto Detect`)}
           </span>
-          <span className="mt-0.5 block truncate text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+          <span className="mt-0.5 block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
             {_(msg`Find your printer on the network`)}
           </span>
         </span>
@@ -81,10 +81,10 @@ export function SetupMethodChooser({ onAutoDetect, onManualIp }: SetupMethodChoo
           <Settings2 className="h-4 w-4" />
         </span>
         <span className="min-w-0">
-          <span className="block truncate text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>
+          <span className="block text-sm font-semibold leading-snug" style={{ color: 'var(--text-strong)' }}>
             {_(msg`Manual IP Entry`)}
           </span>
-          <span className="mt-0.5 block truncate text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
+          <span className="mt-0.5 block text-[11px] leading-snug" style={{ color: 'var(--text-muted)' }}>
             {_(msg`Enter your printer's IP address`)}
           </span>
         </span>

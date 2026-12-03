@@ -12,6 +12,7 @@ import { ORTHO_MAX_RADIUS, ORTHO_MIN_RADIUS, applyOrthoFrustum, orthoAspectOf } 
 import { clearCursorPivotAnchor } from './orbitControlsPivot';
 import { getWindowFocused, retainWindowFocus } from './windowFocus';
 import { getSpnavGamepad } from './spnavSpaceMouse';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type OrbitLikeControls = {
   target: THREE.Vector3;
@@ -119,10 +120,12 @@ export function SpaceMouseController({
 }) {
   const { camera, controls, scene } = useThree();
 
-  const defaultPivot = React.useMemo(
-    () => fallbackPivot?.clone() ?? new THREE.Vector3(0, 0, 0),
-    [fallbackPivot?.x, fallbackPivot?.y, fallbackPivot?.z],
-  );
+  // Keyed on the coordinates, not the vector, so a new vector at the same point
+  // keeps the pivot.
+  const pivotX = fallbackPivot?.x ?? 0;
+  const pivotY = fallbackPivot?.y ?? 0;
+  const pivotZ = fallbackPivot?.z ?? 0;
+  const defaultPivot = React.useMemo(() => new THREE.Vector3(pivotX, pivotY, pivotZ), [pivotX, pivotY, pivotZ]);
 
   const settings = React.useSyncExternalStore(
     subscribeToSpaceMouseSettings,
@@ -132,6 +135,12 @@ export function SpaceMouseController({
 
   // Track whether *we* disabled OrbitControls so we can restore it.
   const weDisabledOrbitRef = React.useRef(false);
+  // Ortho dolly radius while this controller owns the camera. Seeded from the
+  // frustum's own reference (camera → controls.target) when it takes over and
+  // moved only by dolly, so a gesture never re-scales the view on its first
+  // frame. The look target (the orbit framing) need not sit at that distance.
+  const orthoRadiusRef = React.useRef(0);
+  const handoffTargetRef = React.useRef(new THREE.Vector3());
   // Persistent pivot — survives across idle gaps (Fusion 360 style).
   // Once established, pan accumulates onto it; only reset on explicit selection change.
   const activePivotRef = React.useRef<THREE.Vector3>(defaultPivot.clone());
@@ -170,12 +179,19 @@ export function SpaceMouseController({
   }, [defaultPivot, pivotCandidates, pivotPoint]);
 
   const getHandoffTarget = React.useCallback(() => {
+    // Ortho: re-seat the orbit target on the view axis at the gesture's radius,
+    // so the frustum OrthoFrustumSync derives on resume is the one on screen.
+    if (weDisabledOrbitRef.current && (camera as THREE.OrthographicCamera).isOrthographicCamera) {
+      return handoffTargetRef.current
+        .copy(camera.position)
+        .addScaledVector(camera.getWorldDirection(rayDirectionRef.current), orthoRadiusRef.current);
+    }
     if (hasLookTargetRef.current) return lookTargetRef.current;
     if (pivotPoint) return pivotPoint;
     if (hasActivePivotRef.current) return activePivotRef.current;
     if (isOrbitLikeControls(controls)) return controls.target;
     return defaultPivot;
-  }, [controls, defaultPivot, pivotPoint]);
+  }, [camera, controls, defaultPivot, pivotPoint]);
 
   const tryAcquirePivotFromCameraRay = React.useCallback((force = false) => {
     if (settings.pivotMode !== 'camera-ray') return false;
@@ -286,8 +302,10 @@ export function SpaceMouseController({
     }
 
     if (weDisabledOrbitRef.current && isOrbitLikeControls(controls)) {
+      // Re-seat the target like every other hand-back, or ortho resumes from a stale one.
+      controls.target.copy(getHandoffTarget());
       clearCursorPivotAnchor(controls);
-      controls.enabled = true;
+      assignFields(controls, { enabled: true });
       controls.update();
       weDisabledOrbitRef.current = false;
     }
@@ -297,7 +315,7 @@ export function SpaceMouseController({
     if (pivotMarkerRef.current) {
       pivotMarkerRef.current.visible = false;
     }
-  }, [controls, onNavigationActiveChange, settings.enabled]);
+  }, [controls, getHandoffTarget, onNavigationActiveChange, settings.enabled]);
 
   useFrame((_, delta) => {
     if (pivotMarkerRef.current) {
@@ -328,7 +346,7 @@ export function SpaceMouseController({
         const handoffTarget = getHandoffTarget();
         controls.target.copy(handoffTarget);
         clearCursorPivotAnchor(controls);
-        controls.enabled = true;
+        assignFields(controls, { enabled: true });
         controls.update();
         weDisabledOrbitRef.current = false;
       }
@@ -373,7 +391,7 @@ export function SpaceMouseController({
         const handoffTarget = getHandoffTarget();
         controls.target.copy(handoffTarget);
         clearCursorPivotAnchor(controls);
-        controls.enabled = true;
+        assignFields(controls, { enabled: true });
         controls.update();
         weDisabledOrbitRef.current = false;
       }
@@ -407,18 +425,25 @@ export function SpaceMouseController({
     // If input is near-zero, count idle frames and eventually release OrbitControls.
     // Pivot is NOT reset — it persists for the next input burst (Fusion 360 style).
     if (totalMag < 0.02) {
-      if (isNavigatingRef.current) {
-        isNavigatingRef.current = false;
-        onNavigationActiveChange?.(false);
-      }
       idleFramesRef.current++;
-      if (idleFramesRef.current >= IDLE_HANDBACK_FRAMES && weDisabledOrbitRef.current) {
-        const handoffTarget = getHandoffTarget();
-        controls.target.copy(handoffTarget);
-        clearCursorPivotAnchor(controls);
-        controls.enabled = true;
-        controls.update();
-        weDisabledOrbitRef.current = false;
+      if (idleFramesRef.current >= IDLE_HANDBACK_FRAMES) {
+        if (weDisabledOrbitRef.current) {
+          const handoffTarget = getHandoffTarget();
+          controls.target.copy(handoffTarget);
+          clearCursorPivotAnchor(controls);
+          assignFields(controls, { enabled: true });
+          controls.update();
+          weDisabledOrbitRef.current = false;
+        }
+        // Report the end only now. OrthoFrustumSync resumes on it and derives
+        // the frustum from controls.target, which is stale until the hand-back
+        // above re-seats it: reporting on the first idle frame re-scaled the
+        // view for those frames and back again at hand-back — a zoom bump at
+        // the end of every gesture, largest after a sideways pan.
+        if (isNavigatingRef.current) {
+          isNavigatingRef.current = false;
+          onNavigationActiveChange?.(false);
+        }
       }
       return;
     }
@@ -431,7 +456,12 @@ export function SpaceMouseController({
 
     idleFramesRef.current = 0;
     if (!weDisabledOrbitRef.current) {
-      controls.enabled = false;
+      orthoRadiusRef.current = THREE.MathUtils.clamp(
+        camera.position.distanceTo(controls.target),
+        ORTHO_MIN_RADIUS,
+        ORTHO_MAX_RADIUS,
+      );
+      assignFields(controls, { enabled: false });
       weDisabledOrbitRef.current = true;
     }
 
@@ -486,6 +516,7 @@ export function SpaceMouseController({
       // Real dolly in both projections: move the camera along its view axis. For
       // ortho the derived frustum (below) turns that into scale.
       camera.position.addScaledVector(forward, dolly * zoomScale);
+      if (orthoCamera) orthoRadiusRef.current -= dolly * zoomScale;
     }
 
     // ── Rotation (orbit around pivot with free orientation) ──
@@ -535,15 +566,17 @@ export function SpaceMouseController({
     camera.updateMatrixWorld();
 
     if (orthoCamera) {
-      // The camera now looks at lookTarget, so the axial dolly radius is simply
-      // the distance to it. Set the derived frustum directly; the shared sync is
-      // suspended while this controller owns the camera.
-      const radius = THREE.MathUtils.clamp(
-        camera.position.distanceTo(lookTarget),
+      // Set the derived frustum directly from the gesture's own radius (seeded
+      // at takeover, moved by dolly only); the shared sync is suspended while
+      // this controller owns the camera. Deriving it from the distance to
+      // lookTarget instead re-scaled the view whenever a gesture began with the
+      // look target at another depth than controls.target.
+      orthoRadiusRef.current = THREE.MathUtils.clamp(
+        orthoRadiusRef.current,
         ORTHO_MIN_RADIUS,
         ORTHO_MAX_RADIUS,
       );
-      applyOrthoFrustum(orthoCamera, radius, orthoAspectOf(orthoCamera), { sceneRadius, fovDeg });
+      applyOrthoFrustum(orthoCamera, orthoRadiusRef.current, orthoAspectOf(orthoCamera), { sceneRadius, fovDeg });
     }
 
     onNavigationFrame?.();

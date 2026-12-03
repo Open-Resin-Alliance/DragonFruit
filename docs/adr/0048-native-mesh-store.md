@@ -2,7 +2,7 @@
 issue: native-mesh-store
 date: 2026-11-24
 kind: decision
-status: proposed
+status: accepted
 ---
 
 # ADR-0048: Native meshes are held under ids the caller passes back

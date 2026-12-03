@@ -10,6 +10,9 @@
  * file at a time on stdin, and Clippy findings outside the listed directories
  * are ignored.
  *
+ * Clippy lints the code the features select, so a crate the app builds with some
+ * names them under "features" in the list, by crate directory.
+ *
  * Usage:
  *   node scripts/check-rust-lint.mjs                  # check every listed directory
  *   node scripts/check-rust-lint.mjs <dir>…           # check specific directories
@@ -40,10 +43,16 @@ function run(command, args, options = {}) {
       return result;
 }
 
-function readDirectories() {
+function readList() {
       const parsed = JSON.parse(fs.readFileSync(path.join(projectRoot, LIST_FILE), 'utf8'));
       if (!Array.isArray(parsed.directories)) fail(`${LIST_FILE} has no "directories" array.`);
-      return parsed.directories;
+      const features = parsed.features ?? {};
+      for (const crate of Object.keys(features)) {
+            if (!fs.existsSync(path.join(projectRoot, crate, 'Cargo.toml'))) {
+                  fail(`${LIST_FILE} names features for ${crate}, which has no Cargo.toml. Follow the rename there.`);
+            }
+      }
+      return { directories: parsed.directories, features };
 }
 
 /** The directory of the crate a path belongs to: the nearest one with a Cargo.toml. */
@@ -117,13 +126,17 @@ function report(file, line, message) {
 }
 
 /** Returns the number of Clippy and compiler warnings in the crate's covered files. */
-function checkClippy(crate, files) {
+function checkClippy(crate, files, features) {
       const manifest = path.join(projectRoot, crate, 'Cargo.toml');
+      const selected = features.length > 0 ? ['--features', features.join(',')] : [];
       // Capping lints at "warn" keeps a deny-by-default lint in a file that is not
       // covered from failing the build; covered files are judged below.
       const result = run(
             'cargo',
-            ['clippy', '--locked', '--all-targets', '--message-format=json', '--manifest-path', manifest, '--', '--cap-lints=warn'],
+            [
+                  'clippy', '--locked', '--all-targets', '--message-format=json', '--manifest-path', manifest,
+                  ...selected, '--', '--cap-lints=warn',
+            ],
             { stdio: ['ignore', 'pipe', 'inherit'] },
       );
       const findings = new Map();
@@ -165,7 +178,8 @@ function main() {
       const unknown = args.find((arg) => arg.startsWith('-') && arg !== '--fix');
       if (unknown) fail(`Unknown option: ${unknown}`);
       const requested = args.filter((arg) => arg !== '--fix');
-      const directories = requested.length > 0 ? requested : readDirectories();
+      const list = readList();
+      const directories = requested.length > 0 ? requested : list.directories;
       if (directories.length === 0) {
             console.log('[rust-lint] No directories under lint control yet.');
             return;
@@ -175,7 +189,7 @@ function main() {
       let unformatted = 0;
       for (const [crate, files] of crates) unformatted += checkFormat(crate, files, fix);
       let warnings = 0;
-      for (const [crate, files] of crates) warnings += checkClippy(crate, files);
+      for (const [crate, files] of crates) warnings += checkClippy(crate, files, list.features[crate] ?? []);
 
       if (unformatted > 0 || warnings > 0) {
             console.error('');

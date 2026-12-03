@@ -585,7 +585,9 @@ export function GizmoRotation({
       });
 
       const held = heldRef.current;
-      if (held?.angleRad !== resolved.held?.angleRad || held?.tier !== resolved.held?.tier) {
+      const angleChanged = held?.angleRad !== resolved.held?.angleRad;
+      const tierChanged = held?.tier !== resolved.held?.tier;
+      if (angleChanged || tierChanged) {
         heldRef.current = resolved.held;
         setHeldMark(resolved.held);
       }

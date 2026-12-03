@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef, useSyncExternalStore } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import ReactDOM from 'react-dom';
 import { PenLine, Pencil, Trash2, Save, Pin, PinOff, RotateCcw } from 'lucide-react';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
@@ -237,7 +237,10 @@ export function PresetSelector({
 
         setPresetDragPoint({ x: event.clientX, y: event.clientY });
         const target = presetDropTargetAt(event.clientX, event.clientY);
-        setPresetDropTarget((current) => (current?.key === target?.key ? current : target));
+        setPresetDropTarget((current) => {
+            const unchanged = current?.key === target?.key;
+            return unchanged ? current : target;
+        });
     }
 
     function handlePresetPointerUp(event: React.PointerEvent<HTMLButtonElement>) {
@@ -328,9 +331,11 @@ export function PresetSelector({
     // Keep a ref so the save-trigger effect always reads the latest values
     // without needing them as effect dependencies.
     const effectiveSelectedPresetIdRef = useRef(effectiveSelectedPresetId);
-    effectiveSelectedPresetIdRef.current = effectiveSelectedPresetId;
     const settingsRef = useRef(settings);
-    settingsRef.current = settings;
+    useLayoutEffect(() => {
+        effectiveSelectedPresetIdRef.current = effectiveSelectedPresetId;
+        settingsRef.current = settings;
+    });
 
     // When the parent save button triggers a save, persist any dirty preset
     // changes from within the same component scope so the dirty indicator

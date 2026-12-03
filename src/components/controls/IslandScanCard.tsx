@@ -6,6 +6,7 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { Search, ScanLine, Cpu } from 'lucide-react';
 import { Button, Card, CardHeader, Toggle } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
+import { attempt } from '@/utils/compilerControlFlow';
 
 type ImportPhase = 'idle' | 'awaiting_stl' | 'processing';
 
@@ -64,11 +65,13 @@ export function IslandScanCard({
         if (onGhostDataLoaded) {
             const reader = new FileReader();
             reader.onload = (event) => {
-                try {
+                const attempted = attempt(() => {
                     const json = JSON.parse(event.target?.result as string);
                     console.log('[IslandScanCard] Loaded Ghost JSON:', json);
                     onGhostDataLoaded(json);
-                } catch (err) {
+                });
+                if (!attempted.ok) {
+                    const err = attempted.error;
                     console.error('Failed to parse JSON', err);
                 }
             };

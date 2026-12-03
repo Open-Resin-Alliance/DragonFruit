@@ -9,6 +9,9 @@ import { Button } from '@/components/atoms';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
+
 type SliceCompletedModalProps = {
   isOpen: boolean;
   onClose: () => void;
@@ -45,7 +48,7 @@ export function SliceCompletedModal({
     if (!filePath) return;
     try {
       setOpenDirectoryError(null);
-      const { invoke } = await import('@tauri-apps/api/core');
+      const { invoke } = await loadCore();
       await invoke('reveal_in_file_manager', { path: filePath });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error ?? _(msg`Failed to open directory.`));
