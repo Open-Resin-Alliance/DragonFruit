@@ -173,6 +173,163 @@ function hasSolidThicknessAbove(mesh: THREE.Mesh, pt: Vec3, minThicknessMm = 0.2
     return _microWorldHit.z - pt.z >= minThicknessMm - 1e-4;
 }
 
+const BACKING_GRID_MM = 2.0;
+
+function backingCellKey(gx: number, gy: number): number {
+    return (gx + 16384) * 32768 + (gy + 16384);
+}
+
+interface OverhangBackingRegion {
+    oh: DetectedIsland;
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+    grid: Map<number, number[]> | null;
+}
+
+/**
+ * Spatial index over overhang regions (`2.0 mm` 2D hash grid + per-region AABB + `byId` map)
+ * for O(1) `findOverhangBackingPoint` queries while preserving exact linear-scan tie-breaking.
+ */
+export class OverhangBackingIndex {
+    private readonly byId = new Map<string, OverhangBackingRegion>();
+    readonly regions: OverhangBackingRegion[] = [];
+
+    constructor(overhangIslands: ReadonlyArray<DetectedIsland>) {
+        for (const oh of overhangIslands) {
+            let minX = oh.contact.x;
+            let maxX = oh.contact.x;
+            let minY = oh.contact.y;
+            let maxY = oh.contact.y;
+            let minZ = oh.contact.z;
+            let maxZ = oh.contact.z;
+            let grid: Map<number, number[]> | null = null;
+
+            const vox = oh.contactVoxels;
+            if (vox && vox.count > 0) {
+                grid = new Map<number, number[]>();
+                for (let i = 0; i < vox.count; i++) {
+                    const vx = footprintX(vox, i);
+                    const vy = footprintY(vox, i);
+                    const vz = footprintZ(vox, i) ?? oh.baseZ;
+                    if (vx < minX) minX = vx;
+                    if (vx > maxX) maxX = vx;
+                    if (vy < minY) minY = vy;
+                    if (vy > maxY) maxY = vy;
+                    if (vz < minZ) minZ = vz;
+                    if (vz > maxZ) maxZ = vz;
+                    const key = backingCellKey(
+                        Math.floor(vx / BACKING_GRID_MM),
+                        Math.floor(vy / BACKING_GRID_MM),
+                    );
+                    const bucket = grid.get(key);
+                    if (bucket) bucket.push(i);
+                    else grid.set(key, [i]);
+                }
+            }
+
+            const entry: OverhangBackingRegion = {
+                oh,
+                minX,
+                maxX,
+                minY,
+                maxY,
+                minZ,
+                maxZ,
+                grid,
+            };
+            this.regions.push(entry);
+            if (!this.byId.has(oh.id)) {
+                this.byId.set(oh.id, entry);
+            }
+        }
+    }
+
+    getById(id: string): DetectedIsland | undefined {
+        return this.byId.get(id)?.oh;
+    }
+
+    findBackingPointInRegion(
+        entry: OverhangBackingRegion,
+        pt: Vec3,
+        maxXy: number,
+        maxDz: number,
+    ): Vec3 | null {
+        if (
+            pt.x < entry.minX - maxXy
+            || pt.x > entry.maxX + maxXy
+            || pt.y < entry.minY - maxXy
+            || pt.y > entry.maxY + maxXy
+            || pt.z < entry.minZ - maxDz
+            || pt.z > entry.maxZ + maxDz
+        ) {
+            return null;
+        }
+
+        const oh = entry.oh;
+        const maxXySq = maxXy * maxXy;
+        let bestD2 = Infinity;
+        let bestIdx = -1; // -1 reserves ties for oh.contact; >= 0 tracks lowest winning voxel index
+        let bestPt: Vec3 | null = null;
+
+        const cDx = oh.contact.x - pt.x;
+        const cDy = oh.contact.y - pt.y;
+        const cXySq = cDx * cDx + cDy * cDy;
+        const cDz = Math.abs(oh.contact.z - pt.z);
+        if (cXySq <= maxXySq && cDz <= maxDz) {
+            bestD2 = cXySq + cDz * cDz;
+            bestPt = { x: oh.contact.x, y: oh.contact.y, z: oh.contact.z };
+        }
+
+        const vox = oh.contactVoxels;
+        const grid = entry.grid;
+        if (vox && vox.count > 0 && grid) {
+            const gxMin = Math.floor((pt.x - maxXy) / BACKING_GRID_MM);
+            const gxMax = Math.floor((pt.x + maxXy) / BACKING_GRID_MM);
+            const gyMin = Math.floor((pt.y - maxXy) / BACKING_GRID_MM);
+            const gyMax = Math.floor((pt.y + maxXy) / BACKING_GRID_MM);
+            for (let gx = gxMin; gx <= gxMax; gx++) {
+                for (let gy = gyMin; gy <= gyMax; gy++) {
+                    const bucket = grid.get(backingCellKey(gx, gy));
+                    if (!bucket) continue;
+                    for (let b = 0; b < bucket.length; b++) {
+                        const i = bucket[b];
+                        const vx = footprintX(vox, i);
+                        const vy = footprintY(vox, i);
+                        const vz = footprintZ(vox, i) ?? oh.baseZ;
+                        const dx = vx - pt.x;
+                        const dy = vy - pt.y;
+                        const xySq = dx * dx + dy * dy;
+                        const dz = Math.abs(vz - pt.z);
+                        if (xySq <= maxXySq && dz <= maxDz) {
+                            const d2 = xySq + dz * dz;
+                            if (d2 < bestD2 || (d2 === bestD2 && bestIdx >= 0 && i < bestIdx)) {
+                                bestD2 = d2;
+                                bestIdx = i;
+                                bestPt = { x: vx, y: vy, z: vz };
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return bestPt;
+    }
+
+    findBackingPoint(pt: Vec3, ohId: string, maxXy: number, maxDz: number): Vec3 | null {
+        const entry = this.byId.get(ohId);
+        if (!entry) return null;
+        return this.findBackingPointInRegion(entry, pt, maxXy, maxDz);
+    }
+
+    getRegionById(id: string): OverhangBackingRegion | undefined {
+        return this.byId.get(id);
+    }
+}
+
 export function findOverhangBackingPoint(
     pt: Vec3,
     oh: DetectedIsland,
@@ -222,6 +379,7 @@ export function isLowZNoiseMicroTextureIsland(
     island: DetectedIsland,
     overhangIslands: ReadonlyArray<DetectedIsland>,
     mesh?: THREE.Mesh,
+    backingIndex?: OverhangBackingIndex,
 ): boolean {
     const isDiscreteNonStart = (
         island.source === 'minima'
@@ -238,20 +396,40 @@ export function isLowZNoiseMicroTextureIsland(
 
     let backed = false;
     if (island.coveredByOverhangId !== undefined) {
-        const covOh = overhangIslands.find((o) => o.id === island.coveredByOverhangId);
-        if (covOh) {
-            const matchPt = findOverhangBackingPoint(island.contact, covOh, 0.50, 0.25);
-            if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
-                backed = true;
+        if (backingIndex) {
+            const covEntry = backingIndex.getRegionById(island.coveredByOverhangId);
+            if (covEntry) {
+                const matchPt = backingIndex.findBackingPointInRegion(covEntry, island.contact, 0.50, 0.25);
+                if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                    backed = true;
+                }
+            }
+        } else {
+            const covOh = overhangIslands.find((o) => o.id === island.coveredByOverhangId);
+            if (covOh) {
+                const matchPt = findOverhangBackingPoint(island.contact, covOh, 0.50, 0.25);
+                if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                    backed = true;
+                }
             }
         }
     }
     if (!backed) {
-        for (const oh of overhangIslands) {
-            const matchPt = findOverhangBackingPoint(island.contact, oh, 0.35, 0.25);
-            if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
-                backed = true;
-                break;
+        if (backingIndex) {
+            for (const entry of backingIndex.regions) {
+                const matchPt = backingIndex.findBackingPointInRegion(entry, island.contact, 0.35, 0.25);
+                if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                    backed = true;
+                    break;
+                }
+            }
+        } else {
+            for (const oh of overhangIslands) {
+                const matchPt = findOverhangBackingPoint(island.contact, oh, 0.35, 0.25);
+                if (matchPt && hasSolidSurfaceBridge(mesh, island.contact, matchPt)) {
+                    backed = true;
+                    break;
+                }
             }
         }
     }
@@ -322,14 +500,14 @@ export function generateCandidates(
     });
 
     const overhangIslands = islands.filter((i) => i.source === 'overhang');
-    const detectedMicros = areaEligible.filter(
-        (isl) => !isl.startIsland && isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
-    );
-    const microAttractors = prune?.microAttractors ?? detectedMicros;
+    const microAttractors = prune?.microAttractors ?? (() => {
+        const backingIndex = new OverhangBackingIndex(overhangIslands);
+        return areaEligible.filter(
+            (isl) => !isl.startIsland && isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh, backingIndex),
+        );
+    })();
     const microIds = new Set(microAttractors.map((m) => m.id));
-    const nonMicroAreaEligible = areaEligible.filter(
-        (isl) => !microIds.has(isl.id) && !isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh),
-    );
+    const nonMicroAreaEligible = areaEligible.filter((isl) => !microIds.has(isl.id));
 
     const presentVoxelIds = new Set<string>();
     for (const isl of nonMicroAreaEligible) {

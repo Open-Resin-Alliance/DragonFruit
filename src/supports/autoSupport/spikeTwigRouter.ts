@@ -117,6 +117,24 @@ export function measureHorizontalCrossSectionAtZ(
 ): HorizontalCrossSection {
     const numSteps = 9;
     const stepMm = reachMm / numSteps;
+
+    // 1-Lipschitz center probe: if the center is deeply inside solid (-centerD - 0.02 >= reachMm),
+    // the entire disc of radius reachMm is guaranteed inside solid in 1 SDF query (vs 144).
+    const centerD = sdf.exactSignedDistanceAt(x, y, z);
+    const useCenter = Number.isFinite(centerD) && centerD < 0;
+    const centerSafe = useCenter ? Math.max(0, -centerD - 0.02) : 0;
+    if (centerSafe >= reachMm) {
+        const fullSpan = 2 * reachMm;
+        return {
+            minSpanMm: fullSpan,
+            maxSpanMm: fullSpan,
+            minHalfReachMm: reachMm,
+            areaEstMm2: (Math.PI / 4) * fullSpan * fullSpan,
+            saturatedHalfAxes: 2 * TANGENT_AZIMUTH_STEPS,
+        };
+    }
+
+    const startR = Math.min(reachMm, Math.max(stepMm, centerSafe));
     let minSpanMm = 2 * reachMm;
     let maxSpanMm = 0;
     let minHalfReachMm = reachMm;
@@ -128,21 +146,27 @@ export function measureHorizontalCrossSectionAtZ(
         let spanMm = 0;
         for (let sign = 1; sign >= -1; sign -= 2) {
             let prevR = 0;
-            let prevD = -0.05;
+            let prevD = useCenter ? centerD : -0.05;
             let halfReach = reachMm;
             let exitedAir = false;
-            for (let s = 1; s <= numSteps; s++) {
-                const r = s * stepMm;
-                const d = sdf.exactSignedDistanceAt(x + tx * r * sign, y + ty * r * sign, z);
+            let r = startR;
+            while (r <= reachMm + 1e-9) {
+                const clampedR = Math.min(r, reachMm);
+                const d = sdf.exactSignedDistanceAt(x + tx * clampedR * sign, y + ty * clampedR * sign, z);
                 if (Number.isFinite(d) && d > 0.02) {
                     const denom = d - prevD;
+                    const spanStep = clampedR - prevR;
                     const frac = prevD <= 0 && denom > 1e-6 ? Math.min(1, Math.max(0, -prevD / denom)) : 0;
-                    halfReach = Math.max(prevR, Math.min(r, prevR + frac * stepMm));
+                    halfReach = Math.max(prevR, Math.min(clampedR, prevR + frac * spanStep));
                     exitedAir = true;
                     break;
                 }
-                prevR = r;
+                prevR = clampedR;
                 prevD = Number.isFinite(d) ? d : -0.05;
+                if (clampedR >= reachMm - 1e-9) break;
+                const safeJump = Number.isFinite(d) && d < 0 ? Math.max(0, -d - 0.02) : 0;
+                if (clampedR + safeJump >= reachMm - 1e-9) break;
+                r = Math.min(reachMm, clampedR + Math.max(stepMm, safeJump));
             }
             if (!exitedAir) saturatedHalfAxes++;
             if (halfReach < minHalfReachMm) minHalfReachMm = halfReach;
@@ -218,7 +242,7 @@ export function classifyAndRouteSpikeTwig(
     }
 
     const { mesh, sdf, draft, tipIndex, defaultTipDiameterMm, stickVsTwigCutoffMm = 5.0 } = ctx;
-    const { tipPos, tipNormal } = candidate;
+    const { tipPos } = candidate;
 
     // Q8(a): Floor at 0.22 mm so Twig's 0.9x taper yields >= 0.198 mm physical contact.
     const tipDiameterMm = Math.max(
@@ -227,7 +251,8 @@ export function classifyAndRouteSpikeTwig(
     );
     const contactRadiusMm = tipDiameterMm * 0.5;
 
-    // Extract symmetric cap before G2 so faceted cone apices probe perpendicular to cap.nMean.
+    // Extract symmetric cap and evaluate G3 BEFORE G2/G2b SDF probes so flat overhangs,
+    // concave valleys, and low-spread edges exit with zero cross-section SDF work.
     const cap = extractSphericalCapDescriptor(
         mesh,
         tipPos,
@@ -236,9 +261,16 @@ export function classifyAndRouteSpikeTwig(
         0,
         _capDescriptorScratch,
     );
-    const g2AxisNormal: Vec3 = (cap.downwardTriCount >= 3 && cap.nMean.z <= SPIKE_G3_MAX_MEAN_NZ)
-        ? { x: cap.nMean.x, y: cap.nMean.y, z: cap.nMean.z }
-        : tipNormal;
+    // G3: Steep downward convex cone via PlacementNormalSynthesis spherical cap.
+    if (
+        cap.downwardTriCount < 3
+        || cap.nMean.z > SPIKE_G3_MAX_MEAN_NZ
+        || cap.thetaSpreadRad < SPIKE_G3_MIN_SPREAD_RAD
+        || cap.concavityRatio > SPIKE_G3_MAX_CONCAVITY
+    ) {
+        return { kind: 'reject', failedGate: 'G3' };
+    }
+    const g2AxisNormal: Vec3 = { x: cap.nMean.x, y: cap.nMean.y, z: cap.nMean.z };
 
     // G2: Isotropic narrowness (0.50 mm reach) + solid core along inward axis above tip.
     const bounds = measureLocalFreeWidthBoundsMm(sdf, tipPos.x, tipPos.y, tipPos.z, g2AxisNormal, SPIKE_G2_PROBE_MM);
@@ -303,16 +335,6 @@ export function classifyAndRouteSpikeTwig(
         ) {
             return { kind: 'reject', failedGate: 'G2' };
         }
-    }
-
-    // G3: Steep downward convex cone via PlacementNormalSynthesis spherical cap.
-    if (
-        cap.downwardTriCount < 3
-        || cap.nMean.z > SPIKE_G3_MAX_MEAN_NZ
-        || cap.thetaSpreadRad < SPIKE_G3_MIN_SPREAD_RAD
-        || cap.concavityRatio > SPIKE_G3_MAX_CONCAVITY
-    ) {
-        return { kind: 'reject', failedGate: 'G3' };
     }
 
     // G4: Clear lower-wall short-bridge probe (`twigRadiusMm` matches buildTwig physical radius).

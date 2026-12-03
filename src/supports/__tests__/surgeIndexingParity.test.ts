@@ -15,7 +15,19 @@ import {
 } from '../autoSupport/coverage';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { HoldingTipIndex, MAX_FREE_SPAN_MM } from '../autoSupport/supportSpan';
-import type { Vec3 } from '../types';
+import {
+    findOverhangBackingPoint,
+    generateCandidates,
+    isLowZNoiseMicroTextureIsland,
+    OverhangBackingIndex,
+} from '../autoSupport/candidateGeneration';
+import {
+    classifyAndRouteSpikeTwig,
+    measureHorizontalCrossSectionAtZ,
+} from '../autoSupport/spikeTwigRouter';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import type { CandidatePoint } from '../autoSupport/types';
+import type { SupportState, Vec3 } from '../types';
 
 function makeBoxMesh(
     sx: number,
@@ -317,4 +329,353 @@ test('L2: collectCoverageAndUncoveredCells matches computeRegionCoverage + findU
         assert.equal(gapOnly[i].tipPos.y, refClusters[i].y);
         assert.equal(gapOnly[i].tipPos.z, refClusters[i].z);
     }
+});
+
+// ---------------------------------------------------------------------------
+// L3.1: candidateGeneration OverhangBackingIndex parity & micro-island dedup
+// ---------------------------------------------------------------------------
+
+test('L3: OverhangBackingIndex matches linear findOverhangBackingPoint bit-for-bit including tie-breaking', () => {
+    // Region A: voxels across multiple 2.0 mm grid cells with deliberate distance ties
+    // across cell boundaries (x = 1.75 in cell 0 vs x = 2.25 in cell 1 around query x = 2.0).
+    const regionA: DetectedIsland = {
+        id: 'oh-a',
+        source: 'overhang',
+        contact: new THREE.Vector3(2.0, 0.25, 10.0), // exact tie at d = 0.25 with voxel (2.0, -0.25)
+        baseZ: 10.0,
+        areaMm2: 12,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints([
+            { x: 2.25, y: 0.0, z: 10.0 },  // index 0, cell (1, 0), dist 0.25 from (2.0, 0.0)
+            { x: 1.75, y: 0.0, z: 10.0 },  // index 1, cell (0, 0), dist 0.25 from (2.0, 0.0) -> index 0 MUST win!
+            { x: 2.0, y: -0.25, z: 10.0 }, // index 2, tie with contact (2.0, 0.25) from (2.0, 0.0) -> contact MUST win!
+            { x: 0.25, y: 0.25, z: 10.05 },
+            { x: 4.5, y: 3.75, z: 10.1 },
+            { x: -1.75, y: -2.25, z: 9.95 },
+        ]),
+    };
+    const regionB = rectRegion('oh-b', 5, 9, -2, 2, 12.0);
+    const overhangs = [regionA, regionB];
+    const index = new OverhangBackingIndex(overhangs);
+
+    const queries: Vec3[] = [
+        { x: 2.0, y: 0.0, z: 10.0 },    // contact tie + cross-cell voxel tie
+        { x: 2.0, y: -0.01, z: 10.0 },  // cross-cell tie between index 0 (2.25,0) and index 1 (1.75,0)
+        { x: 0.3, y: 0.2, z: 10.0 },
+        { x: 4.4, y: 3.7, z: 10.0 },
+        { x: 7.0, y: 0.0, z: 12.0 },
+        { x: 20.0, y: 20.0, z: 10.0 },  // outside AABB
+        { x: 7.0, y: 0.0, z: 10.0 },    // outside Z AABB for regionB
+    ];
+
+    for (const oh of overhangs) {
+        assert.equal(index.getById(oh.id), oh);
+        for (const q of queries) {
+            for (const maxXy of [0.35, 0.50, 2.5]) {
+                const expected = findOverhangBackingPoint(q, oh, maxXy, 0.25);
+                const actual = index.findBackingPoint(q, oh.id, maxXy, 0.25);
+                assert.deepEqual(
+                    actual,
+                    expected,
+                    `backing mismatch for ${oh.id} at (${q.x},${q.y},${q.z}) maxXy=${maxXy}`,
+                );
+            }
+        }
+    }
+});
+
+test('L3: generateCandidates evaluates isLowZNoiseMicroTextureIsland once when microAttractors absent and 0 times when provided', () => {
+    const slabMesh = makeBoxMesh(20, 20, 2, 0, 0, 11);
+    const overhang = rectRegion('oh-main', -6, 6, -6, 6, 10.0);
+
+    // Non-micro minima island (prominence < 0.16, backed by overhang, but fails/passes mesh check)
+    // and a second minima island with prominence < 0.16 so isLowZNoiseMicroTextureIsland actually
+    // reaches the BVH probe on each call.
+    const minimaA: DetectedIsland = {
+        id: 'min-a',
+        source: 'minima',
+        contact: new THREE.Vector3(0, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 0.04,
+        prominenceMm: 0.08,
+        coveredByOverhangId: 'oh-main',
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+    };
+    const minimaB: DetectedIsland = {
+        id: 'min-b',
+        source: 'minima',
+        contact: new THREE.Vector3(2.0, 0, 10.0),
+        baseZ: 10.0,
+        areaMm2: 0.04,
+        prominenceMm: 0.10,
+        coveredByOverhangId: 'oh-main',
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+    };
+
+    const settings = createDefaultAutoSupportSettings();
+    const bvh = (slabMesh.geometry as THREE.BufferGeometry & {
+        boundsTree?: { raycastFirst: (...a: unknown[]) => unknown };
+    }).boundsTree!;
+    const origRaycast = bvh.raycastFirst.bind(bvh);
+
+    // 1. Measure baseline 1x raycast count for classifying the two minima islands.
+    let singlePassRays = 0;
+    bvh.raycastFirst = ((...args: unknown[]) => {
+        singlePassRays++;
+        return origRaycast(...args);
+    }) as typeof bvh.raycastFirst;
+    try {
+        isLowZNoiseMicroTextureIsland(minimaA, [overhang], slabMesh);
+        isLowZNoiseMicroTextureIsland(minimaB, [overhang], slabMesh);
+    } finally {
+        bvh.raycastFirst = origRaycast;
+    }
+    assert.ok(singlePassRays > 0, 'expected BVH raycasts during micro-texture check');
+
+    // 2. When prune.microAttractors is PROVIDED, generateCandidates must run 0 micro-texture checks.
+    // Note: generateCandidates may still call raycasts for other things only if needed; here we pass
+    // a clean overhang + minimaA/minimaB with microAttractors=[minimaA, minimaB].
+    let providedRays = 0;
+    bvh.raycastFirst = ((...args: unknown[]) => {
+        providedRays++;
+        return origRaycast(...args);
+    }) as typeof bvh.raycastFirst;
+    try {
+        generateCandidates([overhang, minimaA, minimaB], settings, {
+            mesh: slabMesh,
+            microAttractors: [minimaA, minimaB],
+        });
+    } finally {
+        bvh.raycastFirst = origRaycast;
+    }
+    assert.equal(providedRays, 0, `expected 0 micro-texture BVH raycasts when microAttractors provided, got ${providedRays}`);
+
+    // 3. When prune.microAttractors is ABSENT, use an island that returns FALSE from
+    // isLowZNoiseMicroTextureIsland (after hitting BVH) so a 2x double-check would double raycasts!
+    // Place minimaC at z = 11.95 (only 0.05 mm thick above -> fails hasSolidThicknessAbove(0.20) after raycastFirst!).
+    const thinOh = rectRegion('oh-thin', -4, 4, -4, 4, 11.95);
+    const minimaFalse: DetectedIsland = {
+        id: 'min-false',
+        source: 'minima',
+        contact: new THREE.Vector3(0, 0, 11.95),
+        baseZ: 11.95,
+        areaMm2: 0.04,
+        prominenceMm: 0.08,
+        coveredByOverhangId: 'oh-thin',
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+    };
+
+    let onceFalseRays = 0;
+    bvh.raycastFirst = ((...args: unknown[]) => {
+        onceFalseRays++;
+        return origRaycast(...args);
+    }) as typeof bvh.raycastFirst;
+    try {
+        const res = isLowZNoiseMicroTextureIsland(minimaFalse, [thinOh], slabMesh);
+        assert.equal(res, false);
+    } finally {
+        bvh.raycastFirst = origRaycast;
+    }
+    assert.ok(onceFalseRays > 0, 'expected raycast on minimaFalse');
+
+    let absentRays = 0;
+    bvh.raycastFirst = ((...args: unknown[]) => {
+        absentRays++;
+        return origRaycast(...args);
+    }) as typeof bvh.raycastFirst;
+    try {
+        generateCandidates([thinOh, minimaFalse], settings, { mesh: slabMesh });
+    } finally {
+        bvh.raycastFirst = origRaycast;
+    }
+    assert.equal(
+        absentRays,
+        onceFalseRays,
+        `expected 1x micro-texture evaluation (${onceFalseRays} rays, not 2x=${onceFalseRays * 2}), got ${absentRays}`,
+    );
+});
+
+// ---------------------------------------------------------------------------
+// L3.2: spikeTwigRouter G3 hoist & 1-Lipschitz measureHorizontalCrossSectionAtZ
+// ---------------------------------------------------------------------------
+
+function makeDownwardConeGeometry(
+    cx: number,
+    cy: number,
+    zBottom: number,
+    zTop: number,
+    rBottom: number,
+    rTop: number,
+    segments = 12,
+): THREE.BufferGeometry {
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    const topRing: Array<[number, number, number]> = [];
+    const botRing: Array<[number, number, number]> = [];
+    for (let i = 0; i < segments; i++) {
+        const ang = (i / segments) * Math.PI * 2;
+        const c = Math.cos(ang);
+        const s = Math.sin(ang);
+        topRing.push([cx + c * rTop, cy + s * rTop, zTop]);
+        botRing.push([cx + c * rBottom, cy + s * rBottom, zBottom]);
+    }
+    const topCenter: [number, number, number] = [cx, cy, zTop];
+    const botCenter: [number, number, number] = [cx, cy, zBottom];
+    for (let i = 0; i < segments; i++) {
+        const next = (i + 1) % segments;
+        pushTri(topCenter, topRing[i], topRing[next]);
+        if (rBottom > 1e-6) {
+            pushTri(botCenter, botRing[next], botRing[i]);
+            pushTri(botRing[i], botRing[next], topRing[next]);
+            pushTri(botRing[i], topRing[next], topRing[i]);
+        } else {
+            pushTri(botCenter, topRing[next], topRing[i]);
+        }
+    }
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    return geom;
+}
+
+function emptyDraft(): SupportState {
+    return {
+        roots: {},
+        knots: {},
+        trunks: {},
+        branches: {},
+        leaves: {},
+        twigs: {},
+        sticks: {},
+        braces: {},
+        anchors: {},
+        kickstands: {},
+        selectedId: null,
+        selectedCategory: null,
+        hoveredId: null,
+        hoveredCategory: 'none',
+        interactionWarning: null,
+    } as unknown as SupportState;
+}
+
+test('L3: spikeTwigRouter hoists G3 ahead of G2/G2b SDF probes and preserves valid twig routing', () => {
+    // 1. Flat box bottom fails G3 -> must fire 0 SDF probes!
+    const boxMesh = makeBoxMesh(4, 4, 4, 0, 0, 14.0); // bottom at z = 12.0
+    const boxSdf = getOrCreateSDFCache(boxMesh);
+    boxSdf.refreshMatrix();
+
+    const origBoxSdf = boxSdf.exactSignedDistanceAt.bind(boxSdf);
+    let boxSdfCalls = 0;
+    boxSdf.exactSignedDistanceAt = (x, y, z) => {
+        boxSdfCalls++;
+        return origBoxSdf(x, y, z);
+    };
+
+    const flatCandidate: CandidatePoint = {
+        id: 'flat-1',
+        tipPos: { x: 0, y: 0, z: 12.0 },
+        tipNormal: { x: 0, y: 0, z: -1 },
+        modelId: 'm',
+        source: 'minima',
+        islandAreaMm2: 0.05,
+        zHeight: 12.0,
+        priority: 0.5,
+    };
+
+    let flatRes: ReturnType<typeof classifyAndRouteSpikeTwig>;
+    try {
+        flatRes = classifyAndRouteSpikeTwig(flatCandidate, {
+            mesh: boxMesh,
+            sdf: boxSdf,
+            draft: emptyDraft(),
+            defaultTipDiameterMm: 0.28,
+            stickVsTwigCutoffMm: 5.0,
+        });
+    } finally {
+        boxSdf.exactSignedDistanceAt = origBoxSdf;
+    }
+
+    assert.equal(flatRes.kind, 'reject');
+    assert.equal(flatRes.failedGate, 'G3');
+    assert.equal(boxSdfCalls, 0, `expected 0 SDF probes on G3-rejected cap, got ${boxSdfCalls}`);
+
+    // 2. Valid acute cone over lower body still routes to 'twig' identically.
+    const bodyGeom = new THREE.BoxGeometry(6, 6, 3).translate(2.0, 0, 7.5);
+    const coneGeom = makeDownwardConeGeometry(0, 0, 12.0, 14.5, 0, 0.91, 12);
+    const normalized = [coneGeom, bodyGeom].map((g) => {
+        const nonIdx = g.index ? g.toNonIndexed() : g;
+        const posOnly = new THREE.BufferGeometry();
+        posOnly.setAttribute('position', nonIdx.getAttribute('position'));
+        return posOnly;
+    });
+    const merged = mergeGeometries(normalized, false)!;
+    merged.computeVertexNormals();
+    accelerateGeometry(merged);
+    const acuteMesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    acuteMesh.updateMatrixWorld(true);
+    const acuteSdf = getOrCreateSDFCache(acuteMesh);
+    acuteSdf.refreshMatrix();
+
+    const validRes = classifyAndRouteSpikeTwig(flatCandidate, {
+        mesh: acuteMesh,
+        sdf: acuteSdf,
+        draft: emptyDraft(),
+        defaultTipDiameterMm: 0.28,
+        stickVsTwigCutoffMm: 5.0,
+    });
+    assert.equal(validRes.kind, 'twig');
+    assert.ok(validRes.bridge.spanMm >= 0.8 && validRes.bridge.spanMm <= 5.0);
+});
+
+test('L3: measureHorizontalCrossSectionAtZ 1-Lipschitz stepping matches reference radius while cutting SDF queries', () => {
+    // 1. Wide solid block (10x10x10 centered at (0,0,10)): radius >> 1.8 mm -> saturated in 1 SDF query (vs 144).
+    const wideMesh = makeBoxMesh(10, 10, 10, 0, 0, 10);
+    const wideSdf = getOrCreateSDFCache(wideMesh);
+    wideSdf.refreshMatrix();
+
+    const origWide = wideSdf.exactSignedDistanceAt.bind(wideSdf);
+    let wideCalls = 0;
+    wideSdf.exactSignedDistanceAt = (x, y, z) => {
+        wideCalls++;
+        return origWide(x, y, z);
+    };
+    let wideCross: ReturnType<typeof measureHorizontalCrossSectionAtZ>;
+    try {
+        wideCross = measureHorizontalCrossSectionAtZ(wideSdf, 0, 0, 10, 1.8);
+    } finally {
+        wideSdf.exactSignedDistanceAt = origWide;
+    }
+    assert.equal(wideCross.saturatedHalfAxes, 16);
+    assert.ok(Math.abs(wideCross.minSpanMm - 3.6) < 1e-6);
+    assert.ok(Math.abs(wideCross.maxSpanMm - 3.6) < 1e-6);
+    assert.ok(wideCalls <= 20, `expected 1-Lipschitz early saturation (<= 20 calls, vs 144), got ${wideCalls}`);
+
+    // 2. Cylinder of radius 1.1 mm (diameter 2.2 mm): matches reference diameter within 0.05 mm with far fewer queries.
+    const cylGeom = new THREE.CylinderGeometry(1.1, 1.1, 6, 32);
+    cylGeom.rotateX(Math.PI / 2); // align cylinder axis with Z
+    cylGeom.translate(0, 0, 10);
+    accelerateGeometry(cylGeom);
+    const cylMesh = new THREE.Mesh(cylGeom, new THREE.MeshBasicMaterial());
+    cylMesh.updateMatrixWorld(true);
+    const cylSdf = getOrCreateSDFCache(cylMesh);
+    cylSdf.refreshMatrix();
+
+    const origCyl = cylSdf.exactSignedDistanceAt.bind(cylSdf);
+    let cylCalls = 0;
+    cylSdf.exactSignedDistanceAt = (x, y, z) => {
+        cylCalls++;
+        return origCyl(x, y, z);
+    };
+    let cylCross: ReturnType<typeof measureHorizontalCrossSectionAtZ>;
+    try {
+        cylCross = measureHorizontalCrossSectionAtZ(cylSdf, 0, 0, 10, 1.8);
+    } finally {
+        cylSdf.exactSignedDistanceAt = origCyl;
+    }
+    assert.equal(cylCross.saturatedHalfAxes, 0);
+    assert.ok(Math.abs(cylCross.minSpanMm - 2.2) <= 0.06, `expected minSpanMm ≈ 2.2, got ${cylCross.minSpanMm}`);
+    assert.ok(Math.abs(cylCross.maxSpanMm - 2.2) <= 0.06, `expected maxSpanMm ≈ 2.2, got ${cylCross.maxSpanMm}`);
+    // Fixed 0.20mm stepping took 6 steps * 16 half-axes = 96 queries; 1-Lipschitz should take <= 45.
+    assert.ok(cylCalls <= 45, `expected 1-Lipschitz stepping <= 45 SDF calls (vs 96), got ${cylCalls}`);
 });
