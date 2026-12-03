@@ -215,12 +215,22 @@ function findBestBranchConePlacement(args: {
         });
     }
 
+    if (best.preferred !== null && best.preferred.score <= 1e-4) {
+        return {
+            cone: best.preferred.cone,
+            socketPos: best.preferred.socketPos,
+            rerouted: false,
+            blocked: false,
+        };
+    }
+
     for (const polarDeg of BRANCH_SOCKET_POLAR_DEG) {
         const polarRad = THREE.MathUtils.degToRad(polarDeg);
         const sinPolar = Math.sin(polarRad);
         const cosPolar = Math.cos(polarRad);
+        const azimuths = polarDeg === 0 ? [0] : BRANCH_SOCKET_AZIMUTH_DEG;
 
-        for (const azimuthDeg of BRANCH_SOCKET_AZIMUTH_DEG) {
+        for (const azimuthDeg of azimuths) {
             const azimuthRad = THREE.MathUtils.degToRad(azimuthDeg);
             const tangentComponent = tangentForward.clone().multiplyScalar(Math.cos(azimuthRad) * sinPolar)
                 .add(tangentRight.clone().multiplyScalar(Math.sin(azimuthRad) * sinPolar));
@@ -234,9 +244,35 @@ function findBestBranchConePlacement(args: {
                 continue;
             }
 
+            const preSurfacePenalty = (1 - Math.max(-1, Math.min(1, axis.dot(surfaceNormal)))) * 6.75;
+            const preDesiredPenalty = (1 - Math.max(-1, Math.min(1, axis.dot(desiredDirection)))) * 0.35;
+
             for (const stretch of BRANCH_SOCKET_STRETCH_FACTORS) {
                 const candidateLength = Math.max(nominalLengthMm, nominalLengthMm * stretch);
                 const candidateSocket = coneStart.clone().add(axis.clone().multiplyScalar(candidateLength));
+                const lean = coneLeanFromVerticalDeg(tipPos, candidateSocket);
+                const preExtraLengthMm = Math.max(0, candidateLength - nominalLengthMm);
+                const candidateScore = preSurfacePenalty
+                    + preDesiredPenalty
+                    + candidateSocket.distanceTo(desiredSocket) * 0.95
+                    + preExtraLengthMm * 5.5
+                    + preExtraLengthMm * preExtraLengthMm * 1.6;
+
+                if (
+                    best.preferred !== null
+                    && (lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG || candidateScore >= best.preferred.score - 1e-9)
+                ) {
+                    continue;
+                }
+                if (
+                    best.preferred === null
+                    && best.candidate !== null
+                    && lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
+                    && candidateScore >= best.candidate.score - 1e-9
+                ) {
+                    continue;
+                }
+
                 const candidateCone = buildAuthoredBranchCone(
                     tipPos,
                     tipNormal,

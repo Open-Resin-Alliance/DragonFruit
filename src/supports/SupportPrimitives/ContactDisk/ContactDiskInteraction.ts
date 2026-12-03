@@ -29,6 +29,31 @@ const SAFE_B_MIN_CORNER_SPREAD_RAD = THREE.MathUtils.degToRad(35);
  * re-asks it for an unchanged contact; the SDF probe was the hot part.
  */
 const diskThicknessCache = new WeakMap<THREE.Mesh, Map<string, number>>();
+const meshMatrixStampCache = new WeakMap<THREE.Mesh, { elements: Float64Array; version: number }>();
+
+function getMeshMatrixStampVersion(mesh: THREE.Mesh): number {
+    const els = mesh.matrixWorld.elements;
+    let stamp = meshMatrixStampCache.get(mesh);
+    if (!stamp) {
+        const copy = new Float64Array(16);
+        for (let i = 0; i < 16; i++) copy[i] = els[i];
+        stamp = { elements: copy, version: 1 };
+        meshMatrixStampCache.set(mesh, stamp);
+        return stamp.version;
+    }
+    let changed = false;
+    for (let i = 0; i < 16; i++) {
+        if (stamp.elements[i] !== els[i]) {
+            changed = true;
+            break;
+        }
+    }
+    if (changed) {
+        for (let i = 0; i < 16; i++) stamp.elements[i] = els[i];
+        stamp.version += 1;
+    }
+    return stamp.version;
+}
 
 const _uncollidedAxisScratch: Vec3 = { x: 0, y: 0, z: 0 };
 
@@ -67,11 +92,22 @@ function resolveCollisionAwareDiskThickness(
 
     // The world matrix and geometry are part of the thickness: the same mesh
     // object is reused when the model is moved or its geometry is replaced.
-    const meshKey = `${collisionMesh.matrixWorld.elements.join(',')}|${collisionMesh.geometry?.uuid ?? ''}`;
+    // Key by quantized unit cone axis direction (independent of socket stretch length).
+    const meshKey = `${collisionMesh.uuid}:v${getMeshMatrixStampVersion(collisionMesh)}|${collisionMesh.geometry?.uuid ?? ''}`;
+    const dirX = socketTarget.x - contactPos.x;
+    const dirY = socketTarget.y - contactPos.y;
+    const dirZ = socketTarget.z - contactPos.z;
+    const dirLen = Math.hypot(dirX, dirY, dirZ);
+    const ux = dirLen > 1e-9 ? dirX / dirLen : surfaceNormal.x;
+    const uy = dirLen > 1e-9 ? dirY / dirLen : surfaceNormal.y;
+    const uz = dirLen > 1e-9 ? dirZ / dirLen : surfaceNormal.z;
+    const qx = Math.round(ux * 1e4);
+    const qy = Math.round(uy * 1e4);
+    const qz = Math.round(uz * 1e4);
     const baseCacheKey = `${meshKey}`
         + `|${contactPos.x},${contactPos.y},${contactPos.z}`
         + `|${surfaceNormal.x},${surfaceNormal.y},${surfaceNormal.z}`
-        + `|${socketTarget.x},${socketTarget.y},${socketTarget.z}`
+        + `|${qx},${qy},${qz}`
         + `|${cone.profile.contactDiameterMm},${cone.profile.bodyDiameterMm}`
         + `|${baseMaxStandoff},${uncollidedThickness}`;
     const cacheKey = edgeSafeguards

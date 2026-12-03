@@ -162,6 +162,7 @@ function attachToHost(args: {
     attachStepMm: number;
     mesh?: THREE.Mesh;
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     for (const host of args.hosts) {
         if (host.entity.segments.length === 0) continue;
@@ -179,6 +180,7 @@ function attachToHost(args: {
             tipNormal: args.tipNormal,
             modelId: args.modelId,
             occupiedPoint: args.occupiedPoint ?? false,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (decision) return decision;
     }
@@ -460,8 +462,10 @@ function tryBuildAutoLeafDecision(args: {
     settings: DecideGridPlacementArgs['settings'];
     mesh?: THREE.Mesh;
     getCapAnchor?: () => LeafCapAnchor | undefined;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor } = args;
+    const tipContactDiameterMm = args.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const dx = tipPos.x - knot.pos.x;
     const dy = tipPos.y - knot.pos.y;
     const dz = tipPos.z - knot.pos.z;
@@ -491,6 +495,7 @@ function tryBuildAutoLeafDecision(args: {
         modelId,
         parentKnot: knot,
         hostDiameterMm,
+        tipContactDiameterMm,
         mesh,
         ...(capAnchor ? { capAnchor } : {}),
     });
@@ -561,12 +566,14 @@ function selectAttachmentDecision(args: {
      * short member under a contact), because refusing it leaves the tip unplaced.
      */
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const {
         nodeKey, hostTypeId, hostId, hostEntity, hostRoot, tipPos,
         minAngleDeg, settings, attachStepMm, mesh, tipNormal, modelId,
         occupiedPoint = false,
     } = args;
+    const tipContactDiameterMm = args.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const hostTrunk = settingsRootedHost(hostTypeId, hostEntity);
     const shaftDiameterMm = settings.shaft.diameterMm;
     // A member may not leave its host shallower than the configured branch
@@ -688,6 +695,7 @@ function selectAttachmentDecision(args: {
                 settings,
                 mesh,
                 getCapAnchor,
+                tipContactDiameterMm,
             });
             if (leafDecision) {
                 const departureDeg = memberDepartureAngleFromVerticalDeg(pos, tipPos);
@@ -718,6 +726,7 @@ function selectAttachmentDecision(args: {
                 parentKnot: knot,
                 mesh,
                 shaftDiameterMm: shaftMm,
+                tipContactDiameterMm,
             });
             let { branch, supportData } = buildAt(flooredShaftMm);
             // The floor is a fit rule for the step at the knot, not a licence to
@@ -781,6 +790,7 @@ function findNeighborAttachment(args: {
     settings: DecideGridPlacementArgs['settings'];
     attachStepMm: number;
     mesh?: THREE.Mesh;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const [gxStr, gyStr] = args.nodeKey.split(',');
     const gx = Number(gxStr);
@@ -804,6 +814,7 @@ function findNeighborAttachment(args: {
             settings: args.settings,
             attachStepMm: args.attachStepMm,
             mesh: args.mesh,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (neighborDecision) {
             return neighborDecision;
@@ -948,6 +959,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
 
     const minAngleDeg = settings.grid.minBranchAngleDeg;
     const attachStepMm = settings.grid.attachSearchStepMm;
+    const tipContactDiameterMm = args.overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const resolvedNodeKey = getResolvedSnappedNodeKey(candidate.route);
     const preferredReference = candidate.route.unsnappedBottomPos ?? candidate.root.transform.pos;
 
@@ -984,6 +996,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 attachStepMm,
                 mesh,
                 occupiedPoint: true,
+                tipContactDiameterMm,
             });
             if (attachment) return attachment;
 
@@ -997,6 +1010,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 settings,
                 attachStepMm,
                 mesh,
+                tipContactDiameterMm,
             });
             if (neighborMerge) return neighborMerge;
 
@@ -1058,6 +1072,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             settings,
             attachStepMm,
             mesh,
+            tipContactDiameterMm,
         });
         if (neighborDecision) {
             return neighborDecision;
@@ -1117,6 +1132,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         tipNormal,
         modelId,
         occupiedPoint: true,
+        tipContactDiameterMm,
     });
     perfMeasureWithSpike('grid:attach-search', 'grid:attachment-search');
     if (attachment) return attachment;
@@ -1131,6 +1147,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         settings,
         attachStepMm,
         mesh,
+        tipContactDiameterMm,
     });
     if (neighborDecision) {
         return neighborDecision;
