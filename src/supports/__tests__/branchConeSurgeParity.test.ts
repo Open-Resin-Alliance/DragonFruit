@@ -19,6 +19,11 @@ import {
     type ContactConeSweep,
 } from '../PlacementLogic/CollisionAvoidance';
 import { isConeFrustumClear } from '../PlacementLogic/contactConeInvariant';
+import {
+    collectFanShaftPoints,
+    fanLeafToHost,
+    mergeNearbyTrunkRoots,
+} from '../autoSupport/autoPlace';
 import type { ContactCone, SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import type { Knot, SupportState } from '../types';
 
@@ -443,6 +448,198 @@ test('L1.2: grid-Lipschitz fast-skip & B_exact match unbounded reference (exteri
         );
     } finally {
         probe.restore();
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('L1.3a: at-capacity host triggers 0 buildHostedBranch/BVH probes in fanLeafToHost', () => {
+    const floor = new THREE.BoxGeometry(20, 20, 2).translate(0, 0, -1);
+    const mesh = makeBvhMesh(floor);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+    const probe = instrumentBvhClosestPoint(mesh);
+    const prevSettings = getSettings();
+
+    try {
+        const settings = createDefaultSettings();
+        setSettings(settings);
+
+        const hostBuild = buildTrunkData({
+            tipPos: { x: 0, y: 0, z: 20 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: 'model-1',
+        });
+        const draft = makeEmptySupportState();
+        draft.roots[hostBuild.root.id] = hostBuild.root;
+        draft.trunks[hostBuild.trunk.id] = hostBuild.trunk;
+
+        // Fill host to maxAttachments = 1 by attaching a leaf on its top segment
+        const hostSeg = hostBuild.trunk.segments[hostBuild.trunk.segments.length - 1];
+        const knotId = 'k-fill-1';
+        draft.knots[knotId] = {
+            id: knotId,
+            parentShaftId: hostSeg.id,
+            t: 0.5,
+            pos: { x: 0, y: 0, z: 10 },
+            diameter: 1.2,
+        };
+        draft.leaves['leaf-fill-1'] = {
+            id: 'leaf-fill-1',
+            typeId: 'leaf',
+            modelId: 'model-1',
+            parentKnotId: knotId,
+            contactCone: {
+                id: 'cone-fill-1',
+                pos: { x: 1, y: 0, z: 12 },
+                normal: { x: 0, y: 0, z: -1 },
+                surfaceNormal: { x: 0, y: 0, z: -1 },
+                profile: {
+                    type: 'disk',
+                    contactDiameterMm: 0.3,
+                    bodyDiameterMm: 1.0,
+                    lengthMm: 2.0,
+                    penetrationMm: 0.2,
+                    diskThicknessMm: 0.1,
+                    maxStandoffMm: 1.5,
+                    standoffAngleThreshold: Math.PI / 4,
+                },
+            },
+        };
+
+        const shaftPoints = collectFanShaftPoints(draft);
+        probe.reset();
+        const res = fanLeafToHost(
+            { x: 2.0, y: 0, z: 18 }, // > 4.5 mm span from lower samples -> branch attempt
+            'model-1',
+            shaftPoints,
+            new Set<string>(),
+            'test',
+            12,
+            12,
+            50,
+            1, // maxAttachments = 1 -> host is already at capacity!
+            draft,
+            mesh,
+            'island',
+            'steepest',
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { skipSurfaceRaycast: true, preResolvedTip: true, preResolvedNormal: { x: 0, y: 0, z: -1 } },
+        );
+        const bvhCalls = probe.count();
+
+        assert.equal(res.ok, false, 'at-capacity host must refuse');
+        if (!res.ok) {
+            assert.equal(res.reason, 'capacity', 'refusal reason must be capacity');
+        }
+        assert.equal(
+            bvhCalls,
+            0,
+            `at-capacity host must trigger 0 buildHostedBranch/BVH probes, got ${bvhCalls}`,
+        );
+    } finally {
+        probe.restore();
+        setSettings(prevSettings);
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('L1.3b: mergeNearbyTrunkRoots skips exhausted hosts and deduplicates failed (contact, host) pairs across tiers', () => {
+    const floor = new THREE.BoxGeometry(20, 20, 2).translate(0, 0, -1);
+    const mesh = makeBvhMesh(floor);
+    const sdf = getOrCreateSDFCache(mesh);
+    sdf.refreshMatrix();
+    const probe = instrumentBvhClosestPoint(mesh);
+    const prevSettings = getSettings();
+
+    try {
+        const settings = createDefaultSettings();
+        setSettings(settings);
+
+        // Survivor at (0, 0, 20), victim at (0.3, 0, 18), neighbor at (3.5, 0, 20).
+        // Both survivor and neighbor are already at maxAttachments = 1.
+        const survivorBuild = buildTrunkData({
+            tipPos: { x: 0, y: 0, z: 20 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: 'model-1',
+        });
+        const victimBuild = buildTrunkData({
+            tipPos: { x: 0.3, y: 0, z: 18 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: 'model-1',
+        });
+        const neighborBuild = buildTrunkData({
+            tipPos: { x: 3.5, y: 0, z: 20 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: 'model-1',
+        });
+
+        const draft = makeEmptySupportState();
+        for (const b of [survivorBuild, victimBuild, neighborBuild]) {
+            draft.roots[b.root.id] = b.root;
+            draft.trunks[b.trunk.id] = b.trunk;
+        }
+
+        const fillHost = (trunk: typeof survivorBuild.trunk, tag: string, xOffset: number) => {
+            const seg = trunk.segments[trunk.segments.length - 1];
+            const kid = `k-${tag}`;
+            draft.knots[kid] = {
+                id: kid,
+                parentShaftId: seg.id,
+                t: 0.5,
+                pos: { x: xOffset, y: 0, z: 10 },
+                diameter: 1.2,
+            };
+            draft.leaves[`leaf-${tag}`] = {
+                id: `leaf-${tag}`,
+                typeId: 'leaf',
+                modelId: 'model-1',
+                parentKnotId: kid,
+                contactCone: {
+                    id: `cone-${tag}`,
+                    pos: { x: xOffset + 0.5, y: 0.5, z: 12 },
+                    normal: { x: 0, y: 0, z: -1 },
+                    surfaceNormal: { x: 0, y: 0, z: -1 },
+                    profile: {
+                        type: 'disk',
+                        contactDiameterMm: 0.3,
+                        bodyDiameterMm: 1.0,
+                        lengthMm: 2.0,
+                        penetrationMm: 0.2,
+                        diskThicknessMm: 0.1,
+                        maxStandoffMm: 1.5,
+                        standoffAngleThreshold: Math.PI / 4,
+                    },
+                },
+            };
+        };
+
+        fillHost(survivorBuild.trunk, 'surv', 0);
+        fillHost(neighborBuild.trunk, 'neigh', 3.5);
+
+        probe.reset();
+        const mergeRes = mergeNearbyTrunkRoots(draft, 'model-1', {
+            mesh,
+            maxAngleDeg: 50,
+            maxAttachments: 1,
+            fanRadiusMm: 12,
+            gridHostFanRadiusMm: 12,
+            gridHostIds: new Set<string>(),
+        });
+        const bvhCalls = probe.count();
+
+        assert.equal(mergeRes.merged, 0, 'exhausted hosts cannot absorb victim');
+        assert.equal(
+            bvhCalls,
+            0,
+            `mergeNearbyTrunkRoots must skip already-exhausted hosts across all tiers (0 BVH probes), got ${bvhCalls}`,
+        );
+    } finally {
+        probe.restore();
+        setSettings(prevSettings);
         clearSDFCacheForMesh(mesh.uuid);
     }
 });

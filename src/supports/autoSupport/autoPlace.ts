@@ -5387,6 +5387,17 @@ export function fanLeafToHost(
         ? [...rankedCandidates, ...rescue.slice(0, 6)]
         : (rankedCandidates.length > 0 ? rankedCandidates : rescue);
 
+    const hostCapacityCache = maxAttachments > 0 ? new Map<string, boolean>() : null;
+    const isHostAtCapacityCached = (hostTypeId: SupportTypeId, hostId: string): boolean => {
+        if (!hostCapacityCache) return false;
+        let atCap = hostCapacityCache.get(hostId);
+        if (atCap === undefined) {
+            atCap = isHostAtAttachmentCapacity(hostTypeId, hostId, maxAttachments, draft);
+            hostCapacityCache.set(hostId, atCap);
+        }
+        return atCap;
+    };
+
     const tryAttachPool = (leafSpanCeilingMm: number, allowBranch: boolean) => {
         let lastBlockedReason: FanLeafRefusal | null = null;
         const resolvedForTip = getResolvedSurfaceNormal();
@@ -5417,6 +5428,10 @@ export function fanLeafToHost(
             if (!allowBranch && spanMm > leafSpanCeilingMm) continue;
             const isBranchHost = sp.hostTypeId === 'branch';
             if (isBranchHost && spanMm > MAX_LEAF_FALLBACK_SPAN_MM) continue;
+            if (isHostAtCapacityCached(sp.hostTypeId, sp.hostId)) {
+                lastBlockedReason = 'capacity';
+                continue;
+            }
             const existingReusedKnot = reuseKnotId ? draft.knots[reuseKnotId] : undefined;
             const isReusedKnot = Boolean(existingReusedKnot);
             const parentKnot = existingReusedKnot ?? {
@@ -5533,10 +5548,6 @@ export function fanLeafToHost(
                         lastBlockedReason = 'cross';
                         continue;
                     }
-                    if (maxAttachments > 0 && isHostAtAttachmentCapacity(sp.hostTypeId, sp.hostId, maxAttachments, draft)) {
-                        lastBlockedReason = 'capacity';
-                        continue;
-                    }
                     if (cappedTip !== undefined && built.branch.contactCone) {
                         built.branch.contactCone = applyExplicitTipCapToCone(built.branch.contactCone, cappedTip);
                     }
@@ -5606,10 +5617,6 @@ export function fanLeafToHost(
                 { excludedObstacleHostIds: excludeHostIds, excludeMemberId: crossExcludeMemberId },
             )) {
                 lastBlockedReason = 'cross';
-                continue;
-            }
-            if (maxAttachments > 0 && isHostAtAttachmentCapacity(sp.hostTypeId, sp.hostId, maxAttachments, draft)) {
-                lastBlockedReason = 'capacity';
                 continue;
             }
 
@@ -5949,33 +5956,84 @@ export function mergeNearbyTrunkRoots(
         }
         const preExistingKnotIds = new Set(Object.keys(draft.knots));
         const leafMergeRadiusMm = Math.min(options.fanRadiusMm, MAX_LEAF_SPAN_BEFORE_BRANCH_MM);
+        const allModelHostIds = new Set<string>();
+        for (const sample of allModelTrunkSamples) allModelHostIds.add(sample.hostId);
+        const initialExhaustedHostIds = new Set<string>();
+        if (options.maxAttachments > 0) {
+            for (const hostId of allModelHostIds) {
+                if (isHostAtAttachmentCapacity('trunk', hostId, options.maxAttachments, draft)) {
+                    initialExhaustedHostIds.add(hostId);
+                }
+            }
+        }
+        // Failed (contactIdx, hostId) pairs for 'steepest' tier that cannot succeed
+        // in Pass 2 (geometry/angle/mesh rejection or identical draft state).
+        const failedSteepPairs = new Set<string>();
+        const hasEligibleHost = (poolToUse: FanShaftPoint[], excludedCandidates?: ReadonlySet<string>): boolean => {
+            if (!excludedCandidates || excludedCandidates.size === 0) return poolToUse.length > 0;
+            for (const s of poolToUse) {
+                if (!excludedCandidates.has(s.hostId)) return true;
+            }
+            return false;
+        };
         const tryMergeAttach = (
             currentDraft: SupportState,
             targetContact: { tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number },
             poolToUse: FanShaftPoint[],
             reachMm: number,
             order: FanHostOrder,
-        ) => fanLeafToHost(
-            targetContact.tip,
-            modelId,
-            poolToUse,
-            options.gridHostIds,
-            'rm',
-            reachMm,
-            reachMm,
-            options.maxAngleDeg,
-            options.maxAttachments,
-            currentDraft,
-            options.mesh,
-            targetContact.origin,
-            order,
-            order === 'nearest' ? reachMm : undefined,
-            excluded,
-            options.autoSettings,
-            targetContact.tipDiameterMm,
-            undefined,
-            options.tipIndex ? { tipIndex: options.tipIndex, excludeEntityIds: excluded, deferTipIndexUpdate: true, allowSupersede: false } : undefined,
-        );
+            excludedCandidates?: ReadonlySet<string>,
+        ): ReturnType<typeof fanLeafToHost> => {
+            if (!hasEligibleHost(poolToUse, excludedCandidates)) {
+                return { ok: false, reason: initialExhaustedHostIds.size > 0 ? 'capacity' : 'noHost' };
+            }
+            const tipOpts = options.tipIndex
+                ? {
+                    tipIndex: options.tipIndex,
+                    excludeEntityIds: excluded,
+                    ...(excludedCandidates && excludedCandidates.size > 0 ? { excludeCandidateHostIds: excludedCandidates } : {}),
+                    deferTipIndexUpdate: true,
+                    allowSupersede: false,
+                }
+                : (excludedCandidates && excludedCandidates.size > 0
+                    ? { excludeCandidateHostIds: excludedCandidates }
+                    : undefined);
+            return fanLeafToHost(
+                targetContact.tip,
+                modelId,
+                poolToUse,
+                options.gridHostIds,
+                'rm',
+                reachMm,
+                reachMm,
+                options.maxAngleDeg,
+                options.maxAttachments,
+                currentDraft,
+                options.mesh,
+                targetContact.origin,
+                order,
+                order === 'nearest' ? reachMm : undefined,
+                excluded,
+                options.autoSettings,
+                targetContact.tipDiameterMm,
+                undefined,
+                tipOpts,
+            );
+        };
+        const recordSteepFailure = (
+            contactIdx: number,
+            poolToUse: FanShaftPoint[],
+            reason: FanLeafRefusal,
+            noPriorCreated: boolean,
+            excludedCandidates?: ReadonlySet<string>,
+        ): void => {
+            if (!noPriorCreated && (reason === 'cross' || reason === 'capacity')) return;
+            for (const s of poolToUse) {
+                if (!excludedCandidates?.has(s.hostId)) {
+                    failedSteepPairs.add(`${contactIdx}:${s.hostId}`);
+                }
+            }
+        };
         const runPairMergePass = (allowNearestLeafTier: boolean): {
             attempt: SupportState;
             refused: FanLeafRefusal | null;
@@ -5986,35 +6044,80 @@ export function mergeNearbyTrunkRoots(
             let passRefused: FanLeafRefusal | null = null;
             const passCreated: Array<{ entityId: string; kind: SupportTypeId; knotId?: string }> = [];
             let usedNearest = false;
-            for (const contact of contacts) {
+            const passExhaustedHostIds = new Set<string>(initialExhaustedHostIds);
+            for (let contactIdx = 0; contactIdx < contacts.length; contactIdx++) {
+                const contact = contacts[contactIdx];
+                const noPriorCreated = passCreated.length === 0;
+                const buildSteepExcludes = (extraHostId?: string): Set<string> => {
+                    const set = new Set<string>(passExhaustedHostIds);
+                    if (extraHostId) set.add(extraHostId);
+                    for (const hostId of allModelHostIds) {
+                        if (failedSteepPairs.has(`${contactIdx}:${hostId}`)) set.add(hostId);
+                    }
+                    return set;
+                };
                 // Try primary survivor with <= 4.5 mm 'nearest' first (when allowed), falling
                 // back to full 'steepest' branch reach, then overflow onto clear neighbors.
                 let result: ReturnType<typeof fanLeafToHost>;
                 if (allowNearestLeafTier) {
-                    const nearPrimary = tryMergeAttach(passAttempt, contact, survivorPool, leafMergeRadiusMm, 'nearest');
+                    const nearPrimary = tryMergeAttach(
+                        passAttempt, contact, survivorPool, leafMergeRadiusMm, 'nearest', passExhaustedHostIds,
+                    );
                     if (nearPrimary.ok) {
                         result = nearPrimary;
                         usedNearest = true;
                     } else if (options.fanRadiusMm > leafMergeRadiusMm) {
-                        result = tryMergeAttach(passAttempt, contact, survivorPool, options.fanRadiusMm, 'steepest');
+                        const steepSurvExcl = buildSteepExcludes();
+                        result = tryMergeAttach(
+                            passAttempt, contact, survivorPool, options.fanRadiusMm, 'steepest', steepSurvExcl,
+                        );
+                        if (!result.ok) {
+                            recordSteepFailure(contactIdx, survivorPool, result.reason, noPriorCreated, steepSurvExcl);
+                        }
                     } else {
                         result = nearPrimary;
                     }
                     if (!result.ok && allModelTrunkSamples.length > survivorPool.length) {
-                        const nearAll = tryMergeAttach(passAttempt, contact, allModelTrunkSamples, leafMergeRadiusMm, 'nearest');
+                        // Survivor already failed nearPrimary (and steepSurvivor if applicable):
+                        // exclude pair.survivorId from overlapping allModelTrunkSamples tiers.
+                        const nearAllExcl = new Set<string>(passExhaustedHostIds);
+                        nearAllExcl.add(pair.survivorId);
+                        const nearAll = tryMergeAttach(
+                            passAttempt, contact, allModelTrunkSamples, leafMergeRadiusMm, 'nearest', nearAllExcl,
+                        );
                         if (nearAll.ok) {
                             result = nearAll;
                             usedNearest = true;
                         } else if (options.fanRadiusMm > leafMergeRadiusMm) {
-                            const steepAll = tryMergeAttach(passAttempt, contact, allModelTrunkSamples, options.fanRadiusMm, 'steepest');
-                            if (steepAll.ok) result = steepAll;
+                            const steepAllExcl = buildSteepExcludes(pair.survivorId);
+                            const steepAll = tryMergeAttach(
+                                passAttempt, contact, allModelTrunkSamples, options.fanRadiusMm, 'steepest', steepAllExcl,
+                            );
+                            if (steepAll.ok) {
+                                result = steepAll;
+                            } else {
+                                recordSteepFailure(contactIdx, allModelTrunkSamples, steepAll.reason, noPriorCreated, steepAllExcl);
+                            }
                         }
                     }
                 } else {
-                    result = tryMergeAttach(passAttempt, contact, survivorPool, options.fanRadiusMm, 'steepest');
+                    const steepSurvExcl = buildSteepExcludes();
+                    result = tryMergeAttach(
+                        passAttempt, contact, survivorPool, options.fanRadiusMm, 'steepest', steepSurvExcl,
+                    );
+                    if (!result.ok) {
+                        recordSteepFailure(contactIdx, survivorPool, result.reason, noPriorCreated, steepSurvExcl);
+                    }
                     if (!result.ok && allModelTrunkSamples.length > survivorPool.length) {
-                        const steepAll = tryMergeAttach(passAttempt, contact, allModelTrunkSamples, options.fanRadiusMm, 'steepest');
-                        if (steepAll.ok) result = steepAll;
+                        const steepAllExcl = buildSteepExcludes(pair.survivorId);
+                        const steepAll = tryMergeAttach(
+                            passAttempt, contact, allModelTrunkSamples, options.fanRadiusMm, 'steepest', steepAllExcl,
+                        );
+                        if (steepAll.ok) {
+                            result = steepAll;
+                        } else {
+                            recordSteepFailure(contactIdx, allModelTrunkSamples, steepAll.reason, noPriorCreated, steepAllExcl);
+                        }
                     }
                 }
                 if (!result.ok) {
@@ -6029,6 +6132,12 @@ export function mergeNearbyTrunkRoots(
                 const knotId = typeof entity?.[knotField] === 'string' ? (entity[knotField] as string) : undefined;
                 passCreated.push({ entityId: result.entityId, kind: result.kind, knotId });
                 passAttempt = result.draft;
+                if (
+                    options.maxAttachments > 0
+                    && isHostAtAttachmentCapacity(result.hostTypeId, result.hostId, options.maxAttachments, passAttempt)
+                ) {
+                    passExhaustedHostIds.add(result.hostId);
+                }
             }
             if (!passRefused && options.mesh) {
                 // Validate built members with contactConeCollides / branchCollidesWithSDF
