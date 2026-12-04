@@ -69,6 +69,12 @@ export interface StefanPressureField {
     integratedForceMm4: number;
     /** Solid mask area reconstructed on the solver grid (mm²). */
     maskAreaMm2: number;
+    /** Row-major binary mask (`1` = solid cell continuously grounded to the build plate). */
+    coreGroundedMask?: Uint8Array;
+    /** Row-major 4-connected component label (`1..componentCount`, `0` = air). */
+    maskComponentLabels?: Int32Array;
+    /** Number of 4-connected solid components in `maskComponentLabels`. */
+    componentCount?: number;
 }
 
 export interface RepresentativeLayer {
@@ -331,30 +337,144 @@ export function solveStefanFieldFromSegments(
     };
 }
 
-/** Sample solved Screened Stefan pressure p̃ (mm²) at world `(x, y)` (3×3 max fallback on rim). */
+/** Sample solved Screened Stefan pressure p̃ (mm²) at world `(x, y)` (weighted 3×3 rim fallback). */
 export function sampleStefanPressure(field: StefanPressureField, x: number, y: number): number {
     const fi = (x - field.minX) / field.cellMm - 0.5;
     const fj = (y - field.minY) / field.cellMm - 0.5;
+    if (fi < -1.0 || fi > field.nx || fj < -1.0 || fj > field.ny) return 0;
     const i = Math.round(fi);
     const j = Math.round(fj);
-    if (i < 0 || i >= field.nx || j < 0 || j >= field.ny) return 0;
-    const direct = field.pressure[j * field.nx + i];
-    if (direct > 0) return direct;
-    // Surface overhang contacts can sit half a cell outside the rasterized interior;
-    // sample the immediate 3×3 neighborhood so rim overhangs feel the adjacent solid.
+    if (i >= 0 && i < field.nx && j >= 0 && j < field.ny) {
+        const direct = field.pressure[j * field.nx + i];
+        if (direct > 0) return direct;
+    }
+    // Surface overhang contacts can sit up to half a cell outside the rasterized
+    // solid boundary (including tight-bbox rims i = -1 / nx); weight the 3×3
+    // neighborhood by Euclidean distance and guard against bleeding across air holes.
+    const maxRimDistMm = 0.85 * field.cellMm;
+    const invFalloffMm = 1 / (1.5 * field.cellMm);
     let best = 0;
     for (let dj = -1; dj <= 1; dj++) {
         const jj = j + dj;
         if (jj < 0 || jj >= field.ny) continue;
+        const dyMm = (fj - jj) * field.cellMm;
         const row = jj * field.nx;
         for (let di = -1; di <= 1; di++) {
             const ii = i + di;
             if (ii < 0 || ii >= field.nx) continue;
             const p = field.pressure[row + ii];
-            if (p > best) best = p;
+            if (p <= 0) continue;
+            const dxMm = (fi - ii) * field.cellMm;
+            const dEuclid = Math.hypot(dxMm, dyMm);
+            if (dEuclid > maxRimDistMm) continue;
+            const weighted = p * Math.max(0, 1 - dEuclid * invFalloffMm);
+            if (weighted > best) best = weighted;
         }
     }
     return best;
+}
+
+/** Label 4-connected solid components (`pressure > 0`) on a Stefan pressure field. */
+export function labelStefanComponents(field: StefanPressureField): { labels: Int32Array; count: number } {
+    if (field.maskComponentLabels && field.componentCount !== undefined) {
+        return { labels: field.maskComponentLabels, count: field.componentCount };
+    }
+    const { nx, ny, pressure } = field;
+    const total = nx * ny;
+    const labels = new Int32Array(total);
+    const queue = new Int32Array(total);
+    let count = 0;
+
+    for (let idx = 0; idx < total; idx++) {
+        if (pressure[idx] <= 0 || labels[idx] !== 0) continue;
+        count++;
+        labels[idx] = count;
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = idx;
+        while (head < tail) {
+            const cur = queue[head++];
+            const ci = cur % nx;
+            const cj = (cur - ci) / nx;
+            if (ci > 0) {
+                const nIdx = cur - 1;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (ci + 1 < nx) {
+                const nIdx = cur + 1;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (cj > 0) {
+                const nIdx = cur - nx;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (cj + 1 < ny) {
+                const nIdx = cur + nx;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+        }
+    }
+
+    field.maskComponentLabels = labels;
+    field.componentCount = count;
+    return { labels, count };
+}
+
+function propagateGroundedMask(
+    prevField: StefanPressureField,
+    prevMask: Uint8Array,
+    currField: StefanPressureField,
+    dilateMm = 0.45,
+): Uint8Array {
+    const currMask = new Uint8Array(currField.nx * currField.ny);
+    const reachMm = dilateMm + 0.5 * prevField.cellMm;
+    const reachSq = reachMm * reachMm;
+    for (let j = 0; j < currField.ny; j++) {
+        const y = currField.minY + (j + 0.5) * currField.cellMm;
+        const pj0 = Math.max(0, Math.floor((y - reachMm - prevField.minY) / prevField.cellMm));
+        const pj1 = Math.min(prevField.ny - 1, Math.floor((y + reachMm - prevField.minY) / prevField.cellMm));
+        if (pj0 > pj1) continue;
+        const rowOffset = j * currField.nx;
+        for (let i = 0; i < currField.nx; i++) {
+            const idx = rowOffset + i;
+            if (currField.pressure[idx] <= 0) continue;
+            const x = currField.minX + (i + 0.5) * currField.cellMm;
+            const pi0 = Math.max(0, Math.floor((x - reachMm - prevField.minX) / prevField.cellMm));
+            const pi1 = Math.min(prevField.nx - 1, Math.floor((x + reachMm - prevField.minX) / prevField.cellMm));
+            if (pi0 > pi1) continue;
+            let hit = false;
+            for (let pj = pj0; pj <= pj1 && !hit; pj++) {
+                const py = prevField.minY + (pj + 0.5) * prevField.cellMm;
+                const dy = y - py;
+                const dySq = dy * dy;
+                if (dySq > reachSq) continue;
+                const pRow = pj * prevField.nx;
+                for (let pi = pi0; pi <= pi1; pi++) {
+                    if (prevMask[pRow + pi] === 0) continue;
+                    const px = prevField.minX + (pi + 0.5) * prevField.cellMm;
+                    const dx = x - px;
+                    if (dx * dx + dySq <= reachSq) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit) currMask[idx] = 1;
+        }
+    }
+    return currMask;
 }
 
 function packCell(cx: number, cy: number): number {
@@ -862,6 +982,49 @@ export function extractRepresentativeLayers(
     }
     flushCluster(planeCount - 1);
 
+    // Partition representative layers into plate-grounded solid core vs floating/fringe.
+    // When the model sits on the build plate (minZ <= 0.15 mm), propagate the grounded
+    // core mask upward via overlap with Dilate(prevMask, 0.45 mm).
+    if (layers.length > 0) {
+        let prevField: StefanPressureField | undefined;
+        let prevMask: Uint8Array | undefined;
+        if (minZ <= 0.15) {
+            const seedZ = Math.max(minZ + 0.05, 0.05);
+            const seedSegs = sliceWorldMeshAtPlanes(world, [seedZ])[0];
+            const seedField = seedSegs && seedSegs.length >= 12
+                ? solveStefanFieldFromSegments(seedSegs)
+                : undefined;
+            if (seedField) {
+                const seedMask = new Uint8Array(seedField.nx * seedField.ny);
+                for (let idx = 0; idx < seedField.pressure.length; idx++) {
+                    if (seedField.pressure[idx] > 0) seedMask[idx] = 1;
+                }
+                prevField = seedField;
+                prevMask = seedMask;
+            }
+        }
+
+        for (const layer of layers) {
+            const field = layer.stefanField;
+            if (!field) continue;
+            labelStefanComponents(field);
+            if (layer.zMm <= 0.15) {
+                const mask = new Uint8Array(field.nx * field.ny);
+                for (let idx = 0; idx < field.pressure.length; idx++) {
+                    if (field.pressure[idx] > 0) mask[idx] = 1;
+                }
+                field.coreGroundedMask = mask;
+                prevField = field;
+                prevMask = mask;
+            } else if (prevField && prevMask) {
+                const mask = propagateGroundedMask(prevField, prevMask, field, 0.45);
+                field.coreGroundedMask = mask;
+                prevField = field;
+                prevMask = mask;
+            }
+        }
+    }
+
     const growthResult = buildLayerGrowth(planeZ, areas, sliceSegments, { minX, minY, maxX, maxY });
     return growthResult.growth.length > 0
         ? {
@@ -901,7 +1064,7 @@ export function stefanTractionFactorAt(
     let foundLayer = false;
 
     for (const layer of profile.layers) {
-        if (layer.zMm >= zMm - 0.5 && layer.zMm <= zMm + 6.0) {
+        if (layer.zMm >= zMm - 0.25 && layer.zMm <= zMm + 1.5) {
             foundLayer = true;
             if (layer.areaJumpRatio > maxJump) maxJump = layer.areaJumpRatio;
             if (layer.stefanField) {
@@ -943,7 +1106,7 @@ export function tractionMultiplierAtZ(
     let found = false;
 
     for (const layer of profile.layers) {
-        if (layer.zMm >= zMm - 0.5 && layer.zMm <= zMm + 6.0) {
+        if (layer.zMm >= zMm - 0.25 && layer.zMm <= zMm + 1.5) {
             found = true;
             if (layer.areaMm2 > maxArea) maxArea = layer.areaMm2;
             if (layer.areaJumpRatio > maxJump) maxJump = layer.areaJumpRatio;
@@ -979,7 +1142,7 @@ export function tractionMultiplierAtZ(
  * from below (`z_c <= z_k + 0.5`), mark those lower contacts as load-protected
  * so Passes B/C never prune anchors carrying a heavy upper cross-section.
  */
-function computeDownwardLoadProtected(
+export function computeDownwardLoadProtected(
     profile: RepresentativeLayerProfile,
     candidates: readonly CandidatePoint[],
     areaPerSupportMm2: number,
@@ -988,33 +1151,121 @@ function computeDownwardLoadProtected(
     if (profile.layers.length === 0 || candidates.length === 0) return protectedSet;
 
     const refMeanP = referenceStefanMeanPressureMm2(areaPerSupportMm2);
+    const maxAssocMm = 4.0;
+    const maxAssocSq = maxAssocMm * maxAssocMm;
+
     for (const layer of profile.layers) {
         const field = layer.stefanField;
         if (!field || layer.areaMm2 < areaPerSupportMm2 * 1.5) continue;
 
-        // Layer's total Stefan-weighted peel demand (mm²-equivalent).
-        const layerTau = Math.max(
-            0.65,
-            Math.min(1.55, 0.50 + 0.50 * Math.pow(field.meanPressureMm2 / refMeanP, 0.22)),
-        );
-        const totalDemandMm2 = layer.areaMm2 * layerTau;
-        const maxX = field.minX + field.nx * field.cellMm + 4.0;
-        const maxY = field.minY + field.ny * field.cellMm + 4.0;
-        const minX = field.minX - 4.0;
-        const minY = field.minY - 4.0;
+        const { labels, count } = labelStefanComponents(field);
+        if (count <= 0) continue;
 
-        const carrying: CandidatePoint[] = [];
+        const groundedMask = field.coreGroundedMask;
+        const { nx, ny, minX, minY, cellMm, pressure } = field;
+        const h2 = cellMm * cellMm;
+        const areaScale = field.maskAreaMm2 > 1e-6 ? layer.areaMm2 / field.maskAreaMm2 : 1.0;
+
+        // Accumulate ungrounded cell counts, pressures, and XY bounds per 2D component.
+        const ungroundedCount = new Int32Array(count + 1);
+        const ungroundedPSum = new Float64Array(count + 1);
+        const compMinX = new Float64Array(count + 1);
+        const compMaxX = new Float64Array(count + 1);
+        const compMinY = new Float64Array(count + 1);
+        const compMaxY = new Float64Array(count + 1);
+        compMinX.fill(Infinity);
+        compMaxX.fill(-Infinity);
+        compMinY.fill(Infinity);
+        compMaxY.fill(-Infinity);
+
+        for (let j = 0; j < ny; j++) {
+            const y = minY + (j + 0.5) * cellMm;
+            const row = j * nx;
+            for (let i = 0; i < nx; i++) {
+                const idx = row + i;
+                const comp = labels[idx];
+                if (comp <= 0) continue;
+                const x = minX + (i + 0.5) * cellMm;
+                if (x < compMinX[comp]) compMinX[comp] = x;
+                if (x > compMaxX[comp]) compMaxX[comp] = x;
+                if (y < compMinY[comp]) compMinY[comp] = y;
+                if (y > compMaxY[comp]) compMaxY[comp] = y;
+                if (groundedMask && groundedMask[idx] === 1) continue;
+                ungroundedCount[comp]++;
+                ungroundedPSum[comp] += pressure[idx];
+            }
+        }
+
+        // Partition carrying candidates by their nearest connected component (within 4 mm).
+        const carryingByComp: CandidatePoint[][] = Array.from({ length: count + 1 }, () => []);
+        const searchCells = Math.ceil(maxAssocMm / cellMm);
+
         for (const c of candidates) {
             const p = c.tipPos;
             if (p.z > layer.zMm + 0.5) continue;
-            if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-            carrying.push(c);
+            const fi = (p.x - minX) / cellMm - 0.5;
+            const fj = (p.y - minY) / cellMm - 0.5;
+            if (
+                p.x < minX - maxAssocMm
+                || p.x > minX + nx * cellMm + maxAssocMm
+                || p.y < minY - maxAssocMm
+                || p.y > minY + ny * cellMm + maxAssocMm
+            ) {
+                continue;
+            }
+            const ci = Math.round(fi);
+            const cj = Math.round(fj);
+            let ownerComp = 0;
+            if (ci >= 0 && ci < nx && cj >= 0 && cj < ny) {
+                const direct = labels[cj * nx + ci];
+                if (direct > 0) ownerComp = direct;
+            }
+            if (ownerComp === 0) {
+                let bestD2 = maxAssocSq;
+                const i0 = Math.max(0, ci - searchCells);
+                const i1 = Math.min(nx - 1, ci + searchCells);
+                const j0 = Math.max(0, cj - searchCells);
+                const j1 = Math.min(ny - 1, cj + searchCells);
+                for (let jj = j0; jj <= j1; jj++) {
+                    const dy = (fj - jj) * cellMm;
+                    const dySq = dy * dy;
+                    if (dySq > bestD2) continue;
+                    const row = jj * nx;
+                    for (let ii = i0; ii <= i1; ii++) {
+                        const lbl = labels[row + ii];
+                        if (lbl <= 0) continue;
+                        const dx = (fi - ii) * cellMm;
+                        const d2 = dx * dx + dySq;
+                        if (d2 <= bestD2) {
+                            bestD2 = d2;
+                            ownerComp = lbl;
+                        }
+                    }
+                }
+            }
+            if (ownerComp > 0) {
+                carryingByComp[ownerComp].push(c);
+            }
         }
-        if (carrying.length === 0) continue;
 
-        const cumulativeCapacityMm2 = carrying.length * areaPerSupportMm2;
-        if (totalDemandMm2 > cumulativeCapacityMm2 * 0.85) {
-            for (const c of carrying) protectedSet.add(c);
+        for (let comp = 1; comp <= count; comp++) {
+            const uCells = ungroundedCount[comp];
+            if (uCells <= 0) continue;
+            const compAreaMm2 = uCells * h2 * areaScale;
+            if (compAreaMm2 < areaPerSupportMm2 * 1.5) continue;
+            const carrying = carryingByComp[comp];
+            if (carrying.length === 0) continue;
+
+            const meanP = ungroundedPSum[comp] / uCells;
+            const compTau = Math.max(
+                0.65,
+                Math.min(1.55, 0.50 + 0.50 * Math.pow(meanP / refMeanP, 0.22)),
+            );
+            const compDemandMm2 = compAreaMm2 * compTau;
+            const cumulativeCapacityMm2 = carrying.length * areaPerSupportMm2;
+            if (compDemandMm2 > cumulativeCapacityMm2 * 0.85) {
+                for (const c of carrying) protectedSet.add(c);
+            }
         }
     }
     return protectedSet;

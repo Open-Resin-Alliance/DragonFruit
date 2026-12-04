@@ -728,7 +728,7 @@ test('4I3-3: countIslandContacts rejects upslope tips with tip.z > maxVoxelZ + 0
     assert.equal(countIslandContacts(intIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 0);
     assert.equal(countIslandContacts(voxelIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 0);
 
-    // Overhang island keeps upslope coverage tolerance
+    // S-B2: overhang islands also enforce causal Z bounds (tip.z <= maxVoxelZ + 0.30)
     const ohIsland: DetectedIsland = {
         id: 'oh-sloped',
         source: 'overhang',
@@ -737,5 +737,6 @@ test('4I3-3: countIslandContacts rejects upslope tips with tip.z > maxVoxelZ + 0
         areaMm2: 0.20,
         contactVoxels: voxels,
     };
-    assert.equal(countIslandContacts(ohIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 1);
+    assert.equal(countIslandContacts(ohIsland, [{ x: 0.25, y: 0, z: 10.50 }], 1.2), 1);
+    assert.equal(countIslandContacts(ohIsland, [{ x: 0.25, y: 0, z: 10.70 }], 1.2), 0);
 });

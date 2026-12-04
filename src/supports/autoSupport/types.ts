@@ -21,6 +21,8 @@ export type PlacementOutcomeKind = SupportTypeId | 'reject';
 export interface CandidatePoint {
     /** Unique stable id from the source DetectedIsland. */
     id: string;
+    /** Source DetectedIsland id (preserved even on split/sub-apex/fill candidates). */
+    islandId?: string;
     /** Contact point on the model surface in world mm coordinates. */
     tipPos: Vec3;
     /** Surface normal at the contact point (world space, smoothed). */
@@ -91,6 +93,7 @@ export interface ForestLedgerEntry {
     displayId: string;
     kind: PlacedKind;
     entityId: string;
+    islandId?: string;
     areaMm2: number;
     zHeight: number;
     preset: 'detail' | 'structure' | 'anchor';

@@ -116,21 +116,24 @@ export function countIslandContacts(
     const isSmallOrDiscretePoint = !bounds && (island.source === 'minima' || (island.areaMm2 ?? 0) <= 2.0);
     const isLowPromNonStartMinima = !island.startIsland && island.source === 'minima' && (island.prominenceMm ?? 1) < 0.16;
     const tinyXyLimit = isLowPromNonStartMinima ? radiusMm : START_SUPPORT_CONSTANTS.tinyRadiusMm;
+    let minVoxelZ = Infinity;
     let maxVoxelZ = -Infinity;
-    if (island.source !== 'overhang') {
-        if (voxels && voxels.count > 0) {
-            for (let i = 0; i < voxels.count; i++) {
-                const vz = footprintZ(voxels, i);
-                if (vz !== null && vz > maxVoxelZ) maxVoxelZ = vz;
-            }
+    if (voxels && voxels.count > 0) {
+        for (let i = 0; i < voxels.count; i++) {
+            const vz = footprintZ(voxels, i) ?? island.baseZ;
+            if (vz < minVoxelZ) minVoxelZ = vz;
+            if (vz > maxVoxelZ) maxVoxelZ = vz;
         }
-        if (maxVoxelZ === -Infinity) {
-            maxVoxelZ = island.maxZ ?? Math.max(island.baseZ, island.contact.z);
-        }
+    }
+    if (minVoxelZ === Infinity) {
+        minVoxelZ = Math.min(island.baseZ, island.contact.z);
+    }
+    if (maxVoxelZ === -Infinity) {
+        maxVoxelZ = island.maxZ ?? Math.max(island.baseZ, island.contact.z);
     }
     let contacts = 0;
     for (const tip of tips) {
-        if (island.source !== 'overhang' && tip.z > maxVoxelZ + 0.35) {
+        if (tip.z > maxVoxelZ + 0.30 || tip.z < minVoxelZ - 0.50) {
             continue;
         }
         if (bounds && voxels && voxels.count > 0) {
@@ -143,8 +146,11 @@ export function countIslandContacts(
                 const dx = tip.x - footprintX(voxels, i);
                 const dy = tip.y - footprintY(voxels, i);
                 if (dx * dx + dy * dy <= capSq) {
-                    hitsVoxel = true;
-                    break;
+                    const vz = footprintZ(voxels, i) ?? island.baseZ;
+                    if (tip.z - vz <= 0.30 && vz - tip.z <= 0.60) {
+                        hitsVoxel = true;
+                        break;
+                    }
                 }
             }
             if (hitsVoxel) contacts += 1;

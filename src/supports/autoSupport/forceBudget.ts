@@ -47,6 +47,7 @@ import {
     type SupportGraph,
 } from './supportGraphStress';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
+import { maxSelfSupportingLedgeMm } from './settings';
 import type { RepresentativeLayerProfile } from './tractionOptimization';
 import type { ForceBudgetReport, ForceBudgetTipRow } from './types';
 
@@ -153,10 +154,26 @@ interface IslandSurface {
     voxelCount: number;
 }
 
+function isTrivialCoreBackedLedge(island: DetectedIsland): boolean {
+    if (island.source !== 'overhang' || island.steepFlat || island.startIsland || island.isDetached) {
+        return false;
+    }
+    if (
+        island.maxCantileverStandoffMm === undefined
+        || !Number.isFinite(island.maxCantileverStandoffMm)
+        || (island.coreBackedFraction ?? 0) < 0.85
+    ) {
+        return false;
+    }
+    const wLedge = maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+    return wLedge > 0 && island.maxCantileverStandoffMm <= wLedge;
+}
+
 function downFacingSurfaces(islands: readonly DetectedIsland[]): IslandSurface[] {
     const out: IslandSurface[] = [];
     for (const island of islands) {
         if (island.source !== 'overhang' || island.interior) continue;
+        if (isTrivialCoreBackedLedge(island)) continue;
         const footprint = island.contactVoxels;
         if (!footprint || footprint.count === 0) continue;
         const bounds = footprintBounds(footprint);
@@ -191,9 +208,13 @@ export function collectForceBudgetSurfaces(
     formationIslands: readonly DetectedIsland[],
 ): DetectedIsland[] {
     const byId = new Map<string, DetectedIsland>();
-    for (const island of formationIslands) byId.set(island.id, island);
+    for (const island of formationIslands) {
+        if (isTrivialCoreBackedLedge(island)) continue;
+        byId.set(island.id, island);
+    }
     for (const island of islands) {
         if (island.source !== 'overhang' || !island.steepFlat || island.interior) continue;
+        if (isTrivialCoreBackedLedge(island)) continue;
         if ((island.overhangAngleDeg ?? 0) > MAX_SIDE_WALL_CONTACT_LEAN_DEG) continue;
         const footprint = island.contactVoxels;
         if (!footprint || footprint.count === 0) continue;
@@ -287,19 +308,55 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
             unattributedN = Math.max(unattributedN, forceN);
             continue;
         }
-        let weightSum = 0;
+        const groundedMask = field.coreGroundedMask;
+        let totalWeightSum = 0;
+        let ungroundedWeightSum = 0;
         for (let index = 0; index < field.pressure.length; index++) {
             const pressure = field.pressure[index];
-            if (pressure > 0) weightSum += pressure;
+            if (pressure > 0) {
+                totalWeightSum += pressure;
+                if (!groundedMask || groundedMask[index] !== 1) {
+                    ungroundedWeightSum += pressure;
+                }
+            }
         }
-        if (!(weightSum > 0)) {
+        if (!(totalWeightSum > 0)) {
             unattributedN = Math.max(unattributedN, forceN);
+            continue;
+        }
+        // Entire layer is plate-grounded solid core: zero ungrounded peel load for supports.
+        if (!(ungroundedWeightSum > 0)) {
+            layersEvaluated++;
             continue;
         }
 
         layersEvaluated++;
-        const shareN = forceN / weightSum;
+        const shareN = forceN / totalWeightSum;
         const nearest = new TipPlanIndex(tips, active);
+
+        // Route interior floating core cells only to base-bearing / vertically-underneath
+        // tips (pos.z <= birthZ + 3.0 or inside the layer's solid XY projection).
+        let birthZ = Infinity;
+        for (const idx of active) {
+            if (tips[idx].pos.z < birthZ) birthZ = tips[idx].pos.z;
+        }
+        const coreActive: number[] = [];
+        for (const idx of active) {
+            const tp = tips[idx].pos;
+            if (tp.z <= birthZ + 3.0) {
+                coreActive.push(idx);
+                continue;
+            }
+            const ci = Math.floor((tp.x - field.minX) / field.cellMm);
+            const cj = Math.floor((tp.y - field.minY) / field.cellMm);
+            if (ci >= 0 && ci < field.nx && cj >= 0 && cj < field.ny && field.pressure[cj * field.nx + ci] > 0) {
+                coreActive.push(idx);
+            }
+        }
+        const coreNearest = coreActive.length > 0 && coreActive.length < active.length
+            ? new TipPlanIndex(tips, coreActive)
+            : nearest;
+
         const layerDemandN = new Float64Array(tips.length);
         const layerDistanceMm = new Float64Array(tips.length);
         const layerCellX = new Float64Array(tips.length);
@@ -308,11 +365,19 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
 
         for (let row = 0; row < field.ny; row++) {
             const y = field.minY + (row + 0.5) * field.cellMm;
+            const rowOffset = row * field.nx;
             for (let column = 0; column < field.nx; column++) {
-                const pressure = field.pressure[row * field.nx + column];
+                const cellIdx = rowOffset + column;
+                const pressure = field.pressure[cellIdx];
                 if (pressure <= 0) continue;
+                if (groundedMask && groundedMask[cellIdx] === 1) continue;
                 const x = field.minX + (column + 0.5) * field.cellMm;
-                const tipIndex = nearest.nearest(x, y);
+                const isInteriorCore = row > 0 && row + 1 < field.ny && column > 0 && column + 1 < field.nx
+                    && field.pressure[cellIdx - 1] > 0
+                    && field.pressure[cellIdx + 1] > 0
+                    && field.pressure[cellIdx - field.nx] > 0
+                    && field.pressure[cellIdx + field.nx] > 0;
+                const tipIndex = isInteriorCore ? coreNearest.nearest(x, y) : nearest.nearest(x, y);
                 const demandN = pressure * shareN;
                 if (tipIndex < 0) {
                     cellAreaUnattributedN += demandN;

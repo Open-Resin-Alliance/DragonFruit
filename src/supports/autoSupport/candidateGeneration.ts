@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
-import type { AutoSupportSettings } from './settings';
+import {
+    resolveIslandPlacementPolicy,
+    type AutoSupportSettings,
+    type ResolvedIslandPlacementPolicy,
+} from './settings';
 import { SMALL_ISLAND_TIP_AREA_MM2, SUPPORT_RESTSTACK_DELTA_MM, influenceRadiusMm, ISLAND_SUB_HEAD_MM, ISLAND_TWO_POINT_MIN_MM, ISLAND_TWO_POINT_MAX_MM, ISLAND_TWO_POINT_MAX_WIDTH_MM } from './constants';
 import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
 import { smallIslandTipDiameterMm } from './parameterSizing';
@@ -370,6 +374,116 @@ export function findOverhangBackingPoint(
     return bestPt;
 }
 
+const STANDOFF_PROBES_MM = [0.25, 0.50, 0.75, 1.00, 1.25] as const;
+const AZIMUTH_8_DIRS: ReadonlyArray<readonly [number, number]> = [
+    [1, 0],
+    [Math.SQRT1_2, Math.SQRT1_2],
+    [0, 1],
+    [-Math.SQRT1_2, Math.SQRT1_2],
+    [-1, 0],
+    [-Math.SQRT1_2, -Math.SQRT1_2],
+    [0, -1],
+    [Math.SQRT1_2, -Math.SQRT1_2],
+];
+
+/**
+ * Measure horizontal cantilever standoff (mm) from a surface contact `pt` to a
+ * cured solid core (>= 0.50 mm thick, `sdf <= -0.25`) just below `pt.z`.
+ * Returns `Infinity` when no solid core backs the contact within 1.25 mm.
+ */
+export function measureCandidateCantileverStandoffMm(
+    pt: Vec3,
+    normal: Vec3,
+    mesh: THREE.Mesh,
+    layerHeightMm?: number,
+): number {
+    if ((mesh.geometry?.getAttribute('position')?.count ?? 0) === 0) return Infinity;
+    const sdf = getOrCreateSDFCache(mesh);
+    const effLayerH = layerHeightMm && layerHeightMm > 0 ? layerHeightMm : 0.05;
+    const zProbe = pt.z - Math.max(2 * effLayerH, 0.10);
+    const zMid = pt.z + 0.06;
+
+    const hMag = Math.hypot(normal.x, normal.y);
+    const dirs: ReadonlyArray<readonly [number, number]> = hMag >= 1e-3
+        ? [[-normal.x / hMag, -normal.y / hMag]]
+        : AZIMUTH_8_DIRS;
+
+    for (let pi = 0; pi < STANDOFF_PROBES_MM.length; pi++) {
+        const s = STANDOFF_PROBES_MM[pi];
+        for (let di = 0; di < dirs.length; di++) {
+            const ux = dirs[di][0];
+            const uy = dirs[di][1];
+            const backingSdf = sdf.exactSignedDistanceAt(pt.x + s * ux, pt.y + s * uy, zProbe);
+            if (backingSdf <= -0.25) {
+                const midSdf = sdf.exactSignedDistanceAt(pt.x + 0.5 * s * ux, pt.y + 0.5 * s * uy, zMid);
+                if (midSdf <= 0) {
+                    return Math.max(0, s - 0.20);
+                }
+            }
+        }
+    }
+    return Infinity;
+}
+
+/**
+ * Sample maximum cantilever standoff (mm) across an overhang island's contact
+ * and strided footprint voxels when precomputed Rust standoff metrics are absent.
+ */
+export function measureIslandMaxCantileverStandoffMm(
+    island: DetectedIsland,
+    mesh: THREE.Mesh,
+    layerHeightMm?: number,
+): number {
+    const n = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+    let maxStandoff = measureCandidateCantileverStandoffMm(island.contact, n, mesh, layerHeightMm);
+    if (!Number.isFinite(maxStandoff)) return Infinity;
+
+    const vox = island.contactVoxels;
+    if (vox && vox.count > 0) {
+        const stride = Math.max(1, Math.ceil(vox.count / 16));
+        for (let i = 0; i < vox.count; i += stride) {
+            const vx = footprintX(vox, i);
+            const vy = footprintY(vox, i);
+            const vz = footprintZ(vox, i) ?? island.baseZ;
+            const s = measureCandidateCantileverStandoffMm({ x: vx, y: vy, z: vz }, n, mesh, layerHeightMm);
+            if (!Number.isFinite(s)) return Infinity;
+            if (s > maxStandoff) maxStandoff = s;
+        }
+    }
+    return maxStandoff;
+}
+
+/**
+ * Returns true when a non-detached formation overhang island is a trivial
+ * wall-backed ledge within `w_ledge(theta, s)` under the Stage B placement policy.
+ */
+export function isTrivialWallBackedOverhangLedge(
+    island: DetectedIsland,
+    policy: ResolvedIslandPlacementPolicy,
+    mesh?: THREE.Mesh,
+    layerHeightMm?: number,
+): boolean {
+    if (policy.supportAllIslands || !policy.suppressTrivialOverhangLedges) return false;
+    if (island.source !== 'overhang' || island.isDetached || island.startIsland || island.steepFlat) {
+        return false;
+    }
+    const prom = island.prominenceMm ?? 0;
+    if (prom >= Math.max(0.22, policy.minProminenceMm)) return false;
+    const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+    if (!(wLedge > 0)) return false;
+
+    if (
+        island.maxCantileverStandoffMm !== undefined
+        && Number.isFinite(island.maxCantileverStandoffMm)
+        && island.coreBackedFraction !== undefined
+    ) {
+        return island.maxCantileverStandoffMm <= wLedge && island.coreBackedFraction >= 0.85;
+    }
+    if (!mesh) return false;
+    const sampledMax = measureIslandMaxCantileverStandoffMm(island, mesh, layerHeightMm);
+    return sampledMax <= wLedge;
+}
+
 /**
  * Placement-time Snake-Skin / micro-texture noise filter: returns true only for
  * discrete non-start minima/tiny-intersections with prominence < 0.16 mm that
@@ -381,6 +495,8 @@ export function isLowZNoiseMicroTextureIsland(
     overhangIslands: ReadonlyArray<DetectedIsland>,
     mesh?: THREE.Mesh,
     backingIndex?: OverhangBackingIndex,
+    settings?: Partial<AutoSupportSettings>,
+    layerHeightMm?: number,
 ): boolean {
     const isDiscreteNonStart = (
         island.source === 'minima'
@@ -447,7 +563,15 @@ export function isLowZNoiseMicroTextureIsland(
         const bvh = (geom as THREE.BufferGeometry & { boundsTree?: unknown })?.boundsTree;
         if (bvh) {
             if (!hasSolidThicknessAbove(mesh, island.contact, 0.20)) return false;
-            const cap = extractSphericalCapDescriptor(mesh, island.contact, { x: 0, y: 0, z: -1 }, 0.14, 0);
+            const cap = extractSphericalCapDescriptor(
+                mesh,
+                island.contact,
+                { x: 0, y: 0, z: -1 },
+                0.14,
+                0,
+                undefined,
+                { minCapRadiusMm: 0.16 },
+            );
             if (
                 cap.downwardTriCount <= 0
                 || cap.nMean.z > CAP_SHALLOW_NZ_MAX
@@ -456,7 +580,18 @@ export function isLowZNoiseMicroTextureIsland(
                 return false;
             }
             if (hasLocalSteepTriangleWithinRadius(mesh, island.contact)) {
-                return false;
+                const policy = resolveIslandPlacementPolicy({ ...settings, layerHeightMm });
+                const angleDeg = (Math.acos(Math.min(1, Math.abs(cap.nMean.z))) * 180) / Math.PI;
+                const wLedge = policy.maxSelfSupportingLedgeMm(angleDeg);
+                const standoff = measureCandidateCantileverStandoffMm(
+                    island.contact,
+                    island.surfaceNormal ?? cap.nMean,
+                    mesh,
+                    layerHeightMm,
+                );
+                if (!(wLedge > 0 && standoff <= wLedge)) {
+                    return false;
+                }
             }
         }
     }
@@ -491,10 +626,25 @@ export function generateCandidates(
 ): CandidatePoint[] {
     if (!islands || islands.length === 0) return [];
 
+    const policy = resolveIslandPlacementPolicy({ ...settings, layerHeightMm: prune?.layerHeightMm });
+
     // Filter
     // Note: grounded/plate-contact filtering is handled upstream by the
     // Islands panel's Plate toggle — filteredIslands already reflects it.
     const areaEligible = islands.filter(island => {
+        if (
+            !policy.supportAllIslands
+            && island.source === 'voxel'
+            && island.class !== 'intersection'
+            && !island.isDetached
+            && !island.startIsland
+            && island.coveredByOverhangId !== undefined
+        ) {
+            return false;
+        }
+        if (isTrivialWallBackedOverhangLedge(island, policy, prune?.mesh, prune?.layerHeightMm)) {
+            return false;
+        }
         if (island.source === 'minima' || island.class === 'intersection' || Boolean(island.isDetached)) return true;
         const area = island.areaMm2 ?? 0;
         return area >= settings.minIslandAreaMm2;
@@ -504,7 +654,14 @@ export function generateCandidates(
     const microAttractors = prune?.microAttractors ?? (() => {
         const backingIndex = new OverhangBackingIndex(overhangIslands);
         return areaEligible.filter(
-            (isl) => !isl.startIsland && isLowZNoiseMicroTextureIsland(isl, overhangIslands, prune?.mesh, backingIndex),
+            (isl) => !isl.startIsland && isLowZNoiseMicroTextureIsland(
+                isl,
+                overhangIslands,
+                prune?.mesh,
+                backingIndex,
+                settings,
+                prune?.layerHeightMm,
+            ),
         );
     })();
     const microIds = new Set(microAttractors.map((m) => m.id));
@@ -536,7 +693,7 @@ export function generateCandidates(
     // Map to candidates
     let candidates: CandidatePoint[] = [];
     for (const island of eligible) {
-        const islandCands = candidatesFromIsland(island, prune?.layerHeightMm, prune?.mesh);
+        const islandCands = candidatesFromIsland(island, prune?.layerHeightMm, prune?.mesh, policy);
         if (
             sortedMicros.length > 0
             && island.source === 'overhang'
@@ -607,6 +764,7 @@ export function candidateFromIsland(island: DetectedIsland, layerHeightMm?: numb
 
     return {
         id: island.id,
+        islandId: island.id,
         tipPos: {
             x: island.contact.x,
             y: island.contact.y,
@@ -643,6 +801,7 @@ export function candidatesFromIsland(
     island: DetectedIsland,
     layerHeightMm?: number,
     mesh?: THREE.Mesh,
+    policy?: ResolvedIslandPlacementPolicy,
 ): CandidatePoint[] {
     const base = candidateFromIsland(island, layerHeightMm);
     const voxels = island.contactVoxels;
@@ -722,6 +881,9 @@ export function candidatesFromIsland(
 
     if (island.subApexes && island.subApexes.length > 0) {
         const acceptedPts = out.map((c) => ({ x: c.tipPos.x, y: c.tipPos.y, z: c.tipPos.z }));
+        const useEllipsoid = Boolean(policy && !policy.supportAllIslands);
+        const crowdXySq = policy ? policy.crowdRadiusXyMm * policy.crowdRadiusXyMm : 0.8 * 0.8;
+        const crowdZ = policy ? policy.crowdRadiusZMm : 0.8;
         let subIdx = 0;
         for (const ap of island.subApexes) {
             if (!Number.isFinite(ap.x) || !Number.isFinite(ap.y) || !Number.isFinite(ap.z)) continue;
@@ -730,12 +892,21 @@ export function candidatesFromIsland(
                 const dx = ap.x - prev.x;
                 const dy = ap.y - prev.y;
                 const dz = ap.z - prev.z;
-                const dSq = dx * dx + dy * dy + dz * dz;
-                if (dSq >= 0.8 * 0.8) continue;
-                const minSubDistSq = (mesh && !hasSolidSurfaceBridge(mesh, ap, prev))
-                    ? 0.35 * 0.35
-                    : 0.8 * 0.8;
-                if (dSq < minSubDistSq) {
+                const xySq = dx * dx + dy * dy;
+                const dSq = xySq + dz * dz;
+                if (mesh && !hasSolidSurfaceBridge(mesh, ap, prev)) {
+                    if (dSq < 0.35 * 0.35) {
+                        tooClose = true;
+                        break;
+                    }
+                    continue;
+                }
+                if (useEllipsoid) {
+                    if (xySq < crowdXySq && Math.abs(dz) <= crowdZ) {
+                        tooClose = true;
+                        break;
+                    }
+                } else if (dSq < 0.8 * 0.8) {
                     tooClose = true;
                     break;
                 }
@@ -791,12 +962,16 @@ export function deduplicateCandidates(
 ): CandidatePoint[] {
     if (candidates.length <= 1) return candidates;
 
+    const policy = resolveIslandPlacementPolicy(settings);
+    const crowdXySq = policy.crowdRadiusXyMm * policy.crowdRadiusXyMm;
+    const crowdZ = policy.crowdRadiusZMm;
+
     const baseRadius = settings.tipInfluenceRadiusMm;
     if (baseRadius <= 0) return [...candidates].sort((a, b) => b.priority - a.priority);
     // The suppression disc widens with vertical separation (support influence
     // curve) — but never across the restack allowance, so staircase shelves
     // keep their own supports. Neighbor search spans the max grown radius.
-    const maxGate = Math.max(baseRadius, 0.6) + (6.0 - TIP_COVERAGE_RADIUS_MM);
+    const maxGate = Math.max(Math.max(baseRadius, 0.6) + (6.0 - TIP_COVERAGE_RADIUS_MM), policy.crowdRadiusXyMm);
     const cellSize = Math.max(0.1, baseRadius);
     const cellRange = Math.max(1, Math.ceil(maxGate / cellSize));
     const pairRadius = Math.max(baseRadius, 0.6);
@@ -897,6 +1072,21 @@ export function deduplicateCandidates(
                                 if (mesh && (xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) })) {
                                     continue;
                                 }
+                                duplicate = true;
+                                break;
+                            }
+                            if (
+                                mesh
+                                && !policy.supportAllIslands
+                                && c.source !== 'overhang'
+                                && r.source !== 'overhang'
+                                && !c.isDetached
+                                && !r.isDetached
+                                && r.tipPos.z <= c.tipPos.z + 0.15
+                                && xySq <= crowdXySq
+                                && dz <= crowdZ
+                                && hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) })
+                            ) {
                                 duplicate = true;
                                 break;
                             }
