@@ -492,23 +492,35 @@ test('computeAutoSupportPlan --normal-synthesis raw matches Arm 0 placement/metr
             },
         ];
 
-        const planDefault = computeAutoSupportPlan(islands, 'arm0-m', { debugSkipAutoBracing: true }, undefined, mesh);
+        const planDefault = computeAutoSupportPlan(
+            islands,
+            'arm0-m',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
         const planRaw = computeAutoSupportPlan(
             islands,
             'arm0-m',
-            { debugSkipAutoBracing: true, normalSynthesisMode: 'raw', leafCapOrbit: false },
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, normalSynthesisMode: 'raw', leafCapOrbit: false },
             undefined,
             mesh,
         );
         const planUiOff = computeAutoSupportPlan(
             islands,
             'arm0-m',
-            { debugSkipAutoBracing: true, smoothContactNormals: false },
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, smoothContactNormals: false },
             undefined,
             mesh,
         );
-        const planNoopDefault = computeAutoSupportPlan([], 'arm0-m', {}, undefined, mesh);
-        const planNoopOverride = computeAutoSupportPlan([], 'arm0-m', { normalSynthesisMode: 'crease-lock', leafCapOrbit: true }, undefined, mesh);
+        const planNoopDefault = computeAutoSupportPlan([], 'arm0-m', { stabilizationEnabled: false }, undefined, mesh);
+        const planNoopOverride = computeAutoSupportPlan(
+            [],
+            'arm0-m',
+            { stabilizationEnabled: false, normalSynthesisMode: 'crease-lock', leafCapOrbit: true },
+            undefined,
+            mesh,
+        );
 
         assert.ok(planDefault && planRaw && planUiOff && planNoopDefault && planNoopOverride);
         assert.ok(planDefault.analytics.normalSynthesisMetrics);

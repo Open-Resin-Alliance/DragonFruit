@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import * as THREE from 'three';
+
+import {
+  filterVoxelIslandsByMinArea,
+  mergeOverhangResults,
+} from '../useIslands';
+import { classifyIntersection } from '../intersection';
+import { footprintFromPoints } from '../voxelFootprint';
+import type { DetectedIsland } from '../types';
+import {
+  AUTO_SUPPORT_CONSTRAINTS,
+  createDefaultAutoSupportSettings,
+  maxSelfSupportingLedgeMm,
+  normalizeAutoSupportSettings,
+  resolveIslandPlacementPolicy,
+  selectIslandsForPlacement,
+} from '@/supports/autoSupport/settings';
+
+function makeVoxel(
+  id: string,
+  x: number,
+  y: number,
+  z: number,
+  areaMm2: number,
+  extra?: Partial<DetectedIsland>,
+): DetectedIsland {
+  return {
+    id,
+    source: 'voxel',
+    contact: new THREE.Vector3(x, y, z),
+    baseZ: z,
+    areaMm2,
+    peakAreaMm2: areaMm2,
+    ...extra,
+  };
+}
+
+function makeMinima(
+  id: string,
+  x: number,
+  y: number,
+  z: number,
+  extra?: Partial<DetectedIsland>,
+): DetectedIsland {
+  return {
+    id,
+    source: 'minima',
+    contact: new THREE.Vector3(x, y, z),
+    baseZ: z,
+    ...extra,
+  };
+}
+
+function makeOverhang(
+  id: string,
+  minX: number,
+  maxX: number,
+  minY: number,
+  maxY: number,
+  areaMm2: number,
+  baseZ: number,
+  extra?: Partial<DetectedIsland>,
+): DetectedIsland {
+  const pts: { x: number; y: number; z: number }[] = [];
+  for (let x = minX; x <= maxX; x += 0.25) {
+    for (let y = minY; y <= maxY; y += 0.25) {
+      pts.push({ x, y, z: baseZ });
+    }
+  }
+  return {
+    id,
+    source: 'overhang',
+    contact: new THREE.Vector3((minX + maxX) / 2, (minY + maxY) / 2, baseZ),
+    baseZ,
+    areaMm2,
+    overhangAngleDeg: 0,
+    contactVoxels: footprintFromPoints(pts),
+    ...extra,
+  };
+}
+
+test('N2 Stage A: mergeOverhangResults preserves 100% of voxelOnly islands non-destructively', () => {
+  const voxels = [
+    makeVoxel('v-inter', 0, 0, 6.5, 4.0),
+    makeVoxel('v-detached', 2, 2, 6.5, 0.4, { isDetached: true }),
+    makeVoxel('v-fringe-1', -2, -2, 6.5, 1.0, { isDetached: false }),
+    makeVoxel('v-fringe-2', 3, -3, 6.5, 0.5, { isDetached: false }),
+    makeVoxel('v-far', 40, 40, 12.0, 2.0, { isDetached: false }),
+  ];
+  const minima = [
+    makeMinima('m-inter', 0.05, 0, 6.5, { prominenceMm: 0.42 }),
+    makeMinima('m-cov', 4, 4, 6.5, { prominenceMm: 0.12 }),
+  ];
+
+  const classified = classifyIntersection(voxels, minima, {
+    xyToleranceMm: 0.5,
+    zBandMm: 0.2,
+  });
+  const overhang = [makeOverhang('o0', -10, 10, -10, 10, 400, 6.5)];
+
+  const merged = mergeOverhangResults(classified, overhang, {
+    voxelPxMm: 0.05,
+    layerHeightMm: 0.05,
+    overhangPxMm: 0.25,
+  });
+
+  // Delta = 0 in voxelTotal and voxel IDs whether Overhangs is ON or OFF
+  assert.equal(merged.stats.voxelTotal, classified.stats.voxelTotal);
+  assert.equal(merged.stats.voxelOnly, classified.stats.voxelOnly);
+
+  const beforeVoxelIds = classified.islands
+    .filter((i) => i.source === 'voxel')
+    .map((i) => i.id)
+    .sort();
+  const afterVoxelIds = merged.islands
+    .filter((i) => i.source === 'voxel')
+    .map((i) => i.id)
+    .sort();
+  assert.deepEqual(afterVoxelIds, beforeVoxelIds);
+
+  // Covered non-detached voxelOnly islands are stamped instead of dropped
+  const fringe1 = merged.islands.find((i) => i.id === 'v-fringe-1')!;
+  const fringe2 = merged.islands.find((i) => i.id === 'v-fringe-2')!;
+  const detached = merged.islands.find((i) => i.id === 'v-detached')!;
+  const far = merged.islands.find((i) => i.id === 'v-far')!;
+  assert.equal(fringe1.coveredByOverhangId, 'o0');
+  assert.equal(fringe1.structuralTier, 'covered_duplicate');
+  assert.equal(fringe1.defaultPlacementSuppressed, true);
+  assert.equal(fringe1.suppressionReason, 'covered_by_overhang');
+  assert.equal(fringe2.coveredByOverhangId, 'o0');
+  assert.equal(detached.coveredByOverhangId, 'o0');
+  assert.equal(detached.structuralTier, 'detached_start');
+  assert.equal(detached.defaultPlacementSuppressed, false);
+  assert.equal(far.coveredByOverhangId, undefined);
+});
+
+test('N2 Stage A: filterVoxelIslandsByMinArea is pure and preserves unfiltered cache across threshold changes', () => {
+  const cached: DetectedIsland[] = [
+    makeVoxel('v-tiny-detached', 0, 0, 2, 0.005, { isDetached: true }),
+    makeVoxel('v-small', 2, 0, 2, 0.015, { isDetached: false }),
+    makeVoxel('v-medium', 4, 0, 2, 0.05, { isDetached: false }),
+    makeVoxel('v-large', 6, 0, 2, 0.5, { isDetached: false }),
+  ];
+
+  const at002 = filterVoxelIslandsByMinArea(cached, 0.02);
+  const at010 = filterVoxelIslandsByMinArea(cached, 0.10);
+  const at001 = filterVoxelIslandsByMinArea(cached, 0.01);
+
+  assert.deepEqual(at002.map((i) => i.id), ['v-tiny-detached', 'v-medium', 'v-large']);
+  assert.deepEqual(at010.map((i) => i.id), ['v-tiny-detached', 'v-large']);
+  assert.deepEqual(at001.map((i) => i.id), ['v-tiny-detached', 'v-small', 'v-medium', 'v-large']);
+  // Cached array untouched
+  assert.equal(cached.length, 4);
+});
+
+test('N2 Stage B: settings defaults, constraints, and exact s-slider schedule values', () => {
+  const defaults = createDefaultAutoSupportSettings();
+  assert.equal(defaults.islandCoverageSlider, 0.30);
+  assert.equal(defaults.supportAllIslands, false);
+  assert.equal(defaults.supportAllMinimaIslands, false);
+  assert.equal(defaults.suppressTrivialOverhangLedges, true);
+  assert.deepEqual(AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider, {
+    min: 0,
+    max: 1,
+    step: 0.05,
+    defaultValue: 0.30,
+  });
+
+  const clamped = normalizeAutoSupportSettings({
+    islandCoverageSlider: 1.7,
+    supportAllIslands: true,
+    supportAllMinimaIslands: true,
+    suppressTrivialOverhangLedges: false,
+  });
+  assert.equal(clamped.islandCoverageSlider, 1);
+  assert.equal(clamped.supportAllIslands, true);
+  assert.equal(clamped.supportAllMinimaIslands, true);
+  assert.equal(clamped.suppressTrivialOverhangLedges, false);
+
+  const dTip = 0.22;
+  const h = 0.05;
+  const E = 850;
+  const dMinExpected = Math.max(0.25, 1.15 * dTip);
+
+  for (const s of [0.00, 0.25, 0.30, 0.50, 0.75, 1.00]) {
+    const p = resolveIslandPlacementPolicy({
+      islandCoverageSlider: s,
+      supportAllIslands: false,
+      supportAllMinimaIslands: false,
+      suppressTrivialOverhangLedges: true,
+      tipContactDiameterMm: dTip,
+      layerHeightMm: h,
+      resinModulusMpa: E,
+    });
+
+    const expProm = 0.35 * Math.pow(1 - s, 1.8);
+    const expWallR = 0.85 * Math.pow(1 - s, 1.25);
+    const expCrowdXy = dMinExpected + (1.60 - dMinExpected) * Math.pow(1 - s, 0.85);
+    const expCrowdZ = 0.10 + 0.90 * Math.pow(1 - s, 1.10);
+
+    assert.ok(Math.abs(p.minProminenceMm - expProm) < 1e-9, `s=${s} minProminenceMm`);
+    assert.ok(Math.abs(p.lateralWallRadiusMm - expWallR) < 1e-9, `s=${s} lateralWallRadiusMm`);
+    assert.ok(Math.abs(p.dMinMm - dMinExpected) < 1e-9, `s=${s} dMinMm`);
+    assert.ok(Math.abs(p.crowdRadiusXyMm - expCrowdXy) < 1e-9, `s=${s} crowdRadiusXyMm`);
+    assert.ok(Math.abs(p.crowdRadiusZMm - expCrowdZ) < 1e-9, `s=${s} crowdRadiusZMm`);
+
+    for (const thetaDeg of [0, 15, 30, 45]) {
+      const expLedge =
+        Math.pow(1 - s, 1.15) *
+        Math.min(1.20, 0.45 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((thetaDeg * Math.PI) / 180));
+      const got = p.maxSelfSupportingLedgeMm(thetaDeg);
+      const gotDirect = maxSelfSupportingLedgeMm(thetaDeg, {
+        islandCoverageSlider: s,
+        supportAllIslands: false,
+        supportAllMinimaIslands: false,
+        suppressTrivialOverhangLedges: true,
+        layerHeightMm: h,
+        resinModulusMpa: E,
+      });
+      assert.ok(Math.abs(got - expLedge) < 1e-9, `s=${s} theta=${thetaDeg} ledge`);
+      assert.ok(Math.abs(gotDirect - expLedge) < 1e-9, `s=${s} theta=${thetaDeg} direct ledge`);
+    }
+  }
+});
+
+test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and hard detached/start bypass', () => {
+  const islands: DetectedIsland[] = [
+    // Hard-bypass detached starts (must 100% survive even at s = 0, even with tiny prominence or crowding)
+    makeVoxel('v-det-1', 0, 0, 2.0, 0.05, { isDetached: true, prominenceMm: 0.01, class: 'voxelOnly' }),
+    makeVoxel('v-det-2', 0.15, 0, 2.05, 0.05, { startIsland: true, prominenceMm: 0.02, class: 'voxelOnly' }),
+    // Covered non-detached voxelOnly duplicate (deduped in Stage B unless supportAllIslands)
+    makeVoxel('v-cov-dup', 10, 10, 5.0, 1.0, { isDetached: false, class: 'voxelOnly', coveredByOverhangId: 'o-real' }),
+    // Medium prominence minima (0.25 mm: suppressed at s=0 where thresh=0.35, survives at s=0.25 where thresh=0.208)
+    makeMinima('m-med', 5, 0, 4.0, { prominenceMm: 0.25, lateralWallDistMm: 0.30, class: 'minimaOnly' }),
+    // Micro prominence relief (0.08 mm: suppressed at s=0 and s=0.25, survives at s=1.0)
+    makeMinima('m-micro', 8, 0, 4.0, { prominenceMm: 0.08, lateralWallDistMm: 0.20, class: 'minimaOnly' }),
+    // Crowded secondary minima near m-med (0.9 mm away: shadowed at s=0 where d_crowd_xy=1.60, survives at s=1.0)
+    makeMinima('m-crowd', 5.9, 0, 4.1, { prominenceMm: 0.22, lateralWallDistMm: 0.30, class: 'minimaOnly' }),
+    // Trivial backed brow overhang ledge (standoff 0.35 mm <= w_ledge(0°, 0)=0.45 and <= w_ledge(0°, 0.25)=0.323? Let's use 0.25 mm)
+    makeOverhang('o-brow', 18, 22, -1, 1, 2.0, 6.0, {
+      overhangAngleDeg: 0,
+      maxCantileverStandoffMm: 0.25,
+      coreBackedFraction: 0.98,
+    }),
+    // Real unbacked overhang (standoff 2.4 mm)
+    makeOverhang('o-real', 8, 12, 8, 12, 16.0, 5.0, {
+      overhangAngleDeg: 0,
+      maxCantileverStandoffMm: 2.4,
+      coreBackedFraction: 0.25,
+    }),
+  ];
+
+  const r0 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.0 });
+  const r025 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.25 });
+  const r1 = selectIslandsForPlacement(islands, { islandCoverageSlider: 1.0 });
+  const rAll = selectIslandsForPlacement(islands, {
+    islandCoverageSlider: 0.0,
+    supportAllIslands: true,
+  });
+  const rAllMinima = selectIslandsForPlacement(islands, {
+    islandCoverageSlider: 0.0,
+    supportAllMinimaIslands: true,
+    suppressTrivialOverhangLedges: true,
+  });
+
+  // 100% of isDetached || startIsland survive at s = 0
+  assert.ok(r0.selected.some((i) => i.id === 'v-det-1'), 'isDetached survives at s=0');
+  assert.ok(r0.selected.some((i) => i.id === 'v-det-2'), 'startIsland survives at s=0');
+
+  // Monotonic selection: N(0) < N(0.25) < N(1.0)
+  assert.ok(
+    r0.selected.length < r025.selected.length && r025.selected.length < r1.selected.length,
+    `expected N(0)=${r0.selected.length} < N(0.25)=${r025.selected.length} < N(1.0)=${r1.selected.length}`,
+  );
+
+  // Covered non-detached voxelOnly is deduped at s=0/0.25/1.0, kept when supportAllIslands=true
+  assert.equal(r0.selected.some((i) => i.id === 'v-cov-dup'), false);
+  assert.equal(r1.selected.some((i) => i.id === 'v-cov-dup'), false);
+  assert.equal(rAll.selected.some((i) => i.id === 'v-cov-dup'), true);
+
+  // supportAllIslands=true equals s=1.0 on non-duplicate islands
+  const nonDup = islands.filter((i) => i.id !== 'v-cov-dup');
+  assert.deepEqual(
+    selectIslandsForPlacement(nonDup, { islandCoverageSlider: 0.0, supportAllIslands: true }).selected.map((i) => i.id).sort(),
+    selectIslandsForPlacement(nonDup, { islandCoverageSlider: 1.0 }).selected.map((i) => i.id).sort(),
+  );
+
+  // supportAllMinimaIslands=true forces s_minima=1.0 (keeps m-micro & m-crowd) while keeping trivial overhang suppression active
+  assert.equal(rAllMinima.selected.some((i) => i.id === 'm-micro'), true, 'micro minima rescued by supportAllMinimaIslands');
+  assert.equal(rAllMinima.selected.some((i) => i.id === 'm-crowd'), true, 'crowded minima rescued by supportAllMinimaIslands');
+  assert.equal(rAllMinima.selected.some((i) => i.id === 'o-brow'), false, 'trivial brow ledge still suppressed');
+  assert.equal(rAllMinima.selected.some((i) => i.id === 'o-real'), true, 'unbacked overhang kept');
+});

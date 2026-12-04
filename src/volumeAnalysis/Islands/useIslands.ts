@@ -32,6 +32,20 @@ import {
 
 export { scanNeedsCoverage };
 
+/**
+ * Pure Stage A min-area filter over unfiltered cached voxel islands.
+ * Detached islands with non-zero area always survive.
+ */
+export function filterVoxelIslandsByMinArea(
+  voxelIslands: readonly DetectedIsland[],
+  minAreaMm2: number,
+): DetectedIsland[] {
+  return voxelIslands.filter((v) => {
+    const peak = v.peakAreaMm2 ?? v.areaMm2 ?? 0;
+    return (v.isDetached && peak > 0) || peak >= minAreaMm2;
+  });
+}
+
 /** Self-support angle for mesh-normal overhang detection (surfaces flatter
  *  than this from horizontal get supports). Tunable per resin later. */
 const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
@@ -189,39 +203,64 @@ export function mergeOverhangRegions(
       }
     }
 
-    if (coveringOverhangId !== undefined && item.prominenceMm !== undefined && Number.isFinite(item.prominenceMm)) {
+    if (
+      coveringOverhangId !== undefined &&
+      (item.source === 'minima' || item.class === 'intersection') &&
+      item.prominenceMm !== undefined &&
+      Number.isFinite(item.prominenceMm)
+    ) {
       const prev = maxPromByOverhangId.get(coveringOverhangId);
       if (prev === undefined || item.prominenceMm > prev) {
         maxPromByOverhangId.set(coveringOverhangId, item.prominenceMm);
       }
     }
 
-    // Protect all isDetached voxel islands and all intersection islands;
-    // yield only covered non-detached, non-intersection CantileverFringe voxel islands.
-    if (
+    const isDetachedStart = item.isDetached === true || item.startIsland === true;
+    const isCoveredVoxelDuplicate =
       coveringOverhangId !== undefined &&
       item.source === 'voxel' &&
-      !item.isDetached &&
-      item.class !== 'intersection'
-    ) {
-      continue;
-    }
+      !isDetachedStart &&
+      item.class !== 'intersection';
+
+    const stageAMeta = isDetachedStart
+      ? {
+          structuralTier: 'detached_start' as const,
+          defaultPlacementSuppressed: false,
+        }
+      : isCoveredVoxelDuplicate
+        ? {
+            structuralTier: 'covered_duplicate' as const,
+            defaultPlacementSuppressed: true,
+            suppressionReason: 'covered_by_overhang' as const,
+          }
+        : {
+            structuralTier: item.structuralTier ?? ('structural_island' as const),
+            defaultPlacementSuppressed: item.defaultPlacementSuppressed ?? false,
+          };
 
     if (coveringOverhangId !== undefined) {
-      remaining.push({ ...item, coveredByOverhangId: coveringOverhangId });
+      remaining.push({ ...item, ...stageAMeta, coveredByOverhangId: coveringOverhangId });
     } else {
-      remaining.push(item);
+      remaining.push({ ...item, ...stageAMeta });
     }
   }
 
-  const stampedOverhang = maxPromByOverhangId.size === 0
-    ? overhang
-    : overhang.map((o) => {
-        const maxProm = maxPromByOverhangId.get(o.id);
-        return maxProm !== undefined
-          ? { ...o, prominenceMm: Math.max(o.prominenceMm ?? 0, maxProm) }
-          : o;
-      });
+  const stampedOverhang = overhang.map((o) => {
+    const maxProm = maxPromByOverhangId.get(o.id);
+    const overhangMeta = o.steepFlat
+      ? {
+          structuralTier: o.structuralTier ?? ('structural_island' as const),
+          defaultPlacementSuppressed: true,
+          suppressionReason: 'steep_flat_stabilization_only' as const,
+        }
+      : {
+          structuralTier: o.structuralTier ?? ('structural_island' as const),
+          defaultPlacementSuppressed: o.defaultPlacementSuppressed ?? false,
+        };
+    return maxProm !== undefined
+      ? { ...o, ...overhangMeta, prominenceMm: Math.max(o.prominenceMm ?? 0, maxProm) }
+      : { ...o, ...overhangMeta };
+  });
 
   return [...remaining, ...stampedOverhang];
 }
@@ -315,6 +354,8 @@ export function overhangRegionToIsland(region: OverhangRegion, i: number): Detec
     surfaceNormal: { x: region.normal[0], y: region.normal[1], z: region.normal[2] },
     contactVoxels: contactVoxels.build(),
     perimeterLoops: region.perimeterLoops,
+    ...(region.maxCantileverStandoffMm !== undefined ? { maxCantileverStandoffMm: region.maxCantileverStandoffMm } : {}),
+    ...(region.coreBackedFraction !== undefined ? { coreBackedFraction: region.coreBackedFraction } : {}),
   };
 }
 
@@ -493,6 +534,9 @@ export type CombinedNativeScanResult = {
     vertexIndex?: number;
     seedTriangleId?: number;
     prominenceMm?: number;
+    escapeHeightMm?: number;
+    lateralWallDistMm?: number;
+    prominenceCapped?: boolean;
   }>;
   overhangIslands: OverhangRegion[];
   stability?: PoseStabilityWire | null;
@@ -757,25 +801,20 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
     const commitCombinedResult = (combined: CombinedNativeScanResult) => {
       const commitStart = performance.now();
-      const voxelMapped: DetectedIsland[] = combined.voxelIslands
-        .filter((v) => {
-          const peak = v.peakAreaMm2 ?? v.maxAreaMm2 ?? v.areaMm2 ?? 0;
-          return (v.isDetached && peak > 0) || peak >= minAreaMm2;
-        })
-        .map((v) => ({
-          id: v.id,
-          source: 'voxel',
-          contact: new THREE.Vector3(v.contact.x, v.contact.y, v.contact.z),
-          baseZ: v.baseZ,
-          rawBaseZ: v.rawBaseZ,
-          areaMm2: v.areaMm2,
-          peakAreaMm2: v.peakAreaMm2 ?? v.maxAreaMm2,
-          isDetached: v.isDetached,
-          layerSpan: v.layerSpan,
-          contactVoxels: v.contactVoxels && v.contactVoxels.length >= 2
-            ? { xy: new Float32Array(v.contactVoxels), z: null, count: v.contactVoxels.length / 2 }
-            : undefined,
-        }));
+      const voxelMapped: DetectedIsland[] = combined.voxelIslands.map((v) => ({
+        id: v.id,
+        source: 'voxel',
+        contact: new THREE.Vector3(v.contact.x, v.contact.y, v.contact.z),
+        baseZ: v.baseZ,
+        rawBaseZ: v.rawBaseZ,
+        areaMm2: v.areaMm2,
+        peakAreaMm2: v.peakAreaMm2 ?? v.maxAreaMm2,
+        isDetached: v.isDetached,
+        layerSpan: v.layerSpan,
+        contactVoxels: v.contactVoxels && v.contactVoxels.length >= 2
+          ? { xy: new Float32Array(v.contactVoxels), z: null, count: v.contactVoxels.length / 2 }
+          : undefined,
+      }));
       const minimaMapped: DetectedIsland[] = combined.minimaIslands.map((m, i) => ({
         id: `m${i}`,
         source: 'minima',
@@ -784,6 +823,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         vertexIndex: m.vertexIndex,
         seedTriangleId: m.seedTriangleId,
         ...(m.prominenceMm !== undefined ? { prominenceMm: m.prominenceMm } : {}),
+        ...(m.escapeHeightMm !== undefined ? { escapeHeightMm: m.escapeHeightMm } : {}),
+        ...(m.lateralWallDistMm !== undefined ? { lateralWallDistMm: m.lateralWallDistMm } : {}),
+        ...(m.prominenceCapped !== undefined ? { prominenceCapped: m.prominenceCapped } : {}),
       }));
       const overhangMapped = remapOverhangTriangleIds(
         combined.overhangIslands ?? [],
@@ -1027,7 +1069,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           pxMm,
           supportBufferMm: supportBufMm,
           connectivity,
-          minAreaMm2,
+          minAreaMm2: 0,
         };
         const voxel = await detectVoxelIslands(
           world,
@@ -1077,13 +1119,19 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
       }
     }
-  }, [geom, transform, modelId, sourcePath, cacheKey, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft]);
+  }, [geom, transform, modelId, sourcePath, cacheKey, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, hasRaft]);
+
+  // Pure Stage A minAreaMm2 filter over the unfiltered voxelIslands cache.
+  const areaFilteredVoxelIslands = useMemo(
+    () => filterVoxelIslandsByMinArea(voxelIslands, minAreaMm2),
+    [voxelIslands, minAreaMm2],
+  );
 
   // Pass 1: Proposed consolidation & classification
   const proposedConsolidated = useMemo(() => timed('proposedConsolidated', () => {
-    if (!consolidateVoxel) return voxelIslands;
-    return consolidateVoxelIslands(voxelIslands, consolidationDistance, pxMm, layerHeightMm);
-  }), [voxelIslands, consolidateVoxel, consolidationDistance, pxMm, layerHeightMm]);
+    if (!consolidateVoxel) return areaFilteredVoxelIslands;
+    return consolidateVoxelIslands(areaFilteredVoxelIslands, consolidationDistance, pxMm, layerHeightMm);
+  }), [areaFilteredVoxelIslands, consolidateVoxel, consolidationDistance, pxMm, layerHeightMm]);
 
   const zBandMm = Math.max(2 * layerHeightMm, 0.10);
 
@@ -1430,14 +1478,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   const structuralMergedIslands = useMemo(() => {
     if (!consolidateVoxel && showOverhangs) return null;
     const rawClassified = consolidateVoxel
-      ? classifyIntersection(voxelIslands, minimaIslands, { xyToleranceMm: 0.5, zBandMm })
+      ? classifyIntersection(areaFilteredVoxelIslands, minimaIslands, { xyToleranceMm: 0.5, zBandMm })
       : classifiedResult;
     return mergeOverhangResults(rawClassified, overhangIslands, {
       voxelPxMm: pxMm,
       layerHeightMm,
       overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
     }).islands;
-  }, [consolidateVoxel, showOverhangs, voxelIslands, minimaIslands, zBandMm, classifiedResult, overhangIslands, pxMm, layerHeightMm]);
+  }, [consolidateVoxel, showOverhangs, areaFilteredVoxelIslands, minimaIslands, zBandMm, classifiedResult, overhangIslands, pxMm, layerHeightMm]);
 
   const structuralContactGrid = useMemo(
     () => (structuralMergedIslands ? buildIslandContactGrid(structuralMergedIslands) : null),
