@@ -211,6 +211,21 @@ test('L1.1b: ContactDiskInteraction safe-offset cache reuses across lengthStretc
         assert.ok(firstCalls > 0, `first call must run BVH sweep, got ${firstCalls}`);
 
         probe.reset();
+        const repeatedCone = recomputeContactConeForMovedDisk(baseCone, tipPos, tipNormal, firstSocket, mesh);
+        assert.equal(
+            probe.count(),
+            0,
+            `identical (unit socketDir, socketLength) must hit cache (0 BVH calls), got ${probe.count()}`,
+        );
+        assert.equal(
+            repeatedCone.diskLengthOverride ?? 0,
+            thicknesses[0],
+            'identical socket call must share cached diskLengthOverride',
+        );
+
+        // Disk Fix #6: distinct socket lengths along the same unit ray have distinct cache keys
+        // so a long cavity-clipping socket never poisons a shorter clear socket.
+        probe.reset();
         for (let i = 1; i < stretches.length; i++) {
             const len = profile.lengthMm * stretches[i];
             const sock = {
@@ -222,17 +237,16 @@ test('L1.1b: ContactDiskInteraction safe-offset cache reuses across lengthStretc
             thicknesses.push(c.diskLengthOverride ?? 0);
         }
         const subsequentCalls = probe.count();
-        assert.equal(
-            subsequentCalls,
-            0,
-            `stretches 2..4 along identical unit socketDir must hit cache (0 BVH calls), got ${subsequentCalls}`,
+        assert.ok(
+            subsequentCalls > 0,
+            `distinct socket lengths along same unit ray must not share cache entry (got ${subsequentCalls} BVH calls)`,
         );
         for (const t of thicknesses) {
-            assert.equal(t, thicknesses[0], 'all stretch calls must share cached diskLengthOverride');
+            assert.equal(t, thicknesses[0], 'all clear stretch calls resolve to consistent diskLengthOverride');
         }
 
-        // Mutate matrixWorld (shift slab upward to z=0) -> cache must invalidate and re-sweep
-        mesh.position.set(0, 0, 0);
+        // Mutate matrixWorld (shift slab upward into cone body at z=0.8) -> cache must invalidate and re-sweep
+        mesh.position.set(0, 0, 0.8);
         mesh.updateMatrixWorld(true);
         sdf.refreshMatrix();
 

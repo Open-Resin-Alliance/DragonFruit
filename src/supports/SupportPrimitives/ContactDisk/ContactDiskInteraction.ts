@@ -14,9 +14,6 @@ export interface RecomputeContactConeOptions {
     edgeSafeguards?: boolean;
 }
 
-// Contact cones need to respect the model, but they can sit much closer than
-// shafts/roots without causing the oversized detours that a full 0.8mm margin induces.
-const CONTACT_CONE_COLLISION_SAFETY_MM = 0.3;
 const LEGACY_MAX_STANDOFF_MM = 1.5;
 const LEGACY_CLAMPED_MAX_STANDOFF_MM = 0.35;
 const PEN_A2_MIN_CONCAVE_SPREAD_RAD = THREE.MathUtils.degToRad(15);
@@ -104,10 +101,11 @@ function resolveCollisionAwareDiskThickness(
     const qx = Math.round(ux * 1e4);
     const qy = Math.round(uy * 1e4);
     const qz = Math.round(uz * 1e4);
+    const qLen = Math.round(dirLen * 100);
     const baseCacheKey = `${meshKey}`
         + `|${contactPos.x},${contactPos.y},${contactPos.z}`
         + `|${surfaceNormal.x},${surfaceNormal.y},${surfaceNormal.z}`
-        + `|${qx},${qy},${qz}`
+        + `|${qx},${qy},${qz}|${qLen}`
         + `|${cone.profile.contactDiameterMm},${cone.profile.bodyDiameterMm}`
         + `|${baseMaxStandoff},${uncollidedThickness}`;
     const cacheKey = edgeSafeguards
@@ -123,48 +121,26 @@ function resolveCollisionAwareDiskThickness(
 
     const surfaceNormalObj = { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z };
     const socketTargetObj = { x: socketTarget.x, y: socketTarget.y, z: socketTarget.z };
-    let thickness: number;
-    if (useCornerExactSweep) {
-        const safeThickness = calculateSafeOffset(
-            contactPos,
-            surfaceNormalObj,
-            socketTargetObj,
-            bodyRadius,
-            collisionMesh,
-            effectiveMinThickness,
-            baseMaxStandoff,
-            0.05,
-            undefined,
-            {
-                useExactContactConeSweep: true,
-                exactConeRadii: {
-                    startRadius: Math.max(0.001, cone.profile.contactDiameterMm / 2),
-                    endRadius: Math.max(0.001, bodyRadius),
-                },
-                shiftTargetRigidly,
-                maxOffsetScale,
+    const thickness = calculateSafeOffset(
+        contactPos,
+        surfaceNormalObj,
+        socketTargetObj,
+        bodyRadius,
+        collisionMesh,
+        effectiveMinThickness,
+        baseMaxStandoff,
+        0.05,
+        undefined,
+        {
+            useExactContactConeSweep: true,
+            exactConeRadii: {
+                startRadius: Math.max(0.001, cone.profile.contactDiameterMm / 2),
+                endRadius: Math.max(0.001, bodyRadius),
             },
-        );
-        // Persistent collision through effectiveMaxStandoff keeps the
-        // least-penetrating standoff instead of collapsing to the minimum.
-        thickness = safeThickness;
-    } else {
-        const safeThickness = calculateSafeOffset(
-            contactPos,
-            surfaceNormalObj,
-            socketTargetObj,
-            bodyRadius + CONTACT_CONE_COLLISION_SAFETY_MM,
-            collisionMesh,
-            effectiveMinThickness,
-            baseMaxStandoff,
-            0.2,
-            {
-                startRadius: (cone.profile.contactDiameterMm / 2) + CONTACT_CONE_COLLISION_SAFETY_MM,
-                endRadius: bodyRadius + CONTACT_CONE_COLLISION_SAFETY_MM,
-            },
-        );
-        thickness = safeThickness;
-    }
+            shiftTargetRigidly,
+            maxOffsetScale,
+        },
+    );
     if (!cache) {
         cache = new Map<string, number>();
         diskThicknessCache.set(collisionMesh, cache);

@@ -464,8 +464,7 @@ function tryBuildAutoLeafDecision(args: {
     getCapAnchor?: () => LeafCapAnchor | undefined;
     tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
-    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor } = args;
-    const tipContactDiameterMm = args.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor, tipContactDiameterMm } = args;
     const dx = tipPos.x - knot.pos.x;
     const dy = tipPos.y - knot.pos.y;
     const dz = tipPos.z - knot.pos.z;
@@ -572,8 +571,8 @@ function selectAttachmentDecision(args: {
         nodeKey, hostTypeId, hostId, hostEntity, hostRoot, tipPos,
         minAngleDeg, settings, attachStepMm, mesh, tipNormal, modelId,
         occupiedPoint = false,
+        tipContactDiameterMm,
     } = args;
-    const tipContactDiameterMm = args.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const hostTrunk = settingsRootedHost(hostTypeId, hostEntity);
     const shaftDiameterMm = settings.shaft.diameterMm;
     // A member may not leave its host shallower than the configured branch
@@ -959,7 +958,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
 
     const minAngleDeg = settings.grid.minBranchAngleDeg;
     const attachStepMm = settings.grid.attachSearchStepMm;
-    const tipContactDiameterMm = args.overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const tipContactDiameterMm = args.overrides?.tipContactDiameterMm;
     const resolvedNodeKey = getResolvedSnappedNodeKey(candidate.route);
     const preferredReference = candidate.route.unsnappedBottomPos ?? candidate.root.transform.pos;
 

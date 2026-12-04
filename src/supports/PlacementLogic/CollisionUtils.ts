@@ -85,6 +85,11 @@ export function checkShaftCollision(
         }
     };
 
+    mesh.updateMatrixWorld();
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const toWorldNormal = (localNormal?: THREE.Vector3): THREE.Vector3 | undefined =>
+        localNormal ? localNormal.clone().applyMatrix3(normalMatrix).normalize() : undefined;
+
     // 1. Check Center Ray
     const centerHit = castFirstHit(
         startVec.x + direction.x * eps,
@@ -96,7 +101,7 @@ export function checkShaftCollision(
         return {
             hit: true,
             point: centerHit.point,
-            normal: centerHit.face?.normal ? centerHit.face.normal : undefined,
+            normal: toWorldNormal(centerHit.face?.normal),
             distance: centerHit.distance
         };
     }
@@ -126,7 +131,7 @@ export function checkShaftCollision(
             return {
                 hit: true,
                 point: whiskerHit.point,
-                normal: whiskerHit.face?.normal ? whiskerHit.face.normal : undefined,
+                normal: toWorldNormal(whiskerHit.face?.normal),
                 distance: whiskerHit.distance
             };
         }

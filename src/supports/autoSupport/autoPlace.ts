@@ -2759,6 +2759,13 @@ function placeOneCandidate(
     // Route through the standard grid placement engine.
     // This handles grid snapping, SDF collision checks, host-trunk
     // attachment (branch/leaf), anchor short-circuit, and rejection.
+    // Always pass explicit tipContactDiameterMm on auto-support grid calls so
+    // K7 preserves edgeSafeguards=false during auto-grid search while manual
+    // decideGridPlacement callers omit it to keep edgeSafeguards=true.
+    const gridOverrides = {
+        ...overrides,
+        tipContactDiameterMm: overrides?.tipContactDiameterMm ?? supportSettings.tip.contactDiameterMm,
+    };
     const decision = decideGridPlacement({
         settings: gridEnabled ? supportSettings : { ...supportSettings, grid: { ...supportSettings.grid, enabled: false } },
         snapshot,
@@ -2767,7 +2774,7 @@ function placeOneCandidate(
         tipNormal,
         modelId: candidate.modelId,
         mesh,
-        overrides,
+        overrides: gridOverrides,
         cavity,
     });
 
@@ -2813,7 +2820,7 @@ function placeOneCandidate(
                             tipNormal,
                             modelId: candidate.modelId,
                             mesh,
-                            overrides,
+                            overrides: gridOverrides,
                             cavity,
                             skipContactOverride: true,
                         });
@@ -2854,7 +2861,7 @@ function placeOneCandidate(
                                     tipNormal,
                                     modelId: candidate.modelId,
                                     mesh,
-                                    overrides,
+                                    overrides: gridOverrides,
                                     cavity,
                                     skipContactOverride: true,
                                 });
@@ -2881,7 +2888,7 @@ function placeOneCandidate(
                             tipNormal,
                             modelId: candidate.modelId,
                             mesh,
-                            overrides,
+                            overrides: gridOverrides,
                             cavity,
                             skipContactOverride: true,
                         });

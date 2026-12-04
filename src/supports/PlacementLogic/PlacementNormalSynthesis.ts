@@ -327,10 +327,11 @@ function resolveSynthesisParams(options: PlacementNormalSynthesisOptions): Resol
     };
 }
 
-function resolveCapRadiusMm(contactRadiusMm: number): number {
+function resolveCapRadiusMm(contactRadiusMm: number, minCapRadiusMm = 0.45): number {
     const contactRadius = Number.isFinite(contactRadiusMm) ? contactRadiusMm : 0.15;
     const dDisk = 2 * Math.max(0.05, contactRadius);
-    return Math.max(0.45, 1.5 * dDisk);
+    const minRadius = Number.isFinite(minCapRadiusMm) ? Math.max(0.05, minCapRadiusMm) : 0.45;
+    return Math.max(minRadius, 1.5 * dDisk);
 }
 
 function getBoundsTree(mesh: THREE.Mesh): MeshBVH | undefined {
@@ -1172,8 +1173,9 @@ export function extractSphericalCapDescriptor(
     contactRadiusMm: number,
     leafRimSlackDeg = 0,
     target?: SphericalCapDescriptor,
+    options?: { minCapRadiusMm?: number },
 ): SphericalCapDescriptor {
-    const capRadiusMm = resolveCapRadiusMm(contactRadiusMm);
+    const capRadiusMm = resolveCapRadiusMm(contactRadiusMm, options?.minCapRadiusMm);
     const { cap } = executeSharedShapecast(
         mesh,
         worldPoint,

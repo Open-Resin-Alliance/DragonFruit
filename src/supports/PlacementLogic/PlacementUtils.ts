@@ -265,7 +265,8 @@ export function findClosestMeshToPoint(point: { x: number; y: number; z: number 
             localPoint.copy(worldPoint).applyMatrix4(candidate.matrixWorld.clone().invert());
             const result = boundsTree.closestPointToPoint(localPoint, resultTarget);
             if (result) {
-                distance = result.distance;
+                resultTarget.point.applyMatrix4(candidate.matrixWorld);
+                distance = resultTarget.point.distanceTo(worldPoint);
             }
         } else {
             if (!candidate.geometry.boundingBox) {

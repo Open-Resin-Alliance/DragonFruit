@@ -160,7 +160,6 @@ export function probeAngledShortBridge(
     mesh.updateMatrixWorld();
     const det = mesh.matrixWorld.determinant();
     if (!Number.isFinite(det) || Math.abs(det) < 1e-18) return null;
-    const detSign = det < 0 ? -1 : 1;
     _normalMatrix.getNormalMatrix(mesh.matrixWorld);
 
     _aNorm.set(aNormal.x, aNormal.y, aNormal.z);
@@ -201,7 +200,7 @@ export function probeAngledShortBridge(
         const cantDeg = THREE.MathUtils.radToDeg(Math.acos(THREE.MathUtils.clamp(cosVert, -1, 1)));
         if (cantDeg > maxCantDeg) return;
 
-        _bNorm.copy(hit.face.normal).applyMatrix3(_normalMatrix).normalize().multiplyScalar(detSign);
+        _bNorm.copy(hit.face.normal).applyMatrix3(_normalMatrix).normalize();
         if (!Number.isFinite(_bNorm.x) || !Number.isFinite(_bNorm.y) || !Number.isFinite(_bNorm.z)) return;
         if (_rayDir.dot(_bNorm) >= minRayNormalDot) return;
         if (_bNorm.z < minFloorNormalZ) return;
