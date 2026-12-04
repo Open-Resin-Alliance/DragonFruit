@@ -47,12 +47,23 @@ interface WorkerShim {
 }
 
 /**
- * The stand-in worker. Delivery is synchronous, so the reply goes to the shim
- * whose message is being handled: the worker file calls `self.postMessage`, and
- * that is pointed at the calling shim for the duration of its own handler.
+ * The stand-in worker. Delivery is asynchronous, as a real worker's is: each
+ * message is handled in a task of its own, and so is each reply.
+ *
+ * It has to be. The detector posts a layer's successor from the reply handler
+ * of that layer, so with a synchronous hand-off every layer nested one more
+ * post -> handler -> reply -> next post round in the same call stack. Nothing
+ * showed until a scan had about 2000 layers (a 110 mm part at 0.05 mm), and then
+ * the stack ran out: "Maximum call stack size exceeded" from `support auto`.
+ *
+ * The worker file replies synchronously from its handler, by `self.postMessage`;
+ * that is pointed at the shim whose message is being handled for the duration
+ * of its handler, so the reply goes back to the shim that asked.
  */
 function createWorkerShim(): WorkerShim {
     const listeners = new Set<(event: { data: unknown }) => void>();
+    let terminated = false;
+    const later = (fn: () => void) => setImmediate(() => { if (!terminated) fn(); });
     return {
         postMessage: (message: unknown) => {
             const globals = globalThis as unknown as {
@@ -62,10 +73,13 @@ function createWorkerShim(): WorkerShim {
             if (!globals.onmessage) {
                 throw new Error('the scanline worker module is not loaded; await installInProcessWorkers() first');
             }
-            globals.postMessage = (data: unknown) => {
-                for (const listener of listeners) listener({ data });
-            };
-            globals.onmessage({ data: message });
+            later(() => {
+                globals.postMessage = (data: unknown) => {
+                    // the listeners at the time of the reply, as a message event's dispatch sees them
+                    later(() => { for (const listener of [...listeners]) listener({ data }); });
+                };
+                globals.onmessage!({ data: message });
+            });
         },
         addEventListener: (type, listener) => {
             if (type === 'message') listeners.add(listener);
@@ -73,7 +87,10 @@ function createWorkerShim(): WorkerShim {
         removeEventListener: (type, listener) => {
             if (type === 'message') listeners.delete(listener);
         },
-        terminate: () => listeners.clear(),
+        terminate: () => {
+            terminated = true;
+            listeners.clear();
+        },
     };
 }
 
