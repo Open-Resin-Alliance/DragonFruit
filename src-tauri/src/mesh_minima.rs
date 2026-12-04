@@ -27,7 +27,7 @@ use crate::overhang;
 const PLATEAU_EPS_MM: f32 = 1e-5;
 const MAX_PLATEAU_VERTS: usize = 4;
 const MAX_PLATEAU_XY_MM: f32 = 0.60;
-const MAX_FLOOD_VISITED: usize = 4096;
+const MAX_FLOOD_VISITED: usize = 16_384;
 const MAX_FLOOD_XY_MM: f32 = 2.50;
 const EARLY_PROMINENCE_CAP_MM: f32 = 1.50;
 
@@ -41,6 +41,10 @@ pub struct LocalMinimum {
     pub seed_triangle_id: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prominence_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape_height_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lateral_wall_dist_mm: Option<f32>,
 }
 
 pub struct AdjacencyList {
@@ -368,6 +372,7 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                 let mut visited_count = 0usize;
                 let mut highest_seen_z = min_plateau_z;
                 let mut escape: Option<f32> = None;
+                let mut hit_early_cap = false;
 
                 while let Some(node) = ctx.flood_heap.pop() {
                     let u_idx = node.v as usize;
@@ -375,6 +380,7 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                         continue;
                     }
                     if node.max_z - min_plateau_z >= EARLY_PROMINENCE_CAP_MM {
+                        hit_early_cap = true;
                         break;
                     }
                     let pos_u = mesh.positions[u_idx];
@@ -423,8 +429,13 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                     }
                 }
 
-                let prom = escape
-                    .unwrap_or_else(|| (highest_seen_z - min_plateau_z).max(EARLY_PROMINENCE_CAP_MM));
+                let prom = if let Some(esc) = escape {
+                    esc
+                } else if hit_early_cap {
+                    EARLY_PROMINENCE_CAP_MM
+                } else {
+                    (highest_seen_z - min_plateau_z).max(0.0)
+                };
 
                 // Average vertex normal across plateau faces.
                 let mut p_normal = Vec3::ZERO;
@@ -453,6 +464,8 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
                         position: pos_i,
                         seed_triangle_id: vert_to_face[vi],
                         prominence_mm: Some(prom),
+                        escape_height_mm: None,
+                        lateral_wall_dist_mm: None,
                     })
                 } else {
                     None
@@ -2261,6 +2274,56 @@ endsolid tet
             wide_counts.push(minima.len());
         }
         assert!(wide_counts.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn k11_unescaped_bounded_micro_dimple_reports_true_prominence_not_early_cap() {
+        // Closed thin pancake (radius 1.0 mm < MAX_FLOOD_XY_MM=2.50, total Z thickness 0.04 mm)
+        // with a 0.02 mm micro-dimple at the bottom center (z = -0.02, ring z = 0.0, top z = 0.02).
+        // The flood cannot escape to a lower vertex AND never reaches EARLY_PROMINENCE_CAP_MM (1.50).
+        // True prominence must be <= 0.05 mm, NOT 1.50 mm.
+        let n_seg = 12usize;
+        let r = 1.0_f32;
+        let mut positions = Vec::with_capacity(2 + 2 * n_seg);
+        let bot_center = 0u32;
+        positions.push(Vec3::new(0.0, 0.0, -0.02));
+        let top_center = 1u32;
+        positions.push(Vec3::new(0.0, 0.0, 0.02));
+        for i in 0..n_seg {
+            let a = (i as f32) * std::f32::consts::TAU / (n_seg as f32);
+            positions.push(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
+        }
+        for i in 0..n_seg {
+            let a = (i as f32) * std::f32::consts::TAU / (n_seg as f32);
+            positions.push(Vec3::new(r * a.cos(), r * a.sin(), 0.02));
+        }
+        let mut triangles = Vec::new();
+        for i in 0..n_seg {
+            let j = (i + 1) % n_seg;
+            let b0 = (2 + i) as u32;
+            let b1 = (2 + j) as u32;
+            let t0 = (2 + n_seg + i) as u32;
+            let t1 = (2 + n_seg + j) as u32;
+            // Bottom fan (outward -Z normal)
+            triangles.push([bot_center, b1, b0]);
+            // Top fan (outward +Z normal)
+            triangles.push([top_center, t0, t1]);
+            // Side wall
+            triangles.push([b0, b1, t1]);
+            triangles.push([b0, t1, t0]);
+        }
+        let mesh = IndexedMesh {
+            positions,
+            triangles,
+            ..Default::default()
+        };
+        let minima = scan_minima_internal(&mesh, Some(2));
+        assert_eq!(minima.len(), 1, "expected 1 micro-dimple minimum, got {minima:?}");
+        let prom = minima[0].prominence_mm.expect("prominence_mm must be populated");
+        assert!(
+            prom <= 0.05,
+            "K11: unescaped bounded 0.02mm micro-dimple must report true prominence <= 0.05mm, got {prom}"
+        );
     }
 }
 

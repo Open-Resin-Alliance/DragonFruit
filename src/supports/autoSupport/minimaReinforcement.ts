@@ -50,6 +50,7 @@ export interface MinimaReinforcementPoint {
  * point, so they must not fan onto the tip support they ring.
  */
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
 export function computeMinimaReinforcementPoints(
     islands: DetectedIsland[],
@@ -60,9 +61,12 @@ export function computeMinimaReinforcementPoints(
         settings.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
     const maxRiseMm = MINIMA_RING_RADIUS_MM * Math.tan((selfSupportAngleDeg * Math.PI) / 180);
 
-    const raycaster = new THREE.Raycaster();
+    const raycaster = new THREE.Raycaster() as BvhRaycaster;
+    raycaster.firstHitOnly = true;
     const origin = new THREE.Vector3();
     const up = new THREE.Vector3(0, 0, 1);
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const worldNormal = new THREE.Vector3();
     raycaster.near = 0;
     raycaster.far = maxRiseMm + 0.02;
 
@@ -82,8 +86,11 @@ export function computeMinimaReinforcementPoints(
                 origin.set(x, y, cz - 0.02);
                 raycaster.set(origin, up);
                 const firstHit = raycaster.intersectObject(mesh, false)[0];
-                if (firstHit && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM) {
-                    points.push({ islandId: island.id, x, y, z: firstHit.point.z });
+                if (firstHit && firstHit.face && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM) {
+                    worldNormal.copy(firstHit.face.normal).applyMatrix3(normalMatrix).normalize();
+                    if (worldNormal.z < -0.05) {
+                        points.push({ islandId: island.id, x, y, z: firstHit.point.z });
+                    }
                 }
             }
         }

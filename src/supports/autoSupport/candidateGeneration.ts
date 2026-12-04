@@ -23,7 +23,7 @@ const CAP_SHALLOW_NZ_MAX = -Math.cos(CAP_SHALLOW_RAD);
 const MICRO_LOCAL_SLOPE_RADIUS_MM = 0.30;
 const MICRO_LOCAL_SLOPE_RAD = (38 * Math.PI) / 180;
 const MICRO_LOCAL_SLOPE_NZ_LIMIT = -Math.cos(MICRO_LOCAL_SLOPE_RAD);
-const MICRO_DOWNWARD_NZ_LIMIT = Math.sin((5 * Math.PI) / 180);
+const MICRO_DOWNWARD_NZ_LIMIT = -0.174;
 const _microInvMat = new THREE.Matrix4();
 const _microRay = new THREE.Ray();
 const _microWorldP = new THREE.Vector3();
@@ -100,7 +100,8 @@ function hasLocalSteepTriangleWithinRadius(
             if (!Number.isFinite(lenSq) || lenSq <= 1e-24) return false;
             _microTriN.multiplyScalar(detSign / Math.sqrt(lenSq));
 
-            if (_microTriN.z <= MICRO_DOWNWARD_NZ_LIMIT && _microTriN.z > nzSlopeLimit) {
+            const minTriZ = Math.min(_microWA.z, _microWB.z, _microWC.z);
+            if (minTriZ <= pt.z + 0.05 && _microTriN.z <= MICRO_DOWNWARD_NZ_LIMIT && _microTriN.z > nzSlopeLimit) {
                 foundSteep = true;
                 return true;
             }
@@ -263,8 +264,8 @@ export class OverhangBackingIndex {
             || pt.x > entry.maxX + maxXy
             || pt.y < entry.minY - maxXy
             || pt.y > entry.maxY + maxXy
-            || pt.z < entry.minZ - maxDz
-            || pt.z > entry.maxZ + maxDz
+            || entry.minZ > pt.z + 0.35
+            || entry.maxZ < pt.z - maxDz
         ) {
             return null;
         }
@@ -278,8 +279,8 @@ export class OverhangBackingIndex {
         const cDx = oh.contact.x - pt.x;
         const cDy = oh.contact.y - pt.y;
         const cXySq = cDx * cDx + cDy * cDy;
-        const cDz = Math.abs(oh.contact.z - pt.z);
-        if (cXySq <= maxXySq && cDz <= maxDz) {
+        const cDz = pt.z - oh.contact.z;
+        if (cXySq <= maxXySq && oh.contact.z <= pt.z + 0.35 && cDz <= maxDz) {
             bestD2 = cXySq + cDz * cDz;
             bestPt = { x: oh.contact.x, y: oh.contact.y, z: oh.contact.z };
         }
@@ -303,8 +304,8 @@ export class OverhangBackingIndex {
                         const dx = vx - pt.x;
                         const dy = vy - pt.y;
                         const xySq = dx * dx + dy * dy;
-                        const dz = Math.abs(vz - pt.z);
-                        if (xySq <= maxXySq && dz <= maxDz) {
+                        const dz = pt.z - vz;
+                        if (xySq <= maxXySq && vz <= pt.z + 0.35 && dz <= maxDz) {
                             const d2 = xySq + dz * dz;
                             if (d2 < bestD2 || (d2 === bestD2 && bestIdx >= 0 && i < bestIdx)) {
                                 bestD2 = d2;
@@ -342,8 +343,8 @@ export function findOverhangBackingPoint(
     const cDx = oh.contact.x - pt.x;
     const cDy = oh.contact.y - pt.y;
     const cXySq = cDx * cDx + cDy * cDy;
-    const cDz = Math.abs(oh.contact.z - pt.z);
-    if (cXySq <= maxXySq && cDz <= maxDz) {
+    const cDz = pt.z - oh.contact.z;
+    if (cXySq <= maxXySq && oh.contact.z <= pt.z + 0.35 && cDz <= maxDz) {
         bestD2 = cXySq + cDz * cDz;
         bestPt = { x: oh.contact.x, y: oh.contact.y, z: oh.contact.z };
     }
@@ -356,8 +357,8 @@ export function findOverhangBackingPoint(
             const dx = vx - pt.x;
             const dy = vy - pt.y;
             const xySq = dx * dx + dy * dy;
-            const dz = Math.abs(vz - pt.z);
-            if (xySq <= maxXySq && dz <= maxDz) {
+            const dz = pt.z - vz;
+            if (xySq <= maxXySq && vz <= pt.z + 0.35 && dz <= maxDz) {
                 const d2 = xySq + dz * dz;
                 if (d2 < bestD2) {
                     bestD2 = d2;

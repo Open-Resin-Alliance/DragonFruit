@@ -28,6 +28,13 @@ import { createDefaultSettings } from '../Settings/types';
 import { setSettings } from '../Settings/state';
 import { computeRegionCoverage } from '../autoSupport/coverage';
 import { computeLoadBudget } from '../autoSupport/loadBudget';
+import { computeMinimaReinforcementPoints } from '../autoSupport/minimaReinforcement';
+import {
+    OverhangBackingIndex,
+    findOverhangBackingPoint,
+    isLowZNoiseMicroTextureIsland,
+} from '../autoSupport/candidateGeneration';
+import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { annotateFilterFlags } from '@/volumeAnalysis/Islands/filtering';
 import {
     annotateAndCountSupports,
@@ -774,4 +781,148 @@ test('M4 S-B4: filtering and contactGrid reject tips strictly above causal toler
     const countedNear = annotateAndCountSupports(gridIslandNear, gridNear, nearAboveTips, 0, 5.0, layerHeightMm);
     assert.equal(countedNear[0].supported, true, 'contactGrid.ts: tip +0.15mm above apex must mark supported');
     assert.equal(countedNear[0].supportCount, 1);
+});
+
+// ============================================================================
+// M5: Downward Ring Raycasts & Wall-Backing Causality (S-D2, K8)
+// ============================================================================
+
+test('M5 S-D2: minimaReinforcement rejects +Z top-rim hits and accepts downward (-Z) hits', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const minimaIsland: DetectedIsland = {
+        id: 'min-1',
+        source: 'minima',
+        class: 'minimaOnly',
+        baseZ: 10.0,
+        contact: new THREE.Vector3(0, 0, 10.0),
+        areaMm2: 0.2,
+        supported: false,
+        grounded: false,
+    };
+
+    // Single-sided plane at z = 10.30 facing +Z (top-rim surface, wn.z = +1).
+    // Even with DOUBLE_SIDED_SURFACE_MATERIAL override, world normal is +Z and must be rejected.
+    const topRimGeom = new THREE.PlaneGeometry(10, 10);
+    accelerateGeometry(topRimGeom);
+    const topRimMesh = new THREE.Mesh(topRimGeom);
+    topRimMesh.position.set(0, 0, 10.30);
+    topRimMesh.updateMatrixWorld(true);
+
+    const topPts = computeMinimaReinforcementPoints([minimaIsland], topRimMesh, settings);
+    assert.equal(
+        topPts.length,
+        0,
+        `+Z top-rim surface must NOT spawn reinforcement points (got ${topPts.length})`,
+    );
+
+    // Downward-facing plane at z = 10.30 (rotated 180 deg around X -> wn.z = -1) MUST spawn ring points.
+    const downGeom = new THREE.PlaneGeometry(10, 10);
+    accelerateGeometry(downGeom);
+    const downMesh = new THREE.Mesh(downGeom);
+    downMesh.rotation.x = Math.PI;
+    downMesh.position.set(0, 0, 10.30);
+    downMesh.updateMatrixWorld(true);
+
+    const downPts = computeMinimaReinforcementPoints([minimaIsland], downMesh, settings);
+    assert.ok(
+        downPts.length > 0,
+        `downward-facing (-Z) surface at +0.30mm rise must spawn reinforcement points (got ${downPts.length})`,
+    );
+});
+
+test('M5 K8: vertical walls (n.z ≈ 0) do not veto micro-texture pruning, and findOverhangBackingPoint enforces vz <= pt.z + 0.35', () => {
+    // 1. Vertical wall near micro-texture point on flat underside of a solid box.
+    // Box: x in [0, 10], y in [-5, 5], z in [10, 14]. Bottom face is z = 10 (n.z = -1).
+    // Vertical wall at x = 0 has n.z = 0 and lies 0.15mm from pt = (0.15, 0, 10.0).
+    const boxGeom = new THREE.BoxGeometry(10, 10, 4);
+    accelerateGeometry(boxGeom);
+    const boxMesh = new THREE.Mesh(boxGeom);
+    boxMesh.position.set(5, 0, 12);
+    boxMesh.updateMatrixWorld(true);
+
+    const overhangIsland: DetectedIsland = {
+        id: 'oh-flat',
+        source: 'overhang',
+        baseZ: 10.0,
+        maxZ: 10.0,
+        contact: new THREE.Vector3(0.15, 0, 10.0),
+        areaMm2: 100,
+        contactVoxels: {
+            xy: new Float32Array([0.15, 0, 0.4, 0, 0.65, 0]),
+            z: new Float32Array([10.0, 10.0, 10.0]),
+            count: 3,
+        },
+        supported: false,
+        grounded: false,
+    };
+    const microIsland: DetectedIsland = {
+        id: 'micro-edge',
+        source: 'minima',
+        baseZ: 10.0,
+        contact: new THREE.Vector3(0.15, 0, 10.0),
+        prominenceMm: 0.04,
+        coveredByOverhangId: 'oh-flat',
+        supported: false,
+        grounded: false,
+    };
+
+    const backingIndex = new OverhangBackingIndex([overhangIsland]);
+    const isNoise = isLowZNoiseMicroTextureIsland(microIsland, [overhangIsland], boxMesh, backingIndex);
+    assert.equal(
+        isNoise,
+        true,
+        'K8: vertical wall (n.z ≈ 0) within 0.30mm must NOT veto micro-texture pruning',
+    );
+
+    // 2. OverhangBackingIndex & findOverhangBackingPoint Z causality: vz <= pt.z + 0.35 && pt.z - vz <= maxDz.
+    const highOverhang: DetectedIsland = {
+        id: 'oh-high',
+        source: 'overhang',
+        baseZ: 10.8,
+        maxZ: 10.8,
+        contact: new THREE.Vector3(0, 0, 10.8),
+        areaMm2: 4,
+        contactVoxels: {
+            xy: new Float32Array([0, 0]),
+            z: new Float32Array([10.8]),
+            count: 1,
+        },
+        supported: false,
+        grounded: false,
+    };
+    const highIdx = new OverhangBackingIndex([highOverhang]);
+    const pt = { x: 0, y: 0, z: 10.0 };
+    assert.equal(
+        highIdx.findBackingPoint(pt, 'oh-high', 1.0, 1.5),
+        null,
+        'K8: OverhangBackingIndex must reject backing voxel at vz = pt.z + 0.80 (> pt.z + 0.35)',
+    );
+    assert.equal(
+        findOverhangBackingPoint(pt, highOverhang, 1.0, 1.5),
+        null,
+        'K8: findOverhangBackingPoint fallback must reject backing voxel at vz = pt.z + 0.80 (> pt.z + 0.35)',
+    );
+
+    // Backing voxel at vz = pt.z - 0.80 (within maxDz = 1.5 and <= pt.z + 0.35) MUST be accepted.
+    const lowOverhang: DetectedIsland = {
+        ...highOverhang,
+        id: 'oh-low',
+        baseZ: 9.2,
+        maxZ: 9.2,
+        contact: new THREE.Vector3(0, 0, 9.2),
+        contactVoxels: {
+            xy: new Float32Array([0, 0]),
+            z: new Float32Array([9.2]),
+            count: 1,
+        },
+    };
+    const lowIdx = new OverhangBackingIndex([lowOverhang]);
+    assert.ok(
+        lowIdx.findBackingPoint(pt, 'oh-low', 1.0, 1.5) !== null,
+        'K8: OverhangBackingIndex must accept causal backing voxel below pt.z within maxDz',
+    );
+    assert.ok(
+        findOverhangBackingPoint(pt, lowOverhang, 1.0, 1.5) !== null,
+        'K8: findOverhangBackingPoint fallback must accept causal backing voxel below pt.z within maxDz',
+    );
 });
