@@ -92,11 +92,13 @@ const MAX_INFLUENCE_GROWTH_MM = Math.max(
     influenceRadiusMm(Number.POSITIVE_INFINITY) - TIP_COVERAGE_RADIUS_MM,
 );
 
-/** Square of the disc a tip covers at a voxel `vz` above `tipZ` (-1 when `tipZ` lies >1 mm above `vz`).
+/** Square of the disc a tip covers at a voxel `vz` above `tipZ` (-1 when `tipZ` lies
+ *  above causal tolerance `maxTipAboveVoxelMm`: 0.20 mm on shallow regions, 0.30 mm otherwise).
  *  Flat/shallow ceilings (≤15°) do not get upward influence growth across the face,
  *  so a heel tip cannot falsely claim a forefoot 4 mm away as covered. */
 function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, shallowRegion: boolean): number {
-    if (tipZ - vz > 1.0) return -1;
+    const maxTipAboveVoxelMm = shallowRegion ? 0.20 : 0.30;
+    if (tipZ - vz > maxTipAboveVoxelMm) return -1;
     if (shallowRegion) return radiusMm * radiusMm;
     const growth = Math.min(1.5, Math.max(0, influenceRadiusMm(vz - tipZ) - TIP_COVERAGE_RADIUS_MM));
     const r = radiusMm + growth;

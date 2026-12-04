@@ -85,7 +85,9 @@ export function annotateAndCountSupports(
   }
 
   const supportedIslandsThisTip = new Set<number>();
-  const zTolerance = layerHeightMm ? 2 * layerHeightMm : 0.5;
+  const layerHeight = layerHeightMm ?? 0.25;
+  const zTolerance = 2 * layerHeight;
+  const maxTipAboveContactMm = Math.min(0.20, layerHeight);
 
   for (const tip of supportTips) {
     supportedIslandsThisTip.clear();
@@ -97,8 +99,8 @@ export function annotateAndCountSupports(
     for (const cand of candidates) {
       if (supportedIslandsThisTip.has(cand.islandIndex)) continue;
 
-      const dz = Math.abs(tip.pos.z - cand.z);
-      if (!(dz <= zTolerance)) continue;
+      const dz = tip.pos.z - cand.z;
+      if (dz > maxTipAboveContactMm || dz < -zTolerance) continue;
 
       const dx = tip.pos.x - cand.x;
       const dy = tip.pos.y - cand.y;

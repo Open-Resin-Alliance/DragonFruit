@@ -26,6 +26,14 @@ import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import { buildTrunkData } from '../SupportTypes/Trunk/trunkBuilder';
 import { createDefaultSettings } from '../Settings/types';
 import { setSettings } from '../Settings/state';
+import { computeRegionCoverage } from '../autoSupport/coverage';
+import { computeLoadBudget } from '../autoSupport/loadBudget';
+import { annotateFilterFlags } from '@/volumeAnalysis/Islands/filtering';
+import {
+    annotateAndCountSupports,
+    buildIslandContactGrid,
+} from '@/volumeAnalysis/Islands/contactGrid';
+import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 
 initializeBVH();
 
@@ -605,4 +613,165 @@ test('M3 S-D1b: _marchSample / segmentBlocked detects buried interior point at z
         true,
         'point 0.22mm inside solid must be detected as BLOCKED by _marchSample / segmentBlocked',
     );
+});
+
+// ============================================================================
+// M4: Bottom-Up Z Causality in Coverage, LoadBudget & Filtering (S-B1, S-B3, S-B4)
+// ============================================================================
+
+test('M4 S-B1: on a continuous 30 deg sloped overhang, a tip at tipZ = vz + 0.80mm does NOT mark lower voxel vz covered', () => {
+    const lowerZ = 10.0;
+    const region: DetectedIsland = {
+        id: 'slope-30',
+        source: 'overhang',
+        baseZ: lowerZ,
+        maxZ: lowerZ + 1.0,
+        contact: new THREE.Vector3(0, 0, lowerZ),
+        areaMm2: 4.0,
+        overhangAngleDeg: 30,
+        contactVoxels: {
+            xy: new Float32Array([0, 0]),
+            z: new Float32Array([lowerZ]),
+            count: 1,
+        },
+        supported: false,
+        grounded: false,
+    };
+
+    // Tip 0.80mm above the lower voxel cannot causally support it during bottom-up printing.
+    const covFutureTip = computeRegionCoverage(region, [{ x: 0, y: 0, z: lowerZ + 0.80 }], 1.5);
+    assert.equal(
+        covFutureTip,
+        0,
+        `tip at vz + 0.80mm must NOT cover lower voxel on 30° overhang (got ${covFutureTip})`,
+    );
+
+    // Tip within causal tolerance (+0.25mm <= 0.30mm) DOES cover it.
+    const covCausalTip = computeRegionCoverage(region, [{ x: 0, y: 0, z: lowerZ + 0.25 }], 1.5);
+    assert.equal(
+        covCausalTip,
+        1,
+        `tip at vz + 0.25mm must cover lower voxel on 30° overhang (got ${covCausalTip})`,
+    );
+
+    // On a shallow region (<= 15°), threshold is tighter (0.20mm): +0.25mm must NOT cover.
+    const shallowRegion: DetectedIsland = { ...region, id: 'shallow-10', overhangAngleDeg: 10 };
+    const covShallowFuture = computeRegionCoverage(shallowRegion, [{ x: 0, y: 0, z: lowerZ + 0.25 }], 1.5);
+    assert.equal(
+        covShallowFuture,
+        0,
+        `tip at vz + 0.25mm must NOT cover lower voxel on shallow (10°) overhang (got ${covShallowFuture})`,
+    );
+});
+
+test('M4 S-B3: loadBudget does NOT credit a future tip at z=40mm to an island at baseZ=5mm', () => {
+    const island: DetectedIsland = {
+        id: 'lower-island',
+        source: 'overhang',
+        baseZ: 5.0,
+        maxZ: 5.5,
+        contact: new THREE.Vector3(0, 0, 5.0),
+        areaMm2: 10.0,
+        contactVoxels: {
+            xy: new Float32Array([0, 0, 0.25, 0, 0, 0.25, 0.25, 0.25]),
+            z: new Float32Array([5.0, 5.0, 5.0, 5.0]),
+            count: 4,
+        },
+        supported: false,
+        grounded: false,
+    };
+
+    const reportFuture = computeLoadBudget({
+        islands: [island],
+        contacts: [{ tip: { x: 0, y: 0, z: 40.0 }, preset: 'structure' }],
+        areaPerSupportMm2: 10.0,
+        toppleCoverageNeeded: false,
+    });
+    assert.equal(
+        reportFuture.rows[0].capacityMm2,
+        0,
+        `future tip at z=40mm must NOT credit island at baseZ=5mm (got capacity ${reportFuture.rows[0].capacityMm2})`,
+    );
+
+    const reportCausal = computeLoadBudget({
+        islands: [island],
+        contacts: [{ tip: { x: 0, y: 0, z: 5.2 }, preset: 'structure' }],
+        areaPerSupportMm2: 10.0,
+        toppleCoverageNeeded: false,
+    });
+    assert.ok(
+        reportCausal.rows[0].capacityMm2 > 0,
+        'causal tip within [baseZ - 0.50, maxZ + 0.35] must credit island capacity',
+    );
+});
+
+test('M4 S-B4: filtering and contactGrid reject tips strictly above causal tolerance (+min(0.20, layerHeight)) while accepting tips in [-zTolerance, +min(0.20, layerHeight)]', () => {
+    const layerHeightMm = 0.25; // zTolerance = 0.50, causal above cap = min(0.20, 0.25) = 0.20
+    const makeIsland = (): DetectedIsland => ({
+        id: 'apex-1',
+        source: 'voxel',
+        baseZ: 10.0,
+        contact: new THREE.Vector3(0, 0, 10.0),
+        areaMm2: 1.0,
+        contactVoxels: {
+            xy: new Float32Array([0, 0]),
+            z: new Float32Array([10.0]),
+            count: 1,
+        },
+        supported: false,
+        grounded: false,
+    });
+
+    // Tip at z = 10.35 (+0.35 > +0.20, even though 0.35 <= zTolerance=0.50) must NOT mark supported.
+    const aboveTips = [{ pos: new THREE.Vector3(0, 0, 10.35), diameterMm: 0.4 }];
+    const filteredAbove = annotateFilterFlags([makeIsland()], {
+        supportTips: aboveTips,
+        plateZ: 0,
+        layerHeightMm,
+    });
+    assert.equal(
+        filteredAbove[0].supported,
+        false,
+        'filtering.ts: tip +0.35mm above apex must NOT mark lower island supported',
+    );
+
+    const gridIslandAbove = [makeIsland()];
+    const gridAbove = buildIslandContactGrid(gridIslandAbove);
+    const countedAbove = annotateAndCountSupports(gridIslandAbove, gridAbove, aboveTips, 0, 5.0, layerHeightMm);
+    assert.equal(
+        countedAbove[0].supported,
+        false,
+        'contactGrid.ts: tip +0.35mm above apex must NOT mark lower island supported',
+    );
+    assert.equal(countedAbove[0].supportCount, 0);
+
+    // Tip below apex within [-zTolerance, 0] (dz = -0.35) DOES mark supported.
+    const belowTips = [{ pos: new THREE.Vector3(0, 0, 9.65), diameterMm: 0.4 }];
+    const filteredBelow = annotateFilterFlags([makeIsland()], {
+        supportTips: belowTips,
+        plateZ: 0,
+        layerHeightMm,
+    });
+    assert.equal(filteredBelow[0].supported, true, 'filtering.ts: tip -0.35mm below apex must mark supported');
+
+    const gridIslandBelow = [makeIsland()];
+    const gridBelow = buildIslandContactGrid(gridIslandBelow);
+    const countedBelow = annotateAndCountSupports(gridIslandBelow, gridBelow, belowTips, 0, 5.0, layerHeightMm);
+    assert.equal(countedBelow[0].supported, true, 'contactGrid.ts: tip -0.35mm below apex must mark supported');
+    assert.equal(countedBelow[0].supportCount, 1);
+
+    // Tip slightly above within +min(0.20, layerHeight) (dz = +0.15) DOES mark supported.
+    const nearAboveTips = [{ pos: new THREE.Vector3(0, 0, 10.15), diameterMm: 0.4 }];
+    const filteredNear = annotateFilterFlags([makeIsland()], {
+        supportTips: nearAboveTips,
+        plateZ: 0,
+        layerHeightMm,
+    });
+    assert.equal(filteredNear[0].supported, true, 'filtering.ts: tip +0.15mm above apex must mark supported');
+
+    const gridIslandNear = [makeIsland()];
+    const gridNear = buildIslandContactGrid(gridIslandNear);
+    const countedNear = annotateAndCountSupports(gridIslandNear, gridNear, nearAboveTips, 0, 5.0, layerHeightMm);
+    assert.equal(countedNear[0].supported, true, 'contactGrid.ts: tip +0.15mm above apex must mark supported');
+    assert.equal(countedNear[0].supportCount, 1);
 });

@@ -56,6 +56,7 @@ export function annotateFilterFlags(
   const plateCeil = input.plateZ + groundedEps;
   const layerHeight = input.layerHeightMm ?? 0.25;
   const zTolerance = 2 * layerHeight;
+  const maxTipAboveContactMm = Math.min(0.20, layerHeight);
 
   // Build grid over supportTips
   const grid = new SpatialHashGrid2D<TipInfo>(1.0);
@@ -89,8 +90,8 @@ export function annotateFilterFlags(
     let isSupported = false;
     for (const tip of candidates) {
       const actualRadius = tip.diameterMm / 2 + 0.15;
-      const dz = Math.abs(tip.pos.z - island.contact.z);
-      if (dz <= zTolerance) {
+      const dz = tip.pos.z - island.contact.z;
+      if (dz <= maxTipAboveContactMm && dz >= -zTolerance) {
         const dx = tip.pos.x - island.contact.x;
         const dy = tip.pos.y - island.contact.y;
         if (dx * dx + dy * dy <= actualRadius * actualRadius) {

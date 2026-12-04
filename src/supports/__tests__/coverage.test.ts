@@ -331,10 +331,11 @@ test('upper-shelf tips more than 1mm above a lower overhang do not claim downwar
     assert.ok(Math.abs(clusters[0].x) < 1e-6 && Math.abs(clusters[0].y) < 1e-6, 'cluster centroid stays at (0, 0)');
     assert.equal(clusters[0].z, 12);
 
-    // Local sloped-surface tolerance (tip.z - vz <= 1.0, e.g. vz = 10.0, tip.z = 10.8) still covers normally.
+    // Local causal tolerance (S-B1: tip.z - vz <= 0.20 on shallow / 0.30 on sloped) rejects +0.8mm and accepts +0.15mm.
     const slopedRegion = rectRegion('slope10', -10, 10, -10, 10, 10);
-    const slopedCov = computeRegionCoverage(slopedRegion, [{ x: 0, y: 0, z: 10.8 }]);
-    assert.ok(slopedCov > 0, `expected sloped surface within 1mm tolerance to stay covered, got ${slopedCov}`);
+    assert.equal(computeRegionCoverage(slopedRegion, [{ x: 0, y: 0, z: 10.8 }]), 0);
+    const slopedCov = computeRegionCoverage(slopedRegion, [{ x: 0, y: 0, z: 10.15 }]);
+    assert.ok(slopedCov > 0, `expected surface within causal 0.20mm tolerance to stay covered, got ${slopedCov}`);
 });
 
 test('buildGapFillCandidates emits rescue candidates even when zero tips were placed on an exterior overhang', () => {
