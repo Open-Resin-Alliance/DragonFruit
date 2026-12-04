@@ -21,6 +21,7 @@ import { checkShaftCollision } from '../PlacementLogic/CollisionUtils';
 import { extractSphericalCapDescriptor } from '../PlacementLogic/PlacementNormalSynthesis';
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import { buildTrunkData } from '../SupportTypes/Trunk/trunkBuilder';
 import { createDefaultSettings } from '../Settings/types';
@@ -492,5 +493,116 @@ test('M2 Disk Fix #2a: manual decideGridPlacement preserves edgeSafeguards=true 
         autoMaxSafePen,
         undefined,
         `explicit overrides.tipContactDiameterMm must keep edgeSafeguards=false (maxSafePenetrationMm === undefined, got ${autoMaxSafePen})`,
+    );
+});
+
+// ============================================================================
+// M3: SDFCache Mirror/Anisotropy (S-C2) & Interior Bound Poisoning (S-D1)
+// ============================================================================
+
+test('M3 S-C2: SDFCache produces accurate world-space distanceAt, exactSignedDistanceAt (finite maxDistance), and distanceAndGradientAt under mirror and anisotropic scale', () => {
+    const scales: Array<[number, number, number]> = [
+        [1, 1, 1],
+        [-1, 1, 1],
+        [-2, 1, 1],
+        [2, 1, 1],
+    ];
+
+    for (const [sx, sy, sz] of scales) {
+        const geom = new THREE.BoxGeometry(10, 10, 10);
+        accelerateGeometry(geom);
+        const mesh = new THREE.Mesh(geom);
+        mesh.scale.set(sx, sy, sz);
+        mesh.updateMatrixWorld(true);
+        const sdf = new SDFCache(mesh, { cellSize: 0.5 });
+
+        const halfX = 5 * Math.abs(sx);
+        const halfY = 5 * Math.abs(sy);
+
+        // 1.0 mm outside +X face
+        const dAtX = sdf.distanceAt(halfX + 1.0, 0, 0);
+        assert.ok(
+            Math.abs(dAtX - 1.0) < 0.05,
+            `scale (${sx},${sy},${sz}) distanceAt(+X+1) expected ≈ 1.0, got ${dAtX}`,
+        );
+        const exactX = sdf.exactSignedDistanceAt(halfX + 1.0, 0, 0, 1.5);
+        assert.ok(
+            Math.abs(exactX - 1.0) < 1e-4,
+            `scale (${sx},${sy},${sz}) exactSignedDistanceAt(+X+1, 1.5) expected 1.0, got ${exactX}`,
+        );
+        const gradX = sdf.distanceAndGradientAt(halfX + 1.0, 0, 0);
+        assert.ok(
+            Math.abs(gradX.distance - 1.0) < 0.05 && gradX.gradient.x > 0.9,
+            `scale (${sx},${sy},${sz}) distanceAndGradientAt(+X+1) expected d≈1, gx>0.9, got d=${gradX.distance}, gx=${gradX.gradient.x}`,
+        );
+
+        // 1.0 mm outside +Y face
+        const exactY = sdf.exactSignedDistanceAt(0, halfY + 1.0, 0, 1.5);
+        assert.ok(
+            Math.abs(exactY - 1.0) < 1e-4,
+            `scale (${sx},${sy},${sz}) exactSignedDistanceAt(+Y+1, 1.5) expected 1.0, got ${exactY}`,
+        );
+
+        // 1.0 mm inside +X face
+        const insideX = sdf.exactSignedDistanceAt(halfX - 1.0, 0, 0, 1.5);
+        assert.ok(
+            Math.abs(insideX - (-1.0)) < 1e-4,
+            `scale (${sx},${sy},${sz}) exactSignedDistanceAt(+X-1, 1.5) expected -1.0, got ${insideX}`,
+        );
+    }
+});
+
+test('M3 S-D1a: boundedDistanceAt on deep interior cell (-3.0mm) does not poison distanceAtTrilinear or distanceAndGradientAt', () => {
+    const geom = new THREE.BoxGeometry(20, 20, 20, 16, 16, 16);
+    accelerateGeometry(geom);
+    const mesh = new THREE.Mesh(geom);
+    mesh.updateMatrixWorld(true);
+    const sdf = new SDFCache(mesh, { cellSize: 0.5 });
+
+    // Point (0, 0, -7) is 3.0mm inside the -Z face (at z = -10).
+    // boundedDistanceAt misses the 2.0mm bound and writes MARCH_DISTANCE_BOUND_MM (+2.0) into cell cache.
+    const bounded = sdf.boundedDistanceAt(0, 0, -7, 2.0);
+    assert.ok(bounded >= 1.99, `expected bounded miss cap (~2.0), got ${bounded}`);
+
+    // Subsequent trilinear & gradient queries must NOT return poisoned +2.0 value.
+    const triDist = sdf.distanceAtTrilinear(0, 0, -7);
+    assert.ok(
+        Math.abs(triDist - (-3.0)) < 0.05,
+        `distanceAtTrilinear must ignore MARCH_DISTANCE_BOUND_MM cap and return ≈ -3.0, got ${triDist}`,
+    );
+
+    const grad = sdf.distanceAndGradientAt(0, 0, -7);
+    assert.ok(
+        Math.abs(grad.distance - (-3.0)) < 0.05,
+        `distanceAndGradientAt must ignore bounded cap and return ≈ -3.0, got ${grad.distance}`,
+    );
+
+    // Also verify MARCH_DISTANCE_BOUND_MM (8.0mm) cap stored on a deep cell (-10.0mm at center)
+    // does not poison distanceAtTrilinear or distanceAndGradientAt.
+    const boundedMarch = sdf.boundedDistanceAt(0, 0, 0, 8.0);
+    assert.ok(boundedMarch >= 7.99, `expected MARCH_DISTANCE_BOUND_MM cap (~8.0), got ${boundedMarch}`);
+    const centerTri = sdf.distanceAtTrilinear(0, 0, 0);
+    assert.ok(
+        Math.abs(centerTri - (-10.0)) < 0.05,
+        `distanceAtTrilinear at center must ignore MARCH_DISTANCE_BOUND_MM cap and return ≈ -10.0, got ${centerTri}`,
+    );
+});
+
+test('M3 S-D1b: _marchSample / segmentBlocked detects buried interior point at z=-0.24 under z=-0.02 surface', () => {
+    // Solid subdivided box with top planar face at z = -0.02 (z in [-10.02, -0.02]).
+    const geom = new THREE.BoxGeometry(20, 20, 10, 16, 16, 8);
+    accelerateGeometry(geom);
+    const mesh = new THREE.Mesh(geom);
+    mesh.position.set(0, 0, -5.02);
+    mesh.updateMatrixWorld(true);
+    const sdf = new SDFCache(mesh, { cellSize: 0.5 });
+
+    // Buried point p = (0.24, 0.24, -0.24) is at d = -0.22 mm inside the solid.
+    // Nearest cell c = (0, 0, 0) has base = +0.02, gap = 0.4157, clearance = 0.15.
+    const blocked = sdf.segmentBlocked(0.24, 0.24, -0.24, 0.24, 0.24, -0.24, 0.15);
+    assert.equal(
+        blocked,
+        true,
+        'point 0.22mm inside solid must be detected as BLOCKED by _marchSample / segmentBlocked',
     );
 });

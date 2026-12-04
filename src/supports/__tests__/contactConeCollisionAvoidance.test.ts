@@ -102,7 +102,7 @@ test('recomputeContactConeForMovedDisk with allowColdCollision: false skips cold
     const geometry = new THREE.BoxGeometry(20, 20, 0.1);
     accelerateGeometry(geometry);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
-    mesh.position.set(0, 0, 0.2);
+    mesh.position.set(0, 0, 0.7);
     mesh.updateMatrixWorld(true);
 
     const cone: ContactCone = {
