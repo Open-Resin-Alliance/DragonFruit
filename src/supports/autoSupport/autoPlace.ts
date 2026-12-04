@@ -32,9 +32,24 @@ import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
 import type { Branch, ContactDisk, Leaf, Roots, Segment, SupportEntity, SupportOrigin, SupportState, Trunk, Vec3 } from '../types';
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
-import { normalizeAutoSupportSettings, resolveEffectiveAutoNormalSynthesis, AUTO_SUPPORT_CONSTRAINTS, MIN_CONTACT_TIP_DIAMETER_MM } from './settings';
+import {
+    normalizeAutoSupportSettings,
+    resolveEffectiveAutoNormalSynthesis,
+    resolveIslandPlacementPolicy,
+    selectIslandsForPlacement,
+    AUTO_SUPPORT_CONSTRAINTS,
+    MIN_CONTACT_TIP_DIAMETER_MM,
+    type ResolvedIslandPlacementPolicy,
+} from './settings';
 import { activeSizingBand, applySizingOverridesToSettings, estimateHostCount, TIP_CONTACT_MIN_SHAFT_RATIO } from './parameterSizing';
-import { candidateFromIsland, generateCandidates, deduplicateCandidates, isLowZNoiseMicroTextureIsland, findOverhangBackingPoint } from './candidateGeneration';
+import {
+    candidateFromIsland,
+    generateCandidates,
+    deduplicateCandidates,
+    isLowZNoiseMicroTextureIsland,
+    isTrivialWallBackedOverhangLedge,
+    measureCandidateCantileverStandoffMm,
+} from './candidateGeneration';
 import { applyContactTipCaps } from './contactTipCap';
 import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
@@ -998,8 +1013,10 @@ export function countAttachmentsOnHost(
  *  `force-o87--3.52-1.79`, `fill-o15-0.91--0.34`). The load budget keys rows by
  *  the island id, so the support-to-island join has to read it back. */
 function islandIdFromSupportDisplayId(displayId: string): string | null {
-    const match = /^(?:force-|fill-|island-|grid-)?([ovm]\d+)/.exec(displayId);
-    return match ? match[1] : null;
+    const prefixed = /^(?:(?:force|fill|island|grid|gap|perim|span|traction|postcull|start|auto-fan|auto-con|auto-cross-rehost|auto-retry)-)+([ovm]\d+)/.exec(displayId);
+    if (prefixed) return prefixed[1];
+    const bare = /^([ovm]\d+)/.exec(displayId);
+    return bare ? bare[1] : null;
 }
 
 /** The same contact set the Forest Report hands to `computeLoadBudget`; the
@@ -1085,6 +1102,15 @@ function collectPlacedContactsForBudget(
 const LOAD_CULL_MAX_ISLAND_AREA_MM2 = 1.0;
 const LOAD_CULL_TINY_ISLAND_AREA_MM2 = 0.75;
 
+export interface LoadCullOptions {
+    gridHostIds?: ReadonlySet<string>;
+    gridEnabled?: boolean;
+    policy?: ResolvedIslandPlacementPolicy;
+    mesh?: THREE.Mesh;
+    layerHeightMm?: number;
+    tipIndex?: PlacedTipSpatialIndex;
+}
+
 export function cullLoadSurplusStandaloneOverhangs(
     draft: SupportState,
     ledger: ForestLedgerEntry[],
@@ -1094,9 +1120,10 @@ export function cullLoadSurplusStandaloneOverhangs(
     poseDragMomentMm3?: number,
     poseTotalDragMomentMm3?: number,
     toppleCoverageNeeded?: boolean,
-): { draft: SupportState; ledger: ForestLedgerEntry[]; removed: string[] } {
+    options?: LoadCullOptions,
+): { draft: SupportState; ledger: ForestLedgerEntry[]; removed: string[]; culledIslandIds: string[] } {
     const contacts = collectPlacedContactsForBudget(draft, ledger, modelId);
-    if (contacts.length === 0) return { draft, ledger, removed: [] };
+    if (contacts.length === 0) return { draft, ledger, removed: [], culledIslandIds: [] };
     const budget = computeLoadBudget({
         islands,
         contacts,
@@ -1105,6 +1132,7 @@ export function cullLoadSurplusStandaloneOverhangs(
         poseTotalDragMomentMm3,
         toppleCoverageNeeded: toppleCoverageNeeded ?? false,
     });
+    const policy = options?.policy ?? resolveIslandPlacementPolicy({ layerHeightMm: options?.layerHeightMm });
     const rowById = new Map(budget.rows.map((row) => [row.islandId, row]));
     const islandById = new Map(islands.map((island) => [island.id, island]));
     const maxPromByOverhangId = new Map<string, number>();
@@ -1135,24 +1163,75 @@ export function cullLoadSurplusStandaloneOverhangs(
     const nonDeficitMm2 = capacityFloorMm2 * 0.5;
     const removedCapacityById = new Map<string, number>();
     const removed: string[] = [];
+    const culledIslandIdSet = new Set<string>();
     let nextDraft = draft;
     const kept: ForestLedgerEntry[] = [];
 
     for (const entry of ledger) {
-        if (entry.kind !== 'trunk') {
+        const kind = entry.kind;
+        if (kind !== 'trunk' && kind !== 'leaf' && kind !== 'branch' && kind !== 'stump') {
             kept.push(entry);
             continue;
         }
-        const entity = nextDraft.trunks[entry.entityId];
-        if (!entity || entity.modelId !== modelId || entity.origin !== 'standalone') {
+        if (options?.gridEnabled && options.gridHostIds?.has(entry.entityId)) {
             kept.push(entry);
             continue;
         }
-        if (!entity.contactCone?.pos || countAttachmentsOnHost('trunk', entity.id, nextDraft) > 0) {
+
+        let entityModelId: string | undefined;
+        let entityOrigin: SupportOrigin | undefined;
+        let hasTip = false;
+        let isEligibleStructure = false;
+        let trunkRootId: string | undefined;
+        let branchParentKnotId: string | undefined;
+
+        if (kind === 'trunk') {
+            const e = nextDraft.trunks[entry.entityId];
+            if (e) {
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                hasTip = Boolean(e.contactCone?.pos);
+                isEligibleStructure = countAttachmentsOnHost('trunk', e.id, nextDraft) === 0;
+                trunkRootId = e.rootId;
+            }
+        } else if (kind === 'leaf') {
+            const e = nextDraft.leaves[entry.entityId];
+            if (e) {
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                hasTip = Boolean(e.contactCone?.pos);
+                isEligibleStructure = true;
+            }
+        } else if (kind === 'branch') {
+            const e = nextDraft.branches[entry.entityId];
+            if (e) {
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                hasTip = Boolean(e.contactCone?.pos);
+                isEligibleStructure = countAttachmentsOnHost('branch', e.id, nextDraft) === 0;
+                branchParentKnotId = e.parentKnotId;
+            }
+        } else if (kind === 'stump') {
+            const e = nextDraft.stumps?.[entry.entityId];
+            if (e) {
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                hasTip = Boolean(e.contactCone?.pos);
+                isEligibleStructure = countAttachmentsOnHost('stump', e.id, nextDraft) === 0;
+            }
+        }
+
+        if (
+            entityModelId !== modelId
+            || (entityOrigin !== 'standalone' && entityOrigin !== 'overhang')
+            || !hasTip
+            || !isEligibleStructure
+        ) {
             kept.push(entry);
             continue;
         }
-        const islandId = islandIdFromSupportDisplayId(entry.displayId);
+
+        const islandId = entry.islandId ?? islandIdFromSupportDisplayId(entry.displayId);
         if (!islandId) {
             kept.push(entry);
             continue;
@@ -1163,51 +1242,88 @@ export function cullLoadSurplusStandaloneOverhangs(
         const effectiveProminenceMm = island
             ? Math.max(island.prominenceMm ?? 0, maxPromByOverhangId.get(island.id) ?? 0)
             : 0;
-        if (!island || island.source !== 'overhang' || island.startIsland
-            || effectiveProminenceMm >= 0.35
-            || areaMm2 > LOAD_CULL_MAX_ISLAND_AREA_MM2) {
+        const promLimit = Math.max(0.35, policy.minProminenceMm);
+        if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached
+            || effectiveProminenceMm >= promLimit) {
             kept.push(entry);
             continue;
         }
-        if (areaMm2 < LOAD_CULL_TINY_ISLAND_AREA_MM2) {
-            const hasHigherNearbyOverhang = islands.some((other) => {
-                if (other.source !== 'overhang' || other.id === island.id) return false;
-                const dz = other.baseZ - island.baseZ;
-                return dz > 0.35 && dz <= 2.5 && isWithinXy(other, island.contact, 2.5);
-            });
-            if (hasHigherNearbyOverhang) {
-                const otherTips = collectSupportTips(nextDraft, modelId, { excludeEntityIds: new Set([entity.id]) });
-                const hasOtherSupportBelow = otherTips.some(
-                    (tip) => tip.z <= island.baseZ + 0.35
-                        && Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y) <= TIP_COVERAGE_RADIUS_MM,
-                );
-                if (!hasOtherSupportBelow) {
-                    kept.push(entry);
-                    continue;
+
+        const wallBackedLedge = isTrivialWallBackedOverhangLedge(
+            island,
+            policy,
+            options?.mesh,
+            options?.layerHeightMm,
+        );
+
+        if (!wallBackedLedge) {
+            if (areaMm2 > LOAD_CULL_MAX_ISLAND_AREA_MM2) {
+                kept.push(entry);
+                continue;
+            }
+            if (areaMm2 < LOAD_CULL_TINY_ISLAND_AREA_MM2) {
+                const hasHigherNearbyOverhang = islands.some((other) => {
+                    if (other.source !== 'overhang' || other.id === island.id) return false;
+                    const dz = other.baseZ - island.baseZ;
+                    return dz > 0.35 && dz <= 2.5 && isWithinXy(other, island.contact, 2.5);
+                });
+                if (hasHigherNearbyOverhang) {
+                    const otherTips = collectSupportTips(nextDraft, modelId, { excludeEntityIds: new Set([entry.entityId]) });
+                    const hasOtherSupportBelow = otherTips.some(
+                        (tip) => tip.z <= island.baseZ + 0.35
+                            && Math.hypot(tip.x - island.contact.x, tip.y - island.contact.y) <= TIP_COVERAGE_RADIUS_MM,
+                    );
+                    if (!hasOtherSupportBelow) {
+                        kept.push(entry);
+                        continue;
+                    }
                 }
             }
         }
-        // A sliver at or below 0.75 mm² is cosmetic coverage: remove it even
-        // when the contact was not credited to this island's budget row (the
-        // eye-socket case). Between 0.75 and 1 mm² the load row decides.
+
         const alreadyRemoved = removedCapacityById.get(islandId) ?? 0;
-        if (areaMm2 > LOAD_CULL_TINY_ISLAND_AREA_MM2
-            && (!row || row.deficitMm2 + alreadyRemoved + capacityFloorMm2 >= nonDeficitMm2)) {
+        const zeroDeficit = !row || row.deficitMm2 + alreadyRemoved + capacityFloorMm2 < nonDeficitMm2;
+        if (wallBackedLedge) {
+            if (areaMm2 > LOAD_CULL_TINY_ISLAND_AREA_MM2 && !zeroDeficit) {
+                kept.push(entry);
+                continue;
+            }
+        } else if (
+            areaMm2 > LOAD_CULL_TINY_ISLAND_AREA_MM2
+            && (!row || row.deficitMm2 + alreadyRemoved + capacityFloorMm2 >= nonDeficitMm2)
+        ) {
             kept.push(entry);
             continue;
         }
-        const rootId = entity.rootId;
-        const rootShared = rootId !== undefined && (
-            Object.values(nextDraft.trunks).some((other) => other.id !== entity.id && other.rootId === rootId)
-        );
-        nextDraft = draftRemoveEntity(nextDraft, 'trunk', entity.id);
-        if (rootId && !rootShared) nextDraft = draftRemovePrimitive(nextDraft, 'roots', rootId);
+
+        if (kind === 'trunk') {
+            const rootShared = trunkRootId !== undefined && (
+                Object.values(nextDraft.trunks).some((other) => other.id !== entry.entityId && other.rootId === trunkRootId)
+            );
+            nextDraft = draftRemoveEntity(nextDraft, 'trunk', entry.entityId);
+            if (trunkRootId && !rootShared) nextDraft = draftRemovePrimitive(nextDraft, 'roots', trunkRootId);
+        } else if (kind === 'stump') {
+            nextDraft = draftRemoveEntity(nextDraft, 'stump', entry.entityId);
+        } else if (kind === 'leaf') {
+            nextDraft = removeLeafAndUnusedKnot(nextDraft, entry.entityId);
+        } else if (kind === 'branch') {
+            nextDraft = draftRemoveEntity(nextDraft, 'branch', entry.entityId);
+            if (branchParentKnotId && !isKnotReferenced(nextDraft, branchParentKnotId)) {
+                nextDraft = draftRemovePrimitive(nextDraft, 'knots', branchParentKnotId);
+            }
+        }
+
+        if (options?.tipIndex) {
+            unregisterEntityTips(options.tipIndex, entry.entityId);
+        }
         removedCapacityById.set(islandId, alreadyRemoved + capacityFloorMm2);
         removed.push(entry.displayId);
+        culledIslandIdSet.add(islandId);
     }
 
-    if (removed.length === 0) return { draft, ledger, removed };
-    return { draft: nextDraft, ledger: kept, removed };
+    const culledIslandIds = Array.from(culledIslandIdSet);
+    if (removed.length === 0) return { draft, ledger, removed, culledIslandIds };
+    return { draft: nextDraft, ledger: kept, removed, culledIslandIds };
 }
 
 /** Longest hosted member span (mm) on a host — knot→tip over its leaves
@@ -7260,7 +7376,7 @@ export function computeAutoSupportPlan(
             : prePlacementTopple
                 ? toppleRiskNeedsCoverage(prePlacementTopple)
                 : needsToppleCoverage(poseStability);
-    const islandsToCover = islands.filter(
+    const prePolicyIslandsToCover = islands.filter(
         (i) =>
             !i.steepFlat ||
             steepFlatNeedsCoverage(i.surfaceAreaMm2, toppleCoverageNeeded),
@@ -7276,7 +7392,7 @@ export function computeAutoSupportPlan(
             `steep flats instead of banding low, spaced no wider than the thickness`);
     }
     const steepFlats = islands.filter((i) => i.steepFlat).length;
-    const dropped = steepFlats - islandsToCover.filter((i) => i.steepFlat).length;
+    const dropped = steepFlats - prePolicyIslandsToCover.filter((i) => i.steepFlat).length;
     if (dropped > 0) {
         const liftNote = prePlacementTopple
             ? `lift ${(prePlacementTopple.requiredAdhesionMpa * 1000).toFixed(1)}kPa, `
@@ -7293,10 +7409,53 @@ export function computeAutoSupportPlan(
     // detached-island flag is the first cross-section with nothing below it.
     islands = markStartIslands(islands);
 
+    // Stage B placement policy: suppress trivial wall-backed overhang ledges,
+    // covered non-detached voxel duplicates, micro-prominence relief, and
+    // crowded point duplicates upstream so no downstream pass resurrects them.
+    const placementPolicy = resolveIslandPlacementPolicy({
+        ...autoSettings,
+        tipContactDiameterMm: activeSizingBand(autoSettings).tipContactDiameterMm,
+        layerHeightMm: effectiveLayerHeightMm,
+    });
+    const baseIslandsToCover = islands.filter(
+        (i) =>
+            !i.steepFlat ||
+            steepFlatNeedsCoverage(i.surfaceAreaMm2, toppleCoverageNeeded),
+    );
+    const policySelection = selectIslandsForPlacement(baseIslandsToCover, placementPolicy);
+    const policySuppressedIds = new Set<string>();
+    for (const sup of policySelection.suppressed) {
+        if (
+            sup.reason === 'micro_prominence_relief'
+            && sup.island.lateralWallDistMm === undefined
+            && resolvedMesh
+        ) {
+            const standoff = measureCandidateCantileverStandoffMm(
+                sup.island.contact,
+                sup.island.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                resolvedMesh,
+                effectiveLayerHeightMm,
+            );
+            if (!(standoff <= placementPolicy.lateralWallRadiusMm)) {
+                continue;
+            }
+        }
+        policySuppressedIds.add(sup.island.id);
+    }
+    if (resolvedMesh) {
+        for (const isl of policySelection.selected) {
+            if (isTrivialWallBackedOverhangLedge(isl, placementPolicy, resolvedMesh, effectiveLayerHeightMm)) {
+                policySuppressedIds.add(isl.id);
+            }
+        }
+    }
+    const intentionallyUncoveredIds = new Set<string>(policySuppressedIds);
+    const islandsToCover = baseIslandsToCover.filter((i) => !policySuppressedIds.has(i.id));
+
     const overhangBackingIslands = islandsToCover.filter((i) => i.source === 'overhang');
     const startIds = new Set(islands.filter((i) => i.startIsland).map((i) => i.id));
     const microAttractors = islandsToCover
-        .filter((i) => !startIds.has(i.id) && isLowZNoiseMicroTextureIsland(i, overhangBackingIslands, resolvedMesh))
+        .filter((i) => !startIds.has(i.id) && isLowZNoiseMicroTextureIsland(i, overhangBackingIslands, resolvedMesh, undefined, autoSettings, effectiveLayerHeightMm))
         .sort((a, b) =>
             (a.contact.z - b.contact.z)
             || (a.contact.x - b.contact.x)
@@ -7305,42 +7464,6 @@ export function computeAutoSupportPlan(
         );
     const skippedMicroIds = new Set(microAttractors.map((i) => i.id));
     const claimedMicroIds = new Set<string>();
-    const microParentOhById = new Map<string, DetectedIsland>();
-    for (const m of microAttractors) {
-        let parentOh = m.coveredByOverhangId !== undefined
-            ? overhangBackingIslands.find((o) => o.id === m.coveredByOverhangId)
-            : undefined;
-        if (!parentOh) {
-            for (const oh of overhangBackingIslands) {
-                const matchPt = findOverhangBackingPoint(m.contact, oh, 0.35, 0.25);
-                if (matchPt && hasSolidSurfaceBridge(resolvedMesh, m.contact, matchPt)) {
-                    parentOh = oh;
-                    break;
-                }
-            }
-        }
-        if (parentOh) microParentOhById.set(m.id, parentOh);
-    }
-    const isMicroAttractorSatisfied = (
-        m: DetectedIsland,
-        liveNonSpikeTwigTips: ReadonlyArray<{ x: number; y: number; z: number }>,
-    ): boolean => {
-        const parentOh = microParentOhById.get(m.id);
-        const radius = parentOh ? coverageRadiusForRegion(parentOh) : TIP_COVERAGE_RADIUS_MM;
-        const rSq = radius * radius;
-        for (const tip of liveNonSpikeTwigTips) {
-            if (tip.z > m.contact.z + 0.25) continue;
-            const dx = tip.x - m.contact.x;
-            const dy = tip.y - m.contact.y;
-            const xySq = dx * dx + dy * dy;
-            if (xySq > rSq) continue;
-            if (resolvedMesh && (xySq > 0.25 * 0.25 || Math.abs(tip.z - m.contact.z) > 0.25)) {
-                if (!hasSolidSurfaceBridge(resolvedMesh, tip, m.contact)) continue;
-            }
-            return true;
-        }
-        return false;
-    };
 
     console.log(LOG_PREFIX, `Input: ${islands.length} islands from scan`);
     resetRouterStats();
@@ -7804,6 +7927,7 @@ export function computeAutoSupportPlan(
                         displayId: candidate.id,
                         kind: result.kind,
                         entityId: result.entityId,
+                        ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
                         areaMm2: candidate.islandAreaMm2,
                         zHeight: candidate.zHeight,
                         preset: result.preset ?? presetForArea(candidate.islandAreaMm2),
@@ -8069,6 +8193,7 @@ export function computeAutoSupportPlan(
                             displayId: candidate.id,
                             kind: 'twig',
                             entityId: twig.id,
+                            ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
                             areaMm2: candidate.islandAreaMm2,
                             zHeight: candidate.zHeight,
                             preset,
@@ -8146,6 +8271,7 @@ export function computeAutoSupportPlan(
                         displayId: candidate.id,
                         kind: attached.kind,
                         entityId: attached.entityId,
+                        ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
                         areaMm2: candidate.islandAreaMm2,
                         zHeight: candidate.zHeight,
                         preset,
@@ -8220,6 +8346,7 @@ export function computeAutoSupportPlan(
                         displayId: anchorCand.id,
                         kind: arm.kind,
                         entityId: arm.entityId,
+                        ...(anchorCand.islandId ? { islandId: anchorCand.islandId } : {}),
                         areaMm2: anchorCand.islandAreaMm2,
                         zHeight: anchorCand.zHeight,
                         preset: anchorPreset,
@@ -8293,6 +8420,7 @@ export function computeAutoSupportPlan(
                                 displayId: sib.id,
                                 kind: sibAttached.kind,
                                 entityId: sibAttached.entityId,
+                                ...(sib.islandId ? { islandId: sib.islandId } : {}),
                                 areaMm2: sib.islandAreaMm2,
                                 zHeight: sib.zHeight,
                                 preset: sibPreset,
@@ -8371,6 +8499,7 @@ export function computeAutoSupportPlan(
             displayId: candidate.id,
             kind: 'trunk',
             entityId: built.trunk.id,
+            ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
             areaMm2: candidate.islandAreaMm2,
             zHeight: candidate.zHeight,
             preset,
@@ -8459,6 +8588,7 @@ export function computeAutoSupportPlan(
                         displayId: candidate.id,
                         kind: fan.kind,
                         entityId: fan.entityId,
+                        ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
                         areaMm2: candidate.islandAreaMm2,
                         zHeight: candidate.zHeight,
                         preset,
@@ -8744,9 +8874,11 @@ export function computeAutoSupportPlan(
     // collision path); the unit paths that run meshless keep their legacy
     // rejection behavior and the closure does not retry them.
     const closureIslands = resolvedMesh && deferredEmptyReason === null
-        ? islands.filter((island) => !island.grounded
+        ? islandsToCover.filter((island) => !island.grounded
             && !island.interior
-            && (startFootprintAreaMm2(island) >= minClosureAreaMm2 || skippedMicroIds.has(island.id)))
+            && !policySuppressedIds.has(island.id)
+            && !skippedMicroIds.has(island.id)
+            && startFootprintAreaMm2(island) >= minClosureAreaMm2)
         : [];
     let closureContactsAdded = 0;
     if (closureIslands.length > 0) {
@@ -8757,22 +8889,17 @@ export function computeAutoSupportPlan(
                 : collectSupportTips(draft, modelId);
             let placedThisPass = 0;
             for (const island of closureIslands) {
-                const isMicro = skippedMicroIds.has(island.id);
-                if (isMicro && isMicroAttractorSatisfied(island, nonSpikeTwigClosureTips)) continue;
-                const isStart = !isMicro && island.startIsland === true;
-                const islandTips = (isMicro || isStart || island.source === 'overhang' || island.coveredByOverhangId !== undefined)
+                const isStart = island.startIsland === true;
+                const islandTips = (isStart || island.source === 'overhang' || island.coveredByOverhangId !== undefined)
                     ? nonSpikeTwigClosureTips
                     : tips;
                 const area = startFootprintAreaMm2(island);
                 const recipe = startRecipeForArea(area);
-                const parentMicroOh = isMicro ? microParentOhById.get(island.id) : undefined;
-                const radius = isMicro
-                    ? (parentMicroOh ? coverageRadiusForRegion(parentMicroOh) : TIP_COVERAGE_RADIUS_MM)
-                    : isStart
-                        ? recipe.coverageRadiusMm
-                        : island.source === 'overhang'
-                            ? coverageRadiusForRegion(island)
-                            : TIP_COVERAGE_RADIUS_MM;
+                const radius = isStart
+                    ? recipe.coverageRadiusMm
+                    : island.source === 'overhang'
+                        ? coverageRadiusForRegion(island)
+                        : TIP_COVERAGE_RADIUS_MM;
                 const eligible = isStart
                     ? sameLayerStartTips(islandTips, island.baseZ)
                     // Non-start islands take the normal coverage view (a sloped
@@ -8785,10 +8912,7 @@ export function computeAutoSupportPlan(
 
                 let countFloor: number;
                 let coverageTarget: number;
-                if (isMicro) {
-                    countFloor = 1;
-                    coverageTarget = 1.0;
-                } else if (isStart) {
+                if (isStart) {
                     const status = assessStartSupport(island, nonSpikeTwigClosureTips, resolvedMesh, {
                         tipDiameterMm: activeBand.tipContactDiameterMm,
                     });
@@ -8822,8 +8946,6 @@ export function computeAutoSupportPlan(
                         synthesisOpts,
                         { tipDiameterMm: activeBand.tipContactDiameterMm, existingSameLayerTips: eligible },
                     );
-                } else if (isMicro) {
-                    candidates = [];
                 } else {
                     candidates = buildGapFillCandidates([island], autoSettings, eligible, effectiveLayerHeightMm, resolvedMesh, {
                         coverageTarget,
@@ -8832,7 +8954,7 @@ export function computeAutoSupportPlan(
                         includeNonOverhang: true,
                         source: island.source,
                         idPrefix: 'island',
-                    }).map((c): CandidatePoint => ({ ...c, modelId, interior: false }));
+                    }).map((c): CandidatePoint => ({ ...c, modelId, islandId: island.id, interior: false }));
                 }
 
                 // Point-only islands (no contact footprint) still get the
@@ -8840,6 +8962,7 @@ export function computeAutoSupportPlan(
                 if (candidates.length === 0 && countFloor > 0) {
                     candidates = [{
                         id: `${isStart ? 'start' : 'island'}-${island.id}-point`,
+                        islandId: island.id,
                         tipPos: { x: island.contact.x, y: island.contact.y, z: island.contact.z },
                         tipNormal: island.surfaceNormal
                             ?? resolveSurfaceNormal(
@@ -9104,6 +9227,7 @@ export function computeAutoSupportPlan(
                             displayId: candidate.id,
                             kind: fan.kind,
                             entityId: fan.entityId,
+                            ...(candidate.islandId ? { islandId: candidate.islandId } : {}),
                             areaMm2: candidate.islandAreaMm2,
                             zHeight: candidate.zHeight,
                             preset,
@@ -9160,11 +9284,22 @@ export function computeAutoSupportPlan(
             poseStability?.dragMomentMm3,
             poseStability?.totalDragMomentMm3,
             toppleCoverageNeeded,
+            {
+                gridHostIds,
+                gridEnabled: Boolean(gridEnabled),
+                policy: placementPolicy,
+                mesh: resolvedMesh ?? undefined,
+                layerHeightMm: effectiveLayerHeightMm,
+                tipIndex,
+            },
         );
         if (cull.removed.length > 0) {
             draft = cull.draft;
             for (const tid of preCullTrunkIds) {
                 if (!draft.trunks[tid]) unregisterEntityTips(tipIndex, tid);
+            }
+            for (const cid of cull.culledIslandIds) {
+                intentionallyUncoveredIds.add(cid);
             }
             forestLedger = cull.ledger;
             diagnostics.hostsByKind.standalone = Math.max(
@@ -9173,7 +9308,7 @@ export function computeAutoSupportPlan(
             );
             diagnostics.loadCull = { removed: cull.removed.length, ids: cull.removed };
             console.log(LOG_PREFIX,
-                `Load-aware cull: removed ${cull.removed.length} bare standalone overhang pillar(s) ` +
+                `Load-aware cull: removed ${cull.removed.length} surplus overhang member(s) ` +
                 `on surplus islands — ${cull.removed.join(', ')}`);
         }
     } catch (e) {
@@ -9268,13 +9403,7 @@ export function computeAutoSupportPlan(
         `Leaf fanning: ${analytics.islandsUncovered} uncovered islands, ${placedHostCount()} hosts available. ` +
         `Max ${MAX_FANNING_PASSES} passes, fan radius ${fanRadiusMm}mm, max angle ${fanMaxAngleDeg}°.`);
 
-    let liveFanNonSpikeTips = spikeTwigExclude
-        ? collectSupportTips(draft, modelId, spikeTwigExclude)
-        : collectSupportTips(draft, modelId);
-    const hasUnsatisfiedMicroForFan = (): boolean =>
-        microAttractors.some((m) => !m.interior && !isMicroAttractorSatisfied(m, liveFanNonSpikeTips));
-
-    for (let pass = 0; pass < MAX_FANNING_PASSES && (analytics.islandsUncovered > 0 || (pass === 0 && hasUnsatisfiedMicroForFan())); pass++) {
+    for (let pass = 0; pass < MAX_FANNING_PASSES && analytics.islandsUncovered > 0; pass++) {
         const shaftPoints = collectFanShaftPoints(draft);
         if (shaftPoints.length === 0) {
             console.log(LOG_PREFIX, `Leaf fanning pass ${pass}: no shaft points — breaking.`);
@@ -9294,12 +9423,7 @@ export function computeAutoSupportPlan(
         // the raw island list bypassed that gate and stuck leaves onto the
         // steep side of a part, where the contact resists nothing.
         for (const island of islandsToCover) {
-            if (skippedMicroIds.has(island.id)) {
-                if (isMicroAttractorSatisfied(island, liveFanNonSpikeTips)) {
-                    supportedIds.add(island.id);
-                    continue;
-                }
-            } else if (supportedIds.has(island.id)) {
+            if (intentionallyUncoveredIds.has(island.id) || skippedMicroIds.has(island.id) || supportedIds.has(island.id)) {
                 continue;
             }
             // An internal contact may not fan to an exterior host; its only
@@ -9359,13 +9483,11 @@ export function computeAutoSupportPlan(
                 coveredArea += (island.areaMm2 ?? 0);
                 supportedIds.add(island.id);
             }
-            liveFanNonSpikeTips = spikeTwigExclude
-                ? collectSupportTips(draft, modelId, spikeTwigExclude)
-                : collectSupportTips(draft, modelId);
             forestLedger.push({
                 displayId: island.id,
                 kind: fan.kind,
                 entityId: fan.entityId,
+                islandId: island.id,
                 areaMm2: island.areaMm2 ?? 0,
                 zHeight: island.contact.z,
                 preset: presetForArea(island.areaMm2 ?? 0),
@@ -9441,8 +9563,9 @@ export function computeAutoSupportPlan(
         }
     }
 
-    for (const island of islands) {
+    for (const island of islandsToCover) {
         if (deferredEmptyReason !== null) break;
+        if (intentionallyUncoveredIds.has(island.id) || skippedMicroIds.has(island.id)) continue;
         // Overhang regions and islands already covered by an overhang region are
         // gridded by the grid phase — this pass covers remaining flat voxel islands only.
         if (island.source === 'overhang' || island.coveredByOverhangId != null) continue;
@@ -10307,8 +10430,9 @@ export function computeAutoSupportPlan(
                                 onMemberAdded: (kind, newId, newEntity, contact) => {
                                     registerEntityTips(tipIndex, kind, newEntity, activeBand.tipContactDiameterMm);
                                     const rehostDisplayId = `${contact.id}-rehost`;
+                                    const prevEntry = forestLedger.find((e) => e.entityId === contact.id);
                                     const wasSlimSpike = slimSpikeCandidateIds.has(contact.id)
-                                        || forestLedger.some((e) => e.entityId === contact.id && slimSpikeCandidateIds.has(e.displayId));
+                                        || (prevEntry !== undefined && slimSpikeCandidateIds.has(prevEntry.displayId));
                                     if (wasSlimSpike) {
                                         slimSpikeCandidateIds.add(rehostDisplayId);
                                     }
@@ -10318,6 +10442,7 @@ export function computeAutoSupportPlan(
                                             displayId: rehostDisplayId,
                                             kind,
                                             entityId: newId,
+                                            ...(prevEntry?.islandId ? { islandId: prevEntry.islandId } : {}),
                                             areaMm2: 0.05,
                                             zHeight: contact.tipPos.z,
                                             preset: presetForArea(0.05),
@@ -10409,6 +10534,7 @@ export function computeAutoSupportPlan(
                                                 displayId: `${rc.id}-${displaySuffix}`,
                                                 kind: fan.kind,
                                                 entityId: fan.entityId,
+                                                ...(rc.islandId ? { islandId: rc.islandId } : {}),
                                                 areaMm2: rc.islandAreaMm2,
                                                 zHeight: rc.tipPos.z,
                                                 preset: rcPreset,
@@ -10444,6 +10570,7 @@ export function computeAutoSupportPlan(
                                             displayId: `${rc.id}-${displaySuffix}`,
                                             kind: tf.kind,
                                             entityId: tf.entityId,
+                                            ...(rc.islandId ? { islandId: rc.islandId } : {}),
                                             areaMm2: rc.islandAreaMm2,
                                             zHeight: rc.tipPos.z,
                                             preset: rcPreset,
@@ -10498,28 +10625,20 @@ export function computeAutoSupportPlan(
                                 // Non-start post-cull re-closure (matches REGION_COVERAGE_TARGET = 0.95 for overhangs,
                                 // 0.90 for discrete/point islands, honoring spikeTwigExclude).
                                 const POST_CULL_REGION_COVERAGE_TARGET = 0.95;
-                                const postCullNonStarts = islands.filter(
+                                const postCullNonStarts = islandsToCover.filter(
                                     (isl) =>
                                         isl.startIsland !== true
                                         && !isl.grounded
                                         && !isl.interior
-                                        && (skippedMicroIds.has(isl.id) || startFootprintAreaMm2(isl) >= minClosureAreaMm2 || isl.source === 'minima'),
+                                        && !intentionallyUncoveredIds.has(isl.id)
+                                        && !skippedMicroIds.has(isl.id)
+                                        && (startFootprintAreaMm2(isl) >= minClosureAreaMm2 || isl.source === 'minima'),
                                 );
                                 const isNonStartCovered = (
                                     isl: DetectedIsland,
                                     allTips: Array<{ x: number; y: number; z: number }>,
                                     nonSpikeTwigTips: Array<{ x: number; y: number; z: number }>,
                                 ): { covered: boolean; eligible: Array<{ x: number; y: number; z: number }>; radius: number; target: number } => {
-                                    if (skippedMicroIds.has(isl.id)) {
-                                        const parentMicroOh = microParentOhById.get(isl.id);
-                                        const radius = parentMicroOh ? coverageRadiusForRegion(parentMicroOh) : TIP_COVERAGE_RADIUS_MM;
-                                        return {
-                                            covered: isMicroAttractorSatisfied(isl, nonSpikeTwigTips),
-                                            eligible: nonSpikeTwigTips,
-                                            radius,
-                                            target: 1.0,
-                                        };
-                                    }
                                     const islandTips = (isl.source === 'overhang' || isl.coveredByOverhangId !== undefined)
                                         ? nonSpikeTwigTips
                                         : allTips;
@@ -10535,7 +10654,8 @@ export function computeAutoSupportPlan(
                                         (isl.source === 'minima' || (isl.areaMm2 ?? 0) <= 2.0)
                                         || eligible.some((tip) =>
                                             Math.hypot(tip.x - isl.contact.x, tip.y - isl.contact.y) <= radius
-                                            && Math.abs(tip.z - isl.contact.z) <= 1.5
+                                            && tip.z <= isl.contact.z + 0.35
+                                            && isl.contact.z - tip.z <= 1.5
                                             && hasSolidSurfaceBridge(resolvedMesh, tip, isl.contact),
                                         )
                                     );
@@ -10548,7 +10668,7 @@ export function computeAutoSupportPlan(
                                     const initialCov = isNonStartCovered(isl, allTips, nonSpikeTwigTips);
                                     if (initialCov.covered) continue;
 
-                                    let recovCandidates: CandidatePoint[] = (!skippedMicroIds.has(isl.id) && isl.contactVoxels && isl.contactVoxels.count > 0)
+                                    let recovCandidates: CandidatePoint[] = (isl.contactVoxels && isl.contactVoxels.count > 0)
                                         ? buildGapFillCandidates([isl], autoSettings, initialCov.eligible, effectiveLayerHeightMm, resolvedMesh, {
                                             coverageTarget: initialCov.target,
                                             radiusMm: initialCov.radius,
@@ -10556,12 +10676,13 @@ export function computeAutoSupportPlan(
                                             includeNonOverhang: true,
                                             source: isl.source,
                                             idPrefix: 'postcull',
-                                        }).map((c): CandidatePoint => ({ ...c, modelId, interior: false }))
+                                        }).map((c): CandidatePoint => ({ ...c, modelId, islandId: isl.id, interior: false }))
                                         : [];
                                     if (recovCandidates.length === 0) {
                                         const seedZ = isl.contact.z || isl.baseZ;
                                         recovCandidates = [{
                                             id: `postcull-${isl.id}-point`,
+                                            islandId: isl.id,
                                             tipPos: { x: isl.contact.x, y: isl.contact.y, z: seedZ },
                                             tipNormal: isl.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                                             modelId,
