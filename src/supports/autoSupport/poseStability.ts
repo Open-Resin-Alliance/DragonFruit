@@ -50,12 +50,19 @@ export interface PlateAdhesionContact {
     areaMm2: number;
 }
 
+/** Maximum world-Z height (mm) above z=0 at which a model's bottom still has
+ *  direct build-plate contact (S-A2). Auto-Lifted models sit at z = 5mm and
+ *  transfer 100% of peel load through support tips, even when a raft is enabled. */
+const MAX_DIRECT_PLATE_CONTACT_Z_MM = 0.10;
+
 /** The plate's adhesion footprint as contact points for the rigid peel solve. */
 export function plateContactsFromStability(
     stability: PoseStability | null | undefined,
+    maxDirectContactZMm: number = MAX_DIRECT_PLATE_CONTACT_Z_MM,
 ): PlateAdhesionContact[] | undefined {
     const hull = stability?.bearingHull;
     if (!stability || !hull || hull.length === 0 || !(stability.bearingAreaMm2 > 0)) return undefined;
+    if (stability.plateZMm > maxDirectContactZMm) return undefined;
     const areaMm2 = stability.bearingAreaMm2 / hull.length;
     return hull.map((point) => ({ x: point.x, y: point.y, areaMm2 }));
 }

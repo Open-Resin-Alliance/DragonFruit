@@ -1413,6 +1413,18 @@ pub fn compute_stability_report(
     self_support_angle_deg: f32,
     has_raft: bool,
 ) -> Option<StabilityReport> {
+    compute_stability_report_with_plate(mesh, self_support_angle_deg, has_raft, 0.0, false)
+}
+
+/// Plate-aware stability report: direct plate bearing requires `z_min <= plate_z_mm + 0.10`
+/// unless `grounded_to_plate` is explicitly set (e.g. candidate poses assumed dropped to plate).
+pub fn compute_stability_report_with_plate(
+    mesh: &IndexedMesh,
+    self_support_angle_deg: f32,
+    has_raft: bool,
+    plate_z_mm: f32,
+    grounded_to_plate: bool,
+) -> Option<StabilityReport> {
     let tri_count = mesh.triangle_count();
     if tri_count == 0 {
         return None;
@@ -1459,6 +1471,7 @@ pub fn compute_stability_report(
     // supports, which do not exist yet, so this uses the model's XY shadow as a
     // lower bound on it: smooth under rotation, and it under-estimates the
     // adhesion, which errs toward covering.
+    let has_direct_plate_bearing = grounded_to_plate || z_min <= plate_z_mm + 0.10;
     let mut bearing: Vec<(f32, f32)> = Vec::new();
     if has_raft {
         // Quantized, because a hull over a fine mesh's every vertex costs more
@@ -1478,7 +1491,7 @@ pub fn compute_stability_report(
                 }
             }
         }
-    } else {
+    } else if has_direct_plate_bearing {
         for fi in 0..tri_count as u32 {
             if mesh.tri_area(fi) <= 0.0 {
                 continue;
@@ -3075,5 +3088,30 @@ mod tests {
         );
         assert!((regions_201[0].area_mm2 - 12.5).abs() < 0.1);
         assert!((regions_012[0].area_mm2 - 12.5).abs() < 0.1);
+    }
+
+    #[test]
+    fn lifted_box_has_no_direct_plate_bearing_unless_grounded_to_plate() {
+        // Translate unit_cube_soup (z in [0, 10]) upward by +5 mm -> z in [5, 15].
+        let mut lifted_soup = unit_cube_soup();
+        for chunk in lifted_soup.chunks_exact_mut(3) {
+            chunk[2] += 5.0;
+        }
+        let mesh = IndexedMesh::from_triangle_soup(&lifted_soup, 1e-5);
+
+        let lifted = compute_stability_report(&mesh, 45.0, false).expect("lifted report");
+        assert_eq!(
+            lifted.bearing_edges, 0,
+            "lifted box z in [5,15] must have 0 direct plate bearing edges"
+        );
+        assert_eq!(
+            lifted.bearing_area_mm2, 0.0,
+            "lifted box z in [5,15] must have 0 direct plate bearing area"
+        );
+
+        let dropped = compute_stability_report_with_plate(&mesh, 45.0, false, 0.0, true)
+            .expect("dropped report");
+        assert_eq!(dropped.bearing_edges, 4);
+        assert!((dropped.bearing_area_mm2 - 100.0).abs() < 0.01);
     }
 }
