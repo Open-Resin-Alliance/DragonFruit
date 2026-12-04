@@ -12,6 +12,7 @@
  *   npx tsx scripts/dragonfruit-ts-cli.ts scene add-model scene.voxl --mesh cube.stl --name Cube
  *   npx tsx scripts/dragonfruit-ts-cli.ts scene list-models scene.voxl --json
  *   npx tsx scripts/dragonfruit-ts-cli.ts support add-trunk scene.voxl --model-id m1 --position 10,20,0
+ *   npx tsx scripts/dragonfruit-ts-cli.ts support auto scene.voxl --model-id m1 --preset medium --json
  *   npx tsx scripts/dragonfruit-ts-cli.ts support list scene.voxl --json
  */
 
@@ -1454,16 +1455,16 @@ function releaseHeap(): void {
   if (typeof g === 'function') g();
 }
 
-// `scene slice` builds its job and its mesh with the app's own code, which reads
-// the generated plugin and support registries. Load it only for this command, so
+// `scene slice` and `support auto` run the app's own code, which reads the
+// generated plugin and support registries. Load it only for those commands, so
 // the others keep working on a checkout where they have not been generated.
-function requireSceneSliceModule<T>(path: string): T {
+function requireRegistryModule<T>(path: string, command: string): T {
   try {
     return createRequire(import.meta.url)(path);
   } catch (err) {
     if (/generated/i.test(String((err as Error).message))) {
       throw new Error(
-        'scene slice needs the generated registries. Run '
+        `${command} needs the generated registries. Run `
         + '`npm run generate:plugin-registry && npm run generate:builtin-simple-plugins'
         + ' && npm run generate:support-registrations && npm run generate:support-renderers` first.\n'
         + `(${(err as Error).message})`,
@@ -1474,14 +1475,18 @@ function requireSceneSliceModule<T>(path: string): T {
 }
 
 function loadSceneSliceJob(): typeof import('./cli/sceneSliceJob') {
-  return requireSceneSliceModule('./cli/sceneSliceJob');
+  return requireRegistryModule('./cli/sceneSliceJob', 'scene slice');
 }
 
 // Assembling the slice mesh pulls in THREE and the slicing stores, so load it
 // only for `scene slice` (keeps the header's "no THREE" promise for every other
 // command).
 function loadSceneSliceMesh(): typeof import('./cli/sceneSliceMesh') {
-  return requireSceneSliceModule('./cli/sceneSliceMesh');
+  return requireRegistryModule('./cli/sceneSliceMesh', 'scene slice');
+}
+
+function loadSupportAuto(): typeof import('./cli/supportAuto') {
+  return requireRegistryModule('./cli/supportAuto', 'support auto');
 }
 
 /**
@@ -1818,6 +1823,117 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
+// Support auto — the Auto Supports panel's run (scripts/cli/supportAuto.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * A model's triangles in world space, from the geometry the app loads for it:
+ * the MESH chunk, else the original, else the external file.
+ */
+function modelWorldPositions(model: VoxlModelEntry, meshDir: string): Float32Array {
+  const embedded = LOADED_MESH_BYTES.get(model.id) ?? LOADED_ORIG_BYTES.get(model.id);
+  let positions: Float32Array;
+  if (embedded) {
+    positions = parseBinaryStl(Buffer.from(embedded.buffer, embedded.byteOffset, embedded.byteLength));
+  } else if (model.mesh.mode === 'external-file' || model.mesh.fileName) {
+    const meshFileName = model.mesh.fileName ?? model.name + '.stl';
+    const candidates = [resolve(meshDir, meshFileName), meshFileName, resolve(meshFileName)];
+    const meshPath = candidates.find((c) => { try { statSync(c); return true; } catch { return false; } });
+    if (!meshPath) throw new Error(`Mesh file not found for model '${model.name}': tried ${candidates.join(', ')}`);
+    positions = loadBinaryStl(meshPath);
+  } else {
+    throw new Error(`Model '${model.name}' has mesh.mode='${model.mesh.mode}' but no embedded bytes and no fileName`);
+  }
+  applyVoxlTransform(positions, model.transform);
+  return positions;
+}
+
+async function supportAuto(args: ReturnType<typeof parseArgs>): Promise<void> {
+  const voxlPath = args.positional[0];
+  const modelId = optionalFlag(args.flags, 'model-id');
+  const allModels = args.flags['all-models'] === true;
+  if (!voxlPath || (modelId === undefined) === !allModels) {
+    throw new Error(
+      'Usage: support auto <scene.voxl> (--model-id <id> | --all-models) [--mesh-dir <dir>]\n'
+      + '  [--preset light|medium|heavy|<id>|<preset.json>]  the auto-support preset (default: medium)\n'
+      + '  [--layer-height N]                                 the print\'s layer height, for the island scan (default: 0.05)\n'
+      + '  [--replace]                                        replace a model\'s existing supports',
+    );
+  }
+  const meshDir = optionalFlag(args.flags, 'mesh-dir') ?? dirname(resolve(voxlPath));
+  const presetArg = optionalFlag(args.flags, 'preset') ?? 'medium';
+  const preset = presetArg.toLowerCase().endsWith('.json')
+    ? { fileText: readFileSync(resolve(presetArg), 'utf-8') }
+    : { id: presetArg };
+  const layerHeightMm = parseFloat(optionalFlag(args.flags, 'layer-height') ?? '0.05');
+  if (!(layerHeightMm > 0)) throw new Error('--layer-height must be a positive number of mm');
+
+  const doc = await loadVoxl(voxlPath);
+  const targets = allModels
+    ? doc.models.filter((m) => m.visible && !m.isSupportGeometry)
+    : doc.models.filter((m) => m.id === modelId);
+  if (targets.length === 0) {
+    throw new Error(allModels ? 'No visible models to support' : `Model '${modelId}' not found`);
+  }
+
+  const report = await loadSupportAuto().runSupportAuto({
+    supports: doc.supports,
+    models: targets.map((m) => ({ id: m.id, name: m.name, positions: modelWorldPositions(m, meshDir) })),
+    preset,
+    layerHeightMm,
+    replace: args.flags['replace'] === true,
+  });
+  doc.supports = report.supports;
+  await saveVoxl(voxlPath, doc);
+
+  const supportCounts = Object.fromEntries(
+    Object.entries(report.supports).filter(([, v]) => Array.isArray(v)).map(([k, v]) => [k, (v as unknown[]).length]),
+  );
+  const models = report.models.map((m) => {
+    const analytics = m.result?.analytics;
+    return {
+      id: m.modelId,
+      name: m.name,
+      islands_detected: m.islandsDetected,
+      islands_to_support: m.islandsToSupport,
+      removed: m.removed,
+      status: m.result?.status ?? 'no-candidates',
+      placed: Object.fromEntries(Object.entries(m.result?.placed ?? {}).filter(([, n]) => n > 0)),
+      rejected: m.result?.rejectedCandidates ?? 0,
+      // Counted after `placed`: members the run placed and then culled.
+      orphans_culled: analytics?.forestReport?.orphans?.length ?? 0,
+      coverage_pct: analytics ? +(analytics.areaCoverage * 100).toFixed(1) : 0,
+      islands_covered: analytics?.islandsCovered ?? 0,
+      islands_uncovered: analytics?.islandsUncovered ?? 0,
+      islands_ms: Math.round(m.ms.islands),
+      placement_ms: Math.round(m.ms.placement),
+    };
+  });
+
+  if (jsonOutput(args.flags)) {
+    console.log(JSON.stringify({
+      voxl: resolve(voxlPath),
+      preset: report.preset,
+      layer_height_mm: layerHeightMm,
+      models,
+      supports: supportCounts,
+    }, null, 2));
+  } else {
+    console.error(`support auto: preset '${report.preset.name}', layer height ${layerHeightMm} mm`);
+    for (const m of models) {
+      const placed = Object.entries(m.placed).map(([type, n]) => `${n} ${type}`).join(', ') || 'nothing';
+      console.error(
+        `  '${m.name}': ${m.islands_detected} islands (${m.islands_to_support} to support) -> ${placed}; `
+        + `${m.rejected} rejected, ${m.orphans_culled} orphans culled; `
+        + `coverage ${m.coverage_pct}% (${m.islands_covered} covered, ${m.islands_uncovered} not)`
+        + `${m.removed ? `; replaced ${m.removed} supports` : ''}`,
+      );
+    }
+    console.error(`  scene: ${Object.entries(supportCounts).filter(([, n]) => n > 0).map(([k, n]) => `${n} ${k}`).join(', ') || 'no supports'}`);
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Router
 // ---------------------------------------------------------------------------
 
@@ -1854,6 +1970,7 @@ Commands:
   support remove        Remove element (full cascading)
   support straighten-segment  Convert bezier segment to straight
   support list          List all supports
+  support auto          Auto-place supports, as the Auto Supports panel does
 
 Flags: --json for JSON stdout output
 
@@ -1945,6 +2062,7 @@ async function main(): Promise<void> {
         case 'remove': await dispatch(supportRemove); break;
         case 'straighten-segment': await dispatch(supportStraightenSegment); break;
         case 'list': await dispatch(supportList); break;
+        case 'auto': await dispatch(supportAuto); break;
         default: throw new Error(`Unknown support subcommand: ${args.subcommand}`);
       }
     } else {

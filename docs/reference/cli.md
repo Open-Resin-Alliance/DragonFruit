@@ -25,7 +25,7 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 │  scene ─── create, add-model, remove-model, list-models,    │
 │            transform-model, duplicate, arrange, slice, load  │
 │  support ─ add-trunk, add-branch, add-leaf, add-brace,      │
-│            add-knot, remove, list                            │
+│            add-knot, remove, list, auto                      │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -279,6 +279,9 @@ request, in two cases:
   float32 rounding of plate two's offset (about 5 nm) can flip one pixel's AA
   level, so up to 16 bytes past the header may differ; a missing offset
   changes every layer.
+- A column with a block beside it in mid-air through `support auto` and
+  `scene slice`: a trunk has to be placed under the block, and the slice has to
+  carry support triangles beside the model's 24.
 
 It generates the registries itself but needs the release build of
 `dragonfruit-cli`.
@@ -304,6 +307,59 @@ VOXL scene in `.lumen`, and thumbnails.
 | `support add-knot <voxl> --parent-shaft-id <id> --position x,y,z [--t 0.5]` | Add knot on shaft |
 | `support remove <voxl> --id <id>` | Remove element (cascading) |
 | `support list <voxl> [--json]` | List all supports |
+| `support auto <voxl> (--model-id <id> \| --all-models) [--preset light\|medium\|heavy\|<id>\|<preset.json>] [--layer-height N] [--replace] [--mesh-dir <dir>] [--json]` | Auto-place supports, as the Auto Supports panel does |
+
+**`support auto` runs the Auto Supports panel's pipeline** on one model, or on
+every visible model in turn with `--all-models`, and saves the result in the
+scene the way the app saves supports (`buildSupportExportFromStores`), so the
+app shows them when it opens the file and `scene slice` slices them. Each model
+gets what the panel's Generate does: an island scan, the island panel's
+filtering (islands on the plate or already supported are skipped), and
+`runAutoPlace`, the in-process run the worker client falls back to, committed
+through `commitAutoPlacePlan` like the worker's plan.
+
+- `--preset` is an auto-support preset: a built-in id (`light`, `medium`,
+  `heavy`) or a preset file exported from the app's settings dialog
+  (`.json`, see [Auto-Support Preset Format](auto-support-preset-format.md)).
+  The default is `medium`, which is the factory settings a new install starts
+  from. The rest of the support settings are the factory defaults, not the
+  settings a desktop install has saved.
+- `--layer-height` is the print's layer height, which the island scan slices
+  at (default `0.05`, the app's default). The scan's other settings are the
+  island panel's defaults: 0.05 mm pixels, 0.25 mm support buffer,
+  4-connectivity, 0.02 mm² minimum area.
+- A model that already has supports is refused unless `--replace` is given,
+  which removes them first, like the panel's `Replace all`. The panel's
+  `Add to existing` has no counterpart.
+
+stderr gets one line per model (islands found, islands left to support,
+supports placed by type, rejected candidates, orphans culled, coverage) and the
+scene's support counts; `--json` prints the same as `{ voxl, preset,
+layer_height_mm, models[], supports }`. `models[].placed` is the run's own count
+per support type, taken before its orphan check culls members
+(`models[].orphans_culled`, the forest report's `ORPHANS CULLED`), so the saved
+scene can hold fewer; `supports` counts every collection of the saved scene.
+
+The run differs from the desktop app in what the island scan can see. The app
+merges three island families: voxel islands, mesh minima and overhang regions.
+Minima and overhang regions come from the Rust scanners behind Tauri commands
+(`src-tauri/src/mesh_minima.rs`, `src-tauri/src/overhang.rs`), which a Node
+process cannot call, so `support auto` places from voxel islands alone, the
+same detector the app falls back to without Tauri. In practice:
+
+- The voxel detector treats the model's own lowest layer as standing on the
+  plate. The underside of a lifted model is therefore not an island here, and
+  gets no supports; the app supports it from its overhang regions.
+- Sloped undersides that grow too little per layer for the voxel detector to
+  flag, and steep flats (large faces past the self-support angle, which the app
+  covers against toppling), are overhang regions as well.
+- Hollowing that is not baked into the mesh is ignored, as in `scene slice`,
+  so there is no cavity mesh and interior contacts are not told apart.
+
+It needs the generated registries, as `scene slice` does.
+`npm run check:scene-slice` covers it: a column with a block beside it in
+mid-air goes through `support auto` and `scene slice`, and the slice has to
+carry support triangles beside the model's.
 
 **Support types match the GUI's `DragonfruitImportFormat`** (`src/supports/types.ts`):
 - Roots, Trunks, Branches, Leaves, Braces, Knots, Kickstands
