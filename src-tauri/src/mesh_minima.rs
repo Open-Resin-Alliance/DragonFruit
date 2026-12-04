@@ -1031,7 +1031,7 @@ fn scan_islands_from_mesh(
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
-    let ((voxel_islands, sub_volume_branches), minima_islands, overhang_islands, stability) = std::thread::scope(|s| {
+    let ((voxel_islands, sub_volume_branches, masks, scan_grid), minima_islands, mut overhang_islands, stability) = std::thread::scope(|s| {
         // Thread A: voxel rasterization + scan, then the surface snap. The snap
         // only needs the voxel result, so it runs here and overlaps the minima
         // and overhang threads instead of starting after they join.
@@ -1133,7 +1133,7 @@ fn scan_islands_from_mesh(
                 snap_start.elapsed().as_secs_f64(),
                 voxel_islands.len(),
             );
-            (voxel_islands, scan_result.sub_volume_branches)
+            (voxel_islands, scan_result.sub_volume_branches, masks, scan_result.grid)
         });
 
         // Thread B: mesh minima scan (uses rayon internally)
@@ -1173,6 +1173,14 @@ fn scan_islands_from_mesh(
             stability_handle.join().unwrap(),
         )
     });
+
+    overhang::compute_overhang_cantilever_standoffs(
+        &mut overhang_islands,
+        &masks,
+        &scan_grid,
+        bbox.min.z as f64,
+        layer_height_mm,
+    );
 
     log::info!(
         "[islands-combined] Complete: {} voxel islands, {} minima islands, {} overhang regions",

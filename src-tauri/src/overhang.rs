@@ -132,6 +132,14 @@ pub struct OverhangRegion {
     /// boundary when available — organic curves are not quantized to 0.25 mm.
     #[serde(default)]
     pub perimeter_loops: Vec<Vec<[f32; 3]>>,
+    /// Maximum 2D horizontal cantilever standoff (mm) from overhang footprint
+    /// pixels to the eroded solid core of the backing slice below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cantilever_standoff_mm: Option<f32>,
+    /// Fraction `[0, 1]` of overhang footprint pixels within `<= 1.25 mm` of
+    /// the eroded solid core of the backing slice below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_backed_fraction: Option<f32>,
 }
 
 /// Weld a world-space triangle soup (9 floats per triangle), classify overhang
@@ -797,7 +805,155 @@ fn build_region(
         },
         steep_flat,
         perimeter_loops,
+        max_cantilever_standoff_mm: None,
+        core_backed_fraction: None,
     }
+}
+
+/// Populate `max_cantilever_standoff_mm` and `core_backed_fraction` on each
+/// non-`steep_flat` overhang region using exact 2D Meijster squared-EDT against
+/// the eroded solid core of the backing slice `dz_back = max(2*h, 0.10 mm)` below.
+pub fn compute_overhang_cantilever_standoffs(
+    regions: &mut [OverhangRegion],
+    masks: &[dragonfruit_islands::model::RleMask],
+    grid: &dragonfruit_islands::model::GridRef,
+    bbox_min_z: f64,
+    layer_height_mm: f64,
+) {
+    use dragonfruit_islands::rle::{
+        edt_2d_sq_rle_crop, EdtPolarity, GridBounds2D, MeijsterScratch,
+    };
+
+    if regions.is_empty() || grid.px_mm <= 0.0 || layer_height_mm <= 0.0 {
+        return;
+    }
+
+    const CROP_PAD_MM: f64 = 1.6;
+    const ERODE_RADIUS_MM: f64 = 0.20;
+    const MAX_BACKED_STANDOFF_MM: f64 = 1.50;
+    const CORE_BACKED_THRESHOLD_MM: f64 = 1.25;
+    const UNBACKED_STANDOFF_CAP_MM: f64 = 2.50;
+
+    let dz_back = (2.0 * layer_height_mm).max(0.10);
+    let erode_radius_px = ((ERODE_RADIUS_MM / grid.px_mm).round() as u32).max(1);
+    let num_masks = masks.len() as isize;
+
+    regions
+        .par_iter_mut()
+        .for_each_init(MeijsterScratch::default, |scratch, region| {
+            if region.steep_flat {
+                return;
+            }
+            let fp = &region.footprint;
+            let fp_w = fp.width as usize;
+            let fp_h = fp.height as usize;
+            if fp_w == 0 || fp_h == 0 || fp.data.len() < fp_w * fp_h || fp.surface_z.len() < fp_w * fp_h {
+                return;
+            }
+
+            let min_col = (((region.xy_min[0] as f64 - CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
+                .floor() as i32;
+            let max_col = (((region.xy_max[0] as f64 + CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
+                .ceil() as i32;
+            // GridRef: mask_y = -world_y, so higher world Y maps to lower mask row index.
+            let min_row = ((-(region.xy_max[1] as f64 + CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
+                .floor() as i32;
+            let max_row = ((-(region.xy_min[1] as f64 - CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
+                .ceil() as i32;
+
+            let crop = GridBounds2D {
+                min_x: min_col,
+                min_y: min_row,
+                width: (max_col - min_col + 1).max(1) as usize,
+                height: (max_row - min_row + 1).max(1) as usize,
+            };
+
+            let mut total_px: usize = 0;
+            let mut backed_px: usize = 0;
+            let mut max_d: f64 = 0.0;
+            let mut valid_pixels: Vec<(usize, i32, i32)> = Vec::new();
+
+            for py in 0..fp_h {
+                let wy = fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64;
+                let row = ((-wy - grid.origin_z) / grid.px_mm).floor() as i32;
+                let row_off = py * fp_w;
+                for px_idx in 0..fp_w {
+                    let idx = row_off + px_idx;
+                    if fp.data[idx] == 0 {
+                        continue;
+                    }
+                    total_px += 1;
+                    let wz = fp.surface_z[idx] as f64;
+                    let l_back = ((wz - dz_back - bbox_min_z) / layer_height_mm).floor() as isize;
+                    if l_back < 0 || l_back >= num_masks {
+                        if UNBACKED_STANDOFF_CAP_MM > max_d {
+                            max_d = UNBACKED_STANDOFF_CAP_MM;
+                        }
+                        continue;
+                    }
+                    let wx = fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64;
+                    let col = ((wx - grid.origin_x) / grid.px_mm).floor() as i32;
+                    valid_pixels.push((l_back as usize, col, row));
+                }
+            }
+
+            if total_px == 0 {
+                return;
+            }
+
+            valid_pixels.sort_unstable_by_key(|&(l, _, _)| l);
+
+            let mut start = 0usize;
+            while start < valid_pixels.len() {
+                let l_back = valid_pixels[start].0;
+                let mut end = start + 1;
+                while end < valid_pixels.len() && valid_pixels[end].0 == l_back {
+                    end += 1;
+                }
+
+                let dt_sq = edt_2d_sq_rle_crop(
+                    &masks[l_back],
+                    crop,
+                    EdtPolarity::ToErodedCore { erode_radius_px },
+                    scratch,
+                );
+
+                for &(_, col, row) in &valid_pixels[start..end] {
+                    let cx = col - crop.min_x;
+                    let cy = row - crop.min_y;
+                    let d_mm = if cx < 0
+                        || cy < 0
+                        || (cx as usize) >= crop.width
+                        || (cy as usize) >= crop.height
+                    {
+                        UNBACKED_STANDOFF_CAP_MM
+                    } else {
+                        let d2 = dt_sq[(cy as usize) * crop.width + (cx as usize)];
+                        if d2 == u32::MAX {
+                            UNBACKED_STANDOFF_CAP_MM
+                        } else {
+                            let raw = (d2 as f64).sqrt() * grid.px_mm;
+                            if raw > MAX_BACKED_STANDOFF_MM {
+                                UNBACKED_STANDOFF_CAP_MM
+                            } else {
+                                raw
+                            }
+                        }
+                    };
+                    if d_mm > max_d {
+                        max_d = d_mm;
+                    }
+                    if d_mm <= CORE_BACKED_THRESHOLD_MM {
+                        backed_px += 1;
+                    }
+                }
+
+                start = end;
+            }
+
+            region.max_cantilever_standoff_mm = Some(max_d as f32);
+            region.core_backed_fraction = Some((backed_px as f64 / total_px as f64) as f32);
+        });
 }
 
 /// Rasterize the region's XY-projected triangles into a containment mask.
@@ -3113,5 +3269,115 @@ mod tests {
             .expect("dropped report");
         assert_eq!(dropped.bearing_edges, 4);
         assert!((dropped.bearing_area_mm2 - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn n1_cantilever_standoff_distinguishes_backed_brow_ledge_from_unbacked_chin() {
+        use dragonfruit_islands::model::GridRef;
+        use dragonfruit_islands::rle::rle_encode;
+
+        // Backing grid: 40x40 mm centered at (0, 0), px_mm = 0.05 mm (800x800 px), 60 layers (h = 0.05 mm -> z in [0, 3.0]).
+        let px_mm = 0.05_f64;
+        let w = 400_i32; // [-10, +10] mm
+        let h = 400_i32; // [-10, +10] mm
+        let grid = GridRef {
+            origin_x: -10.0,
+            origin_z: -10.0, // mask_y = -world_y -> world_y in [-10, +10]
+            width: w,
+            height: h,
+            px_mm,
+        };
+        let layer_height_mm = 0.05_f64;
+        let bbox_min_z = 0.0_f64;
+
+        // Solid Ø14 mm cylinder (R = 7.0 mm) centered at (0, 0) on every slice.
+        let mut cyl_dense = vec![0u8; (w * h) as usize];
+        for row in 0..h {
+            for col in 0..w {
+                let (wx, wy) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                if wx * wx + wy * wy <= 7.0 * 7.0 {
+                    cyl_dense[(row * w + col) as usize] = 1;
+                }
+            }
+        }
+        let cyl_mask = rle_encode(&cyl_dense, w, h);
+        let masks = vec![cyl_mask; 60];
+
+        // 1) 5.0 x 0.55 mm curved brow ledge wrapping the Ø14 mm cylinder below (z = 2.0 mm):
+        //    arc θ ∈ [-20°, +20°] (~4.9 mm arc length), radial depth 0.55 mm (r ∈ [6.75, 7.30]).
+        let mut brow_soup = Vec::new();
+        let segs = 12usize;
+        let a0 = -20.0_f32.to_radians();
+        let a1 = 20.0_f32.to_radians();
+        let r_in = 6.75_f32;
+        let r_out = 7.30_f32;
+        for s in 0..segs {
+            let t0 = a0 + (a1 - a0) * (s as f32 / segs as f32);
+            let t1 = a0 + (a1 - a0) * ((s + 1) as f32 / segs as f32);
+            let p00 = [r_in * t0.cos(), r_in * t0.sin(), 2.0];
+            let p10 = [r_out * t0.cos(), r_out * t0.sin(), 2.0];
+            let p11 = [r_out * t1.cos(), r_out * t1.sin(), 2.0];
+            let p01 = [r_in * t1.cos(), r_in * t1.sin(), 2.0];
+            // Winding order for -Z normal: (p00, p01, p11) and (p00, p11, p10)
+            for v in [p00, p01, p11, p00, p11, p10] {
+                brow_soup.extend_from_slice(&v);
+            }
+        }
+        let brow_mesh = IndexedMesh::from_triangle_soup(&brow_soup, 1e-5);
+        let mut brow_regions = classify_overhangs(&brow_mesh, 45.0, 0.25);
+        assert_eq!(brow_regions.len(), 1);
+        assert!(brow_regions[0].max_cantilever_standoff_mm.is_none());
+        assert!(brow_regions[0].core_backed_fraction.is_none());
+
+        compute_overhang_cantilever_standoffs(
+            &mut brow_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let brow_standoff = brow_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("brow standoff populated");
+        let brow_backed = brow_regions[0]
+            .core_backed_fraction
+            .expect("brow core_backed_fraction populated");
+        assert!(
+            brow_standoff <= 0.65,
+            "5.0x0.55 mm backed brow ledge standoff {brow_standoff} mm must be <= 0.65 mm"
+        );
+        assert!(
+            brow_backed >= 0.95,
+            "backed brow ledge core_backed_fraction {brow_backed} must be >= 0.95"
+        );
+
+        // 2) 2.4 mm unbacked chin cantilever extending to x = 9.4 mm (2.4 mm past R=7.0 cylinder):
+        let mut chin_soup = Vec::new();
+        push_down_quad(&mut chin_soup, 7.0, 9.4, -1.0, 1.0, 2.0, 2.0);
+        let chin_mesh = IndexedMesh::from_triangle_soup(&chin_soup, 1e-5);
+        let mut chin_regions = classify_overhangs(&chin_mesh, 45.0, 0.25);
+        assert_eq!(chin_regions.len(), 1);
+
+        compute_overhang_cantilever_standoffs(
+            &mut chin_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let chin_standoff = chin_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("chin standoff populated");
+        let chin_backed = chin_regions[0]
+            .core_backed_fraction
+            .expect("chin core_backed_fraction populated");
+        assert!(
+            chin_standoff >= 1.8,
+            "2.4 mm unbacked chin standoff {chin_standoff} mm must be >= 1.8 mm"
+        );
+        assert!(
+            chin_backed < 0.60,
+            "2.4 mm unbacked chin core_backed_fraction {chin_backed} must be low (< 0.60)"
+        );
     }
 }

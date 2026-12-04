@@ -1104,6 +1104,285 @@ fn extract_component_contour_xy(runs: &[(i32, i32, i32)], grid: &GridRef) -> Opt
 }
 
 // ---------------------------------------------------------------------------
+// 2D Meijster (2000) Squared Euclidean Distance Transform on RLE Crops
+// ---------------------------------------------------------------------------
+
+/// Integer pixel-grid crop window `[min_x, min_x + width) × [min_y, min_y + height)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GridBounds2D {
+    pub min_x: i32,
+    pub min_y: i32,
+    pub width: usize,
+    pub height: usize,
+}
+
+/// Seed polarity for [`edt_2d_sq_rle_crop`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EdtPolarity {
+    /// Distance² from every crop pixel to the nearest eroded-core solid pixel
+    /// (`dist_to_exterior_void² > erode_radius_px²`, evaluated against the full `mask`).
+    ToErodedCore { erode_radius_px: u32 },
+    /// Distance² from every crop pixel to the nearest void (`0` or out-of-mask) pixel.
+    ToExteriorVoid,
+}
+
+/// Reusable scratch buffers for [`edt_2d_sq_rle_crop`] to eliminate per-call allocations.
+#[derive(Default, Clone)]
+pub struct MeijsterScratch {
+    solid: Vec<u8>,
+    g: Vec<u32>,
+    dt_sq: Vec<u32>,
+    pad_solid: Vec<u8>,
+    pad_g: Vec<u32>,
+    pad_dt_sq: Vec<u32>,
+    s: Vec<i64>,
+    t: Vec<i64>,
+}
+
+/// Rasterize `mask` into a dense row-major binary crop (`1` = solid, `0` = void/out-of-mask).
+fn rasterize_rle_crop(mask: &RleMask, crop: GridBounds2D, out_solid: &mut Vec<u8>) {
+    let n = crop.width * crop.height;
+    out_solid.clear();
+    out_solid.resize(n, 0);
+    if n == 0 || mask.width <= 0 || mask.height <= 0 {
+        return;
+    }
+    let valid_rows = mask.height.min(mask.rows.len() as i32);
+    let x_lo = crop.min_x;
+    let x_hi = crop.min_x.saturating_add(crop.width as i32);
+
+    for cy in 0..crop.height {
+        let my = crop.min_y.saturating_add(cy as i32);
+        if my < 0 || my >= valid_rows {
+            continue;
+        }
+        let row_off = cy * crop.width;
+        for run in &mask.rows[my as usize] {
+            if run.length <= 0 {
+                continue;
+            }
+            let rs = run.start;
+            let re = run.start.saturating_add(run.length);
+            if re <= x_lo {
+                continue;
+            }
+            if rs >= x_hi {
+                break;
+            }
+            let c0 = (rs.max(x_lo) - x_lo) as usize;
+            let c1 = (re.min(x_hi) - x_lo) as usize;
+            out_solid[row_off + c0..row_off + c1].fill(1);
+        }
+    }
+}
+
+/// Exact 2-pass separable Meijster (2000) squared Euclidean distance transform.
+/// Pixels where `is_seed[idx] == seed_val` have distance 0. If zero seeds exist,
+/// fills `dt_sq` with `u32::MAX`.
+fn meijster_2d_sq_pass(
+    grid: &[u8],
+    seed_val: u8,
+    w: usize,
+    h: usize,
+    g: &mut Vec<u32>,
+    dt_sq: &mut Vec<u32>,
+    s: &mut Vec<i64>,
+    t: &mut Vec<i64>,
+) {
+    let n = w * h;
+    g.clear();
+    g.resize(n, u32::MAX);
+    dt_sq.clear();
+    dt_sq.resize(n, u32::MAX);
+    if n == 0 {
+        return;
+    }
+
+    // Pass 1: exact 1D vertical distance to nearest seed in each column.
+    // Empty columns retain u32::MAX via saturating_add.
+    for x in 0..w {
+        if grid[x] == seed_val {
+            g[x] = 0;
+        }
+    }
+    for y in 1..h {
+        let prev_off = (y - 1) * w;
+        let cur_off = y * w;
+        for x in 0..w {
+            if grid[cur_off + x] == seed_val {
+                g[cur_off + x] = 0;
+            } else {
+                g[cur_off + x] = g[prev_off + x].saturating_add(1);
+            }
+        }
+    }
+    for y in (0..h.saturating_sub(1)).rev() {
+        let cur_off = y * w;
+        let next_off = (y + 1) * w;
+        for x in 0..w {
+            let cand = g[next_off + x].saturating_add(1);
+            if cand < g[cur_off + x] {
+                g[cur_off + x] = cand;
+            }
+        }
+    }
+
+    // Pass 2: exact 1D horizontal lower envelope of parabolas per row.
+    // Columns with g == u32::MAX have no seeds and are skipped cleanly.
+    #[inline]
+    fn sep_ceil(i: i64, u: i64, gi: i64, gu: i64) -> i64 {
+        let num = (u * u - i * i) + (gu * gu - gi * gi);
+        let den = 2 * (u - i);
+        (num + den - 1).div_euclid(den)
+    }
+
+    let w_i64 = w as i64;
+    for y in 0..h {
+        let row_off = y * w;
+        s.clear();
+        t.clear();
+
+        for u_usize in 0..w {
+            let gu_u32 = g[row_off + u_usize];
+            if gu_u32 == u32::MAX {
+                continue;
+            }
+            let u = u_usize as i64;
+            let gu = gu_u32 as i64;
+
+            while let Some(&i) = s.last() {
+                let gi = g[row_off + i as usize] as i64;
+                let w_sep = sep_ceil(i, u, gi, gu);
+                if w_sep <= *t.last().unwrap() {
+                    s.pop();
+                    t.pop();
+                } else {
+                    break;
+                }
+            }
+
+            if s.is_empty() {
+                s.push(u);
+                t.push(0);
+            } else {
+                let i = *s.last().unwrap();
+                let gi = g[row_off + i as usize] as i64;
+                let w_sep = sep_ceil(i, u, gi, gu);
+                if w_sep < w_i64 {
+                    s.push(u);
+                    t.push(w_sep);
+                }
+            }
+        }
+
+        if s.is_empty() {
+            // Entire grid has zero seeds; dt_sq row already holds u32::MAX.
+            continue;
+        }
+
+        let env_len = s.len();
+        let mut k = 0usize;
+        for x in 0..w {
+            let x_i64 = x as i64;
+            while k + 1 < env_len && t[k + 1] <= x_i64 {
+                k += 1;
+            }
+            let u = s[k];
+            let dx = x_i64 - u;
+            let gu = g[row_off + u as usize] as i64;
+            let d2 = dx * dx + gu * gu;
+            dt_sq[row_off + x] = d2.min(u32::MAX as i64) as u32;
+        }
+    }
+}
+
+/// Compute exact 2D squared Euclidean distance transform (in pixels²) over `crop`
+/// of `mask` using reusable `scratch` buffers.
+pub fn edt_2d_sq_rle_crop<'a>(
+    mask: &RleMask,
+    crop: GridBounds2D,
+    polarity: EdtPolarity,
+    scratch: &'a mut MeijsterScratch,
+) -> &'a [u32] {
+    if crop.width == 0 || crop.height == 0 {
+        scratch.dt_sq.clear();
+        return &scratch.dt_sq;
+    }
+
+    match polarity {
+        EdtPolarity::ToExteriorVoid => {
+            rasterize_rle_crop(mask, crop, &mut scratch.solid);
+            meijster_2d_sq_pass(
+                &scratch.solid,
+                0,
+                crop.width,
+                crop.height,
+                &mut scratch.g,
+                &mut scratch.dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+            &scratch.dt_sq
+        }
+        EdtPolarity::ToErodedCore { erode_radius_px } => {
+            let pad = erode_radius_px as usize;
+            let pad_i32 = erode_radius_px as i32;
+            let padded_crop = GridBounds2D {
+                min_x: crop.min_x.saturating_sub(pad_i32),
+                min_y: crop.min_y.saturating_sub(pad_i32),
+                width: crop.width + 2 * pad,
+                height: crop.height + 2 * pad,
+            };
+            rasterize_rle_crop(mask, padded_crop, &mut scratch.pad_solid);
+            meijster_2d_sq_pass(
+                &scratch.pad_solid,
+                0,
+                padded_crop.width,
+                padded_crop.height,
+                &mut scratch.pad_g,
+                &mut scratch.pad_dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+
+            let thresh_sq = (erode_radius_px as u64).saturating_mul(erode_radius_px as u64);
+            let n = crop.width * crop.height;
+            scratch.solid.clear();
+            scratch.solid.resize(n, 0);
+            let mut has_core = false;
+            for cy in 0..crop.height {
+                let pad_row_off = (cy + pad) * padded_crop.width + pad;
+                let dst_row_off = cy * crop.width;
+                for cx in 0..crop.width {
+                    if (scratch.pad_dt_sq[pad_row_off + cx] as u64) > thresh_sq {
+                        scratch.solid[dst_row_off + cx] = 1;
+                        has_core = true;
+                    }
+                }
+            }
+
+            if !has_core {
+                scratch.dt_sq.clear();
+                scratch.dt_sq.resize(n, u32::MAX);
+                return &scratch.dt_sq;
+            }
+
+            meijster_2d_sq_pass(
+                &scratch.solid,
+                1,
+                crop.width,
+                crop.height,
+                &mut scratch.g,
+                &mut scratch.dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+            &scratch.dt_sq
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
 
@@ -1673,6 +1952,182 @@ mod tests {
         assert!(
             mom_dia[0].has_hole,
             "8-connected diagonal diamond encloses 25 interior pixels (0.0625 mm^2 >= 0.04)"
+        );
+    }
+
+    /// Brute-force O((W*H)^2) exact squared Euclidean distance transform on a seed grid.
+    fn brute_force_edt_sq(seeds: &[bool], w: usize, h: usize) -> Vec<u32> {
+        let mut seed_coords: Vec<(i64, i64)> = Vec::new();
+        for y in 0..h {
+            for x in 0..w {
+                if seeds[y * w + x] {
+                    seed_coords.push((x as i64, y as i64));
+                }
+            }
+        }
+        if seed_coords.is_empty() {
+            return vec![u32::MAX; w * h];
+        }
+        let mut out = vec![u32::MAX; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut best = i64::MAX;
+                for &(sx, sy) in &seed_coords {
+                    let dx = x as i64 - sx;
+                    let dy = y as i64 - sy;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < best {
+                        best = d2;
+                    }
+                }
+                out[y * w + x] = best as u32;
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn n1_edt_2d_sq_to_exterior_void_matches_bruteforce_rect_and_disk() {
+        let w = 24;
+        let h = 20;
+        let mut data = vec![0u8; (w * h) as usize];
+        // Solid rectangle [4..16, 3..13]
+        for y in 3..13 {
+            for x in 4..16 {
+                data[(y * w + x) as usize] = 1;
+            }
+        }
+        // Solid disk centered at (18, 14) with radius 4
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x - 18;
+                let dy = y - 14;
+                if dx * dx + dy * dy <= 16 {
+                    data[(y * w + x) as usize] = 1;
+                }
+            }
+        }
+        let mask = rle_encode(&data, w, h);
+        let crop = GridBounds2D {
+            min_x: 0,
+            min_y: 0,
+            width: w as usize,
+            height: h as usize,
+        };
+        let mut scratch = MeijsterScratch::default();
+        let got = edt_2d_sq_rle_crop(&mask, crop, EdtPolarity::ToExteriorVoid, &mut scratch);
+
+        let seeds: Vec<bool> = data.iter().map(|&v| v == 0).collect();
+        let expected = brute_force_edt_sq(&seeds, w as usize, h as usize);
+        assert_eq!(got, expected.as_slice());
+        // Boundary solid pixel (4, 3) has distance^2 == 1 to void pixel (3, 3)
+        assert_eq!(got[(3 * w + 4) as usize], 1);
+        // Deep interior pixel (9, 8) is 5 px from y=2/13 and x=3/16 -> d^2 == 25
+        assert_eq!(got[(8 * w + 9) as usize], 25);
+    }
+
+    #[test]
+    fn n1_edt_2d_sq_to_eroded_core_does_not_falsely_erode_crop_border_solid() {
+        // Large solid block [2..30, 2..30] on a 32x32 grid.
+        let w = 32;
+        let h = 32;
+        let mut data = vec![0u8; (w * h) as usize];
+        for y in 2..30 {
+            for x in 2..30 {
+                data[(y * w + x) as usize] = 1;
+            }
+        }
+        let mask = rle_encode(&data, w, h);
+
+        // Crop [10..22, 10..22] sits strictly inside the solid interior (>= 8 px from real void).
+        // With erode_radius_px = 3, EVERY pixel in this crop is eroded-core (distance == 0),
+        // even pixels right on the crop border (x=10 or y=10).
+        let interior_crop = GridBounds2D {
+            min_x: 10,
+            min_y: 10,
+            width: 12,
+            height: 12,
+        };
+        let mut scratch = MeijsterScratch::default();
+        let got_interior = edt_2d_sq_rle_crop(
+            &mask,
+            interior_crop,
+            EdtPolarity::ToErodedCore { erode_radius_px: 3 },
+            &mut scratch,
+        );
+        assert!(
+            got_interior.iter().all(|&d| d == 0),
+            "solid interior crop must not be falsely eroded by crop border: {got_interior:?}"
+        );
+
+        // Crop [18..34, 10..22] slices through the solid interior on the left (x=18)
+        // and extends past the right solid wall (x=30) into exterior void (x=30..34).
+        let edge_crop = GridBounds2D {
+            min_x: 18,
+            min_y: 10,
+            width: 16,
+            height: 12,
+        };
+        let got_edge = edt_2d_sq_rle_crop(
+            &mask,
+            edge_crop,
+            EdtPolarity::ToErodedCore { erode_radius_px: 3 },
+            &mut scratch,
+        );
+
+        // Compute brute-force ground truth using full-mask interior depth > 3^2 = 9.
+        let full_void_seeds: Vec<bool> = data.iter().map(|&v| v == 0).collect();
+        let full_depth_sq = brute_force_edt_sq(&full_void_seeds, w as usize, h as usize);
+        let mut crop_core_seeds = vec![false; edge_crop.width * edge_crop.height];
+        for cy in 0..edge_crop.height {
+            for cx in 0..edge_crop.width {
+                let mx = edge_crop.min_x + cx as i32;
+                let my = edge_crop.min_y + cy as i32;
+                if mx >= 0 && mx < w && my >= 0 && my < h {
+                    if full_depth_sq[(my * w + mx) as usize] > 9 {
+                        crop_core_seeds[cy * edge_crop.width + cx] = true;
+                    }
+                }
+            }
+        }
+        let expected_edge = brute_force_edt_sq(&crop_core_seeds, edge_crop.width, edge_crop.height);
+        assert_eq!(got_edge, expected_edge.as_slice());
+        // Left crop border x=18 (cx=0) is still eroded core (dist == 0)
+        assert_eq!(got_edge[0], 0);
+        // Rightmost pixel x=33 (cx=15): eroded core ends at x=26 (depth to x=30 is 4 -> 16 > 9),
+        // so dist from x=33 to x=26 is 7 -> 49.
+        assert_eq!(got_edge[15], 49);
+    }
+
+    #[test]
+    fn n1_edt_2d_sq_empty_core_returns_u32_max_sentinel() {
+        // Thin 2-px wide strip [10..12, 4..16] — eroded by radius 2 leaves 0 core pixels.
+        let w = 24;
+        let h = 20;
+        let mut data = vec![0u8; (w * h) as usize];
+        for y in 4..16 {
+            for x in 10..12 {
+                data[(y * w + x) as usize] = 1;
+            }
+        }
+        let mask = rle_encode(&data, w, h);
+        let crop = GridBounds2D {
+            min_x: 4,
+            min_y: 2,
+            width: 16,
+            height: 16,
+        };
+        let mut scratch = MeijsterScratch::default();
+        let got = edt_2d_sq_rle_crop(
+            &mask,
+            crop,
+            EdtPolarity::ToErodedCore { erode_radius_px: 2 },
+            &mut scratch,
+        );
+        assert_eq!(got.len(), 16 * 16);
+        assert!(
+            got.iter().all(|&d| d == u32::MAX),
+            "empty eroded core must fill dt_sq with u32::MAX"
         );
     }
 }
