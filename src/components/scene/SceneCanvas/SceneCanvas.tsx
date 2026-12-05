@@ -158,6 +158,11 @@ import type { PlateFrame, ScenePlate } from '@/features/scene/useSceneCollection
 import { StlMesh } from './StlMesh';
 import { setClipBounds } from './clipBoundsStore';
 import { getSceneClip, subscribeSceneClip } from '@/features/slicing/sceneClipStore';
+import {
+  getMeshAppearanceServerSnapshot,
+  getMeshAppearanceSnapshot,
+  subscribeToMeshAppearance,
+} from '@/components/settings/meshAppearancePreferences';
 import { setSupportPlacementGuideZ, useSupportPlacementGuideActive } from './supportPlacementGuideStore';
 import { setModelMesh } from '@/supports/autoSupport/meshStore';
 import { setSupportNavigationActive } from '@/supports/interaction/navigationActiveStore';
@@ -562,15 +567,15 @@ export function SceneCanvas({
   selectedModelIds,
   // Legacy props kept for compatibility if needed
   geom,
-  meshColor, // Global fallback color? Each model has color.
+  meshColor: meshColorProp, // Global fallback color? Each model has color.
   meshVisible,
   shaderType,
-  matcapVariant,
-  flatUseVertexColors,
-  xrayOpacity,
-  heatmapMinAngle,
-  heatmapMaxAngle,
-  heatmapColors,
+  matcapVariant: matcapVariantProp,
+  flatUseVertexColors: flatUseVertexColorsProp,
+  xrayOpacity: xrayOpacityProp,
+  heatmapMinAngle: heatmapMinAngleProp,
+  heatmapMaxAngle: heatmapMaxAngleProp,
+  heatmapColors: heatmapColorsProp,
   interiorView = false,
   plates,
   plateFrames,
@@ -594,8 +599,8 @@ export function SceneCanvas({
   onArrangePlate,
   duplicateGhostPlates,
   disableRaycast,
-  ambientIntensity,
-  directionalIntensity,
+  ambientIntensity: ambientIntensityProp,
+  directionalIntensity: directionalIntensityProp,
   headlightIntensity,
   onCameraChange,
   onCameraEnd,
@@ -609,8 +614,8 @@ export function SceneCanvas({
   overlayOpacity,
   overlaySelectedIslandId,
   showOverhangs = true,
-  materialRoughness,
-  bakedAoIntensity,
+  materialRoughness: materialRoughnessProp,
+  bakedAoIntensity: bakedAoIntensityProp,
   scanResults,
   layerHeightMm,
   scanBBox,
@@ -956,6 +961,25 @@ export function SceneCanvas({
   onNewDeviceDetected?: (deviceId: string) => void;
 }) {
   const { _ } = useLingui();
+  // Read here rather than taken from the page: these are preferences, and the
+  // props that remain are the view's own overrides (the hollowing X-ray, and
+  // the tints printing mode drops to zero), which win where they are passed.
+  const meshAppearance = React.useSyncExternalStore(
+    subscribeToMeshAppearance,
+    getMeshAppearanceSnapshot,
+    getMeshAppearanceServerSnapshot,
+  );
+  const meshColor = meshColorProp ?? meshAppearance.meshColor;
+  const matcapVariant = matcapVariantProp ?? meshAppearance.matcapVariant;
+  const flatUseVertexColors = flatUseVertexColorsProp ?? meshAppearance.flatUseVertexColors;
+  const xrayOpacity = xrayOpacityProp ?? meshAppearance.xrayOpacity;
+  const heatmapMinAngle = heatmapMinAngleProp ?? meshAppearance.heatmapMinAngle;
+  const heatmapMaxAngle = heatmapMaxAngleProp ?? meshAppearance.heatmapMaxAngle;
+  const heatmapColors = heatmapColorsProp ?? meshAppearance.heatmapColors;
+  const ambientIntensity = ambientIntensityProp ?? meshAppearance.ambientIntensity;
+  const directionalIntensity = directionalIntensityProp ?? meshAppearance.directionalIntensity;
+  const materialRoughness = materialRoughnessProp ?? meshAppearance.materialRoughness;
+  const bakedAoIntensity = bakedAoIntensityProp ?? meshAppearance.bakedAoIntensity;
   // The cross-section clip lives outside React so a slider drag does not
   // re-render the page (and with it every panel) once per tick.
   const sceneClip = React.useSyncExternalStore(subscribeSceneClip, getSceneClip, getSceneClip);
