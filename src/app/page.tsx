@@ -10309,32 +10309,6 @@ export default function Home() {
   return (
     <EditorLayout>
       <TopBar
-        meshColor={scene.meshColor}
-        onMeshColorChange={scene.setMeshColor}
-        configuredShaderType={scene.configuredShaderType}
-        onConfiguredShaderTypeChange={scene.setConfiguredShaderType}
-        matcapVariant={scene.matcapVariant}
-        onMatcapVariantChange={scene.setMatcapVariant}
-        flatUseVertexColors={scene.flatUseVertexColors}
-        onFlatUseVertexColorsChange={scene.setFlatUseVertexColors}
-        ambientIntensity={scene.ambientIntensity}
-        onAmbientIntensityChange={scene.setAmbientIntensity}
-        directionalIntensity={scene.directionalIntensity}
-        onDirectionalIntensityChange={scene.setDirectionalIntensity}
-        materialRoughness={scene.materialRoughness}
-        onMaterialRoughnessChange={scene.setMaterialRoughness}
-        bakedAoIntensity={scene.bakedAoIntensity}
-        onBakedAoIntensityChange={scene.setBakedAoIntensity}
-        xrayOpacity={scene.xrayOpacity}
-        onXrayOpacityChange={scene.setXrayOpacity}
-        heatmapMinAngle={scene.heatmapMinAngle}
-        onHeatmapMinAngleChange={scene.setHeatmapMinAngle}
-        heatmapMaxAngle={scene.heatmapMaxAngle}
-        onHeatmapMaxAngleChange={scene.setHeatmapMaxAngle}
-        hoverTintStrength={scene.hoverTintStrength}
-        onHoverTintStrengthChange={scene.setHoverTintStrength}
-        selectedTintStrength={scene.selectedTintStrength}
-        onSelectedTintStrengthChange={scene.setSelectedTintStrength}
         view3dSettings={scene.view3dSettings}
         onView3dSettingsChange={scene.setView3dSettings}
         slicingThumbnailRenderSettings={exportThumbnailRenderOptions}
@@ -10353,8 +10327,6 @@ export default function Home() {
         overhangViewActive={scene.shaderType === 'overhang_heatmap'}
         onOverhangViewChange={toggleOverhangView}
         hideWorkflowControls={isOnboardingWizardOpen}
-        heatmapColors={scene.heatmapColors}
-        onHeatmapColorChange={scene.onHeatmapColorChange}
         isSlicingBusy={isSlicingBusy}
         onLoadMeshChange={handleLoadMeshChangeWithZip}
         onImportSceneChange={handleImportSceneChangeWithZip}
@@ -10751,12 +10723,6 @@ export default function Home() {
             meshColor={scene.meshColor}
             meshVisible={scene.meshVisible}
             shaderType={effectiveShaderType}
-            matcapVariant={scene.matcapVariant}
-            flatUseVertexColors={scene.flatUseVertexColors}
-                xrayOpacity={scene.xrayOpacity}
-            heatmapMinAngle={scene.heatmapMinAngle}
-            heatmapMaxAngle={scene.heatmapMaxAngle}
-            heatmapColors={scene.heatmapColors}
             interiorView={interiorView}
             plates={scene.plates}
             plateFrames={scene.plateFrames}
@@ -10827,10 +10793,6 @@ export default function Home() {
               scene.mode === 'support' ? islandsPoc.selectedMarkerId : islands.selectedIslandId
             }
             showOverhangs={islandsPoc.showOverhangs}
-            ambientIntensity={scene.ambientIntensity}
-            directionalIntensity={scene.directionalIntensity}
-            materialRoughness={scene.materialRoughness}
-            bakedAoIntensity={scene.bakedAoIntensity}
             scanResults={islands.scanData}
             layerHeightMm={slicing.layerHeightMm}
             scanBBox={islands.scanBBox}

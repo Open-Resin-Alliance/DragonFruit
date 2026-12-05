@@ -768,7 +768,7 @@ confidence. Helper and Undo are first clauses only.
 
 | Operation | Symbol | Ret | Imp | Pure | Helper | Undo | CLI | E/R/C |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| **mesh-appearance-persistence** — Reads/validates/writes the viewer appearance record in localStorage key 'mesh-appearance-… | `PersistedMeshAppearance`, `clampNumber`, `clampHexColor` | | No | Mixed | MESH_SHADER_TYPES | None | None | S/Low/High |
+| **mesh-appearance-persistence** — Moved to the preferences module `src/components/settings/meshAppearancePreferences.ts`; t… | `MeshAppearanceSettings`, `normalizeMeshAppearance`, `saveMeshAppearance` | | No | Mixed | MESH_SHADER_TYPES | None | None | S/Low/High |
 | **scene-tuning-constants** — Module constants that encode scene rules: max beds a paste/import may add, import ar… | `AO_BAKE_CONCURRENCY`, `VOXL_BUILD_CONCURRENCY`, `MAX_PASTE_PLATES` | | No | Mostly pure | None | None (history caps feed storeSceneSnapshotPa… | None | S/Low/High |
 | **schedule-post-paint** — setTimeout(0) wrapper used to run history pushes after React paints. | `schedulePostPaint` | | No | Mostly React | None | Delays history push for paste/duplicate. | None | S/Low/High |
 | **paint-model-base-color** — When a model has vertex colours, repaints them all to one flat colour (used by colour cha… | `paintModelBaseColor` | | No | Mostly React | clearPaintToBase (MeshPainter) | Indirect: applySceneSnapshot repaints on und… | None | S/Low/High |

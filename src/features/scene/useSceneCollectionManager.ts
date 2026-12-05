@@ -67,7 +67,7 @@ import {
 import { accelerateGeometry, disposeGeometryBVH } from '@/utils/bvh';
 import { runWithConcurrency } from '@/utils/runWithConcurrency';
 import { logToNativeFile } from '@/utils/nativeLog';
-import { BAKED_OCCLUSION_ATTRIBUTE, DEFAULT_BAKED_OCCLUSION_INTENSITY, bakeAndAttachOcclusionForGeometry, bakeOcclusionForGeometry, bumpBakedOcclusionVersion, canBakeOcclusion, canBakeOcclusionAsync, isOcclusionUnavailable, setBakedOcclusionIntensity } from '@/features/scene/bakedOcclusion';
+import { BAKED_OCCLUSION_ATTRIBUTE, bakeAndAttachOcclusionForGeometry, bakeOcclusionForGeometry, bumpBakedOcclusionVersion, canBakeOcclusion, canBakeOcclusionAsync, isOcclusionUnavailable, setBakedOcclusionIntensity } from '@/features/scene/bakedOcclusion';
 import { computeProjectedFootprintSize } from '@/utils/modelFootprint';
 import { shelfPack, type ShelfItem } from '@/features/scene/arrange/shelfPack';
 import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
@@ -172,7 +172,14 @@ import {
 } from '@/features/scene/sceneHistoryLabels';
 import { registerMeshForAutoBrace, unregisterMeshForAutoBrace } from '@/supports/autoBracing/meshGeometryStore';
 import { MODEL_EDGE_OVERLAY_ENABLED, buildModelEdgeGeometry, displayGeometryOf } from '@/hooks/useStlGeometry';
-import { MESH_SHADER_TYPES, type MatcapVariant, type MeshShaderType } from '@/features/shaders/mesh';
+import { type MeshShaderType } from '@/features/shaders/mesh';
+import {
+  DEFAULT_MESH_COLOR,
+  getMeshAppearanceServerSnapshot,
+  getMeshAppearanceSnapshot,
+  saveMeshAppearance,
+  subscribeToMeshAppearance,
+} from '@/components/settings/meshAppearancePreferences';
 import {
   getSavedWorkspaceCameraSettings,
   getWorkspaceCameraSettingsServerSnapshot,
@@ -228,29 +235,6 @@ import {
   applyModelUngrouping,
 } from '@/features/scene/modelGroupingHistory';
 import { performModelCut, selectModelsForClipboard } from '@/features/scene/modelCut';
-
-type PersistedMeshAppearance = {
-  v: 1;
-  /** The view mode the camera dropdown shows, which is also the shader the viewport renders. */
-  shaderType: MeshShaderType;
-  /** The type the Mesh settings tab is configuring. Independent of what the viewport renders. */
-  configuredShaderType: MeshShaderType;
-  matcapVariant: MatcapVariant;
-  flatUseVertexColors: boolean;
-  ambientIntensity: number;
-  directionalIntensity: number;
-  materialRoughness: number;
-  /** Multiplier on the baked occlusion's strength; 0 disables the bake. */
-  bakedAoIntensity: number;
-  wireframeThicknessPx: number;
-  xrayOpacity: number;
-  heatmapMinAngle: number;
-  heatmapMaxAngle: number;
-  heatmapColors: string[];
-  meshColor: string;
-  hoverTintStrength: number;
-  selectedTintStrength: number;
-};
 
 /**
  * Run `cb` once the browser is idle, or on a short timer in a runtime without an idle
@@ -310,24 +294,6 @@ const MAX_IMPORT_PLATES = 32;
  *  easier to pick apart by hand. */
 const IMPORT_ARRANGE_SPACING_MM = 10;
 
-const MESH_APPEARANCE_STORAGE_KEY = 'mesh-appearance-settings';
-
-const DEFAULT_MESH_COLOR = '#a3a3a3';
-// Split so the Mesh tab's derived sliders read Lightness 1.40, Contrast 0.80
-// (contrast = directional / (ambient + directional)).
-const DEFAULT_AMBIENT_INTENSITY = 0.28;
-const DEFAULT_DIRECTIONAL_INTENSITY = 1.12;
-const DEFAULT_MATERIAL_ROUGHNESS = 0.55;
-const DEFAULT_WIREFRAME_THICKNESS_PX = 1.5;
-const DEFAULT_XRAY_OPACITY = 0.25;
-const DEFAULT_HEATMAP_MIN_ANGLE = 0;
-const DEFAULT_HEATMAP_MAX_ANGLE = 45;
-export const DEFAULT_HEATMAP_COLORS = ['#E55959', '#E5A559', '#D9D959', '#73D973', '#666666'];
-const DEFAULT_SHADER_TYPE: MeshShaderType = 'soft_clay';
-const DEFAULT_MATCAP_VARIANT: MatcapVariant = 'neutral';
-const DEFAULT_FLAT_USE_VERTEX_COLORS = true;
-export const DEFAULT_HOVER_TINT_STRENGTH = 0.5;
-export const DEFAULT_SELECTED_TINT_STRENGTH = 0.70;
 const RECENT_OPENED_FILES_STORAGE_KEY = 'app-recent-opened-files';
 const RECENT_OPENED_FILES_LIMIT = 10;
 const RECENT_FILES_DB_NAME = 'dragonfruit-recent-files';
@@ -940,12 +906,6 @@ type RecentOpenedFileBlobRecord = {
   data: ArrayBuffer;
 };
 
-function clampNumber(input: unknown, min: number, max: number, fallback: number): number {
-  const n = typeof input === 'number' ? input : Number(input);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(max, Math.max(min, n));
-}
-
 function clampHexColor(input: unknown, fallback: string): string {
   if (typeof input !== 'string') return fallback;
   const s = input.trim();
@@ -953,68 +913,10 @@ function clampHexColor(input: unknown, fallback: string): string {
   return fallback;
 }
 
-function clampMatcapVariant(input: unknown, fallback: MatcapVariant): MatcapVariant {
-  return input === 'neutral' || input === 'cool' || input === 'warm' ? input : fallback;
-}
-
-function clampPersistedMeshShaderType(input: unknown, fallback: MeshShaderType): MeshShaderType {
-  return typeof input === 'string' && (MESH_SHADER_TYPES as readonly string[]).includes(input)
-    ? (input as MeshShaderType)
-    : fallback;
-}
-
-function clampBoolean(input: unknown, fallback: boolean): boolean {
-  return typeof input === 'boolean' ? input : fallback;
-}
-
 function clampInt(input: unknown, min: number, max: number, fallback: number): number {
   const n = typeof input === 'number' ? input : Number(input);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
-}
-
-function readMeshAppearanceFromLocalStorage(): PersistedMeshAppearance | null {
-  if (typeof window === 'undefined') return null;
-
-  try {
-    const raw = window.localStorage.getItem(MESH_APPEARANCE_STORAGE_KEY);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<PersistedMeshAppearance>;
-
-    const shaderType = clampPersistedMeshShaderType(parsed.shaderType, DEFAULT_SHADER_TYPE);
-
-    return {
-      v: 1,
-      shaderType,
-      configuredShaderType: clampPersistedMeshShaderType(parsed.configuredShaderType ?? parsed.shaderType, DEFAULT_SHADER_TYPE),
-      matcapVariant: clampMatcapVariant(parsed.matcapVariant, DEFAULT_MATCAP_VARIANT),
-      flatUseVertexColors: clampBoolean(parsed.flatUseVertexColors, DEFAULT_FLAT_USE_VERTEX_COLORS),
-      ambientIntensity: clampNumber(parsed.ambientIntensity, 0, 4, DEFAULT_AMBIENT_INTENSITY),
-      directionalIntensity: clampNumber(parsed.directionalIntensity, 0, 4, DEFAULT_DIRECTIONAL_INTENSITY),
-      materialRoughness: clampNumber(parsed.materialRoughness, 0, 1, DEFAULT_MATERIAL_ROUGHNESS),
-      bakedAoIntensity: clampNumber(parsed.bakedAoIntensity, 0, 2, DEFAULT_BAKED_OCCLUSION_INTENSITY),
-      wireframeThicknessPx: clampNumber(parsed.wireframeThicknessPx, 0.5, 6, DEFAULT_WIREFRAME_THICKNESS_PX),
-      xrayOpacity: clampNumber(parsed.xrayOpacity, 0.02, 0.85, DEFAULT_XRAY_OPACITY),
-      heatmapMinAngle: clampNumber(parsed.heatmapMinAngle, 0, 90, DEFAULT_HEATMAP_MIN_ANGLE),
-      heatmapMaxAngle: clampNumber(parsed.heatmapMaxAngle, 0, 90, DEFAULT_HEATMAP_MAX_ANGLE),
-      heatmapColors: Array.isArray(parsed.heatmapColors) && parsed.heatmapColors.length === 5 ? parsed.heatmapColors : DEFAULT_HEATMAP_COLORS,
-      meshColor: clampHexColor(parsed.meshColor, DEFAULT_MESH_COLOR),
-      hoverTintStrength: clampNumber(parsed.hoverTintStrength, 0, 1, DEFAULT_HOVER_TINT_STRENGTH),
-      selectedTintStrength: clampNumber(parsed.selectedTintStrength, 0, 1, DEFAULT_SELECTED_TINT_STRENGTH),
-    };
-  } catch {
-    return null;
-  }
-}
-
-function writeMeshAppearanceToLocalStorage(next: PersistedMeshAppearance): void {
-  if (typeof window === 'undefined') return;
-
-  try {
-    window.localStorage.setItem(MESH_APPEARANCE_STORAGE_KEY, JSON.stringify(next));
-  } catch {
-    // ignore
-  }
 }
 
 function openRecentFilesDb(): Promise<IDBDatabase | null> {
@@ -2419,11 +2321,19 @@ export function useSceneCollectionManager(options?: {
     };
   }, []);
 
-  // Lighting controls (Global)
-  const [ambientIntensity, setAmbientIntensity] = useState<number>(DEFAULT_AMBIENT_INTENSITY);
-  const [directionalIntensity, setDirectionalIntensity] = useState<number>(DEFAULT_DIRECTIONAL_INTENSITY);
-  const [materialRoughness, setMaterialRoughness] = useState<number>(DEFAULT_MATERIAL_ROUGHNESS);
-  const [bakedAoIntensity, setBakedAoIntensity] = useState<number>(DEFAULT_BAKED_OCCLUSION_INTENSITY);
+  const meshAppearance = useSyncExternalStore(
+    subscribeToMeshAppearance,
+    getMeshAppearanceSnapshot,
+    getMeshAppearanceServerSnapshot,
+  );
+  const {
+    shaderType,
+    heatmapColors,
+    hoverTintStrength,
+    selectedTintStrength,
+    bakedAoIntensity,
+    meshColor: preferredMeshColor,
+  } = meshAppearance;
 
   // Geometry prep runs outside React and bakes before a model reaches the scene,
   // so it reads the intensity from the module rather than from this state.
@@ -2431,22 +2341,6 @@ export function useSceneCollectionManager(options?: {
     setBakedOcclusionIntensity(bakedAoIntensity);
   }, [bakedAoIntensity]);
 
-  // Shader-specific settings (Global)
-  const [shaderType, setShaderType] = useState<MeshShaderType>(DEFAULT_SHADER_TYPE);
-  // What the Mesh settings tab edits. Deliberately separate from shaderType:
-  // the camera dropdown owns what the viewport renders, the settings tab owns
-  // which type's options it is showing.
-  const [configuredShaderType, setConfiguredShaderType] = useState<MeshShaderType>(DEFAULT_SHADER_TYPE);
-  const [matcapVariant, setMatcapVariant] = useState<MatcapVariant>(DEFAULT_MATCAP_VARIANT);
-  const [flatUseVertexColors, setFlatUseVertexColors] = useState<boolean>(DEFAULT_FLAT_USE_VERTEX_COLORS);
-  const [wireframeThicknessPx, setWireframeThicknessPx] = useState<number>(DEFAULT_WIREFRAME_THICKNESS_PX);
-  const [xrayOpacity, setXrayOpacity] = useState<number>(DEFAULT_XRAY_OPACITY);
-  const [heatmapMinAngle, setHeatmapMinAngle] = useState<number>(DEFAULT_HEATMAP_MIN_ANGLE);
-  const [heatmapMaxAngle, setHeatmapMaxAngle] = useState<number>(DEFAULT_HEATMAP_MAX_ANGLE);
-  const [heatmapColors, setHeatmapColors] = useState<string[]>(DEFAULT_HEATMAP_COLORS);
-  const [preferredMeshColor, setPreferredMeshColor] = useState<string>(DEFAULT_MESH_COLOR);
-  const [hoverTintStrength, setHoverTintStrength] = useState<number>(DEFAULT_HOVER_TINT_STRENGTH);
-  const [selectedTintStrength, setSelectedTintStrength] = useState<number>(DEFAULT_SELECTED_TINT_STRENGTH);
   const [storedView3dSettings, setView3dSettingsState] = useState<View3DSettings>(() => DEFAULT_VIEW3D_SETTINGS);
   const profileState = useSyncExternalStore(subscribeToProfileStore, getProfileStoreSnapshot, getProfileStoreServerSnapshot);
   const activePrinterProfile = useMemo(() => getActivePrinterProfile(profileState), [profileState]);
@@ -2509,71 +2403,15 @@ export function useSceneCollectionManager(options?: {
   );
 
   useEffect(() => {
-    const persistedAppearance = readMeshAppearanceFromLocalStorage();
-    if (persistedAppearance) {
-      setShaderType(persistedAppearance.shaderType);
-      setConfiguredShaderType(persistedAppearance.configuredShaderType);
-      setMatcapVariant(persistedAppearance.matcapVariant);
-      setFlatUseVertexColors(persistedAppearance.flatUseVertexColors);
-      setAmbientIntensity(persistedAppearance.ambientIntensity);
-      setDirectionalIntensity(persistedAppearance.directionalIntensity);
-      setMaterialRoughness(persistedAppearance.materialRoughness);
-      setBakedAoIntensity(persistedAppearance.bakedAoIntensity);
-      setWireframeThicknessPx(persistedAppearance.wireframeThicknessPx);
-      setXrayOpacity(persistedAppearance.xrayOpacity);
-      setHeatmapMinAngle(persistedAppearance.heatmapMinAngle ?? DEFAULT_HEATMAP_MIN_ANGLE);
-      setHeatmapMaxAngle(persistedAppearance.heatmapMaxAngle ?? DEFAULT_HEATMAP_MAX_ANGLE);
-      setHeatmapColors(persistedAppearance.heatmapColors ?? DEFAULT_HEATMAP_COLORS);
-      setPreferredMeshColor(persistedAppearance.meshColor);
-      setHoverTintStrength(persistedAppearance.hoverTintStrength);
-      setSelectedTintStrength(persistedAppearance.selectedTintStrength);
-    }
-
     setRecentOpenedFiles(readRecentOpenedFilesFromLocalStorage());
     setView3dSettingsState(getSavedView3DSettings());
   }, []);
 
-  // The whole appearance record is persisted whenever any of it changes, so
-  // settings survive a reload: the view mode the camera dropdown picks, the
-  // type the Mesh tab is configuring, and every parameter either of them edits.
-  useEffect(() => {
-    writeMeshAppearanceToLocalStorage({
-      v: 1,
-      shaderType,
-      configuredShaderType,
-      matcapVariant,
-      flatUseVertexColors,
-      ambientIntensity,
-      directionalIntensity,
-      materialRoughness,
-      bakedAoIntensity,
-      wireframeThicknessPx,
-      xrayOpacity,
-      heatmapMinAngle,
-      heatmapMaxAngle,
-      heatmapColors,
-      meshColor: preferredMeshColor,
-      hoverTintStrength,
-      selectedTintStrength,
-    });
-  }, [
-    shaderType,
-    configuredShaderType,
-    matcapVariant,
-    flatUseVertexColors,
-    ambientIntensity,
-    directionalIntensity,
-    materialRoughness,
-    bakedAoIntensity,
-    wireframeThicknessPx,
-    xrayOpacity,
-    heatmapMinAngle,
-    heatmapMaxAngle,
-    heatmapColors,
-    preferredMeshColor,
-    hoverTintStrength,
-    selectedTintStrength,
-  ]);
+  // The view mode the camera dropdown picks, which is persisted like the rest
+  // of the appearance rather than held for the session.
+  const setShaderType = useCallback((next: MeshShaderType) => {
+    saveMeshAppearance({ shaderType: next });
+  }, []);
 
   const setView3dSettings = useCallback((next: View3DSettings) => {
     const normalized = normalizeView3DSettings(next);
@@ -3429,15 +3267,7 @@ export function useSceneCollectionManager(options?: {
     }
     trackRecentOpenedFiles(files, 'mesh', { sourcePaths: meshSourcePaths, fileSizes: meshFileSizes });
 
-    let preferredMeshColor = DEFAULT_MESH_COLOR;
-    if (typeof window !== 'undefined') {
-      const outcome = attempt(() => {
-        const savedAppearance = readMeshAppearanceFromLocalStorage();
-        if (savedAppearance?.meshColor) preferredMeshColor = savedAppearance.meshColor;
-      });
-      if (!outcome.ok) { 
-      }
-    }
+    const preferredMeshColor = getMeshAppearanceSnapshot().meshColor;
 
     const stagedNewModels: LoadedModel[] = [];
 
@@ -8048,7 +7878,7 @@ export function useSceneCollectionManager(options?: {
 
   const setMeshColor = useCallback((color: string) => {
     const normalizedColor = clampHexColor(color, DEFAULT_MESH_COLOR);
-    setPreferredMeshColor(normalizedColor);
+    saveMeshAppearance({ meshColor: normalizedColor });
 
     const currentModels = modelsRef.current;
     const target = currentModels.find((model) => model.id === activeModelId);
@@ -9220,46 +9050,14 @@ export function useSceneCollectionManager(options?: {
     canPasteModel: modelClipboard.length > 0,
 
     // Scene settings
-    ambientIntensity,
-    setAmbientIntensity,
-    directionalIntensity,
-    setDirectionalIntensity,
-    materialRoughness,
-    setMaterialRoughness,
-    bakedAoIntensity,
-    setBakedAoIntensity,
-    wireframeThicknessPx,
-    setWireframeThicknessPx,
-    xrayOpacity,
-    setXrayOpacity,
-    heatmapMinAngle,
-    setHeatmapMinAngle,
-    heatmapMaxAngle,
-    setHeatmapMaxAngle,
     shaderType,
     setShaderType,
-    configuredShaderType,
-    setConfiguredShaderType,
-    matcapVariant,
-    setMatcapVariant,
-    flatUseVertexColors,
-    setFlatUseVertexColors,
     hoverTintStrength,
-    setHoverTintStrength,
     selectedTintStrength,
-    setSelectedTintStrength,
     mode,
     setMode,
     heatmapColors,
-    setHeatmapColors,
     scanModelForSupportsInPlace,
-    onHeatmapColorChange: useCallback((index: number, color: string) => {
-      setHeatmapColors(prev => {
-        const next = [...prev];
-        next[index] = color;
-        return next;
-      });
-    }, []),
 
     // Legacy/Other
     handleLoadSupportJson,
