@@ -319,7 +319,7 @@ import {
   subscribeToWorkspaceCameraSettings,
 } from '@/components/settings/workspaceCameraPreferences';
 import { openProfileSettingsModal, PROFILE_SETTINGS_MODAL_OPEN_CHANGE_EVENT } from '@/components/settings/profileModalEvents';
-import { FirstRunOnboarding } from '@/components/layout/FirstRunOnboarding';
+import { FirstRunOnboardingGate } from '@/components/layout/FirstRunOnboardingGate';
 import {
   getProfileMonitoringUiAdapter,
   getProfileNetworkUiAdapter,
@@ -1185,10 +1185,6 @@ export default function Home() {
   }, [activePrinterProfile?.id, printerSceneConflictPreviousId]);
   const hasActivePrinterProfile = Boolean(activePrinterProfile);
   const activePrinterAllowsMultiPlate = activePrinterProfile?.allowMultiPlate !== false;
-  const hasPrinterProfiles = React.useMemo(
-    () => profileState.printerProfiles.length > 0,
-    [profileState.printerProfiles],
-  );
 
   // 2. Transform Management (needs geom for bounds)
   const transformMgr = useTransformManager({ geom: scene.geom, activeModel: scene.activeModel ?? null });
@@ -1618,14 +1614,9 @@ export default function Home() {
 
   const isSupportSpotlightHoldActive = useActionActive('SUPPORTS', 'TEMP_SPOTLIGHT_HOLD');
   const [allowPrepareWithoutPrinter, setAllowPrepareWithoutPrinter] = React.useState(false);
-  // First-run onboarding. `mounted` avoids SSR/client mismatches: the wizard is
-  // only rendered after hydration. `wizardActive` latches the wizard open for
-  // the session once it starts, so it can play its finalization step after a
-  // printer is added instead of unmounting the moment a profile exists. It is
-  // (re)opened whenever there are no printer profiles, and by the debug
-  // Ctrl+Shift+O replay even when a printer already exists.
-  const [onboardingMounted, setOnboardingMounted] = React.useState(false);
-  const [wizardActive, setWizardActive] = React.useState(false);
+  // Owned by FirstRunOnboardingGate; held here only for the top bar, which
+  // steps aside while the wizard is up.
+  const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = React.useState(false);
   const [prepareSmoothingSettingsExpanded, setPrepareSmoothingSettingsExpanded] = React.useState(true);
   const [selectedHolePunchPlacementIds, setSelectedHolePunchPlacementIds] = React.useState<string[]>([]);
   const [hoveredHolePunchPlacementId, setHoveredHolePunchPlacementId] = React.useState<string | null>(null);
@@ -7151,34 +7142,10 @@ export default function Home() {
     setAllowPrepareWithoutPrinter(true);
   }, []);
 
-  // Mark the client as hydrated so the onboarding wizard (and top-bar chrome
-  // gating) only render after mount, avoiding SSR/client mismatches.
-  React.useEffect(() => {
-    setOnboardingMounted(true);
-  }, []);
-
-  // Reopen the wizard whenever there are no printer profiles. Once active it
-  // stays latched until onExit, so the finalization step can play after adding.
-  React.useEffect(() => {
-    if (onboardingMounted && !hasPrinterProfiles) {
-      setWizardActive(true);
-    }
-  }, [onboardingMounted, hasPrinterProfiles]);
-
-  // DEBUG: Ctrl+Shift+O re-runs the onboarding wizard. Lifts the session latch
-  // and drops this session's "use without printer" state so the wizard reappears
-  // even when a printer profile already exists.
-  React.useEffect(() => {
-    let wasActive = false;
-    const unsubscribe = hotkeyStore.subscribe(() => {
-      const isActive = isActionActiveSync('DEBUG', 'RE_RUN_ONBOARDING');
-      if (isActive && !wasActive) {
-        setWizardActive(true);
-        setAllowPrepareWithoutPrinter(false);
-      }
-      wasActive = isActive;
-    });
-    return unsubscribe;
+  // The replay puts the wizard back over an existing printer, so this session's
+  // "use without printer" has to go with it.
+  const handleOnboardingReplay = React.useCallback(() => {
+    setAllowPrepareWithoutPrinter(false);
   }, []);
 
   // Temporary: LYS Ghost Viewer State
@@ -10385,7 +10352,7 @@ export default function Home() {
         onViewTypeChange={setShaderType}
         overhangViewActive={scene.shaderType === 'overhang_heatmap'}
         onOverhangViewChange={toggleOverhangView}
-        hideWorkflowControls={onboardingMounted && wizardActive}
+        hideWorkflowControls={isOnboardingWizardOpen}
         heatmapColors={scene.heatmapColors}
         onHeatmapColorChange={scene.onHeatmapColorChange}
         isSlicingBusy={isSlicingBusy}
@@ -11576,11 +11543,10 @@ export default function Home() {
         </ToastViewport>
       )}
 
-      {onboardingMounted && wizardActive && (
-        <FirstRunOnboarding
-          onExit={() => setWizardActive(false)}
-        />
-      )}
+      <FirstRunOnboardingGate
+        onOpenChange={setIsOnboardingWizardOpen}
+        onReplay={handleOnboardingReplay}
+      />
 
     </EditorLayout>
   );
