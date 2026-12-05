@@ -11,7 +11,7 @@ import { footprintX, footprintY, footprintZ, type VoxelFootprint } from './voxel
 export interface IslandVisual {
   /** Numeric marker id, as produced by `markerIdFor`. */
   markerId: number;
-  /** Render type: 0 voxel, 1 minima, 2 intersection, 3 consolidated voxel. */
+  /** Render type: 0 voxel, 1 minima, 2 intersection, 3 consolidated voxel (+8 when Stage-B-suppressed). */
   type: number;
   centerX: number;
   centerY: number;
@@ -52,6 +52,17 @@ export const EMPTY_ISLAND_INSTANCES: IslandInstances = {
  * overlaps them slightly so a filled footprint has no seam between discs.
  */
 export const VOXEL_DISC_RADIUS_FACTOR = 0.75;
+
+/**
+ * Type offset added to `IslandVisual.type` (`0..3` -> `8..11`) when an island
+ * is suppressed by Stage B placement policy, so the 3D overlay can dim it
+ * non-destructively without adding a new vertex attribute.
+ */
+export const SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET = 8;
+
+export function encodeIslandVisualType(baseType: number, suppressed: boolean): number {
+  return suppressed ? baseType + SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET : baseType;
+}
 
 /**
  * Packs visible islands into one instance buffer.

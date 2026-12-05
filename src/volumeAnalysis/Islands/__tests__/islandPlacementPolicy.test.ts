@@ -6,6 +6,8 @@ import {
   filterVoxelIslandsByMinArea,
   mergeOverhangResults,
 } from '../useIslands';
+import * as islandInstancesMod from '../islandInstances';
+import { FRAGMENT_SHADER, VERTEX_SHADER } from '@/components/scene/IslandInstancesOverlay';
 import { classifyIntersection } from '../intersection';
 import { footprintFromPoints } from '../voxelFootprint';
 import type { DetectedIsland } from '../types';
@@ -292,4 +294,44 @@ test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and ha
   assert.equal(rAllMinima.selected.some((i) => i.id === 'm-crowd'), true, 'crowded minima rescued by supportAllMinimaIslands');
   assert.equal(rAllMinima.selected.some((i) => i.id === 'o-brow'), false, 'trivial brow ledge still suppressed');
   assert.equal(rAllMinima.selected.some((i) => i.id === 'o-real'), true, 'unbacked overhang kept');
+});
+
+test('N5 3D marker alpha dimming: visual type offset encoding, instance buffer preservation, and shader decoding', () => {
+  const mod = islandInstancesMod as typeof islandInstancesMod & {
+    SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET?: number;
+    encodeIslandVisualType?: (baseType: number, suppressed: boolean) => number;
+  };
+
+  assert.equal(mod.SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET, 8);
+  assert.equal(typeof mod.encodeIslandVisualType, 'function');
+
+  for (const baseType of [0, 1, 2, 3]) {
+    assert.equal(mod.encodeIslandVisualType!(baseType, false), baseType, `active baseType=${baseType} unchanged`);
+    assert.equal(mod.encodeIslandVisualType!(baseType, true), baseType + 8, `suppressed baseType=${baseType} shifted by +8`);
+  }
+
+  const instances = islandInstancesMod.buildIslandInstances(
+    [
+      { markerId: 10, type: mod.encodeIslandVisualType!(0, false), centerX: 0, centerY: 0, baseZ: 1, radius: 0.2, footprint: null },
+      { markerId: 11, type: mod.encodeIslandVisualType!(1, true), centerX: 1, centerY: 0, baseZ: 2, radius: 0.2, footprint: null },
+      { markerId: 12, type: mod.encodeIslandVisualType!(2, true), centerX: 2, centerY: 0, baseZ: 3, radius: 0.2, footprint: null },
+      { markerId: 13, type: mod.encodeIslandVisualType!(3, true), centerX: 3, centerY: 0, baseZ: 4, radius: 0.2, footprint: null },
+    ],
+    0.05,
+  );
+  assert.deepEqual(Array.from(instances.meta), [10, 0, 11, 9, 12, 10, 13, 11]);
+
+  // VERTEX_SHADER decodes isSuppressed & baseType for isPin
+  assert.match(VERTEX_SHADER, /float\s+isSuppressed\s*=\s*step\(\s*7\.5\s*,\s*vType\s*\)\s*;/);
+  assert.match(VERTEX_SHADER, /float\s+baseType\s*=\s*vType\s*-\s*isSuppressed\s*\*\s*8\.0\s*;/);
+  assert.match(VERTEX_SHADER, /float\s+isPin\s*=\s*step\(\s*1\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*baseType\s*\)\s*\)\s*;/);
+
+  // FRAGMENT_SHADER decodes isSuppressed & baseType for color branching, attenuates alpha by 0.40 when suppressed, preserves 1.0 when selected/hovered
+  assert.match(FRAGMENT_SHADER, /float\s+isSuppressed\s*=\s*step\(\s*7\.5\s*,\s*vType\s*\)\s*;/);
+  assert.match(FRAGMENT_SHADER, /float\s+baseType\s*=\s*vType\s*-\s*isSuppressed\s*\*\s*8\.0\s*;/);
+  assert.match(FRAGMENT_SHADER, /baseType\s*>\s*2\.5/);
+  assert.match(FRAGMENT_SHADER, /baseType\s*>\s*1\.5/);
+  assert.match(FRAGMENT_SHADER, /baseType\s*>\s*0\.5/);
+  assert.match(FRAGMENT_SHADER, /float\s+alphaScale\s*=\s*\(\s*isSelected\s*\|\|\s*isHovered\s*\)\s*\?\s*1\.0\s*:\s*mix\(\s*1\.0\s*,\s*0\.40\s*,\s*isSuppressed\s*\)\s*;/);
+  assert.match(FRAGMENT_SHADER, /fragColor\s*=\s*vec4\(\s*color\s*,\s*coverage\s*\*\s*uOpacity\s*\*\s*alphaScale\s*\)\s*;/);
 });

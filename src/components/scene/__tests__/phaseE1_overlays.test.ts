@@ -55,7 +55,7 @@ test('VERTEX_SHADER declares pin/bias uniforms and computes pin radius mix', () 
 
   assert.match(
     VERTEX_SHADER,
-    /float\s+isPin\s*=\s*step\(\s*1\.5\s*,\s*vType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*vType\s*\)\s*\)\s*;/,
+    /float\s+isPin\s*=\s*step\(\s*1\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*baseType\s*\)\s*\)\s*;/,
   );
   assert.match(
     VERTEX_SHADER,
@@ -116,10 +116,10 @@ test('FRAGMENT_SHADER distinguishes COLOR_CONSOLIDATED from COLOR_VOXEL and adds
     FRAGMENT_SHADER,
     /mix\(\s*COLOR_INTERSECTION\s*,\s*vec3\(\s*0\.08\s*,\s*0\.02\s*,\s*0\.02\s*\)\s*,\s*haloMix\s*\)/,
   );
-  const consolidatedBranchIdx = FRAGMENT_SHADER.indexOf('vType > 2.5');
-  const intersectionBranchIdx = FRAGMENT_SHADER.indexOf('vType > 1.5');
+  const consolidatedBranchIdx = FRAGMENT_SHADER.indexOf('baseType > 2.5');
+  const intersectionBranchIdx = FRAGMENT_SHADER.indexOf('baseType > 1.5');
   assert.ok(consolidatedBranchIdx > -1 && intersectionBranchIdx > consolidatedBranchIdx,
-    'vType > 2.5 (consolidated) precedes vType > 1.5 (intersection pin)');
+    'baseType > 2.5 (consolidated) precedes baseType > 1.5 (intersection pin)');
 });
 
 test('IslandInstancesOverlay wires layerHeightMm prop fallback and pin/bias uniforms', () => {

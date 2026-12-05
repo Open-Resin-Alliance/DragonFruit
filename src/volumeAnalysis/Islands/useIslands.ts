@@ -1,4 +1,4 @@
-import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef, useSyncExternalStore } from 'react';
 import * as THREE from 'three';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
@@ -13,13 +13,20 @@ import {
 import { annotateAndCountSupports, buildIslandContactGrid, scanNeedsCoverage } from './contactGrid';
 import { clusterWalkOrder } from './ordering';
 import { buildIslandPucks, markerIdFor } from './islandPuckMarkers';
-import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR, type IslandVisual } from './islandInstances';
+import {
+  buildIslandInstances,
+  encodeIslandVisualType,
+  SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET,
+  VOXEL_DISC_RADIUS_FACTOR,
+  type IslandVisual,
+} from './islandInstances';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import { scanMeshMinima } from './meshMinima';
 import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM } from './types';
 import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } from './intersection';
 import { getSnapshot } from '@/supports/state';
-import { getSettings } from '@/supports/Settings/state';
+import { getSettings, getSettingsSnapshot, subscribeToSettings } from '@/supports/Settings/state';
+import { selectIslandsForPlacement } from '@/supports/autoSupport/settings';
 import { cellKey } from './spatialHashGrid2D';
 import {
   type VoxelFootprint,
@@ -1352,6 +1359,27 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     return merged;
   }, [voxelOnlyPucks, minimaOnlyPucks, intersectionPucks]);
 
+  const autoSupportSettings = useSyncExternalStore(
+    subscribeToSettings,
+    () => getSettingsSnapshot().autoSupport,
+    () => getSettingsSnapshot().autoSupport,
+  );
+
+  // Stage-B-suppressed island IDs for non-destructive 0.40x alpha dimming in
+  // the 3D overlay. Detached starts and effectively supported islands are never
+  // dimmed; byMarkerId, orderedIslands, tableStats, and B/N navigation remain
+  // 100% untouched.
+  const stageBSuppressedIds = useMemo(() => {
+    const { suppressed } = selectIslandsForPlacement(filteredIslands, autoSupportSettings);
+    const ids = new Set<string>();
+    for (const entry of suppressed) {
+      const isl = entry.island;
+      if (isl.isDetached || isl.startIsland || isIslandEffectivelySupported(isl)) continue;
+      ids.add(isl.id);
+    }
+    return ids;
+  }, [filteredIslands, autoSupportSettings]);
+
   // One entry per visible island, shared by the marker list (selection, camera
   // focus) and the instance buffer (rendering) so the two cannot drift apart.
   const islandVisuals = useMemo(() => timed('islandVisuals', () => {
@@ -1362,10 +1390,11 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       const island = voxelOnlyPucks.byMarkerId.get(m.id);
       const area = island?.areaMm2 ?? 0;
       const radius = scaleMarkersWithArea && area > 0 ? Math.max(0.1, Math.sqrt(area / Math.PI)) : 0.1;
+      const isPolicySuppressed = Boolean(island && stageBSuppressedIds.has(island.id));
 
       footprintVisuals.push({
         markerId: m.id,
-        type: resolveVoxelVisualType(island, consolidateVoxel, contouredIds),
+        type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidateVoxel, contouredIds), isPolicySuppressed),
         centerX: m.centerX,
         centerY: m.centerY,
         baseZ: m.baseZ,
@@ -1375,9 +1404,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     });
 
     minimaOnlyPucks.markers.forEach(m => {
+      const island = minimaOnlyPucks.byMarkerId.get(m.id);
+      const isPolicySuppressed = Boolean(island && stageBSuppressedIds.has(island.id));
+
       pinVisuals.push({
         markerId: m.id,
-        type: 1,
+        type: encodeIslandVisualType(1, isPolicySuppressed),
         centerX: m.centerX,
         centerY: m.centerY,
         baseZ: m.baseZ,
@@ -1390,12 +1422,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       const island = intersectionPucks.byMarkerId.get(m.id);
       const area = island?.areaMm2 ?? 0;
       const radius = scaleMarkersWithArea && area > 0 ? Math.max(0.1, Math.sqrt(area / Math.PI)) : 0.1;
+      const isPolicySuppressed = Boolean(island && stageBSuppressedIds.has(island.id));
 
       // 1. Voxel footprint (type 0 default, or type 3 when consolidated/contoured)
       if (showVoxelOnly) {
         footprintVisuals.push({
           markerId: m.id,
-          type: resolveVoxelVisualType(island, consolidateVoxel, contouredIds),
+          type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidateVoxel, contouredIds), isPolicySuppressed),
           centerX: m.centerX,
           centerY: m.centerY,
           baseZ: m.baseZ,
@@ -1407,7 +1440,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       // 2. Primary coincident red pin
       pinVisuals.push({
         markerId: m.id,
-        type: 2,
+        type: encodeIslandVisualType(2, isPolicySuppressed),
         centerX: m.centerX,
         centerY: m.centerY,
         baseZ: m.baseZ,
@@ -1425,7 +1458,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         for (const ap of spacedSubApexes) {
           pinVisuals.push({
             markerId: m.id,
-            type: 2,
+            type: encodeIslandVisualType(2, isPolicySuppressed),
             centerX: ap.x,
             centerY: ap.y,
             baseZ: ap.z,
@@ -1445,6 +1478,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     contouredIds,
     scaleMarkersWithArea,
     showVoxelOnly,
+    stageBSuppressedIds,
   ]);
 
   const islandMarkers = useMemo<IslandMarker[]>(() => timed('islandMarkers', () => {
@@ -1456,7 +1490,9 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       markers.push({
         id: v.markerId,
         islandId: v.markerId,
-        type: v.type,
+        type: v.type >= SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET
+          ? v.type - SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET
+          : v.type,
         centerX: v.centerX,
         centerY: v.centerY,
         baseZ: v.baseZ,
