@@ -20,8 +20,10 @@ import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { detectSlenderSubVolumes } from '../autoSupport/slenderSubVolume';
 import {
     computeSlenderCantileverQuota,
+    extractSlenderProtrusionPaintTriangles,
     extractSlenderStabilizerRungs,
     isSheetParentChild,
+    POST_ELIGIBLE_RUNG_STEP_SCALE,
 } from '../autoSupport/slenderStabilizer';
 import {
     getSettings,
@@ -816,8 +818,8 @@ test('O5.1 rung density calibration', () => {
     );
     assert.equal(floatingQuota.eligible, true);
     assert.ok(
-        floatingQuota.rungCount === 3 || floatingQuota.rungCount === 4,
-        `expected floating 9.2 mm sheath rungCount in {3, 4}, got ${floatingQuota.rungCount} (rungZ=[${floatingQuota.rungZMm.join(', ')}])`,
+        floatingQuota.rungCount >= 4 && floatingQuota.rungCount <= 6,
+        `expected floating 9.2 mm sheath rungCount in {4, 5, 6}, got ${floatingQuota.rungCount} (rungZ=[${floatingQuota.rungZMm.join(', ')}])`,
     );
 
     const groundedHip = makeSyntheticBranch({
@@ -853,8 +855,8 @@ test('O5.1 rung density calibration', () => {
     );
     assert.equal(splitQuota.eligible, true);
     assert.ok(
-        splitQuota.rungCount === 3 || splitQuota.rungCount === 4,
-        `expected split 9.2 mm sheath rungCount in {3, 4}, got ${splitQuota.rungCount} (rungZ=[${splitQuota.rungZMm.join(', ')}])`,
+        splitQuota.rungCount >= 4 && splitQuota.rungCount <= 5,
+        `expected split 9.2 mm sheath rungCount in {4, 5}, got ${splitQuota.rungCount} (rungZ=[${splitQuota.rungZMm.join(', ')}])`,
     );
 
     const tilt8 = (8 * Math.PI) / 180;
@@ -877,7 +879,83 @@ test('O5.1 rung density calibration', () => {
     );
     assert.equal(swordQuota.eligible, true);
     assert.ok(
-        swordQuota.rungCount === 4 || swordQuota.rungCount === 5,
-        `expected 17.5 mm sword rungCount in {4, 5}, got ${swordQuota.rungCount} (rungZ=[${swordQuota.rungZMm.join(', ')}])`,
+        swordQuota.rungCount >= 6 && swordQuota.rungCount <= 8,
+        `expected 17.5 mm sword rungCount in {6, 7, 8}, got ${swordQuota.rungCount} (rungZ=[${swordQuota.rungZMm.join(', ')}])`,
     );
+    assert.equal(POST_ELIGIBLE_RUNG_STEP_SCALE, 0.76);
+});
+
+test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eligible slender protrusions and excludes caps and non-eligible shapes', () => {
+    resetTestEnv();
+
+    // 1. Vertical slender blade: 2.0 x 0.7 x 18.0 mm standing from z=0 to z=18
+    const bladeGeom = new THREE.BoxGeometry(2.0, 0.7, 18.0, 2, 2, 16).toNonIndexed();
+    bladeGeom.translate(0, 0, 9.0);
+    bladeGeom.computeVertexNormals();
+    (bladeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(bladeGeom);
+    const bladeMesh = new THREE.Mesh(bladeGeom, new THREE.MeshBasicMaterial());
+    bladeMesh.updateMatrixWorld(true);
+    const bladeBranches = detectSlenderSubVolumes(bladeMesh);
+    const bladeTriIds = extractSlenderProtrusionPaintTriangles(bladeMesh, bladeBranches);
+    assert.ok(bladeTriIds.length > 0, `vertical blade should emit 45-108deg paint triangles (got ${bladeTriIds.length})`);
+
+    // Verify every painted triangle has normal.z in [-cos(45°)-0.02, +0.31] (no flat top/bottom caps)
+    const posAttr = bladeGeom.getAttribute('position') as THREE.BufferAttribute;
+    const va = new THREE.Vector3();
+    const vb = new THREE.Vector3();
+    const vc = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const nrm = new THREE.Vector3();
+    const minNz = -Math.cos((45 * Math.PI) / 180) - 0.02;
+    for (let i = 0; i < bladeTriIds.length; i++) {
+        const fi = bladeTriIds[i]!;
+        va.fromBufferAttribute(posAttr, fi * 3);
+        vb.fromBufferAttribute(posAttr, fi * 3 + 1);
+        vc.fromBufferAttribute(posAttr, fi * 3 + 2);
+        ab.subVectors(vb, va);
+        ac.subVectors(vc, va);
+        nrm.crossVectors(ab, ac).normalize();
+        assert.ok(
+            nrm.z >= minNz - 1e-4 && nrm.z <= 0.31 + 1e-4,
+            `painted triangle ${fi} normal.z=${nrm.z.toFixed(3)} must lie in 45-108deg band (excluding flat caps)`,
+        );
+    }
+
+    // 2. Tilted 15° slender sheath: 2.2 x 0.75 x 14.0 mm floating above z=4
+    const sheathGeom = new THREE.BoxGeometry(2.2, 0.75, 14.0, 2, 2, 14).toNonIndexed();
+    sheathGeom.rotateX((15 * Math.PI) / 180);
+    sheathGeom.translate(0, 0, 11.0);
+    sheathGeom.computeVertexNormals();
+    (sheathGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(sheathGeom);
+    const sheathMesh = new THREE.Mesh(sheathGeom, new THREE.MeshBasicMaterial());
+    sheathMesh.updateMatrixWorld(true);
+    const sheathBranches = detectSlenderSubVolumes(sheathMesh);
+    const sheathTriIds = extractSlenderProtrusionPaintTriangles(sheathMesh, sheathBranches);
+    assert.ok(sheathTriIds.length > 0, `tilted sheath should emit 45-108deg paint triangles (got ${sheathTriIds.length})`);
+
+    // 3. Non-eligible wide thick cylinder & wide thin cape emit 0 paint triangles
+    const cylGeom = new THREE.CylinderGeometry(4.0, 4.0, 14.0, 20).toNonIndexed();
+    cylGeom.rotateX(Math.PI / 2);
+    cylGeom.translate(0, 0, 7.0);
+    cylGeom.computeVertexNormals();
+    (cylGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(cylGeom);
+    const cylMesh = new THREE.Mesh(cylGeom, new THREE.MeshBasicMaterial());
+    cylMesh.updateMatrixWorld(true);
+    const cylBranches = detectSlenderSubVolumes(cylMesh);
+    assert.equal(extractSlenderProtrusionPaintTriangles(cylMesh, cylBranches).length, 0, 'non-eligible wide cylinder -> 0 paint triangles');
+
+    const capeGeom = new THREE.BoxGeometry(12.0, 0.6, 16.0, 4, 1, 8).toNonIndexed();
+    capeGeom.translate(0, 0, 8.0);
+    capeGeom.computeVertexNormals();
+    (capeGeom as THREE.BufferGeometry & { boundsTree?: MeshBVH }).boundsTree = new MeshBVH(capeGeom);
+    const capeMesh = new THREE.Mesh(capeGeom, new THREE.MeshBasicMaterial());
+    capeMesh.updateMatrixWorld(true);
+    const capeBranches = detectSlenderSubVolumes(capeMesh);
+    assert.equal(extractSlenderProtrusionPaintTriangles(capeMesh, capeBranches).length, 0, 'non-eligible wide thin cape -> 0 paint triangles');
+
+    bladeGeom.dispose();
+    sheathGeom.dispose();
+    cylGeom.dispose();
+    capeGeom.dispose();
 });

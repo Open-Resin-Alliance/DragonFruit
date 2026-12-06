@@ -27,6 +27,7 @@ import { classifyIntersection, type ClassifiedIslands, type IntersectionStats } 
 import { getSnapshot } from '@/supports/state';
 import { getSettings, getSettingsSnapshot, subscribeToSettings } from '@/supports/Settings/state';
 import { selectIslandsForPlacement } from '@/supports/autoSupport/settings';
+import { extractSlenderProtrusionPaintTriangles } from '@/supports/autoSupport/slenderStabilizer';
 import { cellKey } from './spatialHashGrid2D';
 import {
   type VoxelFootprint,
@@ -1703,6 +1704,32 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setDraftMinimaK(2);
   }, []);
 
+  const slenderPaintTriangleIds = useMemo<Uint32Array>(() => {
+    if (!geom || !subVolumeBranches || subVolumeBranches.length === 0) {
+      return new Uint32Array(0);
+    }
+    const g = geom.geometry;
+    const posAttr = g.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr || posAttr.count < 3) return new Uint32Array(0);
+    const bb = g.boundingBox ?? new THREE.Box3().setFromBufferAttribute(posAttr);
+    const center = bb.getCenter(new THREE.Vector3());
+    const posedMatrix = new THREE.Matrix4()
+      .compose(
+        transform.position.clone(),
+        quaternionFromGlobalEuler(transform.rotation),
+        transform.scale.clone(),
+      )
+      .multiply(new THREE.Matrix4().makeTranslation(-center.x, -center.y, -center.z));
+    const posedMesh = new THREE.Mesh(g);
+    posedMesh.matrixAutoUpdate = false;
+    posedMesh.matrix.copy(posedMatrix);
+    posedMesh.matrixWorld.copy(posedMatrix);
+    const selfSupportAngleDeg = getSettings().autoSupport?.overhangSelfSupportAngleDeg ?? 45;
+    return extractSlenderProtrusionPaintTriangles(posedMesh, subVolumeBranches, {
+      selfSupportAngleDeg,
+    });
+  }, [geom, subVolumeBranches, transform]);
+
   return {
     scanning,
     hasScanned,
@@ -1714,6 +1741,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     overhangIslands,
     subVolumeBranches,
     subVolumeScanned,
+    slenderPaintTriangleIds,
     toppleCoverage,
     dragTotalMm3,
     filteredIslands,

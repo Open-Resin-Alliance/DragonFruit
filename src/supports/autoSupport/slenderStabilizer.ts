@@ -12,6 +12,7 @@ import { LATERAL_PEEL_DRAG_RATIO } from './supportGraphStress';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 
 export const MAX_TIP_DEFLECTION_MM = 0.14;
+export const POST_ELIGIBLE_RUNG_STEP_SCALE = 0.76;
 const SHEET_ASPECT_THRESHOLD = 5.5;
 const SHEET_WIDTH_THRESHOLD_MM = 4.0;
 const WIDE_HOLLOW_RADIUS_THRESHOLD_MM = 3.5;
@@ -23,8 +24,8 @@ const MIN_AXIAL_SLENDERNESS_RATIO = 4.0;
 const SLICE_Z_BAND_HALF_MM = 0.75;
 const CONTOUR_XY_MARGIN_MM = 0.20;
 const OBB_XY_MARGIN_MM = 0.20;
-const DEFAULT_MAX_RUNGS_PER_BRANCH = 12;
-const DEFAULT_MAX_TOTAL_RUNGS = 48;
+const DEFAULT_MAX_RUNGS_PER_BRANCH = 16;
+const DEFAULT_MAX_TOTAL_RUNGS = 64;
 const CREST_Z_PROBE_OFFSETS_MM = [0, 0.4, -0.3, 0.8] as const;
 const MAX_CREST_NORMAL_Z = 0.31; // cos(72 deg)
 
@@ -573,11 +574,13 @@ export function computeSlenderCantileverQuota(
     ) {
         iterations++;
         const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
+        const minStepMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 1.15;
+        const effDeltaZMm = Math.max(minStepMm, step.deltaZMm * POST_ELIGIBLE_RUNG_STEP_SCALE);
         const topLimitZ = branch.zMergeMm - 0.45;
-        let zTarget = zSupported + step.deltaZMm;
+        let zTarget = zSupported + effDeltaZMm;
         if (zTarget > topLimitZ) {
             const remSpan = topLimitZ - zSupported;
-            if (remSpan >= Math.max(1.85, 0.58 * step.deltaZMm) && topLimitZ >= zSupported + 1.35) {
+            if (remSpan >= Math.max(1.40, 0.58 * effDeltaZMm) && topLimitZ >= zSupported + 1.15) {
                 zTarget = topLimitZ;
             } else {
                 break;
@@ -911,11 +914,13 @@ export function visitCausalSlenderStabilizerRungs(
         ) {
             iterations++;
             const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
+            const minStepMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 1.15;
+            const effDeltaZMm = Math.max(minStepMm, step.deltaZMm * POST_ELIGIBLE_RUNG_STEP_SCALE);
             const topLimitZ = branch.zMergeMm - 0.45;
-            let zTarget = zSupported + step.deltaZMm;
+            let zTarget = zSupported + effDeltaZMm;
             if (zTarget > topLimitZ) {
                 const remSpan = topLimitZ - zSupported;
-                if (remSpan >= Math.max(1.85, 0.58 * step.deltaZMm) && topLimitZ >= zSupported + 1.35) {
+                if (remSpan >= Math.max(1.40, 0.58 * effDeltaZMm) && topLimitZ >= zSupported + 1.15) {
                     zTarget = topLimitZ;
                 } else {
                     break;
@@ -990,4 +995,167 @@ export function extractSlenderStabilizerRungs(
         options,
     );
     return rungs;
+}
+
+/**
+ * Extract deduplicated, sorted face indices on FEA-eligible slender protrusions
+ * in the 45°–108° surface normal band for the pale periwinkle viewport overlay.
+ */
+export function extractSlenderProtrusionPaintTriangles(
+    mesh: THREE.Mesh,
+    branches: readonly SubVolumeBranch[],
+    options?: {
+        bulkTensileMpa?: number;
+        selfSupportAngleDeg?: number;
+        maxNormalZ?: number;
+    },
+): Uint32Array {
+    if (!mesh || branches.length === 0) return new Uint32Array(0);
+    const geom = modelGeometryOf(mesh) as THREE.BufferGeometry & { boundsTree?: MeshBVH };
+    const posAttr = geom?.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!posAttr || posAttr.count < 3) return new Uint32Array(0);
+
+    if (mesh.matrixAutoUpdate) {
+        mesh.updateMatrixWorld(true);
+    }
+
+    const eligibleBranches = branches.filter(
+        (b) =>
+            computeSlenderCantileverQuota(b, branches, [], {
+                mesh,
+                bulkTensileMpa: options?.bulkTensileMpa,
+            }).eligible,
+    );
+    if (eligibleBranches.length === 0) return new Uint32Array(0);
+
+    const minNormalZ = -Math.cos(((options?.selfSupportAngleDeg ?? 45) * Math.PI) / 180) - 0.02;
+    const maxNormalZ = options?.maxNormalZ ?? MAX_CREST_NORMAL_Z;
+
+    const invMatrix = mesh.matrixWorld.clone().invert();
+    const detSign = mesh.matrixWorld.determinant() < 0 ? -1 : 1;
+    const bvh = getWorldBvh(mesh);
+    const indexAttr = geom.getIndex();
+
+    const wa = new THREE.Vector3();
+    const wb = new THREE.Vector3();
+    const wc = new THREE.Vector3();
+    const la = new THREE.Vector3();
+    const lb = new THREE.Vector3();
+    const lc = new THREE.Vector3();
+    const ab = new THREE.Vector3();
+    const ac = new THREE.Vector3();
+    const nrm = new THREE.Vector3();
+
+    const hitSet = new Set<number>();
+
+    for (const branch of eligibleBranches) {
+        const zLo = branch.zBirthMm + 0.10;
+        const zHi = branch.zMergeMm - 0.10;
+        if (zHi <= zLo) continue;
+
+        let minX = Math.min(branch.cBirthXy[0], branch.cMergeXy[0]);
+        let maxX = Math.max(branch.cBirthXy[0], branch.cMergeXy[0]);
+        let minY = Math.min(branch.cBirthXy[1], branch.cMergeXy[1]);
+        let maxY = Math.max(branch.cBirthXy[1], branch.cMergeXy[1]);
+        let maxPadXy = Math.max(branch.widthMajorMm * 0.5, branch.radiusP50Mm) + 0.65;
+
+        for (const s of branch.slices) {
+            if (s.cXy[0] < minX) minX = s.cXy[0];
+            if (s.cXy[0] > maxX) maxX = s.cXy[0];
+            if (s.cXy[1] < minY) minY = s.cXy[1];
+            if (s.cXy[1] > maxY) maxY = s.cXy[1];
+            const pad = Math.max(s.halfMajorMm, s.radiusMm) + 0.65;
+            if (pad > maxPadXy) maxPadXy = pad;
+        }
+
+        const worldBox = new THREE.Box3(
+            new THREE.Vector3(minX - maxPadXy, minY - maxPadXy, zLo),
+            new THREE.Vector3(maxX + maxPadXy, maxY + maxPadXy, zHi),
+        );
+        const localQueryBox = worldBox.clone().applyMatrix4(invMatrix);
+
+        const [ax, ay, az] = branch.axisUnit;
+        const xyTiltLen = Math.hypot(ax, ay);
+        const isTilted = xyTiltLen > 0.03;
+        const gx = isTilted ? (ax / xyTiltLen) * az : 0;
+        const gy = isTilted ? (ay / xyTiltLen) * az : 0;
+        const gz = isTilted ? -xyTiltLen : 0;
+
+        const testTriangle = (
+            aLocal: THREE.Vector3,
+            bLocal: THREE.Vector3,
+            cLocal: THREE.Vector3,
+            faceIndex: number,
+        ): void => {
+            if (hitSet.has(faceIndex)) return;
+            wa.copy(aLocal).applyMatrix4(mesh.matrixWorld);
+            wb.copy(bLocal).applyMatrix4(mesh.matrixWorld);
+            wc.copy(cLocal).applyMatrix4(mesh.matrixWorld);
+
+            const cz = (wa.z + wb.z + wc.z) / 3;
+            if (cz < zLo || cz > zHi) return;
+
+            ab.subVectors(wb, wa);
+            ac.subVectors(wc, wa);
+            nrm.crossVectors(ab, ac);
+            if (detSign < 0) nrm.negate();
+            const nLen = nrm.length();
+            if (nLen <= 1e-8) return;
+            nrm.multiplyScalar(1 / nLen);
+
+            if (nrm.z < minNormalZ || nrm.z > maxNormalZ) return;
+
+            const slice = interpolateSliceEnvelope(branch, cz);
+            if (slice.halfMinorMm * 2 > 3.5 && isSheetCrossSection(slice.halfMajorMm * 2, slice.halfMinorMm * 2)) {
+                return;
+            }
+
+            const cxTri = (wa.x + wb.x + wc.x) / 3;
+            const cyTri = (wa.y + wb.y + wc.y) / 3;
+            if (!pointInSliceEnvelope(cxTri, cyTri, slice, OBB_XY_MARGIN_MM, CONTOUR_XY_MARGIN_MM)) {
+                return;
+            }
+
+            const rx = cxTri - slice.cXy[0];
+            const ry = cyTri - slice.cXy[1];
+            const radialDot = rx * nrm.x + ry * nrm.y;
+            if (radialDot <= 0) return;
+
+            const [wxRaw, wyRaw] = slice.weakAxisXy;
+            const wLen = Math.hypot(wxRaw, wyRaw) || 1;
+            const wx = wxRaw / wLen;
+            const wy = wyRaw / wLen;
+            const weakDot = nrm.x * wx + nrm.y * wy;
+            const gPerpDot = isTilted ? (nrm.x * gx + nrm.y * gy + nrm.z * gz) : 0;
+
+            if ((isTilted && gPerpDot >= 0.20) || Math.abs(weakDot) >= 0.42) {
+                hitSet.add(faceIndex);
+            }
+        };
+
+        if (bvh) {
+            bvh.shapecast({
+                intersectsBounds: (box) => (localQueryBox.intersectsBox(box) ? INTERSECTED : NOT_INTERSECTED),
+                intersectsTriangle: (tri, faceIndex) => {
+                    testTriangle(tri.a, tri.b, tri.c, faceIndex);
+                    return false;
+                },
+            });
+        } else {
+            const triCount = indexAttr ? Math.floor(indexAttr.count / 3) : Math.floor(posAttr.count / 3);
+            for (let fi = 0; fi < triCount; fi++) {
+                const i0 = indexAttr ? indexAttr.getX(fi * 3) : fi * 3;
+                const i1 = indexAttr ? indexAttr.getX(fi * 3 + 1) : fi * 3 + 1;
+                const i2 = indexAttr ? indexAttr.getX(fi * 3 + 2) : fi * 3 + 2;
+                la.fromBufferAttribute(posAttr, i0);
+                lb.fromBufferAttribute(posAttr, i1);
+                lc.fromBufferAttribute(posAttr, i2);
+                testTriangle(la, lb, lc, fi);
+            }
+        }
+    }
+
+    if (hitSet.size === 0) return new Uint32Array(0);
+    const sorted = Array.from(hitSet).sort((a, b) => a - b);
+    return Uint32Array.from(sorted);
 }

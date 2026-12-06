@@ -20,6 +20,7 @@ import { IslandOverlay } from '@/components/scene/IslandOverlay';
 import IslandInstancesOverlay from '@/components/scene/IslandInstancesOverlay';
 import { EMPTY_ISLAND_INSTANCES, filterIslandInstances, type IslandInstances } from '@/volumeAnalysis/Islands/islandInstances';
 import { IslandOverhangOverlay } from '@/components/scene/IslandOverhangOverlay';
+import { SlenderProtrusionOverlay } from '@/components/scene/SlenderProtrusionOverlay';
 import { SupportBlockerOverlay } from '@/features/support-blockers/SupportBlockerOverlay';
 import { createCavityTester } from '@/supports/interiorSupportGeometry';
 import { useSupportBlockerSceneBindings } from '@/features/support-blockers/useSupportBlockerSceneBindings';
@@ -568,6 +569,7 @@ export function SceneCanvas({
   islandMarkers,
   islandInstances,
   overhangIslands,
+  slenderPaintTriangleIds,
   toppleCoverage,
   dragTotalMm3,
   overlayBrushRadius,
@@ -724,6 +726,7 @@ export function SceneCanvas({
   /** World-space contact footprints to draw as instanced discs. */
   islandInstances?: IslandInstances | null;
   overhangIslands?: DetectedIsland[];
+  slenderPaintTriangleIds?: Uint32Array | null;
   /** False when the scan's pose needs no anti-topple contact, so the overlay
    *  mutes the steep-flat patches it will not cover. */
   toppleCoverage?: boolean;
@@ -7165,6 +7168,12 @@ export function SceneCanvas({
                           regions={visibleOverhangIslands}
                           toppleCoverage={toppleCoverage !== false}
                           dragTotalMm3={dragTotalMm3}
+                        />
+                      )}
+                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                        <SlenderProtrusionOverlay
+                          geometry={model.geometry.geometry}
+                          triangleIds={slenderPaintTriangleIds}
                         />
                       )}
                       <SupportBlockerOverlay
