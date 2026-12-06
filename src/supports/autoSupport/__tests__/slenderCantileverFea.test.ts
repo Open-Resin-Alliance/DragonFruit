@@ -100,6 +100,26 @@ test('solveSlenderRungStep clamped 3x3x16 mm beam yields lCritRawMm > 16.0 mm an
     assert.ok(compliant.lDeflectMm! < rigid.lDeflectMm!);
 });
 
+test('O5.1: Regime B thin 2.2x0.75 mm blade with distributed peel drag and brace compliance yields deltaZMm in [1.8, 3.0] mm', () => {
+    const res = solveSlenderRungStep({
+        pinnedTip: false,
+        rigidBase: false,
+        thicknessMinorMm: 0.75,
+        areaMm2: 1.65,
+        iGovMm4: (2.2 * 0.75 ** 3) / 12,
+        tiltRad: (15 * Math.PI) / 180,
+        dragLoadNPerMm: 0.0055,
+        kBracePerpNPerMm: 0.85,
+        hCoupleMm: 1.6,
+        lEstMm: 3.5,
+    });
+    assert.equal(res.regime, 'clamped_cantilever');
+    assert.ok(
+        res.deltaZMm >= 1.8 && res.deltaZMm <= 3.0,
+        `expected thin 2.2x0.75 mm blade Regime B deltaZMm in [1.8, 3.0] mm, got ${res.deltaZMm}`,
+    );
+});
+
 test('slenderCantileverFea.ts is worker-safe with zero DOM globals or module-scope side effects', () => {
     const src = readFileSync(
         resolve(process.cwd(), 'src/supports/autoSupport/slenderCantileverFea.ts'),

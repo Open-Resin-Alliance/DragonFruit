@@ -17,7 +17,7 @@ const SHEET_WIDTH_THRESHOLD_MM = 4.0;
 const WIDE_HOLLOW_RADIUS_THRESHOLD_MM = 3.5;
 const MIN_ELIGIBLE_SPAN_MM = 4.5;
 const MIN_ELIGIBLE_VOL_MM3 = 1.0;
-const MIN_SPLIT_SPAN_MM = 6.5;
+const MIN_SPLIT_SPAN_MM = 6.2;
 const MIN_FOLD_LOOP_SPAN_MM = 8.0;
 const MIN_AXIAL_SLENDERNESS_RATIO = 4.0;
 const SLICE_Z_BAND_HALF_MM = 0.75;
@@ -232,6 +232,7 @@ function isRigidParentSplit(
     allBranches: readonly SubVolumeBranch[],
 ): boolean {
     if (!branch.splitFromParent) return false;
+    if (branch.birthAreaMm2 < 3.0 || branch.thicknessMinorMm < 1.6) return false;
     if (branch.parentBranchId !== undefined) {
         const parent = allBranches.find((b) => b.id === branch.parentBranchId);
         if (parent) {
@@ -347,6 +348,7 @@ function solveBranchStep(
     hasMomentRestraint: boolean,
 ): SlenderRungStepResult {
     const pinnedTip = !hasMomentRestraint;
+    const thinSectionScale = Math.max(0, Math.min(1, (1.85 - branch.thicknessMinorMm) / 1.15));
     return solveSlenderRungStep({
         pinnedTip,
         thicknessMinorMm: branch.thicknessMinorMm,
@@ -355,13 +357,14 @@ function solveBranchStep(
         zModGovMm3: evalCtx.zModGov,
         tiltRad: evalCtx.tiltRad,
         peelPressureMpa: NOMINAL_PEEL_PRESSURE_MPA,
-        lateralFactor: LATERAL_PEEL_DRAG_RATIO,
+        lateralFactor: LATERAL_PEEL_DRAG_RATIO + (0.22 - LATERAL_PEEL_DRAG_RATIO) * thinSectionScale,
         dragLoadNPerMm: evalCtx.dragLoadNPerMm,
         datasheetTensileMpa: evalCtx.bulkTensileMpa,
         bulkGreenModulusMpa: GREEN_RESIN_MODULUS_MPA,
         rigidBase: evalCtx.rigidBase,
-        hCoupleMm: Math.max(1.25, zSupported - branch.zBirthMm),
-        lEstMm: Math.max(1.5, branch.zMergeMm - zSupported),
+        kBracePerpNPerMm: evalCtx.rigidBase ? undefined : 0.85,
+        hCoupleMm: Math.max(1.60, Math.min(6.00, zSupported - branch.zBirthMm)),
+        lEstMm: Math.max(1.80, Math.min(6.00, branch.zMergeMm - zSupported)),
     });
 }
 
@@ -463,11 +466,15 @@ function evaluateBranchFea(
     const rigidParentSplit = isRigidParentSplit(branch, allBranches);
     const isPinnedTip =
         !branch.bottomAnchored &&
-        !rigidParentSplit &&
+        !branch.splitFromParent &&
         branch.birthAreaMm2 < 3.5 &&
         branch.thicknessMinorMm < 2.2 &&
         (birthSupportCount < 2 || maxBirthPairwiseSpanMm < 1.2);
-    const rigidBase = !isPinnedTip || branch.bottomAnchored || rigidParentSplit;
+    const rigidBase =
+        branch.bottomAnchored ||
+        rigidParentSplit ||
+        (!branch.splitFromParent && branch.thicknessMinorMm >= 2.2 && branch.birthAreaMm2 >= 3.5) ||
+        (!isPinnedTip && !branch.splitFromParent && birthSupportCount >= 2 && maxBirthPairwiseSpanMm >= 1.2 && branch.thicknessMinorMm >= 1.85);
 
     const tiltRad = Math.acos(Math.max(0, Math.min(1, Math.abs(az))));
     const wEff = Math.min(branch.widthMajorMm, 2.0 * branch.radiusP50Mm);
@@ -491,7 +498,7 @@ function evaluateBranchFea(
     if (!(branch.hSpanMm > lCrit)) {
         return fail('below-lcrit', lDeflect, lStress, lCrit, fLatEff);
     }
-    if (branch.splitFromParent && branch.hSpanMm < Math.max(MIN_SPLIT_SPAN_MM, 1.15 * lCrit)) {
+    if (branch.splitFromParent && branch.hSpanMm < Math.max(MIN_SPLIT_SPAN_MM, 1.05 * lCrit)) {
         return fail('below-split-lcrit', lDeflect, lStress, lCrit, fLatEff);
     }
 
@@ -566,8 +573,16 @@ export function computeSlenderCantileverQuota(
     ) {
         iterations++;
         const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
-        const zTarget = zSupported + step.deltaZMm;
-        if (zTarget > branch.zMergeMm - 0.35) break;
+        const topLimitZ = branch.zMergeMm - 0.45;
+        let zTarget = zSupported + step.deltaZMm;
+        if (zTarget > topLimitZ) {
+            const remSpan = topLimitZ - zSupported;
+            if (remSpan >= Math.max(1.85, 0.58 * step.deltaZMm) && topLimitZ >= zSupported + 1.35) {
+                zTarget = topLimitZ;
+            } else {
+                break;
+            }
+        }
 
         const coupleMinMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 0.40;
         const minCoverZ = Math.max(zSupported + 0.40, branch.zBirthMm + coupleMinMm);
@@ -896,8 +911,16 @@ export function visitCausalSlenderStabilizerRungs(
         ) {
             iterations++;
             const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
-            const zTarget = zSupported + step.deltaZMm;
-            if (zTarget > branch.zMergeMm - 0.35) break;
+            const topLimitZ = branch.zMergeMm - 0.45;
+            let zTarget = zSupported + step.deltaZMm;
+            if (zTarget > topLimitZ) {
+                const remSpan = topLimitZ - zSupported;
+                if (remSpan >= Math.max(1.85, 0.58 * step.deltaZMm) && topLimitZ >= zSupported + 1.35) {
+                    zTarget = topLimitZ;
+                } else {
+                    break;
+                }
+            }
 
             const coupleMinMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 0.40;
             const minCoverZ = Math.max(zSupported + 0.40, branch.zBirthMm + coupleMinMm);

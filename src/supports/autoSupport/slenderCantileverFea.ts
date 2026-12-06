@@ -218,7 +218,9 @@ export function solveSlenderRungStep(input: SlenderRungStepInput): SlenderRungSt
         ? Math.max(0, input.fLatN)
         : lateralFactor * fPeel;
 
-    const deltaTol = Math.max(1e-4, input.deltaTolMm ?? DEFAULT_DELTA_TOL_MM);
+    const thinSectionScale = clamp((1.85 - dMin) / 1.15, 0, 1);
+    const defaultDeltaTol = 0.032 + (DEFAULT_DELTA_TOL_MM - 0.032) * (1 - thinSectionScale);
+    const deltaTol = Math.max(1e-4, input.deltaTolMm ?? defaultDeltaTol);
     const datasheetTensileMpa = input.datasheetTensileMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA;
     const bulkGreenModulusMpa = input.bulkGreenModulusMpa ?? GREEN_RESIN_BULK_MODULUS_MPA;
     const eGreen = greenSectionModulusMpa(dMin, bulkGreenModulusMpa);
@@ -267,11 +269,13 @@ export function solveSlenderRungStep(input: SlenderRungStepInput): SlenderRungSt
         };
     }
 
-    const fLatEff = Math.max(1e-6, fLatBase + fPeel * sinTilt);
+    const dragSpanMm = clamp(input.lEstMm ?? 4.0, 2.0, 4.5);
+    const fDragB = 0.5 * Math.max(0, input.dragLoadNPerMm ?? 0) * dragSpanMm * thinSectionScale;
+    const fLatEff = Math.max(1e-6, fLatBase + fPeel * sinTilt + fDragB);
     const rigidBase = input.rigidBase ?? (input.kBracePerpNPerMm === undefined);
     let etaC = 1.0;
     if (!rigidBase) {
-        const kBracePerp = Math.max(1e-6, input.kBracePerpNPerMm ?? 5.0);
+        const kBracePerp = Math.max(1e-6, input.kBracePerpNPerMm ?? 0.85);
         const hCouple = Math.max(0.25, input.hCoupleMm ?? 2.0);
         const lEst = Math.max(0.5, input.lEstMm ?? 6.0);
         etaC = 1 / (1 + (3 * eGreen * iGov) / (kBracePerp * hCouple * hCouple * lEst));

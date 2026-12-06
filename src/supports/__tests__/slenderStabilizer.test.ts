@@ -792,3 +792,92 @@ test('O3 causal K3/K4/S5: future tip and birth tip do not cancel lower rungs, sp
         'origin="spike" twig must NOT cancel stabilizer rungs (K4)',
     );
 });
+
+test('O5.1 rung density calibration', () => {
+    resetTestEnv();
+
+    const tilt15 = (15 * Math.PI) / 180;
+    const sheathFloating = makeSyntheticBranch({
+        id: 'sheath-floating',
+        zBirthMm: 4.0,
+        zMergeMm: 13.2,
+        hSpanMm: 9.2,
+        widthMajorMm: 2.2,
+        thicknessMinorMm: 0.75,
+        splitFromParent: false,
+        bottomAnchored: false,
+        grounded: false,
+        axisUnit: [0, Math.sin(tilt15), Math.cos(tilt15)],
+    });
+    const floatingQuota = computeSlenderCantileverQuota(
+        sheathFloating,
+        [sheathFloating],
+        [{ x: 0, y: 0, z: sheathFloating.zBirthMm }],
+    );
+    assert.equal(floatingQuota.eligible, true);
+    assert.ok(
+        floatingQuota.rungCount === 3 || floatingQuota.rungCount === 4,
+        `expected floating 9.2 mm sheath rungCount in {3, 4}, got ${floatingQuota.rungCount} (rungZ=[${floatingQuota.rungZMm.join(', ')}])`,
+    );
+
+    const groundedHip = makeSyntheticBranch({
+        id: 'grounded-hip',
+        zBirthMm: 0.0,
+        zMergeMm: 20.0,
+        hSpanMm: 20.0,
+        widthMajorMm: 3.0,
+        thicknessMinorMm: 3.0,
+        areaP50Mm2: 6.0,
+        grounded: true,
+        bottomAnchored: true,
+        cBirthXy: [0, -3.0],
+        cMergeXy: [0, -3.0],
+    });
+    const sheathSplit = makeSyntheticBranch({
+        id: 'sheath-split',
+        zBirthMm: 4.0,
+        zMergeMm: 13.2,
+        hSpanMm: 9.2,
+        widthMajorMm: 2.2,
+        thicknessMinorMm: 0.75,
+        splitFromParent: true,
+        parentBranchId: 'grounded-hip',
+        bottomAnchored: false,
+        grounded: false,
+        axisUnit: [0, Math.sin(tilt15), Math.cos(tilt15)],
+    });
+    const splitQuota = computeSlenderCantileverQuota(
+        sheathSplit,
+        [groundedHip, sheathSplit],
+        [],
+    );
+    assert.equal(splitQuota.eligible, true);
+    assert.ok(
+        splitQuota.rungCount === 3 || splitQuota.rungCount === 4,
+        `expected split 9.2 mm sheath rungCount in {3, 4}, got ${splitQuota.rungCount} (rungZ=[${splitQuota.rungZMm.join(', ')}])`,
+    );
+
+    const tilt8 = (8 * Math.PI) / 180;
+    const tallerSword = makeSyntheticBranch({
+        id: 'taller-sword-17.5mm',
+        zBirthMm: 4.0,
+        zMergeMm: 21.5,
+        hSpanMm: 17.5,
+        widthMajorMm: 2.4,
+        thicknessMinorMm: 0.80,
+        splitFromParent: false,
+        bottomAnchored: false,
+        grounded: false,
+        axisUnit: [0, Math.sin(tilt8), Math.cos(tilt8)],
+    });
+    const swordQuota = computeSlenderCantileverQuota(
+        tallerSword,
+        [tallerSword],
+        [{ x: 0, y: 0, z: tallerSword.zBirthMm }],
+    );
+    assert.equal(swordQuota.eligible, true);
+    assert.ok(
+        swordQuota.rungCount === 4 || swordQuota.rungCount === 5,
+        `expected 17.5 mm sword rungCount in {4, 5}, got ${swordQuota.rungCount} (rungZ=[${swordQuota.rungZMm.join(', ')}])`,
+    );
+});
