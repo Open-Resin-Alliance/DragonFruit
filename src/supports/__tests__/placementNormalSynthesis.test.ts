@@ -18,6 +18,7 @@ import {
     synthesizePlacementNormal,
 } from '../PlacementLogic/PlacementNormalSynthesis';
 import { hasWarmSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { modelGeometryOf, setModelNodeGeometries } from '../autoSupport/meshStore';
 
 type BvhGeometry = THREE.BufferGeometry & { boundsTree?: MeshBVH };
 
@@ -64,7 +65,7 @@ function buildTriangleSoupMesh(
 }
 
 function triangleNormalAt(mesh: THREE.Mesh, triIndex: number): THREE.Vector3 {
-    const geom = (mesh.userData?.raycastGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    const geom = modelGeometryOf(mesh);
     const pos = geom.getAttribute('position');
     const i0 = triIndex * 3;
     const a = new THREE.Vector3().fromBufferAttribute(pos, i0);
@@ -458,7 +459,7 @@ test('7. #797 isolation preserves renderGeometry normals, raw skips shapecast, m
     const raycastNormalsBefore = new Float32Array(raycastGeometry.attributes.normal.array as Float32Array);
 
     const mesh = new THREE.Mesh(renderGeometry);
-    mesh.userData = { raycastGeometry };
+    setModelNodeGeometries(mesh, { raycast: raycastGeometry });
     mesh.updateMatrixWorld(true);
 
     let shapecastCalls = 0;
@@ -817,7 +818,7 @@ test('12. computeThinWallMaxSafePenetrationMm measures DoubleSide exit wall clea
     const renderNormalsBefore = new Float32Array(renderGeom.attributes.normal.array as Float32Array);
     const raycastNormalsBefore = new Float32Array(raycastGeom.attributes.normal.array as Float32Array);
     const splitMesh = new THREE.Mesh(renderGeom);
-    splitMesh.userData = { raycastGeometry: raycastGeom };
+    setModelNodeGeometries(splitMesh, { raycast: raycastGeom });
     splitMesh.updateMatrixWorld(true);
     assert.equal(
         computeThinWallMaxSafePenetrationMm(splitMesh, { x: 0, y: 0, z: -0.1 }, { x: 0, y: 0, z: -1 }),

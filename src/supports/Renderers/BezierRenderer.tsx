@@ -2,7 +2,6 @@ import { shouldDeferSupportPrimitiveSelection } from '../interaction/clickHandle
 import React, { useMemo, useEffect, useState, useRef } from 'react';
 import * as THREE from 'three';
 import { Vec3 } from '../types';
-import { toVector3 } from '../Curves/BezierUtils';
 import { useBracePlacementState } from '../SupportTypes/Brace/bracePlacementState';
 import { useKickstandPlacementState } from '../SupportTypes/Kickstand/kickstandPlacementState';
 import { useLeafPlacementState } from '../SupportTypes/Leaf/leafPlacementState';
@@ -69,19 +68,17 @@ export function BezierRenderer({
     onClick
 }: BezierRendererProps) {
     const groupRef = useRef<THREE.Group>(null);
-    const curve = useMemo(() => {
-        return new THREE.CubicBezierCurve3(
-            toVector3(start),
-            toVector3(control1),
-            toVector3(control2),
-            toVector3(end)
-        );
-    }, [
-        start.x, start.y, start.z, 
-        end.x, end.y, end.z, 
-        control1.x, control1.y, control1.z, 
-        control2.x, control2.y, control2.z
-    ]);
+    // Keyed on the coordinates, not the points: callers rebuild the points every render.
+    const { x: sx, y: sy, z: sz } = start;
+    const { x: c1x, y: c1y, z: c1z } = control1;
+    const { x: c2x, y: c2y, z: c2z } = control2;
+    const { x: ex, y: ey, z: ez } = end;
+    const curve = useMemo(() => new THREE.CubicBezierCurve3(
+        new THREE.Vector3(sx, sy, sz),
+        new THREE.Vector3(c1x, c1y, c1z),
+        new THREE.Vector3(c2x, c2y, c2z),
+        new THREE.Vector3(ex, ey, ez),
+    ), [sx, sy, sz, c1x, c1y, c1z, c2x, c2y, c2z, ex, ey, ez]);
 
     const startRadius = (diameterStart ?? diameter) / 2;
     const endRadius = (diameterEnd ?? diameter) / 2;

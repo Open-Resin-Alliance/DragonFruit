@@ -6,6 +6,7 @@ import { computeIslandMarkers, type IslandMarker } from './islandOverlayLogic';
 import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR } from '@/volumeAnalysis/Islands/islandInstances';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { attemptAsync, raise, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 interface TransformState {
   position: THREE.Vector3;
@@ -130,7 +131,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
 
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
-    try {
+    const outcome = await withCleanupAsync(() => attemptAsync(async () => {
       const res = await runIslandScan(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -151,10 +152,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       );
       if (scanEpochRef.current !== epoch || controller.signal.aborted) return;
       setScanData(res);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      throw err;
-    } finally {
+    }), () => {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -162,6 +160,10 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       if (scanEpochRef.current === epoch) {
         setScanning(false);
       }
+    });
+    if (!outcome.ok) {
+      if (outcome.error instanceof Error && outcome.error.name === 'AbortError') return;
+      raise(outcome.error);
     }
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
@@ -182,7 +184,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
     const startTime = performance.now();
-    try {
+    const outcome = await withCleanupAsync(() => attemptAsync(async () => {
       const res = await runScanlineScan(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -205,10 +207,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       const endTime = performance.now();
       console.log(`Scanline Scan took ${(endTime - startTime).toFixed(2)}ms`);
       setScanData(res);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      throw err;
-    } finally {
+    }), () => {
       if (abortControllerRef.current === controller) {
         abortControllerRef.current = null;
       }
@@ -216,6 +215,10 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       if (scanEpochRef.current === epoch) {
         setScanning(false);
       }
+    });
+    if (!outcome.ok) {
+      if (outcome.error instanceof Error && outcome.error.name === 'AbortError') return;
+      raise(outcome.error);
     }
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
@@ -236,7 +239,7 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: numLayers });
 
     const startTime = performance.now();
-    try {
+    await withCleanupAsync(async () => {
       const res = await runIslandScanNative(
         { geometry: transformedGeom, bbox: transformedBBox },
         layerHeightMm,
@@ -257,12 +260,12 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
       const endTime = performance.now();
       console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
       setScanData(res);
-    } finally {
+    }, () => {
       transformedGeom.dispose();
       if (scanEpochRef.current === epoch) {
         setScanning(false);
       }
-    }
+    });
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx]);
 
   // Compute markers

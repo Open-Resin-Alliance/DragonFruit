@@ -21,8 +21,11 @@ const SOUP_BYTES_PER_TRIANGLE = 9 * Float32Array.BYTES_PER_ELEMENT * 2;
  * load pays. The native encoder packs each body at zlib level 1 (2.7x on real
  * geometry) and the bodies are unpacked here with the platform's
  * `DecompressionStream`, off the main thread.
+ *
+ * Version 3: the header's last slot is the byte length of the kept mesh's store id,
+ * and the id follows the body table. Version 2 put a registry token there.
  */
-const MESH_RESPONSE_VERSION = 2;
+const MESH_RESPONSE_VERSION = 3;
 /** Bodies unpacked at once: 52-129 MB each once inflated, so not all at once. */
 const BODY_INFLATE_CONCURRENCY = 4;
 
@@ -41,11 +44,12 @@ export type DecodedMesh = {
   /** The classification report the loader produced for a single-body load, when
    *  it did. Passing this to `processGeometry` skips the native classify pass. */
   report?: MeshHealthReport;
-  /** The mesh the loader kept for this payload's AO bake, when it kept one (a
-   *  single-body load). The bake asks for it by token instead of being sent the
-   *  soup back: 36 bytes a triangle, 430 MB across a scene. 0 or absent means the
-   *  caller sends the soup, which is what every other geometry does. */
-  meshToken?: number;
+  /** The native mesh store id of the mesh the loader kept for this payload's AO
+   *  bake, when the caller asked it to keep one and the load had a single body. The
+   *  bake names it instead of being sent the soup back: 36 bytes a triangle, 430 MB
+   *  across a scene. Absent means the caller sends the soup, which is what every
+   *  other geometry does. */
+  keptMeshId?: string;
 };
 
 /**
@@ -109,8 +113,17 @@ export async function decodeDfmx(payload: Uint8Array | ArrayBuffer): Promise<Dec
 
   const bodyCount = header.getUint32(12, true);
   // The table first: each entry carries the body's triangle count and the length of
-  // its packed stream, so the bodies no longer follow from the header alone.
-  let offset = MESH_RESPONSE_HEADER_BYTES + bodyCount * MESH_RESPONSE_BODY_ENTRY_BYTES;
+  // its packed stream, so the bodies no longer follow from the header alone. The kept
+  // mesh's id sits between the table and the first body.
+  const tableEnd = MESH_RESPONSE_HEADER_BYTES + bodyCount * MESH_RESPONSE_BODY_ENTRY_BYTES;
+  const keptIdLength = header.getUint32(28, true);
+  if (tableEnd + keptIdLength > bytes.byteLength) {
+    throw new Error('Native mesh loader returned a truncated DFMX kept-mesh id.');
+  }
+  const keptMeshId = keptIdLength > 0
+    ? new TextDecoder().decode(bytes.subarray(tableEnd, tableEnd + keptIdLength))
+    : undefined;
+  let offset = tableEnd + keptIdLength;
   const table: Array<{ index: number; triangleCount: number; packed: Uint8Array }> = [];
   for (let index = 0; index < bodyCount; index += 1) {
     const entry = MESH_RESPONSE_HEADER_BYTES + index * MESH_RESPONSE_BODY_ENTRY_BYTES;
@@ -129,7 +142,6 @@ export async function decodeDfmx(payload: Uint8Array | ArrayBuffer): Promise<Dec
   });
   const previewTriangleCount = table.reduce((sum, body) => sum + body.triangleCount, 0);
 
-  const meshToken = header.getUint32(28, true);
   const modelTriangleCount = header.getUint32(20, true);
   const metadataLength = header.getUint32(24, true);
   let report: MeshHealthReport | undefined;
@@ -150,7 +162,7 @@ export async function decodeDfmx(payload: Uint8Array | ArrayBuffer): Promise<Dec
     originalTriangleCount: header.getUint32(16, true),
     previewTriangleCount,
     modelTriangleCount: modelTriangleCount > 0 ? modelTriangleCount : undefined,
-    ...(meshToken > 0 ? { meshToken } : {}),
+    ...(keptMeshId ? { keptMeshId } : {}),
     report,
   };
 }

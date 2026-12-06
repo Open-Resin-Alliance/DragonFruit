@@ -12,6 +12,7 @@ import { MeshShaderPreviewCanvas } from '@/components/settings/meshSettings/Mesh
 import { Button, ColorSwatchInput, Input, SegmentedControl, Select, SettingRow } from '@/components/atoms';
 import { Layers, MousePointer2, RotateCcw, SlidersHorizontal } from 'lucide-react';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 type PreviewModelConfig = {
   label: string;
@@ -125,16 +126,16 @@ export function MeshSettingsTab({
     let cancelled = false;
 
     (async () => {
-      try {
+      const attempted = await attemptAsync(async () => {
         const res = await fetch('/mesh-preview-models/models.json', { cache: 'no-store' });
         if (!res.ok) return;
         const data = (await res.json()) as PreviewModelsManifest;
         if (!cancelled && Array.isArray(data.models)) {
           setStlPreviewModels(data.models);
         }
-      } catch {
-        // ignore
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      // ignore
     })();
 
     return () => {

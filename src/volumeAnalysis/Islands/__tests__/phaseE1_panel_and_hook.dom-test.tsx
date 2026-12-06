@@ -98,12 +98,15 @@ function installScanMock(payload: MockNativeScanPayload) {
   const prevInternals = win.__TAURI_INTERNALS__;
   const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
   let nextCallbackId = 1;
+  let nextMeshId = 1;
 
   win.__TAURI_INTERNALS__ = {
     invoke: async (cmd: string) => {
       if (cmd === 'plugin:event|listen') return nextCallbackId;
       if (cmd === 'plugin:event|unlisten') return null;
-      if (cmd === 'stage_mesh_binary_set') return null;
+      if (cmd === 'mesh_store_open_client') return 0;
+      if (cmd === 'mesh_store_drop') return 0;
+      if (cmd === 'mesh_store_put') return `mesh-${nextMeshId++}`;
       if (cmd === 'scan_islands_staged') return payload;
       throw new Error(`Unexpected Tauri command: ${cmd}`);
     },

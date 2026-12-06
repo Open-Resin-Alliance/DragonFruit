@@ -3,7 +3,7 @@
 One binary payload carries a mesh from Rust to the renderer: `DFMX`, written by
 `encode_mesh_bodies` and returned by the `load_mesh_*` commands and by
 `refine_mesh_soup` (a model's display mesh: no bodies when there is nothing to
-split, otherwise one, with its token set). It is
+split, otherwise one, kept for the bake when the caller asked). It is
 little-endian, versioned, and holds one or more *bodies*. Each body ends in the
 same soup: positions (9 `f32` per triangle), then one normal per corner (9 `f32` per
 triangle — each triangle's own geometric normal, see `dragonfruit_mesh_core::normals`).
@@ -17,16 +17,20 @@ Header (32 bytes):
 | Offset | Size | Field |
 | --- | --- | --- |
 | 0..3 | 4 | magic `DFMX` (`0x44464D58`) |
-| 4..7 | 4 | version — `2` |
+| 4..7 | 4 | version — `3` |
 | 8..11 | 4 | flags — bit 0 `IS_PREVIEW` |
 | 12..15 | 4 | body count |
 | 16..19 | 4 | original input triangle count |
 | 20..23 | 4 | model-section triangle count (`0` when absent) |
 | 24..27 | 4 | metadata JSON byte length (`0` when absent) |
-| 28..31 | 4 | mesh token — the loader's kept mesh, `0` when it kept none |
+| 28..31 | 4 | kept-mesh id length in bytes, `0` when the loader kept none |
 
 Body table: `bodyCount` entries of 8 bytes, in payload order — triangle count
 (4 bytes) and the length of that body's packed stream (4 bytes).
+
+Kept-mesh id: that many bytes of UTF-8 right after the table, the native mesh store id
+of the mesh the loader kept for the model's AO bake. Version 2 had a `u32` registry token
+in the header slot instead.
 
 Payload: each body in table order, as a zlib stream. Offsets are derived from the
 table; there is no per-body offset scalar. A body unpacks to its soup: positions
@@ -71,16 +75,17 @@ body is a view into the payload buffer — the payload is the body of a `fetch` 
 (Tauri's IPC is a custom-protocol fetch) and belongs to that call — and the unpacked
 soup becomes the geometry's storage, so nothing is copied twice.
 
-**The token in the header's last slot keeps the soup off the wire a second time.** The
-loader has each model's mesh in hand when it encodes the payload, so it registers it and
-reports the token here (and `refine_mesh_soup` does the same for a display mesh); the AO bake asks for that mesh by token instead of being
-sent a soup back — forty bytes against 36 bytes a triangle, which is 430 MB across a
-scene. The field is unchanged by construction: the loader's weld and the bake's re-weld
+**The kept-mesh id keeps the soup off the wire a second time.** The loader has each
+model's mesh in hand when it encodes the payload, so when the caller will bake the AO it
+keeps that mesh in the native mesh store (an `Indexed` entry, `dev/native-mesh-store.md`)
+and names it here, and `refine_mesh_soup` does the same for a display mesh; the AO bake
+names that mesh instead of being sent a soup back — forty bytes against 36 bytes a
+triangle, which is 430 MB across a scene. The field is unchanged by construction: the loader's weld and the bake's re-weld
 of the same soup were measured to produce the same vertex set and a bit-identical field
 (rms 0.00000 over 2.18M values on a 725k-triangle model). A bake whose geometry is no
-longer that mesh — a repair, a swap, a clone — or whose token has been evicted sends the
-soup as before, and the native side refuses a token whose corner count disagrees with the
-caller's.
+longer that mesh — a repair, a swap, a clone — or whose kept mesh is gone sends the
+soup as before, and the native side refuses a kept mesh whose corner count disagrees with
+the caller's.
 
 ## Bodies come from the loader, not this format
 
@@ -125,16 +130,15 @@ the mesh grown again on the next save. The renderer refines a copy it draws inst
 (`refine_mesh_soup`, see docs/dev/tauri-ipc-bridge.md). A VOXL written while the
 loaders still refined stores that refined mesh, and is read as it stores it.
 
-**The repair passes run on the native mesh store.** `stage_mesh_binary_set` and the
-`*_read_positions` commands share one process-wide buffer, so a stage/read window is
-only meaningful while nothing else stages. The VOXL import builds four models
+**The repair passes run on the native mesh store.** The staging register they used
+before was one process-wide buffer, so a stage/read window was only meaningful while
+nothing else staged. The VOXL import builds four models
 concurrently, and a model whose stored classification does not address its payload runs
 `classifyFromGeometry` inside its own build; two of those interleaved and each read back
 the other's soup, which rendered as one model's geometry standing in another's place.
-Classify, analyze, both path repairs, the path load, hollowing and hole punching now put
-their mesh into the native mesh store and name it by id, so concurrent passes each read their
-own (`dev/native-mesh-store.md`). The families still on the buffer (organic cut, islands,
-slicing) keep the hazard until they move.
+Classify, analyze, both path repairs, the path load, hollowing, hole punching, the organic
+cut, the island and overhang scans, the three surfacing modes and slicing now put their mesh into the native
+mesh store and name it by id, so concurrent passes each read their own (`dev/native-mesh-store.md`).
 
 ## What DFMX deliberately drops
 

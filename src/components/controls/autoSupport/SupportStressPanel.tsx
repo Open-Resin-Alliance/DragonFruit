@@ -25,6 +25,7 @@ import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { recomputeOn } from '@/utils/compilerControlFlow';
 import { isSupportEditInteractionActive } from '@/supports/interaction/gizmoInteractionLock';
 import {
   classifyToppleRisk,
@@ -579,9 +580,17 @@ function SupportStressPanelImpl({
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [showDetails, setShowDetails] = React.useState(false);
   const [showStressReport, setShowStressReport] = React.useState(false);
-  const [copiedReport, setCopiedReport] = React.useState(false);
-  const [hoveredIdx, setHoveredIdx] = React.useState<number | null>(null);
-  const [reinforceFeedback, setReinforceFeedback] = React.useState<ReinforceFeedback | null>(null);
+  const [copiedForReport, setCopiedForReport] = React.useState<SupportFrameStressReport | null>(null);
+  const [hoveredState, setHoveredState] = React.useState<{
+    report: SupportFrameStressReport | null;
+    idx: number | null;
+  }>({ report: null, idx: null });
+  const [reinforceState, setReinforceState] = React.useState<{
+    modelId: string | null;
+    fromReport: SupportFrameStressReport | null;
+    solvedReport: SupportFrameStressReport | null;
+    feedback: ReinforceFeedback | null;
+  }>({ modelId: null, fromReport: null, solvedReport: null, feedback: null });
   const lastOwnReportRef = React.useRef<SupportFrameStressReport | null>(null);
   const lastSolvedRefsRef = React.useRef<StructuralRefs | null>(null);
   const autoRefreshTimerRef = React.useRef<number | null>(null);
@@ -619,6 +628,21 @@ function SupportStressPanelImpl({
     [toppleBase, toppleComplianceMm],
   );
   const overlayEnabled = stressSnap.overlayEnabled;
+  const copiedReport = report !== null && copiedForReport === report;
+  const setCopiedReport = React.useCallback(
+    (copied: boolean) => setCopiedForReport(copied ? report : null),
+    [report],
+  );
+  const hoveredIdx = hoveredState.report === report ? hoveredState.idx : null;
+  const setHoveredIdx = React.useCallback(
+    (idx: number | null) => setHoveredState({ report, idx }),
+    [report],
+  );
+  const reinforceFeedback = report !== null
+    && reinforceState.modelId === activeModelId
+    && (report === reinforceState.fromReport || report === reinforceState.solvedReport)
+    ? reinforceState.feedback
+    : null;
   const modelMesh = React.useSyncExternalStore(
     subscribeModelMesh,
     () => (activeModelId ? getModelMesh(activeModelId) : null),
@@ -627,10 +651,10 @@ function SupportStressPanelImpl({
   // `poseKey` is a recompute trigger, not an input: a pose change mutates the
   // mesh's matrixWorld in place, so the object identity alone cannot say the
   // lowest world Z moved.
-  const modelMinZMm = React.useMemo(() => {
-    void poseKey;
-    return computeMeshMinZMm(modelMesh);
-  }, [modelMesh, poseKey]);
+  const modelMinZMm = React.useMemo(
+    () => recomputeOn(poseKey, () => computeMeshMinZMm(modelMesh)),
+    [modelMesh, poseKey],
+  );
   // Contact presence is read live: a pre-supported model whose first solve has
   // not landed yet is not "floating" — that banner is for a part hanging in the
   // air with nothing under it.
@@ -722,6 +746,11 @@ function SupportStressPanelImpl({
         }
       : result.frame;
     lastOwnReportRef.current = nextReport;
+    if (reinforcedCount !== undefined) {
+      setReinforceState((prev) => (
+        prev.modelId === activeModelId ? { ...prev, solvedReport: nextReport } : prev
+      ));
+    }
     setModelFrameStress(activeModelId, nextReport);
     setModelPrintability(activeModelId, result.printability);
     if (result.topple) setModelToppleRisk(activeModelId, result.topple);
@@ -733,20 +762,13 @@ function SupportStressPanelImpl({
   // the debounced subscription below.
   React.useEffect(() => {
     if (!activeModelId || !modelMesh) return;
-    // The analysis is a worker request whose first write puts the panel into
-    // its running state; it belongs to this effect, not a render body.
-    // eslint-disable-next-line react-hooks/set-state-in-effect
-    void runAnalysis();
+    const id = window.setTimeout(() => {
+      void runAnalysis();
+    }, 0);
+    return () => window.clearTimeout(id);
   }, [activeModelId, poseKey, modelMesh, hasScanned, islandsKey, runAnalysis]);
 
   React.useEffect(() => {
-    /* eslint-disable react-hooks/set-state-in-effect -- a new report resets the
-       per-report UI state; the report is the external value this effect syncs. */
-    setHoveredIdx(null);
-    setCopiedReport(false);
-    if (!report || report !== lastOwnReportRef.current) {
-      setReinforceFeedback(null);
-    }
     if (report) {
       if (autoRefreshTimerRef.current !== null) {
         window.clearTimeout(autoRefreshTimerRef.current);
@@ -756,7 +778,6 @@ function SupportStressPanelImpl({
     } else {
       lastSolvedRefsRef.current = null;
     }
-    /* eslint-enable react-hooks/set-state-in-effect */
   }, [activeModelId, report]);
 
   const handleReinforce = React.useCallback(() => {
@@ -766,7 +787,12 @@ function SupportStressPanelImpl({
     const mesh = getModelMesh(activeModelId);
     const reinforced = reinforceOverloadedFrameMembers(snap, report, mesh ?? undefined, activeModelId);
     if (!reinforced.changed) {
-      setReinforceFeedback({ kind: 'limit' });
+      setReinforceState({
+        modelId: activeModelId,
+        fromReport: report,
+        solvedReport: null,
+        feedback: { kind: 'limit' },
+      });
       return;
     }
 
@@ -774,7 +800,12 @@ function SupportStressPanelImpl({
     setSnapshot(reinforced.snapshot);
     pushSupportEditHistory(REINFORCE_HISTORY_LABEL, before, captureSupportEditSnapshot());
     flushSupportEditHistory();
-    setReinforceFeedback({ kind: 'reinforced', count: reinforced.totalReinforced });
+    setReinforceState({
+      modelId: activeModelId,
+      fromReport: report,
+      solvedReport: null,
+      feedback: { kind: 'reinforced', count: reinforced.totalReinforced },
+    });
     void runAnalysis(reinforced.totalReinforced);
   }, [activeModelId, report, runAnalysis]);
 
@@ -885,7 +916,7 @@ function SupportStressPanelImpl({
     void navigator.clipboard?.writeText(reportText);
     setCopiedReport(true);
     window.setTimeout(() => setCopiedReport(false), 1800);
-  }, [reportText]);
+  }, [reportText, setCopiedReport]);
 
   const hasAnyData = Boolean(report || printability || topple || isFloatingUnsupported);
   const coverageMeasured = Boolean(printability && hasScanned !== false);

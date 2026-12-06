@@ -628,8 +628,8 @@ whole-frame structural stress on the assembled forest via
     kickstand is skipped.
   - **A capped shaft gets a longer strut before it is left over.** When a
     member is at its diameter cap and the normal brace search finds no host
-    inside the aesthetic `maxBraceLengthMm`, the request carries
-    `MAX_CAPPED_STRUT_SPAN_MM` (16 mm). `addTargetedStressBraces` then searches
+    inside the aesthetic `maxBraceLengthMm`, the request carries a wider
+    capped-strut span (16 mm). `addTargetedStressBraces` then searches
     that wider plan radius and may place a longer lateral tie; the canopy,
     clearance, angle and one-pair gates are unchanged. If a trunk already has
     one plate buttress, a second opposing kickstand strut is allowed
@@ -1239,7 +1239,7 @@ Every run logs where its time went, one line plus a detail line:
   optimizing a phase by name.
 - **Cross repair is local-first and bounded.** It tries another legal Z on the
   member's existing host first; only then a nearby host (8 mm) and at most
-  `MAX_CROSS_REHOST_REMOTE_ATTEMPTS` (8) forest-wide attempts. Every remote
+  8 forest-wide remote attempts. Every remote
   attempt can build a branch cone, and the old unbounded forest pool made this
   the dominant resize cost. Unresolved `cross` orphans stay flagged in the
   report rather than paying for a sweep; the flags are the knob if a model

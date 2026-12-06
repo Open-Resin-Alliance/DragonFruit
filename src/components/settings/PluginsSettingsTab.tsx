@@ -37,6 +37,7 @@ import type { PluginManifest } from '@/features/plugins/pluginRegistry';
 import { requestPluginManifest } from '@/features/plugins/pluginManifestClient';
 import { PluginStudioModal } from './PluginStudioModal';
 import { repositoryLabel } from '@/features/plugins/repositoryLabel';
+import { attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 async function openExternalUrl(url: string) {
   try {
@@ -368,27 +369,31 @@ export function PluginsSettingsTab() {
     setSideloadBusy(true);
     setPassphraseError(null);
     setStatus({ kind: 'idle', message: '' });
-    try {
-      const installed = await installSideloadPackage(
-        pendingSideload.path,
-        sealed ? sideloadPassphrase : undefined,
-      );
-      await refreshSideloaded();
-      await refreshSideloadedContributions();
-      setPendingSideload(null);
-      closePassphraseDialog();
-      highlightInstalledRow(`sideloaded:${installed.manifest.id}`);
-      setReloadRequired(true);
-    } catch (error) {
-      // A wrong passphrase belongs next to the field that produced it.
-      if (sealed) {
-        setPassphraseError(String(error));
-      } else {
-        setStatus({ kind: 'error', message: String(error) });
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const installed = await installSideloadPackage(
+          pendingSideload.path,
+          sealed ? sideloadPassphrase : undefined,
+        );
+        await refreshSideloaded();
+        await refreshSideloadedContributions();
+        setPendingSideload(null);
+        closePassphraseDialog();
+        highlightInstalledRow(`sideloaded:${installed.manifest.id}`);
+        setReloadRequired(true);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        // A wrong passphrase belongs next to the field that produced it.
+        if (sealed) {
+          setPassphraseError(String(error));
+        } else {
+          setStatus({ kind: 'error', message: String(error) });
+        }
       }
-    } finally {
+    }, () => {
       setSideloadBusy(false);
-    }
+    });
   }, [closePassphraseDialog, highlightInstalledRow, pendingSideload, refreshSideloaded, sideloadPassphrase]);
 
   const handleConfirmRemoveSideload = React.useCallback(async () => {
@@ -396,24 +401,28 @@ export function PluginsSettingsTab() {
     const target = pendingRemoveSideload;
     setPendingRemoveSideload(null);
     setSideloadBusy(true);
-    try {
-      // Collect the presets before the package (and its manifest) is gone: the
-      // profiles built from them are what stays behind, greyed out until it returns.
-      const presetIds = (Array.isArray(target.manifest.printerPresets) ? target.manifest.printerPresets : [])
-        .map((preset) => (preset && typeof preset === 'object' && typeof (preset as { presetId?: unknown }).presetId === 'string'
-          ? String((preset as { presetId: string }).presetId)
-          : ''))
-        .filter((presetId) => presetId.length > 0);
-      await removeSideloadedPlugin(target.manifest.id);
-      await refreshSideloaded();
-      await refreshSideloadedContributions();
-      markPrinterProfilesMissingPlugin(target.manifest.id, target.manifest.name, presetIds);
-      setReloadRequired(true);
-    } catch (error) {
-      setStatus({ kind: 'error', message: String(error) });
-    } finally {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        // Collect the presets before the package (and its manifest) is gone: the
+        // profiles built from them are what stays behind, greyed out until it returns.
+        const presetIds = (Array.isArray(target.manifest.printerPresets) ? target.manifest.printerPresets : [])
+          .map((preset) => (preset && typeof preset === 'object' && typeof (preset as { presetId?: unknown }).presetId === 'string'
+            ? String((preset as { presetId: string }).presetId)
+            : ''))
+          .filter((presetId) => presetId.length > 0);
+        await removeSideloadedPlugin(target.manifest.id);
+        await refreshSideloaded();
+        await refreshSideloadedContributions();
+        markPrinterProfilesMissingPlugin(target.manifest.id, target.manifest.name, presetIds);
+        setReloadRequired(true);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setStatus({ kind: 'error', message: String(error) });
+      }
+    }, () => {
       setSideloadBusy(false);
-    }
+    });
   }, [pendingRemoveSideload, refreshSideloaded]);
 
   // Read fresh list on every render; avoids stale memo behavior when external store
@@ -458,44 +467,48 @@ export function PluginsSettingsTab() {
     setPendingLiabilityInstall(null);
     setPendingInstallPreview(null);
 
-    try {
-      const payload = await runInstallRequest(trimmed);
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const payload = await runInstallRequest(trimmed);
 
-      const manifest = normalizePluginManifest(payload.manifest);
-      if (!manifest) {
-        throw new Error('Plugin manifest is missing required fields.');
-      }
+        const manifest = normalizePluginManifest(payload.manifest);
+        if (!manifest) {
+          throw new Error('Plugin manifest is missing required fields.');
+        }
 
-      setPendingInstallPreview({
-        repoUrl: trimmed,
-        manifest,
-        manifestSha256: typeof payload.manifestSha256 === 'string' ? payload.manifestSha256 : undefined,
-        trust: payload.repoAllowlisted === false ? 'unverified-user-approved' : 'allowlisted',
-        liabilityAcceptedAt: payload.repoAllowlisted === false ? new Date().toISOString() : undefined,
-        originUrl: typeof payload.rawManifestUrl === 'string' ? payload.rawManifestUrl : undefined,
-      });
-    } catch (error) {
-      const installError = error as Error & { payload?: GithubManifestResponse | null };
-      const payload = installError?.payload;
-      if (payload?.requiresLiabilityWarning) {
-        setPendingLiabilityInstall({
+        setPendingInstallPreview({
           repoUrl: trimmed,
-          unverifiedRepo: payload.unverifiedRepo,
-          allowlistRules: payload.allowlistRules,
+          manifest,
+          manifestSha256: typeof payload.manifestSha256 === 'string' ? payload.manifestSha256 : undefined,
+          trust: payload.repoAllowlisted === false ? 'unverified-user-approved' : 'allowlisted',
+          liabilityAcceptedAt: payload.repoAllowlisted === false ? new Date().toISOString() : undefined,
+          originUrl: typeof payload.rawManifestUrl === 'string' ? payload.rawManifestUrl : undefined,
         });
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        const installError = error as Error & { payload?: GithubManifestResponse | null };
+        const payload = installError?.payload;
+        if (payload?.requiresLiabilityWarning) {
+          setPendingLiabilityInstall({
+            repoUrl: trimmed,
+            unverifiedRepo: payload.unverifiedRepo,
+            allowlistRules: payload.allowlistRules,
+          });
+          setStatus({
+            kind: 'error',
+            message: 'This repository is not on the allowlist. Review and acknowledge the warning to proceed.',
+          });
+          return;
+        }
         setStatus({
           kind: 'error',
-          message: 'This repository is not on the allowlist. Review and acknowledge the warning to proceed.',
+          message: error instanceof Error ? error.message : 'Plugin installation failed.',
         });
-        return;
       }
-      setStatus({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'Plugin installation failed.',
-      });
-    } finally {
+    }, () => {
       setIsInstalling(false);
-    }
+    });
   }, [repoUrl, runInstallRequest]);
 
   const handleConfirmLiabilityInstall = React.useCallback(async () => {
@@ -504,34 +517,38 @@ export function PluginsSettingsTab() {
     setIsInstalling(true);
     setStatus({ kind: 'idle', message: '' });
 
-    try {
-      const payload = await runInstallRequest(pendingLiabilityInstall.repoUrl, {
-        allowUnverifiedInstall: true,
-        acknowledgeLiabilityWarning: true,
-      });
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const payload = await runInstallRequest(pendingLiabilityInstall.repoUrl, {
+          allowUnverifiedInstall: true,
+          acknowledgeLiabilityWarning: true,
+        });
 
-      const manifest = normalizePluginManifest(payload.manifest);
-      if (!manifest) {
-        throw new Error('Plugin manifest is missing required fields.');
+        const manifest = normalizePluginManifest(payload.manifest);
+        if (!manifest) {
+          throw new Error('Plugin manifest is missing required fields.');
+        }
+
+        setPendingInstallPreview({
+          repoUrl: pendingLiabilityInstall.repoUrl,
+          manifest,
+          manifestSha256: typeof payload.manifestSha256 === 'string' ? payload.manifestSha256 : undefined,
+          trust: 'unverified-user-approved',
+          liabilityAcceptedAt: new Date().toISOString(),
+          originUrl: typeof payload.rawManifestUrl === 'string' ? payload.rawManifestUrl : undefined,
+        });
+        setPendingLiabilityInstall(null);
+      });
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setStatus({
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'Plugin installation failed.',
+        });
       }
-
-      setPendingInstallPreview({
-        repoUrl: pendingLiabilityInstall.repoUrl,
-        manifest,
-        manifestSha256: typeof payload.manifestSha256 === 'string' ? payload.manifestSha256 : undefined,
-        trust: 'unverified-user-approved',
-        liabilityAcceptedAt: new Date().toISOString(),
-        originUrl: typeof payload.rawManifestUrl === 'string' ? payload.rawManifestUrl : undefined,
-      });
-      setPendingLiabilityInstall(null);
-    } catch (error) {
-      setStatus({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'Plugin installation failed.',
-      });
-    } finally {
+    }, () => {
       setIsInstalling(false);
-    }
+    });
   }, [pendingLiabilityInstall, runInstallRequest]);
 
   const handleUninstall = React.useCallback((pluginId: string, pluginName: string) => {
@@ -549,24 +566,28 @@ export function PluginsSettingsTab() {
 
     setIsInstalling(true);
     setStatus({ kind: 'idle', message: '' });
-    try {
-      installPluginFromManifest(pendingInstallPreview.manifest, pendingInstallPreview.repoUrl, {
-        manifestSha256: pendingInstallPreview.manifestSha256,
-        installTrust: pendingInstallPreview.trust,
-        liabilityAcceptedAt: pendingInstallPreview.liabilityAcceptedAt,
-      });
+    withCleanup(() => {
+      const attempted = attempt(() => {
+        installPluginFromManifest(pendingInstallPreview.manifest, pendingInstallPreview.repoUrl, {
+          manifestSha256: pendingInstallPreview.manifestSha256,
+          installTrust: pendingInstallPreview.trust,
+          liabilityAcceptedAt: pendingInstallPreview.liabilityAcceptedAt,
+        });
 
-      highlightInstalledRow(`profile:${pendingInstallPreview.manifest.id}`);
-      setRepoUrl('');
-      setPendingInstallPreview(null);
-    } catch (error) {
-      setStatus({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'Plugin installation failed.',
+        highlightInstalledRow(`profile:${pendingInstallPreview.manifest.id}`);
+        setRepoUrl('');
+        setPendingInstallPreview(null);
       });
-    } finally {
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setStatus({
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'Plugin installation failed.',
+        });
+      }
+    }, () => {
       setIsInstalling(false);
-    }
+    });
   }, [highlightInstalledRow, pendingInstallPreview]);
 
   React.useEffect(() => {

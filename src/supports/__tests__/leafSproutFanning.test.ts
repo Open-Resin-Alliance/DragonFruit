@@ -9,6 +9,7 @@ import {
     syncSproutTipFromRaycast,
 } from '../SupportTypes/Leaf/leafFanningRaycast';
 import { leafPlacementStore } from '../SupportTypes/Leaf/leafPlacementState';
+import { setModelNodeGeometries } from '../autoSupport/meshStore';
 import type { SupportData } from '../rendering/SupportBuilder';
 
 type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
@@ -39,8 +40,10 @@ function makeTriangleMesh(
     }
     mesh.userData = {
         ...(options.modelId !== undefined ? { modelId: options.modelId } : {}),
-        ...(options.cavityGeometry !== undefined ? { cavityGeometry: options.cavityGeometry } : {}),
     };
+    if (options.cavityGeometry !== undefined) {
+        setModelNodeGeometries(mesh, { cavity: options.cavityGeometry });
+    }
     mesh.updateMatrixWorld(true);
     return mesh;
 }

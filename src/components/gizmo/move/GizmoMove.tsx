@@ -77,7 +77,6 @@ export function GizmoMove({
   const axisDeltaRef = useRef(new THREE.Vector3());
   const scratchAxisDirRef = useRef(new THREE.Vector3());
   const scratchAxisToRayRef = useRef(new THREE.Vector3());
-  const scratchCameraOffsetRef = useRef(new THREE.Vector3());
   const { camera, gl } = useThree();
 
   // World-space axis direction. Falls back to hardcoded world axis when
@@ -125,9 +124,11 @@ export function GizmoMove({
   // hides behind the mesh. Which side that is has to be asked of the direction the
   // arrow really points: in the model's own frame, comparing world components
   // would answer for an axis this arrow does not follow.
-  const pointsTowardCamera = axisDirection.dot(
-    scratchCameraOffsetRef.current.subVectors(camera.position, gizmoPosition),
-  ) > 0;
+  // Read coordinate by coordinate: the camera and gizmo vectors change in place, so
+  // only their numbers tell the compiler that the side has changed.
+  const pointsTowardCamera = axisDirection.x * (camera.position.x - gizmoPosition.x)
+    + axisDirection.y * (camera.position.y - gizmoPosition.y)
+    + axisDirection.z * (camera.position.z - gizmoPosition.z) > 0;
 
   const shouldFlipX = axis === 'x' && !disableArrowFlip && pointsTowardCamera;
   const shouldFlipY = axis === 'y' && !disableArrowFlip && pointsTowardCamera;

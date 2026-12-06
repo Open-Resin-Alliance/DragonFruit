@@ -62,9 +62,30 @@ For multi-step tasks, state a brief plan:
 
 Strong success criteria let you loop independently. Weak criteria ("make it work") require constant clarification.
 
----
+### 5. It's a group project, keep the project tidy.
+
+ **Comments:** 
+ 
+ - Default to none where appropriate. 
+ - State a reason only where it is not obvious from the code.
+ - Do not narrate process (ie "previously", "before"), use first-person, or provide measurement receipts (counts, named test files as evidence).
+ - Keep byte offsets, format layout, and constraints invisible from the code.
+ - Code comments describe what the code is doing in strictly conscise terms.
+ - Same for commit messages — short and plain, 4 lines or fewer if possible.
+
+ **Helpers:** 
+ - A variety of existing geometry and math helpers exist in src/utils.
+ - Check the helpers before creating new ones, use them where appropriate.
+ - If a helper is going to be used multiple times in Dragonfruit, create it once, add it to utils, then import the function.
+
+ **Structure:**
+ - Support specific code does not leave src/supports.
+ - Some of the support specific code still exists in modules throughout the codebase. It will eventually be refactored, do not add to the mess.
 
 **These guidelines are working if:** fewer unnecessary changes in diffs, fewer rewrites due to overcomplication, and clarifying questions come before implementation rather than after mistakes.
+
+---
+
 
 ## New interfaces require dev documentation
 
@@ -138,17 +159,31 @@ list. Never take a directory off the list to turn a build green, and when a
 listed directory is renamed, follow the rename in the list — the check fails on
 missing entries precisely so coverage cannot be lost silently.
 
+Rust follows the same rule with rustfmt and Clippy together:
+`npm run check:rust-lint` checks the directories listed in
+`scripts/rust-lint-clean-dirs.json`. To add one, get
+`npm run check:rust-lint -- <dir>` to pass. Fix with
+`npm run check:rust-lint:fix`, which formats the covered files only;
+`cargo fmt` and `cargo clippy --fix` also rewrite the plugin submodules that
+`#[path]` pulls into our crates.
+
 ## React Compiler skips
 
-The React Compiler memoises components and hooks automatically, but it skips a
-whole function when it meets a construct it can't handle (`try…finally`, a
-dynamic `import()`, a ref read during render, a disabled react-hooks rule, …).
-A skipped function's hand-written dependency lists are then taken literally,
-so a missing dependency is a stale closure (#941). `npm run check:compiler-skips`
-fails on any skipped function not listed in `scripts/compiler-skips.json`, and
-on any listed one that now compiles. `--report` prints every skip with its
-reason. When you fix one, run the script with `--write` to drop it from the
-list; never use `--write` to add one without saying why in the PR.
+A component or hook the React Compiler skips loses its memoisation, and its
+dependency lists become stale closures (#941). `npm run check:compiler-skips`
+fails on a new skip; `docs/dev/react-compiler.md` has the fix for each reason
+it prints, and the codemod for `try` and `import()`.
+
+## page.tsx — Home is wiring only
+
+`Home` in `src/app/page.tsx` is being split into components that own their
+state (#1110), and stays uncompiled until then. Leave it the same size or smaller:
+
+- New UI owns its state. Its `useState`, effects and store subscriptions live in
+  the component that renders it, and that component reads stores itself instead
+  of taking snapshots as props from `Home`. `Home` passes ids and callbacks.
+- Rules go to pure modules (ADR-0045). A manager hook that hands its state back
+  to `Home` moves code without shrinking what `Home` renders.
 
 ## Consult the developer docs first
 

@@ -12,6 +12,7 @@ import { useSceneFileExtensions, useSceneFileExtensionLabels, useSceneFileInputA
 import { isSideloadedFileName } from '@/features/plugins/sideloadedFileTypeRegistry';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { UnitFormat, Unit } from '@/utils/unitFormatting';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 const BUILD_CHANNEL = (process.env.NEXT_PUBLIC_BUILD_CHANNEL ?? '').toLowerCase();
 const APP_VERSION = (process.env.NEXT_PUBLIC_APP_VERSION ?? '').toLowerCase();
@@ -109,9 +110,21 @@ const TAGLINES: MessageDescriptor[] = [
   msg({ message: "Not all slicers are created equal. This one's free!", comment: 'Play on "all men are created equal" from the United States Declaration of Independence (1776).' }),
 ];
 
+type Translate = (descriptor: MessageDescriptor) => string;
+
 /** Build chip under the welcome title; reuses the updater's "Version {version}" wording. */
-function formatVersionChip(translate: (descriptor: MessageDescriptor) => string, version: string, beta: boolean): string {
+function formatVersionChip(translate: Translate, version: string, beta: boolean): string {
   return beta ? translate(msg`Version ${version} — Beta`) : translate(msg`Version ${version}`);
+}
+
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatReopenTitle(translate: Translate, entry: Pick<RecentOpenedFileEntry, 'name'>): string {
+  return translate(msg`Reopen ${entry.name}`);
+}
+
+function formatLastOpened(translate: Translate, period: string): string {
+  return translate(msg`last opened ${period} ago`);
 }
 
 function formatBytes(fmt: UnitFormat, bytes?: number): string | null {
@@ -418,16 +431,19 @@ export function EmptySceneState({
     setReopenError(null);
     setReopeningEntryId(entryId);
 
-    try {
-      const result = await onReopenRecentFile(entryId);
-      if (result === false) {
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const result = await onReopenRecentFile(entryId);
+        if (result === false) {
+          setReopenError(_(msg`Could not reopen this file from cache.`));
+        }
+      });
+      if (!attempted.ok) {
         setReopenError(_(msg`Could not reopen this file from cache.`));
       }
-    } catch {
-      setReopenError(_(msg`Could not reopen this file from cache.`));
-    } finally {
+    }, () => {
       setReopeningEntryId(null);
-    }
+    });
   }, [_, onReopenRecentFile]);
 
   const triggerMeshPicker = React.useCallback(() => {
@@ -671,7 +687,7 @@ export function EmptySceneState({
                           background: 'color-mix(in srgb, var(--surface-1), transparent 8%)',
                           opacity: isBusy ? 0.65 : 1,
                         }}
-                        title={_(msg`Reopen ${entry.name}`)}
+                        title={formatReopenTitle(_, entry)}
                       >
                         <span className="min-w-0 inline-flex items-center gap-1.5">
                           <span
@@ -693,7 +709,7 @@ export function EmptySceneState({
                             <span className="block text-[9px]" style={{ color: 'var(--text-muted)' }}>
                               {period === null
                                 ? _(msg`last opened just now`)
-                                : _(msg`last opened ${period} ago`)}
+                                : formatLastOpened(_, period)}
                             </span>
                           </span>
                         </span>

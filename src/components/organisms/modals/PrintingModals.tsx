@@ -20,13 +20,6 @@ import {
   formatPrintingMonitorAreaMm2,
   normalizePrintingMonitorWebcamAspectRatio,
 } from '@/features/printing/printingMonitorFormat';
-import type {
-  FleetUploadMaterialOption,
-  PrintingMonitorDebugChannel,
-  PrintingMonitorFeatureToggleResponse,
-  PrintingMonitorPendingConfirmation,
-  PrintingMonitorRecentPlate,
-} from '@/features/printing/printingMonitorTypes';
 import { openProfileSettingsModal } from '@/components/settings/profileModalEvents';
 import {
   selectPrinterNetworkDevice,
@@ -35,14 +28,11 @@ import {
   type PrinterProfile,
 } from '@/features/profiles/profileStore';
 import type { PrinterReachabilityMap } from '@/features/network/printerReachabilityStore';
-import type {
-  PluginMonitoringSnapshotContract,
-  PluginMonitoringUiAdapterContract,
-} from '@/features/plugins/complexPluginContracts';
 import type { ProfileNetworkUiAdapter } from '@/features/plugins/pluginRegistry';
 import type { SupportMode } from '@/supports/types';
 import type { SliceExportArtifact } from '@/features/slicing/sliceExportOrchestrator';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import type { usePrintingMonitorManager } from '@/features/printing/usePrintingMonitorManager';
 
 export type PrintingModalsProps = {
   DEFAULT_RELAY_AUTORETRY_DELAY_MS: number;
@@ -51,43 +41,12 @@ export type PrintingModalsProps = {
   activePrinterProfile: PrinterProfile | null;
   canPrintNow: boolean;
   canSendToPrinter: boolean;
-  cancelPrintingMonitorWebcamReadinessCheck: () => void;
-  dashboardMonitorDevices: PrinterNetworkDevice[];
-  executeDeleteMonitorRecentPlate: (plateId: number) => Promise<void>;
-  executePrintingMonitorControlAction: (action: "pause" | "resume" | "cancel" | "emergency-stop") => Promise<void>;
-  executePrintingMonitorFeatureToggle: (feature: "webcam" | "timelapse", enabled: boolean) => Promise<void>;
-  executePrintingMonitorSdcpDebugCommand: (options: { operation: string; label: string; channel: PrintingMonitorDebugChannel; payload?: Record<string, unknown>; }) => Promise<void>;
-  executeStartMonitorRecentPlate: (plateId: number) => Promise<void>;
-  handleCopyPrintingMonitorDebugBundle: () => Promise<void>;
-  handleDeleteMonitorRecentPlate: (plateId: number) => void;
+  /** Whether the active format's slices are files at all; the finished dialog follows it. */
+  fileExportable: boolean;
   handlePrintNow: () => Promise<void>;
-  handlePrintingMonitorControlAction: (action: "pause" | "resume" | "cancel" | "emergency-stop") => void;
-  handlePrintingMonitorStoragePathChange: (nextPath: "/local/" | "/usb/") => void;
-  handleResetPrintingMonitorWebcamStreamSlot: () => Promise<void>;
-  handleSavePrintingMonitorWebcamSnapshot: () => Promise<void>;
   handleSendToPrinter: () => Promise<void>;
-  handleStartMonitorRecentPlate: (plateId: number) => void;
-  hasPrintingMonitorFleet: boolean;
-  isPreSliceTargetPicker: boolean;
-  isPrintingMonitorDebugOpen: boolean;
-  isPrintingMonitorPolling: boolean;
-  isPrintingMonitorPrinterMenuOpen: boolean;
-  isPrintingMonitorRecentPlatesLoading: boolean;
-  isPrintingMonitorRtspDebugOpen: boolean;
-  isPrintingMonitorSelectedPrinterOffline: boolean;
-  isPrintingMonitorStatusRequestInFlight: boolean;
-  isPrintingMonitorThumbnailLoaded: boolean;
-  isPrintingMonitorWebcamLoaded: boolean;
-  isPrintingMonitorWebcamResetBusy: boolean;
-  isPrintingMonitorWebcamSnapshotSaving: boolean;
-  isPrintingMonitorWithinSlowResponseGrace: boolean;
-  isPrintingTargetMaterialsLoading: boolean;
   modeBeforePrintingRef: React.RefObject<SupportMode>;
-  monitorSelectableDevices: PrinterNetworkDevice[];
-  monitorWebcamDisplayAspectRatio: number | null;
-  monitorWebcamTransform: string | undefined;
-  monitoringDevice: PrinterNetworkDevice | null;
-  openPrintingMonitorForTargetDevice: (deviceId: string | null) => void;
+  monitor: ReturnType<typeof usePrintingMonitorManager>;
   performSendToPrinter: (targetDevice: PrinterNetworkDevice, selectedMaterialIdOverride?: string) => Promise<void>;
   preSlicePrintConfirmOpen: boolean;
   preSlicePrintConfirmResolverRef: React.RefObject<((confirmed: boolean) => void) | null>;
@@ -98,112 +57,25 @@ export type PrintingModalsProps = {
   printingDialogIsIndeterminate: boolean;
   printingDialogProgressPercent: number;
   printingDialogStageLabel: string;
-  printingMonitorActionBusy: "start" | "pause" | "resume" | "cancel" | "emergency-stop" | "delete" | "webcam-enable" | "webcam-disable" | "timelapse-enable" | "timelapse-disable" | null;
-  printingMonitorActionStatus: string | null;
-  printingMonitorAnyActionBusy: boolean;
-  printingMonitorCanExpandWebcam: boolean;
-  printingMonitorCancelButtonAnimating: boolean;
-  printingMonitorCancelButtonDisabled: boolean;
-  printingMonitorControlPendingAction: "pause" | "resume" | "cancel" | "emergency-stop" | null;
-  printingMonitorDashboardSnapshots: Record<string, PluginMonitoringSnapshotContract | null>;
-  printingMonitorDebugBundle: { selectedDevice: { id: string; displayName: string; hostName: string; ipAddress: string; port: number; connectedFlag: boolean; reachability: boolean | null; } | null; offlineGate: { isPrintingMonitorSelectedPrinterOffline: boolean; snapshotConnected: boolean | null; snapshotStateText: string | null; }; channels: { status: { requestedAt: string | null; httpStatus: number | null; request: Record<string, unknown> | null; error: string | null; rawPayload: unknown; parsedPayload: unknown; }; webcam: { requestedAt: string | null; httpStatus: number | null; request: Record<string, unknown> | null; error: string | null; rawPayload: unknown; parsedPayload: unknown; }; plates: { requestedAt: string | null; httpStatus: number | null; request: Record<string, unknown> | null; error: string | null; rawPayload: unknown; parsedPayload: unknown; }; taskHistory: { requestedAt: string | null; httpStatus: number | null; request: Record<string, unknown> | null; error: string | null; rawPayload: unknown; parsedPayload: unknown; }; taskDetails: { requestedAt: string | null; httpStatus: number | null; request: Record<string, unknown> | null; error: string | null; rawPayload: unknown; parsedPayload: unknown; }; }; };
-  printingMonitorDebugCopyState: "idle" | "copied" | "failed";
-  printingMonitorDebugPanels: { channel: PrintingMonitorDebugChannel; statusText: string; requestedAt: string | null; json: string; hasError: boolean; }[];
-  printingMonitorDetailWebcamExpanded: boolean;
-  printingMonitorDisplayCurrentLayer: number | null;
-  printingMonitorDisplayMaterialProfile: string;
-  printingMonitorDisplayProgressPct: number | null;
-  printingMonitorDisplayTotalLayers: number | null;
-  printingMonitorEmergencyStopDisabled: boolean;
-  printingMonitorHasActivePrint: boolean;
-  printingMonitorHasCamera: boolean;
-  printingMonitorHeaderBottomLabel: string;
-  printingMonitorHeaderTitle: string;
-  printingMonitorHeaderTopLabel: string;
-  printingMonitorHeaderUsesFleetLabelOrder: boolean;
-  printingMonitorInlineWebcamUrl: string | undefined;
-  printingMonitorIsPauseTransition: boolean;
-  printingMonitorLastFeatureToggleResponse: PrintingMonitorFeatureToggleResponse | null;
-  printingMonitorLeftColumnRef: React.RefObject<HTMLElement | null>;
-  printingMonitorModalOpen: boolean;
-  printingMonitorModalWidthClass: string;
-  printingMonitorPauseButtonAnimating: boolean;
-  printingMonitorPauseButtonDisabled: boolean;
-  printingMonitorPendingConfirmation: PrintingMonitorPendingConfirmation | null;
-  printingMonitorPlatesStoragePath: "/local/" | "/usb/";
-  printingMonitorPrinterMenuRef: React.RefObject<HTMLDivElement | null>;
-  printingMonitorPrinterThumbnailSrc: string | null;
-  printingMonitorRecentPlates: PrintingMonitorRecentPlate[];
-  printingMonitorRecentPlatesError: string | null;
-  printingMonitorRelayAutoRetryCountRef: React.RefObject<number>;
-  printingMonitorRelayAutoRetryTimeoutRef: React.RefObject<number | null>;
-  printingMonitorRelayBaseWsUrl: string | null;
-  printingMonitorRelayDebugTransport: { clientPort: number | null; serverPort: number | null; transportHeader: string | null; updatedAtEpochMs: number | null; } | null;
-  printingMonitorRelayReclaimDebug: { activeSessionId: string | null; clientRtpPort: number | null; serverRtpPort: number | null; lastClaimStatus: string | null; lastClaimAtMs: number | null; updatedAtMs: number | null; } | null;
-  printingMonitorRtspDebugSummary: { title: string; description: string; };
-  printingMonitorRtspSourceUrl: string | null;
-  printingMonitorSlowResponseGraceRemainingSec: number;
-  printingMonitorSnapshot: PluginMonitoringSnapshotContract | null;
-  printingMonitorThumbnailDisplayUrl: string | null;
-  printingMonitorThumbnailUrl: string | null;
-  printingMonitorUsesTwoColumnDetailLayout: boolean;
-  printingMonitorViewMode: "detail" | "dashboard";
-  printingMonitorWebcamCanResetStreamSlot: boolean;
-  printingMonitorWebcamDisplayPresentation: { tone: "warning"; title: string; description: string; } | { tone: "error"; title: string; description: string; } | { tone: "neutral"; title: string; description: string; };
-  printingMonitorWebcamLoadError: string | null;
-  printingMonitorWebcamSectionRef: React.RefObject<HTMLElement | null>;
-  printingMonitorWebcamStatusPresentation: { tone: "warning"; title: string; description: string; } | { tone: "error"; title: string; description: string; } | { tone: "neutral"; title: string; description: string; };
-  printingMonitorWebcamUrl: string | null;
-  printingMonitorWebcamUsesRelayWs: boolean;
-  printingMonitorWebcamViewportRef: React.RefObject<HTMLDivElement | null>;
-  printingMonitoringAdapter: PluginMonitoringUiAdapterContract;
   printingPrintNowBusy: boolean;
   printingProcessingElapsedLabel: string;
   printingReadyPlateId: number | null;
   printingSendBusy: boolean;
   printingSendStatusText: string | null;
-  printingTargetDevice: PrinterNetworkDevice | null;
-  printingTargetDeviceId: string | null;
-  printingTargetMaterialError: string | null;
-  printingTargetMaterialGroups: { label: string; materials: FleetUploadMaterialOption[]; }[];
-  printingTargetMaterialId: string;
-  printingTargetMaterialOptions: FleetUploadMaterialOption[];
-  printingTargetPickerOpen: boolean;
   printingUploadDialogOpen: boolean;
   printingUploadDialogStage: "uploading" | "processing" | "started" | "ready" | "failed" | "starting";
   printingUploadTelemetry: { speed: string; remaining: string; transferred: string; } | null;
-  refreshPrintingMonitorRecentPlates: () => Promise<void>;
-  requiresRemoteMaterialSelectionForUpload: boolean;
   scene: ReturnType<typeof useSceneCollectionManager>;
-  schedulePrintingMonitorMjpegReadinessCheck: (target: HTMLImageElement) => void;
-  setIsPrintingMonitorDebugOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsPrintingMonitorPrinterMenuOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsPrintingMonitorPrinterThumbnailFailed: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsPrintingMonitorRtspDebugOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setIsPrintingMonitorWebcamLoaded: React.Dispatch<React.SetStateAction<boolean>>;
   setPreSlicePrintConfirmOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPrintingMonitorDeviceId: React.Dispatch<React.SetStateAction<string | null>>;
-  setPrintingMonitorModalOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  setPrintingMonitorPendingConfirmation: React.Dispatch<React.SetStateAction<PrintingMonitorPendingConfirmation | null>>;
-  setPrintingMonitorViewMode: React.Dispatch<React.SetStateAction<"detail" | "dashboard">>;
-  setPrintingMonitorWebcamAspectRatio: React.Dispatch<React.SetStateAction<number | null>>;
-  setPrintingMonitorWebcamExpanded: React.Dispatch<React.SetStateAction<boolean>>;
-  setPrintingMonitorWebcamLoadError: React.Dispatch<React.SetStateAction<string | null>>;
-  setPrintingTargetDeviceId: React.Dispatch<React.SetStateAction<string | null>>;
-  setPrintingTargetMaterialId: React.Dispatch<React.SetStateAction<string>>;
-  setPrintingTargetPickerMode: React.Dispatch<React.SetStateAction<"post-slice" | "pre-slice-upload" | "pre-slice-print">>;
-  setPrintingTargetPickerOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setPrintingUploadDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
   setShouldAutoSliceOnExportEntry: React.Dispatch<React.SetStateAction<boolean>>;
   setShowPrintingResliceModal: React.Dispatch<React.SetStateAction<boolean>>;
   setShowSliceCompletedModal: React.Dispatch<React.SetStateAction<boolean>>;
   shouldReturnToPrintingAfterSliceRef: React.RefObject<boolean>;
-  shouldShowPrintingMonitorSlowResponseCard: boolean;
   showPrintingResliceModal: boolean;
   showSliceCompletedModal: boolean;
   sliceCompletedModalData: { filePath: string | null; slicingTimeMs: number | null; };
   slicedLayerHeightMm: number;
-  triggerPrintingMonitorWebcamRetry: () => void;
   uvToolsLaunchingPath: string | null;
 };
 
@@ -265,43 +137,11 @@ export function PrintingModals({
   activePrinterProfile,
   canPrintNow,
   canSendToPrinter,
-  cancelPrintingMonitorWebcamReadinessCheck,
-  dashboardMonitorDevices,
-  executeDeleteMonitorRecentPlate,
-  executePrintingMonitorControlAction,
-  executePrintingMonitorFeatureToggle,
-  executePrintingMonitorSdcpDebugCommand,
-  executeStartMonitorRecentPlate,
-  handleCopyPrintingMonitorDebugBundle,
-  handleDeleteMonitorRecentPlate,
+  fileExportable,
   handlePrintNow,
-  handlePrintingMonitorControlAction,
-  handlePrintingMonitorStoragePathChange,
-  handleResetPrintingMonitorWebcamStreamSlot,
-  handleSavePrintingMonitorWebcamSnapshot,
   handleSendToPrinter,
-  handleStartMonitorRecentPlate,
-  hasPrintingMonitorFleet,
-  isPreSliceTargetPicker,
-  isPrintingMonitorDebugOpen,
-  isPrintingMonitorPolling,
-  isPrintingMonitorPrinterMenuOpen,
-  isPrintingMonitorRecentPlatesLoading,
-  isPrintingMonitorRtspDebugOpen,
-  isPrintingMonitorSelectedPrinterOffline,
-  isPrintingMonitorStatusRequestInFlight,
-  isPrintingMonitorThumbnailLoaded,
-  isPrintingMonitorWebcamLoaded,
-  isPrintingMonitorWebcamResetBusy,
-  isPrintingMonitorWebcamSnapshotSaving,
-  isPrintingMonitorWithinSlowResponseGrace,
-  isPrintingTargetMaterialsLoading,
   modeBeforePrintingRef,
-  monitorSelectableDevices,
-  monitorWebcamDisplayAspectRatio,
-  monitorWebcamTransform,
-  monitoringDevice,
-  openPrintingMonitorForTargetDevice,
+  monitor,
   performSendToPrinter,
   preSlicePrintConfirmOpen,
   preSlicePrintConfirmResolverRef,
@@ -312,116 +152,166 @@ export function PrintingModals({
   printingDialogIsIndeterminate,
   printingDialogProgressPercent,
   printingDialogStageLabel,
-  printingMonitorActionBusy,
-  printingMonitorActionStatus,
-  printingMonitorAnyActionBusy,
-  printingMonitorCanExpandWebcam,
-  printingMonitorCancelButtonAnimating,
-  printingMonitorCancelButtonDisabled,
-  printingMonitorControlPendingAction,
-  printingMonitorDashboardSnapshots,
-  printingMonitorDebugBundle,
-  printingMonitorDebugCopyState,
-  printingMonitorDebugPanels,
-  printingMonitorDetailWebcamExpanded,
-  printingMonitorDisplayCurrentLayer,
-  printingMonitorDisplayMaterialProfile,
-  printingMonitorDisplayProgressPct,
-  printingMonitorDisplayTotalLayers,
-  printingMonitorEmergencyStopDisabled,
-  printingMonitorHasActivePrint,
-  printingMonitorHasCamera,
-  printingMonitorHeaderBottomLabel,
-  printingMonitorHeaderTitle,
-  printingMonitorHeaderTopLabel,
-  printingMonitorHeaderUsesFleetLabelOrder,
-  printingMonitorInlineWebcamUrl,
-  printingMonitorIsPauseTransition,
-  printingMonitorLastFeatureToggleResponse,
-  printingMonitorLeftColumnRef,
-  printingMonitorModalOpen,
-  printingMonitorModalWidthClass,
-  printingMonitorPauseButtonAnimating,
-  printingMonitorPauseButtonDisabled,
-  printingMonitorPendingConfirmation,
-  printingMonitorPlatesStoragePath,
-  printingMonitorPrinterMenuRef,
-  printingMonitorPrinterThumbnailSrc,
-  printingMonitorRecentPlates,
-  printingMonitorRecentPlatesError,
-  printingMonitorRelayAutoRetryCountRef,
-  printingMonitorRelayAutoRetryTimeoutRef,
-  printingMonitorRelayBaseWsUrl,
-  printingMonitorRelayDebugTransport,
-  printingMonitorRelayReclaimDebug,
-  printingMonitorRtspDebugSummary,
-  printingMonitorRtspSourceUrl,
-  printingMonitorSlowResponseGraceRemainingSec,
-  printingMonitorSnapshot,
-  printingMonitorThumbnailDisplayUrl,
-  printingMonitorThumbnailUrl,
-  printingMonitorUsesTwoColumnDetailLayout,
-  printingMonitorViewMode,
-  printingMonitorWebcamCanResetStreamSlot,
-  printingMonitorWebcamDisplayPresentation,
-  printingMonitorWebcamLoadError,
-  printingMonitorWebcamSectionRef,
-  printingMonitorWebcamStatusPresentation,
-  printingMonitorWebcamUrl,
-  printingMonitorWebcamUsesRelayWs,
-  printingMonitorWebcamViewportRef,
-  printingMonitoringAdapter,
   printingPrintNowBusy,
   printingProcessingElapsedLabel,
   printingReadyPlateId,
   printingSendBusy,
   printingSendStatusText,
-  printingTargetDevice,
-  printingTargetDeviceId,
-  printingTargetMaterialError,
-  printingTargetMaterialGroups,
-  printingTargetMaterialId,
-  printingTargetMaterialOptions,
-  printingTargetPickerOpen,
   printingUploadDialogOpen,
   printingUploadDialogStage,
   printingUploadTelemetry,
-  refreshPrintingMonitorRecentPlates,
-  requiresRemoteMaterialSelectionForUpload,
   scene,
-  schedulePrintingMonitorMjpegReadinessCheck,
-  setIsPrintingMonitorDebugOpen,
-  setIsPrintingMonitorPrinterMenuOpen,
-  setIsPrintingMonitorPrinterThumbnailFailed,
-  setIsPrintingMonitorRtspDebugOpen,
-  setIsPrintingMonitorWebcamLoaded,
   setPreSlicePrintConfirmOpen,
-  setPrintingMonitorDeviceId,
-  setPrintingMonitorModalOpen,
-  setPrintingMonitorPendingConfirmation,
-  setPrintingMonitorViewMode,
-  setPrintingMonitorWebcamAspectRatio,
-  setPrintingMonitorWebcamExpanded,
-  setPrintingMonitorWebcamLoadError,
-  setPrintingTargetDeviceId,
-  setPrintingTargetMaterialId,
-  setPrintingTargetPickerMode,
-  setPrintingTargetPickerOpen,
   setPrintingUploadDialogOpen,
   setShouldAutoSliceOnExportEntry,
   setShowPrintingResliceModal,
   setShowSliceCompletedModal,
   shouldReturnToPrintingAfterSliceRef,
-  shouldShowPrintingMonitorSlowResponseCard,
   showPrintingResliceModal,
   showSliceCompletedModal,
   sliceCompletedModalData,
   slicedLayerHeightMm,
-  triggerPrintingMonitorWebcamRetry,
   uvToolsLaunchingPath,
 }: PrintingModalsProps) {
+  const {
+    cancelPrintingMonitorWebcamReadinessCheck,
+    dashboardMonitorDevices,
+    executeDeleteMonitorRecentPlate,
+    executePrintingMonitorControlAction,
+    executePrintingMonitorFeatureToggle,
+    executePrintingMonitorSdcpDebugCommand,
+    executeStartMonitorRecentPlate,
+    handleCopyPrintingMonitorDebugBundle,
+    handleDeleteMonitorRecentPlate,
+    handlePrintingMonitorControlAction,
+    handlePrintingMonitorStoragePathChange,
+    handleResetPrintingMonitorWebcamStreamSlot,
+    handleSavePrintingMonitorWebcamSnapshot,
+    handleStartMonitorRecentPlate,
+    hasPrintingMonitorFleet,
+    isPreSliceTargetPicker,
+    isPrintingMonitorDebugOpen,
+    isPrintingMonitorPolling,
+    isPrintingMonitorPrinterMenuOpen,
+    isPrintingMonitorRecentPlatesLoading,
+    isPrintingMonitorRtspDebugOpen,
+    isPrintingMonitorSelectedPrinterOffline,
+    isPrintingMonitorStatusRequestInFlight,
+    isPrintingMonitorThumbnailLoaded,
+    isPrintingMonitorWebcamLoaded,
+    isPrintingMonitorWebcamResetBusy,
+    isPrintingMonitorWebcamSnapshotSaving,
+    isPrintingMonitorWithinSlowResponseGrace,
+    isPrintingTargetMaterialsLoading,
+    monitorSelectableDevices,
+    monitorWebcamDisplayAspectRatio,
+    monitorWebcamTransform,
+    monitoringDevice,
+    openPrintingMonitorForTargetDevice,
+    printingMonitorActionBusy,
+    printingMonitorActionStatus,
+    printingMonitorAnyActionBusy,
+    printingMonitorCanExpandWebcam,
+    printingMonitorCancelButtonAnimating,
+    printingMonitorCancelButtonDisabled,
+    printingMonitorControlPendingAction,
+    printingMonitorDashboardSnapshots,
+    printingMonitorDebugBundle,
+    printingMonitorDebugCopyState,
+    printingMonitorDebugPanels,
+    printingMonitorDetailWebcamExpanded,
+    printingMonitorDisplayCurrentLayer,
+    printingMonitorDisplayMaterialProfile,
+    printingMonitorDisplayProgressPct,
+    printingMonitorDisplayTotalLayers,
+    printingMonitorEmergencyStopDisabled,
+    printingMonitorHasActivePrint,
+    printingMonitorHasCamera,
+    printingMonitorHeaderBottomLabel,
+    printingMonitorHeaderTitle,
+    printingMonitorHeaderTopLabel,
+    printingMonitorHeaderUsesFleetLabelOrder,
+    printingMonitorInlineWebcamUrl,
+    printingMonitorIsPauseTransition,
+    printingMonitorLastFeatureToggleResponse,
+    printingMonitorLeftColumnRef,
+    printingMonitorModalOpen,
+    printingMonitorModalWidthClass,
+    printingMonitorPauseButtonAnimating,
+    printingMonitorPauseButtonDisabled,
+    printingMonitorPendingConfirmation,
+    printingMonitorPlatesStoragePath,
+    printingMonitorPrinterMenuRef,
+    printingMonitorPrinterThumbnailSrc,
+    printingMonitorRecentPlates,
+    printingMonitorRecentPlatesError,
+    printingMonitorRelayAutoRetryCountRef,
+    printingMonitorRelayAutoRetryTimeoutRef,
+    printingMonitorRelayBaseWsUrl,
+    printingMonitorRelayDebugTransport,
+    printingMonitorRelayReclaimDebug,
+    printingMonitorRtspDebugSummary,
+    printingMonitorRtspSourceUrl,
+    printingMonitorSlowResponseGraceRemainingSec,
+    printingMonitorSnapshot,
+    printingMonitorThumbnailDisplayUrl,
+    printingMonitorThumbnailUrl,
+    printingMonitorUsesTwoColumnDetailLayout,
+    printingMonitorViewMode,
+    printingMonitorWebcamCanResetStreamSlot,
+    printingMonitorWebcamDisplayPresentation,
+    printingMonitorWebcamLoadError,
+    printingMonitorWebcamSectionRef,
+    printingMonitorWebcamStatusPresentation,
+    printingMonitorWebcamUrl,
+    printingMonitorWebcamUsesRelayWs,
+    printingMonitorWebcamViewportRef,
+    printingMonitoringAdapter,
+    printingTargetDevice,
+    printingTargetDeviceId,
+    printingTargetMaterialError,
+    printingTargetMaterialGroups,
+    printingTargetMaterialId,
+    printingTargetMaterialOptions,
+    printingTargetPickerOpen,
+    refreshPrintingMonitorRecentPlates,
+    requiresRemoteMaterialSelectionForUpload,
+    schedulePrintingMonitorMjpegReadinessCheck,
+    setIsPrintingMonitorDebugOpen,
+    setIsPrintingMonitorPrinterMenuOpen,
+    setIsPrintingMonitorPrinterThumbnailFailed,
+    setIsPrintingMonitorRtspDebugOpen,
+    setIsPrintingMonitorWebcamLoaded,
+    setPrintingMonitorDeviceId,
+    setPrintingMonitorModalOpen,
+    setPrintingMonitorPendingConfirmation,
+    setPrintingMonitorViewMode,
+    setPrintingMonitorWebcamAspectRatio,
+    setPrintingMonitorWebcamExpanded,
+    setPrintingMonitorWebcamLoadError,
+    setPrintingTargetDeviceId,
+    setPrintingTargetMaterialId,
+    setPrintingTargetPickerMode,
+    setPrintingTargetPickerOpen,
+    shouldShowPrintingMonitorSlowResponseCard,
+    triggerPrintingMonitorWebcamRetry,
+  } = monitor;
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
+
+  // An MJPEG <img> fires `load` once, for its first frame. On a fast LAN that frame can arrive before the effect that
+  // resets the webcam state for a new stream URL has run; the readiness check it started is then cancelled and no
+  // second `load` ever comes (the panel stayed on "Loading camera feed…"). While the feed is not marked loaded, look
+  // at the image itself once a second and run the readiness check when it already has frames.
+  const printingMonitorWebcamImageRef = React.useRef<HTMLImageElement | null>(null);
+  React.useEffect(() => {
+    if (isPrintingMonitorWebcamLoaded || printingMonitorWebcamUsesRelayWs || !printingMonitorWebcamUrl) return;
+    const id = window.setInterval(() => {
+      const img = printingMonitorWebcamImageRef.current;
+      if (img && img.naturalWidth > 0 && img.naturalHeight > 0) schedulePrintingMonitorMjpegReadinessCheck(img);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isPrintingMonitorWebcamLoaded, printingMonitorWebcamUrl, printingMonitorWebcamUsesRelayWs, schedulePrintingMonitorMjpegReadinessCheck]);
 
   const cancelPreSlicePrintConfirm = React.useCallback(() => {
     setPreSlicePrintConfirmOpen(false);
@@ -462,6 +352,7 @@ export function PrintingModals({
         onClose={() => setShowSliceCompletedModal(false)}
         filePath={sliceCompletedModalData.filePath}
         slicingTimeMs={sliceCompletedModalData.slicingTimeMs}
+        fileExportable={fileExportable}
         onOpenInUvTools={getSavedUvToolsSettings().enabled ? (fp) => {
           const s = getSavedUvToolsSettings();
           launchExternalProcess(resolveUvToolsExecutablePath(s), fp).catch((err) =>
@@ -1380,9 +1271,14 @@ export function PrintingModals({
                       const currentLayer = Number.isFinite(Number(snapshot?.currentLayer)) ? Math.max(0, Math.round(Number(snapshot?.currentLayer))) : null;
                       const totalLayersRaw = Number.isFinite(Number(snapshot?.totalLayers)) ? Math.round(Number(snapshot?.totalLayers)) : null;
                       const totalLayers = totalLayersRaw != null && totalLayersRaw > 0 ? totalLayersRaw : null;
+                      const reportedProgressPct = Number(snapshot?.progressPct);
+                      // Layer counts are the richer source when a printer
+                      // reports them; otherwise the snapshot's own ratio wins.
                       const progressPct = totalLayers != null && currentLayer != null
                         ? Math.max(0, Math.min(100, ((Math.max(0, currentLayer - 1)) / totalLayers) * 100))
-                        : null;
+                        : Number.isFinite(reportedProgressPct) && snapshot?.progressPct != null
+                          ? Math.max(0, Math.min(100, reportedProgressPct))
+                          : null;
                       const displayCurrentLayer = hasActivePrint ? currentLayer : null;
                       const displayTotalLayers = hasActivePrint ? totalLayers : null;
                       const displayProgressPct = hasActivePrint ? progressPct : null;
@@ -2203,6 +2099,7 @@ export function PrintingModals({
                             />
                           ) : (
                             <img
+                              ref={printingMonitorWebcamImageRef}
                               src={printingMonitorWebcamUrl}
                               alt={_(msg`Printer webcam preview`)}
                               className="block h-full w-full object-contain transition-opacity duration-150"

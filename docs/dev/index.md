@@ -33,6 +33,7 @@ Internals of DragonFruit, for people changing them. Start with [Architecture Ove
 | Get a user's private file for an issue | [Upload Service](upload-service.md) |
 | Change OS file thumbnails | [OS Thumbnails](voxl-thumbnail/index.md) |
 | Add or translate a string | [Localization](localization.md) |
+| Fix a component or hook the React Compiler skips | [React Compiler](react-compiler.md) |
 | Write or change docs | [Contributing](contributing.md) |
 
 ## Ground rules

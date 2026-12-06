@@ -28,6 +28,7 @@ import type { ContactCone, LeafCapAnchor, SupportTipProfile } from '../SupportPr
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
+import { setModelNodeGeometries } from '../autoSupport/meshStore';
 import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
 import { computeNormalSynthesisMetrics } from '../autoSupport/normalSynthesisTelemetry';
 import { buildConeSlotIndex } from '../instanced/coneSlots';
@@ -119,7 +120,7 @@ test('Test 1 (Pen-A1): 0.20 mm closed FrontSide blade stamps maxSafePenetrationM
     accelerateGeometry(raycastGeom);
 
     const bladeMesh = new THREE.Mesh(renderGeom, new THREE.MeshBasicMaterial({ side: THREE.FrontSide }));
-    bladeMesh.userData = { raycastGeometry: raycastGeom };
+    setModelNodeGeometries(bladeMesh, { raycast: raycastGeom });
     bladeMesh.updateMatrixWorld(true);
 
     try {

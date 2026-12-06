@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { resolveManualLeafTipAndCap } from '../../PlacementLogic/PlacementUtils';
 import type { LeafCapAnchor } from '../../SupportPrimitives/ContactCone/types';
+import { modelCavityGeometryOf } from '../../autoSupport/meshStore';
 import { leafPlacementStore } from './leafPlacementState';
 import type { Vec3 } from '../../types';
 
@@ -127,7 +128,7 @@ export function resolveLeafPlacementMeshHit(
     let hitIsInteriorCavity = false;
 
     if (options.placementSurface === 'interior') {
-        const cavityGeometry = meshHit.object.userData?.cavityGeometry as THREE.BufferGeometry | undefined;
+        const cavityGeometry = modelCavityGeometryOf(meshHit.object);
         if (cavityGeometry) {
             const rawModelId = meshHit.object.userData?.modelId;
             const hitModelId = typeof rawModelId === 'string' ? rawModelId : undefined;

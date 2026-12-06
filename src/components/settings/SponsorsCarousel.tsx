@@ -10,6 +10,9 @@ import { Button, Spinner } from '@/components/atoms';
 import { Tooltip } from '@/components/ui/Tooltip';
 import fallbackSponsors from '@/components/settings/sponsors.json';
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
+
 export type Sponsor = {
   name: string;
   slug?: string;
@@ -196,6 +199,38 @@ function writeCachedAvatar(src: string, dataUrl: string) {
   }
 }
 
+/**
+ * A sponsor's avatar as a data URL, or null when every source fails. Tauri
+ * production has no Next.js proxy and S3 CORS blocks fetch(), so Rust (reqwest)
+ * fetches it first; the web goes through the same-origin proxy, then S3
+ * directly, then the original URL without the height parameter.
+ */
+async function fetchSponsorAvatarDataUrl(highResSrc: string, src: string): Promise<string | null> {
+  try {
+    const { invoke } = await loadCore();
+    const dataUrl = await invoke<string>('fetch_sponsor_avatar', { url: highResSrc });
+    if (dataUrl && typeof dataUrl === 'string' && dataUrl.startsWith('data:')) return dataUrl;
+  } catch {
+    // Not in Tauri (web) or host not allowed — fall through to HTTP proxy.
+  }
+  const sources: Array<[string, RequestInit]> = [
+    [`/api/sponsor-avatar?url=${encodeURIComponent(highResSrc)}`, { cache: 'force-cache' }],
+    // Direct S3 fetch may be blocked by CORS, but try anyway (works for <img>, not for fetch).
+    [highResSrc, { cache: 'force-cache', mode: 'cors' }],
+    // The height parameter can 404 (e.g. the gggames proxy): the original src.
+    [src, { cache: 'force-cache', mode: 'cors' }],
+  ];
+  for (const [url, init] of sources) {
+    try {
+      const res = await fetch(url, init);
+      if (res.ok) return await blobToDataURL(await res.blob());
+    } catch {
+      // Try the next source.
+    }
+  }
+  return null;
+}
+
 function CachedAvatar({ src, profile, alt, className, totalAmountDonated }: { src: string; profile?: string | null; alt: string; className: string; totalAmountDonated?: number | null }) {
   const { _ } = useLingui();
   const highResSrc = toHighResUrl(src, profile);
@@ -212,67 +247,26 @@ function CachedAvatar({ src, profile, alt, className, totalAmountDonated }: { sr
       setUrl(cached);
       setLoaded(true);
     }
-  }, [src]);
+  }, [highResSrc]);
 
   useEffect(() => {
     if (!highResSrc) return;
     if (readCachedAvatar(highResSrc)) return; // already cached, no fetch needed
 
     let cancelled = false;
-    const load = async () => {
-      try {
-        // Tauri production: Next.js proxy not available, S3 CORS blocks fetch().
-        // Use Rust (reqwest) to bypass WebView CORS and return a data URL.
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const dataUrl = await invoke<string>('fetch_sponsor_avatar', { url: highResSrc });
-          if (!cancelled && dataUrl && typeof dataUrl === 'string' && dataUrl.startsWith('data:')) {
-            writeCachedAvatar(highResSrc, dataUrl);
-            setUrl(dataUrl);
-            return;
-          }
-        } catch {
-          // Not in Tauri (web) or host not allowed — fall through to HTTP proxy.
-        }
-        // Use same-origin proxy to bypass S3 CORS (No 'Access-Control-Allow-Origin').
-        // In Tauri production the proxy won't exist, so we fallback to direct fetch.
-        const proxyUrl = `/api/sponsor-avatar?url=${encodeURIComponent(highResSrc)}`;
-        let res: Response | null = null;
-        try {
-          res = await fetch(proxyUrl, { cache: 'force-cache' });
-          if (!res.ok) throw new Error(`proxy ${res.status}`);
-        } catch {
-          // Fallback: direct S3 fetch may be blocked by CORS, but try anyway (works for <img>, not for fetch).
-          try {
-            res = await fetch(highResSrc, { cache: 'force-cache', mode: 'cors' });
-            if (!res || !res.ok) throw new Error(`highRes ${res?.status}`);
-          } catch {
-            // High-res proxy/S3 height param failed (e.g. 404 for gggames proxy), fallback to original src without height param
-            try {
-              res = await fetch(src, { cache: 'force-cache', mode: 'cors' });
-            } catch {
-              res = null;
-            }
-          }
-        }
-        if (!res || !res.ok) {
-          if (!cancelled) setUrl(highResSrc);
-          return;
-        }
-        const blob = await res.blob();
-        const dataUrl = await blobToDataURL(blob);
-        if (cancelled) return;
+    void fetchSponsorAvatarDataUrl(highResSrc, src).then((dataUrl) => {
+      if (cancelled) return;
+      if (dataUrl) {
         writeCachedAvatar(highResSrc, dataUrl);
         setUrl(dataUrl);
-      } catch {
-        if (!cancelled) setUrl(highResSrc);
+      } else {
+        setUrl(highResSrc);
       }
-    };
-    void load();
+    });
     return () => {
       cancelled = true;
     };
-  }, [src]);
+  }, [highResSrc, src]);
 
   // Still fetching blob → show small circular progress in place of the avatar.
   if (!url) {
@@ -393,7 +387,7 @@ export function SponsorsCarousel() {
               // Tauri production: WebView fetch to opencollective.com is blocked by CORS (no ACAO for tauri://localhost).
               // Try Rust (reqwest) first when in Tauri; falls through to fetch on web or on error.
               try {
-                const { invoke } = await import('@tauri-apps/api/core');
+                const { invoke } = await loadCore();
                 const text = await invoke<string>('fetch_external_text', { url });
                 const data = JSON.parse(text) as unknown;
                 if (!Array.isArray(data)) return null;
@@ -479,7 +473,7 @@ export function SponsorsCarousel() {
   const openExternal = async (url: string) => {
     try {
       // Platform-specific module that does not exist in browser builds — must be dynamically imported.
-      const { invoke } = await import('@tauri-apps/api/core');
+      const { invoke } = await loadCore();
       await invoke('open_external_url', { url });
     } catch {
       window.open(url, '_blank', 'noopener,noreferrer');

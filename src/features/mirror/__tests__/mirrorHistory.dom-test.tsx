@@ -2,9 +2,9 @@ import assert from 'node:assert/strict';
 import { resolveObjectURL } from 'node:buffer';
 import test from 'node:test';
 import * as THREE from 'three';
-import { useEffect } from 'react';
+import { useEffect, useRef, type RefObject } from 'react';
 import { msg } from '@lingui/core/macro';
-import { useMirrorManager } from '@/features/mirror/useMirrorManager';
+import { useMirrorManager, type MirrorSession } from '@/features/mirror/useMirrorManager';
 import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { serializeVoxlDocumentV2 } from '@/features/scene/voxl';
 import { useTransformManager } from '@/features/transform/useTransformManager';
@@ -100,7 +100,7 @@ globalThis.URL = class extends DomURL {
   }
 } as typeof URL;
 
-type Mounted = { scene: Scene; mirror: Mirror; transformMgr: TransformMgr };
+type Mounted = { scene: Scene; mirror: Mirror; transformMgr: TransformMgr; mirrorSessionRef: RefObject<MirrorSession | null> };
 
 const zModalControl: { defer: boolean; pendingContinue: (() => void) | null } = {
   defer: false,
@@ -115,10 +115,12 @@ const takePendingZContinue = () => {
 function Probe({ onRender }: { onRender: (mounted: Mounted) => void }) {
   const scene = useSceneCollectionManager();
   const transformMgr = useTransformManager({ geom: scene.geom, activeModel: scene.activeModel ?? null });
+  const mirrorSessionRef = useRef<MirrorSession | null>(null);
   const mirror = useMirrorManager({
     scene,
     transformMgr,
     mirrorToolActive: true,
+    mirrorSessionRef,
     suppressTransformPersistenceCycles: () => {},
     requestDestructiveTransformSupportDeletionWithContinuation: (_label, onContinue) => {
       if (zModalControl.defer) {
@@ -129,7 +131,7 @@ function Probe({ onRender }: { onRender: (mounted: Mounted) => void }) {
     },
   });
   useEffect(() => {
-    onRender({ scene, mirror, transformMgr });
+    onRender({ scene, mirror, transformMgr, mirrorSessionRef });
   });
   return null;
 }
@@ -386,7 +388,7 @@ test('tilted Z-mirror preserves exact minZ/maxZ and double-flip is involutive', 
     const geom0 = model().geometry.geometry;
 
     current().mirror.handleMirror('z');
-    await waitFor(() => model().geometry.geometry !== geom0 && current().mirror.mirrorSessionRef.current === null, 'first Z bake');
+    await waitFor(() => model().geometry.geometry !== geom0 && current().mirrorSessionRef.current === null, 'first Z bake');
     await settle(20);
 
     const onceBounds = computePreciseModelWorldBounds(model().geometry, model().transform);
@@ -395,7 +397,7 @@ test('tilted Z-mirror preserves exact minZ/maxZ and double-flip is involutive', 
 
     const geom1 = model().geometry.geometry;
     current().mirror.handleMirror('z');
-    await waitFor(() => model().geometry.geometry !== geom1 && current().mirror.mirrorSessionRef.current === null, 'second Z bake');
+    await waitFor(() => model().geometry.geometry !== geom1 && current().mirrorSessionRef.current === null, 'second Z bake');
     await settle(20);
 
     const twiceBounds = computePreciseModelWorldBounds(model().geometry, model().transform);
@@ -439,7 +441,7 @@ test('deferred Z-modal onContinue after an in-flight X bake settles does not str
 
     // 3. In-flight X worker completes while modal is open, clearing mirrorSessionRef.current.
     manualWorkerReplies.shift()!();
-    await waitFor(() => model().geometry.geometry !== geom0 && current().mirror.mirrorSessionRef.current === null, 'X bake settled');
+    await waitFor(() => model().geometry.geometry !== geom0 && current().mirrorSessionRef.current === null, 'X bake settled');
     await settle(30);
     const geomAfterX = model().geometry.geometry;
 
@@ -451,7 +453,7 @@ test('deferred Z-modal onContinue after an in-flight X bake settles does not str
 
     assert.equal(manualWorkerReplies.length, 1, 'deferred Z continuation must schedule a new bake worker');
     manualWorkerReplies.shift()!();
-    await waitFor(() => model().geometry.geometry !== geomAfterX && current().mirror.mirrorSessionRef.current === null, 'Z bake settled');
+    await waitFor(() => model().geometry.geometry !== geomAfterX && current().mirrorSessionRef.current === null, 'Z bake settled');
     await settle(20);
 
     const { scale } = model().transform;
@@ -593,7 +595,7 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
       current().mirror.handleMirror('x');
       current().mirror.handleMirror('y');
 
-      await waitFor(() => model().geometry.geometry !== src && current().mirror.mirrorSessionRef.current === null, 'X+Y bake');
+      await waitFor(() => model().geometry.geometry !== src && current().mirrorSessionRef.current === null, 'X+Y bake');
       await settle(30);
 
       const { scale } = model().transform;
@@ -620,7 +622,7 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
       current().mirror.handleMirror('x');
       await settle(40);
 
-      assert.equal(current().mirror.mirrorSessionRef.current, null, 'net-zero double X clears session');
+      assert.equal(current().mirrorSessionRef.current, null, 'net-zero double X clears session');
       assert.equal(model().geometry.geometry, geomBefore, 'net-zero double X skips bake');
       const { scale } = model().transform;
       assert.ok(
@@ -665,7 +667,7 @@ test('rapid same-tick handleMirror(x) then handleMirror(y) and handleMirror(x) t
         current().mirror.flushPendingBake();
         await settle(30);
 
-        assert.equal(current().mirror.mirrorSessionRef.current, null, 'flushPendingBake clears mirror session');
+        assert.equal(current().mirrorSessionRef.current, null, 'flushPendingBake clears mirror session');
         assert.notEqual(model().geometry.geometry, srcSync, 'flushPendingBake commits baked geometry');
         const { scale } = model().transform;
         assert.ok(

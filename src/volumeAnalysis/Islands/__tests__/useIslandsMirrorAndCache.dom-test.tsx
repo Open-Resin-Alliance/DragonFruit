@@ -102,6 +102,7 @@ function installTauriMock(options?: {
   const stagedPositions: Float32Array[] = [];
   const scanStagedArgs: TauriCapture['scanStagedArgs'] = [];
   let nextCallbackId = 1;
+  let nextMeshId = 1;
   const win = window as unknown as Record<string, unknown>;
   const prevInternals = win.__TAURI_INTERNALS__;
   const prevEventInternals = win.__TAURI_EVENT_PLUGIN_INTERNALS__;
@@ -111,11 +112,13 @@ function installTauriMock(options?: {
       commands.push(cmd);
       if (cmd === 'plugin:event|listen') return nextCallbackId;
       if (cmd === 'plugin:event|unlisten') return null;
-      if (cmd === 'stage_mesh_binary_set') {
+      if (cmd === 'mesh_store_open_client') return 0;
+      if (cmd === 'mesh_store_drop') return 0;
+      if (cmd === 'mesh_store_put') {
         const bytes = args as Uint8Array;
         const copy = bytes.slice();
         stagedPositions.push(new Float32Array(copy.buffer, copy.byteOffset, copy.byteLength / 4));
-        return null;
+        return `mesh-${nextMeshId++}`;
       }
       if (cmd === 'scan_overhangs_staged') {
         if (options?.onScanOverhangsStaged) {
@@ -327,9 +330,9 @@ test('MIR-01b fallback: when scan_islands_staged rejects, re-stages world windin
     });
     await settle(40);
 
-    const firstStageIdx = tauri.commands.indexOf('stage_mesh_binary_set');
+    const firstStageIdx = tauri.commands.indexOf('mesh_store_put');
     const scanIslandsIdx = tauri.commands.indexOf('scan_islands_staged');
-    const secondStageIdx = tauri.commands.indexOf('stage_mesh_binary_set', firstStageIdx + 1);
+    const secondStageIdx = tauri.commands.indexOf('mesh_store_put', firstStageIdx + 1);
     const scanOverhangsIdx = tauri.commands.indexOf('scan_overhangs_staged');
 
     assert.ok(firstStageIdx >= 0 && scanIslandsIdx > firstStageIdx);
@@ -790,14 +793,17 @@ test('fallback stage_mesh_binary_set aborts before scan_overhangs_staged when su
     invoke: async (cmd: string) => {
       if (cmd === 'plugin:event|listen') return nextCallbackId;
       if (cmd === 'plugin:event|unlisten') return null;
-      if (cmd === 'stage_mesh_binary_set') {
+      if (cmd === 'mesh_store_open_client') return 0;
+      if (cmd === 'mesh_store_drop') return 0;
+      if (cmd === 'mesh_store_put') {
         stageCall += 1;
+        const meshId = `mesh-${stageCall}`;
         if (stageCall === 2) {
-          return new Promise<null>((resolve) => {
-            resolveFallbackStage = () => resolve(null);
+          return new Promise<string>((resolve) => {
+            resolveFallbackStage = () => resolve(meshId);
           });
         }
-        return null;
+        return meshId;
       }
       if (cmd === 'scan_overhangs_staged') {
         overhangCalls += 1;
