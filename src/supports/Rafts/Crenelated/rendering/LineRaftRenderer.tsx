@@ -18,6 +18,7 @@ import { generateChamferedBeam } from '../geometry/generateChamferedBeam';
 import { generatePerimeterWall } from '../geometry/generatePerimeterWall';
 import { generateCrenelatedWallManual } from '../geometry/generateCrenelatedWallManual';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey, type RaftFootprintSource } from '../raftFootprintCircles';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type EdgeKey = string;
 
@@ -454,11 +455,11 @@ export default function LineRaftRenderer({
     if (raftMeshes) {
       for (const meshes of raftMeshes) {
         for (const m of meshes.beamMeshes) {
-          m.raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : () => null;
+          assignFields(m, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
           group.add(m);
         }
         if (meshes.wallMesh) {
-          meshes.wallMesh.raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : () => null;
+          assignFields(meshes.wallMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
           group.add(meshes.wallMesh);
         }
       }
@@ -498,29 +499,28 @@ export default function LineRaftRenderer({
       }
 
       if (material.transparent !== raftTransparent) {
-        material.transparent = raftTransparent;
+        assignFields(material, { transparent: raftTransparent });
       }
 
       if (material.clippingPlanes !== clippingPlanes) {
-        material.clippingPlanes = clippingPlanes;
-        material.needsUpdate = true;
+        assignFields(material, { clippingPlanes, needsUpdate: true });
       }
 
       if (!material.depthTest) {
-        material.depthTest = true;
+        assignFields(material, { depthTest: true });
       }
 
       if (Math.abs(material.opacity - raftOpacity) > 1e-4) {
-        material.opacity = raftOpacity;
+        assignFields(material, { opacity: raftOpacity });
       }
 
       const nextDepthWrite = true;
       if (material.depthWrite !== nextDepthWrite) {
-        material.depthWrite = nextDepthWrite;
+        assignFields(material, { depthWrite: nextDepthWrite });
       }
 
       if (mesh.renderOrder !== ghostRenderOrder) {
-        mesh.renderOrder = ghostRenderOrder;
+        assignFields(mesh, { renderOrder: ghostRenderOrder });
       }
     }
   }, [colorized, effectiveHoverModelId, effectiveVisualActiveModelId, hasSelectedModels, hoverized, raftRevision, raftOpacity, raftTransparent, ghostRenderOrder, raftMeshes, selectedModelIdSet, clippingPlanes]);

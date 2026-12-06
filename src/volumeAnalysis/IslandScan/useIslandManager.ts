@@ -6,6 +6,7 @@ import { computeIslandMarkers, type IslandMarker } from './islandOverlayLogic';
 import { buildIslandInstances, VOXEL_DISC_RADIUS_FACTOR } from '@/volumeAnalysis/Islands/islandInstances';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { withCleanupAsync } from '@/utils/compilerControlFlow';
 
 interface TransformState {
   position: THREE.Vector3;
@@ -17,6 +18,15 @@ interface IslandManagerProps {
   geom: GeometryWithBounds | null;
   transform: TransformState;
   layerHeightMm: number; // Passed from slicing manager
+}
+
+async function runAbortableScan<T>(work: () => Promise<T>): Promise<{ aborted: true } | { aborted: false; value: T }> {
+  try {
+    return { aborted: false, value: await work() };
+  } catch (err) {
+    if (err instanceof Error && err.name === 'AbortError') return { aborted: true };
+    throw err;
+  }
 }
 
 export function useIslandManager({ geom, transform, layerHeightMm }: IslandManagerProps) {
@@ -130,39 +140,40 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
 
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
-    try {
-      const res = await runIslandScan(
-        { geometry: transformedGeom, bbox: transformedBBox },
-        layerHeightMm,
-        {
-          px_mm: pxMm,
-          support_buffer_mm: supportBufMm,
-          connectivity,
-          min_island_area_mm2: minIslandAreaMm2,
-          min_overlap_px: minOverlapPx,
-          overlap_neighborhood_px: overlapNeighborhoodPx,
-          useSurfaceContiguity,
-        },
-        (done, total, phase, phaseNumber, phaseCount) => {
-          if (scanEpochRef.current !== epoch) return;
-          setScanProgress({ done, total, phase, phaseNumber, phaseCount });
-        },
-        controller.signal,
-      );
-      if (scanEpochRef.current !== epoch || controller.signal.aborted) return;
-      setScanData(res);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      throw err;
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      transformedGeom.dispose();
-      if (scanEpochRef.current === epoch) {
-        setScanning(false);
-      }
-    }
+    await withCleanupAsync(
+      async () => {
+        const outcome = await runAbortableScan(() => runIslandScan(
+          { geometry: transformedGeom, bbox: transformedBBox },
+          layerHeightMm,
+          {
+            px_mm: pxMm,
+            support_buffer_mm: supportBufMm,
+            connectivity,
+            min_island_area_mm2: minIslandAreaMm2,
+            min_overlap_px: minOverlapPx,
+            overlap_neighborhood_px: overlapNeighborhoodPx,
+            useSurfaceContiguity,
+          },
+          (done, total, phase, phaseNumber, phaseCount) => {
+            if (scanEpochRef.current !== epoch) return;
+            setScanProgress({ done, total, phase, phaseNumber, phaseCount });
+          },
+          controller.signal,
+        ));
+        if (outcome.aborted) return;
+        if (scanEpochRef.current !== epoch || controller.signal.aborted) return;
+        setScanData(outcome.value);
+      },
+      () => {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        transformedGeom.dispose();
+        if (scanEpochRef.current === epoch) {
+          setScanning(false);
+        }
+      },
+    );
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
   const onRunScanlineScan = useCallback(async () => {
@@ -182,41 +193,42 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: Math.max(0, Math.ceil((transformedBBox.max.z - transformedBBox.min.z) / layerHeightMm)) });
 
     const startTime = performance.now();
-    try {
-      const res = await runScanlineScan(
-        { geometry: transformedGeom, bbox: transformedBBox },
-        layerHeightMm,
-        {
-          px_mm: pxMm,
-          support_buffer_mm: supportBufMm,
-          connectivity,
-          min_island_area_mm2: minIslandAreaMm2,
-          min_overlap_px: minOverlapPx,
-          overlap_neighborhood_px: overlapNeighborhoodPx,
-          useSurfaceContiguity,
-        },
-        (done, total, phase, phaseNumber, phaseCount) => {
-          if (scanEpochRef.current !== epoch) return;
-          setScanProgress({ done, total, phase, phaseNumber, phaseCount });
-        },
-        controller.signal,
-      );
-      if (scanEpochRef.current !== epoch || controller.signal.aborted) return;
-      const endTime = performance.now();
-      console.log(`Scanline Scan took ${(endTime - startTime).toFixed(2)}ms`);
-      setScanData(res);
-    } catch (err) {
-      if (err instanceof Error && err.name === 'AbortError') return;
-      throw err;
-    } finally {
-      if (abortControllerRef.current === controller) {
-        abortControllerRef.current = null;
-      }
-      transformedGeom.dispose();
-      if (scanEpochRef.current === epoch) {
-        setScanning(false);
-      }
-    }
+    await withCleanupAsync(
+      async () => {
+        const outcome = await runAbortableScan(() => runScanlineScan(
+          { geometry: transformedGeom, bbox: transformedBBox },
+          layerHeightMm,
+          {
+            px_mm: pxMm,
+            support_buffer_mm: supportBufMm,
+            connectivity,
+            min_island_area_mm2: minIslandAreaMm2,
+            min_overlap_px: minOverlapPx,
+            overlap_neighborhood_px: overlapNeighborhoodPx,
+            useSurfaceContiguity,
+          },
+          (done, total, phase, phaseNumber, phaseCount) => {
+            if (scanEpochRef.current !== epoch) return;
+            setScanProgress({ done, total, phase, phaseNumber, phaseCount });
+          },
+          controller.signal,
+        ));
+        if (outcome.aborted) return;
+        if (scanEpochRef.current !== epoch || controller.signal.aborted) return;
+        const endTime = performance.now();
+        console.log(`Scanline Scan took ${(endTime - startTime).toFixed(2)}ms`);
+        setScanData(outcome.value);
+      },
+      () => {
+        if (abortControllerRef.current === controller) {
+          abortControllerRef.current = null;
+        }
+        transformedGeom.dispose();
+        if (scanEpochRef.current === epoch) {
+          setScanning(false);
+        }
+      },
+    );
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx, useSurfaceContiguity]);
 
   const onRunNativeIslandScan = useCallback(async () => {
@@ -236,33 +248,36 @@ export function useIslandManager({ geom, transform, layerHeightMm }: IslandManag
     setScanProgress({ done: 0, total: numLayers });
 
     const startTime = performance.now();
-    try {
-      const res = await runIslandScanNative(
-        { geometry: transformedGeom, bbox: transformedBBox },
-        layerHeightMm,
-        {
-          px_mm: pxMm,
-          support_buffer_mm: supportBufMm,
-          connectivity,
-          min_island_area_mm2: minIslandAreaMm2,
-          min_overlap_px: minOverlapPx,
-          overlap_neighborhood_px: overlapNeighborhoodPx,
-        },
-        (done: number, total: number) => {
-          if (scanEpochRef.current !== epoch) return;
-          setScanProgress({ done, total, phase: 'Slicing' });
+    await withCleanupAsync(
+      async () => {
+        const res = await runIslandScanNative(
+          { geometry: transformedGeom, bbox: transformedBBox },
+          layerHeightMm,
+          {
+            px_mm: pxMm,
+            support_buffer_mm: supportBufMm,
+            connectivity,
+            min_island_area_mm2: minIslandAreaMm2,
+            min_overlap_px: minOverlapPx,
+            overlap_neighborhood_px: overlapNeighborhoodPx,
+          },
+          (done: number, total: number) => {
+            if (scanEpochRef.current !== epoch) return;
+            setScanProgress({ done, total, phase: 'Slicing' });
+          }
+        );
+        if (scanEpochRef.current !== epoch) return;
+        const endTime = performance.now();
+        console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
+        setScanData(res);
+      },
+      () => {
+        transformedGeom.dispose();
+        if (scanEpochRef.current === epoch) {
+          setScanning(false);
         }
-      );
-      if (scanEpochRef.current !== epoch) return;
-      const endTime = performance.now();
-      console.log(`Native Island Scan took ${(endTime - startTime).toFixed(2)}ms`);
-      setScanData(res);
-    } finally {
-      transformedGeom.dispose();
-      if (scanEpochRef.current === epoch) {
-        setScanning(false);
-      }
-    }
+      },
+    );
   }, [geom, prepareTransformedGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minIslandAreaMm2, minOverlapPx, overlapNeighborhoodPx]);
 
   // Compute markers

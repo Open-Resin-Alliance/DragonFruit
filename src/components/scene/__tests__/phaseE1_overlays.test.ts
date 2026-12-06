@@ -128,8 +128,8 @@ test('IslandInstancesOverlay wires layerHeightMm prop fallback and pin/bias unif
   assert.match(source, /uMinPinScreenRadiusPx\s*:\s*\{\s*value:\s*MIN_PIN_SCREEN_RADIUS_CSS_PX\s*\}/);
   assert.match(source, /uDepthBiasMm\s*:\s*\{\s*value:\s*depthBiasMm\s*\}/);
   assert.match(source, /uPinExtraBiasMm\s*:\s*\{\s*value:\s*PIN_EXTRA_DEPTH_BIAS_MM\s*\}/);
-  assert.match(source, /uniforms\.uMinPinScreenRadiusPx\.value\s*=\s*MIN_PIN_SCREEN_RADIUS_CSS_PX\s*\*\s*dpr/);
-  assert.match(source, /uniforms\.uDepthBiasMm\.value\s*=\s*depthBiasMm/);
+  assert.match(source, /assignFields\(\s*uniforms\.uMinPinScreenRadiusPx\s*,\s*\{\s*value:\s*MIN_PIN_SCREEN_RADIUS_CSS_PX\s*\*\s*dpr\s*\}\s*\)/);
+  assert.match(source, /assignFields\(\s*uniforms\.uDepthBiasMm\s*,\s*\{\s*value:\s*depthBiasMm\s*\}\s*\)/);
   assert.match(source, /renderOrder=\{999\}/);
   assert.match(source, /renderOrder=\{1000\}/);
 });

@@ -245,8 +245,12 @@ import {
   type TrackpadGestureAction,
   type TrackpadGesturePose,
 } from '@/components/scene/camera/trackpadGesturePose';
+import { assignFields, attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 
-const Canvas = dynamic(() => import('@react-three/fiber').then(m => m.Canvas), { ssr: false });
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadFiber = () => import('@react-three/fiber');
+
+const Canvas = dynamic(() => loadFiber().then(m => m.Canvas), { ssr: false });
 
 /**
  * Phase 1.8: every visible model's Prepare supports are drawn as one merged
@@ -520,6 +524,40 @@ function sameCollectionRefs(a: readonly unknown[] | null | undefined, b: readonl
     if (a[i] !== b[i]) return false;
   }
   return true;
+}
+
+/**
+ * A ref to entry `id` of a map held in a ref, looked up whenever `.current` is
+ * read, so it follows a mesh that remounts under the same id. The getter lives
+ * at module level because the compiler cannot compile one inside a component.
+ */
+function lookupRef<T>(
+  refs: React.RefObject<Record<string, T | null>>,
+  id: string | null | undefined,
+): { readonly current: T | null } {
+  return {
+    get current() {
+      return id ? refs.current[id] ?? null : null;
+    },
+  };
+}
+
+/**
+ * The ref callback for `id`, made once and kept in `cache`, so a mesh is not
+ * detached and attached again on every render. The cache is written here rather
+ * than in the component, which the compiler would not compile.
+ */
+function cachedRefCallback<T>(
+  cache: Map<string, (node: T | null) => void>,
+  id: string,
+  assign: (id: string, node: T | null) => void,
+): (node: T | null) => void {
+  let callback = cache.get(id);
+  if (!callback) {
+    callback = (node) => assign(id, node);
+    cache.set(id, callback);
+  }
+  return callback;
 }
 
 export function SceneCanvas({
@@ -1144,21 +1182,33 @@ export function SceneCanvas({
     return map;
   }, [models]);
 
+  const meshRefs = React.useRef<Record<string, THREE.Group | null>>({});
+  const actualMeshRefs = React.useRef<Record<string, THREE.Mesh | null>>({});
+  const [meshGroupRefCallbacks] = React.useState(() => new Map<string, (node: THREE.Group | null) => void>());
+  const [actualMeshRefCallbacks] = React.useState(() => new Map<string, (node: THREE.Mesh | null) => void>());
+  const assignMeshGroupRef = React.useCallback((id: string, node: THREE.Group | null) => {
+    meshRefs.current[id] = node;
+  }, []);
+  const assignActualMeshRef = React.useCallback((id: string, node: THREE.Mesh | null) => {
+    actualMeshRefs.current[id] = node;
+    setModelMesh(id, node);
+  }, []);
+
   React.useEffect(() => {
     const modelIdSet = new Set(models.map((model) => model.id));
-    for (const id of Object.keys(meshGroupRefCallbacks.current)) {
+    for (const id of [...meshGroupRefCallbacks.keys()]) {
       if (!modelIdSet.has(id)) {
-        delete meshGroupRefCallbacks.current[id];
+        meshGroupRefCallbacks.delete(id);
         delete meshRefs.current[id];
       }
     }
-    for (const id of Object.keys(actualMeshRefCallbacks.current)) {
+    for (const id of [...actualMeshRefCallbacks.keys()]) {
       if (!modelIdSet.has(id)) {
-        delete actualMeshRefCallbacks.current[id];
+        actualMeshRefCallbacks.delete(id);
         delete actualMeshRefs.current[id];
       }
     }
-  }, [models]);
+  }, [actualMeshRefCallbacks, meshGroupRefCallbacks, models]);
 
   const alignLiveTransformToLift = React.useCallback((model: LoadedModel | null | undefined, candidate: ModelTransform | null) => {
     if (!model || !candidate) return candidate;
@@ -1212,11 +1262,6 @@ export function SceneCanvas({
   const activePrintabilityReport = stressOverlayActive && activeModelId
     ? frameStressSnap.printabilityByModelId[activeModelId] ?? null
     : null;
-
-  const meshRefs = React.useRef<Record<string, THREE.Group | null>>({});
-  const actualMeshRefs = React.useRef<Record<string, THREE.Mesh | null>>({});
-  const meshGroupRefCallbacks = React.useRef<Record<string, (node: THREE.Group | null) => void>>({});
-  const actualMeshRefCallbacks = React.useRef<Record<string, (node: THREE.Mesh | null) => void>>({});
 
   const supportPlacementGuideActive = useSupportPlacementGuideActive();
   const [supportHelpEnabled, setSupportHelpEnabled] = React.useState(() => getSupportPlacementHelpEnabled());
@@ -1293,7 +1338,7 @@ export function SceneCanvas({
     const dragGroup = supportDragGroupRef?.current;
     if (dragGroup) {
       dragGroup.matrix.identity();
-      dragGroup.matrixAutoUpdate = true;
+      assignFields(dragGroup, { matrixAutoUpdate: true });
     }
     gizmoDragBeforeMatrixRef.current = null;
   }, [supportDragGroupRef]);
@@ -2057,38 +2102,9 @@ export function SceneCanvas({
     [supportStateForBounds],
   );
 
-  const computeSupportAndRaftWorldBounds = React.useCallback((modelId: string): THREE.Box3 | null => {
-    // During active gizmo drags, keep bounds work minimal to preserve interaction FPS.
-    if (isGizmoDragging || isGizmoRetargeting) return null;
-
-    const cached = supportBoundsCacheRef.current;
-    // A raft-settings change re-shapes every model's raft. A support write
-    // replaces only the entities of the models it touched, so a move re-walks
-    // the moved model and returns the cached box for every other one — this is
-    // the per-model half of the cost a plate-wide invalidation used to pay.
-    if (cached && cached.settings === raftSettingsForBounds) {
-      const changed = changedModelsSince(cached.index, supportBoundsIndex);
-      if (!changed.has(modelId)) {
-        const previous = cached.byModel.get(modelId);
-        if (previous !== undefined) return previous;
-      }
-    }
-
-    const computed = computeSupportAndRaftWorldBoundsUncached(modelId);
-    const reusable = cached && cached.settings === raftSettingsForBounds ? cached : null;
-    const byModel = reusable ? reusable.byModel : new Map<string, THREE.Box3 | null>();
-    byModel.set(modelId, computed);
-    supportBoundsCacheRef.current = {
-      settings: raftSettingsForBounds,
-      index: supportBoundsIndex,
-      byModel,
-    };
-    return computed;
-  }, [changedModelsSince, isGizmoDragging, isGizmoRetargeting, raftSettingsForBounds, supportBoundsIndex]);
-
   const computeSupportAndRaftWorldBoundsUncached = React.useCallback((modelId: string): THREE.Box3 | null => {
     const perfStart = perfMark();
-    try {
+    return withCleanup(() => {
     const bounds = new THREE.Box3();
     let hasAny = false;
     const BUILD_PLATE_Z = 0;
@@ -2226,10 +2242,40 @@ export function SceneCanvas({
     }
 
     return hasAny ? bounds : null;
-    } finally {
+    }, () => {
       perfMeasure('bounds:support', perfStart);
-    }
+    });
   }, [raftBaseCirclesByModelKey, raftSettingsForBounds, supportBoundsIndex]);
+
+  const computeSupportAndRaftWorldBounds = React.useCallback((modelId: string): THREE.Box3 | null => {
+    // During active gizmo drags, keep bounds work minimal to preserve interaction FPS.
+    if (isGizmoDragging || isGizmoRetargeting) return null;
+
+    const cached = supportBoundsCacheRef.current;
+    // A raft-settings change re-shapes every model's raft. A support write
+    // replaces only the entities of the models it touched, so a move re-walks
+    // the moved model and returns the cached box for every other one — this is
+    // the per-model half of the cost a plate-wide invalidation used to pay.
+    if (cached && cached.settings === raftSettingsForBounds) {
+      const changed = changedModelsSince(cached.index, supportBoundsIndex);
+      if (!changed.has(modelId)) {
+        const previous = cached.byModel.get(modelId);
+        if (previous !== undefined) return previous;
+      }
+    }
+
+    const computed = computeSupportAndRaftWorldBoundsUncached(modelId);
+    const reusable = cached && cached.settings === raftSettingsForBounds ? cached : null;
+    const byModel = reusable ? reusable.byModel : new Map<string, THREE.Box3 | null>();
+    byModel.set(modelId, computed);
+    supportBoundsCacheRef.current = {
+      settings: raftSettingsForBounds,
+      index: supportBoundsIndex,
+      byModel,
+    };
+    return computed;
+  }, [changedModelsSince, isGizmoDragging, isGizmoRetargeting, raftSettingsForBounds, supportBoundsIndex]);
+
 
   const computeModelWorldBounds = React.useCallback((
     model: LoadedModel,
@@ -2772,20 +2818,12 @@ export function SceneCanvas({
 
   // Computed refs for active model
   const activeGroupRef = React.useMemo(
-    () => ({
-      get current() {
-        return activeModelId ? meshRefs.current[activeModelId] : null;
-      },
-    }),
+    () => lookupRef(meshRefs, activeModelId),
     [activeModelId],
   );
 
   const activeActualMeshRef = React.useMemo(
-    () => ({
-      get current() {
-        return activeModelId ? actualMeshRefs.current[activeModelId] : null;
-      },
-    }),
+    () => lookupRef(actualMeshRefs, activeModelId),
     [activeModelId],
   );
 
@@ -2985,7 +3023,7 @@ export function SceneCanvas({
 
     if (isActiveGizmoZMove) {
       dragGroup.matrix.identity();
-      dragGroup.matrixAutoUpdate = true;
+      assignFields(dragGroup, { matrixAutoUpdate: true });
       return;
     }
 
@@ -2999,7 +3037,7 @@ export function SceneCanvas({
     const inv = _dragWorkInvBefore.current.copy(beforeMat).invert();
     // delta = currentMatrix * inverse(beforeMatrix)
     dragGroup.matrix.multiplyMatrices(cur, inv);
-    dragGroup.matrixAutoUpdate = false;
+    assignFields(dragGroup, { matrixAutoUpdate: false });
   }, [activeGroupRef, activeModelId, isActiveGizmoZMove, mode, supportDragGroupRef]);
 
   const composeModelTransformMatrix = React.useCallback((t: ModelTransform) => {
@@ -3029,7 +3067,7 @@ export function SceneCanvas({
     if (isActiveGizmoZMove) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3037,7 +3075,7 @@ export function SceneCanvas({
     if (mode !== 'prepare' || transformMode !== 'transform' || !activeModelId || !transform) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3048,7 +3086,7 @@ export function SceneCanvas({
     if (!effectiveHoldSupportDragDelta) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
@@ -3062,14 +3100,14 @@ export function SceneCanvas({
     if (matricesApproximatelyEqual(committedMatrix, liveMatrix)) {
       if (!dragGroup.matrixAutoUpdate) {
         dragGroup.matrix.identity();
-        dragGroup.matrixAutoUpdate = true;
+        assignFields(dragGroup, { matrixAutoUpdate: true });
       }
       return;
     }
 
     const delta = new THREE.Matrix4().multiplyMatrices(liveMatrix, committedMatrix.clone().invert());
     dragGroup.matrix.copy(delta);
-    dragGroup.matrixAutoUpdate = false;
+    assignFields(dragGroup, { matrixAutoUpdate: false });
   }, [
     activeModelId,
     isActiveGizmoZMove,
@@ -5542,169 +5580,173 @@ export function SceneCanvas({
         controls.update();
       };
 
-      try {
-        (controls as any).enabled = false;
-        orbitInteractionActiveRef.current = true;
-        orbitInteractionMovedRef.current = true;
-        setIsOrbitInteracting(true);
-        window.dispatchEvent(new Event('picking-orbit-start'));
+      await withCleanupAsync(async () => {
+        const attempted = await attemptAsync(async () => {
+          (controls as any).enabled = false;
+          orbitInteractionActiveRef.current = true;
+          orbitInteractionMovedRef.current = true;
+          setIsOrbitInteracting(true);
+          window.dispatchEvent(new Event('picking-orbit-start'));
 
-        const visibleBounds = models
-          .filter((model) => model.visible)
-          .map((model) => modelWorldBounds.get(model.id))
-          .filter((box): box is THREE.Box3 => !!box && !box.isEmpty());
+          const visibleBounds = models
+            .filter((model) => model.visible)
+            .map((model) => modelWorldBounds.get(model.id))
+            .filter((box): box is THREE.Box3 => !!box && !box.isEmpty());
 
-        const center = new THREE.Vector3();
-        if (visibleBounds.length > 0) {
-          const union = visibleBounds[0].clone();
-          for (let i = 1; i < visibleBounds.length; i += 1) {
-            union.union(visibleBounds[i]);
-          }
-          union.getCenter(center);
-        } else {
-          center.copy(controls.target);
-        }
-
-        const initialOffset = camera.position.clone().sub(controls.target);
-        if (initialOffset.lengthSq() < 1e-6) {
-          initialOffset.set(0, -120, 80);
-        }
-
-        const baseRadius3d = Math.max(18, initialOffset.length());
-        const initialAzimuth = Math.atan2(initialOffset.y, initialOffset.x);
-        const horizontalRadius = Math.max(1e-6, Math.hypot(initialOffset.x, initialOffset.y));
-        const initialElevation = Math.atan2(initialOffset.z, horizontalRadius);
-
-        const phaseProfilesByStress: Record<DiagnosticsBenchmarkStressProfile, Array<{
-          phase: DiagnosticsBenchmarkPhaseName;
-          durationMs: number;
-          azimuthTurns: number;
-          elevationCycles: number;
-          elevationAmplitudeDeg: number;
-          radialPulseCycles: number;
-          radialAmplitude: number;
-        }>> = {
-          quick: [
-            { phase: 'slow', durationMs: 3500, azimuthTurns: 0.8, elevationCycles: 0.8, elevationAmplitudeDeg: 18, radialPulseCycles: 0.6, radialAmplitude: 0.04 },
-            { phase: 'medium', durationMs: 2600, azimuthTurns: 1.1, elevationCycles: 1.1, elevationAmplitudeDeg: 24, radialPulseCycles: 0.85, radialAmplitude: 0.055 },
-            { phase: 'fast', durationMs: 2000, azimuthTurns: 1.45, elevationCycles: 1.35, elevationAmplitudeDeg: 30, radialPulseCycles: 1.2, radialAmplitude: 0.07 },
-          ],
-          standard: [
-            { phase: 'slow', durationMs: 9000, azimuthTurns: 1.1, elevationCycles: 1.0, elevationAmplitudeDeg: 22, radialPulseCycles: 0.8, radialAmplitude: 0.05 },
-            { phase: 'medium', durationMs: 6000, azimuthTurns: 1.5, elevationCycles: 1.4, elevationAmplitudeDeg: 28, radialPulseCycles: 1.15, radialAmplitude: 0.07 },
-            { phase: 'fast', durationMs: 4200, azimuthTurns: 2.1, elevationCycles: 1.9, elevationAmplitudeDeg: 34, radialPulseCycles: 1.6, radialAmplitude: 0.09 },
-          ],
-          torture: [
-            { phase: 'slow', durationMs: 14000, azimuthTurns: 1.6, elevationCycles: 1.35, elevationAmplitudeDeg: 26, radialPulseCycles: 1.1, radialAmplitude: 0.07 },
-            { phase: 'medium', durationMs: 10500, azimuthTurns: 2.4, elevationCycles: 2.0, elevationAmplitudeDeg: 34, radialPulseCycles: 1.8, radialAmplitude: 0.1 },
-            { phase: 'fast', durationMs: 8200, azimuthTurns: 3.35, elevationCycles: 2.7, elevationAmplitudeDeg: 40, radialPulseCycles: 2.4, radialAmplitude: 0.13 },
-          ],
-        };
-
-        const phases = phaseProfilesByStress[stressProfile] ?? phaseProfilesByStress.standard;
-
-        const phaseResults: DiagnosticsBenchmarkPhaseResult[] = [];
-        const allSamplesMs: number[] = [];
-
-        let phaseStartAzimuth = initialAzimuth;
-        for (const phaseConfig of phases) {
-          if (benchmarkRunIdRef.current !== requestId) {
-            throw new Error('Benchmark interrupted.');
+          const center = new THREE.Vector3();
+          if (visibleBounds.length > 0) {
+            const union = visibleBounds[0].clone();
+            for (let i = 1; i < visibleBounds.length; i += 1) {
+              union.union(visibleBounds[i]);
+            }
+            union.getCenter(center);
+          } else {
+            center.copy(controls.target);
           }
 
-          const phaseSamples: number[] = [];
-          const phaseStartTime = performance.now();
-          let lastFrameTs: number | null = null;
+          const initialOffset = camera.position.clone().sub(controls.target);
+          if (initialOffset.lengthSq() < 1e-6) {
+            initialOffset.set(0, -120, 80);
+          }
 
-          await new Promise<void>((resolve) => {
-            const tick = (now: number) => {
-              if (benchmarkRunIdRef.current !== requestId) {
-                resolve();
-                return;
-              }
+          const baseRadius3d = Math.max(18, initialOffset.length());
+          const initialAzimuth = Math.atan2(initialOffset.y, initialOffset.x);
+          const horizontalRadius = Math.max(1e-6, Math.hypot(initialOffset.x, initialOffset.y));
+          const initialElevation = Math.atan2(initialOffset.z, horizontalRadius);
 
-              const elapsed = now - phaseStartTime;
-              const t = Math.min(1, elapsed / phaseConfig.durationMs);
+          const phaseProfilesByStress: Record<DiagnosticsBenchmarkStressProfile, Array<{
+            phase: DiagnosticsBenchmarkPhaseName;
+            durationMs: number;
+            azimuthTurns: number;
+            elevationCycles: number;
+            elevationAmplitudeDeg: number;
+            radialPulseCycles: number;
+            radialAmplitude: number;
+          }>> = {
+            quick: [
+              { phase: 'slow', durationMs: 3500, azimuthTurns: 0.8, elevationCycles: 0.8, elevationAmplitudeDeg: 18, radialPulseCycles: 0.6, radialAmplitude: 0.04 },
+              { phase: 'medium', durationMs: 2600, azimuthTurns: 1.1, elevationCycles: 1.1, elevationAmplitudeDeg: 24, radialPulseCycles: 0.85, radialAmplitude: 0.055 },
+              { phase: 'fast', durationMs: 2000, azimuthTurns: 1.45, elevationCycles: 1.35, elevationAmplitudeDeg: 30, radialPulseCycles: 1.2, radialAmplitude: 0.07 },
+            ],
+            standard: [
+              { phase: 'slow', durationMs: 9000, azimuthTurns: 1.1, elevationCycles: 1.0, elevationAmplitudeDeg: 22, radialPulseCycles: 0.8, radialAmplitude: 0.05 },
+              { phase: 'medium', durationMs: 6000, azimuthTurns: 1.5, elevationCycles: 1.4, elevationAmplitudeDeg: 28, radialPulseCycles: 1.15, radialAmplitude: 0.07 },
+              { phase: 'fast', durationMs: 4200, azimuthTurns: 2.1, elevationCycles: 1.9, elevationAmplitudeDeg: 34, radialPulseCycles: 1.6, radialAmplitude: 0.09 },
+            ],
+            torture: [
+              { phase: 'slow', durationMs: 14000, azimuthTurns: 1.6, elevationCycles: 1.35, elevationAmplitudeDeg: 26, radialPulseCycles: 1.1, radialAmplitude: 0.07 },
+              { phase: 'medium', durationMs: 10500, azimuthTurns: 2.4, elevationCycles: 2.0, elevationAmplitudeDeg: 34, radialPulseCycles: 1.8, radialAmplitude: 0.1 },
+              { phase: 'fast', durationMs: 8200, azimuthTurns: 3.35, elevationCycles: 2.7, elevationAmplitudeDeg: 40, radialPulseCycles: 2.4, radialAmplitude: 0.13 },
+            ],
+          };
 
-              if (lastFrameTs != null) {
-                const dt = Math.max(0, now - lastFrameTs);
-                if (dt > 0) {
-                  phaseSamples.push(dt);
-                  allSamplesMs.push(dt);
+          const phases = phaseProfilesByStress[stressProfile] ?? phaseProfilesByStress.standard;
+
+          const phaseResults: DiagnosticsBenchmarkPhaseResult[] = [];
+          const allSamplesMs: number[] = [];
+
+          let phaseStartAzimuth = initialAzimuth;
+          for (const phaseConfig of phases) {
+            if (benchmarkRunIdRef.current !== requestId) {
+              throw new Error('Benchmark interrupted.');
+            }
+
+            const phaseSamples: number[] = [];
+            const phaseStartTime = performance.now();
+            let lastFrameTs: number | null = null;
+
+            await new Promise<void>((resolve) => {
+              const tick = (now: number) => {
+                if (benchmarkRunIdRef.current !== requestId) {
+                  resolve();
+                  return;
                 }
-              }
-              lastFrameTs = now;
 
-              const azimuth = phaseStartAzimuth + (t * phaseConfig.azimuthTurns * Math.PI * 2);
-              const elevationSwing = Math.sin((t * phaseConfig.elevationCycles * Math.PI * 2) + (phaseConfig.azimuthTurns * 0.5));
-              const elevationAmp = THREE.MathUtils.degToRad(phaseConfig.elevationAmplitudeDeg);
-              const elevation = THREE.MathUtils.clamp(
-                initialElevation + (elevationSwing * elevationAmp),
-                THREE.MathUtils.degToRad(-72),
-                THREE.MathUtils.degToRad(72),
-              );
-              const radialPulse = 1 + (Math.sin((t * phaseConfig.radialPulseCycles * Math.PI * 2) + (phaseConfig.elevationCycles * 0.7)) * phaseConfig.radialAmplitude);
-              const radius = baseRadius3d * radialPulse;
+                const elapsed = now - phaseStartTime;
+                const t = Math.min(1, elapsed / phaseConfig.durationMs);
 
-              const cosElevation = Math.cos(elevation);
-              const x = Math.cos(azimuth) * cosElevation * radius;
-              const y = Math.sin(azimuth) * cosElevation * radius;
-              const z = Math.sin(elevation) * radius;
+                if (lastFrameTs != null) {
+                  const dt = Math.max(0, now - lastFrameTs);
+                  if (dt > 0) {
+                    phaseSamples.push(dt);
+                    allSamplesMs.push(dt);
+                  }
+                }
+                lastFrameTs = now;
 
-              camera.position.set(center.x + x, center.y + y, center.z + z);
-              controls.target.copy(center);
-              controls.update();
-              updateOrbitControlSpeeds();
-              updateCameraBelowBuildPlate();
-              onCameraChange?.();
-              window.dispatchEvent(new Event('picking-orbit-change'));
+                const azimuth = phaseStartAzimuth + (t * phaseConfig.azimuthTurns * Math.PI * 2);
+                const elevationSwing = Math.sin((t * phaseConfig.elevationCycles * Math.PI * 2) + (phaseConfig.azimuthTurns * 0.5));
+                const elevationAmp = THREE.MathUtils.degToRad(phaseConfig.elevationAmplitudeDeg);
+                const elevation = THREE.MathUtils.clamp(
+                  initialElevation + (elevationSwing * elevationAmp),
+                  THREE.MathUtils.degToRad(-72),
+                  THREE.MathUtils.degToRad(72),
+                );
+                const radialPulse = 1 + (Math.sin((t * phaseConfig.radialPulseCycles * Math.PI * 2) + (phaseConfig.elevationCycles * 0.7)) * phaseConfig.radialAmplitude);
+                const radius = baseRadius3d * radialPulse;
 
-              if (t < 1) {
-                requestAnimationFrame(tick);
-              } else {
-                resolve();
-              }
-            };
+                const cosElevation = Math.cos(elevation);
+                const x = Math.cos(azimuth) * cosElevation * radius;
+                const y = Math.sin(azimuth) * cosElevation * radius;
+                const z = Math.sin(elevation) * radius;
 
-            requestAnimationFrame(tick);
-          });
+                camera.position.set(center.x + x, center.y + y, center.z + z);
+                controls.target.copy(center);
+                controls.update();
+                updateOrbitControlSpeeds();
+                updateCameraBelowBuildPlate();
+                onCameraChange?.();
+                window.dispatchEvent(new Event('picking-orbit-change'));
 
-          const phaseDuration = Math.max(0, performance.now() - phaseStartTime);
-          const phaseStats = computeStats(phaseSamples, phaseDuration);
-          phaseResults.push({ phase: phaseConfig.phase, stats: phaseStats });
+                if (t < 1) {
+                  requestAnimationFrame(tick);
+                } else {
+                  resolve();
+                }
+              };
+
+              requestAnimationFrame(tick);
+            });
+
+            const phaseDuration = Math.max(0, performance.now() - phaseStartTime);
+            const phaseStats = computeStats(phaseSamples, phaseDuration);
+            phaseResults.push({ phase: phaseConfig.phase, stats: phaseStats });
+            dispatchProgress({
+              requestId,
+              status: 'phase-complete',
+              phase: phaseConfig.phase,
+              message: `${phaseConfig.phase} sweep complete`,
+            });
+
+            phaseStartAzimuth += phaseConfig.azimuthTurns * Math.PI * 2;
+          }
+
+          const totalDurationMs = Math.max(0, performance.now() - startedAt);
+          const finishedAtIso = new Date().toISOString();
+
+          const result: DiagnosticsBenchmarkResult = {
+            requestId,
+            stressProfile,
+            startedAtIso,
+            finishedAtIso,
+            totalDurationMs,
+            projectionMode: cameraProjectionMode,
+            cameraFeelPreset,
+            phases: phaseResults,
+            overall: computeStats(allSamplesMs, totalDurationMs),
+          };
+
+          dispatchProgress({ requestId, status: 'completed', result, message: 'Benchmark complete.' });
+        });
+        if (!attempted.ok) {
+          const error = attempted.error;
           dispatchProgress({
             requestId,
-            status: 'phase-complete',
-            phase: phaseConfig.phase,
-            message: `${phaseConfig.phase} sweep complete`,
+            status: 'error',
+            message: error instanceof Error ? error.message : 'Benchmark failed.',
           });
-
-          phaseStartAzimuth += phaseConfig.azimuthTurns * Math.PI * 2;
         }
-
-        const totalDurationMs = Math.max(0, performance.now() - startedAt);
-        const finishedAtIso = new Date().toISOString();
-
-        const result: DiagnosticsBenchmarkResult = {
-          requestId,
-          stressProfile,
-          startedAtIso,
-          finishedAtIso,
-          totalDurationMs,
-          projectionMode: cameraProjectionMode,
-          cameraFeelPreset,
-          phases: phaseResults,
-          overall: computeStats(allSamplesMs, totalDurationMs),
-        };
-
-        dispatchProgress({ requestId, status: 'completed', result, message: 'Benchmark complete.' });
-      } catch (error) {
-        dispatchProgress({
-          requestId,
-          status: 'error',
-          message: error instanceof Error ? error.message : 'Benchmark failed.',
-        });
-      } finally {
+      }, () => {
         restoreControls();
         orbitInteractionActiveRef.current = false;
         orbitInteractionMovedRef.current = false;
@@ -5715,7 +5757,7 @@ export function SceneCanvas({
           detail: { resumeAfterMs: navigationResumeDelayMs },
         }));
         benchmarkRunIdRef.current = null;
-      }
+      });
     };
 
     const onBenchmarkRequest = (event: Event) => {
@@ -5940,7 +5982,7 @@ export function SceneCanvas({
 
     const onTrackpadWheel = (event: WheelEvent) => {
       if (!container.contains(event.target as Node | null)) return;
-      try {
+      const attempted = attempt(() => {
         const action = resolveTrackpadGestureAction(
           event,
           wheelDeviceClassifierRef.current.classify(event, event.timeStamp),
@@ -6040,11 +6082,12 @@ export function SceneCanvas({
 
         handleOrbitChange();
         scheduleTrackpadGestureEnd();
-      } catch (error) {
-        console.error('[SceneCanvas] Trackpad wheel handler failed; disabling current trackpad gesture frame.', error);
-        trackpadGestureActionRef.current = null;
-        clearPendingTrackpadGestureEnd();
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
+      console.error('[SceneCanvas] Trackpad wheel handler failed; disabling current trackpad gesture frame.', error);
+      trackpadGestureActionRef.current = null;
+      clearPendingTrackpadGestureEnd();
     };
 
     const forceTrackpadGestureEnd = () => {
@@ -6180,12 +6223,13 @@ export function SceneCanvas({
         return;
       }
 
-      try {
+      const attempted = attempt(() => {
         const snapshot = canvas.toDataURL('image/png');
         if (snapshot && snapshot.length > 64) {
           setFrozenViewportDataUrl(snapshot);
         }
-      } catch {
+      });
+      if (!attempted.ok) {
         // If snapshot capture fails, keep UI functional and simply skip freeze overlay.
       }
     };
@@ -6889,22 +6933,8 @@ export function SceneCanvas({
 
             <React.Suspense fallback={null}>
               {models.map((model) => {
-                const meshGroupRefCallback = meshGroupRefCallbacks.current[model.id]
-                  ?? ((node: THREE.Group | null) => {
-                    meshRefs.current[model.id] = node;
-                  });
-                if (!meshGroupRefCallbacks.current[model.id]) {
-                  meshGroupRefCallbacks.current[model.id] = meshGroupRefCallback;
-                }
-
-                const actualMeshRefCallback = actualMeshRefCallbacks.current[model.id]
-                  ?? ((node: THREE.Mesh | null) => {
-                    actualMeshRefs.current[model.id] = node;
-                    setModelMesh(model.id, node);
-                  });
-                if (!actualMeshRefCallbacks.current[model.id]) {
-                  actualMeshRefCallbacks.current[model.id] = actualMeshRefCallback;
-                }
+                const meshGroupRefCallback = cachedRefCallback(meshGroupRefCallbacks, model.id, assignMeshGroupRef);
+                const actualMeshRefCallback = cachedRefCallback(actualMeshRefCallbacks, model.id, assignActualMeshRef);
 
                 const isCaptureTintModel = thumbnailCaptureActive && model.visible;
                 const isActive = isCaptureTintModel || model.id === activeModelId;
@@ -7529,7 +7559,7 @@ export function SceneCanvas({
                   key="cross-section-cap-top"
                   entries={crossSectionCapEntries}
                   liveTransformsRef={crossSectionLiveTransformsRef}
-                  sourceObject={supportDragGroupRef?.current ?? null}
+                  sourceObjectRef={supportDragGroupRef}
                   sourceObjectVersion={clipUpper != null ? crossSectionStencilSourceVersion : undefined}
                   extraSources={[activeGroupRef.current]}
                   extraSourcesKey={activeModelId}
@@ -7554,7 +7584,7 @@ export function SceneCanvas({
                   key="cross-section-cap-bottom"
                   entries={crossSectionCapEntries}
                   liveTransformsRef={crossSectionLiveTransformsRef}
-                  sourceObject={supportDragGroupRef?.current ?? null}
+                  sourceObjectRef={supportDragGroupRef}
                   sourceObjectVersion={crossSectionStencilSourceVersion}
                   extraSources={[activeGroupRef.current]}
                   extraSourcesKey={activeModelId}

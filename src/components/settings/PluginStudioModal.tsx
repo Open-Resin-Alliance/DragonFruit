@@ -40,6 +40,10 @@ import {
   PluginLocalMaterialSettingsMetaTab,
   PluginLocalMaterialSettingsSections,
 } from './profileFormAtoms';
+import { attemptAsync, recomputeOn, withCleanupAsync } from '@/utils/compilerControlFlow';
+
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadWindow = () => import('@tauri-apps/api/window');
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -1115,22 +1119,25 @@ function StepDetails({ meta, onChange, onImportManifest, installedPlugins, onImp
     const file = event.target.files?.[0];
     if (!file) return;
 
-    try {
-      const content = await file.text();
-      setImportManifestText(content);
-      setEditSourceMode('json');
-      setImportFeedback({
-        type: 'success',
-        message: `Loaded ${file.name}. Click "Import into Studio" to apply it.`,
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const content = await file.text();
+        setImportManifestText(content);
+        setEditSourceMode('json');
+        setImportFeedback({
+          type: 'success',
+          message: `Loaded ${file.name}. Click "Import into Studio" to apply it.`,
+        });
       });
-    } catch {
-      setImportFeedback({
-        type: 'error',
-        message: 'Unable to read selected file. Try again or paste the manifest manually.',
-      });
-    } finally {
+      if (!attempted.ok) {
+        setImportFeedback({
+          type: 'error',
+          message: 'Unable to read selected file. Try again or paste the manifest manually.',
+        });
+      }
+    }, () => {
       event.currentTarget.value = '';
-    }
+    });
   }, []);
 
   return (
@@ -2661,9 +2668,11 @@ function StepMaterials({ templates, onChange }: StepMaterialsProps) {
   const [expandedManufacturerFolders, setExpandedManufacturerFolders] = React.useState<Set<string>>(() => new Set());
   const [pendingDeleteMaterialIndex, setPendingDeleteMaterialIndex] = React.useState<number | null>(null);
 
-  const targetOptions = React.useMemo<PresetTargetOption[]>(() => {
-    return buildTargetOptionsFromAvailablePresets();
-  }, [profileState]);
+  // The profile snapshot moves with the plugin registry, where the presets live.
+  const targetOptions = React.useMemo<PresetTargetOption[]>(
+    () => recomputeOn(profileState, buildTargetOptionsFromAvailablePresets),
+    [profileState],
+  );
 
   const targetOptionById = React.useMemo(() => {
     const next = new Map<string, PresetTargetOption>();
@@ -3081,31 +3090,35 @@ function StepExport({ jsonContent, readmeContent, slug, printerPresetFiles, mate
     setIsWritingToPluginsDir(true);
     setWriteStatus({ kind: 'idle', message: '' });
 
-    try {
-      const encoder = new TextEncoder();
-      for (const file of exportFiles) {
-        const destination = `${destinationBase}/${pluginDir}/${file.name}`;
-        await writeBytesToNativePath(destination, encoder.encode(file.content));
-      }
+    await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const encoder = new TextEncoder();
+        for (const file of exportFiles) {
+          const destination = `${destinationBase}/${pluginDir}/${file.name}`;
+          await writeBytesToNativePath(destination, encoder.encode(file.content));
+        }
 
-      for (const asset of printerAssetFiles) {
-        const destination = `${destinationBase}/${pluginDir}/${toPluginAssetFileRelativePath(asset.relativePath)}`;
-        const bytes = new Uint8Array(await asset.file.arrayBuffer());
-        await writeBytesToNativePath(destination, bytes);
-      }
+        for (const asset of printerAssetFiles) {
+          const destination = `${destinationBase}/${pluginDir}/${toPluginAssetFileRelativePath(asset.relativePath)}`;
+          const bytes = new Uint8Array(await asset.file.arrayBuffer());
+          await writeBytesToNativePath(destination, bytes);
+        }
 
-      setWriteStatus({
-        kind: 'success',
-        message: `Wrote plugin files to plugins/${pluginDir}`,
+        setWriteStatus({
+          kind: 'success',
+          message: `Wrote plugin files to plugins/${pluginDir}`,
+        });
       });
-    } catch (error) {
-      setWriteStatus({
-        kind: 'error',
-        message: error instanceof Error ? error.message : 'Failed writing plugin files into plugins directory.',
-      });
-    } finally {
+      if (!attempted.ok) {
+        const error = attempted.error;
+        setWriteStatus({
+          kind: 'error',
+          message: error instanceof Error ? error.message : 'Failed writing plugin files into plugins directory.',
+        });
+      }
+    }, () => {
       setIsWritingToPluginsDir(false);
-    }
+    });
   };
 
   const handleWriteToPluginsDirectory = async () => {
@@ -3434,7 +3447,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
       }
 
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const { getCurrentWindow } = await loadWindow();
         const currentWindow = getCurrentWindow();
         const maximized = await currentWindow.isMaximized();
         if (!cancelled) {
@@ -3458,7 +3471,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
 
   const handleDesktopWindowMinimize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().minimize();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -3467,7 +3480,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
 
   const handleDesktopWindowToggleMaximize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       const currentWindow = getCurrentWindow();
       await currentWindow.toggleMaximize();
       const maximized = await currentWindow.isMaximized();
@@ -3479,7 +3492,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
 
   const handleDesktopWindowClose = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().close();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -3568,7 +3581,7 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
   }, [applyManifestToStudio]);
 
   const installedPluginsForEditing = React.useMemo(() => {
-    const plugins = getInstalledPlugins();
+    const plugins = recomputeOn(profileState, getInstalledPlugins);
     return plugins
       .filter((plugin) => isSimplePluginManifestLike(plugin.manifest as unknown as Record<string, unknown>))
       .map((plugin) => ({
@@ -3605,9 +3618,11 @@ export function PluginStudioModal({ isOpen, onClose }: PluginStudioModalProps) {
     };
   }, [applyManifestToStudio]);
 
-  const targetOptions = React.useMemo<PresetTargetOption[]>(() => {
-    return buildTargetOptionsFromAvailablePresets();
-  }, [profileState]);
+  // The profile snapshot moves with the plugin registry, where the presets live.
+  const targetOptions = React.useMemo<PresetTargetOption[]>(
+    () => recomputeOn(profileState, buildTargetOptionsFromAvailablePresets),
+    [profileState],
+  );
 
   const targetOptionById = React.useMemo(() => {
     const next = new Map<string, PresetTargetOption>();

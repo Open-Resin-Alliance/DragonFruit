@@ -8,6 +8,9 @@ import { startPerfProbes } from "@/utils/debug/perfProbes";
 import { describeLogValue } from "@/utils/debug/logValue";
 import { logToNativeFile } from "@/utils/nativeLog";
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadPluginLog = () => import('@tauri-apps/plugin-log');
+
 /**
  * Wires the webview into the native Tauri log in both directions:
  *
@@ -52,19 +55,17 @@ export function AppLogger() {
     let detach: (() => void) | undefined;
     let disposed = false;
 
-    import("@tauri-apps/plugin-log")
+    loadPluginLog()
       .then(({ attachLogger, LogLevel, info }) => {
         attachLogger(({ level, message }) => {
           // Our own forwarded lines come back through the webview target; the
           // wrapped console already showed them once.
           if (message.includes(WEBVIEW_TAG)) return;
-          switch (level) {
-            case LogLevel.Trace: originalConsole.log(message); break;
-            case LogLevel.Debug: originalConsole.debug(message); break;
-            case LogLevel.Info: originalConsole.info(message); break;
-            case LogLevel.Warn: originalConsole.warn(message); break;
-            default: originalConsole.error(message); break;
-          }
+          if (level === LogLevel.Trace) originalConsole.log(message);
+          else if (level === LogLevel.Debug) originalConsole.debug(message);
+          else if (level === LogLevel.Info) originalConsole.info(message);
+          else if (level === LogLevel.Warn) originalConsole.warn(message);
+          else originalConsole.error(message);
         }).then((detachFn) => {
           if (disposed) {
             detachFn();

@@ -44,6 +44,7 @@ import {
 } from './history/actionTypes';
 import { CUT_EDIT_LABELS, ORGANIC_CUT_HISTORY_LABELS } from './history/organicCutHistoryLabels';
 import type * as THREE from 'three';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 const organicCutHistory = createTypedHistory<OrganicCutHistoryPayloadMap>(ORGANIC_CUT_HISTORY_LABELS);
 
@@ -1132,7 +1133,6 @@ export function useOrganicCutSession({
     // to ask for when a tenon is wanted.
     const request = ((): ((source: CutSource) => Promise<MembranePreviewResult>) | null => {
       if (!toolActive || isDraggingPoint || isDraggingTenon || !activeGeometry || !activeGeometryKey) return null;
-      const ps = panelState;
       if (cutMode === 'contour') {
         if (loop.length < MIN_CONTOUR_POINTS) return null;
         // Prefer the surface-following geodesic — the same dense loop the cut uses.
@@ -1144,22 +1144,22 @@ export function useOrganicCutSession({
           computeMembranePreview(
             source,
             previewLoop,
-            ps.membraneSmoothing,
-            ps.density,
-            ps.jointClearanceMm,
-            ps.generateTenon,
-            ps.tenonWidthMm,
-            ps.tenonDepthMm,
-            ps.tenonShape,
-            ps.tenonFilletMm,
-            ps.tenonToleranceMm,
-            ps.tenonSwapSides,
-            ps.tenonAnchor,
-            ps.tenonTiltRad,
-            ps.tenonRollRad,
+            panelState.membraneSmoothing,
+            panelState.density,
+            panelState.jointClearanceMm,
+            panelState.generateTenon,
+            panelState.tenonWidthMm,
+            panelState.tenonDepthMm,
+            panelState.tenonShape,
+            panelState.tenonFilletMm,
+            panelState.tenonToleranceMm,
+            panelState.tenonSwapSides,
+            panelState.tenonAnchor,
+            panelState.tenonTiltRad,
+            panelState.tenonRollRad,
           );
       }
-      if (!ps.generateTenon || loop.length < MIN_LOOP_POINTS) return null;
+      if (!panelState.generateTenon || loop.length < MIN_LOOP_POINTS) return null;
       const plane = cutPlaneFromPoints(loop);
       if (!plane) return null;
       return (source) =>
@@ -1167,14 +1167,14 @@ export function useOrganicCutSession({
           source,
           [plane.normal.x, plane.normal.y, plane.normal.z],
           plane.offset,
-          ps.generateTenon,
-          ps.tenonWidthMm,
-          ps.tenonDepthMm,
-          ps.tenonShape,
-          ps.tenonFilletMm,
-          ps.tenonToleranceMm,
-          ps.tenonSwapSides,
-          ps.tenonAnchor,
+          panelState.generateTenon,
+          panelState.tenonWidthMm,
+          panelState.tenonDepthMm,
+          panelState.tenonShape,
+          panelState.tenonFilletMm,
+          panelState.tenonToleranceMm,
+          panelState.tenonSwapSides,
+          panelState.tenonAnchor,
         );
     })();
 
@@ -1248,7 +1248,6 @@ export function useOrganicCutSession({
     // drag) means no request goes out while the ring is turning — the client-side
     // lean carries the visuals. One rebuild lands when you let go, which is when
     // the verdict matters.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     toolActive,
     loop,
@@ -1260,6 +1259,8 @@ export function useOrganicCutSession({
     isDraggingPoint,
     isDraggingTenon,
     clearCutPreview,
+    applyPreviewResult,
+    setPreviewCache,
     panelState.membraneSmoothing,
     panelState.density,
     panelState.jointClearanceMm,
@@ -1464,8 +1465,8 @@ export function useOrganicCutSession({
     // be told apart from the one this press is about to produce.
     setCutError(null);
     setCutLeakPoints([]);
-    void (async () => {
-      try {
+    void withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
         const source = await openCutSource(geom, geomKey, cutScaleRef.current);
         if (!source) {
           // Not in the Tauri runtime (e.g. browser dev) — nothing to do.
@@ -1629,12 +1630,13 @@ export function useOrganicCutSession({
           setSelectedIndex(null);
           clearModelDerivedPreviews();
         }
-      } catch (err) {
-        console.error('[organicCut] cut failed', err);
-      } finally {
-        if (!cancelled) setIsApplying(false);
+      });
+      if (!outcome.ok) {
+        console.error('[organicCut] cut failed', outcome.error);
       }
-    })();
+    }, () => {
+      if (!cancelled) setIsApplying(false);
+    });
     return () => {
       cancelled = true;
     };

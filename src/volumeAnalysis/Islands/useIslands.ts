@@ -40,6 +40,7 @@ import { getSettings, getSettingsSnapshot, subscribeToSettings } from '@/support
 import { selectIslandsForPlacement } from '@/supports/autoSupport/settings';
 import { extractSlenderProtrusionPaintTriangles } from '@/supports/autoSupport/slenderStabilizer';
 import { cellKey } from './spatialHashGrid2D';
+import { attempt, attemptAsync, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import {
   type VoxelFootprint,
   VoxelFootprintBuilder,
@@ -699,6 +700,20 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
   const [selectedMarkerId, setSelectedMarkerId] = useState<number | null>(null);
 
+  // Bumped on every geom/transform change; an in-flight scan captures the
+  // epoch and discards its results if the model changed while it ran — a
+  // superseded scan must not commit the old model's islands.
+  const scanEpochRef = useRef(0);
+  // The per-model scan cache lives in `scanCache` so the import prefetch can
+  // fill it before this hook mounts. A settling prefetch bumps `cacheVersion`.
+  const [cacheVersion, setCacheVersion] = useState(0);
+  // The geometry the model arrived with. While the rendered mesh is still that
+  // one, a background scan can read the file in Rust instead of uploading a soup
+  // copy the main thread had to build first; once an edit replaces the mesh
+  // (repair, hollow, mirror bake) the file no longer describes it.
+  const loadedGeomRef = useRef<{ key: string; uuid: string } | null>(null);
+  const prevCacheKeyRef = useRef<string | null | undefined>(undefined);
+
   /**
    * Build TRUE world-space (build-plate Z-up) triangle-soup positions + bbox.
    * Replicates StlMesh's placement — group(transform) ∘ translate(-bboxCenter) —
@@ -708,7 +723,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   const prepareWorldGeom = useCallback((): { positions: Float32Array; bbox: THREE.Box3 } | null => {
     if (!geom) return null;
     const g = geom.geometry.clone();
-    try {
+    return withCleanup(() => {
       const bb = g.boundingBox ?? new THREE.Box3().setFromBufferAttribute(g.getAttribute('position') as THREE.BufferAttribute);
       const center = bb.getCenter(new THREE.Vector3());
       g.translate(-center.x, -center.y, -center.z);
@@ -719,7 +734,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       );
       g.applyMatrix4(matrix);
       const soup = g.index ? g.toNonIndexed() : g;
-      try {
+      return withCleanup(() => {
         soup.computeBoundingBox();
         const positions = (soup.getAttribute('position').array as Float32Array).slice();
         if (matrix.determinant() < 0) {
@@ -733,14 +748,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         }
         const bbox = soup.boundingBox!.clone();
         return { positions, bbox };
-      } finally {
+      }, () => {
         if (soup !== g) {
           soup.dispose();
         }
-      }
-    } finally {
+      });
+    }, () => {
       g.dispose();
-    }
+    });
   }, [geom, transform]);
 
   /**
@@ -763,18 +778,18 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       transform.scale.clone(),
     );
     const soup = g.index ? g.toNonIndexed() : g;
-    try {
+    return withCleanup(() => {
       const positions = (soup.getAttribute('position').array as Float32Array).slice();
       return {
         positions,
         matrix: Array.from(matrix.elements),
-        center: [center.x, center.y, center.z],
+        center: [center.x, center.y, center.z] as [number, number, number],
       };
-    } finally {
+    }, () => {
       if (soup !== g) {
         soup.dispose();
       }
-    }
+    });
   }, [geom, transform]);
 
   // The scan result is world-space and produced under these settings, so the
@@ -871,7 +886,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       perf[key] += performance.now() - from;
     };
 
-    try {
+    await withCleanupAsync(async () => {
       // Yield immediately so React can flush the "scanning" state and show
       // the progress modal before we start expensive synchronous work.
       await new Promise((resolve) => setTimeout(resolve, 0));
@@ -892,12 +907,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         center: [number, number, number];
       } | null = null;
       if (isTauri && !backgroundFromFile) {
-        try {
-          const prepStart = performance.now();
-          local = prepareLocalGeom();
+        const prepStart = performance.now();
+        const localAttempt = attempt(() => prepareLocalGeom());
+        if (localAttempt.ok) {
+          local = localAttempt.value;
           mark('prep', prepStart);
-        } catch (err) {
-          console.warn('[Islands] local mesh prep failed', err);
+        } else {
+          console.warn('[Islands] local mesh prep failed', localAttempt.error);
         }
       }
 
@@ -909,7 +925,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       // Primary Native Path: stage pre-TRS local soup + matrix/center so Rust welds
       // in pose-invariant local space before transforming.
       if (isTauri && local !== null) {
-        try {
+        const localSoup = local;
+        const nativeAttempt = await attemptAsync(async () => {
           const tauri = await loadTauriCore();
           if (!tauri) throw new Error('the Tauri runtime is not available');
           const { invoke, listen } = tauri;
@@ -920,13 +937,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               if (!background) setScanProgress({ done: e.payload.done, total: e.payload.total });
             },
           );
-          try {
+          await withCleanupAsync(async () => {
             if (scanEpochRef.current !== epoch) return;
             if (!background) setScanProgress({ done: 0, total: 100 });
 
-            const positions = local.positions;
-            const matrix = local.matrix;
-            const center = local.center;
+            const positions = localSoup.positions;
+            const matrix = localSoup.matrix;
+            const center = localSoup.center;
             const stageStart = performance.now();
             const meshId = await putNativeSoup(tauri, positions);
             mark('stage', stageStart);
@@ -959,19 +976,19 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             commitCombinedResult(combined, true);
             mark('commit', commitStart);
             usedNative = true;
-          } finally {
-            await unlisten();
-          }
-        } catch (err) {
-          console.warn('[Islands] staged native scan failed; checking fallback', err);
+          }, () => unlisten());
+        });
+        if (!nativeAttempt.ok) {
+          console.warn('[Islands] staged native scan failed; checking fallback', nativeAttempt.error);
         }
       }
 
       // Sideload Fallback Path: ONLY if local soup prep returned null while sourcePath exists
       if (!usedNative && isTauri && local === null && sourcePath && geom) {
-        try {
-          const { invoke } = await import('@tauri-apps/api/core');
-          const { listen } = await import('@tauri-apps/api/event');
+        const sideloadAttempt = await attemptAsync(async () => {
+          const tauri = await loadTauriCore();
+          if (!tauri) throw new Error('the Tauri runtime is not available');
+          const { invoke, listen } = tauri;
 
           if (!geom.geometry.boundingBox) {
             geom.geometry.computeBoundingBox();
@@ -995,7 +1012,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               if (!background) setScanProgress({ done: e.payload.done, total: e.payload.total });
             },
           );
-          try {
+          await withCleanupAsync(async () => {
             if (scanEpochRef.current !== epoch) return;
             if (!background) setScanProgress({ done: 0, total: 100 });
 
@@ -1026,21 +1043,21 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             commitCombinedResult(combined, false);
             mark('commit', commitStart);
             usedNative = true;
-          } finally {
-            await unlisten();
-          }
-        } catch (err) {
-          console.warn('[Islands] Sideloaded Rust scan failed', err);
+          }, () => unlisten());
+        });
+        if (!sideloadAttempt.ok) {
+          console.warn('[Islands] Sideloaded Rust scan failed', sideloadAttempt.error);
         }
       }
 
       // Client Fallback Path
       let world: { positions: Float32Array; bbox: THREE.Box3 } | null = null;
       if (!usedNative) {
-        try {
-          world = prepareWorldGeom();
-        } catch (err) {
-          console.warn('[Islands] mesh prep failed', err);
+        const worldAttempt = attempt(() => prepareWorldGeom());
+        if (worldAttempt.ok) {
+          world = worldAttempt.value;
+        } else {
+          console.warn('[Islands] mesh prep failed', worldAttempt.error);
         }
       }
       if (!usedNative && world !== null) {
@@ -1050,13 +1067,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         let drag = 0;
 
         if (isTauri) {
-          try {
+          const overhangAttempt = await attemptAsync(async (): Promise<'exit' | undefined> => {
             const tauri = await loadTauriCore();
             if (!tauri) throw new Error('the Tauri runtime is not available');
             const meshId = await putNativeSoup(tauri, world.positions);
             if (scanEpochRef.current !== epoch) {
               await dropNativeMeshes(tauri, [meshId]).catch(() => undefined);
-              return;
+              return 'exit';
             }
             const scan = await tauri.invoke<OverhangScan>('scan_overhangs_staged', {
               meshId,
@@ -1065,7 +1082,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
               label: sourcePath ?? null,
               hasRaft,
             });
-            if (scanEpochRef.current !== epoch) return;
+            if (scanEpochRef.current !== epoch) return 'exit';
             topple = scanNeedsCoverage(scan.stability);
             drag = scan.stability?.dragMomentMm3 ?? 0;
             mappedOverhangs = remapOverhangTriangleIds(
@@ -1077,11 +1094,14 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
             setToppleCoverage(topple);
             setDragTotalMm3(drag);
             setOverhangIslands(mappedOverhangs);
-          } catch (err) {
-            console.warn('[Islands] overhang scan failed (non-fatal)', err);
+          });
+          if (!overhangAttempt.ok) {
+            console.warn('[Islands] overhang scan failed (non-fatal)', overhangAttempt.error);
             setToppleCoverage(true);
             setDragTotalMm3(0);
             setOverhangIslands([]);
+          } else if (overhangAttempt.value === 'exit') {
+            return;
           }
         } else {
           setToppleCoverage(true);
@@ -1115,13 +1135,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         if (scanEpochRef.current !== epoch) return;
         setVoxelIslands(voxel);
 
-        let minima: DetectedIsland[] = [];
-        try {
-          minima = await scanMeshMinima(world.positions, minimaK);
-        } catch (err) {
-          console.error('[Islands] mesh-minima scan failed', err);
-          minima = [];
-        }
+        const minimaAttempt = await attemptAsync(() => scanMeshMinima(world.positions, minimaK));
+        const minima: DetectedIsland[] = minimaAttempt.ok
+          ? minimaAttempt.value
+          : (console.error('[Islands] mesh-minima scan failed', minimaAttempt.error), []);
         if (scanEpochRef.current !== epoch) return;
         setMinimaIslands(minima);
         setSubVolumeBranches(undefined);
@@ -1137,7 +1154,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
         });
         mark('scan', clientStart);
       }
-    } finally {
+    }, () => {
       if (watchdog !== null) window.clearTimeout(watchdog);
       if (scanEpochRef.current === epoch) {
         setScanning(false);
@@ -1148,7 +1165,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
           );
         }
       }
-    }
+    });
   }, [geom, transform, modelId, sourcePath, cacheKey, commitCombinedResult, prepareLocalGeom, prepareWorldGeom, layerHeightMm, pxMm, supportBufMm, connectivity, minAreaMm2, minimaK, hasRaft]);
 
   // Pure Stage A minAreaMm2 filter over the unfiltered voxelIslands cache.
@@ -1587,19 +1604,6 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setDragTotalMm3(0);
     setSelectedMarkerId(null);
   }, []);
-
-  // The per-model scan cache lives in `scanCache` so the import prefetch can
-  // fill it before this hook mounts. A settling prefetch bumps `cacheVersion`.
-  const [cacheVersion, setCacheVersion] = useState(0);
-  // The geometry the model arrived with. While the rendered mesh is still that
-  // one, a background scan can read the file in Rust instead of uploading a soup
-  // copy the main thread had to build first; once an edit replaces the mesh
-  // (repair, hollow, mirror bake) the file no longer describes it.
-  const loadedGeomRef = useRef<{ key: string; uuid: string } | null>(null);
-  const prevCacheKeyRef = useRef<string | null | undefined>(undefined);
-  // Bumped on every cacheKey change; an in-flight scan captures the
-  // epoch and discards its results if the model or transform changed while it ran.
-  const scanEpochRef = useRef(0);
 
   useEffect(() => {
     if (!geom) return;

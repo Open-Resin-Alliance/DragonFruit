@@ -22,11 +22,9 @@ dialog parameters, and its automatic repair path never calls it.
 | `ShrinkWrapReport` | input, isosurface and output triangle counts, voxel size, offset, band size, elapsed milliseconds |
 | `mesh_shrinkwrap_staged(options_json, mesh_id, progress_token)` | the Tauri command. Resamples the stored mesh `mesh_id` names, stores the result for the input's owner and returns the report with its id as `meshId` (`dev/native-mesh-store.md`). It remains registered and callable; the app no longer reaches it, since the entry that did was removed. |
 
-In the app it is the **Remesh** entry in the repair flyout on the Editor menu. It is enabled only
-with an active model, and it asks for confirmation first, because the consequence is the whole
-surface rather than a repair of it. The defaults there are the ones measured on a ~600k-triangle
-model: `voxel_mm` 0.8 with `max_triangles` 600,000, which lands within a fraction of a percent of
-the input triangle count while closing the surface.
+The app does not reach it (see below for why). The defaults it used were the ones measured on a
+~600k-triangle model: `voxel_mm` 0.8 with `max_triangles` 600,000, which lands within a fraction of
+a percent of the input triangle count while closing the surface.
 
 
 The CLI exposes it as its own subcommand rather than a flag on `repair`, so that asking for it is a
@@ -128,12 +126,13 @@ results, and a user choosing between them needs to know which one they asked for
 | `mesh_tet_surface_staged(options_json, mesh_id, progress_token)` | the Tauri command. Resamples the stored mesh `mesh_id` names and returns the report with the result's id as `meshId`. |
 | `tetSurfaceStoredMesh(invoke, meshId, options, token)` | the bridge call, in `src/utils/tauriMeshBridge.ts` |
 | `tetSurfaceFromGeometry(geometry, options)` | the frontend entry, in `src/utils/meshShrinkwrap.ts`. Puts the geometry into the native mesh store, runs the command on its id and collects the result by the id it returns. |
-| `tetSurfaceModelInPlace(modelId, options)` | the scene action. Swaps the rebuilt geometry in, records one undo step and reports the triangle counts. |
+| `tetSurfaceModelInPlace(modelId, options, sink)` | the scene action. Swaps the rebuilt geometry in, records one undo step and reports the triangle counts. `options` defaults to `TET_SURFACE_DEFAULT_OPTIONS`, in `src/utils/meshShrinkwrap.ts`. |
 
-In the app it is the **Remesh** entry in the repair flyout on the Editor menu. It is
-enabled only with an active model, and it asks for confirmation first, because the consequence is the
-whole surface rather than a repair of it. Its progress runs in its own dialog, on its three phases,
-and its Stop stops the run at a phase boundary.
+The app offers no entry for it. It was the **Remesh** entry in the editor's repair flyout until
+the automatic repair learnt to fall back to a rebuild on its own: offering a reshape-the-surface
+action beside it is how a user ends up doing by hand what the engine just decided. The scene action
+remains, for a caller that names it, and a cancel through its token stops the run at a phase
+boundary.
 
 The lattice mode above is no longer reachable from the app. It remains a native pass and its own CLI
 subcommand, `shrinkwrap`, and a caller has to name it. It left the menu because a lattice loses fine
@@ -282,15 +281,13 @@ drop the shells small enough to be scrap
 | `mesh_solid_remesh_staged(options_json, mesh_id, progress_token)` | the Tauri command. Rebuilds the stored mesh `mesh_id` names and returns the report with the result's id as `meshId` |
 | `solidRemeshStoredMesh(invoke, meshId, options, token)` | the bridge call, in `src/utils/tauriMeshBridge.ts` |
 | `solidRemeshFromGeometry(geometry, options, sink)` | the frontend entry, in `src/utils/meshShrinkwrap.ts` |
-| `solidRemeshModelInPlace(modelId, options, sink)` | the scene action. Swaps the rebuilt geometry in, records one undo step and reports the triangle counts |
+| `solidRemeshModelInPlace(modelId, options, sink)` | the scene action. Swaps the rebuilt geometry in, records one undo step and reports the triangle counts. `options` defaults to `SOLID_REMESH_DEFAULT_OPTIONS`, in `src/utils/meshShrinkwrap.ts` |
 
 ```
 dragonfruit-mesh-repair solid-remesh model.stl --out-stl solid.stl
 ```
 
-In the app it is the **Shrink-Wrap** entry in the repair flyout, beside **Remesh**. Both are whole
-surface replacements and both ask for confirmation first. Its progress runs in the same dialog as
-Remesh, on its own four phases, with its own accent so the two are not confused mid-run.
+Like Remesh, it has no entry in the app any more, for the same reason; the scene action remains.
 
 The phases are `prepare` (weld, merge near-coincident vertices, correct winding, split pinches),
 `simplify` (drop the triangles `tolerance` allows), `fill` (cap every boundary loop), `solid` (the

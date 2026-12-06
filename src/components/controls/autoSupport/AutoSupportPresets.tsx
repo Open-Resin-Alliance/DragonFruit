@@ -88,6 +88,7 @@ import {
 } from '@/features/slicing/tauri/nativeSlicerBridge';
 import { sizingTierName, useSupportStudioPresets } from './AutoSupportSizingTierField';
 import { NO_ACTIVE_PRESET_LABEL } from '@/supports/Settings/autoSupportPresetMessages';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 type Translate = (descriptor: MessageDescriptor) => string;
 
@@ -303,16 +304,17 @@ export function AutoSupportPresetSelector({ draft, setDraft }: AutoSupportPreset
   };
 
   const importFromNativeDialog = async () => {
-    try {
+    const attempted = await attemptAsync(async () => {
       const picked = await pickOpenFilesWithNativeDialog('bundle', false);
       const sourcePath = picked[0]?.path?.trim();
       if (!sourcePath) return;
       applyImportedText(new TextDecoder().decode(await readPrintArtifactBytesFromPath(sourcePath)));
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      if (message.toLowerCase().includes('cancel')) return;
-      setErrorMessage(message);
-    }
+    });
+    if (attempted.ok) return attempted.value;
+    const error = attempted.error;
+    const message = error instanceof Error ? error.message : String(error);
+    if (message.toLowerCase().includes('cancel')) return;
+    setErrorMessage(message);
   };
 
   const confirmNameDialog = () => {

@@ -13,6 +13,7 @@ import { raftBandTopMm } from '../geometry/computeRaftFootprint';
 import type { PolygonWithHoles } from '../geometry/polygonSet2d';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey, type RaftFootprintSource } from '../raftFootprintCircles';
 import { noteActivity } from '@/utils/debug/heartbeatContext';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * RaftRenderer
@@ -288,10 +289,10 @@ export default function RaftRenderer({
     while (group.children.length) group.remove(group.children[0]);
     if (raftMeshes) {
       for (const meshes of raftMeshes) {
-        meshes.baseMesh.raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : () => null;
+        assignFields(meshes.baseMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
         group.add(meshes.baseMesh);
         if (meshes.wallMesh) {
-          meshes.wallMesh.raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : () => null;
+          assignFields(meshes.wallMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
           group.add(meshes.wallMesh);
         }
       }
@@ -339,25 +340,24 @@ export default function RaftRenderer({
       }
 
       if (material.transparent !== raftTransparent) {
-        material.transparent = raftTransparent;
+        assignFields(material, { transparent: raftTransparent });
       }
 
       if (material.clippingPlanes !== clippingPlanes) {
-        material.clippingPlanes = clippingPlanes;
-        material.needsUpdate = true;
+        assignFields(material, { clippingPlanes, needsUpdate: true });
       }
 
       if (Math.abs(material.opacity - raftOpacity) > 1e-4) {
-        material.opacity = raftOpacity;
+        assignFields(material, { opacity: raftOpacity });
       }
 
       const nextDepthWrite = !raftTransparent;
       if (material.depthWrite !== nextDepthWrite) {
-        material.depthWrite = nextDepthWrite;
+        assignFields(material, { depthWrite: nextDepthWrite });
       }
 
       if (mesh.renderOrder !== ghostRenderOrder) {
-        mesh.renderOrder = ghostRenderOrder;
+        assignFields(mesh, { renderOrder: ghostRenderOrder });
       }
     }
   }, [colorized, effectiveHoverModelId, effectiveVisualActiveModelId, hasSelectedModels, hoverized, raftRevision, raftOpacity, raftTransparent, ghostRenderOrder, raftMeshes, selectedModelIdSet, clippingPlanes, pointerSceneryModelIds]);

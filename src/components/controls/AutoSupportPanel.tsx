@@ -158,6 +158,36 @@ interface AutoSupportPanelProps {
   bare?: boolean;
 }
 
+type AutoPlaceArgs = Parameters<typeof runAutoPlaceInWorker>;
+
+/** Plans auto supports on the worker; null when it fails, with replace rollback on error. */
+async function planAutoSupports(
+  list: AutoPlaceArgs[0],
+  modelId: AutoPlaceArgs[1],
+  onProgress: AutoPlaceArgs[3],
+  cavity: AutoPlaceArgs[4],
+  replaceBefore: SupportState | null,
+  subVolumeBranches: AutoPlaceArgs[6],
+): Promise<Awaited<ReturnType<typeof runAutoPlaceInWorker>> | null> {
+  try {
+    const result = await runAutoPlaceInWorker(
+      list,
+      modelId,
+      getSettings().autoSupport,
+      onProgress,
+      cavity,
+      replaceBefore ?? undefined,
+      subVolumeBranches,
+    );
+    handleReplaceSupportsOutcome(replaceBefore, result);
+    return result;
+  } catch (e) {
+    handleReplaceSupportsError(replaceBefore, e);
+    console.error('[AutoSupport] runAutoPlace failed:', e);
+    return null;
+  }
+}
+
 export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift, onAutoLiftChange, onBeforeRun, getCavityGeometry, bare = false }: AutoSupportPanelProps) {
   const { _ } = useLingui();
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
@@ -197,8 +227,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const supportSettings = React.useSyncExternalStore(subscribeToSettings, getSettings, getSettings);
   const debugSimpleRender = supportSettings.debugSimpleSupportRender;
 
-  const settings = getSettings().autoSupport;
-  const [draft, setDraft] = React.useState(settings);
+  const [draft, setDraft] = React.useState(supportSettings.autoSupport);
 
   const openSettings = React.useCallback(() => {
     setDraft(getSettings().autoSupport);
@@ -228,7 +257,9 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     pendingReplaceBeforeRef.current = null;
   }, [activeModelId]);
   const islandsRef = React.useRef(islands);
-  islandsRef.current = islands;
+  React.useLayoutEffect(() => {
+    islandsRef.current = islands;
+  });
 
   // Runs on a worker thread: the plan is seconds of work on a big model, and
   // the panel used to block the main thread (and the modal) for all of it.
@@ -236,36 +267,30 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
     if (!activeModelId) return;
     const replaceBefore = pendingReplaceBeforeRef.current;
     pendingReplaceBeforeRef.current = null;
-    try {
-      const result = await runAutoPlaceInWorker(
-        list,
-        activeModelId,
-        getSettings().autoSupport,
-        setAutoSupportProgress,
-        getCavityGeometry?.(activeModelId) ?? null,
-        replaceBefore ?? undefined,
-        islandsRef.current.subVolumeBranches,
-      );
-      handleReplaceSupportsOutcome(replaceBefore, result);
-      if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
-      if (result.analytics?.forestReport) {
-        setForestReportState(result.analytics.forestReport);
-        if (result.analytics.forestReport.frameStress) {
-          setModelFrameStress(activeModelId, result.analytics.forestReport.frameStress);
-        } else {
-          clearModelFrameStress(activeModelId);
-        }
-        // Pose-dependent, so it belongs to the run: a later edit only refreshes
-        // the compliance term, which the panel takes from the live frame report.
-        if (result.analytics.forestReport.toppleRisk) {
-          setModelToppleRisk(activeModelId, result.analytics.forestReport.toppleRisk);
-        } else {
-          clearModelToppleRisk(activeModelId);
-        }
+    const result = await planAutoSupports(
+      list,
+      activeModelId,
+      setAutoSupportProgress,
+      getCavityGeometry?.(activeModelId) ?? null,
+      replaceBefore,
+      islandsRef.current.subVolumeBranches,
+    );
+    if (!result) return;
+    if (result.analytics?.sizingDebug) setSizingDebugState(result.analytics.sizingDebug);
+    if (result.analytics?.forestReport) {
+      setForestReportState(result.analytics.forestReport);
+      if (result.analytics.forestReport.frameStress) {
+        setModelFrameStress(activeModelId, result.analytics.forestReport.frameStress);
+      } else {
+        clearModelFrameStress(activeModelId);
       }
-    } catch (e) {
-      handleReplaceSupportsError(replaceBefore, e);
-      console.error('[AutoSupport] runAutoPlace failed:', e);
+      // Pose-dependent, so it belongs to the run: a later edit only refreshes
+      // the compliance term, which the panel takes from the live frame report.
+      if (result.analytics.forestReport.toppleRisk) {
+        setModelToppleRisk(activeModelId, result.analytics.forestReport.toppleRisk);
+      } else {
+        clearModelToppleRisk(activeModelId);
+      }
     }
   }, [activeModelId, getCavityGeometry]);
 
@@ -322,34 +347,38 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         setBusy(true);
         setAutoSupportBusy(true);
         requestAnimationFrame(() => {
+          // Declared outside the try: the compiler rejects branching inside one.
+          const runOnFreshIslands = () => {
+            const list = islandsRef.current.structuralIslands ?? islandsRef.current.filteredIslands;
+            const cur = islandsRef.current;
+            if (!cur.hasScanned && list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0 && (cur.overhangIslands?.length ?? 0) === 0) {
+              pendingRef.current = true;
+              autoSupportDrivingScan = true;
+              void cur.onRunScan();
+              return;
+            }
+            const canRunAutoSupports =
+              list.length > 0 ||
+              (cur.subVolumeBranches?.length ?? 0) > 0 ||
+              cur.subVolumeBranches === undefined;
+            if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+              void runAutoSupports(list).finally(() => {
+                if (!pendingRef.current) {
+                  setAutoSupportBusy(false);
+                  setBusy(false);
+                }
+              });
+            } else {
+              const replaceBeforeCurrent = pendingReplaceBeforeRef.current;
+              pendingReplaceBeforeRef.current = null;
+              handleReplaceSupportsOutcome(replaceBeforeCurrent, null);
+              setAutoSupportBusy(false);
+              setBusy(false);
+            }
+          };
           setTimeout(() => {
             try {
-              const list = islandsRef.current.structuralIslands ?? islandsRef.current.filteredIslands;
-              const cur = islandsRef.current;
-              if (!cur.hasScanned && list.length === 0 && cur.voxelIslands.length === 0 && cur.minimaIslands.length === 0 && (cur.overhangIslands?.length ?? 0) === 0) {
-                pendingRef.current = true;
-                autoSupportDrivingScan = true;
-                void cur.onRunScan();
-                return;
-              }
-              const canRunAutoSupports =
-                list.length > 0 ||
-                (cur.subVolumeBranches?.length ?? 0) > 0 ||
-                cur.subVolumeBranches === undefined;
-              if (canRunAutoSupports && getSettings().autoSupport.enabled) {
-                void runAutoSupports(list).finally(() => {
-                  if (!pendingRef.current) {
-                    setAutoSupportBusy(false);
-                    setBusy(false);
-                  }
-                });
-              } else {
-                const replaceBeforeCurrent = pendingReplaceBeforeRef.current;
-                pendingReplaceBeforeRef.current = null;
-                handleReplaceSupportsOutcome(replaceBeforeCurrent, null);
-                setAutoSupportBusy(false);
-                setBusy(false);
-              }
+              runOnFreshIslands();
             } catch (e) {
               console.error('[AutoSupport] run failed:', e);
               const replaceBeforeCurrent = pendingReplaceBeforeRef.current;
@@ -393,7 +422,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
         }
       }, 0);
     });
-  }, [activeModelId, islands.hasScanned, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, islands.subVolumeBranches, runAutoSupports]);
+  }, [activeModelId, islands.hasScanned, islands.structuralIslands, islands.filteredIslands, islands.voxelIslands.length, islands.minimaIslands.length, islands.overhangIslands?.length, islands.subVolumeBranches, runAutoSupports, runIslandScan]);
 
   const handleRun = React.useCallback(() => {
     if (!activeModelId || busy) return;

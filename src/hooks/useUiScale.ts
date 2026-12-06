@@ -6,6 +6,10 @@ import {
   subscribeToUiScale,
 } from '@/components/settings/uiScalePreference';
 
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadCore = () => import('@tauri-apps/api/core');
+const loadWebview = () => import('@tauri-apps/api/webview');
+
 /**
  * Maps the screen's DPI-normalized (logical) size to a base UI scale factor, so
  * the default density is compact on smaller monitors instead of crowded while
@@ -42,9 +46,9 @@ export function useUiScale() {
     const applyScale = async () => {
       if (cancelled) return;
       try {
-        const { isTauri } = await import('@tauri-apps/api/core');
+        const { isTauri } = await loadCore();
         if (!isTauri()) return;
-        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+        const { getCurrentWebview } = await loadWebview();
 
         const userScale = getSavedUiScale();
         const screenFactor = computeScreenSizeFactor(window.screen.availWidth);

@@ -53,6 +53,7 @@ import type {
   HollowingSourceEntry,
   CavityGeometryEntry,
 } from '@/features/hollowing/hollowingPreviewTypes';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import {
   CAVITY_HOLLOWING_LABEL,
   CLEAR_HOLLOWING_LABEL,
@@ -110,22 +111,37 @@ export type HollowingManagerDeps = {
   setSelectedHolePunchPlacementIds: React.Dispatch<React.SetStateAction<string[]>>;
   setHoveredHolePunchPlacementId: React.Dispatch<React.SetStateAction<string | null>>;
   setHolePunchHoverPlacement: React.Dispatch<React.SetStateAction<HolePunchPlacementState | null>>;
-  /** Read at effect time; see deps-ref note above (not reactive). */
-  interiorView: boolean;
 };
 
 export type UseHollowingManagerOptions = {
   scene: SceneManager;
   transformMgr: TransformManager;
+  /** Whether the interior view is on; the manager turns it off when its cavity goes away. */
+  interiorView: boolean;
   deps: React.MutableRefObject<HollowingManagerDeps>;
 };
 
 export function useHollowingManager({
   scene,
   transformMgr,
-  deps,
+  interiorView,
+  // Renamed so the compiler sees a ref: its `.current` is read when a callback
+  // runs, never during render.
+  deps: depsRef,
 }: UseHollowingManagerOptions) {
   const { _ } = useLingui();
+  // Members, not the manager objects: both are new objects on every render, so a
+  // dependency list can only name what a callback actually reads.
+  const {
+    activeModel: sceneActiveModel,
+    activeModelId: sceneActiveModelId,
+    getModelMeshModifiers,
+    mode: sceneMode,
+    models: sceneModels,
+    replaceModelGeometry,
+    setModelMeshModifiers,
+  } = scene;
+  const { transformMode } = transformMgr;
   const [isPreviewingHollowing, setIsPreviewingHollowing] = React.useState(false);
   const [hollowPreview, setHollowPreview] = React.useState<HollowPreviewState | null>(null);
   const [hollowingState, setHollowingState] = React.useState<HollowingPanelState>({
@@ -206,7 +222,7 @@ export function useHollowingManager({
   }, [clearPendingHollowPreviewDebounce]);
 
   const releaseHollowingCachesForModel = React.useCallback((modelId: string) => {
-    if (scene.activeModelId === modelId || hollowPreview?.modelId === modelId) clearHollowPreview();
+    if (sceneActiveModelId === modelId || hollowPreview?.modelId === modelId) clearHollowPreview();
     const source = hollowingSourceByModelIdRef.current.get(modelId);
     source?.geometry.dispose();
     hollowingSourceByModelIdRef.current.delete(modelId);
@@ -219,11 +235,11 @@ export function useHollowingManager({
       hollowPreviewResultCacheRef.current.delete(key);
     }
     bakedHollowingBeforeDraftRef.current.delete(modelId);
-  }, [clearHollowPreview, hollowPreview?.modelId, scene.activeModelId, markCavityGeometryChanged]);
+  }, [clearHollowPreview, hollowPreview?.modelId, sceneActiveModelId, markCavityGeometryChanged]);
 
   const handleApplyHollowing = React.useCallback(() => {
     void (async () => {
-      const activeModel = scene.activeModel;
+      const activeModel = sceneActiveModel;
       if (!activeModel) return;
 
       const persistedHollowing = activeModel.meshModifiers?.hollowing;
@@ -231,7 +247,7 @@ export function useHollowingManager({
       if (!shouldApply) return;
 
       if (hollowingState.mode === 'shell_open_face' && !isShellOpenFaceSelected) {
-        deps.current.showOperationError(shellModeNeedsFaceMessage(_));
+        depsRef.current.showOperationError(shellModeNeedsFaceMessage(_));
         return;
       }
 
@@ -262,224 +278,227 @@ export function useHollowingManager({
       }
 
       setIsApplyingHollowing(true);
-      try {
-        const effectiveHollowMode = hollowingState.mode === 'shell_open_face'
-          ? 'cavity'
-          : hollowingState.mode;
-        const shellScaleFactor = getUniformScaleFactorForThickness(activeModel.transform.scale);
-        const bbox = sourceGeometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(
-          sourceGeometry.getAttribute('position') as THREE.BufferAttribute,
-        );
-        const bboxSize = bbox.getSize(new THREE.Vector3());
-        const maxExtent = Math.max(bboxSize.x, bboxSize.y, bboxSize.z);
-        const applyQuat = quaternionFromGlobalEuler(activeModel.transform.rotation);
-        const options: HollowOptions = {
-          mode: effectiveHollowMode,
-          voxelResolution: computeVoxelResolution(worldMmToLocalMm(hollowingState.voxelSizeMm, shellScaleFactor), maxExtent),
-          shellThicknessMm: worldMmToLocalMm(hollowingState.shellThicknessMm, shellScaleFactor),
-          blockedVoxelIndices: blockedHollowVoxelIndices,
-          infillMode: hollowingState.infillMode,
-          infillCellMm: worldMmToLocalMm(hollowingState.infillCellMm, shellScaleFactor),
-          infillBeamRadiusMm: worldMmToLocalMm(hollowingState.infillBeamRadiusMm, shellScaleFactor),
-          openFace: hollowingState.openFace,
-          drainHoles: [],
-          previewCavityOnly: false,
-          smoothInternalSurfaces: true,
-          internalChamferPasses: 2,
-          rotationQuat: [applyQuat.x, applyQuat.y, applyQuat.z, applyQuat.w],
-        };
-        const sourceGeometryKey = buildGeometryVersionKey(sourceGeometry);
-        const sessionId = await openHollowSession(
-          sourceGeometry,
-          `${activeModel.id}::${sourceGeometryKey}`,
-        );
-
-        const result = sessionId
-          ? await applyHollowSession(sessionId, options)
-          : await hollowFromGeometry(sourceGeometry, options);
-        if (!result) {
-          deps.current.showOperationError(hollowingDesktopOnlyMessage(_));
-          return;
-        }
-
-        // Detect hollowing failure: if no voxels were removed, the manifold
-        // stabilization could not resolve the cavity surface, likely because
-        // the mesh is too damaged for boolean operations.
-        if (result.report && 'removedVoxels' in result.report && result.report.removedVoxels === 0) {
-          deps.current.setShowDamagedModelDialog(true);
-          return;
-        }
-
-        // Backend work is done — everything below is main-thread mesh
-        // finalization. Switch the blocking overlay to the "loading mesh"
-        // message and give it one frame to paint before the heavy
-        // synchronous block starts; the drain-watcher effect clears the
-        // flag once the swap and its deferred work have settled.
-        deps.current.beginFinalizing('hollowing');
-        await deps.current.nextPaint();
-
-        const nextGeometry = new THREE.BufferGeometry();
-        nextGeometry.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
-        nextGeometry.computeVertexNormals();
-        nextGeometry.computeBoundingBox();
-        nextGeometry.computeBoundingSphere();
-
-        let cavityGeometry: THREE.BufferGeometry | undefined;
-        if (result.cavityPositions) {
-          cavityGeometry = new THREE.BufferGeometry();
-          cavityGeometry.setAttribute('position', new THREE.BufferAttribute(result.cavityPositions, 3));
-          cavityGeometry.computeVertexNormals();
-          cavityGeometry.computeBoundingBox();
-          cavityGeometry.computeBoundingSphere();
-          // Interior placement builds an SDFCache from whatever mesh the click
-          // hit, and the cavity mesh is one of those. Without a boundsTree the
-          // cache throws and every interior support press dies, so accelerate it
-          // here, where the geometry is born, rather than at each consumer.
-          accelerateGeometry(cavityGeometry);
-        }
-
-        const sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
-        let cavityPositionsBase64: string | undefined;
-        let cavityPositionCount: number | undefined;
-        if (result.cavityPositions) {
-          // Recenter the PERSISTED cavity by the same −center ExportManager
-          // bakes into the model STL on save (model.geometry.center, which
-          // replaceModelGeometry derives from nextGeometry's bounding box).
-          // On reload the cavity is rebuilt verbatim, so the on-disk cavity
-          // must share the model's centered frame or it renders displaced by
-          // ~half the model height. The in-session cavity geometry (built above
-          // from raw positions) is intentionally left untouched.
-          if (!nextGeometry.boundingBox) nextGeometry.computeBoundingBox();
-          const modelCenter = new THREE.Vector3();
-          nextGeometry.boundingBox?.getCenter(modelCenter);
-          const centeredCavity = centerCavityPositions(result.cavityPositions, modelCenter);
-          const cavityBytes = new Uint8Array(
-            centeredCavity.buffer,
-            centeredCavity.byteOffset,
-            centeredCavity.byteLength,
+      return withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const effectiveHollowMode = hollowingState.mode === 'shell_open_face'
+            ? 'cavity'
+            : hollowingState.mode;
+          const shellScaleFactor = getUniformScaleFactorForThickness(activeModel.transform.scale);
+          const bbox = sourceGeometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(
+            sourceGeometry.getAttribute('position') as THREE.BufferAttribute,
           );
-          cavityPositionsBase64 = bytesToBase64(cavityBytes);
-          cavityPositionCount = result.cavityPositions.length / 3;
-        }
+          const bboxSize = bbox.getSize(new THREE.Vector3());
+          const maxExtent = Math.max(bboxSize.x, bboxSize.y, bboxSize.z);
+          const applyQuat = quaternionFromGlobalEuler(activeModel.transform.rotation);
+          const options: HollowOptions = {
+            mode: effectiveHollowMode,
+            voxelResolution: computeVoxelResolution(worldMmToLocalMm(hollowingState.voxelSizeMm, shellScaleFactor), maxExtent),
+            shellThicknessMm: worldMmToLocalMm(hollowingState.shellThicknessMm, shellScaleFactor),
+            blockedVoxelIndices: blockedHollowVoxelIndices,
+            infillMode: hollowingState.infillMode,
+            infillCellMm: worldMmToLocalMm(hollowingState.infillCellMm, shellScaleFactor),
+            infillBeamRadiusMm: worldMmToLocalMm(hollowingState.infillBeamRadiusMm, shellScaleFactor),
+            openFace: hollowingState.openFace,
+            drainHoles: [],
+            previewCavityOnly: false,
+            smoothInternalSurfaces: true,
+            internalChamferPasses: 2,
+            rotationQuat: [applyQuat.x, applyQuat.y, applyQuat.z, applyQuat.w],
+          };
+          const sourceGeometryKey = buildGeometryVersionKey(sourceGeometry);
+          const sessionId = await openHollowSession(
+            sourceGeometry,
+            `${activeModel.id}::${sourceGeometryKey}`,
+          );
 
-        const nextHolePunchPlacements = deps.current.holePunchPlacementsRef.current.map((placement) => {
-          if (placement.modelId !== activeModel.id || placement.depthMode !== 'auto') {
-            return placement;
+          const result = sessionId
+            ? await applyHollowSession(sessionId, options)
+            : await hollowFromGeometry(sourceGeometry, options);
+          if (!result) {
+            depsRef.current.showOperationError(hollowingDesktopOnlyMessage(_));
+            return;
           }
 
-          return {
-            ...placement,
-            depthMm: deps.current.computeAutoHolePunchDepthMmForGeometry(
-              activeModel,
-              nextGeometry,
-              placement.worldPoint,
-              placement.worldNormal,
-            ),
-          };
-        });
+          // Detect hollowing failure: if no voxels were removed, the manifold
+          // stabilization could not resolve the cavity surface, likely because
+          // the mesh is too damaged for boolean operations.
+          if (result.report && 'removedVoxels' in result.report && result.report.removedVoxels === 0) {
+            depsRef.current.setShowDamagedModelDialog(true);
+            return;
+          }
 
-        const persistedHolePunches = toPersistedHolePunchPlacements(
-          { geometry: { geometry: nextGeometry } as GeometryWithBounds },
-          nextHolePunchPlacements.filter((placement) => placement.modelId === activeModel.id),
-        ).filter((placement) => placement.radiusMm > 0 && placement.depthMm > 0);
+          // Backend work is done — everything below is main-thread mesh
+          // finalization. Switch the blocking overlay to the "loading mesh"
+          // message and give it one frame to paint before the heavy
+          // synchronous block starts; the drain-watcher effect clears the
+          // flag once the swap and its deferred work have settled.
+          depsRef.current.beginFinalizing('hollowing');
+          await depsRef.current.nextPaint();
 
-        // When holes were already baked before hollowing, they were passed as
-        // drainHoles to the hollower which already cut them — no re-apply needed.
-        // Only auto-reapply holes that were in draft state (not yet baked).
-        const shouldAutoReapplyHolePunches = !holesWereAlreadyBaked && persistedHolePunches.length > 0;
+          const nextGeometry = new THREE.BufferGeometry();
+          nextGeometry.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
+          nextGeometry.computeVertexNormals();
+          nextGeometry.computeBoundingBox();
+          nextGeometry.computeBoundingSphere();
 
-        const nextModifiers: ModelMeshModifiers = {
-          ...(activeModel.meshModifiers ?? {}),
-          hollowing: {
-            enabled: true,
-            bakedIntoGeometry: true,
-            sourcePositionsBase64: sourceSnapshot.sourcePositionsBase64,
-            sourcePositionCount: sourceSnapshot.sourcePositionCount,
-            cavityPositionsBase64,
-            cavityPositionCount,
-            blockedVoxelIndices: blockedHollowVoxelIndices,
-            blockedVoxelRotationQuat: blockedHollowVoxelIndices.length > 0
-              ? getRotationQuatTuple(activeModel.transform.rotation)
+          let cavityGeometry: THREE.BufferGeometry | undefined;
+          if (result.cavityPositions) {
+            cavityGeometry = new THREE.BufferGeometry();
+            cavityGeometry.setAttribute('position', new THREE.BufferAttribute(result.cavityPositions, 3));
+            cavityGeometry.computeVertexNormals();
+            cavityGeometry.computeBoundingBox();
+            cavityGeometry.computeBoundingSphere();
+            // Interior placement builds an SDFCache from whatever mesh the click
+            // hit, and the cavity mesh is one of those. Without a boundsTree the
+            // cache throws and every interior support press dies, so accelerate it
+            // here, where the geometry is born, rather than at each consumer.
+            accelerateGeometry(cavityGeometry);
+          }
+
+          const sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
+          let cavityPositionsBase64: string | undefined;
+          let cavityPositionCount: number | undefined;
+          if (result.cavityPositions) {
+            // Recenter the PERSISTED cavity by the same −center ExportManager
+            // bakes into the model STL on save (model.geometry.center, which
+            // replaceModelGeometry derives from nextGeometry's bounding box).
+            // On reload the cavity is rebuilt verbatim, so the on-disk cavity
+            // must share the model's centered frame or it renders displaced by
+            // ~half the model height. The in-session cavity geometry (built above
+            // from raw positions) is intentionally left untouched.
+            if (!nextGeometry.boundingBox) nextGeometry.computeBoundingBox();
+            const modelCenter = new THREE.Vector3();
+            nextGeometry.boundingBox?.getCenter(modelCenter);
+            const centeredCavity = centerCavityPositions(result.cavityPositions, modelCenter);
+            const cavityBytes = new Uint8Array(
+              centeredCavity.buffer,
+              centeredCavity.byteOffset,
+              centeredCavity.byteLength,
+            );
+            cavityPositionsBase64 = bytesToBase64(cavityBytes);
+            cavityPositionCount = result.cavityPositions.length / 3;
+          }
+
+          const nextHolePunchPlacements = depsRef.current.holePunchPlacementsRef.current.map((placement) => {
+            if (placement.modelId !== activeModel.id || placement.depthMode !== 'auto') {
+              return placement;
+            }
+
+            return {
+              ...placement,
+              depthMm: depsRef.current.computeAutoHolePunchDepthMmForGeometry(
+                activeModel,
+                nextGeometry,
+                placement.worldPoint,
+                placement.worldNormal,
+              ),
+            };
+          });
+
+          const persistedHolePunches = toPersistedHolePunchPlacements(
+            { geometry: { geometry: nextGeometry } as GeometryWithBounds },
+            nextHolePunchPlacements.filter((placement) => placement.modelId === activeModel.id),
+          ).filter((placement) => placement.radiusMm > 0 && placement.depthMm > 0);
+
+          // When holes were already baked before hollowing, they were passed as
+          // drainHoles to the hollower which already cut them — no re-apply needed.
+          // Only auto-reapply holes that were in draft state (not yet baked).
+          const shouldAutoReapplyHolePunches = !holesWereAlreadyBaked && persistedHolePunches.length > 0;
+
+          const nextModifiers: ModelMeshModifiers = {
+            ...(activeModel.meshModifiers ?? {}),
+            hollowing: {
+              enabled: true,
+              bakedIntoGeometry: true,
+              sourcePositionsBase64: sourceSnapshot.sourcePositionsBase64,
+              sourcePositionCount: sourceSnapshot.sourcePositionCount,
+              cavityPositionsBase64,
+              cavityPositionCount,
+              blockedVoxelIndices: blockedHollowVoxelIndices,
+              blockedVoxelRotationQuat: blockedHollowVoxelIndices.length > 0
+                ? getRotationQuatTuple(activeModel.transform.rotation)
+                : undefined,
+              mode: effectiveHollowMode,
+              voxelSizeMm: hollowingState.voxelSizeMm,
+              shellThicknessMm: hollowingState.shellThicknessMm,
+              infillMode: hollowingState.infillMode,
+              infillCellMm: hollowingState.infillCellMm,
+              infillBeamRadiusMm: hollowingState.infillBeamRadiusMm,
+              openFace: hollowingState.openFace,
+              openFaceSelected: hollowingState.mode === 'shell_open_face'
+                ? isShellOpenFaceSelected
+                : true,
+            },
+            holePunches: persistedHolePunches,
+            holePunchAppliedPlacements: holesWereAlreadyBaked ? persistedHolePunches : [],
+            holePunchesBakedIntoGeometry: holesWereAlreadyBaked,
+            holePunchSourcePositionsBase64: holesWereAlreadyBaked
+              ? (activeModel.meshModifiers?.holePunchSourcePositionsBase64 ?? undefined)
               : undefined,
-            mode: effectiveHollowMode,
-            voxelSizeMm: hollowingState.voxelSizeMm,
-            shellThicknessMm: hollowingState.shellThicknessMm,
-            infillMode: hollowingState.infillMode,
-            infillCellMm: hollowingState.infillCellMm,
-            infillBeamRadiusMm: hollowingState.infillBeamRadiusMm,
-            openFace: hollowingState.openFace,
-            openFaceSelected: hollowingState.mode === 'shell_open_face'
-              ? isShellOpenFaceSelected
-              : true,
-          },
-          holePunches: persistedHolePunches,
-          holePunchAppliedPlacements: holesWereAlreadyBaked ? persistedHolePunches : [],
-          holePunchesBakedIntoGeometry: holesWereAlreadyBaked,
-          holePunchSourcePositionsBase64: holesWereAlreadyBaked
-            ? (activeModel.meshModifiers?.holePunchSourcePositionsBase64 ?? undefined)
-            : undefined,
-          holePunchSourcePositionCount: holesWereAlreadyBaked
-            ? (activeModel.meshModifiers?.holePunchSourcePositionCount ?? undefined)
-            : undefined,
-        };
+            holePunchSourcePositionCount: holesWereAlreadyBaked
+              ? (activeModel.meshModifiers?.holePunchSourcePositionCount ?? undefined)
+              : undefined,
+          };
 
-        const previousBaked = bakedHollowingBeforeDraftRef.current.get(activeModel.id)
-          ?? (persistedHollowing?.bakedIntoGeometry ? persistedHollowing : undefined);
-        // Undo returns to the draft Apply started from, blockers included: it sits on the
-        // source geometry, so it slices the same. Not when that draft was edited over an
-        // earlier Apply, whose geometry is hollow already: then it is the earlier one.
-        const beforeModifiers: ModelMeshModifiers = { ...(activeModel.meshModifiers ?? {}) };
-        if (previousBaked) beforeModifiers.hollowing = previousBaked;
+          const previousBaked = bakedHollowingBeforeDraftRef.current.get(activeModel.id)
+            ?? (persistedHollowing?.bakedIntoGeometry ? persistedHollowing : undefined);
+          // Undo returns to the draft Apply started from, blockers included: it sits on the
+          // source geometry, so it slices the same. Not when that draft was edited over an
+          // earlier Apply, whose geometry is hollow already: then it is the earlier one.
+          const beforeModifiers: ModelMeshModifiers = { ...(activeModel.meshModifiers ?? {}) };
+          if (previousBaked) beforeModifiers.hollowing = previousBaked;
 
-        const modeLabel = hollowingState.mode === 'shell_open_face'
-          ? SHELL_HOLLOWING_LABEL
-          : hollowingState.mode === 'infill'
-            ? INFILL_HOLLOWING_LABEL
-            : CAVITY_HOLLOWING_LABEL;
-        const replaced = scene.replaceModelGeometry(
-          activeModel.id,
-          nextGeometry,
-          modeLabel,
-          { meshModifiersBefore: beforeModifiers, meshModifiersAfter: nextModifiers },
-        );
-        if (!replaced) {
-          nextGeometry.dispose();
-          cavityGeometry?.dispose();
-          deps.current.clearFinalizing();
-          return;
-        }
-        bakedHollowingBeforeDraftRef.current.delete(activeModel.id);
+          const modeLabel = hollowingState.mode === 'shell_open_face'
+            ? SHELL_HOLLOWING_LABEL
+            : hollowingState.mode === 'infill'
+              ? INFILL_HOLLOWING_LABEL
+              : CAVITY_HOLLOWING_LABEL;
+          const replaced = replaceModelGeometry(
+            activeModel.id,
+            nextGeometry,
+            modeLabel,
+            { meshModifiersBefore: beforeModifiers, meshModifiersAfter: nextModifiers },
+          );
+          if (!replaced) {
+            nextGeometry.dispose();
+            cavityGeometry?.dispose();
+            depsRef.current.clearFinalizing();
+            return;
+          }
+          bakedHollowingBeforeDraftRef.current.delete(activeModel.id);
 
-        const existingCavity = cavityGeometryByModelIdRef.current.get(activeModel.id);
-        existingCavity?.geometry.dispose();
-        if (cavityGeometry) {
-          cavityGeometryByModelIdRef.current.set(activeModel.id, { geometry: cavityGeometry });
-        } else {
-          cavityGeometryByModelIdRef.current.delete(activeModel.id);
-        }
-        markCavityGeometryChanged();
-        deps.current.setHolePunchState((previous) => (
-          previous.depthMode === 'auto' ? previous : { ...previous, depthMode: 'auto' }
-        ));
-        deps.current.setHolePunchPlacements(nextHolePunchPlacements);
-        clearHollowPreview();
+          const existingCavity = cavityGeometryByModelIdRef.current.get(activeModel.id);
+          existingCavity?.geometry.dispose();
+          if (cavityGeometry) {
+            cavityGeometryByModelIdRef.current.set(activeModel.id, { geometry: cavityGeometry });
+          } else {
+            cavityGeometryByModelIdRef.current.delete(activeModel.id);
+          }
+          markCavityGeometryChanged();
+          depsRef.current.setHolePunchState((previous) => (
+            previous.depthMode === 'auto' ? previous : { ...previous, depthMode: 'auto' }
+          ));
+          depsRef.current.setHolePunchPlacements(nextHolePunchPlacements);
+          clearHollowPreview();
 
-        if (shouldAutoReapplyHolePunches) {
-          deps.current.setPendingHolePunchAutoApplyModelId(activeModel.id);
-        }
-      } catch (error) {
+          if (shouldAutoReapplyHolePunches) {
+            depsRef.current.setPendingHolePunchAutoApplyModelId(activeModel.id);
+          }
+        });
+        if (outcome.ok) return outcome.value;
+        const error = outcome.error;
         const message = error instanceof Error ? error.message : String(error);
-        deps.current.showOperationError(hollowingFailedMessage(message, _));
-        deps.current.clearFinalizing();
-      } finally {
+        depsRef.current.showOperationError(hollowingFailedMessage(message, _));
+        depsRef.current.clearFinalizing();
+      }, () => {
         setIsApplyingHollowing(false);
         setIsApplyingBlockersHollowing(false);
-      }
+      });
     })();
-  }, [_, blockedHollowVoxelIndices, hollowingDraftEnabled, hollowingState, isShellOpenFaceSelected, scene, markCavityGeometryChanged]);
+  }, [_, blockedHollowVoxelIndices, hollowingDraftEnabled, hollowingState, isShellOpenFaceSelected, markCavityGeometryChanged, depsRef, replaceModelGeometry, sceneActiveModel, clearHollowPreview]);
 
   const handleResetHollowing = React.useCallback(() => {
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) return;
 
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id)
@@ -492,7 +511,7 @@ export function useHollowingManager({
       })();
 
     if (!sourceEntry) {
-      deps.current.showOperationError(hollowingRemoveUnavailableMessage(_));
+      depsRef.current.showOperationError(hollowingRemoveUnavailableMessage(_));
       return;
     }
     const nextModifiers: ModelMeshModifiers = {
@@ -508,7 +527,7 @@ export function useHollowingManager({
     delete nextModifiers.hollowing;
 
     const restoredGeometry = sourceEntry.geometry.clone();
-    const restored = scene.replaceModelGeometry(activeModel.id, restoredGeometry, RESET_HOLLOWING_LABEL, {
+    const restored = replaceModelGeometry(activeModel.id, restoredGeometry, RESET_HOLLOWING_LABEL, {
       meshModifiersAfter: nextModifiers,
     });
     if (!restored) {
@@ -516,18 +535,18 @@ export function useHollowingManager({
       return;
     }
     releaseHollowingCachesForModel(activeModel.id);
-    deps.current.setPendingBlockerResetState(null);
-    deps.current.setInteriorView(false);
+    depsRef.current.setPendingBlockerResetState(null);
+    depsRef.current.setInteriorView(false);
     setHollowingState(defaultHollowingState);
     setIsShellOpenFaceSelected(true);
     setHollowingDraftEnabled(false);
     setHollowingEditMode(false);
     setBlockedHollowVoxelIndices([]);
     setEditingBlockedHollowVoxelIndices([]);
-  }, [_, defaultHollowingState, releaseHollowingCachesForModel, scene.activeModel]);
+  }, [_, defaultHollowingState, releaseHollowingCachesForModel, sceneActiveModel, depsRef, replaceModelGeometry]);
 
   const handleClearAppliedHollowing = React.useCallback(() => {
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) return;
 
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id)
@@ -540,7 +559,7 @@ export function useHollowingManager({
       })();
 
     if (!sourceEntry) {
-      deps.current.showOperationError(hollowingRemoveUnavailableMessage(_));
+      depsRef.current.showOperationError(hollowingRemoveUnavailableMessage(_));
       return;
     }
     const nextModifiers: ModelMeshModifiers = {
@@ -553,7 +572,7 @@ export function useHollowingManager({
     delete nextModifiers.hollowing;
 
     const restoredGeometry = sourceEntry.geometry.clone();
-    const restored = scene.replaceModelGeometry(activeModel.id, restoredGeometry, CLEAR_HOLLOWING_LABEL, {
+    const restored = replaceModelGeometry(activeModel.id, restoredGeometry, CLEAR_HOLLOWING_LABEL, {
       meshModifiersAfter: nextModifiers,
     });
     if (!restored) {
@@ -561,13 +580,13 @@ export function useHollowingManager({
       return;
     }
     releaseHollowingCachesForModel(activeModel.id);
-    deps.current.setPendingBlockerResetState(null);
-    deps.current.setInteriorView(false);
+    depsRef.current.setPendingBlockerResetState(null);
+    depsRef.current.setInteriorView(false);
     setHollowingDraftEnabled(false);
     setHollowingEditMode(false);
     setBlockedHollowVoxelIndices([]);
     setEditingBlockedHollowVoxelIndices([]);
-  }, [_, releaseHollowingCachesForModel, scene.activeModel]);
+  }, [_, releaseHollowingCachesForModel, sceneActiveModel, depsRef, replaceModelGeometry]);
 
   const handleResetHollowingSettings = React.useCallback(() => {
     setHollowingState(defaultHollowingState);
@@ -589,10 +608,10 @@ export function useHollowingManager({
       )
       : true;
 
-    if (scene.activeModel) rememberBakedHollowing(scene.activeModel);
+    if (sceneActiveModel) rememberBakedHollowing(sceneActiveModel);
     // Warn before clearing blockers when adjusting resolution or thickness.
     if ((resolutionChanged || thicknessChanged) && blockedHollowVoxelIndices.length > 0) {
-      deps.current.setPendingBlockerResetState(next);
+      depsRef.current.setPendingBlockerResetState(next);
       return;
     }
 
@@ -608,15 +627,15 @@ export function useHollowingManager({
     }
 
     if (!nextShellOpenFaceSelected) {
-      deps.current.setSelectedHolePunchPlacementIds([]);
-      deps.current.setHoveredHolePunchPlacementId(null);
-      deps.current.setHolePunchHoverPlacement(null);
+      depsRef.current.setSelectedHolePunchPlacementIds([]);
+      depsRef.current.setHoveredHolePunchPlacementId(null);
+      depsRef.current.setHolePunchHoverPlacement(null);
     }
 
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) return;
 
-    deps.current.persistActiveModelModifiers({
+    depsRef.current.persistActiveModelModifiers({
       ...(activeModel.meshModifiers ?? {}),
       hollowing: {
         enabled: true,
@@ -634,16 +653,16 @@ export function useHollowingManager({
         openFaceSelected: nextShellOpenFaceSelected,
       },
     }, { historyDescription: HOLLOWING_SETTINGS_LABEL, merge: true });
-  }, [blockedHollowVoxelIndices, hollowingEditMode, hollowingState.mode, hollowingState.openFace, hollowingState.shellThicknessMm, hollowingState.voxelSizeMm, isShellOpenFaceSelected, deps.current.persistActiveModelModifiers, rememberBakedHollowing, scene.activeModel]);
+  }, [blockedHollowVoxelIndices, hollowingEditMode, hollowingState.mode, hollowingState.openFace, hollowingState.shellThicknessMm, hollowingState.voxelSizeMm, isShellOpenFaceSelected, rememberBakedHollowing, sceneActiveModel, depsRef]);
 
   const isHollowingApplied = React.useMemo(() => {
-    const modifier = scene.activeModel?.meshModifiers?.hollowing;
+    const modifier = sceneActiveModel?.meshModifiers?.hollowing;
     return Boolean(modifier?.enabled && modifier?.bakedIntoGeometry);
-  }, [scene.activeModel]);
+  }, [sceneActiveModel]);
 
   const persistedHollowingSignature = React.useMemo(
-    () => serializeHollowingModifier(scene.activeModel?.meshModifiers?.hollowing),
-    [scene.activeModel],
+    () => serializeHollowingModifier(sceneActiveModel?.meshModifiers?.hollowing),
+    [sceneActiveModel],
   );
 
   const draftHollowingSignature = React.useMemo(
@@ -680,12 +699,12 @@ export function useHollowingManager({
   const isHollowingDirty = draftHollowingSignature !== persistedHollowingSignature;
 
   const canResetHollowing = React.useMemo(() => {
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) return false;
     const modifier = activeModel.meshModifiers?.hollowing;
     if (!modifier) return false;
     return Boolean(modifier.enabled || isHollowingDirty || isHollowingApplied);
-  }, [isHollowingApplied, isHollowingDirty, scene.activeModel]);
+  }, [isHollowingApplied, isHollowingDirty, sceneActiveModel]);
 
   const blockedHollowVoxelIndexSet = React.useMemo(
     () => new Set(blockedHollowVoxelIndices),
@@ -725,7 +744,7 @@ export function useHollowingManager({
       return false;
     }
 
-    const modelId = scene.activeModelId;
+    const modelId = sceneActiveModelId;
     if (modelId) {
       pushHollowingHistory({
         type: HOLLOWING_BLOCKERS_EDIT,
@@ -737,11 +756,14 @@ export function useHollowingManager({
     editingBlockedHollowVoxelIndicesRef.current = nextIndices;
     setEditingBlockedHollowVoxelIndices(nextIndices);
     return true;
-  }, [scene.activeModelId]);
+  }, [sceneActiveModelId]);
 
   // Read by the history handler, which outlives any one render.
   const sceneRef = React.useRef(scene);
-  sceneRef.current = scene;
+  // Synced at the start of the commit, before any effect or handler can read it.
+  React.useInsertionEffect(() => {
+    sceneRef.current = scene;
+  });
 
   React.useEffect(() => registerHollowingHistoryHandler(HOLLOWING_BLOCKERS_EDIT, (payload, direction) => {
     if (!payload?.modelId) return false;
@@ -829,13 +851,13 @@ export function useHollowingManager({
   }, [blockedHollowVoxelIndexSet, blockedHollowVoxelIndices, editingBlockedHollowVoxelIndexSet, hollowPreview, hollowingEditMode]);
 
   const commitBlockedHollowVoxelIndices = React.useCallback((nextIndices: number[]) => {
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) return;
     rememberBakedHollowing(activeModel);
 
     setBlockedHollowVoxelIndices(nextIndices);
     setHollowingDraftEnabled(true);
-    deps.current.persistActiveModelModifiers({
+    depsRef.current.persistActiveModelModifiers({
       ...(activeModel.meshModifiers ?? {}),
       hollowing: {
         enabled: true,
@@ -858,7 +880,7 @@ export function useHollowingManager({
           : true,
       },
     });
-  }, [hollowingState, isShellOpenFaceSelected, deps.current.persistActiveModelModifiers, rememberBakedHollowing, scene.activeModel]);
+  }, [hollowingState, isShellOpenFaceSelected, rememberBakedHollowing, sceneActiveModel, depsRef]);
 
   const toggleBlockedHollowVoxelIndex = React.useCallback((voxelIndex: number) => {
     const currentPreview = hollowPreview;
@@ -893,14 +915,14 @@ export function useHollowingManager({
 
   const requestResetHollowing = React.useCallback(() => {
     if (!canResetHollowing || isApplyingHollowing || isPreviewingHollowing) return;
-    deps.current.setPendingModifierResetAction('hollowing');
-  }, [canResetHollowing, isApplyingHollowing, isPreviewingHollowing]);
+    depsRef.current.setPendingModifierResetAction('hollowing');
+  }, [canResetHollowing, isApplyingHollowing, isPreviewingHollowing, depsRef]);
 
   const requestClearAppliedHollowing = React.useCallback(() => {
-    deps.current.setPendingModifierResetAction('clear_hollowing');
-  }, []);
+    depsRef.current.setPendingModifierResetAction('clear_hollowing');
+  }, [depsRef]);
 
-  const resolveHollowPreviewSourceGeometry = React.useCallback((activeModel: (typeof scene.models)[number]) => {
+  const resolveHollowPreviewSourceGeometry = React.useCallback((activeModel: (typeof sceneModels)[number]) => {
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id);
     if (sourceEntry) {
       return sourceEntry.geometry;
@@ -966,19 +988,10 @@ export function useHollowingManager({
       smoothInternalSurfaces: !preview || hasCommittedBlockedVoxels,
       internalChamferPasses: !preview || hasCommittedBlockedVoxels ? 2 : 0,
     };
-  }, [
-    hollowingState.mode,
-    hollowingState.openFace,
-    hollowingState.infillMode,
-    hollowingState.infillBeamRadiusMm,
-    hollowingState.infillCellMm,
-    hollowingState.shellThicknessMm,
-    hollowingState.voxelSizeMm,
-    blockedHollowVoxelIndices,
-  ]);
+  }, [hollowingState, blockedHollowVoxelIndices]);
 
   const buildHollowPreviewRequest = React.useCallback((
-    activeModel: (typeof scene.models)[number],
+    activeModel: (typeof sceneModels)[number],
     overrideState?: HollowingPanelState,
   ) => {
     const previewState = overrideState ?? hollowingState;
@@ -1010,12 +1023,7 @@ export function useHollowingManager({
       options,
       previewKey,
     };
-  }, [
-    buildHollowingOptions,
-    hollowingState.shellThicknessMm,
-    hollowingState.voxelSizeMm,
-    resolveHollowPreviewSourceGeometry,
-  ]);
+  }, [buildHollowingOptions, hollowingState, resolveHollowPreviewSourceGeometry]);
 
   const cacheHollowPreviewResult = React.useCallback((
     activeModelId: string,
@@ -1088,7 +1096,7 @@ export function useHollowingManager({
   }, []);
 
   const primeHollowPreviewCache = React.useCallback(async (
-    activeModel: (typeof scene.models)[number],
+    activeModel: (typeof sceneModels)[number],
     overrideState?: HollowingPanelState,
   ) => {
     const { sourceGeometry, sourceGeometryKey, options, previewKey } = buildHollowPreviewRequest(activeModel, overrideState);
@@ -1098,50 +1106,53 @@ export function useHollowingManager({
     }
 
     hollowPreviewWarmupKeyRef.current = previewKey;
-    try {
-      const sessionId = await openHollowSession(
-        sourceGeometry,
-        `${activeModel.id}::${sourceGeometryKey}`,
-      );
-      if (!sessionId) {
-        return;
-      }
-
-      const result = await previewHollowSession(sessionId, options);
-      if (!result) {
-        return;
-      }
-
-      cacheHollowPreviewResult(
-        activeModel.id,
-        result.report,
-        result.positions,
-        result.infillPositions,
-        result.removedVoxelCenters,
-        result.removedVoxelIndices,
-        result.blockedVoxelCenters,
-        result.blockedVoxelIndices,
-        options.blockedVoxelIndices ?? [],
-        previewKey,
-      );
-
-      const scheduleMaterialize = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
-        ? (cb: () => void) => window.requestIdleCallback(() => cb())
-        : (cb: () => void) => window.setTimeout(cb, 0);
-      scheduleMaterialize(() => {
-        try {
-          materializeHollowPreviewCacheEntry(previewKey);
-        } catch (error) {
-          console.warn('[Hollowing] Failed to materialize cached preview geometry:', error);
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const sessionId = await openHollowSession(
+          sourceGeometry,
+          `${activeModel.id}::${sourceGeometryKey}`,
+        );
+        if (!sessionId) {
+          return;
         }
+
+        const result = await previewHollowSession(sessionId, options);
+        if (!result) {
+          return;
+        }
+
+        cacheHollowPreviewResult(
+          activeModel.id,
+          result.report,
+          result.positions,
+          result.infillPositions,
+          result.removedVoxelCenters,
+          result.removedVoxelIndices,
+          result.blockedVoxelCenters,
+          result.blockedVoxelIndices,
+          options.blockedVoxelIndices ?? [],
+          previewKey,
+        );
+
+        const scheduleMaterialize = typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function'
+          ? (cb: () => void) => window.requestIdleCallback(() => cb())
+          : (cb: () => void) => window.setTimeout(cb, 0);
+        scheduleMaterialize(() => {
+          try {
+            materializeHollowPreviewCacheEntry(previewKey);
+          } catch (error) {
+            console.warn('[Hollowing] Failed to materialize cached preview geometry:', error);
+          }
+        });
       });
-    } catch (error) {
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       console.warn('[Hollowing] Warm preview prime failed:', error);
-    } finally {
+    }, () => {
       if (hollowPreviewWarmupKeyRef.current === previewKey) {
         hollowPreviewWarmupKeyRef.current = null;
       }
-    }
+    });
   }, [buildHollowPreviewRequest, cacheHollowPreviewResult, materializeHollowPreviewCacheEntry]);
 
   const runHollowPreview = React.useCallback(async ({
@@ -1152,7 +1163,7 @@ export function useHollowingManager({
     previewKey,
     notifyUnavailable,
   }: {
-    activeModel: (typeof scene.models)[number];
+    activeModel: (typeof sceneModels)[number];
     sourceGeometry: THREE.BufferGeometry;
     sourceGeometryKey: string;
     options: HollowOptions;
@@ -1162,15 +1173,84 @@ export function useHollowingManager({
     const requestSeq = ++hollowPreviewRequestSeqRef.current;
     setIsPreviewingHollowing(true);
 
-    try {
-      const cached = hollowPreviewResultCacheRef.current.get(previewKey);
-      if (cached) {
-        hollowPreviewResultCacheRef.current.delete(previewKey);
-        hollowPreviewResultCacheRef.current.set(previewKey, cached);
-        const materialized = materializeHollowPreviewCacheEntry(previewKey) ?? cached;
-        const previewGeometry = materialized.previewGeometry ?? createGeometryFromPreviewPositions(materialized.positions);
-        const infillGeometry = materialized.infillGeometry
-          ?? (materialized.infillPositions ? createGeometryFromPreviewPositions(materialized.infillPositions) : null);
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
+        const cached = hollowPreviewResultCacheRef.current.get(previewKey);
+        if (cached) {
+          hollowPreviewResultCacheRef.current.delete(previewKey);
+          hollowPreviewResultCacheRef.current.set(previewKey, cached);
+          const materialized = materializeHollowPreviewCacheEntry(previewKey) ?? cached;
+          const previewGeometry = materialized.previewGeometry ?? createGeometryFromPreviewPositions(materialized.positions);
+          const infillGeometry = materialized.infillGeometry
+            ?? (materialized.infillPositions ? createGeometryFromPreviewPositions(materialized.infillPositions) : null);
+          if (hollowPreviewRequestSeqRef.current !== requestSeq) {
+            disposeHollowPreviewGeometryIfUncached(previewGeometry, hollowPreviewResultCacheRef.current.values());
+            disposeHollowPreviewGeometryIfUncached(infillGeometry, hollowPreviewResultCacheRef.current.values());
+            return;
+          }
+
+          setHollowPreview((previous) => {
+            if (previous) {
+              disposeHollowPreviewGeometryIfUncached(previous.geometry, hollowPreviewResultCacheRef.current.values());
+              disposeHollowPreviewGeometryIfUncached(previous.infillGeometry ?? null, hollowPreviewResultCacheRef.current.values());
+            }
+            return {
+              modelId: cached.modelId,
+              geometry: previewGeometry,
+              infillGeometry,
+              removedVoxelCenters: cached.removedVoxelCenters ?? new Float32Array(0),
+              removedVoxelIndices: cached.removedVoxelIndices ?? new Uint32Array(0),
+              blockedVoxelCenters: cached.blockedVoxelCenters,
+              blockedVoxelIndices: cached.blockedVoxelIndices,
+              requestedBlockedVoxelIndices: cached.requestedBlockedVoxelIndices,
+              report: cached.report,
+              previewKey,
+              previewVoxelSpheres: true,
+            };
+          });
+          return;
+        }
+
+        const sessionId = await openHollowSession(
+          sourceGeometry,
+          `${activeModel.id}::${sourceGeometryKey}`,
+        );
+        if (!sessionId) {
+          if (notifyUnavailable) {
+            depsRef.current.showOperationError(hollowingPreviewDesktopOnlyMessage(_));
+          }
+          return;
+        }
+
+        const result = await previewHollowSession(sessionId, options);
+        if (!result) {
+          if (notifyUnavailable) {
+            depsRef.current.showOperationError(hollowingPreviewDesktopOnlyMessage(_));
+          }
+          return;
+        }
+
+        const cachedPositions = cacheHollowPreviewResult(
+          activeModel.id,
+          result.report,
+          result.positions,
+          result.infillPositions,
+          result.removedVoxelCenters,
+          result.removedVoxelIndices,
+          result.blockedVoxelCenters,
+          result.blockedVoxelIndices,
+          options.blockedVoxelIndices ?? [],
+          previewKey,
+        );
+        const materialized = materializeHollowPreviewCacheEntry(previewKey);
+
+        const previewGeometry = materialized?.previewGeometry
+          ?? createGeometryFromPreviewPositions(cachedPositions);
+        const infillGeometry = materialized?.infillGeometry
+          ?? (result.infillPositions
+            ? createGeometryFromPreviewPositions(result.infillPositions)
+            : null);
+
         if (hollowPreviewRequestSeqRef.current !== requestSeq) {
           disposeHollowPreviewGeometryIfUncached(previewGeometry, hollowPreviewResultCacheRef.current.values());
           disposeHollowPreviewGeometryIfUncached(infillGeometry, hollowPreviewResultCacheRef.current.values());
@@ -1183,101 +1263,35 @@ export function useHollowingManager({
             disposeHollowPreviewGeometryIfUncached(previous.infillGeometry ?? null, hollowPreviewResultCacheRef.current.values());
           }
           return {
-            modelId: cached.modelId,
+            modelId: activeModel.id,
             geometry: previewGeometry,
             infillGeometry,
-            removedVoxelCenters: cached.removedVoxelCenters ?? new Float32Array(0),
-            removedVoxelIndices: cached.removedVoxelIndices ?? new Uint32Array(0),
-            blockedVoxelCenters: cached.blockedVoxelCenters,
-            blockedVoxelIndices: cached.blockedVoxelIndices,
-            requestedBlockedVoxelIndices: cached.requestedBlockedVoxelIndices,
-            report: cached.report,
+            removedVoxelCenters: result.removedVoxelCenters ?? new Float32Array(0),
+            removedVoxelIndices: result.removedVoxelIndices ?? new Uint32Array(0),
+            blockedVoxelCenters: result.blockedVoxelCenters,
+            blockedVoxelIndices: result.blockedVoxelIndices,
+            requestedBlockedVoxelIndices: options.blockedVoxelIndices ?? [],
+            report: result.report,
             previewKey,
             previewVoxelSpheres: true,
           };
         });
-        return;
-      }
-
-      const sessionId = await openHollowSession(
-        sourceGeometry,
-        `${activeModel.id}::${sourceGeometryKey}`,
-      );
-      if (!sessionId) {
-        if (notifyUnavailable) {
-          deps.current.showOperationError(hollowingPreviewDesktopOnlyMessage(_));
-        }
-        return;
-      }
-
-      const result = await previewHollowSession(sessionId, options);
-      if (!result) {
-        if (notifyUnavailable) {
-          deps.current.showOperationError(hollowingPreviewDesktopOnlyMessage(_));
-        }
-        return;
-      }
-
-      const cachedPositions = cacheHollowPreviewResult(
-        activeModel.id,
-        result.report,
-        result.positions,
-        result.infillPositions,
-        result.removedVoxelCenters,
-        result.removedVoxelIndices,
-        result.blockedVoxelCenters,
-        result.blockedVoxelIndices,
-        options.blockedVoxelIndices ?? [],
-        previewKey,
-      );
-      const materialized = materializeHollowPreviewCacheEntry(previewKey);
-
-      const previewGeometry = materialized?.previewGeometry
-        ?? createGeometryFromPreviewPositions(cachedPositions);
-      const infillGeometry = materialized?.infillGeometry
-        ?? (result.infillPositions
-          ? createGeometryFromPreviewPositions(result.infillPositions)
-          : null);
-
-      if (hollowPreviewRequestSeqRef.current !== requestSeq) {
-        disposeHollowPreviewGeometryIfUncached(previewGeometry, hollowPreviewResultCacheRef.current.values());
-        disposeHollowPreviewGeometryIfUncached(infillGeometry, hollowPreviewResultCacheRef.current.values());
-        return;
-      }
-
-      setHollowPreview((previous) => {
-        if (previous) {
-          disposeHollowPreviewGeometryIfUncached(previous.geometry, hollowPreviewResultCacheRef.current.values());
-          disposeHollowPreviewGeometryIfUncached(previous.infillGeometry ?? null, hollowPreviewResultCacheRef.current.values());
-        }
-        return {
-          modelId: activeModel.id,
-          geometry: previewGeometry,
-          infillGeometry,
-          removedVoxelCenters: result.removedVoxelCenters ?? new Float32Array(0),
-          removedVoxelIndices: result.removedVoxelIndices ?? new Uint32Array(0),
-          blockedVoxelCenters: result.blockedVoxelCenters,
-          blockedVoxelIndices: result.blockedVoxelIndices,
-          requestedBlockedVoxelIndices: options.blockedVoxelIndices ?? [],
-          report: result.report,
-          previewKey,
-          previewVoxelSpheres: true,
-        };
       });
-    } catch (error) {
+      if (outcome.ok) return outcome.value;
+      const error = outcome.error;
       const message = error instanceof Error ? error.message : String(error);
       if (notifyUnavailable) {
-        deps.current.showOperationError(hollowingPreviewFailedMessage(message, _));
+        depsRef.current.showOperationError(hollowingPreviewFailedMessage(message, _));
       } else {
         console.warn('[Hollowing] Debounced preview failed:', message);
       }
-    } finally {
+    }, () => {
       if (hollowPreviewRequestSeqRef.current === requestSeq) {
         setIsPreviewingHollowing(false);
         setIsApplyingBlockersHollowing(false);
       }
-    }
-  }, [_, cacheHollowPreviewResult, scene.models]);
+    });
+  }, [_, cacheHollowPreviewResult, depsRef, materializeHollowPreviewCacheEntry]);
 
   React.useEffect(() => {
     return () => {
@@ -1311,7 +1325,7 @@ export function useHollowingManager({
   }, [releaseHollowingCachesForModel]);
 
   React.useEffect(() => {
-    const liveIds = new Set(scene.models.map((model) => model.id));
+    const liveIds = new Set(sceneModels.map((model) => model.id));
     for (const [modelId, entry] of hollowingSourceByModelIdRef.current.entries()) {
       if (liveIds.has(modelId)) continue;
       entry.geometry.dispose();
@@ -1327,13 +1341,14 @@ export function useHollowingManager({
     }
     if (removedCavityGeometry) markCavityGeometryChanged();
 
-    // If the active model's cavity geometry was just removed, exit interior view
-    // so the user doesn't get stuck with no way to toggle it off.
+    // The interior-view toggle is offered only while the active model has a
+    // cavity. When that cavity goes, or another model becomes active, exit
+    // interior view so the user doesn't get stuck with no way to toggle it off.
     if (
-      deps.current.interiorView &&
-      (!scene.activeModel || !cavityGeometryByModelIdRef.current.has(scene.activeModel.id))
+      interiorView &&
+      (sceneActiveModelId == null || !cavityGeometryByModelIdRef.current.has(sceneActiveModelId))
     ) {
-      deps.current.setInteriorView(false);
+      depsRef.current.setInteriorView(false);
     }
 
     for (const [cacheKey, entry] of hollowPreviewResultCacheRef.current.entries()) {
@@ -1344,12 +1359,12 @@ export function useHollowingManager({
     for (const modelId of bakedHollowingBeforeDraftRef.current.keys()) {
       if (!liveIds.has(modelId)) bakedHollowingBeforeDraftRef.current.delete(modelId);
     }
-  }, [scene.models, deps.current.interiorView, deps.current.setInteriorView, markCavityGeometryChanged]);
+  }, [sceneModels, sceneActiveModelId, interiorView, markCavityGeometryChanged, depsRef]);
 
   // Restore cavity geometry from persisted data for models with baked hollowing.
   React.useEffect(() => {
-    for (const model of scene.models) {
-      const hollowing = scene.getModelMeshModifiers(model.id)?.hollowing;
+    for (const model of sceneModels) {
+      const hollowing = getModelMeshModifiers(model.id)?.hollowing;
       if (!hollowing?.enabled || !hollowing.cavityPositionsBase64 || !hollowing.cavityPositionCount) {
         continue;
       }
@@ -1383,7 +1398,7 @@ export function useHollowingManager({
       cavityGeometryByModelIdRef.current.set(model.id, { geometry: cavityGeometry });
       markCavityGeometryChanged();
     }
-  }, [scene.models, scene.activeModelId, markCavityGeometryChanged]);
+  }, [sceneModels, sceneActiveModelId, markCavityGeometryChanged, getModelMeshModifiers]);
 
   // Rust echoes back which committed blockers it actually accepted (stale
   // indices that fell off the grid or landed on non-solid voxels are
@@ -1417,8 +1432,8 @@ export function useHollowingManager({
   // modifiers must be read through the externalized store (getModelMeshModifiers),
   // matching the cavity-restore effect above.
   React.useEffect(() => {
-    for (const model of scene.models) {
-      const modifiers = scene.getModelMeshModifiers(model.id);
+    for (const model of sceneModels) {
+      const modifiers = getModelMeshModifiers(model.id);
       const hollowing = modifiers?.hollowing;
       if (!hollowing?.enabled || hollowing.bakedIntoGeometry) continue;
       if (!hollowing.blockedVoxelIndices?.length) continue;
@@ -1430,7 +1445,7 @@ export function useHollowingManager({
         // Blockers persisted before the rotation stamp existed: adopt the
         // current rotation instead of destroying the user's selection on
         // first launch after this change.
-        scene.setModelMeshModifiers(model.id, {
+        setModelMeshModifiers(model.id, {
           ...(modifiers ?? {}),
           hollowing: { ...hollowing, blockedVoxelRotationQuat: currentQuat },
         });
@@ -1440,7 +1455,7 @@ export function useHollowingManager({
       console.warn(
         '[Hollowing] Cleared blocked voxels: model rotation changed since they were painted.',
       );
-      scene.setModelMeshModifiers(model.id, {
+      setModelMeshModifiers(model.id, {
         ...(modifiers ?? {}),
         hollowing: {
           ...hollowing,
@@ -1448,12 +1463,12 @@ export function useHollowingManager({
           blockedVoxelRotationQuat: undefined,
         },
       });
-      if (model.id === scene.activeModelId) {
+      if (model.id === sceneActiveModelId) {
         setBlockedHollowVoxelIndices([]);
         setEditingBlockedHollowVoxelIndices([]);
       }
     }
-  }, [scene.models, scene.getModelMeshModifiers, scene.setModelMeshModifiers, scene.activeModelId, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices]);
+  }, [sceneModels, getModelMeshModifiers, setModelMeshModifiers, sceneActiveModelId, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices]);
 
   React.useEffect(() => {
     return () => {
@@ -1475,23 +1490,23 @@ export function useHollowingManager({
 
   React.useEffect(() => {
     if (!hollowPreview) return;
-    if ((scene.mode !== 'prepare' && scene.mode !== 'support') || transformMgr.transformMode !== 'hollowing') {
+    if ((sceneMode !== 'prepare' && sceneMode !== 'support') || transformMode !== 'hollowing') {
       clearHollowPreview();
       return;
     }
-    const stillExists = scene.models.some((model) => model.id === hollowPreview.modelId);
+    const stillExists = sceneModels.some((model) => model.id === hollowPreview.modelId);
     if (!stillExists) {
       clearHollowPreview();
     }
-  }, [clearHollowPreview, hollowPreview, scene.mode, scene.models, transformMgr.transformMode]);
+  }, [clearHollowPreview, hollowPreview, sceneMode, sceneModels, transformMode]);
 
   React.useEffect(() => {
-    if ((scene.mode === 'prepare' || scene.mode === 'support') && transformMgr.transformMode === 'hollowing') {
+    if ((sceneMode === 'prepare' || sceneMode === 'support') && transformMode === 'hollowing') {
       return;
     }
     setHollowingEditMode(false);
     setEditingBlockedHollowVoxelIndices(blockedHollowVoxelIndices);
-  }, [blockedHollowVoxelIndices, scene.mode, transformMgr.transformMode]);
+  }, [blockedHollowVoxelIndices, sceneMode, transformMode]);
 
   const resolveBlockedHollowVoxelMarqueeSelection = React.useCallback(async (
     polygon: Array<{ x: number; y: number }>,
@@ -1501,12 +1516,15 @@ export function useHollowingManager({
     },
   ): Promise<string[]> => {
     const preview = hollowPreview;
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!preview || !activeModel || polygon.length < 3) return [] as string[];
 
     const pointInPolygon = (x: number, y: number) => {
       let inside = false;
-      for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i, i += 1) {
+      for (let i = 0; i < polygon.length; i += 1) {
+        // Each edge runs from the previous vertex; the first closes the ring.
+        // (A comma in the loop update trips a React Compiler invariant.)
+        const j = i === 0 ? polygon.length - 1 : i - 1;
         const xi = polygon[i].x;
         const yi = polygon[i].y;
         const xj = polygon[j].x;
@@ -1530,7 +1548,9 @@ export function useHollowingManager({
     const cameraProjection = helpers.getCameraProjection?.();
     if (cameraProjection) {
       const { sourceGeometry, sourceGeometryKey, options } = buildHollowPreviewRequest(activeModel);
-      try {
+      // A failed backend selection falls through with the blocked set only,
+      // rather than throwing out of the lasso release handler.
+      await attemptAsync(async () => {
         const sessionId = await openHollowSession(
           sourceGeometry,
           `${activeModel.id}::${sourceGeometryKey}`,
@@ -1568,10 +1588,7 @@ export function useHollowingManager({
             selected.push(String(removedIndices[i]));
           }
         }
-      } catch {
-        // Backend selection unavailable/failed: fall through with the blocked
-        // set only rather than throwing out of the lasso release handler.
-      }
+      });
     }
 
     // Already-blocked voxels stay client-side: that center set is
@@ -1599,7 +1616,7 @@ export function useHollowingManager({
     }
 
     return selected;
-  }, [hollowPreview, scene.activeModel, blockedHollowVoxelIndices, buildHollowPreviewRequest]);
+  }, [hollowPreview, sceneActiveModel, blockedHollowVoxelIndices, buildHollowPreviewRequest]);
 
   const handleBlockedHollowVoxelMarqueeSelection = React.useCallback((ids: string[], altKey?: boolean) => {
     if (ids.length === 0) return;
@@ -1650,11 +1667,11 @@ export function useHollowingManager({
   }, [blockedHollowVoxelIndices, clearHollowPreview, commitBlockedHollowVoxelIndices, editingBlockedHollowVoxelIndices]);
 
   React.useEffect(() => {
-    if ((scene.mode !== 'prepare' && scene.mode !== 'support') || transformMgr.transformMode === 'hollowing') {
+    if ((sceneMode !== 'prepare' && sceneMode !== 'support') || transformMode === 'hollowing') {
       return;
     }
 
-    const activeModel = scene.activeModel;
+    const activeModel = sceneActiveModel;
     if (!activeModel) {
       return;
     }
@@ -1713,9 +1730,9 @@ export function useHollowingManager({
     buildHollowPreviewRequest,
     defaultHollowingState,
     primeHollowPreviewCache,
-    scene.activeModel,
-    scene.mode,
-    transformMgr.transformMode,
+    sceneActiveModel,
+    sceneMode,
+    transformMode,
   ]);
 
   return {

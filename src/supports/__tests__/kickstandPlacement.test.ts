@@ -42,6 +42,7 @@ if (typeof (global as any).CustomEvent === 'undefined') {
 React.useEffect = (effect: () => (void | (() => void)), deps?: any[]) => {
   effect();
 };
+React.useLayoutEffect = React.useEffect;
 React.useCallback = (fn: any, deps?: any[]) => fn;
 React.useMemo = (fn: any, deps?: any[]) => fn();
 React.useRef = (initialValue?: any) => ({ current: initialValue });

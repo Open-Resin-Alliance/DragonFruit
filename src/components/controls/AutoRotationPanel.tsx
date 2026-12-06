@@ -16,18 +16,16 @@ import {
 } from '@/supports/autoSupport/orientationAdvisor';
 import type { OrientationToastReport } from '@/features/notifications/useEditorToasts';
 import {
-  getSupportBlockedCount,
   clearSupportBlockers,
   getSupportBlockedTriangles,
-  subscribeSupportBlockers,
-  getSupportBlockersVersion,
-  getSupportBlockerBrushSizeMm,
   setSupportBlockerBrushSizeMm,
   SUPPORT_BLOCKER_BRUSH_MIN_MM,
   SUPPORT_BLOCKER_BRUSH_MAX_MM,
 } from '@/supports/autoSupport/supportBlockers';
+import { useSupportBlockerView } from '@/features/support-blockers/useSupportBlockerView';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getRaftSettingsForModel } from '@/supports/Rafts/Crenelated/RaftState';
+import { withCleanup } from '@/utils/compilerControlFlow';
 
 /** Set while an orient sweep runs. Page-level overlay reads this to show the
  *  "Orienting Model" modal. Module-level (not state) so the panel can flip it
@@ -112,11 +110,11 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
   const [expanded, setExpanded] = useFloatingPanelCollapse(true);
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
-  const brushSizeMm = getSupportBlockerBrushSizeMm();
   const [objective, setObjective] = React.useState<OrientationObjective>('supports');
-  // Support-blocker mask version for the active model (drives Clear).
-  React.useSyncExternalStore(subscribeSupportBlockers, getSupportBlockersVersion, getSupportBlockersVersion);
-  const blockedCount = activeModelId ? getSupportBlockedCount(activeModelId) : 0;
+  // The active model's blocked-triangle count drives Clear.
+  const blockerView = useSupportBlockerView();
+  const brushSizeMm = blockerView.brushSizeMm;
+  const blockedCount = activeModelId ? blockerView.masks.get(activeModelId)?.count ?? 0 : 0;
 
   // A new model or goal clears a stale error.
   React.useEffect(() => {
@@ -135,7 +133,7 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
     // Let the modal paint before the synchronous sweep blocks the thread.
     requestAnimationFrame(() => {
       setTimeout(() => {
-        try {
+        return withCleanup(() => {
           const mesh = getModelSourceMesh(activeModelId);
           const position = mesh?.geometry?.attributes?.position;
           if (!mesh || !position) {
@@ -188,10 +186,10 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
             });
           };
           if (!onBeforeOrientApply || onBeforeOrientApply(doApply)) doApply();
-        } finally {
+        }, () => {
           setBusy(false);
           setOrientationBusy(false);
-        }
+        });
       }, 0);
     });
   }, [activeModelId, activeModelName, currentRotation, objective, onApplyRotation, onOrientationReport, onBeforeOrientApply, _]);

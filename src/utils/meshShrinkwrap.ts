@@ -17,6 +17,34 @@ import {
 export type { SolidRemeshOptions, SolidRemeshProgress, SolidRemeshReport };
 export type { TetWrapOptions, TetWrapProgress, TetWrapReport };
 
+/**
+ * The shrink-wrap defaults: close every boundary loop, then drop scrap shells. Both are what the
+ * reference does, and neither has a knob worth exposing yet — a caller who wants fewer loops closed
+ * is asking for a different result rather than the same one cheaper.
+ */
+export const SOLID_REMESH_DEFAULT_OPTIONS: SolidRemeshOptions = {
+  fill_holes_max_edges: Number.MAX_SAFE_INTEGER,
+  remove_noise_shells: true,
+  // A quarter of a dense model gone: enough that a shrink-wrap visibly lowers the poly count, which
+  // is the point of it, and nowhere near the 0.05 that leaves 190 triangles of 170,790.
+  tolerance: 0.001,
+};
+
+/**
+ * The tetrahedral remesh defaults.
+ *
+ * `pQ` reads the model as a piecewise linear complex, so the decomposition is constrained to contain
+ * the model's own triangles rather than only its points: on a clean 170k-triangle model that is
+ * 323,632 tetrahedra against 596,374, and the surface it returns keeps more of the model. `Q` keeps
+ * TetGen quiet. No triangle budget, which keeps every boundary face the decomposition produced.
+ */
+export const TET_SURFACE_DEFAULT_OPTIONS: TetWrapOptions = {
+  switches: 'pQ',
+  max_triangles: 0,
+  // Off: the decomposition constrains the model's own facets, and simplifying folds them.
+  tolerance: 0,
+};
+
 /** A surfacing run's progress, told as the engine announces its phases. */
 interface SurfacingProgressSink<P> {
   /** Called as each phase starts. */

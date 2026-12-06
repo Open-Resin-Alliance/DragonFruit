@@ -14,7 +14,7 @@ import {
   subscribeDisplayGeometry,
   wasEditedInPlace,
 } from './displayMesh';
-import { solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
+import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
 import type { MeshHealthReport, MeshAnalysisJson, MeshRepairProgressSink } from '@/utils/meshRepair';
@@ -2016,6 +2016,7 @@ export function useSceneCollectionManager(options?: {
   // Told, not shown: the manager has no UI, so a refused gesture reports through this
   // callback and the page decides what that looks like.
   const onBlockedByLockRef = useRef<((plateId?: string) => void) | undefined>(undefined);
+  const onModelAddedRef = useRef<((model: LoadedModel) => void) | undefined>(undefined);
 
   /**
    * The plate whose lock refused a gesture about `model`: the bed it would land on
@@ -2042,6 +2043,7 @@ export function useSceneCollectionManager(options?: {
   useInsertionEffect(() => {
     modelsRef.current = models;
     onBlockedByLockRef.current = options?.onBlockedByLock;
+    onModelAddedRef.current = options?.onModelAdded;
     activeModelIdRef.current = activeModelId;
     selectedModelIdsRef.current = selectedModelIds;
   });
@@ -3649,7 +3651,7 @@ export function useSceneCollectionManager(options?: {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
-            options?.onModelAdded?.(model);
+            onModelAddedRef.current?.(model);
 
             if (merged.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -3698,7 +3700,7 @@ export function useSceneCollectionManager(options?: {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
-            options?.onModelAdded?.(model);
+            onModelAddedRef.current?.(model);
 
             if (geom.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -8498,7 +8500,7 @@ export function useSceneCollectionManager(options?: {
    */
   const tetSurfaceModelInPlace = useCallback(async (
     modelId: string,
-    options: TetWrapOptions,
+    options: TetWrapOptions = TET_SURFACE_DEFAULT_OPTIONS,
     progressSink?: TetSurfaceProgressSink,
   ): Promise<boolean> => {
     const model = modelsRef.current.find((entry) => entry.id === modelId);
@@ -8553,7 +8555,7 @@ export function useSceneCollectionManager(options?: {
    */
   const solidRemeshModelInPlace = useCallback(async (
     modelId: string,
-    options: SolidRemeshOptions,
+    options: SolidRemeshOptions = SOLID_REMESH_DEFAULT_OPTIONS,
     progressSink?: SolidRemeshProgressSink,
   ): Promise<boolean> => {
     const model = modelsRef.current.find((entry) => entry.id === modelId);
