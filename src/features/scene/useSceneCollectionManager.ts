@@ -43,15 +43,22 @@ import {
 } from '@/features/scene/plates/plateLayout';
 import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChunkStore, parseVoxlBinaryV2, readScenePlates, readSidecarFileBytes, resolveOriginalRefSidecar, VoxlObsoleteVersionError, type VoxlDocumentV1, type VoxlMeshRef, type VoxlMeshRange } from '@/features/scene/voxl';
 import { clearPaintToBase } from '@/components/analysis/MeshPainter';
-import { countSupportEntities, getSnapshot, loadFromImportFormat, mergeFromImportFormat, reassignAllSupportModelIds, removeSupportEntitiesForModels, resetStore, setSnapshot as setSupportSnapshot, transformAllSupportsForSingleModel, transformSupportsForModel } from '@/supports/state';
+import { applySupportEntityChanges, getSnapshot, loadFromImportFormat, mergeFromImportFormat, reassignAllSupportModelIds, removeSupportEntitiesForModels, resetStore, transformAllSupportsForSingleModel, transformSupportsForModel } from '@/supports/state';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
-import { peekUndo } from '@/history/historyStore';
+import { clearHistory, discardHistoryEntries, peekHistoryStacks, peekUndo, suppressHistoryPushes } from '@/history/historyStore';
 import { createTypedHistory } from '@/history/typedHistory';
+import type { HistoryAction, HistoryDirection } from '@/history/types';
 import type { ModelTransform } from '@/hooks/useModelTransform';
 import { forgetCenteredPositions } from '@/utils/modelBounds';
 import { releasePrepareMergedSupportsFor } from '@/supports/prepare/mergedSupportCache';
-import { releaseGeometryStorage as releaseGeometryStorageBase } from '@/utils/releaseGeometry';
-import { disposeSpilledSceneSnapshot, hasSpilledSceneSnapshot, modelGeometries, pruneSpilledSceneSnapshots, rehydrateSceneSnapshotPair, spillSceneSnapshotPair, spilledSceneSnapshotBytes } from './sceneSnapshotSpill';
+import { releaseGeometryStorage as releaseGeometryStorageBase, releasePositionAndIndex } from '@/utils/releaseGeometry';
+import { ensureResidentMesh, pinResidentMeshes, refreshResidentRecord, unpinResidentMeshes } from '@/utils/residentMesh';
+import { readNativeMesh } from '@/utils/nativeMeshStore';
+import { isTauriRuntime } from '@/utils/tauriRuntime';
+import { invalidateMeshTopology } from '@/features/mesh-smoothing/topologyCache';
+import { bakeWithFlips } from '@/features/mirror/logic/bakeWithFlips';
+import { mirrorGeometryResident } from '@/features/mirror/logic/mirrorGeometryResident';
+import { applyModelDelta, cloneTransform, deltaGeometries, diffSceneStates, emptySceneDelta, estimateSceneDeltaBytes, isEmptySceneDelta, modelGeometries, type SceneDelta, type SceneMirrorOp, type SceneSettingChange, type SceneState } from './sceneHistoryDelta';
 import type { DragonfruitImportFormat, SupportMode, SupportState } from '@/supports/types';
 import { getBuiltinComplexPluginDefinitions } from '@/features/plugins/builtinComplexPlugins';
 import { getBuiltinComplexPluginFileTypeHandlers } from '@/features/plugins/builtinComplexPluginFileTypeHandlers';
@@ -135,6 +142,12 @@ import {
   shrinkWrapFailedMessage,
 } from '@/features/scene/meshRepairMessages';
 import {
+  CHANGE_BUILD_VOLUME_LABEL,
+  CHANGE_PLATE_ORDERING_LABEL,
+  importModelLabel,
+  importModelsLabel,
+  SCAN_FOR_SUPPORTS_LABEL,
+  UNDO_REPAIRS_LABEL,
   addPlateLabel,
   colorModelLabel,
   DELETE_MODELS_AND_PLATES_LABEL,
@@ -191,6 +204,7 @@ import {
   getMultiPlateSettingsServerSnapshot,
   getMultiPlateSettingsSnapshot,
   plateOrderingFor,
+  saveMultiPlateSettings,
   subscribeToMultiPlateSettings,
 } from '@/components/settings/multiPlatePreferences';
 import {
@@ -335,19 +349,11 @@ const RECENT_FILES_DB_NAME = 'dragonfruit-recent-files';
 const RECENT_FILES_DB_VERSION = 1;
 const RECENT_FILES_STORE_NAME = 'files';
 export const SCENE_MODELS_SNAPSHOT_APPLY = 'scene_models_snapshot_apply' as const;
-const SCENE_HISTORY_MAX_SNAPSHOTS = 200;
-// Belt-and-suspenders alongside the count cap above: a handful of
-// full-resolution geometry swaps (e.g. repeated hollowing on a large model)
-// can retain far more memory per snapshot than typical small edits, so the
-// flat count cap alone can leave a lot of stale geometry pinned alive.
-const SCENE_HISTORY_MAX_ESTIMATED_GEOMETRY_BYTES = 300 * 1024 * 1024;
-// A clear spills the scene's whole geometry — hundreds of MB to a few GB — so
-// the scratch store needs its own ceiling: the RAM budget above never sees a
-// spilled snapshot's bytes, and a long session would otherwise fill the disk.
-const SCENE_HISTORY_MAX_SPILLED_BYTES = 4 * 1024 * 1024 * 1024;
 // Modifier edits of the same kind on the same model this close together are one
 // step: the panels' number fields report every keystroke and every wheel notch.
 const MODIFIER_HISTORY_MERGE_WINDOW_MS = 1000;
+/** Mesh steps nearest the undo cursor whose meshes stay in JS, so undoing them is instant. */
+const HOT_MESH_STEPS = 2;
 
 type SceneSnapshotPayload = { key: string; modelId?: string };
 
@@ -357,6 +363,8 @@ type SceneHistoryPayloadMap = {
 };
 const sceneHistory = createTypedHistory<SceneHistoryPayloadMap>({
   [SCENE_MODELS_SNAPSHOT_APPLY]: SCENE_CHANGE_LABEL,
+}, {
+  onDiscard: (_type, payload) => discardSceneStep(payload.key),
 });
 
 export type SceneSnapshot = {
@@ -385,8 +393,6 @@ export type SceneSnapshot = {
 type SceneSnapshotCaptureOptions = {
   includeSupportState?: boolean;
   supportStateOverride?: SupportState;
-  /** The override is already an owned snapshot and must not be cloned again. */
-  supportStateOwned?: boolean;
   /** Record the plate list on this snapshot, for the entries that change it. */
   plates?: ScenePlate[];
   activePlateId?: string;
@@ -416,26 +422,29 @@ export type SupportTransformMove = {
   to: ModelTransform;
 };
 
-export type SceneSnapshotPair = {
-  before: SceneSnapshot;
-  after: SceneSnapshot;
-  /**
-   * Present on a pure transform step: the pair carries no support state, and the
-   * history handler replays these transforms instead (inverse on undo).
-   */
-  supportMoves?: SupportTransformMove[];
+/** A geometry whose position and index live only in the native mesh store, under `meshId`. */
+type ColdGeometry = { geometry: THREE.BufferGeometry; meshId: string; hadBoundsTree: boolean };
+
+/**
+ * One scene undo step. `geometries` are the meshes its delta keeps reachable; `cold` is
+ * non-null once they were moved to the native store, pinned under the step's key.
+ */
+type SceneHistoryStep = {
+  delta: SceneDelta;
+  geometries: THREE.BufferGeometry[];
+  cold: ColdGeometry[] | null;
+  warming: Promise<boolean> | null;
+  seq: number;
 };
 
-const sceneSnapshotRegistry = new Map<string, SceneSnapshotPair>();
-const sceneSnapshotOrder: string[] = [];
-
-function cloneTransform(transform: ModelTransform): ModelTransform {
-  return {
-    position: transform.position.clone(),
-    rotation: transform.rotation.clone(),
-    scale: transform.scale.clone(),
-  };
-}
+const sceneDeltaRegistry = new Map<string, SceneHistoryStep>();
+/** Every cooled geometry, whichever step cooled it, so warming one step restores what it shares. */
+const coldGeometries = new WeakMap<THREE.BufferGeometry, ColdGeometry>();
+const coolingSteps = new Set<string>();
+let sceneStepSeq = 0;
+let sceneTransactionDepth = 0;
+let sceneApplyChain: Promise<void> = Promise.resolve();
+let sceneApplyPending = 0;
 
 function transformsEqual(a: ModelTransform, b: ModelTransform): boolean {
   const EPSILON = 1e-5;
@@ -534,13 +543,7 @@ function captureSceneSnapshot(
     activeModelId,
     selectedModelIds: [...selectedModelIds],
     printerProfileId,
-    ...(includeSupportState
-      ? {
-          supportState: options?.supportStateOwned && supportStateOverride
-            ? supportStateOverride
-            : clonePlainData(supportStateOverride ?? getSnapshot()),
-        }
-      : {}),
+    ...(includeSupportState ? { supportState: supportStateOverride ?? getSnapshot() } : {}),
     ...(options?.plates
       ? {
           plates: options.plates.map((plate) => ({ ...plate })),
@@ -655,20 +658,6 @@ function supportStateFor(models: readonly LoadedModel[]): SupportState | undefin
   return models.some((model) => hasSupportsForModel(model.id, supportState)) ? supportState : undefined;
 }
 
-function estimateGeometryBytes(geometry: THREE.BufferGeometry): number {
-  let total = 0;
-  for (const key in geometry.attributes) {
-    const attribute = geometry.attributes[key];
-    if (attribute?.array) {
-      total += (attribute.array as ArrayBufferView).byteLength;
-    }
-  }
-  if (geometry.index?.array) {
-    total += (geometry.index.array as ArrayBufferView).byteLength;
-  }
-  return total;
-}
-
 let liveModelsProvider: (() => LoadedModel[]) | null = null;
 let extraRetainedGeometriesProvider: (() => Iterable<THREE.BufferGeometry>) | null = null;
 
@@ -691,229 +680,220 @@ function releaseGeometryStorage(geometry: THREE.BufferGeometry): void {
   releaseGeometryStorageBase(geometry);
 }
 
-/**
- * Disposes the geometry a history pair owned once no snapshot, live model or
- * clipboard still references it. Deleting a registry entry alone leaves the
- * renderer's attribute buffers and the mesh arrays resident for the rest of the
- * session, which is why an emptied scene used to keep its whole RAM footprint.
- *
- * The release runs on an idle callback and re-checks the retained set there:
- * the frame that stopped drawing these geometries must finish first, and an
- * undo that lands in between puts one of them back in the scene.
- */
-function disposeEvictedSnapshot(pair: SceneSnapshotPair): void {
-  const candidates = new Set<THREE.BufferGeometry>();
-  for (const model of pair.before.models) modelGeometries(model).forEach((geometry) => candidates.add(geometry));
-  for (const model of pair.after.models) modelGeometries(model).forEach((geometry) => candidates.add(geometry));
-  if (candidates.size === 0) return;
-
-  const release = () => {
-    const retained = retainedSnapshotGeometries('');
-    for (const geometry of candidates) {
-      if (retained.has(geometry)) continue;
-      releaseGeometryStorage(geometry);
-    }
-  };
-  if (typeof window !== 'undefined' && typeof window.requestIdleCallback === 'function') {
-    window.requestIdleCallback(release, { timeout: 500 });
-  } else {
-    setTimeout(release, 50);
-  }
-}
-
-/** Geometry another snapshot, a live model or the clipboard still needs. */
-function retainedSnapshotGeometries(
-  excludeKey: string,
-  liveModels?: readonly LoadedModel[],
-  includeSceneProvider = true,
-): Set<THREE.BufferGeometry> {
-  const retained = new Set<THREE.BufferGeometry>();
-  for (const [key, pair] of sceneSnapshotRegistry) {
-    if (key === excludeKey) continue;
-    pair.before.models.forEach((model) => modelGeometries(model).forEach((geometry) => retained.add(geometry)));
-    pair.after.models.forEach((model) => modelGeometries(model).forEach((geometry) => retained.add(geometry)));
-  }
-  // The caller's list is the scene the action is about to commit; the provider
-  // is whatever is drawn RIGHT NOW. A spill awaits disk writes, so an undo can
-  // land in between — both sets have to be treated as live.
-  for (const model of liveModels ?? []) {
-    modelGeometries(model).forEach((geometry) => retained.add(geometry));
-  }
-  if (includeSceneProvider) {
-    for (const model of liveModelsProvider?.() ?? []) {
-      modelGeometries(model).forEach((geometry) => retained.add(geometry));
-    }
-  }
-  for (const geometry of extraRetainedGeometriesProvider?.() ?? []) retained.add(geometry);
-  return retained;
-}
-
-/**
- * Moves a snapshot's geometry to the scratch store. `liveModels` is the set that
- * will be standing after the action that pushed the pair; pass it explicitly when
- * the ref has not committed yet (a delete), or the deleted meshes still look live
- * and nothing is released.
- *
- * Selection uses that list ALONE: React has not committed the delete when the
- * pair is pushed, so the scene provider still reports the deleted models as
- * live. The release predicate is a different question — by the time the arrays
- * are dropped the commit has landed, and an undo may have restored them — so it
- * asks the live scene again.
- */
-async function spillSceneSnapshotKey(key: string, liveModels?: readonly LoadedModel[]): Promise<boolean> {
-  const pair = sceneSnapshotRegistry.get(key);
-  if (!pair || hasSpilledSceneSnapshot(key)) return false;
-  const retainedAtSpill = retainedSnapshotGeometries(key, liveModels, liveModels === undefined);
-  const spilled = await spillSceneSnapshotPair(
-    key,
-    pair,
-    (geometry) => !retainedAtSpill.has(geometry),
-    (geometry) => !retainedSnapshotGeometries(key).has(geometry),
-  );
-  if (spilled && !sceneSnapshotRegistry.has(key)) disposeSpilledSceneSnapshot(key);
-  if (spilled) trimSpilledSnapshots();
-  return spilled;
-}
-
-let spillingSnapshots = false;
-
-/**
- * Evicts the oldest spilled snapshot while the scratch store is over its
- * ceiling. Its file goes with it; the history entry that pointed at it becomes
- * unrecoverable, exactly like a RAM eviction.
- */
-function trimSpilledSnapshots(): void {
-  while (sceneSnapshotOrder.length > 1 && spilledSceneSnapshotBytes() > SCENE_HISTORY_MAX_SPILLED_BYTES) {
-    const key = sceneSnapshotOrder.find((candidate) => hasSpilledSceneSnapshot(candidate));
-    if (!key) return;
-    const index = sceneSnapshotOrder.indexOf(key);
-    if (index >= 0) sceneSnapshotOrder.splice(index, 1);
-    sceneSnapshotRegistry.delete(key);
-    disposeSpilledSceneSnapshot(key);
-  }
-}
-
-/**
- * Keeps the in-RAM history inside its budget by moving the oldest snapshots to
- * the scratch store. Undo remains available; the geometry is re-read on demand.
- */
-async function spillSnapshotsOverBudget(): Promise<void> {
-  if (spillingSnapshots) return;
-  spillingSnapshots = true;
-  try {
-    while (
-      sceneSnapshotOrder.length > 1
-      && estimateSceneSnapshotRegistryBytes() > SCENE_HISTORY_MAX_ESTIMATED_GEOMETRY_BYTES
-    ) {
-      const key = sceneSnapshotOrder.find((candidate) => (
-        sceneSnapshotRegistry.has(candidate) && !hasSpilledSceneSnapshot(candidate)
-      ));
-      if (!key) break;
-      const spilled = await spillSceneSnapshotKey(key);
-      if (!spilled) break;
-    }
-  } finally {
-    spillingSnapshots = false;
-  }
-  trimSpilledSnapshots();
-}
-
-/**
- * Rough bytes of a snapshot's support state.
- *
- * The pair owns a deep copy (`clonePlainData`), and a supported plate is tens of
- * thousands of entities — measured at ~14 MB for the 20-model VFX scene. Without
- * this the ~300 MB budget never sees them: 200 entries of a supported plate are
- * retained with nothing accounting for their cost. Spilling a pair clears its
- * support states too, so the budget drives them out rather than destroying undo.
- */
-const SUPPORT_ENTITY_BYTES = 700;
-function estimateSnapshotSupportBytes(snapshot: SceneSnapshot): number {
-  const state = snapshot.supportState;
-  if (!state) return 0;
-  return countSupportEntities(state) * SUPPORT_ENTITY_BYTES;
-}
-
-// Counts each distinct BufferGeometry ONCE, because that is what the process
-// actually holds: cloneLoadedModel is a shallow clone, so every snapshot that
-// didn't change the mesh shares the same geometry object. A move stores two
-// snapshots and allocates no mesh memory at all.
-//
-// Counting per snapshot instead treated that shared mesh as a fresh allocation
-// each time, so the budget was exhausted after a handful of moves and eviction
-// threw away undo entries that cost nothing -- their scene snapshots went with
-// them, and undoing those actions was silently declined and discarded. Only
-// geometry a step genuinely creates (a cut, a hollow) adds to the total now.
-//
-// Support states are the exception: each pair owns its own copy, so they count
-// once per half.
-function estimateSceneSnapshotRegistryBytes(): number {
-  const counted = new Set<THREE.BufferGeometry>();
+/** Geometry the scene draws or the clipboard holds. */
+function liveGeometries(): Set<THREE.BufferGeometry> {
   const live = new Set<THREE.BufferGeometry>();
   for (const model of liveModelsProvider?.() ?? []) {
     for (const geometry of modelGeometries(model)) live.add(geometry);
   }
-  let total = 0;
-  const add = (model: LoadedModel) => {
-    for (const geometry of modelGeometries(model)) {
-      // A mesh the scene is drawing right now is not history cost: the budget is
-      // there to bound what only the undo stack holds. Counting the live plate
-      // kept the estimate permanently over budget, so every commit tried to spill
-      // and none of it could ever be released.
-      if (counted.has(geometry) || live.has(geometry)) continue;
-      counted.add(geometry);
-      total += estimateGeometryBytes(geometry);
+  for (const geometry of extraRetainedGeometriesProvider?.() ?? []) live.add(geometry);
+  return live;
+}
+
+/**
+ * Geometry the scene, the clipboard or a history step other than `exclude` still needs.
+ * With `hotOnly`, steps whose meshes are already in the native store do not count.
+ */
+function retainedHistoryGeometries(exclude?: SceneHistoryStep, hotOnly = false): Set<THREE.BufferGeometry> {
+  const retained = liveGeometries();
+  for (const step of sceneDeltaRegistry.values()) {
+    if (step === exclude || (hotOnly && step.cold !== null)) continue;
+    for (const geometry of step.geometries) retained.add(geometry);
+  }
+  return retained;
+}
+
+/**
+ * Releases a discarded step's geometry once nothing else holds it. On an idle callback,
+ * because the frame that stopped drawing it must finish first and an undo landing in
+ * between puts it back; and after any scene transaction, whose own step may claim it.
+ */
+function disposeStepGeometries(step: SceneHistoryStep): void {
+  if (step.geometries.length === 0) return;
+  const release = () => {
+    if (sceneTransactionDepth > 0) {
+      scheduleWhenIdle(release, 500);
+      return;
+    }
+    const retained = retainedHistoryGeometries();
+    for (const geometry of step.geometries) {
+      if (retained.has(geometry)) continue;
+      coldGeometries.delete(geometry);
+      invalidateMeshTopology(geometry);
+      releaseGeometryStorage(geometry);
     }
   };
-  for (const pair of sceneSnapshotRegistry.values()) {
-    pair.before.models.forEach(add);
-    pair.after.models.forEach(add);
-    total += estimateSnapshotSupportBytes(pair.before) + estimateSnapshotSupportBytes(pair.after);
+  scheduleWhenIdle(release, 500);
+}
+
+function discardSceneStep(key: string): void {
+  const step = sceneDeltaRegistry.get(key);
+  if (!step) return;
+  sceneDeltaRegistry.delete(key);
+  if (step.cold !== null) unpinResidentMeshes(key);
+  disposeStepGeometries(step);
+}
+
+/** Drops a step whose data can no longer be applied, from whichever stack holds it. */
+function discardUnrecoverableStep(key: string): void {
+  discardHistoryEntries((action) => (
+    action.type === SCENE_MODELS_SNAPSHOT_APPLY && (action.payload as SceneSnapshotPayload).key === key
+  ));
+  console.warn('[SceneHistory] step data is gone; discarded', key);
+}
+
+/** The scene's history bytes, as the budget counts them, for the history debug panel. */
+export function getSceneHistoryBytes(): number {
+  const live = liveGeometries();
+  let total = 0;
+  for (const step of sceneDeltaRegistry.values()) {
+    total += estimateSceneDeltaBytes(step.delta, (geometry) => live.has(geometry));
   }
   return total;
 }
 
-/**
- * The registry's geometry total, for the history debug panel. Same dedup rule as
- * the eviction budget above, so the panel reports the memory that is actually
- * held rather than a per-snapshot sum that counts one shared mesh many times.
- */
-export function getSceneSnapshotRegistryBytes(): number {
-  return estimateSceneSnapshotRegistryBytes();
+/** Pushes `delta` as one scene step; pushes nothing and returns '' when it is empty. */
+function pushSceneDelta(delta: SceneDelta, description?: MessageDescriptor, modelId?: string): string {
+  if (isEmptySceneDelta(delta)) return '';
+  sceneStepSeq += 1;
+  const key = `${Date.now().toString(36)}-${sceneStepSeq.toString(36)}`;
+  const geometries = deltaGeometries(delta);
+  sceneDeltaRegistry.set(key, { delta, geometries, cold: null, warming: null, seq: sceneStepSeq });
+  const live = liveGeometries();
+  sceneHistory.push(
+    { type: SCENE_MODELS_SNAPSHOT_APPLY, description, payload: { key, ...(modelId ? { modelId } : {}) } },
+    { payloadOwned: true, bytes: estimateSceneDeltaBytes(delta, (geometry) => live.has(geometry)) },
+  );
+  if (geometries.length > 0) void coolOlderMeshSteps();
+  return key;
 }
 
-function storeSceneSnapshotPair(pair: SceneSnapshotPair): string {
-  const key = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
-  sceneSnapshotRegistry.set(key, pair);
-  sceneSnapshotOrder.push(key);
-
-  while (sceneSnapshotOrder.length > SCENE_HISTORY_MAX_SNAPSHOTS) {
-    const removed = sceneSnapshotOrder.shift();
-    if (removed) {
-      const evicted = sceneSnapshotRegistry.get(removed);
-      sceneSnapshotRegistry.delete(removed);
-      disposeSpilledSceneSnapshot(removed);
-      if (evicted) disposeEvictedSnapshot(evicted);
+/**
+ * Moves the meshes of every mesh step but the `HOT_MESH_STEPS` nearest the undo cursor
+ * to the native store. Undo entries count 0, 2, 4… from the top and redo entries 1, 3, 5…
+ */
+async function coolOlderMeshSteps(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const { undo, redo } = peekHistoryStacks();
+  const ranked: Array<{ key: string; distance: number }> = [];
+  const rank = (stack: readonly HistoryAction[], parity: number) => {
+    for (let i = 0; i < stack.length; i += 1) {
+      const action = stack[stack.length - 1 - i];
+      if (action.type !== SCENE_MODELS_SNAPSHOT_APPLY) continue;
+      const key = (action.payload as SceneSnapshotPayload).key;
+      if (sceneDeltaRegistry.get(key)?.geometries.length) ranked.push({ key, distance: 2 * i + parity });
     }
-  }
+  };
+  rank(undo, 0);
+  rank(redo, 1);
+  ranked.sort((a, b) => a.distance - b.distance);
+  for (const { key } of ranked.slice(HOT_MESH_STEPS)) await coolStep(key);
+}
 
-  // Always keep at least one snapshot so undo of the most recent action
-  // still works, even if it alone exceeds the byte budget.
-  while (
-    sceneSnapshotOrder.length > 1
-    && estimateSceneSnapshotRegistryBytes() > SCENE_HISTORY_MAX_ESTIMATED_GEOMETRY_BYTES
-  ) {
-    const removed = sceneSnapshotOrder.shift();
-    if (removed) {
-      const evicted = sceneSnapshotRegistry.get(removed);
-      sceneSnapshotRegistry.delete(removed);
-      disposeSpilledSceneSnapshot(removed);
-      if (evicted) disposeEvictedSnapshot(evicted);
+async function coolStep(key: string): Promise<void> {
+  const step = sceneDeltaRegistry.get(key);
+  if (!step || step.cold !== null || step.warming || coolingSteps.has(key)) return;
+  coolingSteps.add(key);
+  try {
+    const core = await loadTauriCore();
+    if (!core) return;
+    const retained = retainedHistoryGeometries(step, true);
+    const entries: ColdGeometry[] = [];
+    for (const geometry of step.geometries) {
+      if (retained.has(geometry)) continue;
+      entries.push(coldGeometries.get(geometry) ?? {
+        geometry,
+        meshId: await ensureResidentMesh(core, geometry),
+        hadBoundsTree: Boolean(geometry.boundsTree),
+      });
     }
+    if (entries.length === 0) return;
+    const missing = new Set(await pinResidentMeshes(core, key, entries.map((entry) => entry.meshId)));
+    if (sceneDeltaRegistry.get(key) !== step) {
+      unpinResidentMeshes(key);
+      return;
+    }
+    if (step.warming) return;
+    const live = retainedHistoryGeometries(step, true);
+    const cooled: ColdGeometry[] = [];
+    for (const entry of entries) {
+      const { geometry } = entry;
+      if (missing.has(entry.meshId) || live.has(geometry)) continue;
+      if (coldGeometries.get(geometry) !== entry) {
+        disposeGeometryBVH(geometry);
+        invalidateMeshTopology(geometry);
+        forgetCenteredPositions(geometry);
+        releasePositionAndIndex(geometry);
+        coldGeometries.set(geometry, entry);
+      }
+      cooled.push(entry);
+    }
+    step.cold = cooled;
+  } catch (error) {
+    console.warn('[SceneHistory] could not move a step to the native mesh store', key, error);
+  } finally {
+    coolingSteps.delete(key);
   }
+}
 
-  void spillSnapshotsOverBudget();
-  return key;
+/** Puts a cooled step's meshes back in JS. Resolves false when the native store lost one. */
+function warmStep(key: string): Promise<boolean> {
+  const step = sceneDeltaRegistry.get(key);
+  if (!step) return Promise.resolve(false);
+  if (step.cold === null) return Promise.resolve(true);
+  step.warming ??= (async () => {
+    try {
+      const core = await loadTauriCore();
+      for (const geometry of step.geometries) {
+        const entry = coldGeometries.get(geometry);
+        if (!entry) continue;
+        if (!core) return false;
+        const mesh = await readNativeMesh(core, entry.meshId);
+        if (coldGeometries.get(geometry) !== entry) continue;
+        geometry.setAttribute('position', new THREE.BufferAttribute(mesh.positions, 3));
+        geometry.setIndex(new THREE.BufferAttribute(mesh.index, 1));
+        coldGeometries.delete(geometry);
+        refreshResidentRecord(geometry);
+        if (entry.hadBoundsTree) accelerateGeometry(geometry);
+      }
+    } catch (error) {
+      console.warn('[SceneHistory] could not restore a step from the native mesh store', key, error);
+      return false;
+    } finally {
+      step.warming = null;
+    }
+    unpinResidentMeshes(key);
+    step.cold = null;
+    void coolOlderMeshSteps();
+    return true;
+  })();
+  return step.warming;
+}
+
+/**
+ * Runs `run` as one scene step: pushes made inside it are dropped, and the difference
+ * between the scene before and after is pushed under the label it returns. Nested calls
+ * only run; the outermost one records.
+ */
+async function runSceneTransactionWith<T>(
+  capture: () => SceneState,
+  settle: () => Promise<void>,
+  run: () => Promise<{ result: T; label: MessageDescriptor | null }>,
+): Promise<T> {
+  if (sceneTransactionDepth > 0) return (await run()).result;
+  const before = capture();
+  const release = suppressHistoryPushes();
+  sceneTransactionDepth += 1;
+  let out: { result: T; label: MessageDescriptor | null };
+  try {
+    out = await run();
+    await settle();
+  } finally {
+    sceneTransactionDepth -= 1;
+    release();
+  }
+  if (out.label) pushSceneDelta(diffSceneStates(before, capture()), out.label);
+  return out.result;
 }
 
 export type RecentOpenedFileKind = 'mesh' | 'scene';
@@ -1874,6 +1854,12 @@ export function useSceneCollectionManager(options?: {
 
   const [models, setModels] = useState<LoadedModel[]>([]);
   const modelsRef = useRef<LoadedModel[]>([]);
+  /** Every model write goes through here, so the ref is current before React commits. */
+  const commitModels = useCallback((update: LoadedModel[] | ((prev: LoadedModel[]) => LoadedModel[])) => {
+    const next = typeof update === 'function' ? update(modelsRef.current) : update;
+    modelsRef.current = next;
+    setModels(next);
+  }, []);
   const activeModelIdRef = useRef<string | null>(null);
   const selectedModelIdsRef = useRef<string[]>([]);
   // Whether the most recently loaded .voxl was the chunked 3.1 layout. Read by
@@ -1884,9 +1870,6 @@ export function useSceneCollectionManager(options?: {
   useEffect(() => {
     installLiveModelsProvider(() => modelsRef.current);
     return () => installLiveModelsProvider(null);
-  }, []);
-  useEffect(() => {
-    void pruneSpilledSceneSnapshots(new Set(sceneSnapshotRegistry.keys()));
   }, []);
   const [activeModelId, setActiveModelId] = useState<string | null>(null);
   const [selectedModelIds, setSelectedModelIds] = useState<string[]>([]);
@@ -1949,6 +1932,19 @@ export function useSceneCollectionManager(options?: {
   useInsertionEffect(() => {
     platesRef.current = plates;
   });
+  const captureSceneState = useCallback((): SceneState => ({
+    models: modelsRef.current,
+    activeModelId: activeModelIdRef.current,
+    selectedModelIds: selectedModelIdsRef.current,
+    plates: platesRef.current,
+    activePlateId: activePlateIdRef.current,
+    printerProfileId: getActivePrinterProfile()?.id ?? null,
+    supportState: getSnapshot(),
+  }), []);
+  /** Runs `run` as one undo step labelled by what it returns; see `runSceneTransactionWith`. */
+  const runSceneTransaction = useCallback(<T,>(
+    run: () => Promise<{ result: T; label: MessageDescriptor | null }>,
+  ): Promise<T> => runSceneTransactionWith(captureSceneState, waitForUiYield, run), [captureSceneState, waitForUiYield]);
   /**
    * The plate frames, in a ref because the guards and transform writers are
    * declared above them and must read the live ones rather than a stale closure.
@@ -2175,7 +2171,7 @@ export function useSceneCollectionManager(options?: {
   const clearImportedMaterialAssignments = useCallback((modelIds: string[]) => {
     const ids = new Set(modelIds);
     if (ids.size === 0) return;
-    setModels((prev) => prev.map((model) => (
+    commitModels((prev) => prev.map((model) => (
       ids.has(model.id)
         ? {
           ...model,
@@ -2197,7 +2193,7 @@ export function useSceneCollectionManager(options?: {
   const remapImportedMaterialReferences = useCallback((modelIds: string[], remap: Map<string, string>) => {
     if (remap.size === 0 || modelIds.length === 0) return;
     const ids = new Set(modelIds);
-    setModels((prev) => prev.map((model) => {
+    commitModels((prev) => prev.map((model) => {
       if (!ids.has(model.id)) return model;
       const materialProfileId = model.materialProfileId
         ? remap.get(model.materialProfileId) ?? model.materialProfileId
@@ -2917,36 +2913,66 @@ export function useSceneCollectionManager(options?: {
     return assignedCenters;
   }, [activePlateRect, buildMeshPlacementOffsets, defaultImportCenterXY.x, defaultImportCenterXY.y, estimateSupportBoundsForModel, intersectsRect, isRectInsidePlate, liveFramesFor]);
 
-  const applySceneSnapshot = useCallback((snapshot: SceneSnapshot) => {
-    if (snapshot.modifierRecord) {
-      storeModelMeshModifiers(snapshot.modifierRecord.modelId, cloneMeshModifiersForHistory(snapshot.modifierRecord.modifiers));
-      clearPreparedGeometryCacheForModel(snapshot.modifierRecord.modelId);
+  /** A recorded setting change, written back so the layout effects see nothing to redo. */
+  const applySceneSetting = useCallback((setting: SceneSettingChange, direction: HistoryDirection) => {
+    if (setting.kind === 'buildVolume') {
+      const target = direction === 'undo' ? setting.before : setting.after;
+      const profile = getProfileStoreSnapshot().printerProfiles.find((entry) => entry.id === setting.profileId);
+      if (!profile) return;
+      laidOutFootprintRef.current = { printerId: setting.profileId, widthMm: target.widthMm, depthMm: target.depthMm };
+      updatePrinterProfile(setting.profileId, {
+        buildVolumeMm: { ...profile.buildVolumeMm, width: target.widthMm, depth: target.depthMm },
+      });
+      return;
     }
+    const target = direction === 'undo' ? setting.before : setting.after;
+    appliedPlateOrderingRef.current = target;
+    saveMultiPlateSettings({ plateOrdering: target.mode, fixedPlateColumns: target.columns });
+  }, []);
+
+  /** Writes one side of a scene step. A step's mirror is applied before this, by the handler. */
+  const applySceneDelta = useCallback((delta: SceneDelta, direction: HistoryDirection) => {
+    const undo = direction === 'undo';
+    if (delta.modifiers) {
+      storeModelMeshModifiers(
+        delta.modifiers.modelId,
+        cloneMeshModifiersForHistory(undo ? delta.modifiers.before : delta.modifiers.after),
+      );
+      clearPreparedGeometryCacheForModel(delta.modifiers.modelId);
+    }
+    if (delta.setting) applySceneSetting(delta.setting, direction);
+
     // A colour change also repaints the vertex colours, and the geometry is shared with the
-    // snapshot rather than copied, so the colour being restored has to be painted back.
-    const currentColorById = new Map(modelsRef.current.map((model) => [model.id, model.color]));
-    snapshot.models.forEach((model) => {
-      const currentColor = currentColorById.get(model.id);
-      if (currentColor !== undefined && currentColor !== model.color) paintModelBaseColor(model, model.color);
-    });
-    setModels(snapshot.models.map(cloneLoadedModel));
-    setActiveModelId(snapshot.activeModelId);
-    setSelectedModelIds([...snapshot.selectedModelIds]);
+    // step rather than copied, so the colour being restored has to be painted back.
+    for (const change of delta.changed) {
+      const fields = undo ? change.before : change.after;
+      if (fields.color === undefined) continue;
+      const model = modelsRef.current.find((entry) => entry.id === change.id);
+      if (model) paintModelBaseColor({ ...model, ...fields }, fields.color);
+    }
+    const nextModels = applyModelDelta(modelsRef.current, delta, direction);
+    commitModels(nextModels);
+
+    if (delta.selection) {
+      const selection = undo ? delta.selection.before : delta.selection.after;
+      setActiveModelId(selection.activeModelId);
+      setSelectedModelIds([...selection.selectedModelIds]);
+    }
 
     // The printer is part of the scene: the beds are spaced by its build volume, so an entry
     // taken under one printer and undone under another would put every model back against
     // frames that never applied to it. The layout memory moves with it, or restoring a
-    // snapshot would look like a printer switch to the effect that shifts models with their
+    // step would look like a printer switch to the effect that shifts models with their
     // beds.
-    if (snapshot.printerProfileId !== undefined) {
-      const printerId = snapshot.printerProfileId;
+    if (delta.printer) {
+      const printerId = undo ? delta.printer.before : delta.printer.after;
       if (printerId && printerId !== (getActivePrinterProfile()?.id ?? null)) {
         setActivePrinterProfile(printerId);
       }
       const restoredPrinter = printerId
         ? getProfileStoreSnapshot().printerProfiles.find((profile) => profile.id === printerId)
         : undefined;
-      if (restoredPrinter) {
+      if (printerId && restoredPrinter) {
         laidOutFootprintRef.current = {
           printerId,
           widthMm: restoredPrinter.buildVolumeMm.width,
@@ -2955,85 +2981,46 @@ export function useSceneCollectionManager(options?: {
       }
     }
 
-    // A snapshot that carries beds also carries which one was being worked on,
-    // falling back to the first when that plate is one of the ones that went.
-    if (snapshot.plates) {
-      const plates = snapshot.plates.map((plate) => ({ ...plate }));
-      const active = snapshot.activePlateId;
+    // Beds come back with which one was being worked on, falling back to the first when
+    // that plate is one of the ones that went.
+    if (delta.plates) {
+      const side = undo ? delta.plates.before : delta.plates.after;
+      const plates = side.plates.map((plate) => ({ ...plate }));
+      const active = side.activePlateId;
       setPlates(plates);
       setActivePlateId((prev) => (active && plates.some((plate) => plate.id === active)
         ? active
         : (plates[0]?.id ?? prev)));
     }
 
-    // Supports cannot outlive the models that own them. A snapshot taken while
-    // the scene was empty can still carry a support state from an earlier step;
-    // restoring it would leave unselectable supports on the plate.
-    if (snapshot.models.length === 0) {
+    // Supports cannot outlive the models that own them: an empty scene has none.
+    if (nextModels.length === 0) {
       resetStore();
-    } else if (snapshot.supportState) {
-      // setSupportSnapshot restores kickstands with everything else -- they are
-      // ordinary SupportState collections, and their roots and host knots ride in
-      // `roots` and `knots`.
-      setSupportSnapshot(clonePlainData(snapshot.supportState));
+      return;
     }
-  }, []);
-
-  useEffect(() => {
-    const unregisterSceneModelsHistory = sceneHistory.register(
-      SCENE_MODELS_SNAPSHOT_APPLY,
-      (payload, direction) => {
-        if (!payload?.key) return false;
-
-        const pair = sceneSnapshotRegistry.get(payload.key);
-        if (!pair) return false;
-
-        const moveSupports = () => {
-          if (!pair.supportMoves || pair.supportMoves.length === 0) return;
-          for (const move of pair.supportMoves) {
-            // Undo puts the supports back where they were; redo moves them again.
-            if (direction === 'undo') transformSupportsForModel(move.modelId, move.to, move.from);
-            else transformSupportsForModel(move.modelId, move.from, move.to);
-          }
-        };
-
-        if (hasSpilledSceneSnapshot(payload.key)) {
-          void rehydrateSceneSnapshotPair(payload.key, pair)
-            .then((restored) => {
-              if (!restored) {
-                console.warn('[UndoSpill] Scene snapshot scratch data is missing; undo was not applied.');
-                return;
-              }
-              moveSupports();
-              applySceneSnapshot(direction === 'undo' ? pair.before : pair.after);
-            })
-            .catch((error) => console.warn('[UndoSpill] Failed restoring scene snapshot.', error));
-          return true;
-        }
-
-        moveSupports();
-        applySceneSnapshot(direction === 'undo' ? pair.before : pair.after);
-        return true;
-      },
-    );
-
-    return () => {
-      unregisterSceneModelsHistory();
-    };
-  }, [applySceneSnapshot]);
+    if (delta.support) {
+      clearSupportSelection();
+      applySupportEntityChanges(delta.support, direction);
+    }
+    for (const move of delta.supportMoves ?? []) {
+      // Undo puts the supports back where they were; redo moves them again.
+      if (undo) transformSupportsForModel(move.modelId, move.to, move.from);
+      else transformSupportsForModel(move.modelId, move.from, move.to);
+    }
+  }, [applySceneSetting, commitModels]);
 
   const pushSceneSnapshotHistory = useCallback((before: SceneSnapshot, after: SceneSnapshot, description?: MessageDescriptor, modelId?: string, supportMoves?: SupportTransformMove[]): string => {
-    const key = storeSceneSnapshotPair({
-      before,
-      after,
-      ...(supportMoves && supportMoves.length > 0 ? { supportMoves } : {}),
-    });
-    sceneHistory.push({
-      type: SCENE_MODELS_SNAPSHOT_APPLY,
-      description,
-      payload: { key, ...(modelId ? { modelId } : {}) },
-    });
-    return key;
+    const delta = diffSceneStates(before, after);
+    if (supportMoves && supportMoves.length > 0) delta.supportMoves = supportMoves;
+    const modifierRecord = before.modifierRecord ?? after.modifierRecord;
+    if (modifierRecord) {
+      delta.modifiers = {
+        modelId: modifierRecord.modelId,
+        before: before.modifierRecord?.modifiers,
+        after: after.modifierRecord?.modifiers,
+      };
+    }
+    return pushSceneDelta(delta, description, modelId);
   }, []);
 
   const cloneGeometryWithBounds = useCallback((source: GeometryWithBounds, options?: { accelerate?: boolean; shared?: boolean }): GeometryWithBounds => {
@@ -3360,7 +3347,7 @@ export function useSceneCollectionManager(options?: {
   }, [mode]);
 
   // File handling - support multiple files
-  const loadFiles = useCallback(async (filesInput: FileList | File[]) => {
+  const loadFilesUntracked = useCallback(async (filesInput: FileList | File[]) => {
     // One door for every way a mesh arrives — picker, drop, the panel's plus — so the
     // lock is enforced here rather than at each of them. New meshes land on the
     // active plate, so that is the plate whose lock matters.
@@ -3613,7 +3600,7 @@ export function useSceneCollectionManager(options?: {
 
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
-            setModels((prev) => [...prev, model]);
+            commitModels((prev) => [...prev, model]);
 
             if (merged.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -3661,7 +3648,7 @@ export function useSceneCollectionManager(options?: {
 
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
-            setModels((prev) => [...prev, model]);
+            commitModels((prev) => [...prev, model]);
 
             if (geom.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -3736,6 +3723,17 @@ export function useSceneCollectionManager(options?: {
     });
   }, [_, buildMeshPlacementOffsets, defaultImportCenterXY.x, defaultImportCenterXY.y, emitSceneImportReport, findFreeSpotCentersForModels, getMeshExtension, isActivePlateLocked, liveFramesFor, requestMeshRepairConfirmation, trackRecentOpenedFiles, view3dSettings, waitForUiYield]);
 
+  /** Imports meshes as one undo step, named after what arrived. */
+  const loadFiles = useCallback((filesInput: FileList | File[]) => runSceneTransaction(async () => {
+    const known = new Set(modelsRef.current.map((model) => model.id));
+    await loadFilesUntracked(filesInput);
+    const imported = modelsRef.current.filter((model) => !known.has(model.id));
+    let label: MessageDescriptor | null = null;
+    if (imported.length === 1) label = importModelLabel(imported[0].name);
+    else if (imported.length > 1) label = importModelsLabel(imported.length);
+    return { result: undefined, label };
+  }), [loadFilesUntracked, runSceneTransaction]);
+
   const onFileChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
       const files = Array.from(e.target.files);
@@ -3760,7 +3758,7 @@ export function useSceneCollectionManager(options?: {
       }
     }
 
-    setModels((prev) => prev.map((m) => {
+    commitModels((prev) => prev.map((m) => {
       if (m.id !== id) return m;
       // Membership follows the model: it stands on whichever plate it now does.
       return withPlateMembership({ model: { ...m, transform }, frames: plateFramesRef.current });
@@ -3908,7 +3906,7 @@ export function useSceneCollectionManager(options?: {
       landedPlateIds,
     });
 
-    setModels(prev => prev.map(m => {
+    commitModels(prev => prev.map(m => {
       const nextTransform = updateMap.get(m.id);
       if (!nextTransform) return m;
       // Membership follows the model: it stands on whichever plate it now does.
@@ -4017,13 +4015,11 @@ export function useSceneCollectionManager(options?: {
     const before = captureSceneSnapshot(beforeModels, currentActiveModelId, currentSelectedModelIds, {
       includeSupportState: includeSupportByOption,
       supportStateOverride: supportSnapshotOptions?.supportBefore,
-      supportStateOwned: !!supportSnapshotOptions?.supportBefore,
       ...(spawn ? { plates: spawn.platesBefore, activePlateId: spawn.activePlateIdBefore } : {}),
     });
     const after = captureSceneSnapshot(afterModels, currentActiveModelId, currentSelectedModelIds, {
       includeSupportState: includeSupportByOption,
       supportStateOverride: supportSnapshotOptions?.supportAfter,
-      supportStateOwned: !!supportSnapshotOptions?.supportAfter,
       ...(spawn ? { plates: platesRef.current, activePlateId: activePlateIdRef.current } : {}),
     });
     const targetModelName = targetModel.name ?? id;
@@ -4264,8 +4260,7 @@ export function useSceneCollectionManager(options?: {
       setPlateViewRunId((id) => id + 1);
     }
 
-    if (!shouldPushHistory) modelsRef.current = nextModels;
-    setModels(nextModels);
+    commitModels(nextModels);
 
     if (shouldPushHistory && before) {
       const supportStateAfter = includeSupportHistory ? getSnapshot() : undefined;
@@ -4355,7 +4350,7 @@ export function useSceneCollectionManager(options?: {
         return withCleanup(() => {
           const planes = computeFlatteningPlanes(nextBufferGeometry);
           nextGeometry.flatteningPlanes = planes;
-          setModels((prev) => prev.map((m) => (
+          commitModels((prev) => prev.map((m) => (
             m.id === id && m.geometry.geometry === nextBufferGeometry
               ? { ...m, geometry: { ...m.geometry, flatteningPlanes: planes } }
               : m
@@ -4408,7 +4403,7 @@ export function useSceneCollectionManager(options?: {
       storeModelMeshModifiers(id, modifierAfter);
       clearPreparedGeometryCacheForModel(id);
     }
-    setModels(nextModels);
+    commitModels(nextModels);
 
     if (before) {
       const after = captureSceneSnapshot(nextModels, currentActiveModelId, currentSelectedModelIds, {
@@ -4431,6 +4426,71 @@ export function useSceneCollectionManager(options?: {
 
     return true;
   }, [pushSceneSnapshotHistory, deferAccelerateGeometry]);
+
+  /**
+   * Mirrors a model's mesh, and its display mesh, across `op.axes` in place. Mirroring is
+   * its own inverse, so undo and redo both run it.
+   */
+  const applyMirrorOp = useCallback(async (op: SceneMirrorOp) => {
+    const model = modelsRef.current.find((entry) => entry.id === op.modelId);
+    if (!model) return;
+    const source = model.geometry.geometry;
+    const sourceDisplay = model.geometry.displayGeometry;
+    let geometry: THREE.BufferGeometry | null;
+    let displayGeometry: THREE.BufferGeometry | undefined;
+    const core = isTauriRuntime() ? await loadTauriCore() : null;
+    if (core) {
+      [geometry, displayGeometry] = await Promise.all([
+        mirrorGeometryResident(core, source, op.axes),
+        sourceDisplay && sourceDisplay !== source ? mirrorGeometryResident(core, sourceDisplay, op.axes) : undefined,
+      ]);
+    } else {
+      const flips = { x: op.axes.includes('x'), y: op.axes.includes('y'), z: op.axes.includes('z') };
+      geometry = bakeWithFlips(source, flips);
+      displayGeometry = sourceDisplay && sourceDisplay !== source ? bakeWithFlips(sourceDisplay, flips) ?? undefined : undefined;
+    }
+    if (!geometry) return;
+    replaceModelGeometry(op.modelId, geometry, SCENE_CHANGE_LABEL, { displayGeometry });
+  }, [replaceModelGeometry]);
+
+  useEffect(() => {
+    const unregisterSceneModelsHistory = sceneHistory.register(
+      SCENE_MODELS_SNAPSHOT_APPLY,
+      (payload, direction) => {
+        const key = payload?.key;
+        const step = key ? sceneDeltaRegistry.get(key) : undefined;
+        if (!key || !step) return false;
+
+        if (step.cold === null && !step.delta.mirror && sceneApplyPending === 0) {
+          applySceneDelta(step.delta, direction);
+          return true;
+        }
+        // Meshes in the native store, or a mirror to rebake: applied in order, after
+        // whatever step is still landing.
+        sceneApplyPending += 1;
+        sceneApplyChain = sceneApplyChain
+          .then(async () => {
+            if (!(await warmStep(key))) {
+              discardUnrecoverableStep(key);
+              return;
+            }
+            const current = sceneDeltaRegistry.get(key);
+            if (!current) return;
+            if (current.delta.mirror) await applyMirrorOp(current.delta.mirror);
+            applySceneDelta(current.delta, direction);
+          })
+          .catch((error: unknown) => console.error('[SceneHistory] applying a step failed', key, error))
+          .finally(() => {
+            sceneApplyPending -= 1;
+          });
+        return true;
+      },
+    );
+
+    return () => {
+      unregisterSceneModelsHistory();
+    };
+  }, [applyMirrorOp, applySceneDelta]);
 
   /**
    * Commits a brand-new model built from an arbitrary BufferGeometry, inheriting
@@ -4487,13 +4547,13 @@ export function useSceneCollectionManager(options?: {
 
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current, { includeSupportState: false });
     const nextModels = [...currentModels, newModel];
-    setModels(nextModels);
+    commitModels(nextModels);
 
     // Defer post-processing (flattening planes) like replaceModelGeometry does.
     const scheduleIdle = (cb: () => void) => scheduleWhenIdle(cb, 250);
     scheduleIdle(() => {
       const planes = computeFlatteningPlanes(bufferGeometry);
-      setModels((prev) => prev.map((m) => (
+      commitModels((prev) => prev.map((m) => (
         m.id === id ? { ...m, geometry: { ...m.geometry, flatteningPlanes: planes } } : m
       )));
     });
@@ -4619,13 +4679,13 @@ export function useSceneCollectionManager(options?: {
       )),
       ...extraModels,
     ];
-    setModels(nextModels);
+    commitModels(nextModels);
 
     // Defer flattening-plane computation for every new geometry.
     const scheduleIdle = (cb: () => void) => scheduleWhenIdle(cb, 250);
     scheduleIdle(() => {
       const planes = built.map((b) => computeFlatteningPlanes(b.geometry));
-      setModels((prev) => prev.map((m) => {
+      commitModels((prev) => prev.map((m) => {
         if (m.id === sourceId) return { ...m, geometry: { ...m.geometry, flatteningPlanes: planes[0] } };
         const ei = extraIds.indexOf(m.id);
         if (ei >= 0) return { ...m, geometry: { ...m.geometry, flatteningPlanes: planes[ei + 1] } };
@@ -4679,7 +4739,7 @@ export function useSceneCollectionManager(options?: {
       if (model) {
         const edges = buildModelEdgeGeometry(model.geometry.geometry);
         if (edges) {
-          setModels((prev) => prev.map((m) => (
+          commitModels((prev) => prev.map((m) => (
             m.id === id && m.geometry === model.geometry
               ? { ...m, geometry: { ...m.geometry, edgeGeometry: edges } }
               : m
@@ -4691,7 +4751,7 @@ export function useSceneCollectionManager(options?: {
 
     scheduleIdle(step);
     return () => { cancelled = true; };
-  }, [higherContrastModelEdges, setModels]);
+  }, [higherContrastModelEdges, commitModels]);
 
   /**
    * Display meshes.
@@ -4740,7 +4800,7 @@ export function useSceneCollectionManager(options?: {
     }
     for (const real of acknowledged) acknowledgeEditInPlace(real);
     if (attach.size === 0) return;
-    setModels((prev) => prev.map((m) => {
+    commitModels((prev) => prev.map((m) => {
       const real = m.geometry.geometry;
       if (!attach.has(real)) return m;
       const display = attach.get(real);
@@ -4750,7 +4810,7 @@ export function useSceneCollectionManager(options?: {
       else delete geometry.displayGeometry;
       return { ...m, geometry };
     }));
-  }, [models, displayMeshVersion, aoHardwareAvailable, bakedAoIntensity, setModels]);
+  }, [models, displayMeshVersion, aoHardwareAvailable, bakedAoIntensity, commitModels]);
 
   /**
    * Baked ambient occlusion.
@@ -4887,7 +4947,7 @@ export function useSceneCollectionManager(options?: {
     scheduleIdle(() => {
       return withCleanup(() => {
         const planes = computeFlatteningPlanes(geom);
-        setModels((prev) => prev.map((m) => (
+        commitModels((prev) => prev.map((m) => (
           m.id === id && m.geometry.geometry === geom
             ? { ...m, geometry: { ...m.geometry, flatteningPlanes: planes } }
             : m
@@ -4907,7 +4967,7 @@ export function useSceneCollectionManager(options?: {
       model.id === id ? { ...model, visible } : model
     ));
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
     pushSceneSnapshotHistory(before, after, visible ? showModelLabel(target.name) : hideModelLabel(target.name));
   }, [pushSceneSnapshotHistory]);
@@ -4942,28 +5002,25 @@ export function useSceneCollectionManager(options?: {
         && now - last.at <= MODIFIER_HISTORY_MERGE_WINDOW_MS
         && top?.type === SCENE_MODELS_SNAPSHOT_APPLY
         && (top.payload as SceneSnapshotPayload | undefined)?.key === last.key
-        ? sceneSnapshotRegistry.get(last.key)
+        ? sceneDeltaRegistry.get(last.key)?.delta.modifiers
         : undefined;
       if (mergeInto && last) {
-        mergeInto.after.modifierRecord = { modelId: id, modifiers: cloneMeshModifiersForHistory(meshModifiers) };
+        mergeInto.after = cloneMeshModifiersForHistory(meshModifiers);
         last.at = now;
       } else {
-        const currentModels = modelsRef.current;
-        const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-        before.modifierRecord = { modelId: id, modifiers: modifiersBefore };
-        const after = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-        after.modifierRecord = { modelId: id, modifiers: cloneMeshModifiersForHistory(meshModifiers) };
-        const key = storeSceneSnapshotPair({ before, after });
         // No `modelId` on the payload: that is the geometry-swap marker the hollowing manager
         // drops its caches on, and a draft edit leaves the geometry alone.
-        sceneHistory.push({ type: SCENE_MODELS_SNAPSHOT_APPLY, description, payload: { key } });
+        const key = pushSceneDelta({
+          ...emptySceneDelta(),
+          modifiers: { modelId: id, before: modifiersBefore, after: cloneMeshModifiersForHistory(meshModifiers) },
+        }, description);
         lastModifierHistoryRef.current = { key, modelId: id, description, at: now };
       }
     }
 
     // Still trigger a shallow React update so consumers that derive from
     // the store can re-render.
-    setModels(prev => prev.map((model) => (
+    commitModels(prev => prev.map((model) => (
       model.id === id
         ? { ...model }
         : model
@@ -4984,8 +5041,7 @@ export function useSceneCollectionManager(options?: {
       };
     });
     if (nextModels.every((model, index) => model === currentModels[index])) return;
-    modelsRef.current = nextModels;
-    setModels(nextModels);
+    commitModels(nextModels);
   }, []);
 
   const renameModel = useCallback((id: string, name: string) => {
@@ -4997,7 +5053,7 @@ export function useSceneCollectionManager(options?: {
       model.id === id ? { ...model, name } : model
     ));
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
     pushSceneSnapshotHistory(before, after, renameLabel(target.name));
   }, [pushSceneSnapshotHistory]);
@@ -5018,7 +5074,7 @@ export function useSceneCollectionManager(options?: {
 
     if (!transition.changed) return transition.groupId ?? null;
 
-    setModels(transition.models);
+    commitModels(transition.models);
     setActiveModelId(transition.activeModelId);
     setSelectedModelIds(transition.selectedModelIds);
 
@@ -5041,7 +5097,7 @@ export function useSceneCollectionManager(options?: {
 
     if (!transition.changed) return;
 
-    setModels(transition.models);
+    commitModels(transition.models);
     const after = captureSceneSnapshot(transition.models, transition.activeModelId, transition.selectedModelIds);
     pushSceneSnapshotHistory(before, after, transition.description);
   }, [pushSceneSnapshotHistory]);
@@ -5060,7 +5116,7 @@ export function useSceneCollectionManager(options?: {
 
     if (!transition.changed) return;
 
-    setModels(transition.models);
+    commitModels(transition.models);
     const after = captureSceneSnapshot(transition.models, transition.activeModelId, transition.selectedModelIds);
     pushSceneSnapshotHistory(before, after, transition.description);
   }, [pushSceneSnapshotHistory]);
@@ -5101,7 +5157,7 @@ export function useSceneCollectionManager(options?: {
       ...currentModels.filter((m) => m.id !== modelId),
       ...newModels,
     ];
-    setModels(nextModels);
+    commitModels(nextModels);
 
     // Select all new bodies
     const newIds = newModels.map((m) => m.id);
@@ -5261,7 +5317,7 @@ export function useSceneCollectionManager(options?: {
         supportModel,
       ];
 
-      setModels(nextModels);
+      commitModels(nextModels);
       setActiveModelId(modelModel.id);
       setSelectedModelIds([modelModel.id, supportModel.id]);
 
@@ -5437,7 +5493,7 @@ export function useSceneCollectionManager(options?: {
           mergedModel,
         ];
 
-        setModels(nextModels);
+        commitModels(nextModels);
         setActiveModelId(mergedModel.id);
         setSelectedModelIds([mergedModel.id]);
 
@@ -5484,9 +5540,12 @@ export function useSceneCollectionManager(options?: {
           : model.polygonCount;
         const repairReport = processed.meshDefects?.nativeRepairReport ?? null;
 
-        setModels(prev => prev.map(m =>
+        const modelsBefore = modelsRef.current;
+        commitModels(modelsBefore.map(m =>
           m.id === modelId ? { ...m, geometry: processed, polygonCount, isSupportGeometry: undefined } : m
         ));
+        const scanned = captureSceneState();
+        pushSceneDelta(diffSceneStates({ ...scanned, models: modelsBefore }, scanned), SCAN_FOR_SUPPORTS_LABEL, modelId);
 
         if (repairReport) {
           const reportEntry: MeshRepairReportEntry = {
@@ -5531,7 +5590,7 @@ export function useSceneCollectionManager(options?: {
         : model
     ));
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
     pushSceneSnapshotHistory(before, after, renameLabel(members[0].groupName ?? trimmed));
   }, [pushSceneSnapshotHistory]);
@@ -5645,7 +5704,7 @@ export function useSceneCollectionManager(options?: {
       setActivePlateId(nextActivePlateId);
     }
 
-    setModels(nextModels);
+    commitModels(nextModels);
     setActiveModelId(nextActiveModelId);
     setSelectedModelIds(nextSelectedModelIds);
 
@@ -5674,12 +5733,7 @@ export function useSceneCollectionManager(options?: {
       const deletedLabel = existing.length === 1
         ? deleteModelLabel(existing[0].name)
         : deleteModelsLabel(existing.length);
-      const deleteHistoryKey = pushSceneSnapshotHistory(before, after, deletedLabel);
-      // A delete must actually give the mesh memory back. The undo pair is the
-      // only thing still holding the deleted geometry, so move that geometry to
-      // the scratch store now instead of letting it sit in RAM until the history
-      // budget evicts the pair. Undo re-reads it; shared meshes are skipped.
-      void spillSceneSnapshotKey(deleteHistoryKey, nextModels);
+      pushSceneSnapshotHistory(before, after, deletedLabel);
     }
 
     console.log(`[SceneCollection] Deleted ${ids.size} model(s) and ${totalRemovedSupports} associated supports.`);
@@ -5837,7 +5891,7 @@ export function useSceneCollectionManager(options?: {
     };
 
     const nextModels = [...models, pastedModel];
-    setModels(nextModels);
+    commitModels(nextModels);
     setActiveModelId(id);
     setSelectedModelIds([id]);
 
@@ -6331,7 +6385,7 @@ export function useSceneCollectionManager(options?: {
     // The live list, not this render's: adding beds for the overflow shifts the models
     // standing on the beds the cascade re-laid, and the paste must not undo that.
     const nextModels = [...modelsRef.current, ...pastedModels];
-    setModels(nextModels);
+    commitModels(nextModels);
 
     if (createdIds.length > 0) {
       setActiveModelId(createdIds[0]);
@@ -6483,7 +6537,7 @@ export function useSceneCollectionManager(options?: {
       });
 
       const nextModels = [...withSourceGroup, ...newModels];
-      setModels(nextModels);
+      commitModels(nextModels);
 
       // One write for every copy: the merge and the store's own index rebuild
       // are per-write, so pasting them one at a time cost N of each.
@@ -6531,6 +6585,8 @@ export function useSceneCollectionManager(options?: {
     suppressRepair?: boolean;
     sourcePath?: string | null;
     sourcePaths?: Array<string | null | undefined>;
+    /** Restore without an undo step, and start the history empty (autosave recovery). */
+    suppressHistory?: boolean;
   };
 
   const shouldAutoRepairSceneImports = useCallback((options?: SceneImportRunOptions): boolean => {
@@ -6805,7 +6861,7 @@ export function useSceneCollectionManager(options?: {
           throw new Error(`Plugin "${pluginImport.pluginId}" returned no importable models.`);
         }
 
-        setModels((prev) => [...prev, ...newModels]);
+        commitModels((prev) => [...prev, ...newModels]);
         setActiveModelId(newModels[newModels.length - 1].id);
         setSelectedModelIds(newModels.map((m) => m.id));
 
@@ -6976,7 +7032,7 @@ export function useSceneCollectionManager(options?: {
             }];
           }));
 
-          setModels((prev) => prev.map((model) => {
+          commitModels((prev) => prev.map((model) => {
             const after = afterById.get(model.id);
             return after ? { ...model, transform: after } : model;
           }));
@@ -7067,7 +7123,7 @@ export function useSceneCollectionManager(options?: {
         });
       }
     });
-  }, [_, emitSceneImportReport, findFreeSpotCentersForModels, getSceneExtension, isModelFootprintInsidePlate, processGeometry, requestMissingPrinterPluginChoice, requestSceneImportHollowingChoice, requestSceneImportPlacementChoice, scenePluginImportHandlersByExtension, setActiveModelId, setModels, setSelectedModelIds, shouldAutoRepairSceneImports, trackRecentOpenedFiles, view3dSettings, waitForUiYield]);
+  }, [_, emitSceneImportReport, findFreeSpotCentersForModels, getSceneExtension, isModelFootprintInsidePlate, processGeometry, requestMissingPrinterPluginChoice, requestSceneImportHollowingChoice, requestSceneImportPlacementChoice, scenePluginImportHandlersByExtension, setActiveModelId, commitModels, setSelectedModelIds, shouldAutoRepairSceneImports, trackRecentOpenedFiles, view3dSettings, waitForUiYield]);
 
   const handleImportVoxlFile = useCallback(async (file: File, options?: SceneImportRunOptions): Promise<boolean> => {
     if (!options?.suppressRecentTracking) {
@@ -7589,7 +7645,7 @@ export function useSceneCollectionManager(options?: {
             }
           }
 
-          setModels((prev) => [...prev, ...importedModels]);
+          commitModels((prev) => [...prev, ...importedModels]);
           committedAt = performance.now();
 
           // Everything this file brought in is selected, so a freshly opened scene acts
@@ -7770,7 +7826,7 @@ export function useSceneCollectionManager(options?: {
     });
   }, [_, applyBundleTankAssignments, cloneGeometryWithBounds, emitSceneImportReport, findFreeSpotCentersForModels, isModelFootprintInsidePlate, modelFootprintRect, remapImportedMaterialReferences, requestMissingPrinterPluginChoice, requestSceneImportPlacementChoice, shouldAutoRepairSceneImports, trackRecentOpenedFiles, view3dSettings.depthMm, view3dSettings.originMode, view3dSettings.widthMm, waitForUiYield, modelsShiftedForRelaidPlates]);
 
-  const importSceneFile = useCallback(async (file: File, options?: SceneImportRunOptions): Promise<boolean> => {
+  const importSceneFileUntracked = useCallback(async (file: File, options?: SceneImportRunOptions): Promise<boolean> => {
     const extension = getSceneExtension(file.name);
     if (extension === '.voxl') {
       return await handleImportVoxlFile(file, options);
@@ -7783,7 +7839,19 @@ export function useSceneCollectionManager(options?: {
     return false;
   }, [getSceneExtension, handleImportPluginSceneFile, handleImportVoxlFile]);
 
-  const importSceneFiles = useCallback(async (
+  const importSceneFile = useCallback(async (file: File, options?: SceneImportRunOptions): Promise<boolean> => {
+    if (options?.suppressHistory) {
+      const restored = await importSceneFileUntracked(file, options);
+      clearHistory();
+      return restored;
+    }
+    return runSceneTransaction(async () => {
+      const imported = await importSceneFileUntracked(file, options);
+      return { result: imported, label: imported ? importModelLabel(file.name) : null };
+    });
+  }, [importSceneFileUntracked, runSceneTransaction]);
+
+  const importSceneFilesUntracked = useCallback(async (
     filesInput: FileList | File[],
     options?: SceneImportRunOptions,
   ): Promise<boolean> => {
@@ -7849,6 +7917,16 @@ export function useSceneCollectionManager(options?: {
     }
     return successCount > 0;
   }, [_, emitSceneImportReport, getSceneExtension, importSceneFile, trackRecentOpenedFiles, waitForUiYield]);
+
+  const importSceneFiles = useCallback((
+    filesInput: FileList | File[],
+    options?: SceneImportRunOptions,
+  ): Promise<boolean> => runSceneTransaction(async () => {
+    const countBefore = modelsRef.current.length;
+    const imported = await importSceneFilesUntracked(filesInput, options);
+    const addedCount = modelsRef.current.length - countBefore;
+    return { result: imported, label: addedCount > 0 ? importModelsLabel(addedCount) : null };
+  }), [importSceneFilesUntracked, runSceneTransaction]);
 
   const onImportSceneChange = useCallback((e: React.ChangeEvent<HTMLInputElement>) => {
     if (e.target.files && e.target.files.length > 0) {
@@ -8001,7 +8079,7 @@ export function useSceneCollectionManager(options?: {
       model.id === target.id ? { ...model, color: normalizedColor } : model
     ));
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
     pushSceneSnapshotHistory(before, after, colorModelLabel(target.name));
   }, [activeModelId, pushSceneSnapshotHistory]);
@@ -8028,7 +8106,7 @@ export function useSceneCollectionManager(options?: {
       return m;
     });
 
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelId, selectedModelIds);
     pushSceneSnapshotHistory(
       before,
@@ -8069,7 +8147,7 @@ export function useSceneCollectionManager(options?: {
     ));
 
     const before = captureSceneSnapshot(models, activeModelId, selectedModelIds);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelId, selectedModelIds);
     pushSceneSnapshotHistory(before, after, ASSIGN_MATERIAL_LABEL);
   }, [activeModelId, models, pushSceneSnapshotHistory, selectedModelIds]);
@@ -8118,7 +8196,7 @@ export function useSceneCollectionManager(options?: {
     });
 
     const before = captureSceneSnapshot(models, activeModelId, selectedModelIds);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelId, selectedModelIds);
     pushSceneSnapshotHistory(before, after, ASSIGN_MATERIAL_LABEL);
   }, [activeModelId, models, pushSceneSnapshotHistory, selectedModelIds]);
@@ -8183,7 +8261,7 @@ export function useSceneCollectionManager(options?: {
       if (models[index].color !== next.color) paintModelBaseColor(next, next.color);
     });
     const before = captureSceneSnapshot(models, activeModelId, selectedModelIds);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelId, selectedModelIds);
     pushSceneSnapshotHistory(before, after, ASSIGN_MATERIAL_LABEL);
   }, [activeModelId, models, pushSceneSnapshotHistory, selectedModelIds]);
@@ -8209,7 +8287,7 @@ export function useSceneCollectionManager(options?: {
       return m;
     });
 
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, currentActiveModelId, currentSelectedModelIds);
     pushSceneSnapshotHistory(before, after, linkModelsLabel(targetModels.length));
   }, [pushSceneSnapshotHistory]);
@@ -8247,7 +8325,7 @@ export function useSceneCollectionManager(options?: {
       }
     });
 
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, currentActiveModelId, currentSelectedModelIds);
     pushSceneSnapshotHistory(before, after, unlinkModelsLabel(targetModels.length));
   }, [pushSceneSnapshotHistory]);
@@ -8278,9 +8356,12 @@ export function useSceneCollectionManager(options?: {
         _isNativePreview: load.isPreview,
       });
       const polygonCount = countTriangles(reloaded.geometry);
-      setModels(prev => prev.map(entry =>
+      const modelsBefore = modelsRef.current;
+      commitModels(modelsBefore.map(entry =>
         entry.id === modelId ? { ...entry, geometry: reloaded, polygonCount } : entry
       ));
+      const restored = captureSceneState();
+      pushSceneDelta(diffSceneStates({ ...restored, models: modelsBefore }, restored), UNDO_REPAIRS_LABEL, modelId);
       // The repair is gone, so the menu must stop offering it and the report it left.
       setManuallyRepairedModelIds(prev => prev.filter((id) => id !== modelId));
       setMeshRepairReports([]);
@@ -8388,7 +8469,7 @@ export function useSceneCollectionManager(options?: {
       return result ? { ...m, geometry: result.geometry, polygonCount: result.polygonCount } : m;
     });
     const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
-    setModels(nextModels);
+    commitModels(nextModels);
     const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
     const [onlyRepairedId] = repaired.keys();
     pushSceneSnapshotHistory(
@@ -8531,9 +8612,8 @@ export function useSceneCollectionManager(options?: {
       modelGeometries(clipboardEntry).forEach((geometry) => next.add(geometry));
     }
 
-    for (const snapshot of sceneSnapshotRegistry.values()) {
-      for (const model of snapshot.before.models) modelGeometries(model).forEach((geometry) => next.add(geometry));
-      for (const model of snapshot.after.models) modelGeometries(model).forEach((geometry) => next.add(geometry));
+    for (const step of sceneDeltaRegistry.values()) {
+      for (const geometry of step.geometries) next.add(geometry);
     }
 
     const removed: THREE.BufferGeometry[] = [];
@@ -8654,8 +8734,7 @@ export function useSceneCollectionManager(options?: {
     }
     if (shiftedModels !== modelsBefore) {
       shiftSupportsWithModels(modelsBefore, shiftedModels);
-      modelsRef.current = shiftedModels;
-      setModels(shiftedModels);
+      commitModels(shiftedModels);
     }
     return { modelsBefore, shiftedModels };
   }, [modelsShiftedForRelaidPlates]);
@@ -8684,6 +8763,7 @@ export function useSceneCollectionManager(options?: {
     if (!printerChanged && !footprintChanged) return;
 
     const currentPlates = platesRef.current;
+    const sceneBefore = captureSceneState();
     const supportStateBefore = supportStateFor(modelsRef.current);
     const { modelsBefore, shiftedModels } = relayPlates(currentPlates, {
       laidOut: {
@@ -8699,10 +8779,22 @@ export function useSceneCollectionManager(options?: {
       setPlateViewRunId((id) => id + 1);
     }
 
-    // Only a change of printer is a step worth naming. Editing the build volume of the same
-    // profile moves the beds too, but there is no earlier volume to return to: the profile
-    // itself is not part of the snapshot, only which one is active.
-    if (!printerChanged) return;
+    // A build volume edit is a step of its own when there is a scene for it to move: the
+    // setting goes back with the models, so the beds are not laid out again on undo.
+    if (!printerChanged) {
+      if (modelsBefore.length === 0) return;
+      const delta = diffSceneStates(sceneBefore, captureSceneState());
+      if (current.printerId) {
+        delta.setting = {
+          kind: 'buildVolume',
+          profileId: current.printerId,
+          before: { widthMm: previous.widthMm, depthMm: previous.depthMm },
+          after: { widthMm: current.widthMm, depthMm: current.depthMm },
+        };
+      }
+      pushSceneDelta(delta, CHANGE_BUILD_VOLUME_LABEL);
+      return;
+    }
 
     pushSceneSnapshotHistory(
       captureSceneSnapshot(modelsBefore, activeModelIdRef.current, selectedModelIdsRef.current, {
@@ -8722,6 +8814,7 @@ export function useSceneCollectionManager(options?: {
     );
   }, [
     activePrinterProfile,
+    captureSceneState,
     pushSceneSnapshotHistory,
     relayPlates,
     view3dSettings.depthMm,
@@ -8735,9 +8828,7 @@ export function useSceneCollectionManager(options?: {
    * put under that spot. The same shift the plate-add path applies, told which ordering
    * the positions were laid out under, because that is the layout they are leaving.
    *
-   * No history entry: the ordering is a setting, not scene content, so there is no
-   * earlier document state to return to — the way a build volume edit moves the beds
-   * without being a step of its own.
+   * A step of its own when there is a scene: undo puts the setting back with the models.
    */
   useEffect(() => {
     const previous = appliedPlateOrderingRef.current;
@@ -8745,14 +8836,19 @@ export function useSceneCollectionManager(options?: {
     appliedPlateOrderingRef.current = plateOrdering;
 
     const currentPlates = platesRef.current;
-    if (currentPlates.length <= 1) return;
-
-    const { modelsBefore, shiftedModels } = relayPlates(currentPlates, { wasOrdering: previous });
-    if (shiftedModels === modelsBefore) return;
+    const sceneBefore = captureSceneState();
+    const relaid = currentPlates.length > 1 ? relayPlates(currentPlates, { wasOrdering: previous }) : null;
+    if (sceneBefore.models.length > 0) {
+      pushSceneDelta({
+        ...diffSceneStates(sceneBefore, captureSceneState()),
+        setting: { kind: 'plateOrdering', before: previous, after: plateOrdering },
+      }, CHANGE_PLATE_ORDERING_LABEL);
+    }
+    if (!relaid || relaid.shiftedModels === relaid.modelsBefore) return;
 
     // The bed being worked on moved with the others, so the view comes along.
     setPlateViewRunId((id) => id + 1);
-  }, [plateOrdering, relayPlates]);
+  }, [captureSceneState, plateOrdering, relayPlates]);
 
   /**
    * Drops beds from the scene without touching what stands on them.
@@ -9002,8 +9098,7 @@ export function useSceneCollectionManager(options?: {
       activePlateId: firstPlateId,
       includeSupportState: true,
     });
-    const historyKey = pushSceneSnapshotHistory(before, after, DELETE_MODELS_AND_PLATES_LABEL);
-    void spillSceneSnapshotKey(historyKey, modelsRef.current);
+    pushSceneSnapshotHistory(before, after, DELETE_MODELS_AND_PLATES_LABEL);
   }, [deleteModels, modelPlateId, pushSceneSnapshotHistory, waitForUiYield]);
 
   /**
@@ -9035,7 +9130,7 @@ export function useSceneCollectionManager(options?: {
       }, model.transform);
     }
 
-    setModels((prev) => prev.map((model) => (wanted.has(model.id) ? { ...model, plateId } : model)));
+    commitModels((prev) => prev.map((model) => (wanted.has(model.id) ? { ...model, plateId } : model)));
   }, [liveFramesFor, modelPlateId, updateModelTransform]);
 
   return {
@@ -9123,6 +9218,7 @@ export function useSceneCollectionManager(options?: {
     updateModelTransforms,
     setModelTransformRaw,
     replaceModelGeometry,
+    pushSceneDelta,
     addModelFromGeometry,
     splitModelIntoParts,
     finalizeModelGeometryPostProcessing,

@@ -232,10 +232,11 @@ checksum = "d0a5c400df2834b80a4c3327b3aad3a4c4cd4de0629063962b03235697506a28"
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.11.0"
+version = "0.12.0"
 dependencies = [
  "ahash",
  "bytemuck",
+ "flate2",
  "rayon",
  "serde",
  "smallvec",
@@ -293,6 +294,7 @@ version = "1.1.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "843fba2746e448b37e26a819579957415c8cef339bf08564fe8b7ddbd959573c"
 dependencies = [
+ "crc32fast",
  "miniz_oxide",
  "zlib-rs",
 ]

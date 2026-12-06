@@ -101,7 +101,7 @@ msgstr ""
 msgid "{count, plural, one {# model out of build volume} other {# models out of build volume}}"
 msgstr ""
 
-#: src/app/page.tsx:488
+#: src/app/page.tsx:487
 #: src/components/controls/ArrangePanel.tsx:55
 msgid "{count, plural, one {# model} other {# models}}"
 msgstr ""
@@ -116,7 +116,7 @@ msgstr ""
 msgid "{count, plural, one {# support entity} other {# support entities}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:137
+#: src/features/scene/sceneHistoryLabels.ts:152
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Delete # model} other {Delete # models}}"
 msgstr ""
@@ -126,41 +126,46 @@ msgctxt "Undo history entry"
 msgid "{count, plural, one {Delete # support} other {Delete # supports}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:148
+#: src/features/scene/sceneHistoryLabels.ts:163
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Delete supports of # model} other {Delete supports of # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:170
+#: src/features/scene/sceneHistoryLabels.ts:185
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Duplicate # model} other {Duplicate # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:239
+#: src/features/scene/sceneHistoryLabels.ts:254
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Group # model} other {Group # models}}"
+msgstr ""
+
+#: src/features/scene/sceneHistoryLabels.ts:57
+msgctxt "Undo history entry"
+msgid "{count, plural, one {Import # model} other {Import # models}}"
 msgstr ""
 
 #: src/features/scene/sceneImportMessages.ts:268
 msgid "{count, plural, one {Imported # scene file.} other {Imported # scene files.}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:181
+#: src/features/scene/sceneHistoryLabels.ts:196
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Link # model} other {Link # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:79
+#: src/features/scene/sceneHistoryLabels.ts:94
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Move # model} other {Move # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:159
+#: src/features/scene/sceneHistoryLabels.ts:174
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Paste # model} other {Paste # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:199
+#: src/features/scene/sceneHistoryLabels.ts:214
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Repair # model} other {Repair # models}}"
 msgstr ""
@@ -177,12 +182,12 @@ msgstr ""
 msgid "{count, plural, one {Repaired # model.} other {Repaired # models.}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:86
+#: src/features/scene/sceneHistoryLabels.ts:101
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Rotate # model} other {Rotate # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:93
+#: src/features/scene/sceneHistoryLabels.ts:108
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Scale # model} other {Scale # models}}"
 msgstr ""
@@ -191,17 +196,17 @@ msgstr ""
 msgid "{count, plural, one {Sliced # plate.} other {Sliced # plates.}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:72
+#: src/features/scene/sceneHistoryLabels.ts:87
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Transform # model} other {Transform # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:250
+#: src/features/scene/sceneHistoryLabels.ts:265
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Ungroup # model} other {Ungroup # models}}"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:188
+#: src/features/scene/sceneHistoryLabels.ts:203
 msgctxt "Undo history entry"
 msgid "{count, plural, one {Unlink # model} other {Unlink # models}}"
 msgstr ""
@@ -230,7 +235,7 @@ msgstr ""
 msgid "{feature} is Experimental"
 msgstr ""
 
-#: src/app/page.tsx:580
+#: src/app/page.tsx:579
 #: src/components/controls/ModelStatsCard.tsx:51
 msgid "{hours} h {minutes} min"
 msgstr "{hours} h {minutes} min"
@@ -266,8 +271,8 @@ msgstr ""
 msgid "{minutes} min"
 msgstr "{minutes} min"
 
-#: src/app/page.tsx:519
-#: src/app/page.tsx:581
+#: src/app/page.tsx:518
+#: src/app/page.tsx:580
 #: src/components/controls/ModelStatsCard.tsx:55
 msgid "{minutes} min {seconds} s"
 msgstr ""
@@ -296,7 +301,7 @@ msgid "{name} — open sponsor profile"
 msgstr ""
 
 #. One row of the per-model breakdown when a scene is too large to save.
-#: src/app/page.tsx:528
+#: src/app/page.tsx:527
 msgid "{name}: {megabytes} MB compressed"
 msgstr ""
 
@@ -317,7 +322,7 @@ msgid "{pixels}px XY · {layers}L Z"
 msgstr ""
 
 #. {plateName} is the locked build plate, named as the Models panel names it: its own name, or "Plate 1".
-#: src/app/page.tsx:753
+#: src/app/page.tsx:752
 msgid "{plateName} is locked."
 msgstr ""
 
@@ -591,12 +596,12 @@ msgid "<0>Load As-Is</0> keeps scene coordinates exactly as stored in the file."
 msgstr ""
 
 #. Approximate estimated print time (the "~" marks it as a rough estimate). {hours}/{mins} are whole-number quantities.
-#: src/app/page.tsx:511
+#: src/app/page.tsx:510
 msgid "~{hours} h {mins} min"
 msgstr "~{hours} h {mins} min"
 
 #. Approximate estimated print time under an hour (the "~" marks it as a rough estimate).
-#: src/app/page.tsx:512
+#: src/app/page.tsx:511
 msgid "~{mins} min"
 msgstr "~{mins} min"
 
@@ -781,7 +786,7 @@ msgctxt "Undo history entry"
 msgid "Add hole"
 msgstr ""
 
-#: src/app/page.tsx:2870
+#: src/app/page.tsx:2869
 msgid "Add joint"
 msgstr "Pridať Kĺb"
 
@@ -809,7 +814,7 @@ msgstr "Pridaj alebo vymeň tlačiareň kedykoľvek na vrchnej lište."
 msgid "Add plate"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:223
+#: src/features/scene/sceneHistoryLabels.ts:238
 msgctxt "Undo history entry"
 msgid "Add plate {plateNumber}"
 msgstr ""
@@ -969,7 +974,7 @@ msgstr ""
 msgid "Analysis"
 msgstr ""
 
-#: src/app/page.tsx:11399
+#: src/app/page.tsx:11372
 msgid "Analyzing Model Islands & Minima"
 msgstr ""
 
@@ -1041,7 +1046,7 @@ msgctxt "Undo history entry"
 msgid "Apply orientation suggestion"
 msgstr ""
 
-#: src/app/page.tsx:7976
+#: src/app/page.tsx:7949
 msgid "Apply the holes to every visible model, or open the Hollow tool to review and apply them per model."
 msgstr ""
 
@@ -1049,7 +1054,7 @@ msgstr ""
 msgid "Apply this preset to the auto-support settings"
 msgstr ""
 
-#: src/app/page.tsx:7987
+#: src/app/page.tsx:7960
 msgid "Apply to All bakes the holes into every visible model when applicable. Or open the Hollow tool to review and apply holes individually."
 msgstr ""
 
@@ -1057,19 +1062,19 @@ msgstr ""
 msgid "Applying Array Arrange…"
 msgstr ""
 
-#: src/app/page.tsx:2161
+#: src/app/page.tsx:2160
 msgid "Applying Hole Punches..."
 msgstr ""
 
-#: src/app/page.tsx:2139
+#: src/app/page.tsx:2138
 msgid "Applying Hollowing and Hole Punches..."
 msgstr ""
 
-#: src/app/page.tsx:2151
+#: src/app/page.tsx:2150
 msgid "Applying Hollowing..."
 msgstr ""
 
-#: src/app/page.tsx:2180
+#: src/app/page.tsx:2179
 msgid "Applying Model Changes..."
 msgstr ""
 
@@ -1077,11 +1082,11 @@ msgstr ""
 msgid "Applying Solid Areas"
 msgstr ""
 
-#: src/app/page.tsx:2171
+#: src/app/page.tsx:2170
 msgid "Applying Solid Areas..."
 msgstr ""
 
-#: src/app/page.tsx:524
+#: src/app/page.tsx:523
 msgid "Applying to model {current} of {total}"
 msgstr ""
 
@@ -1090,7 +1095,7 @@ msgstr ""
 msgid "Applying…"
 msgstr ""
 
-#: src/app/page.tsx:11540
+#: src/app/page.tsx:11513
 msgid "Are you sure you want to remove every model from the plate?"
 msgstr ""
 
@@ -1286,7 +1291,7 @@ msgstr ""
 msgid "Auto-Lift ON"
 msgstr ""
 
-#: src/app/page.tsx:2916
+#: src/app/page.tsx:2915
 #: src/components/settings/GeneralSettingsTab.tsx:503
 #: src/components/settings/GeneralSettingsTab.tsx:507
 #: src/components/ui/EditorContextMenu.tsx:129
@@ -1406,7 +1411,7 @@ msgstr ""
 msgid "Autosave idle delay"
 msgstr ""
 
-#: src/app/page.tsx:1550
+#: src/app/page.tsx:1549
 msgid "Autosave is not working"
 msgstr ""
 
@@ -1771,8 +1776,8 @@ msgstr ""
 msgid "Can't open this scene"
 msgstr ""
 
-#: src/app/page.tsx:11454
-#: src/app/page.tsx:11503
+#: src/app/page.tsx:11427
+#: src/app/page.tsx:11476
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:472
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:668
 #: src/components/controls/AutoSupportPanel.tsx:576
@@ -1846,8 +1851,8 @@ msgstr ""
 msgid "Cancel Slicing"
 msgstr ""
 
+#: src/app/page.tsx:5271
 #: src/app/page.tsx:5272
-#: src/app/page.tsx:5273
 msgid "Canceling upload…"
 msgstr ""
 
@@ -1923,9 +1928,19 @@ msgstr ""
 msgid "Chamfer Angle"
 msgstr ""
 
+#: src/features/scene/sceneHistoryLabels.ts:42
+msgctxt "Undo history entry"
+msgid "Change build volume"
+msgstr ""
+
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:16
 msgctxt "Undo history entry"
 msgid "Change cut settings"
+msgstr ""
+
+#: src/features/scene/sceneHistoryLabels.ts:43
+msgctxt "Undo history entry"
+msgid "Change plate layout"
 msgstr ""
 
 #: src/features/organicCut/history/organicCutHistoryLabels.ts:17
@@ -2099,12 +2114,12 @@ msgstr ""
 
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
-#: src/app/page.tsx:10848
+#: src/app/page.tsx:10821
 #: src/components/scene/SceneCanvas/SceneCanvas.tsx:1985
 msgid "Clear build plate"
 msgstr ""
 
-#: src/app/page.tsx:11492
+#: src/app/page.tsx:11465
 msgid "Clear Build Plate?"
 msgstr ""
 
@@ -2122,7 +2137,7 @@ msgstr ""
 msgid "Clear Override"
 msgstr ""
 
-#: src/app/page.tsx:11531
+#: src/app/page.tsx:11504
 msgid "Clear Plate"
 msgstr ""
 
@@ -2194,7 +2209,7 @@ msgstr ""
 msgid "Close"
 msgstr "Zatvoriť"
 
-#: src/app/page.tsx:11498
+#: src/app/page.tsx:11471
 msgid "Close clear-plate confirmation"
 msgstr ""
 
@@ -2430,7 +2445,7 @@ msgstr ""
 msgid "Color"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:177
+#: src/features/scene/sceneHistoryLabels.ts:192
 msgctxt "Undo history entry"
 msgid "Color {modelName}"
 msgstr ""
@@ -2519,7 +2534,7 @@ msgstr ""
 msgid "Confirm cancel print"
 msgstr ""
 
-#: src/app/page.tsx:11491
+#: src/app/page.tsx:11464
 msgid "Confirm clearing the build plate"
 msgstr ""
 
@@ -2543,7 +2558,7 @@ msgstr ""
 msgid "Confirm delete snapshot"
 msgstr ""
 
-#: src/app/page.tsx:11490
+#: src/app/page.tsx:11463
 msgid "Confirm deleting the plate"
 msgstr ""
 
@@ -2681,7 +2696,7 @@ msgid "Contents"
 msgstr ""
 
 #. Confirms proceeding with the profile change despite the re-slice warning above (paired with "Keep current profiles", which cancels).
-#: src/app/page.tsx:11466
+#: src/app/page.tsx:11439
 #: src/components/layout/FirstRunOnboarding.tsx:287
 #: src/components/layout/TopBar.tsx:1223
 #: src/components/organisms/modals/SceneFileModals.tsx:542
@@ -2706,7 +2721,7 @@ msgstr ""
 msgid "Contrast"
 msgstr ""
 
-#: src/app/page.tsx:8282
+#: src/app/page.tsx:8255
 msgid "Converting support data and model metadata"
 msgstr ""
 
@@ -2779,11 +2794,11 @@ msgstr ""
 msgid "Could not reopen this file from cache."
 msgstr "Nepodarilo sa znovu otvoriť súbor z cachu"
 
-#: src/features/scene/useSceneCollectionManager.ts:8353
+#: src/features/scene/useSceneCollectionManager.ts:8375
 msgid "Could not restore the model."
 msgstr ""
 
-#: src/app/page.tsx:4507
+#: src/app/page.tsx:4506
 msgid "Could not save the scene"
 msgstr ""
 
@@ -3003,7 +3018,7 @@ msgstr ""
 msgid "Cutter poly count — higher is a denser cut mesh. Contour cut only."
 msgstr ""
 
-#: src/app/page.tsx:2163
+#: src/app/page.tsx:2162
 msgid "Cutting hole punches into the current model geometry."
 msgstr ""
 
@@ -3132,7 +3147,7 @@ msgstr ""
 msgid "Delete {count} presets?"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:133
+#: src/features/scene/sceneHistoryLabels.ts:148
 msgctxt "Undo history entry"
 msgid "Delete {modelName}"
 msgstr ""
@@ -3182,14 +3197,14 @@ msgctxt "Undo history entry"
 msgid "Delete models and plates"
 msgstr ""
 
-#: src/app/page.tsx:11531
+#: src/app/page.tsx:11504
 #: src/components/controls/ModelManagerPanel.tsx:487
 #: src/components/controls/ModelManagerPanel.tsx:859
 #: src/components/controls/ModelManagerPanel.tsx:880
 msgid "Delete plate"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:227
+#: src/features/scene/sceneHistoryLabels.ts:242
 msgctxt "Undo history entry"
 msgid "Delete plate {plateNumber}"
 msgstr ""
@@ -3226,7 +3241,7 @@ msgctxt "Undo history entry"
 msgid "Delete supports"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:144
+#: src/features/scene/sceneHistoryLabels.ts:159
 msgctxt "Undo history entry"
 msgid "Delete supports of {modelName}"
 msgstr ""
@@ -3256,11 +3271,11 @@ msgid "Delete this model's existing supports and place the new ones"
 msgstr ""
 
 #. Tooltip on the bin beside the build plate when the plate can go: it removes the bed and the models standing on it. Undo brings them back.
-#: src/app/page.tsx:10847
+#: src/app/page.tsx:10820
 msgid "Delete this plate"
 msgstr ""
 
-#: src/app/page.tsx:11492
+#: src/app/page.tsx:11465
 #: src/components/controls/ModelManagerPanel.tsx:860
 msgid "Delete this plate?"
 msgstr ""
@@ -3341,7 +3356,7 @@ msgstr ""
 msgid "Development Previews"
 msgstr ""
 
-#: src/app/page.tsx:5188
+#: src/app/page.tsx:5187
 msgid "Device still processing"
 msgstr ""
 
@@ -3418,7 +3433,7 @@ msgstr ""
 msgid "Discovered Printers"
 msgstr ""
 
-#: src/app/page.tsx:11588
+#: src/app/page.tsx:11561
 #: src/components/modals/ManifoldWarningModal.tsx:38
 #: src/components/organisms/SystemNotificationStack.tsx:285
 #: src/components/scene/MeshRepairReportModal.tsx:349
@@ -3587,7 +3602,7 @@ msgctxt "Drop button"
 msgid "Drop"
 msgstr ""
 
-#: src/app/page.tsx:10793
+#: src/app/page.tsx:10766
 msgid "Drop supported files to import"
 msgstr ""
 
@@ -3596,7 +3611,7 @@ msgstr ""
 msgid "Duplicate"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:166
+#: src/features/scene/sceneHistoryLabels.ts:181
 msgctxt "Undo history entry"
 msgid "Duplicate {modelName}"
 msgstr ""
@@ -3686,7 +3701,7 @@ msgctxt "Undo history entry"
 msgid "Edit trunk"
 msgstr ""
 
-#: src/app/page.tsx:2876
+#: src/app/page.tsx:2875
 msgid "Editor"
 msgstr "Editor"
 
@@ -3703,7 +3718,7 @@ msgid "Elapsed {slicingElapsedLabel}"
 msgstr ""
 
 #. Time a blocking task has been running, e.g. "Elapsed: 1 min 12 s".
-#: src/app/page.tsx:532
+#: src/app/page.tsx:531
 #: src/components/controls/AutoRotationPanel.tsx:61
 #: src/components/organisms/modals/SceneFileModals.tsx:80
 msgid "Elapsed: {elapsed}"
@@ -3965,7 +3980,7 @@ msgstr ""
 msgid "Export the selected preset as a JSON file"
 msgstr ""
 
-#: src/app/page.tsx:11432
+#: src/app/page.tsx:11405
 #: src/features/export/components/ExportPanel.tsx:769
 msgid "Exporting…"
 msgstr ""
@@ -4356,7 +4371,7 @@ msgstr ""
 msgid "Generated file"
 msgstr ""
 
-#: src/app/page.tsx:11411
+#: src/app/page.tsx:11384
 msgid "Generating Supports"
 msgstr ""
 
@@ -4393,7 +4408,7 @@ msgstr ""
 msgid "Go back to the settings dialog"
 msgstr ""
 
-#: src/app/page.tsx:11580
+#: src/app/page.tsx:11553
 msgid "Go to Settings → 3D Mouse to configure or block it."
 msgstr ""
 
@@ -4443,7 +4458,7 @@ msgctxt "Group rotation toggle"
 msgid "Group"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:235
+#: src/features/scene/sceneHistoryLabels.ts:250
 msgctxt "Undo history entry"
 msgid "Group {modelName}"
 msgstr ""
@@ -4512,7 +4527,7 @@ msgstr ""
 msgid "Hide"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:113
+#: src/features/scene/sceneHistoryLabels.ts:128
 msgctxt "Undo history entry"
 msgid "Hide {modelName}"
 msgstr ""
@@ -4797,16 +4812,21 @@ msgctxt "plugin capability"
 msgid "Import"
 msgstr ""
 
+#: src/features/scene/sceneHistoryLabels.ts:53
+msgctxt "Undo history entry"
+msgid "Import {name}"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:424
 msgid "Import a preset from a JSON file, and apply it"
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:555
+#: src/app/page.tsx:554
 msgid "Import complete • Plate #{plateId}. Click Print Now when ready."
 msgstr ""
 
-#: src/app/page.tsx:556
+#: src/app/page.tsx:555
 msgid "Import complete. Click Print Now when ready."
 msgstr ""
 
@@ -5147,7 +5167,7 @@ msgstr "Je to pasca! ...robím si srandu, nahraj STL."
 msgid "Iterations"
 msgstr ""
 
-#: src/app/page.tsx:11473
+#: src/app/page.tsx:11446
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene and its models are shown in their normal colour while this printer is selected."
 msgstr ""
 
@@ -5155,7 +5175,7 @@ msgstr ""
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene, hidden while this printer is selected — switch to a multi-material printer to print them."
 msgstr ""
 
-#: src/app/page.tsx:11443
+#: src/app/page.tsx:11416
 msgid "Its materials stay hidden until you switch back"
 msgstr ""
 
@@ -5254,7 +5274,7 @@ msgstr ""
 msgid "Keep the existing supports and place the new ones around them"
 msgstr ""
 
-#: src/app/page.tsx:11446
+#: src/app/page.tsx:11419
 msgid "Keep the Multi-Tank printer"
 msgstr ""
 
@@ -5326,7 +5346,7 @@ msgid "Last remote backup"
 msgstr ""
 
 #. {timestamp} is a locale-formatted date and time.
-#: src/app/page.tsx:740
+#: src/app/page.tsx:739
 msgid "Last successful autosave: {timestamp}. Save your project manually."
 msgstr ""
 
@@ -5423,11 +5443,11 @@ msgstr ""
 msgid "Layout Mode"
 msgstr ""
 
-#: src/app/page.tsx:11598
+#: src/app/page.tsx:11571
 msgid "Leaf Fanning Active: Click model to sprout leaf"
 msgstr ""
 
-#: src/app/page.tsx:11599
+#: src/app/page.tsx:11572
 msgid "Leaf Fanning: Click a support shaft to lock anchor knot"
 msgstr ""
 
@@ -5461,7 +5481,7 @@ msgstr ""
 msgid "Less"
 msgstr ""
 
-#: src/app/page.tsx:8322
+#: src/app/page.tsx:8295
 msgid "Letting DragonFruit finish its startup animation before loading your scene."
 msgstr ""
 
@@ -5606,7 +5626,7 @@ msgstr ""
 msgid "Loading Mesh Files…"
 msgstr ""
 
-#: src/app/page.tsx:8272
+#: src/app/page.tsx:8245
 #: src/features/scene/sceneImportMessages.ts:23
 msgid "Loading Mesh…"
 msgstr ""
@@ -5619,9 +5639,9 @@ msgstr ""
 msgid "Loading remote material…"
 msgstr ""
 
-#: src/app/page.tsx:4384
-#: src/app/page.tsx:8272
-#: src/app/page.tsx:8281
+#: src/app/page.tsx:4383
+#: src/app/page.tsx:8245
+#: src/app/page.tsx:8254
 msgid "Loading Scene…"
 msgstr ""
 
@@ -5852,7 +5872,7 @@ msgstr ""
 msgid "Matcap Style"
 msgstr ""
 
-#: src/app/page.tsx:2941
+#: src/app/page.tsx:2940
 #: src/features/slicing/components/SlicingPanel.tsx:2444
 msgid "Material"
 msgstr ""
@@ -5945,7 +5965,7 @@ msgstr ""
 msgid "Merge supports"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:129
+#: src/features/scene/sceneHistoryLabels.ts:144
 msgctxt "Undo history entry"
 msgid "Merge supports into {modelName}"
 msgstr ""
@@ -6085,7 +6105,7 @@ msgstr "Zrkadliť"
 msgid "Mirror across X, Y, or Z"
 msgstr "Zrkadliť podľa X, Y alebo Z"
 
-#: src/features/scene/sceneHistoryLabels.ts:45
+#: src/features/scene/sceneHistoryLabels.ts:49
 msgctxt "Undo history entry"
 msgid "Mirror in {axes}"
 msgstr ""
@@ -6202,7 +6222,7 @@ msgctxt "Transform panel section"
 msgid "Move"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:53
+#: src/features/scene/sceneHistoryLabels.ts:68
 msgctxt "Undo history entry"
 msgid "Move {modelName}"
 msgstr ""
@@ -6247,7 +6267,7 @@ msgstr "Posunúť, otočiť a zväčšiť/zmenšiť"
 msgid "Moved off centre"
 msgstr ""
 
-#: src/app/page.tsx:11441
+#: src/app/page.tsx:11414
 msgid "Multi-Material scene on a single-material printer"
 msgstr ""
 
@@ -6259,7 +6279,7 @@ msgstr ""
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
-#: src/app/page.tsx:3786
+#: src/app/page.tsx:3785
 #: src/components/controls/ModelStatsCard.tsx:154
 #: src/features/slicing/components/SlicingPanel.tsx:1720
 msgid "Multi-Tank"
@@ -6346,7 +6366,7 @@ msgstr ""
 msgid "New Curve"
 msgstr ""
 
-#: src/app/page.tsx:11579
+#: src/app/page.tsx:11552
 msgid "New input device detected."
 msgstr ""
 
@@ -6412,7 +6432,7 @@ msgstr ""
 msgid "No active printer"
 msgstr "Žiadne aktívne tlačiarne"
 
-#: src/app/page.tsx:1554
+#: src/app/page.tsx:1553
 msgid "No autosave has succeeded this session. Save your project manually."
 msgstr ""
 
@@ -6428,8 +6448,8 @@ msgstr ""
 msgid "No braces to remove on this model."
 msgstr ""
 
-#: src/app/page.tsx:5237
-#: src/app/page.tsx:5243
+#: src/app/page.tsx:5236
+#: src/app/page.tsx:5242
 msgid "No connected printer is available for upload."
 msgstr ""
 
@@ -6517,8 +6537,8 @@ msgstr ""
 msgid "No networked printers with valid IP addresses were found in this fleet"
 msgstr ""
 
-#: src/app/page.tsx:3913
-#: src/app/page.tsx:3937
+#: src/app/page.tsx:3912
+#: src/app/page.tsx:3936
 msgid "No online printer is available for upload."
 msgstr ""
 
@@ -6534,11 +6554,11 @@ msgstr ""
 msgid "No printer connected"
 msgstr ""
 
-#: src/app/page.tsx:5298
+#: src/app/page.tsx:5297
 msgid "No printer IP address available for Print Now."
 msgstr ""
 
-#: src/app/page.tsx:4970
+#: src/app/page.tsx:4969
 msgid "No printer IP address available for send operation."
 msgstr ""
 
@@ -6577,7 +6597,7 @@ msgstr ""
 msgid "No registered scene import handler for {extension}."
 msgstr ""
 
-#: src/app/page.tsx:3808
+#: src/app/page.tsx:3807
 msgid "No resin selected"
 msgstr ""
 
@@ -6585,7 +6605,7 @@ msgstr ""
 msgid "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8324
+#: src/features/scene/useSceneCollectionManager.ts:8344
 msgid "No source file to restore this model from."
 msgstr ""
 
@@ -6859,7 +6879,7 @@ msgstr ""
 msgid "One file per plate"
 msgstr ""
 
-#: src/app/page.tsx:7986
+#: src/app/page.tsx:7959
 msgid "One or more models have hole punches that haven’t been applied. Hole punches must be baked into the geometry before slicing or they will not appear in the output."
 msgstr ""
 
@@ -6985,7 +7005,7 @@ msgstr "Otvoriť scénu…"
 msgid "Open Settings..."
 msgstr ""
 
-#: src/app/page.tsx:7977
+#: src/app/page.tsx:7950
 msgid "Open the Hollow tool to apply the hollowing, or continue and supports will follow the current mesh."
 msgstr ""
 
@@ -6998,7 +7018,7 @@ msgstr ""
 msgid "Opening in UVTools"
 msgstr ""
 
-#: src/app/page.tsx:8319
+#: src/app/page.tsx:8292
 msgid "Opening scene…"
 msgstr ""
 
@@ -7023,7 +7043,7 @@ msgstr "Orientovať rovinu proti ploche"
 msgid "Orient Model"
 msgstr ""
 
-#: src/app/page.tsx:11422
+#: src/app/page.tsx:11395
 msgid "Orienting Model"
 msgstr ""
 
@@ -7187,7 +7207,7 @@ msgstr ""
 msgid "Paste"
 msgstr "Prilepiť"
 
-#: src/features/scene/sceneHistoryLabels.ts:155
+#: src/features/scene/sceneHistoryLabels.ts:170
 msgctxt "Undo history entry"
 msgid "Paste {modelName}"
 msgstr ""
@@ -7301,7 +7321,7 @@ msgstr ""
 msgid "Placement message."
 msgstr ""
 
-#: src/app/page.tsx:11412
+#: src/app/page.tsx:11385
 msgid "Placing and bracing supports…"
 msgstr ""
 
@@ -7356,7 +7376,7 @@ msgstr ""
 msgid "Please be patient while we process your models."
 msgstr ""
 
-#: src/app/page.tsx:2142
+#: src/app/page.tsx:2141
 msgid "Please be patient while we rebuild the model."
 msgstr ""
 
@@ -7381,10 +7401,10 @@ msgstr ""
 msgid "Please verify before continuing:"
 msgstr ""
 
-#: src/app/page.tsx:2154
-#: src/app/page.tsx:2164
-#: src/app/page.tsx:2174
-#: src/app/page.tsx:2183
+#: src/app/page.tsx:2153
+#: src/app/page.tsx:2163
+#: src/app/page.tsx:2173
+#: src/app/page.tsx:2182
 #: src/features/scene/arrange/useArrangeManager.ts:200
 msgid "Please wait a moment."
 msgstr ""
@@ -7578,21 +7598,21 @@ msgstr ""
 msgid "Print readiness confirmation"
 msgstr ""
 
-#: src/app/page.tsx:572
+#: src/app/page.tsx:571
 msgid "Print start failed: {reason}"
 msgstr ""
 
-#: src/app/page.tsx:3984
-#: src/app/page.tsx:5319
+#: src/app/page.tsx:3983
+#: src/app/page.tsx:5318
 msgid "Print started"
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:567
+#: src/app/page.tsx:566
 msgid "Print started successfully • Plate #{plateId}."
 msgstr ""
 
-#: src/app/page.tsx:568
+#: src/app/page.tsx:567
 msgid "Print started successfully."
 msgstr ""
 
@@ -7733,7 +7753,7 @@ msgstr ""
 msgid "Private repo ready"
 msgstr ""
 
-#: src/app/page.tsx:3986
+#: src/app/page.tsx:3985
 msgid "Processing"
 msgstr ""
 
@@ -7741,9 +7761,9 @@ msgstr ""
 msgid "Processing {count, plural, one {# model} other {# models}}"
 msgstr ""
 
-#: src/app/page.tsx:2133
-#: src/app/page.tsx:11402
-#: src/app/page.tsx:11414
+#: src/app/page.tsx:2132
+#: src/app/page.tsx:11375
+#: src/app/page.tsx:11387
 msgid "Processing 1 model"
 msgstr ""
 
@@ -7755,11 +7775,11 @@ msgstr ""
 msgid "Processing on {backend}… elapsed {elapsed}"
 msgstr ""
 
-#: src/app/page.tsx:3981
+#: src/app/page.tsx:3980
 msgid "Processing on device"
 msgstr ""
 
-#: src/app/page.tsx:5080
+#: src/app/page.tsx:5079
 msgid "Processing on device…"
 msgstr ""
 
@@ -7862,7 +7882,7 @@ msgstr ""
 msgid "Re-slice required after profile change"
 msgstr "Znovu nasekanie je potrebné po zmene v profile"
 
-#: src/app/page.tsx:4385
+#: src/app/page.tsx:4384
 msgid "Reading autosaved scene…"
 msgstr ""
 
@@ -7875,8 +7895,8 @@ msgstr ""
 msgid "Ready for your next adventure?"
 msgstr "Pripravený na nové dobrodružstvo?"
 
-#: src/app/page.tsx:3982
-#: src/app/page.tsx:5180
+#: src/app/page.tsx:3981
+#: src/app/page.tsx:5179
 msgid "Ready to print"
 msgstr ""
 
@@ -7889,7 +7909,7 @@ msgstr ""
 msgid "Reassign scene materials"
 msgstr ""
 
-#: src/app/page.tsx:2153
+#: src/app/page.tsx:2152
 msgid "Rebuilding the model geometry with the latest hollowing settings."
 msgstr ""
 
@@ -8058,8 +8078,8 @@ msgstr ""
 msgid "Remesh"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:206
-#: src/features/scene/sceneHistoryLabels.ts:215
+#: src/features/scene/sceneHistoryLabels.ts:221
+#: src/features/scene/sceneHistoryLabels.ts:230
 msgctxt "Undo history entry"
 msgid "Remesh {modelName}"
 msgstr ""
@@ -8068,7 +8088,7 @@ msgstr ""
 msgid "Remesh failed: {message}"
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8495
+#: src/features/scene/useSceneCollectionManager.ts:8517
 msgid "Remesh needs the desktop app."
 msgstr ""
 
@@ -8227,7 +8247,7 @@ msgstr ""
 msgid "Rename"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:117
+#: src/features/scene/sceneHistoryLabels.ts:132
 msgctxt "Undo history entry"
 msgid "Rename {name}"
 msgstr ""
@@ -8270,7 +8290,7 @@ msgstr ""
 msgid "Rename plate"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:231
+#: src/features/scene/sceneHistoryLabels.ts:246
 msgctxt "Undo history entry"
 msgid "Rename plate {plateNumber}"
 msgstr ""
@@ -8308,12 +8328,12 @@ msgstr "Znovu otvoriť {0}"
 msgid "Repair"
 msgstr "Opraviť"
 
-#: src/features/scene/sceneHistoryLabels.ts:195
+#: src/features/scene/sceneHistoryLabels.ts:210
 msgctxt "Undo history entry"
 msgid "Repair {modelName}"
 msgstr ""
 
-#: src/app/page.tsx:2916
+#: src/app/page.tsx:2915
 msgid "Repair Again"
 msgstr ""
 
@@ -8474,7 +8494,7 @@ msgstr ""
 msgid "Reset Layout"
 msgstr ""
 
-#: src/app/page.tsx:9050
+#: src/app/page.tsx:9023
 #: src/components/controls/TransformControls.tsx:442
 msgid "Reset Rotation"
 msgstr ""
@@ -8483,7 +8503,7 @@ msgstr ""
 msgid "Reset saved window layout"
 msgstr ""
 
-#: src/app/page.tsx:9050
+#: src/app/page.tsx:9023
 #: src/components/controls/TransformControls.tsx:592
 msgid "Reset Scale"
 msgstr ""
@@ -8569,8 +8589,8 @@ msgstr ""
 msgid "Restore Factory Defaults?"
 msgstr ""
 
-#: src/app/page.tsx:4417
-#: src/app/page.tsx:4430
+#: src/app/page.tsx:4416
+#: src/app/page.tsx:4429
 msgid "Restore Failed"
 msgstr ""
 
@@ -8671,7 +8691,7 @@ msgctxt "Transform panel section"
 msgid "Rotate"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:57
+#: src/features/scene/sceneHistoryLabels.ts:72
 msgctxt "Undo history entry"
 msgid "Rotate {modelName}"
 msgstr ""
@@ -8867,7 +8887,7 @@ msgctxt "Transform panel section"
 msgid "Scale"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:61
+#: src/features/scene/sceneHistoryLabels.ts:76
 msgctxt "Undo history entry"
 msgid "Scale {modelName}"
 msgstr ""
@@ -8891,6 +8911,11 @@ msgstr ""
 
 #: src/components/controls/AutoSupportPanel.tsx:334
 msgid "Scan for islands if needed, then place automatic supports on this model"
+msgstr ""
+
+#: src/features/scene/sceneHistoryLabels.ts:44
+msgctxt "Undo history entry"
+msgid "Scan for supports"
 msgstr ""
 
 #: src/components/ui/EditorContextMenu.tsx:144
@@ -8931,7 +8956,7 @@ msgstr ""
 msgid "Scanning for Supports…"
 msgstr ""
 
-#: src/app/page.tsx:11412
+#: src/app/page.tsx:11385
 msgid "Scanning islands & minima…"
 msgstr ""
 
@@ -8999,7 +9024,7 @@ msgstr ""
 msgid "Scene import placement decision"
 msgstr ""
 
-#: src/app/page.tsx:4499
+#: src/app/page.tsx:4498
 msgid "Scene is too large to save"
 msgstr ""
 
@@ -9133,7 +9158,7 @@ msgstr ""
 msgid "Select a matching material during import instead."
 msgstr ""
 
-#: src/app/page.tsx:4974
+#: src/app/page.tsx:4973
 msgid "Select a matching material profile before upload."
 msgstr ""
 
@@ -9228,7 +9253,7 @@ msgstr ""
 msgid "Selected material"
 msgstr ""
 
-#: src/app/page.tsx:542
+#: src/app/page.tsx:541
 msgid "Selected material on this printer does not match sliced layer height {layerHeight} mm."
 msgstr ""
 
@@ -9306,7 +9331,7 @@ msgstr ""
 msgid "Semantic status colors"
 msgstr ""
 
-#: src/app/page.tsx:550
+#: src/app/page.tsx:549
 msgid "Send failed: {reason}"
 msgstr ""
 
@@ -9322,7 +9347,7 @@ msgstr ""
 msgid "Send sliced files to UVTools for analysis"
 msgstr ""
 
-#: src/app/page.tsx:3821
+#: src/app/page.tsx:3820
 #: src/features/printing/components/PrintingPanel.tsx:76
 msgid "Send to Printer"
 msgstr ""
@@ -9476,7 +9501,7 @@ msgstr ""
 msgid "Show"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:109
+#: src/features/scene/sceneHistoryLabels.ts:124
 msgctxt "Undo history entry"
 msgid "Show {modelName}"
 msgstr ""
@@ -9549,7 +9574,7 @@ msgstr ""
 msgid "Show print files from USB storage"
 msgstr ""
 
-#: src/app/page.tsx:2921
+#: src/app/page.tsx:2920
 msgid "Show Report"
 msgstr ""
 
@@ -9582,7 +9607,7 @@ msgstr ""
 msgid "Shrink-Wrap"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:211
+#: src/features/scene/sceneHistoryLabels.ts:226
 msgctxt "Undo history entry"
 msgid "Shrink-Wrap {modelName}"
 msgstr ""
@@ -9591,7 +9616,7 @@ msgstr ""
 msgid "Shrink-Wrap failed: {message}"
 msgstr ""
 
-#: src/features/scene/useSceneCollectionManager.ts:8550
+#: src/features/scene/useSceneCollectionManager.ts:8572
 msgid "Shrink-Wrap needs the desktop app."
 msgstr ""
 
@@ -9704,7 +9729,7 @@ msgstr ""
 msgid "Slicing"
 msgstr ""
 
-#: src/app/page.tsx:11400
+#: src/app/page.tsx:11373
 msgid "Slicing and analysis in progress..."
 msgstr ""
 
@@ -9808,16 +9833,16 @@ msgstr ""
 msgid "Solid Areas"
 msgstr ""
 
-#: src/app/page.tsx:7964
-#: src/app/page.tsx:7984
+#: src/app/page.tsx:7937
+#: src/app/page.tsx:7957
 msgid "Some models have unapplied hole punches"
 msgstr ""
 
-#: src/app/page.tsx:7963
+#: src/app/page.tsx:7936
 msgid "Some models have unapplied hole punches and hollowing"
 msgstr ""
 
-#: src/app/page.tsx:7964
+#: src/app/page.tsx:7937
 msgid "Some models have unapplied hollowing"
 msgstr ""
 
@@ -9845,7 +9870,7 @@ msgstr ""
 msgid "Split"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:121
+#: src/features/scene/sceneHistoryLabels.ts:136
 msgctxt "Undo history entry"
 msgid "Split {modelName}"
 msgstr ""
@@ -9859,7 +9884,7 @@ msgstr ""
 msgid "Split supports"
 msgstr "Rozdeliť podpery"
 
-#: src/features/scene/sceneHistoryLabels.ts:125
+#: src/features/scene/sceneHistoryLabels.ts:140
 msgctxt "Undo history entry"
 msgid "Split supports from {modelName}"
 msgstr ""
@@ -9940,8 +9965,8 @@ msgstr ""
 msgid "Start Print"
 msgstr ""
 
-#: src/app/page.tsx:5326
-#: src/app/page.tsx:5334
+#: src/app/page.tsx:5325
+#: src/app/page.tsx:5333
 msgid "Start print failed"
 msgstr ""
 
@@ -9964,11 +9989,11 @@ msgstr ""
 msgid "Starting"
 msgstr ""
 
-#: src/app/page.tsx:3983
+#: src/app/page.tsx:3982
 msgid "Starting print"
 msgstr ""
 
-#: src/app/page.tsx:5303
+#: src/app/page.tsx:5302
 #: src/components/organisms/modals/PrintingModals.tsx:1004
 msgid "Starting print…"
 msgstr ""
@@ -10113,20 +10138,20 @@ msgstr ""
 msgid "Supporting labels, hints, and metadata."
 msgstr ""
 
-#: src/app/page.tsx:2876
+#: src/app/page.tsx:2875
 #: src/components/ui/EditorContextMenu.tsx:138
 msgid "Supports"
 msgstr "Podpery"
 
-#: src/app/page.tsx:7966
+#: src/app/page.tsx:7939
 msgid "Supports are generated against the mesh as it stands. Hole punches are only baked in later, so a support generated now can land inside a hole that does not exist yet."
 msgstr ""
 
-#: src/app/page.tsx:7969
+#: src/app/page.tsx:7942
 msgid "Supports are generated against the mesh as it stands. Holes and hollowing are only baked in later, so a support generated now can land inside a hole or a cavity that does not exist yet."
 msgstr ""
 
-#: src/app/page.tsx:7968
+#: src/app/page.tsx:7941
 msgid "Supports are generated against the mesh as it stands. Hollowing is only baked in later, so a support generated now can land inside a cavity that does not exist yet."
 msgstr ""
 
@@ -10170,7 +10195,7 @@ msgstr "Je to tu podozrivo prázdne."
 msgid "Swap which cut half receives the tenon and which receives the mortise."
 msgstr ""
 
-#: src/app/page.tsx:11423
+#: src/app/page.tsx:11396
 msgid "Sweeping orientations…"
 msgstr ""
 
@@ -10179,7 +10204,7 @@ msgctxt "Undo history entry"
 msgid "Switch printer"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:219
+#: src/features/scene/sceneHistoryLabels.ts:234
 msgctxt "Undo history entry"
 msgid "Switch to {printerName}"
 msgstr ""
@@ -10194,7 +10219,7 @@ msgstr ""
 msgid "Switch to <0>{recordedLabel}</0> before importing?"
 msgstr ""
 
-#: src/app/page.tsx:11480
+#: src/app/page.tsx:11453
 msgid "Switch to a multi-material printer later and the assignments come back."
 msgstr ""
 
@@ -10345,16 +10370,16 @@ msgstr ""
 msgid "The \"{pluginName}\" plugin is missing."
 msgstr ""
 
-#: src/app/page.tsx:4432
+#: src/app/page.tsx:4431
 msgid "The autosave recovery file could not be found."
 msgstr ""
 
-#: src/app/page.tsx:4418
-#: src/app/page.tsx:4433
+#: src/app/page.tsx:4417
+#: src/app/page.tsx:4432
 msgid "The autosaved recovery file is corrupted or unreadable."
 msgstr ""
 
-#: src/app/page.tsx:1551
+#: src/app/page.tsx:1550
 msgid "The background recovery save failed repeatedly."
 msgstr ""
 
@@ -10394,7 +10419,7 @@ msgstr ""
 msgid "The inputs and factors the last run sized the supports with"
 msgstr ""
 
-#: src/app/page.tsx:11539
+#: src/app/page.tsx:11512
 msgid "The models on this plate are deleted with it."
 msgstr ""
 
@@ -10505,7 +10530,7 @@ msgstr "Živica je pripravená. Si ty?"
 msgid "The saved run policy the settings below are. Selecting one applies it immediately; the rest of the dialog stays staged until you save."
 msgstr ""
 
-#: src/app/page.tsx:4419
+#: src/app/page.tsx:4418
 msgid "The scene importer rejected or could not parse the autosave data."
 msgstr ""
 
@@ -10706,7 +10731,7 @@ msgstr "Táto scéna je agresívne prázdna."
 msgid "This scene is already saved."
 msgstr ""
 
-#: src/app/page.tsx:11442
+#: src/app/page.tsx:11415
 #: src/components/modals/ScenePrinterMismatchModal.tsx:93
 msgid "This scene is made for a multi-material printer"
 msgstr ""
@@ -10807,7 +10832,7 @@ msgstr ""
 msgid "To recover it, open the scene in an older version of DragonFruit and save it again — the re-saved scene will open here."
 msgstr ""
 
-#: src/app/page.tsx:2865
+#: src/app/page.tsx:2864
 msgid "Toggle curve"
 msgstr "Prepnúť Krivku"
 
@@ -10902,7 +10927,7 @@ msgstr ""
 msgid "Transform"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:49
+#: src/features/scene/sceneHistoryLabels.ts:64
 msgctxt "Undo history entry"
 msgid "Transform {modelName}"
 msgstr ""
@@ -10950,11 +10975,11 @@ msgstr ""
 msgid "UI Scale"
 msgstr ""
 
-#: src/app/page.tsx:7971
+#: src/app/page.tsx:7944
 msgid "Unapplied Changes"
 msgstr ""
 
-#: src/app/page.tsx:7983
+#: src/app/page.tsx:7956
 msgid "Unapplied Holes"
 msgstr ""
 
@@ -10963,15 +10988,20 @@ msgstr ""
 msgid "Unavailable"
 msgstr ""
 
-#: src/app/page.tsx:11495
+#: src/app/page.tsx:11468
 msgid "Undo brings the models back"
 msgstr ""
 
-#: src/app/page.tsx:2920
+#: src/features/scene/sceneHistoryLabels.ts:45
+msgctxt "Undo history entry"
+msgid "Undo repairs"
+msgstr ""
+
+#: src/app/page.tsx:2919
 msgid "Undo Repairs"
 msgstr ""
 
-#: src/features/scene/sceneHistoryLabels.ts:246
+#: src/features/scene/sceneHistoryLabels.ts:261
 msgctxt "Undo history entry"
 msgid "Ungroup {name}"
 msgstr ""
@@ -11003,8 +11033,8 @@ msgstr ""
 msgid "Unknown brand"
 msgstr ""
 
-#: src/app/page.tsx:5201
-#: src/app/page.tsx:5333
+#: src/app/page.tsx:5200
+#: src/app/page.tsx:5332
 msgid "Unknown error"
 msgstr ""
 
@@ -11045,7 +11075,7 @@ msgstr ""
 msgid "Unlock build plate"
 msgstr ""
 
-#: src/app/page.tsx:11562
+#: src/app/page.tsx:11535
 msgid "Unlock it to add or move models."
 msgstr ""
 
@@ -11083,7 +11113,7 @@ msgstr ""
 msgid "Unseal and install"
 msgstr ""
 
-#: src/app/page.tsx:10793
+#: src/app/page.tsx:10766
 msgid "Unsupported file format"
 msgstr ""
 
@@ -11161,42 +11191,42 @@ msgstr ""
 msgid "Updating"
 msgstr ""
 
-#: src/app/page.tsx:2182
+#: src/app/page.tsx:2181
 msgid "Updating model geometry."
 msgstr ""
 
-#: src/app/page.tsx:2141
+#: src/app/page.tsx:2140
 msgid "Updating the hollowed mesh and preserving your hole punches afterward."
 msgstr ""
 
-#: src/app/page.tsx:2173
+#: src/app/page.tsx:2172
 msgid "Updating the hollowing preview with your solid areas."
 msgstr ""
 
-#: src/app/page.tsx:5205
+#: src/app/page.tsx:5204
 msgid "Upload canceled"
 msgstr ""
 
-#: src/app/page.tsx:5204
+#: src/app/page.tsx:5203
 msgid "Upload canceled. You can retry when ready."
 msgstr ""
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:561
+#: src/app/page.tsx:560
 msgid "Upload complete • Plate #{plateId}. Device is still processing metadata after waiting."
 msgstr ""
 
-#: src/app/page.tsx:546
+#: src/app/page.tsx:545
 msgid "Upload complete. {printer} is processing file metadata…"
 msgstr ""
 
-#: src/app/page.tsx:562
+#: src/app/page.tsx:561
 msgid "Upload complete. Device is still processing metadata after waiting."
 msgstr ""
 
-#: src/app/page.tsx:3985
-#: src/app/page.tsx:5091
-#: src/app/page.tsx:5208
+#: src/app/page.tsx:3984
+#: src/app/page.tsx:5090
+#: src/app/page.tsx:5207
 msgid "Upload failed"
 msgstr ""
 
@@ -11206,7 +11236,7 @@ msgid "Upload to {0}"
 msgstr ""
 
 #. Send button label; {printer} is the target printer name, shortened when long.
-#: src/app/page.tsx:538
+#: src/app/page.tsx:537
 msgid "Upload to {printer}"
 msgstr ""
 
@@ -11214,15 +11244,15 @@ msgstr ""
 msgid "Upload to Selected Printer"
 msgstr ""
 
-#: src/app/page.tsx:5013
+#: src/app/page.tsx:5012
 msgid "Uploading Print Job to Printer…"
 msgstr ""
 
-#: src/app/page.tsx:5012
+#: src/app/page.tsx:5011
 msgid "Uploading Print Job…"
 msgstr ""
 
-#: src/app/page.tsx:3980
+#: src/app/page.tsx:3979
 msgid "Uploading to printer"
 msgstr ""
 
@@ -11630,7 +11660,7 @@ msgstr ""
 msgid "Write these settings, and overwrite the selected preset with them"
 msgstr ""
 
-#: src/app/page.tsx:11433
+#: src/app/page.tsx:11406
 msgid "Writing mesh geometry and support data to file…"
 msgstr ""
 

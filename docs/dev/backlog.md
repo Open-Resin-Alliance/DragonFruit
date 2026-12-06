@@ -1602,41 +1602,20 @@ disappear, and several objects can produce an inverted band through their gaps.
 Zero XY projected area is not a valid reason to drop a 3D triangle: vertical walls
 can have zero XY area while supplying essential winding crossings.
 
-## Known: a scene history push snapshots the whole support state, twice
+## Fixed: a scene history push snapshots the whole support state, twice
 
-Every scene-level edit pushes a `{ before, after }` pair into
-`sceneSnapshotRegistry` (`useSceneCollectionManager.ts`), and each half carries a
+Every scene-level edit pushed a `{ before, after }` pair, and each half carried a
 full deep copy of the support store — thousands of entities once a plate has been
 auto-supported. `Confirm Duplicate` measured ~340 ms on a synthetic 20-model ×
 150-support scene (9,000 entities) with 8 copies: ~130 ms for the two support
 snapshots and ~195 ms for the per-copy support paste.
 
-Fixed so far, measured with `npm run bench:duplicate-confirm` (same scene, best
-of five runs):
-
-- the snapshot copy walks plain data (`clonePlainData` in
-  `src/utils/plainDataClone.ts`) instead of `structuredClone`, whose ~10 µs fixed
-  cost per call dominates thousands of small records — ~2.8× faster on the same
-  state;
-- `cloneSupportState` installs the collection views over the copy instead of
-  re-deriving them through `normaliseSupportState`, which walked the whole state
-  twice more per snapshot;
-- `pasteModelSupports` merges every target of one gesture into a single store
-  write; the per-copy call rebuilt the store's whole index once per copy.
-
-That scene and copy count now measures ~146 ms. Still open:
-
-1. Both halves are full copies, so a duplicate adding N entities still pays
-   2 × O(total support entities). A patch-shaped entry — the ids added, and the
-   ids removed with their entities — would make it O(N) and delete the copies
-   from the confirm path entirely.
-2. ~~`estimateSceneSnapshotRegistryBytes` counts geometry only~~ — fixed: the
-   budget now counts each pair's support states (~700 B per entity, measured at
-   ~14 MB per half on the 20-model scene), and a pair spills its states even
-   when its geometry is shared, so the budget offloads them to disk instead of
-   throwing undo entries away.
-3. Undo copies the stored snapshot again (`applySceneSnapshot`), so a restore
-   pays a third full copy.
+Scene steps now store a delta: the support entities that changed, by reference,
+and no copy of the store (see
+[History and Undo/Redo](history-and-undo-redo.md#scene-deltas)). Undo writes those
+entities back without copying anything. `pasteModelSupports` merges every target
+of one gesture into a single store write; the per-copy call rebuilt the store's
+whole index once per copy.
 
 ## Measured: a cleared scene flushes, and what is still retained
 
@@ -1653,7 +1632,7 @@ clearing with Ctrl+A, Delete:
 | load 3 → clear 3 | 2023 → 508 MB | 1838 → 280 MB |
 
 The four retainers fixed are in
-[History and Undo/Redo](history-and-undo-redo.md#disk-backed-geometry-spill).
+[History and Undo/Redo](history-and-undo-redo.md#releasing-scene-geometry).
 What is left, in the order it pays:
 
 1. **~19 MB of plain objects per load**, retained across clears. usedSize
@@ -1666,13 +1645,11 @@ What is left, in the order it pays:
    listener. Next step: bottom-up diff of the retained closure set (the render
    scope holds `entryDropOffsets`, `prepareMergedSupports`, ...) and a check of
    whether a pending `requestAnimationFrame`/timer holds one scope per load.
-2. **Undo of a cleared scene re-reads the whole file** (~800 MB on the scene
-   above, geometry + support JSON). It lands in ~15 s on the test machine,
-   which is acceptable for an explicit undo but is the reason a clear writes
-   800 MB of scratch in the first place.
-3. The scratch store keeps one file per spilled entry under a 4 GB ceiling
-   (`SCENE_HISTORY_MAX_SPILLED_BYTES`); a session that clears many large scenes
-   evicts the oldest entries (and their undo) rather than filling the disk.
+2. **Undo of a cleared scene reads every mesh back from the native store**,
+   which may have packed or spilled them (see
+   [Native Mesh Store](native-mesh-store.md)). The store caps its spill files
+   at 4 GiB; past that it drops the oldest spilled meshes, and the steps that
+   held them are discarded on undo.
 
 ## Fixed: support batches built their swept tubes inside render
 
@@ -1803,8 +1780,7 @@ from staging), and hovering/stepping values is clean. **Toggling Cavity ↔ Infi
 blocks ~110–150 ms per switch** — that re-runs the native preview and decodes its
 buffers on the main thread. It is the same shape as the preview warm-up: the
 round trip is fine, the buffer read-back is what blocks. A chunked read (yield
-between buffers, as `sceneSnapshotSpill` does) is the smallest change that would
-keep the frame moving.
+between buffers) is the smallest change that would keep the frame moving.
 
 ## Fixed: placing a support no longer rebuilds the whole support map
 

@@ -39,10 +39,25 @@ export const INFILL_HOLLOWING_LABEL = msg({ message: 'Infill hollowing', context
 export const CAVITY_HOLLOWING_LABEL = msg({ message: 'Cavity hollowing', context: 'Undo history entry' });
 export const RESET_HOLLOWING_LABEL = msg({ message: 'Reset hollowing', context: 'Undo history entry' });
 export const CLEAR_HOLLOWING_LABEL = msg({ message: 'Clear hollowing', context: 'Undo history entry' });
+export const CHANGE_BUILD_VOLUME_LABEL = msg({ message: 'Change build volume', context: 'Undo history entry' });
+export const CHANGE_PLATE_ORDERING_LABEL = msg({ message: 'Change plate layout', context: 'Undo history entry' });
+export const SCAN_FOR_SUPPORTS_LABEL = msg({ message: 'Scan for supports', context: 'Undo history entry' });
+export const UNDO_REPAIRS_LABEL = msg({ message: 'Undo repairs', context: 'Undo history entry' });
 
 /** `axes` is the list of mirrored axes, e.g. "X, Z". */
 export function mirrorModelLabel(axes: string): MessageDescriptor {
   return msg({ message: `Mirror in ${axes}`, context: 'Undo history entry' });
+}
+
+export function importModelLabel(name: string): MessageDescriptor {
+  return msg({ message: `Import ${name}`, context: 'Undo history entry' });
+}
+
+export function importModelsLabel(count: number): MessageDescriptor {
+  return msg({
+    message: plural(count, { one: 'Import # model', other: 'Import # models' }),
+    context: 'Undo history entry',
+  });
 }
 
 export function transformModelLabel(modelName: string): MessageDescriptor {

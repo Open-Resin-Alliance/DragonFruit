@@ -1,5 +1,5 @@
 import type { MessageDescriptor } from '@lingui/core';
-import { pushHistory, registerHistoryHandler } from './historyStore';
+import { pushHistory, registerHistoryDiscard, registerHistoryHandler } from './historyStore';
 import type { HistoryDirection } from './types';
 
 /** The undo/redo toast's name for each of a domain's action types. */
@@ -12,13 +12,18 @@ export interface TypedHistory<M> {
    */
   push<K extends keyof M & string>(
     action: { type: K; payload: M[K]; description?: MessageDescriptor },
-    options?: { payloadOwned?: boolean },
+    options?: { payloadOwned?: boolean; bytes?: number },
   ): void;
   /** Register a handler that receives its action's payload already narrowed. */
   register<K extends keyof M & string>(
     type: K,
     handler: (payload: M[K], direction: HistoryDirection) => boolean | void,
   ): () => void;
+}
+
+export interface TypedHistoryOptions<M> {
+  /** Called with each entry of this domain the store drops for good; see `registerHistoryDiscard`. */
+  onDiscard?: (type: keyof M & string, payload: M[keyof M & string]) => void;
 }
 
 /**
@@ -31,13 +36,20 @@ export interface TypedHistory<M> {
  * still reaches the toast in the user's language, and a new type cannot be
  * declared without one.
  */
-export function createTypedHistory<M>(labels: HistoryLabels<M>): TypedHistory<M> {
+export function createTypedHistory<M>(labels: HistoryLabels<M>, options?: TypedHistoryOptions<M>): TypedHistory<M> {
+  const onDiscard = options?.onDiscard;
+  if (onDiscard) {
+    for (const type of Object.keys(labels) as (keyof M & string)[]) {
+      registerHistoryDiscard(type, (action) => onDiscard(type, action.payload as M[keyof M & string]));
+    }
+  }
   return {
-    push(action, options) {
+    push(action, pushOptions) {
       pushHistory({
         ...action,
         description: action.description ?? labels[action.type],
-        ...(options?.payloadOwned ? { payloadOwned: true } : {}),
+        ...(pushOptions?.payloadOwned ? { payloadOwned: true } : {}),
+        ...(pushOptions?.bytes !== undefined ? { bytes: pushOptions.bytes } : {}),
       });
     },
     register(type, handler) {

@@ -182,6 +182,10 @@ export function fakeSliceMeshStore() {
           budgetBytes: 2 * 1024 * 1024 * 1024,
           evictions: 0,
           expiredReads: 0,
+          packedBytes: 0,
+          spilledBytes: 0,
+          packs: 0,
+          spills: 0,
         };
       default:
         return NOT_A_STORE_COMMAND;

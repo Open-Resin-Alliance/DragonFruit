@@ -14,6 +14,7 @@ pub mod halfedge;
 pub mod mesh;
 pub mod mesh_ops;
 pub mod normals;
+pub mod packed;
 pub mod primitives;
 pub mod refine;
 pub mod three;
