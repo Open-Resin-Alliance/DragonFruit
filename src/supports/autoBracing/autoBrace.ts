@@ -381,6 +381,7 @@ function buildGroupPairs(
     gridSettings?: { enabled: boolean; spacingMm: number },
     minSpanMm = 0,
     ladderFilter?: { initialDistanceMm: number; patternIntervalMm: number; isZigZag: boolean },
+    dryRunTierValid?: (a: SupportSample, b: SupportSample) => boolean,
 ): Edge[] {
     if (group.length < 2) return [];
 
@@ -408,7 +409,7 @@ function buildGroupPairs(
             if (hDist < Math.max(0.001, minSpanMm) || hDist > maxRun) continue;
 
             const overlapLow = Math.max(group[i].bottomReferenceZ, group[j].bottomReferenceZ);
-            const overlapHigh = Math.min(group[i].topReferenceZ, group[j].topReferenceZ);
+            const overlapHigh = Math.min(group[i].topReferenceZ, group[j].topReferenceZ) - BRACE_CANOPY_KEEP_OUT_MM;
             const minNeededRise = Math.max(AUTO_BRACING_HARD_RULES.minZigZagRiseMm, hDist);
             if (overlapHigh - overlapLow <= minNeededRise + 0.1) continue;
             if (ladderFilter && !ladderFilter.isZigZag) {
@@ -417,6 +418,7 @@ function buildGroupPairs(
                 const firstTierZ = ladderFilter.initialDistanceMm + kMin * interval;
                 if (firstTierZ + minNeededRise >= overlapHigh - 0.1) continue;
             }
+            if (dryRunTierValid && !dryRunTierValid(group[i], group[j])) continue;
 
             const edge: Edge = {
                 a: group[i],
@@ -458,30 +460,12 @@ function buildGroupPairs(
     }
     const addedEdges = new Set<number>();
 
-    // Braced neighbours per support, rebuilt only when that support gains an
-    // edge — the redundancy rule needs them for both endpoints of every
-    // candidate edge.
-    const neighbourCache = new Map<string, Set<string>>();
-    const neighboursOf = (id: string): Set<string> => {
-        let set = neighbourCache.get(id);
-        if (!set) {
-            set = new Set<string>();
-            for (const e of adjacency.get(id) ?? []) {
-                set.add(e.a.supportId === id ? e.b.supportId : e.a.supportId);
-            }
-            neighbourCache.set(id, set);
-        }
-        return set;
-    };
-
     const link = (ei: number): void => {
         const e = edges[ei];
         result.push(e);
         addedEdges.add(ei);
         adjacency.get(e.a.supportId)!.push(e);
         adjacency.get(e.b.supportId)!.push(e);
-        neighbourCache.delete(e.a.supportId);
-        neighbourCache.delete(e.b.supportId);
     };
 
     // 1. Minimum Spanning Tree (MST)
@@ -494,6 +478,24 @@ function buildGroupPairs(
         if (find(e.a.supportId) !== find(e.b.supportId)) {
             parent.set(find(e.a.supportId), find(e.b.supportId));
             link(ei);
+        }
+    }
+
+    // 1b. In grid mode, link all remaining 1-hop cardinal grid trunk↔trunk edges
+    // so adjacent lattice bays never skip middle neighbor pairs.
+    if (gridSettings?.enabled && gridSettings.spacingMm > 0) {
+        const oneHopMaxDist = gridSettings.spacingMm * 1.15 + EPS;
+        for (let ei = 0; ei < cardinalCount; ei++) {
+            if (addedEdges.has(ei)) continue;
+            const e = edges[ei];
+            if (
+                !e.diagonalFallback
+                && e.a.supportKind === 'trunk'
+                && e.b.supportKind === 'trunk'
+                && e.hDist <= oneHopMaxDist
+            ) {
+                link(ei);
+            }
         }
     }
 
@@ -513,30 +515,32 @@ function buildGroupPairs(
 
         if (isQualified()) continue;
 
-        // Find nearest best axial fallback
+        // Find nearest best axial fallback (do not skip via sharesNeighbour while < 2 axes qualified;
+        // prefer 1-cell diagonals over >= 2-cell cardinals in grid mode).
         let bestCandidate = -1;
-        let bestScore = -1; // Higher is better (closer to 90)
+        let bestScore = -1; // Higher is better
 
-        const ownNeighbours = neighboursOf(s.supportId);
         for (const ei of edgesBySupport.get(s.supportId) ?? []) {
             if (addedEdges.has(ei)) continue;
             const e = edges[ei];
-            const otherId = e.a.supportId === s.supportId ? e.b.supportId : e.a.supportId;
-
-            // Rule: Skip if they already share a braced neighbor to reduce redundancy
-            let sharesNeighbour = false;
-            for (const id of neighboursOf(otherId)) {
-                if (ownNeighbours.has(id)) {
-                    sharesNeighbour = true;
-                    break;
-                }
-            }
-            if (sharesNeighbour) continue;
 
             for (const existing of axes) {
                 const sep = axisSeparationDeg(existing, e.angleRad);
                 if (sep >= AUTO_BRACING_HARD_RULES.minAxisSeparationDeg) {
-                    const score = (ei < cardinalCount ? 100 : 0) + (90 - Math.abs(90 - sep));
+                    const isOneCellDiag = Boolean(
+                        gridSettings?.enabled
+                        && e.diagonalFallback
+                        && e.hDist <= gridSettings.spacingMm * Math.SQRT2 + 0.25,
+                    );
+                    const isMultiCellCardinal = Boolean(
+                        gridSettings?.enabled
+                        && !e.diagonalFallback
+                        && e.hDist >= gridSettings.spacingMm * 1.8,
+                    );
+                    const tierBonus = isOneCellDiag
+                        ? 120
+                        : (ei < cardinalCount ? (isMultiCellCardinal ? 80 : 140) : 0);
+                    const score = tierBonus + (90 - Math.abs(90 - sep));
                     if (score > bestScore) {
                         bestScore = score;
                         bestCandidate = ei;
@@ -761,6 +765,39 @@ export function buildAutoBracedSnapshot(
         patternIntervalMm: settings.patternIntervalMm,
         isZigZag: settings.initialPattern === 'zigZag' || settings.repeatingPattern === 'zigZag',
     };
+    const dryRunPairHasValidTier = (a: SupportSample, b: SupportSample): boolean => {
+        const overlapLow = Math.max(a.bottomReferenceZ, b.bottomReferenceZ);
+        const overlapHigh = Math.min(a.topReferenceZ, b.topReferenceZ) - BRACE_CANOPY_KEEP_OUT_MM;
+        if (overlapHigh <= overlapLow + 0.1) return false;
+        const interval = Math.max(EPS, settings.patternIntervalMm);
+        const startZ = ladderFilter.isZigZag
+            ? Math.max(settings.initialDistanceMm, overlapLow)
+            : settings.initialDistanceMm + Math.max(0, Math.ceil((overlapLow - EPS - settings.initialDistanceMm) / interval)) * interval;
+        const maxChecks = 6;
+        for (let c = 0; c < maxChecks; c++) {
+            const z = startZ + c * interval;
+            if (z >= overlapHigh - 0.1) break;
+            const lowAnchor = resolveAnchorAtZ(a, z);
+            if (!lowAnchor || braceAtZWithinCanopy(a, lowAnchor.pos.z)) continue;
+            const refHigh = resolveAnchorAtZ(b, z);
+            if (!refHigh) continue;
+            const hDist = Math.hypot(refHigh.pos.x - lowAnchor.pos.x, refHigh.pos.y - lowAnchor.pos.y);
+            const rise = Math.max(AUTO_BRACING_HARD_RULES.minZigZagRiseMm, hDist);
+            if (z + rise >= overlapHigh + EPS) continue;
+            const highAnchor = resolveAnchorAtZ(b, z + rise);
+            if (!highAnchor || braceAtZWithinCanopy(b, highAnchor.pos.z)) continue;
+            const dx = highAnchor.pos.x - lowAnchor.pos.x;
+            const dy = highAnchor.pos.y - lowAnchor.pos.y;
+            const dz = highAnchor.pos.z - lowAnchor.pos.z;
+            const hSpan = Math.hypot(dx, dy);
+            const span3d = Math.hypot(dx, dy, dz);
+            if (hSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5) continue;
+            if (linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) {
+                return true;
+            }
+        }
+        return false;
+    };
     for (const modelTrunks of trunksByModel.values()) {
         const pairs = buildGroupPairs(
             modelTrunks,
@@ -768,6 +805,7 @@ export function buildAutoBracedSnapshot(
             activeGridSettings,
             autoBracingMinPairSpanMm(settings),
             ladderFilter,
+            dryRunPairHasValidTier,
         );
         for (const pair of pairs) {
             existingTrunkEdges.push({
@@ -1026,6 +1064,13 @@ export function buildAutoBracedSnapshot(
 
     // Keep braces this tool did not generate (or belonging to sibling models); `generatedBy` distinguishes them.
     const keptBraces: SupportState['braces'] = {};
+    const existingBraceKeys = new Set<string>();
+    const braceDedupeKey = (segA: string, segB: string, z1: number, z2: number): string => {
+        const [s1, s2] = segA <= segB ? [segA, segB] : [segB, segA];
+        const lowRung = Math.round(Math.min(z1, z2) * 2);
+        const highRung = Math.round(Math.max(z1, z2) * 2);
+        return `${s1}|${s2}|${lowRung}|${highRung}`;
+    };
     let removedBraceCountForPass = 0;
     const candidateDropKnotIds = new Set<string>(removedStabiliserKnotIds);
     for (const [id, brace] of Object.entries(snapshot.braces)) {
@@ -1038,6 +1083,11 @@ export function buildAutoBracedSnapshot(
             continue;
         }
         keptBraces[id] = brace;
+        const k1 = snapshot.knots[brace.startKnotId];
+        const k2 = snapshot.knots[brace.endKnotId];
+        if (k1 && k2) {
+            existingBraceKeys.add(braceDedupeKey(k1.parentShaftId, k2.parentShaftId, k1.pos.z, k2.pos.z));
+        }
     }
 
     const resolveKnotModelId = (knot: Knot): string | undefined =>
@@ -1157,6 +1207,7 @@ export function buildAutoBracedSnapshot(
                 activeGridSettings,
                 autoBracingMinPairSpanMm(settings),
                 ladderFilter,
+                dryRunPairHasValidTier,
             );
             for (const e of pairs) {
                 if (e.diagonalFallback) {
@@ -1457,15 +1508,15 @@ export function buildAutoBracedSnapshot(
                 const dy = highAnchor.pos.y - lowAnchor.pos.y;
                 const dz = highAnchor.pos.z - lowAnchor.pos.z;
 
-                if (activeGridSettings.enabled) {
-                    if (!ignoreMaxDistance && !allowDiagonal && !isCardinalDelta(dx, dy, activeGridSettings.spacingMm)) return;
-                }
-
                 const horizontalSpan = Math.sqrt(dx * dx + dy * dy);
                 const span3d = Math.hypot(dx, dy, dz);
                 if (!ignoreMaxDistance && (horizontalSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5)) return;
 
                 if (!linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) return;
+
+                const dedupeKey = braceDedupeKey(lowAnchor.segmentId, highAnchor.segmentId, lowAnchor.pos.z, highAnchor.pos.z);
+                if (existingBraceKeys.has(dedupeKey)) return;
+                existingBraceKeys.add(dedupeKey);
 
                 const bId = createBraceId();
                 const lowBraceKnot = takeBraceKnot(lowAnchor.segmentId, lowAnchor.pos, lowAnchor.t, lowAnchor.hostDiameterMm + JOINT_DIAMETER_OFFSET_MM);

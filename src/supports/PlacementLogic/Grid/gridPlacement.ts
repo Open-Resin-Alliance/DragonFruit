@@ -30,8 +30,9 @@ import { memberShaftDiameterMm } from '../../constants';
 import { perfMark, perfMeasureWithSpike } from '../Pathfinding/pathfindingPerf';
 import {
     MAX_AUTO_LEAF_SPAN_MM,
-    MAX_UNBRACED_BRANCH_SPAN_MM,
 } from '../../autoSupport/constants';
+
+const MAX_UNBRACED_BRANCH_SPAN_MM = 11.6;
 import { buildContactOverride, GRID_HOST_TYPES, getSupportTypeDescriptor, placementOfResolved, resolveSupportTypeIdOf, selectTypeForPlacement } from '../../supportTypeRegistry';
 import type { SupportTypeId } from '../../supportTypeRegistry';
 import type { SupportData } from '../../rendering/SupportBuilder';
@@ -1208,7 +1209,12 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                     entity: trunkBuild.trunk,
                     root: trunkBuild.root,
                 };
-                const lowerCone = lowerHost.entity.contactCone;
+                const lowerCone = lowerHost.entity.contactCone as {
+                    pos: Vec3;
+                    normal?: Vec3;
+                    surfaceNormal?: Vec3;
+                    profile?: { contactDiameterMm?: number };
+                };
                 const rehosted = attachToHost({
                     hosts: [tallHostEntry],
                     nodeKey,

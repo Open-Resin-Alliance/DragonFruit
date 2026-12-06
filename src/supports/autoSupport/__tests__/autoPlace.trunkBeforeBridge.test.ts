@@ -249,12 +249,13 @@ test('O10.1 Test B: open-front alcove and lifted humanoid route via Trunk/Dogleg
             },
         ];
         const plan = computeAutoSupportPlan(alcoveIslands, alcoveModelId, undefined, undefined, alcoveMesh);
+        assert.ok(plan, 'alcove plan must be generated');
         const trunks = Object.keys(plan.support.trunks).length;
         const branches = Object.keys(plan.support.branches).length;
         const leaves = Object.keys(plan.support.leaves).length;
         const sticks = Object.keys(plan.support.sticks).length;
         const twigs = Object.keys(plan.support.twigs).length;
-        const interiorSticks = Object.values(plan.support.sticks).filter((s) => s.origin === 'interior').length;
+        const interiorSticks = Object.values(plan.support.sticks).filter((s) => (s.origin as string | undefined) === 'interior').length;
         const orphans = countOrphans(plan.support);
 
         assert.equal(interiorSticks, 0, `alcove must have 0 interior sticks (got ${interiorSticks})`);
@@ -265,7 +266,7 @@ test('O10.1 Test B: open-front alcove and lifted humanoid route via Trunk/Dogleg
             `alcove must route primarily via Trunk/Dogleg/Fan, not sticks/twigs (trunks=${trunks}, branches=${branches}, leaves=${leaves}, sticks=${sticks}, twigs=${twigs})`,
         );
     } finally {
-        clearSDFCacheForMesh(alcoveMesh);
+        clearSDFCacheForMesh(alcoveMesh.uuid);
         setModelMesh(alcoveModelId, null);
     }
 
@@ -285,12 +286,13 @@ test('O10.1 Test B: open-front alcove and lifted humanoid route via Trunk/Dogleg
             makeIsland('chin', 0, -3.2, 23.3, 3.0),
         ];
         const plan = computeAutoSupportPlan(humIslands, humModelId, undefined, undefined, humMesh);
+        assert.ok(plan, 'humanoid plan must be generated');
         const trunks = Object.keys(plan.support.trunks).length;
         const branches = Object.keys(plan.support.branches).length;
         const leaves = Object.keys(plan.support.leaves).length;
         const sticks = Object.keys(plan.support.sticks).length;
         const twigs = Object.keys(plan.support.twigs).length;
-        const interiorSticks = Object.values(plan.support.sticks).filter((s) => s.origin === 'interior').length;
+        const interiorSticks = Object.values(plan.support.sticks).filter((s) => (s.origin as string | undefined) === 'interior').length;
         const orphans = countOrphans(plan.support);
 
         assert.equal(interiorSticks, 0, `humanoid must have 0 interior sticks (got ${interiorSticks})`);
@@ -301,7 +303,7 @@ test('O10.1 Test B: open-front alcove and lifted humanoid route via Trunk/Dogleg
             `humanoid external sticks+twigs should be <= 1 (got sticks=${sticks}, twigs=${twigs}, trunks=${trunks}, branches=${branches}, leaves=${leaves})`,
         );
     } finally {
-        clearSDFCacheForMesh(humMesh);
+        clearSDFCacheForMesh(humMesh.uuid);
         setModelMesh(humModelId, null);
     }
 });

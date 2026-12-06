@@ -192,6 +192,7 @@ test('O10.2 Test A: two-tier-stepped extends shared grid node trunks to upper z=
     setModelMesh(modelId, mesh);
     try {
         const plan = computeAutoSupportPlan(islands, modelId, { sizingPreset: 'medium', stabilizationEnabled: false }, undefined, mesh);
+        assert.ok(plan, 'two-tier plan must be generated');
         const trunks = Object.values(plan.support.trunks);
         const tallTrunks = trunks.filter((t) => (t.contactCone?.pos.z ?? 0) >= 40.0);
         const y0TallTrunks = tallTrunks.filter((t) => {
@@ -214,7 +215,7 @@ test('O10.2 Test A: two-tier-stepped extends shared grid node trunks to upper z=
             `lower z=14mm contacts on shared nodes must be hosted as Leaf/Branch (got ${lowerHosted.length})`,
         );
     } finally {
-        clearSDFCacheForMesh(mesh);
+        clearSDFCacheForMesh(mesh.uuid);
         setModelMesh(modelId, null);
         updateGridSettings(prevGrid);
     }
@@ -246,6 +247,7 @@ test('O10.2 Test B: strict grid root compliance across two-tier-stepped, steep-f
                     undefined,
                     fx.mesh,
                 );
+                assert.ok(plan, `${fx.name}: plan must be generated`);
                 const { total, offGrid } = countOffGridRoots(plan.support, 4.0);
                 const gridFallbacks = plan.analytics.forestReport?.diagnostics?.gridFallbacks ?? 0;
                 const untrackedOffGrid = Math.max(0, offGrid - gridFallbacks);
@@ -257,7 +259,7 @@ test('O10.2 Test B: strict grid root compliance across two-tier-stepped, steep-f
                 grandTotalTrunks += total;
                 grandOffGridRoots += offGrid;
             } finally {
-                clearSDFCacheForMesh(fx.mesh);
+                clearSDFCacheForMesh(fx.mesh.uuid);
                 setModelMesh(modelId, null);
             }
         }
@@ -289,6 +291,7 @@ test('O10.2 Test B: strict grid root compliance across two-tier-stepped, steep-f
                 contactVoxels: footprintFromPoints([{ x: 1.2, y: 0.0, z: 11.0 }]),
             };
             const plan = computeAutoSupportPlan([smallIsland], smallModelId, { sizingPreset: 'medium', stabilizationEnabled: false }, undefined, smallBox);
+            assert.ok(plan, 'small-island plan must be generated');
             const trunks = Object.values(plan.support.trunks);
             assert.ok(trunks.length >= 1, 'small-island must place >= 1 trunk');
             const t = trunks[0];
@@ -306,7 +309,7 @@ test('O10.2 Test B: strict grid root compliance across two-tier-stepped, steep-f
             );
             assert.ok(lowerTilt <= 0.05, `lower shaft must stay vertical on grid node (tilt=${lowerTilt.toFixed(3)}mm)`);
         } finally {
-            clearSDFCacheForMesh(smallBox);
+            clearSDFCacheForMesh(smallBox.uuid);
             setModelMesh(smallModelId, null);
         }
     } finally {

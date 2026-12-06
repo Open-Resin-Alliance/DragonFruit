@@ -3192,7 +3192,7 @@ function placeOneCandidate(
             const { replacedHostTypeId, replacedHostId } = placedDecision.promoteOccupiedHost;
             const replacedEntity = supportEntityById(d, replacedHostTypeId, replacedHostId) as { rootId?: string } | undefined;
             d = draftRemoveEntity(d, replacedHostTypeId, replacedHostId);
-            if (replacedEntity?.rootId && !isRootReferenced(d, replacedEntity.rootId)) {
+            if (replacedEntity?.rootId && !Object.values(d.trunks).some((t) => t.rootId === replacedEntity.rootId)) {
                 d = draftRemovePrimitive(d, 'roots', replacedEntity.rootId);
             }
         }
@@ -11920,7 +11920,7 @@ export function computeAutoSupportPlan(
                                     };
                                 }
                                 if (built.error || !built.root) return null;
-                                const gridSpacing = synthesisGridConfig?.spacingMm ?? getSettings().grid?.spacingMm ?? 2.0;
+                                const gridSpacing = getSettings().grid?.spacingMm ?? 2.0;
                                 const offGridRoot = gridEnabled && gridSpacing > 0
                                     ? Math.hypot(
                                         built.root.transform.pos.x - Math.round(built.root.transform.pos.x / gridSpacing) * gridSpacing,
@@ -12931,7 +12931,9 @@ export function computeAutoSupportPlan(
                                             autoSettings,
                                             modelCtx,
                                             synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
-                                            synthesisGridConfig,
+                                            synthesisGridConfig: gridEnabled
+                                                ? { enabled: true, spacingMm: getSettings().grid?.spacingMm ?? 2.0 }
+                                                : undefined,
                                             gridEnabled: Boolean(gridEnabled),
                                             cavityTester,
                                         },
@@ -13265,6 +13267,7 @@ export function computeAutoSupportPlan(
                     // strictly ordered: 1) straight Trunk -> 2) buildSilhouetteDoglegCore ->
                     // 3) fanLeafToHost / Branch (allowing hotspotOwnerTrunkId when shaft util <= 80%) ->
                     // 4) buildCavityBridge (guarded by MAX_CAVITY_BRIDGE_MM, cavityTester, leafConeCrossesSupports).
+                    let flankTrunksSpawnedThisPass = 0;
                     if (autoSettings.debugSkipAutoBracing !== true && resolvedMesh && flankSpawnTargets.length > 0) {
                         const MAX_FLANK_SPAWNS_PER_PASS = 6;
                         const MAX_FLANK_SPAWNS_PER_HOTSPOT = 2;
@@ -13344,7 +13347,7 @@ export function computeAutoSupportPlan(
                                         ignoreGrid: !gridEnabled,
                                     });
                                     if (!straight.error && straight.root && straight.trunk) {
-                                        const flankGridSpacing = synthesisGridConfig?.spacingMm ?? getSettings().grid?.spacingMm ?? 2.0;
+                                        const flankGridSpacing = getSettings().grid?.spacingMm ?? 2.0;
                                         const gridOk = !gridEnabled || flankGridSpacing <= 0 || Math.hypot(
                                             straight.root.transform.pos.x - Math.round(straight.root.transform.pos.x / flankGridSpacing) * flankGridSpacing,
                                             straight.root.transform.pos.y - Math.round(straight.root.transform.pos.y / flankGridSpacing) * flankGridSpacing,
@@ -13373,6 +13376,7 @@ export function computeAutoSupportPlan(
                                             draft = draftAddEntity(draft, 'trunk', nextTrunk);
                                             existingTips.push(rc.pos);
                                             fanPool = null;
+                                            flankTrunksSpawnedThisPass++;
                                             placedFlank = true;
                                         }
                                     }
@@ -13391,6 +13395,7 @@ export function computeAutoSupportPlan(
                                             tipNormal: rc.normal,
                                             islandAreaMm2: 10,
                                             zHeight: rc.pos.z,
+                                            priority: 0,
                                             tipDiameterMm: spawnTipDia,
                                         };
                                         const dogleg = buildSilhouetteDoglegCore({
@@ -13400,7 +13405,9 @@ export function computeAutoSupportPlan(
                                             autoSettings,
                                             modelCtx,
                                             synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
-                                            synthesisGridConfig,
+                                            synthesisGridConfig: gridEnabled
+                                                ? { enabled: true, spacingMm: getSettings().grid?.spacingMm ?? 2.0 }
+                                                : undefined,
                                             gridEnabled: Boolean(gridEnabled),
                                             cavityTester,
                                         });
@@ -13414,6 +13421,7 @@ export function computeAutoSupportPlan(
                                             draft = draftAddEntity(draft, 'trunk', nextTrunk);
                                             existingTips.push(rc.pos);
                                             fanPool = null;
+                                            flankTrunksSpawnedThisPass++;
                                             placedFlank = true;
                                         }
                                     } catch {
@@ -13516,6 +13524,20 @@ export function computeAutoSupportPlan(
                                     changedThisPass = true;
                                 }
                             }
+                        }
+                    }
+
+                    if ((promotedTrunksThisPass > 0 || flankTrunksSpawnedThisPass > 0) && autoSettings.debugSkipAutoBracing !== true) {
+                        const rebracedAfterFlank = buildAutoBracedSnapshot(
+                            draft,
+                            { ...autoBracingSettings, removeExistingBracing: false },
+                            { modelId },
+                        );
+                        if (rebracedAfterFlank.generatedBraceCount > 0) {
+                            draft = rebracedAfterFlank.snapshot;
+                            stressBracesAdded += rebracedAfterFlank.generatedBraceCount;
+                            bracedThisPass += rebracedAfterFlank.generatedBraceCount;
+                            changedThisPass = true;
                         }
                     }
 
