@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
+import { decodeDfim, encodeDfim } from '../dfim';
 import { solidRemeshFromGeometry, tetSurfaceFromGeometry } from '../meshShrinkwrap';
 import { installFakeWindow } from './helpers/fakeWindow';
 
@@ -22,12 +23,18 @@ function fakeSurfacingStore() {
   const surface = async (named: Record<string, unknown>) => {
     const input = entry(named.meshId);
     await new Promise((resolve) => setTimeout(resolve, 5));
-    const doubled = new Uint8Array(input.bytes.byteLength * 2);
-    doubled.set(input.bytes);
-    doubled.set(input.bytes, input.bytes.byteLength);
+    const mesh = decodeDfim(input.bytes);
+    const vertexCount = mesh.positions.length / 3;
+    const positions = new Float32Array(mesh.positions.length * 2);
+    positions.set(mesh.positions);
+    positions.set(mesh.positions, mesh.positions.length);
+    const index = new Uint32Array(mesh.index.length * 2);
+    index.set(mesh.index);
+    index.set(mesh.index.map((v) => v + vertexCount), mesh.index.length);
+    const doubled = encodeDfim({ positions, index });
     const resultId = `m${nextId++}`;
     entries.set(resultId, { bytes: doubled, owner: input.owner });
-    const triangles = input.bytes.byteLength / 36;
+    const triangles = mesh.index.length / 3;
     return JSON.stringify({ input_triangles: triangles, output_triangles: triangles * 2, meshId: resultId });
   };
 
@@ -62,6 +69,7 @@ function fakeSurfacingStore() {
 function geometryWithTriangles(triangles: number, fill: number): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(triangles * 9).fill(fill), 3));
+  geometry.setIndex(Array.from({ length: triangles * 3 }, (_, i) => i));
   return geometry;
 }
 

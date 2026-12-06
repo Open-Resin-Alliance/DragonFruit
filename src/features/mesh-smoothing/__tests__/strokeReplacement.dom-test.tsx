@@ -77,7 +77,7 @@ test('a stroke that split the mesh is one undo step back to the mesh it started 
     assert.equal(replaceMeshSmoothingGeometry(original, split), true);
     await settle(20);
     assert.equal(scene().models[0].geometry.geometry, split, 'the model now is the split mesh');
-    assert.equal(scene().models[0].polygonCount, split.getAttribute('position').count / 3);
+    assert.equal(scene().models[0].polygonCount, split.getIndex()!.count / 3);
     assert.equal(getUndoCount(), 1, 'one step for the stroke');
 
     undo();

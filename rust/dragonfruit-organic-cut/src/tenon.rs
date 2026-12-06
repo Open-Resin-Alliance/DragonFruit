@@ -861,7 +861,7 @@ fn build_sharp_frustum(
 /// The decided tenon for a cut: the solid to build — ALWAYS the shape and size the
 /// user asked for — and whether it actually fits where they put it. Computed by
 /// [`decide_tenon`] from the frame + measured clearance, and SHARED by the real cut
-/// ([`apply_tenon`]) and the live preview ([`build_tenon_preview_soup`]) so the
+/// ([`apply_tenon`]) and the live preview ([`build_tenon_preview`]) so the
 /// preview shows exactly the tenon that will be cut.
 ///
 /// The plan does not resize anything and never substitutes one shape for another.
@@ -1226,18 +1226,18 @@ pub fn apply_tenon_at_frame(
     }
 }
 
-/// Build the registration tenon the cut WOULD place, as a flat triangle soup (9 f32
-/// per triangle, model-local) for the live preview — tenon AND mortise together, of
+/// Build the registration tenon the cut WOULD place, as one indexed mesh
+/// (model-local) for the live preview — tenon AND mortise together, of
 /// the chosen rung (frustum or dome). Mirrors the truthful cutter preview: it
 /// builds the membrane the same way the cut does, derives the same frame, probes
 /// clearance against the model, and runs the SAME [`decide_tenon`] ladder — so the
 /// preview is exactly what cuts.
 ///
-/// Returns `(soup, kind, detail)`. On no tenon (too thin / degenerate), the soup is
-/// empty and `detail` explains why (for the alert). `None` only if the membrane
-/// itself can't be built from the loop.
+/// On no tenon (too thin / degenerate), the mesh is empty and `detail` explains
+/// why (for the alert). `None` only if the membrane itself can't be built from the
+/// loop.
 #[allow(clippy::too_many_arguments)]
-pub fn build_tenon_preview_soup(
+pub fn build_tenon_preview(
     model: &IndexedMesh,
     loop_pts: &[Vec3],
     membrane_smoothing: f32,
@@ -1259,7 +1259,7 @@ pub fn build_tenon_preview_soup(
         Some(f) => f,
         None => {
             return Some(TenonPreview {
-                soup: Vec::new(),
+                mesh: IndexedMesh::default(),
                 tenon_triangles: 0,
                 kind: TenonKind::None,
                 fits: false,
@@ -1273,7 +1273,7 @@ pub fn build_tenon_preview_soup(
     ))
 }
 
-/// [`build_tenon_preview_soup`] with the frame supplied, for the flat plane cut —
+/// [`build_tenon_preview`] with the frame supplied, for the flat plane cut —
 /// which frames its tenon on the plane instead of on a membrane. Same ladder, same
 /// build, so the plane preview is as truthful as the contour one.
 #[allow(clippy::too_many_arguments)]
@@ -1348,7 +1348,7 @@ pub fn build_tenon_preview_at_frame(
         identity: false,
     };
 
-    let mut soup: Vec<f32> = Vec::new();
+    let mut mesh = IndexedMesh::default();
     // Triangles [0, tenon_triangles) are the tenon, the rest the mortise. The frontend
     // colours the two apart, which is the only way the Fit Tolerance knob is
     // visible: it grows the mortise and leaves the tenon exactly where it was.
@@ -1361,13 +1361,13 @@ pub fn build_tenon_preview_at_frame(
         TenonBody::Frustum(dims) => {
             // tenon + mortise — matching apply_frustum so the preview is exactly what
             // cuts (rigid lean applied identically, mortise fillet = tenon fillet + tol).
-            append_soup(
-                &mut soup,
+            append_mesh(
+                &mut mesh,
                 &build_frustum_leaned(&build_frame, dims, 0.0, fillet_mm, soup_lean),
             );
-            tenon_triangles = soup.len() / 9;
-            append_soup(
-                &mut soup,
+            tenon_triangles = mesh.triangles.len();
+            append_mesh(
+                &mut mesh,
                 &build_frustum_leaned(
                     &build_frame,
                     dims,
@@ -1379,8 +1379,8 @@ pub fn build_tenon_preview_at_frame(
             TenonKind::Frustum
         }
         TenonBody::Dome(dims) => {
-            append_soup(
-                &mut soup,
+            append_mesh(
+                &mut mesh,
                 &build_dome_leaned(
                     &build_frame,
                     dims.half_w,
@@ -1391,9 +1391,9 @@ pub fn build_tenon_preview_at_frame(
                     soup_lean,
                 ),
             );
-            tenon_triangles = soup.len() / 9;
-            append_soup(
-                &mut soup,
+            tenon_triangles = mesh.triangles.len();
+            append_mesh(
+                &mut mesh,
                 &build_dome_leaned(
                     &build_frame,
                     dims.half_w,
@@ -1415,7 +1415,7 @@ pub fn build_tenon_preview_at_frame(
     // gizmo rotations into tilt/azimuth/roll. `tip` is the leaned apex (model-local).
     let info = build_tenon_frame_info(&placed, &build_frame, &plan, lean, max_tilt, half_diag);
     TenonPreview {
-        soup,
+        mesh,
         tenon_triangles,
         kind,
         fits,
@@ -1425,12 +1425,12 @@ pub fn build_tenon_preview_at_frame(
 }
 
 /// What the live preview hands the frontend: the tenon the cut WOULD place, as one
-/// flat triangle soup with the boundary between its two halves marked.
+/// indexed mesh with the boundary between its two halves marked.
 #[derive(Debug, Clone)]
 pub struct TenonPreview {
-    /// Tenon triangles first, then the mortise's (9 f32 per triangle, model-local).
-    pub soup: Vec<f32>,
-    /// How many of `soup`'s triangles belong to the TENON.
+    /// Tenon triangles first, then the mortise's (model-local).
+    pub mesh: IndexedMesh,
+    /// How many of `mesh`'s triangles belong to the TENON.
     pub tenon_triangles: usize,
     /// Which shape is DRAWN (frustum / dome). Says nothing about whether it fits —
     /// see `fits`, which is what decides the colour and whether the cut is allowed.
@@ -1508,14 +1508,15 @@ fn build_tenon_frame_info(
     })
 }
 
-/// Append a mesh's triangles to a flat soup (9 f32 per triangle, model-local).
-fn append_soup(soup: &mut Vec<f32>, mesh: &IndexedMesh) {
-    for t in &mesh.triangles {
-        for &vi in t {
-            let v = mesh.positions[vi as usize];
-            soup.extend_from_slice(&[v.x, v.y, v.z]);
-        }
-    }
+/// Append a mesh's vertices and triangles to `out`, in order.
+fn append_mesh(out: &mut IndexedMesh, mesh: &IndexedMesh) {
+    let offset = out.positions.len() as u32;
+    out.positions.extend_from_slice(&mesh.positions);
+    out.triangles.extend(
+        mesh.triangles
+            .iter()
+            .map(|t| [t[0] + offset, t[1] + offset, t[2] + offset]),
+    );
 }
 
 /// Union the nominal frustum tenon onto `part_a` and difference the grown mortise
@@ -2593,7 +2594,7 @@ mod tests {
         );
         assert!(preview.tenon_triangles > 0, "the tenon is still built");
         assert!(
-            preview.soup.len() / 9 > preview.tenon_triangles,
+            preview.mesh.triangles.len() > preview.tenon_triangles,
             "and so is its mortise",
         );
         assert!(
@@ -2656,7 +2657,7 @@ mod tests {
         // Only the TENON's triangles: the mortise is grown by the tolerance and would
         // read a hair longer.
         let extent = |tilt_deg: f32| -> (f32, f32) {
-            let preview = build_tenon_preview_soup(
+            let preview = build_tenon_preview(
                 &model,
                 &loop_pts,
                 DEFAULT_MEMBRANE_SMOOTHING,
@@ -2671,11 +2672,15 @@ mod tests {
                 None,
             )
             .expect("preview builds");
-            let tenon = &preview.soup[..preview.tenon_triangles * 9];
+            let mesh = &preview.mesh;
             // The cut is at z=0 and the tenon extrudes along ±z.
             // The tenon extrudes toward −z here, so the CAP is the minimum and the
             // base (which reaches back into part_a) is the maximum.
-            let zs: Vec<f32> = tenon.chunks_exact(3).map(|c| c[2]).collect();
+            let zs: Vec<f32> = mesh.triangles[..preview.tenon_triangles]
+                .iter()
+                .flatten()
+                .map(|&v| mesh.positions[v as usize].z)
+                .collect();
             let cap = zs.iter().copied().fold(f32::INFINITY, f32::min);
             let base = zs.iter().copied().fold(f32::NEG_INFINITY, f32::max);
             (cap, base)
@@ -2909,10 +2914,10 @@ mod tests {
         );
     }
 
-    // Test 6: the preview soup is non-empty, finite, and a multiple of 9 floats
-    // (tenon + mortise), and reports the frustum kind on a healthy part.
+    // Test 6: the preview mesh is non-empty and finite (tenon + mortise), and
+    // reports the frustum kind on a healthy part.
     #[test]
-    fn tenon_preview_soup_is_valid() {
+    fn tenon_preview_mesh_is_valid() {
         // A 10×10×20 box as the model; an equatorial loop at z=0.
         let model = axis_aligned_slab(Vec3::new(-5.0, -5.0, -10.0), Vec3::new(5.0, 5.0, 10.0));
         let loop_pts = vec![
@@ -2921,7 +2926,7 @@ mod tests {
             Vec3::new(5.0, 5.0, 0.0),
             Vec3::new(-5.0, 5.0, 0.0),
         ];
-        let preview = build_tenon_preview_soup(
+        let preview = build_tenon_preview(
             &model,
             &loop_pts,
             DEFAULT_MEMBRANE_SMOOTHING,
@@ -2936,20 +2941,29 @@ mod tests {
             None,
         )
         .expect("preview builds");
-        let soup = &preview.soup;
+        let mesh = &preview.mesh;
         assert_eq!(
             preview.kind,
             TenonKind::Frustum,
             "healthy box → frustum tenon preview"
         );
-        assert!(!soup.is_empty(), "preview soup non-empty");
-        assert_eq!(soup.len() % 9, 0, "whole triangles");
-        assert!(soup.iter().all(|f| f.is_finite()), "all coords finite");
-        // The tenon is the first half of the soup and the mortise the rest, so the
+        assert!(!mesh.triangles.is_empty(), "preview mesh non-empty");
+        assert!(
+            mesh.positions.iter().all(|p| p.finite()),
+            "all coords finite"
+        );
+        assert!(
+            mesh.triangles
+                .iter()
+                .flatten()
+                .all(|&v| (v as usize) < mesh.positions.len()),
+            "every index names a vertex"
+        );
+        // The tenon is the first half of the mesh and the mortise the rest, so the
         // frontend can colour them apart.
         assert!(preview.tenon_triangles > 0, "tenon triangles reported");
         assert!(
-            preview.tenon_triangles < soup.len() / 9,
+            preview.tenon_triangles < mesh.triangles.len(),
             "the mortise's triangles come after the tenon's",
         );
     }
@@ -2973,7 +2987,7 @@ mod tests {
         // The cut is at z=0; the tenon extrudes along ±z. Measure the soup's z-extent
         // on each side of the cut for unswapped vs swapped.
         let z_extent = |swap: bool| -> (f32, f32) {
-            let soup = build_tenon_preview_soup(
+            let mesh = build_tenon_preview(
                 &model,
                 &loop_pts,
                 DEFAULT_MEMBRANE_SMOOTHING,
@@ -2988,12 +3002,12 @@ mod tests {
                 None,
             )
             .expect("preview builds")
-            .soup;
+            .mesh;
             let mut lo = f32::INFINITY;
             let mut hi = f32::NEG_INFINITY;
-            for c in soup.chunks_exact(3) {
-                lo = lo.min(c[2]);
-                hi = hi.max(c[2]);
+            for p in &mesh.positions {
+                lo = lo.min(p.z);
+                hi = hi.max(p.z);
             }
             (lo, hi)
         };

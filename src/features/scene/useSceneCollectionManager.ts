@@ -67,7 +67,8 @@ import {
 import { accelerateGeometry, disposeGeometryBVH } from '@/utils/bvh';
 import { runWithConcurrency } from '@/utils/runWithConcurrency';
 import { logToNativeFile } from '@/utils/nativeLog';
-import { BAKED_OCCLUSION_ATTRIBUTE, DEFAULT_BAKED_OCCLUSION_INTENSITY, bakeAndAttachOcclusionForGeometry, bakeOcclusionForGeometry, bumpBakedOcclusionVersion, canBakeOcclusion, canBakeOcclusionAsync, isOcclusionUnavailable, setBakedOcclusionIntensity } from '@/features/scene/bakedOcclusion';
+import { BAKED_OCCLUSION_ATTRIBUTE, DEFAULT_BAKED_OCCLUSION_INTENSITY, bakeAndAttachOcclusionForGeometry, bakeOcclusionForGeometry, bumpBakedOcclusionVersion, canBakeOcclusion, canBakeOcclusionAsync, isOcclusionUnavailable, occlusionAttribute, setBakedOcclusionIntensity } from '@/features/scene/bakedOcclusion';
+import { geometryFromIndexedMesh, indexedMeshFromGeometry, weldExactPositions } from '@/utils/indexedGeometry';
 import { computeProjectedFootprintSize } from '@/utils/modelFootprint';
 import { shelfPack, type ShelfItem } from '@/features/scene/arrange/shelfPack';
 import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
@@ -211,8 +212,8 @@ import {
   toVoxlPrinterBundle,
 } from '@/features/profiles/voxlPrinterBundle';
 import type { VoxlPrinterBundle } from '@/features/scene/voxl/types';
-import { base64ToBytes } from '@/utils/base64';
-import { snapshotGeometryPositions } from '@/utils/geometrySnapshot';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromSnapshot, snapshotGeometryPositions } from '@/utils/geometrySnapshot';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions } from '@/features/mesh-modifiers/types';
 import { countTriangles } from '@/utils/geometry';
 import {
@@ -571,11 +572,9 @@ async function decodeBodyChunk(bytes: Uint8Array, targetCenter: { x: number; y: 
         body.positions[i + 2] += dz;
       }
     }
-    const geometry = new THREE.BufferGeometry();
-    geometry.setAttribute('position', new THREE.BufferAttribute(body.positions, 3));
-    if (body.index) geometry.setIndex(new THREE.BufferAttribute(body.index, 1));
-    geometry.computeVertexNormals();
-    geometry.computeBoundingBox();
+    const geometry = geometryFromIndexedMesh(
+      body.index ? { positions: body.positions, index: body.index } : weldExactPositions(body.positions),
+    );
     // The occlusion bake is geometry state, not container state. Without it the
     // shader reads an empty attribute as 0 and every body renders darker than it
     // did when it was imported; a plain web build cannot bake, so it gets a flat
@@ -583,7 +582,7 @@ async function decodeBodyChunk(bytes: Uint8Array, targetCenter: { x: number; y: 
     const baked = await bakeAndAttachOcclusionForGeometry(geometry);
     if (!baked && !geometry.getAttribute(BAKED_OCCLUSION_ATTRIBUTE)) {
       const flat = new Float32Array(geometry.getAttribute('position')?.count ?? 0).fill(1);
-      geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, new THREE.BufferAttribute(flat, 1));
+      geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, occlusionAttribute(flat));
     }
     const bbox = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
     bodies.push({
@@ -1566,72 +1565,47 @@ export type SceneImportHollowingPrompt = {
  * wound inward, which is what a shell's inner surface needs, making this a
  * concatenation rather than a repair.
  *
- * Positions only: geometry prep recomputes normals, and every other attribute
- * would have to be invented for the cavity's vertices.
+ * Positions and index only: every other attribute would have to be invented for
+ * the cavity's vertices.
  */
 function mergeCavityIntoShell(
   shell: THREE.BufferGeometry,
-  cavityPositions: Float32Array,
+  cavity: IndexedMeshArrays,
 ): THREE.BufferGeometry {
-  const shellPositions = geometryPositionsAsSoup(shell);
-  if (!shellPositions) return shell;
+  const shellMesh = indexedMeshFromGeometry(shell);
+  const shellVertexCount = shellMesh.positions.length / 3;
 
-  const merged = new Float32Array(shellPositions.length + cavityPositions.length);
-  merged.set(shellPositions, 0);
-  merged.set(cavityPositions, shellPositions.length);
-
-  const out = new THREE.BufferGeometry();
-  out.setAttribute('position', new THREE.BufferAttribute(merged, 3));
-  return out;
+  const positions = new Float32Array(shellMesh.positions.length + cavity.positions.length);
+  positions.set(shellMesh.positions, 0);
+  positions.set(cavity.positions, shellMesh.positions.length);
+  const index = new Uint32Array(shellMesh.index.length + cavity.index.length);
+  index.set(shellMesh.index, 0);
+  for (let i = 0; i < cavity.index.length; i++) {
+    index[shellMesh.index.length + i] = cavity.index[i] + shellVertexCount;
+  }
+  return geometryFromIndexedMesh({ positions, index });
 }
 
 /**
- * A payload's pre-baked cavity positions, or `null` when it carries none.
+ * A payload's pre-baked cavity mesh, or `null` when it carries none.
  *
  * The cavity rides in the hollowing modifier as base64 rather than as geometry,
  * so this is also the test for "was this model hollowed before export".
  */
-function readPayloadCavity(payload: PluginSceneImportPayload): Float32Array | null {
+function readPayloadCavity(payload: PluginSceneImportPayload): IndexedMeshArrays | null {
   const hollowing = (payload.meshModifiers as ModelMeshModifiers | undefined)?.hollowing;
   if (!hollowing?.enabled) return null;
   if (!hollowing.cavityPositionsBase64 || !hollowing.cavityPositionCount) return null;
 
   try {
-    const bytes = base64ToBytes(hollowing.cavityPositionsBase64);
-    if (bytes.byteLength % Float32Array.BYTES_PER_ELEMENT !== 0) return null;
-    const view = new Float32Array(
-      bytes.buffer,
-      bytes.byteOffset,
-      bytes.byteLength / Float32Array.BYTES_PER_ELEMENT,
-    );
-    if (view.length !== hollowing.cavityPositionCount * 3) return null;
-    // Copy: the decoded buffer is not guaranteed to outlive this call.
-    const positions = new Float32Array(view.length);
-    positions.set(view);
-    return positions;
+    const cavity = geometryFromSnapshot({
+      sourcePositionsBase64: hollowing.cavityPositionsBase64,
+      sourcePositionCount: hollowing.cavityPositionCount,
+    });
+    return cavity ? indexedMeshFromGeometry(cavity) : null;
   } catch {
     return null;
   }
-}
-
-/** Positions as a flat triangle soup, resolving an index when one is present. */
-function geometryPositionsAsSoup(geometry: THREE.BufferGeometry): Float32Array | null {
-  const attr = geometry.getAttribute('position');
-  if (!attr) return null;
-  const src = attr.array as ArrayLike<number>;
-  const index = geometry.getIndex();
-  if (!index) return src instanceof Float32Array ? src : Float32Array.from(src);
-
-  const idx = index.array as ArrayLike<number>;
-  const soup = new Float32Array(idx.length * 3);
-  for (let i = 0; i < idx.length; i += 1) {
-    const s = idx[i] * 3;
-    const d = i * 3;
-    soup[d] = src[s];
-    soup[d + 1] = src[s + 1];
-    soup[d + 2] = src[s + 2];
-  }
-  return soup;
 }
 
 export type MeshRepairConfirmPrompt = {
@@ -2109,7 +2083,7 @@ export function useSceneCollectionManager(options?: {
   const pendingAoQueueRef = useRef<string[]>([]);
   // Geometries with a bake in flight. The attribute lands only when the bake
   // resolves, so without this the queue rebuilt on a later `models` change would
-  // send the same soup a second time — measured as 25 bakes of one mesh in three
+  // send the same mesh a second time — measured as 25 bakes of one mesh in three
   // seconds under a models-change storm, and as the one-second pair on a restored
   // model. Keyed on the geometry, so a repair that swaps in a new one is not
   // skipped.
@@ -4862,9 +4836,7 @@ export function useSceneCollectionManager(options?: {
             // values belong to this geometry, and discarding them is what left
             // it looking unbaked and re-queueable on the next `models` change.
             if (occlusion) {
-              const attribute = new THREE.BufferAttribute(occlusion, 1);
-              attribute.setUsage(THREE.StaticDrawUsage);
-              geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, attribute);
+              geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, occlusionAttribute(occlusion));
               // The store, not the `models` array: replacing that array here
               // invalidated everything derived from it — the clearance map and
               // the raft rebuilt on every bake that landed. See
@@ -4881,7 +4853,7 @@ export function useSceneCollectionManager(options?: {
       }, () => {
         if (geometry) pendingAoGeometriesRef.current.delete(geometry);
         pendingAoBakeRef.current = Math.max(0, pendingAoBakeRef.current - 1);
-        // One model per idle callback, not a loop over the queue. The soup copy
+        // One model per idle callback, not a loop over the queue. The mesh upload
         // and the attribute attach are main-thread work, so chaining bakes back to
         // back is what made a fifteen-model scene stutter for the whole drain
         // rather than between models. Interaction always outranks this.
@@ -4895,7 +4867,7 @@ export function useSceneCollectionManager(options?: {
     // a loaded scene it is a quarter of *every* model's bake spent with fifteen
     // cores idle. Both commands share one rayon pool, so overlapping them lets
     // one model's serial phase run during another's ray pass. Two rather than
-    // more: each in-flight bake holds its soup and its output, and past a couple
+    // more: each in-flight bake holds its mesh and its output, and past a couple
     // the pool is oversubscribed for no further gain.
     for (let worker = 0; worker < Math.min(AO_BAKE_CONCURRENCY, queue.length); worker += 1) {
       scheduleIdle(() => void bakeOne());
@@ -5349,11 +5321,10 @@ export function useSceneCollectionManager(options?: {
         );
         const supportToModelMatrix = new THREE.Matrix4().copy(modelMatrix).invert().multiply(supportMatrix);
 
-        const modelGeom = modelModel.geometry.geometry;
-        const supportGeom = supportModel.geometry.geometry;
-
-        const modelPositions = modelGeom.getAttribute('position').array;
-        const supportPositions = supportGeom.getAttribute('position').array;
+        const modelMesh = indexedMeshFromGeometry(modelModel.geometry.geometry);
+        const supportMesh = indexedMeshFromGeometry(supportModel.geometry.geometry);
+        const modelPositions = modelMesh.positions;
+        const supportPositions = supportMesh.positions;
 
         const modelCenter = modelModel.geometry.center;
         const supportCenter = supportModel.geometry.center;
@@ -5375,14 +5346,18 @@ export function useSceneCollectionManager(options?: {
         const combinedPositions = new Float32Array(modelPositions.length + mappedSupportPositions.length);
         combinedPositions.set(modelPositions, 0);
         combinedPositions.set(mappedSupportPositions, modelPositions.length);
+        const modelVertexCount = modelPositions.length / 3;
+        const combinedIndex = new Uint32Array(modelMesh.index.length + supportMesh.index.length);
+        combinedIndex.set(modelMesh.index, 0);
+        for (let i = 0; i < supportMesh.index.length; i++) {
+          combinedIndex[modelMesh.index.length + i] = supportMesh.index[i] + modelVertexCount;
+        }
 
-        const modelTriangleCount = modelPositions.length / 9;
-        const supportTriangleCount = mappedSupportPositions.length / 9;
+        const modelTriangleCount = modelMesh.index.length / 3;
+        const supportTriangleCount = supportMesh.index.length / 3;
+        const combinedVertexCount = combinedPositions.length / 3;
 
-        const mergedGeometryObj = new THREE.BufferGeometry();
-        mergedGeometryObj.setAttribute('position', new THREE.BufferAttribute(combinedPositions, 3));
-        mergedGeometryObj.computeVertexNormals();
-        mergedGeometryObj.computeBoundingBox();
+        const mergedGeometryObj = geometryFromIndexedMesh({ positions: combinedPositions, index: combinedIndex });
 
         const bbox = mergedGeometryObj.boundingBox?.clone() ?? new THREE.Box3();
         const center = bbox.getCenter(new THREE.Vector3());
@@ -5397,18 +5372,14 @@ export function useSceneCollectionManager(options?: {
           edgeGeometry: modelModel.geometry.edgeGeometry,
         };
 
-        const supportGeo = new THREE.BufferGeometry();
-        supportGeo.setAttribute('position', new THREE.BufferAttribute(mappedSupportPositions, 3));
-        supportGeo.computeVertexNormals();
-
-        const modelGeo = new THREE.BufferGeometry();
-        modelGeo.setAttribute('position', new THREE.BufferAttribute(modelPositions, 3));
+        const supportGeo = geometryFromIndexedMesh({ positions: mappedSupportPositions, index: supportMesh.index });
+        const modelGeo = geometryFromIndexedMesh(modelMesh);
 
         // Set the nativeRepairReport properties to preserve support triangle designation
         mergedGeometry.meshDefects = {
           hasDefects: false,
           repairedFloats: 0,
-          totalVertices: combinedPositions.length / 3,
+          totalVertices: combinedVertexCount,
           supportSectionGeometry: supportGeo,
           modelSectionGeometry: modelGeo,
           nativeRepairReport: {
@@ -5416,7 +5387,7 @@ export function useSceneCollectionManager(options?: {
             source_path: null,
             pre: {
               triangle_count: modelTriangleCount + supportTriangleCount,
-              vertex_count: (modelTriangleCount + supportTriangleCount) * 3,
+              vertex_count: combinedVertexCount,
               non_manifold_edges: 0,
               non_manifold_vertices: 0,
               boundary_edges: 0,
@@ -5432,7 +5403,7 @@ export function useSceneCollectionManager(options?: {
             },
             post: {
               triangle_count: modelTriangleCount + supportTriangleCount,
-              vertex_count: (modelTriangleCount + supportTriangleCount) * 3,
+              vertex_count: combinedVertexCount,
               non_manifold_edges: 0,
               non_manifold_vertices: 0,
               boundary_edges: 0,
@@ -6689,7 +6660,7 @@ export function useSceneCollectionManager(options?: {
           if (bakeImportedHollowing) {
             const cavity = readPayloadCavity(normalized);
             if (cavity) {
-              const shellTris = (geometry.getAttribute('position')?.count ?? 0) / 3;
+              const shellTris = countTriangles(geometry);
               // The shell before the cavity joins it is what Remove Hollowing
               // restores, and this is the last point it exists on its own.
               try {
@@ -6700,8 +6671,8 @@ export function useSceneCollectionManager(options?: {
               geometry = mergeCavityIntoShell(geometry, cavity);
               console.log(
                 `[SceneCollection] Baked cavity into model: ${shellTris.toLocaleString()} + `
-                + `${(cavity.length / 9).toLocaleString()} = `
-                + `${((geometry.getAttribute('position')?.count ?? 0) / 3).toLocaleString()} triangles`,
+                + `${(cavity.index.length / 3).toLocaleString()} = `
+                + `${countTriangles(geometry).toLocaleString()} triangles`,
               );
             }
           }
@@ -8325,18 +8296,16 @@ export function useSceneCollectionManager(options?: {
       return false;
     }
     const outcome = await attemptAsync(async () => {
-      const positions = await loadMeshFromPath(sourcePath);
-      if (!positions || positions.length === 0) {
+      const mesh = await loadMeshFromPath(sourcePath);
+      if (!mesh || mesh.index.length === 0) {
         throw new Error('the file produced no geometry');
       }
-      const geometry = new THREE.BufferGeometry();
-      geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      const geometry = geometryFromIndexedMesh(mesh);
       const reloaded = await processGeometry(geometry, {
         center: false,
         nativeProcessingMode: shouldAutoRepairSceneImports() ? 'auto' : 'none',
       });
-      const posAttr = reloaded.geometry.getAttribute('position') as THREE.BufferAttribute | null;
-      const polygonCount = posAttr ? Math.floor(posAttr.count / 3) : model.polygonCount;
+      const polygonCount = countTriangles(reloaded.geometry);
       setModels(prev => prev.map(entry =>
         entry.id === modelId ? { ...entry, geometry: reloaded, polygonCount } : entry
       ));
@@ -8386,7 +8355,7 @@ export function useSceneCollectionManager(options?: {
           assumeSupportGeometry: model.isSupportGeometry,
           repairProgressSink,
           // The file it came from, so the repair reads it through the same loader the
-          // import did instead of uploading a triangle soup and re-deriving every vertex.
+          // import did instead of uploading the mesh.
           sourcePath: model.sourcePath ?? undefined,
         });
 

@@ -7,6 +7,8 @@ import { ScreenSpaceGizmo } from '@/components/gizmo';
 import type { GizmoAxis } from '@/components/gizmo';
 import type { ThreeEvent } from '@react-three/fiber';
 import type { TenonPreviewFrame } from './types';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 import { clampTenonTilt } from './tenonLeanTransform';
 import { useOrganicCutColorNumbers } from './useOrganicCutColors';
 
@@ -144,12 +146,12 @@ export interface OrganicCutTenonGizmoProps {
    */
   tenonAnchor?: [number, number, number] | null;
   /**
-   * The contour membrane (flat triangle soup, model-local). The handle drags ON it:
+   * The contour membrane (model-local). The handle drags ON it:
    * a pointer ray against the cut face answers "where did they point" directly, in
    * the one form the cut also speaks — a point. Absent in flat-cut mode, where the
    * cut face IS a plane and the ray meets it exactly.
    */
-  membranePreview?: Float32Array | null;
+  membranePreview?: IndexedMeshArrays | null;
   onTenonAnchorChange?: (anchor: [number, number, number] | null) => void;
   /** Notifies the host that a gizmo drag started/ended (to pause OrbitControls). */
   onDragStateChange?: (dragging: boolean) => void;
@@ -344,14 +346,13 @@ export function OrganicCutTenonGizmo({
   const draggingRef = useRef(false);
 
   /**
-   * The cut face as a mesh, for hit-testing the drag. Built from the membrane soup
+   * The cut face as a mesh, for hit-testing the drag. Built from the membrane
    * once per preview — the same triangles the cut uses, so a point on it is a point
    * the cut can honour.
    */
   const membraneMesh = useMemo(() => {
-    if (!membranePreview || membranePreview.length < 9) return null;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(membranePreview, 3));
+    if (!membranePreview || membranePreview.index.length === 0) return null;
+    const geom = geometryFromIndexedMesh(membranePreview);
     geom.computeBoundingSphere();
     return new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
   }, [membranePreview]);

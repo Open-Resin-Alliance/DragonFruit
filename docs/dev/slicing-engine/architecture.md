@@ -16,7 +16,7 @@
 ```text
 SliceJobV3
   -> validate_job (engine)
-  -> parse_triangles (geometry)
+  -> build_triangles (geometry)
   -> build_layer_index (index)
   -> render pipeline (raster + 3DAA post + encode)
        ├─ rasterize → RLE/binary masks

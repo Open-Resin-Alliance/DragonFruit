@@ -133,7 +133,7 @@ if [[ -n "${VALIDATE_DIR:-}" ]]; then
 fi
 
 # Expose V8's gc() to the TS "frontend" so it can actively reclaim the merged
-# geometry after handing positions.bin to the Rust slicer — the slice then runs
+# geometry after handing mesh.dfim to the Rust slicer — the slice then runs
 # with the node process holding ~nothing, keeping the measurement to purely the
 # slicing engine's footprint. (The Rust CLI already measures itself via
 # getrusage(RUSAGE_SELF); this keeps the whole process tree honest too.)

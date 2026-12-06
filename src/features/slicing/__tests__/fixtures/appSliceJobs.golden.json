@@ -32,8 +32,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -166,8 +164,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -300,8 +296,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -434,8 +428,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -569,8 +561,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -704,8 +694,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -839,8 +827,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -968,8 +954,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1097,8 +1081,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1226,8 +1208,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1358,8 +1338,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1490,8 +1468,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1622,8 +1598,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1772,8 +1746,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -1922,8 +1894,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2072,8 +2042,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2187,8 +2155,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2302,8 +2268,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2417,8 +2381,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2532,8 +2494,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2647,8 +2607,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2762,8 +2720,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -2891,8 +2847,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -3020,8 +2974,6 @@
     "layer_height_mm": 0.04,
     "total_layers": 250,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -3410,8 +3362,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -3797,8 +3747,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": "iVBORw==",
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",
@@ -3912,8 +3860,6 @@
     "layer_height_mm": 0.03,
     "total_layers": 334,
     "export_thumbnail_png_base64": null,
-    "mesh_encoding": "raw_f32",
-    "mesh_quantization": null,
     "metadata_json": {
       "version": 2,
       "mode": "wasm_solid_slice_v0",

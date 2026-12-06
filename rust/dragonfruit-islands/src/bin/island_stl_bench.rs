@@ -4,35 +4,13 @@
 //!
 //! Usage: cargo run --release --bin island_stl_bench -- path/to/model.stl
 
-use dragonfruit_islands::geometry::parse_triangles;
+use dragonfruit_islands::geometry::{binary_stl_mesh, mesh_triangles};
 use dragonfruit_islands::model::*;
 use dragonfruit_islands::pipeline::run_island_scan;
 use dragonfruit_islands::rasterize::rasterize_for_island_scan;
 
 use std::fs;
-use std::path::Path;
 use std::time::Instant;
-
-fn load_binary_stl(path: &Path) -> Vec<f32> {
-    let data = fs::read(path).expect("Failed to read STL file");
-    assert!(data.len() >= 84, "STL file too small");
-    let num_triangles = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-    println!("  Triangles: {}", num_triangles);
-    let mut flat = Vec::with_capacity(num_triangles * 9);
-    let mut offset = 84;
-    for _ in 0..num_triangles {
-        offset += 12; // skip normal
-        for _ in 0..3 {
-            let x = f32::from_le_bytes([data[offset], data[offset + 1], data[offset + 2], data[offset + 3]]);
-            let y = f32::from_le_bytes([data[offset + 4], data[offset + 5], data[offset + 6], data[offset + 7]]);
-            let z = f32::from_le_bytes([data[offset + 8], data[offset + 9], data[offset + 10], data[offset + 11]]);
-            flat.push(x); flat.push(y); flat.push(z);
-            offset += 12;
-        }
-        offset += 2; // attribute
-    }
-    flat
-}
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -42,8 +20,10 @@ fn main() {
     println!("======================================\n");
 
     println!("Loading: {}", stl_path);
-    let flat = load_binary_stl(Path::new(stl_path));
-    let triangles = parse_triangles(&flat);
+    let mesh = binary_stl_mesh(&fs::read(stl_path).expect("Failed to read STL file"))
+        .expect("Failed to parse STL file");
+    println!("  Triangles: {}", mesh.triangles.len());
+    let triangles = mesh_triangles(&mesh);
 
     // Bounding box
     let mut min_x = f32::MAX; let mut max_x = f32::MIN;

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
+import { encodeDfim } from '@/utils/dfim';
 import { snapshotGeometryPositions } from '@/utils/geometrySnapshot';
 import { clearPreparedGeometryCacheForModel, prepareModelGeometryForOutput } from '../prepareModelGeometry';
 import { deleteStoredMeshModifiers, storeModelMeshModifiers } from '../meshModifierStore';
@@ -18,7 +19,10 @@ type InvokeCall = { cmd: string; args: unknown };
 // native mesh store (put, hollow by id, read the result, drop).
 function installFakeTauri(): InvokeCall[] {
   const calls: InvokeCall[] = [];
-  const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  const result = {
+    positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+    index: new Uint32Array([0, 1, 2]),
+  };
   const invoke = async (cmd: string, args?: unknown) => {
     calls.push({ cmd, args });
     switch (cmd) {
@@ -29,7 +33,7 @@ function installFakeTauri(): InvokeCall[] {
       case 'mesh_hollow_staged':
         return JSON.stringify({ removedVoxels: 10, meshId: 'hollow-result' });
       case 'mesh_store_read':
-        return new Uint8Array(positions.buffer.slice(0));
+        return encodeDfim(result);
       case 'mesh_store_drop':
         return 1;
       default:
@@ -49,6 +53,7 @@ function buildHollowedModel(
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([
     0, 0, 0, 2, 0, 0, 0, 2, 0,
   ], 3));
+  geometry.setIndex([0, 1, 2]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
   return {

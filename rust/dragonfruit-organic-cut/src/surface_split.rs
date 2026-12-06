@@ -1402,18 +1402,11 @@ mod tests {
                 push_quad(Vec3::new(size, x, y), dy, dz); // right
             }
         }
-        let soup: Vec<f32> = triangles
-            .iter()
-            .flat_map(|t| {
-                t.iter()
-                    .flat_map(|&i| {
-                        let p = positions[i as usize];
-                        [p.x, p.y, p.z]
-                    })
-                    .collect::<Vec<f32>>()
-            })
-            .collect();
-        IndexedMesh::from_triangle_soup(&soup, 1e-5)
+        IndexedMesh {
+            positions,
+            triangles,
+        }
+        .rewelded(1e-5)
     }
 
     /// The face graph has to come out the same on every run. Both of its readers

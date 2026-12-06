@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { takeResultPositions, withNativeMesh } from './nativeMeshStore';
+import { geometryFromIndexedMesh } from './indexedGeometry';
+import { takeResultMesh, withNativeMesh } from './nativeMeshStore';
 import {
   loadTauriCore,
   solidRemeshStoredMesh,
@@ -105,13 +106,10 @@ async function surfaceGeometry<R extends object, P extends { token: string }>(
   try {
     return await withNativeMesh(core, geometry, async (meshId) => {
       const report: R & { meshId?: string } = await run(core, meshId, token);
-      const positions = await takeResultPositions(core, report, command);
+      const mesh = await takeResultMesh(core, report, command);
       delete report.meshId;
 
-      const next = new THREE.BufferGeometry();
-      next.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      next.computeVertexNormals();
-      next.computeBoundingBox();
+      const next = geometryFromIndexedMesh(mesh);
       next.computeBoundingSphere();
       return { report, geometry: next };
     });

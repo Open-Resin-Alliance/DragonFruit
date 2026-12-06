@@ -5,7 +5,7 @@
 //! that engine: no model cache, no half-edge topology, no curvatures, no
 //! Dijkstra/brush proposals, no ROIs. It returns plain world-space coordinates
 //! (like the voxel island system), to be classified and rendered as green minima
-//! pucks. Stateless: one IPC call welds the soup, computes face normals, walks
+//! pucks. Stateless: one IPC call takes the stored mesh, computes face normals, walks
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
@@ -246,16 +246,17 @@ fn scan_minima_internal(mesh: &IndexedMesh, k: Option<usize>) -> Vec<LocalMinimu
         .collect()
 }
 
-/// Tauri IPC command: weld a world-space triangle soup (9 floats per triangle)
-/// and return all local vertical minima. Stateless — no model cache (the cache
-/// in the original only served the dropped brush-proposal feature).
+/// Tauri IPC command: return all local vertical minima of a stored world-space
+/// mesh. `vertex_index` and `seed_triangle_id` address that mesh. The command
+/// consumes the stored mesh. Stateless — no model cache (the cache in the
+/// original only served the dropped brush-proposal feature).
 #[tauri::command]
 pub async fn scan_mesh_minima(
-    positions: Vec<f32>,
+    mesh_id: String,
     k: Option<usize>,
 ) -> Result<Vec<LocalMinimum>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mesh = IndexedMesh::from_triangle_soup(&positions, 1e-5);
+        let mesh = crate::take_stored_mesh(&mesh_id, "Minima scan")?;
         let tri_count = mesh.triangle_count();
         let vert_count = mesh.vertex_count();
 
@@ -418,9 +419,11 @@ pub async fn scan_voxel_islands_from_path(
         // 1. Load and transform mesh
         let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
 
-        // 2. Convert to flat triangle soup and parse into slicing engine triangles
-        let soup = mesh.to_triangle_soup();
-        let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&soup);
+        // 2. Rasterizer triangles straight from the mesh
+        let triangles = dragonfruit_slicing_engine::geometry::build_triangles(
+            crate::vertex_positions(&mesh),
+            &mesh.triangles,
+        );
 
         // 3. Get transformed bounding box
         let bbox = mesh.bbox();
@@ -680,7 +683,7 @@ pub struct CombinedIslandScanResult {
 /// Run voxel islands, mesh minima and overhang classification against an
 /// already-loaded, world-space mesh.
 ///
-/// Every caller supplies the same world-space soup the frontend renders, so a
+/// Every caller supplies the same world-space mesh the frontend renders, so a
 /// `triangleId` in the overhang output indexes the rendered geometry. The three
 /// scans run concurrently on one welded mesh, which is what keeps the combined
 /// command cheaper than three separate passes.
@@ -706,8 +709,10 @@ fn scan_islands_from_mesh(
     let _ = app.emit("island-scan-progress", serde_json::json!({ "done": 5, "total": 100 }));
 
     let bbox = mesh.bbox();
-    let soup = mesh.to_triangle_soup();
-    let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&soup);
+    let triangles = dragonfruit_slicing_engine::geometry::build_triangles(
+        crate::vertex_positions(&mesh),
+        &mesh.triangles,
+    );
 
     let ox = bbox.min.x as f64;
     let oz = -bbox.max.y as f64;
@@ -736,7 +741,7 @@ fn scan_islands_from_mesh(
     let angle_deg = overhang_self_support_angle_deg.unwrap_or(45.0);
     let oh_px_mm = overhang_px_mm.unwrap_or(0.25);
     // The caller passes the geometry the frontend renders for overhang: the
-    // staged soup when it supplied one, otherwise the scan mesh itself.
+    // stored mesh when it supplied one, otherwise the scan mesh itself.
     let overhang_mesh: &IndexedMesh = overhang_mesh_input.as_ref().unwrap_or(&mesh);
     let app_a = app.clone();
     let app_b = app.clone();
@@ -952,13 +957,13 @@ pub async fn scan_islands_from_path(
     overhang_mesh_id: Option<String>,
     has_raft: Option<bool>,
 ) -> Result<CombinedIslandScanResult, String> {
-    // The frontend stores the soup it renders so overhang ids index the
-    // overlay geometry. A soup the store no longer has falls back to the file mesh.
-    let staged_overhang_soup: Option<Vec<f32>> = match overhang_mesh_id.as_deref() {
-        Some(id) => match crate::take_stored_soup(id, "Overhang classification") {
-            Ok(soup) => Some(soup),
+    // The frontend stores the mesh it renders so overhang ids index the
+    // overlay geometry. A mesh the store no longer has falls back to the file mesh.
+    let staged_overhang_mesh = match overhang_mesh_id.as_deref() {
+        Some(id) => match crate::take_stored_mesh(id, "Overhang classification") {
+            Ok(mesh) => Some(mesh),
             Err(err) => {
-                log::warn!("[islands-combined] no overhang soup ({err}); using the file mesh");
+                log::warn!("[islands-combined] no overhang mesh ({err}); using the file mesh");
                 None
             }
         },
@@ -967,9 +972,6 @@ pub async fn scan_islands_from_path(
 
     tauri::async_runtime::spawn_blocking(move || {
         let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
-        let staged_overhang_mesh = staged_overhang_soup
-            .as_deref()
-            .map(|soup| IndexedMesh::from_triangle_soup(soup, 1e-5));
         scan_islands_from_mesh(
             app,
             mesh,
@@ -988,11 +990,11 @@ pub async fn scan_islands_from_path(
     .map_err(|e| format!("Combined island scan panicked: {e}"))?
 }
 
-/// Combined island scan against the staged world-space triangle soup.
+/// Combined island scan against the stored world-space mesh.
 ///
 /// This is the pathless-model entrypoint (a VOXL has no source file): the
-/// frontend stores exactly the positions it renders, so every returned
-/// `triangleId` indexes the rendered geometry. It consumes the stored soup.
+/// frontend stores exactly the mesh it renders, so every returned
+/// `triangleId` indexes the rendered geometry. It consumes the stored mesh.
 #[tauri::command]
 pub async fn scan_islands_staged(
     app: crate::DragonFruitAppHandle,
@@ -1007,8 +1009,7 @@ pub async fn scan_islands_staged(
     has_raft: Option<bool>,
 ) -> Result<CombinedIslandScanResult, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let soup = crate::take_stored_soup(&mesh_id, "Staged island scan")?;
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = crate::take_stored_mesh(&mesh_id, "Staged island scan")?;
         scan_islands_from_mesh(
             app,
             mesh,
@@ -1194,7 +1195,11 @@ mod tests {
             0.0, -1.0, 1.0, 0.0,
         ];
 
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        );
         assert_eq!(mesh.vertex_count(), 5);
 
         let mut adj_vertices = vec![HashSet::new(); mesh.vertex_count()];
@@ -1309,7 +1314,11 @@ mod tests {
         push_tri(17, 15, 16);
         push_tri(17, 16, 13);
 
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        );
 
         let mut normals = Vec::new();
         for fi in 0..mesh.triangle_count() {

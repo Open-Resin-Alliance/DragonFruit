@@ -20,6 +20,7 @@
 
 import type { BufferGeometry } from 'three';
 import { detectVoxelIslands } from '../src/volumeAnalysis/Islands/detect';
+import { indexedMeshFromGeometry, weldExactGeometry } from '../src/utils/indexedGeometry';
 import type { DetectedIsland } from '../src/volumeAnalysis/Islands/types';
 
 export interface DetectOptions {
@@ -106,10 +107,10 @@ export async function detectIslands(
 ): Promise<DetectedIsland[]> {
     await installInProcessWorkers();
     geometry.computeBoundingBox();
-    const positions = geometry.getAttribute('position').array;
+    const mesh = indexedMeshFromGeometry(weldExactGeometry(geometry));
     return detectVoxelIslands(
         {
-            positions: positions instanceof Float32Array ? positions : new Float32Array(Array.from(positions)),
+            mesh,
             bbox: geometry.boundingBox!.clone(),
         },
         options.layerHeightMm,

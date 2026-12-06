@@ -20,7 +20,7 @@
 // stubs `npm test` loads for the same reason. The CLI runs as CommonJS under tsx,
 // so the imports below are resolved one after another, after this has run.
 import './test-unit/register.mjs';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'fs';
+import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { basename, resolve, dirname } from 'path';
@@ -31,6 +31,8 @@ import { v4 as uuidv4 } from 'uuid';
 import { parseVoxlAuto } from '../src/features/scene/voxl/codec';
 import { decodeVoxlBodyChunk, serializeVoxlDocumentV2 } from '../src/features/scene/voxl/codec-v2';
 import { reportAddressesTriangleSoup } from '../src/features/scene/voxl/classification';
+import { encodeDfim, type IndexedMeshArrays } from '../src/utils/dfim';
+import { geometryFromIndexedMesh, weldExactPositions } from '../src/utils/indexedGeometry';
 import {
   DYNAMIC_PLATE_ORDERING,
   VOXL_PLATE_ORDERING_EXTENSION,
@@ -1128,7 +1130,7 @@ async function scenePlace(args: ReturnType<typeof parseArgs>): Promise<void> {
   }
   if (!meshPath) throw new Error(`Mesh not found: ${candidates.join(', ')}`);
 
-  const positions = loadBinaryStl(meshPath);
+  const { positions } = loadBinaryStl(meshPath);
   let minZ = Infinity;
   for (let i = 2; i < positions.length; i += 3) {
     if (positions[i] < minZ) minZ = positions[i];
@@ -1159,8 +1161,8 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
   const visibleModels = doc.models.filter((m) => m.visible);
   if (visibleModels.length === 0) throw new Error('No visible models');
 
-  // Merge all model positions with translations
-  const allPositions: Float32Array[] = [];
+  // Merge all model meshes with their transforms
+  const meshes: IndexedMeshArrays[] = [];
   for (const model of visibleModels) {
     const meshFileName = model.mesh.fileName ?? model.name + '.stl';
     const candidates = [resolve(meshDir, meshFileName), meshFileName, resolve(meshFileName)];
@@ -1170,20 +1172,16 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
     }
     if (!meshPath) throw new Error(`Mesh not found for '${model.name}': ${candidates.join(', ')}`);
 
-    const positions = loadBinaryStl(meshPath);
-    applyVoxlTransform(positions, model.transform);
-    allPositions.push(positions);
+    const mesh = loadBinaryStl(meshPath);
+    applyVoxlTransform(mesh.positions, model.transform);
+    meshes.push(mesh);
   }
 
-  // Merge + write positions.bin
-  const totalFloats = allPositions.reduce((sum, p) => sum + p.length, 0);
-  const merged = new Float32Array(totalFloats);
-  let off = 0;
-  for (const p of allPositions) { merged.set(p, off); off += p.length; }
+  // Merge + write mesh.dfim
+  const merged = mergeIndexedMeshes(meshes);
 
   const tmpDir = makeTempDir('df-export-stl-');
-  const posPath = resolve(tmpDir, 'positions.bin');
-  writePositionsBin(posPath, merged);
+  writeFileSync(resolve(tmpDir, 'mesh.dfim'), encodeDfim(merged));
 
   // Shell out to Rust CLI
   execFileSync(rustCliPath(), ['mesh', 'export-stl', '-i', tmpDir, '-o', resolve(output)], { stdio: 'inherit' });
@@ -1193,7 +1191,7 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
     console.log(JSON.stringify({
       output: resolve(output),
       models: visibleModels.length,
-      triangles: totalFloats / 9,
+      triangles: merged.index.length / 3,
     }, null, 2));
   }
 }
@@ -1212,15 +1210,19 @@ import {
 } from '../src/features/scene/arrange/highPrecisionArrange';
 import type { ArrangeAnchorMode } from '../src/components/controls/ArrangePanel';
 
-/**
- * Build a THREE.BufferGeometry from flat f32 STL positions.
- */
-function geometryFromPositions(positions: Float32Array): THREE.BufferGeometry {
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geom.computeBoundingBox();
-  geom.computeBoundingSphere();
-  return geom;
+function mergeIndexedMeshes(meshes: readonly IndexedMeshArrays[]): IndexedMeshArrays {
+  const positions = new Float32Array(meshes.reduce((sum, mesh) => sum + mesh.positions.length, 0));
+  const index = new Uint32Array(meshes.reduce((sum, mesh) => sum + mesh.index.length, 0));
+  let vertexFloats = 0;
+  let indexAt = 0;
+  for (const mesh of meshes) {
+    positions.set(mesh.positions, vertexFloats);
+    const base = vertexFloats / 3;
+    for (let i = 0; i < mesh.index.length; i += 1) index[indexAt + i] = mesh.index[i] + base;
+    vertexFloats += mesh.positions.length;
+    indexAt += mesh.index.length;
+  }
+  return { positions, index };
 }
 
 async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
@@ -1253,9 +1255,8 @@ async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
     // Cache geometry per mesh file (duplicates share the same geometry)
     let cached = geometryCache.get(meshPath);
     if (!cached) {
-      const positions = loadBinaryStl(meshPath);
-      const geom = geometryFromPositions(positions);
-      geom.computeBoundingBox();
+      const geom = geometryFromIndexedMesh(loadBinaryStl(meshPath));
+      geom.computeBoundingSphere();
       const bb = geom.boundingBox!;
       const center = new THREE.Vector3();
       bb.getCenter(center);
@@ -1334,14 +1335,14 @@ async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Load a binary STL and return flat f32 positions [x,y,z,...].
+ * Load a binary STL as an exactly welded indexed mesh.
  * Same logic as cli.rs load_binary_stl.
  */
-function loadBinaryStl(path: string): Float32Array {
+function loadBinaryStl(path: string): IndexedMeshArrays {
   return parseBinaryStl(readFileSync(path));
 }
 
-function parseBinaryStl(data: Buffer): Float32Array {
+function parseBinaryStl(data: Buffer): IndexedMeshArrays {
   if (data.length < 84) throw new Error(`STL file too small: ${data.length} bytes`);
 
   const numTriangles = data.readUInt32LE(80);
@@ -1361,7 +1362,7 @@ function parseBinaryStl(data: Buffer): Float32Array {
     }
     offset += 2; // attribute byte count
   }
-  return positions;
+  return weldExactPositions(positions);
 }
 
 /**
@@ -1432,15 +1433,7 @@ function applyVoxlTransform(
   }
 }
 
-/**
- * Write flat f32 positions to a binary file (same as cli.rs write_positions_bin).
- */
-function writePositionsBin(path: string, positions: Float32Array): void {
-  writeFileSync(path, Buffer.from(positions.buffer, positions.byteOffset, positions.byteLength));
-}
-
-/** Shared zero-length array to overwrite a reference we want dropped without a fresh alloc. */
-const EMPTY_F32 = new Float32Array(0);
+const DFIM_WRITE_CHUNK_BYTES = 64 * 1024 * 1024;
 
 /**
  * Best-effort hand of freed memory back to V8/OS. Only actually does anything when
@@ -1588,7 +1581,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   const modelInputs: SceneSliceModelInput[] = [];
 
   for (const model of visibleModels) {
-    let positions: Float32Array;
+    let mesh: IndexedMeshArrays;
 
     // Mesh modifiers (hollowing / hole punches) are reconstructed by the codec
     // from the MODL JSON + the HSRC/CAVT/PSRC snapshot chunks. Only a modifier
@@ -1614,7 +1607,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     if (embedded) {
       // `embedded-chunk`/`embedded-file`: the codec already decoded the geometry
       // to STL bytes — no filesystem lookup needed.
-      positions = parseBinaryStl(Buffer.from(embedded.buffer, embedded.byteOffset, embedded.byteLength));
+      mesh = parseBinaryStl(Buffer.from(embedded.buffer, embedded.byteOffset, embedded.byteLength));
       source = embedded === origBytes ? 'orig' : 'mesh';
       console.error(`  loading ${model.name}: <embedded ${source}${modifiersBaked ? ', baked-modifiers' : ''}>`);
     } else if (model.mesh.mode === 'external-file' || model.mesh.fileName) {
@@ -1632,13 +1625,13 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       if (!meshPath) throw new Error(`Mesh file not found for model '${model.name}': tried ${candidates.join(', ')}`);
 
       console.error(`  loading ${model.name}: ${meshPath}`);
-      positions = loadBinaryStl(meshPath);
+      mesh = loadBinaryStl(meshPath);
     } else {
       throw new Error(`Model '${model.name}' has mesh.mode='${model.mesh.mode}' but no embedded bytes and no fileName`);
     }
 
     // Apply full scene transform (position + rotation + scale)
-    applyVoxlTransform(positions, model.transform);
+    applyVoxlTransform(mesh.positions, model.transform);
     const t = model.transform;
     const hasRot = t.rotation.x !== 0 || t.rotation.y !== 0 || t.rotation.z !== 0;
     const hasScl = t.scale.x !== 1 || t.scale.y !== 1 || t.scale.z !== 1;
@@ -1656,7 +1649,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     // whether the boundary still addresses these bytes is shared with the app's own
     // reader; see `reportAddressesTriangleSoup`.
     const classification = source === 'mesh' ? model.classification : undefined;
-    const triangles = positions.length / 9;
+    const triangles = mesh.index.length / 3;
     const boundary = classification
       && !(model.isSupportGeometry ?? false)
       && reportAddressesTriangleSoup(classification, triangles)
@@ -1666,7 +1659,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       ? classification.model_triangle_count
       : null;
     if (boundary != null) {
-      const cut = boundary * 9;
+      const cut = boundary * 3;
       console.error(`    classification: ${boundary} model + ${triangles - boundary} support triangles`);
       modelInputs.push({
         id: model.id,
@@ -1674,7 +1667,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
         color: model.color,
         polygonCount: boundary,
         isSupportGeometry: false,
-        positions: positions.subarray(0, cut),
+        mesh: { positions: mesh.positions, index: mesh.index.subarray(0, cut) },
       });
       modelInputs.push({
         id: `${model.id}#support`,
@@ -1682,7 +1675,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
         color: model.color,
         polygonCount: triangles - boundary,
         isSupportGeometry: true,
-        positions: positions.subarray(cut),
+        mesh: { positions: mesh.positions, index: mesh.index.subarray(cut) },
       });
       continue;
     }
@@ -1693,7 +1686,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       color: model.color,
       polygonCount: model.polygonCount,
       isSupportGeometry: model.isSupportGeometry ?? false,
-      positions,
+      mesh,
     });
   }
 
@@ -1702,7 +1695,8 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   // derives the layer count — one shared path keeps `scene slice` in parity with
   // the GUI slice. Without a printer (raw engine defaults) only the model
   // geometry is sliced.
-  let meshPositions: Float32Array;
+  let meshParts: Iterable<Uint8Array>;
+  let totalTriangles: number;
   let modelTriangleCount: number;
   let maxZMm = 0;
   const raftOn = Boolean(raftSettings) || (raftMode !== undefined && raftMode !== 'off');
@@ -1717,44 +1711,46 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       plateOffsetMm: plate.scope.offsetMm,
       supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
     });
-    meshPositions = mesh.trianglesXYZ;
+    meshParts = mesh.mesh.chunks(DFIM_WRITE_CHUNK_BYTES);
+    totalTriangles = mesh.mesh.triangleCount;
     modelTriangleCount = mesh.modelTriangleCount;
     maxZMm = mesh.meshBounds.maxZ;
-    const supportTriangles = meshPositions.length / 9 - modelTriangleCount;
+    const supportTriangles = totalTriangles - modelTriangleCount;
     console.error(`scene slice: ${modelTriangleCount} model + ${supportTriangles} support${raftOn ? '+raft' : ''} triangles`);
   } else {
     if (raftOn) throw new Error('--raft / --raft-settings need a printer; pass --printer');
-    const totalFloats = modelInputs.reduce((sum, m) => sum + m.positions.length, 0);
-    meshPositions = new Float32Array(totalFloats);
-    let writeOffset = 0;
-    for (const m of modelInputs) {
-      for (let i = 0; i < m.positions.length; i += 3) {
-        m.positions[i] -= dxMm;
-        m.positions[i + 1] -= dyMm;
-        if (m.positions[i + 2] > maxZMm) maxZMm = m.positions[i + 2];
-      }
-      meshPositions.set(m.positions, writeOffset);
-      writeOffset += m.positions.length;
+    const merged = mergeIndexedMeshes(modelInputs.map((m) => m.mesh));
+    const positions = merged.positions;
+    for (let i = 0; i < positions.length; i += 3) {
+      positions[i] -= dxMm;
+      positions[i + 1] -= dyMm;
+      if (positions[i + 2] > maxZMm) maxZMm = positions[i + 2];
     }
-    modelTriangleCount = totalFloats / 9;
+    meshParts = [encodeDfim(merged)];
+    totalTriangles = merged.index.length / 3;
+    modelTriangleCount = totalTriangles;
     console.error(`scene slice: ${modelTriangleCount} model triangles (no printer: supports not sliced)`);
   }
   // The per-model buffers are now consumed; drop them before writing out.
   modelInputs.length = 0;
   releaseHeap();
 
-  // Phase 3: Write positions.bin
+  // Phase 3: Write mesh.dfim
   const tmpDir = makeTempDir('df-scene-slice-');
-  const mergedPath = resolve(tmpDir, 'positions.bin');
-  const totalTriangles = meshPositions.length / 9;
-  writePositionsBin(mergedPath, meshPositions);
+  const mergedPath = resolve(tmpDir, 'mesh.dfim');
+  const fd = openSync(mergedPath, 'w');
+  try {
+    for (const part of meshParts) writeSync(fd, part);
+  } finally {
+    closeSync(fd);
+  }
   console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
 
-  // Hand-off complete: positions.bin on disk now owns the geometry, and the
+  // Hand-off complete: mesh.dfim on disk now owns the geometry, and the
   // slicing engine (Rust) reads it from there — node holds nothing the engine
   // needs. Drop the mesh buffer (the last large buffer) before shelling out so
   // the process sits near-idle in RAM during the blocking slice.
-  meshPositions = EMPTY_F32;
+  meshParts = [];
   releaseHeap();
 
   // Phase 4: Shell out to Rust slicer

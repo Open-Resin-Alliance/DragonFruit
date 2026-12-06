@@ -384,6 +384,7 @@ export function SceneOverlays({
                   depthTest
                   depthWrite={false}
                   side={THREE.DoubleSide}
+                  flatShading
                   roughness={0.65}
                   metalness={0.0}
                 />
@@ -409,6 +410,7 @@ export function SceneOverlays({
                 depthTest
                 depthWrite={false}
                 side={THREE.DoubleSide}
+                flatShading
                 roughness={0.55}
                 metalness={0.0}
               />

@@ -6,27 +6,26 @@
 //! asks the same command: the loaders, the importers that build geometry in the
 //! renderer (LYS, via `plugins/lys-import/`), and the operations that replace a mesh.
 //!
-//! In: a non-indexed triangle soup in the request body, 9 floats per triangle. It is
-//! welded on the way in, which is what gives the refinement shared edges to split.
+//! In: the model's indexed mesh as DFIM (`dragonfruit_mesh_core::dfim`) in the request
+//! body. Its shared edges are what the refinement splits.
 //!
 //! Out: a `DFMX` payload (`mesh_repair::encode_mesh_bodies`). No bodies when the mesh
 //! has nothing to split, so the caller draws its own mesh. Otherwise one body, the
-//! display mesh, with its face normals. When the request carries the caller's native
-//! mesh store client (`x-mesh-client-id`, sent when it will bake the AO), the display
-//! mesh is also kept for the bake and the payload names it, so the AO is not sent the
-//! soup back.
+//! display mesh. When the request carries the caller's native mesh store client
+//! (`x-mesh-client-id`, sent when it will bake the AO), the display mesh is also kept
+//! for the bake and the payload names it, so the AO is not sent the mesh back.
 
 use std::sync::Arc;
 
-use dragonfruit_mesh_core::mesh::IndexedMesh;
-use dragonfruit_mesh_repair::io::{refine_coarse_faces, DEFAULT_MERGE_EPSILON};
+use dragonfruit_mesh_core::dfim;
+use dragonfruit_mesh_repair::io::refine_coarse_faces;
 use tauri::ipc::{InvokeBody, Request, Response};
 
 #[tauri::command]
-pub async fn refine_mesh_soup(request: Request<'_>) -> Result<Response, String> {
+pub async fn refine_display_mesh(request: Request<'_>) -> Result<Response, String> {
     let bytes = match request.body() {
         InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => return Err("refine_mesh_soup expects a raw binary body".into()),
+        InvokeBody::Json(_) => return Err("refine_display_mesh expects a raw binary body".into()),
     };
     let bake_client = request
         .headers()
@@ -37,27 +36,19 @@ pub async fn refine_mesh_soup(request: Request<'_>) -> Result<Response, String> 
         .map(str::to_string);
 
     tauri::async_runtime::spawn_blocking(move || {
-        refine_soup(&bytes, bake_client.as_deref()).map(Response::new)
+        refine(&bytes, bake_client.as_deref()).map(Response::new)
     })
     .await
     .map_err(|e| format!("refine task panicked: {e}"))?
 }
 
-/// The command's work, apart from the IPC: a soup in, a `DFMX` payload out, and the
+/// The command's work, apart from the IPC: a DFIM mesh in, a `DFMX` payload out, and the
 /// display mesh kept for `bake_client`'s AO bake when there is one.
-fn refine_soup(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, String> {
-    let soup: &[f32] =
-        bytemuck::try_cast_slice(bytes).map_err(|e| format!("positions cast: {e}"))?;
-    if !soup.len().is_multiple_of(9) {
-        return Err(format!(
-            "positions are not a multiple of 9 floats: {}",
-            soup.len()
-        ));
-    }
+fn refine(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
-    let mesh = IndexedMesh::from_triangle_soup(soup, DEFAULT_MERGE_EPSILON);
+    let mesh = dfim::decode(bytes).map_err(|e| format!("refine_display_mesh: {e}"))?;
     if mesh.triangles.is_empty() {
-        return Err("refine_mesh_soup: no triangles".to_string());
+        return Err("refine_display_mesh: no triangles".to_string());
     }
     let source_triangles = mesh.triangles.len();
     // The same rule, threshold and budget the loaders used to apply to the model.
@@ -69,7 +60,7 @@ fn refine_soup(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, Strin
         return crate::mesh_repair::encode_mesh_bodies(&[], 0, false, None, None, None);
     }
     log::info!(
-        "[refine_mesh_soup] {source_triangles} triangles -> {triangles} for display in {}ms",
+        "[refine_display_mesh] {source_triangles} triangles -> {triangles} for display in {}ms",
         started.elapsed().as_millis(),
     );
 
@@ -96,6 +87,7 @@ fn refine_soup(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
 
     fn header_u32(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
@@ -109,25 +101,28 @@ mod tests {
         String::from_utf8(payload[start..start + len].to_vec()).unwrap()
     }
 
-    /// A flat unit square as a soup, split into `cells × cells` quads.
-    fn square_soup(cells: usize) -> Vec<f32> {
+    /// A flat unit square as DFIM, split into `cells × cells` quads.
+    fn square(cells: usize) -> Vec<u8> {
         let step = 1.0 / cells as f32;
-        let mut soup = Vec::new();
+        let mut corners = Vec::new();
         for row in 0..cells {
             for col in 0..cells {
                 let (x0, y0) = (col as f32 * step, row as f32 * step);
                 let (x1, y1) = (x0 + step, y0 + step);
-                soup.extend_from_slice(&[x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0]);
-                soup.extend_from_slice(&[x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0]);
+                corners.extend([(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)]);
             }
         }
-        soup
+        let mesh = IndexedMesh::weld_corners_exact(corners.len(), |i| {
+            let (x, y) = corners[i];
+            Vec3::new(x, y, 0.0)
+        });
+        dfim::encode(&mesh)
     }
 
     #[test]
     fn a_fine_mesh_has_no_display_mesh() {
         // Edges of 1/60 against a diagonal of √2: well under the 2% the AO needs.
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(60)), Some("c")).unwrap();
+        let payload = refine(&square(60), Some("c")).unwrap();
         assert_eq!(&payload[0..4], b"DFMX");
         assert_eq!(
             header_u32(&payload, 12),
@@ -139,8 +134,7 @@ mod tests {
 
     #[test]
     fn a_coarse_mesh_gets_a_finer_display_mesh_kept_for_the_bake() {
-        let payload =
-            refine_soup(bytemuck::cast_slice(&square_soup(1)), Some("refine-test")).unwrap();
+        let payload = refine(&square(1), Some("refine-test")).unwrap();
         assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
         let triangles = header_u32(&payload, 32) as usize;
         assert!(
@@ -164,15 +158,15 @@ mod tests {
 
     #[test]
     fn a_caller_that_will_not_bake_gets_the_display_mesh_and_nothing_is_kept() {
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(1)), None).unwrap();
+        let payload = refine(&square(1), None).unwrap();
         assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
         assert_eq!(header_u32(&payload, 28), 0, "nothing kept for the bake");
     }
 
     #[test]
-    fn a_soup_that_is_not_whole_triangles_is_refused() {
-        let soup = [0.0f32; 10];
-        assert!(refine_soup(bytemuck::cast_slice(&soup), None).is_err());
-        assert!(refine_soup(&[], None).is_err());
+    fn a_body_that_is_not_a_mesh_or_has_no_triangles_is_refused() {
+        let err = refine(&[0u8; 10], None).unwrap_err();
+        assert!(err.contains("dfim/bad-magic"), "{err}");
+        assert!(refine(&dfim::encode(&IndexedMesh::default()), None).is_err());
     }
 }

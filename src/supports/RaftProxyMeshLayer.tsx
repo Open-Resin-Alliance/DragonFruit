@@ -11,6 +11,8 @@ import type { SupportState } from './types';
 import { buildSolidRaftPreviewMeshes } from './Settings/AnatomyPreview/PreviewTypes/Raft/buildSolidRaftPreviewMeshes';
 import { buildLineRaftPreviewMeshes } from './Settings/AnatomyPreview/PreviewTypes/Raft/buildLineRaftPreviewMeshes';
 import { MARQUEE_CANDIDATE_TINT_FACTOR } from '@/utils/marqueeCandidateTint';
+import { accelerateGeometry } from '@/utils/bvh';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { supportAnswersPointer, SCENERY_DIM } from '@/features/scene/plates/plateInteractivity';
 import {
   collectRaftBaseCirclesByModel,
@@ -66,7 +68,7 @@ const EMPTY_PLATE_CLEARANCE_TARGETS: readonly PlateFootprintSource[] = Object.fr
  * ~0.12 ms with a tree.
  */
 function withBoundsTree<T extends THREE.BufferGeometry>(geometry: T): T {
-  if (typeof geometry.computeBoundsTree === 'function') geometry.computeBoundsTree();
+  accelerateGeometry(geometry);
   return geometry;
 }
 
@@ -267,55 +269,13 @@ function blendColor(baseHex: string, tintHex: string, strength: number): string 
 function mergeGeometryParts(parts: Array<THREE.BufferGeometry | null | undefined>): THREE.BufferGeometry | null {
   const valid = parts.filter((geometry): geometry is THREE.BufferGeometry => !!geometry);
   if (valid.length === 0) return null;
-  if (valid.length === 1) return valid[0].clone();
+  // Position + index only, so every part shares one attribute layout.
+  const stripped = valid.map((geometry) => weldExactGeometry(geometry));
+  if (stripped.length === 1) return stripped[0];
 
-  const clones = valid.map((geometry) => {
-    const cloned = geometry.clone();
-    const nonIndexed = cloned.index ? (cloned.toNonIndexed() ?? cloned) : cloned;
-    if (nonIndexed !== cloned) cloned.dispose();
-
-    if (!nonIndexed.getAttribute('normal')) {
-      nonIndexed.computeVertexNormals();
-    }
-
-    // Keep only the attributes shared by every geometry so mergeGeometries
-    // does not fail on mixed attribute layouts (e.g., uv present on some parts only).
-    return nonIndexed;
-  });
-
-  const sharedAttributeNames = new Set<string>(Object.keys(clones[0].attributes));
-  for (let i = 1; i < clones.length; i += 1) {
-    const names = new Set<string>(Object.keys(clones[i].attributes));
-    for (const name of Array.from(sharedAttributeNames)) {
-      if (!names.has(name)) sharedAttributeNames.delete(name);
-    }
-  }
-
-  if (!sharedAttributeNames.has('position')) {
-    const fallback = clones[0];
-    for (let i = 1; i < clones.length; i += 1) clones[i].dispose();
-    return fallback;
-  }
-
-  for (const clone of clones) {
-    const names = Object.keys(clone.attributes);
-    for (const name of names) {
-      if (!sharedAttributeNames.has(name)) {
-        clone.deleteAttribute(name);
-      }
-    }
-  }
-
-  const merged = mergeGeometries(clones, false);
-
-  if (merged) {
-    for (const clone of clones) clone.dispose();
-    return merged;
-  }
-
-  const fallback = clones[0];
-  for (let i = 1; i < clones.length; i += 1) clones[i].dispose();
-  return fallback;
+  const merged = mergeGeometries(stripped, false);
+  for (const part of stripped) part.dispose();
+  return merged;
 }
 
 function disposeGeneratedMeshes(meshes: Array<THREE.Mesh | null | undefined>) {
@@ -588,6 +548,7 @@ export function RaftProxyMeshLayer({
                 color={entry.bottomColor}
                 roughness={0.9}
                 metalness={0.0}
+                flatShading
                 side={entry.kind === 'line' ? THREE.DoubleSide : THREE.FrontSide}
                 transparent={raftTransparent}
                 opacity={raftOpacity}
@@ -611,6 +572,7 @@ export function RaftProxyMeshLayer({
                 color={entry.wallColor}
                 roughness={0.9}
                 metalness={0.0}
+                flatShading
                 transparent={raftTransparent}
                 opacity={raftOpacity}
                 depthWrite

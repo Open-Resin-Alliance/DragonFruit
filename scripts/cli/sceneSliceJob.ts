@@ -237,7 +237,7 @@ export type SceneSliceGeometry = {
   models: SliceJobManifestModel[];
   /**
    * Model-only triangle count, the split point before baked support/raft
-   * triangles in `positions.bin`. Omitted (or 0) means the whole mesh is model
+   * triangles in `mesh.dfim`. Omitted (or 0) means the whole mesh is model
    * geometry and the engine treats it as one piece.
    */
   modelTriangleCount?: number;
@@ -303,12 +303,11 @@ export function buildSceneSliceRun(
   }
 
   // The app's defaults for what its performance settings decide. The model
-  // triangle count is the split point for baked supports in `positions.bin`;
+  // triangle count is the split point for baked supports in `mesh.dfim`;
   // 0 lets `slice run` treat the whole mesh as model geometry.
-  const payload = toNativeMetadataPayload({
-    ...buildNativeSliceJob(assembled, { pngCompressionMode: 'auto', aaOnSupportsFallback: false, modelTriangleCount: geometry.modelTriangleCount ?? 0 }),
-    trianglesXYZ: new Float32Array(0),
-  });
+  const payload = toNativeMetadataPayload(
+    buildNativeSliceJob(assembled, { pngCompressionMode: 'auto', aaOnSupportsFallback: false, modelTriangleCount: geometry.modelTriangleCount ?? 0 }),
+  );
   return {
     args: ['slice', 'run', inputPath, '-o', outputPath, '--job', jobPath, '--json'],
     assembled,

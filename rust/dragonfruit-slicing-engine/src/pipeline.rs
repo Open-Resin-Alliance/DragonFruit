@@ -237,7 +237,8 @@ impl PerturbSupportSplitJobs {
             return None;
         }
         let mut model = job.clone();
-        model.triangles_xyz = Vec::new();
+        model.vertices_xyz = Vec::new();
+        model.triangle_indices = Vec::new();
         // Candidates are already partitioned. Do not re-enter the generic
         // support bypass, which materializes a full-frame model mask.
         model.aa_on_supports = true;

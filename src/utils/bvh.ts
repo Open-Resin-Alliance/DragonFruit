@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 // Pinned to three-mesh-bvh@0.8.3 (same version drei bundles) to avoid version conflicts
-import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast } from 'three-mesh-bvh';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
+
+/** `indirect` keeps `geometry.index` in canonical triangle order. */
+const BVH_OPTIONS = { indirect: true, maxLeafTris: 24 } as const;
 
 /**
  * Augment THREE.BufferGeometry with BVH acceleration methods.
@@ -28,7 +31,7 @@ export function accelerateGeometry(geometry: THREE.BufferGeometry): THREE.Buffer
     console.log('[BVH] Computing bounds tree for geometry...');
     const startTime = performance.now();
     
-    geometry.computeBoundsTree();
+    geometry.computeBoundsTree(BVH_OPTIONS);
     
     const endTime = performance.now();
     console.log(`[BVH] Bounds tree computed in ${(endTime - startTime).toFixed(2)}ms`);
@@ -37,6 +40,10 @@ export function accelerateGeometry(geometry: THREE.BufferGeometry): THREE.Buffer
   }
   
   return geometry;
+}
+
+export function buildMeshBVH(geometry: THREE.BufferGeometry): MeshBVH {
+  return new MeshBVH(geometry, BVH_OPTIONS);
 }
 
 /**
