@@ -31,7 +31,7 @@ import { v4 as uuidv4 } from 'uuid';
 import { parseVoxlAuto } from '../src/features/scene/voxl/codec';
 import { decodeVoxlBodyChunk, serializeVoxlDocumentV2 } from '../src/features/scene/voxl/codec-v2';
 import { reportAddressesTriangleSoup } from '../src/features/scene/voxl/classification';
-import { encodeDfim, type IndexedMeshArrays } from '../src/utils/dfim';
+import { encodeDfim, mergeIndexedMeshes, type IndexedMeshArrays } from '../src/utils/dfim';
 import { geometryFromIndexedMesh, weldExactPositions } from '../src/utils/indexedGeometry';
 import {
   DYNAMIC_PLATE_ORDERING,
@@ -1210,21 +1210,6 @@ import {
 } from '../src/features/scene/arrange/highPrecisionArrange';
 import type { ArrangeAnchorMode } from '../src/components/controls/ArrangePanel';
 
-function mergeIndexedMeshes(meshes: readonly IndexedMeshArrays[]): IndexedMeshArrays {
-  const positions = new Float32Array(meshes.reduce((sum, mesh) => sum + mesh.positions.length, 0));
-  const index = new Uint32Array(meshes.reduce((sum, mesh) => sum + mesh.index.length, 0));
-  let vertexFloats = 0;
-  let indexAt = 0;
-  for (const mesh of meshes) {
-    positions.set(mesh.positions, vertexFloats);
-    const base = vertexFloats / 3;
-    for (let i = 0; i < mesh.index.length; i += 1) index[indexAt + i] = mesh.index[i] + base;
-    vertexFloats += mesh.positions.length;
-    indexAt += mesh.index.length;
-  }
-  return { positions, index };
-}
-
 async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: scene arrange <scene.voxl> [--spacing 2] [--build-width-mm 218] [--build-depth-mm 122] [--mesh-dir <dir>]');
@@ -1527,7 +1512,9 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       + '  [--dither on|off] [--dither-bit-depth N] [--dither-device-gamma G]\n'
       + '  [--raft off|solid|line]                          bake a raft under rooted supports (default: off)\n'
       + '  [--raft-settings <raft.json>]                    full raft settings, as the app stores them (merged over defaults)\n'
-      + '  [--layer-height N] [--build-width-mm N] [--build-depth-mm N]  override the material / printer',
+      + '  [--layer-height N] [--build-width-mm N] [--build-depth-mm N]  override the material / printer\n'
+      + '  [--legacy-mesh]                                  build the whole slice mesh here, not the native slicer\'s assembly\n'
+      + '  [--dump-mesh <mesh.dfim>]                        also write the mesh the native slicer slices',
     );
   }
 
@@ -1690,17 +1677,56 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     });
   }
 
-  // Phase 2: Assemble the slice mesh. With a printer, the app's own orchestrator
-  // merges models + supports + raft, splits model from support triangles, and
-  // derives the layer count — one shared path keeps `scene slice` in parity with
-  // the GUI slice. Without a printer (raw engine defaults) only the model
+  // Phase 2: Assemble the slice mesh. With a printer, the app's own code splits
+  // model from support triangles and resolves the supports and raft — one
+  // shared path keeps `scene slice` in parity with the GUI slice. The native
+  // slicer builds the mesh from the assembly (model parts, support primitive
+  // records, raft); `--legacy-mesh` has the app's orchestrator build the whole
+  // mesh here instead. Without a printer (raw engine defaults) only the model
   // geometry is sliced.
-  let meshParts: Iterable<Uint8Array>;
-  let totalTriangles: number;
-  let modelTriangleCount: number;
+  const tmpDir = makeTempDir('df-scene-slice-');
+  let input: string[] = [];
+  let meshParts: Iterable<Uint8Array> = [];
+  let totalTriangles: number | undefined;
+  let modelTriangleCount: number | undefined;
   let maxZMm = 0;
   const raftOn = Boolean(raftSettings) || (raftMode !== undefined && raftMode !== 'off');
-  if (job.printer && job.material) {
+  if (job.printer && job.material && args.flags['legacy-mesh'] !== true) {
+    const assembly = await loadSceneSliceMesh().buildSceneSliceAssembly({
+      models: modelInputs,
+      supports: doc.supports,
+      printerProfile: job.printer,
+      materialProfile: job.material,
+      raftMode,
+      raftSettings,
+      plateOffsetMm: plate.scope.offsetMm,
+      supportTipShrinkPercent: sliceJob.resolveSceneTipShrinkPercent(job),
+    });
+    const parts = assembly.parts.map((part, i) => {
+      const meshFile = `part-${i}.dfim`;
+      writeFileSync(resolve(tmpDir, meshFile), encodeDfim(part.mesh));
+      return { meshFile, center: part.center, matrix: part.matrix, ranges: part.ranges };
+    });
+    const { dfsp, raft } = assembly.supports;
+    writeFileSync(resolve(tmpDir, 'supports.dfsp'), dfsp);
+    if (raft) writeFileSync(resolve(tmpDir, 'raft.dfim'), encodeDfim(raft));
+    writeFileSync(resolve(tmpDir, 'assembly.json'), JSON.stringify({
+      plateOffsetMm: [dxMm, dyMm],
+      parts,
+      supportPrimitivesFile: 'supports.dfsp',
+      raftMeshFile: raft ? 'raft.dfim' : null,
+    }));
+    input = ['--assembly', tmpDir];
+    // The layer count comes from the assembled mesh's height, which only the native slicer builds.
+    const measured = execFileSync(rustCliPath(), ['slice', 'assembly-max-z', ...input], { encoding: 'utf-8' });
+    const maxZ: unknown = JSON.parse(measured).max_z;
+    // A mesh with no vertices reports null, the builder's -Infinity.
+    maxZMm = typeof maxZ === 'number' ? maxZ : -Infinity;
+    console.error(
+      `scene slice: ${parts.length} model parts, ${dfsp.byteLength} bytes of support primitives`
+      + `${raft ? `, ${raft.index.length / 3} raft triangles` : ''} -> ${tmpDir}`,
+    );
+  } else if (job.printer && job.material) {
     const mesh = await loadSceneSliceMesh().buildSceneSliceMesh({
       models: modelInputs,
       supports: doc.supports,
@@ -1735,16 +1761,18 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   modelInputs.length = 0;
   releaseHeap();
 
-  // Phase 3: Write mesh.dfim
-  const tmpDir = makeTempDir('df-scene-slice-');
-  const mergedPath = resolve(tmpDir, 'mesh.dfim');
-  const fd = openSync(mergedPath, 'w');
-  try {
-    for (const part of meshParts) writeSync(fd, part);
-  } finally {
-    closeSync(fd);
+  // Phase 3: Write mesh.dfim, unless the slicer reads the assembly
+  if (input.length === 0) {
+    const mergedPath = resolve(tmpDir, 'mesh.dfim');
+    const fd = openSync(mergedPath, 'w');
+    try {
+      for (const part of meshParts) writeSync(fd, part);
+    } finally {
+      closeSync(fd);
+    }
+    console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
+    input = [mergedPath];
   }
-  console.error(`  mesh: ${totalTriangles} triangles -> ${mergedPath}`);
 
   // Hand-off complete: mesh.dfim on disk now owns the geometry, and the
   // slicing engine (Rust) reads it from there — node holds nothing the engine
@@ -1763,7 +1791,9 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       polygonCount: model.polygonCount,
       transform: model.transform,
     })),
-  }, mergedPath, resolve(output), resolve(tmpDir, 'job.json'));
+  }, input, resolve(output), resolve(tmpDir, 'job.json'));
+  const dumpMesh = optionalFlag(args.flags, 'dump-mesh');
+  if (dumpMesh) run.args.push('--dump-mesh', resolve(dumpMesh));
   if (run.jobJson) writeFileSync(resolve(tmpDir, 'job.json'), run.jobJson);
   const { assembled } = run;
   if (assembled && job.printer) {
@@ -1804,7 +1834,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     sliceResult.scene = {
       voxl: resolve(voxlPath),
       models: visibleModels.length,
-      total_triangles: totalTriangles,
+      total_triangles: totalTriangles ?? sliceResult.triangle_count,
     };
     console.log(JSON.stringify(sliceResult, null, 2));
   } else {

@@ -9,7 +9,17 @@ import {
   resolveModelMeshModifiers,
   storeModelMeshModifiers,
 } from '../meshModifierStore';
-import { prepareModelGeometryForOutput } from '../prepareModelGeometry';
+import { clearPreparedGeometryCacheForModel, prepareResidentModelsForOutput } from '../prepareModelGeometry';
+import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
+import { residentMeshId } from '@/utils/residentMesh';
+
+function fakeHollowingCore() {
+  return fakeMeshStoreCore((cmd) => {
+    if (cmd === 'mesh_store_lease') return { missing: [] };
+    if (cmd === 'mesh_hollow_staged') return JSON.stringify({ meshId: 'hollowed' });
+    return undefined;
+  });
+}
 
 const HOLLOWING_MODIFIERS: ModelMeshModifiers = {
   hollowing: {
@@ -30,6 +40,7 @@ function makeStrippedModel(id: string): LoadedModel {
     'position',
     new THREE.Float32BufferAttribute([0, 0, 0, 10, 0, 0, 0, 10, 0], 3),
   );
+  geometry.setIndex([0, 1, 2]);
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
   const center = bbox.getCenter(new THREE.Vector3());
@@ -90,20 +101,19 @@ test('store round-trip and resolve precedence', () => {
 // model objects carry meshModifiers: undefined, so any output path reading
 // `model.meshModifiers` directly silently skips unbaked hollowing (and saved
 // VOXLs lose re-editability). With modifiers resolved through the store,
-// prepareModelGeometryForOutput must ATTEMPT hollowing — outside the Tauri
-// desktop runtime that attempt rejects with the "DragonFruit Desktop" error,
-// which is exactly the observable proof the modifiers were seen.
+// the output preparation must bake the hollowing the store holds.
 test('output preparation resolves unbaked hollowing from the external store', async () => {
   const id = 'stripped-hollow-model';
   const model = makeStrippedModel(id);
+  const { core, calls } = fakeHollowingCore();
   try {
     storeModelMeshModifiers(id, HOLLOWING_MODIFIERS);
-    await assert.rejects(
-      () => prepareModelGeometryForOutput(model),
-      /DragonFruit Desktop/,
-      'stored (externalized) hollowing modifiers were not resolved at output time',
-    );
+    const prepared = await prepareResidentModelsForOutput(core, [model], 'lease');
+    assert.equal(prepared.modifiedModelCount, 1, 'stored (externalized) hollowing modifiers were not resolved at output time');
+    assert.equal(prepared.parts[0].meshId, 'hollowed');
+    assert.equal(calls.filter(({ cmd }) => cmd === 'mesh_hollow_staged').length, 1);
   } finally {
+    clearPreparedGeometryCacheForModel(id);
     deleteStoredMeshModifiers(id);
     model.geometry.geometry.dispose();
   }
@@ -112,10 +122,11 @@ test('output preparation resolves unbaked hollowing from the external store', as
 test('output preparation leaves unmodified models untouched', async () => {
   const id = 'plain-model';
   const model = makeStrippedModel(id);
+  const { core } = fakeHollowingCore();
   try {
-    const prepared = await prepareModelGeometryForOutput(model);
-    assert.equal(prepared.geometry, model.geometry.geometry);
-    assert.equal(prepared.disposeAfterUse, false);
+    const prepared = await prepareResidentModelsForOutput(core, [model], 'lease');
+    assert.equal(prepared.modifiedModelCount, 0);
+    assert.equal(prepared.parts[0].meshId, residentMeshId(model.geometry.geometry));
   } finally {
     deleteStoredMeshModifiers(id);
     model.geometry.geometry.dispose();

@@ -3,8 +3,10 @@
 mod cancel_tokens;
 mod file_writer;
 mod file_writer_ipc;
+mod mesh_export;
 mod mesh_minima;
 mod mesh_repair;
+mod mesh_resident;
 mod hollow_source;
 mod organic_cut_source;
 mod mesh_store;
@@ -482,12 +484,12 @@ fn build_save_dialog_with_filters(
 
 static SLICER_POOL: OnceLock<ThreadPool> = OnceLock::new();
 
-/// Takes a stored mesh out of the native mesh store; `what` names the pass in errors.
-pub(crate) fn take_stored_mesh(
+/// A stored mesh, left in the native mesh store; `what` names the pass in errors.
+pub(crate) fn stored_mesh(
     mesh_id: &str,
     what: &str,
-) -> Result<dragonfruit_mesh_core::mesh::IndexedMesh, String> {
-    let (mesh, _) = mesh_store::global().take_indexed_counting_copies(mesh_id)?;
+) -> Result<Arc<dragonfruit_mesh_core::mesh::IndexedMesh>, String> {
+    let mesh = mesh_store::global().get_indexed(mesh_id)?;
     if mesh.triangles.is_empty() {
         return Err(format!("{what} needs a mesh with triangles"));
     }
@@ -559,14 +561,9 @@ struct SliceJobMetadata {
     zaa_pattern: Option<String>,
     #[serde(default)]
     zaa_duplicate_z: Option<bool>,
-    #[serde(default)]
-    model_triangle_count: u32,
     /// Resin tanks the job prints; `1` for every single-material machine.
     #[serde(default = "default_tank_count")]
     tank_count: u32,
-    /// Tank per triangle, aligned with the mesh. Empty means all Tank 1.
-    #[serde(default)]
-    triangle_tank_index: Vec<u32>,
     container_compression_level: u8,
     build_width_mm: f32,
     build_depth_mm: f32,
@@ -715,14 +712,15 @@ struct NativeSliceTempPathResult {
     mesh_input: SliceMeshInput,
 }
 
-/// How the slice got its mesh out of the native mesh store, for the metrics panel.
+/// What the slice read from the native mesh store, for the metrics panel.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SliceMeshInput {
+    /// What the assembly's parts, support primitives and raft cost the store's budget.
     bytes: u64,
-    /// Taking the entry copied it, because another operation still held it.
-    take_copied: bool,
-    take_ns: u64,
+    /// Model-section triangles of the assembled slice; the rest are supports.
+    model_triangle_count: u64,
+    triangle_count: u64,
 }
 
 fn v3_runtime_metrics(
@@ -773,218 +771,17 @@ fn v3_runtime_metrics(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Native mesh export (STL / 3MF)
-// ---------------------------------------------------------------------------
-
-/// Write binary STL directly to `dest_path` from an indexed mesh: one facet per
-/// triangle, its corners read through the index.
-fn write_binary_stl(
-    mesh: &dragonfruit_mesh_core::mesh::IndexedMesh,
-    dest_path: &str,
-) -> Result<(), String> {
-    use std::io::{BufWriter, Write};
-
-    let file =
-        std::fs::File::create(dest_path).map_err(|e| format!("Failed creating STL file: {e}"))?;
-    let mut w = BufWriter::with_capacity(256 * 1024, file);
-
-    // 80-byte header (all zeros)
-    w.write_all(&[0u8; 80])
-        .map_err(|e| format!("STL write: {e}"))?;
-    w.write_all(&(mesh.triangles.len() as u32).to_le_bytes())
-        .map_err(|e| format!("STL write: {e}"))?;
-
-    for triangle in &mesh.triangles {
-        let [v0, v1, v2] = triangle.map(|index| mesh.positions[index as usize]);
-        let (v0x, v0y, v0z) = (v0.x, v0.y, v0.z);
-        let (v1x, v1y, v1z) = (v1.x, v1.y, v1.z);
-        let (v2x, v2y, v2z) = (v2.x, v2.y, v2.z);
-
-        // Face normal = cross(v1 - v0, v2 - v0), normalized
-        let e1x = v1x - v0x;
-        let e1y = v1y - v0y;
-        let e1z = v1z - v0z;
-        let e2x = v2x - v0x;
-        let e2y = v2y - v0y;
-        let e2z = v2z - v0z;
-        let mut nx = e1y * e2z - e1z * e2y;
-        let mut ny = e1z * e2x - e1x * e2z;
-        let mut nz = e1x * e2y - e1y * e2x;
-        let len = (nx * nx + ny * ny + nz * nz).sqrt();
-        if len > 1e-30 {
-            let inv = 1.0 / len;
-            nx *= inv;
-            ny *= inv;
-            nz *= inv;
-        }
-
-        // Normal
-        w.write_all(&nx.to_le_bytes())
-            .map_err(|e| format!("STL write: {e}"))?;
-        w.write_all(&ny.to_le_bytes())
-            .map_err(|e| format!("STL write: {e}"))?;
-        w.write_all(&nz.to_le_bytes())
-            .map_err(|e| format!("STL write: {e}"))?;
-        // 3 vertices
-        for value in [v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z] {
-            w.write_all(&value.to_le_bytes())
-                .map_err(|e| format!("STL write: {e}"))?;
-        }
-        // Attribute byte count
-        w.write_all(&0u16.to_le_bytes())
-            .map_err(|e| format!("STL write: {e}"))?;
-    }
-
-    w.flush().map_err(|e| format!("STL flush: {e}"))?;
-    Ok(())
-}
-
-/// Write a 3MF file (DEFLATE-compressed ZIP) directly to `dest_path` from an
-/// indexed mesh: each vertex once, then the triangles' indices.
-///
-/// The `zip` crate handles DEFLATE compression, CRC32, and central directory
-/// bookkeeping.  XML text for vertex/triangle tags compresses ~10–20× with
-/// DEFLATE, so the resulting 3MF is typically smaller than the equivalent
-/// binary STL.
-fn write_3mf(mesh: &dragonfruit_mesh_core::mesh::IndexedMesh, dest_path: &str) -> Result<(), String> {
-    use std::io::{BufWriter, Write};
-    use zip::write::SimpleFileOptions;
-    use zip::{CompressionMethod, ZipWriter};
-
-    let file =
-        std::fs::File::create(dest_path).map_err(|e| format!("Failed creating 3MF file: {e}"))?;
-    // Large outer buffer so 4 MB compressed chunks land on disk efficiently.
-    let buf_writer = BufWriter::with_capacity(4 * 1024 * 1024, file);
-    let mut zip = ZipWriter::new(buf_writer);
-
-    // Level 1 = fastest deflate. Repetitive XML (vertex/triangle tags) still
-    // compresses 5–8× even at level 1, so output size stays reasonable while
-    // the compressor runs ~5× faster than the default level 6.
-    let deflate_opts = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .compression_level(Some(1));
-
-    // ── [Content_Types].xml ──
-    zip.start_file("[Content_Types].xml", deflate_opts)
-        .map_err(|e| format!("3MF zip: {e}"))?;
-    zip.write_all(
-        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-          <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
-          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-          <Default Extension=\"model\" ContentType=\"application/vnd.ms-package.3dmanufacturing-3dmodel+xml\"/>\
-          </Types>",
-    )
-    .map_err(|e| format!("3MF zip: {e}"))?;
-
-    // ── _rels/.rels ──
-    zip.start_file("_rels/.rels", deflate_opts)
-        .map_err(|e| format!("3MF zip: {e}"))?;
-    zip.write_all(
-        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
-          <Relationship Target=\"/3D/3dmodel.model\" Id=\"rel0\" \
-          Type=\"http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel\"/>\
-          </Relationships>",
-    )
-    .map_err(|e| format!("3MF zip: {e}"))?;
-
-    // ── 3D/3dmodel.model ──
-    // The old approach called zip.write_all once per vertex/triangle — for a
-    // 2 M-triangle mesh that is ~8 M individual DEFLATE feed calls, each with
-    // full compressor overhead. Instead we accumulate XML into a 4 MB in-memory
-    // chunk and flush to DEFLATE in bulk, reducing compressor calls by >1000×.
-    zip.start_file("3D/3dmodel.model", deflate_opts)
-        .map_err(|e| format!("3MF zip: {e}"))?;
-
-    const CHUNK: usize = 4 * 1024 * 1024;
-    let mut buf: Vec<u8> = Vec::with_capacity(CHUNK + 512);
-
-    buf.extend_from_slice(
-        b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-          <model unit=\"millimeter\" xml:lang=\"en-US\" \
-          xmlns=\"http://schemas.microsoft.com/3dmanufacturing/core/2015/02\">\
-          <resources><object id=\"1\" type=\"model\"><mesh><vertices>",
-    );
-
-    // ── Vertices ──
-    for p in &mesh.positions {
-        write!(buf, "<vertex x=\"{:.4}\" y=\"{:.4}\" z=\"{:.4}\"/>", p.x, p.y, p.z).unwrap();
-        // Flush every ~4 MB so we never hold more than one chunk in memory.
-        if buf.len() >= CHUNK {
-            zip.write_all(&buf).map_err(|e| format!("3MF zip: {e}"))?;
-            buf.clear();
-        }
-    }
-
-    buf.extend_from_slice(b"</vertices><triangles>");
-
-    // ── Triangles ──
-    for [a, b, c] in &mesh.triangles {
-        write!(buf, "<triangle v1=\"{a}\" v2=\"{b}\" v3=\"{c}\"/>").unwrap();
-        if buf.len() >= CHUNK {
-            zip.write_all(&buf).map_err(|e| format!("3MF zip: {e}"))?;
-            buf.clear();
-        }
-    }
-
-    buf.extend_from_slice(
-        b"</triangles></mesh></object></resources>\
-          <build><item objectid=\"1\"/></build></model>",
-    );
-    zip.write_all(&buf).map_err(|e| format!("3MF zip: {e}"))?;
-
-    zip.finish().map_err(|e| format!("3MF zip finish: {e}"))?;
-    Ok(())
-}
-
-/// Writes a stored mesh to a mesh file (binary STL or compressed 3MF).
-///
-/// The frontend uploads the mesh to the native mesh store (`mesh_store_begin`/`append`/
-/// `finish`, see `docs/dev/native-mesh-store.md`) and names it here. The export takes the
-/// entry, so the store lets go of it whether the write succeeds or not.
-#[tauri::command]
-async fn export_mesh_file(
-    mesh_id: String,
-    dest_path: String,
-    format: String,
-) -> Result<String, String> {
-    let mesh = take_stored_mesh(&mesh_id, "Export")?;
-
-    log::info!(
-        "[export_mesh_file] {} triangles, {} vertices → {} format → {}",
-        mesh.triangles.len(),
-        mesh.positions.len(),
-        format,
-        dest_path
-    );
-
-    match format.as_str() {
-        "stl" => write_binary_stl(&mesh, &dest_path)?,
-        "3mf" => write_3mf(&mesh, &dest_path)?,
-        _ => return Err(format!("Unsupported export format: {format}")),
-    }
-
-    Ok(dest_path)
-}
-
+/// Slices the scene `assemblyJson` describes (`mesh_resident::SliceAssembly`): resident model
+/// parts placed by their transforms, support primitives and a raft. The parts stay resident;
+/// the support primitive and raft ids are dropped once read.
 #[tauri::command]
 async fn slice_solid_native_to_temp_path(
     window: DragonFruitWindow,
     job_json: String,
-    mesh_id: String,
+    assembly_json: String,
     cancel_token: Option<String>,
 ) -> Result<NativeSliceTempPathResult, String> {
-    // The slice reads its mesh once, so it takes the entry: the store lets go of it whether
-    // the slice succeeds or not.
-    let take_start = std::time::Instant::now();
-    let (mesh, take_copied) =
-        mesh_store::global().take_indexed_counting_copies(mesh_id.trim())?;
-    let mesh_input = SliceMeshInput {
-        bytes: dragonfruit_mesh_core::dfim::encoded_len(&mesh) as u64,
-        take_copied,
-        take_ns: duration_ns_u64(take_start.elapsed()),
-    };
+    let assembly = mesh_resident::parse_slice_assembly(&assembly_json)?;
 
     let cancel_token = cancel_token
         .map(|token| token.trim().to_string())
@@ -1007,7 +804,7 @@ async fn slice_solid_native_to_temp_path(
             .filter(|value| !value.is_empty())
             .map(|value| value.to_string());
 
-        let job = dragonfruit_slicing_engine::SliceJobV3 {
+        let mut job = dragonfruit_slicing_engine::SliceJobV3 {
             output_format: meta.output_format,
             format_version: meta.format_version,
             source_width_px: meta.source_width_px,
@@ -1027,9 +824,9 @@ async fn slice_solid_native_to_temp_path(
             z_blur_sigma: meta.z_blur_sigma,
             aa_on_supports: meta.aa_on_supports,
             aa_preserve_material_boundaries: meta.aa_preserve_material_boundaries,
-            model_triangle_count: meta.model_triangle_count,
+            model_triangle_count: 0,
             tank_count: meta.tank_count,
-            triangle_tank_index: meta.triangle_tank_index,
+            triangle_tank_index: Vec::new(),
             minimum_aa_alpha_percent: meta.minimum_aa_alpha_percent,
             mirror_x: meta.mirror_x,
             mirror_y: meta.mirror_y,
@@ -1054,70 +851,33 @@ async fn slice_solid_native_to_temp_path(
             metadata_json: meta.metadata_json,
         };
 
-        let triangle_count = mesh.triangles.len();
+        let mesh_decode_start = std::time::Instant::now();
+        let preprojected =
+            dragonfruit_slicing_engine::engine::can_preproject_triangles_for_job(&job);
+        let projection = preprojected
+            .then(|| dragonfruit_slicing_engine::geometry::PixelProjection::from_job(&job));
+        let (assembled, input_bytes) =
+            mesh_resident::assemble_slice(mesh_store::global(), &assembly, projection.as_ref())?;
+        let mesh_decode_ns = duration_ns_u64(mesh_decode_start.elapsed());
+        job.model_triangle_count = assembled.model_triangle_count as u32;
+        if job.tank_count > 1 {
+            job.triangle_tank_index = assembled.triangle_tank_index;
+        }
+        let triangles = assembled.triangles;
+        let mesh_input = SliceMeshInput {
+            bytes: input_bytes,
+            model_triangle_count: assembled.model_triangle_count as u64,
+            triangle_count: triangles.len() as u64,
+        };
         eprintln!(
-            "[SupportAA] native job decoded: model_triangles={} support_triangles={} total_triangles={} vertices={} aa_on_supports={} mode={} level={}",
+            "[SupportAA] native job assembled: model_triangles={} support_triangles={} total_triangles={} aa_on_supports={} mode={} level={}",
             job.model_triangle_count,
-            triangle_count.saturating_sub(job.model_triangle_count as usize),
-            triangle_count,
-            mesh.positions.len(),
+            triangles.len().saturating_sub(job.model_triangle_count as usize),
+            triangles.len(),
             job.aa_on_supports,
             job.anti_aliasing_mode,
             job.anti_aliasing_level,
         );
-        let corner_values = |start: usize, end: usize| {
-            mesh.triangles[start.min(triangle_count)..end.min(triangle_count)]
-                .iter()
-                .flatten()
-                .flat_map(|&vertex| {
-                    let p = mesh.positions[vertex as usize];
-                    [p.x, p.y, p.z]
-                })
-        };
-        let fingerprint = |start: usize, end: usize| {
-            let mut hash = 0x811c9dc5u32;
-            for value in corner_values(start, end) {
-                hash ^= value.to_bits();
-                hash = hash.wrapping_mul(0x01000193);
-            }
-            format!("{hash:08x}")
-        };
-        let multiset_fingerprint = |start: usize, end: usize| {
-            let mut xor = 0u32;
-            let mut sum = 0u32;
-            for value in corner_values(start, end) {
-                let bits = value.to_bits();
-                xor ^= bits;
-                sum = sum.wrapping_add(bits);
-            }
-            format!("{xor:08x}:{sum:08x}")
-        };
-        let model_end = (job.model_triangle_count as usize).min(triangle_count);
-        eprintln!(
-            "[SupportAA] native geometry fingerprints: model={} support={} model_multiset={} support_multiset={}",
-            fingerprint(0, model_end),
-            fingerprint(model_end, triangle_count),
-            multiset_fingerprint(0, model_end),
-            multiset_fingerprint(model_end, triangle_count),
-        );
-
-        let mesh_decode_start = std::time::Instant::now();
-        let preprojected =
-            dragonfruit_slicing_engine::engine::can_preproject_triangles_for_job(&job);
-        let triangles = if preprojected {
-            dragonfruit_slicing_engine::geometry::build_triangles_projected(
-                vertex_positions(&mesh),
-                &mesh.triangles,
-                &dragonfruit_slicing_engine::geometry::PixelProjection::from_job(&job),
-            )
-        } else {
-            dragonfruit_slicing_engine::geometry::build_triangles(
-                vertex_positions(&mesh),
-                &mesh.triangles,
-            )
-        };
-        drop(mesh);
-        let mesh_decode_ns = duration_ns_u64(mesh_decode_start.elapsed());
 
         let progress_cb = make_throttled_progress_cb(win);
         let requested_output_path = requested_output_path.clone();
@@ -1205,16 +965,18 @@ async fn slice_solid_native_to_temp_path(
             ))
         },
         )
+        .map(|sliced| (sliced, mesh_input))
     })
     .await;
     cancel_tokens::release(cancel_token.as_deref());
-    let result = result.map_err(|err| format!("Native slicer task failed to join: {err}"))??;
+    let ((temp_path, byte_len, perf, runtime), mesh_input) =
+        result.map_err(|err| format!("Native slicer task failed to join: {err}"))??;
 
     Ok(NativeSliceTempPathResult {
-        temp_path: result.0,
-        byte_len: result.1,
-        perf: Some(result.2),
-        runtime: result.3,
+        temp_path,
+        byte_len,
+        perf: Some(perf),
+        runtime,
         mesh_input,
     })
 }
@@ -1330,19 +1092,23 @@ struct NativeRleLabels {
     height: i32,
 }
 
+/// The voxel island scan of a stored mesh placed in world space by `world`; the stored mesh
+/// stays in the store.
 #[tauri::command]
 async fn run_island_scan_native(
     window: DragonFruitWindow,
     params_json: String,
     mesh_id: String,
+    world: mesh_resident::WorldTransform,
 ) -> Result<NativeIslandScanResult, String> {
-    let mesh = take_stored_mesh(&mesh_id, "Native island scan")?;
+    let mesh = stored_mesh(&mesh_id, "Native island scan")?;
 
     let win = window.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
         let params: IslandScanParams = serde_json::from_str(&params_json)
             .map_err(|e| format!("Invalid island scan params JSON: {e}"))?;
 
+        let mesh = world.apply(&mesh);
         let triangles = dragonfruit_slicing_engine::geometry::build_triangles(
             vertex_positions(&mesh),
             &mesh.triangles,
@@ -4111,14 +3877,11 @@ fn main() {
             cancel_slicing,
             run_island_scan_native,
             mesh_minima::scan_mesh_minima,
-            mesh_minima::scan_mesh_minima_from_path,
-            mesh_minima::scan_voxel_islands_from_path,
-            mesh_minima::scan_islands_from_path,
             mesh_minima::scan_islands_staged,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs_staged,
-            export_mesh_file,
+            mesh_export::export_mesh_file,
             save_print_file,
             save_print_file_from_path,
             pick_save_path,
@@ -4185,7 +3948,6 @@ fn main() {
             mesh_repair::mesh_analyze_staged,
             mesh_repair::mesh_repair_from_path,
             mesh_repair::mesh_repair_parts_from_path,
-            mesh_repair::mesh_load_from_path,
             mesh_repair::mesh_repair_staged,
             mesh_repair::mesh_repair_cancel,
             mesh_repair::mesh_classify_staged,
@@ -4204,16 +3966,24 @@ fn main() {
             mesh_repair::mesh_organic_cut_session_membrane_preview,
             mesh_repair::mesh_organic_cut_session_plane_tenon_preview,
             mesh_store_ipc::mesh_store_put,
-            mesh_store_ipc::mesh_store_begin,
-            mesh_store_ipc::mesh_store_append,
-            mesh_store_ipc::mesh_store_finish,
             mesh_store_ipc::mesh_store_read,
             mesh_store_ipc::mesh_store_drop,
             mesh_store_ipc::mesh_store_open_client,
             mesh_store_ipc::mesh_store_stats,
-            mesh_repair::load_mesh_file,
-            mesh_repair::load_mesh_bytes,
-            mesh_repair::load_mesh_range,
+            mesh_store_ipc::mesh_store_lease,
+            mesh_store_ipc::mesh_store_release_lease,
+            mesh_resident::mesh_load_resident,
+            mesh_resident::mesh_load_resident_bytes,
+            mesh_resident::mesh_store_sanitize,
+            mesh_resident::mesh_store_concat,
+            mesh_resident::mesh_store_extract_ranges,
+            mesh_resident::mesh_store_mirror,
+            mesh_resident::mesh_store_transform,
+            mesh_resident::mesh_store_reweld_exact,
+            mesh_resident::mesh_scene_finalize,
+            mesh_resident::mesh_store_bbox,
+            mesh_resident::mesh_store_hash,
+            mesh_resident::mesh_slice_assembly_max_z,
             updater_channel::check_updates,
             updater_channel::perform_update,
             updater_channel::get_saved_update_channel,

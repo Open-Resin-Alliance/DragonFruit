@@ -301,7 +301,15 @@ enum SliceCommands {
     /// Slice STL, VOXL or mesh.dfim → rasterize → encode → archive file
     Run {
         /// Input file (STL, VOXL, or mesh.dfim from mesh read-stl / scene merge)
-        input: PathBuf,
+        #[arg(required_unless_present = "assembly")]
+        input: Option<PathBuf>,
+        /// A slice assembly directory (`assembly.json` and the files it names,
+        /// as `scene slice` writes them), instead of INPUT
+        #[arg(long, conflicts_with = "input", requires = "job")]
+        assembly: Option<PathBuf>,
+        /// Also write the mesh being sliced to this DFIM file
+        #[arg(long)]
+        dump_mesh: Option<PathBuf>,
         /// Output archive path (extension determines format)
         #[arg(short, long)]
         output: PathBuf,
@@ -389,7 +397,7 @@ enum SliceCommands {
         metadata_json: String,
         /// A whole slice job, as the app hands it to the native slicer
         /// (`toNativeMetadataPayload`), without the mesh. Replaces every job flag;
-        /// the mesh still comes from INPUT.
+        /// the mesh still comes from INPUT or `--assembly`.
         #[arg(long, conflicts_with_all = [
             "layer_height", "build_width_mm", "build_depth_mm", "source_width_px", "source_height_px",
             "png_compression", "anti_aliasing", "anti_aliasing_mode", "blur_brush_radius_px",
@@ -402,6 +410,13 @@ enum SliceCommands {
         /// Output as JSON to stdout
         #[arg(long)]
         json: bool,
+    },
+
+    /// Print the highest z of a slice assembly, the height its layer count comes from
+    AssemblyMaxZ {
+        /// A slice assembly directory, as for `slice run --assembly`
+        #[arg(long)]
+        assembly: PathBuf,
     },
 
     /// List supported output formats with capabilities
@@ -1483,7 +1498,9 @@ fn capture_resources(
 // One parameter per command-line flag.
 #[allow(clippy::too_many_arguments)]
 fn cmd_slice_run(
-    input: &Path,
+    input: Option<&Path>,
+    assembly: Option<&Path>,
+    dump_mesh: Option<&Path>,
     output: &Path,
     layer_height: f32,
     build_width_mm: f32,
@@ -1539,40 +1556,60 @@ fn cmd_slice_run(
             ));
         }
     };
+    use dragonfruit_slicing_engine::assembly::assemble_triangles;
     use dragonfruit_slicing_engine::engine::slice_with_progress_v3_to_path_from_triangles;
     use dragonfruit_slicing_engine::types::SliceJobV3;
 
     // Same flow as Tauri's slice_solid_native_to_temp_path:
-    // load STL, mesh.dfim or .voxl → build SliceJobV3 → dispatch to engine
-    let is_dfim = input
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(|e| e == "dfim")
-        .unwrap_or(false);
-    let is_voxl = is_voxl_file(input);
-
-    let (mesh, model_tri_count) = if is_dfim {
-        let mesh = read_mesh_dfim(input)?;
-        let count = mesh.triangles.len() as u32;
-        (mesh, count)
-    } else if is_voxl {
-        let voxl = load_voxl(input)?;
-        if !json_output {
-            eprintln!(
-                "slice: read VOXL file with {} triangles (model_triangles={})",
-                voxl.total_triangle_count, voxl.model_triangle_count
-            );
+    // load STL, mesh.dfim, .voxl or an assembly → build SliceJobV3 → dispatch to engine
+    let mut tank_index = None;
+    let (triangles, model_tri_count) = if let Some(dir) = assembly {
+        let assembly = SliceAssemblyDir::read(dir)?;
+        if let Some(path) = dump_mesh {
+            write_mesh_dfim(path, &assembly.assemble_mesh().mesh)?;
         }
-        (voxl.mesh, voxl.model_triangle_count as u32)
+        let assembled = assemble_triangles(
+            assembly.plate,
+            &assembly.parts(),
+            assembly.support_meshes(),
+            None,
+        );
+        tank_index = Some(assembled.triangle_tank_index);
+        (assembled.triangles, assembled.model_triangle_count as u32)
     } else {
-        let mesh = load_binary_stl(input)?;
-        let count = mesh.triangles.len() as u32;
-        (mesh, count)
-    };
-    let triangles = mesh_triangles(&mesh);
-    drop(mesh);
+        let input = input.ok_or("slice run needs INPUT or --assembly")?;
+        let is_dfim = input
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e == "dfim")
+            .unwrap_or(false);
+        let is_voxl = is_voxl_file(input);
 
-    let job = if let Some(path) = job_path {
+        let (mesh, model_tri_count) = if is_dfim {
+            let mesh = read_mesh_dfim(input)?;
+            let count = mesh.triangles.len() as u32;
+            (mesh, count)
+        } else if is_voxl {
+            let voxl = load_voxl(input)?;
+            if !json_output {
+                eprintln!(
+                    "slice: read VOXL file with {} triangles (model_triangles={})",
+                    voxl.total_triangle_count, voxl.model_triangle_count
+                );
+            }
+            (voxl.mesh, voxl.model_triangle_count as u32)
+        } else {
+            let mesh = load_binary_stl(input)?;
+            let count = mesh.triangles.len() as u32;
+            (mesh, count)
+        };
+        if let Some(path) = dump_mesh {
+            write_mesh_dfim(path, &mesh)?;
+        }
+        (mesh_triangles(&mesh), model_tri_count)
+    };
+
+    let mut job = if let Some(path) = job_path {
         let text = std::fs::read_to_string(path)
             .map_err(|e| format!("Failed to read --job {}: {e}", path.display()))?;
         slice_job_from_json(&text, model_tri_count)?
@@ -1636,6 +1673,9 @@ fn cmd_slice_run(
             ..Default::default()
         }
     };
+    if let Some(tank_index) = tank_index.filter(|_| job.tank_count > 1) {
+        job.triangle_tank_index = tank_index;
+    }
 
     // Periodic RSS/CPU sampler: a background thread records the process's
     // resident memory and CPU% every `sample_interval_ms` for the duration of
@@ -1693,6 +1733,7 @@ fn cmd_slice_run(
         None
     };
 
+    let triangle_count = triangles.len();
     let t0 = Instant::now();
     let slice_result =
         slice_with_progress_v3_to_path_from_triangles(&job, triangles, output, None, None);
@@ -1718,6 +1759,7 @@ fn cmd_slice_run(
         "resolution_px": [job.source_width_px, job.source_height_px],
         "x_packing_mode": job.x_packing_mode,
         "model_triangle_count": job.model_triangle_count,
+        "triangle_count": triangle_count,
         "anti_aliasing": { "level": job.anti_aliasing_level, "mode": job.anti_aliasing_mode,
             "blur_brush_radius_px": job.blur_brush_radius_px,
             "z_blur_radius_layers": job.z_blur_radius_layers,
@@ -2304,6 +2346,7 @@ fn main() {
         },
         Commands::Slice { command } => match command {
             SliceCommands::Run { .. } => "slice run",
+            SliceCommands::AssemblyMaxZ { .. } => "slice assembly-max-z",
             SliceCommands::PreviewLayer { .. } => "slice preview-layer",
             SliceCommands::Formats => "slice formats",
             SliceCommands::Info => "slice info",
@@ -2457,6 +2500,8 @@ fn main() {
         Commands::Slice { command } => match command {
             SliceCommands::Run {
                 input,
+                assembly,
+                dump_mesh,
                 output,
                 layer_height,
                 build_width_mm,
@@ -2488,7 +2533,9 @@ fn main() {
                 job,
                 json,
             } => cmd_slice_run(
-                &input,
+                input.as_deref(),
+                assembly.as_deref(),
+                dump_mesh.as_deref(),
                 &output,
                 layer_height,
                 build_width_mm,
@@ -2520,6 +2567,15 @@ fn main() {
                 &job,
                 json,
             ),
+            SliceCommands::AssemblyMaxZ { assembly } => {
+                SliceAssemblyDir::read(&assembly).map(|assembly| {
+                    let max_z = dragonfruit_slicing_engine::assembly::assembly_max_z(
+                        &assembly.parts(),
+                        assembly.support_meshes(),
+                    );
+                    println!("{}", serde_json::json!({ "max_z": max_z }));
+                })
+            }
             SliceCommands::Formats => {
                 cmd_slice_formats();
                 Ok(())

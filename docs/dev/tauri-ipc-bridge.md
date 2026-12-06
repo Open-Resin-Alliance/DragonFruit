@@ -60,25 +60,27 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
 
 ## Conventions to respect
 
-- **Results indexed against geometry must be sent the geometry.**
+- **Results indexed against geometry must be computed on that geometry.**
   If a command's output is addressed *by element* — triangle ids, per-vertex
-  values, region masks — pass that mesh **in the request** (raw body is fine) and
-  return values in the same order or index space. Do **not** read the shared
-  staging buffer, and do **not** re-load the file on the Rust side: both give the
-  Rust code a mesh that can differ from the one the frontend will map onto, and
-  the difference is invisible until it renders as misaligned triangles or
-  disconnected speckles. The island scanner learned this first, overhang
-  classification second, the ambient-occlusion bake third — see the gotcha entry
-  in `dev/backlog.md` for the whole history. Commands that *produce* or
-  *transform* a mesh (`mesh_repair_staged`, hollowing) take their input from the
-  native mesh store (`native-mesh-store.md`) or, until their family moves, from
-  staging: there the output is a new mesh, so there is nothing to index against.
+  values, region masks — name the mesh the frontend renders (its resident copy in
+  the native mesh store, `native-mesh-store.md`, which `withResidentMesh` keeps in
+  step with the geometry) and return values in the same order or index space. A
+  result in world space takes the placement as `world: { center, matrix, mode }`
+  and Rust builds the world mesh without reordering it. Do **not** re-load the
+  file on the Rust side: that gives the Rust code a mesh that can differ from the
+  one the frontend will map onto, and the difference is invisible until it
+  renders as misaligned triangles or disconnected speckles. The island scanner
+  learned this first, overhang classification second, the ambient-occlusion bake
+  third — see the gotcha entry in `dev/backlog.md` for the whole history.
+  Commands that *produce* or *transform* a mesh (`mesh_repair_staged`, hollowing,
+  the `mesh_store_*` changes) read their input from the store and store a new
+  mesh, so there is nothing to index against.
 - **A raw-body command cannot also take arguments.** A command declared with
   `request: tauri::ipc::Request` has no JSON body, so any sibling parameter is
   rejected at the call site — *"expected a value for key … but the IPC call used
   a bytes payload"*. Put options in request headers, or keep them as crate
-  constants; `mesh_store_put`, `mesh_store_append` and `file_write_append` carry their
-  client, upload and file handles in headers for this reason.
+  constants; `mesh_store_put`, `mesh_load_resident_bytes` and `file_write_append` carry their
+  client and file handles in headers for this reason.
 - **Header values are visible ASCII: keep user text out of them.** An HTTP
   header value may only hold bytes `0x20`–`0x7E`; `HeaderValue::to_str` rejects
   the rest, so a header carrying a *path* breaks the moment the path has an
@@ -89,10 +91,10 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   returns the handle each `file_write_append` names.
 - **camelCase in TS → snake_case in Rust.** `serde(rename_all = "camelCase")`
   on the args struct handles the field names; keep payloads flat.
-- **Binary vs JSON.** Large binary payloads use raw-body chunks rather than a
-  giant JSON argument. A mesh goes into the native mesh store
-  (`mesh_store_begin`/`append`/`finish`) and the command names its id; an output
-  file goes through the file writer (`file_write_open`/`append`/`close`).
+- **Binary vs JSON.** Large binary payloads use raw bodies rather than a
+  giant JSON argument. A mesh goes into the native mesh store as a raw-body
+  `mesh_store_put` (once, while it stays resident) and the command names its id;
+  an output file goes through the file writer (`file_write_open`/`append`/`close`).
 - **Atomic writes.** File writes go through `scene_file_begin/commit/discard_atomic`
   so an interrupted save can't corrupt an existing file. Use these for any
   new write path, not `write_bytes_to_path` straight to a user file.
@@ -110,15 +112,15 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
 ## Baked ambient occlusion (`bake_vertex_occlusion`)
 
 `bake_vertex_occlusion({ meshId, expectedVertices, rays? })` bakes per-vertex ambient
-occlusion for an indexed mesh in the native mesh store (`dev/native-mesh-store.md`) and takes
-the entry. The response is the values as little-endian `f32`, one per vertex in the mesh's
-vertex order, which is the geometry's own vertex table, so the frontend attaches them as they
-are.
+occlusion for an indexed mesh in the native mesh store (`dev/native-mesh-store.md`) and leaves
+the entry as it was. The response is the values as little-endian `f32`, one per vertex in the
+mesh's vertex order, which is the geometry's own vertex table, so the frontend attaches them as
+they are.
 
 **Why an id.** It is an instance of the geometry-indexed rule in *Conventions to respect*
-above: the id names exactly the mesh the caller kept or put, whose vertices are the
-geometry's own, and `expectedVertices` (the geometry's `position.count`, `0` to skip the
-check) refuses one whose vertex count moved on.
+above: the id names the geometry's resident copy, whose vertices are the geometry's own, and
+`expectedVertices` (the geometry's `position.count`, `0` to skip the check) refuses one whose
+vertex count moved on.
 
 The algorithm lives in `dragonfruit-mesh-core::vertex_occlusion` (testable
 without Tauri, `cargo test -p dragonfruit-mesh-core`), the boundary is
@@ -270,12 +272,11 @@ the display mesh; saving, exporting, slicing, scans and operations read the
 model's. A headless session never asks, so the CLIs and the scripting API see the
 same meshes the app saves.
 
-The request is `refine_display_mesh`: the model's indexed mesh as DFIM in the request body,
-a `DFMX` payload out (docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to
-split; otherwise one body, the refined mesh. When the request carries the caller's store
-client in `x-mesh-client-id` (it does when the AO will be baked), the refined mesh is also
-kept in the native mesh store and the payload names it, so the AO names it instead of
-uploading it again. The mesh's shared edges are what the refinement splits. It is asked only below
+The request is `refine_display_mesh({ meshId, clientId })`: the model mesh's resident id
+(`withResidentMesh` uploads it first when it has none), and the client the display mesh is kept
+for. The answer is `{ meshId }`: `null` when the mesh had nothing to split, otherwise the
+refined mesh, which stays resident and is read back with `geometryFromResident`, so the AO
+names it instead of uploading it. The mesh's shared edges are what the refinement splits. It is asked only below
 `DISPLAY_REFINE_MAX_TRIANGLES` (400k) and only when an edge is longer than the
 limit: the command costs the mesh in traffic, and a mesh with faces too long for
 the field is a mesh with few of them, so the meshes that need it are the ones
@@ -365,47 +366,45 @@ magnitude is off by two orders of magnitude at the ends of its range.
 
 ## Where the AO bake's mesh comes from (`bake_vertex_occlusion`)
 
-`meshId` is either the native mesh store id the loader put in the `DFMX` payload for that
-model (or `refine_display_mesh` put in a display mesh's), naming the `Indexed` entry it kept
-for this bake, or an id the frontend put just before the bake (`putNativeMesh`) for a geometry
-the loader never had: a plugin's geometry, a repaired one, a file out of a zip. The kept path
-skips the upload. Both guards are the caller's protection: the id must still be in the store,
-and its vertex count must equal `expectedVertices` — otherwise the command refuses and the
-caller uploads the geometry instead. The bake takes the entry either way. A loader keeps a
-mesh only when its caller will bake it, so the entry is taken moments after the load that
-kept it.
+`meshId` is the geometry's resident copy (`withResidentMesh` in `src/utils/residentMesh.ts`):
+the mesh an import or the display-mesh refine read the geometry from, or an upload the bake
+makes first for a geometry with no valid record — a plugin's geometry, one edited in place.
+Both guards are the caller's protection: the id must still be in the store, and its vertex
+count must equal `expectedVertices`. An id the store has evicted is uploaded again and the
+bake rerun.
 
-## Native mesh loading (`load_mesh_file`, `load_mesh_bytes`)
+## Native mesh loading (`mesh_load_resident`, `mesh_load_resident_bytes`)
 
-One command reads a mesh from disk in Rust and hands it to the renderer as the
-`DFMX` binary payload specified in `dev/mesh-wire-formats.md`: a 32-byte header,
-a body table, then one zlib-packed DFIM body per model.
+One command reads a mesh in Rust and keeps each body in the native mesh store
+(`dev/native-mesh-store.md`); the answer is JSON naming the bodies by id. Prep runs on
+those ids, and the renderer reads only the prepared mesh back.
 
-`load_mesh_file` takes `filePath` and an optional `classify` (default true). It
-dispatches through `io::load_mesh_bodies_from_path` — `stl`/`obj` give one body;
-`3mf` gives one per `<build><item>` expanded through its components, with
-transforms baked — reads each body as written, and adds one STL-only step in
-front: a mesh too large to render (its triangle count read from the binary-STL
-header) is decimated into a preview, and an oversized ASCII STL is refused.
+`mesh_load_resident({ source, classify, clientId })` takes a `source` of
+`{ kind: "path", path }` or `{ kind: "range", path, offset, length, compression }` (a VOXL's
+packed mesh chunk, read and inflated in Rust). A path dispatches through
+`io::load_mesh_bodies_from_path` — `stl`/`obj` give one body; `3mf` gives one per
+`<build><item>` expanded through its components, with transforms baked — reads each body as
+written, and adds one STL-only step in front: a mesh too large to render (its triangle count
+read from the binary-STL header) is decimated into a preview, and an oversized ASCII STL is
+refused. Each body's non-finite coordinates are replaced with 0 before it is kept.
 
 With `classify` true and a single body, the loader also runs the model/support
-classifier and ships its report in the payload's metadata tail, so a classify-only
-import has nothing left to stage or round-trip. A caller that will repair passes
-`classify: false`: that pass classifies too, and its report is the one that
-matters.
+classifier and returns its report as `report`, so a classify-only import has nothing
+left to run. A caller that will repair passes `classify: false`: that pass classifies
+too, and its report is the one that matters.
 
 Materials and units are dropped, matching the renderer's loaders. The TS seam is
-`loadMeshFileFromNativePath` in `nativeSlicerBridge.ts`.
+`loadResidentMesh` in `src/utils/tauriMeshBridge.ts`.
 
-`load_mesh_bytes` is the twin for a source with no on-disk path — a VOXL's
+`mesh_load_resident_bytes` is the twin for a source with no on-disk path — a VOXL's
 embedded mesh chunk, or a file expanded out of a zip. The body is the raw file
-(binary or ASCII STL), and the response is the same `DFMX` payload, so both share
-one decoder. Its `classify` flag rides in an `x-mesh-classify` header, because a
-raw-body command cannot also take JSON arguments. The TS seam is `loadMeshBytes`.
+(binary or ASCII STL), and the answer is the same JSON. Its client and `classify` flag ride
+in `x-mesh-client-id` and `x-mesh-classify` headers, because a raw-body command cannot also
+take JSON arguments. The TS seam is `loadResidentMeshBytes`.
 
 Both loaders classify a single-body load when asked, so an import that will not
-repair has nothing left to run: the geometry arrives section-ordered, the report
-rides the metadata tail, and the frontend passes it to `processGeometry` as
+repair has nothing left to run: the mesh is kept section-ordered, the report
+comes back with the ids, and the frontend passes it to `processResidentMesh` as
 `bakedClassification`. Which imports ask is `wantsLoaderClassification`
 (`useStlGeometry.ts`): a classify-only import does; one that may auto-repair does
 not, because that pass classifies too; and neither does one that already holds the

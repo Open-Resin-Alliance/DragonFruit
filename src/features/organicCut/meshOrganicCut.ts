@@ -2,22 +2,21 @@
  * Organic Cut — frontend ↔ Rust bridge.
  *
  * Every call runs on an organic cut session in the native mesh store
- * (`src/utils/nativeMeshStore.ts`). The session is opened once per source geometry and keeps
- * the parsed mesh and its geodesic solver, so a seam, a preview or the cut itself names the
- * session's id instead of sending the mesh again. Every mesh a command returns comes back as
- * an id, read once and dropped here. An organic cut returns N parts (≥2 — a multi-loop cut
- * frees several pieces) rather than one modified mesh, so its report carries `partIds`. See
- * `docs/dev/native-mesh-store.md`.
+ * (`src/utils/nativeMeshStore.ts`). The session is opened once per source geometry, from its
+ * resident mesh, and keeps the parsed mesh and its geodesic solver, so a seam, a preview or the
+ * cut itself names the session's id instead of sending the mesh again. Preview meshes come back
+ * as ids, read once and dropped here. An organic cut returns N parts (≥2 — a multi-loop cut
+ * frees several pieces) rather than one modified mesh, so its report carries `partIds`; the
+ * parts stay resident. See `docs/dev/native-mesh-store.md`.
  */
 import * as THREE from 'three';
 import {
   asNativeMeshStoreError,
   dropNativeMeshes,
-  putNativeIndexedMesh,
   readNativeMesh,
 } from '@/utils/nativeMeshStore';
 import type { IndexedMeshArrays } from '@/utils/dfim';
-import { geometryFromIndexedMesh, indexedMeshFromGeometry } from '@/utils/indexedGeometry';
+import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
 import {
   type TauriCoreModule,
   decodeF32,
@@ -28,7 +27,6 @@ import {
   IDENTITY_CUT_SCALE,
   type CutScale,
   frameFromCutSpace,
-  isIdentityCutScale,
   loopPointToCutSpace,
   pointsFromCutSpace,
   planeToCutSpace,
@@ -38,9 +36,9 @@ import {
 } from './cutSpace';
 
 /**
- * An open organic cut session: its id in the store, and the model's scale its mesh was stored
- * at. Everything sent to the session is scaled by it and everything read back is unscaled —
- * see `cutSpace.ts`.
+ * An open organic cut session: its id in the store, and the model's scale the session holds its
+ * mesh at. Everything sent to the session is scaled by it; the meshes and seams it returns come
+ * back unscaled — see `cutSpace.ts`.
  */
 export interface CutSource {
   readonly id: string;
@@ -58,19 +56,6 @@ interface OpenCutSource {
 }
 
 let openSource: OpenCutSource | null = null;
-
-/** `geometry` at the model's scale, so Rust works in printed millimetres. The index is shared. */
-function scaledMesh(geometry: THREE.BufferGeometry, scale: CutScale): IndexedMeshArrays {
-  const mesh = indexedMeshFromGeometry(geometry);
-  if (isIdentityCutScale(scale)) return mesh;
-  const positions = mesh.positions.slice();
-  for (let i = 0; i < positions.length; i += 3) {
-    positions[i] *= scale[0];
-    positions[i + 1] *= scale[1];
-    positions[i + 2] *= scale[2];
-  }
-  return { positions, index: mesh.index };
-}
 
 /**
  * The open session for this source: the one already open when the key, the geometry object
@@ -98,18 +83,10 @@ export async function openCutSource(
   }
 
   const previous = openSource;
-  const source = (async (): Promise<CutSource> => {
-    const meshId = await putNativeIndexedMesh(core, scaledMesh(geometry, scale));
-    try {
-      const id = await core.invoke<string>('mesh_organic_cut_session_open', { meshId });
-      return { id, scale };
-    } catch (error) {
-      throw asNativeMeshStoreError(error) ?? error;
-    } finally {
-      // The session keeps its own copy of the mesh.
-      await dropNativeMeshes(core, [meshId]).catch(() => undefined);
-    }
-  })();
+  const source = withResidentMesh(core, geometry, async (meshId): Promise<CutSource> => {
+    const id = await core.invoke<string>('mesh_organic_cut_session_open', { meshId, scale });
+    return { id, scale };
+  });
   const opened: OpenCutSource = { sourceKey, geometry, scale, source };
   openSource = opened;
   // A session that failed to open is not kept: the next call tries again.
@@ -149,22 +126,30 @@ async function invokeOnSource<T>(
   }
 }
 
-/**
- * Reads every stored mesh a command returned, unscaled, and drops them all, including any a
- * failed read left behind.
- */
+/** Reads every stored mesh a command returned and drops them all, including any a failed read left behind. */
 async function takeMeshes(
   core: TauriCoreModule,
   ids: readonly string[],
-  scale: CutScale,
 ): Promise<IndexedMeshArrays[]> {
   try {
-    const meshes = await Promise.all(ids.map((id) => readNativeMesh(core, id, { release: true })));
-    for (const mesh of meshes) pointsFromCutSpace(mesh.positions, scale);
-    return meshes;
+    return await Promise.all(ids.map((id) => readNativeMesh(core, id, { release: true })));
   } finally {
     // Ids already read with `release` are gone; dropping them again is a no-op.
     await dropNativeMeshes(core, [...ids]).catch(() => undefined);
+  }
+}
+
+/** Geometries viewing the cut's parts, which stay resident. */
+async function residentParts(core: TauriCoreModule, ids: readonly string[]): Promise<THREE.BufferGeometry[]> {
+  try {
+    return await Promise.all(ids.map(async (id) => {
+      const geometry = await geometryFromResident(core, id);
+      geometry.computeBoundingSphere();
+      return geometry;
+    }));
+  } catch (error) {
+    await dropNativeMeshes(core, [...ids]).catch(() => undefined);
+    throw error;
   }
 }
 
@@ -183,7 +168,7 @@ export async function cutFromSource(
   const optionsJson = JSON.stringify({ ...options, cut: specToCutSpace(options.cut, source.scale) });
   const reportJson = await invokeOnSource<string>(core, source, 'mesh_organic_cut_session_apply', { optionsJson });
   const { partIds = [], ...raw } = JSON.parse(reportJson) as OrganicCutReport & { partIds?: string[] };
-  const parts = await takeMeshes(core, partIds, source.scale);
+  const parts = await residentParts(core, partIds);
   return { report: reportFromCutSpace(raw, source.scale), parts };
 }
 
@@ -224,7 +209,7 @@ export async function computeGeodesicLoop(
     );
     const points = decodeF32(bytes, 'mesh_organic_cut_session_geodesic_loop');
     if (points.length < 6) return null; // < 2 points
-    return pointsFromCutSpace(points, source.scale);
+    return points;
   } catch {
     return null;
   }
@@ -288,7 +273,7 @@ interface PreviewReport {
   tenonId?: string;
 }
 
-/** Collects a preview command's result: reads its meshes, drops them, and unscales it all. */
+/** Collects a preview command's result: reads its meshes, drops them, and unscales the tenon frame. */
 async function collectPreview(
   core: TauriCoreModule,
   source: CutSource,
@@ -296,7 +281,7 @@ async function collectPreview(
 ): Promise<MembranePreviewResult> {
   const report = JSON.parse(reportJson) as PreviewReport;
   const ids = [report.membraneId, report.tenonId].filter((id): id is string => !!id);
-  const meshes = await takeMeshes(core, ids, source.scale);
+  const meshes = await takeMeshes(core, ids);
   const meshFor = (id: string | undefined) => (id ? meshes[ids.indexOf(id)] : null);
   return {
     membrane: meshFor(report.membraneId),
@@ -416,10 +401,4 @@ export async function computePlaneTenonPreview(
     console.error('[organicCut] plane tenon preview command failed', err);
     return { ...EMPTY_PREVIEW };
   }
-}
-
-export function partToGeometry(part: IndexedMeshArrays): THREE.BufferGeometry {
-  const geometry = geometryFromIndexedMesh(part);
-  geometry.computeBoundingSphere();
-  return geometry;
 }

@@ -28,7 +28,6 @@ import {
   computePlaneTenonPreview,
   cutFromSource,
   openCutSource,
-  partToGeometry,
 } from './meshOrganicCut';
 import type { CutSource, TenonPreviewKind, MembranePreviewResult } from './meshOrganicCut';
 import { IDENTITY_CUT_SCALE, type CutScale } from './cutSpace';
@@ -1585,7 +1584,7 @@ export function useOrganicCutSession({
         // mesh) there are no parts, so don't mutate the scene.
         const committed =
           result.report.engine !== 'noop' && result.parts.length > 0 && commitPartsRef.current
-            ? commitPartsRef.current(result.parts.map((p) => partToGeometry(p)))
+            ? commitPartsRef.current(result.parts)
             : false;
 
         // Flat string (not an object) so the Tauri log forwarder shows every

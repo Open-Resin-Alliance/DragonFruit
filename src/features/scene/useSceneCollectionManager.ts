@@ -3,7 +3,7 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import * as THREE from 'three';
-import { loadTauriCore } from '@/utils/tauriMeshBridge';
+import { loadResidentMesh, loadTauriCore } from '@/utils/tauriMeshBridge';
 import {
   acknowledgeEditInPlace,
   hasDisplayGeometryInFlight,
@@ -16,9 +16,8 @@ import {
 } from './displayMesh';
 import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
+import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, processResidentMesh, residentPrepSource, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
 import type { MeshHealthReport, MeshAnalysisJson, MeshRepairProgressSink } from '@/utils/meshRepair';
-import { loadMeshFromPath } from '@/utils/meshRepair';
 import { computeFlatteningPlanes } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 import {
   DYNAMIC_PLATE_ORDERING,
@@ -223,6 +222,7 @@ import {
 } from '@/features/mesh-modifiers/meshModifierStore';
 import { clearPreparedGeometryCacheForModel } from '@/features/mesh-modifiers/prepareModelGeometry';
 import { splitClassifiedSupportGeometry } from '@/features/scene/splitClassifiedSupports';
+import { mergeSupportGeometry } from '@/features/scene/mergeSupportGeometry';
 import {
   applyModelGrouping,
   applyModelGroupUngrouping,
@@ -5131,7 +5131,7 @@ export function useSceneCollectionManager(options?: {
       const source = modelsRef.current.find((m) => m.id === modelId);
       if (!source) return;
 
-      const split = splitClassifiedSupportGeometry(source, {
+      const split = await splitClassifiedSupportGeometry(source, {
         interactive: true,
         computeEdgeGeometry: getSavedWorkspaceCameraSettings().higherContrastModelEdges,
       });
@@ -5294,8 +5294,8 @@ export function useSceneCollectionManager(options?: {
     });
     await waitForUiYield();
 
-    return withCleanup(() => {
-      const outcome = attempt(() => {
+    return withCleanupAsync(async () => {
+      const outcome = await attemptAsync(async () => {
         const selectedIds = selectedModelIdsRef.current;
         if (selectedIds.length !== 2) return;
 
@@ -5321,43 +5321,17 @@ export function useSceneCollectionManager(options?: {
         );
         const supportToModelMatrix = new THREE.Matrix4().copy(modelMatrix).invert().multiply(supportMatrix);
 
-        const modelMesh = indexedMeshFromGeometry(modelModel.geometry.geometry);
-        const supportMesh = indexedMeshFromGeometry(supportModel.geometry.geometry);
-        const modelPositions = modelMesh.positions;
-        const supportPositions = supportMesh.positions;
-
         const modelCenter = modelModel.geometry.center;
-        const supportCenter = supportModel.geometry.center;
-
-        const tempV = new THREE.Vector3();
-        const mappedSupportPositions = new Float32Array(supportPositions.length);
-        for (let i = 0; i < supportPositions.length; i += 3) {
-          tempV.set(
-            supportPositions[i] - supportCenter.x,
-            supportPositions[i + 1] - supportCenter.y,
-            supportPositions[i + 2] - supportCenter.z,
-          );
-          tempV.applyMatrix4(supportToModelMatrix);
-          mappedSupportPositions[i] = tempV.x + modelCenter.x;
-          mappedSupportPositions[i + 1] = tempV.y + modelCenter.y;
-          mappedSupportPositions[i + 2] = tempV.z + modelCenter.z;
-        }
-
-        const combinedPositions = new Float32Array(modelPositions.length + mappedSupportPositions.length);
-        combinedPositions.set(modelPositions, 0);
-        combinedPositions.set(mappedSupportPositions, modelPositions.length);
-        const modelVertexCount = modelPositions.length / 3;
-        const combinedIndex = new Uint32Array(modelMesh.index.length + supportMesh.index.length);
-        combinedIndex.set(modelMesh.index, 0);
-        for (let i = 0; i < supportMesh.index.length; i++) {
-          combinedIndex[modelMesh.index.length + i] = supportMesh.index[i] + modelVertexCount;
-        }
-
-        const modelTriangleCount = modelMesh.index.length / 3;
-        const supportTriangleCount = supportMesh.index.length / 3;
-        const combinedVertexCount = combinedPositions.length / 3;
-
-        const mergedGeometryObj = geometryFromIndexedMesh({ positions: combinedPositions, index: combinedIndex });
+        const merged = await mergeSupportGeometry(
+          modelModel.geometry.geometry,
+          modelCenter,
+          supportModel.geometry.geometry,
+          supportModel.geometry.center,
+          supportToModelMatrix,
+        );
+        const { modelTriangleCount, supportTriangleCount } = merged;
+        const mergedGeometryObj = merged.geometry;
+        const combinedVertexCount = mergedGeometryObj.getAttribute('position').count;
 
         const bbox = mergedGeometryObj.boundingBox?.clone() ?? new THREE.Box3();
         const center = bbox.getCenter(new THREE.Vector3());
@@ -5372,16 +5346,13 @@ export function useSceneCollectionManager(options?: {
           edgeGeometry: modelModel.geometry.edgeGeometry,
         };
 
-        const supportGeo = geometryFromIndexedMesh({ positions: mappedSupportPositions, index: supportMesh.index });
-        const modelGeo = geometryFromIndexedMesh(modelMesh);
-
         // Set the nativeRepairReport properties to preserve support triangle designation
         mergedGeometry.meshDefects = {
           hasDefects: false,
           repairedFloats: 0,
           totalVertices: combinedVertexCount,
-          supportSectionGeometry: supportGeo,
-          modelSectionGeometry: modelGeo,
+          supportSectionGeometry: merged.supportSectionGeometry,
+          modelSectionGeometry: merged.modelSectionGeometry,
           nativeRepairReport: {
             version: 1,
             source_path: null,
@@ -8285,8 +8256,8 @@ export function useSceneCollectionManager(options?: {
    * Put a model back to how it arrived, by loading its file again.
    *
    * A repair leaves no copy of what it replaced, so undo re-reads the source and lets the import
-   * path do what it did the first time. The file goes through Rust: the webview refuses a `file://`
-   * fetch. Only the geometry is swapped, so the model keeps its transform and does not move.
+   * path do what it did the first time: Rust loads the file and the prep runs on the resident
+   * mesh. Only the geometry is swapped, so the model keeps its transform and does not move.
    */
   const undoRepairsInPlace = useCallback(async (modelId: string) => {
     const model = models.find((entry) => entry.id === modelId);
@@ -8296,14 +8267,15 @@ export function useSceneCollectionManager(options?: {
       return false;
     }
     const outcome = await attemptAsync(async () => {
-      const mesh = await loadMeshFromPath(sourcePath);
-      if (!mesh || mesh.index.length === 0) {
+      const core = await loadTauriCore();
+      const load = core ? await loadResidentMesh(core, { kind: 'path', path: sourcePath }, false) : null;
+      if (!core || !load || load.bodies.length === 0) {
         throw new Error('the file produced no geometry');
       }
-      const geometry = geometryFromIndexedMesh(mesh);
-      const reloaded = await processGeometry(geometry, {
+      const reloaded = await processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
         center: false,
-        nativeProcessingMode: shouldAutoRepairSceneImports() ? 'auto' : 'none',
+        nativeProcessingMode: !load.isPreview && shouldAutoRepairSceneImports() ? 'auto' : 'none',
+        _isNativePreview: load.isPreview,
       });
       const polygonCount = countTriangles(reloaded.geometry);
       setModels(prev => prev.map(entry =>

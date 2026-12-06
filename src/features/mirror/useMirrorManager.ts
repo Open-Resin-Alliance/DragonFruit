@@ -10,6 +10,9 @@ import {
 import { getSnapshot as getSupportSnapshot, transformSupportsForModel } from '@/supports/state';
 import type { SupportState } from '@/supports/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
+import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { isTauriRuntime } from '@/utils/tauriRuntime';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import type { useTransformManager } from '@/features/transform/useTransformManager';
@@ -45,6 +48,49 @@ function reflectDisplayGeometry(session: MirrorSession): THREE.BufferGeometry | 
     console.warn('[Mirror] reflecting the display mesh failed, deriving it afresh:', error);
     return undefined;
   }
+}
+
+const MIRROR_AXES: readonly MirrorAxis[] = ['x', 'y', 'z'];
+
+/**
+ * `source` reflected across `axes` in the native mesh store. The vertex order does not change,
+ * so every other attribute (the baked AO among them) is kept by reference.
+ */
+async function mirrorResident(
+  core: TauriCoreModule,
+  source: THREE.BufferGeometry,
+  axes: MirrorAxis[],
+): Promise<THREE.BufferGeometry> {
+  const { meshId } = await withResidentMesh(core, source, (sourceId) => (
+    core.invoke<{ meshId: string }>('mesh_store_mirror', { meshId: sourceId, axes })
+  ));
+  const mirrored = await geometryFromResident(core, meshId);
+  for (const name of Object.keys(source.attributes)) {
+    if (name !== 'position') mirrored.setAttribute(name, source.getAttribute(name));
+  }
+  mirrored.computeBoundingSphere();
+  return mirrored;
+}
+
+/** The session's mesh and display mesh reflected in the native mesh store. */
+async function bakeMirrorResident(session: MirrorSession): Promise<{
+  geometry: THREE.BufferGeometry;
+  displayGeometry: THREE.BufferGeometry | undefined;
+}> {
+  const core = await loadTauriCore();
+  if (!core) throw new Error('the native mesh store is not available');
+  const axes = MIRROR_AXES.filter((axis) => session.flips[axis]);
+  const sourceDisplay = session.initialGeometry.displayGeometry;
+  const [geometry, displayGeometry] = await Promise.all([
+    mirrorResident(core, session.initialGeometry.geometry, axes),
+    sourceDisplay
+      ? mirrorResident(core, sourceDisplay, axes).catch((error: unknown) => {
+        console.warn('[Mirror] reflecting the display mesh failed, deriving it afresh:', error);
+        return undefined;
+      })
+      : undefined,
+  ]);
+  return { geometry, displayGeometry };
 }
 
 export type UseMirrorManagerOptions = {
@@ -86,6 +132,8 @@ export function useMirrorManager({
   const pendingBakeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   // Tracks an in-flight bake worker so it can be terminated on flush.
   const pendingBakeWorkerRef = React.useRef<Worker | null>(null);
+  // Bumped to discard a native bake in flight.
+  const residentBakeGenerationRef = React.useRef(0);
 
   const syncTransformManagerToTransform = React.useCallback((nextTransform: ModelTransform) => {
     // Keep transform-manager state aligned with raw mirror updates so the
@@ -113,10 +161,10 @@ export function useMirrorManager({
   const commitMirror = React.useCallback((
     session: MirrorSession,
     baked: THREE.BufferGeometry,
+    displayGeometry: THREE.BufferGeometry | undefined,
     finalizedTransform: ModelTransform,
     axisLabel: string,
   ) => {
-    const displayGeometry = reflectDisplayGeometry(session);
     scene.replaceModelGeometry(session.modelId, baked, mirrorModelLabel(axisLabel), {
       // Z deletes the supports up front, behind its own confirmation.
       includeSupportState: !session.flips.z,
@@ -176,7 +224,7 @@ export function useMirrorManager({
     };
 
     const axes = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
-    commitMirror(session, baked, finalizedTransform, axes);
+    commitMirror(session, baked, reflectDisplayGeometry(session), finalizedTransform, axes);
   }, [commitMirror, mirrorSessionRef]);
 
   // Schedules baking off the main thread via a Web Worker so the visual mirror
@@ -228,6 +276,24 @@ export function useMirrorManager({
       scale: fScale,
     };
 
+    const axisLabel = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
+
+    if (isTauriRuntime()) {
+      residentBakeGenerationRef.current += 1;
+      const generation = residentBakeGenerationRef.current;
+      const current = () => residentBakeGenerationRef.current === generation && mirrorSessionRef.current === session;
+      void bakeMirrorResident(session).then(({ geometry, displayGeometry }) => {
+        if (!current()) return;
+        mirrorSessionRef.current = null;
+        commitMirror(session, geometry, displayGeometry, finalizedTransform, axisLabel);
+      }).catch((error: unknown) => {
+        if (!current()) return;
+        console.error('[Mirror] native bake failed – falling back to synchronous bake', error);
+        finalizeMirrorSession();
+      });
+      return;
+    }
+
     // Snapshot the geometry arrays needed by the worker.
     const source = initialGeometry.geometry;
     const posAttr = source.getAttribute('position') as THREE.BufferAttribute | undefined;
@@ -247,7 +313,6 @@ export function useMirrorManager({
     if (flips.x) axes.push(0);
     if (flips.y) axes.push(1);
     if (flips.z) axes.push(2);
-    const axisLabel = [flips.x && 'X', flips.y && 'Y', flips.z && 'Z'].filter(Boolean).join(', ');
 
     const worker = new Worker(
       new URL('@/features/mirror/workers/bakeMirrorWorker', import.meta.url),
@@ -289,7 +354,7 @@ export function useMirrorManager({
       baked.computeBoundingBox();
       baked.computeBoundingSphere();
 
-      commitMirror(session, baked, finalizedTransform, axisLabel);
+      commitMirror(session, baked, reflectDisplayGeometry(session), finalizedTransform, axisLabel);
     };
 
     worker.onerror = () => {
@@ -305,6 +370,7 @@ export function useMirrorManager({
   // synchronously now. Used when exiting mirror mode so geometry is committed
   // before the tool switch fires.
   const flushPendingBake = React.useCallback(() => {
+    residentBakeGenerationRef.current += 1;
     if (pendingBakeTimerRef.current !== null) {
       clearTimeout(pendingBakeTimerRef.current);
       pendingBakeTimerRef.current = null;

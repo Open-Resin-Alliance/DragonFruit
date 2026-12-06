@@ -52,28 +52,19 @@ every mesh in the batch has been prepared and before any model is placed. On the
 15-model scene measured in `backlog.md` the thirteen bakes total 7.4 s of GPU time
 that used to run one model at a time, with the main thread idle in between.
 
-**A geometry whose mesh the loader kept is baked by naming it, not by upload.** When the
-AO will be baked (`bakeClientForLoad`), the native loader keeps each model's mesh in the
-native mesh store as it encodes the `DFMX` payload and names it there
-(`mesh-wire-formats.md`); the bake names it instead of uploading the geometry, and
-the native side welds nothing — the mesh it uses is the one the loader already welded and
-indexed, which is the geometry's own vertex table. The kept mesh is recorded against the
-geometry's *position array* and checked natively against the vertex count, so a geometry
-that was repaired, swapped, cloned or rewritten since — and a kept mesh the store no
-longer has — fall back to uploading the geometry, which cannot go stale. That fallback is
-what every other geometry uses: a plugin's, a repaired one, a file out of a zip. The bake
-takes the kept mesh whatever happens, and a geometry that will not be baked by it drops it
-(`releaseKeptMesh`).
+**A geometry with a resident copy is baked by naming it, not by upload.** The bake runs
+inside `withResidentMesh` (`src/utils/residentMesh.ts`, `dev/native-mesh-store.md`). An
+import prepares its mesh in the native mesh store and reads the final mesh back once with
+`geometryFromResident`, which records the id against the geometry; the display mesh is
+read back the same way. The bake names that id, and the native side welds nothing — the
+mesh it uses is the geometry's own vertex table. The record holds the geometry's position
+and index arrays and their versions, so a geometry that was repaired, swapped, cloned or
+edited in place since has no valid record and is uploaded once first, which cannot go
+stale. A resident copy the store has evicted is uploaded again and the bake rerun.
 
-The recording happens in the loader, immediately after the decoded bodies are merged and
-*before* prep runs (`rememberKeptMesh`, called from `loadMeshGeometryFromRange` — the
-range load is the one model loader whose `DFMX` payload names a kept mesh). It used to happen at the
-end of prep, which was one pass too late: a classify pass replaces the position attribute
-with a reordered mesh of the same size, so the array recorded afterwards was the *new* one
-and the guard passed — the bake then put the loader's vertex order onto a geometry drawn
-in the classifier's order, which renders as speckle.
-Recorded first, the reorder invalidates the record by itself. A centering translate
-mutates the array in place and correctly keeps it.
+The record is made after prep, on the mesh prep ended with: prep runs on the resident mesh
+and the geometry is built from its result, so a classify pass's reorder cannot put one
+vertex order's occlusion onto a geometry drawn in another, which renders as speckle.
 
 `aBakedAo` is the queue's only key, so the sweep must not re-issue a bake whose
 result has not landed yet: a geometry with a bake in flight has no attribute, and

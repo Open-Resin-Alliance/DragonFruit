@@ -356,8 +356,6 @@ export function SliceMetricsDebugModal({
                   <RuntimeStat label="PNG strategy" value={benchmark.jobConfig.pngCompressionStrategy} />
                   <RuntimeStat label="Container compression" value={String(benchmark.jobConfig.containerCompressionLevel)} />
                   <RuntimeStat label="X packing mode" value={benchmark.jobConfig.xPackingMode} />
-                  <RuntimeStat label="Mesh transfer mode" value={benchmark.jobConfig.meshTransferMode} />
-                  <RuntimeStat label="Target chunk size" value={formatBytes(benchmark.jobConfig.meshChunkTargetBytes)} />
                 </div>
               </div>
             </div>
@@ -399,8 +397,8 @@ function formatCounterDelta(before: number | undefined, after: number | undefine
   return `+${Math.max(0, after - before).toLocaleString()}`;
 }
 
-/** The native mesh store around this slice: what it held, what the run cost it, and how the
- * slice took its mesh. */
+/** The native mesh store around this slice: what it held, what the run cost it, and what the
+ * slice read from it. */
 function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
   const { before, after, input } = meshStore;
   return (
@@ -413,8 +411,6 @@ function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
         <RuntimeStat label="Evictions" value={formatCounterDelta(before?.evictions, after?.evictions)} />
         <RuntimeStat label="Expired reads" value={formatCounterDelta(before?.expiredReads, after?.expiredReads)} />
         <RuntimeStat label="Slice input bytes" value={formatBytes(input?.bytes)} />
-        <RuntimeStat label="Take copied" value={input ? (input.takeCopied ? 'yes' : 'no') : '—'} />
-        <RuntimeStat label="Take" value={input ? formatMs(input.takeNs / 1_000_000, 3) : '—'} />
       </div>
     </div>
   );
