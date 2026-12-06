@@ -1795,7 +1795,7 @@ export function tryPromoteMemberToStandaloneTrunk(
         gridEnabled?: boolean;
         cavityTester?: CavityTester;
     },
-): { draft: SupportState; promoted: boolean; trunkId?: string; reason?: string } {
+): { draft: SupportState; promoted: boolean; trunkId?: string; reason?: string; gridFallback?: boolean } {
     const member = entityKind === 'leaf' ? draft.leaves[entityId] : draft.branches[entityId];
     if (!member) return { draft, promoted: false, reason: 'missingMember' };
     if (entityKind !== 'leaf' && countAttachmentsOnHost(entityKind, entityId, draft) > 0) {
@@ -1830,7 +1830,16 @@ export function tryPromoteMemberToStandaloneTrunk(
     const tipNormal = contactCone.surfaceNormal ?? contactCone.normal;
     const minRootSpacingSq = 1.8 * 1.8;
 
-    const acceptCandidateTrunk = (root: Roots, trunk: Trunk): boolean => {
+    const gridSpacingMm = options?.synthesisGridConfig?.spacingMm ?? getSettings().grid?.spacingMm ?? 2.0;
+    const isRootOnGrid = (root: Roots): boolean => {
+        if (!gridEnabled || gridSpacingMm <= 0) return true;
+        const gx = Math.round(root.transform.pos.x / gridSpacingMm) * gridSpacingMm;
+        const gy = Math.round(root.transform.pos.y / gridSpacingMm) * gridSpacingMm;
+        return Math.hypot(root.transform.pos.x - gx, root.transform.pos.y - gy) <= 0.05;
+    };
+
+    const acceptCandidateTrunk = (root: Roots, trunk: Trunk, requireGridNode = false): boolean => {
+        if (requireGridNode && !isRootOnGrid(root)) return false;
         for (const existingRoot of Object.values(draftWithoutOld.roots)) {
             if (existingRoot.modelId !== member.modelId) continue;
             const dx = existingRoot.transform.pos.x - root.transform.pos.x;
@@ -1849,7 +1858,7 @@ export function tryPromoteMemberToStandaloneTrunk(
         return true;
     };
 
-    const commitStandalone = (root: Roots, trunk: Trunk) => {
+    const commitStandalone = (root: Roots, trunk: Trunk, gridFallback = false) => {
         const nextTrunk: Trunk = {
             ...trunk,
             origin: member.origin ?? 'overhang',
@@ -1857,7 +1866,7 @@ export function tryPromoteMemberToStandaloneTrunk(
         };
         let next = draftAddPrimitive(draftWithoutOld, 'roots', root);
         next = draftAddEntity(next, 'trunk', nextTrunk);
-        return { draft: next, promoted: true, trunkId: nextTrunk.id };
+        return { draft: next, promoted: true, trunkId: nextTrunk.id, ...(gridFallback ? { gridFallback: true } : {}) };
     };
 
     try {
@@ -1876,12 +1885,14 @@ export function tryPromoteMemberToStandaloneTrunk(
             isPreview: false,
             ignoreGrid: !gridEnabled,
         });
-        if (!straight.error && straight.root && straight.trunk && acceptCandidateTrunk(straight.root, straight.trunk)) {
-            return commitStandalone(straight.root, straight.trunk);
+        if (!straight.error && straight.root && straight.trunk && acceptCandidateTrunk(straight.root, straight.trunk, gridEnabled)) {
+            return commitStandalone(straight.root, straight.trunk, gridEnabled && !isRootOnGrid(straight.root));
         }
 
         if (resolvedMesh) {
             const fullAutoSettings: AutoSupportSettings = normalizeAutoSupportSettings(autoSettings);
+            const effectiveGridConfig: TreeSynthesisGridConfig | undefined = options?.synthesisGridConfig
+                ?? (gridEnabled ? { enabled: true, spacingMm: gridSpacingMm } : undefined);
             const dogleg = buildSilhouetteDoglegCore({
                 candidate: {
                     id: `stress-promote-${entityId}`,
@@ -1900,12 +1911,12 @@ export function tryPromoteMemberToStandaloneTrunk(
                 autoSettings: fullAutoSettings,
                 modelCtx: options?.modelCtx,
                 synthesisMaxAngleDeg: options?.synthesisMaxAngleDeg ?? memberMaxAngleFromVerticalDeg(gridEnabled),
-                synthesisGridConfig: options?.synthesisGridConfig,
+                synthesisGridConfig: effectiveGridConfig,
                 gridEnabled,
                 cavityTester,
             });
-            if (dogleg && acceptCandidateTrunk(dogleg.root, dogleg.trunk)) {
-                return commitStandalone(dogleg.root, dogleg.trunk);
+            if (dogleg && acceptCandidateTrunk(dogleg.root, dogleg.trunk, gridEnabled)) {
+                return commitStandalone(dogleg.root, dogleg.trunk, gridEnabled && !isRootOnGrid(dogleg.root));
             }
         }
         return { draft, promoted: false, reason: 'noClearTrunkRoute' };
@@ -3177,7 +3188,30 @@ function placeOneCandidate(
                 );
             }
         }
+        if (placedDecision.promoteOccupiedHost) {
+            const { replacedHostTypeId, replacedHostId } = placedDecision.promoteOccupiedHost;
+            const replacedEntity = supportEntityById(d, replacedHostTypeId, replacedHostId) as { rootId?: string } | undefined;
+            d = draftRemoveEntity(d, replacedHostTypeId, replacedHostId);
+            if (replacedEntity?.rootId && !isRootReferenced(d, replacedEntity.rootId)) {
+                d = draftRemovePrimitive(d, 'roots', replacedEntity.rootId);
+            }
+        }
         d = commitPlacementTips(draftCommitSupport(d, typeId, entity, supplied), typeId, entity);
+        if (placedDecision.promoteOccupiedHost) {
+            const rehosted = placedDecision.promoteOccupiedHost.rehostedLowerMember;
+            const rehostedEntity = { ...rehosted.entity } as typeof rehosted.entity & { origin?: SupportOrigin };
+            if (getSupportTypeDescriptor(rehosted.typeId).hasOrigin && !rehostedEntity.origin) {
+                rehostedEntity.origin = 'overhang';
+            }
+            d = commitPlacementTips(
+                draftCommitSupport(d, rehosted.typeId, rehostedEntity, rehosted.supplied),
+                rehosted.typeId,
+                rehostedEntity,
+            );
+        }
+        const effectiveGridFallback = wasGridFallback
+            || placedDecision.gridFallback === true
+            || placedDecision.nodeKey === 'unsnapped';
         logPlacement(
             `${typeWord(typeId)} ${candidate.id} @ grid ${placedDecision.nodeKey} ` +
             `area=${candidate.islandAreaMm2.toFixed(2)}mm² Z=${candidate.zHeight.toFixed(1)}mm ${preset}` +
@@ -3190,7 +3224,7 @@ function placeOneCandidate(
             entityId: entity.id,
             fanRefusal,
             mergeRefusal: mergeChecked ? (mergeHostFound ? 'rejected' : 'noHost') : undefined,
-            ...(wasGridFallback ? { gridFallback: true } : {}),
+            ...(effectiveGridFallback ? { gridFallback: true } : {}),
         };
     };
 
@@ -3442,6 +3476,14 @@ function placeOneCandidate(
             }
 
             if (gridEnabled) {
+                // Before dropping off-grid, try fanning onto a nearby grid host
+                // or routing a grid-snapped dogleg onto an unoccupied grid node.
+                if (mesh && !candidate.interior && !trunkCrossesCavity) {
+                    const fanRescue = tryFanLeafRescue('grid-fan');
+                    if (fanRescue.outcome) return fanRescue.outcome;
+                    const doglegOutcome = tryDoglegTrunkRescue('grid-dogleg');
+                    if (doglegOutcome) return doglegOutcome;
+                }
                 // The lattice could not serve this tip: its node and the ones
                 // near it were occupied, unreachable, or refused by the
                 // attachment gates. The tip still needs a support, so it is
@@ -7597,7 +7639,15 @@ function placeSlenderStabilizerRungs(params: {
                     };
 
                     const minRootSpacingSq = 1.5 * 1.5;
+                    const stabGridSpacing = getSettings().grid?.spacingMm ?? 2.0;
                     const commitTrunk = (root: Roots, trunk: Trunk): boolean => {
+                        if (gridEnabled && stabGridSpacing > 0) {
+                            const gx = Math.round(root.transform.pos.x / stabGridSpacing) * stabGridSpacing;
+                            const gy = Math.round(root.transform.pos.y / stabGridSpacing) * stabGridSpacing;
+                            if (Math.hypot(root.transform.pos.x - gx, root.transform.pos.y - gy) > 0.05) {
+                                return false;
+                            }
+                        }
                         for (const existingRoot of Object.values(draft.roots)) {
                             if (existingRoot.modelId !== modelId) continue;
                             const dx = existingRoot.transform.pos.x - root.transform.pos.x;
@@ -11707,7 +11757,10 @@ export function computeAutoSupportPlan(
                                     : placeRecandidate();
                                 draft = result.draft;
                                 if (result.kind === 'reject') rejectedCount++;
-                                else placed[result.kind]++;
+                                else {
+                                    placed[result.kind]++;
+                                    if (result.gridFallback) diagnostics.gridFallbacks++;
+                                }
                                 if (result.preset) presets[result.preset]++;
                                 if (result.entityId && isLedgerKind(result.kind)) {
                                     forestLedger.push({
@@ -11849,7 +11902,7 @@ export function computeAutoSupportPlan(
                                 return null;
                             }
 
-                            const tryRung1Straight = (): { draft: SupportState; entityId: string; kind: SupportTypeId } | null => {
+                            const tryRung1Straight = (allowOffGridFallback: boolean): { draft: SupportState; entityId: string; kind: SupportTypeId; gridFallback?: boolean } | null => {
                                 const built = buildTrunkData({
                                     tipPos: contact.tipPos,
                                     tipNormal,
@@ -11857,7 +11910,8 @@ export function computeAutoSupportPlan(
                                     mesh: resolvedMesh ?? undefined,
                                     isPreview: false,
                                     isSmallIsland: contact.tipDiameterMm !== undefined || contact.tipPos.z < 15,
-                                    ignoreGrid: true,
+                                    ignoreGrid: !gridEnabled || allowOffGridFallback,
+                                    allowGridFallback: allowOffGridFallback,
                                 });
                                 if (contact.tipDiameterMm !== undefined && built.trunk.contactCone) {
                                     built.trunk = {
@@ -11866,6 +11920,14 @@ export function computeAutoSupportPlan(
                                     };
                                 }
                                 if (built.error || !built.root) return null;
+                                const gridSpacing = synthesisGridConfig?.spacingMm ?? getSettings().grid?.spacingMm ?? 2.0;
+                                const offGridRoot = gridEnabled && gridSpacing > 0
+                                    ? Math.hypot(
+                                        built.root.transform.pos.x - Math.round(built.root.transform.pos.x / gridSpacing) * gridSpacing,
+                                        built.root.transform.pos.y - Math.round(built.root.transform.pos.y / gridSpacing) * gridSpacing,
+                                    ) > 0.05
+                                    : false;
+                                if (gridEnabled && !allowOffGridFallback && offGridRoot) return null;
                                 const paths = rawCavityPaths(built.trunk, built.root.transform.pos);
                                 if (cavityTester && crossesCavityBoundary(paths, cavityTester, modelId)) {
                                     return null;
@@ -11900,7 +11962,8 @@ export function computeAutoSupportPlan(
                                 built.trunk.origin = contact.origin ?? 'overhang';
                                 let nextDraft = draftAddPrimitive(draftWithoutOld, 'roots', built.root);
                                 nextDraft = draftAddEntity(nextDraft, 'trunk', built.trunk);
-                                return { draft: nextDraft, entityId: built.trunk.id, kind: 'trunk' };
+                                if (offGridRoot) diagnostics.gridFallbacks++;
+                                return { draft: nextDraft, entityId: built.trunk.id, kind: 'trunk', ...(offGridRoot ? { gridFallback: true } : {}) };
                             };
 
                             const tryRung2Dogleg = (): { draft: SupportState; entityId: string; kind: SupportTypeId } | null => {
@@ -12003,9 +12066,14 @@ export function computeAutoSupportPlan(
                                 return { draft: nextDraft, entityId: entity.id, kind: built.kind };
                             };
 
+                            const runRungs = () =>
+                                tryRung1Straight(false)
+                                ?? tryRung2Dogleg()
+                                ?? (gridEnabled ? tryRung1Straight(true) : null)
+                                ?? tryRung3CavityBridge();
                             return tipNormal.z > -0.26
-                                ? withScopedTipConePolicy('adaptive', 30, () => tryRung1Straight() ?? tryRung2Dogleg() ?? tryRung3CavityBridge())
-                                : (tryRung1Straight() ?? tryRung2Dogleg() ?? tryRung3CavityBridge());
+                                ? withScopedTipConePolicy('adaptive', 30, runRungs)
+                                : runRungs();
                         };
                         const removeLedgerRowsForEntity = (entityId: string) => {
                             for (let i = forestLedger.length - 1; i >= 0; i--) {
@@ -12863,12 +12931,14 @@ export function computeAutoSupportPlan(
                                             autoSettings,
                                             modelCtx,
                                             synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
+                                            synthesisGridConfig,
                                             gridEnabled: Boolean(gridEnabled),
                                             cavityTester,
                                         },
                                     );
                                     if (standalone.promoted) {
                                         draft = standalone.draft;
+                                        if (standalone.gridFallback) diagnostics.gridFallbacks++;
                                         structurallyAddressed.add(action.entityId);
                                         promotedThisPass++;
                                         promotedTrunksThisPass++;
@@ -13274,7 +13344,12 @@ export function computeAutoSupportPlan(
                                         ignoreGrid: !gridEnabled,
                                     });
                                     if (!straight.error && straight.root && straight.trunk) {
-                                        const rootOk = !Object.values(draft.roots).some((r) =>
+                                        const flankGridSpacing = synthesisGridConfig?.spacingMm ?? getSettings().grid?.spacingMm ?? 2.0;
+                                        const gridOk = !gridEnabled || flankGridSpacing <= 0 || Math.hypot(
+                                            straight.root.transform.pos.x - Math.round(straight.root.transform.pos.x / flankGridSpacing) * flankGridSpacing,
+                                            straight.root.transform.pos.y - Math.round(straight.root.transform.pos.y / flankGridSpacing) * flankGridSpacing,
+                                        ) <= 0.05;
+                                        const rootOk = gridOk && !Object.values(draft.roots).some((r) =>
                                             r.modelId === modelId
                                             && Math.hypot(
                                                 r.transform.pos.x - straight.root!.transform.pos.x,

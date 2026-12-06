@@ -28,6 +28,18 @@ export type GridPlacementDecision =
         placed: PlacedSupport;
         /** Preview and validation state, whatever built the support. */
         supportData?: SupportData;
+        /** True when a gridIgnored off-grid trunk committed as a fallback. */
+        gridFallback?: boolean;
+        /**
+         * When an arriving contact on an occupied grid node sits > 10 mm above
+         * a shorter standing trunk, the node's trunk extends to the taller
+         * contact and the lower contact re-attaches as a Leaf/Branch on it.
+         */
+        promoteOccupiedHost?: {
+            replacedHostTypeId: import('../../supportTypeRegistry').SupportTypeId;
+            replacedHostId: string;
+            rehostedLowerMember: PlacedSupport;
+        };
     }
     | {
         kind: 'reject';

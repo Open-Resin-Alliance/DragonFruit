@@ -30,6 +30,7 @@ import { memberShaftDiameterMm } from '../../constants';
 import { perfMark, perfMeasureWithSpike } from '../Pathfinding/pathfindingPerf';
 import {
     MAX_AUTO_LEAF_SPAN_MM,
+    MAX_UNBRACED_BRANCH_SPAN_MM,
 } from '../../autoSupport/constants';
 import { buildContactOverride, GRID_HOST_TYPES, getSupportTypeDescriptor, placementOfResolved, resolveSupportTypeIdOf, selectTypeForPlacement } from '../../supportTypeRegistry';
 import type { SupportTypeId } from '../../supportTypeRegistry';
@@ -316,10 +317,66 @@ function moveRootToXY(
 function applyGridSnapToNodeKey(
     candidate: TrunkBuildResult,
     spacingMm: number,
-    nodeKey: string
+    nodeKey: string,
+    settings?: DecideGridPlacementArgs['settings'],
 ): TrunkBuildResult {
     const snapped = gridSnappedXYFromKey(nodeKey, spacingMm);
     const movedCandidate = moveRootToXY(candidate, snapped.x, snapped.y);
+
+    // When snapping a z >= 5.0 mm single-segment trunk laterally by > 0.10 mm
+    // onto (gx*S, gy*S), insert a 1-joint vertical-to-socket bend Joint so the
+    // lower shaft stands vertically on the grid node.
+    if (movedCandidate.trunk.segments.length === 1) {
+        const seg0 = movedCandidate.trunk.segments[0];
+        const socketPos = seg0.topJoint?.pos ?? movedCandidate.route.socketPos;
+        const lateralMm = socketPos
+            ? Math.hypot(socketPos.x - snapped.x, socketPos.y - snapped.y)
+            : 0;
+        if (socketPos && socketPos.z >= 5.0 && lateralMm > 0.10) {
+            const rootTopZ = movedCandidate.root.transform.pos.z + (
+                settings
+                    ? (settings.roots.diskHeightMm + (settings.baseFlare?.enabled ? settings.baseFlare.heightMm : settings.roots.coneHeightMm))
+                    : 1.5
+            );
+            const zBend = Math.min(socketPos.z - 0.5, Math.max(rootTopZ + 1.0, socketPos.z - lateralMm));
+            if (zBend > rootTopZ + 0.25 && zBend < socketPos.z - 0.25) {
+                const bendJoint = {
+                    id: uuidv4(),
+                    pos: { x: snapped.x, y: snapped.y, z: zBend },
+                    diameter: seg0.diameter,
+                };
+                const lowerSeg = {
+                    id: uuidv4(),
+                    bottomJoint: seg0.bottomJoint,
+                    topJoint: bendJoint,
+                    diameter: seg0.diameter,
+                };
+                const upperSeg = {
+                    id: seg0.id,
+                    bottomJoint: bendJoint,
+                    topJoint: seg0.topJoint,
+                    diameter: seg0.diameter,
+                };
+                const nextSegments = [lowerSeg, upperSeg];
+                return {
+                    ...movedCandidate,
+                    route: {
+                        ...movedCandidate.route,
+                        joints: [bendJoint.pos],
+                    },
+                    trunk: {
+                        ...movedCandidate.trunk,
+                        segments: nextSegments,
+                    },
+                    supportData: {
+                        ...movedCandidate.supportData,
+                        segments: nextSegments,
+                    },
+                };
+            }
+        }
+    }
+
     return movedCandidate;
 }
 
@@ -714,6 +771,11 @@ function selectAttachmentDecision(args: {
             // Gate the built shaft where it leaves the host. The first knot
             // whose shaft holds 45 degrees wins outright; otherwise the
             // steepest built shaft below takes the fallback.
+            // Enforce MAX_UNBRACED_BRANCH_SPAN_MM on upward branches so grid-attached
+            // branches never exceed the unbraced span ceiling.
+            if (distance3D(pos, tipPos) > MAX_UNBRACED_BRANCH_SPAN_MM) {
+                continue;
+            }
             perfMark('grid:branch-build');
             const bandShaftMm = settings.shaft.diameterMm;
             const hostDiameterMm = getHostDiameterMmFromKnot(knot, settings);
@@ -975,6 +1037,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             candidate,
             spacingMm,
             nodeKey,
+            settings,
         );
     if (nodeHosts.length === 0) {
         // The node is free by key, but a trunk may still be standing on it: a
@@ -1046,6 +1109,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                     nodeKey: GRID_UNSNAPPED_NODE_KEY,
                     placed: placementOfResolved(placedTypeId, candidate.trunk, { rootId: candidate.root }),
                     supportData: candidate.supportData,
+                    gridFallback: true,
                 };
             }
             const trunkBuild = withResolvedSnappedRoute(snappedCandidate, {
@@ -1116,9 +1180,67 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         };
     }
 
+    // Tall-trunk node ownership: when an arriving contact on an occupied grid
+    // node sits > 10.0 mm above a standing trunk's socket and a full-height
+    // trunk on (gx*S, gy*S) clears the mesh, promote/extend the node's trunk
+    // to the taller contact and re-attach the lower contact as a Leaf/Branch
+    // off that trunk.
+    if (!candidate.route.gridIgnored && !args.isPreview) {
+        const lowerHost = nodeHosts.find((host) => {
+            if (host.hostTypeId !== 'trunk') return false;
+            const lowerPos = host.entity.contactCone?.pos;
+            if (!lowerPos || tipPos.z - lowerPos.z <= 10.0) return false;
+            const hostSegIds = new Set(host.entity.segments.map((s) => s.id));
+            const hasChildren = Object.values(snapshot.knots).some((k) => hostSegIds.has(k.parentShaftId));
+            return !hasChildren;
+        });
+        if (lowerHost?.entity.contactCone) {
+            const collidesTall = Boolean(mesh && trunkCollidesWithMesh(snappedCandidate, settings, mesh));
+            if (!collidesTall) {
+                const trunkBuild = withResolvedSnappedRoute(snappedCandidate, {
+                    snappedRootPos: getResolvedSnappedRootPos(snappedCandidate.route, snappedCandidate.root.transform.pos),
+                    snappedNodeKey: nodeKey,
+                    snappedValidity: getResolvedSnappedValidity(snappedCandidate.route) ?? getDefaultSnappedValidity(snappedCandidate.route),
+                });
+                const tallHostEntry: GridHostEntry = {
+                    hostTypeId: placedTypeId,
+                    hostId: trunkBuild.trunk.id,
+                    entity: trunkBuild.trunk,
+                    root: trunkBuild.root,
+                };
+                const lowerCone = lowerHost.entity.contactCone;
+                const rehosted = attachToHost({
+                    hosts: [tallHostEntry],
+                    nodeKey,
+                    tipPos: lowerCone.pos,
+                    tipNormal: lowerCone.surfaceNormal ?? lowerCone.normal ?? { x: 0, y: 0, z: -1 },
+                    modelId,
+                    minAngleDeg,
+                    settings,
+                    attachStepMm,
+                    mesh,
+                    occupiedPoint: true,
+                    tipContactDiameterMm: lowerCone.profile?.contactDiameterMm ?? tipContactDiameterMm,
+                });
+                if (rehosted && rehosted.kind === 'place') {
+                    return {
+                        kind: 'place',
+                        nodeKey,
+                        placed: placementOfResolved(placedTypeId, trunkBuild.trunk, { rootId: trunkBuild.root }),
+                        supportData: trunkBuild.supportData,
+                        promoteOccupiedHost: {
+                            replacedHostTypeId: lowerHost.hostTypeId,
+                            replacedHostId: lowerHost.hostId,
+                            rehostedLowerMember: rehosted.placed,
+                        },
+                    };
+                }
+            }
+        }
+    }
+
     // Attach to a co-located host: highest usable knot that can take the
-    // member, else a neighbouring node, else refuse. The host is never removed
-    // or replaced, whatever the new contact's height.
+    // member, else a neighbouring node, else refuse.
     perfMark('grid:attach-search');
     const attachment = attachToHost({
         hosts: nodeHosts,

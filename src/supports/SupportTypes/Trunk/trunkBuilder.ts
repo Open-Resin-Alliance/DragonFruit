@@ -195,6 +195,8 @@ export interface TrunkBuildInput {
      * own gates.
      */
     ignoreGrid?: boolean;
+    /** Allow SmartPlacementV3 to fall back off-grid if no grid node clears. */
+    allowGridFallback?: boolean;
 }
 export interface TrunkBuildResult {
     root: Roots;
@@ -257,7 +259,12 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
         perfMark('trunk:v3-placement');
         placement = calculateSmartPlacementV3(
             { ...placementInput, mesh, modelId, isPreview },
-            input.ignoreGrid ? { ignoreGrid: true } : undefined,
+            (input.ignoreGrid || input.allowGridFallback)
+                ? {
+                    ...(input.ignoreGrid ? { ignoreGrid: true } : {}),
+                    ...(input.allowGridFallback ? { allowGridFallback: true } : {}),
+                }
+                : undefined,
         );
         perfMeasureWithSpike('trunk:v3-placement', 'trunk:v3-placement');
     } else {

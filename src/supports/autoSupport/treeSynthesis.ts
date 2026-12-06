@@ -887,10 +887,5 @@ export function findOffsetSilhouetteRoute(
         return null;
     };
 
-    const primaryRoute = searchPass(grid);
-    if (primaryRoute) return primaryRoute;
-    if (grid?.enabled && grid.spacingMm > 5.0) {
-        return searchPass(undefined);
-    }
-    return null;
+    return searchPass(grid);
 }

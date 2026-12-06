@@ -154,6 +154,11 @@ export interface SmartPlacementV3Context {
      * placement that cannot meet the shape rule is re-resolved without it.
      */
     ignoreGrid?: boolean;
+    /**
+     * Permit internal off-grid recursive retry when grid mode is enabled.
+     * Defaults to false so callers stay on-grid unless they explicitly opt in.
+     */
+    allowGridFallback?: boolean;
 }
 
 // Standoff from model geometry, matching the shaft collision gate used
@@ -844,7 +849,10 @@ export function calculateSmartPlacementV3(
 
         const straightChain = [candidate.socketPos, base.rootTopTarget];
         if (gridEnabled && !chainHoldsShapeRule(straightChain, clearanceMm)) {
-            return calculateSmartPlacementV3(input, { ...context, ignoreGrid: true });
+            if (context?.allowGridFallback === true) {
+                return calculateSmartPlacementV3(input, { ...context, ignoreGrid: true });
+            }
+            continue;
         }
         publishDebug({
             status: 'straight',
@@ -949,9 +957,8 @@ export function calculateSmartPlacementV3(
         }
         if (!found.joint) {
             // The grid could not serve this contact: no node left room for the drop
-            // at a lean the shape rule allows. That is the case the grid is dropped
-            // for, rather than refused: the contact is reachable, just not on a node.
-            if (gridEnabled) {
+            // at a lean the shape rule allows. Only drop the grid when explicitly allowed.
+            if (gridEnabled && context?.allowGridFallback === true) {
                 return calculateSmartPlacementV3(input, { ...context, ignoreGrid: true });
             }
             refusalReason = `no joint reached a clear column (${found.outcome}, ${found.probes} probes)`;
@@ -1036,7 +1043,12 @@ export function calculateSmartPlacementV3(
         // joint's column and the joint is low enough to leave no height for the lean.
         if (gridEnabled
             && !chainHoldsShapeRule([cone.socketPos, jointPos, base.rootTopTarget], clearanceMm)) {
-            return calculateSmartPlacementV3(input, { ...context, ignoreGrid: true });
+            if (context?.allowGridFallback === true) {
+                return calculateSmartPlacementV3(input, { ...context, ignoreGrid: true });
+            }
+            refusalReason = 'rejected chain: snapped grid chain fails shape rule';
+            refusalProbes = found.probes;
+            continue;
         }
 
         publishDebug({
