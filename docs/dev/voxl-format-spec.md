@@ -74,18 +74,18 @@ survives every hop of the pipeline. State it once; do not re-derive it per consu
 - A pass that replaces the position attribute (classify, repair, refine, swap) is a new
   mesh: per-corner data and any kept loader mesh recorded against the old array are void. An
   in-place translate (the centering) is not — it moves the same triangles.
-- A report and the bytes it describes must be written together, and a reader must check
-  they still agree. The rule is one function, not a convention:
-  `reportAddressesTriangleSoup(report, triangles)` in
+- A report and the bytes it describes must be written together. The rule is one function,
+  not a convention: `reportAddressesTriangleSoup(report, triangles)` in
   `src/features/scene/voxl/classification.ts` compares `post.triangle_count`, because the
-  boundary describes the mesh the pass *ended* with. The writer
-  (`ExportManager.exportVoxl`), the loader (`classificationForPayload`) and both CLI
-  readers call it. See Revision 3.3 for the stored form.
+  boundary describes the mesh the pass *ended* with. The writer (`ExportManager.exportVoxl`)
+  calls it. Readers never take the stored report: the app's loaders, `voxl_open_file` and
+  both CLIs classify the payload they load. See Revision 3.3 for the stored form.
 - Placing a model: the local frame is the soup minus its own bounding-box centre, then the
   entry's `transform` — extrinsic XYZ Euler radians about the fixed plate axes
   (`quaternionFromGlobalEuler`), scale, translation. Both CLIs apply it themselves
   (`scripts/dragonfruit-ts-cli.ts::applyVoxlTransform`,
-  `rust/dragonfruit-cli/src/io.rs::apply_model_transform`) and read the same boundary.
+  `rust/dragonfruit-cli/src/io.rs::apply_model_transform`) and take the boundary from
+  classifying the payload (`dragonfruit-cli mesh classify`).
 
 ## Binary container contract (V2/V3)
 
@@ -300,7 +300,7 @@ Requirements:
   distinction went unnoticed for a while.
 - One predicate decides whether a report still addresses a soup of *N* triangles —
   `reportAddressesTriangleSoup(report, N)` in `src/features/scene/voxl/classification.ts`. The
-  writer, the loader and both CLIs call it; nothing re-implements the comparison.
+  writer calls it; nothing re-implements the comparison.
 - Writers stamp `classification` only when that predicate holds for the exact payload being
   written. A geometry replaced after classification (a baked hollowing, hole punch, mirror, or
   repair) carries none — the boundary would not address it — and neither does a payload whose
@@ -310,23 +310,22 @@ Requirements:
 - The boundary is expressed in the triangle order of the **stored mesh bytes**, not of the
   original import. Native decimation preserves section order, so a reduced preview's boundary is
   the one the reader must use.
-- A reader that does honour it (it does not today, see above) must check the report against the
-  payload it just loaded with the same predicate, and must not re-run the classifier on a report
-  that passes: the report is the answer for exactly these triangles. The sections themselves are
-  never stored separately — the split is built from `model_triangle_count` either way.
-  (`src/hooks/useStlGeometry.ts`: `classificationForPayload`, `loadMeshGeometryFromRange`.)
+- A reader that honours it again must check the report against the payload it just loaded
+  with the same predicate, and must not re-run the classifier on a report that passes: the
+  report is the answer for exactly these triangles. The sections themselves are never stored
+  separately — the split is built from `model_triangle_count` either way.
 - A stored mesh is read exactly as written; no loader refines a mesh, stored or not. The `MESH`
   chunk is the model's own mesh, never the denser copy the app draws for its occlusion (the
   display mesh, see `docs/dev/tauri-ipc-bridge.md`). Files written while the loaders still refined
   store that refined mesh, and are read as they store it.
-- A reader that has the *file's path* may leave the `MESH` chunks packed: the directory
-  already carries `(offset, compressedSize, uncompressedSize, compression)`, and
-  `mesh_load_resident` reads and inflates a range natively, so a scene never holds its
-  meshes' bytes in the webview (`parseVoxlBinaryV2(bytes, { deferMeshChunks: true })`
-  returns those descriptors as `meshRanges`). A reader holding only bytes inflates them
-  itself, which is the default and stays supported — a file out of a zip has no range
-  to give. Reading a range and unpacking it must reproduce the eager bytes exactly,
-  which the dedup test pins.
+- A reader that has the *file's path* never holds the file in the webview: `voxl_open_file`
+  (`src-tauri/src/voxl_source.rs`, contract in `docs/dev/tauri-ipc-bridge.md`) walks the
+  directory in Rust, inflates the JSON chunks, keeps every `MESH` and `BODY` chunk resident in
+  the native mesh store, and returns the
+  `(offset, compressedSize, compression, uncompressedSize)` of the `ORIG` and
+  `HSRC`/`CAVT`/`PSRC` chunks without reading them. A
+  reader holding only bytes (`parseVoxlBinaryV2`) inflates them itself, which stays supported —
+  a file out of a zip has no path to give.
 - Readers must accept a `MODL` entry without it and classify as before. `classification` is never
   required to interpret a file, and an auto-repair pass on load supersedes it.
 

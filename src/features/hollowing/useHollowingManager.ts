@@ -16,7 +16,7 @@ import type { HollowingPanelState } from '@/features/hollowing';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions, ModelHollowingModifier } from '@/features/mesh-modifiers/types';
 import type { HolePunchPanelState } from '@/features/hole-punching/HolePunchPanel';
 import type { HolePunchPlacementState } from '@/features/hole-punching/holePunchGeometry';
-import { snapshotGeometryPositions, geometryFromSnapshot, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { hasStoredSnapshot, snapshotGeometryPositions, snapshotOrReference, geometryFromSnapshot, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
 import { cloneResidentGeometry } from '@/utils/residentMesh';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import type { IndexedMeshArrays } from '@/utils/dfim';
@@ -162,6 +162,8 @@ export function useHollowingManager({
   const [editingBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices] = React.useState<number[]>([]);
   const [isApplyingBlockersHollowing, setIsApplyingBlockersHollowing] = React.useState(false);
   const [isApplyingHollowing, setIsApplyingHollowing] = React.useState(false);
+  /** Moves each time a hollow source read from the scene file lands in the source cache. */
+  const [hollowSourceLoadVersion, setHollowSourceLoadVersion] = React.useState(0);
 
   const editingBlockedHollowVoxelIndicesRef = React.useRef<number[]>([]);
   const hollowingEditModeRef = React.useRef(false);
@@ -171,6 +173,8 @@ export function useHollowingManager({
   const hollowPreviewWarmupKeyRef = React.useRef<string | null>(null);
   const hollowingSourceByModelIdRef = React.useRef<Map<string, HollowingSourceEntry>>(new Map());
   const cavityGeometryByModelIdRef = React.useRef<Map<string, CavityGeometryEntry>>(new Map());
+  const hollowSourceLoadsInFlightRef = React.useRef(new Set<string>());
+  const cavityLoadsInFlightRef = React.useRef(new Set<string>());
   /**
    * A copy of the cavity map above, taken whenever it changes, for render to read.
    * The map is a ref, so a read of it does not subscribe anything: without this, a
@@ -351,7 +355,7 @@ export function useHollowingManager({
             accelerateGeometry(cavityGeometry);
           }
 
-          const sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
+          const sourceSnapshot = snapshotOrReference(sourceGeometry);
           let cavityPositionsBase64: string | undefined;
           let cavityPositionCount: number | undefined;
           if (result.cavity) {
@@ -405,6 +409,7 @@ export function useHollowingManager({
               enabled: true,
               bakedIntoGeometry: true,
               sourcePositionsBase64: sourceSnapshot.sourcePositionsBase64,
+              sourcePositionsRange: sourceSnapshot.sourcePositionsRange,
               sourcePositionCount: sourceSnapshot.sourcePositionCount,
               cavityPositionsBase64,
               cavityPositionCount,
@@ -428,6 +433,9 @@ export function useHollowingManager({
             holePunchesBakedIntoGeometry: holesWereAlreadyBaked,
             holePunchSourcePositionsBase64: holesWereAlreadyBaked
               ? (activeModel.meshModifiers?.holePunchSourcePositionsBase64 ?? undefined)
+              : undefined,
+            holePunchSourcePositionsRange: holesWereAlreadyBaked
+              ? activeModel.meshModifiers?.holePunchSourcePositionsRange
               : undefined,
             holePunchSourcePositionCount: holesWereAlreadyBaked
               ? (activeModel.meshModifiers?.holePunchSourcePositionCount ?? undefined)
@@ -516,6 +524,7 @@ export function useHollowingManager({
       holePunchAppliedPlacements: activeModel.meshModifiers?.holePunches ?? [],
       holePunchesBakedIntoGeometry: activeModel.meshModifiers?.holePunchesBakedIntoGeometry === true,
       holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      holePunchSourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
       holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     };
     delete nextModifiers.hollowing;
@@ -561,6 +570,7 @@ export function useHollowingManager({
       holePunchAppliedPlacements: activeModel.meshModifiers?.holePunches ?? [],
       holePunchesBakedIntoGeometry: activeModel.meshModifiers?.holePunchesBakedIntoGeometry === true,
       holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
+      holePunchSourcePositionsRange: activeModel.meshModifiers?.holePunchSourcePositionsRange,
       holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     };
     delete nextModifiers.hollowing;
@@ -635,6 +645,7 @@ export function useHollowingManager({
         enabled: true,
         bakedIntoGeometry: false,
         sourcePositionsBase64: activeModel.meshModifiers?.hollowing?.sourcePositionsBase64,
+        sourcePositionsRange: activeModel.meshModifiers?.hollowing?.sourcePositionsRange,
         sourcePositionCount: activeModel.meshModifiers?.hollowing?.sourcePositionCount,
         blockedVoxelIndices,
         mode: next.mode,
@@ -857,6 +868,7 @@ export function useHollowingManager({
         enabled: true,
         bakedIntoGeometry: false,
         sourcePositionsBase64: activeModel.meshModifiers?.hollowing?.sourcePositionsBase64,
+        sourcePositionsRange: activeModel.meshModifiers?.hollowing?.sourcePositionsRange,
         sourcePositionCount: activeModel.meshModifiers?.hollowing?.sourcePositionCount,
         blockedVoxelIndices: nextIndices,
         blockedVoxelRotationQuat: nextIndices.length > 0
@@ -916,7 +928,23 @@ export function useHollowingManager({
     depsRef.current.setPendingModifierResetAction('clear_hollowing');
   }, [depsRef]);
 
-  const resolveHollowPreviewSourceGeometry = React.useCallback((activeModel: (typeof sceneModels)[number]) => {
+  const ensureRangeSourceLoaded = React.useCallback((activeModel: (typeof sceneModels)[number]) => {
+    const modelId = activeModel.id;
+    const hollowing = activeModel.meshModifiers?.hollowing;
+    if (!hollowing || hollowSourceLoadsInFlightRef.current.has(modelId)) return;
+    hollowSourceLoadsInFlightRef.current.add(modelId);
+    void restoreGeometryFromSnapshot(hollowing)
+      .then((geometry) => {
+        if (!geometry) throw new Error('the snapshot does not match its vertex count');
+        hollowingSourceByModelIdRef.current.set(modelId, { geometry });
+        setHollowSourceLoadVersion((version) => version + 1);
+      })
+      .catch((error: unknown) => console.warn('[hollowing] could not load the hollow source', modelId, error))
+      .finally(() => hollowSourceLoadsInFlightRef.current.delete(modelId));
+  }, []);
+
+  /** The hollow source of `activeModel`; null while it is still being read from the scene file. */
+  const resolveHollowPreviewSourceGeometry = React.useCallback((activeModel: (typeof sceneModels)[number]): THREE.BufferGeometry | null => {
     const sourceEntry = hollowingSourceByModelIdRef.current.get(activeModel.id);
     if (sourceEntry) {
       return sourceEntry.geometry;
@@ -927,7 +955,11 @@ export function useHollowingManager({
     // stale copy of the pre-hollowing geometry which may have holes that have
     // since been removed — using it would make the preview ignore hole changes.
     const h = activeModel.meshModifiers?.hollowing;
-    const snapshotIsValid = h?.sourcePositionsBase64 && (h.bakedIntoGeometry || h.enabled);
+    const snapshotIsValid = h && hasStoredSnapshot(h) && (h.bakedIntoGeometry || h.enabled);
+    if (snapshotIsValid && !h.sourcePositionsBase64) {
+      ensureRangeSourceLoaded(activeModel);
+      return null;
+    }
     const restoredFromSnapshot = snapshotIsValid
       ? geometryFromSnapshot(h)
       : null;
@@ -937,7 +969,7 @@ export function useHollowingManager({
     }
 
     return activeModel.geometry.geometry;
-  }, []);
+  }, [ensureRangeSourceLoaded]);
 
   const buildHollowingOptions = React.useCallback((
     modelScale: THREE.Vector3,
@@ -991,6 +1023,7 @@ export function useHollowingManager({
     const previewState = overrideState ?? hollowingState;
     const previewShellThicknessMm = quantizePreviewShellThicknessMm(previewState.shellThicknessMm);
     const sourceGeometry = resolveHollowPreviewSourceGeometry(activeModel);
+    if (!sourceGeometry) return null;
     const sourceGeometryKey = buildGeometryVersionKey(sourceGeometry);
     const bbox = sourceGeometry.boundingBox ?? new THREE.Box3().setFromBufferAttribute(
       sourceGeometry.getAttribute('position') as THREE.BufferAttribute,
@@ -1009,7 +1042,8 @@ export function useHollowingManager({
       rotationQuat: [previewQuat.x, previewQuat.y, previewQuat.z, previewQuat.w],
     };
     const optionsKey = JSON.stringify(options);
-    const previewKey = `${activeModel.id}::${sourceGeometryKey}::${optionsKey}`;
+    // A source read from the scene file changes what the request resolves to.
+    const previewKey = `${activeModel.id}::${sourceGeometryKey}::${optionsKey}::${hollowSourceLoadVersion}`;
 
     return {
       sourceGeometry,
@@ -1017,7 +1051,7 @@ export function useHollowingManager({
       options,
       previewKey,
     };
-  }, [buildHollowingOptions, hollowingState, resolveHollowPreviewSourceGeometry]);
+  }, [buildHollowingOptions, hollowSourceLoadVersion, hollowingState, resolveHollowPreviewSourceGeometry]);
 
   const cacheHollowPreviewResult = React.useCallback((
     activeModelId: string,
@@ -1092,7 +1126,9 @@ export function useHollowingManager({
     activeModel: (typeof sceneModels)[number],
     overrideState?: HollowingPanelState,
   ) => {
-    const { sourceGeometry, sourceGeometryKey, options, previewKey } = buildHollowPreviewRequest(activeModel, overrideState);
+    const previewRequest = buildHollowPreviewRequest(activeModel, overrideState);
+    if (!previewRequest) return;
+    const { sourceGeometry, sourceGeometryKey, options, previewKey } = previewRequest;
 
     if (hollowPreviewResultCacheRef.current.has(previewKey) || hollowPreviewWarmupKeyRef.current === previewKey) {
       return;
@@ -1356,21 +1392,7 @@ export function useHollowingManager({
 
   // Restore cavity geometry from persisted data for models with baked hollowing.
   React.useEffect(() => {
-    for (const model of sceneModels) {
-      const hollowing = getModelMeshModifiers(model.id)?.hollowing;
-      if (!hollowing?.enabled || !hollowing.cavityPositionsBase64 || !hollowing.cavityPositionCount) {
-        continue;
-      }
-      if (cavityGeometryByModelIdRef.current.has(model.id)) {
-        continue; // already restored
-      }
-
-      const cavityGeometry = geometryFromSnapshot({
-        sourcePositionsBase64: hollowing.cavityPositionsBase64,
-        sourcePositionCount: hollowing.cavityPositionCount,
-      });
-      if (!cavityGeometry) continue;
-
+    const installCavity = (model: (typeof sceneModels)[number], cavityGeometry: THREE.BufferGeometry) => {
       // The persisted cavity is centered; the model geometry it is drawn with may
       // not be (a model hollowed in this session keeps its raw frame).
       const modelGeometry = model.geometry.geometry;
@@ -1388,6 +1410,45 @@ export function useHollowingManager({
       accelerateGeometry(cavityGeometry);
       cavityGeometryByModelIdRef.current.set(model.id, { geometry: cavityGeometry });
       markCavityGeometryChanged();
+    };
+
+    for (const model of sceneModels) {
+      const hollowing = getModelMeshModifiers(model.id)?.hollowing;
+      const range = hollowing?.cavityPositionsRange;
+      if (!hollowing?.enabled || !(hollowing.cavityPositionsBase64 || range) || !hollowing.cavityPositionCount) {
+        continue;
+      }
+      if (cavityGeometryByModelIdRef.current.has(model.id)) {
+        continue; // already restored
+      }
+
+      if (!hollowing.cavityPositionsBase64) {
+        // The cavity is still in the opened scene file: read it natively.
+        if (cavityLoadsInFlightRef.current.has(model.id)) continue;
+        cavityLoadsInFlightRef.current.add(model.id);
+        void restoreGeometryFromSnapshot({ sourcePositionsRange: range, sourcePositionCount: hollowing.cavityPositionCount })
+          .then((cavityGeometry) => {
+            if (!cavityGeometry) return;
+            if (
+              getModelMeshModifiers(model.id)?.hollowing?.cavityPositionsRange !== range
+              || cavityGeometryByModelIdRef.current.has(model.id)
+            ) {
+              cavityGeometry.dispose();
+              return;
+            }
+            installCavity(model, cavityGeometry);
+          })
+          .catch((error: unknown) => console.warn('[hollowing] could not load the cavity', model.id, error))
+          .finally(() => cavityLoadsInFlightRef.current.delete(model.id));
+        continue;
+      }
+
+      const cavityGeometry = geometryFromSnapshot({
+        sourcePositionsBase64: hollowing.cavityPositionsBase64,
+        sourcePositionCount: hollowing.cavityPositionCount,
+      });
+      if (!cavityGeometry) continue;
+      installCavity(model, cavityGeometry);
     }
   }, [sceneModels, sceneActiveModelId, markCavityGeometryChanged, getModelMeshModifiers]);
 
@@ -1537,8 +1598,9 @@ export function useHollowingManager({
     // exact projection (unrotated center -> model transform -> viewProj ->
     // container pixels -> point-in-polygon); see meshHollowing.ts / hollowing.rs.
     const cameraProjection = helpers.getCameraProjection?.();
-    if (cameraProjection) {
-      const { sourceGeometry, sourceGeometryKey, options } = buildHollowPreviewRequest(activeModel);
+    const previewRequest = cameraProjection ? buildHollowPreviewRequest(activeModel) : null;
+    if (cameraProjection && previewRequest) {
+      const { sourceGeometry, sourceGeometryKey, options } = previewRequest;
       // A failed backend selection falls through with the blocked set only,
       // rather than throwing out of the lasso release handler.
       await attemptAsync(async () => {
@@ -1689,7 +1751,8 @@ export function useHollowingManager({
       : defaultHollowingState;
 
     const previewRequest = buildHollowPreviewRequest(activeModel, warmupState);
-    if (hollowPreviewResultCacheRef.current.has(previewRequest.previewKey)
+    if (!previewRequest
+      || hollowPreviewResultCacheRef.current.has(previewRequest.previewKey)
       || hollowPreviewWarmupKeyRef.current === previewRequest.previewKey) {
       return;
     }
