@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 // Pinned to three-mesh-bvh@0.8.3 (same version drei bundles) to avoid version conflicts
-import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
+import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH, type MeshBVHOptions } from 'three-mesh-bvh';
 
-/** `indirect` keeps `geometry.index` in canonical triangle order. */
-const BVH_OPTIONS = { indirect: true } as const;
+/** `indirect` keeps `geometry.index` in canonical triangle order; 0.8.3's typings omit it. */
+const BVH_OPTIONS: MeshBVHOptions & { indirect: boolean } = { indirect: true };
 
 /**
  * Augment THREE.BufferGeometry with BVH acceleration methods.
