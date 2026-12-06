@@ -1,7 +1,6 @@
 'use client';
 
 import React from 'react';
-import type * as THREE from 'three';
 import { useHollowingManager, type HollowingManagerDeps } from '@/features/hollowing/useHollowingManager';
 import { useModifierApplyOverlay } from '@/features/hollowing/useModifierApplyOverlay';
 import { useHolePunchManager } from '@/features/hole-punching/useHolePunchManager';
@@ -16,7 +15,9 @@ import { getDefaultHolePunchDepthMm } from '@/features/modifiers/holePunchDepthR
 type SceneManager = ReturnType<typeof useSceneCollectionManager>;
 type TransformManager = ReturnType<typeof useTransformManager>;
 
-export type PendingModifierResetAction = 'hollowing' | 'hole_punch' | 'clear_hollowing' | null;
+/** Which reset the confirm modal is asking about. Also declared, identically,
+ *  in `page.tsx` and `ModifierModals.tsx`; folding those in is its own change. */
+export type PendingModifierResetAction = 'hollowing' | 'hole_punch' | 'clear_hollowing';
 
 export type UseModifierSessionOptions = {
   scene: SceneManager;
@@ -34,13 +35,8 @@ export type UseModifierSessionOptions = {
 };
 
 /**
- * Hollowing and hole punching as one session: hollowing writes punch state when
- * a cavity moves the holes, and punching reads the cavity back.
- *
- * Both run here so that ordering resolves the cycle. Hollowing is created first
- * and reaches the punch side through `deps`, a ref whose `.current` is read when
- * a handler runs rather than during render; the entries are filled below, once
- * the punch manager exists.
+ * Hollowing and hole punching as one session. Hollowing runs first and reaches
+ * the punch side through `depsRef`, filled once that manager exists.
  */
 export function useModifierSession({
   scene,
@@ -52,10 +48,9 @@ export function useModifierSession({
   showOperationError,
   setShowDamagedModelDialog,
 }: UseModifierSessionOptions) {
-  // Shared between the two managers and the modals, so it belongs to the
-  // session rather than to either side.
+  // Shared by both managers and the modifier modals.
   const [pendingModifierResetAction, setPendingModifierResetAction] =
-    React.useState<PendingModifierResetAction>(null);
+    React.useState<PendingModifierResetAction | null>(null);
   const [pendingBlockerResetState, setPendingBlockerResetState] =
     React.useState<HollowingPanelState | null>(null);
   const [isApplyingHolePunch, setIsApplyingHolePunch] = React.useState(false);
@@ -68,42 +63,36 @@ export function useModifierSession({
   const [holePunchHoverPlacement, setHolePunchHoverPlacement] =
     React.useState<HolePunchPlacementState | null>(null);
 
-  // Throws rather than returning a plausible value: every entry is filled in the
-  // insertion effect below, so a call before that is a wiring bug, and the silent
-  // no-ops this replaced made one look like a no-op apply.
-  const notWiredYet = (name: string) => () => {
+  // Throws rather than returning a plausible value: the no-op stubs this
+  // replaced made a wiring bug look like a successful apply.
+  const notWiredYet = <T,>(name: string): T => ((() => {
     throw new Error(`useModifierSession: ${name} called before the session was wired`);
-  };
+  }) as T);
 
-  const depsRef = React.useRef<HollowingManagerDeps>({
+  // The entries that do not depend on either manager, so the ref's initial
+  // value and its filled value share them instead of listing them twice.
+  const ownDeps = {
     showOperationError,
     setShowDamagedModelDialog,
-    beginFinalizing: notWiredYet('beginFinalizing'),
-    clearFinalizing: notWiredYet('clearFinalizing'),
-    nextPaint: notWiredYet('nextPaint') as unknown as () => Promise<void>,
     persistActiveModelModifiers,
-    setPendingModifierResetAction,
     setInteriorView,
-    computeAutoHolePunchDepthMmForGeometry: notWiredYet(
-      'computeAutoHolePunchDepthMmForGeometry',
-    ) as unknown as (
-      model: SceneManager['models'][number],
-      targetGeometry: THREE.BufferGeometry,
-      worldPoint: THREE.Vector3,
-      worldNormal: THREE.Vector3,
-    ) => number,
-    setHolePunchState: notWiredYet('setHolePunchState') as unknown as React.Dispatch<
-      React.SetStateAction<HolePunchPanelState>
-    >,
-    setHolePunchPlacements: notWiredYet('setHolePunchPlacements') as unknown as React.Dispatch<
-      React.SetStateAction<HolePunchPlacementState[]>
-    >,
-    holePunchPlacementsRef: { current: [] },
-    setPendingHolePunchAutoApplyModelId,
+    setPendingModifierResetAction,
     setPendingBlockerResetState,
+    setPendingHolePunchAutoApplyModelId,
     setSelectedHolePunchPlacementIds,
     setHoveredHolePunchPlacementId,
     setHolePunchHoverPlacement,
+  };
+
+  const depsRef = React.useRef<HollowingManagerDeps>({
+    ...ownDeps,
+    beginFinalizing: notWiredYet('beginFinalizing'),
+    clearFinalizing: notWiredYet('clearFinalizing'),
+    nextPaint: notWiredYet('nextPaint'),
+    computeAutoHolePunchDepthMmForGeometry: notWiredYet('computeAutoHolePunchDepthMmForGeometry'),
+    setHolePunchState: notWiredYet('setHolePunchState'),
+    setHolePunchPlacements: notWiredYet('setHolePunchPlacements'),
+    holePunchPlacementsRef: { current: [] },
   });
 
   const hollowing = useHollowingManager({
@@ -113,9 +102,8 @@ export function useModifierSession({
     deps: depsRef,
   });
 
-  // Both read a shell thickness the hollowing side owns, so they belong here
-  // rather than in Home: the default comes from the default state, the
-  // recommendation from the state in play.
+  // Both read a shell thickness the hollowing side owns: the default from its
+  // default state, the recommendation from the state in play.
   const defaultHolePunchState = React.useMemo<HolePunchPanelState>(() => ({
     radiusMm: 2.0,
     radiusYMm: undefined,
@@ -156,15 +144,13 @@ export function useModifierSession({
     setHolePunchHoverPlacement,
     showOperationError,
     setShowDamagedModelDialog,
-    // The overlay below is created after both managers, so these reach it the
-    // same way the punch state reaches hollowing: read when a handler runs.
+    // Through the ref: the overlay that owns these is created below.
     beginFinalizing: (kind) => depsRef.current.beginFinalizing(kind),
     clearFinalizing: () => depsRef.current.clearFinalizing(),
     nextPaint: () => depsRef.current.nextPaint(),
   });
 
-  // Reads the two apply flags and reports when the UI-side finalization is done,
-  // so it has to follow the managers that raise them.
+  // Reads the two apply flags, so it follows the managers that raise them.
   const applyOverlay = useModifierApplyOverlay({
     hasPendingBackgroundGeometryWork: scene.hasPendingBackgroundGeometryWork,
     isApplyingHollowing: hollowing.isApplyingHollowing,
@@ -174,23 +160,14 @@ export function useModifierSession({
 
   React.useInsertionEffect(() => {
     depsRef.current = {
-      showOperationError,
-      setShowDamagedModelDialog,
+      ...ownDeps,
       beginFinalizing: applyOverlay.beginFinalizing,
       clearFinalizing: applyOverlay.clearFinalizing,
       nextPaint: applyOverlay.nextPaint,
-      persistActiveModelModifiers,
-      setPendingModifierResetAction,
-      setInteriorView,
       computeAutoHolePunchDepthMmForGeometry: holePunch.computeAutoHolePunchDepthMmForGeometry,
       setHolePunchState: holePunch.setHolePunchState,
       setHolePunchPlacements: holePunch.setHolePunchPlacements,
       holePunchPlacementsRef: holePunch.holePunchPlacementsRef,
-      setPendingHolePunchAutoApplyModelId,
-      setPendingBlockerResetState,
-      setSelectedHolePunchPlacementIds,
-      setHoveredHolePunchPlacementId,
-      setHolePunchHoverPlacement,
     };
   });
 
