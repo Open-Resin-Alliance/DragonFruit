@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { computeBoundsTree, disposeBoundsTree, acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 
 /** `indirect` keeps `geometry.index` in canonical triangle order. */
-const BVH_OPTIONS = { indirect: true, maxLeafTris: 24 } as const;
+const BVH_OPTIONS = { indirect: true } as const;
 
 /**
  * Augment THREE.BufferGeometry with BVH acceleration methods.
