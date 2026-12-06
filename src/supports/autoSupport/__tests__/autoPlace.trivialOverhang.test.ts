@@ -377,3 +377,149 @@ test('N4: default settings suppress trivial wall-backed ledges with 0 resurrecti
         mesh.geometry.dispose();
     }
 });
+
+test('O6.1: 0° flat brow shelf, composite overhang wall-backed tail, and non-detached voxelOnly fringe get 0 supports at default s=0.30', () => {
+    resetStore();
+    resetKickstandsInState();
+    const modelId = 'o6-1-composite-ledge';
+
+    // Grounded solid cylinder (R = 7.0 mm, z in [0, 26]):
+    //  (a) 0° flat brow shelf at +X (0°, ±18°), z in [20, 22], r = 7.36 (0.36 mm standoff)
+    //  (b) Composite overhang strip at +Y (+90°), z in [12, 14]:
+    //      - wall-backed rim along θ ∈ [40°, 78°] (r = 7.35, 0.35 mm standoff)
+    //      - protruding visor along θ ∈ [78°, 108°] (r = 9.20, 2.20 mm standoff)
+    //  (c) Non-detached voxelOnly fringe on the 0.35 mm wall-backed rim at -Y (-90°, ±15°), z in [16, 18], r = 7.35
+    const zLevels = [
+        0,
+        11.999, 12.0, 14.0, 14.001,
+        15.999, 16.0, 18.0, 18.001,
+        19.999, 20.0, 22.0, 22.001,
+        26.0,
+    ];
+    const geom = makeManifoldBustCylinder(72, zLevels, (theta, z) => {
+        const deg = (theta * 180) / Math.PI;
+        const normDeg = deg > 180 ? deg - 360 : deg;
+        if (z >= 20.0 && z <= 22.0 && Math.abs(normDeg) <= 18) return 7.36;
+        if (z >= 12.0 && z <= 14.0 && normDeg >= 40 && normDeg <= 108) {
+            return normDeg >= 78 ? 9.20 : 7.35;
+        }
+        if (z >= 16.0 && z <= 18.0 && Math.abs(normDeg + 90) <= 15) return 7.35;
+        return 7.0;
+    });
+    (geom as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    setModelMesh(modelId, mesh);
+
+    // (a) 0° flat brow shelf
+    const flatBrow: DetectedIsland = {
+        id: 'o-flat-brow',
+        source: 'overhang',
+        contact: new THREE.Vector3(7.25, 0, 20.0),
+        baseZ: 20.0,
+        maxZ: 20.0,
+        areaMm2: 1.6,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        maxCantileverStandoffMm: 0.36,
+        coreBackedFraction: 0.96,
+        contactVoxels: footprintFromPoints([
+            { x: 7.20, y: -1.0, z: 20.0 },
+            { x: 7.25, y: 0, z: 20.0 },
+            { x: 7.20, y: 1.0, z: 20.0 },
+        ]),
+    };
+
+    // (b) Composite overhang strip: 0.35 mm wall-backed rim (θ ∈ [42°, 74°]) + 2.2 mm visor (θ ∈ [80°, 106°])
+    const compPts: Array<{ x: number; y: number; z: number }> = [];
+    for (let deg = 42; deg <= 74; deg += 4) {
+        const rad = (deg * Math.PI) / 180;
+        for (const r of [7.15, 7.30]) {
+            compPts.push({ x: r * Math.cos(rad), y: r * Math.sin(rad), z: 12.0 });
+        }
+    }
+    for (let deg = 80; deg <= 106; deg += 4) {
+        const rad = (deg * Math.PI) / 180;
+        for (let r = 7.25; r <= 9.05; r += 0.30) {
+            compPts.push({ x: r * Math.cos(rad), y: r * Math.sin(rad), z: 12.0 });
+        }
+    }
+    const compositeStrip: DetectedIsland = {
+        id: 'o-composite',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 8.6, 12.0),
+        baseZ: 12.0,
+        maxZ: 12.0,
+        areaMm2: 9.0,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        maxCantileverStandoffMm: 2.2,
+        coreBackedFraction: 0.70,
+        contactVoxels: footprintFromPoints(compPts),
+    };
+
+    // (c) Non-detached voxelOnly fringe on 0.35 mm wall-backed rim at -Y
+    const voxelFringe: DetectedIsland = {
+        id: 'v-fringe-rim',
+        source: 'voxel',
+        class: 'voxelOnly',
+        isDetached: false,
+        startIsland: false,
+        contact: new THREE.Vector3(0, -7.25, 16.0),
+        baseZ: 16.0,
+        maxZ: 16.0,
+        areaMm2: 0.9,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints([
+            { x: -0.6, y: -7.25, z: 16.0 },
+            { x: 0.0, y: -7.25, z: 16.0 },
+            { x: 0.6, y: -7.25, z: 16.0 },
+        ]),
+    };
+
+    try {
+        const plan = computeAutoSupportPlan(
+            [flatBrow, compositeStrip, voxelFringe],
+            modelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan, 'O6.1 plan should be created');
+        const tips = collectAllTips(plan.support);
+
+        // (a) 0° flat brow shelf gets 0 supports
+        assert.equal(
+            hasTipNear(tips, { x: 7.25, y: 0, z: 20.0 }, 1.6, 1.0),
+            false,
+            '0° flat brow shelf (standoff 0.36 mm, coreBacked 0.96) must receive 0 supports',
+        );
+
+        // (b) Composite strip: supports ONLY on 2.2 mm protrusion, 0 on 0.35 mm wall-backed tail
+        const visorTips = tips.filter(
+            (t) => Math.abs(t.z - 12.0) <= 1.0 && Math.hypot(t.x, t.y) >= 7.6 && t.y > 0,
+        );
+        assert.ok(visorTips.length >= 1, '2.2 mm protruding visor of composite strip must receive >= 1 support');
+
+        const tailTips = tips.filter((t) => {
+            if (Math.abs(t.z - 12.0) > 1.0) return false;
+            const deg = (Math.atan2(t.y, t.x) * 180) / Math.PI;
+            return deg >= 38 && deg <= 75;
+        });
+        assert.equal(
+            tailTips.length,
+            0,
+            `0.35 mm wall-backed tail of composite strip must receive 0 supports, got ${tailTips.length}`,
+        );
+
+        // (c) Non-detached voxelOnly fringe on 0.35 mm wall-backed rim gets 0 supports
+        assert.equal(
+            hasTipNear(tips, { x: 0, y: -7.25, z: 16.0 }, 1.6, 1.0),
+            false,
+            'non-detached voxelOnly fringe on 0.35 mm wall-backed rim must receive 0 supports',
+        );
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        mesh.geometry.dispose();
+    }
+});

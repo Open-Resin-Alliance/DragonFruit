@@ -553,7 +553,7 @@ export interface IslandPlacementSelectionResult {
 const DEFAULT_POLICY_TIP_DIAMETER_MM = MIN_CONTACT_TIP_DIAMETER_MM;
 const DEFAULT_POLICY_LAYER_HEIGHT_MM = 0.05;
 const DEFAULT_POLICY_RESIN_MODULUS_MPA = 850;
-const CORE_BACKED_LEDGE_FRACTION_MIN = 0.90;
+const CORE_BACKED_LEDGE_FRACTION_MIN = 0.85;
 
 function clampUnit(value: number | undefined, fallback: number): number {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
@@ -583,7 +583,7 @@ export function maxSelfSupportingLedgeMm(
     const clampedAngle = Number.isFinite(angleDeg) ? Math.min(89, Math.max(0, angleDeg)) : 0;
     const baseCap = Math.min(
         1.20,
-        0.45 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((clampedAngle * Math.PI) / 180),
+        0.58 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((clampedAngle * Math.PI) / 180),
     );
     return Math.pow(1 - sEff, 1.15) * baseCap;
 }

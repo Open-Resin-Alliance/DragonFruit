@@ -830,8 +830,8 @@ pub fn compute_overhang_cantilever_standoffs(
 
     const CROP_PAD_MM: f64 = 1.6;
     const ERODE_RADIUS_MM: f64 = 0.20;
-    const MAX_BACKED_STANDOFF_MM: f64 = 1.50;
-    const CORE_BACKED_THRESHOLD_MM: f64 = 1.25;
+    const MAX_BACKED_STANDOFF_MM: f64 = 1.30;
+    const CORE_BACKED_THRESHOLD_MM: f64 = 1.05;
     const UNBACKED_STANDOFF_CAP_MM: f64 = 2.50;
 
     let dz_back = (2.0 * layer_height_mm).max(0.10);
@@ -871,10 +871,15 @@ pub fn compute_overhang_cantilever_standoffs(
             let mut total_px: usize = 0;
             let mut backed_px: usize = 0;
             let mut max_d: f64 = 0.0;
+            let mut d_samples: Vec<f64> = Vec::new();
             let mut valid_pixels: Vec<(usize, i32, i32)> = Vec::new();
+            let x_lo = region.xy_min[0] as f64;
+            let x_hi = region.xy_max[0] as f64;
+            let y_lo = region.xy_min[1] as f64;
+            let y_hi = region.xy_max[1] as f64;
 
             for py in 0..fp_h {
-                let wy = fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64;
+                let wy = (fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64).clamp(y_lo, y_hi);
                 let row = ((-wy - grid.origin_z) / grid.px_mm).floor() as i32;
                 let row_off = py * fp_w;
                 for px_idx in 0..fp_w {
@@ -889,9 +894,10 @@ pub fn compute_overhang_cantilever_standoffs(
                         if UNBACKED_STANDOFF_CAP_MM > max_d {
                             max_d = UNBACKED_STANDOFF_CAP_MM;
                         }
+                        d_samples.push(UNBACKED_STANDOFF_CAP_MM);
                         continue;
                     }
-                    let wx = fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64;
+                    let wx = (fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64).clamp(x_lo, x_hi);
                     let col = ((wx - grid.origin_x) / grid.px_mm).floor() as i32;
                     valid_pixels.push((l_back as usize, col, row));
                 }
@@ -932,17 +938,18 @@ pub fn compute_overhang_cantilever_standoffs(
                         if d2 == u32::MAX {
                             UNBACKED_STANDOFF_CAP_MM
                         } else {
-                            let raw = (d2 as f64).sqrt() * grid.px_mm;
-                            if raw > MAX_BACKED_STANDOFF_MM {
+                            let standoff = ((d2 as f64).sqrt() * grid.px_mm - ERODE_RADIUS_MM).max(0.0);
+                            if standoff > MAX_BACKED_STANDOFF_MM {
                                 UNBACKED_STANDOFF_CAP_MM
                             } else {
-                                raw
+                                standoff
                             }
                         }
                     };
                     if d_mm > max_d {
                         max_d = d_mm;
                     }
+                    d_samples.push(d_mm);
                     if d_mm <= CORE_BACKED_THRESHOLD_MM {
                         backed_px += 1;
                     }
@@ -951,7 +958,15 @@ pub fn compute_overhang_cantilever_standoffs(
                 start = end;
             }
 
-            region.max_cantilever_standoff_mm = Some(max_d as f32);
+            let effective_standoff = if d_samples.len() >= 8 {
+                d_samples.sort_unstable_by(|a, b| a.total_cmp(b));
+                let idx = ((d_samples.len() - 1) * 95) / 100;
+                d_samples[idx]
+            } else {
+                max_d
+            };
+
+            region.max_cantilever_standoff_mm = Some(effective_standoff as f32);
             region.core_backed_fraction = Some((backed_px as f64 / total_px as f64) as f32);
         });
 }
@@ -3378,6 +3393,46 @@ mod tests {
         assert!(
             chin_backed < 0.60,
             "2.4 mm unbacked chin core_backed_fraction {chin_backed} must be low (< 0.60)"
+        );
+
+        // 3) 0.35 mm flat 0° shelf (r_in = 6.80, r_out = 7.35 against R = 7.0 solid cylinder):
+        let mut shelf_soup = Vec::new();
+        let shelf_r_in = 6.80_f32;
+        let shelf_r_out = 7.35_f32;
+        for s in 0..segs {
+            let t0 = a0 + (a1 - a0) * (s as f32 / segs as f32);
+            let t1 = a0 + (a1 - a0) * ((s + 1) as f32 / segs as f32);
+            let p00 = [shelf_r_in * t0.cos(), shelf_r_in * t0.sin(), 2.0];
+            let p10 = [shelf_r_out * t0.cos(), shelf_r_out * t0.sin(), 2.0];
+            let p11 = [shelf_r_out * t1.cos(), shelf_r_out * t1.sin(), 2.0];
+            let p01 = [shelf_r_in * t1.cos(), shelf_r_in * t1.sin(), 2.0];
+            for v in [p00, p01, p11, p00, p11, p10] {
+                shelf_soup.extend_from_slice(&v);
+            }
+        }
+        let shelf_mesh = IndexedMesh::from_triangle_soup(&shelf_soup, 1e-5);
+        let mut shelf_regions = classify_overhangs(&shelf_mesh, 45.0, 0.25);
+        assert_eq!(shelf_regions.len(), 1);
+        compute_overhang_cantilever_standoffs(
+            &mut shelf_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let shelf_standoff = shelf_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("shelf standoff populated");
+        let shelf_backed = shelf_regions[0]
+            .core_backed_fraction
+            .expect("shelf core_backed_fraction populated");
+        assert!(
+            shelf_standoff <= 0.38,
+            "0.35 mm flat shelf standoff {shelf_standoff} mm must be <= 0.38 mm"
+        );
+        assert!(
+            shelf_backed >= 0.95,
+            "0.35 mm flat shelf core_backed_fraction {shelf_backed} must be >= 0.95"
         );
     }
 }

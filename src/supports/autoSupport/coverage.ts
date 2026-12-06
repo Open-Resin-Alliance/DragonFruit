@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
-import type { AutoSupportSettings } from './settings';
+import { resolveIslandPlacementPolicy, type AutoSupportSettings } from './settings';
+import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
 import type { SupportState } from '../types';
 import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../supportTypeRegistry';
 import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
@@ -950,6 +951,7 @@ export function buildGapFillCandidates(
     options: GapFillOptions = {},
 ): CandidatePoint[] {
     const out: CandidatePoint[] = [];
+    const placementPolicy = resolveIslandPlacementPolicy(settings);
     const coverageTarget = options.coverageTarget ?? (settings.coverageTargetPercent ?? 95) / 100;
     const minCandidatesPerRegion = options.minCandidatesPerRegion ?? 0;
     const idPrefix = options.idPrefix;
@@ -978,6 +980,32 @@ export function buildGapFillCandidates(
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
         const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
+        const checkPerPointStandoff = Boolean(
+            mesh
+            && minCandidatesPerRegion === 0
+            && !placementPolicy.supportAllIslands
+            && placementPolicy.suppressTrivialOverhangLedges
+            && !region.steepFlat
+            && !region.interior
+            && !region.isDetached
+            && !region.startIsland
+            && (
+                (region.coreBackedFraction ?? 0) >= 0.25
+                || (region.maxCantileverStandoffMm !== undefined && (region.areaMm2 ?? 0) <= 25)
+            ),
+        );
+        const regionStandoffLimit = checkPerPointStandoff
+            ? placementPolicy.maxSelfSupportingLedgeMm(region.overhangAngleDeg ?? 0)
+            : 0;
+        const isWallBackedPoint = (pt: { x: number; y: number; z: number }): boolean =>
+            checkPerPointStandoff
+            && regionStandoffLimit > 0
+            && measureCandidateCantileverStandoffMm(
+                pt,
+                region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                mesh!,
+                layerHeightMm,
+            ) <= regionStandoffLimit;
 
         if (coverage < coverageTarget) {
             const clusters = clusterUncoveredCells(
@@ -1006,6 +1034,7 @@ export function buildGapFillCandidates(
                         break;
                     }
                 }
+                if (!snappedMicroIslandId && isWallBackedPoint(emitPos)) continue;
                 emitted.push(emitPos);
                 out.push({
                     id: idPrefix
@@ -1033,7 +1062,7 @@ export function buildGapFillCandidates(
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
             const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);
-            if (!near) {
+            if (!near && !isWallBackedPoint(cell)) {
                 emitted.push(cell);
                 out.push({
                     id: idPrefix
@@ -1086,6 +1115,7 @@ export function buildGapFillCandidates(
                     const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
                     if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow, mesh)) continue;
                     if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;
+                    if (isWallBackedPoint(point)) continue;
                     addPoint(point, 'perim');
                     added++;
                 }

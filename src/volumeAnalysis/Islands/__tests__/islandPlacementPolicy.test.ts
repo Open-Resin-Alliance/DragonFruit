@@ -136,6 +136,10 @@ test('N2 Stage A: mergeOverhangResults preserves 100% of voxelOnly islands non-d
   assert.equal(detached.structuralTier, 'detached_start');
   assert.equal(detached.defaultPlacementSuppressed, false);
   assert.equal(far.coveredByOverhangId, undefined);
+
+  // Covered point minimum prominence (0.42 mm) must NOT be stamped onto parent overhang region o0
+  const o0 = merged.islands.find((i) => i.id === 'o0')!;
+  assert.equal(o0.prominenceMm, undefined);
 });
 
 test('N2 Stage A: filterVoxelIslandsByMinArea is pure and preserves unfiltered cache across threshold changes', () => {
@@ -211,7 +215,7 @@ test('N2 Stage B: settings defaults, constraints, and exact s-slider schedule va
     for (const thetaDeg of [0, 15, 30, 45]) {
       const expLedge =
         Math.pow(1 - s, 1.15) *
-        Math.min(1.20, 0.45 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((thetaDeg * Math.PI) / 180));
+        Math.min(1.20, 0.58 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((thetaDeg * Math.PI) / 180));
       const got = p.maxSelfSupportingLedgeMm(thetaDeg);
       const gotDirect = maxSelfSupportingLedgeMm(thetaDeg, {
         islandCoverageSlider: s,

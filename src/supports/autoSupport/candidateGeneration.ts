@@ -410,6 +410,7 @@ export function measureCandidateCantileverStandoffMm(
 
     for (let pi = 0; pi < STANDOFF_PROBES_MM.length; pi++) {
         const s = STANDOFF_PROBES_MM[pi];
+        let bestAtStep = Infinity;
         for (let di = 0; di < dirs.length; di++) {
             const ux = dirs[di][0];
             const uy = dirs[di][1];
@@ -417,9 +418,13 @@ export function measureCandidateCantileverStandoffMm(
             if (backingSdf <= -0.25) {
                 const midSdf = sdf.exactSignedDistanceAt(pt.x + 0.5 * s * ux, pt.y + 0.5 * s * uy, zMid);
                 if (midSdf <= 0) {
-                    return Math.max(0, s - 0.20);
+                    const est = Math.max(0, s + backingSdf);
+                    if (est < bestAtStep) bestAtStep = est;
                 }
             }
+        }
+        if (Number.isFinite(bestAtStep)) {
+            return bestAtStep;
         }
     }
     return Infinity;
@@ -464,12 +469,20 @@ export function isTrivialWallBackedOverhangLedge(
     layerHeightMm?: number,
 ): boolean {
     if (policy.supportAllIslands || !policy.suppressTrivialOverhangLedges) return false;
-    if (island.source !== 'overhang' || island.isDetached || island.startIsland || island.steepFlat) {
+    const isEligibleSource = island.source === 'overhang'
+        || (island.source === 'voxel' && island.class !== 'intersection');
+    if (!isEligibleSource || island.isDetached || island.startIsland || island.steepFlat) {
         return false;
     }
     const prom = island.prominenceMm ?? 0;
     if (prom >= Math.max(0.22, policy.minProminenceMm)) return false;
-    const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+    let angleDeg = island.overhangAngleDeg;
+    if (angleDeg === undefined && island.surfaceNormal) {
+        const n = island.surfaceNormal;
+        const len = Math.hypot(n.x, n.y, n.z);
+        angleDeg = len > 1e-6 ? (Math.acos(Math.min(1, Math.abs(n.z) / len)) * 180) / Math.PI : 0;
+    }
+    const wLedge = policy.maxSelfSupportingLedgeMm(angleDeg ?? 0);
     if (!(wLedge > 0)) return false;
 
     if (
@@ -876,6 +889,24 @@ export function candidatesFromIsland(
             }
         } else {
             out = [base];
+        }
+    }
+
+    if (
+        out.length > 1
+        && mesh
+        && policy
+        && !policy.supportAllIslands
+        && policy.suppressTrivialOverhangLedges
+        && !island.isDetached
+        && !island.startIsland
+        && (island.source === 'overhang' || (island.source === 'voxel' && island.class !== 'intersection'))
+    ) {
+        const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+        if (wLedge > 0) {
+            out = out.filter(
+                (c) => measureCandidateCantileverStandoffMm(c.tipPos, c.surfaceNormal ?? c.tipNormal, mesh, layerHeightMm) > wLedge,
+            );
         }
     }
 

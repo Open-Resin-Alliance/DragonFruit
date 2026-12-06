@@ -196,7 +196,6 @@ export function mergeOverhangRegions(
   };
   const xyMargin = overhangPxMm + voxelPxMm;
   const regionIndices = overhang.map((o) => createRegionCoverIndex(o, xyMargin));
-  const maxPromByOverhangId = new Map<string, number>();
 
   const remaining: DetectedIsland[] = [];
   for (const item of classified) {
@@ -207,18 +206,6 @@ export function mergeOverhangRegions(
           coveringOverhangId = overhang[oi].id;
           break;
         }
-      }
-    }
-
-    if (
-      coveringOverhangId !== undefined &&
-      (item.source === 'minima' || item.class === 'intersection') &&
-      item.prominenceMm !== undefined &&
-      Number.isFinite(item.prominenceMm)
-    ) {
-      const prev = maxPromByOverhangId.get(coveringOverhangId);
-      if (prev === undefined || item.prominenceMm > prev) {
-        maxPromByOverhangId.set(coveringOverhangId, item.prominenceMm);
       }
     }
 
@@ -253,7 +240,6 @@ export function mergeOverhangRegions(
   }
 
   const stampedOverhang = overhang.map((o) => {
-    const maxProm = maxPromByOverhangId.get(o.id);
     const overhangMeta = o.steepFlat
       ? {
           structuralTier: o.structuralTier ?? ('structural_island' as const),
@@ -264,9 +250,7 @@ export function mergeOverhangRegions(
           structuralTier: o.structuralTier ?? ('structural_island' as const),
           defaultPlacementSuppressed: o.defaultPlacementSuppressed ?? false,
         };
-    return maxProm !== undefined
-      ? { ...o, ...overhangMeta, prominenceMm: Math.max(o.prominenceMm ?? 0, maxProm) }
-      : { ...o, ...overhangMeta };
+    return { ...o, ...overhangMeta };
   });
 
   return [...remaining, ...stampedOverhang];

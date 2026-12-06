@@ -1140,14 +1140,18 @@ export function cullLoadSurplusStandaloneOverhangs(
     const policy = options?.policy ?? resolveIslandPlacementPolicy({ layerHeightMm: options?.layerHeightMm });
     const rowById = new Map(budget.rows.map((row) => [row.islandId, row]));
     const islandById = new Map(islands.map((island) => [island.id, island]));
-    const maxPromByOverhangId = new Map<string, number>();
+    const coveredMinimaByOverhangId = new Map<string, DetectedIsland[]>();
     for (const isl of islands) {
         if (isl.coveredByOverhangId !== undefined && isl.prominenceMm !== undefined && Number.isFinite(isl.prominenceMm)) {
-            const prev = maxPromByOverhangId.get(isl.coveredByOverhangId);
-            if (prev === undefined || isl.prominenceMm > prev) {
-                maxPromByOverhangId.set(isl.coveredByOverhangId, isl.prominenceMm);
-            }
+            const list = coveredMinimaByOverhangId.get(isl.coveredByOverhangId);
+            if (list) list.push(isl);
+            else coveredMinimaByOverhangId.set(isl.coveredByOverhangId, [isl]);
         }
+    }
+    const remainingSupportsByIslandId = new Map<string, number>();
+    for (const e of ledger) {
+        const iid = e.islandId ?? islandIdFromSupportDisplayId(e.displayId);
+        if (iid) remainingSupportsByIslandId.set(iid, (remainingSupportsByIslandId.get(iid) ?? 0) + 1);
     }
     const isWithinXy = (other: DetectedIsland, pt: { x: number; y: number }, maxDistMm: number): boolean => {
         const maxSq = maxDistMm * maxDistMm;
@@ -1185,6 +1189,7 @@ export function cullLoadSurplusStandaloneOverhangs(
 
         let entityModelId: string | undefined;
         let entityOrigin: SupportOrigin | undefined;
+        let tipPos: Vec3 | undefined;
         let hasTip = false;
         let isEligibleStructure = false;
         let trunkRootId: string | undefined;
@@ -1195,7 +1200,8 @@ export function cullLoadSurplusStandaloneOverhangs(
             if (e) {
                 entityModelId = e.modelId;
                 entityOrigin = e.origin;
-                hasTip = Boolean(e.contactCone?.pos);
+                tipPos = e.contactCone?.pos;
+                hasTip = Boolean(tipPos);
                 isEligibleStructure = countAttachmentsOnHost('trunk', e.id, nextDraft) === 0;
                 trunkRootId = e.rootId;
             }
@@ -1204,7 +1210,8 @@ export function cullLoadSurplusStandaloneOverhangs(
             if (e) {
                 entityModelId = e.modelId;
                 entityOrigin = e.origin;
-                hasTip = Boolean(e.contactCone?.pos);
+                tipPos = e.contactCone?.pos;
+                hasTip = Boolean(tipPos);
                 isEligibleStructure = true;
             }
         } else if (kind === 'branch') {
@@ -1212,7 +1219,8 @@ export function cullLoadSurplusStandaloneOverhangs(
             if (e) {
                 entityModelId = e.modelId;
                 entityOrigin = e.origin;
-                hasTip = Boolean(e.contactCone?.pos);
+                tipPos = e.contactCone?.pos;
+                hasTip = Boolean(tipPos);
                 isEligibleStructure = countAttachmentsOnHost('branch', e.id, nextDraft) === 0;
                 branchParentKnotId = e.parentKnotId;
             }
@@ -1221,7 +1229,8 @@ export function cullLoadSurplusStandaloneOverhangs(
             if (e) {
                 entityModelId = e.modelId;
                 entityOrigin = e.origin;
-                hasTip = Boolean(e.contactCone?.pos);
+                tipPos = e.contactCone?.pos;
+                hasTip = Boolean(tipPos);
                 isEligibleStructure = countAttachmentsOnHost('stump', e.id, nextDraft) === 0;
             }
         }
@@ -1230,6 +1239,7 @@ export function cullLoadSurplusStandaloneOverhangs(
             entityModelId !== modelId
             || (entityOrigin !== 'standalone' && entityOrigin !== 'overhang')
             || !hasTip
+            || !tipPos
             || !isEligibleStructure
         ) {
             kept.push(entry);
@@ -1244,8 +1254,24 @@ export function cullLoadSurplusStandaloneOverhangs(
         const island = islandById.get(islandId);
         const row = rowById.get(islandId);
         const areaMm2 = island?.areaMm2 ?? 0;
+        let localMinimaPromMm = 0;
+        if (island) {
+            const coveredMinima = coveredMinimaByOverhangId.get(island.id);
+            if (coveredMinima) {
+                for (const m of coveredMinima) {
+                    if (
+                        Math.hypot(tipPos.x - m.contact.x, tipPos.y - m.contact.y) <= 0.85
+                        && Math.abs(tipPos.z - m.contact.z) <= 0.50
+                    ) {
+                        if ((m.prominenceMm ?? 0) > localMinimaPromMm) {
+                            localMinimaPromMm = m.prominenceMm ?? 0;
+                        }
+                    }
+                }
+            }
+        }
         const effectiveProminenceMm = island
-            ? Math.max(island.prominenceMm ?? 0, maxPromByOverhangId.get(island.id) ?? 0)
+            ? Math.max(island.prominenceMm ?? 0, localMinimaPromMm)
             : 0;
         const promLimit = Math.max(0.35, policy.minProminenceMm);
         if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached
@@ -1260,8 +1286,24 @@ export function cullLoadSurplusStandaloneOverhangs(
             options?.mesh,
             options?.layerHeightMm,
         );
+        const compositeBackedTip = !wallBackedLedge
+            && Boolean(options?.mesh)
+            && !policy.supportAllIslands
+            && policy.suppressTrivialOverhangLedges
+            && (island.coreBackedFraction ?? 0) >= 0.25
+            && (remainingSupportsByIslandId.get(islandId) ?? 0) > 1
+            && (() => {
+                const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+                return wLedge > 0
+                    && measureCandidateCantileverStandoffMm(
+                        tipPos,
+                        island.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                        options!.mesh!,
+                        options?.layerHeightMm,
+                    ) <= wLedge;
+            })();
 
-        if (!wallBackedLedge) {
+        if (!wallBackedLedge && !compositeBackedTip) {
             if (areaMm2 > LOAD_CULL_MAX_ISLAND_AREA_MM2) {
                 kept.push(entry);
                 continue;
@@ -1288,7 +1330,7 @@ export function cullLoadSurplusStandaloneOverhangs(
 
         const alreadyRemoved = removedCapacityById.get(islandId) ?? 0;
         const zeroDeficit = !row || row.deficitMm2 + alreadyRemoved + capacityFloorMm2 < nonDeficitMm2;
-        if (wallBackedLedge) {
+        if (wallBackedLedge || compositeBackedTip) {
             if (areaMm2 > LOAD_CULL_TINY_ISLAND_AREA_MM2 && !zeroDeficit) {
                 kept.push(entry);
                 continue;
@@ -1322,6 +1364,7 @@ export function cullLoadSurplusStandaloneOverhangs(
             unregisterEntityTips(options.tipIndex, entry.entityId);
         }
         removedCapacityById.set(islandId, alreadyRemoved + capacityFloorMm2);
+        remainingSupportsByIslandId.set(islandId, Math.max(0, (remainingSupportsByIslandId.get(islandId) ?? 1) - 1));
         removed.push(entry.displayId);
         culledIslandIdSet.add(islandId);
     }
@@ -8172,6 +8215,33 @@ export function computeAutoSupportPlan(
                             preResolvedCandidates.add(c);
                         }
                     }
+                }
+            }
+            if (!placementPolicy.supportAllIslands && placementPolicy.suppressTrivialOverhangLedges) {
+                const backedOverhangs = overhangIslands.filter(
+                    (oh) =>
+                        !oh.steepFlat
+                        && !oh.interior
+                        && !oh.isDetached
+                        && !oh.startIsland
+                        && ((oh.coreBackedFraction ?? 0) >= 0.25 || (oh.maxCantileverStandoffMm !== undefined && (oh.areaMm2 ?? 0) <= 25)),
+                );
+                if (backedOverhangs.length > 0) {
+                    candidates = candidates.filter((c) => {
+                        if (!c.gridPoint || c.source !== 'overhang' || c.snappedMicroIslandId) return true;
+                        const oh = backedOverhangs.find(
+                            (r) => c.id.includes(`-${r.id}-`) || c.id.endsWith(`-${r.id}`) || c.id === r.id,
+                        );
+                        if (!oh) return true;
+                        const rawN = c.surfaceNormal ?? c.tipNormal;
+                        const rLen = Math.hypot(rawN.x, rawN.y, rawN.z);
+                        const localAngleDeg = rLen > 1e-6
+                            ? (Math.acos(Math.min(1, Math.abs(rawN.z) / rLen)) * 180) / Math.PI
+                            : (oh.overhangAngleDeg ?? 0);
+                        const wLedge = placementPolicy.maxSelfSupportingLedgeMm(localAngleDeg);
+                        if (!(wLedge > 0)) return true;
+                        return measureCandidateCantileverStandoffMm(c.tipPos, rawN, resolvedMesh, effectiveLayerHeightMm) > wLedge;
+                    });
                 }
             }
         }

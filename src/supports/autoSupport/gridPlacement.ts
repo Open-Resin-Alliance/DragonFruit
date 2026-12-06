@@ -10,8 +10,9 @@ import {
     OVERHANG_GRID_MIN_SPAN_MM,
     INTERIOR_CAVITY_SPACING_SCALE,
 } from './constants';
-import { resolveEffectiveAutoNormalSynthesis, type AutoSupportSettings } from './settings';
+import { resolveEffectiveAutoNormalSynthesis, resolveIslandPlacementPolicy, type AutoSupportSettings } from './settings';
 import { applyContactTipCaps } from './contactTipCap';
+import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
 import { hasSolidSurfaceBridge } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
 import { activeSizingBand } from './parameterSizing';
@@ -970,6 +971,7 @@ export function generateGridCandidates(
     if (baseSpacing <= 0) return [];
 
     const bandTipDia = activeSizingBand(settings).tipContactDiameterMm;
+    const placementPolicy = resolveIslandPlacementPolicy({ ...settings, tipContactDiameterMm: bandTipDia });
     const targetInsetMm = computePerimeterInsetMm(bandTipDia);
     const extraLoopInsetMm = Math.max(0, targetInsetMm - SCAN_PERIMETER_BASE_INSET_MM);
     const effective = resolveEffectiveAutoNormalSynthesis(settings);
@@ -1053,6 +1055,19 @@ export function generateGridCandidates(
         // footprint whose cells map up its height.
         const anchorBandTop = steepFlatAnchorBandTop(island, slenderPart);
         let emittedForRegion = 0;
+        const checkPerPointStandoff = Boolean(
+            mesh
+            && !placementPolicy.supportAllIslands
+            && placementPolicy.suppressTrivialOverhangLedges
+            && !island.steepFlat
+            && !island.interior
+            && !island.isDetached
+            && !island.startIsland
+            && (
+                (island.coreBackedFraction ?? 0) >= 0.25
+                || (island.maxCantileverStandoffMm !== undefined && (island.areaMm2 ?? 0) <= 25)
+            ),
+        );
 
         // Sliver test: nothing survives footprint erosion → ring only. A rib
         // thinner than one lattice cell is treated the same way — infilling it
@@ -1203,6 +1218,16 @@ export function generateGridCandidates(
             // region-wide normal is only the fallback (voxel sampler, blockers).
             const faceNormal = mesh && emitFaceIndex != null ? faceNormalAt(mesh, emitFaceIndex) : null;
             const rawSurfaceNormal = faceNormal ?? surfaceNormal;
+            if (checkPerPointStandoff && !snappedMicroIslandId && mesh) {
+                const rLen = Math.hypot(rawSurfaceNormal.x, rawSurfaceNormal.y, rawSurfaceNormal.z);
+                const localAngleDeg = rLen > 1e-6
+                    ? (Math.acos(Math.min(1, Math.abs(rawSurfaceNormal.z) / rLen)) * 180) / Math.PI
+                    : (island.overhangAngleDeg ?? 0);
+                const wLedge = placementPolicy.maxSelfSupportingLedgeMm(localAngleDeg);
+                if (wLedge > 0 && measureCandidateCantileverStandoffMm({ x: emitX, y: emitY, z: emitZ }, rawSurfaceNormal, mesh) <= wLedge) {
+                    return;
+                }
+            }
             let tipNormal = rawSurfaceNormal;
             let synthesisRegime: PlacementNormalRegime | undefined;
             if (mesh && emitFaceIndex != null && faceNormal && synthesisOpts) {
