@@ -30,7 +30,7 @@ import { ScreenSpaceGizmo as UnifiedGizmo } from '@/components/gizmo';
 import { warmTransformGizmoGeometryCache } from '@/components/gizmo/gizmoGeometryCache';
 import { cancelActiveGizmoDrag } from '@/components/gizmo/gizmoDragRegistry';
 import { PickingDebugOverlay } from '@/components/picking';
-import { SelectionProvider, SelectionManager, SelectionSpotlight } from '@/components/selection';
+import { SelectionSpotlight } from '@/components/selection';
 import type { SelectionHighlightMode } from '@/components/selection';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import type { ScanResults } from '@/volumeAnalysis/IslandScan/ScanOrchestrator';
@@ -148,7 +148,7 @@ import { PickingEmptySpaceHoverResetter, SceneRenderBindings } from './SceneCanv
 import { SceneRenderProfiler } from './SceneRenderProfiler';
 import { recordReactCommit } from '@/utils/debug/renderProfiler';
 
-import { PickingProviderWrapper, SelectionSync, useInteractionWarning } from './SceneSelectionAndPicking';
+import { PickingProviderWrapper, useInteractionWarning } from './SceneSelectionAndPicking';
 import { CameraClipPlaneStabilizer, CameraProvider, EnableLocalClipping, Helpers, Lights, SceneMoodOverlay } from './SceneEnvironment';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
 import type { PlateOrdering } from '@/features/scene/plates/plateCascade';
@@ -6874,13 +6874,7 @@ export function SceneCanvas({
           <PickingStateSyncer enabled={cameraInteractionCycleEnabled} />
           <PickingEmptySpaceHoverResetter enabled={cameraInteractionCycleEnabled && (mode === 'prepare' || mode === 'support')} />
 
-          {/* Selection Provider - manages model selection state */}
-          <SelectionProvider initialSelection={activeModelId || 'default-model'}>
-            <SelectionSync activeModelId={activeModelId ?? null} />
-            {/* Selection Manager - handles click-to-select/deselect logic */}
-            <SelectionManager enabled={cameraInteractionCycleEnabled && mode === 'prepare'} mode={mode} handleCanvasDeselect={false} />
-
-            <React.Suspense fallback={null}>
+          <React.Suspense fallback={null}>
               {models.map((model) => {
                 const meshGroupRefCallback = cachedRefCallback(meshGroupRefCallbacks, model.id, assignMeshGroupRef);
                 const actualMeshRefCallback = cachedRefCallback(actualMeshRefCallbacks, model.id, assignActualMeshRef);
@@ -8303,8 +8297,7 @@ export function SceneCanvas({
                 isDragging: isGizmoDragging || isPostGizmoInteractionGuardActive,
               })}
 
-            </React.Suspense>
-          </SelectionProvider>
+          </React.Suspense>
         </PickingProviderWrapper>
         {/* Selection spotlight - illuminates only the selected model via layers */}
         <SelectionSpotlight

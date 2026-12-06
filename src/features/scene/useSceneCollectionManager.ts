@@ -14,6 +14,7 @@ import {
   subscribeDisplayGeometry,
   wasEditedInPlace,
 } from './displayMesh';
+import { setSceneSelection } from './sceneSelectionStore';
 import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
@@ -2421,6 +2422,12 @@ export function useSceneCollectionManager(options?: {
 
   // Global application mode
   const [mode, setMode] = useState<SupportMode>('prepare');
+
+  // The manager owns selection and mode; the store is how components outside
+  // this hook's prop tree read them, including the undo path's restore.
+  useEffect(() => {
+    setSceneSelection({ selectedModelIds, activeModelId, mode });
+  }, [activeModelId, mode, selectedModelIds]);
 
   /**
    * Every plate's world rect: its cascade offset, and the build volume it holds
