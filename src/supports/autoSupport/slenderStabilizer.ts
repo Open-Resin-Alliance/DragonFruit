@@ -4,12 +4,14 @@ import type {
     SubVolumeBranch,
     SubVolumeSliceEnvelope,
 } from '../../volumeAnalysis/Islands/types';
+import { hasSolidSurfaceBridge } from './coverage';
+import { DEFAULT_RESIN_TENSILE_STRENGTH_MPA } from './greenMaterialCalibration';
 import { modelGeometryOf } from './meshStore';
+import { solveSlenderRungStep, type SlenderRungStepResult } from './slenderCantileverFea';
 import { LATERAL_PEEL_DRAG_RATIO } from './supportGraphStress';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 
 export const MAX_TIP_DEFLECTION_MM = 0.14;
-const DEFAULT_BULK_TENSILE_MPA = 24;
 const SHEET_ASPECT_THRESHOLD = 5.5;
 const SHEET_WIDTH_THRESHOLD_MM = 4.0;
 const WIDE_HOLLOW_RADIUS_THRESHOLD_MM = 3.5;
@@ -18,12 +20,13 @@ const MIN_ELIGIBLE_VOL_MM3 = 1.0;
 const MIN_SPLIT_SPAN_MM = 6.5;
 const MIN_FOLD_LOOP_SPAN_MM = 8.0;
 const MIN_AXIAL_SLENDERNESS_RATIO = 4.0;
-const F_LAT_EFF_FLOOR_N = 0.002;
 const SLICE_Z_BAND_HALF_MM = 0.75;
 const CONTOUR_XY_MARGIN_MM = 0.20;
 const OBB_XY_MARGIN_MM = 0.20;
 const DEFAULT_MAX_RUNGS_PER_BRANCH = 12;
 const DEFAULT_MAX_TOTAL_RUNGS = 48;
+const CREST_Z_PROBE_OFFSETS_MM = [0, 0.4, -0.3, 0.8] as const;
+const MAX_CREST_NORMAL_Z = 0.31; // cos(72 deg)
 
 export interface CantileverQuotaResult {
     eligible: boolean;
@@ -206,123 +209,216 @@ function pointInSliceEnvelope(
     return inside;
 }
 
-function isSheetParentChild(
+function orientedObbGapMm(
+    px: number,
+    py: number,
+    slice: SubVolumeSliceEnvelope,
+): number {
+    const dx = px - slice.cXy[0];
+    const dy = py - slice.cXy[1];
+    const [wx, wy] = slice.weakAxisXy;
+    const wLen = Math.hypot(wx, wy) || 1;
+    const nx = wx / wLen;
+    const ny = wy / wLen;
+    const tx = -ny;
+    const ty = nx;
+    const minorExcess = Math.max(0, Math.abs(dx * nx + dy * ny) - slice.halfMinorMm);
+    const majorExcess = Math.max(0, Math.abs(dx * tx + dy * ty) - slice.halfMajorMm);
+    return Math.hypot(minorExcess, majorExcess);
+}
+
+function isRigidParentSplit(
+    branch: SubVolumeBranch,
+    allBranches: readonly SubVolumeBranch[],
+): boolean {
+    if (!branch.splitFromParent) return false;
+    if (branch.parentBranchId !== undefined) {
+        const parent = allBranches.find((b) => b.id === branch.parentBranchId);
+        if (parent) {
+            return (
+                parent.bottomAnchored ||
+                parent.grounded ||
+                parent.thicknessMinorMm >= 2.2 ||
+                parent.areaP50Mm2 >= 3.5
+            );
+        }
+    }
+    return true;
+}
+
+function filterOwnedTips(
+    branch: SubVolumeBranch,
+    existingSupports: readonly { x: number; y: number; z: number }[],
+    mesh?: THREE.Mesh,
+): Array<{ x: number; y: number; z: number }> {
+    const owned: Array<{ x: number; y: number; z: number }> = [];
+    for (const s of existingSupports) {
+        if (s.z < branch.zBirthMm - 0.25 || s.z > branch.zMergeMm + 0.25) continue;
+        const sliceAtS = interpolateSliceEnvelope(branch, s.z);
+        if (!pointInSliceEnvelope(s.x, s.y, sliceAtS, 0.22, 0.22)) continue;
+        if (
+            mesh &&
+            !hasSolidSurfaceBridge(mesh, s, {
+                x: sliceAtS.cXy[0],
+                y: sliceAtS.cXy[1],
+                z: s.z,
+            })
+        ) {
+            continue;
+        }
+        owned.push(s);
+    }
+    return owned;
+}
+
+/**
+ * Parent-scoped oriented-gap sheet-child filter.
+ * Suppresses pleats/folds directly attached to a wide thin sheet parent while
+ * preventing wide capes across an air gap from shadowing separate weapons/limbs.
+ */
+export function isSheetParentChild(
     branch: SubVolumeBranch,
     allBranches: readonly SubVolumeBranch[],
 ): boolean {
     if (!branch.splitFromParent || allBranches.length === 0) return false;
     const [bx, by] = branch.cBirthXy;
+    const branchHalfMinor = branch.thicknessMinorMm * 0.5;
+
     for (const other of allBranches) {
         if (other === branch || other.id === branch.id) continue;
+        if (branch.parentBranchId !== undefined && other.id !== branch.parentBranchId) {
+            continue;
+        }
         if (other.zBirthMm - 0.6 > branch.zBirthMm || other.zMergeMm + 0.6 < branch.zBirthMm) {
             continue;
         }
-        let parentSheetWidthMm = 0;
-        let hasSheetNearBirth = false;
-        let nearestSliceRadiusMm = other.radiusP50Mm;
-        let nearestSliceCx = other.cBirthXy[0];
-        let nearestSliceCy = other.cBirthXy[1];
 
-        for (const s of other.slices) {
-            if (Math.abs(s.zMm - branch.zBirthMm) > 0.6) continue;
-            const sw = s.halfMajorMm * 2;
-            const st = s.halfMinorMm * 2;
-            if (isSheetCrossSection(sw, st)) {
-                const dist = Math.hypot(s.cXy[0] - bx, s.cXy[1] - by);
-                if (dist <= s.radiusMm + other.widthMajorMm + 0.5) {
-                    hasSheetNearBirth = true;
-                    parentSheetWidthMm = Math.max(parentSheetWidthMm, sw, other.widthMajorMm);
-                    nearestSliceRadiusMm = s.radiusMm;
-                    nearestSliceCx = s.cXy[0];
-                    nearestSliceCy = s.cXy[1];
-                }
-            }
+        const otherAtBirth = interpolateSliceEnvelope(other, branch.zBirthMm);
+        const sw = otherAtBirth.halfMajorMm * 2;
+        const st = otherAtBirth.halfMinorMm * 2;
+        if (!isSheetCrossSection(sw, st)) continue;
+
+        const parentSheetWidthMm = Math.max(sw, other.widthMajorMm);
+        const parentSheetThicknessMm = Math.max(st, other.thicknessMinorMm);
+        if (!(parentSheetWidthMm > branch.widthMajorMm)) continue;
+
+        const birthGapMm = orientedObbGapMm(bx, by, otherAtBirth) - branchHalfMinor;
+        if (birthGapMm > 0.60) continue;
+
+        if (branch.hSpanMm < Math.min(5.0, 1.2 * parentSheetThicknessMm)) {
+            return true;
         }
 
-        if (!hasSheetNearBirth && isSheetCrossSection(other.widthMajorMm, other.thicknessMinorMm)) {
-            const interp = interpolateSliceEnvelope(other, branch.zBirthMm);
-            const dist = Math.hypot(interp.cXy[0] - bx, interp.cXy[1] - by);
-            if (dist <= interp.radiusMm + other.widthMajorMm + 0.5) {
-                hasSheetNearBirth = true;
-                parentSheetWidthMm = Math.max(other.widthMajorMm, interp.halfMajorMm * 2);
-                nearestSliceRadiusMm = interp.radiusMm;
-                nearestSliceCx = interp.cXy[0];
-                nearestSliceCy = interp.cXy[1];
-            }
-        }
-
-        if (
-            hasSheetNearBirth &&
-            parentSheetWidthMm > branch.widthMajorMm &&
-            Math.hypot(nearestSliceCx - bx, nearestSliceCy - by) <= nearestSliceRadiusMm + parentSheetWidthMm + 0.5 &&
-            branch.hSpanMm < 3.0 * parentSheetWidthMm
-        ) {
+        const zCheck = Math.min(branch.zMergeMm, other.zMergeMm, branch.zBirthMm + 3.0);
+        const branchAtCheck = interpolateSliceEnvelope(branch, zCheck);
+        const otherAtCheck = interpolateSliceEnvelope(other, zCheck);
+        const checkGapMm =
+            orientedObbGapMm(branchAtCheck.cXy[0], branchAtCheck.cXy[1], otherAtCheck) -
+            branchAtCheck.halfMinorMm;
+        if (checkGapMm <= 0.80 && branch.hSpanMm < 3.0 * parentSheetWidthMm) {
             return true;
         }
     }
     return false;
 }
 
-/**
- * Evaluate Opt C lateral-drag cantilever FEA and anti-spam gates for a branch.
- * Returns critical unsupported height `L_crit` and filtered rung Z heights.
- */
-export function computeSlenderCantileverQuota(
+interface BranchFeaEval {
+    eligible: boolean;
+    skipReason?: string;
+    isPinnedTip: boolean;
+    rigidBase: boolean;
+    iGov: number;
+    zModGov: number;
+    tiltRad: number;
+    dragLoadNPerMm: number;
+    bulkTensileMpa: number;
+    firstStep?: SlenderRungStepResult;
+    lDeflectMm: number;
+    lStressMm: number;
+    lCritMm: number;
+    fLatEffN: number;
+    ownedTips: Array<{ x: number; y: number; z: number }>;
+}
+
+function solveBranchStep(
     branch: SubVolumeBranch,
-    allBranches: readonly SubVolumeBranch[] = [],
-    existingSupports: readonly { x: number; y: number; z: number }[] = [],
-    options?: { bulkTensileMpa?: number },
-): CantileverQuotaResult {
-    const empty = (
+    evalCtx: Pick<BranchFeaEval, 'rigidBase' | 'iGov' | 'zModGov' | 'tiltRad' | 'dragLoadNPerMm' | 'bulkTensileMpa'>,
+    zSupported: number,
+    hasMomentRestraint: boolean,
+): SlenderRungStepResult {
+    const pinnedTip = !hasMomentRestraint;
+    return solveSlenderRungStep({
+        pinnedTip,
+        thicknessMinorMm: branch.thicknessMinorMm,
+        areaMm2: branch.areaP50Mm2,
+        iGovMm4: evalCtx.iGov,
+        zModGovMm3: evalCtx.zModGov,
+        tiltRad: evalCtx.tiltRad,
+        peelPressureMpa: NOMINAL_PEEL_PRESSURE_MPA,
+        lateralFactor: LATERAL_PEEL_DRAG_RATIO,
+        dragLoadNPerMm: evalCtx.dragLoadNPerMm,
+        datasheetTensileMpa: evalCtx.bulkTensileMpa,
+        bulkGreenModulusMpa: GREEN_RESIN_MODULUS_MPA,
+        rigidBase: evalCtx.rigidBase,
+        hCoupleMm: Math.max(1.25, zSupported - branch.zBirthMm),
+        lEstMm: Math.max(1.5, branch.zMergeMm - zSupported),
+    });
+}
+
+function evaluateBranchFea(
+    branch: SubVolumeBranch,
+    allBranches: readonly SubVolumeBranch[],
+    existingSupports: readonly { x: number; y: number; z: number }[],
+    options?: { bulkTensileMpa?: number; mesh?: THREE.Mesh },
+): BranchFeaEval {
+    const fail = (
         skipReason: string,
         lDeflectMm = 0,
         lStressMm = 0,
         lCritMm = 0,
         fLatEffN = 0,
-    ): CantileverQuotaResult => ({
+    ): BranchFeaEval => ({
         eligible: false,
         skipReason,
+        isPinnedTip: false,
+        rigidBase: false,
+        iGov: 0,
+        zModGov: 0,
+        tiltRad: 0,
+        dragLoadNPerMm: 0,
+        bulkTensileMpa: Math.max(0.01, options?.bulkTensileMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA),
         lDeflectMm,
         lStressMm,
         lCritMm,
         fLatEffN,
-        nMinSupports: 0,
-        rungCount: 0,
-        rungZMm: [],
+        ownedTips: [],
     });
 
-    if (branch.hSpanMm < MIN_ELIGIBLE_SPAN_MM || branch.volMm3 < MIN_ELIGIBLE_VOL_MM3) {
-        return empty('min-span-or-vol');
+    const [ax, ay, az] = branch.axisUnit;
+    const sArc = branch.arcLengthMm ?? (branch.hSpanMm / Math.max(0.25, Math.abs(az)));
+    const lambda = sArc / Math.max(0.05, branch.thicknessMinorMm);
+    const spanOk = branch.hSpanMm >= MIN_ELIGIBLE_SPAN_MM || (!branch.bottomAnchored && sArc >= 3.2);
+    const volOk = branch.volMm3 >= MIN_ELIGIBLE_VOL_MM3 || (lambda >= 6.5 && branch.volMm3 >= 0.15);
+    if (!spanOk || !volOk) {
+        return fail('min-span-or-vol');
     }
     if (isSheetCrossSection(branch.widthMajorMm, branch.thicknessMinorMm)) {
-        return empty('sheet');
+        return fail('sheet');
     }
     if (branch.hasInteriorHole && branch.radiusP50Mm > WIDE_HOLLOW_RADIUS_THRESHOLD_MM) {
-        return empty('wide-hollow');
+        return fail('wide-hollow');
     }
     if (branch.splitFromParent && branch.mergedIntoRoot && branch.hSpanMm < MIN_FOLD_LOOP_SPAN_MM) {
-        return empty('short-fold-loop');
+        return fail('short-fold-loop');
     }
     if (isSheetParentChild(branch, allBranches)) {
-        return empty('sheet-parent-child');
+        return fail('sheet-parent-child');
     }
 
-    const [ax, ay, az] = branch.axisUnit;
     const axialSpanMm = branch.hSpanMm / Math.max(0.25, Math.abs(az));
     if (axialSpanMm / Math.max(0.1, branch.thicknessMinorMm) < MIN_AXIAL_SLENDERNESS_RATIO) {
-        return empty('non-slender-block');
+        return fail('non-slender-block');
     }
-
-    const fPeel = NOMINAL_PEEL_PRESSURE_MPA * branch.areaP50Mm2;
-    const tanAlpha = Math.hypot(ax, ay) / Math.max(0.15, Math.abs(az));
-    const wEff = Math.min(branch.widthMajorMm, 2.0 * branch.radiusP50Mm);
-    const qW = NOMINAL_PEEL_PRESSURE_MPA * 0.25;
-    const fLatEff = Math.max(
-        F_LAT_EFF_FLOOR_N,
-        LATERAL_PEEL_DRAG_RATIO * fPeel +
-            0.25 * fPeel * Math.min(0.8, tanAlpha) +
-            qW * wEff * Math.min(branch.hSpanMm, 10),
-    );
 
     let iGov: number;
     let zModGov: number;
@@ -349,18 +445,57 @@ export function computeSlenderCantileverQuota(
         zModGov = iGov / effHalfMinor;
     }
 
-    const lDeflect = Math.cbrt((3 * GREEN_RESIN_MODULUS_MPA * iGov * MAX_TIP_DEFLECTION_MM) / fLatEff);
-    const sigmaTensile = Math.max(0.01, options?.bulkTensileMpa ?? DEFAULT_BULK_TENSILE_MPA);
-    const lStress = (0.5 * sigmaTensile * zModGov) / fLatEff;
-    const lCrit = Math.min(lDeflect, lStress);
+    const ownedTips = filterOwnedTips(branch, existingSupports, options?.mesh);
+    const birthTips = ownedTips.filter((s) => s.z <= branch.zBirthMm + 0.85);
+    const birthSupportCount = birthTips.length;
+    let maxBirthPairwiseSpanMm = 0;
+    for (let i = 0; i < birthTips.length; i++) {
+        for (let j = i + 1; j < birthTips.length; j++) {
+            const d = Math.hypot(
+                birthTips[i]!.x - birthTips[j]!.x,
+                birthTips[i]!.y - birthTips[j]!.y,
+                birthTips[i]!.z - birthTips[j]!.z,
+            );
+            if (d > maxBirthPairwiseSpanMm) maxBirthPairwiseSpanMm = d;
+        }
+    }
+
+    const rigidParentSplit = isRigidParentSplit(branch, allBranches);
+    const isPinnedTip =
+        !branch.bottomAnchored &&
+        !rigidParentSplit &&
+        branch.birthAreaMm2 < 3.5 &&
+        branch.thicknessMinorMm < 2.2 &&
+        (birthSupportCount < 2 || maxBirthPairwiseSpanMm < 1.2);
+    const rigidBase = !isPinnedTip || branch.bottomAnchored || rigidParentSplit;
+
+    const tiltRad = Math.acos(Math.max(0, Math.min(1, Math.abs(az))));
+    const wEff = Math.min(branch.widthMajorMm, 2.0 * branch.radiusP50Mm);
+    const dragLoadNPerMm = NOMINAL_PEEL_PRESSURE_MPA * 0.25 * wEff;
+    const bulkTensileMpa = Math.max(0.01, options?.bulkTensileMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA);
+
+    const baseCtx = {
+        rigidBase,
+        iGov,
+        zModGov,
+        tiltRad,
+        dragLoadNPerMm,
+        bulkTensileMpa,
+    };
+    const firstStep = solveBranchStep(branch, baseCtx, branch.zBirthMm, !isPinnedTip);
+    const lCrit = isPinnedTip ? firstStep.deltaZMm : firstStep.lCritRawMm;
+    const lDeflect = firstStep.lDeflectMm ?? firstStep.dzRockMm ?? lCrit;
+    const lStress = firstStep.lStressMm ?? firstStep.dzNeckMm ?? lCrit;
+    const fLatEff = firstStep.fLatEffN;
 
     if (!(branch.hSpanMm > lCrit)) {
-        return empty('below-lcrit', lDeflect, lStress, lCrit, fLatEff);
+        return fail('below-lcrit', lDeflect, lStress, lCrit, fLatEff);
     }
     if (branch.splitFromParent && branch.hSpanMm < Math.max(MIN_SPLIT_SPAN_MM, 1.15 * lCrit)) {
-        return empty('below-split-lcrit', lDeflect, lStress, lCrit, fLatEff);
+        return fail('below-split-lcrit', lDeflect, lStress, lCrit, fLatEff);
     }
 
+    const tanAlpha = Math.hypot(ax, ay) / Math.max(0.15, Math.abs(az));
     const aspect = branch.widthMajorMm / Math.max(0.05, branch.thicknessMinorMm);
     // ponytail: compact grounded >=2.0 mm plate-bonded columns (e.g. narrow-rib pedestal) hold below 1.5*L_crit; widen if tall slender post failures arise
     if (
@@ -373,41 +508,103 @@ export function computeSlenderCantileverQuota(
         tanAlpha < 0.08 &&
         branch.hSpanMm < 1.5 * lCrit
     ) {
-        return empty('grounded-compact-pedestal', lDeflect, lStress, lCrit, fLatEff);
-    }
-
-    const nMin = 1 + Math.ceil(Math.max(0, branch.hSpanMm - lCrit) / lCrit);
-    const rawCount = Math.min(DEFAULT_MAX_RUNGS_PER_BRANCH, Math.max(0, nMin - 1));
-    const rungZMm: number[] = [];
-
-    for (let i = 1; i <= rawCount; i++) {
-        const zRung = branch.zBirthMm + (i / (rawCount + 1)) * (branch.zMergeMm - branch.zBirthMm);
-        const slice = interpolateSliceEnvelope(branch, zRung);
-        // Skip wide non-slender foot/cap regions on composite grounded stems.
-        if (slice.halfMinorMm * 2 > 3.5 && isSheetCrossSection(slice.halfMajorMm * 2, slice.halfMinorMm * 2)) {
-            continue;
-        }
-        const zTol = 0.55 * lCrit;
-        let covered = false;
-        for (const s of existingSupports) {
-            if (Math.abs(s.z - zRung) > zTol) continue;
-            if (pointInSliceEnvelope(s.x, s.y, slice, 0.65, 0.65)) {
-                covered = true;
-                break;
-            }
-        }
-        if (!covered) {
-            rungZMm.push(zRung);
-        }
+        return fail('grounded-compact-pedestal', lDeflect, lStress, lCrit, fLatEff);
     }
 
     return {
-        eligible: rungZMm.length > 0,
-        ...(rungZMm.length === 0 ? { skipReason: 'already-supported' } : {}),
+        eligible: true,
+        isPinnedTip,
+        rigidBase,
+        iGov,
+        zModGov,
+        tiltRad,
+        dragLoadNPerMm,
+        bulkTensileMpa,
+        firstStep,
         lDeflectMm: lDeflect,
         lStressMm: lStress,
         lCritMm: lCrit,
         fLatEffN: fLatEff,
+        ownedTips,
+    };
+}
+
+/**
+ * Evaluate dual-regime green-state cantilever FEA and anti-spam gates for a branch.
+ * Returns critical unsupported height `L_crit` and causally-filtered bottom-up rung Z heights.
+ */
+export function computeSlenderCantileverQuota(
+    branch: SubVolumeBranch,
+    allBranches: readonly SubVolumeBranch[] = [],
+    existingSupports: readonly { x: number; y: number; z: number }[] = [],
+    options?: { bulkTensileMpa?: number; mesh?: THREE.Mesh },
+): CantileverQuotaResult {
+    const evalCtx = evaluateBranchFea(branch, allBranches, existingSupports, options);
+    if (!evalCtx.eligible) {
+        return {
+            eligible: false,
+            skipReason: evalCtx.skipReason,
+            lDeflectMm: evalCtx.lDeflectMm,
+            lStressMm: evalCtx.lStressMm,
+            lCritMm: evalCtx.lCritMm,
+            fLatEffN: evalCtx.fLatEffN,
+            nMinSupports: 0,
+            rungCount: 0,
+            rungZMm: [],
+        };
+    }
+
+    const rungZMm: number[] = [];
+    let zSupported = branch.zBirthMm;
+    let hasMomentRestraint = !evalCtx.isPinnedTip;
+    let iterations = 0;
+    const maxIterations = DEFAULT_MAX_RUNGS_PER_BRANCH * 4;
+
+    while (
+        rungZMm.length < DEFAULT_MAX_RUNGS_PER_BRANCH &&
+        iterations < maxIterations
+    ) {
+        iterations++;
+        const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
+        const zTarget = zSupported + step.deltaZMm;
+        if (zTarget > branch.zMergeMm - 0.35) break;
+
+        const coupleMinMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 0.40;
+        const minCoverZ = Math.max(zSupported + 0.40, branch.zBirthMm + coupleMinMm);
+        const maxCoverZ = zTarget + 0.25;
+        let maxCoveredZ = -Infinity;
+        for (const s of evalCtx.ownedTips) {
+            if (s.z >= minCoverZ && s.z <= maxCoverZ) {
+                if (s.z > maxCoveredZ) maxCoveredZ = s.z;
+            }
+        }
+        if (maxCoveredZ > -Infinity) {
+            zSupported = Math.max(zSupported + 0.40, maxCoveredZ);
+            hasMomentRestraint = true;
+            continue;
+        }
+
+        const slice = interpolateSliceEnvelope(branch, zTarget);
+        // Skip wide non-slender foot/cap regions on composite grounded stems.
+        if (slice.halfMinorMm * 2 > 3.5 && isSheetCrossSection(slice.halfMajorMm * 2, slice.halfMinorMm * 2)) {
+            zSupported = zTarget;
+            continue;
+        }
+
+        rungZMm.push(zTarget);
+        zSupported = zTarget;
+        hasMomentRestraint = true;
+    }
+
+    const nMin = 1 + Math.max(rungZMm.length, Math.ceil(Math.max(0, branch.hSpanMm - evalCtx.lCritMm) / Math.max(0.5, evalCtx.lCritMm)));
+
+    return {
+        eligible: rungZMm.length > 0,
+        ...(rungZMm.length === 0 ? { skipReason: 'already-supported' } : {}),
+        lDeflectMm: evalCtx.lDeflectMm,
+        lStressMm: evalCtx.lStressMm,
+        lCritMm: evalCtx.lCritMm,
+        fLatEffN: evalCtx.fLatEffN,
         nMinSupports: nMin,
         rungCount: rungZMm.length,
         rungZMm,
@@ -508,7 +705,7 @@ function extractCrestsAtZ(
             if (nLen <= 1e-8) return false;
             nrm.multiplyScalar(1 / nLen);
 
-            if (nrm.z < -0.75 || nrm.z > 0.20) return false;
+            if (nrm.z < -0.75 || nrm.z > MAX_CREST_NORMAL_Z) return false;
 
             // Sample point at zRung intersection if triangle crosses zRung; otherwise centroid inside [zMin, zMax].
             let hitCount = 0;
@@ -545,7 +742,7 @@ function extractCrestsAtZ(
 
             const weakDot = nrm.x * wx + nrm.y * wy;
 
-            if (isTilted && nrm.z <= 0.08) {
+            if (isTilted && nrm.z <= MAX_CREST_NORMAL_Z) {
                 const gPerpDot = nrm.x * gx + nrm.y * gy + nrm.z * gz;
                 if (gPerpDot >= 0.25) {
                     const score = gPerpDot + 0.25 * Math.abs(weakDot) + 0.1 * Math.max(0, -nrm.z);
@@ -620,8 +817,137 @@ function extractCrestsAtZ(
     return out;
 }
 
+export interface CausalRungPlacementFeedback {
+    placed: boolean;
+    zPlacedMm?: number;
+}
+
+function extractCrestsNearZ(
+    mesh: THREE.Mesh,
+    bvh: MeshBVH,
+    invMatrix: THREE.Matrix4,
+    detSign: number,
+    branch: SubVolumeBranch,
+    zTarget: number,
+): { zMm: number; slice: SubVolumeSliceEnvelope; candidates: SlenderStabilizerCrestCandidate[] } | null {
+    for (const dz of CREST_Z_PROBE_OFFSETS_MM) {
+        const zProbe = zTarget + dz;
+        if (zProbe < branch.zBirthMm + 0.15 || zProbe > branch.zMergeMm - 0.15) continue;
+        const slice = interpolateSliceEnvelope(branch, zProbe);
+        if (slice.halfMinorMm * 2 > 3.5 && isSheetCrossSection(slice.halfMajorMm * 2, slice.halfMinorMm * 2)) {
+            continue;
+        }
+        const candidates = extractCrestsAtZ(
+            mesh,
+            bvh,
+            invMatrix,
+            detSign,
+            branch,
+            slice,
+            zProbe,
+        );
+        if (candidates.length > 0) {
+            return { zMm: zProbe, slice, candidates };
+        }
+    }
+    return null;
+}
+
 /**
- * Extract ordered BVH surface crest stabilizer rungs for all FEA-eligible branches.
+ * Causal bottom-up stabilizer march with per-rung placement feedback.
+ * Advances `zSupported` to `zPlaced` and enables moment restraint on success;
+ * advances by `+0.60 mm` without setting moment restraint when routing fails.
+ */
+export function visitCausalSlenderStabilizerRungs(
+    mesh: THREE.Mesh,
+    branches: readonly SubVolumeBranch[],
+    existingSupports: readonly { x: number; y: number; z: number }[] = [],
+    onRung: (rung: SlenderStabilizerRung) => CausalRungPlacementFeedback,
+    options?: { bulkTensileMpa?: number; maxTotalRungs?: number },
+): void {
+    if (!mesh || branches.length === 0) return;
+    const bvh = getWorldBvh(mesh);
+    if (!bvh) return;
+
+    mesh.updateMatrixWorld(true);
+    const invMatrix = mesh.matrixWorld.clone().invert();
+    const detSign = mesh.matrixWorld.determinant() < 0 ? -1 : 1;
+    const maxTotal = options?.maxTotalRungs ?? DEFAULT_MAX_TOTAL_RUNGS;
+
+    let totalEmitted = 0;
+    for (const branch of branches) {
+        if (totalEmitted >= maxTotal) break;
+        const evalCtx = evaluateBranchFea(branch, branches, existingSupports, {
+            bulkTensileMpa: options?.bulkTensileMpa,
+            mesh,
+        });
+        if (!evalCtx.eligible) continue;
+
+        let zSupported = branch.zBirthMm;
+        let hasMomentRestraint = !evalCtx.isPinnedTip;
+        let branchRungs = 0;
+        let iterations = 0;
+        const maxIterations = DEFAULT_MAX_RUNGS_PER_BRANCH * 6;
+
+        while (
+            totalEmitted < maxTotal &&
+            branchRungs < DEFAULT_MAX_RUNGS_PER_BRANCH &&
+            iterations < maxIterations
+        ) {
+            iterations++;
+            const step = solveBranchStep(branch, evalCtx, zSupported, hasMomentRestraint);
+            const zTarget = zSupported + step.deltaZMm;
+            if (zTarget > branch.zMergeMm - 0.35) break;
+
+            const coupleMinMm = !hasMomentRestraint ? (step.coupleMinMm ?? 1.25) : 0.40;
+            const minCoverZ = Math.max(zSupported + 0.40, branch.zBirthMm + coupleMinMm);
+            const maxCoverZ = zTarget + 0.25;
+            let maxCoveredZ = -Infinity;
+            for (const s of evalCtx.ownedTips) {
+                if (s.z >= minCoverZ && s.z <= maxCoverZ) {
+                    if (s.z > maxCoveredZ) maxCoveredZ = s.z;
+                }
+            }
+            if (maxCoveredZ > -Infinity) {
+                zSupported = Math.max(zSupported + 0.40, maxCoveredZ);
+                hasMomentRestraint = true;
+                continue;
+            }
+
+            const probed = extractCrestsNearZ(mesh, bvh, invMatrix, detSign, branch, zTarget);
+            if (!probed) {
+                zSupported += 0.60;
+                continue;
+            }
+
+            const rung: SlenderStabilizerRung = {
+                branchId: branch.id,
+                zMm: probed.zMm,
+                lCritMm: evalCtx.lCritMm,
+                hSpanMm: branch.hSpanMm,
+                bottomAnchored: branch.bottomAnchored,
+                sliceCenterXy: probed.slice.cXy,
+                sliceRadiusMm: probed.slice.radiusMm,
+                sliceHalfMajorMm: probed.slice.halfMajorMm,
+                sliceHalfMinorMm: probed.slice.halfMinorMm,
+                candidates: probed.candidates,
+            };
+
+            const feedback = onRung(rung);
+            if (feedback.placed) {
+                zSupported = Math.max(zSupported + 0.40, feedback.zPlacedMm ?? probed.zMm);
+                hasMomentRestraint = true;
+                branchRungs++;
+                totalEmitted++;
+            } else {
+                zSupported += 0.60;
+            }
+        }
+    }
+}
+
+/**
+ * Extract ordered causal bottom-up BVH surface crest stabilizer rungs for all FEA-eligible branches.
  */
 export function extractSlenderStabilizerRungs(
     mesh: THREE.Mesh,
@@ -629,49 +955,16 @@ export function extractSlenderStabilizerRungs(
     existingSupports: readonly { x: number; y: number; z: number }[] = [],
     options?: { bulkTensileMpa?: number; maxTotalRungs?: number },
 ): SlenderStabilizerRung[] {
-    if (!mesh || branches.length === 0) return [];
-    const bvh = getWorldBvh(mesh);
-    if (!bvh) return [];
-
-    mesh.updateMatrixWorld(true);
-    const invMatrix = mesh.matrixWorld.clone().invert();
-    const detSign = mesh.matrixWorld.determinant() < 0 ? -1 : 1;
-    const maxTotal = options?.maxTotalRungs ?? DEFAULT_MAX_TOTAL_RUNGS;
-
     const rungs: SlenderStabilizerRung[] = [];
-    for (const branch of branches) {
-        if (rungs.length >= maxTotal) break;
-        const quota = computeSlenderCantileverQuota(branch, branches, existingSupports, options);
-        if (!quota.eligible) continue;
-
-        // Place highest rungs first per branch so upper free spans take priority under budget caps.
-        const descZs = [...quota.rungZMm].sort((a, b) => b - a);
-        for (const zMm of descZs) {
-            if (rungs.length >= maxTotal) break;
-            const slice = interpolateSliceEnvelope(branch, zMm);
-            const candidates = extractCrestsAtZ(
-                mesh,
-                bvh,
-                invMatrix,
-                detSign,
-                branch,
-                slice,
-                zMm,
-            );
-            if (candidates.length === 0) continue;
-            rungs.push({
-                branchId: branch.id,
-                zMm,
-                lCritMm: quota.lCritMm,
-                hSpanMm: branch.hSpanMm,
-                bottomAnchored: branch.bottomAnchored,
-                sliceCenterXy: slice.cXy,
-                sliceRadiusMm: slice.radiusMm,
-                sliceHalfMajorMm: slice.halfMajorMm,
-                sliceHalfMinorMm: slice.halfMinorMm,
-                candidates,
-            });
-        }
-    }
+    visitCausalSlenderStabilizerRungs(
+        mesh,
+        branches,
+        existingSupports,
+        (rung) => {
+            rungs.push(rung);
+            return { placed: true, zPlacedMm: rung.zMm };
+        },
+        options,
+    );
     return rungs;
 }

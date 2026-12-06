@@ -21,6 +21,7 @@ import { detectSlenderSubVolumes } from '../autoSupport/slenderSubVolume';
 import {
     computeSlenderCantileverQuota,
     extractSlenderStabilizerRungs,
+    isSheetParentChild,
 } from '../autoSupport/slenderStabilizer';
 import {
     getSettings,
@@ -682,4 +683,112 @@ test('Opt C Euler-Bernoulli slenderness gate and core section-modulus consistenc
         slices: barrelSlices,
     });
     assert.equal(computeSlenderCantileverQuota(hollowBarrel).eligible, true);
+});
+
+test('O3 causal K3/K4/S5: future tip and birth tip do not cancel lower rungs, spike twig ignored, 3.5 mm cape air gap not shadowed', () => {
+    resetTestEnv();
+
+    // 1. K3: future tip at z=22 mm does NOT cancel lower rung on floating z=[5, 25] slender stem
+    const tallStem = makeSyntheticBranch({
+        id: 'floating-stem',
+        zBirthMm: 5.0,
+        zMergeMm: 25.0,
+        hSpanMm: 20.0,
+        widthMajorMm: 0.9,
+        thicknessMinorMm: 0.6,
+        bottomAnchored: false,
+        grounded: false,
+    });
+    const quotaWithFutureTip = computeSlenderCantileverQuota(tallStem, [tallStem], [
+        { x: 0, y: 0, z: 22.0 },
+    ]);
+    assert.equal(quotaWithFutureTip.eligible, true);
+    assert.ok(
+        quotaWithFutureTip.rungZMm.some((z) => z < 10.0),
+        `future tip at z=22 mm must not cancel lower rung (got [${quotaWithFutureTip.rungZMm.join(', ')}])`,
+    );
+
+    // 2. K3: single birth tip at z=5.0 mm does NOT self-cancel zFirstRung
+    const quotaWithBirthTip = computeSlenderCantileverQuota(tallStem, [tallStem], [
+        { x: 0, y: 0, z: 5.0 },
+    ]);
+    assert.equal(quotaWithBirthTip.eligible, true);
+    assert.ok(quotaWithBirthTip.rungZMm.length > 0);
+    assert.ok(
+        quotaWithBirthTip.rungZMm[0]! - tallStem.zBirthMm >= 1.25 &&
+        quotaWithBirthTip.rungZMm[0]! - tallStem.zBirthMm <= 3.25,
+        `single birth tip must not self-cancel first pinned rung (got dz=${quotaWithBirthTip.rungZMm[0]! - tallStem.zBirthMm})`,
+    );
+
+    // 3. S5: 20 mm wide cape 3.5 mm across air from splitFromParent weapon gives isSheetParentChild === false
+    const wideCape = makeSyntheticBranch({
+        id: 'wide-cape-20mm',
+        zBirthMm: 1.0,
+        zMergeMm: 25.0,
+        hSpanMm: 24.0,
+        widthMajorMm: 20.0,
+        thicknessMinorMm: 0.8,
+        cBirthXy: [0, 0],
+        cMergeXy: [0, 0],
+    });
+    const weaponAcrossAir = makeSyntheticBranch({
+        id: 'weapon-across-air',
+        zBirthMm: 6.0,
+        zMergeMm: 20.0,
+        hSpanMm: 14.0,
+        splitFromParent: true,
+        widthMajorMm: 1.4,
+        thicknessMinorMm: 0.5,
+        cBirthXy: [0, 4.15], // cape halfMinor=0.4, weapon halfMinor=0.25 -> 3.50 mm air gap
+        cMergeXy: [0, 4.15],
+    });
+    assert.equal(
+        isSheetParentChild(weaponAcrossAir, [wideCape, weaponAcrossAir]),
+        false,
+        '20 mm cape 3.5 mm across air must NOT shadow weapon as sheet-parent-child',
+    );
+    assert.equal(
+        computeSlenderCantileverQuota(weaponAcrossAir, [wideCape, weaponAcrossAir]).eligible,
+        true,
+        'weapon across 3.5 mm air gap from 20 mm cape must remain FEA-eligible',
+    );
+
+    // 4. K4: pre-existing origin='spike' twig at first rung height does NOT cancel stabilizer rungs
+    const swordGeom = new THREE.BoxGeometry(1.4, 0.5, 16).translate(0, 0, 8);
+    const swordMesh = makeMesh(swordGeom, 'k4-spike-sword');
+    const swordBranches = detectSlenderSubVolumes(swordMesh, { layerHeightMm: 0.05 });
+    assert.ok(swordBranches.length >= 1);
+    const baselineQuota = computeSlenderCantileverQuota(swordBranches[0]!, swordBranches, [], { mesh: swordMesh });
+    assert.ok(baselineQuota.eligible && baselineQuota.rungZMm.length > 0);
+    const firstRungZ = baselineQuota.rungZMm[0]!;
+
+    const prevState = getSnapshot();
+    const spikeTwig = buildTwig({
+        modelId: 'k4-spike-sword',
+        origin: 'spike',
+        aPos: { x: 0, y: 0.25, z: firstRungZ },
+        aNormal: { x: 0, y: 1, z: 0 },
+        bPos: { x: 0, y: 2.25, z: firstRungZ },
+        bNormal: { x: 0, y: -1, z: 0 },
+    });
+    assert.ok(!spikeTwig.error);
+    setSnapshot({
+        ...prevState,
+        twigs: {
+            ...prevState.twigs,
+            [spikeTwig.twig.id]: spikeTwig.twig,
+        },
+    });
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+    const planWithSpike = computeAutoSupportPlan([], 'k4-spike-sword', settings, getSnapshot(), swordMesh, undefined, undefined, undefined, undefined, swordBranches);
+    assert.ok(planWithSpike);
+    assert.ok(
+        collectStabilizerEntities(planWithSpike).all.length > 0,
+        'origin="spike" twig must NOT cancel stabilizer rungs (K4)',
+    );
 });
