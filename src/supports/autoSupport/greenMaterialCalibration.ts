@@ -39,10 +39,49 @@ export function supportBreakStrengthMpa(tensileStrengthMpa: number): number {
  *  the default support break strength is 4.8 MPa. */
 export const DEFAULT_RESIN_TENSILE_STRENGTH_MPA = 24;
 
+/** Default bulk green-state flexural/tensile modulus of standard resin (MPa). */
+export const GREEN_RESIN_BULK_MODULUS_MPA = 850;
+
 /** Default support break strength (MPa), derived from the default datasheet
  *  tensile: 24 × 0.2 = 4.8 MPa, the measured 1.2 N on a 0.5 × 0.5 mm section. */
 export const DEFAULT_SUPPORT_BREAK_STRENGTH_MPA =
     DEFAULT_RESIN_TENSILE_STRENGTH_MPA * SUPPORT_BREAK_STRENGTH_RATIO;
+
+function clamp01(v: number): number {
+    return v <= 0 ? 0 : v >= 1 ? 1 : v;
+}
+
+function clampRange(v: number, lo: number, hi: number): number {
+    return v <= lo ? lo : v >= hi ? hi : v;
+}
+
+/**
+ * Thickness-dependent green-state section strength (MPa).
+ * Anchors at 24 MPa datasheet: 2.64 MPa @ 0.25 mm, 4.80 MPa @ 0.50 mm,
+ * 6.60 MPa @ 1.00 mm, 12.00 MPa @ >= 2.50 mm.
+ */
+export function greenSectionStrengthMpa(
+    dMinMm: number,
+    datasheetTensileMpa: number = DEFAULT_RESIN_TENSILE_STRENGTH_MPA,
+): number {
+    const base = Math.max(0.01, datasheetTensileMpa);
+    const sizeScale = 0.20 + 0.30 * clamp01((dMinMm - 0.50) / 2.00);
+    const thinKnockdown = clampRange((dMinMm - 0.10) / 0.40, 0.55, 1.0);
+    return base * sizeScale * thinKnockdown;
+}
+
+/**
+ * Thickness-dependent green-state section modulus (MPa).
+ * Anchors at 850 MPa bulk: 340 MPa @ 0.25 mm, ~396.7 MPa @ 0.50 mm,
+ * 510 MPa @ 1.00 mm, 850 MPa @ >= 2.50 mm.
+ */
+export function greenSectionModulusMpa(
+    dMinMm: number,
+    bulkGreenModulusMpa: number = GREEN_RESIN_BULK_MODULUS_MPA,
+): number {
+    const bulk = Math.max(1, bulkGreenModulusMpa);
+    return bulk * (0.40 + 0.60 * clamp01((dMinMm - 0.25) / 2.25));
+}
 
 /** The 10 mm² disc the nominal peel pressure is defined at. */
 export const NOMINAL_PEEL_REFERENCE_AREA_MM2 = 10;
