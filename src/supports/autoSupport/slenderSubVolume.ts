@@ -10,6 +10,8 @@ export type { SubVolumeBranch, SubVolumeSliceEnvelope };
 export interface DetectSlenderSubVolumesOptions {
     /** Print layer thickness in mm (default 0.05 mm; sampled at ~0.25 mm stride). */
     layerHeightMm?: number;
+    /** World Z of the build plate in mm (default 0). */
+    plateZMm?: number;
 }
 
 const DEFAULT_LAYER_HEIGHT_MM = 0.05;
@@ -50,6 +52,9 @@ interface SliceComponent {
     areaMm2: number;
     iMinMm4: number;
     iMaxMm4: number;
+    iXxMm4: number;
+    iYyMm4: number;
+    muXyMm4: number;
     hasHole: boolean;
     majorAxisXy: [number, number];
     weakAxisXy: [number, number];
@@ -58,6 +63,14 @@ interface SliceComponent {
     maxX: number;
     minY: number;
     maxY: number;
+}
+
+interface ActiveSliceRecord {
+    env: SubVolumeSliceEnvelope;
+    iXxMm4: number;
+    iYyMm4: number;
+    muXyMm4: number;
+    majorAxisXy: [number, number];
 }
 
 interface PrevBranchItem {
@@ -74,8 +87,12 @@ interface ActiveBranch {
     grounded: boolean;
     bottomAnchored: boolean;
     splitFromParent: boolean;
+    parentBranchId?: string;
     volMm3: number;
-    slices: SubVolumeSliceEnvelope[];
+    slices: ActiveSliceRecord[];
+    bulkStreak: number;
+    jumpSliceIdx: number;
+    jumpLayer: number;
 }
 
 function packHashCell(cx: number, cy: number): number {
@@ -608,6 +625,9 @@ function computeGreenComponent(
         areaMm2: safeArea,
         iMinMm4,
         iMaxMm4,
+        iXxMm4,
+        iYyMm4,
+        muXyMm4: muXyWorldMm4,
         hasHole,
         majorAxisXy,
         weakAxisXy,
@@ -1158,6 +1178,9 @@ export function microRasterizeGroup(
         areaMm2,
         iMinMm4,
         iMaxMm4,
+        iXxMm4,
+        iYyMm4,
+        muXyMm4: muXyWorldMm4,
         hasHole,
         majorAxisXy,
         weakAxisXy,
@@ -1539,20 +1562,166 @@ function averageWeakAxis(slices: readonly SubVolumeSliceEnvelope[]): [number, nu
     return [Math.cos(theta), Math.sin(theta)];
 }
 
-function toSliceEnvelope(c: SliceComponent, zMm: number): SubVolumeSliceEnvelope {
+function toSliceRecord(c: SliceComponent, zMm: number): ActiveSliceRecord {
     return {
-        zMm,
-        cXy: [c.cXy[0], c.cXy[1]],
-        radiusMm: c.radiusMm,
-        halfMajorMm: c.halfMajorMm,
-        halfMinorMm: c.halfMinorMm,
-        areaMm2: c.areaMm2,
-        iMinMm4: c.iMinMm4,
-        iMaxMm4: c.iMaxMm4,
-        hasHole: c.hasHole,
-        weakAxisXy: [c.weakAxisXy[0], c.weakAxisXy[1]],
-        ...(c.contourXy ? { contourXy: c.contourXy } : {}),
+        env: {
+            zMm,
+            cXy: [c.cXy[0], c.cXy[1]],
+            radiusMm: c.radiusMm,
+            halfMajorMm: c.halfMajorMm,
+            halfMinorMm: c.halfMinorMm,
+            areaMm2: c.areaMm2,
+            iMinMm4: c.iMinMm4,
+            iMaxMm4: c.iMaxMm4,
+            hasHole: c.hasHole,
+            weakAxisXy: [c.weakAxisXy[0], c.weakAxisXy[1]],
+            ...(c.contourXy ? { contourXy: c.contourXy } : {}),
+        },
+        iXxMm4: c.iXxMm4,
+        iYyMm4: c.iYyMm4,
+        muXyMm4: c.muXyMm4,
+        majorAxisXy: [c.majorAxisXy[0], c.majorAxisXy[1]],
     };
+}
+
+function sliceIsBulk(env: SubVolumeSliceEnvelope): boolean {
+    return 2 * env.halfMinorMm >= 4.5 && env.areaMm2 >= 20.0;
+}
+
+function branchIsBulk(b: ActiveBranch): boolean {
+    const minorP50 = 2 * percentileOf(b.slices.map((s) => s.env.halfMinorMm), 0.5);
+    const areaP50 = percentileOf(b.slices.map((s) => s.env.areaMm2), 0.5);
+    return minorP50 >= 4.5 && areaP50 >= 20.0;
+}
+
+function axialContinuationCost(
+    b: ActiveBranch,
+    currCXy: readonly [number, number],
+    currArea: number,
+    zCurr: number,
+): number {
+    const n = b.slices.length;
+    if (n === 0) return Infinity;
+    const sLast = b.slices[n - 1].env;
+    const backIdx = Math.max(0, n - 1 - 3);
+    const sPrev = b.slices[backIdx].env;
+    const dzHist = sLast.zMm - sPrev.zMm;
+    let predX = sLast.cXy[0];
+    let predY = sLast.cXy[1];
+    if (dzHist > 1e-6) {
+        const vx = Math.max(-3.0, Math.min(3.0, (sLast.cXy[0] - sPrev.cXy[0]) / dzHist));
+        const vy = Math.max(-3.0, Math.min(3.0, (sLast.cXy[1] - sPrev.cXy[1]) / dzHist));
+        const dzStep = Math.max(0, zCurr - sLast.zMm);
+        predX = sLast.cXy[0] + vx * dzStep;
+        predY = sLast.cXy[1] + vy * dzStep;
+    }
+    const dist = Math.hypot(currCXy[0] - predX, currCXy[1] - predY);
+    const areaTerm = 0.5 * Math.abs(Math.log(Math.max(1e-4, currArea) / Math.max(1e-4, sLast.areaMm2)));
+    return dist + areaTerm;
+}
+
+function compareMergeDominance(
+    a: ActiveBranch,
+    b: ActiveBranch,
+    currEnv: SubVolumeSliceEnvelope,
+    envIsBulk: boolean,
+    zCurr: number,
+): number {
+    // 1. grounded == true beats false
+    const gDiff = Number(a.grounded) - Number(b.grounded);
+    if (gDiff !== 0) return gDiff;
+    // 2. If merged slice is bulk, bulk branch beats non-bulk
+    if (envIsBulk) {
+        const bulkDiff = Number(branchIsBulk(a)) - Number(branchIsBulk(b));
+        if (bulkDiff !== 0) return bulkDiff;
+    }
+    // 3. Axial continuation dominance & tie-breakers
+    const cAxA = axialContinuationCost(a, currEnv.cXy, currEnv.areaMm2, zCurr);
+    const cAxB = axialContinuationCost(b, currEnv.cXy, currEnv.areaMm2, zCurr);
+    if (Math.abs(a.zBirthMm - b.zBirthMm) >= 1.5) {
+        if (a.zBirthMm < b.zBirthMm && cAxA <= 2.5) return 1;
+        if (b.zBirthMm < a.zBirthMm && cAxB <= 2.5) return -1;
+    }
+    if (Math.abs(cAxA - cAxB) > 0.25) {
+        return cAxB - cAxA;
+    }
+    const hA = Math.max(0, zCurr - a.zBirthMm);
+    const hB = Math.max(0, zCurr - b.zBirthMm);
+    return (hA - hB)
+        || (a.volMm3 - b.volMm3)
+        || (b.birthLayer - a.birthLayer)
+        || (b.idNum - a.idNum);
+}
+
+function trapezoidalVolume(slices: readonly ActiveSliceRecord[]): number {
+    let vol = 0;
+    for (let k = 0; k + 1 < slices.length; k++) {
+        const dz = Math.max(0, slices[k + 1].env.zMm - slices[k].env.zMm);
+        vol += 0.5 * (slices[k].env.areaMm2 + slices[k + 1].env.areaMm2) * dz;
+    }
+    return vol;
+}
+
+function distSqPointToSegment2D(
+    px: number, py: number,
+    ax: number, ay: number,
+    bx: number, by: number,
+): number {
+    const abx = bx - ax;
+    const aby = by - ay;
+    const lenSq = abx * abx + aby * aby;
+    if (lenSq <= 1e-18) {
+        const dx = px - ax;
+        const dy = py - ay;
+        return dx * dx + dy * dy;
+    }
+    const t = Math.max(0, Math.min(1, ((px - ax) * abx + (py - ay) * aby) / lenSq));
+    const dx = px - (ax + t * abx);
+    const dy = py - (ay + t * aby);
+    return dx * dx + dy * dy;
+}
+
+function pointNearSolidComponent(
+    px: number,
+    py: number,
+    comp: SliceComponent,
+    maxDistMm: number,
+): boolean {
+    if (
+        px < comp.minX - maxDistMm
+        || px > comp.maxX + maxDistMm
+        || py < comp.minY - maxDistMm
+        || py > comp.maxY + maxDistMm
+    ) {
+        return false;
+    }
+    if (pointInSolidComponent(px, py, comp)) return true;
+    const maxDistSq = maxDistMm * maxDistMm;
+    for (const loop of comp.loops) {
+        if (
+            px < loop.minX - maxDistMm
+            || px > loop.maxX + maxDistMm
+            || py < loop.minY - maxDistMm
+            || py > loop.maxY + maxDistMm
+        ) {
+            continue;
+        }
+        const pts = loop.pts;
+        const n = pts.length >>> 1;
+        for (let i = 0; i < n; i++) {
+            const j = i + 1 < n ? i + 1 : 0;
+            if (
+                distSqPointToSegment2D(
+                    px, py,
+                    pts[i * 2], pts[i * 2 + 1],
+                    pts[j * 2], pts[j * 2 + 1],
+                ) <= maxDistSq
+            ) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 /**
@@ -1570,16 +1739,23 @@ export function detectSlenderSubVolumes(
     const layerHeightMm = rawLayerH !== undefined && Number.isFinite(rawLayerH) && rawLayerH > 0
         ? rawLayerH
         : DEFAULT_LAYER_HEIGHT_MM;
+    const plateZMm = options?.plateZMm !== undefined && Number.isFinite(options.plateZMm)
+        ? options.plateZMm
+        : 0;
 
     let sampledLayers: number[] = [];
+    let worldMinZ = 0;
+    let computedStride = Math.max(1, Math.round(TARGET_Z_STEP_MM / layerHeightMm));
     const sliced = extractMeshContourSlices(mesh, ({ minZ, maxZ }) => {
+        worldMinZ = minZ;
         const modelHeight = maxZ - minZ;
-        if (!Number.isFinite(modelHeight) || modelHeight < MIN_BRANCH_SPAN_MM) {
+        if (!Number.isFinite(modelHeight) || modelHeight < 0.5) {
             return [];
         }
         const numLayers = Math.max(0, Math.ceil(modelHeight / layerHeightMm));
         if (numLayers === 0) return [];
         const stride = Math.max(1, Math.round(TARGET_Z_STEP_MM / layerHeightMm));
+        computedStride = stride;
 
         const indices: number[] = [];
         for (let l = 0; l < numLayers; l++) {
@@ -1611,6 +1787,11 @@ export function detectSlenderSubVolumes(
 
     if (sliced.slices.length === 0) return [];
 
+    const isOnPlate = (layer: number): boolean =>
+        layer === 0 && Math.abs(worldMinZ - plateZMm) <= layerHeightMm + 0.15;
+    const sampleDzMm = Math.max(1e-6, computedStride * layerHeightMm);
+    const neededBulkStreak = Math.max(2, Math.ceil(0.60 / sampleDzMm));
+
     let nextBranchId = 1;
     const active: Array<ActiveBranch | null> = [];
     const finished: SubVolumeBranch[] = [];
@@ -1618,10 +1799,11 @@ export function detectSlenderSubVolumes(
     const spawnBranch = (
         layer: number,
         zCurr: number,
-        firstSlice: SubVolumeSliceEnvelope,
+        firstSlice: ActiveSliceRecord,
         grounded: boolean,
         bottomAnchored: boolean,
         splitFromParent: boolean,
+        parentBranchId?: string,
     ): number => {
         const idNum = nextBranchId++;
         const idx = active.length;
@@ -1630,41 +1812,218 @@ export function detectSlenderSubVolumes(
             id: `svb_${idNum}`,
             birthLayer: layer,
             zBirthMm: zCurr,
-            cBirthXy: [firstSlice.cXy[0], firstSlice.cXy[1]],
+            cBirthXy: [firstSlice.env.cXy[0], firstSlice.env.cXy[1]],
             grounded,
             bottomAnchored,
             splitFromParent,
+            ...(parentBranchId ? { parentBranchId } : {}),
             volMm3: 0,
             slices: [firstSlice],
+            bulkStreak: 0,
+            jumpSliceIdx: -1,
+            jumpLayer: layer,
         });
         return idx;
     };
 
-    const extendBranch = (branchIdx: number, currSlice: SubVolumeSliceEnvelope) => {
-        const branch = active[branchIdx];
-        if (!branch) return;
-        const prev = branch.slices[branch.slices.length - 1];
-        if (prev) {
-            const dz = Math.max(0, currSlice.zMm - prev.zMm);
-            branch.volMm3 += 0.5 * (prev.areaMm2 + currSlice.areaMm2) * dz;
-        }
-        branch.slices.push(currSlice);
-    };
-
-    const finalizeBranchIdx = (branchIdx: number, zMergeMm: number, mergedIntoRoot: boolean) => {
-        const branch = active[branchIdx];
-        if (!branch) return;
-        active[branchIdx] = null;
+    const finalizeActiveBranch = (branch: ActiveBranch, zMergeMm: number, mergedIntoRoot: boolean) => {
         if (branch.slices.length === 0) return;
 
         if (mergedIntoRoot) {
             const last = branch.slices[branch.slices.length - 1];
-            const dz = Math.max(0, zMergeMm - last.zMm);
-            branch.volMm3 += last.areaMm2 * dz;
+            const dz = Math.max(0, zMergeMm - last.env.zMm);
+            branch.volMm3 += last.env.areaMm2 * dz;
         }
 
         const hSpanMm = Math.max(0, zMergeMm - branch.zBirthMm);
-        const birthAreaMm2 = branch.slices[0].areaMm2;
+        const n = branch.slices.length;
+        const lastSliceZ = branch.slices[n - 1].env.zMm;
+        const cMergeXy: [number, number] = [
+            branch.slices[n - 1].env.cXy[0],
+            branch.slices[n - 1].env.cXy[1],
+        ];
+        const dxAll = cMergeXy[0] - branch.cBirthXy[0];
+        const dyAll = cMergeXy[1] - branch.cBirthXy[1];
+        const dzAxis = lastSliceZ - branch.zBirthMm > 1e-12
+            ? lastSliceZ - branch.zBirthMm
+            : hSpanMm;
+        const normAll = Math.hypot(dxAll, dyAll, dzAxis);
+        const axisUnit: [number, number, number] = normAll > 1e-12
+            ? [dxAll / normAll, dyAll / normAll, dzAxis / normAll]
+            : [0, 0, 1];
+
+        // 1. Smooth slice centroids over |z_j - z_k| <= 0.35 mm -> arcLengthMm
+        const smoothXy: Array<[number, number]> = new Array(n);
+        for (let k = 0; k < n; k++) {
+            const zk = branch.slices[k].env.zMm;
+            let sx = 0;
+            let sy = 0;
+            let cnt = 0;
+            for (let j = 0; j < n; j++) {
+                if (Math.abs(branch.slices[j].env.zMm - zk) <= 0.35) {
+                    sx += branch.slices[j].env.cXy[0];
+                    sy += branch.slices[j].env.cXy[1];
+                    cnt++;
+                }
+            }
+            smoothXy[k] = cnt > 0
+                ? [sx / cnt, sy / cnt]
+                : [branch.slices[k].env.cXy[0], branch.slices[k].env.cXy[1]];
+        }
+
+        let arcLen = 0;
+        for (let k = 0; k + 1 < n; k++) {
+            arcLen += Math.hypot(
+                smoothXy[k + 1][0] - smoothXy[k][0],
+                smoothXy[k + 1][1] - smoothXy[k][1],
+                branch.slices[k + 1].env.zMm - branch.slices[k].env.zMm,
+            );
+        }
+
+        // 2. Local unit 3D tangent over ~+-0.35 mm + J_perp moment projection
+        let lastAzEff = Math.max(0.35, Math.abs(axisUnit[2]));
+        const projectedSlices: SubVolumeSliceEnvelope[] = new Array(n);
+        for (let k = 0; k < n; k++) {
+            const zk = branch.slices[k].env.zMm;
+            let lo = k;
+            while (lo > 0 && zk - branch.slices[lo - 1].env.zMm <= 0.35) lo--;
+            if (lo === k && k > 0) lo = k - 1;
+            let hi = k;
+            while (hi + 1 < n && branch.slices[hi + 1].env.zMm - zk <= 0.35) hi++;
+            if (hi === k && k + 1 < n) hi = k + 1;
+
+            let tx = axisUnit[0];
+            let ty = axisUnit[1];
+            let tz = axisUnit[2];
+            if (hi > lo) {
+                const dx = smoothXy[hi][0] - smoothXy[lo][0];
+                const dy = smoothXy[hi][1] - smoothXy[lo][1];
+                const dz = branch.slices[hi].env.zMm - branch.slices[lo].env.zMm;
+                const len = Math.hypot(dx, dy, dz);
+                if (len > 1e-9) {
+                    tx = dx / len;
+                    ty = dy / len;
+                    tz = dz / len;
+                }
+            }
+
+            const azEff = Math.max(0.35, Math.abs(tz));
+            if (k + 1 === n) lastAzEff = azEff;
+            const hXy = Math.hypot(tx, ty);
+            const rec = branch.slices[k];
+            const env: SubVolumeSliceEnvelope = {
+                ...rec.env,
+                cXy: [rec.env.cXy[0], rec.env.cXy[1]],
+                weakAxisXy: [rec.env.weakAxisXy[0], rec.env.weakAxisXy[1]],
+            };
+
+            if (hXy > 1e-6 && env.areaMm2 > 1e-9) {
+                const q1x = -ty / hXy;
+                const q1y = tx / hXy;
+                const utx = tx / hXy;
+                const uty = ty / hXy;
+                const invA = 1 / env.areaMm2;
+                const sigXx = rec.iYyMm4 * invA;
+                const sigYy = rec.iXxMm4 * invA;
+                const sigXy = rec.muXyMm4 * invA;
+
+                const q1Sq1 = q1x * (sigXx * q1x + sigXy * q1y) + q1y * (sigXy * q1x + sigYy * q1y);
+                const utSut = utx * (sigXx * utx + sigXy * uty) + uty * (sigXy * utx + sigYy * uty);
+                const q1Sut = q1x * (sigXx * utx + sigXy * uty) + q1y * (sigXy * utx + sigYy * uty);
+
+                const s11 = Math.max(0, q1Sq1);
+                const s22 = Math.max(0, azEff * azEff * utSut);
+                const s12 = azEff * q1Sut;
+
+                const aPerp = azEff * env.areaMm2;
+                const radius = Math.sqrt(aPerp / Math.PI);
+                const traceHalf = 0.5 * (s11 + s22);
+                const diffHalf = 0.5 * (s11 - s22);
+                const disc = Math.hypot(diffHalf, s12);
+                const lmax = Math.max(0, traceHalf + disc);
+                const lmin = Math.max(0, traceHalf - disc);
+
+                let eMajX = 1;
+                let eMajY = 0;
+                let eMinX = 0;
+                let eMinY = 1;
+                if (disc > 1e-18 * Math.max(traceHalf, 1e-18)) {
+                    const phi = 0.5 * Math.atan2(2 * s12, s11 - s22);
+                    eMajX = Math.cos(phi);
+                    eMajY = Math.sin(phi);
+                    eMinX = -eMajY;
+                    eMinY = eMajX;
+                }
+
+                const wxRaw = eMinX * q1x + eMinY * utx;
+                const wyRaw = eMinX * q1y + eMinY * uty;
+                const wNorm = Math.hypot(wxRaw, wyRaw);
+                const weakXy: [number, number] = wNorm > 1e-12
+                    ? [wxRaw / wNorm, wyRaw / wNorm]
+                    : env.weakAxisXy;
+
+                let extMaj: number;
+                let extMin: number;
+                const contour = rec.env.contourXy;
+                if (contour && contour.length >= 6) {
+                    let minMaj = Infinity;
+                    let maxMaj = -Infinity;
+                    let minMin = Infinity;
+                    let maxMin = -Infinity;
+                    const cx = env.cXy[0];
+                    const cy = env.cXy[1];
+                    const nPts = contour.length >>> 1;
+                    for (let pi = 0; pi < nPts; pi++) {
+                        const dx = contour[pi * 2] - cx;
+                        const dy = contour[pi * 2 + 1] - cy;
+                        const u = dx * q1x + dy * q1y;
+                        const v = azEff * (dx * utx + dy * uty);
+                        const pMaj = u * eMajX + v * eMajY;
+                        const pMin = u * eMinX + v * eMinY;
+                        if (pMaj < minMaj) minMaj = pMaj;
+                        if (pMaj > maxMaj) maxMaj = pMaj;
+                        if (pMin < minMin) minMin = pMin;
+                        if (pMin > maxMin) maxMin = pMin;
+                    }
+                    extMaj = 0.5 * (maxMaj - minMaj);
+                    extMin = 0.5 * (maxMin - minMin);
+                } else {
+                    const majOrig = rec.majorAxisXy;
+                    const weakOrig = rec.env.weakAxisXy;
+                    const hMajOrig = rec.env.halfMajorMm;
+                    const hMinOrig = rec.env.halfMinorMm;
+                    const gMajX = eMajX * q1x + eMajY * azEff * utx;
+                    const gMajY = eMajX * q1y + eMajY * azEff * uty;
+                    const gMinX = eMinX * q1x + eMinY * azEff * utx;
+                    const gMinY = eMinX * q1y + eMinY * azEff * uty;
+                    extMaj = Math.hypot(
+                        hMajOrig * (majOrig[0] * gMajX + majOrig[1] * gMajY),
+                        hMinOrig * (weakOrig[0] * gMajX + weakOrig[1] * gMajY),
+                    );
+                    extMin = Math.hypot(
+                        hMajOrig * (majOrig[0] * gMinX + majOrig[1] * gMinY),
+                        hMinOrig * (weakOrig[0] * gMinX + weakOrig[1] * gMinY),
+                    );
+                }
+
+                env.areaMm2 = aPerp;
+                env.radiusMm = radius;
+                env.iMaxMm4 = aPerp * lmax;
+                env.iMinMm4 = aPerp * lmin;
+                env.halfMajorMm = Math.max(extMaj, extMin);
+                env.halfMinorMm = Math.min(extMaj, extMin);
+                env.weakAxisXy = weakXy;
+            }
+
+            projectedSlices[k] = env;
+        }
+
+        if (mergedIntoRoot && zMergeMm > lastSliceZ) {
+            arcLen += (zMergeMm - lastSliceZ) / lastAzEff;
+        }
+        const arcLengthMm = Math.max(hSpanMm, arcLen);
+
+        const birthAreaMm2 = projectedSlices[0].areaMm2;
         let minAreaMm2 = Infinity;
         let hasInteriorHole = false;
         const areas: number[] = [];
@@ -1674,7 +2033,7 @@ export function detectSlenderSubVolumes(
         const halfMinors: number[] = [];
         const radii: number[] = [];
 
-        for (const s of branch.slices) {
+        for (const s of projectedSlices) {
             if (s.areaMm2 < minAreaMm2) minAreaMm2 = s.areaMm2;
             if (s.hasHole) hasInteriorHole = true;
             areas.push(s.areaMm2);
@@ -1685,23 +2044,13 @@ export function detectSlenderSubVolumes(
             radii.push(s.radiusMm);
         }
 
-        const lastSlice = branch.slices[branch.slices.length - 1];
-        const cMergeXy: [number, number] = [lastSlice.cXy[0], lastSlice.cXy[1]];
-        const dx = cMergeXy[0] - branch.cBirthXy[0];
-        const dy = cMergeXy[1] - branch.cBirthXy[1];
-        const dzAxis = lastSlice.zMm - branch.zBirthMm > 1e-12
-            ? lastSlice.zMm - branch.zBirthMm
-            : hSpanMm;
-        const norm = Math.hypot(dx, dy, dzAxis);
-        const axisUnit: [number, number, number] = norm > 1e-12
-            ? [dx / norm, dy / norm, dzAxis / norm]
-            : [0, 0, 1];
-
         finished.push({
             id: branch.id,
             zBirthMm: branch.zBirthMm,
             zMergeMm,
             hSpanMm,
+            arcLengthMm,
+            ...(branch.parentBranchId ? { parentBranchId: branch.parentBranchId } : {}),
             volMm3: branch.volMm3,
             birthAreaMm2,
             minAreaMm2,
@@ -1719,9 +2068,91 @@ export function detectSlenderSubVolumes(
             cBirthXy: branch.cBirthXy,
             cMergeXy,
             axisUnit,
-            weakAxisXy: averageWeakAxis(branch.slices),
-            slices: branch.slices,
+            weakAxisXy: averageWeakAxis(projectedSlices),
+            slices: projectedSlices,
         });
+    };
+
+    const extendBranch = (branchIdx: number, layer: number, currSlice: ActiveSliceRecord) => {
+        const branch = active[branchIdx];
+        if (!branch) return;
+
+        let jumpCond = false;
+        if (!branch.grounded && branch.slices.length > 0) {
+            const prefixEnd = branch.jumpSliceIdx >= 0 ? branch.jumpSliceIdx : branch.slices.length;
+            if (prefixEnd >= 1) {
+                const prefix = branch.slices.slice(0, prefixEnd);
+                const zJump = prefixEnd < branch.slices.length
+                    ? branch.slices[prefixEnd].env.zMm
+                    : currSlice.env.zMm;
+                const prefixZSpan = Math.max(0, zJump - prefix[0].env.zMm);
+                const preJumpMinorP50 = 2 * percentileOf(prefix.map((s) => s.env.halfMinorMm), 0.5);
+                const preJumpAreaP50 = percentileOf(prefix.map((s) => s.env.areaMm2), 0.5);
+                if (
+                    prefixZSpan >= 2.5
+                    && preJumpMinorP50 < 3.8
+                    && currSlice.env.areaMm2 >= 4.0 * preJumpAreaP50
+                    && 2 * currSlice.env.halfMinorMm >= 4.5
+                ) {
+                    jumpCond = true;
+                    if (branch.jumpSliceIdx < 0) {
+                        branch.jumpSliceIdx = branch.slices.length;
+                        branch.jumpLayer = layer;
+                    }
+                    branch.bulkStreak++;
+                }
+            }
+        }
+        if (!jumpCond) {
+            branch.bulkStreak = 0;
+            branch.jumpSliceIdx = -1;
+            branch.jumpLayer = layer;
+        }
+
+        const prev = branch.slices[branch.slices.length - 1];
+        if (prev) {
+            const dz = Math.max(0, currSlice.env.zMm - prev.env.zMm);
+            branch.volMm3 += 0.5 * (prev.env.areaMm2 + currSlice.env.areaMm2) * dz;
+        }
+        branch.slices.push(currSlice);
+
+        if (jumpCond && branch.bulkStreak >= neededBulkStreak && branch.jumpSliceIdx > 0 && branch.jumpSliceIdx < branch.slices.length) {
+            const jumpIdx = branch.jumpSliceIdx;
+            const prefixSlices = branch.slices.slice(0, jumpIdx);
+            const tailSlices = branch.slices.slice(jumpIdx);
+            const zMerge = tailSlices[0].env.zMm;
+            const prefixBranch: ActiveBranch = {
+                ...branch,
+                volMm3: trapezoidalVolume(prefixSlices),
+                slices: prefixSlices,
+                bulkStreak: 0,
+                jumpSliceIdx: -1,
+            };
+            const newIdNum = nextBranchId++;
+            active[branchIdx] = {
+                idNum: newIdNum,
+                id: `svb_${newIdNum}`,
+                birthLayer: branch.jumpLayer,
+                zBirthMm: tailSlices[0].env.zMm,
+                cBirthXy: [tailSlices[0].env.cXy[0], tailSlices[0].env.cXy[1]],
+                grounded: false,
+                bottomAnchored: true,
+                splitFromParent: false,
+                volMm3: trapezoidalVolume(tailSlices),
+                slices: tailSlices,
+                bulkStreak: 0,
+                jumpSliceIdx: -1,
+                jumpLayer: layer,
+            };
+            finalizeActiveBranch(prefixBranch, zMerge, true);
+        }
+    };
+
+    const finalizeBranchIdx = (branchIdx: number, zMergeMm: number, mergedIntoRoot: boolean) => {
+        const branch = active[branchIdx];
+        if (!branch) return;
+        active[branchIdx] = null;
+        finalizeActiveBranch(branch, zMergeMm, mergedIntoRoot);
     };
 
     let prevSlice: { layer: number; zMm: number; items: PrevBranchItem[] } | null = null;
@@ -1733,8 +2164,9 @@ export function detectSlenderSubVolumes(
         const currComps = buildSliceComponents(loops);
 
         if (!prevSlice) {
+            const onPlate = isOnPlate(layer);
             const items: PrevBranchItem[] = currComps.map((comp) => ({
-                branchIdx: spawnBranch(layer, zCurr, toSliceEnvelope(comp, zCurr), layer === 0, layer === 0, false),
+                branchIdx: spawnBranch(layer, zCurr, toSliceRecord(comp, zCurr), onPlate, onPlate, false),
                 comp,
             }));
             prevSlice = { layer, zMm: zCurr, items };
@@ -1745,8 +2177,9 @@ export function detectSlenderSubVolumes(
             for (const item of prevSlice.items) {
                 finalizeBranchIdx(item.branchIdx, prevSlice.zMm, false);
             }
+            const onPlate = isOnPlate(layer);
             const items: PrevBranchItem[] = currComps.map((comp) => ({
-                branchIdx: spawnBranch(layer, zCurr, toSliceEnvelope(comp, zCurr), layer === 0, layer === 0, false),
+                branchIdx: spawnBranch(layer, zCurr, toSliceRecord(comp, zCurr), onPlate, onPlate, false),
                 comp,
             }));
             prevSlice = { layer, zMm: zCurr, items };
@@ -1785,12 +2218,39 @@ export function detectSlenderSubVolumes(
         }
 
         if (unmatchedP.length > 0 && unmatchedC.length > 0) {
+            const needMidCheck = dzEff > 2 * MICRO_RASTER_PX_MM;
+            let midCompsCache: SliceComponent[] | null = null;
+            const getMidComps = (): SliceComponent[] => {
+                if (midCompsCache !== null) return midCompsCache;
+                const zMid = 0.5 * (prevSlice!.zMm + zCurr);
+                const midSliced = extractMeshContourSlices(mesh, [zMid]);
+                if (midSliced.slices.length === 0) {
+                    midCompsCache = [];
+                } else {
+                    midCompsCache = buildSliceComponents(stitchSliceSegments(midSliced.slices[0].segments));
+                }
+                return midCompsCache;
+            };
+            const midOk = (pComp: SliceComponent, cComp: SliceComponent): boolean => {
+                if (!needMidCheck) return true;
+                const midComps = getMidComps();
+                if (midComps.length === 0) return false;
+                const mx = 0.5 * (pComp.cXy[0] + cComp.cXy[0]);
+                const my = 0.5 * (pComp.cXy[1] + cComp.cXy[1]);
+                for (const mc of midComps) {
+                    if (pointNearSolidComponent(mx, my, mc, 0.35)) return true;
+                }
+                return false;
+            };
+
             const proxPairs = new Map<string, [number, number]>();
             for (const cIdx of unmatchedC) {
                 let best: [number, number, number] | null = null;
                 for (const pIdx of unmatchedP) {
-                    const [obbD, centD] = obbProximity(prevSlice.items[pIdx].comp, currComps[cIdx], rLink);
-                    if (obbD <= rLink) {
+                    const pComp = prevSlice.items[pIdx].comp;
+                    const cComp = currComps[cIdx];
+                    const [obbD, centD] = obbProximity(pComp, cComp, rLink);
+                    if (obbD <= rLink && midOk(pComp, cComp)) {
                         const cand: [number, number, number] = [obbD, centD, pIdx];
                         if (!best || cmpProx(cand, best) < 0) best = cand;
                     }
@@ -1800,8 +2260,10 @@ export function detectSlenderSubVolumes(
             for (const pIdx of unmatchedP) {
                 let best: [number, number, number] | null = null;
                 for (const cIdx of unmatchedC) {
-                    const [obbD, centD] = obbProximity(prevSlice.items[pIdx].comp, currComps[cIdx], rLink);
-                    if (obbD <= rLink) {
+                    const pComp = prevSlice.items[pIdx].comp;
+                    const cComp = currComps[cIdx];
+                    const [obbD, centD] = obbProximity(pComp, cComp, rLink);
+                    if (obbD <= rLink && midOk(pComp, cComp)) {
                         const cand: [number, number, number] = [obbD, centD, cIdx];
                         if (!best || cmpProx(cand, best) < 0) best = cand;
                     }
@@ -1858,38 +2320,58 @@ export function detectSlenderSubVolumes(
             const cIdx = continuingChild[pIdx];
             if (cIdx >= 0) incomingParents[cIdx].push(pIdx);
         }
+        const prevBranchIds = prevSlice.items.map((item) => active[item.branchIdx]?.id ?? '');
 
         const nextItems: PrevBranchItem[] = new Array(currCount);
         for (let cIdx = 0; cIdx < currCount; cIdx++) {
             const comp = currComps[cIdx];
             const parents = incomingParents[cIdx];
-            const env = toSliceEnvelope(comp, zCurr);
+            const sliceRec = toSliceRecord(comp, zCurr);
 
             let branchIdx: number;
             if (parents.length === 0) {
                 if (cSplitOrigin[cIdx]) {
-                    branchIdx = spawnBranch(layer, zCurr, env, false, true, true);
+                    let bestScore = -1;
+                    let bestArea = -1;
+                    let bestP = -1;
+                    for (let pIdx = 0; pIdx < prevCount; pIdx++) {
+                        const edge = outgoing[pIdx].find(([c]) => c === cIdx);
+                        if (!edge) continue;
+                        const pArea = prevSlice.items[pIdx].comp.areaMm2;
+                        const score = edge[1] > 0 ? edge[1] : pArea;
+                        if (
+                            bestP < 0
+                            || score > bestScore
+                            || (score === bestScore && pArea > bestArea)
+                        ) {
+                            bestScore = score;
+                            bestArea = pArea;
+                            bestP = pIdx;
+                        }
+                    }
+                    const parentBranchId = bestP >= 0 && prevBranchIds[bestP] ? prevBranchIds[bestP] : undefined;
+                    branchIdx = spawnBranch(layer, zCurr, sliceRec, false, true, true, parentBranchId);
                 } else {
-                    branchIdx = spawnBranch(layer, zCurr, env, layer === 0, layer === 0, false);
+                    const onPlate = isOnPlate(layer);
+                    branchIdx = spawnBranch(layer, zCurr, sliceRec, onPlate, onPlate, false);
                 }
             } else if (parents.length === 1) {
                 branchIdx = prevSlice.items[parents[0]].branchIdx;
-                extendBranch(branchIdx, env);
+                extendBranch(branchIdx, layer, sliceRec);
             } else {
-                // k -> 1 merge: dominant continues by (grounded, volMm3, -birthLayer, -idNum).
+                // k -> 1 merge: grounded, bulk dominance, axial continuation cost & tie-breakers.
+                const envIsBulk = sliceIsBulk(sliceRec.env);
                 let domP = parents[0];
                 for (let k = 1; k < parents.length; k++) {
                     const candP = parents[k];
                     const ba = active[prevSlice.items[domP].branchIdx]!;
                     const bb = active[prevSlice.items[candP].branchIdx]!;
-                    const cmp = Number(bb.grounded) - Number(ba.grounded)
-                        || bb.volMm3 - ba.volMm3
-                        || ba.birthLayer - bb.birthLayer
-                        || ba.idNum - bb.idNum;
-                    if (cmp > 0) domP = candP;
+                    if (compareMergeDominance(bb, ba, sliceRec.env, envIsBulk, zCurr) > 0) {
+                        domP = candP;
+                    }
                 }
                 branchIdx = prevSlice.items[domP].branchIdx;
-                extendBranch(branchIdx, env);
+                extendBranch(branchIdx, layer, sliceRec);
                 for (const minorP of parents) {
                     if (minorP !== domP) {
                         finalizeBranchIdx(prevSlice.items[minorP].branchIdx, zCurr, true);
@@ -1918,13 +2400,20 @@ export function detectSlenderSubVolumes(
     for (let slot = 0; slot < active.length; slot++) {
         const b = active[slot];
         if (b) {
-            const zLast = b.slices.length > 0 ? b.slices[b.slices.length - 1].zMm : b.zBirthMm;
+            const zLast = b.slices.length > 0 ? b.slices[b.slices.length - 1].env.zMm : b.zBirthMm;
             finalizeBranchIdx(slot, zLast, false);
         }
     }
 
     return finished
-        .filter((b) => b.hSpanMm >= MIN_BRANCH_SPAN_MM && b.volMm3 >= MIN_BRANCH_VOL_MM3)
+        .filter((b) => {
+            const arcLen = b.arcLengthMm ?? b.hSpanMm;
+            return (b.hSpanMm >= MIN_BRANCH_SPAN_MM && b.volMm3 >= MIN_BRANCH_VOL_MM3)
+                || (arcLen >= 3.0
+                    && b.thicknessMinorMm >= 0.20
+                    && (arcLen / Math.max(1e-3, b.thicknessMinorMm)) >= 6.0
+                    && b.volMm3 >= 0.12);
+        })
         .sort((a, b) =>
             a.zBirthMm - b.zBirthMm
             || a.cBirthXy[0] - b.cBirthXy[0]

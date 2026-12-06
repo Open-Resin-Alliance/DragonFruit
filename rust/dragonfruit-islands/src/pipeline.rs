@@ -53,14 +53,16 @@ pub fn run_island_scan(
         job.overlap_neighborhood_px,
         job.cantilever_overlap_neighborhood_px(),
         job.connectivity,
-    );
+    )
+    .with_plate_z(job.bbox_min_z, job.plate_z);
     let mut branch_tracker = SolidBranchTracker::new(
         job.grid.clone(),
         job.layer_height_mm,
         job.bbox_min_z,
         job.connectivity,
         num_layers as u32,
-    );
+    )
+    .with_plate_z(job.plate_z);
     let mut island_labels_per_layer: Vec<RleLabels> = Vec::with_capacity(num_layers);
 
     for (l, lr) in layer_results.iter().enumerate() {
@@ -253,6 +255,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: false,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         }
     }
 
@@ -360,6 +363,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let result = run_island_scan(&job, &masks, None);
@@ -527,6 +531,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
         let low_res = run_island_scan(&low_gate_job, &masks, None);
         let l2_islands: Vec<&Island> = low_res
@@ -614,6 +619,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &[m0, m1, m2], None);
@@ -675,6 +681,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: false,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &masks, None);
@@ -748,6 +755,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &masks, None);
@@ -833,6 +841,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &masks, None);
@@ -900,6 +909,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &masks, None);
@@ -946,6 +956,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z,
+            plate_z: 0.0,
         };
         let res = run_island_scan(&job, &masks, None);
         assert_eq!(res.sub_volume_branches.len(), 1);

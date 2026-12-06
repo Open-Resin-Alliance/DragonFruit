@@ -409,6 +409,7 @@ fn run_stage_full(fixture_dir: &Path, output_dir: &Path, input: &InputJson) {
         overlap_neighborhood_px: input.overlap_neighborhood_px.unwrap_or(1),
         candidate_only: false,
         bbox_min_z: 0.0,
+        plate_z: 0.0,
     };
 
     let result = run_island_scan(&job, &masks, None);

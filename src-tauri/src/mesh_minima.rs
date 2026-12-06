@@ -763,6 +763,7 @@ pub async fn scan_voxel_islands_from_path(
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: bbox.min.z as f64,
+            plate_z: 0.0,
         };
 
         let scan_result =
@@ -1019,6 +1020,7 @@ fn scan_islands_from_mesh(
         overlap_neighborhood_px: 1,
         candidate_only: true,
         bbox_min_z: bbox.min.z as f64,
+        plate_z: 0.0,
     };
 
     // ── 2. Run voxel rasterization + scan, minima scan, AND overhang
@@ -2391,6 +2393,7 @@ mod scan_profile {
                 overlap_neighborhood_px: 1,
                 candidate_only: true,
                 bbox_min_z: bbox.min.z as f64,
+                plate_z: 0.0,
             };
             let result = run_island_scan(&job, &masks, None);
             let scan = scan_start.elapsed().as_secs_f64();

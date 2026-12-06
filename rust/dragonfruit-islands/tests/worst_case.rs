@@ -27,6 +27,7 @@ fn make_job(width: i32, height: i32, num_layers: u32) -> IslandScanJob {
         overlap_neighborhood_px: 1,
         candidate_only: false,
         bbox_min_z: 0.0,
+        plate_z: 0.0,
     }
 }
 

@@ -99,6 +99,7 @@ fn main() {
         overlap_neighborhood_px: 1,
         candidate_only: false,
         bbox_min_z: min_z as f64,
+        plate_z: 0.0,
     };
 
     println!("\nIsland scan (warmup)...");

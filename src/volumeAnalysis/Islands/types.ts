@@ -251,6 +251,8 @@ export interface SubVolumeBranch {
   zBirthMm: number;
   zMergeMm: number;
   hSpanMm: number;
+  arcLengthMm?: number;
+  parentBranchId?: string;
   volMm3: number;
   birthAreaMm2: number;
   minAreaMm2: number;

@@ -144,6 +144,7 @@ fn main() {
         min_overlap_px, overlap_neighborhood_px,
         candidate_only: false,
         bbox_min_z: min_z as f64,
+        plate_z: 0.0,
     };
 
     let t1 = Instant::now();

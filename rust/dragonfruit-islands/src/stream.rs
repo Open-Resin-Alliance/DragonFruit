@@ -49,14 +49,16 @@ pub fn run_island_scan_streaming(
         job.overlap_neighborhood_px,
         job.cantilever_overlap_neighborhood_px(),
         job.connectivity,
-    );
+    )
+    .with_plate_z(bbox_min_z, job.plate_z);
     let mut branch_tracker = SolidBranchTracker::new(
         job.grid.clone(),
         job.layer_height_mm,
         bbox_min_z,
         job.connectivity,
         num_layers as u32,
-    );
+    )
+    .with_plate_z(job.plate_z);
 
     // ── Pre-index triangles into Z-buckets (mirrors rasterize_for_island_scan) ──
     // Each triangle goes into every bucket whose Z-band its span overlaps, so a
@@ -212,6 +214,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: false,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         // No triangles means empty scan result
@@ -284,6 +287,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: false,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         // Streaming (Z-bucketed) pipeline
@@ -411,6 +415,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
         assert_eq!(job.connectivity, Connectivity::Eight);
         assert_eq!(job.cantilever_overlap_neighborhood_px(), 6);
@@ -464,6 +469,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
         let res = run_island_scan_streaming(&job, &tris, 0.0, 0.30, false, None);
         assert_eq!(
@@ -515,11 +521,12 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z,
+            plate_z: 0.0,
         };
         let res = run_island_scan_streaming(&job, &tris, bbox_min_z, bbox_max_z, false, None);
         assert_eq!(res.sub_volume_branches.len(), 1);
         let b = &res.sub_volume_branches[0];
-        assert!(b.grounded);
+        assert!(!b.grounded, "lifted bbox_min_z=12.5 above plate_z=0.0 must not be grounded");
         assert!(
             (b.z_birth_mm - (bbox_min_z + layer_height_mm + 1e-6)).abs() < 1e-4,
             "z_birth_mm={} expected ~{}",

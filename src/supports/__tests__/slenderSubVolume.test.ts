@@ -268,7 +268,7 @@ test('Opt D: 60-deg tilted rapier merges into grounded hilt and proximity fallba
     const thinTilted = makeShearedPrismGeometry(1.95, 2.0, 0.10, 2.0, 0.0, 5.0, 0.35 / 0.25);
     const proxBranches = detectSlenderSubVolumes(makeMesh(mergeGeometries([column, thinTilted])!));
     assert.equal(proxBranches.length, 2);
-    const thinBranch = proxBranches.find((b) => Math.abs(b.thicknessMinorMm - 0.10) < 0.03);
+    const thinBranch = proxBranches.find((b) => b.thicknessMinorMm < 0.15);
     assert.ok(thinBranch, 'thin tilted blade chained via proximity fallback');
     assert.ok(thinBranch.hSpanMm >= 4.5);
     assert.equal(thinBranch.mergedIntoRoot, false);
@@ -457,9 +457,12 @@ test('Opt D: bridges <= 0.08 mm micro-cracks and enforces hSpanMm >= 3.5 && volM
     assert.equal(crackBranches.length, 1);
     assert.ok(Math.abs(crackBranches[0].areaP50Mm2 - 4.0) < 0.05);
 
-    // Filter thresholds: too short (3.0 < 3.5) and too low-volume (0.3*0.3*5 = 0.45 < 0.8)
+    // Filter thresholds: micro-rod 0.3x0.3x5.0 retained via slenderness gate;
+    // sub-0.20mm needle (0.15x0.15x4.0) and short stub (2x2x2.5) rejected.
+    assert.equal(detectSlenderSubVolumes(makeMesh(boxAt(0, 2, 0, 2, 0, 2.5))).length, 0);
     assert.equal(detectSlenderSubVolumes(makeMesh(boxAt(0, 2, 0, 2, 0, 3.0))).length, 0);
-    assert.equal(detectSlenderSubVolumes(makeMesh(boxAt(0, 0.3, 0, 0.3, 0, 5.0))).length, 0);
+    assert.equal(detectSlenderSubVolumes(makeMesh(boxAt(0, 0.15, 0, 0.15, 0, 4.0))).length, 0);
+    assert.equal(detectSlenderSubVolumes(makeMesh(boxAt(0, 0.3, 0, 0.3, 0, 5.0))).length, 1);
     assert.equal(detectSlenderSubVolumes(null).length, 0);
 });
 
@@ -531,4 +534,78 @@ test('Opt D: all 7 SYNTHETIC_CORPUS models run deterministically in < 90 ms each
     }
     assert.equal(timings.length, 7);
     t.diagnostic(`SYNTHETIC_CORPUS timings: ${timings.map((x) => `${x.name}=${x.ms}ms(${x.branches})`).join(', ')}`);
+});
+
+test('O1: plateZMm grounding (K2), regime-jump checkpointing (S3), J_perp 60-deg blade vs 45-deg circular rod (S6), and parentBranchId', () => {
+    // 1. K2: lifted model (minZ=5.0) is ungrounded at default plateZMm=0, grounded at plateZMm=5.0
+    const liftedMesh = makeMesh(boxAt(0, 2, 0, 2, 5.0, 10.0));
+    const liftedDefault = detectSlenderSubVolumes(liftedMesh);
+    assert.equal(liftedDefault.length, 1);
+    assert.equal(liftedDefault[0].grounded, false);
+    assert.equal(liftedDefault[0].bottomAnchored, false);
+    const liftedOnPlate = detectSlenderSubVolumes(liftedMesh, { plateZMm: 5.0 });
+    assert.equal(liftedOnPlate.length, 1);
+    assert.equal(liftedOnPlate[0].grounded, true);
+    assert.equal(liftedOnPlate[0].bottomAnchored, true);
+
+    // 2. S3: regime-jump checkpointing (ungrounded 1x1 spear z=2..6 entering 6x6 bulk torso z=6..10.5)
+    const spear = boxAt(-0.5, 0.5, -0.5, 0.5, 2.0, 6.0);
+    const torso = boxAt(-3.0, 3.0, -3.0, 3.0, 6.0, 10.5);
+    const jumpBranches = detectSlenderSubVolumes(makeMesh(mergeGeometries([spear, torso])!));
+    assert.equal(jumpBranches.length, 2, 'checkpointed slender prefix + bulk torso');
+    const spearBr = jumpBranches.find((b) => b.thicknessMinorMm < 2.0);
+    const torsoBr = jumpBranches.find((b) => b.thicknessMinorMm > 4.5);
+    assert.ok(spearBr && torsoBr);
+    assert.equal(spearBr.mergedIntoRoot, true);
+    assert.equal(spearBr.grounded, false);
+    assert.ok(Math.abs(spearBr.zMergeMm - 6.05) < 0.30, `spear zMergeMm=${spearBr.zMergeMm}`);
+    assert.equal(torsoBr.bottomAnchored, true);
+    assert.equal(torsoBr.grounded, false);
+
+    // 3. S6: 60-deg broadside blade (t=0.6 perp -> 1.2 horiz X, w=2.0 Y) shrinks d_minor back to ~0.6
+    const tan60 = Math.tan((60 * Math.PI) / 180);
+    const blade60 = makeShearedPrismGeometry(0, 0, 1.2, 2.0, 0.0, 5.0, tan60);
+    const bladeRes = detectSlenderSubVolumes(makeMesh(blade60));
+    assert.equal(bladeRes.length, 1);
+    assert.ok(
+        Math.abs(bladeRes[0].thicknessMinorMm - 0.60) < 0.06,
+        `60-deg blade J_perp thicknessMinorMm=${bladeRes[0].thicknessMinorMm} expected ~0.60`,
+    );
+    assert.ok(
+        Math.abs(bladeRes[0].widthMajorMm - 2.0) < 0.08,
+        `60-deg blade widthMajorMm=${bladeRes[0].widthMajorMm} expected ~2.0`,
+    );
+    assert.ok(
+        (bladeRes[0].arcLengthMm ?? 0) > bladeRes[0].hSpanMm * 1.85,
+        `60-deg blade arcLengthMm=${bladeRes[0].arcLengthMm} expected ~2*hSpan`,
+    );
+
+    // 4. S6: 45-deg circular rod (diameter d=1.0 mm) preserves d_minor ~= 1.0 and d_major ~= 1.0
+    const rod45 = new THREE.CylinderGeometry(0.5, 0.5, 8.0, 32)
+        .rotateX(Math.PI / 2) // align cylinder axis to Z
+        .rotateY(Math.PI / 4) // tilt 45 deg in XZ
+        .translate(0, 0, 5.0)
+        .toNonIndexed();
+    rod45.deleteAttribute('normal');
+    rod45.deleteAttribute('uv');
+    const rodRes = detectSlenderSubVolumes(makeMesh(rod45));
+    assert.equal(rodRes.length, 1);
+    assert.ok(
+        Math.abs(rodRes[0].thicknessMinorMm - 1.0) < 0.08,
+        `45-deg circular rod J_perp d_minor=${rodRes[0].thicknessMinorMm} expected ~1.0`,
+    );
+    assert.ok(
+        Math.abs(rodRes[0].widthMajorMm - 1.0) < 0.08,
+        `45-deg circular rod J_perp d_major=${rodRes[0].widthMajorMm} expected ~1.0`,
+    );
+
+    // 5. parentBranchId on 1->2 split child
+    const trunk = boxAt(1.5, 5.5, 1.0, 2.0, 0.0, 1.0);
+    const domChild = boxAt(1.5, 4.0, 1.0, 2.0, 1.0, 6.0);
+    const minChild = boxAt(4.7, 5.5, 1.0, 2.0, 1.0, 6.0);
+    const splitRes = detectSlenderSubVolumes(makeMesh(mergeGeometries([trunk, domChild, minChild])!));
+    const rootB = splitRes.find((b) => b.grounded);
+    const minorB = splitRes.find((b) => b.splitFromParent);
+    assert.ok(rootB && minorB);
+    assert.equal(minorB.parentBranchId, rootB.id);
 });

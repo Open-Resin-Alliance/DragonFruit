@@ -32,6 +32,8 @@ pub struct IslandTracker {
     pending_merges: Vec<PendingMerge>,
     merge_eval_window: u32,
     grounded_islands: HashSet<IslandId>,
+    layer_height_mm: f64,
+    is_bbox_on_plate: bool,
 }
 
 impl IslandTracker {
@@ -77,7 +79,14 @@ impl IslandTracker {
             pending_merges: Vec::new(),
             merge_eval_window: 30,
             grounded_islands: HashSet::new(),
+            layer_height_mm: 0.05,
+            is_bbox_on_plate: true,
         }
+    }
+
+    pub fn with_plate_z(mut self, bbox_min_z: f64, plate_z: f64) -> Self {
+        self.is_bbox_on_plate = (bbox_min_z - plate_z).abs() <= self.layer_height_mm + 0.15;
+        self
     }
 
     /// Process a new layer and return island-labeled RLE for that layer.
@@ -119,7 +128,7 @@ impl IslandTracker {
         for comp in current_components {
             let area_mm2 = comp.area_px as f64 * self.px_mm * self.px_mm;
             let island_id = self.create_new_island(layer_index, area_mm2, Some(comp));
-            if layer_index == 0 {
+            if layer_index == 0 && self.is_bbox_on_plate {
                 self.grounded_islands.insert(island_id);
             }
             comp_to_island.insert(comp.id, island_id);
@@ -1010,6 +1019,14 @@ impl IslandTracker {
 // SolidBranchTracker Sidecar — O(1)-slice-RAM RLE Reeb graph over solid_mask
 // ---------------------------------------------------------------------------
 
+struct ActiveSliceRecord {
+    env: SubVolumeSliceEnvelope,
+    i_xx_mm4: f64,
+    i_yy_mm4: f64,
+    mu_xy_world_mm4: f64,
+    major_axis_xy: [f64; 2],
+}
+
 struct ActiveSolidBranch {
     id_num: u32,
     id: String,
@@ -1019,8 +1036,12 @@ struct ActiveSolidBranch {
     grounded: bool,
     bottom_anchored: bool,
     split_from_parent: bool,
+    parent_branch_id: Option<String>,
     vol_mm3: f64,
-    slices: Vec<SubVolumeSliceEnvelope>,
+    slices: Vec<ActiveSliceRecord>,
+    bulk_streak: u32,
+    jump_slice_idx: Option<usize>,
+    jump_layer: Option<u32>,
 }
 
 struct PrevBranchItem {
@@ -1047,12 +1068,14 @@ pub struct SolidBranchTracker {
     grid: GridRef,
     layer_height_mm: f64,
     bbox_min_z: f64,
+    plate_z: f64,
     connectivity: Connectivity,
     num_layers: u32,
     stride: u32,
     next_branch_id: u32,
     active: Vec<Option<ActiveSolidBranch>>,
     prev: Option<PrevBranchSlice>,
+    mid_mask: Option<(u32, RleMask)>,
     finished: Vec<SubVolumeBranch>,
 }
 
@@ -1073,14 +1096,26 @@ impl SolidBranchTracker {
             grid,
             layer_height_mm,
             bbox_min_z,
+            plate_z: 0.0,
             connectivity,
             num_layers,
             stride,
             next_branch_id: 1,
             active: Vec::new(),
             prev: None,
+            mid_mask: None,
             finished: Vec::new(),
         }
+    }
+
+    pub fn with_plate_z(mut self, plate_z: f64) -> Self {
+        self.plate_z = plate_z;
+        self
+    }
+
+    #[inline]
+    fn is_layer_on_plate(&self, layer: u32) -> bool {
+        layer == 0 && (self.bbox_min_z - self.plate_z).abs() <= self.layer_height_mm + 0.15
     }
 
     #[inline]
@@ -1098,8 +1133,14 @@ impl SolidBranchTracker {
 
     pub fn process_layer(&mut self, layer: u32, solid_mask: &RleMask) {
         if !self.should_sample(layer) {
+            if let Some(prev_s) = &self.prev {
+                if layer == prev_s.layer + (self.stride / 2).max(1) {
+                    self.mid_mask = Some((layer, solid_mask.clone()));
+                }
+            }
             return;
         }
+        let mid_mask = self.mid_mask.take();
         let z_curr = self.sample_z_mm(layer);
         let (curr_labels, _curr_comps, curr_moments) =
             compute_mask_component_moments(solid_mask, &self.grid, self.connectivity);
@@ -1157,6 +1198,23 @@ impl SolidBranchTracker {
         let unmatched_c: Vec<usize> = (0..curr_count).filter(|&i| !c_claimed_direct[i]).collect();
 
         if !unmatched_p.is_empty() && !unmatched_c.is_empty() {
+            let check_mid = dz_eff > 2.0 * self.grid.px_mm;
+            let active_mid_mask = mid_mask
+                .as_ref()
+                .filter(|(ml, _)| *ml > prev_state.layer && *ml < layer)
+                .map(|(_, m)| m);
+            let mid_ok = |pm: &PrevBranchItem, cm: &ComponentMoments| -> bool {
+                if !check_mid {
+                    return true;
+                }
+                let Some(mm) = active_mid_mask else {
+                    return true;
+                };
+                let mx = 0.5 * (pm.c_xy[0] + cm.c_xy[0]);
+                let my = 0.5 * (pm.c_xy[1] + cm.c_xy[1]);
+                mask_has_solid_near(mm, &self.grid, mx, my, 2)
+            };
+
             let mut prox_edges: Vec<(usize, usize)> = Vec::new();
             for &c_idx in &unmatched_c {
                 let cm = &curr_moments[c_idx];
@@ -1164,7 +1222,7 @@ impl SolidBranchTracker {
                 for &p_idx in &unmatched_p {
                     let pm = &prev_state.items[p_idx];
                     let (obb_d, cent_d) = obb_proximity(pm, cm, r_link);
-                    if obb_d <= r_link {
+                    if obb_d <= r_link && mid_ok(pm, cm) {
                         let cand = (obb_d, cent_d, p_idx);
                         if best.map_or(true, |b| cmp_prox(cand, b).is_lt()) {
                             best = Some(cand);
@@ -1181,7 +1239,7 @@ impl SolidBranchTracker {
                 for &c_idx in &unmatched_c {
                     let cm = &curr_moments[c_idx];
                     let (obb_d, cent_d) = obb_proximity(pm, cm, r_link);
-                    if obb_d <= r_link {
+                    if obb_d <= r_link && mid_ok(pm, cm) {
                         let cand = (obb_d, cent_d, c_idx);
                         if best.map_or(true, |b| cmp_prox(cand, b).is_lt()) {
                             best = Some(cand);
@@ -1247,45 +1305,91 @@ impl SolidBranchTracker {
                 incoming_parents[c_idx].push(p_idx);
             }
         }
+        let prev_branch_ids: Vec<String> = prev_state
+            .items
+            .iter()
+            .map(|item| {
+                self.active[item.branch_idx]
+                    .as_ref()
+                    .map(|b| b.id.clone())
+                    .unwrap_or_default()
+            })
+            .collect();
 
         let mut next_items = Vec::with_capacity(curr_count);
         for c_idx in 0..curr_count {
             let cm = &curr_moments[c_idx];
             let parents = &incoming_parents[c_idx];
-            let env = moment_to_slice_envelope(cm, z_curr);
+            let slice_rec = moment_to_slice_record(cm, z_curr);
 
             let branch_idx = if parents.is_empty() {
-                let (grounded, bottom_anchored, split_from_parent) = if c_split_origin[c_idx] {
-                    (false, true, true)
-                } else {
-                    (layer == 0, layer == 0, false)
-                };
-                self.spawn_branch(layer, z_curr, env, grounded, bottom_anchored, split_from_parent)
+                let (grounded, bottom_anchored, split_from_parent, parent_branch_id) =
+                    if c_split_origin[c_idx] {
+                        let mut best_parent: Option<(f64, f64, usize)> = None;
+                        for p_idx in 0..prev_count {
+                            if let Some(&(_, ov_mm2)) =
+                                outgoing[p_idx].iter().find(|&&(c, _)| c == c_idx)
+                            {
+                                let p_area = prev_state.items[p_idx].area_mm2;
+                                let score = if ov_mm2 > 0.0 { ov_mm2 } else { p_area };
+                                let better = best_parent.map_or(true, |(bs, ba, bp)| {
+                                    score.total_cmp(&bs)
+                                        .then_with(|| p_area.total_cmp(&ba))
+                                        .then_with(|| bp.cmp(&p_idx))
+                                        .is_gt()
+                                });
+                                if better {
+                                    best_parent = Some((score, p_area, p_idx));
+                                }
+                            }
+                        }
+                        let pid = best_parent
+                            .map(|(_, _, p_idx)| prev_branch_ids[p_idx].clone())
+                            .filter(|s| !s.is_empty());
+                        (false, true, true, pid)
+                    } else {
+                        let on_plate = self.is_layer_on_plate(layer);
+                        (on_plate, on_plate, false, None)
+                    };
+                self.spawn_branch(
+                    layer,
+                    z_curr,
+                    slice_rec,
+                    grounded,
+                    bottom_anchored,
+                    split_from_parent,
+                    parent_branch_id,
+                )
             } else if parents.len() == 1 {
                 let p_idx = parents[0];
                 let b_idx = prev_state.items[p_idx].branch_idx;
-                self.extend_branch(b_idx, env);
+                self.extend_branch(b_idx, layer, slice_rec);
                 b_idx
             } else {
-                // k -> 1 merge: dominant continues by (grounded, vol_mm3, -birth_layer)
-                let dom_p = *parents
-                    .iter()
-                    .max_by(|&&pa, &&pb| {
-                        let ba = self.active[prev_state.items[pa].branch_idx]
-                            .as_ref()
-                            .expect("active branch present");
-                        let bb = self.active[prev_state.items[pb].branch_idx]
-                            .as_ref()
-                            .expect("active branch present");
-                        ba.grounded
-                            .cmp(&bb.grounded)
-                            .then_with(|| ba.vol_mm3.total_cmp(&bb.vol_mm3))
-                            .then_with(|| bb.birth_layer.cmp(&ba.birth_layer))
-                            .then_with(|| bb.id_num.cmp(&ba.id_num))
-                    })
-                    .unwrap();
+                // k -> 1 merge: grounded, bulk dominance, axial continuation cost & tie-breakers
+                let env_is_bulk = slice_is_bulk(&slice_rec.env);
+                let mut dom_p = parents[0];
+                for &cand_p in &parents[1..] {
+                    let ba = self.active[prev_state.items[dom_p].branch_idx]
+                        .as_ref()
+                        .expect("active branch present");
+                    let bb = self.active[prev_state.items[cand_p].branch_idx]
+                        .as_ref()
+                        .expect("active branch present");
+                    if compare_merge_dominance(
+                        bb,
+                        ba,
+                        &slice_rec.env,
+                        env_is_bulk,
+                        z_curr,
+                    )
+                    .is_gt()
+                    {
+                        dom_p = cand_p;
+                    }
+                }
                 let dom_b_idx = prev_state.items[dom_p].branch_idx;
-                self.extend_branch(dom_b_idx, env);
+                self.extend_branch(dom_b_idx, layer, slice_rec);
 
                 for &minor_p in parents {
                     if minor_p != dom_p {
@@ -1325,7 +1429,7 @@ impl SolidBranchTracker {
             if self.active[slot].is_some() {
                 let z_last = self.active[slot]
                     .as_ref()
-                    .and_then(|b| b.slices.last().map(|s| s.z_mm))
+                    .and_then(|b| b.slices.last().map(|s| s.env.z_mm))
                     .unwrap_or(self.bbox_min_z);
                 self.finalize_branch_idx(slot, z_last, false);
             }
@@ -1334,7 +1438,13 @@ impl SolidBranchTracker {
         let mut out: Vec<SubVolumeBranch> = self
             .finished
             .into_iter()
-            .filter(|b| b.h_span_mm >= 3.5 && b.vol_mm3 >= 0.8)
+            .filter(|b| {
+                (b.h_span_mm >= 3.5 && b.vol_mm3 >= 0.8)
+                    || (b.arc_length_mm >= 3.0
+                        && b.thickness_minor_mm >= 0.20
+                        && (b.arc_length_mm / b.thickness_minor_mm.max(1e-3)) >= 6.0
+                        && b.vol_mm3 >= 0.12)
+            })
             .collect();
         out.sort_by(|a, b| {
             a.z_birth_mm
@@ -1352,10 +1462,11 @@ impl SolidBranchTracker {
         z_curr: f64,
         moments: &[ComponentMoments],
     ) -> Vec<PrevBranchItem> {
+        let on_plate = self.is_layer_on_plate(layer);
         let mut items = Vec::with_capacity(moments.len());
         for cm in moments {
-            let env = moment_to_slice_envelope(cm, z_curr);
-            let b_idx = self.spawn_branch(layer, z_curr, env, layer == 0, layer == 0, false);
+            let slice_rec = moment_to_slice_record(cm, z_curr);
+            let b_idx = self.spawn_branch(layer, z_curr, slice_rec, on_plate, on_plate, false, None);
             items.push(prev_item_from_moment(b_idx, cm));
         }
         items
@@ -1365,10 +1476,11 @@ impl SolidBranchTracker {
         &mut self,
         layer: u32,
         z_curr: f64,
-        first_slice: SubVolumeSliceEnvelope,
+        first_slice: ActiveSliceRecord,
         grounded: bool,
         bottom_anchored: bool,
         split_from_parent: bool,
+        parent_branch_id: Option<String>,
     ) -> usize {
         let id_num = self.next_branch_id;
         self.next_branch_id += 1;
@@ -1378,23 +1490,105 @@ impl SolidBranchTracker {
             id: format!("svb_{id_num}"),
             birth_layer: layer,
             z_birth_mm: z_curr,
-            c_birth_xy: first_slice.c_xy,
+            c_birth_xy: first_slice.env.c_xy,
             grounded,
             bottom_anchored,
             split_from_parent,
+            parent_branch_id,
             vol_mm3: 0.0,
             slices: vec![first_slice],
+            bulk_streak: 0,
+            jump_slice_idx: None,
+            jump_layer: None,
         }));
         idx
     }
 
-    fn extend_branch(&mut self, branch_idx: usize, curr_slice: SubVolumeSliceEnvelope) {
+    fn extend_branch(&mut self, branch_idx: usize, layer: u32, curr_slice: ActiveSliceRecord) {
+        let sample_dz_mm = (self.stride as f64 * self.layer_height_mm).max(1e-6);
+        let needed_streak = (0.60 / sample_dz_mm).ceil().max(2.0) as u32;
+
+        let mut checkpoint_prefix: Option<(ActiveSolidBranch, f64)> = None;
         if let Some(branch) = self.active.get_mut(branch_idx).and_then(|s| s.as_mut()) {
+            let mut jump_cond = false;
+            if !branch.grounded && !branch.slices.is_empty() {
+                let prefix_end = branch.jump_slice_idx.unwrap_or(branch.slices.len());
+                if prefix_end >= 1 {
+                    let prefix = &branch.slices[..prefix_end];
+                    let z_jump = branch
+                        .slices
+                        .get(prefix_end)
+                        .map(|s| s.env.z_mm)
+                        .unwrap_or(curr_slice.env.z_mm);
+                    let prefix_z_span = (z_jump - prefix[0].env.z_mm).max(0.0);
+                    let pre_jump_minor_p50 =
+                        2.0 * percentile_of(prefix.iter().map(|s| s.env.half_minor_mm), 0.50);
+                    let pre_jump_area_p50 =
+                        percentile_of(prefix.iter().map(|s| s.env.area_mm2), 0.50);
+                    if prefix_z_span >= 2.5
+                        && pre_jump_minor_p50 < 3.8
+                        && curr_slice.env.area_mm2 >= 4.0 * pre_jump_area_p50
+                        && 2.0 * curr_slice.env.half_minor_mm >= 4.5
+                    {
+                        jump_cond = true;
+                        if branch.jump_slice_idx.is_none() {
+                            branch.jump_slice_idx = Some(branch.slices.len());
+                            branch.jump_layer = Some(layer);
+                        }
+                        branch.bulk_streak += 1;
+                    }
+                }
+            }
+            if !jump_cond {
+                branch.bulk_streak = 0;
+                branch.jump_slice_idx = None;
+                branch.jump_layer = None;
+            }
+
             if let Some(prev) = branch.slices.last() {
-                let dz = (curr_slice.z_mm - prev.z_mm).max(0.0);
-                branch.vol_mm3 += 0.5 * (prev.area_mm2 + curr_slice.area_mm2) * dz;
+                let dz = (curr_slice.env.z_mm - prev.env.z_mm).max(0.0);
+                branch.vol_mm3 += 0.5 * (prev.env.area_mm2 + curr_slice.env.area_mm2) * dz;
             }
             branch.slices.push(curr_slice);
+
+            if jump_cond && branch.bulk_streak >= needed_streak {
+                if let Some(jump_idx) = branch.jump_slice_idx {
+                    if jump_idx > 0 && jump_idx < branch.slices.len() {
+                        let tail_slices = branch.slices.split_off(jump_idx);
+                        let z_merge = tail_slices[0].env.z_mm;
+                        let prefix_vol = trapezoidal_volume(&branch.slices);
+                        let tail_vol = trapezoidal_volume(&tail_slices);
+                        let new_id_num = self.next_branch_id;
+                        self.next_branch_id += 1;
+                        let tail_branch = ActiveSolidBranch {
+                            id_num: new_id_num,
+                            id: format!("svb_{new_id_num}"),
+                            birth_layer: branch.jump_layer.unwrap_or(layer),
+                            z_birth_mm: tail_slices[0].env.z_mm,
+                            c_birth_xy: tail_slices[0].env.c_xy,
+                            grounded: false,
+                            bottom_anchored: true,
+                            split_from_parent: false,
+                            parent_branch_id: None,
+                            vol_mm3: tail_vol,
+                            slices: tail_slices,
+                            bulk_streak: 0,
+                            jump_slice_idx: None,
+                            jump_layer: None,
+                        };
+                        branch.vol_mm3 = prefix_vol;
+                        branch.bulk_streak = 0;
+                        branch.jump_slice_idx = None;
+                        branch.jump_layer = None;
+                        let prefix_branch = std::mem::replace(branch, tail_branch);
+                        checkpoint_prefix = Some((prefix_branch, z_merge));
+                    }
+                }
+            }
+        }
+
+        if let Some((prefix_branch, z_merge)) = checkpoint_prefix {
+            self.finalize_active_branch(prefix_branch, z_merge, true);
         }
     }
 
@@ -1404,56 +1598,220 @@ impl SolidBranchTracker {
         z_merge_mm: f64,
         merged_into_root: bool,
     ) {
-        let Some(mut branch) = self.active.get_mut(branch_idx).and_then(|s| s.take()) else {
+        let Some(branch) = self.active.get_mut(branch_idx).and_then(|s| s.take()) else {
             return;
         };
+        self.finalize_active_branch(branch, z_merge_mm, merged_into_root);
+    }
+
+    fn finalize_active_branch(
+        &mut self,
+        mut branch: ActiveSolidBranch,
+        z_merge_mm: f64,
+        merged_into_root: bool,
+    ) {
         if branch.slices.is_empty() {
             return;
         }
         if merged_into_root {
             if let Some(last) = branch.slices.last() {
-                let dz = (z_merge_mm - last.z_mm).max(0.0);
-                branch.vol_mm3 += last.area_mm2 * dz;
+                let dz = (z_merge_mm - last.env.z_mm).max(0.0);
+                branch.vol_mm3 += last.env.area_mm2 * dz;
             }
         }
         let h_span_mm = (z_merge_mm - branch.z_birth_mm).max(0.0);
-        let birth_area_mm2 = branch.slices[0].area_mm2;
-        let min_area_mm2 = branch
-            .slices
-            .iter()
-            .map(|s| s.area_mm2)
-            .fold(f64::INFINITY, f64::min);
-        let area_p50_mm2 = percentile_of(branch.slices.iter().map(|s| s.area_mm2), 0.50);
-        let i_min_p10_mm4 = percentile_of(branch.slices.iter().map(|s| s.i_min_mm4), 0.10);
-        let i_max_p50_mm4 = percentile_of(branch.slices.iter().map(|s| s.i_max_mm4), 0.50);
-        let width_major_mm = 2.0 * percentile_of(branch.slices.iter().map(|s| s.half_major_mm), 0.50);
-        let thickness_minor_mm =
-            2.0 * percentile_of(branch.slices.iter().map(|s| s.half_minor_mm), 0.50);
-        let radius_p50_mm = percentile_of(branch.slices.iter().map(|s| s.radius_mm), 0.50);
-        let has_interior_hole = branch.slices.iter().any(|s| s.has_hole);
+        let n = branch.slices.len();
 
-        let last_slice = branch.slices.last().unwrap();
-        let c_merge_xy = last_slice.c_xy;
-        let dx = c_merge_xy[0] - branch.c_birth_xy[0];
-        let dy = c_merge_xy[1] - branch.c_birth_xy[1];
-        let dz_axis = if (last_slice.z_mm - branch.z_birth_mm) > 1e-12 {
-            last_slice.z_mm - branch.z_birth_mm
+        let last_slice_z = branch.slices[n - 1].env.z_mm;
+        let c_merge_xy = branch.slices[n - 1].env.c_xy;
+        let dx_all = c_merge_xy[0] - branch.c_birth_xy[0];
+        let dy_all = c_merge_xy[1] - branch.c_birth_xy[1];
+        let dz_axis = if (last_slice_z - branch.z_birth_mm) > 1e-12 {
+            last_slice_z - branch.z_birth_mm
         } else {
             h_span_mm
         };
-        let norm = (dx * dx + dy * dy + dz_axis * dz_axis).sqrt();
-        let axis_unit = if norm > 1e-12 {
-            [dx / norm, dy / norm, dz_axis / norm]
+        let norm_all = (dx_all * dx_all + dy_all * dy_all + dz_axis * dz_axis).sqrt();
+        let axis_unit = if norm_all > 1e-12 {
+            [dx_all / norm_all, dy_all / norm_all, dz_axis / norm_all]
         } else {
             [0.0, 0.0, 1.0]
         };
-        let weak_axis_xy = average_weak_axis(&branch.slices);
+
+        // 1. Smooth slice centroids over |z_j - z_k| <= 0.35 mm and sum 3D chord lengths -> arc_length_mm
+        let mut smooth_xy: Vec<[f64; 2]> = Vec::with_capacity(n);
+        for k in 0..n {
+            let zk = branch.slices[k].env.z_mm;
+            let mut sx = 0.0;
+            let mut sy = 0.0;
+            let mut cnt = 0.0;
+            for s in &branch.slices {
+                if (s.env.z_mm - zk).abs() <= 0.35 {
+                    sx += s.env.c_xy[0];
+                    sy += s.env.c_xy[1];
+                    cnt += 1.0;
+                }
+            }
+            if cnt > 0.0 {
+                smooth_xy.push([sx / cnt, sy / cnt]);
+            } else {
+                smooth_xy.push(branch.slices[k].env.c_xy);
+            }
+        }
+
+        let mut arc_len = 0.0;
+        for k in 0..n.saturating_sub(1) {
+            let dx = smooth_xy[k + 1][0] - smooth_xy[k][0];
+            let dy = smooth_xy[k + 1][1] - smooth_xy[k][1];
+            let dz = branch.slices[k + 1].env.z_mm - branch.slices[k].env.z_mm;
+            arc_len += (dx * dx + dy * dy + dz * dz).sqrt();
+        }
+
+        // 2. Local unit 3D tangent over ~+-0.35 mm in Z + J_perp moment projection
+        let mut last_az_eff = axis_unit[2].abs().max(0.35);
+        let mut projected_slices: Vec<SubVolumeSliceEnvelope> = Vec::with_capacity(n);
+        for k in 0..n {
+            let zk = branch.slices[k].env.z_mm;
+            let mut lo = k;
+            while lo > 0 && (zk - branch.slices[lo - 1].env.z_mm) <= 0.35 {
+                lo -= 1;
+            }
+            if lo == k && k > 0 {
+                lo = k - 1;
+            }
+            let mut hi = k;
+            while hi + 1 < n && (branch.slices[hi + 1].env.z_mm - zk) <= 0.35 {
+                hi += 1;
+            }
+            if hi == k && k + 1 < n {
+                hi = k + 1;
+            }
+
+            let t_k = if hi > lo {
+                let dx = smooth_xy[hi][0] - smooth_xy[lo][0];
+                let dy = smooth_xy[hi][1] - smooth_xy[lo][1];
+                let dz = branch.slices[hi].env.z_mm - branch.slices[lo].env.z_mm;
+                let len = (dx * dx + dy * dy + dz * dz).sqrt();
+                if len > 1e-9 {
+                    [dx / len, dy / len, dz / len]
+                } else {
+                    axis_unit
+                }
+            } else {
+                axis_unit
+            };
+
+            let az_eff = t_k[2].abs().max(0.35);
+            if k + 1 == n {
+                last_az_eff = az_eff;
+            }
+            let h_xy = t_k[0].hypot(t_k[1]);
+            let rec = &branch.slices[k];
+            let mut env = rec.env.clone();
+
+            if h_xy > 1e-6 && env.area_mm2 > 1e-9 {
+                let q1 = [-t_k[1] / h_xy, t_k[0] / h_xy];
+                let ut = [t_k[0] / h_xy, t_k[1] / h_xy];
+                let inv_a = 1.0 / env.area_mm2;
+                let sig_xx = rec.i_yy_mm4 * inv_a;
+                let sig_yy = rec.i_xx_mm4 * inv_a;
+                let sig_xy = rec.mu_xy_world_mm4 * inv_a;
+
+                let q1_s_q1 = q1[0] * (sig_xx * q1[0] + sig_xy * q1[1])
+                    + q1[1] * (sig_xy * q1[0] + sig_yy * q1[1]);
+                let ut_s_ut = ut[0] * (sig_xx * ut[0] + sig_xy * ut[1])
+                    + ut[1] * (sig_xy * ut[0] + sig_yy * ut[1]);
+                let q1_s_ut = q1[0] * (sig_xx * ut[0] + sig_xy * ut[1])
+                    + q1[1] * (sig_xy * ut[0] + sig_yy * ut[1]);
+
+                let s11 = q1_s_q1.max(0.0);
+                let s22 = (az_eff * az_eff * ut_s_ut).max(0.0);
+                let s12 = az_eff * q1_s_ut;
+
+                let a_perp = az_eff * env.area_mm2;
+                let radius = (a_perp / std::f64::consts::PI).sqrt();
+                let trace_half = 0.5 * (s11 + s22);
+                let diff_half = 0.5 * (s11 - s22);
+                let disc = diff_half.hypot(s12);
+                let lmax = (trace_half + disc).max(0.0);
+                let lmin = (trace_half - disc).max(0.0);
+
+                let (e_maj, e_min) = if disc <= 1e-18 * trace_half.max(1e-18) {
+                    ([1.0, 0.0], [0.0, 1.0])
+                } else {
+                    let phi = 0.5 * (2.0 * s12).atan2(s11 - s22);
+                    ([phi.cos(), phi.sin()], [-phi.sin(), phi.cos()])
+                };
+
+                // Map weak eigenvector back to world XY unit direction
+                let wx_raw = e_min[0] * q1[0] + e_min[1] * ut[0];
+                let wy_raw = e_min[0] * q1[1] + e_min[1] * ut[1];
+                let w_norm = wx_raw.hypot(wy_raw);
+                let weak_xy = if w_norm > 1e-12 {
+                    [wx_raw / w_norm, wy_raw / w_norm]
+                } else {
+                    env.weak_axis_xy
+                };
+
+                // 2x2 OBB ellipse metric under J_perp: support along e in (q1, ut)
+                let maj_orig = rec.major_axis_xy;
+                let weak_orig = rec.env.weak_axis_xy;
+                let hmaj_orig = rec.env.half_major_mm;
+                let hmin_orig = rec.env.half_minor_mm;
+
+                let g_maj = [
+                    e_maj[0] * q1[0] + e_maj[1] * az_eff * ut[0],
+                    e_maj[0] * q1[1] + e_maj[1] * az_eff * ut[1],
+                ];
+                let g_min = [
+                    e_min[0] * q1[0] + e_min[1] * az_eff * ut[0],
+                    e_min[0] * q1[1] + e_min[1] * az_eff * ut[1],
+                ];
+                let ext_maj = (hmaj_orig * (maj_orig[0] * g_maj[0] + maj_orig[1] * g_maj[1]))
+                    .hypot(hmin_orig * (weak_orig[0] * g_maj[0] + weak_orig[1] * g_maj[1]));
+                let ext_min = (hmaj_orig * (maj_orig[0] * g_min[0] + maj_orig[1] * g_min[1]))
+                    .hypot(hmin_orig * (weak_orig[0] * g_min[0] + weak_orig[1] * g_min[1]));
+
+                env.area_mm2 = a_perp;
+                env.radius_mm = radius;
+                env.i_max_mm4 = a_perp * lmax;
+                env.i_min_mm4 = a_perp * lmin;
+                env.half_major_mm = ext_maj.max(ext_min);
+                env.half_minor_mm = ext_maj.min(ext_min);
+                env.weak_axis_xy = weak_xy;
+            }
+
+            projected_slices.push(env);
+        }
+
+        if merged_into_root && z_merge_mm > last_slice_z {
+            arc_len += (z_merge_mm - last_slice_z) / last_az_eff;
+        }
+        let arc_length_mm = arc_len.max(h_span_mm);
+
+        let birth_area_mm2 = projected_slices[0].area_mm2;
+        let min_area_mm2 = projected_slices
+            .iter()
+            .map(|s| s.area_mm2)
+            .fold(f64::INFINITY, f64::min);
+        let area_p50_mm2 = percentile_of(projected_slices.iter().map(|s| s.area_mm2), 0.50);
+        let i_min_p10_mm4 = percentile_of(projected_slices.iter().map(|s| s.i_min_mm4), 0.10);
+        let i_max_p50_mm4 = percentile_of(projected_slices.iter().map(|s| s.i_max_mm4), 0.50);
+        let width_major_mm =
+            2.0 * percentile_of(projected_slices.iter().map(|s| s.half_major_mm), 0.50);
+        let thickness_minor_mm =
+            2.0 * percentile_of(projected_slices.iter().map(|s| s.half_minor_mm), 0.50);
+        let radius_p50_mm = percentile_of(projected_slices.iter().map(|s| s.radius_mm), 0.50);
+        let has_interior_hole = projected_slices.iter().any(|s| s.has_hole);
+        let weak_axis_xy = average_weak_axis(&projected_slices);
 
         self.finished.push(SubVolumeBranch {
             id: branch.id,
             z_birth_mm: branch.z_birth_mm,
             z_merge_mm,
             h_span_mm,
+            arc_length_mm,
+            parent_branch_id: branch.parent_branch_id,
             vol_mm3: branch.vol_mm3,
             birth_area_mm2,
             min_area_mm2,
@@ -1472,24 +1830,148 @@ impl SolidBranchTracker {
             c_merge_xy,
             axis_unit,
             weak_axis_xy,
-            slices: branch.slices,
+            slices: projected_slices,
         });
     }
 }
 
-fn moment_to_slice_envelope(m: &ComponentMoments, z_mm: f64) -> SubVolumeSliceEnvelope {
-    SubVolumeSliceEnvelope {
-        z_mm,
-        c_xy: m.c_xy,
-        radius_mm: m.radius_mm,
-        half_major_mm: m.half_major_mm,
-        half_minor_mm: m.half_minor_mm,
-        area_mm2: m.area_mm2,
-        i_min_mm4: m.i_min_mm4,
-        i_max_mm4: m.i_max_mm4,
-        has_hole: m.has_hole,
-        weak_axis_xy: m.weak_axis_xy,
-        contour_xy: m.contour_xy.clone(),
+#[inline]
+fn slice_is_bulk(env: &SubVolumeSliceEnvelope) -> bool {
+    2.0 * env.half_minor_mm >= 4.5 && env.area_mm2 >= 20.0
+}
+
+fn branch_is_bulk(b: &ActiveSolidBranch) -> bool {
+    let minor_p50 = 2.0 * percentile_of(b.slices.iter().map(|s| s.env.half_minor_mm), 0.50);
+    let area_p50 = percentile_of(b.slices.iter().map(|s| s.env.area_mm2), 0.50);
+    minor_p50 >= 4.5 && area_p50 >= 20.0
+}
+
+fn axial_continuation_cost(
+    b: &ActiveSolidBranch,
+    curr_c_xy: [f64; 2],
+    curr_area: f64,
+    z_curr: f64,
+) -> f64 {
+    let n = b.slices.len();
+    if n == 0 {
+        return f64::INFINITY;
+    }
+    let s_last = &b.slices[n - 1].env;
+    let back_idx = (n - 1).saturating_sub(3);
+    let s_prev = &b.slices[back_idx].env;
+    let dz_hist = s_last.z_mm - s_prev.z_mm;
+    let pred_xy = if dz_hist > 1e-6 {
+        let vx = ((s_last.c_xy[0] - s_prev.c_xy[0]) / dz_hist).clamp(-3.0, 3.0);
+        let vy = ((s_last.c_xy[1] - s_prev.c_xy[1]) / dz_hist).clamp(-3.0, 3.0);
+        let dz_step = (z_curr - s_last.z_mm).max(0.0);
+        [s_last.c_xy[0] + vx * dz_step, s_last.c_xy[1] + vy * dz_step]
+    } else {
+        s_last.c_xy
+    };
+    let dist = (curr_c_xy[0] - pred_xy[0]).hypot(curr_c_xy[1] - pred_xy[1]);
+    let area_term = 0.5 * (curr_area.max(1e-4) / s_last.area_mm2.max(1e-4)).ln().abs();
+    dist + area_term
+}
+
+fn compare_merge_dominance(
+    a: &ActiveSolidBranch,
+    b: &ActiveSolidBranch,
+    curr_env: &SubVolumeSliceEnvelope,
+    env_is_bulk: bool,
+    z_curr: f64,
+) -> std::cmp::Ordering {
+    // 1. grounded == true beats false
+    let g_ord = a.grounded.cmp(&b.grounded);
+    if g_ord != std::cmp::Ordering::Equal {
+        return g_ord;
+    }
+    // 2. If merged slice is bulk, bulk branch beats non-bulk
+    if env_is_bulk {
+        let bulk_ord = branch_is_bulk(a).cmp(&branch_is_bulk(b));
+        if bulk_ord != std::cmp::Ordering::Equal {
+            return bulk_ord;
+        }
+    }
+    // 3. Axial continuation dominance & tie-breakers
+    let c_ax_a = axial_continuation_cost(a, curr_env.c_xy, curr_env.area_mm2, z_curr);
+    let c_ax_b = axial_continuation_cost(b, curr_env.c_xy, curr_env.area_mm2, z_curr);
+    if (a.z_birth_mm - b.z_birth_mm).abs() >= 1.5 {
+        if a.z_birth_mm < b.z_birth_mm && c_ax_a <= 2.5 {
+            return std::cmp::Ordering::Greater;
+        }
+        if b.z_birth_mm < a.z_birth_mm && c_ax_b <= 2.5 {
+            return std::cmp::Ordering::Less;
+        }
+    }
+    if (c_ax_a - c_ax_b).abs() > 0.25 {
+        return c_ax_b.total_cmp(&c_ax_a);
+    }
+    let h_a = (z_curr - a.z_birth_mm).max(0.0);
+    let h_b = (z_curr - b.z_birth_mm).max(0.0);
+    h_a.total_cmp(&h_b)
+        .then_with(|| a.vol_mm3.total_cmp(&b.vol_mm3))
+        .then_with(|| b.birth_layer.cmp(&a.birth_layer))
+        .then_with(|| b.id_num.cmp(&a.id_num))
+}
+
+fn trapezoidal_volume(slices: &[ActiveSliceRecord]) -> f64 {
+    let mut vol = 0.0;
+    for k in 0..slices.len().saturating_sub(1) {
+        let dz = (slices[k + 1].env.z_mm - slices[k].env.z_mm).max(0.0);
+        vol += 0.5 * (slices[k].env.area_mm2 + slices[k + 1].env.area_mm2) * dz;
+    }
+    vol
+}
+
+fn mask_has_solid_near(
+    mask: &RleMask,
+    grid: &GridRef,
+    mx: f64,
+    my: f64,
+    radius_px: i32,
+) -> bool {
+    let col = ((mx - grid.origin_x) / grid.px_mm).floor() as i32;
+    let row = ((-my - grid.origin_z) / grid.px_mm).floor() as i32;
+    let max_row = mask.height.min(mask.rows.len() as i32) - 1;
+    let r_lo = (row - radius_px).max(0);
+    let r_hi = (row + radius_px).min(max_row);
+    let c_lo = (col - radius_px).max(0);
+    let c_hi = (col + radius_px).min(grid.width - 1);
+    if r_lo > r_hi || c_lo > c_hi {
+        return false;
+    }
+    for r in r_lo..=r_hi {
+        for run in &mask.rows[r as usize] {
+            if run.start > c_hi {
+                break;
+            }
+            if run.start + run.length - 1 >= c_lo {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn moment_to_slice_record(m: &ComponentMoments, z_mm: f64) -> ActiveSliceRecord {
+    ActiveSliceRecord {
+        env: SubVolumeSliceEnvelope {
+            z_mm,
+            c_xy: m.c_xy,
+            radius_mm: m.radius_mm,
+            half_major_mm: m.half_major_mm,
+            half_minor_mm: m.half_minor_mm,
+            area_mm2: m.area_mm2,
+            i_min_mm4: m.i_min_mm4,
+            i_max_mm4: m.i_max_mm4,
+            has_hole: m.has_hole,
+            weak_axis_xy: m.weak_axis_xy,
+            contour_xy: m.contour_xy.clone(),
+        },
+        i_xx_mm4: m.i_xx_mm4,
+        i_yy_mm4: m.i_yy_mm4,
+        mu_xy_world_mm4: m.mu_xy_world_mm4,
+        major_axis_xy: m.major_axis_xy,
     }
 }
 
@@ -1982,6 +2464,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: true,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let mut tracker = IslandTracker::with_candidate_reach(
@@ -3066,6 +3549,209 @@ mod tests {
         let floating = branches2.iter().find(|b| !b.grounded).unwrap();
         assert!(!root.merged_into_root, "grounded root must survive merge");
         assert!(floating.merged_into_root, "floating branch must merge into grounded root");
+    }
+
+    #[test]
+    fn o1_plate_z_grounding_k1_and_s_a4() {
+        // S-A4: IslandTracker with lifted bbox_min_z=5.0 above plate_z=0.0 must NOT ground L0
+        let w = 24;
+        let h = 10;
+        let mut d0 = vec![0u8; (w * h) as usize];
+        paint_box(&mut d0, w, 2, 4, 2, 4); // L0 small box
+        let m0 = rle_encode(&d0, w, h);
+
+        let mut d1 = d0.clone();
+        paint_box(&mut d1, w, 10, 20, 2, 8); // L1 large box
+        let m1 = rle_encode(&d1, w, h);
+
+        let mut d2 = vec![0u8; (w * h) as usize];
+        paint_box(&mut d2, w, 2, 20, 2, 8); // L2 merge
+        let m2 = rle_encode(&d2, w, h);
+
+        let mut lifted_tracker = IslandTracker::new(0.1, 1, 1).with_plate_z(5.0, 0.0);
+        let r0 = scan_layer(&m0, None, 0.1, 0.1, Connectivity::Eight);
+        let il0 = lifted_tracker.process_layer(0, &r0.labels, &r0.components, None, &r0.solid_mask, false);
+        let r1 = scan_layer(&m1, Some(&m0), 0.1, 0.1, Connectivity::Eight);
+        let il1 = lifted_tracker.process_layer(1, &r1.labels, &r1.components, Some(&il0), &r1.solid_mask, false);
+        let r2 = scan_layer(&m2, Some(&m1), 0.1, 0.1, Connectivity::Eight);
+        let _il2 = lifted_tracker.process_layer(2, &r2.labels, &r2.components, Some(&il1), &r2.solid_mask, false);
+        assert!(
+            lifted_tracker.get_islands().iter().any(|i| i.is_merged_placeholder),
+            "lifted L0 must NOT have grounded immunity; merge must open PendingMerge"
+        );
+
+        // K1: SolidBranchTracker lifted vs on-plate
+        let px_mm = 0.1;
+        let layer_h = 0.05;
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -4.0,
+            width: 40,
+            height: 40,
+            px_mm,
+        };
+        let mut d_sq = vec![0u8; 40 * 40];
+        paint_box(&mut d_sq, 40, 10, 30, 10, 30);
+        let m_sq = rle_encode(&d_sq, 40, 40);
+
+        let mut bt_lifted = SolidBranchTracker::new(grid.clone(), layer_h, 5.0, Connectivity::Eight, 100)
+            .with_plate_z(0.0);
+        let mut bt_on_plate = SolidBranchTracker::new(grid, layer_h, 5.0, Connectivity::Eight, 100)
+            .with_plate_z(5.0);
+        for l in 0..100u32 {
+            bt_lifted.process_layer(l, &m_sq);
+            bt_on_plate.process_layer(l, &m_sq);
+        }
+        let b_lifted = bt_lifted.finalize();
+        let b_on_plate = bt_on_plate.finalize();
+        assert_eq!(b_lifted.len(), 1);
+        assert!(!b_lifted[0].grounded && !b_lifted[0].bottom_anchored);
+        assert_eq!(b_on_plate.len(), 1);
+        assert!(b_on_plate[0].grounded && b_on_plate[0].bottom_anchored);
+    }
+
+    #[test]
+    fn o1_regime_jump_checkpoint_and_bulk_merge_dominance_s3() {
+        let px_mm = 0.1;
+        let layer_h = 0.05;
+        let w = 100; // 10 mm
+        let h = 100; // 10 mm
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -10.0,
+            width: w,
+            height: h,
+            px_mm,
+        };
+        // Lifted model (bbox_min_z = 2.0, plate_z = 0.0):
+        // z = 2.0..6.0 (layers 0..80): slender 1.0 x 1.0 mm spear (area=1.0, minor=1.0 < 3.8)
+        // z = 6.0..10.5 (layers 80..170): sudden jump to 6.0 x 6.0 mm bulk torso (area=36 >= 4*1, minor=6.0 >= 4.5)
+        let mut d_spear = vec![0u8; (w * h) as usize];
+        paint_box(&mut d_spear, w, 45, 55, 45, 55);
+        let m_spear = rle_encode(&d_spear, w, h);
+
+        let mut d_bulk = vec![0u8; (w * h) as usize];
+        paint_box(&mut d_bulk, w, 20, 80, 20, 80);
+        let m_bulk = rle_encode(&d_bulk, w, h);
+
+        let mut bt = SolidBranchTracker::new(grid, layer_h, 2.0, Connectivity::Eight, 170)
+            .with_plate_z(0.0);
+        for l in 0..170u32 {
+            if l < 80 {
+                bt.process_layer(l, &m_spear);
+            } else {
+                bt.process_layer(l, &m_bulk);
+            }
+        }
+        let branches = bt.finalize();
+        assert_eq!(branches.len(), 2, "expected checkpointed slender spear + upper bulk torso");
+        let spear = branches.iter().find(|b| b.thickness_minor_mm < 2.0).expect("slender spear");
+        let torso = branches.iter().find(|b| b.thickness_minor_mm > 4.5).expect("bulk torso");
+        assert!(spear.merged_into_root, "checkpointed slender prefix must set merged_into_root=true");
+        assert!(!spear.grounded && !spear.bottom_anchored);
+        assert!((spear.z_merge_mm - 6.05).abs() < 0.30, "spear z_merge_mm={}", spear.z_merge_mm);
+        assert!(torso.bottom_anchored && !torso.grounded && !torso.split_from_parent);
+    }
+
+    #[test]
+    fn o1_j_perp_60deg_blade_vs_45deg_circular_rod_and_micro_rod_s5_s6() {
+        let px_mm = 0.05;
+        let layer_h = 0.05;
+        let w = 360; // 18 mm
+        let h = 100; // 5 mm
+        let grid = GridRef {
+            origin_x: 0.0,
+            origin_z: -(h as f64) * px_mm,
+            width: w,
+            height: h,
+            px_mm,
+        };
+
+        // 1. 60-deg broadside blade: true perp thickness t=0.6 mm -> horiz X width = 2t = 1.2 mm, Y width = 2.0 mm
+        let tan60 = 60_f64.to_radians().tan();
+        let num_layers = 100u32; // 5.0 mm
+        let mut bt_blade = SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
+        for l in 0..num_layers {
+            let z = (l as f64 + 1.0) * layer_h;
+            let cx = 2.0 + z * tan60;
+            let mut d = vec![0u8; (w * h) as usize];
+            let c0 = (((cx - 0.6) / px_mm).floor() as i32).max(0);
+            let c1 = (((cx + 0.6) / px_mm).ceil() as i32).min(w);
+            let r0 = ((1.5 / px_mm).floor() as i32).max(0);
+            let r1 = ((3.5 / px_mm).ceil() as i32).min(h);
+            paint_box(&mut d, w, c0, c1, r0, r1);
+            bt_blade.process_layer(l, &rle_encode(&d, w, h));
+        }
+        let blade_branches = bt_blade.finalize();
+        assert_eq!(blade_branches.len(), 1);
+        let blade = &blade_branches[0];
+        assert!(
+            (blade.thickness_minor_mm - 0.60).abs() < 0.12,
+            "60-deg blade J_perp thickness_minor_mm={} expected ~0.60 (shrunk from 1.20)",
+            blade.thickness_minor_mm
+        );
+        assert!(
+            (blade.width_major_mm - 2.0).abs() < 0.15,
+            "60-deg blade width_major_mm={} expected ~2.0",
+            blade.width_major_mm
+        );
+        assert!(
+            blade.arc_length_mm > blade.h_span_mm * 1.85,
+            "60-deg blade arc_length_mm={} expected ~2*h_span={}",
+            blade.arc_length_mm,
+            blade.h_span_mm * 2.0
+        );
+
+        // 2. 45-deg circular rod: diameter d=1.0 mm (r=0.5), horiz slice is ellipse (a=r*sqrt(2), b=r)
+        let mut bt_rod = SolidBranchTracker::new(grid.clone(), layer_h, 0.0, Connectivity::Eight, num_layers);
+        let r = 0.5_f64;
+        let a = r * std::f64::consts::SQRT_2;
+        for l in 0..num_layers {
+            let z = (l as f64 + 1.0) * layer_h;
+            let cx = 2.0 + z; // tan(45) = 1.0
+            let cy = 2.5;
+            let mut d = vec![0u8; (w * h) as usize];
+            for row in 0..h {
+                let (_, wy) = grid.pixel_center_to_world_xy(0.0, row as f64);
+                let dy = (wy - (-cy + 5.0)) / r; // cy in mask coords
+                let dy2 = dy * dy;
+                if dy2 > 1.0 {
+                    continue;
+                }
+                for col in 0..w {
+                    let (wx, _) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                    let dx = (wx - cx) / a;
+                    if dx * dx + dy2 <= 1.0 {
+                        d[(row * w + col) as usize] = 1;
+                    }
+                }
+            }
+            bt_rod.process_layer(l, &rle_encode(&d, w, h));
+        }
+        let rod_branches = bt_rod.finalize();
+        assert_eq!(rod_branches.len(), 1);
+        let rod = &rod_branches[0];
+        assert!(
+            (rod.thickness_minor_mm - 1.0).abs() < 0.12,
+            "45-deg circular rod J_perp d_minor={} expected ~1.0",
+            rod.thickness_minor_mm
+        );
+        assert!(
+            (rod.width_major_mm - 1.0).abs() < 0.15,
+            "45-deg circular rod J_perp d_major={} expected ~1.0",
+            rod.width_major_mm
+        );
+
+        // 3. Micro-rod retention (S5): 0.30 x 0.30 x 5.0 mm (vol=0.45 < 0.8, slenderness=16.7 >= 6) retained
+        let mut bt_micro = SolidBranchTracker::new(grid, layer_h, 0.0, Connectivity::Eight, num_layers);
+        let mut d_micro = vec![0u8; (w * h) as usize];
+        paint_box(&mut d_micro, w, 20, 26, 20, 26); // 6px = 0.30 mm square
+        let m_micro = rle_encode(&d_micro, w, h);
+        for l in 0..num_layers {
+            bt_micro.process_layer(l, &m_micro);
+        }
+        let micro_branches = bt_micro.finalize();
+        assert_eq!(micro_branches.len(), 1, "0.30x0.30x5.0 micro-rod must be retained");
     }
 }
 

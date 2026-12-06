@@ -424,6 +424,8 @@ pub struct IslandScanJob {
     pub candidate_only: bool,
     #[serde(default)]
     pub bbox_min_z: f64,
+    #[serde(default)]
+    pub plate_z: f64,
 }
 
 impl IslandScanJob {
@@ -483,6 +485,10 @@ pub struct SubVolumeBranch {
     pub z_birth_mm: f64,
     pub z_merge_mm: f64,
     pub h_span_mm: f64,
+    #[serde(default)]
+    pub arc_length_mm: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_branch_id: Option<String>,
     pub vol_mm3: f64,
     pub birth_area_mm2: f64,
     pub min_area_mm2: f64,
@@ -683,6 +689,7 @@ mod tests {
             overlap_neighborhood_px: 1,
             candidate_only: false,
             bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         assert_eq!(base_job.support_buffer_px(), 5);
@@ -755,6 +762,8 @@ mod tests {
             z_birth_mm: 1.25,
             z_merge_mm: 5.5,
             h_span_mm: 4.25,
+            arc_length_mm: 4.30,
+            parent_branch_id: None,
             vol_mm3: 3.1,
             birth_area_mm2: 0.78,
             min_area_mm2: 0.60,
