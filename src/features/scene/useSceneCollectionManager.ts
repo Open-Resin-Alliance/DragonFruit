@@ -3,7 +3,9 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import * as THREE from 'three';
-import { loadResidentMesh, loadTauriCore } from '@/utils/tauriMeshBridge';
+import { loadResidentMesh, loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { dropNativeMeshes } from '@/utils/nativeMeshStore';
+import { geometryFromResident, residentMeshId } from '@/utils/residentMesh';
 import {
   acknowledgeEditInPlace,
   hasDisplayGeometryInFlight,
@@ -16,7 +18,7 @@ import {
 } from './displayMesh';
 import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { loadMeshGeometry, loadMeshGeometryFromRange, load3mfGeometryMergedWithSplitData, processGeometry, processResidentMesh, residentPrepSource, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
+import { loadMeshGeometry, load3mfGeometryMergedWithSplitData, processGeometry, processResidentMesh, residentPrepSource, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
 import type { MeshHealthReport, MeshAnalysisJson, MeshRepairProgressSink } from '@/utils/meshRepair';
 import { computeFlatteningPlanes } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 import {
@@ -41,7 +43,8 @@ import {
   type PlateFootprint,
   type PlateFrame,
 } from '@/features/scene/plates/plateLayout';
-import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChunkStore, parseVoxlBinaryV2, readScenePlates, readSidecarFileBytes, resolveOriginalRefSidecar, VoxlObsoleteVersionError, type VoxlDocumentV1, type VoxlMeshRef, type VoxlMeshRange } from '@/features/scene/voxl';
+import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChunkStore, parseVoxlBinaryV2, readScenePlates, readSidecarFileBytes, resolveOriginalRefSidecar, VoxlObsoleteVersionError, type ParsedVoxlResult, type VoxlDocumentV1, type VoxlMeshRef, type VoxlResidentBodies, type VoxlResidentMesh } from '@/features/scene/voxl';
+import { openVoxlNative, readVoxlFileRange, voxlDocumentFromNative } from '@/features/scene/voxl/voxlSource';
 import { clearPaintToBase } from '@/components/analysis/MeshPainter';
 import { applySupportEntityChanges, getSnapshot, loadFromImportFormat, mergeFromImportFormat, reassignAllSupportModelIds, removeSupportEntitiesForModels, resetStore, transformAllSupportsForSingleModel, transformSupportsForModel } from '@/supports/state';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
@@ -553,6 +556,12 @@ function captureSceneSnapshot(
   };
 }
 
+/** The trimmed on-disk path a picked or dropped File carries, when it has one. */
+function filePathOf(file: File): string | undefined {
+  const { path, filePath } = file as File & { path?: string; filePath?: string };
+  return path?.trim() || filePath?.trim() || undefined;
+}
+
 /**
  * `BODY` chunk (VOXL V3.4) → one geometry per split 3MF body, in the merged
  * model's own space. The binary layout lives in `decodeVoxlBodyChunk`; this adds
@@ -575,28 +584,60 @@ async function decodeBodyChunk(bytes: Uint8Array, targetCenter: { x: number; y: 
         body.positions[i + 2] += dz;
       }
     }
-    const geometry = geometryFromIndexedMesh(
+    bodies.push(await bodyGeometryWithBounds(geometryFromIndexedMesh(
       body.index ? { positions: body.positions, index: body.index } : weldExactPositions(body.positions),
-    );
-    // The occlusion bake is geometry state, not container state. Without it the
-    // shader reads an empty attribute as 0 and every body renders darker than it
-    // did when it was imported; a plain web build cannot bake, so it gets a flat
-    // 1 (no occlusion) rather than black.
-    const baked = await bakeAndAttachOcclusionForGeometry(geometry);
-    if (!baked && !geometry.getAttribute(BAKED_OCCLUSION_ATTRIBUTE)) {
-      const flat = new Float32Array(geometry.getAttribute('position')?.count ?? 0).fill(1);
-      geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, occlusionAttribute(flat));
-    }
-    const bbox = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
-    bodies.push({
-      geometry,
-      bbox,
-      center: bbox.getCenter(new THREE.Vector3()),
-      size: bbox.getSize(new THREE.Vector3()),
-      flatteningPlanes: [],
-    });
+    )));
   }
   return bodies;
+}
+
+/** {@link decodeBodyChunk} for the bodies a native VOXL open left resident. */
+async function residentBodyGeometries(
+  core: TauriCoreModule,
+  resident: VoxlResidentBodies,
+  targetCenter: { x: number; y: number; z: number },
+): Promise<GeometryWithBounds[]> {
+  const dx = targetCenter.x - resident.center[0];
+  const dy = targetCenter.y - resident.center[1];
+  const dz = targetCenter.z - resident.center[2];
+  const bodies: GeometryWithBounds[] = [];
+  for (const body of resident.meshes) {
+    let { meshId } = body;
+    if (dx !== 0 || dy !== 0 || dz !== 0) {
+      const moved = await core.invoke<{ meshId: string }>('mesh_store_transform', {
+        meshId,
+        pre: null,
+        matrix: new THREE.Matrix4().makeTranslation(dx, dy, dz).elements,
+        post: null,
+        mode: 'oneRounding',
+        swapWhenMirrored: false,
+      });
+      await dropNativeMeshes(core, [meshId]);
+      meshId = moved.meshId;
+    }
+    bodies.push(await bodyGeometryWithBounds(await geometryFromResident(core, meshId)));
+  }
+  return bodies;
+}
+
+async function bodyGeometryWithBounds(geometry: THREE.BufferGeometry): Promise<GeometryWithBounds> {
+  // The occlusion bake is geometry state, not container state. Without it the
+  // shader reads an empty attribute as 0 and every body renders darker than it
+  // did when it was imported; a plain web build cannot bake, so it gets a flat
+  // 1 (no occlusion) rather than black.
+  const baked = await bakeAndAttachOcclusionForGeometry(geometry);
+  if (!baked && !geometry.getAttribute(BAKED_OCCLUSION_ATTRIBUTE)) {
+    const flat = new Float32Array(geometry.getAttribute('position')?.count ?? 0).fill(1);
+    geometry.setAttribute(BAKED_OCCLUSION_ATTRIBUTE, occlusionAttribute(flat));
+  }
+  const bbox = geometry.boundingBox ? geometry.boundingBox.clone() : new THREE.Box3();
+  return {
+    geometry,
+    bbox,
+    center: bbox.getCenter(new THREE.Vector3()),
+    size: bbox.getSize(new THREE.Vector3()),
+    flatteningPlanes: [],
+  };
 }
 
 /**
@@ -2499,7 +2540,9 @@ export function useSceneCollectionManager(options?: {
       setSelectedTintStrength(persistedAppearance.selectedTintStrength);
     }
 
-    setRecentOpenedFiles(readRecentOpenedFilesFromLocalStorage());
+    const recentFiles = readRecentOpenedFilesFromLocalStorage();
+    setRecentOpenedFiles(recentFiles);
+    void deleteRecentOpenedFileBlobs(recentFiles.filter((entry) => entry.sourcePath).map((entry) => entry.id));
     setView3dSettingsState(getSavedView3DSettings());
   }, []);
 
@@ -3219,7 +3262,7 @@ export function useSceneCollectionManager(options?: {
 
         const sourcePath = (typeof options?.sourcePaths?.[index] === 'string' && options.sourcePaths[index]!.trim().length > 0
           ? options.sourcePaths[index]!.trim()
-          : undefined);
+          : filePathOf(file));
 
         // Use the resolved on-disk file size (for path-backed files whose
         // File.size is 0) when available, falling back to the File API size.
@@ -3267,7 +3310,8 @@ export function useSceneCollectionManager(options?: {
         };
 
         next.push(entry);
-        void putRecentOpenedFileBlob(entry, file);
+        if (sourcePath) void deleteRecentOpenedFileBlobs([entry.id]);
+        else void putRecentOpenedFileBlob(entry, file);
       });
 
       const overflowCount = Math.max(0, next.length - RECENT_OPENED_FILES_LIMIT);
@@ -7126,8 +7170,11 @@ export function useSceneCollectionManager(options?: {
   }, [_, emitSceneImportReport, findFreeSpotCentersForModels, getSceneExtension, isModelFootprintInsidePlate, processGeometry, requestMissingPrinterPluginChoice, requestSceneImportHollowingChoice, requestSceneImportPlacementChoice, scenePluginImportHandlersByExtension, setActiveModelId, commitModels, setSelectedModelIds, shouldAutoRepairSceneImports, trackRecentOpenedFiles, view3dSettings, waitForUiYield]);
 
   const handleImportVoxlFile = useCallback(async (file: File, options?: SceneImportRunOptions): Promise<boolean> => {
+    // The file's own path, when it has one: Rust then opens the scene from disk and
+    // none of its bytes enter the webview.
+    const voxlPath = filePathOf(file) || options?.sourcePath || undefined;
     if (!options?.suppressRecentTracking) {
-      trackRecentOpenedFiles([file], 'scene', { sourcePaths: [options?.sourcePath] });
+      trackRecentOpenedFiles([file], 'scene', { sourcePaths: [voxlPath] });
     }
 
     if (!options?.suppressProgress) {
@@ -7145,40 +7192,41 @@ export function useSceneCollectionManager(options?: {
     return withCleanupAsync(async () => {
       const outcome = await attemptAsync(async () => {
         const autoRepairScenes = shouldAutoRepairSceneImports(options);
-        // Peek at the first 6 bytes to detect the container. The binary container
-        // starts with "VOXL" magic (0x56 0x4F 0x58 0x4C) + uint16 version >= 2;
-        // anything else is either an obsolete V1 scene or not a VOXL file at all.
-        const headerBytes = new Uint8Array(await file.slice(0, 6).arrayBuffer());
-        const isV2 = isVoxlBinaryV2(headerBytes);
-
-        if (!isV2) {
-          const obsolete = detectObsoleteVoxlVersion(headerBytes);
-          if (obsolete) {
-            throw new VoxlObsoleteVersionError(obsolete);
-          }
-          throw new Error('Not a VOXL file: the VOXL binary header is missing.');
-        }
-
         const importStarted = performance.now();
         let committedAt = 0;
-        // The file's own path, when it has one: that is what lets the native loader
-        // read a mesh chunk by range instead of receiving its bytes. Same expression
-        // the sidecar resolution below uses.
-        const voxlPath = (file as File & { path?: string; filePath?: string }).path
-          || (file as File & { filePath?: string }).filePath
-          || options?.sourcePath
-          || undefined;
-        // With a path, the 13 mesh chunks (677 MB, ~2 s of inflate before any model
-        // work starts) stay where they are and the loader inflates each one itself.
-        // Without one — a zip entry, a synthesized file — nothing changes.
-        const parsed = await parseVoxlBinaryV2(new Uint8Array(await file.arrayBuffer()), {
-          deferMeshChunks: Boolean(voxlPath),
-        });
+        const core = voxlPath ? await loadTauriCore() : null;
+        let parsed: ParsedVoxlResult;
+        if (voxlPath && core) {
+          parsed = voxlDocumentFromNative(await openVoxlNative(voxlPath, {
+            classify: !autoRepairScenes,
+            onProgress: ({ loaded, total, name }) => setImportProgress({
+              active: true,
+              type: 'scene',
+              label: importLabelVoxlScene(_),
+              detail: importDetailVoxlModel(loaded, total, name, _),
+              progress: null,
+            }),
+          }));
+        } else {
+          // Peek at the first 6 bytes to detect the container. The binary container
+          // starts with "VOXL" magic (0x56 0x4F 0x58 0x4C) + uint16 version >= 2;
+          // anything else is either an obsolete V1 scene or not a VOXL file at all.
+          const headerBytes = new Uint8Array(await file.slice(0, 6).arrayBuffer());
+          if (!isVoxlBinaryV2(headerBytes)) {
+            const obsolete = detectObsoleteVoxlVersion(headerBytes);
+            if (obsolete) {
+              throw new VoxlObsoleteVersionError(obsolete);
+            }
+            throw new Error('Not a VOXL file: the VOXL binary header is missing.');
+          }
+          parsed = await parseVoxlBinaryV2(new Uint8Array(await file.arrayBuffer()));
+        }
+        const native = parsed.native;
         const parsedAt = performance.now();
         const document: VoxlDocumentV1 = parsed.document;
         const sceneMaterials: unknown[] = Array.isArray(document.materials) ? document.materials : [];
 
-        // Check the printer's plugin before inflating a single mesh: a scene owned by
+        // Check the printer's plugin before building a single mesh: a scene owned by
         // an uninstalled plugin can only keep geometry, and the answer decides whether
         // this load is worth starting at all.
         let skipPrinterMetadata = false;
@@ -7194,11 +7242,20 @@ export function useSceneCollectionManager(options?: {
               pluginName: missing.name,
               ...(recordedName ? { printerName: recordedName } : {}),
             });
-            if (choice === 'manage') return false;
+            if (choice === 'manage') {
+              if (native && core) {
+                const loaded = [...native.meshes.values(), ...[...native.bodies.values()].flatMap((entry) => entry.meshes)];
+                void dropNativeMeshes(core, loaded.map((mesh) => mesh.meshId))
+                  .catch((error: unknown) => console.warn('[SceneCollection] could not drop VOXL meshes', error));
+              }
+              return false;
+            }
             skipPrinterMetadata = true;
           }
         }
         const bodyChunks = parsed.bodyChunks;
+        // File chunks adopted for the imported models; awaited before they land.
+        const adoptPromises: Array<Promise<unknown>> = [];
         const resolvedMeshBytes: Map<string, Uint8Array> = parsed.meshBytes;
         const resolvedOriginalMeshBytes = parsed.originalMeshBytes;
         const originalMeshChunks = parsed.originalMeshChunks;
@@ -7251,35 +7308,36 @@ export function useSceneCollectionManager(options?: {
           skipClassification: model.isSupportGeometry,
         });
         const hashByModelId = new Map<string, string>();
+        /** Content hashes whose built geometry is still the mesh the file stores. */
+        const storedHashes = new Set<string>();
         const uniqueBuilds = new Map<
           string,
           {
             bytes?: Uint8Array;
-            range?: VoxlMeshRange;
+            resident?: VoxlResidentMesh;
             name: string;
             model: (typeof document.models)[number];
           }
         >();
-        const meshRanges = parsed.meshRanges;
         for (const [index, model] of document.models.entries()) {
           const meshRef = model.mesh;
           const bytes = resolvedMeshBytes.get(model.id);
-          const range = meshRanges?.get(model.id);
-          if (!meshRef || meshRef.mode !== 'embedded-chunk' || (!bytes && !range)) continue;
+          const resident = native?.meshes.get(meshRef?.chunkIndex ?? index);
+          if (!meshRef || meshRef.mode !== 'embedded-chunk' || (!bytes && !resident)) continue;
           const declaredSha = typeof meshRef.sha256 === 'string' && meshRef.sha256.trim().length > 0
             ? meshRef.sha256.trim().toLowerCase()
             : undefined;
-          // A deferred chunk has no bytes to hash. Its identity inside the file is its
-          // chunk anyway — a V3 duplicate points at the owner's chunk — so the chunk
+          // A resident chunk has no bytes here to hash. Its identity inside the file is
+          // its chunk anyway — a V3 duplicate points at the owner's chunk — so the chunk
           // index is the dedup key, and it is stable for the whole parse.
           const contentHash = declaredSha
-            ?? (range
+            ?? (resident
               ? `chunk:${typeof meshRef.chunkIndex === 'number' ? meshRef.chunkIndex : index}`
               : await sha256Hex(bytes!));
           hashByModelId.set(model.id, contentHash);
           if (builtGeometryByHash.has(contentHash) || uniqueBuilds.has(contentHash)) continue;
           uniqueBuilds.set(contentHash, {
-            ...(bytes ? { bytes } : { range: range! }),
+            ...(bytes ? { bytes } : { resident: resident! }),
             name: meshRef.fileName?.trim() || `${model.name || 'model'}.stl`,
             model,
           });
@@ -7301,10 +7359,15 @@ export function useSceneCollectionManager(options?: {
                 ...buildOptionsFor(spec.model),
                 _deferOcclusionBake: (bake: Promise<boolean>) => pendingOcclusionBakes.push(bake),
               };
-              const built = spec.range && voxlPath
-                ? await loadMeshGeometryFromRange(voxlPath, spec.range, spec.name, options)
+              const built = spec.resident
+                ? await processResidentMesh(core!, [spec.resident.meshId], {
+                  repairedFloats: spec.resident.repairedFloats,
+                  totalVertices: spec.resident.totalVertices,
+                  triangleCount: spec.resident.triangleCount,
+                }, { ...options, bakedClassification: spec.resident.report ?? undefined })
                 : await loadMeshGeometry(spec.bytes!, spec.name, options);
               builtGeometryByHash.set(hash, built);
+              if (spec.resident && residentMeshId(built.geometry) === spec.resident.meshId) storedHashes.add(hash);
             });
             if (!outcome.ok) {
               const error = outcome.error;
@@ -7322,6 +7385,15 @@ export function useSceneCollectionManager(options?: {
             });
           });
           await Promise.all(pendingOcclusionBakes);
+        }
+        if (native && core) {
+          // Two chunk indices that declare one sha build once; the other mesh is unused.
+          const used = new Set([...uniqueBuilds.values()].map((spec) => spec.resident?.meshId));
+          const unused = [...native.meshes.values()].map((mesh) => mesh.meshId).filter((id) => !used.has(id));
+          if (unused.length > 0) {
+            void dropNativeMeshes(core, unused)
+              .catch((error: unknown) => console.warn('[SceneCollection] could not drop unused VOXL meshes', error));
+          }
         }
         const builtAt = performance.now();
 
@@ -7349,12 +7421,10 @@ export function useSceneCollectionManager(options?: {
             continue;
           }
 
-          // Mesh bytes arrive pre-decoded from the container's MESH chunks — unless
-          // the parse deferred them, in which case the location is what arrives and
-          // the native loader reads it.
+          // Mesh bytes arrive pre-decoded from the container's MESH chunks, or
+          // resident in the native mesh store when Rust opened the file.
           const meshDataBytes = resolvedMeshBytes.get(model.id);
-          const meshRange = meshRanges?.get(model.id);
-          if (!meshDataBytes && !(meshRange && voxlPath)) {
+          if (!meshDataBytes && !native?.meshes.has(meshRef.chunkIndex ?? i)) {
             console.warn(`[SceneCollection] Skipping VOXL model "${model.name}": missing embedded mesh payload.`);
             skippedModels += 1;
             continue;
@@ -7386,9 +7456,8 @@ export function useSceneCollectionManager(options?: {
               );
               geometry = cloneGeometryWithBounds(cached, { shared: true });
             } else {
-              // A deferred chunk has no bytes here to hash: its integrity is the
-              // container's own (the directory ranges are bounds-checked as the file
-              // is parsed) and the loader refuses a short read. The byte-source path
+              // A resident chunk has no bytes here to hash: Rust bounds-checked its
+              // range and inflated it to its recorded size. The byte-source path
               // below verifies the declared SHA as before.
               if (declaredSha && bytes) {
                 const actual = await sha256Hex(bytes);
@@ -7408,55 +7477,13 @@ export function useSceneCollectionManager(options?: {
             existingIds.add(resolvedId);
             idMap.set(model.id, resolvedId);
 
-            const origMeshBytes = resolvedOriginalMeshBytes?.get(model.id);
-            const origMeshChunk = originalMeshChunks?.get(model.id);
-
-            if (origMeshChunk) {
-              void meshChunkStore.bake({
-                modelId: resolvedId,
-                slot: 'original',
-                signature: `original:${resolvedId}`,
-                precompressed: origMeshChunk,
-                encode: () => origMeshBytes || new Uint8Array(0),
-              });
-            } else if (origMeshBytes) {
-              void meshChunkStore.bake({
-                modelId: resolvedId,
-                slot: 'original',
-                signature: `original:${resolvedId}`,
-                encode: () => origMeshBytes,
-              });
-            } else {
-              const voxlFilePath = (file as File & { path?: string; filePath?: string }).path
-                || (file as File & { filePath?: string }).filePath
-                || options?.sourcePath;
-              const origRefToResolve = model.originalRef ?? (
-                typeof model.sourcePath === 'string' && model.sourcePath.trim().length > 0
-                  ? { mode: 'external-file' as const, fileName: model.sourcePath }
-                  : undefined
-              );
-              const sidecarPath = resolveOriginalRefSidecar(origRefToResolve, voxlFilePath || undefined);
-
-              if (sidecarPath) {
-                try {
-                  const sidecarBytes = await readSidecarFileBytes(sidecarPath);
-                  if (sidecarBytes) {
-                    void meshChunkStore.bake({
-                      modelId: resolvedId,
-                      slot: 'original',
-                      signature: `original:${resolvedId}`,
-                      encode: () => sidecarBytes,
-                    });
-                  }
-                } catch (err) {
-                  console.warn(`[SceneCollection] Unreadable sidecar file at "${sidecarPath}", falling back to preview:`, err);
-                }
-              }
+            const residentBodies = native?.bodies.get(i);
+            let decodedSplitBodies: GeometryWithBounds[] | undefined;
+            if (residentBodies && core) {
+              decodedSplitBodies = await residentBodyGeometries(core, residentBodies, geometry.center);
+            } else if (bodyChunks?.has(model.id)) {
+              decodedSplitBodies = await decodeBodyChunk(bodyChunks.get(model.id) as Uint8Array, geometry.center);
             }
-
-            const decodedSplitBodies = bodyChunks?.has(model.id)
-              ? await decodeBodyChunk(bodyChunks.get(model.id) as Uint8Array, geometry.center)
-              : undefined;
             const polygonCount = countTriangles(geometry.geometry);
             const color = clampHexColor(model.color, DEFAULT_MESH_COLOR);
             const importedPlateId = plateIdForImport(model.plateId);
@@ -7495,6 +7522,76 @@ export function useSceneCollectionManager(options?: {
                 ? { bodyColors: model.bodyColors.map((color) => color ?? undefined) }
                 : {}),
             });
+            const imported = importedModels[importedModels.length - 1];
+
+            const meshRange = native?.meshRanges.get(model.id);
+            if (meshRange && declaredSha && storedHashes.has(contentHash)) {
+              adoptPromises.push(exportManager().then((manager) => manager.adoptFileChunk(imported, 'preview', {
+                data: meshRange,
+                compression: meshRange.compression,
+                uncompressedSize: meshRange.uncompressedSize,
+              }, declaredSha)));
+            }
+
+            const origRange = native?.originalRanges.get(model.id);
+            const origSha = model.originalRef?.sha256?.trim();
+            const origMeshChunk = originalMeshChunks?.get(model.id);
+            const origMeshBytes = origRange || origMeshChunk ? undefined : resolvedOriginalMeshBytes?.get(model.id);
+            if (origRange && origSha) {
+              adoptPromises.push(exportManager().then((manager) => manager.adoptFileChunk(imported, 'original', {
+                data: origRange,
+                compression: origRange.compression,
+                uncompressedSize: origRange.uncompressedSize,
+              }, origSha)));
+            } else if (origRange) {
+              void readVoxlFileRange(origRange)
+                .then((data) => meshChunkStore.bake({
+                  modelId: resolvedId,
+                  slot: 'original',
+                  signature: `original:${resolvedId}`,
+                  precompressed: { data, compression: origRange.compression, uncompressedSize: origRange.uncompressedSize },
+                  encode: () => new Uint8Array(0),
+                }))
+                .catch((error: unknown) => console.warn(`[SceneCollection] Could not read the original mesh of "${model.name}":`, error));
+            } else if (origMeshChunk) {
+              void meshChunkStore.bake({
+                modelId: resolvedId,
+                slot: 'original',
+                signature: `original:${resolvedId}`,
+                precompressed: origMeshChunk,
+                encode: () => resolvedOriginalMeshBytes?.get(model.id) ?? new Uint8Array(0),
+              });
+            } else if (origMeshBytes) {
+              void meshChunkStore.bake({
+                modelId: resolvedId,
+                slot: 'original',
+                signature: `original:${resolvedId}`,
+                encode: () => origMeshBytes,
+              });
+            } else {
+              const origRefToResolve = model.originalRef ?? (
+                typeof model.sourcePath === 'string' && model.sourcePath.trim().length > 0
+                  ? { mode: 'external-file' as const, fileName: model.sourcePath }
+                  : undefined
+              );
+              const sidecarPath = resolveOriginalRefSidecar(origRefToResolve, voxlPath);
+
+              if (sidecarPath) {
+                try {
+                  const sidecarBytes = await readSidecarFileBytes(sidecarPath);
+                  if (sidecarBytes) {
+                    void meshChunkStore.bake({
+                      modelId: resolvedId,
+                      slot: 'original',
+                      signature: `original:${resolvedId}`,
+                      encode: () => sidecarBytes,
+                    });
+                  }
+                } catch (err) {
+                  console.warn(`[SceneCollection] Unreadable sidecar file at "${sidecarPath}", falling back to preview:`, err);
+                }
+              }
+            }
 
             // Store meshModifiers externally so model objects stay lightweight
             if (model.meshModifiers) {
@@ -7514,6 +7611,7 @@ export function useSceneCollectionManager(options?: {
             `${dedupHits} duplicate(s) reused (skipped decode + native repair).`,
           );
         }
+        await Promise.all(adoptPromises);
 
         const placedAt = performance.now();
 

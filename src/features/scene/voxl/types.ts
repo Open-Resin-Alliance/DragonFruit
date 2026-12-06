@@ -271,10 +271,23 @@ export type BuildVoxlDocumentInput = {
   materials?: unknown[];
 };
 
-export interface PrecompressedChunk {
-  data: Uint8Array;
+/** A chunk's stored bytes inside a VOXL file a native source holds open. */
+export interface VoxlFileRange {
+  sourceId: string;
+  offset: number;
+  compressedSize: number;
   compression: number;
   uncompressedSize: number;
+}
+
+export interface PrecompressedChunk {
+  data: Uint8Array | VoxlFileRange;
+  compression: number;
+  uncompressedSize: number;
+}
+
+export function storedChunkLength(data: Uint8Array | VoxlFileRange): number {
+  return data instanceof Uint8Array ? data.length : data.compressedSize;
 }
 
 /**
@@ -283,36 +296,74 @@ export interface PrecompressedChunk {
  * V2 binary files provide pre-decoded mesh bytes in `meshBytes`,
  * keyed by model ID, so the consumer can skip base64 round-trips.
  */
-/** Where a model's mesh chunk sits inside the container it was read from. */
-export type VoxlMeshRange = {
+/** Where a chunk sits inside the container it was read from. */
+export type VoxlChunkRange = {
   /** Byte offset of the chunk's data in the file. */
   offset: number;
   /** Length of the stored (compressed) bytes. */
   compressedSize: number;
-  /** Length once decompressed, as the directory records it. */
-  uncompressedSize: number;
   /** The container's compression code: 0 none, 1 zlib. */
   compression: number;
+  /** Length once decompressed, as the directory records it. */
+  uncompressedSize: number;
+};
+
+/** A MESH chunk `voxl_open_file` loaded into the native mesh store. */
+export type VoxlResidentMesh = {
+  chunkIndex: number;
+  meshId: string;
+  vertexCount: number;
+  triangleCount: number;
+  /** The classification of the loaded payload, when it was asked for. */
+  report: MeshHealthReport | null;
+  repairedFloats: number;
+  totalVertices: number;
+  range: VoxlChunkRange;
+};
+
+/** A model's `BODY` chunk, loaded into the native mesh store. */
+export type VoxlResidentBodies = {
+  index: number;
+  center: [number, number, number];
+  meshes: Array<{ meshId: string; vertexCount: number; triangleCount: number }>;
+};
+
+/** What `voxl_open_file` returns. Missing optional JSON chunks are null. */
+export type VoxlOpenResult = {
+  sourceId: string;
+  meta: VoxlMeta;
+  scene: VoxlSceneState | null;
+  models: VoxlModelEntry[] | null;
+  supports: DragonfruitImportFormat;
+  extensions: Record<string, unknown> | null;
+  materials: unknown[] | null;
+  meshes: VoxlResidentMesh[];
+  bodies: VoxlResidentBodies[];
+  originals: Array<{ index: number; range: VoxlChunkRange }>;
+  modifiers: Array<{ kind: 'HSRC' | 'CAVT' | 'PSRC'; index: number; range: VoxlChunkRange }>;
 };
 
 export type ParsedVoxlResult = {
   /** The parsed document normalised to V1 schema shape. */
   document: VoxlDocumentV1;
-  /** Pre-decoded mesh bytes keyed by model ID (populated for V2 files, and empty
-   *  for the models a deferred parse left to the native loader by range). */
+  /** Pre-decoded mesh bytes keyed by model ID (populated for V2 bytes parses). */
   meshBytes: Map<string, Uint8Array>;
   /**
-   * Mesh chunk locations keyed by model ID, when the parse deferred them
-   * (`deferMeshChunks`): the native loader reads and inflates these itself, so a
-   * scene load never holds 677 MB of mesh bytes in the webview. A model with a
-   * range has no entry in `meshBytes`, and a caller that cannot reach the file
-   * (no path) must parse without deferring.
+   * Set when Rust opened the file (`voxl_open_file`): the MESH and BODY chunks are
+   * resident in the native mesh store, keyed by chunk index, and the MESH and ORIG
+   * chunk ranges are keyed by model ID.
    */
-  meshRanges?: Map<string, VoxlMeshRange>;
+  native?: {
+    sourceId: string;
+    meshes: Map<number, VoxlResidentMesh>;
+    bodies: Map<number, VoxlResidentBodies>;
+    meshRanges: Map<string, VoxlFileRange>;
+    originalRanges: Map<string, VoxlFileRange>;
+  };
   /** Pre-decoded original full-res mesh bytes keyed by model ID (if ORIG chunk present). */
   originalMeshBytes?: Map<string, Uint8Array>;
   /** Pre-compressed original mesh chunks for lazy decompression. */
-  originalMeshChunks?: Map<string, PrecompressedChunk>;
+  originalMeshChunks?: Map<string, PrecompressedChunk & { data: Uint8Array }>;
   /** The detected layout revision of a binary file (2.1 inline, 3.1 chunked), or 1 for V1 JSON. */
   sourceVersion: number;
   /** Raw `BODY` chunk payloads keyed by model ID (V3.4). */

@@ -11,8 +11,10 @@ use dragonfruit_islands::geometry::{binary_stl_mesh, Triangle};
 use dragonfruit_islands::model::{RleLabels, RleMask};
 use dragonfruit_mesh_core::dfim;
 use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
+use dragonfruit_mesh_core::mesh_ops::sanitize_non_finite;
 use dragonfruit_mesh_core::primitives::dfsp::{self, Dfsp};
 use dragonfruit_mesh_core::three::Mat4;
+use dragonfruit_mesh_repair::{classify_support_split, RepairOptions};
 use dragonfruit_slicing_engine::assembly::{
     AssembledSlice, AssemblyPartRef, AssemblyRange, SliceAssembler,
 };
@@ -555,9 +557,6 @@ pub struct VoxlModelEntry {
     /// Where the model sits on the plate. Absent means identity.
     #[serde(default)]
     pub transform: Option<VoxlModelTransform>,
-    /// The model/support split the file was written with, if it had one.
-    #[serde(default)]
-    pub classification: Option<VoxlClassification>,
 }
 
 /// A triple out of a `MODL` entry: a translation in millimetres, a rotation in
@@ -606,27 +605,6 @@ impl Default for VoxlModelTransform {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
-pub struct VoxlTriangleCount {
-    #[serde(default)]
-    pub triangle_count: u64,
-}
-
-/// The model/support boundary a VOXL was written with.
-///
-/// The boundary is a triangle index into the mesh the classifying pass *ended* with,
-/// which is `post` — `pre` is the mesh that was sent in. A reader checks `post`
-/// against the triangles it holds and ignores the classification otherwise; see
-/// `reportAddressesTriangleSoup` on the TypeScript side and
-/// `docs/dev/voxl-format-spec.md`.
-#[derive(Debug, Clone, Copy, Default, serde::Deserialize, serde::Serialize)]
-pub struct VoxlClassification {
-    #[serde(default)]
-    pub post: VoxlTriangleCount,
-    #[serde(default)]
-    pub model_triangle_count: Option<u64>,
-}
-
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 pub struct VoxlMeshRef {
     pub mode: Option<String>,
@@ -642,12 +620,26 @@ pub struct VoxlLoadedMesh {
     pub total_triangle_count: usize,
 }
 
-/// A mesh chunk or file: DFIM when it starts with the DFIM magic, else binary STL.
-pub fn parse_mesh_bytes(data: &[u8]) -> Result<IndexedMesh, String> {
-    if data.starts_with(&dfim::MAGIC) {
-        return read_mesh_dfim_from_bytes(data);
+/// A mesh payload as a reader slices it: DFIM when it starts with the DFIM magic, else
+/// STL, classified into model-first and support-second triangles unless it is support
+/// geometry. Returns the mesh and its model triangle count.
+pub fn classified_payload(
+    bytes: &[u8],
+    support: bool,
+) -> Result<(IndexedMesh, Option<usize>), String> {
+    let mut mesh = if bytes.starts_with(&dfim::MAGIC) {
+        read_mesh_dfim_from_bytes(bytes)?
+    } else {
+        dragonfruit_mesh_repair::io::stl::parse_bytes(bytes).map_err(|e| e.to_string())?
+    };
+    let mut model_triangle_count = None;
+    if !support {
+        let outcome = classify_support_split(mesh, &RepairOptions::default());
+        mesh = outcome.mesh;
+        model_triangle_count = outcome.report.model_triangle_count;
     }
-    binary_stl_mesh(data)
+    sanitize_non_finite(&mut mesh);
+    Ok((mesh, model_triangle_count))
 }
 
 /// Error text for a VOXL container below the supported binary floor.
@@ -845,30 +837,8 @@ fn apply_model_transform(positions: &mut [Vec3], transform: Option<&VoxlModelTra
     }
 }
 
-/// The model/support boundary a model's classification names, if it still addresses
-/// the triangles it was loaded with.
-///
-/// The same rule the TypeScript reader applies (`reportAddressesTriangleSoup`): the
-/// boundary is an index into the mesh the classifying pass ended with, so `post` is
-/// the count to check, and a boundary that is not strictly inside the mesh splits
-/// nothing.
-fn voxl_classification_split(
-    classification: Option<&VoxlClassification>,
-    triangles: usize,
-) -> Option<usize> {
-    let classification = classification?;
-    let boundary = classification.model_triangle_count? as usize;
-    if classification.post.triangle_count as usize != triangles
-        || boundary == 0
-        || boundary >= triangles
-    {
-        return None;
-    }
-    Some(boundary)
-}
-
 /// Resolve a VOXL container's geometry: one model at a time, `ORIG` over a sidecar
-/// over `MESH`, placed by its transform and split by its baked classification.
+/// over `MESH`, placed by its transform and split by classifying its payload.
 ///
 /// Both CLI entry points read VOXL through this, because the second reader of the
 /// format is where the two implementations drifted: the triangle order here is the
@@ -904,22 +874,25 @@ fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlLoadedMesh, Str
         let embedded = chunks
             .iter()
             .find(|c| &c.tag == b"ORIG" && c.index == chunk_index);
-        let mut mesh = match embedded {
-            Some(chunk) => parse_mesh_bytes(&decompress_chunk_bytes(data, chunk)?)?,
+        let bytes = match embedded {
+            Some(chunk) => decompress_chunk_bytes(data, chunk)?,
             None => {
                 let sidecar = voxl_sidecar_path(model, path).filter(|candidate| candidate.exists());
                 match sidecar {
-                    Some(sidecar) => load_binary_stl(&sidecar)?,
+                    Some(sidecar) => std::fs::read(&sidecar)
+                        .map_err(|e| format!("Failed to read {}: {e}", sidecar.display()))?,
                     None => match chunks
                         .iter()
                         .find(|c| &c.tag == b"MESH" && c.index == chunk_index)
                     {
-                        Some(chunk) => parse_mesh_bytes(&decompress_chunk_bytes(data, chunk)?)?,
+                        Some(chunk) => decompress_chunk_bytes(data, chunk)?,
                         None => continue,
                     },
                 }
             }
         };
+        let (mut mesh, count) = classified_payload(&bytes, is_support)?;
+        drop(bytes);
 
         apply_model_transform(&mut mesh.positions, model.transform.as_ref());
 
@@ -927,7 +900,7 @@ fn collect_voxl_geometry(data: &[u8], path: &Path) -> Result<VoxlLoadedMesh, Str
         let boundary = if is_support {
             0
         } else {
-            voxl_classification_split(model.classification.as_ref(), total).unwrap_or(total)
+            count.filter(|&n| n > 0 && n < total).unwrap_or(total)
         };
         let base = positions.len() as u32;
         let offset = |triangle: &[u32; 3]| triangle.map(|vertex| vertex + base);
@@ -1685,75 +1658,80 @@ mod tests {
         bytes
     }
 
-    /// Two triangles, one at z=1 and one at z=5.
-    fn two_triangle_stl() -> Vec<u8> {
-        stl_bytes(&[
-            [0.0, 0.0, 1.0, 1.0, 0.0, 1.0, 0.0, 1.0, 1.0],
-            [0.0, 0.0, 5.0, 1.0, 0.0, 5.0, 0.0, 1.0, 5.0],
-        ])
+    /// The outward-wound facets of an axis-aligned cube at `min` with edge `size`,
+    /// each face split into an `n` x `n` grid.
+    fn cube_facets(min: [f32; 3], size: f32, n: usize) -> Vec<[f32; 9]> {
+        let step = size / n as f32;
+        let mut facets = Vec::with_capacity(12 * n * n);
+        for axis in 0..3 {
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            for side in [0, n] {
+                let point = |i: usize, j: usize| {
+                    let mut grid = [0; 3];
+                    grid[axis] = side;
+                    grid[u] = i;
+                    grid[v] = j;
+                    std::array::from_fn::<f32, 3, _>(|k| min[k] + grid[k] as f32 * step)
+                };
+                let facet =
+                    |p: [[f32; 3]; 3]| -> [f32; 9] { std::array::from_fn(|k| p[k / 3][k % 3]) };
+                for i in 0..n {
+                    for j in 0..n {
+                        let (a, b, c, d) = (
+                            point(i, j),
+                            point(i + 1, j),
+                            point(i + 1, j + 1),
+                            point(i, j + 1),
+                        );
+                        if side == n {
+                            facets.extend([facet([a, b, c]), facet([a, c, d])]);
+                        } else {
+                            facets.extend([facet([a, c, b]), facet([a, d, c])]);
+                        }
+                    }
+                }
+            }
+        }
+        facets
     }
 
     #[test]
-    fn voxl_v2_applies_the_model_transform_before_the_bake_boundary() {
-        // A quarter turn about Z, then 10 mm along X. The mesh's bbox centre is
-        // (0.5, 0.5, 3), so the first corner lands at (10.5, -0.5, -2): the first
-        // triangle's z=1 becomes z=-2, and its x=0 becomes x=10.5.
-        let modl = serde_json::json!([{
-            "id": "m1",
-            "visible": true,
-            "isSupportGeometry": false,
-            "mesh": { "chunkIndex": 0 },
-            "transform": {
-                "position": { "x": 10.0, "y": 0.0, "z": 0.0 },
-                "rotation": { "x": 0.0, "y": 0.0, "z": std::f32::consts::FRAC_PI_2 },
-                "scale": { "x": 1.0, "y": 1.0, "z": 1.0 }
-            },
-            "classification": {
-                "pre": { "triangle_count": 4 },
-                "post": { "triangle_count": 2 },
-                "model_triangle_count": 1
-            }
-        }])
-        .to_string();
-
-        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &two_triangle_stl())).unwrap();
-
-        assert_eq!(voxl.total_triangle_count, 2);
-        assert_eq!(
-            voxl.model_triangle_count, 1,
-            "the baked boundary splits the mesh"
+    fn voxl_ignores_the_stored_classification_and_classifies_the_payload() {
+        // Support posts first: small cubes below 1 mm, then a body above 5 mm.
+        let mut facets = Vec::new();
+        for k in 0..200 {
+            let (x, y) = ((k % 20) as f32, (k / 20) as f32 - 20.0);
+            facets.extend(cube_facets([x, y, 0.0], 0.5, 1));
+        }
+        facets.extend(cube_facets([0.0, 0.0, 5.0], 10.0, 10));
+        let stl = stl_bytes(&facets);
+        let total = facets.len();
+        let expected = classify_support_split(
+            dragonfruit_mesh_repair::io::stl::parse_bytes(&stl).unwrap(),
+            &RepairOptions::default(),
+        )
+        .report
+        .model_triangle_count
+        .unwrap_or(0);
+        assert!(
+            expected > 0 && expected < total,
+            "the fixture splits: {expected} of {total}"
         );
-        let first = voxl.mesh.tri_positions(0)[0];
-        assert!((first.x - 10.5).abs() < 1e-5, "x was {}", first.x);
-        assert!((first.y + 0.5).abs() < 1e-5, "y was {}", first.y);
-        assert!((first.z + 2.0).abs() < 1e-5, "z was {}", first.z);
-        // The support tail carries the same placement: a quarter turn about Z leaves
-        // z alone, so the second triangle stays at z=5 minus the centre = +2.
-        let support = voxl.mesh.tri_positions(1)[0];
-        assert!((support.z - 2.0).abs() < 1e-5);
-        assert!((support.x - 10.5).abs() < 1e-5);
-    }
 
-    #[test]
-    fn voxl_v2_ignores_a_classification_that_does_not_address_the_payload() {
-        // `post` says three triangles; the payload has two. The boundary describes a
-        // different mesh, so nothing is split and every triangle stays model.
         let modl = serde_json::json!([{
             "id": "m1",
-            "visible": true,
             "mesh": { "chunkIndex": 0 },
             "classification": {
-                "pre": { "triangle_count": 3 },
-                "post": { "triangle_count": 3 },
+                "post": { "triangle_count": total },
                 "model_triangle_count": 1
             }
         }])
         .to_string();
 
-        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &two_triangle_stl())).unwrap();
+        let voxl = load_voxl_from_bytes(&voxl_v2_container(&modl, &stl)).unwrap();
 
-        assert_eq!(voxl.total_triangle_count, 2);
-        assert_eq!(voxl.model_triangle_count, 2);
+        assert_eq!(voxl.total_triangle_count, total);
+        assert_eq!(voxl.model_triangle_count, expected);
     }
 
     #[test]

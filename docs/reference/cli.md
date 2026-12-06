@@ -74,6 +74,15 @@ Every command prints `[command] Xms` timing to stderr.
 | `mesh read-stl <input.stl> -o <dir>` | Parse binary STL → `mesh.dfim` + `mesh-info.json` | `cli::load_binary_stl` |
 | `mesh info <dir-or-stl> [--json]` | Print triangles, bbox, volume | `islands::geometry::mesh_triangles` + `cli::compute_bbox` |
 | `mesh export-stl -i <dir> -o <out.stl>` | Write `mesh.dfim` back to binary STL | `cli::read_mesh_dfim` |
+| `mesh classify <input> -o <dir> [--support]` | Classify an STL or DFIM payload into model and support triangles → `mesh.dfim` + `classification.json` | `cli::classified_payload` |
+
+`mesh classify` runs the app loader's model/support classification
+(`classify_support_split`) on the payload and writes the reordered mesh to
+`mesh.dfim`, model triangles first, then support triangles. `classification.json`
+holds `{ "model_triangle_count": N }`, the number of leading model triangles, or
+`null` when the payload has no split. `--support` marks the payload as support
+geometry: it is not classified and the count is `null`. Non-finite coordinates
+become 0 in either case.
 
 **Example:**
 ```bash
@@ -203,7 +212,7 @@ and prints `[command] Xms` to stderr.
 | `scene transform-model <voxl> --id <id> [--position x,y,z] [--rotate x,y,z] [--scale x,y,z]` | Set transform | VOXL mutation |
 | `scene duplicate <voxl> --id <id> [--count N] [--offset x,y,z]` | Duplicate model | VOXL mutation |
 | `scene arrange <voxl> --mesh-dir <dir> [--spacing 2] [--build-width-mm 218] [--build-depth-mm 122] [--anchor center]` | Auto-arrange on plate | `highPrecisionArrange` (SAT nesting) |
-| `scene slice <voxl> -o <out> --mesh-dir <dir> [--plate <id or n>] [--printer <profile.json>] [--material <material.json>] [--aa-preset P] [--aa-settings <aa.json>] [--lut-curves <curves.json>] [--legacy-mesh] [--dump-mesh <mesh.dfim>]` | Assemble + slice via Rust, with the job the app would build | Loads STLs → applies transforms → `assembleSliceJob` → `dragonfruit-cli slice run` |
+| `scene slice <voxl> -o <out> --mesh-dir <dir> [--plate <id or n>] [--printer <profile.json>] [--material <material.json>] [--aa-preset P] [--aa-settings <aa.json>] [--lut-curves <curves.json>] [--legacy-mesh] [--dump-mesh <mesh.dfim>]` | Assemble + slice via Rust, with the job the app would build | Loads STLs → `dragonfruit-cli mesh classify` → applies transforms → `assembleSliceJob` → `dragonfruit-cli slice run` |
 | `scene load <voxl> [--json]` | Dump full scene | `voxl/codec::parseVoxlAuto` |
 
 **`scene slice` builds the same job as the app.** With `--printer` (an official
@@ -258,6 +267,10 @@ library), `scene slice` stops with an error instead.
 anti-aliasing and compression included. What the app takes from its
 performance settings gets the defaults: `auto` PNG compression and no AA on
 supports.
+
+Each model's mesh payload goes through `dragonfruit-cli mesh classify` before
+its transform, so its model/support split is the one the app's loader computes
+from the geometry; the `classification` stored in the scene is not read.
 
 With a printer, the slice is assembled by the app's own code: `sliceMeshParts`
 orders each model's triangles model section first and assigns tanks,

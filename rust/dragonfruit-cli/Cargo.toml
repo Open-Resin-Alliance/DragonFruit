@@ -1,6 +1,6 @@
 [package]
 name = "dragonfruit-cli"
-version = "2.3.0"
+version = "2.4.0"
 edition = "2021"
 default-run = "dragonfruit-cli"
 
@@ -16,6 +16,7 @@ path = "src/lib.rs"
 dragonfruit-slicing-engine = { path = "../dragonfruit-slicing-engine" }
 dragonfruit-islands = { path = "../dragonfruit-islands" }
 dragonfruit-mesh-core = { path = "../dragonfruit-mesh-core" }
+dragonfruit-mesh-repair = { path = "../dragonfruit-mesh-repair" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }

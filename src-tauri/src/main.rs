@@ -17,6 +17,7 @@ mod ao_vertex;
 mod overhang;
 mod spacemouse;
 mod updater_channel;
+mod voxl_source;
 
 fn default_minimum_aa_alpha_percent() -> f32 {
     35.0
@@ -3865,6 +3866,10 @@ fn main() {
             file_writer_ipc::file_write_open,
             file_writer_ipc::file_write_append,
             file_writer_ipc::file_write_close,
+            file_writer_ipc::file_write_append_range,
+            voxl_source::voxl_open_file,
+            voxl_source::voxl_load_modifier_mesh,
+            voxl_source::voxl_source_read,
             scene_file_begin_atomic_write,
             scene_file_commit_atomic,
             scene_file_discard_atomic_temp,

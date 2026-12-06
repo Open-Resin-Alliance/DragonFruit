@@ -133,6 +133,19 @@ enum MeshCommands {
         #[arg(short, long)]
         output: PathBuf,
     },
+
+    /// Classify a mesh payload (STL or DFIM) into model and support triangles,
+    /// writing mesh.dfim + classification.json
+    Classify {
+        /// Input STL or DFIM file
+        input: PathBuf,
+        /// Output directory
+        #[arg(short, long)]
+        output: PathBuf,
+        /// Treat the payload as support geometry (no model section)
+        #[arg(long)]
+        support: bool,
+    },
 }
 
 // ===========================================================================
@@ -598,6 +611,25 @@ fn cmd_mesh_export_3mf(input: &Path, output: &Path) -> Result<(), String> {
         "export-3mf: {} triangles -> {}",
         mesh.triangles.len(),
         output.display()
+    );
+    Ok(())
+}
+
+fn cmd_mesh_classify(input: &Path, output: &Path, support: bool) -> Result<(), String> {
+    ensure_dir(output)?;
+    let bytes =
+        std::fs::read(input).map_err(|e| format!("Failed to read {}: {e}", input.display()))?;
+    let (mesh, model_triangle_count) = classified_payload(&bytes, support)?;
+    drop(bytes);
+    write_mesh_dfim(&output.join("mesh.dfim"), &mesh)?;
+    write_json(
+        &output.join("classification.json"),
+        &serde_json::json!({ "model_triangle_count": model_triangle_count }),
+    )?;
+    eprintln!(
+        "classify: {} triangles, model section {:?}",
+        mesh.triangles.len(),
+        model_triangle_count
     );
     Ok(())
 }
@@ -2331,6 +2363,7 @@ fn main() {
             MeshCommands::Info { .. } => "mesh info",
             MeshCommands::ExportStl { .. } => "mesh export-stl",
             MeshCommands::Export3mf { .. } => "mesh export-3mf",
+            MeshCommands::Classify { .. } => "mesh classify",
         },
         Commands::Benchmark { .. } => "benchmark",
         Commands::Island { command } => match command {
@@ -2367,6 +2400,11 @@ fn main() {
             MeshCommands::Info { input, json } => cmd_mesh_info(&input, json),
             MeshCommands::ExportStl { input, output } => cmd_mesh_export_stl(&input, &output),
             MeshCommands::Export3mf { input, output } => cmd_mesh_export_3mf(&input, &output),
+            MeshCommands::Classify {
+                input,
+                output,
+                support,
+            } => cmd_mesh_classify(&input, &output, support),
         },
 
         Commands::Benchmark {

@@ -35,6 +35,7 @@ import { runWithConcurrency } from '@/utils/runWithConcurrency';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
   VOXL_MAGIC,
+  storedChunkLength,
   type BuildVoxlDocumentInput,
   type ParsedVoxlResult,
   type VoxlMeshRef,
@@ -42,7 +43,7 @@ import {
   type VoxlModelEntry,
   type VoxlSceneState,
   type PrecompressedChunk,
-  type VoxlMeshRange,
+  type VoxlFileRange,
 } from './types';
 import type { DragonfruitImportFormat } from '@/supports/types';
 import type { ModelMeshModifiers } from '@/features/mesh-modifiers/types';
@@ -136,6 +137,11 @@ interface ChunkDirEntry {
   uncompressedSize: number;
 }
 
+type StoredBytesChunk = PrecompressedChunk & { data: Uint8Array };
+
+/** Identity of a chunk still in the opened scene file: its source and offset. */
+const fileRangeKey = (range: VoxlFileRange): string => `range:${range.sourceId}:${range.offset}`;
+
 // ─── Text Encoder / Decoder ───────────────────────────────────────────────────
 
 const textEncoder = new TextEncoder();
@@ -206,6 +212,21 @@ export class VoxlSizeLimitError extends Error {
     this.oversizeChunks = args.oversizeChunks;
     this.perModelBreakdown = args.perModelBreakdown;
     this.userMessage = args.userMessage;
+  }
+}
+
+/**
+ * A save needed chunks of the opened scene file (ORIG meshes or modifier
+ * snapshots) after that file was overwritten in place. Names the models whose
+ * chunks can no longer be read.
+ */
+export class VoxlSourceChangedError extends Error {
+  readonly modelNames: string[];
+
+  constructor(modelNames: string[]) {
+    super(`The scene file changed on disk after it was opened: ${modelNames.join(', ')}`);
+    this.name = 'VoxlSourceChangedError';
+    this.modelNames = modelNames;
   }
 }
 
@@ -337,6 +358,10 @@ export interface VoxlSerializeOptions {
    * no fingerprint ⇒ never skips).
    */
   previousFingerprint?: string;
+  /** Streaming writer: copy a chunk that is still a range of the opened scene file. */
+  emitFileRange?: (range: VoxlFileRange) => Promise<void>;
+  /** Buffered writer: the stored bytes of a chunk that is still a range of the opened scene file. */
+  readFileRange?: (range: VoxlFileRange) => Promise<Uint8Array>;
 }
 
 /**
@@ -363,7 +388,7 @@ interface ResolvedChunk {
   type: string;
   index: number;
   compression: number;
-  data: Uint8Array;
+  data: Uint8Array | VoxlFileRange;
   uncompressedSize: number;
   /** SHA-256 hex of the raw content; populated only when a `chunkCache` is in use. */
   digest?: string;
@@ -503,7 +528,12 @@ async function prepareVoxlDocumentV2(
   const precompressedOriginal = options?.precompressedOriginal;
   const originalMeshBytes = options?.originalMeshBytes;
   const embedOriginalMesh = options?.embedOriginalMesh ?? true;
-  const chunkModifierSnapshots = options?.chunkModifierSnapshots ?? true;
+  // Inline output would need the snapshot bytes in TS, and a range only comes
+  // from a chunked file.
+  const hasModifierRange = input.models.some(({ meshModifiers: mm }) => Boolean(
+    mm?.hollowing?.sourcePositionsRange || mm?.hollowing?.cavityPositionsRange || mm?.holePunchSourcePositionsRange,
+  ));
+  const chunkModifierSnapshots = (options?.chunkModifierSnapshots ?? true) || hasModifierRange;
   const nowIso = new Date().toISOString();
 
   // ── Build chunk payloads ──────────────────────────────────────────────
@@ -580,12 +610,30 @@ async function prepareVoxlDocumentV2(
   // hit in the resolve step below can reuse the compressed bytes without ever
   // decoding. `cacheKey` is a small, stable per-model handle; the base64 string
   // itself is the cache's `===` signal.
-  interface ModifierChunk { type: string; index: number; b64: string; cacheKey: string; }
+  type ModifierChunk =
+    | { type: string; index: number; b64: string; cacheKey: string }
+    | { type: string; index: number; range: VoxlFileRange };
   const modifierChunks: ModifierChunk[] = [];
   const strippedModifiersByModel = new Map<number, ModelMeshModifiers>();
   const hollowSourceOwner = new Map<string, number>();
   const hollowCavityOwner = new Map<string, number>();
   const holeSourceOwner = new Map<string, number>();
+  // A snapshot still in the opened file is keyed by where it lives there.
+  const claimSnapshot = (
+    owners: Map<string, number>,
+    type: string,
+    index: number,
+    b64: string | undefined,
+    range: VoxlFileRange | undefined,
+    cacheKey: string,
+  ): number | undefined => {
+    const key = b64 || fileRangeKey(range!);
+    const owner = owners.get(key);
+    if (owner !== undefined) return owner;
+    owners.set(key, index);
+    modifierChunks.push(b64 ? { type, index, b64, cacheKey } : { type, index, range: range! });
+    return undefined;
+  };
 
   // Skipped entirely when chunkModifierSnapshots is false: the base64 blobs stay
   // inline in the MODL entries (pre-3.1 "2.1" layout) and no HSRC/CAVT/PSRC
@@ -602,30 +650,20 @@ async function prepareVoxlDocumentV2(
       let cavityChunkIndex: number | undefined;
       let hollowChanged = false;
 
-      if (h.sourcePositionsBase64) {
-        const owner = hollowSourceOwner.get(h.sourcePositionsBase64);
-        if (owner === undefined) {
-          hollowSourceOwner.set(h.sourcePositionsBase64, i);
-          modifierChunks.push({ type: CHUNK_HSRC, index: i, b64: h.sourcePositionsBase64, cacheKey: `${modelId}:hsrc` });
-        } else {
-          sourceChunkIndex = owner;
-        }
+      if (h.sourcePositionsBase64 || h.sourcePositionsRange) {
+        sourceChunkIndex = claimSnapshot(hollowSourceOwner, CHUNK_HSRC, i, h.sourcePositionsBase64, h.sourcePositionsRange, `${modelId}:hsrc`);
         hollowChanged = true;
       }
-      if (h.cavityPositionsBase64) {
-        const owner = hollowCavityOwner.get(h.cavityPositionsBase64);
-        if (owner === undefined) {
-          hollowCavityOwner.set(h.cavityPositionsBase64, i);
-          modifierChunks.push({ type: CHUNK_CAVT, index: i, b64: h.cavityPositionsBase64, cacheKey: `${modelId}:cavt` });
-        } else {
-          cavityChunkIndex = owner;
-        }
+      if (h.cavityPositionsBase64 || h.cavityPositionsRange) {
+        cavityChunkIndex = claimSnapshot(hollowCavityOwner, CHUNK_CAVT, i, h.cavityPositionsBase64, h.cavityPositionsRange, `${modelId}:cavt`);
         hollowChanged = true;
       }
       if (hollowChanged) {
         nextHollowing = { ...h };
         delete nextHollowing.sourcePositionsBase64;
+        delete nextHollowing.sourcePositionsRange;
         delete nextHollowing.cavityPositionsBase64;
+        delete nextHollowing.cavityPositionsRange;
         // Owners default to their own index (no pointer) so single-owner files
         // stay byte-identical to the non-dedup case.
         if (sourceChunkIndex !== undefined) nextHollowing.sourceChunkIndex = sourceChunkIndex;
@@ -635,14 +673,8 @@ async function prepareVoxlDocumentV2(
 
     let holePunchSourceChunkIndex: number | undefined;
     let holeSourceStripped = false;
-    if (mm.holePunchSourcePositionsBase64) {
-      const owner = holeSourceOwner.get(mm.holePunchSourcePositionsBase64);
-      if (owner === undefined) {
-        holeSourceOwner.set(mm.holePunchSourcePositionsBase64, i);
-        modifierChunks.push({ type: CHUNK_PSRC, index: i, b64: mm.holePunchSourcePositionsBase64, cacheKey: `${modelId}:psrc` });
-      } else {
-        holePunchSourceChunkIndex = owner;
-      }
+    if (mm.holePunchSourcePositionsBase64 || mm.holePunchSourcePositionsRange) {
+      holePunchSourceChunkIndex = claimSnapshot(holeSourceOwner, CHUNK_PSRC, i, mm.holePunchSourcePositionsBase64, mm.holePunchSourcePositionsRange, `${modelId}:psrc`);
       holeSourceStripped = true;
     }
 
@@ -650,6 +682,7 @@ async function prepareVoxlDocumentV2(
       const stripped: ModelMeshModifiers = { ...mm, hollowing: nextHollowing };
       if (holeSourceStripped) {
         delete stripped.holePunchSourcePositionsBase64;
+        delete stripped.holePunchSourcePositionsRange;
         if (holePunchSourceChunkIndex !== undefined) stripped.holePunchSourceChunkIndex = holePunchSourceChunkIndex;
       }
       strippedModifiersByModel.set(i, stripped);
@@ -807,6 +840,17 @@ async function prepareVoxlDocumentV2(
   // deferred via `rawThunk` so a cache hit (the common transform-edit case)
   // reuses the compressed bytes without decoding the up-to-512-MiB string.
   for (const chunk of modifierChunks) {
+    if ('range' in chunk) {
+      const { range } = chunk;
+      pending.push({
+        type: chunk.type,
+        index: chunk.index,
+        pre: { data: range, compression: range.compression, uncompressedSize: range.uncompressedSize },
+        compress: true,
+        digestHint: fileRangeKey(range),
+      });
+      continue;
+    }
     pending.push({
       type: chunk.type,
       index: chunk.index,
@@ -863,7 +907,12 @@ async function prepareVoxlDocumentV2(
     }
 
     if (chunk.pre) {
-      const digest = wantFingerprint ? (chunk.digestHint ?? await sha256Hex(chunk.pre.data)) : undefined;
+      let digest: string | undefined;
+      if (wantFingerprint) {
+        if (chunk.digestHint !== undefined) digest = chunk.digestHint;
+        else if (chunk.pre.data instanceof Uint8Array) digest = await sha256Hex(chunk.pre.data);
+        else throw new Error('VOXL: a file-range chunk needs its digest');
+      }
       return {
         type: chunk.type,
         index: chunk.index,
@@ -876,7 +925,7 @@ async function prepareVoxlDocumentV2(
     }
 
     const raw = chunk.raw ?? chunk.rawThunk!();
-    let result: ResolvedChunk;
+    let result: ResolvedChunk & { data: Uint8Array };
     if (chunk.compress && raw.length > 64) {
       if (chunk.type === CHUNK_MESH) voxlCodecStats.meshChunkCompressions += 1;
       else voxlCodecStats.jsonChunkCompressions += 1;
@@ -917,11 +966,11 @@ async function prepareVoxlDocumentV2(
       index: chunk.index,
       compression: chunk.compression,
       offset: cursor,
-      compressedSize: chunk.data.length,
+      compressedSize: storedChunkLength(chunk.data),
       uncompressedSize: chunk.uncompressedSize,
     };
 
-    cursor += chunk.data.length;
+    cursor += storedChunkLength(chunk.data);
     return entry;
   });
 
@@ -1037,7 +1086,18 @@ export async function serializeVoxlDocumentV2(
 
   out.set(buildVoxlPreamble(prepared), 0);
   for (let i = 0; i < prepared.resolved.length; i += 1) {
-    out.set(prepared.resolved[i].data, prepared.directory[i].offset);
+    const { data } = prepared.resolved[i];
+    let bytes: Uint8Array;
+    if (data instanceof Uint8Array) {
+      bytes = data;
+    } else {
+      if (!options?.readFileRange) throw new Error('VOXL: a file-range chunk needs readFileRange');
+      bytes = await options.readFileRange(data);
+      if (bytes.length !== data.compressedSize) {
+        throw new Error(`VOXL: read ${bytes.length} of ${data.compressedSize} bytes of a file-range chunk`);
+      }
+    }
+    out.set(bytes, prepared.directory[i].offset);
   }
 
   return out;
@@ -1096,7 +1156,9 @@ export async function serializeVoxlDocumentV2Streaming(
 
   await sink(buildVoxlPreamble(prepared));
   for (const chunk of prepared.resolved) {
-    await sink(chunk.data);
+    if (chunk.data instanceof Uint8Array) await sink(chunk.data);
+    else if (options?.emitFileRange) await options.emitFileRange(chunk.data);
+    else throw new Error('VOXL: a file-range chunk needs emitFileRange');
   }
 
   return {
@@ -1114,9 +1176,9 @@ export async function serializeVoxlDocumentV2Streaming(
 const BULK_INFLATE_CONCURRENCY = 4;
 
 class LazyOriginalMeshBytesMap extends Map<string, Uint8Array> {
-  private chunks: Map<string, PrecompressedChunk>;
+  private chunks: Map<string, StoredBytesChunk>;
   
-  constructor(chunks: Map<string, PrecompressedChunk>) {
+  constructor(chunks: Map<string, StoredBytesChunk>) {
     super();
     this.chunks = chunks;
   }
@@ -1188,21 +1250,7 @@ async function inflateChunk(entry: ChunkDirEntry, raw: Uint8Array): Promise<Uint
  * zlib streams, so they all go to `fflate`'s pool at once and the loops below read
  * the resolved bytes; anything not pre-listed still inflates synchronously.
  */
-export async function parseVoxlBinaryV2(
-  data: Uint8Array,
-  options: {
-    /**
-     * Leave the MESH chunks where they are and report their locations instead of
-     * inflating them (default: inflate, which is what a caller holding only the
-     * bytes needs). The native loader reads and inflates a range itself, so a scene
-     * opened from a path pays neither the 677 MB of heap nor the ~2 s of inflate
-     * this parse used to do before any model work started. The V3.1 modifier
-     * snapshots (HSRC/CAVT/PSRC) are *document* state — they are base64-encoded into
-     * the document below — so those still inflate here.
-     */
-    deferMeshChunks?: boolean;
-  } = {},
-): Promise<ParsedVoxlResult> {
+export async function parseVoxlBinaryV2(data: Uint8Array): Promise<ParsedVoxlResult> {
   if (data.length < HEADER_SIZE) {
     throw new Error('Invalid VOXL V2 file: too small.');
   }
@@ -1307,10 +1355,9 @@ export async function parseVoxlBinaryV2(
   // data: one STL per MESH chunk, plus the V3.1 position snapshots. Scheduling
   // them together is what turns a serial 4.6 s into the pool's throughput; ORIG
   // chunks stay packed on purpose (they are decompressed on demand, if at all).
-  const deferMeshChunks = options.deferMeshChunks === true;
   const bulkChunks = entries.filter(
     (entry) => entry.compression === COMPRESSION_ZLIB
-      && ((entry.type === CHUNK_MESH && !deferMeshChunks)
+      && (entry.type === CHUNK_MESH
         || entry.type === CHUNK_HSRC
         || entry.type === CHUNK_CAVT
         || entry.type === CHUNK_PSRC),
@@ -1335,7 +1382,6 @@ export async function parseVoxlBinaryV2(
   // ── Resolve MESH chunks ───────────────────────────────────────────────
 
   const meshBytesMap = new Map<string, Uint8Array>();
-  const meshRangesMap = new Map<string, VoxlMeshRange>();
   // Decompress each MESH chunk at most once even when many models share it
   // (dedup) — the shared bytes are handed to every referencing model.
   const chunkBytesByIndex = new Map<number, Uint8Array>();
@@ -1348,18 +1394,6 @@ export async function parseVoxlBinaryV2(
       const chunkIdx = typeof model.mesh.chunkIndex === 'number' ? model.mesh.chunkIndex : i;
       const meshEntry = entries.find((e) => e.type === CHUNK_MESH && e.index === chunkIdx);
       if (!meshEntry) continue;
-      if (deferMeshChunks) {
-        // Where it is, not what it is: the native loader reads and inflates it.
-        // Dedup survives — a V3 duplicate points at the owner's chunk, so both
-        // report the same range.
-        meshRangesMap.set(model.id, {
-          offset: meshEntry.offset,
-          compressedSize: meshEntry.compressedSize,
-          uncompressedSize: meshEntry.uncompressedSize,
-          compression: meshEntry.compression,
-        });
-        continue;
-      }
       let bytes = chunkBytesByIndex.get(chunkIdx);
       if (!bytes) {
         bytes = readChunk(meshEntry);
@@ -1371,7 +1405,7 @@ export async function parseVoxlBinaryV2(
 
   // ── Resolve ORIG chunks (additive full-res mesh) ──────────────────────
 
-  const originalMeshChunksMap = new Map<string, PrecompressedChunk>();
+  const originalMeshChunksMap = new Map<string, StoredBytesChunk>();
   const origEntriesByIndex = new Map<number, ChunkDirEntry>();
 
   for (let i = 0; i < models.length; i += 1) {
@@ -1386,8 +1420,8 @@ export async function parseVoxlBinaryV2(
       }
     }
     if (entry) {
-      // Create a PrecompressedChunk view without decompressing
-      const rawData = data.subarray(entry.offset, entry.offset + entry.compressedSize);
+      // Copied, so the chunk does not retain the whole file buffer.
+      const rawData = data.slice(entry.offset, entry.offset + entry.compressedSize);
       originalMeshChunksMap.set(model.id, {
         data: rawData,
         compression: entry.compression,
@@ -1465,7 +1499,6 @@ export async function parseVoxlBinaryV2(
       ...(materials ? { materials } : {}),
     },
     meshBytes: meshBytesMap,
-    ...(deferMeshChunks ? { meshRanges: meshRangesMap } : {}),
     ...(lazyOriginalMeshBytesMap ? { originalMeshBytes: lazyOriginalMeshBytesMap } : {}),
     ...(originalMeshChunksMap.size > 0 ? { originalMeshChunks: originalMeshChunksMap } : {}),
     ...(bodyChunks.size > 0 ? { bodyChunks } : {}),

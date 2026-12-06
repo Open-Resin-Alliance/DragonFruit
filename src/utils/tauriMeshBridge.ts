@@ -286,10 +286,8 @@ export async function tetSurfaceStoredMesh(
   return JSON.parse(json) as StoredSurfacingReport<TetWrapReport>;
 }
 
-/** Where `mesh_load_resident` reads a mesh file: a whole file, or a (packed) byte range of one. */
-export type ResidentLoadSource =
-  | { kind: 'path'; path: string }
-  | { kind: 'range'; path: string; offset: number; length: number; compression: number };
+/** Where `mesh_load_resident` reads a mesh file. */
+export type ResidentLoadSource = { kind: 'path'; path: string };
 
 /** One body a native load left resident in the native mesh store. */
 export interface ResidentLoadBody {
@@ -317,10 +315,8 @@ export interface ResidentLoadResult {
 /**
  * Parse a mesh file natively and keep its bodies resident, for this page load's client.
  *
- * A `range` source is a VOXL's packed mesh chunk at a directory-recorded offset: the
- * native side reads and inflates it, so the bytes never enter the webview. With
- * `classify`, a single-body load is classified and section-ordered, and its report
- * comes back with it.
+ * With `classify`, a single-body load is classified and section-ordered, and its
+ * report comes back with it.
  */
 export async function loadResidentMesh(
   core: TauriCoreModule,

@@ -40,6 +40,16 @@ test('unapplied modifier detection', () => {
     } }),
     { holePunches: false, hollowing: true },
   );
+  // A source snapshot still in the opened scene file is as much a source as an inline one.
+  assert.deepEqual(
+    getUnappliedModifiers({ hollowing: {
+      enabled: true, bakedIntoGeometry: false, mode: 'cavity', voxelSizeMm: 0.5,
+      shellThicknessMm: 2, openFace: 'z_max',
+      sourcePositionsRange: { sourceId: 'v1', offset: 64, compressedSize: 30, compression: 1, uncompressedSize: 36 },
+      sourcePositionCount: 3,
+    } }),
+    { holePunches: false, hollowing: true },
+  );
   assert.deepEqual(
     getUnappliedModifiers({ hollowing: { enabled: true, bakedIntoGeometry: true } } as ModelMeshModifiers),
     { holePunches: false, hollowing: false },

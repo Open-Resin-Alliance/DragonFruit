@@ -1,4 +1,5 @@
 import type { MessageDescriptor } from '@lingui/core';
+import type { VoxlFileRange } from '@/features/scene/voxl/types';
 export type MeshModifierHollowMode = 'cavity' | 'infill' | 'shell_open_face';
 export type MeshModifierInfillMode = 'lattice' | 'pillar';
 export type MeshModifierOpenFace = 'x_min' | 'x_max' | 'y_min' | 'y_max' | 'z_min' | 'z_max';
@@ -8,6 +9,8 @@ export type ModelHollowingModifier = {
   bakedIntoGeometry?: boolean;
   sourcePositionsBase64?: string;
   sourcePositionCount?: number;
+  /** The HSRC chunk holding the source snapshot in the opened scene file, read on demand. */
+  sourcePositionsRange?: VoxlFileRange;
   /**
    * VOXL 3.1 dedup pointer: the HSRC chunk index this model's source-position
    * snapshot lives in, present only on models that SHARE another model's chunk
@@ -19,6 +22,8 @@ export type ModelHollowingModifier = {
   cavityPositionsBase64?: string;
   /** Number of vertices in the cavity mesh (count × 3 = float count). */
   cavityPositionCount?: number;
+  /** The CAVT chunk holding the cavity snapshot in the opened scene file. */
+  cavityPositionsRange?: VoxlFileRange;
   /** VOXL 3.1 dedup pointer for the CAVT chunk (see `sourceChunkIndex`). */
   cavityChunkIndex?: number;
   blockedVoxelIndices?: number[];
@@ -54,6 +59,8 @@ export type ModelMeshModifiers = {
   holePunchesBakedIntoGeometry?: boolean;
   holePunchSourcePositionsBase64?: string;
   holePunchSourcePositionCount?: number;
+  /** The PSRC chunk holding the hole-punch source snapshot in the opened scene file. */
+  holePunchSourcePositionsRange?: VoxlFileRange;
   /** VOXL 3.1 dedup pointer for the PSRC chunk (see `ModelHollowingModifier.sourceChunkIndex`). */
   holePunchSourceChunkIndex?: number;
 };
