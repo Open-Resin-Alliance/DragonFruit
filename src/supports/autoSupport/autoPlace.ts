@@ -7383,181 +7383,21 @@ function placeSlenderStabilizerRungs(params: {
             const sourceThicknessOk = 2 * rung.sliceHalfMinorMm >= dSafeSource;
             let placedZMm: number | undefined;
 
-            if (isMicro && sourceThicknessOk) {
-                for (const cand of rung.candidates) {
-                    if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
-                    if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, radiusMm)) continue;
+            const runScoped = (tipNormal: Vec3, fn: () => boolean): boolean => (
+                tipNormal.z > -0.26
+                    ? withScopedTipConePolicy('adaptive', 30, fn, {
+                        minAllowedSurfaceAngleFromUpDeg: 72,
+                        maxConeAxisDeviationDeg: 42,
+                    })
+                    : fn()
+            );
 
-                    const bridge = probeAngledShortBridge({
-                        mesh: resolvedMesh,
-                        sdf,
-                        aPos: cand.tipPos,
-                        aNormal: cand.tipNormal,
-                        twigRadiusMm: radiusMm,
-                        minSpanMm: 0.35,
-                        maxSpanMm: Math.min(stickVsTwigCutoffMm, 4.5),
-                        minDropZMm: -0.15,
-                        maxCantDeg: 95,
-                        extraAnglesDeg: [60, 75, 90],
-                        requireInteriorBacking: true,
-                        isBridgeClear: (a, b, bNorm) => {
-                            const span = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
-                            if (span > 1.8 && a.z - b.z < 0.90 * Math.hypot(a.x - b.x, a.y - b.y)) {
-                                return false;
-                            }
-                            return (
-                                !tipIndex.findConflict(a, cand.tipNormal, radiusMm) &&
-                                !tipIndex.findConflict(b, bNorm, radiusMm) &&
-                                !isProtectedSlenderTarget(b, rung.branchId) &&
-                                !isThinSheetWall(b) &&
-                                computeThinWallMaxSafePenetrationMm(resolvedMesh, b, bNorm, 0.60) === undefined &&
-                                !leafConeCrossesSupports(a, b, radiusMm, radiusMm, draft, null, { marginMm: 0.05 })
-                            );
-                        },
-                    });
-                    if (!bridge) continue;
-                    if (!isOutwardContact(bridge.bPos, bridge.bNormal)) continue;
-
-                    const built = buildTwig({
-                        modelId,
-                        aPos: cand.tipPos,
-                        aNormal: cand.tipNormal,
-                        bPos: bridge.bPos,
-                        bNormal: bridge.bNormal,
-                        mesh: resolvedMesh,
-                        tipContactDiameterMm: tipDiaMm,
-                        edgeSafeguards: effectiveEdgeSafeguards,
-                        origin: 'stabilizer',
-                    });
-                    if (built.error) continue;
-                    const contactSpanMm = Math.hypot(
-                        cand.tipPos.x - bridge.bPos.x,
-                        cand.tipPos.y - bridge.bPos.y,
-                        cand.tipPos.z - bridge.bPos.z,
-                    );
-                    if (contactSpanMm > 1.8 && !isRenderedBridgeShaftSteepEnough(built.twig.segments[0], 0.45, 45.0)) {
-                        continue;
-                    }
-                    if (
-                        cavityTester &&
-                        crossesCavityBoundary(memberCavityPaths(draft, 'twig', built.twig), cavityTester, modelId)
-                    ) {
-                        continue;
-                    }
-                    const twig = {
-                        ...built.twig,
-                        contactDiskA: stampThinWallCapDisk(built.twig.contactDiskA),
-                        contactDiskB: stampThinWallCapDisk(built.twig.contactDiskB),
-                    };
-                    registerEntityTips(tipIndex, 'twig', twig, band.tipContactDiameterMm);
-                    spikeTwigEntityIds.add(twig.id);
-                    draft = draftAddEntity(draft, 'twig', twig);
-                    bumpDraftVersion(draft);
-                    placed.twig++;
-                    presets.structure++;
-                    if (isLedgerKind('twig')) {
-                        forestLedger.push({
-                            displayId,
-                            kind: 'twig',
-                            entityId: twig.id,
-                            areaMm2: 1.0,
-                            zHeight: rung.zMm,
-                            preset: 'structure',
-                            bandShaftMm: band.shaftDiameterMm,
-                        });
-                    }
-                    placedZMm = cand.tipPos.z;
-                    break;
-                }
-            }
-
-            if (placedZMm !== undefined) {
-                return { placed: true, zPlacedMm: placedZMm };
-            }
-
+            // Tier 1: Standard Plate Trunk (straight buildTrunkData unlocked up to tipNormal.z <= 0.02, then dogleg)
             for (const cand of rung.candidates) {
                 if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
                 if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, tipDiaMm * 0.5)) continue;
 
-                const tryPlaceExternal = (): boolean => {
-                    if (pool.length > 0) {
-                        const fan = fanLeafToHost(
-                            cand.tipPos,
-                            modelId,
-                            pool,
-                            gridHostIds,
-                            displayId,
-                            fanRadiusMm,
-                            GRID_HOST_FAN_RADIUS_MM,
-                            maxAngleDeg,
-                            autoSettings.maxAttachmentsPerTrunk,
-                            draft,
-                            resolvedMesh,
-                            'stabilizer',
-                            'steepest',
-                            MAX_UNBRACED_BRANCH_SPAN_MM,
-                            undefined,
-                            autoSettings,
-                            tipDiaMm,
-                            undefined,
-                            {
-                                tipIndex,
-                                deferTipIndexUpdate: true,
-                                preResolvedTip: true,
-                                preResolvedNormal: cand.tipNormal,
-                                skipSurfaceRaycast: true,
-                            },
-                        );
-                        if (fan.ok) {
-                            const collKey = getSupportTypeDescriptor(fan.kind).location.key as SupportCollectionKey;
-                            const entity = (fan.draft[collKey] as Record<string, SupportEntity>)[fan.entityId] as
-                                | Leaf
-                                | Branch
-                                | undefined;
-                            const rawCone = entity?.contactCone;
-                            const cone = rawCone
-                                ? stampThinWallCapCone(clampSteepConeBody(rawCone))
-                                : undefined;
-                            const cavityBad = Boolean(
-                                cavityTester &&
-                                entity &&
-                                crossesCavityBoundary(
-                                    memberCavityPaths(fan.draft, fan.kind, entity),
-                                    cavityTester,
-                                    modelId,
-                                ),
-                            );
-                            if (entity && cone && !cavityBad && canAcceptCone(cone)) {
-                                const updatedEntity = cone === rawCone
-                                    ? entity
-                                    : { ...entity, contactCone: cone };
-                                draft = cone === rawCone
-                                    ? fan.draft
-                                    : draftAddEntity(fan.draft, fan.kind, updatedEntity);
-                                bumpDraftVersion(draft);
-                                registerEntityTips(tipIndex, fan.kind, updatedEntity, tipDiaMm);
-                                placed[fan.kind]++;
-                                presets.structure++;
-                                if (isLedgerKind(fan.kind)) {
-                                    forestLedger.push({
-                                        displayId,
-                                        kind: fan.kind,
-                                        entityId: fan.entityId,
-                                        areaMm2: 1.0,
-                                        zHeight: rung.zMm,
-                                        preset: 'structure',
-                                        bandShaftMm: band.shaftDiameterMm,
-                                    });
-                                }
-                                if (fan.kind === 'branch') {
-                                    pool = refreshPool();
-                                }
-                                placedZMm = cone.pos.z;
-                                return true;
-                            }
-                        }
-                    }
-
+                const tryTrunk = (): boolean => {
                     const candPt: CandidatePoint = {
                         id: displayId,
                         tipPos: { ...cand.tipPos },
@@ -7571,7 +7411,14 @@ function placeSlenderStabilizerRungs(params: {
                         tipDiameterMm: tipDiaMm,
                     };
 
+                    const minRootSpacingSq = 1.5 * 1.5;
                     const commitTrunk = (root: Roots, trunk: Trunk): boolean => {
+                        for (const existingRoot of Object.values(draft.roots)) {
+                            if (existingRoot.modelId !== modelId) continue;
+                            const dx = existingRoot.transform.pos.x - root.transform.pos.x;
+                            const dy = existingRoot.transform.pos.y - root.transform.pos.y;
+                            if (dx * dx + dy * dy < minRootSpacingSq) return false;
+                        }
                         const cappedCone = trunk.contactCone
                             ? stampThinWallCapCone(clampSteepConeBody(trunk.contactCone))
                             : undefined;
@@ -7613,7 +7460,7 @@ function placeSlenderStabilizerRungs(params: {
                         return true;
                     };
 
-                    if (cand.tipNormal.z <= -0.26) {
+                    if (cand.tipNormal.z <= 0.02) {
                         const straight = buildTrunkData({
                             tipPos: cand.tipPos,
                             tipNormal: cand.tipNormal,
@@ -7642,8 +7489,108 @@ function placeSlenderStabilizerRungs(params: {
                     if (dogleg && commitTrunk(dogleg.root, dogleg.trunk)) {
                         return true;
                     }
+                    return false;
+                };
 
-                    // Tier 4a: Angled scenic-base Stick strut (20°/30°/40° from -Z, span <= 12 mm, non-piercing first hit only)
+                if (runScoped(cand.tipNormal, tryTrunk)) {
+                    return { placed: true, zPlacedMm: placedZMm ?? cand.tipPos.z };
+                }
+            }
+
+            // Tier 2: Hosted Leaf / Branch onto existing shaft pool
+            if (pool.length > 0) {
+                for (const cand of rung.candidates) {
+                    if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
+                    if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, tipDiaMm * 0.5)) continue;
+
+                    const tryFan = (): boolean => {
+                        const fan = fanLeafToHost(
+                            cand.tipPos,
+                            modelId,
+                            pool,
+                            gridHostIds,
+                            displayId,
+                            fanRadiusMm,
+                            GRID_HOST_FAN_RADIUS_MM,
+                            maxAngleDeg,
+                            autoSettings.maxAttachmentsPerTrunk,
+                            draft,
+                            resolvedMesh,
+                            'stabilizer',
+                            'steepest',
+                            MAX_UNBRACED_BRANCH_SPAN_MM,
+                            undefined,
+                            autoSettings,
+                            tipDiaMm,
+                            undefined,
+                            {
+                                tipIndex,
+                                deferTipIndexUpdate: true,
+                                preResolvedTip: true,
+                                preResolvedNormal: cand.tipNormal,
+                                skipSurfaceRaycast: true,
+                            },
+                        );
+                        if (!fan.ok) return false;
+                        const collKey = getSupportTypeDescriptor(fan.kind).location.key as SupportCollectionKey;
+                        const entity = (fan.draft[collKey] as Record<string, SupportEntity>)[fan.entityId] as
+                            | Leaf
+                            | Branch
+                            | undefined;
+                        const rawCone = entity?.contactCone;
+                        const cone = rawCone
+                            ? stampThinWallCapCone(clampSteepConeBody(rawCone))
+                            : undefined;
+                        const cavityBad = Boolean(
+                            cavityTester &&
+                            entity &&
+                            crossesCavityBoundary(
+                                memberCavityPaths(fan.draft, fan.kind, entity),
+                                cavityTester,
+                                modelId,
+                            ),
+                        );
+                        if (!entity || !cone || cavityBad || !canAcceptCone(cone)) return false;
+                        const updatedEntity = cone === rawCone
+                            ? entity
+                            : { ...entity, contactCone: cone };
+                        draft = cone === rawCone
+                            ? fan.draft
+                            : draftAddEntity(fan.draft, fan.kind, updatedEntity);
+                        bumpDraftVersion(draft);
+                        registerEntityTips(tipIndex, fan.kind, updatedEntity, tipDiaMm);
+                        placed[fan.kind]++;
+                        presets.structure++;
+                        if (isLedgerKind(fan.kind)) {
+                            forestLedger.push({
+                                displayId,
+                                kind: fan.kind,
+                                entityId: fan.entityId,
+                                areaMm2: 1.0,
+                                zHeight: rung.zMm,
+                                preset: 'structure',
+                                bandShaftMm: band.shaftDiameterMm,
+                            });
+                        }
+                        if (fan.kind === 'branch') {
+                            pool = refreshPool();
+                        }
+                        placedZMm = cone.pos.z;
+                        return true;
+                    };
+
+                    if (runScoped(cand.tipNormal, tryFan)) {
+                        return { placed: true, zPlacedMm: placedZMm ?? cand.tipPos.z };
+                    }
+                }
+            }
+
+            // Tier 3: Angled scenic-base Stick strut (20°/30°/40° from -Z, span <= 12 mm, non-piercing first hit only)
+            for (const cand of rung.candidates) {
+                if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
+                if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, tipDiaMm * 0.5)) continue;
+
+                const tryScenicStick = (): boolean => {
                     const minStickSpanMm = Math.max(3.0, stickVsTwigCutoffMm * 0.6);
                     const maxStickSpanMm = 12.0;
                     const hasLateralNormal = Math.hypot(cand.tipNormal.x, cand.tipNormal.y) > 0.15;
@@ -7767,8 +7714,109 @@ function placeSlenderStabilizerRungs(params: {
                             return true;
                         }
                     }
+                    return false;
+                };
 
-                    // Tier 4b: buildCavityBridge fallback
+                if (runScoped(cand.tipNormal, tryScenicStick)) {
+                    return { placed: true, zPlacedMm: placedZMm ?? cand.tipPos.z };
+                }
+            }
+
+            // Tier 4a: Short Steep Twig (strictly last-resort fallback)
+            if (isMicro && sourceThicknessOk) {
+                for (const cand of rung.candidates) {
+                    if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
+                    if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, radiusMm)) continue;
+
+                    const bridge = probeAngledShortBridge({
+                        mesh: resolvedMesh,
+                        sdf,
+                        aPos: cand.tipPos,
+                        aNormal: cand.tipNormal,
+                        twigRadiusMm: radiusMm,
+                        minSpanMm: 0.35,
+                        maxSpanMm: Math.min(stickVsTwigCutoffMm, 4.5),
+                        minDropZMm: -0.15,
+                        maxCantDeg: 95,
+                        extraAnglesDeg: [60, 75, 90],
+                        requireInteriorBacking: true,
+                        isBridgeClear: (a, b, bNorm) => {
+                            const span = Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z);
+                            if (span > 1.8 && a.z - b.z < 0.90 * Math.hypot(a.x - b.x, a.y - b.y)) {
+                                return false;
+                            }
+                            return (
+                                !tipIndex.findConflict(a, cand.tipNormal, radiusMm) &&
+                                !tipIndex.findConflict(b, bNorm, radiusMm) &&
+                                !isProtectedSlenderTarget(b, rung.branchId) &&
+                                !isThinSheetWall(b) &&
+                                computeThinWallMaxSafePenetrationMm(resolvedMesh, b, bNorm, 0.60) === undefined &&
+                                !leafConeCrossesSupports(a, b, radiusMm, radiusMm, draft, null, { marginMm: 0.05 })
+                            );
+                        },
+                    });
+                    if (!bridge) continue;
+                    if (!isOutwardContact(bridge.bPos, bridge.bNormal)) continue;
+
+                    const built = buildTwig({
+                        modelId,
+                        aPos: cand.tipPos,
+                        aNormal: cand.tipNormal,
+                        bPos: bridge.bPos,
+                        bNormal: bridge.bNormal,
+                        mesh: resolvedMesh,
+                        tipContactDiameterMm: tipDiaMm,
+                        edgeSafeguards: effectiveEdgeSafeguards,
+                        origin: 'stabilizer',
+                    });
+                    if (built.error) continue;
+                    const contactSpanMm = Math.hypot(
+                        cand.tipPos.x - bridge.bPos.x,
+                        cand.tipPos.y - bridge.bPos.y,
+                        cand.tipPos.z - bridge.bPos.z,
+                    );
+                    if (contactSpanMm > 1.8 && !isRenderedBridgeShaftSteepEnough(built.twig.segments[0], 0.45, 45.0)) {
+                        continue;
+                    }
+                    if (
+                        cavityTester &&
+                        crossesCavityBoundary(memberCavityPaths(draft, 'twig', built.twig), cavityTester, modelId)
+                    ) {
+                        continue;
+                    }
+                    const twig = {
+                        ...built.twig,
+                        contactDiskA: stampThinWallCapDisk(built.twig.contactDiskA),
+                        contactDiskB: stampThinWallCapDisk(built.twig.contactDiskB),
+                    };
+                    registerEntityTips(tipIndex, 'twig', twig, band.tipContactDiameterMm);
+                    spikeTwigEntityIds.add(twig.id);
+                    draft = draftAddEntity(draft, 'twig', twig);
+                    bumpDraftVersion(draft);
+                    placed.twig++;
+                    presets.structure++;
+                    if (isLedgerKind('twig')) {
+                        forestLedger.push({
+                            displayId,
+                            kind: 'twig',
+                            entityId: twig.id,
+                            areaMm2: 1.0,
+                            zHeight: rung.zMm,
+                            preset: 'structure',
+                            bandShaftMm: band.shaftDiameterMm,
+                        });
+                    }
+                    placedZMm = cand.tipPos.z;
+                    return { placed: true, zPlacedMm: placedZMm };
+                }
+            }
+
+            // Tier 4b: buildCavityBridge last-resort fallback
+            for (const cand of rung.candidates) {
+                if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
+                if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, tipDiaMm * 0.5)) continue;
+
+                const tryCavityBridge = (): boolean => {
                     const cavBridge = buildCavityBridge(
                         cand.tipPos,
                         cand.tipNormal,
@@ -7780,94 +7828,85 @@ function placeSlenderStabilizerRungs(params: {
                             origin: 'stabilizer',
                         },
                     );
-                    if (cavBridge) {
-                        const { kind, entity } = cavBridge;
-                        const lowerPos = kind === 'stick'
-                            ? (entity as Stick).contactConeA.pos
-                            : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
-                                ? (entity as Twig).contactDiskA.pos
-                                : (entity as Twig).contactDiskB.pos);
-                        const lowerNormal = kind === 'stick'
-                            ? ((entity as Stick).contactConeA.surfaceNormal ?? (entity as Stick).contactConeA.normal)
-                            : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
-                                ? (entity as Twig).contactDiskA.surfaceNormal
-                                : (entity as Twig).contactDiskB.surfaceNormal);
-                        const cavSpanMm = Math.hypot(
-                            cand.tipPos.x - lowerPos.x,
-                            cand.tipPos.y - lowerPos.y,
-                            cand.tipPos.z - lowerPos.z,
-                        );
-                        if (
-                            !isProtectedSlenderTarget(lowerPos, rung.branchId) &&
-                            !isThinSheetWall(lowerPos) &&
-                            !tipIndex.findConflict(lowerPos, lowerNormal, tipDiaMm * 0.5) &&
-                            !(cavityTester && crossesCavityBoundary(memberCavityPaths(draft, kind, entity), cavityTester, modelId)) &&
-                            !leafConeCrossesSupports(cand.tipPos, lowerPos, radiusMm, radiusMm, draft, null, { marginMm: 0.05 })
-                        ) {
-                            const cappedEntity = kind === 'stick'
-                                ? {
-                                    ...(entity as Stick),
-                                    origin: 'stabilizer' as const,
-                                    contactConeA: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeA)),
-                                    contactConeB: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeB)),
-                                }
-                                : {
-                                    ...(entity as Twig),
-                                    origin: 'stabilizer' as const,
-                                    contactDiskA: stampThinWallCapDisk((entity as Twig).contactDiskA),
-                                    contactDiskB: stampThinWallCapDisk((entity as Twig).contactDiskB),
-                                };
-                            const cavGeometryOk = kind === 'stick'
-                                ? (
-                                    cavSpanMm <= 12.0 &&
-                                    cand.tipPos.z - lowerPos.z >= 2.2 &&
-                                    isRenderedBridgeShaftSteepEnough((cappedEntity as Stick).segments[0], 1.0, 45.0) &&
-                                    canAcceptCone((cappedEntity as Stick).contactConeA) &&
-                                    canAcceptCone((cappedEntity as Stick).contactConeB)
-                                )
-                                : (
-                                    cavSpanMm <= 1.8 ||
-                                    isRenderedBridgeShaftSteepEnough((cappedEntity as Twig).segments[0], 0.45, 45.0)
-                                );
-                            if (cavGeometryOk) {
-                                draft = draftAddEntity(draft, kind, cappedEntity);
-                                bumpDraftVersion(draft);
-                                registerEntityTips(tipIndex, kind, cappedEntity, tipDiaMm);
-                                if (kind === 'twig') {
-                                    spikeTwigEntityIds.add(cappedEntity.id);
-                                }
-                                placed[kind]++;
-                                presets.structure++;
-                                if (isLedgerKind(kind)) {
-                                    forestLedger.push({
-                                        displayId,
-                                        kind,
-                                        entityId: cappedEntity.id,
-                                        areaMm2: 1.0,
-                                        zHeight: rung.zMm,
-                                        preset: 'structure',
-                                        bandShaftMm: band.shaftDiameterMm,
-                                    });
-                                }
-                                if (kind === 'stick') {
-                                    pool = refreshPool();
-                                }
-                                placedZMm = cand.tipPos.z;
-                                return true;
-                            }
-                        }
+                    if (!cavBridge) return false;
+                    const { kind, entity } = cavBridge;
+                    const lowerPos = kind === 'stick'
+                        ? (entity as Stick).contactConeA.pos
+                        : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
+                            ? (entity as Twig).contactDiskA.pos
+                            : (entity as Twig).contactDiskB.pos);
+                    const lowerNormal = kind === 'stick'
+                        ? ((entity as Stick).contactConeA.surfaceNormal ?? (entity as Stick).contactConeA.normal)
+                        : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
+                            ? (entity as Twig).contactDiskA.surfaceNormal
+                            : (entity as Twig).contactDiskB.surfaceNormal);
+                    const cavSpanMm = Math.hypot(
+                        cand.tipPos.x - lowerPos.x,
+                        cand.tipPos.y - lowerPos.y,
+                        cand.tipPos.z - lowerPos.z,
+                    );
+                    if (
+                        isProtectedSlenderTarget(lowerPos, rung.branchId) ||
+                        isThinSheetWall(lowerPos) ||
+                        tipIndex.findConflict(lowerPos, lowerNormal, tipDiaMm * 0.5) ||
+                        Boolean(cavityTester && crossesCavityBoundary(memberCavityPaths(draft, kind, entity), cavityTester, modelId)) ||
+                        leafConeCrossesSupports(cand.tipPos, lowerPos, radiusMm, radiusMm, draft, null, { marginMm: 0.05 })
+                    ) {
+                        return false;
                     }
-
-                    return false;
+                    const cappedEntity = kind === 'stick'
+                        ? {
+                            ...(entity as Stick),
+                            origin: 'stabilizer' as const,
+                            contactConeA: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeA)),
+                            contactConeB: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeB)),
+                        }
+                        : {
+                            ...(entity as Twig),
+                            origin: 'stabilizer' as const,
+                            contactDiskA: stampThinWallCapDisk((entity as Twig).contactDiskA),
+                            contactDiskB: stampThinWallCapDisk((entity as Twig).contactDiskB),
+                        };
+                    const cavGeometryOk = kind === 'stick'
+                        ? (
+                            cavSpanMm <= 12.0 &&
+                            cand.tipPos.z - lowerPos.z >= 2.2 &&
+                            isRenderedBridgeShaftSteepEnough((cappedEntity as Stick).segments[0], 1.0, 45.0) &&
+                            canAcceptCone((cappedEntity as Stick).contactConeA) &&
+                            canAcceptCone((cappedEntity as Stick).contactConeB)
+                        )
+                        : (
+                            cavSpanMm <= 1.8 ||
+                            isRenderedBridgeShaftSteepEnough((cappedEntity as Twig).segments[0], 0.45, 45.0)
+                        );
+                    if (!cavGeometryOk) return false;
+                    draft = draftAddEntity(draft, kind, cappedEntity);
+                    bumpDraftVersion(draft);
+                    registerEntityTips(tipIndex, kind, cappedEntity, tipDiaMm);
+                    if (kind === 'twig') {
+                        spikeTwigEntityIds.add(cappedEntity.id);
+                    }
+                    placed[kind]++;
+                    presets.structure++;
+                    if (isLedgerKind(kind)) {
+                        forestLedger.push({
+                            displayId,
+                            kind,
+                            entityId: cappedEntity.id,
+                            areaMm2: 1.0,
+                            zHeight: rung.zMm,
+                            preset: 'structure',
+                            bandShaftMm: band.shaftDiameterMm,
+                        });
+                    }
+                    if (kind === 'stick') {
+                        pool = refreshPool();
+                    }
+                    placedZMm = cand.tipPos.z;
+                    return true;
                 };
 
-                const ok = cand.tipNormal.z > -0.26
-                    ? withScopedTipConePolicy('adaptive', 30, tryPlaceExternal, {
-                        minAllowedSurfaceAngleFromUpDeg: 72,
-                        maxConeAxisDeviationDeg: 42,
-                    })
-                    : tryPlaceExternal();
-                if (ok) {
+                if (runScoped(cand.tipNormal, tryCavityBridge)) {
                     return { placed: true, zPlacedMm: placedZMm ?? cand.tipPos.z };
                 }
             }

@@ -351,3 +351,73 @@ test('O5.2 horizontal bridge guard', () => {
         }
     }
 });
+
+test('O8.2 trunk-first routing: tilted O1.1x11mm sheath near vertical body column places >= 2 plate-rooted stabilizer Trunks and 0 stabilizer Twigs', () => {
+    resetTestEnv();
+
+    // Vertical body column (R=3.0 mm, z in [0, 22]) + ~35° tilted Ø1.1 x 11 mm sheath
+    // merging at top (x=3.0, z=16.0) and extending down-outward to (x=9.3, z=7.0)
+    // with 2.5-3.8 mm lateral gap to the column and clear build plate below.
+    const bodyColumn = new THREE.CylinderGeometry(3.0, 3.0, 22.0, 24)
+        .rotateX(Math.PI / 2)
+        .translate(0, 0, 11.0);
+    const tiltedSheath = new THREE.CylinderGeometry(0.55, 0.55, 11.0, 16)
+        .rotateX(Math.PI / 2)
+        .rotateY(THREE.MathUtils.degToRad(-35))
+        .translate(6.15, 0, 11.5);
+
+    const mesh = makeMesh(
+        mergeGeometries([bodyColumn, tiltedSheath])!,
+        'o82-puck-sheath-trunk-first',
+    );
+    const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+
+    const sheathBox = new THREE.Box3().setFromBufferAttribute(
+        tiltedSheath.getAttribute('position') as THREE.BufferAttribute,
+    );
+    const islands: DetectedIsland[] = [
+        {
+            id: 'sheath-tip-island',
+            source: 'voxel',
+            contact: new THREE.Vector3(9.3, 0, sheathBox.min.z),
+            baseZ: sheathBox.min.z,
+            areaMm2: 0.95,
+            overhangAngleDeg: 35,
+            surfaceNormal: { x: 0.57, y: 0, z: -0.82 },
+            isDetached: true,
+        },
+    ];
+
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const plan = computeAutoSupportPlan(
+        islands,
+        'o82-puck-sheath-trunk-first',
+        settings,
+        getSnapshot(),
+        mesh,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        branches,
+    );
+    assert.ok(plan);
+
+    const stabilizerTrunks = Object.values(plan.support.trunks).filter((t) => t.origin === 'stabilizer');
+    const stabilizerTwigs = Object.values(plan.support.twigs).filter((t) => t.origin === 'stabilizer');
+    assert.ok(
+        stabilizerTrunks.length >= 2,
+        `expected >= 2 plate-rooted stabilizer Trunks on tilted sheath with clear plate below, got ${stabilizerTrunks.length} (twigs=${stabilizerTwigs.length})`,
+    );
+    assert.equal(
+        stabilizerTwigs.length,
+        0,
+        `expected 0 stabilizer Twigs when clear plate Trunks are available, got ${stabilizerTwigs.length}`,
+    );
+});
