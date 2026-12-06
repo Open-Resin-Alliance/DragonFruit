@@ -425,6 +425,40 @@ function makeOpenBentSheetMesh(): THREE.Mesh {
     return mesh;
 }
 
+function makeOpenSteepVRidgeMesh(): THREE.Mesh {
+    // Open steep V-ridge facing +X/+Z with 0 < raw.z <= 0.10 on both flanks:
+    // Flank 1 (y in [-3, 0], z in [9, 14]): x(y, z) = 0.6*y - 0.08*(z - 12), n1 = normalize(1, -0.6, 0.08)
+    // Flank 2 (y in [0, +3], z in [9, 14]): x(y, z) = -0.6*y - 0.08*(z - 12), n2 = normalize(1, +0.6, 0.08)
+    const x1 = (y: number, z: number) => 0.6 * y - 0.08 * (z - 12);
+    const x2 = (y: number, z: number) => -0.6 * y - 0.08 * (z - 12);
+    const positions = new Float32Array([
+        // Flank 1 triangles (outward +X)
+        x1(-3, 9), -3, 9,
+        x1(0, 9), 0, 9,
+        x1(0, 14), 0, 14,
+
+        x1(-3, 9), -3, 9,
+        x1(0, 14), 0, 14,
+        x1(-3, 14), -3, 14,
+
+        // Flank 2 triangles (outward +X)
+        x2(0, 9), 0, 9,
+        x2(3, 9), 3, 9,
+        x2(3, 14), 3, 14,
+
+        x2(0, 9), 0, 9,
+        x2(3, 14), 3, 14,
+        x2(0, 14), 0, 14,
+    ]);
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry);
+    mesh.updateMatrixWorld(true);
+    return mesh;
+}
+
 test('computeAutoSupportPlan --normal-synthesis raw matches Arm 0 placement/metrics while default resolves to bisector', () => {
     const prevSettings = getSettings();
     setSettings(createDefaultSettings());
@@ -458,16 +492,28 @@ test('computeAutoSupportPlan --normal-synthesis raw matches Arm 0 placement/metr
             },
         ];
 
-        const planDefault = computeAutoSupportPlan(islands, 'arm0-m', { debugSkipAutoBracing: true }, undefined, mesh);
-        const planRaw = computeAutoSupportPlan(
+        const planDefault = computeAutoSupportPlan(
             islands,
             'arm0-m',
-            { debugSkipAutoBracing: true, normalSynthesisMode: 'raw', leafCapOrbit: false },
+            { debugSkipAutoBracing: true, stabilizationEnabled: false },
             undefined,
             mesh,
         );
-        const planNoopDefault = computeAutoSupportPlan([], 'arm0-m', {}, undefined, mesh);
-        const planNoopOverride = computeAutoSupportPlan([], 'arm0-m', { normalSynthesisMode: 'crease-lock', leafCapOrbit: true }, undefined, mesh);
+        const planRaw = computeAutoSupportPlan(
+            islands,
+            'arm0-m',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, normalSynthesisMode: 'raw', leafCapOrbit: false },
+            undefined,
+            mesh,
+        );
+        const planNoopDefault = computeAutoSupportPlan([], 'arm0-m', { stabilizationEnabled: false }, undefined, mesh);
+        const planNoopOverride = computeAutoSupportPlan(
+            [],
+            'arm0-m',
+            { stabilizationEnabled: false, normalSynthesisMode: 'crease-lock', leafCapOrbit: true },
+            undefined,
+            mesh,
+        );
 
         assert.ok(planDefault && planRaw && planNoopDefault && planNoopOverride);
         assert.ok(planDefault.analytics.normalSynthesisMetrics);
@@ -577,7 +623,9 @@ test('bisector synthesizes normals across multi-triangle features (upHit, downHi
         assert.equal(rawMetrics.surfaceLeanFromDownDeg.oblique30To60Count, 0);
         assert.ok(bisMetrics.surfaceLeanFromDownDeg.oblique30To60Count >= 1);
 
-        // 2) Top-surface downHit via fanLeafToHost (L4079): synthesize outward (z > 0) BEFORE negating.
+        // 2) Steep-flank downHit via fanLeafToHost: synthesize outward (0 < raw.z <= 0.10) BEFORE negating,
+        //    while top-skin downHit (raw.z = 1.0 > 0.10) is rejected per 4I3-1 invariant.
+        const ridgeMesh = makeOpenSteepVRidgeMesh();
         const sheetMesh = makeOpenBentSheetMesh();
         const hostState = emptySupportState();
         hostState.roots['r-sheet'] = {
@@ -602,11 +650,11 @@ test('bisector synthesizes normals across multi-triangle features (upHit, downHi
             ],
             contactCone: makeCone('c-sheet', { x: 0, y: 0, z: -1 }, { x: 0, y: 0, z: -1 }),
         };
-        const sheetPool = collectFanShaftPoints(hostState);
-        const fanDownRaw = fanLeafToHost(
-            { x: -0.05, y: 0, z: 12 },
+        const downPool = collectFanShaftPoints(hostState);
+        const fanRidgeRaw = fanLeafToHost(
+            { x: -0.03, y: -0.05, z: 12 },
             'feat-down',
-            sheetPool,
+            downPool,
             new Set(),
             'k-down-raw',
             6,
@@ -614,19 +662,54 @@ test('bisector synthesizes normals across multi-triangle features (upHit, downHi
             45,
             6,
             hostState,
-            sheetMesh,
+            ridgeMesh,
             'island',
             'steepest',
             undefined,
             undefined,
             { ...createDefaultAutoSupportSettings(), normalSynthesisMode: 'raw' },
         );
-        const fanDownBis = fanLeafToHost(
-            { x: -0.05, y: 0, z: 12 },
+        const fanRidgeBis = fanLeafToHost(
+            { x: -0.03, y: -0.05, z: 12 },
             'feat-down',
-            sheetPool,
+            downPool,
             new Set(),
             'k-down-bis',
+            6,
+            6,
+            45,
+            6,
+            hostState,
+            ridgeMesh,
+            'island',
+            'steepest',
+            undefined,
+            undefined,
+            { ...createDefaultAutoSupportSettings(), normalSynthesisMode: 'bisector' },
+        );
+        assert.equal(fanRidgeRaw.ok, true);
+        assert.equal(fanRidgeBis.ok, true);
+        if (fanRidgeRaw.ok && fanRidgeBis.ok && fanRidgeRaw.kind === 'leaf' && fanRidgeBis.kind === 'leaf') {
+            const rawLeafSn = fanRidgeRaw.draft.leaves[fanRidgeRaw.entityId]?.contactCone?.surfaceNormal;
+            const bisLeafSn = fanRidgeBis.draft.leaves[fanRidgeBis.entityId]?.contactCone?.surfaceNormal;
+            assert.ok(rawLeafSn && bisLeafSn);
+            assert.ok(
+                rawLeafSn.x < -0.80 && rawLeafSn.y > 0.45 && rawLeafSn.z < -0.04,
+                `raw downHit must negate Flank 1 n1, got (${rawLeafSn.x.toFixed(3)}, ${rawLeafSn.y.toFixed(3)}, ${rawLeafSn.z.toFixed(3)})`,
+            );
+            assert.ok(
+                bisLeafSn.x < -0.95 && Math.abs(bisLeafSn.y) < 0.15,
+                `downHit must synthesize outward bisector before negating, got (${bisLeafSn.x.toFixed(3)}, ${bisLeafSn.y.toFixed(3)}, ${bisLeafSn.z.toFixed(3)})`,
+            );
+        }
+
+        // Top-skin sheet (raw.z = 1.0 > 0.10) must NOT negate/tilt via downHit (4I3-1 invariant).
+        const fanTopSkinBis = fanLeafToHost(
+            { x: -0.05, y: 0, z: 12 },
+            'feat-down',
+            downPool,
+            new Set(),
+            'k-down-topskin',
             6,
             6,
             45,
@@ -639,18 +722,13 @@ test('bisector synthesizes normals across multi-triangle features (upHit, downHi
             undefined,
             { ...createDefaultAutoSupportSettings(), normalSynthesisMode: 'bisector' },
         );
-        assert.equal(fanDownRaw.ok, true);
-        assert.equal(fanDownBis.ok, true);
-        if (fanDownRaw.ok && fanDownBis.ok && fanDownRaw.kind === 'leaf' && fanDownBis.kind === 'leaf') {
-            const rawLeafSn = fanDownRaw.draft.leaves[fanDownRaw.entityId]?.contactCone?.surfaceNormal;
-            const bisLeafSn = fanDownBis.draft.leaves[fanDownBis.entityId]?.contactCone?.surfaceNormal;
-            assert.ok(rawLeafSn && bisLeafSn);
-            assert.ok(Math.abs(rawLeafSn.x) < 1e-6 && rawLeafSn.z < -0.99);
-            // Outward raw (0,0,1) bisected with 60° flank (sqrt(3)/2, 0, 0.5) -> outward (0.5, 0, sqrt(3)/2),
-            // then negated to (-0.5, 0, -sqrt(3)/2).
+        assert.equal(fanTopSkinBis.ok, true);
+        if (fanTopSkinBis.ok && fanTopSkinBis.kind === 'leaf') {
+            const bisLeafSn = fanTopSkinBis.draft.leaves[fanTopSkinBis.entityId]?.contactCone?.surfaceNormal;
+            assert.ok(bisLeafSn);
             assert.ok(
-                bisLeafSn.x < -0.35 && bisLeafSn.z < -0.7,
-                `downHit must synthesize outward normal before negating, got (${bisLeafSn.x.toFixed(3)}, ${bisLeafSn.y.toFixed(3)}, ${bisLeafSn.z.toFixed(3)})`,
+                Math.abs(bisLeafSn.x) < 1e-6 && bisLeafSn.z < -0.99,
+                `raw.z > 0.10 top skin must not negate/tilt via downHit, got (${bisLeafSn.x.toFixed(3)}, ${bisLeafSn.y.toFixed(3)}, ${bisLeafSn.z.toFixed(3)})`,
             );
         }
 
@@ -954,7 +1032,7 @@ test('autoPlace leaf fanning does not push analytics.areaCoverage above 1.0', ()
                 areaMm2: 2.0,
                 overhangAngleDeg: 0,
                 surfaceNormal: { x: 0, y: 0, z: -1 },
-                contactVoxels: footprintFromPoints(partialVoxels, 0.25),
+                contactVoxels: footprintFromPoints(partialVoxels),
             },
             {
                 id: 'isl-host',

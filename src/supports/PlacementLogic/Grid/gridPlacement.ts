@@ -22,6 +22,7 @@ import type { DecideGridPlacementArgs, GridPlacementDecision, GridPlacementRejec
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { calculateKnotPositionOnSegmentFromT } from '../../SupportPrimitives/Knot/knotUtils';
 import { isShaftBlocked } from '../CollisionAvoidance';
+import { isContactConeFrustumClearOnMesh } from '../contactConeInvariant';
 import * as THREE from 'three';
 import { v4 as uuidv4 } from 'uuid';
 import { buildLeafData } from '../../SupportTypes/Leaf/leafBuilder';
@@ -161,6 +162,7 @@ function attachToHost(args: {
     attachStepMm: number;
     mesh?: THREE.Mesh;
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     for (const host of args.hosts) {
         if (host.entity.segments.length === 0) continue;
@@ -178,6 +180,7 @@ function attachToHost(args: {
             tipNormal: args.tipNormal,
             modelId: args.modelId,
             occupiedPoint: args.occupiedPoint ?? false,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (decision) return decision;
     }
@@ -459,8 +462,9 @@ function tryBuildAutoLeafDecision(args: {
     settings: DecideGridPlacementArgs['settings'];
     mesh?: THREE.Mesh;
     getCapAnchor?: () => LeafCapAnchor | undefined;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
-    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor } = args;
+    const { nodeKey, hostTypeId, hostId, knot, tipPos, tipNormal, modelId, settings, mesh, getCapAnchor, tipContactDiameterMm } = args;
     const dx = tipPos.x - knot.pos.x;
     const dy = tipPos.y - knot.pos.y;
     const dz = tipPos.z - knot.pos.z;
@@ -490,9 +494,12 @@ function tryBuildAutoLeafDecision(args: {
         modelId,
         parentKnot: knot,
         hostDiameterMm,
+        tipContactDiameterMm,
         mesh,
         ...(capAnchor ? { capAnchor } : {}),
     });
+    // A leaf is one tapered cone: refuse it when that frustum clips the model.
+    if (mesh && isContactConeFrustumClearOnMesh(leaf.contactCone, mesh) === false) return null;
 
     return {
         kind: 'place',
@@ -558,11 +565,13 @@ function selectAttachmentDecision(args: {
      * short member under a contact), because refusing it leaves the tip unplaced.
      */
     occupiedPoint?: boolean;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const {
         nodeKey, hostTypeId, hostId, hostEntity, hostRoot, tipPos,
         minAngleDeg, settings, attachStepMm, mesh, tipNormal, modelId,
         occupiedPoint = false,
+        tipContactDiameterMm,
     } = args;
     const hostTrunk = settingsRootedHost(hostTypeId, hostEntity);
     const shaftDiameterMm = settings.shaft.diameterMm;
@@ -685,6 +694,7 @@ function selectAttachmentDecision(args: {
                 settings,
                 mesh,
                 getCapAnchor,
+                tipContactDiameterMm,
             });
             if (leafDecision) {
                 const departureDeg = memberDepartureAngleFromVerticalDeg(pos, tipPos);
@@ -715,6 +725,7 @@ function selectAttachmentDecision(args: {
                 parentKnot: knot,
                 mesh,
                 shaftDiameterMm: shaftMm,
+                tipContactDiameterMm,
             });
             let { branch, supportData } = buildAt(flooredShaftMm);
             // The floor is a fit rule for the step at the knot, not a licence to
@@ -778,6 +789,7 @@ function findNeighborAttachment(args: {
     settings: DecideGridPlacementArgs['settings'];
     attachStepMm: number;
     mesh?: THREE.Mesh;
+    tipContactDiameterMm?: number;
 }): GridPlacementDecision | null {
     const [gxStr, gyStr] = args.nodeKey.split(',');
     const gx = Number(gxStr);
@@ -801,6 +813,7 @@ function findNeighborAttachment(args: {
             settings: args.settings,
             attachStepMm: args.attachStepMm,
             mesh: args.mesh,
+            tipContactDiameterMm: args.tipContactDiameterMm,
         });
         if (neighborDecision) {
             return neighborDecision;
@@ -862,8 +875,17 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     // the branch below; otherwise this is the default type.
     const claimedTypeId = selectTypeForPlacement('tipHeight', tipPos.z);
     const override = claimedTypeId ? buildContactOverride(claimedTypeId) : undefined;
-    if (claimedTypeId && override) {
-        const built = override({ tipPos, tipNormal, modelId, mesh });
+    if (!args.skipContactOverride && claimedTypeId && override) {
+        const built = override({
+            tipPos,
+            tipNormal,
+            modelId,
+            mesh,
+            overrides: args.overrides,
+            grid: settings.grid,
+            occupiedGridNodes: new Set(hostsByNode.keys()),
+            cavity: args.cavity,
+        });
         if (!built) {
             // A claimed band that cannot build rejects here rather than falling
             // through to the default.
@@ -878,9 +900,20 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 supportData: built.supportData as SupportData,
             };
         }
+        let overrideNodeKey = '';
+        if (settings.grid?.enabled && spacingMm > 0 && built.placed.typeId === 'stump') {
+            const rootPos = (built.placed.entity as { rootPos?: Vec3 }).rootPos;
+            if (rootPos) {
+                const gx = Math.round(rootPos.x / spacingMm) * spacingMm;
+                const gy = Math.round(rootPos.y / spacingMm) * spacingMm;
+                if (Math.hypot(rootPos.x - gx, rootPos.y - gy) <= 1e-3) {
+                    overrideNodeKey = gridNodeKeyFromXY(rootPos.x, rootPos.y, spacingMm);
+                }
+            }
+        }
         return {
             kind: 'place',
-            nodeKey: '',
+            nodeKey: overrideNodeKey,
             placed: built.placed,
             supportData: built.supportData as SupportData,
         };
@@ -891,7 +924,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
     if (!claimedTypeId) {
         throw new Error(`No support type claims a tipHeight of ${tipPos.z}`);
     }
-    const placedTypeId = claimedTypeId;
+    const placedTypeId: SupportTypeId = args.skipContactOverride && override ? 'trunk' : claimedTypeId;
 
     // A contact cone or socket below the plate cannot be rescued by snapping
     // the root or attaching to another support. Type overrides above build
@@ -925,6 +958,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
 
     const minAngleDeg = settings.grid.minBranchAngleDeg;
     const attachStepMm = settings.grid.attachSearchStepMm;
+    const tipContactDiameterMm = args.overrides?.tipContactDiameterMm;
     const resolvedNodeKey = getResolvedSnappedNodeKey(candidate.route);
     const preferredReference = candidate.route.unsnappedBottomPos ?? candidate.root.transform.pos;
 
@@ -961,6 +995,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 attachStepMm,
                 mesh,
                 occupiedPoint: true,
+                tipContactDiameterMm,
             });
             if (attachment) return attachment;
 
@@ -974,6 +1009,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
                 settings,
                 attachStepMm,
                 mesh,
+                tipContactDiameterMm,
             });
             if (neighborMerge) return neighborMerge;
 
@@ -1035,6 +1071,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             settings,
             attachStepMm,
             mesh,
+            tipContactDiameterMm,
         });
         if (neighborDecision) {
             return neighborDecision;
@@ -1094,6 +1131,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         tipNormal,
         modelId,
         occupiedPoint: true,
+        tipContactDiameterMm,
     });
     perfMeasureWithSpike('grid:attach-search', 'grid:attachment-search');
     if (attachment) return attachment;
@@ -1108,6 +1146,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
         settings,
         attachStepMm,
         mesh,
+        tipContactDiameterMm,
     });
     if (neighborDecision) {
         return neighborDecision;

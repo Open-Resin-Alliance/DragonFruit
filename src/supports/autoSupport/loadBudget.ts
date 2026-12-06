@@ -182,6 +182,8 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
         let owner: DetectedIsland | null = null;
         let bestScoreMm = Infinity;
         for (const island of withArea) {
+            const islandMaxZ = Number.isFinite(island.maxZ) ? (island.maxZ as number) : island.baseZ;
+            if (contact.tip.z > islandMaxZ + 0.35 || contact.tip.z < island.baseZ - 0.50) continue;
             const cells = cellsById.get(island.id);
             if (!cells) continue;
             const distanceMm = cells.has(cell) ? 0 : nearestCellDistanceMm(cells, cell);

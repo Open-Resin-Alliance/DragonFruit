@@ -44,6 +44,7 @@ const TOP_FACE_NZ_LIMIT = Math.sin(THREE.MathUtils.degToRad(35));
 export interface CalculateSmoothedNormalOptions {
     contactRadiusMm?: number;
     prevNormal?: { x: number; y: number; z: number } | THREE.Vector3;
+    prevPoint?: { x: number; y: number; z: number } | THREE.Vector3;
     isDiskHudDrag?: boolean;
     forceRaw?: boolean;
 }
@@ -57,6 +58,7 @@ function buildPlacementSynthesisOptions(
         mode: 'bisector',
         contactRadiusMm: options?.contactRadiusMm ?? settings.tip.contactDiameterMm * 0.5,
         prevNormal: options?.prevNormal,
+        prevPoint: options?.prevPoint,
         isDiskHudDrag: options?.isDiskHudDrag,
         ...(devTools
             ? {
@@ -262,7 +264,8 @@ export function findClosestMeshToPoint(point: { x: number; y: number; z: number 
             localPoint.copy(worldPoint).applyMatrix4(candidate.matrixWorld.clone().invert());
             const result = boundsTree.closestPointToPoint(localPoint, resultTarget);
             if (result) {
-                distance = result.distance;
+                resultTarget.point.applyMatrix4(candidate.matrixWorld);
+                distance = resultTarget.point.distanceTo(worldPoint);
             }
         } else {
             if (!candidate.geometry.boundingBox) {

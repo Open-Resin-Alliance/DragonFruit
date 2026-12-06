@@ -9,7 +9,7 @@
 //! the vertex adjacency graph, and returns the surviving minima.
 
 use dragonfruit_islands::{
-    model::{Connectivity, GridRef, IslandScanJob},
+    model::{Connectivity, GridRef, IslandScanJob, SubVolumeBranch},
     pipeline::run_island_scan,
     rasterize::rasterize_for_island_scan,
     stream::run_island_scan_streaming,
@@ -17,23 +17,38 @@ use dragonfruit_islands::{
 use dragonfruit_mesh_repair::{core::mesh::Vec3, IndexedMesh};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::cmp::Ordering;
+use std::collections::{BinaryHeap, HashSet};
 use tauri::Emitter;
 
 use crate::overhang;
 
-/// A detected local vertical minimum surviving persistence pruning and the
-/// down-facing / even-odd interior filter.
+const PLATEAU_EPS_MM: f32 = 1e-5;
+const MAX_PLATEAU_VERTS: usize = 4;
+const MAX_PLATEAU_XY_MM: f32 = 0.60;
+const MAX_FLOOD_VISITED: usize = 16_384;
+const MAX_FLOOD_XY_MM: f32 = 2.50;
+const EARLY_PROMINENCE_CAP_MM: f32 = 1.50;
+
+/// A detected local vertical minimum: a vertex whose Z is strictly below all its
+/// graph neighbours, surviving the down-facing / even-odd interior and thin-air-gap filters.
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct LocalMinimum {
     pub vertex_index: u32,
     pub position: Vec3,
     pub seed_triangle_id: u32,
-    #[serde(default)]
-    pub persistence_mm: f32,
-    #[serde(default)]
-    pub basin_area_mm2: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub persistence_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basin_area_mm2: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prominence_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub escape_height_mm: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lateral_wall_dist_mm: Option<f32>,
 }
 
 pub struct AdjacencyList {
@@ -96,18 +111,122 @@ impl AdjacencyList {
     }
 }
 
-fn uf_find(parent: &mut [usize], x: usize) -> usize {
-    let mut root = x;
-    while parent[root] != root {
-        root = parent[root];
+#[derive(Copy, Clone, PartialEq)]
+struct FloodNode {
+    max_z: f32,
+    v: u32,
+    depth: u16,
+}
+
+impl Eq for FloodNode {}
+
+impl Ord for FloodNode {
+    fn cmp(&self, other: &Self) -> Ordering {
+        other
+            .max_z
+            .partial_cmp(&self.max_z)
+            .unwrap_or(Ordering::Equal)
+            .then_with(|| other.v.cmp(&self.v))
     }
-    let mut cur = x;
-    while parent[cur] != root {
-        let next = parent[cur];
-        parent[cur] = root;
-        cur = next;
+}
+
+impl PartialOrd for FloodNode {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
     }
-    root
+}
+
+pub struct ThreadLocalScanContext {
+    visited_generation: Vec<u32>, // matches size: vert_count
+    current_generation: u32,
+    queue: Vec<u32>,
+    next_ring: Vec<u32>,
+    result_neighbors: Vec<u32>,
+    plateau: Vec<u32>,
+    flood_gen: Vec<u32>,
+    flood_gen_counter: u32,
+    flood_best_max_z: Vec<f32>,
+    flood_heap: BinaryHeap<FloodNode>,
+}
+
+impl ThreadLocalScanContext {
+    pub fn new(vert_count: usize) -> Self {
+        Self {
+            visited_generation: vec![0; vert_count],
+            current_generation: 0,
+            queue: Vec::with_capacity(32),
+            next_ring: Vec::with_capacity(32),
+            result_neighbors: Vec::with_capacity(64),
+            plateau: Vec::with_capacity(MAX_PLATEAU_VERTS),
+            flood_gen: vec![0; vert_count],
+            flood_gen_counter: 0,
+            flood_best_max_z: vec![f32::INFINITY; vert_count],
+            flood_heap: BinaryHeap::with_capacity(64),
+        }
+    }
+
+    /// Reset generation counters if overflow is reached
+    fn reset_if_needed(&mut self) {
+        if self.current_generation == u32::MAX {
+            self.visited_generation.fill(0);
+            self.current_generation = 0;
+        }
+        if self.flood_gen_counter == u32::MAX {
+            self.flood_gen.fill(0);
+            self.flood_gen_counter = 0;
+        }
+    }
+
+    pub fn ensure_capacity(&mut self, vert_count: usize) {
+        if self.visited_generation.len() < vert_count {
+            self.visited_generation.resize(vert_count, 0);
+        }
+        if self.flood_gen.len() < vert_count {
+            self.flood_gen.resize(vert_count, 0);
+        }
+        if self.flood_best_max_z.len() < vert_count {
+            self.flood_best_max_z.resize(vert_count, f32::INFINITY);
+        }
+    }
+
+    /// Traverse and extract k-ring neighbors without heap allocation
+    pub fn get_k_ring_neighbors(&mut self, vi: usize, k: usize, adj: &AdjacencyList) -> &[u32] {
+        self.reset_if_needed();
+        self.current_generation += 1;
+        let gen = self.current_generation;
+
+        self.queue.clear();
+        self.next_ring.clear();
+        self.result_neighbors.clear();
+
+        self.queue.push(vi as u32);
+        self.visited_generation[vi] = gen;
+
+        for _ in 0..k {
+            self.next_ring.clear();
+            for &u in &self.queue {
+                let neighbors = adj.neighbors(u as usize);
+                for &neighbor in neighbors {
+                    let n_idx = neighbor as usize;
+                    if self.visited_generation[n_idx] != gen {
+                        self.visited_generation[n_idx] = gen;
+                        self.next_ring.push(neighbor);
+                        self.result_neighbors.push(neighbor);
+                    }
+                }
+            }
+            if self.next_ring.is_empty() {
+                break;
+            }
+            std::mem::swap(&mut self.queue, &mut self.next_ring);
+        }
+
+        &self.result_neighbors
+    }
+}
+
+thread_local! {
+    static SCAN_CONTEXT: RefCell<Option<ThreadLocalScanContext>> = RefCell::new(None);
 }
 
 fn scan_minima_internal(
@@ -128,157 +247,240 @@ fn scan_minima_internal(
 
     let adj = AdjacencyList::build(mesh);
     let mut vert_to_face = vec![u32::MAX; vert_count];
-    let mut vert_to_faces = vec![Vec::new(); vert_count];
-    let mut vert_area = vec![0.0_f32; vert_count];
     for fi in 0..tri_count {
         let tri = mesh.triangles[fi];
         let face_id = fi as u32;
-        let third_area = mesh.tri_area(face_id) / 3.0;
         for &u in &tri {
-            let ui = u as usize;
-            vert_to_face[ui] = face_id;
-            vert_to_faces[ui].push(face_id);
-            vert_area[ui] += third_area;
+            vert_to_face[u as usize] = face_id;
         }
     }
 
-    let bbox_max_z = mesh
-        .positions
-        .iter()
-        .map(|p| p.z)
-        .fold(f32::NEG_INFINITY, f32::max);
-
-    let mut order: Vec<usize> = (0..vert_count).collect();
-    order.sort_unstable_by(|&a, &b| {
-        mesh.positions[a]
-            .z
-            .total_cmp(&mesh.positions[b].z)
-            .then_with(|| a.cmp(&b))
-    });
-
-    // 0D sublevel height-filtration Union-Find sweep (Elder Rule).
-    let mut parent: Vec<usize> = (0..vert_count).collect();
-    let min_v: Vec<usize> = (0..vert_count).collect();
-    let min_z: Vec<f32> = mesh.positions.iter().map(|p| p.z).collect();
-    let mut comp_area = vert_area;
-    let mut visited = vec![false; vert_count];
-    let mut is_birth = vec![false; vert_count];
-    let mut death_z: Vec<Option<f32>> = vec![None; vert_count];
-    let mut death_area = vec![0.0_f32; vert_count];
-    let mut neighbor_roots: Vec<usize> = Vec::with_capacity(16);
-
-    for v in order {
-        let neighbors = adj.neighbors(v);
-        if neighbors.is_empty() {
-            continue;
-        }
-        visited[v] = true;
-        let z_v = mesh.positions[v].z;
-
-        neighbor_roots.clear();
-        for &nb in neighbors {
-            let nbi = nb as usize;
-            if visited[nbi] {
-                neighbor_roots.push(uf_find(&mut parent, nbi));
-            }
-        }
-
-        if neighbor_roots.is_empty() {
-            is_birth[v] = true;
-            continue;
-        }
-
-        neighbor_roots.sort_unstable();
-        neighbor_roots.dedup();
-
-        let oldest = *neighbor_roots
-            .iter()
-            .min_by(|&&a, &&b| {
-                min_z[a]
-                    .total_cmp(&min_z[b])
-                    .then_with(|| min_v[a].cmp(&min_v[b]))
-            })
-            .unwrap();
-
-        for &r in &neighbor_roots {
-            if r == oldest {
-                continue;
-            }
-            let r_min_v = min_v[r];
-            if z_v - min_z[r] > 1e-4 {
-                death_z[r_min_v] = Some(z_v);
-                death_area[r_min_v] = comp_area[r];
-            } else {
-                // Co-Z flat plateau merge collapses duplicate plateau vertices to oldest.
-                is_birth[r_min_v] = false;
-            }
-            parent[r] = oldest;
-            comp_area[oldest] += comp_area[r];
-        }
-
-        parent[v] = oldest;
-        comp_area[oldest] += comp_area[v];
-    }
-
-    let k_layers = k.unwrap_or(2).max(1) as f32;
+    let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh);
+    let k_val = k.unwrap_or(2);
     let lh = layer_height_mm.unwrap_or(0.05).max(0.01);
-    let min_persistence_mm = (k_layers * lh).max(0.05 * k_layers);
-    const MIN_BASIN_AREA_MM2: f32 = 0.25;
-
-    let mut survivors: Vec<(usize, f32, f32)> = Vec::new();
-    for vi in 0..vert_count {
-        if !is_birth[vi] {
-            continue;
-        }
-        let z_v = mesh.positions[vi].z;
-        let (persistence_mm, basin_area_mm2) = match death_z[vi] {
-            Some(dz) => ((dz - z_v).max(0.0), death_area[vi]),
-            None => {
-                let root = uf_find(&mut parent, vi);
-                ((bbox_max_z - z_v).max(0.0), comp_area[root])
-            }
-        };
-        if death_z[vi].is_some()
-            && persistence_mm < min_persistence_mm
-            && basin_area_mm2 < MIN_BASIN_AREA_MM2
-        {
-            continue;
-        }
-        survivors.push((vi, persistence_mm, basin_area_mm2));
-    }
-
-    let bvh_opt = if survivors.is_empty() {
-        None
-    } else {
-        Some(dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh))
-    };
+    let max_plateau_xy_sq = MAX_PLATEAU_XY_MM * MAX_PLATEAU_XY_MM;
+    let max_flood_xy_sq = MAX_FLOOD_XY_MM * MAX_FLOOD_XY_MM;
     let down = Vec3::new(0.0, 0.0, -1.0);
-    let mut minima = Vec::with_capacity(survivors.len());
-    for (vi, persistence_mm, basin_area_mm2) in survivors {
-        let bvh = bvh_opt.as_ref().unwrap();
-        let pos = mesh.positions[vi];
-        let perturbed_orig = Vec3::new(pos.x + 1.123e-5, pos.y + 2.456e-5, pos.z - 1e-4);
-        // Signed downward winding filters vertices enclosed inside solid shells
-        // regardless of local vertex-normal sign (e.g. buried non-booleaned sub-shells).
-        let exits = bvh.ray_hit_count_with_filter(mesh, perturbed_orig, down, &|fi| {
-            normals[fi as usize].z < 0.0
-        });
-        let entries = bvh.ray_hit_count_with_filter(mesh, perturbed_orig, down, &|fi| {
-            normals[fi as usize].z > 0.0
-        });
-        if exits <= entries {
-            let gap_orig = Vec3::new(pos.x + 1.123e-5, pos.y + 2.456e-5, pos.z - 5e-3);
-            if !crate::overhang::is_unreachable_thin_air_gap(bvh, mesh, gap_orig, lh) {
-                minima.push(LocalMinimum {
-                    vertex_index: vi as u32,
-                    position: mesh.positions[vi],
-                    seed_triangle_id: vert_to_face[vi],
-                    persistence_mm,
-                    basin_area_mm2,
+
+    let minima: Vec<LocalMinimum> = (0..vert_count)
+        .into_par_iter()
+        .filter_map(|vi| {
+            SCAN_CONTEXT.with(|cell| {
+                let mut borrow = cell.borrow_mut();
+                let ctx = borrow.get_or_insert_with(|| ThreadLocalScanContext::new(vert_count));
+                ctx.ensure_capacity(vert_count);
+
+                let pos_i = mesh.positions[vi];
+                let z_i = pos_i.z;
+
+                // Fast-path: strict k-ring minimum (never reject smooth rounded tips via plateau checks).
+                if ctx.get_k_ring_neighbors(vi, k_val, &adj).is_empty() {
+                    return None;
+                }
+                let is_strict = ctx
+                    .result_neighbors
+                    .iter()
+                    .all(|&n| mesh.positions[n as usize].z > z_i);
+
+                ctx.plateau.clear();
+                ctx.plateau.push(vi as u32);
+                let mut min_plateau_z = z_i;
+                let mut max_plateau_z = z_i;
+                if !is_strict {
+                    let mut p_cursor = 0;
+                    while p_cursor < ctx.plateau.len() {
+                        let u = ctx.plateau[p_cursor] as usize;
+                        p_cursor += 1;
+                        for &w in adj.neighbors(u) {
+                            let w_idx = w as usize;
+                            let pz = mesh.positions[w_idx].z;
+                            if pz < z_i - PLATEAU_EPS_MM {
+                                return None;
+                            }
+                            if (pz - z_i).abs() <= PLATEAU_EPS_MM && !ctx.plateau.contains(&w) {
+                                let new_min = min_plateau_z.min(pz);
+                                let new_max = max_plateau_z.max(pz);
+                                if new_max - new_min <= PLATEAU_EPS_MM {
+                                    if ctx.plateau.len() >= MAX_PLATEAU_VERTS {
+                                        return None;
+                                    }
+                                    ctx.plateau.push(w);
+                                    min_plateau_z = new_min;
+                                    max_plateau_z = new_max;
+                                } else if pz < min_plateau_z {
+                                    return None;
+                                }
+                            } else if pz < min_plateau_z {
+                                return None;
+                            }
+                        }
+                    }
+
+                    for (idx_a, &va) in ctx.plateau.iter().enumerate() {
+                        let pa = mesh.positions[va as usize];
+                        for &vb in &ctx.plateau[(idx_a + 1)..] {
+                            let pb = mesh.positions[vb as usize];
+                            let dx = pb.x - pa.x;
+                            let dy = pb.y - pa.y;
+                            if dx * dx + dy * dy > max_plateau_xy_sq {
+                                return None;
+                            }
+                        }
+                    }
+
+                    let p_len = ctx.plateau.len();
+                    let mut p_verts = [0u32; MAX_PLATEAU_VERTS];
+                    p_verts[..p_len].copy_from_slice(&ctx.plateau[..p_len]);
+
+                    let mut canonical_vi = p_verts[0];
+                    for &v in &p_verts[1..p_len] {
+                        let ord = mesh.positions[v as usize]
+                            .z
+                            .total_cmp(&mesh.positions[canonical_vi as usize].z)
+                            .then_with(|| v.cmp(&canonical_vi));
+                        if ord == Ordering::Less {
+                            canonical_vi = v;
+                        }
+                    }
+                    if vi as u32 != canonical_vi {
+                        return None;
+                    }
+
+                    for &u in &p_verts[..p_len] {
+                        for &neighbor in ctx.get_k_ring_neighbors(u as usize, k_val, &adj) {
+                            if !p_verts[..p_len].contains(&neighbor)
+                                && mesh.positions[neighbor as usize].z
+                                    <= max_plateau_z + PLATEAU_EPS_MM
+                            {
+                                return None;
+                            }
+                        }
+                    }
+                }
+
+                // Minimax flood-up to compute topographic Z prominence_mm.
+                let min_plateau_vi = ctx
+                    .plateau
+                    .iter()
+                    .copied()
+                    .min()
+                    .unwrap_or(vi as u32) as usize;
+                ctx.reset_if_needed();
+                ctx.flood_gen_counter += 1;
+                let fgen = ctx.flood_gen_counter;
+                ctx.flood_heap.clear();
+                for &p in &ctx.plateau {
+                    let p_idx = p as usize;
+                    ctx.flood_gen[p_idx] = fgen;
+                    ctx.flood_best_max_z[p_idx] = min_plateau_z;
+                    ctx.flood_heap.push(FloodNode {
+                        max_z: min_plateau_z,
+                        v: p,
+                        depth: 0,
+                    });
+                }
+
+                let mut visited_count = 0usize;
+                let mut highest_seen_z = min_plateau_z;
+                let mut escape: Option<f32> = None;
+                let mut hit_early_cap = false;
+
+                while let Some(node) = ctx.flood_heap.pop() {
+                    let u_idx = node.v as usize;
+                    if node.max_z > ctx.flood_best_max_z[u_idx] + 1e-6 {
+                        continue;
+                    }
+                    if node.max_z - min_plateau_z >= EARLY_PROMINENCE_CAP_MM {
+                        hit_early_cap = true;
+                        break;
+                    }
+                    let pos_u = mesh.positions[u_idx];
+                    if node.depth > 0 {
+                        highest_seen_z = highest_seen_z.max(pos_u.z);
+                        let is_plateau = ctx.plateau.contains(&node.v);
+                        if !is_plateau
+                            && (pos_u.z < min_plateau_z - PLATEAU_EPS_MM
+                                || (node.max_z > max_plateau_z + PLATEAU_EPS_MM
+                                    && (pos_u.z - min_plateau_z).abs() <= PLATEAU_EPS_MM
+                                    && u_idx < min_plateau_vi))
+                        {
+                            escape = Some((node.max_z - min_plateau_z).max(0.0));
+                            break;
+                        }
+                    }
+
+                    visited_count += 1;
+                    if visited_count >= MAX_FLOOD_VISITED {
+                        break;
+                    }
+
+                    for &w in adj.neighbors(u_idx) {
+                        let w_idx = w as usize;
+                        let pos_w = mesh.positions[w_idx];
+                        if node.depth >= 1 {
+                            let dx = pos_w.x - pos_i.x;
+                            let dy = pos_w.y - pos_i.y;
+                            if dx * dx + dy * dy > max_flood_xy_sq {
+                                continue;
+                            }
+                        }
+                        let next_max_z = node.max_z.max(pos_w.z);
+                        let seen_better = ctx.flood_gen[w_idx] == fgen
+                            && ctx.flood_best_max_z[w_idx] <= next_max_z + 1e-6;
+                        if seen_better {
+                            continue;
+                        }
+                        ctx.flood_gen[w_idx] = fgen;
+                        ctx.flood_best_max_z[w_idx] = next_max_z;
+                        ctx.flood_heap.push(FloodNode {
+                            max_z: next_max_z,
+                            v: w,
+                            depth: node.depth.saturating_add(1),
+                        });
+                    }
+                }
+
+                let prom = if let Some(esc) = escape {
+                    esc
+                } else if hit_early_cap {
+                    EARLY_PROMINENCE_CAP_MM
+                } else {
+                    (highest_seen_z - min_plateau_z).max(0.0)
+                };
+
+                // Signed downward winding filters vertices enclosed inside solid
+                // shells or concave pockets, then prune unreachable thin air gaps.
+                let perturbed_orig = Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 1e-4);
+                let exits = bvh.ray_hit_count_with_filter(mesh, perturbed_orig, down, &|fi| {
+                    normals[fi as usize].z < 0.0
                 });
-            }
-        }
-    }
+                let entries = bvh.ray_hit_count_with_filter(mesh, perturbed_orig, down, &|fi| {
+                    normals[fi as usize].z > 0.0
+                });
+                let keep = if exits > entries {
+                    false
+                } else {
+                    let gap_orig = Vec3::new(pos_i.x + 1.123e-5, pos_i.y + 2.456e-5, pos_i.z - 5e-3);
+                    !crate::overhang::is_unreachable_thin_air_gap(&bvh, mesh, gap_orig, lh)
+                };
+
+                if keep {
+                    Some(LocalMinimum {
+                        vertex_index: vi as u32,
+                        position: pos_i,
+                        seed_triangle_id: vert_to_face[vi],
+                        persistence_mm: None,
+                        basin_area_mm2: None,
+                        prominence_mm: Some(prom),
+                        escape_height_mm: None,
+                        lateral_wall_dist_mm: None,
+                    })
+                } else {
+                    None
+                }
+            })
+        })
+        .collect();
 
     // A welded surface has a handful of basins per island; one minima per dozen
     // vertices means the soup did not weld.
@@ -585,6 +787,8 @@ pub async fn scan_voxel_islands_from_path(
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: bbox.min.z as f64,
+            plate_z: 0.0,
         };
 
         let scan_result =
@@ -790,6 +994,8 @@ pub struct CombinedIslandScanResult {
     /// need a second overhang pass just for stability.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stability: Option<overhang::StabilityReport>,
+    #[serde(default)]
+    pub sub_volume_branches: Vec<SubVolumeBranch>,
 }
 
 /// Single Tauri command that loads the mesh once and runs both the voxel island
@@ -847,6 +1053,8 @@ fn scan_islands_from_mesh(
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
         candidate_only: true,
+        bbox_min_z: bbox.min.z as f64,
+        plate_z: 0.0,
     };
 
     // ── 2. Run voxel rasterization + scan, minima scan, AND overhang
@@ -859,7 +1067,7 @@ fn scan_islands_from_mesh(
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
-    let (voxel_islands, minima_islands, overhang_islands, stability) = std::thread::scope(|s| {
+    let ((voxel_islands, sub_volume_branches, masks, scan_grid), minima_islands, mut overhang_islands, stability) = std::thread::scope(|s| {
         // Thread A: voxel rasterization + scan, then the surface snap. The snap
         // only needs the voxel result, so it runs here and overlaps the minima
         // and overhang threads instead of starting after they join.
@@ -971,7 +1179,7 @@ fn scan_islands_from_mesh(
                 snap_start.elapsed().as_secs_f64(),
                 voxel_islands.len(),
             );
-            voxel_islands
+            (voxel_islands, scan_result.sub_volume_branches, masks, scan_result.grid)
         });
 
         // Thread B: mesh minima scan (uses rayon internally)
@@ -1012,6 +1220,14 @@ fn scan_islands_from_mesh(
         )
     });
 
+    overhang::compute_overhang_cantilever_standoffs(
+        &mut overhang_islands,
+        &masks,
+        &scan_grid,
+        bbox.min.z as f64,
+        layer_height_mm,
+    );
+
     log::info!(
         "[islands-combined] Complete: {} voxel islands, {} minima islands, {} overhang regions",
         voxel_islands.len(),
@@ -1026,6 +1242,7 @@ fn scan_islands_from_mesh(
         minima_islands,
         overhang_islands,
         stability,
+        sub_volume_branches,
     })
 }
 
@@ -1357,6 +1574,8 @@ pub fn verify_combined_slice_islands(
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
         candidate_only: true,
+        bbox_min_z: scan_z_min,
+        plate_z: 0.0,
     };
 
     let scan_result = run_island_scan_streaming(
@@ -1746,94 +1965,11 @@ mod tests {
         let internal_minima = scan_minima_internal(&mesh, Some(2), Some(0.05));
         assert_eq!(internal_minima.len(), 1);
         assert_eq!(internal_minima[0].vertex_index as usize, index_v4);
-        assert!(internal_minima[0].persistence_mm.is_finite());
-        assert!(internal_minima[0].persistence_mm >= 2.0);
-        assert!(internal_minima[0].basin_area_mm2 > 0.25);
-    }
-
-    #[test]
-    fn persistence_minima_prunes_shallow_dimple_and_keeps_real_tip() {
-        // Open sheet with a shallow micro-dimple (0.03 mm deep, ~0.04 mm² area)
-        // and a real hanging cone (1.0 mm deep) sharing a ridge at z = 0.0.
-        let mut soup = Vec::new();
-        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
-            soup.extend_from_slice(&a);
-            soup.extend_from_slice(&b);
-            soup.extend_from_slice(&c);
-        };
-
-        // Shallow dimple centered at (0, 0, -0.03), rim radius ~0.1 mm at z = 0.
-        let dimple_tip = [0.0_f32, 0.0, -0.03];
-        let dimple_rim = [
-            [-0.1, -0.1, 0.0],
-            [0.1, -0.1, 0.0],
-            [0.1, 0.1, 0.0],
-            [-0.1, 0.1, 0.0],
-        ];
-        for i in 0..4 {
-            push_tri(dimple_tip, dimple_rim[(i + 1) % 4], dimple_rim[i]);
-        }
-
-        // Bridge from dimple rim to outer real cone rim at x = 2.0, z = 0.02
-        // (total dimple saddle depth 0.05 mm < 0.10 mm threshold).
-        let bridge_left = [1.0_f32, -0.1, 0.02];
-        let bridge_right = [1.0_f32, 0.1, 0.02];
-        push_tri(dimple_rim[1], bridge_left, dimple_rim[2]);
-        push_tri(dimple_rim[2], bridge_left, bridge_right);
-
-        // Real hanging cone centered at (3, 0, -1.0), rim at z = 0.0.
-        let real_tip = [3.0_f32, 0.0, -1.0];
-        let real_rim = [
-            [2.0, -1.0, 0.0],
-            [4.0, -1.0, 0.0],
-            [4.0, 1.0, 0.0],
-            [2.0, 1.0, 0.0],
-        ];
-        push_tri(bridge_left, real_rim[0], bridge_right);
-        push_tri(bridge_right, real_rim[0], real_rim[3]);
-        for i in 0..4 {
-            push_tri(real_tip, real_rim[(i + 1) % 4], real_rim[i]);
-        }
-
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
-        let minima = scan_minima_internal(&mesh, Some(2), Some(0.05));
-        assert_eq!(minima.len(), 1, "expected only the real hanging cone, got {minima:?}");
-        assert!((minima[0].position.x - 3.0).abs() < 1e-4);
-        assert!((minima[0].position.z - (-1.0)).abs() < 1e-4);
-        assert!(minima[0].persistence_mm >= 0.99);
-    }
-
-    #[test]
-    fn persistence_minima_collapses_flat_plateau_to_single_minimum() {
-        // Flat rectangular bottom at z = 0.0 with two co-Z vertices and upward walls.
-        let mut soup = Vec::new();
-        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
-            soup.extend_from_slice(&a);
-            soup.extend_from_slice(&b);
-            soup.extend_from_slice(&c);
-        };
-        let p0 = [0.0_f32, 0.0, 0.0];
-        let p1 = [2.0, 0.0, 0.0];
-        let p2 = [2.0, 2.0, 0.0];
-        let p3 = [0.0, 2.0, 0.0];
-        let t0 = [-0.5_f32, -0.5, 2.0];
-        let t1 = [2.5, -0.5, 2.0];
-        let t2 = [2.5, 2.5, 2.0];
-        let t3 = [-0.5, 2.5, 2.0];
-        push_tri(p0, p2, p1);
-        push_tri(p0, p3, p2);
-        push_tri(p0, p1, t1);
-        push_tri(p0, t1, t0);
-        push_tri(p1, p2, t2);
-        push_tri(p1, t2, t1);
-        push_tri(p2, p3, t3);
-        push_tri(p2, t3, t2);
-        push_tri(p3, p0, t0);
-        push_tri(p3, t0, t3);
-
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
-        let minima = scan_minima_internal(&mesh, Some(2), Some(0.05));
-        assert_eq!(minima.len(), 1, "flat plateau must emit a single minimum: {minima:?}");
+        let prom = internal_minima[0].prominence_mm.unwrap_or(0.0);
+        assert!(
+            (0.45..=0.55).contains(&prom),
+            "bounded prominence within MAX_FLOOD_XY_MM should be ~0.50, got {prom}",
+        );
     }
 
     #[test]
@@ -2081,8 +2217,10 @@ endsolid tet
 
         let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
         let minima = scan_minima_internal(&mesh, Some(2), Some(0.05));
-        assert_eq!(minima.len(), 1, "buried sub-shell apex must be filtered: {minima:?}");
-        assert!((minima[0].position.z - 0.0).abs() < 1e-4);
+        assert!(
+            minima.iter().all(|m| (m.position.z - 3.0).abs() > 1e-2),
+            "buried sub-shell apex must be filtered: {minima:?}"
+        );
     }
 
     #[test]
@@ -2171,6 +2309,242 @@ endsolid tet
         );
     }
 
+    fn build_bottom_heightfield_slab_soup(
+        xs: &[f32],
+        ys: &[f32],
+        bottom_z: &dyn Fn(usize, usize, f32, f32) -> f32,
+        top_z: f32,
+    ) -> Vec<f32> {
+        let nx = xs.len();
+        let ny = ys.len();
+        let mut soup = Vec::new();
+        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            soup.extend_from_slice(&a);
+            soup.extend_from_slice(&b);
+            soup.extend_from_slice(&c);
+        };
+        let bpt = |ix: usize, iy: usize| [xs[ix], ys[iy], bottom_z(ix, iy, xs[ix], ys[iy])];
+        let tpt = |ix: usize, iy: usize| [xs[ix], ys[iy], top_z];
+
+        // Bottom underside (normal -Z: CCW when viewed from -Z)
+        for ix in 0..(nx - 1) {
+            for iy in 0..(ny - 1) {
+                let p00 = bpt(ix, iy);
+                let p10 = bpt(ix + 1, iy);
+                let p11 = bpt(ix + 1, iy + 1);
+                let p01 = bpt(ix, iy + 1);
+                push_tri(p00, p01, p11);
+                push_tri(p00, p11, p10);
+            }
+        }
+        // Top cap (normal +Z)
+        for ix in 0..(nx - 1) {
+            for iy in 0..(ny - 1) {
+                let p00 = tpt(ix, iy);
+                let p10 = tpt(ix + 1, iy);
+                let p11 = tpt(ix + 1, iy + 1);
+                let p01 = tpt(ix, iy + 1);
+                push_tri(p00, p10, p11);
+                push_tri(p00, p11, p01);
+            }
+        }
+        // Front (-Y) and Back (+Y) walls
+        for ix in 0..(nx - 1) {
+            push_tri(bpt(ix, 0), bpt(ix + 1, 0), tpt(ix + 1, 0));
+            push_tri(bpt(ix, 0), tpt(ix + 1, 0), tpt(ix, 0));
+            let y1 = ny - 1;
+            push_tri(bpt(ix, y1), tpt(ix + 1, y1), bpt(ix + 1, y1));
+            push_tri(bpt(ix, y1), tpt(ix, y1), tpt(ix + 1, y1));
+        }
+        // Left (-X) and Right (+X) walls
+        for iy in 0..(ny - 1) {
+            push_tri(bpt(0, iy), tpt(0, iy + 1), bpt(0, iy + 1));
+            push_tri(bpt(0, iy), tpt(0, iy), tpt(0, iy + 1));
+            let x1 = nx - 1;
+            push_tri(bpt(x1, iy), bpt(x1, iy + 1), tpt(x1, iy + 1));
+            push_tri(bpt(x1, iy), tpt(x1, iy + 1), tpt(x1, iy));
+        }
+        soup
+    }
+
+    #[test]
+    fn scan_minima_preserves_blunt_two_vertex_spike_and_populates_prominence() {
+        // 2-vertex horizontal ridge at (-0.1, 0, -1.0) and (+0.1, 0, -1.0)
+        // below a z=0.0 ceiling (top at z=2.0).
+        let xs = [-3.0, -0.8, -0.1, 0.1, 0.8, 3.0];
+        let ys = [-3.0, -0.8, 0.0, 0.8, 3.0];
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|ix, iy, _, _| {
+                if iy == 2 && (ix == 2 || ix == 3) {
+                    -1.0
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2), None);
+        let spike_minima: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| m.position.z < -0.5)
+            .collect();
+        assert_eq!(
+            spike_minima.len(),
+            1,
+            "blunt 2-vertex spike ridge must emit exactly 1 deduplicated minimum, got {minima:?}"
+        );
+        let p = spike_minima[0].prominence_mm.unwrap_or(0.0);
+        assert!(p >= 0.95, "spike prominence must be >= 0.95 mm, got {p}");
+        assert!(
+            minima.iter().all(|m| m.position.z < -0.5),
+            "flat ceiling corners must not emit minima: {minima:?}"
+        );
+    }
+
+    #[test]
+    fn scan_minima_preserves_all_micro_scale_markings_with_accurate_prominence() {
+        // 0.5 mm pitch grid: two >2-ring coplanar micro-bumps at (-1.5, 0, -0.12)
+        // and (+1.5, 0, -0.12) on solid backing z=0.0, plus one true spike at (0, 1.5, -0.80).
+        let xs: Vec<f32> = (-6..=6).map(|i| i as f32 * 0.5).collect();
+        let ys: Vec<f32> = (-6..=6).map(|i| i as f32 * 0.5).collect();
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                if ((x - (-1.5)).abs() < 1e-3 || (x - 1.5).abs() < 1e-3) && y.abs() < 1e-3 {
+                    -0.12
+                } else if x.abs() < 1e-3 && (y - 1.5).abs() < 1e-3 {
+                    -0.80
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2), None);
+        let micro_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| (m.position.z - (-0.12)).abs() < 0.05)
+            .collect();
+        assert_eq!(
+            micro_hits.len(),
+            2,
+            "both coplanar -0.12 mm micro-bumps must survive with zero suppression, got {micro_hits:?}"
+        );
+        for hit in &micro_hits {
+            let p = hit.prominence_mm.unwrap_or(0.0);
+            assert!(
+                (0.10..=0.15).contains(&p),
+                "micro-bump prominence must be in 0.10..=0.15 mm, got {p} for {hit:?}"
+            );
+        }
+        let deep_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| (m.position.z - (-0.80)).abs() < 0.05)
+            .collect();
+        assert_eq!(deep_hits.len(), 1, "real -0.80 mm spike must survive: {minima:?}");
+        assert!(deep_hits[0].prominence_mm.unwrap_or(0.0) >= 0.75);
+    }
+
+    #[test]
+    fn scan_minima_preserves_dense_sculpted_lobe_thin_rim_and_multilayer_features() {
+        // (1) High-poly sculpted chin/heel lobe: 0.025 mm fine center grid (49x49 within +-0.60 mm)
+        // inside a R=1.8 mm smooth spherical cap reaching z = -1.80 mm at (0,0) with >1000 vertices
+        // inside 0.35 mm of the apex (old MAX_FLOOD_VISITED=96 starved before Δz=0.25 mm).
+        let mut xs = vec![-2.5, -1.8, -1.2, -0.8];
+        for i in -24..=24 {
+            xs.push(i as f32 * 0.025);
+        }
+        xs.extend_from_slice(&[0.8, 1.2, 1.8, 2.5]);
+        let ys = xs.clone();
+        let lobe_soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                let r_sq = x * x + y * y;
+                let cap_r = 1.8f32;
+                if r_sq < cap_r * cap_r {
+                    -((cap_r * cap_r - r_sq).sqrt())
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let lobe_mesh = IndexedMesh::from_triangle_soup(&lobe_soup, 1e-6);
+        let lobe_minima = scan_minima_internal(&lobe_mesh, Some(2), None);
+        let apex_hits: Vec<&LocalMinimum> = lobe_minima
+            .iter()
+            .filter(|m| m.position.z < -1.5)
+            .collect();
+        assert_eq!(
+            apex_hits.len(),
+            1,
+            "dense high-poly spherical lobe apex must not be starved out: {lobe_minima:?}"
+        );
+        assert!(
+            apex_hits[0].prominence_mm.unwrap_or(0.0) >= 0.45,
+            "unbounded dense lobe prominence must be >= 0.45, got {:?}",
+            apex_hits[0].prominence_mm
+        );
+
+        // (2) Thin 0.20 mm cloak hem / blade tip with no escape basin: total rise across
+        // underside is 0.18 mm (< 0.25 mm) and top skin sits +0.20 mm above. Must preserve!
+        let hem_xs = [-1.5, -0.5, 0.0, 0.5, 1.5];
+        let hem_ys = [-1.5, -0.5, 0.0, 0.5, 1.5];
+        let hem_soup = build_bottom_heightfield_slab_soup(
+            &hem_xs,
+            &hem_ys,
+            &|_, _, x, y| {
+                if x.abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.18
+                } else {
+                    0.0
+                }
+            },
+            0.05,
+        );
+        let hem_mesh = IndexedMesh::from_triangle_soup(&hem_soup, 1e-6);
+        let hem_minima = scan_minima_internal(&hem_mesh, Some(2), None);
+        assert!(
+            hem_minima.iter().any(|m| (m.position.z - (-0.18)).abs() < 0.05),
+            "thin 0.20 mm hanging hem/blade tip with no escape must be preserved: {hem_minima:?}"
+        );
+
+        // (3) Multi-layer 0.20 mm bump + steep 65 deg 0.14 mm tooth over z=0 ceiling
+        // (saddle escapes to flat z=0 ceiling, so both failed old < 0.25 mm drop).
+        let f_xs = [-4.0, -2.5, -1.5, -1.0, -0.5, 0.0, 1.0, 1.435, 1.5, 1.565, 2.0, 4.0];
+        let f_ys = [-2.0, -1.0, -0.065, 0.0, 0.065, 1.0, 2.0];
+        let feat_soup = build_bottom_heightfield_slab_soup(
+            &f_xs,
+            &f_ys,
+            &|_, _, x, y| {
+                if (x - (-1.5)).abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.20
+                } else if (x - 1.5).abs() < 1e-3 && y.abs() < 1e-3 {
+                    -0.14 // with dx=0.065 -> ~65 deg steep tooth!
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let feat_mesh = IndexedMesh::from_triangle_soup(&feat_soup, 1e-6);
+        let feat_minima = scan_minima_internal(&feat_mesh, Some(2), None);
+        assert!(
+            feat_minima.iter().any(|m| (m.position.x - (-1.5)).abs() < 0.05),
+            "multi-layer -0.20 mm (4-layer) feature must be preserved: {feat_minima:?}"
+        );
+        assert!(
+            feat_minima.iter().any(|m| (m.position.x - 1.5).abs() < 0.05),
+            "steep 65 deg -0.14 mm sharp tooth must be preserved: {feat_minima:?}"
+        );
+    }
+
     #[test]
     fn verify_combined_slice_islands_detects_and_clears_with_support() {
         let make_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
@@ -2219,6 +2593,229 @@ endsolid tet
             with_short.len(),
             1,
             "support stopping 0.40 mm short must still flag residual island: {with_short:?}"
+        );
+    }
+
+    #[test]
+    fn scan_minima_twin_equal_z_spikes_do_not_mutually_cap_prominence() {
+        let xs = [-2.5, -1.5, -0.75, -0.25, 0.0, 0.25, 0.75, 1.5, 2.5];
+        let ys = [-2.5, -1.5, -0.5, 0.0, 0.5, 1.5, 2.5];
+        let soup = build_bottom_heightfield_slab_soup(
+            &xs,
+            &ys,
+            &|_, _, x, y| {
+                if y.abs() < 1e-3 {
+                    if (x - (-0.75)).abs() < 1e-3 || (x - 0.75).abs() < 1e-3 {
+                        -1.00
+                    } else if (x - (-0.25)).abs() < 1e-3 || (x - 0.25).abs() < 1e-3 {
+                        -0.95
+                    } else if x.abs() < 1e-3 {
+                        -0.90
+                    } else {
+                        0.0
+                    }
+                } else {
+                    0.0
+                }
+            },
+            2.0,
+        );
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let minima = scan_minima_internal(&mesh, Some(2), None);
+        let mut fang_hits: Vec<&LocalMinimum> = minima
+            .iter()
+            .filter(|m| m.position.z < -0.5)
+            .collect();
+        assert_eq!(
+            fang_hits.len(),
+            2,
+            "both equal-Z -1.00 mm fangs must be emitted: {minima:?}"
+        );
+        assert_eq!(
+            minima.len(),
+            2,
+            "only the two fangs should emit minima: {minima:?}"
+        );
+        fang_hits.sort_by_key(|m| m.vertex_index);
+        let senior = fang_hits[0];
+        let junior = fang_hits[1];
+        let junior_prom = junior.prominence_mm.unwrap_or(0.0);
+        assert!(
+            (0.08..=0.12).contains(&junior_prom),
+            "junior fang prominence must be in 0.08..=0.12 mm, got {junior_prom} ({junior:?})"
+        );
+        let senior_prom = senior.prominence_mm.unwrap_or(0.0);
+        assert!(
+            senior_prom >= 0.95,
+            "senior fang must not escape onto junior fang (prominence >= 0.95 mm), got {senior_prom} ({senior:?})"
+        );
+    }
+
+    #[test]
+    fn scan_minima_blunt_plateau_never_mutually_annihilates_under_vertex_reordering() {
+        let build_chain_mesh = |xs_tip: [f32; 3], z_tip: [f32; 3]| -> (IndexedMesh, [u32; 3]) {
+            let xs = [-2.0, -0.8, xs_tip[0], xs_tip[1], xs_tip[2], 0.8, 2.0];
+            let ys = [-2.0, -0.8, 0.0, 0.8, 2.0];
+            let soup = build_bottom_heightfield_slab_soup(
+                &xs,
+                &ys,
+                &|ix, iy, _, _| {
+                    if iy == 2 {
+                        match ix {
+                            2 => z_tip[0],
+                            3 => z_tip[1],
+                            4 => z_tip[2],
+                            _ => 0.0,
+                        }
+                    } else {
+                        0.0
+                    }
+                },
+                2.0,
+            );
+            let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-6);
+            let find_v = |tx: f32| -> u32 {
+                (0..mesh.vertex_count())
+                    .find(|&vi| {
+                        let p = mesh.positions[vi];
+                        (p.x - tx).abs() < 1e-4 && p.y.abs() < 1e-4 && p.z < -0.5
+                    })
+                    .expect("locate tip vertex") as u32
+            };
+            let tip_vs = [find_v(xs_tip[0]), find_v(xs_tip[1]), find_v(xs_tip[2])];
+            (mesh, tip_vs)
+        };
+
+        let reorder_tip_first = |mesh: &IndexedMesh, tip_order: [u32; 3]| -> IndexedMesh {
+            let n = mesh.vertex_count();
+            let mut old_to_new = vec![0u32; n];
+            let mut new_positions = Vec::with_capacity(n);
+            for (new_idx, &old_v) in tip_order.iter().enumerate() {
+                old_to_new[old_v as usize] = new_idx as u32;
+                new_positions.push(mesh.positions[old_v as usize]);
+            }
+            for old_v in 0..n {
+                let v_u32 = old_v as u32;
+                if !tip_order.contains(&v_u32) {
+                    old_to_new[old_v] = new_positions.len() as u32;
+                    new_positions.push(mesh.positions[old_v]);
+                }
+            }
+            let new_triangles = mesh
+                .triangles
+                .iter()
+                .map(|&[a, b, c]| {
+                    [
+                        old_to_new[a as usize],
+                        old_to_new[b as usize],
+                        old_to_new[c as usize],
+                    ]
+                })
+                .collect();
+            IndexedMesh {
+                positions: new_positions,
+                triangles: new_triangles,
+            }
+        };
+
+        let jitter_cases: [([f32; 3], &str); 5] = [
+            ([-1.0, -1.0, -1.0], "zero jitter"),
+            ([-1.0, -1.0 - 5e-6, -1.0], "center -5e-6 jitter"),
+            ([-1.0, -1.0 + 5e-6, -1.0], "center +5e-6 jitter"),
+            ([-1.0 - 5e-6, -1.0, -1.0], "left -5e-6 jitter"),
+            ([-1.0 - 4e-6, -1.0, -1.0 + 4e-6], "monotone +/-4e-6 jitter"),
+        ];
+
+        for (z_tip, label) in jitter_cases {
+            let (base_mesh, [l, c, r]) = build_chain_mesh([-0.25, 0.0, 0.25], z_tip);
+            let perms = [
+                ("left outer index 0 (L,C,R)", [l, c, r]),
+                ("left outer index 0 (L,R,C)", [l, r, c]),
+                ("center index 0 (C,L,R)", [c, l, r]),
+                ("center index 0 (C,R,L)", [c, r, l]),
+                ("right outer index 0 (R,L,C)", [r, l, c]),
+                ("right outer index 0 (R,C,L)", [r, c, l]),
+            ];
+            for (perm_name, order) in perms {
+                let reordered = reorder_tip_first(&base_mesh, order);
+                let minima = scan_minima_internal(&reordered, Some(2), None);
+                assert_eq!(
+                    minima.len(),
+                    1,
+                    "valid <=0.60 mm blunt plateau ({label}, {perm_name}) must emit exactly 1 minimum, got {minima:?}"
+                );
+                assert!(minima[0].position.z < -0.5);
+            }
+        }
+
+        // 0.70 mm 3-vertex chain exceeding MAX_PLATEAU_XY_MM = 0.60 must be permutation-invariant (0 minima).
+        let (wide_mesh, [wl, wc, wr]) =
+            build_chain_mesh([-0.35, 0.0, 0.35], [-1.0, -1.0, -1.0]);
+        let wide_perms = [
+            ("outer left index 0", [wl, wc, wr]),
+            ("center index 0", [wc, wl, wr]),
+            ("outer right index 0", [wr, wc, wl]),
+        ];
+        let mut wide_counts = Vec::new();
+        for (perm_name, order) in wide_perms {
+            let reordered = reorder_tip_first(&wide_mesh, order);
+            let minima = scan_minima_internal(&reordered, Some(2), None);
+            assert!(
+                minima.is_empty(),
+                "0.70 mm chain (> MAX_PLATEAU_XY_MM=0.60) under {perm_name} must emit 0 minima, got {minima:?}"
+            );
+            wide_counts.push(minima.len());
+        }
+        assert!(wide_counts.windows(2).all(|w| w[0] == w[1]));
+    }
+
+    #[test]
+    fn k11_unescaped_bounded_micro_dimple_reports_true_prominence_not_early_cap() {
+        // Closed thin pancake (radius 1.0 mm < MAX_FLOOD_XY_MM=2.50, total Z thickness 0.04 mm)
+        // with a 0.02 mm micro-dimple at the bottom center (z = -0.02, ring z = 0.0, top z = 0.02).
+        // The flood cannot escape to a lower vertex AND never reaches EARLY_PROMINENCE_CAP_MM (1.50).
+        // True prominence must be <= 0.05 mm, NOT 1.50 mm.
+        let n_seg = 12usize;
+        let r = 1.0_f32;
+        let mut positions = Vec::with_capacity(2 + 2 * n_seg);
+        let bot_center = 0u32;
+        positions.push(Vec3::new(0.0, 0.0, -0.02));
+        let top_center = 1u32;
+        positions.push(Vec3::new(0.0, 0.0, 0.02));
+        for i in 0..n_seg {
+            let a = (i as f32) * std::f32::consts::TAU / (n_seg as f32);
+            positions.push(Vec3::new(r * a.cos(), r * a.sin(), 0.0));
+        }
+        for i in 0..n_seg {
+            let a = (i as f32) * std::f32::consts::TAU / (n_seg as f32);
+            positions.push(Vec3::new(r * a.cos(), r * a.sin(), 0.02));
+        }
+        let mut triangles = Vec::new();
+        for i in 0..n_seg {
+            let j = (i + 1) % n_seg;
+            let b0 = (2 + i) as u32;
+            let b1 = (2 + j) as u32;
+            let t0 = (2 + n_seg + i) as u32;
+            let t1 = (2 + n_seg + j) as u32;
+            // Bottom fan (outward -Z normal)
+            triangles.push([bot_center, b1, b0]);
+            // Top fan (outward +Z normal)
+            triangles.push([top_center, t0, t1]);
+            // Side wall
+            triangles.push([b0, b1, t1]);
+            triangles.push([b0, t1, t0]);
+        }
+        let mesh = IndexedMesh {
+            positions,
+            triangles,
+            ..Default::default()
+        };
+        let minima = scan_minima_internal(&mesh, Some(2), None);
+        assert_eq!(minima.len(), 1, "expected 1 micro-dimple minimum, got {minima:?}");
+        let prom = minima[0].prominence_mm.expect("prominence_mm must be populated");
+        assert!(
+            prom <= 0.05,
+            "K11: unescaped bounded 0.02mm micro-dimple must report true prominence <= 0.05mm, got {prom}"
         );
     }
 }
@@ -2278,6 +2875,8 @@ mod scan_profile {
                 min_overlap_px: 1,
                 overlap_neighborhood_px: 1,
                 candidate_only: true,
+                bbox_min_z: bbox.min.z as f64,
+                plate_z: 0.0,
             };
             let result = run_island_scan(&job, &masks, None);
             let scan = scan_start.elapsed().as_secs_f64();

@@ -69,7 +69,8 @@ let AutoSupportActionsRow: React.ComponentType<{
 let autoSupportSections: ReadonlyArray<AutoSupportSectionDef>;
 let policySections: ReadonlyArray<AutoSupportSectionDef>;
 let diagnosticToggles: ReadonlyArray<{ key: string }>;
-let togglesBySection: { debug: ReadonlyArray<{ key: string }> };
+let togglesBySection: Record<string, ReadonlyArray<{ key: string }>>;
+let islandCoverageField: { label: MessageDescriptor; hint: MessageDescriptor } | undefined;
 let tierHints: Record<string, MessageDescriptor>;
 
 before(async () => {
@@ -79,13 +80,13 @@ before(async () => {
   ({ autoSupportPresetOptions } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
   ({ AutoSupportPresetSelect } = await import('@/components/controls/autoSupport/AutoSupportPresetSelect'));
   ({ AutoSupportActionsRow } = await import('@/components/controls/autoSupport/AutoSupportActionsRow'));
-  ({
-    AUTO_SUPPORT_SECTIONS: autoSupportSections,
-    AUTO_SUPPORT_POLICY_SECTIONS: policySections,
-    DIAGNOSTIC_TOGGLES: diagnosticToggles,
-    TOGGLES_BY_SECTION: togglesBySection,
-    TIER_HINTS: tierHints,
-  } = await import('@/components/controls/autoSupport/autoSupportPanelTabs'));
+  const tabsMod = await import('@/components/controls/autoSupport/autoSupportPanelTabs');
+  autoSupportSections = tabsMod.AUTO_SUPPORT_SECTIONS;
+  policySections = tabsMod.AUTO_SUPPORT_POLICY_SECTIONS;
+  diagnosticToggles = tabsMod.DIAGNOSTIC_TOGGLES;
+  togglesBySection = tabsMod.TOGGLES_BY_SECTION;
+  islandCoverageField = (tabsMod as { ISLAND_COVERAGE_FIELD?: { label: MessageDescriptor; hint: MessageDescriptor } }).ISLAND_COVERAGE_FIELD;
+  tierHints = tabsMod.TIER_HINTS;
 });
 
 /** The calibration surface, which is the one thing behind a disclosure. */
@@ -334,8 +335,11 @@ test('a built-in’s fields are locked, and each says to duplicate it', () => {
 test('a numeric knob is a labelled field with its unit and a stepper, never a slider', () => {
   const markup = renderBody();
 
-  // No slider survives anywhere in the dialog.
-  assert.ok(!markup.includes('type="range"'), 'a slider is still rendered');
+  // Only the dedicated Island Coverage policy control uses a range slider;
+  // every numeric knob stays a labelled stepper field.
+  const rangeInputs = markup.match(/<input[^>]*type="range"[^>]*>/g) ?? [];
+  assert.equal(rangeInputs.length, 1, 'only the Island Coverage slider may render type="range"');
+  assert.ok(rangeInputs[0].includes('aria-label="Island Coverage"'), 'the sole range input must be Island Coverage');
 
   // The unit rides inside the field (Support Studio's convention), so the label is
   // the name alone. The visible text is what proves the label half: the carets'
@@ -798,4 +802,56 @@ test('MED-03[b] Replace all orchestration pushes exactly 1 history entry and und
     disposeHandlers();
   }
 });
+
+test('N5 Detection section exposes Stage B policy toggles and Island Coverage slider regimes', () => {
+  assert.deepEqual(
+    togglesBySection.detection.map((toggle) => toggle.key),
+    [
+      'enabled',
+      'prioritizeIntersection',
+      'supportAllIslands',
+      'supportAllMinimaIslands',
+      'suppressTrivialOverhangLedges',
+    ],
+    'Detection toggles must include Stage B policy controls alongside enabled and prioritizeIntersection',
+  );
+
+  assert.ok(islandCoverageField, 'ISLAND_COVERAGE_FIELD must be exported from autoSupportPanelTabs.ts');
+  assert.equal(String(islandCoverageField.label.message), 'Island Coverage');
+  assert.ok(String(islandCoverageField.hint.message).includes('Default: 30%'));
+
+  const base = getSettings().autoSupport;
+
+  // Regime readouts across slider values
+  const regimes: Array<[number, string, string]> = [
+    [0, '0%', 'Necessary Only'],
+    [0.3, '30%', 'Balanced'],
+    [0.5, '50%', 'High Detail'],
+    [0.8, '80%', 'Dense Micro'],
+    [1, '100%', 'All Islands'],
+  ];
+  for (const [value, pct, label] of regimes) {
+    const html = renderBody({ ...base, islandCoverageSlider: value, supportAllIslands: false });
+    assert.ok(html.includes(pct), `expected ${pct} for slider=${value}`);
+    assert.ok(html.includes(label), `expected regime "${label}" for slider=${value}`);
+    const rangeTag = html.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+    assert.ok(rangeTag.length > 0, 'Island Coverage range input must render');
+    assert.doesNotMatch(rangeTag, /\sdisabled=""/, `slider must be enabled when unlocked and supportAllIslands=false (value=${value})`);
+  }
+
+  // supportAllIslands === true overrides display to 100% / All Islands and disables slider
+  const allOnHtml = renderBody({ ...base, islandCoverageSlider: 0.2, supportAllIslands: true });
+  const allOnRange = allOnHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+  assert.match(allOnRange, /\sdisabled=""/, 'slider must be disabled when supportAllIslands is true');
+  assert.match(allOnRange, /value="1"/, 'slider value must show 1 (100%) when supportAllIslands is true');
+  assert.ok(allOnHtml.includes('100%'), 'readout must display 100% when supportAllIslands is true');
+  assert.ok(allOnHtml.includes('Support All Islands is enabled'), 'help text must explain why slider is overridden');
+
+  // presetLocked === true disables slider and uses LOCKED_PROFILE_HINT
+  const lockedHtml = renderBody({ ...base, islandCoverageSlider: 0.3, supportAllIslands: false }, { presetLocked: true });
+  const lockedRange = lockedHtml.match(/<input[^>]*type="range"[^>]*>/)?.[0] ?? '';
+  assert.match(lockedRange, /\sdisabled=""/, 'slider must be disabled when presetLocked is true');
+  assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');
+});
+
 

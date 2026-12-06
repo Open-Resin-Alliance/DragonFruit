@@ -1,23 +1,47 @@
 import { useCallback, useState, useEffect, useRef } from 'react';
 import * as THREE from 'three';
+import type { MeshBVH } from 'three-mesh-bvh';
 import { addKnot, addRoot, addSupportEntityWithHistory, asOneSupportEdit, getSnapshot, updateKnot } from '../../state';
 import { addAction } from '../../history/actionTypes';
 import { useInteractionStatus } from '../../interaction/useInteractionStatus';
 import { getSupportNavigationActive } from '../../interaction/navigationActiveStore';
-import { buildTrunkData } from './trunkBuilder';
+import { buildTrunkData, type TrunkBuildResult } from './trunkBuilder';
 import { computeAndApplySupportDiameterProfile } from './TrunkReplacement';
 import { supportDataForEntity, type SupportData } from '../../rendering/SupportBuilder';
 import { markPlacementSurface, markSupportDataPlacementSurface, type PlacementSurface } from '../../PlacementLogic/placementSurface';
-import type { LimitationCode, Segment, WarningCode } from '../../types';
-import { calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
+import type { ContactCone, ContactDiskProfile, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
+import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
+import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
+import type { ContactDisk, LimitationCode, Segment, Vec3, WarningCode } from '../../types';
+import { calculateRawWorldNormal, calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { decideGridPlacement } from '../../PlacementLogic/Grid';
-import { cascadeExtras, getSupportTypeDescriptor, bridgeMayLandSideways, buildContactBridge, buildContactOverride, resolveSupportTypeIdOf, selectTypeForPlacement, type SupportTypeId, updateSupportEntity } from '../../supportTypeRegistry';
+import { cascadeExtras, contactEndpointsFor, getSupportTypeDescriptor, bridgeMayLandSideways, buildContactBridge, buildContactOverride, resolveSupportTypeIdOf, selectTypeForPlacement, type SupportOriginId, type SupportTypeId, updateSupportEntity } from '../../supportTypeRegistry';
 import { clearSupportSelection } from '../../interaction/shared/selection/selectionController';
 import { isContactDiskHudInteractionActive, shouldSuppressContactDiskHudPlacementCommit } from '../../SupportPrimitives/ContactDisk/contactDiskHudInteraction';
 import { perfMark, perfMeasureWithSpike, perfEndFrame } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 
 import { isShaftBlocked } from '../../PlacementLogic/CollisionAvoidance';
+import { checkShaftCollision, checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
+import { resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
+import { isContactConeFrustumClearOnMesh } from '../../PlacementLogic/contactConeInvariant';
+import { getOrCreateSDFCache, hasWarmSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
+import {
+    computeThinWallMaxSafePenetrationMm,
+    extractSphericalCapDescriptor,
+    type SphericalCapDescriptor,
+} from '../../PlacementLogic/PlacementNormalSynthesis';
+import { isPointSolidViaBvhRayParity, probeAngledShortBridge } from '../../PlacementLogic/shortBridgeProbe';
+import { modelGeometryOf } from '../../autoSupport/meshStore';
+import {
+    measureHorizontalCrossSectionAtZ,
+    measureLocalFreeWidthBoundsMm,
+    type HorizontalCrossSection,
+} from '../../autoSupport/spikeTwigRouter';
+import { trunkHasUnstableDiagonal } from '../../autoSupport/treeSynthesis';
+import { useActionActive } from '@/hotkeys/hotkeyStore';
+import { getSupportPathfindingDebugEnabled, setSupportPathfindingDebugSnapshot } from '../../PlacementLogic/Pathfinding/pathfindingDebugState';
 
 /**
  * Re-solve a host whose diameter is derived from what it carries, after one of
@@ -47,19 +71,709 @@ function repairHostDiameter(host: { typeId: SupportTypeId; id: string }): Record
         knotUpdates: applied.knotUpdates,
     };
 }
-import { checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
-import { useActionActive } from '@/hotkeys/hotkeyStore';
-import { getSupportPathfindingDebugEnabled, setSupportPathfindingDebugSnapshot } from '../../PlacementLogic/Pathfinding/pathfindingDebugState';
 
 // ---------------------------------------------------------------------------
-// Cavity stick helpers
+// Cavity stick & manual escape helpers (pure module scope for React Compiler)
 // ---------------------------------------------------------------------------
 
 const _cavityRaycaster = new THREE.Raycaster();
 const _downDir = new THREE.Vector3(0, 0, -1);
-const CAVITY_PREVIEW_CACHE_POS_EPSILON_MM = 1.0;
+export const CAVITY_PREVIEW_CACHE_NARROW_POS_EPSILON_MM = 0.15;
+export const CAVITY_PREVIEW_CACHE_BROAD_POS_EPSILON_MM = 0.50;
 const CAVITY_PREVIEW_CACHE_NORMAL_DOT_MIN = 0.99;
 const CAVITY_PREVIEW_CACHE_MISS_MAX_AGE_MS = 220;
+
+const _DOWNWARD_AXIS: Readonly<Vec3> = { x: 0, y: 0, z: -1 };
+const _CAP_DOWNWARD_NZ_LIMIT = Math.sin((5 * Math.PI) / 180);
+const _CAP_DIHEDRAL_COS = Math.cos((125 * Math.PI) / 180);
+const _ESCAPE_AZIMUTH_STEPS = 8;
+const _ESCAPE_AZIMUTH_COS = Array.from({ length: _ESCAPE_AZIMUTH_STEPS }, (_, i) => Math.cos((i * Math.PI) / _ESCAPE_AZIMUTH_STEPS));
+const _ESCAPE_AZIMUTH_SIN = Array.from({ length: _ESCAPE_AZIMUTH_STEPS }, (_, i) => Math.sin((i * Math.PI) / _ESCAPE_AZIMUTH_STEPS));
+const _escapeCapScratch: SphericalCapDescriptor = {
+    nMean: new THREE.Vector3(),
+    thetaSpreadRad: 0,
+    rimSlackRad: 0,
+    thetaCapRad: 0,
+    coneAngleLimitRad: Math.PI / 4,
+    concavityRatio: 0,
+    isConcave: false,
+    capRadiusMm: 0.45,
+    downwardTriCount: 0,
+};
+const _bvhInvMat = new THREE.Matrix4();
+const _bvhLocalPt = new THREE.Vector3();
+const _bvhWorldPt = new THREE.Vector3();
+const _bvhWorldEnd = new THREE.Vector3();
+const _bvhLocalEnd = new THREE.Vector3();
+const _bvhLocalBox = new THREE.Box3();
+const _bvhRay = new THREE.Ray();
+const _bvhWA = new THREE.Vector3();
+const _bvhWB = new THREE.Vector3();
+const _bvhWC = new THREE.Vector3();
+const _bvhClosestPt = new THREE.Vector3();
+const _bvhWorldTri = new THREE.Triangle();
+const _bvhEdgeAB = new THREE.Vector3();
+const _bvhEdgeAC = new THREE.Vector3();
+const _bvhTriNormal = new THREE.Vector3();
+const _bvhHitPt = new THREE.Vector3();
+const _bvhCpTarget = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+const _bvhTanNorm = new THREE.Vector3();
+const _bvhTanRef = new THREE.Vector3();
+const _bvhTan1 = new THREE.Vector3();
+const _bvhTan2 = new THREE.Vector3();
+
+type EscapeMeshBvh = MeshBVH & {
+    raycastFirst?: (
+        ray: THREE.Ray,
+        materialOrSide?: THREE.Side | THREE.Material | THREE.Material[],
+        near?: number,
+        far?: number,
+    ) => THREE.Intersection | null;
+};
+
+export type ManualCavityBridgeMode = 'auto' | 'manualBroadCavity' | 'manualNarrowEscape';
+
+export interface BuildCavityBridgeOptions {
+    mode?: ManualCavityBridgeMode;
+    isPreview?: boolean;
+    probeNormal?: Vec3;
+    wasGrazedSteepFlank?: boolean;
+    residualFlankCapMm?: number;
+}
+
+function getEscapeBvh(mesh: THREE.Mesh): {
+    bvh: EscapeMeshBvh;
+    geom: THREE.BufferGeometry;
+    posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute;
+    detSign: number;
+} | null {
+    const geom = modelGeometryOf(mesh) as THREE.BufferGeometry & { boundsTree?: EscapeMeshBvh };
+    const bvh = geom?.boundsTree;
+    if (!bvh || typeof bvh.shapecast !== 'function' || typeof bvh.raycastFirst !== 'function') return null;
+    const posAttr = geom.getAttribute('position');
+    const det = mesh.matrixWorld.determinant();
+    if (!posAttr || posAttr.count === 0 || !Number.isFinite(det) || Math.abs(det) < 1e-18) return null;
+    return { bvh, geom, posAttr, detSign: det < 0 ? -1 : 1 };
+}
+
+function closestSurfaceDistanceViaBvh(mesh: THREE.Mesh, pt: Vec3): number {
+    const ctx = getEscapeBvh(mesh);
+    if (!ctx || typeof ctx.bvh.closestPointToPoint !== 'function') return Infinity;
+    _bvhInvMat.copy(mesh.matrixWorld).invert();
+    _bvhLocalPt.set(pt.x, pt.y, pt.z).applyMatrix4(_bvhInvMat);
+    _bvhCpTarget.distance = Infinity;
+    _bvhCpTarget.faceIndex = -1;
+    const hit = ctx.bvh.closestPointToPoint(_bvhLocalPt, _bvhCpTarget, 0, Infinity);
+    if (!hit) return Infinity;
+    _bvhHitPt.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+    return _bvhHitPt.distanceTo(_bvhWorldPt.set(pt.x, pt.y, pt.z));
+}
+
+function measureBvhHalfReach(
+    ctx: NonNullable<ReturnType<typeof getEscapeBvh>>,
+    mesh: THREE.Mesh,
+    ox: number,
+    oy: number,
+    oz: number,
+    dx: number,
+    dy: number,
+    dz: number,
+    reachMm: number,
+): { halfReachMm: number; exited: boolean } {
+    const raycastFirst = ctx.bvh.raycastFirst!;
+    _bvhWorldPt.set(ox, oy, oz);
+    _bvhRay.origin.copy(_bvhWorldPt).applyMatrix4(_bvhInvMat);
+    _bvhWorldEnd.set(ox + dx * reachMm, oy + dy * reachMm, oz + dz * reachMm);
+    _bvhLocalEnd.copy(_bvhWorldEnd).applyMatrix4(_bvhInvMat);
+    _bvhRay.direction.subVectors(_bvhLocalEnd, _bvhRay.origin);
+    const farLocal = _bvhRay.direction.length();
+    if (!(farLocal > 1e-12)) return { halfReachMm: 0, exited: true };
+    _bvhRay.direction.multiplyScalar(1 / farLocal);
+
+    const worldDirLen = Math.hypot(dx, dy, dz);
+    const uwx = dx / worldDirLen;
+    const uwy = dy / worldDirLen;
+    const uwz = dz / worldDirLen;
+
+    let depth = 1;
+    let curNear = farLocal * (1e-4 / reachMm);
+    const stepEps = Math.max(1e-6, farLocal * 1e-4);
+
+    for (let iter = 0; iter < 4 && curNear < farLocal; iter++) {
+        const hit = raycastFirst.call(ctx.bvh, _bvhRay, THREE.DoubleSide, curNear, farLocal);
+        if (!hit) break;
+        if (hit.face) {
+            _bvhWA.fromBufferAttribute(ctx.posAttr, hit.face.a).applyMatrix4(mesh.matrixWorld);
+            _bvhWB.fromBufferAttribute(ctx.posAttr, hit.face.b).applyMatrix4(mesh.matrixWorld);
+            _bvhWC.fromBufferAttribute(ctx.posAttr, hit.face.c).applyMatrix4(mesh.matrixWorld);
+            _bvhEdgeAB.subVectors(_bvhWB, _bvhWA);
+            _bvhEdgeAC.subVectors(_bvhWC, _bvhWA);
+            _bvhTriNormal.crossVectors(_bvhEdgeAB, _bvhEdgeAC);
+            const crossLenSq = _bvhTriNormal.lengthSq();
+            if (Number.isFinite(crossLenSq) && crossLenSq > 1e-24) {
+                _bvhTriNormal.multiplyScalar(ctx.detSign / Math.sqrt(crossLenSq));
+                const dot = _bvhTriNormal.x * uwx + _bvhTriNormal.y * uwy + _bvhTriNormal.z * uwz;
+                if (dot > 1e-4) {
+                    depth -= 1;
+                    if (depth <= 0) {
+                        const distMm = _bvhHitPt.copy(hit.point).applyMatrix4(mesh.matrixWorld).distanceTo(_bvhWorldPt);
+                        return { halfReachMm: Math.min(reachMm, distMm), exited: true };
+                    }
+                } else if (dot < -1e-4) {
+                    depth += 1;
+                }
+            }
+        }
+        curNear = hit.distance + stepEps;
+    }
+
+    return { halfReachMm: reachMm, exited: false };
+}
+
+function measureBvhHorizontalCrossSectionAtZ(
+    mesh: THREE.Mesh,
+    x: number,
+    y: number,
+    z: number,
+    reachMm: number = 1.8,
+): HorizontalCrossSection | null {
+    if (!isPointSolidViaBvhRayParity(mesh, { x, y, z })) return null;
+    const ctx = getEscapeBvh(mesh);
+    if (!ctx) return null;
+    _bvhInvMat.copy(mesh.matrixWorld).invert();
+
+    let minSpanMm = 2 * reachMm;
+    let maxSpanMm = 0;
+    let minHalfReachMm = reachMm;
+    let saturatedHalfAxes = 0;
+
+    for (let axis = 0; axis < _ESCAPE_AZIMUTH_STEPS; axis++) {
+        const tx = _ESCAPE_AZIMUTH_COS[axis];
+        const ty = _ESCAPE_AZIMUTH_SIN[axis];
+        let spanMm = 0;
+        for (let sign = 1; sign >= -1; sign -= 2) {
+            const { halfReachMm, exited } = measureBvhHalfReach(
+                ctx,
+                mesh,
+                x,
+                y,
+                z,
+                tx * sign,
+                ty * sign,
+                0,
+                reachMm,
+            );
+            if (!exited) saturatedHalfAxes += 1;
+            if (halfReachMm < minHalfReachMm) minHalfReachMm = halfReachMm;
+            spanMm += halfReachMm;
+        }
+        if (spanMm < minSpanMm) minSpanMm = spanMm;
+        if (spanMm > maxSpanMm) maxSpanMm = spanMm;
+    }
+
+    const clampedMin = Math.max(0, minSpanMm);
+    const clampedMax = Math.max(0, maxSpanMm);
+    return {
+        minSpanMm: clampedMin,
+        maxSpanMm: clampedMax,
+        minHalfReachMm: Math.max(0, minHalfReachMm),
+        areaEstMm2: (Math.PI / 4) * clampedMin * clampedMax,
+        saturatedHalfAxes,
+    };
+}
+
+function measureBvhTangentBoundsMm(
+    mesh: THREE.Mesh,
+    x: number,
+    y: number,
+    z: number,
+    normal: Vec3,
+    reachMm: number = 0.50,
+): { minSpanMm: number; maxSpanMm: number } | null {
+    _bvhTanNorm.set(normal.x, normal.y, normal.z);
+    if (_bvhTanNorm.lengthSq() < 1e-12) _bvhTanNorm.set(0, 0, -1);
+    else _bvhTanNorm.normalize();
+
+    const probeX = x - _bvhTanNorm.x * 0.05;
+    const probeY = y - _bvhTanNorm.y * 0.05;
+    const probeZ = z - _bvhTanNorm.z * 0.05;
+    if (!isPointSolidViaBvhRayParity(mesh, { x: probeX, y: probeY, z: probeZ })) return null;
+
+    const ctx = getEscapeBvh(mesh);
+    if (!ctx) return null;
+    _bvhInvMat.copy(mesh.matrixWorld).invert();
+
+    _bvhTanRef.set(0, 0, 1);
+    if (Math.abs(_bvhTanNorm.z) > 0.9) _bvhTanRef.set(1, 0, 0);
+    _bvhTan1.crossVectors(_bvhTanNorm, _bvhTanRef).normalize();
+    _bvhTan2.crossVectors(_bvhTanNorm, _bvhTan1).normalize();
+
+    let minSpanMm = 2 * reachMm;
+    let maxSpanMm = 0;
+
+    for (let axis = 0; axis < _ESCAPE_AZIMUTH_STEPS; axis++) {
+        const ca = _ESCAPE_AZIMUTH_COS[axis];
+        const sa = _ESCAPE_AZIMUTH_SIN[axis];
+        const tx = _bvhTan1.x * ca + _bvhTan2.x * sa;
+        const ty = _bvhTan1.y * ca + _bvhTan2.y * sa;
+        const tz = _bvhTan1.z * ca + _bvhTan2.z * sa;
+        let spanMm = 0;
+        for (let sign = 1; sign >= -1; sign -= 2) {
+            const { halfReachMm } = measureBvhHalfReach(
+                ctx,
+                mesh,
+                probeX,
+                probeY,
+                probeZ,
+                tx * sign,
+                ty * sign,
+                tz * sign,
+                reachMm,
+            );
+            spanMm += halfReachMm;
+        }
+        if (spanMm < minSpanMm) minSpanMm = spanMm;
+        if (spanMm > maxSpanMm) maxSpanMm = spanMm;
+    }
+
+    return {
+        minSpanMm: Math.max(0, minSpanMm),
+        maxSpanMm: Math.max(0, maxSpanMm),
+    };
+}
+
+function findLowestDownwardCapPointWithinRadius(
+    mesh: THREE.Mesh,
+    tipPos: Vec3,
+    rCap: number,
+): Vec3 | null {
+    const ctx = getEscapeBvh(mesh);
+    if (!ctx) return null;
+    _bvhInvMat.copy(mesh.matrixWorld).invert();
+    _bvhWorldPt.set(tipPos.x, tipPos.y, tipPos.z);
+    _bvhLocalPt.copy(_bvhWorldPt).applyMatrix4(_bvhInvMat);
+    const e = _bvhInvMat.elements;
+    const hx = rCap * Math.hypot(e[0], e[4], e[8]);
+    const hy = rCap * Math.hypot(e[1], e[5], e[9]);
+    const hz = rCap * Math.hypot(e[2], e[6], e[10]);
+    _bvhLocalBox.min.set(_bvhLocalPt.x - hx, _bvhLocalPt.y - hy, _bvhLocalPt.z - hz);
+    _bvhLocalBox.max.set(_bvhLocalPt.x + hx, _bvhLocalPt.y + hy, _bvhLocalPt.z + hz);
+
+    const rCapSq = rCap * rCap;
+    let bestZ = Infinity;
+    let bestX = tipPos.x;
+    let bestY = tipPos.y;
+    let found = false;
+
+    const consider = (pt: THREE.Vector3): void => {
+        if (pt.distanceToSquared(_bvhWorldPt) > rCapSq) return;
+        if (pt.z < bestZ) {
+            bestZ = pt.z;
+            bestX = pt.x;
+            bestY = pt.y;
+            found = true;
+        }
+    };
+
+    ctx.bvh.shapecast({
+        intersectsBounds: (box: THREE.Box3) => _bvhLocalBox.intersectsBox(box),
+        intersectsTriangle: (tri) => {
+            _bvhWA.copy(tri.a).applyMatrix4(mesh.matrixWorld);
+            _bvhWB.copy(tri.b).applyMatrix4(mesh.matrixWorld);
+            _bvhWC.copy(tri.c).applyMatrix4(mesh.matrixWorld);
+            _bvhWorldTri.set(_bvhWA, _bvhWB, _bvhWC);
+            _bvhWorldTri.closestPointToPoint(_bvhWorldPt, _bvhClosestPt);
+            if (_bvhClosestPt.distanceToSquared(_bvhWorldPt) > rCapSq) return false;
+
+            _bvhEdgeAB.subVectors(_bvhWB, _bvhWA);
+            _bvhEdgeAC.subVectors(_bvhWC, _bvhWA);
+            _bvhTriNormal.crossVectors(_bvhEdgeAB, _bvhEdgeAC);
+            const crossLenSq = _bvhTriNormal.lengthSq();
+            if (!Number.isFinite(crossLenSq) || crossLenSq <= 1e-24) return false;
+            _bvhTriNormal.multiplyScalar(ctx.detSign / Math.sqrt(crossLenSq));
+            if (_bvhTriNormal.z > _CAP_DOWNWARD_NZ_LIMIT || -_bvhTriNormal.z < _CAP_DIHEDRAL_COS) {
+                return false;
+            }
+
+            consider(_bvhClosestPt);
+            consider(_bvhWA);
+            consider(_bvhWB);
+            consider(_bvhWC);
+            return false;
+        },
+    });
+
+    return found ? { x: bestX, y: bestY, z: bestZ } : null;
+}
+
+function rejectBossOrCapeHemSlice50(slice50: HorizontalCrossSection): boolean {
+    return (
+        slice50.saturatedHalfAxes >= 14
+        || slice50.minHalfReachMm > 0.55
+        || slice50.maxSpanMm > 1.20
+        || (
+            slice50.saturatedHalfAxes < 6
+            && (slice50.minSpanMm > 0.75 || slice50.areaEstMm2 > 0.50)
+        )
+    );
+}
+
+function evaluateNarrowG2AndCrossSection(
+    mesh: THREE.Mesh,
+    anchorPos: Vec3,
+    capNMean: Vec3,
+    isPreview: boolean,
+): boolean {
+    const useWarmSdf = hasWarmSDFCache(mesh) || !isPreview;
+    const sdf = useWarmSdf ? getOrCreateSDFCache(mesh) : null;
+    if (sdf) sdf.refreshMatrix();
+
+    const airPt: Vec3 = {
+        x: anchorPos.x + 0.30 * capNMean.x,
+        y: anchorPos.y + 0.30 * capNMean.y,
+        z: anchorPos.z + 0.30 * capNMean.z,
+    };
+    const isSolid = (pt: Vec3): boolean => (
+        sdf
+            ? sdf.exactSignedDistanceAt(pt.x, pt.y, pt.z) < 0
+            : isPointSolidViaBvhRayParity(mesh, pt)
+    );
+    if (sdf) {
+        if (!(sdf.exactSignedDistanceAt(airPt.x, airPt.y, airPt.z) > 0.05)) return false;
+    } else {
+        if (isPointSolidViaBvhRayParity(mesh, airPt)) return false;
+        if (!(closestSurfaceDistanceViaBvh(mesh, airPt) > 0.05)) return false;
+    }
+
+    const rawDirX = -capNMean.z > 0.25 ? -capNMean.x : 0;
+    const rawDirY = -capNMean.z > 0.25 ? -capNMean.y : 0;
+    const rawDirZ = -capNMean.z > 0.25 ? -capNMean.z : 1;
+    const rawLen = Math.hypot(rawDirX, rawDirY, rawDirZ) || 1;
+    const primaryDir: Vec3 = { x: rawDirX / rawLen, y: rawDirY / rawLen, z: rawDirZ / rawLen };
+    let probeDir: Vec3 = primaryDir;
+
+    const primaryCore50: Vec3 = {
+        x: anchorPos.x + primaryDir.x * 0.50,
+        y: anchorPos.y + primaryDir.y * 0.50,
+        z: anchorPos.z + primaryDir.z * 0.50,
+    };
+    if (!isSolid(primaryCore50)) {
+        // When a tilted narrow spike leans farther than its half-angle, the apex
+        // cap normal can still point near -Z while the spire centerline shifts
+        // laterally by ~0.15-0.30 mm at dz = +0.50 mm. Scan a tight 0.24 mm ring
+        // at dz = +0.50 mm to recover the true spire axis before rejecting.
+        const SLICE50_RING_MM = 0.24;
+        const SLICE50_RING_DIRS: ReadonlyArray<readonly [number, number]> = [
+            [1, 0],
+            [-1, 0],
+            [0, 1],
+            [0, -1],
+            [Math.SQRT1_2, Math.SQRT1_2],
+            [-Math.SQRT1_2, Math.SQRT1_2],
+            [Math.SQRT1_2, -Math.SQRT1_2],
+            [-Math.SQRT1_2, -Math.SQRT1_2],
+        ];
+        let foundDir: Vec3 | null = null;
+        const centerPt: Vec3 = { x: anchorPos.x, y: anchorPos.y, z: anchorPos.z + 0.50 };
+        if (isSolid(centerPt)) {
+            foundDir = { x: 0, y: 0, z: 1 };
+        } else {
+            for (const [ux, uy] of SLICE50_RING_DIRS) {
+                const cand: Vec3 = {
+                    x: anchorPos.x + ux * SLICE50_RING_MM,
+                    y: anchorPos.y + uy * SLICE50_RING_MM,
+                    z: anchorPos.z + 0.50,
+                };
+                if (isSolid(cand)) {
+                    const dx = cand.x - anchorPos.x;
+                    const dy = cand.y - anchorPos.y;
+                    const dz = cand.z - anchorPos.z;
+                    const len = Math.hypot(dx, dy, dz) || 1;
+                    foundDir = { x: dx / len, y: dy / len, z: dz / len };
+                    break;
+                }
+            }
+        }
+        if (!foundDir) return false;
+        probeDir = foundDir;
+    }
+
+    const core50Step = probeDir === primaryDir ? 0.50 : (0.50 / Math.max(0.5, probeDir.z));
+    const core100Step = probeDir === primaryDir ? 1.00 : (1.00 / Math.max(0.5, probeDir.z));
+    const core50Pt: Vec3 = {
+        x: anchorPos.x + probeDir.x * core50Step,
+        y: anchorPos.y + probeDir.y * core50Step,
+        z: anchorPos.z + probeDir.z * core50Step,
+    };
+    const core100Pt: Vec3 = {
+        x: anchorPos.x + probeDir.x * core100Step,
+        y: anchorPos.y + probeDir.y * core100Step,
+        z: anchorPos.z + probeDir.z * core100Step,
+    };
+    const slice50Z = core50Pt.z;
+    const slice100Z = core100Pt.z;
+    const boundsNormal: Vec3 = probeDir === primaryDir
+        ? capNMean
+        : { x: -probeDir.x, y: -probeDir.y, z: -probeDir.z };
+
+    if (sdf) {
+        const bounds = measureLocalFreeWidthBoundsMm(sdf, anchorPos.x, anchorPos.y, anchorPos.z, boundsNormal, 0.50);
+        if (bounds.minSpanMm > 0.65) return false;
+
+        const slice50 = measureHorizontalCrossSectionAtZ(sdf, core50Pt.x, core50Pt.y, slice50Z, 1.8);
+        if (rejectBossOrCapeHemSlice50(slice50)) return false;
+
+        if (sdf.exactSignedDistanceAt(core100Pt.x, core100Pt.y, core100Pt.z) < 0) {
+            const slice100 = measureHorizontalCrossSectionAtZ(sdf, core100Pt.x, core100Pt.y, slice100Z, 1.8);
+            const narrowToBulkMerge = slice50.saturatedHalfAxes < 10 && slice50.minSpanMm <= 0.85;
+            if (slice100.saturatedHalfAxes >= 14) {
+                if (!narrowToBulkMerge) return false;
+            } else if (
+                slice100.minHalfReachMm > 0.80
+                || (
+                    slice100.saturatedHalfAxes < 6
+                    && (slice100.minSpanMm > 1.05 || slice100.maxSpanMm > 1.50 || slice100.areaEstMm2 > 1.15)
+                )
+            ) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    const bvhBounds = measureBvhTangentBoundsMm(mesh, anchorPos.x, anchorPos.y, anchorPos.z, boundsNormal, 0.50);
+    if (bvhBounds && bvhBounds.minSpanMm > 0.65) return false;
+
+    const slice50 = measureBvhHorizontalCrossSectionAtZ(mesh, core50Pt.x, core50Pt.y, slice50Z, 1.8);
+    if (!slice50 || rejectBossOrCapeHemSlice50(slice50)) return false;
+
+    if (isPointSolidViaBvhRayParity(mesh, core100Pt)) {
+        const slice100 = measureBvhHorizontalCrossSectionAtZ(mesh, core100Pt.x, core100Pt.y, slice100Z, 1.8);
+        if (!slice100) return false;
+        const narrowToBulkMerge = slice50.saturatedHalfAxes < 10 && slice50.minSpanMm <= 0.85;
+        if (slice100.saturatedHalfAxes >= 14) {
+            if (!narrowToBulkMerge) return false;
+        } else if (
+            slice100.minHalfReachMm > 0.80
+            || (
+                slice100.saturatedHalfAxes < 6
+                && (slice100.minSpanMm > 1.05 || slice100.maxSpanMm > 1.50 || slice100.areaEstMm2 > 1.15)
+            )
+        ) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+export function resolveGrazedDownwardApexNormal(
+    mesh: THREE.Mesh,
+    hit: THREE.Intersection | null,
+    tipPos: Vec3,
+    tipNormal: Vec3,
+    settings: SupportSettings,
+    isPreview: boolean = false,
+): { apexPos: Vec3; apexNormal: Vec3; residualFlankCapMm?: number } | null {
+    const rawNormal = hit ? calculateRawWorldNormal(hit) : tipNormal;
+    if (rawNormal.z > 0.20 || tipNormal.z > 0.20) return null;
+
+    const contactRadiusMm = Math.max(0.05, (settings.tip.contactDiameterMm ?? 0.4) * 0.5);
+    const cap = extractSphericalCapDescriptor(mesh, tipPos, _DOWNWARD_AXIS, contactRadiusMm, 0, _escapeCapScratch);
+    if (cap.downwardTriCount < 2 || cap.nMean.z > -0.35 || cap.isConcave) return null;
+
+    const rCap = Math.max(0.45, 1.5 * Math.max(0.1, 2 * contactRadiusMm));
+    const apexPos = findLowestDownwardCapPointWithinRadius(mesh, tipPos, rCap) ?? tipPos;
+    const apexCap = (
+        Math.abs(apexPos.x - tipPos.x) > 1e-4
+        || Math.abs(apexPos.y - tipPos.y) > 1e-4
+        || Math.abs(apexPos.z - tipPos.z) > 1e-4
+    )
+        ? extractSphericalCapDescriptor(mesh, apexPos, _DOWNWARD_AXIS, contactRadiusMm, 0, _escapeCapScratch)
+        : cap;
+    if (apexCap.downwardTriCount < 2 || apexCap.nMean.z > -0.35 || apexCap.isConcave) return null;
+    const apexNormal: Vec3 = { x: apexCap.nMean.x, y: apexCap.nMean.y, z: apexCap.nMean.z };
+
+    if (!evaluateNarrowG2AndCrossSection(mesh, apexPos, apexNormal, isPreview)) return null;
+
+    const residualFlankCapMm = computeThinWallMaxSafePenetrationMm(mesh, tipPos, rawNormal, 0.85);
+    return {
+        apexPos,
+        apexNormal,
+        ...(typeof residualFlankCapMm === 'number' ? { residualFlankCapMm } : {}),
+    };
+}
+
+export function classifyLocalNarrowEscapeFeature(
+    mesh: THREE.Mesh,
+    tipPos: Vec3,
+    tipNormal: Vec3,
+    settings: SupportSettings,
+    isPreview: boolean = false,
+): { isNarrowFeature: boolean; probeNormal: Vec3 } {
+    if (tipNormal.z > 0.20) {
+        return { isNarrowFeature: false, probeNormal: tipNormal };
+    }
+
+    const contactRadiusMm = Math.max(0.05, (settings.tip.contactDiameterMm ?? 0.4) * 0.5);
+    const cap = extractSphericalCapDescriptor(mesh, tipPos, _DOWNWARD_AXIS, contactRadiusMm, 0, _escapeCapScratch);
+    if (cap.downwardTriCount < 2 || cap.nMean.z > -0.35 || cap.isConcave) {
+        return { isNarrowFeature: false, probeNormal: tipNormal };
+    }
+
+    const capNormal: Vec3 = { x: cap.nMean.x, y: cap.nMean.y, z: cap.nMean.z };
+    if (!evaluateNarrowG2AndCrossSection(mesh, tipPos, capNormal, isPreview)) {
+        return { isNarrowFeature: false, probeNormal: tipNormal };
+    }
+
+    const probeNormal = (cap.downwardTriCount >= 3 && cap.nMean.z <= -0.50) ? capNormal : tipNormal;
+    return { isNarrowFeature: true, probeNormal };
+}
+
+export function isRoutedTrunkUnstableForManualEscape(
+    result: TrunkBuildResult,
+    settings: SupportSettings,
+): boolean {
+    if (result.error || result.route.kind !== 'routed') return false;
+    const isGridMode = Boolean(settings.grid?.enabled && settings.grid.spacingMm > 0);
+    const baseMaxAngleDeg = isGridMode
+        ? Math.max(0, Math.min(90, 90 - (settings.grid.minBranchAngleDeg ?? 45)))
+        : (settings.shaft.maxAngleDeg ?? 45);
+    return trunkHasUnstableDiagonal(result.trunk, result.root, baseMaxAngleDeg);
+}
+
+function isColdRescuedTrunkClearViaBvh(
+    trunkBuild: TrunkBuildResult,
+    mesh: THREE.Mesh,
+    settings: SupportSettings,
+): boolean {
+    const ctx = getEscapeBvh(mesh);
+    if (!ctx) return false;
+    const raycastFirst = ctx.bvh.raycastFirst!;
+    _bvhInvMat.copy(mesh.matrixWorld).invert();
+
+    const cone = trunkBuild.trunk.contactCone;
+    const socketPos = cone ? getFinalSocketPosition(cone) : trunkBuild.route.socketPos;
+    if (isPointSolidViaBvhRayParity(mesh, socketPos)) return false;
+
+    const rootsTopZ = settings.roots.diskHeightMm + settings.roots.coneHeightMm;
+    const columnRadius = settings.shaft.diameterMm / 2 + 0.48;
+    const rootsRadius = settings.roots.diameterMm / 2;
+
+    const castVerticalDown = (x: number, y: number, topZ: number, bottomZ: number): boolean => {
+        if (topZ <= bottomZ + 0.05) return false;
+        _bvhWorldPt.set(x, y, topZ);
+        _bvhRay.origin.copy(_bvhWorldPt).applyMatrix4(_bvhInvMat);
+        _bvhWorldEnd.set(x, y, bottomZ);
+        _bvhLocalEnd.copy(_bvhWorldEnd).applyMatrix4(_bvhInvMat);
+        _bvhRay.direction.subVectors(_bvhLocalEnd, _bvhRay.origin);
+        const farLocal = _bvhRay.direction.length();
+        if (!(farLocal > 1e-12)) return false;
+        _bvhRay.direction.multiplyScalar(1 / farLocal);
+        return raycastFirst.call(ctx.bvh, _bvhRay, THREE.DoubleSide, 0, farLocal) !== null;
+    };
+
+    const colTopZ = socketPos.z - 0.15;
+    if (castVerticalDown(socketPos.x, socketPos.y, colTopZ, 0.05)) return false;
+
+    const CARDINAL = [
+        [1, 0],
+        [-1, 0],
+        [0, 1],
+        [0, -1],
+    ] as const;
+    for (const [ux, uy] of CARDINAL) {
+        if (castVerticalDown(socketPos.x + ux * columnRadius, socketPos.y + uy * columnRadius, colTopZ, rootsTopZ)) {
+            return false;
+        }
+        if (castVerticalDown(socketPos.x + ux * rootsRadius, socketPos.y + uy * rootsRadius, rootsTopZ, 0.05)) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+function clampConeMaxSafePenetration(
+    cone: ContactCone,
+    edgeSafeguardsEnabled: boolean,
+    residualFlankCapMm?: number,
+): void {
+    if (!edgeSafeguardsEnabled) {
+        if ('maxSafePenetrationMm' in cone.profile) {
+            const rest = { ...cone.profile };
+            delete rest.maxSafePenetrationMm;
+            cone.profile = rest as SupportTipProfile;
+        }
+        return;
+    }
+    if (typeof residualFlankCapMm === 'number') {
+        const existing = cone.profile.maxSafePenetrationMm;
+        const clamped = typeof existing === 'number' ? Math.min(existing, residualFlankCapMm) : residualFlankCapMm;
+        cone.profile = { ...cone.profile, maxSafePenetrationMm: clamped };
+    }
+}
+
+function applyManualBridgeEdgeSafeguards(
+    kind: SupportTypeId,
+    entity: BridgingEntity,
+    aPos: Vec3,
+    edgeSafeguardsEnabled: boolean,
+    residualFlankCapMm?: number,
+    coldStickMesh?: THREE.Mesh,
+): void {
+    const record = entity as unknown as Record<string, ContactDisk | ContactCone | undefined>;
+    const endpoints: Array<ContactDisk | ContactCone> = [];
+    for (const { field } of contactEndpointsFor(kind)) {
+        const ep = record[field];
+        if (ep) endpoints.push(ep);
+    }
+    if (endpoints.length === 0) return;
+
+    if (!edgeSafeguardsEnabled) {
+        for (const ep of endpoints) {
+            if ('maxSafePenetrationMm' in ep.profile) {
+                const rest = { ...ep.profile };
+                delete rest.maxSafePenetrationMm;
+                ep.profile = rest as ContactDiskProfile & SupportTipProfile;
+            }
+        }
+        return;
+    }
+
+    if (coldStickMesh) {
+        for (const ep of endpoints) {
+            const normal = 'normal' in ep ? (ep.surfaceNormal ?? ep.normal) : ep.surfaceNormal;
+            const cap = computeThinWallMaxSafePenetrationMm(coldStickMesh, ep.pos, normal);
+            if (typeof cap === 'number') {
+                ep.profile = { ...ep.profile, maxSafePenetrationMm: cap } as ContactDiskProfile & SupportTipProfile;
+            }
+        }
+    }
+
+    if (typeof residualFlankCapMm === 'number') {
+        let closestEp = endpoints[0];
+        let bestDistSq = Infinity;
+        for (const ep of endpoints) {
+            const dx = ep.pos.x - aPos.x;
+            const dy = ep.pos.y - aPos.y;
+            const dz = ep.pos.z - aPos.z;
+            const dSq = dx * dx + dy * dy + dz * dz;
+            if (dSq < bestDistSq) {
+                bestDistSq = dSq;
+                closestEp = ep;
+            }
+        }
+        const existing = closestEp.profile.maxSafePenetrationMm;
+        const clamped = typeof existing === 'number'
+            ? Math.min(existing, residualFlankCapMm)
+            : residualFlankCapMm;
+        closestEp.profile = {
+            ...closestEp.profile,
+            maxSafePenetrationMm: clamped,
+        } as ContactDiskProfile & SupportTipProfile;
+    }
+}
 
 function getPlacementSurfaceFromHit(hit: THREE.Intersection | null): PlacementSurface | undefined {
     return hit?.object?.userData?.supportPlacementSurface === 'interior' ? 'interior' : undefined;
@@ -95,8 +809,12 @@ export function buildCavityBridge(
     tipNormal: { x: number; y: number; z: number },
     modelId: string,
     mesh: THREE.Mesh,
-    sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number },
+    sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number; origin?: SupportOriginId },
+    options?: BuildCavityBridgeOptions,
 ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null {
+    const mode: ManualCavityBridgeMode = options?.mode ?? 'auto';
+    const settings = getSettings();
+    const cutoff = settings.meshToMesh?.stickVsTwigCutoffMm ?? 5;
     const BELOW_EPS_MM = 0.1;
     const FLOOR_Z_MIN = 0.35;
     const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
@@ -104,143 +822,480 @@ export function buildCavityBridge(
     type Candidate = { hit: THREE.Intersection; normal: THREE.Vector3 };
     const MAX_HIT_SCAN = 64;
 
-    const settings = getSettings();
-    const cutoff = settings.meshToMesh?.stickVsTwigCutoffMm ?? 5;
-    const NEAR_RADII_MM = [0, 0.75, 1.5, 2.25] as const;
-    // A twig's own reach: it is a short bridge, so a lateral offset up to its
-    // maximum length is still a twig.
-    const twigReachRadii = Array.from(
-        { length: Math.max(0, Math.floor(cutoff / 0.75)) },
-        (_, i) => 0.75 * (i + 1),
-    ).filter((r) => r > NEAR_RADII_MM[NEAR_RADII_MM.length - 1]);
+    // Auto parity path: keeps shallow cavity gap bridging while using auto mode semantics.
+    if (mode === 'auto') {
+        const NEAR_RADII_MM = [0, 0.75, 1.5, 2.25] as const;
+        const twigReachRadii = Array.from(
+            { length: Math.max(0, Math.floor(cutoff / 0.75)) },
+            (_, i) => 0.75 * (i + 1),
+        ).filter((r) => r > NEAR_RADII_MM[NEAR_RADII_MM.length - 1]);
 
-    const tryBuildBridge = (
-        offsetMm: number,
-        zNudgeMm: number,
-        maxSpanMm: number,
-        shortMarginMm: number,
-    ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null => {
-        const baseOrigin = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z)
-            .addScaledVector(new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z), offsetMm);
-        baseOrigin.z -= zNudgeMm;
+        const tryBuildBridge = (
+            offsetMm: number,
+            zNudgeMm: number,
+            maxSpanMm: number,
+            shortMarginMm: number,
+        ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null => {
+            const baseOrigin = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z)
+                .addScaledVector(new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z), offsetMm);
+            baseOrigin.z -= zNudgeMm;
 
-        // Prefer a true "floor" hit (normal has meaningful +Z) so the bottom
-        // endpoint clings vertically down when possible. Only fall back to any
-        // below-tip hit (e.g. sidewall) if no floor-like surface is found.
-        const scanDown = (ox: number, oy: number): { floor: Candidate | null; first: Candidate | null } => {
-            _cavityRaycaster.set(new THREE.Vector3(ox, oy, baseOrigin.z), _downDir);
-            const hits = _cavityRaycaster.intersectObject(mesh, false);
+            const scanDown = (ox: number, oy: number): { floor: Candidate | null; first: Candidate | null } => {
+                _cavityRaycaster.set(new THREE.Vector3(ox, oy, baseOrigin.z), _downDir);
+                const hits = _cavityRaycaster.intersectObject(mesh, false);
 
-            let floor: Candidate | null = null;
-            let first: Candidate | null = null;
-            let scanned = 0;
-            for (const h of hits) {
-                scanned += 1;
-                if (scanned > MAX_HIT_SCAN) break;
-                if (h.point.z >= tipPos.z - BELOW_EPS_MM) continue;
-                if (!h.face) continue;
-                const n = h.face.normal.clone().applyNormalMatrix(normalMatrix).normalize();
-                const candidate = { hit: h, normal: n };
-                if (!first) first = candidate;
-                if (n.z >= FLOOR_Z_MIN) {
-                    floor = candidate;
-                    break;
+                let floor: Candidate | null = null;
+                let first: Candidate | null = null;
+                let scanned = 0;
+                for (const h of hits) {
+                    scanned += 1;
+                    if (scanned > MAX_HIT_SCAN) break;
+                    if (h.point.z >= tipPos.z - BELOW_EPS_MM) continue;
+                    if (!h.face) continue;
+                    const n = h.face.normal.clone().applyNormalMatrix(normalMatrix).normalize();
+                    const candidate = { hit: h, normal: n };
+                    if (!first) first = candidate;
+                    if (n.z >= FLOOR_Z_MIN) {
+                        floor = candidate;
+                        break;
+                    }
                 }
+                return { floor, first };
+            };
+
+            const runSearch = (radii: readonly number[]): { hit: Candidate | null; usedExtendedReach: boolean } => {
+                let firstBelow: Candidate | null = null;
+                for (const radiusMm of radii) {
+                    const steps = radiusMm === 0 ? 1 : 8;
+                    for (let i = 0; i < steps; i++) {
+                        const angle = (i / steps) * Math.PI * 2;
+                        const { floor, first } = scanDown(
+                            baseOrigin.x + Math.cos(angle) * radiusMm,
+                            baseOrigin.y + Math.sin(angle) * radiusMm,
+                        );
+                        if (floor) return { hit: floor, usedExtendedReach: radiusMm > NEAR_RADII_MM[NEAR_RADII_MM.length - 1] };
+                        if (first && !firstBelow) firstBelow = first;
+                    }
+                }
+                return { hit: firstBelow, usedExtendedReach: false };
+            };
+
+            const near = runSearch(NEAR_RADII_MM);
+            let chosen = near.hit;
+            let reachedSideways = near.usedExtendedReach;
+            if (!chosen) {
+                const wide = runSearch(twigReachRadii);
+                chosen = wide.hit;
+                reachedSideways = wide.usedExtendedReach;
             }
-            return { floor, first };
+            if (!chosen) return null;
+
+            const bPos = { x: chosen.hit.point.x, y: chosen.hit.point.y, z: chosen.hit.point.z };
+            const bNormal = { x: chosen.normal.x, y: chosen.normal.y, z: chosen.normal.z };
+
+            const dx = tipPos.x - bPos.x;
+            const dy = tipPos.y - bPos.y;
+            const dz = tipPos.z - bPos.z;
+            const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (dist > maxSpanMm) return null;
+            const kind = selectTypeForPlacement('contactSpan', dist);
+            if (kind === null) return null;
+            const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
+            if (maxSpanMm < Infinity && !shortBridge) return null;
+
+            if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
+
+            const built = buildContactBridge(kind, {
+                modelId,
+                aPos: tipPos,
+                aNormal: tipNormal,
+                bPos,
+                bNormal,
+                shaftDiameterMm: sizing?.shaftDiameterMm,
+                tipContactDiameterMm: sizing?.tipContactDiameterMm,
+                ...(sizing?.origin ? { origin: sizing.origin } : {}),
+            });
+            if (!built) return null;
+            const entity = built.entity as BridgingEntity;
+
+            const seg = entity.segments[0];
+            const start = seg?.bottomJoint?.pos ?? bPos;
+            const end = seg?.topJoint?.pos ?? tipPos;
+            const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + (shortBridge ? shortMarginMm : 0.15);
+            const blocked = shortBridge
+                ? checkShortBridgeCollision(start, end, radius, mesh).hit
+                : isShaftBlocked(start, end, radius, mesh);
+            if (blocked) return null;
+
+            return { kind, entity, supportData: supportDataForEntity(kind, entity) };
         };
 
-        const runSearch = (radii: readonly number[]): { hit: Candidate | null; usedExtendedReach: boolean } => {
-            let firstBelow: Candidate | null = null;
-            for (const radiusMm of radii) {
-                const steps = radiusMm === 0 ? 1 : 8;
-                for (let i = 0; i < steps; i++) {
-                    const angle = (i / steps) * Math.PI * 2;
-                    const { floor, first } = scanDown(
-                        baseOrigin.x + Math.cos(angle) * radiusMm,
-                        baseOrigin.y + Math.sin(angle) * radiusMm,
-                    );
-                    if (floor) return { hit: floor, usedExtendedReach: radiusMm > NEAR_RADII_MM[NEAR_RADII_MM.length - 1] };
-                    if (first && !firstBelow) firstBelow = first;
-                }
-            }
-            return { hit: firstBelow, usedExtendedReach: false };
-        };
+        return tryBuildBridge(0.5, 0.05, Infinity, 0.15)
+            ?? tryBuildBridge(0.03, 0.01, 0.80, 0.02);
+    }
 
-        const near = runSearch(NEAR_RADII_MM);
-        let chosen = near.hit;
-        let reachedSideways = near.usedExtendedReach;
-        if (!chosen) {
-            // Nothing straight down: a TWIG may still prop the contact off a
-            // neighbouring surface (the underside of a pointed tip, a ledge beside
-            // it). Twigs are short (<= stickVsTwigCutoffMm), so the search may
-            // reach that far sideways; a stick still may not — it has to stay near
-            // vertical, so it keeps the near search it always had.
-            const wide = runSearch(twigReachRadii);
-            chosen = wide.hit;
-            reachedSideways = wide.usedExtendedReach;
-        }
-        if (!chosen) return null;
+    const isPreview = options?.isPreview === true;
+    const edgeSafeguardsEnabled = true;
 
-        const bPos = { x: chosen.hit.point.x, y: chosen.hit.point.y, z: chosen.hit.point.z };
-        const bNormal = { x: chosen.normal.x, y: chosen.normal.y, z: chosen.normal.z };
-
-        const dx = tipPos.x - bPos.x;
-        const dy = tipPos.y - bPos.y;
-        const dz = tipPos.z - bPos.z;
-        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-        if (dist > maxSpanMm) return null;
-        const kind = selectTypeForPlacement('contactSpan', dist);
-        if (kind === null) return null;
-        const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
-        if (maxSpanMm < Infinity && !shortBridge) return null;
-
-        // Landing beyond the near cutoff on the wide search is a lateral prop, which
-        // only a type declaring `mayReachSideways` may build. The rule is a plain
-        // function because this caller is a hook and cannot be exercised in tests.
-        if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
-
-        const built = buildContactBridge(kind, {
-            modelId,
+    if (mode === 'manualNarrowEscape') {
+        const probeNormal = options?.probeNormal ?? tipNormal;
+        const tipDiameterMm = sizing?.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+        const twigRadiusMm = (tipDiameterMm * 0.9) * 0.5;
+        const bridge = probeAngledShortBridge({
+            mesh,
             aPos: tipPos,
-            aNormal: tipNormal,
-            bPos,
-            bNormal,
-            shaftDiameterMm: sizing?.shaftDiameterMm,
-            tipContactDiameterMm: sizing?.tipContactDiameterMm,
+            aNormal: probeNormal,
+            twigRadiusMm,
+            minSpanMm: 0.60,
+            maxSpanMm: Math.max(cutoff, 12.0),
+            minDropZMm: 0.35,
+            maxCantDeg: 60,
+            requireInteriorBacking: true,
+            allowColdSdf: !isPreview,
+            ...(isPreview
+                ? {
+                    offsetsMm: [0.25],
+                    radiiMm: [0],
+                    anglesDeg: [20, 38, 54],
+                }
+                : {
+                    extraAnglesDeg: [56],
+                }),
         });
-        if (!built) return null;
-        const entity = built.entity as BridgingEntity;
+        if (bridge) {
+            const built = buildContactBridge('twig', {
+                modelId,
+                aPos: tipPos,
+                aNormal: probeNormal,
+                bPos: bridge.bPos,
+                bNormal: bridge.bNormal,
+                shaftDiameterMm: sizing?.shaftDiameterMm,
+                tipContactDiameterMm: sizing?.tipContactDiameterMm,
+                manual: true,
+                origin: sizing?.origin ?? 'spike',
+                mesh,
+            });
+            if (!built || built.error) return null;
+            const entity = built.entity as BridgingEntity;
+            applyManualBridgeEdgeSafeguards(
+                'twig',
+                entity,
+                tipPos,
+                edgeSafeguardsEnabled,
+                options?.residualFlankCapMm,
+            );
+            return { kind: 'twig', entity, supportData: supportDataForEntity('twig', entity) };
+        }
+        if (!options?.wasGrazedSteepFlank) return null;
+        // Grazed narrow spike missing <= 12 mm angled reach falls back to vertical floor search (<= 17 rays)
+        return buildCavityBridge(tipPos, probeNormal, modelId, mesh, sizing, {
+            mode: 'manualBroadCavity',
+            isPreview,
+            residualFlankCapMm: options.residualFlankCapMm,
+        });
+    }
 
-        // The shaft must not pierce the model. Matches the trunk post-cull
-        // clearance and catches the bridges that shot straight
-        // through geometry in auto supports.
+    // mode === 'manualBroadCavity': vertical floor search only (<= 17 rays on isPreview: true)
+    const OFFSET_MM = 0.5;
+    const baseOrigin = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z)
+        .addScaledVector(new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z), OFFSET_MM);
+    baseOrigin.z -= OFFSET_MM * 0.1;
+
+    const scanDown = (ox: number, oy: number): { floor: Candidate | null; first: Candidate | null } => {
+        _cavityRaycaster.set(new THREE.Vector3(ox, oy, baseOrigin.z), _downDir);
+        const hits = _cavityRaycaster.intersectObject(mesh, false);
+
+        let floor: Candidate | null = null;
+        let first: Candidate | null = null;
+        let scanned = 0;
+        for (const h of hits) {
+            scanned += 1;
+            if (scanned > MAX_HIT_SCAN) break;
+            if (h.point.z >= tipPos.z - BELOW_EPS_MM) continue;
+            if (!h.face) continue;
+            const n = h.face.normal.clone().applyNormalMatrix(normalMatrix).normalize();
+            const candidate = { hit: h, normal: n };
+            if (!first) first = candidate;
+            if (n.z >= FLOOR_Z_MIN) {
+                floor = candidate;
+                break;
+            }
+        }
+        return { floor, first };
+    };
+
+    const nearRadii: readonly number[] = isPreview ? [0, 1.0, 2.25] : [0, 0.75, 1.5, 2.25];
+    let firstBelow: Candidate | null = null;
+    let chosen: Candidate | null = null;
+    for (const radiusMm of nearRadii) {
+        const steps = radiusMm === 0 ? 1 : 8;
+        for (let i = 0; i < steps; i++) {
+            const angle = (i / steps) * Math.PI * 2;
+            const { floor, first } = scanDown(
+                baseOrigin.x + Math.cos(angle) * radiusMm,
+                baseOrigin.y + Math.sin(angle) * radiusMm,
+            );
+            if (floor) {
+                chosen = floor;
+                break;
+            }
+            if (first && !firstBelow) firstBelow = first;
+        }
+        if (chosen) break;
+    }
+    if (!chosen) chosen = firstBelow;
+    if (!chosen) return null;
+
+    const bPos = { x: chosen.hit.point.x, y: chosen.hit.point.y, z: chosen.hit.point.z };
+    const bNormal = { x: chosen.normal.x, y: chosen.normal.y, z: chosen.normal.z };
+    const dist = Math.hypot(tipPos.x - bPos.x, tipPos.y - bPos.y, tipPos.z - bPos.z);
+    const kind = selectTypeForPlacement('contactSpan', dist);
+    if (kind === null) return null;
+    if (!bridgeMayLandSideways(kind, dist, cutoff, false)) return null;
+
+    const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
+    const coldStickPreview = !shortBridge && isPreview && !hasWarmSDFCache(mesh);
+
+    const built = buildContactBridge(kind, {
+        modelId,
+        aPos: tipPos,
+        aNormal: tipNormal,
+        bPos,
+        bNormal,
+        shaftDiameterMm: sizing?.shaftDiameterMm,
+        tipContactDiameterMm: sizing?.tipContactDiameterMm,
+        ...(sizing?.origin ? { origin: sizing.origin } : {}),
+        ...(coldStickPreview ? {} : { mesh }),
+    });
+    if (!built || built.error) return null;
+
+    const entity = built.entity as BridgingEntity;
+    applyManualBridgeEdgeSafeguards(
+        kind,
+        entity,
+        tipPos,
+        edgeSafeguardsEnabled,
+        options?.residualFlankCapMm,
+        coldStickPreview ? mesh : undefined,
+    );
+
+    if (!shortBridge) {
         const seg = entity.segments[0];
         const start = seg?.bottomJoint?.pos ?? bPos;
         const end = seg?.topJoint?.pos ?? tipPos;
-        const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + (shortBridge ? shortMarginMm : 0.15);
-        // Ray-based for a twig, like buildTwig: the SDF reads the thin gap a twig
-        // spans as material, so a signed-distance gate would refuse it.
-        const blocked = shortBridge
-            ? checkShortBridgeCollision(start, end, radius, mesh).hit
-            : isShaftBlocked(start, end, radius, mesh);
-        if (blocked) return null;
+        const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + 0.15;
+        if (coldStickPreview) {
+            if (checkShaftCollision(start, end, radius, mesh).hit) return null;
+        } else {
+            if (isShaftBlocked(start, end, radius, mesh)) return null;
+            const record = entity as unknown as Record<string, ContactCone | undefined>;
+            for (const { field } of contactEndpointsFor(kind)) {
+                const cone = record[field];
+                if (cone && isContactConeFrustumClearOnMesh(cone, mesh) === false) return null;
+            }
+        }
+    }
 
-        return { kind, entity, supportData: supportDataForEntity(kind, entity) };
-    };
-
-    return tryBuildBridge(0.5, 0.05, Infinity, 0.15)
-        ?? tryBuildBridge(0.03, 0.01, 0.80, 0.02);
+    return { kind, entity, supportData: supportDataForEntity(kind, entity) };
 }
 
 type CavityBridgeBuildResult = NonNullable<ReturnType<typeof buildCavityBridge>>;
+type ManualEscapeResolveFn = (
+    escapeTipPos: Vec3,
+    escapeTipNormal: Vec3,
+    escapeOptions: {
+        mode: Exclude<ManualCavityBridgeMode, 'auto'>;
+        probeNormal?: Vec3;
+        wasGrazedSteepFlank?: boolean;
+        residualFlankCapMm?: number;
+    },
+) => CavityBridgeBuildResult | null;
+
+function isRescuedEntityConeClearOnMesh(
+    typeId: SupportTypeId,
+    entity: unknown,
+    mesh: THREE.Mesh,
+): boolean {
+    const rec = entity as Record<string, ContactCone | undefined>;
+    for (const { field } of contactEndpointsFor(typeId)) {
+        const cone = rec[field];
+        if (!cone || !('bodyDiameterMm' in cone.profile)) continue;
+        if (isContactConeFrustumClearOnMesh(cone, mesh) === false) return false;
+    }
+    return true;
+}
+
+type GrazedSteepAngleOutcome =
+    | { kind: 'trunk'; trunkBuild: TrunkBuildResult }
+    | { kind: 'grid_decision'; decision: ReturnType<typeof decideGridPlacement> }
+    | { kind: 'bridge'; bridge: CavityBridgeBuildResult }
+    | { kind: 'reject' };
+
+function resolveGrazedSteepAnglePlacement(args: {
+    hit: THREE.Intersection;
+    tipPos: Vec3;
+    tipNormal: Vec3;
+    modelId: string;
+    mesh: THREE.Mesh | undefined;
+    settings: SupportSettings;
+    isGridMode: boolean;
+    isOverriddenBand: boolean;
+    isPreview: boolean;
+    resolveBridge: ManualEscapeResolveFn;
+}): GrazedSteepAngleOutcome {
+    const { hit, tipPos, tipNormal, modelId, mesh, settings, isGridMode, isOverriddenBand, isPreview, resolveBridge } = args;
+    if (!mesh) return { kind: 'reject' };
+
+    const rescued = resolveGrazedDownwardApexNormal(mesh, hit, tipPos, tipNormal, settings, isPreview);
+    if (!rescued) return { kind: 'reject' };
+
+    const edgeSafeguardsEnabled = true;
+    const coldPreview = isPreview && !hasWarmSDFCache(mesh);
+
+    if (coldPreview) {
+        const trunkCandidate = buildTrunkData({
+            tipPos: rescued.apexPos,
+            tipNormal: rescued.apexNormal,
+            modelId,
+            mesh: undefined,
+            isPreview: true,
+        });
+        if (trunkCandidate.trunk.contactCone) {
+            const fixedSocketPos = getFinalSocketPosition(trunkCandidate.trunk.contactCone);
+            trunkCandidate.trunk.contactCone = recomputeContactConeForMovedDisk(
+                trunkCandidate.trunk.contactCone,
+                rescued.apexPos,
+                rescued.apexNormal,
+                fixedSocketPos,
+                mesh,
+                { allowColdCollision: false, edgeSafeguards: edgeSafeguardsEnabled },
+            );
+            clampConeMaxSafePenetration(
+                trunkCandidate.trunk.contactCone,
+                edgeSafeguardsEnabled,
+                rescued.residualFlankCapMm,
+            );
+            trunkCandidate.supportData = {
+                ...trunkCandidate.supportData,
+                contactCone: trunkCandidate.trunk.contactCone,
+            };
+        }
+        const trunkValid = !trunkCandidate.error && isColdRescuedTrunkClearViaBvh(trunkCandidate, mesh, settings);
+        if (isGridMode || isOverriddenBand) {
+            if (trunkCandidate.error !== 'OUT_OF_BOUNDS' || isOverriddenBand) {
+                const decision = decideGridPlacement({
+                    settings,
+                    snapshot: getSnapshot(),
+                    candidate: trunkCandidate,
+                    tipPos: rescued.apexPos,
+                    tipNormal: rescued.apexNormal,
+                    modelId,
+                    mesh: undefined,
+                    isPreview: true,
+                });
+                if (
+                    decision.kind === 'place'
+                    && !decision.supportData?.error
+                    && (trunkValid || decision.placed.typeId !== 'trunk')
+                ) {
+                    return { kind: 'grid_decision', decision };
+                }
+            }
+        } else if (trunkValid) {
+            return { kind: 'trunk', trunkBuild: trunkCandidate };
+        }
+    } else {
+        const trunkCandidate = buildTrunkData({
+            tipPos: rescued.apexPos,
+            tipNormal: rescued.apexNormal,
+            modelId,
+            mesh,
+            isPreview,
+        });
+        if (trunkCandidate.trunk.contactCone) {
+            clampConeMaxSafePenetration(
+                trunkCandidate.trunk.contactCone,
+                edgeSafeguardsEnabled,
+                rescued.residualFlankCapMm,
+            );
+            trunkCandidate.supportData = {
+                ...trunkCandidate.supportData,
+                contactCone: trunkCandidate.trunk.contactCone,
+            };
+        }
+        const coneClear = !trunkCandidate.trunk.contactCone
+            || isContactConeFrustumClearOnMesh(trunkCandidate.trunk.contactCone, mesh) !== false;
+        const trunkValid = (
+            !trunkCandidate.error
+            && !trunkCandidate.stagnated
+            && !trunkCandidate.exhaustedBudget
+            && coneClear
+            && !isRoutedTrunkUnstableForManualEscape(trunkCandidate, settings)
+        );
+        if (isGridMode || isOverriddenBand) {
+            if (trunkCandidate.error !== 'OUT_OF_BOUNDS' || isOverriddenBand) {
+                const decision = decideGridPlacement({
+                    settings,
+                    snapshot: getSnapshot(),
+                    candidate: trunkCandidate,
+                    tipPos: rescued.apexPos,
+                    tipNormal: rescued.apexNormal,
+                    modelId,
+                    mesh,
+                    isPreview,
+                });
+                if (
+                    decision.kind === 'place'
+                    && !decision.supportData?.error
+                    && isRescuedEntityConeClearOnMesh(decision.placed.typeId, decision.placed.entity, mesh)
+                    && (decision.placed.typeId !== 'trunk' || trunkValid)
+                ) {
+                    return { kind: 'grid_decision', decision };
+                }
+            }
+        } else if (trunkValid) {
+            return { kind: 'trunk', trunkBuild: trunkCandidate };
+        }
+    }
+
+    const bridge = resolveBridge(rescued.apexPos, rescued.apexNormal, {
+        mode: 'manualNarrowEscape',
+        probeNormal: rescued.apexNormal,
+        wasGrazedSteepFlank: true,
+        residualFlankCapMm: rescued.residualFlankCapMm,
+    });
+    if (bridge) return { kind: 'bridge', bridge };
+    return { kind: 'reject' };
+}
+
+function shouldFallbackFromGridRejection(args: {
+    decision: Extract<ReturnType<typeof decideGridPlacement>, { kind: 'reject' }>;
+    result: TrunkBuildResult;
+    mesh: THREE.Mesh | undefined;
+    narrowFeature: { isNarrowFeature: boolean; probeNormal: Vec3 } | null;
+}): boolean {
+    const { decision, result, mesh, narrowFeature } = args;
+    if (!mesh) return false;
+    if (decision.reason === 'COLLISION_WITH_MODEL' || decision.reason === 'STUMP_BELOW_ROOT') {
+        return true;
+    }
+    if (decision.reason === 'NO_VALID_ATTACHMENT' || decision.reason === 'NO_HOST_SEGMENT') {
+        const trunkFailedOrBlocked = Boolean(
+            result.stagnated
+            || result.exhaustedBudget
+            || (result.error && result.error !== 'ANGLE_TOO_STEEP' && result.error !== 'OUT_OF_BOUNDS'),
+        );
+        return trunkFailedOrBlocked || narrowFeature?.isNarrowFeature === true;
+    }
+    return false;
+}
 
 export function useTrunkPlacementV2() {
     // Debounce tuned for human hand drift (~1-2mm) and 60fps target.
     // Values tight enough to feel responsive, loose enough to skip micro-jitter.
     const HOVER_MIN_INTERVAL_MS = 12;
-    const HOVER_POS_EPSILON_MM = 0.5;
-    const HOVER_NORMAL_DOT_MIN = 0.995;
+    const HOVER_POS_EPSILON_MM = 0.08;
+    const HOVER_NORMAL_DOT_MIN = 0.999;
     const forcePlaceActive = useActionActive('SUPPORTS', 'FORCE_PLACE_SUPPORT');
 
     const [previewData, setPreviewData] = useState<SupportData | null>(null);
@@ -269,6 +1324,8 @@ export function useTrunkPlacementV2() {
     const cavityPreviewCacheRef = useRef<{
         objectUuid: string;
         modelId: string;
+        mode: Exclude<ManualCavityBridgeMode, 'auto'>;
+        posEpsilonMm: number;
         point: THREE.Vector3;
         normal: THREE.Vector3;
         atMs: number;
@@ -332,14 +1389,34 @@ export function useTrunkPlacementV2() {
         tipNormal: { x: number; y: number; z: number },
         modelId: string,
         mesh: THREE.Mesh,
+        escapeOptions: {
+            mode: Exclude<ManualCavityBridgeMode, 'auto'>;
+            probeNormal?: Vec3;
+            wasGrazedSteepFlank?: boolean;
+            residualFlankCapMm?: number;
+        },
     ): CavityBridgeBuildResult | null => {
         const now = performance.now();
+        const posEpsilonMm = escapeOptions.mode === 'manualNarrowEscape'
+            ? CAVITY_PREVIEW_CACHE_NARROW_POS_EPSILON_MM
+            : CAVITY_PREVIEW_CACHE_BROAD_POS_EPSILON_MM;
+        const effectiveNormal = escapeOptions.probeNormal ?? tipNormal;
         const cached = cavityPreviewCacheRef.current;
-        if (cached && cached.objectUuid === hit.object.uuid && cached.modelId === modelId && cached.result === null) {
+        if (
+            cached
+            && cached.objectUuid === hit.object.uuid
+            && cached.modelId === modelId
+            && cached.mode === escapeOptions.mode
+            && cached.result === null
+        ) {
             if ((now - cached.atMs) <= CAVITY_PREVIEW_CACHE_MISS_MAX_AGE_MS) {
-                const posEpsSq = CAVITY_PREVIEW_CACHE_POS_EPSILON_MM * CAVITY_PREVIEW_CACHE_POS_EPSILON_MM;
-                if (cached.point.distanceToSquared(hit.point) <= posEpsSq) {
-                    cavityPreviewCacheNormalRef.current.set(tipNormal.x, tipNormal.y, tipNormal.z);
+                const effEps = Math.min(cached.posEpsilonMm, posEpsilonMm);
+                const posEpsSq = effEps * effEps;
+                const dx = cached.point.x - tipPos.x;
+                const dy = cached.point.y - tipPos.y;
+                const dz = cached.point.z - tipPos.z;
+                if ((dx * dx + dy * dy + dz * dz) <= posEpsSq) {
+                    cavityPreviewCacheNormalRef.current.set(effectiveNormal.x, effectiveNormal.y, effectiveNormal.z);
                     if (cached.normal.dot(cavityPreviewCacheNormalRef.current) >= CAVITY_PREVIEW_CACHE_NORMAL_DOT_MIN) {
                         return cached.result;
                     }
@@ -347,16 +1424,24 @@ export function useTrunkPlacementV2() {
             }
         }
 
-        const computed = buildCavityBridge(tipPos, tipNormal, modelId, mesh);
+        const computed = buildCavityBridge(tipPos, tipNormal, modelId, mesh, undefined, {
+            mode: escapeOptions.mode,
+            isPreview: true,
+            probeNormal: escapeOptions.probeNormal,
+            wasGrazedSteepFlank: escapeOptions.wasGrazedSteepFlank,
+            residualFlankCapMm: escapeOptions.residualFlankCapMm,
+        });
 
-        // Cache only misses; successful stick previews should track pointer motion
+        // Cache only misses; successful stick/twig previews should track pointer motion
         // continuously and must not reuse stale geometry.
         if (!computed) {
             cavityPreviewCacheRef.current = {
                 objectUuid: hit.object.uuid,
                 modelId,
-                point: hit.point.clone(),
-                normal: new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z),
+                mode: escapeOptions.mode,
+                posEpsilonMm,
+                point: new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z),
+                normal: new THREE.Vector3(effectiveNormal.x, effectiveNormal.y, effectiveNormal.z),
                 atMs: now,
                 result: null,
             };
@@ -455,8 +1540,82 @@ export function useTrunkPlacementV2() {
         perfMark('hover:total');
         const settings = getSettings();
         const isGridMode = Boolean(settings.grid?.enabled && settings.grid.spacingMm > 0);
+        const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
+        const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
 
         const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
+        const applyGrazedPreviewOutcome = (
+            grazedOutcome: GrazedSteepAngleOutcome,
+        ): boolean => {
+            if (grazedOutcome.kind === 'trunk') {
+                setPreviewData(grazedOutcome.trunkBuild.supportData);
+                setPreviewError(forcePlaceOverrideRef.current ? null : (grazedOutcome.trunkBuild.error || null));
+                setPreviewWarning(grazedOutcome.trunkBuild.warning || null);
+                perfEndFrame();
+                return true;
+            }
+            if (grazedOutcome.kind === 'grid_decision') {
+                const pd = grazedOutcome.decision.kind === 'place'
+                    ? grazedOutcome.decision.supportData
+                    : undefined;
+                if (pd) {
+                    setPreviewData(pd);
+                    setPreviewError(forcePlaceOverrideRef.current ? null : (pd.error || null));
+                    setPreviewWarning(pd.warning || null);
+                    perfEndFrame();
+                    return true;
+                }
+            }
+            if (grazedOutcome.kind === 'bridge') {
+                setPreviewData(grazedOutcome.bridge.supportData);
+                setPreviewError(null);
+                setPreviewWarning(null);
+                perfEndFrame();
+                return true;
+            }
+            return false;
+        };
+
+        const rawHoverNormal = calculateRawWorldNormal(hit);
+        const anglePolicy = resolveConeAxisPolicy({
+            surfaceNormal: tipNormal,
+            coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        });
+        const rawAnglePolicy = resolveConeAxisPolicy({
+            surfaceNormal: rawHoverNormal,
+            coneAngleMode: settings.tip.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: settings.tip.adaptiveConeAngleOffsetDeg ?? 30,
+        });
+        const isColdGrazedUpwardRimPreview = Boolean(
+            mesh
+            && !hasWarmSDFCache(mesh)
+            && rawAnglePolicy.surfaceAngleFromUpDeg < rawAnglePolicy.minAllowedSurfaceAngleFromUpDeg
+            && rawHoverNormal.z > 0
+            && tipNormal.z > -0.35,
+        );
+        const isColdAngleTooSteepPreview = Boolean(
+            mesh
+            && !hasWarmSDFCache(mesh)
+            && anglePolicy.surfaceAngleFromUpDeg < anglePolicy.minAllowedSurfaceAngleFromUpDeg,
+        );
+
+        if (isColdGrazedUpwardRimPreview && mesh) {
+            const grazedOutcome = resolveGrazedSteepAnglePlacement({
+                hit,
+                tipPos,
+                tipNormal,
+                modelId,
+                mesh,
+                settings,
+                isGridMode,
+                isOverriddenBand,
+                isPreview: true,
+                resolveBridge: (epPos, epNormal, escapeOpts) =>
+                    resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, escapeOpts),
+            });
+            if (applyGrazedPreviewOutcome(grazedOutcome)) return;
+        }
 
         perfMark('hover:trunk-build');
         // Grid mode routes like every other mode. It used to build a straight
@@ -465,56 +1624,104 @@ export function useTrunkPlacementV2() {
         // collision gate refused it, and the fixed-node resolver had nothing
         // left to attach to. The router is cheap enough now (~20 probes) that
         // the only reason to skip it was the old search's cost.
-        const result = buildTrunkData({ tipPos, tipNormal, modelId, mesh, isPreview: true });
+        const result = buildTrunkData({
+            tipPos,
+            tipNormal,
+            modelId,
+            mesh: (isColdAngleTooSteepPreview || isColdGrazedUpwardRimPreview) ? undefined : mesh,
+            isPreview: true,
+        });
         perfMeasureWithSpike('hover:trunk-build', 'trunk:build');
 
-        // Fast-path for cavity hover when the trunk can't route to the build
-        // plate: try a stick/twig bridge to the nearest surface below the tip.
-        // This covers stagnation, budget exhaustion, AND general collision errors
-        // (e.g. tip inside a "mouth" cavity where the straight path is blocked).
-        //
-        // IMPORTANT: ANGLE_TOO_STEEP (shallow angle / upward face) is a hard
-        // surface rejection that prevents ALL support types — do NOT fall back
-        // to a stick or twig for this error.
-        // OUT_OF_BOUNDS is a build-plate refusal, not a routing failure that a
-        // cavity bridge can rescue.
+        if (result.error === 'OUT_OF_BOUNDS' && !isOverriddenBand) {
+            setPreviewData(result.supportData);
+            setPreviewError(forcePlaceOverrideRef.current ? null : (result.error ?? null));
+            setPreviewWarning(result.warning || null);
+            perfEndFrame();
+            return;
+        }
+
+        const isGrazedSteepFlank =
+            result.error === 'ANGLE_TOO_STEEP'
+            || (result.error === 'COLLISION_WITH_MODEL' && rawHoverNormal.z > 0 && tipNormal.z > -0.35);
+
+        if (isGrazedSteepFlank) {
+            const grazedOutcome = resolveGrazedSteepAnglePlacement({
+                hit,
+                tipPos,
+                tipNormal,
+                modelId,
+                mesh,
+                settings,
+                isGridMode,
+                isOverriddenBand,
+                isPreview: true,
+                resolveBridge: (epPos, epNormal, escapeOpts) =>
+                    mesh ? resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, escapeOpts) : null,
+            });
+            if (applyGrazedPreviewOutcome(grazedOutcome)) return;
+            setPreviewData(result.supportData);
+            setPreviewError(forcePlaceOverrideRef.current ? null : (result.error ?? null));
+            setPreviewWarning(null);
+            perfEndFrame();
+            return;
+        }
+
         const cavityBridgeEligible = result.error !== 'OUT_OF_BOUNDS'
-            && (result.stagnated || result.exhaustedBudget
-                || (result.error && result.error !== 'ANGLE_TOO_STEEP'));
-        if (cavityBridgeEligible) {
-            if (mesh) {
-                perfMark('hover:cavity-stick');
-                const cavityBridge = resolveCavityBridgePreview(hit, tipPos, tipNormal, modelId, mesh);
-                perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
-                if (cavityBridge) {
-                    setPreviewData(cavityBridge.supportData);
-                    setPreviewError(null);
-                    setPreviewWarning(null);
-                    perfEndFrame();
-                    return;
+            && (result.stagnated || result.exhaustedBudget || Boolean(result.error));
+
+        // When grid is disabled (and tip height is not overridden), resolve
+        // cavity bridge or narrow unstable routed trunk escape before returning.
+        if (!isGridMode && !isOverriddenBand) {
+            if (cavityBridgeEligible) {
+                if (mesh) {
+                    perfMark('hover:cavity-stick');
+                    const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, true);
+                    const cavityBridge = resolveCavityBridgePreview(
+                        hit,
+                        tipPos,
+                        tipNormal,
+                        modelId,
+                        mesh,
+                        feature.isNarrowFeature
+                            ? { mode: 'manualNarrowEscape', probeNormal: feature.probeNormal }
+                            : { mode: 'manualBroadCavity' },
+                    );
+                    perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
+                    if (cavityBridge) {
+                        setPreviewData(cavityBridge.supportData);
+                        setPreviewError(null);
+                        setPreviewWarning(null);
+                        perfEndFrame();
+                        return;
+                    }
                 }
-            }
-            // No cavity floor found — show the trunk error as fallback.
-            if (result.stagnated || result.exhaustedBudget) {
                 setPreviewData(result.supportData);
                 setPreviewError(forcePlaceOverrideRef.current ? null : (result.error || null));
-                setPreviewWarning(null);
+                setPreviewWarning(result.stagnated || result.exhaustedBudget ? null : (result.warning || null));
                 perfEndFrame();
                 return;
             }
-            // For non-stagnation errors, fall through to grid placement decision
-            // (which may still place a branch or reject).
-        }
 
-        // When grid is disabled, the trunk candidate is already final — skip
-        // the grid snapping/branch logic entirely. A tip height claimed by a
-        // type that OVERRIDES the default build is the exception:
-        // decideGridPlacement owns that decision in BOTH modes (its validation
-        // also previews the rejection ghost), so those must not take this early
-        // out. Asked of the registry rather than naming the claiming type.
-        const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
-        const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
-        if (!isGridMode && !isOverriddenBand) {
+            if (mesh && isRoutedTrunkUnstableForManualEscape(result, settings)) {
+                const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, true);
+                if (feature.isNarrowFeature) {
+                    perfMark('hover:cavity-stick');
+                    const cavityBridge = resolveCavityBridgePreview(hit, tipPos, tipNormal, modelId, mesh, {
+                        mode: 'manualNarrowEscape',
+                        probeNormal: feature.probeNormal,
+                    });
+                    perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
+                    if (cavityBridge) {
+                        setPreviewData(cavityBridge.supportData);
+                        setPreviewError(null);
+                        setPreviewWarning(null);
+                        perfEndFrame();
+                        return;
+                    }
+                }
+            }
+
             setPreviewData(result.supportData);
             setPreviewError(forcePlaceOverrideRef.current ? null : (result.error || null));
             setPreviewWarning(result.warning || null);
@@ -522,18 +1729,7 @@ export function useTrunkPlacementV2() {
             return;
         }
 
-        // ANGLE_TOO_STEEP is a hard surface rejection (shallow angle / upward
-        // face) that prevents ALL support types — trunk, branch, leaf, and
-        // stick alike.  Reject immediately instead of deferring to grid
-        // placement which would offer branches as a fallback.
-        if (result.error === 'ANGLE_TOO_STEEP') {
-            setPreviewData(result.supportData);
-            setPreviewError(forcePlaceOverrideRef.current ? null : result.error);
-            setPreviewWarning(null);
-            perfEndFrame();
-            return;
-        }
-
+        // Grid mode or overridden tip-height band: run decideGridPlacement FIRST.
         perfMark('hover:grid-decision');
         const decision = decideGridPlacement({
             settings,
@@ -554,6 +1750,54 @@ export function useTrunkPlacementV2() {
             ? decision.supportData
             : decision.trunkBuild?.supportData;
         if (decision.kind !== 'reject' && previewData) {
+            if (!previewData.error) {
+                if (mesh && decision.placed.typeId === 'trunk' && isRoutedTrunkUnstableForManualEscape(result, settings)) {
+                    const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, true);
+                    if (feature.isNarrowFeature) {
+                        perfMark('hover:cavity-stick');
+                        const cavityBridge = resolveCavityBridgePreview(hit, tipPos, tipNormal, modelId, mesh, {
+                            mode: 'manualNarrowEscape',
+                            probeNormal: feature.probeNormal,
+                        });
+                        perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
+                        if (cavityBridge) {
+                            setPreviewData(cavityBridge.supportData);
+                            setPreviewError(null);
+                            setPreviewWarning(null);
+                            perfEndFrame();
+                            return;
+                        }
+                    }
+                }
+                setPreviewData(previewData);
+                setPreviewError(null);
+                setPreviewWarning(previewData.warning || null);
+                perfEndFrame();
+                return;
+            }
+            // Leaked errored ground trunk inside overridden band -> attempt cavity escape
+            if (mesh) {
+                perfMark('hover:cavity-stick');
+                const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, true);
+                const cavityBridge = resolveCavityBridgePreview(
+                    hit,
+                    tipPos,
+                    tipNormal,
+                    modelId,
+                    mesh,
+                    feature.isNarrowFeature
+                        ? { mode: 'manualNarrowEscape', probeNormal: feature.probeNormal }
+                        : { mode: 'manualBroadCavity' },
+                );
+                perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
+                if (cavityBridge) {
+                    setPreviewData(cavityBridge.supportData);
+                    setPreviewError(null);
+                    setPreviewWarning(null);
+                    perfEndFrame();
+                    return;
+                }
+            }
             setPreviewData(previewData);
             setPreviewError(forcePlaceOverrideRef.current ? null : (previewData.error || null));
             setPreviewWarning(previewData.warning || null);
@@ -562,16 +1806,37 @@ export function useTrunkPlacementV2() {
         }
 
         // reject
-        if (decision.kind === 'reject' && decision.reason === 'COLLISION_WITH_MODEL' && mesh) {
-            perfMark('hover:cavity-stick');
-            const cavityBridge = resolveCavityBridgePreview(hit, tipPos, tipNormal, modelId, mesh);
-            perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
-            if (cavityBridge) {
-                setPreviewData(cavityBridge.supportData);
-                setPreviewError(null);
-                setPreviewWarning(null);
-                perfEndFrame();
-                return;
+        if (decision.kind === 'reject') {
+            const needsFeatureCheck = Boolean(
+                mesh
+                && (decision.reason === 'NO_VALID_ATTACHMENT'
+                    || decision.reason === 'NO_HOST_SEGMENT'
+                    || decision.reason === 'COLLISION_WITH_MODEL'
+                    || decision.reason === 'STUMP_BELOW_ROOT'),
+            );
+            const narrowFeature = needsFeatureCheck && mesh
+                ? classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, true)
+                : null;
+            if (mesh && shouldFallbackFromGridRejection({ decision, result, mesh, narrowFeature })) {
+                perfMark('hover:cavity-stick');
+                const cavityBridge = resolveCavityBridgePreview(
+                    hit,
+                    tipPos,
+                    tipNormal,
+                    modelId,
+                    mesh,
+                    narrowFeature?.isNarrowFeature
+                        ? { mode: 'manualNarrowEscape', probeNormal: narrowFeature.probeNormal }
+                        : { mode: 'manualBroadCavity' },
+                );
+                perfMeasureWithSpike('hover:cavity-stick', 'branch:cavity-stick');
+                if (cavityBridge) {
+                    setPreviewData(cavityBridge.supportData);
+                    setPreviewError(null);
+                    setPreviewWarning(null);
+                    perfEndFrame();
+                    return;
+                }
             }
         }
 
@@ -646,6 +1911,9 @@ export function useTrunkPlacementV2() {
         const placementSurface = getPlacementSurfaceFromHit(hit);
         
         const settings = getSettings();
+        const isGridMode = Boolean(settings.grid?.enabled && settings.grid.spacingMm > 0);
+        const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
+        const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
 
         // Grid mode routes too: the router commits its base to a legal grid
         // node when the grid is on, and the resolver below adopts that node
@@ -653,64 +1921,144 @@ export function useTrunkPlacementV2() {
         const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
         const result = buildTrunkData({ tipPos, tipNormal, modelId, mesh });
 
-        // When the trunk can't route to the build plate (stagnation, budget
-        // exhaustion, or general collision), fall back to a cavity stick/twig
-        // that spans from the tip down to the nearest surface below.
-        //
-        // IMPORTANT: ANGLE_TOO_STEEP (shallow angle / upward face) is a hard
-        // surface rejection that prevents ALL support types — do NOT fall back
-        // to a stick or twig for this error.
-        // OUT_OF_BOUNDS is a build-plate refusal, not a routing failure that a
-        // cavity bridge can rescue.
+        const commitBridge = (cavityBridge: CavityBridgeBuildResult) => {
+            addSupportEntityWithHistory(
+                cavityBridge.kind,
+                markPlacementSurface(cavityBridge.kind, cavityBridge.entity, placementSurface),
+            );
+            clearSupportSelection();
+            clearPreview();
+        };
+
+        const commitPlacedGridDecision = (placedDecision: Extract<ReturnType<typeof decideGridPlacement>, { kind: 'place' }>) => {
+            const { typeId, entity: placed, supplied, hostedBy } = placedDecision.placed;
+            const entity = markPlacementSurface(typeId, placed, placementSurface);
+
+            const descriptor = getSupportTypeDescriptor(typeId);
+            asOneSupportEdit(() => {
+                for (const edge of descriptor.edges) {
+                    const primitive = supplied[edge.field];
+                    if (!primitive) continue;
+                    if (edge.to === 'roots') addRoot(primitive as never);
+                    else if (edge.to === 'knots') addKnot(primitive as never);
+                }
+
+                const host = hostedBy;
+                const repairsHost = host
+                    && getSupportTypeDescriptor(host.typeId).recomputesDiameterFromAttachments
+                    && descriptor.repairsHostDiameterOnAdd;
+                const hostRepair = repairsHost && host ? repairHostDiameter(host) : null;
+                addSupportEntityWithHistory(typeId, entity, {
+                    ...(supplied.parentKnotId
+                        ? cascadeExtras(typeId, 'knots', [supplied.parentKnotId])
+                        : {}),
+                    ...(hostRepair ?? {}),
+                });
+            });
+            clearSupportSelection();
+            clearPreview();
+        };
+
+        if (result.error === 'OUT_OF_BOUNDS' && !isOverriddenBand) {
+            if (forcePlaceOverrideRef.current) {
+                commitTrunkBuild(result, placementSurface);
+            }
+            return;
+        }
+
+        const rawClickNormal = calculateRawWorldNormal(hit);
+        const isGrazedSteepFlank =
+            result.error === 'ANGLE_TOO_STEEP'
+            || (result.error === 'COLLISION_WITH_MODEL' && rawClickNormal.z > 0 && tipNormal.z > -0.35);
+
+        if (isGrazedSteepFlank) {
+            const grazedOutcome = resolveGrazedSteepAnglePlacement({
+                hit,
+                tipPos,
+                tipNormal,
+                modelId,
+                mesh,
+                settings,
+                isGridMode,
+                isOverriddenBand,
+                isPreview: false,
+                resolveBridge: (epPos, epNormal, escapeOpts) =>
+                    mesh
+                        ? buildCavityBridge(epPos, epNormal, modelId, mesh, undefined, {
+                            ...escapeOpts,
+                            isPreview: false,
+                        })
+                        : null,
+            });
+            if (grazedOutcome.kind === 'trunk') {
+                commitTrunkBuild(grazedOutcome.trunkBuild, placementSurface);
+                return;
+            }
+            if (grazedOutcome.kind === 'grid_decision' && grazedOutcome.decision.kind === 'place') {
+                commitPlacedGridDecision(grazedOutcome.decision);
+                return;
+            }
+            if (grazedOutcome.kind === 'bridge') {
+                commitBridge(grazedOutcome.bridge);
+                return;
+            }
+            if (forcePlaceOverrideRef.current) {
+                commitTrunkBuild(result, placementSurface);
+            }
+            return;
+        }
+
         const cavityBridgeEligible = result.error !== 'OUT_OF_BOUNDS'
-            && (result.stagnated || result.exhaustedBudget
-                || (result.error && result.error !== 'ANGLE_TOO_STEEP'));
-        if (cavityBridgeEligible) {
-            if (mesh) {
-                const cavityBridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh);
-                if (cavityBridge) {
-                    // The registry chose the type; committing it needs no
-                    // second choice here.
-                    addSupportEntityWithHistory(
-                        cavityBridge.kind,
-                        markPlacementSurface(cavityBridge.kind, cavityBridge.entity, placementSurface),
+            && (result.stagnated || result.exhaustedBudget || Boolean(result.error));
+
+        if (!isGridMode && !isOverriddenBand) {
+            if (cavityBridgeEligible) {
+                if (mesh) {
+                    const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, false);
+                    const cavityBridge = buildCavityBridge(
+                        tipPos,
+                        tipNormal,
+                        modelId,
+                        mesh,
+                        undefined,
+                        feature.isNarrowFeature
+                            ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal }
+                            : { mode: 'manualBroadCavity', isPreview: false },
                     );
-                    clearSupportSelection();
-                    clearPreview();
-                    return;
+                    if (cavityBridge) {
+                        commitBridge(cavityBridge);
+                        return;
+                    }
+                }
+                if (forcePlaceOverrideRef.current && (result.stagnated || result.exhaustedBudget || result.error)) {
+                    commitTrunkBuild(result, placementSurface);
+                }
+                return;
+            }
+
+            if (mesh && isRoutedTrunkUnstableForManualEscape(result, settings)) {
+                const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, false);
+                if (feature.isNarrowFeature) {
+                    const cavityBridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh, undefined, {
+                        mode: 'manualNarrowEscape',
+                        isPreview: false,
+                        probeNormal: feature.probeNormal,
+                    });
+                    if (cavityBridge) {
+                        commitBridge(cavityBridge);
+                        return;
+                    }
                 }
             }
-            // No cavity floor found — for stagnation/budget, bail silently.
-            // For other errors (collision), let the user force-place if desired.
-            if (forcePlaceOverrideRef.current && (result.stagnated || result.exhaustedBudget || result.error)) {
-                commitTrunkBuild(result, placementSurface);
-            }
-            return;
-        }
 
-        // ANGLE_TOO_STEEP is a hard surface rejection (shallow angle / upward
-        // face) that prevents ALL support types — trunk, branch, leaf, and
-        // stick alike.  Reject immediately instead of deferring to grid
-        // placement which would offer branches as a fallback.
-        if (result.error === 'ANGLE_TOO_STEEP') {
-            if (forcePlaceOverrideRef.current) {
-                commitTrunkBuild(result, placementSurface);
+            if (result.error) {
+                if (forcePlaceOverrideRef.current) {
+                    commitTrunkBuild(result, placementSurface);
+                }
+                return;
             }
-            return;
-        }
 
-        // A type with its own build must validate that geometry in both modes,
-        // even when the unused trunk candidate is below the plate.
-        const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
-        const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
-        // Grid mode may replace a trunk error with a valid attachment; without
-        // the grid or a type override, the trunk candidate is final.
-        if (result.error && !settings.grid?.enabled && !isOverriddenBand) {
-            if (forcePlaceOverrideRef.current) {
-                commitTrunkBuild(result, placementSurface);
-            }
-            // Stick/twig is now strict last resort: do not fallback here unless
-            // the solver reported true stagnation (handled above).
+            commitTrunkBuild(result, placementSurface);
             return;
         }
 
@@ -729,55 +2077,71 @@ export function useTrunkPlacementV2() {
         // whether its host must be re-solved afterwards is declared too
         // (`recomputesDiameterFromAttachments`). So the commit names no type.
         if (decision.kind === 'place') {
-            const { typeId, entity: placed, supplied, hostedBy } = decision.placed;
-            const entity = markPlacementSurface(typeId, placed, placementSurface);
-
-            // The primitives this type declares edges to. The edge names the
-            // collection, so this dispatches on a declared key rather than
-            // guessing from the value's shape.
-            const descriptor = getSupportTypeDescriptor(typeId);
-            // One write: a primitive alone is one nothing claims, and the renderer culls those.
-            asOneSupportEdit(() => {
-                for (const edge of descriptor.edges) {
-                    const primitive = supplied[edge.field];
-                    if (!primitive) continue;
-                    if (edge.to === 'roots') addRoot(primitive as never);
-                    else if (edge.to === 'knots') addKnot(primitive as never);
+            if (!decision.supportData?.error) {
+                if (mesh && decision.placed.typeId === 'trunk' && isRoutedTrunkUnstableForManualEscape(result, settings)) {
+                    const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, false);
+                    if (feature.isNarrowFeature) {
+                        const cavityBridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh, undefined, {
+                            mode: 'manualNarrowEscape',
+                            isPreview: false,
+                            probeNormal: feature.probeNormal,
+                        });
+                        if (cavityBridge) {
+                            commitBridge(cavityBridge);
+                            return;
+                        }
+                    }
                 }
-
-                // A hosted support loads its host, so a host that re-solves its
-                // diameter from what it carries has to be re-solved. Asked of the
-                // descriptions, never of a type name.
-                const host = hostedBy;
-                const repairsHost = host
-                    && getSupportTypeDescriptor(host.typeId).recomputesDiameterFromAttachments
-                    && descriptor.repairsHostDiameterOnAdd;
-                const hostRepair = repairsHost && host ? repairHostDiameter(host) : null;
-                // The knot's field name is the type's to declare -- a leaf calls it
-                // `knot`, a branch `knots` -- so it is asked for, not written here.
-                addSupportEntityWithHistory(typeId, entity, {
-                    ...(supplied.parentKnotId
-                        ? cascadeExtras(typeId, 'knots', [supplied.parentKnotId])
-                        : {}),
-                    ...(hostRepair ?? {}),
-                });
-            });
-            clearSupportSelection();
-            clearPreview();
+                commitPlacedGridDecision(decision);
+                return;
+            }
+            // Leaked errored ground trunk inside overridden band -> attempt cavity escape
+            if (mesh) {
+                const feature = classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, false);
+                const cavityBridge = buildCavityBridge(
+                    tipPos,
+                    tipNormal,
+                    modelId,
+                    mesh,
+                    undefined,
+                    feature.isNarrowFeature
+                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal }
+                        : { mode: 'manualBroadCavity', isPreview: false },
+                );
+                if (cavityBridge) {
+                    commitBridge(cavityBridge);
+                    return;
+                }
+            }
+            if (forcePlaceOverrideRef.current) {
+                commitTrunkBuild(result, placementSurface);
+            }
             return;
         }
         if (decision.kind === 'reject') {
-            if (decision.reason === 'COLLISION_WITH_MODEL' && mesh) {
-                const cavityBridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh);
+            const needsFeatureCheck = Boolean(
+                mesh
+                && (decision.reason === 'NO_VALID_ATTACHMENT'
+                    || decision.reason === 'NO_HOST_SEGMENT'
+                    || decision.reason === 'COLLISION_WITH_MODEL'
+                    || decision.reason === 'STUMP_BELOW_ROOT'),
+            );
+            const narrowFeature = needsFeatureCheck && mesh
+                ? classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, settings, false)
+                : null;
+            if (mesh && shouldFallbackFromGridRejection({ decision, result, mesh, narrowFeature })) {
+                const cavityBridge = buildCavityBridge(
+                    tipPos,
+                    tipNormal,
+                    modelId,
+                    mesh,
+                    undefined,
+                    narrowFeature?.isNarrowFeature
+                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: narrowFeature.probeNormal }
+                        : { mode: 'manualBroadCavity', isPreview: false },
+                );
                 if (cavityBridge) {
-                    // The registry chose the type; committing it needs no
-                    // second choice here.
-                    addSupportEntityWithHistory(
-                        cavityBridge.kind,
-                        markPlacementSurface(cavityBridge.kind, cavityBridge.entity, placementSurface),
-                    );
-                    clearSupportSelection();
-                    clearPreview();
+                    commitBridge(cavityBridge);
                     return;
                 }
             }

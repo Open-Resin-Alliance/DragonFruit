@@ -55,7 +55,7 @@ function makeCone(): ContactCone {
 function makeSurfaceWithRibMesh(): THREE.Mesh {
     initializeBVH();
     const plate = new THREE.BoxGeometry(20, 20, 1).translate(0, 0, -0.5);
-    const rib = new THREE.BoxGeometry(0.16, 4, 0.2).translate(0.55, 0, 0.22);
+    const rib = new THREE.BoxGeometry(0.16, 4, 0.2).translate(0.14, 0, 0.32);
     const geometry = mergeGeometries([plate, rib]);
     assert.ok(geometry, 'merged plate + rib geometry');
     accelerateGeometry(geometry);

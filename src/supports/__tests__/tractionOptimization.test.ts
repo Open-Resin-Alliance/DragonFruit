@@ -5,6 +5,8 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import { initializeBVH } from '../../utils/bvh';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import {
     cvtRepositionPoints,
@@ -305,4 +307,237 @@ test('CVT repositioning pulls movable points toward the traction centroid and le
         assert.ok(sampleKeys.has(`${p.x}:${p.y}`), 'a moved point lands on a footprint sample');
         assert.equal(p.z, 10);
     }
+});
+
+test('Item 6: tall sloped overhang includes upper fill-slope candidate via footprint Z bounds without duplicate traction adds', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const baseZ = 10;
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 8.0 + 1e-9; x += 0.25) {
+        for (let y = -1.0; y <= 1.0 + 1e-9; y += 0.25) {
+            pts.push({ x, y, z: baseZ + x });
+        }
+    }
+    const nInv = Math.SQRT1_2;
+    const region: DetectedIsland = {
+        id: 'slope',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, baseZ),
+        baseZ,
+        // Intentionally omit region.maxZ so Pass A must derive Z bounds from contactVoxels.
+        areaMm2: 8.0 * 2.0,
+        overhangAngleDeg: 45,
+        surfaceNormal: { x: nInv, y: 0, z: -nInv },
+        contactVoxels: footprintFromPoints(pts),
+    };
+
+    const initial: CandidatePoint[] = [
+        makeCandidate('fill-slope-low', 1.5, 0, baseZ + 1.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+        makeCandidate('fill-slope-mid', 4.5, 0, baseZ + 4.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+        makeCandidate('fill-slope-high', 7.5, 0, baseZ + 7.5, { tipNormal: { x: nInv, y: 0, z: -nInv } }),
+    ];
+
+    const out = optimizeContactsByTraction(initial, [region], settings, undefined, 'm');
+    const added = out.candidates.filter((c) => c.id.startsWith('traction-'));
+    assert.equal(out.stats.added, 0, `upper fill-slope enters seeds via fpMaxZ so Pass A emits zero adds (got ${out.stats.added})`);
+    assert.equal(added.length, 0, 'zero duplicate traction-* candidates emitted at upper tip');
+    assert.ok(out.candidates.some((c) => c.id === 'fill-slope-high'), 'upper fill-slope candidate survives');
+});
+
+test('Item 6: Pass A tangent/3D spacing rejects close same-side survivors outside bbox while allowing opposing normals and Z shelves', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const region = makeRectOverhang('shelf', 2.0, 1.0, 10, 0);
+    // Shift footprint to x in [0, 4], y in [-1, 1] so (4, -1, 10) is deterministically furthest from (0.25, 0, 10).
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 4.0 + 1e-9; x += 0.25) {
+        for (let y = -1.0; y <= 1.0 + 1e-9; y += 0.25) {
+            pts.push({ x, y, z: 10 });
+        }
+    }
+    region.contactVoxels = footprintFromPoints(pts);
+    region.contact = new THREE.Vector3(2, 0, 10);
+    region.areaMm2 = 8.0;
+
+    const anchor = (): CandidatePoint => makeCandidate('fill-shelf-0', 0.25, 0, 10);
+
+    // 1. Surviving non-pruned candidate outside XY bbox (x=5.1 > maxX+1.0=5.0), within 1.2 mm of (4,-1,10), dot = 0.6 >= 0.35 -> rejected.
+    const sameSideOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-same', 5.1, -1.0, 10, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0.8, z: -0.6 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.equal(
+        sameSideOut.stats.added,
+        0,
+        `Pass A rejects add within MIN_TRACTION_CONTACT_SPACING_MM of same-side external survivor (added ${sameSideOut.stats.added})`,
+    );
+
+    // 2. Opposing normal (dot = 0.2 < 0.35) at the exact same spot -> allowed.
+    const opposingOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-opposing', 5.1, -1.0, 10, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0.9798, z: -0.2 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.ok(opposingOut.stats.added >= 1, `opposing normal (dot < 0.35) allows Pass A add (added ${opposingOut.stats.added})`);
+
+    // 3. Vertically separated Z shelf directly above furthest tip (|dPerp| = 1.7 > 0.9 mm, dTan = 0) -> allowed.
+    const zShelfOut = optimizeContactsByTraction(
+        [
+            anchor(),
+            makeCandidate('ext-shelf', 4.0, -1.0, 11.7, {
+                gridPoint: false,
+                tipNormal: { x: 0, y: 0, z: -1 },
+            }),
+        ],
+        [region],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.ok(zShelfOut.stats.added >= 1, `vertically separated Z shelf (|dPerp| > threshold) allows Pass A add (added ${zShelfOut.stats.added})`);
+});
+
+test('4R-4: 5.44 mm² stepping sole keeps perimeter in Pass C, Heavy/gridConfig keeps regular nodes in Pass B, and Pass A continues past colliding cells', () => {
+    const settings = createDefaultAutoSupportSettings();
+
+    // (a) Pass C: 1.6 x 3.4 mm (5.44 mm²) elevated flat stepping sole w/ 8 fill-* perimeter contacts
+    const soleRegion = makeRectOverhang('stepping-sole', 1.7, 0.8, 7.5, 0);
+    const bisectorTilted = { x: 0, y: -0.68, z: -0.7332 };
+    const flatRaw = { x: 0, y: 0, z: -1 };
+    const soleContacts: CandidatePoint[] = [
+        [-1.6, -0.7], [0, -0.7], [1.6, -0.7],
+        [1.6, 0.7], [0, 0.7], [-1.6, 0.7],
+        [-1.6, 0], [1.6, 0],
+    ].map(([x, y], idx) =>
+        makeCandidate(`fill-stepping-sole-${idx}`, x, y, 7.5, {
+            tipNormal: bisectorTilted,
+            surfaceNormal: flatRaw,
+            synthesisRegime: 'edge-bisector',
+            islandAreaMm2: 10,
+        }),
+    );
+    const soleOut = optimizeContactsByTraction(soleContacts, [soleRegion], { ...settings, gridAreaThresholdMm2: 4 }, undefined, 'm');
+    assert.equal(soleOut.stats.pruned, 0, `5.44 mm² 2D sole sheet protects same-sheet fill-* perimeter (pruned ${soleOut.stats.pruned})`);
+    assert.equal(soleOut.candidates.length, 8);
+
+    // (b) Pass B: Heavy (5 mm²) + 1.5 mm world-lattice nodes keep interior lattice points
+    const heavySettings = { ...settings, sizingPreset: 'anchor' as const, areaPerSupportMm2: 5 };
+    const slab = makeRectOverhang('heavy-slab', 2.25, 2.25, 20, 0);
+    const gridSeeds: CandidatePoint[] = [];
+    for (const x of [-1.5, 0, 1.5]) {
+        for (const y of [-1.5, 0, 1.5]) {
+            const isEdge = Math.abs(x) === 1.5 && Math.abs(y) === 1.5;
+            gridSeeds.push(makeCandidate(`${isEdge ? 'fill' : 'grid'}-heavy-slab-${x}-${y}`, x, y, 20));
+        }
+    }
+    const gridOut = optimizeContactsByTraction(gridSeeds, [slab], heavySettings, undefined, 'm', {
+        gridConfig: { enabled: true, spacingMm: 1.5 },
+    });
+    assert.equal(gridOut.stats.pruned, 0, 'world-lattice nodes on 1.5 mm grid are immune in Pass B');
+
+    // (c) Pass A: colliding seed on one overloaded cell does not abort adding on another overloaded cell
+    const twoCell = makeRectOverhang('two-cell', 5, 1.5, 10, 0);
+    const twoSeeds: CandidatePoint[] = [
+        makeCandidate('fill-two-cell-L', -2.5, 0, 10),
+        makeCandidate('fill-two-cell-R', 2.5, 0, 10),
+        makeCandidate('blocker-L', -5.0, -1.5, 10, { gridPoint: false }), // sits within 1.2 mm of left furthest corner!
+    ];
+    const passAOut = optimizeContactsByTraction(twoSeeds, [twoCell], settings, undefined, 'm');
+    assert.ok(passAOut.stats.added >= 1, `Pass A continues past left cell collision and adds to right cell (added ${passAOut.stats.added})`);
+});
+
+test('4I2-2: Pass C does not coalesce two parallel-fin candidates at zDiff === 0 across a 0.45 mm air gap', () => {
+    initializeBVH();
+    const finA = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, -0.375, 10.5).toNonIndexed();
+    const finB = new THREE.BoxGeometry(2.0, 0.30, 1.0).translate(0, 0.375, 10.5).toNonIndexed();
+    const merged = mergeGeometries([finA, finB])!;
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    try {
+        const settings = createDefaultAutoSupportSettings();
+        const cA = makeCandidate('fin-a', 0, -0.375, 10.0, {
+            gridPoint: false,
+            islandAreaMm2: 0.20,
+            tipNormal: { x: 0, y: 0, z: -1 },
+        });
+        const cB = makeCandidate('fin-b', 0, 0.375, 10.0, {
+            gridPoint: false,
+            islandAreaMm2: 0.20,
+            tipNormal: { x: 0, y: 0, z: -1 },
+        });
+        const out = optimizeContactsByTraction([cA, cB], [], settings, mesh, 'm');
+        assert.equal(out.candidates.length, 2, 'Pass C must preserve parallel fins separated by 0.45 mm air gap at zDiff === 0');
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('4I3-3: Pass B & Pass C prefer retaining snappedMicroIslandId seeds over near-tie (<=25%) valley grid-* seeds while pruning genuinely low-demand seeds', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4 };
+
+    // 1. Pass B near-tie (<= 25% demand delta): snapped grid-* carries slightly less Voronoi area than valley grid-*
+    //    Region x in [-2.5, 2.5], y in [-0.75, 0.75] (7.5 mm²) with outer anchor ends at x = ±2.4 and two close interior
+    //    candidates at x = -0.35 (snapped, slightly smaller cell) and x = +0.20 (valley, slightly larger cell).
+    const passBRegion = makeRectOverhang('passb-tie', 2.5, 0.75, 10, 0);
+    const leftAnchor = makeCandidate('fill-passb-tie-L', -2.4, 0, 10);
+    const rightAnchor = makeCandidate('fill-passb-tie-R', 2.4, 0, 10);
+    const snappedSeed = makeCandidate('grid-passb-tie-snapped', -0.35, 0, 10, {
+        snappedMicroIslandId: 'micro-apex-1',
+    });
+    const valleySeed = makeCandidate('grid-passb-tie-valley', 0.20, 0, 10);
+    const passBOut = optimizeContactsByTraction(
+        [leftAnchor, rightAnchor, snappedSeed, valleySeed],
+        [passBRegion],
+        settings,
+        undefined,
+        'm',
+    );
+    const passBIds = new Set(passBOut.candidates.map((c) => c.id));
+    assert.ok(passBIds.has('grid-passb-tie-snapped'), 'Pass B retains snappedMicroIslandId seed over near-tie valley seed');
+    assert.ok(!passBIds.has('grid-passb-tie-valley'), 'Pass B prunes near-tie valley grid-* seed instead of snapped apex');
+
+    // 2. Pass C near-tie (<= 25% demand delta) between two adjacent small overhangs (< 4 mm²)
+    const cSnapped = makeCandidate('grid-passc-snapped', 0, 0, 10, {
+        islandAreaMm2: 1.8,
+        snappedMicroIslandId: 'micro-apex-2',
+    });
+    const cValley = makeCandidate('grid-passc-valley', 0.9, 0, 10, {
+        islandAreaMm2: 2.0, // +10% demand, within 25% near-tie
+    });
+    const passCOut = optimizeContactsByTraction([cSnapped, cValley], [], settings, undefined, 'm');
+    const passCIds = new Set(passCOut.candidates.map((c) => c.id));
+    assert.ok(passCIds.has('grid-passc-snapped'), 'Pass C retains snappedMicroIslandId seed over near-tie valley grid-* seed');
+    assert.ok(!passCIds.has('grid-passc-valley'), 'Pass C prunes near-tie valley grid-* seed');
+
+    // 3. Genuinely low-demand snapped seed well under areaPerSupportMm2 (> 25% delta vs anchor) still prunes
+    const cTinySnapped = makeCandidate('grid-passc-tiny-snapped', 0, 0, 10, {
+        islandAreaMm2: 0.4,
+        snappedMicroIslandId: 'micro-tiny',
+    });
+    const cAnchor = makeCandidate('v-anchor', 0.8, 0, 10, {
+        source: 'voxel',
+        gridPoint: false,
+        islandAreaMm2: 3.5,
+    });
+    const pruneTinyOut = optimizeContactsByTraction([cTinySnapped, cAnchor], [], settings, undefined, 'm');
+    assert.equal(pruneTinyOut.candidates.some((c) => c.id === 'grid-passc-tiny-snapped'), false,
+        'genuinely low-demand snapped seed still prunes under areaPerSupportMm2');
 });

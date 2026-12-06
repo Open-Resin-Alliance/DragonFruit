@@ -78,6 +78,7 @@ export function startContactDiskDragSession(options: ContactDiskDragSessionOptio
     let rafId: number | null = null;
     let pendingEvent: PointerEvent | MouseEvent | null = null;
     let prevSynthesizedNormal: THREE.Vector3 | null = null;
+    let prevHitPoint: THREE.Vector3 | null = null;
 
     const findInteriorCavityHit = (
         ray: THREE.Ray,
@@ -166,6 +167,7 @@ export function startContactDiskDragSession(options: ContactDiskDragSessionOptio
         const surfaceNormal = calculateSmoothedNormal(hit, {
             contactRadiusMm,
             prevNormal: prevSynthesizedNormal ?? undefined,
+            prevPoint: prevHitPoint ?? undefined,
             isDiskHudDrag: true,
         });
         if (
@@ -178,6 +180,17 @@ export function startContactDiskDragSession(options: ContactDiskDragSessionOptio
                 prevSynthesizedNormal = new THREE.Vector3(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
             } else {
                 prevSynthesizedNormal.set(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
+            }
+        }
+        if (
+            Number.isFinite(hit.point.x)
+            && Number.isFinite(hit.point.y)
+            && Number.isFinite(hit.point.z)
+        ) {
+            if (prevHitPoint === null) {
+                prevHitPoint = new THREE.Vector3(hit.point.x, hit.point.y, hit.point.z);
+            } else {
+                prevHitPoint.copy(hit.point);
             }
         }
 
@@ -206,6 +219,7 @@ export function startContactDiskDragSession(options: ContactDiskDragSessionOptio
         if (stopped) return;
         stopped = true;
         prevSynthesizedNormal = null;
+        prevHitPoint = null;
         if (rafId !== null) {
             cancelAnimationFrame(rafId);
             rafId = null;

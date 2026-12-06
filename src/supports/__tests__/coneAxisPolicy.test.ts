@@ -75,14 +75,14 @@ test('the cone lean a contact renders is measured on the resolved axis, not the 
 
     // A near-vertical face. Under `normal` the axis is the normal, so an 80.8°
     // contact renders 80.8° off vertical — 9° above flat. Adaptive tilts the
-    // axis toward the plate and the same contact measures 55.4°, which is the
+    // axis toward the plate and the same contact measures ~53.87°, which is the
     // difference between a whisker and a support.
     const wall = leaningNormal(80.8);
     assert.ok(Math.abs(coneAxisLeanFromVerticalDeg(wall, 'normal') - 80.8) < 0.05,
         'normal mode renders the normal');
     const adaptive = coneAxisLeanFromVerticalDeg(wall, 'adaptive');
-    assert.ok(adaptive > 55 && adaptive < 56,
-        `adaptive tilts the axis toward the plate (measured ${adaptive.toFixed(1)}°)`);
+    assert.ok(adaptive > 53 && adaptive < 55,
+        `adaptive tilts the axis toward the plate (measured ${adaptive.toFixed(2)}°)`);
 });
 
 test('a contact whose cone renders within 15 degrees of flat is a side wall', () => {
@@ -96,7 +96,7 @@ test('a contact whose cone renders within 15 degrees of flat is a side wall', ()
     // The 80.8° minima side-wall contact the old 85° exemption kept.
     assert.equal(isSideWallContact(leaningNormal(80.8), 'normal'), true,
         'a cone 9° above flat is refused');
-    // The same contact under adaptive renders at 55°, so it is not a side wall.
+    // The same contact under adaptive renders at ~53.87°, so it is not a side wall.
     assert.equal(isSideWallContact(leaningNormal(80.8), 'adaptive'), false,
         'adaptive renders the same contact steeply enough to keep');
     // And a genuine overhang is never touched, however steep.
@@ -166,6 +166,70 @@ test('renderedConeLeanFromVerticalDeg and isRenderedConeSideWall measure raw con
         coneAngleMode: 'adaptive',
     }).coneAxis;
     const singlePassLean = renderedConeLeanFromVerticalDeg(singlePass);
-    assert.ok(singlePassLean > 55 && singlePassLean < 56, `single-pass 80.8° adaptive cone leans ~55.4° (got ${singlePassLean.toFixed(2)}°)`);
-    assert.equal(isRenderedConeSideWall(singlePass), false, 'single-pass 80.8° adaptive cone (~55.4°) stays accepted');
+    assert.ok(singlePassLean > 53 && singlePassLean < 55, `single-pass 80.8° adaptive cone leans ~53.87° (got ${singlePassLean.toFixed(2)}°)`);
+    assert.equal(isRenderedConeSideWall(singlePass), false, 'single-pass 80.8° adaptive cone (~53.87°) stays accepted');
+});
+
+test('adaptive cone axis is strictly monotonic across [90°, 180°] with no plateau and leaves locked/normal unchanged', () => {
+    // S is surface angle from +Z: 180° is flat ceiling (-Z, 0° lean), 90° is vertical wall, 85° tilts 5° up.
+    for (const offset of [30, 60] as const) {
+        const leansByS = new Map<number, number>();
+        for (let s = 85; s <= 180; s++) {
+            const surfaceNormal = leaningNormal(180 - s);
+            const { coneAxis } = resolveConeAxisPolicy({
+                surfaceNormal,
+                coneAngleMode: 'adaptive',
+                adaptiveConeAngleOffsetDeg: offset,
+            });
+            const lean = renderedConeLeanFromVerticalDeg(coneAxis);
+            leansByS.set(s, lean);
+            assert.equal(
+                isRenderedConeSideWall(coneAxis),
+                false,
+                `adaptive (offset=${offset}) at S=${s}° must stay <= 75° off -Z (got ${lean.toFixed(2)}°)`,
+            );
+        }
+
+        // Across [90°, 180°], increasing S moves the cone axis monotonically toward -Z
+        // (equivalently, as surface lean from -Z increases across [0°, 90°], rendered cone lean strictly increases).
+        for (let s = 91; s <= 180; s++) {
+            const prevLean = leansByS.get(s - 1)!;
+            const currLean = leansByS.get(s)!;
+            assert.ok(
+                currLean < prevLean - 1e-4,
+                `adaptive (offset=${offset}) must strictly decrease lean from -Z as S increases (${s - 1}°: ${prevLean.toFixed(2)}° -> ${s}°: ${currLean.toFixed(2)}°)`,
+            );
+        }
+
+        // Specifically verify zero plateau freeze across [120°, 150°] and exact endpoints.
+        assert.ok(Math.abs(leansByS.get(120)! - 40) < 0.01, `S=120° lean ~40° (got ${leansByS.get(120)!.toFixed(2)}°)`);
+        assert.ok(Math.abs(leansByS.get(150)! - 20) < 0.01, `S=150° lean ~20° (got ${leansByS.get(150)!.toFixed(2)}°)`);
+        assert.ok(Math.abs(leansByS.get(90)! - 60) < 0.01, `S=90° lean ~60° (got ${leansByS.get(90)!.toFixed(2)}°)`);
+        assert.ok(leansByS.get(180)! < 0.01, `S=180° lean ~0° (got ${leansByS.get(180)!.toFixed(2)}°)`);
+    }
+
+    // Verify 'locked' step transitions (+25° at 85°->110°, +30° at 110°->140°) are unchanged.
+    const lockedCases: Array<[number, number]> = [
+        [85, 70],
+        [109, 70],
+        [110, 40],
+        [140, 40],
+        [141, 39],
+    ];
+    for (const [s, expectedLean] of lockedCases) {
+        const actual = coneAxisLeanFromVerticalDeg(leaningNormal(180 - s), 'locked');
+        assert.ok(Math.abs(actual - expectedLean) < 0.05, `locked S=${s}° expected ${expectedLean}°, got ${actual.toFixed(2)}°`);
+    }
+
+    // Verify 'normal' downward tilt in [90°, 95°] and clampAxisDownward below 90° are unchanged.
+    const normalCases: Array<[number, number]> = [
+        [89, 85],
+        [90, 80],
+        [95, 80],
+        [96, 84],
+    ];
+    for (const [s, expectedLean] of normalCases) {
+        const actual = coneAxisLeanFromVerticalDeg(leaningNormal(180 - s), 'normal');
+        assert.ok(Math.abs(actual - expectedLean) < 0.05, `normal S=${s}° expected ${expectedLean}°, got ${actual.toFixed(2)}°`);
+    }
 });

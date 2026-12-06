@@ -1170,10 +1170,24 @@ export function buildAutoBracedSnapshot(
         }
         const extra = groupMembers.filter((s) => isLateralStabiliserType(s.supportKind));
         if (extra.length > 0 && groupTrunks.length > 0) {
+            const isScopedStabiliserPair = (aId: string, bId: string): boolean => {
+                const aHost = assignedHostIdByStabiliserId.get(aId) ?? null;
+                const bHost = assignedHostIdByStabiliserId.get(bId) ?? null;
+                if (generatedStabiliserIds.has(aId) && aHost === bId) return true;
+                if (generatedStabiliserIds.has(bId) && bHost === aId) return true;
+                if (
+                    aHost !== null
+                    && aHost === bHost
+                    && (generatedStabiliserIds.has(aId) || generatedStabiliserIds.has(bId))
+                ) {
+                    return true;
+                }
+                return false;
+            };
             const stabiliserCandidateEdges: Edge[] = [];
             for (const sb of extra) {
-                const ignoreDistanceForSb = generatedStabiliserIds.has(sb.supportId);
                 for (const trunk of groupTrunks) {
+                    const ignoreDistanceForPair = isScopedStabiliserPair(trunk.supportId, sb.supportId);
                     let d: { hDist: number; angleRad: number } | null = null;
 
                     if (activeGridSettings.enabled) {
@@ -1181,11 +1195,11 @@ export function buildAutoBracedSnapshot(
                         const bBase = getGridCorrelatedPoint(sb, activeGridSettings);
                         const dx = bBase.x - aBase.x;
                         const dy = bBase.y - aBase.y;
-                        if (!ignoreDistanceForSb && !isCardinalDelta(dx, dy, activeGridSettings.spacingMm)) continue;
+                        if (!ignoreDistanceForPair && !isCardinalDelta(dx, dy, activeGridSettings.spacingMm)) continue;
 
                         const hDist = Math.sqrt(dx * dx + dy * dy);
                         if (hDist < 0.000001) {
-                            if (!ignoreDistanceForSb) continue;
+                            if (!ignoreDistanceForPair) continue;
                             const zRef = referenceZForDistance(trunk, sb);
                             d = horizontalDistanceAtZ(trunk, sb, zRef);
                             if (!d) continue;
@@ -1199,7 +1213,7 @@ export function buildAutoBracedSnapshot(
                     }
 
                     if (!d) continue;
-                    if (d.hDist > maxRun + EPS && !ignoreDistanceForSb) continue;
+                    if (d.hDist > maxRun + EPS && !ignoreDistanceForPair) continue;
                     stabiliserCandidateEdges.push({
                         a: trunk,
                         b: sb,
@@ -1214,8 +1228,7 @@ export function buildAutoBracedSnapshot(
                 for (let j = i + 1; j < extra.length; j++) {
                     const sb1 = extra[i];
                     const sb2 = extra[j];
-                    const ignoreDistanceForPair = generatedStabiliserIds.has(sb1.supportId)
-                        || generatedStabiliserIds.has(sb2.supportId);
+                    const ignoreDistanceForPair = isScopedStabiliserPair(sb1.supportId, sb2.supportId);
                     let d: { hDist: number; angleRad: number } | null = null;
 
                     if (activeGridSettings.enabled) {
@@ -1271,7 +1284,7 @@ export function buildAutoBracedSnapshot(
                 existingEdgeIds.add(edgeId(e));
                 inc(trunkEdgeCount, e.a.supportId);
                 inc(stabiliserEdgeCount, e.b.supportId);
-                if (generatedStabiliserIds.has(e.a.supportId) || generatedStabiliserIds.has(e.b.supportId)) {
+                if (isScopedStabiliserPair(e.a.supportId, e.b.supportId)) {
                     pairDistanceOverrides.set(pairKey(e.a.supportId, e.b.supportId), { ignoreMaxDistance: true });
                 }
             };
@@ -1449,7 +1462,8 @@ export function buildAutoBracedSnapshot(
                 }
 
                 const horizontalSpan = Math.sqrt(dx * dx + dy * dy);
-                if (!ignoreMaxDistance && horizontalSpan > settings.maxBraceLengthMm + EPS) return;
+                const span3d = Math.hypot(dx, dy, dz);
+                if (!ignoreMaxDistance && (horizontalSpan > settings.maxBraceLengthMm + EPS || span3d > settings.maxBraceLengthMm * Math.SQRT2 + 0.5)) return;
 
                 if (!linePassesMeshClearance(lowAnchor.pos, highAnchor.pos, lowAnchor.modelId, settings.braceDiameterMm, activePlateModelIds)) return;
 
@@ -1841,34 +1855,39 @@ export function addTargetedStressBraces(
                 Math.round((zHigh - 0.25) * 1000) / 1000,
             ])];
 
+            const climbAnglesDeg = [45, 40] as const;
+
             for (const atZ of attempts) {
                 for (const [lowS, highS] of [[a, b], [b, a]] as const) {
-                    const low = resolveAnchorAtZ(lowS, atZ);
-                    if (!low) continue;
-                    // A lateral tie is horizontal at the layer: a rocking pair
-                    // spanning the part cannot climb a 45° ladder into supports
-                    // that end at that height. Try the tie first, then the
-                    // auto-brace 45° link as the fallback.
-                    const linkModes: Array<() => AnchorPoint | null> = [
-                        () => resolveAnchorAtZ(highS, atZ),
-                        () => {
-                            const sameTier = resolveAnchorAtZ(highS, atZ);
-                            if (!sameTier) return null;
-                            const hDist = Math.hypot(
-                                sameTier.pos.x - low.pos.x,
-                                sameTier.pos.y - low.pos.y,
-                            );
-                            if (hDist < 1e-3 || hDist > maxSpanMm + EPS) return null;
-                            if (atZ + hDist >= lowS.topReferenceZ - 0.1 || atZ + hDist >= highS.topReferenceZ - 0.1) {
-                                return null;
+                    const linkPairs: Array<{ low: AnchorPoint; high: AnchorPoint }> = [];
+                    const baseLow = resolveAnchorAtZ(lowS, atZ);
+                    const sameTierHigh = resolveAnchorAtZ(highS, atZ);
+                    if (baseLow && sameTierHigh) {
+                        const hDist = Math.hypot(
+                            sameTierHigh.pos.x - baseLow.pos.x,
+                            sameTierHigh.pos.y - baseLow.pos.y,
+                        );
+                        if (hDist >= 0.4) {
+                            for (const angleDeg of climbAnglesDeg) {
+                                const rise = Math.max(1.0, hDist * Math.tan((angleDeg * Math.PI) / 180));
+                                // Upward diagonal: start at atZ on lowS, climb to atZ + rise on highS.
+                                if (atZ + rise <= highS.topReferenceZ - BRACE_CANOPY_KEEP_OUT_MM + EPS) {
+                                    const highUp = resolveAnchorAtZ(highS, atZ + rise);
+                                    if (highUp) linkPairs.push({ low: baseLow, high: highUp });
+                                }
+                                // Downward diagonal (for high hotspots near canopy): anchor atZ on highS, drop to atZ - rise on lowS.
+                                if (atZ - rise >= lowS.bottomReferenceZ + 0.25 - EPS) {
+                                    const lowDown = resolveAnchorAtZ(lowS, atZ - rise);
+                                    if (lowDown) linkPairs.push({ low: lowDown, high: sameTierHigh });
+                                }
                             }
-                            return resolveAnchorAtZ(highS, atZ + hDist);
-                        },
-                    ];
-                    for (const resolveHigh of linkModes) {
-                        const high = resolveHigh();
-                        if (!high) continue;
+                        }
+                    }
+                    for (const { low, high } of linkPairs) {
                         if (braceAtZWithinCanopy(lowS, low.pos.z) || braceAtZWithinCanopy(highS, high.pos.z)) continue;
+                        const hSpan = Math.hypot(high.pos.x - low.pos.x, high.pos.y - low.pos.y);
+                        const vSpan = Math.abs(high.pos.z - low.pos.z);
+                        if (vSpan < Math.max(0.8, 0.80 * hSpan)) continue;
                         const span = Math.hypot(
                             high.pos.x - low.pos.x,
                             high.pos.y - low.pos.y,

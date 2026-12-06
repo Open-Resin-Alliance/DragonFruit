@@ -1523,6 +1523,8 @@ async fn run_island_scan_native(
             min_overlap_px: params.min_overlap_px,
             overlap_neighborhood_px: params.overlap_neighborhood_px,
             candidate_only: false,
+            bbox_min_z: params.bbox_min_z,
+            plate_z: 0.0,
         };
 
         let win_scan = win.clone();

@@ -26,7 +26,8 @@ export interface CollisionFrustumProfile {
     segmentCount?: number;
 }
 
-function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
+/** Pooled SDF for a mesh with a BVH, matrix refreshed; null when there is no BVH. */
+export function getOrCreateCollisionSdf(mesh: THREE.Mesh): SDFCache | null {
     const geometry = mesh.geometry as any;
     if (!geometry?.boundsTree) {
         return null;
@@ -156,6 +157,41 @@ export interface ContactConeSweep {
     endRadius: number;
 }
 
+/** The exact distance queries the contact-cone gates need from an SDF. */
+export type ContactConeSdf = Pick<SDFCache, 'cellSize'> & {
+    exactSignedDistanceAt(wx: number, wy: number, wz: number, maxDistance?: number): number;
+    distanceAt?: (wx: number, wy: number, wz: number) => number;
+};
+
+/**
+ * True when the underlying mesh world transform has positive determinant and
+ * uniform scale, so world-space Euclidean bounds map cleanly to local BVH bounds.
+ * Mirrored or anisotropic transforms fall back to `Infinity` (safe pre-M3 path).
+ */
+export function isUniformPositiveScaleSdf(sdf: ContactConeSdf): boolean {
+    const mesh = (sdf as unknown as { mesh?: THREE.Mesh }).mesh;
+    if (!mesh) return false;
+    const m = mesh.matrixWorld.elements;
+    const det =
+        m[0] * (m[5] * m[10] - m[6] * m[9])
+        - m[4] * (m[1] * m[10] - m[2] * m[9])
+        + m[8] * (m[1] * m[6] - m[2] * m[5]);
+    if (!(det > 0)) return false;
+    const sx = Math.hypot(m[0], m[1], m[2]);
+    const sy = Math.hypot(m[4], m[5], m[6]);
+    const sz = Math.hypot(m[8], m[9], m[10]);
+    if (!(sx > 1e-9)) return false;
+    return Math.abs(sx - sy) + Math.abs(sy - sz) <= 1e-4 * sx;
+}
+
+/** Axis length from the cone start that the body sweep skips as tangent tip region. */
+export function contactConeTipIgnoreMm(startRadius: number): number {
+    return Math.max(
+        CONTACT_CONE_TIP_IGNORE_MM,
+        startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
+    );
+}
+
 /**
  * The contact cone's own collision gate: does the cone body intersect the model?
  *
@@ -171,7 +207,7 @@ export interface ContactConeSweep {
  * @param cone - Cone start, socket, and the two radii, in world space.
  * @returns true when the cone body intersects the model.
  */
-export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boolean {
+export function isContactConeBlocked(sdf: ContactConeSdf, cone: ContactConeSweep): boolean {
     const dx = cone.end.x - cone.start.x;
     const dy = cone.end.y - cone.start.y;
     const dz = cone.end.z - cone.start.z;
@@ -184,10 +220,7 @@ export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boo
         Math.min(CONTACT_CONE_COLLISION_SAMPLE_STEP_MM, sdf.cellSize * 0.8),
         0.1,
     );
-    const tipIgnore = Math.max(
-        CONTACT_CONE_TIP_IGNORE_MM,
-        cone.startRadius + CONTACT_CONE_COLLISION_SAFETY_MM + CONE_TIP_SDF_MARGIN_MM,
-    );
+    const tipIgnore = contactConeTipIgnoreMm(cone.startRadius);
     const startT = Math.min(1, tipIgnore / length);
     // Sphere-trace the axis instead of stepping it at a fixed 0.1 mm.
     //
@@ -204,24 +237,57 @@ export function isContactConeBlocked(sdf: SDFCache, cone: ContactConeSweep): boo
     // widens towards the socket; the socket itself is always sampled, because
     // it is where the cone is widest.
     const maxRadius = cone.endRadius + CONTACT_CONE_COLLISION_SAFETY_MM;
+    const cs = sdf.cellSize;
+    const hasGrid = typeof sdf.distanceAt === 'function' && cs > 0;
+    const canUseTightBound = hasGrid && isUniformPositiveScaleSdf(sdf);
     let t = startT;
     for (;;) {
         const radius = cone.startRadius
             + (cone.endRadius - cone.startRadius) * t
             + CONTACT_CONE_COLLISION_SAFETY_MM;
-        // Unbounded query, so interior samples still sign negative: a cone
-        // through solid material must stay detected.
-        const distance = sdf.exactSignedDistanceAt(
-            cone.start.x + dx * t,
-            cone.start.y + dy * t,
-            cone.start.z + dz * t,
-        );
-        if (distance < radius) {
-            return true;
+        const px = cone.start.x + dx * t;
+        const py = cone.start.y + dy * t;
+        const pz = cone.start.z + dz * t;
+
+        if (hasGrid) {
+            const cx = Math.round(px / cs) * cs;
+            const cy = Math.round(py / cs) * cs;
+            const cz = Math.round(pz / cs) * cs;
+            const g = Math.hypot(px - cx, py - cy, pz - cz);
+            const dGrid = sdf.distanceAt!(cx, cy, cz);
+
+            // Guaranteed clear via 1-Lipschitz cell bound (0 exact BVH walks).
+            if (dGrid - g >= radius) {
+                if (t >= 1) break;
+                const advanceMm = Math.max((dGrid - g) - maxRadius, minStep);
+                t = Math.min(1, t + advanceMm / length);
+                continue;
+            }
+            // Guaranteed blocked via 1-Lipschitz cell bound (catches deep solid interior with 0 BVH walks).
+            if (dGrid + g < radius) {
+                return true;
+            }
+            // Ambiguous band: pass interior-safe world bound B_stride(t) = max(r_max + 0.25, g - d_grid) + 1e-4
+            // for positive-det uniform-scale meshes, else Infinity.
+            const bound = canUseTightBound
+                ? Math.max(maxRadius + 0.25, g - dGrid) + 1e-4
+                : Infinity;
+            const distance = sdf.exactSignedDistanceAt(px, py, pz, bound);
+            if (distance < radius) {
+                return true;
+            }
+            if (t >= 1) break;
+            const advanceMm = Math.max(distance - maxRadius, minStep);
+            t = Math.min(1, t + advanceMm / length);
+        } else {
+            const distance = sdf.exactSignedDistanceAt(px, py, pz);
+            if (distance < radius) {
+                return true;
+            }
+            if (t >= 1) break;
+            const advanceMm = Math.max(distance - maxRadius, minStep);
+            t = Math.min(1, t + advanceMm / length);
         }
-        if (t >= 1) break;
-        const advanceMm = Math.max(distance - maxRadius, minStep);
-        t = Math.min(1, t + advanceMm / length);
     }
 
     return false;

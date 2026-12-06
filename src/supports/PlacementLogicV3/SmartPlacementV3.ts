@@ -33,7 +33,7 @@ import {
     type TrunkPlacementInput,
     type TrunkPlacementResult,
 } from '../PlacementLogic/StandardPlacement';
-import { getSettings } from '../Settings/state';
+import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
 import { getPresetForPinnedSlot } from '../Settings/presets';
 import { perfMark, perfMeasure } from '../PlacementLogic/Pathfinding/pathfindingPerf';
 import { gridNodeKeyFromXY, gridSnappedXYFromKey } from '../PlacementLogic/Grid/gridMath';
@@ -47,6 +47,7 @@ import {
     clampConeAxisDeviationFromSurfaceNormal,
     coneKeepsContactHighest,
     MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
+    maxConeBodyDiameterForContact,
 } from '../PlacementLogic/ConeAxisPolicy';
 import { getSocketPosition } from '../SupportPrimitives/ContactCone';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
@@ -409,6 +410,8 @@ function resolveConeSocketAndAxis(args: {
     };
     const hint = new THREE.Vector3(coneAxisHint.x, coneAxisHint.y, coneAxisHint.z);
 
+    const scoped = getScopedTipConeOverrides();
+    const maxDevDeg = scoped?.maxConeAxisDeviationDeg ?? MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG;
     const firstJoint = joints[0];
     if (firstJoint) {
         const alignedAxis = clampConeAxisDeviationFromSurfaceNormal(
@@ -418,9 +421,22 @@ function resolveConeSocketAndAxis(args: {
                 firstJoint.y - coneStartPos.y,
                 firstJoint.z - coneStartPos.z,
             ).normalize(),
-            MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
+            maxDevDeg,
         );
         const alignedSocket = getSocketPosition(coneStartPos, alignedAxis, tipProfile);
+        const effectiveBodyDiaMm = scoped
+            ? Math.max(
+                tipProfile.contactDiameterMm,
+                Math.min(
+                    tipProfile.bodyDiameterMm,
+                    maxConeBodyDiameterForContact({
+                        coneAxis: alignedAxis,
+                        socketPos: alignedSocket,
+                        tipPos,
+                    }) - 0.01,
+                ),
+            )
+            : tipProfile.bodyDiameterMm;
         if (!args.coneBlockedAt(alignedSocket)
             && !args.contactConeBlockedAt(coneStartPos, alignedSocket)
             && !args.segmentBlockedBetween(alignedSocket, firstJoint)
@@ -428,7 +444,7 @@ function resolveConeSocketAndAxis(args: {
                 coneAxis: alignedAxis,
                 socketPos: alignedSocket,
                 tipPos,
-                bodyDiameterMm: tipProfile.bodyDiameterMm,
+                bodyDiameterMm: effectiveBodyDiaMm,
             })) {
             return { socketPos: alignedSocket, coneAxis: alignedAxis, coneStartPos };
         }
@@ -473,10 +489,14 @@ function buildConeDeviationAxes(tipNormal: Vec3, outwardHint: Vec3): Vec3[] {
         ? { x: hint.dot(tangentX), y: hint.dot(tangentY) }
         : { x: 1, y: 0 };
 
+    const maxDevDeg = getScopedTipConeOverrides()?.maxConeAxisDeviationDeg ?? MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG;
+    const anglesDeg = maxDevDeg > MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG
+        ? [...CONE_DEVIATION_ANGLES_DEG, maxDevDeg]
+        : CONE_DEVIATION_ANGLES_DEG;
     const axes: Vec3[] = [];
-    for (const angleDeg of CONE_DEVIATION_ANGLES_DEG) {
+    for (const angleDeg of anglesDeg) {
         const angleRad = THREE.MathUtils.degToRad(
-            Math.min(angleDeg, MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG),
+            Math.min(angleDeg, maxDevDeg),
         );
         for (const direction of buildDirectionFan(preferred, CONE_DEVIATION_DIRECTION_COUNT)) {
             const tilt = tangentX.clone().multiplyScalar(direction.x).addScaledVector(tangentY, direction.y);
@@ -691,14 +711,28 @@ export function calculateSmartPlacementV3(
      * deviation the walk around the tip tries pass through this gate, so the
      * geometry the builder renders never grows back up over its contact.
      */
-    const coneKeepsContactOnTop = (cone: { coneAxis: Vec3; socketPos: Vec3 }): boolean => (
-        coneKeepsContactHighest({
+    const coneKeepsContactOnTop = (cone: { coneAxis: Vec3; socketPos: Vec3 }): boolean => {
+        const scoped = getScopedTipConeOverrides();
+        const effectiveBodyDiaMm = scoped
+            ? Math.max(
+                input.tipProfile.contactDiameterMm,
+                Math.min(
+                    input.tipProfile.bodyDiameterMm,
+                    maxConeBodyDiameterForContact({
+                        coneAxis: cone.coneAxis,
+                        socketPos: cone.socketPos,
+                        tipPos: input.tipPos,
+                    }) - 0.01,
+                ),
+            )
+            : input.tipProfile.bodyDiameterMm;
+        return coneKeepsContactHighest({
             coneAxis: cone.coneAxis,
             socketPos: cone.socketPos,
             tipPos: input.tipPos,
-            bodyDiameterMm: input.tipProfile.bodyDiameterMm,
-        })
-    );
+            bodyDiameterMm: effectiveBodyDiaMm,
+        });
+    };
     // Built only when the cone at the nominal socket is blocked: the walk around
     // the tip is the rare case, and the common one pays nothing for it.
     let deviationAxes: Vec3[] | null = null;
@@ -886,6 +920,7 @@ export function calculateSmartPlacementV3(
         const found = gridEnabled
             ? findGridJoint(sdf, startSocket, rootTopZ, {
                 ...jointSearchShared,
+                minVerticalLegMm: 0.25,
                 spacingMm,
                 maxNodeCount: GRID_JOINT_NODE_BUDGET,
                 // Keep leaving the way the cone points: the node nearest that

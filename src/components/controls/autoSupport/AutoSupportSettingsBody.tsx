@@ -27,6 +27,7 @@ import type { CSSProperties } from 'react';
 import { LabeledNumberInput, LabeledToggleInput } from '@/components/settings/profileFormAtoms';
 import type { AutoSupportSettings, AutoSupportDiagnosticKey } from '@/supports/autoSupport';
 import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './AutoSupportPresets';
+import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
 import { AutoSupportSizingTierField } from './AutoSupportSizingTierField';
 import { Tooltip } from '@/components/ui/Tooltip';
 import {
@@ -298,6 +299,9 @@ export function AutoSupportSettingsBody({
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
           {AUTO_SUPPORT_POLICY_SECTIONS.map((section) => (
             <FieldCard key={section.key} section={section}>
+              {section.key === 'detection' && (
+                <AutoSupportIslandCoverageField draft={draft} setDraft={setDraft} presetLocked={presetLocked} />
+              )}
               {TOGGLES_BY_SECTION[section.key].map((toggle) => (
                 <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
               ))}

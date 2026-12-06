@@ -112,10 +112,13 @@ export function withScopedAutoBraceModels<T>(
 
 const scratchStart = new THREE.Vector3();
 const scratchDir = new THREE.Vector3();
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
 const scratchOrigin = new THREE.Vector3();
 const scratchPerp1 = new THREE.Vector3();
 const scratchPerp2 = new THREE.Vector3();
-const scratchRaycaster = new THREE.Raycaster();
+const scratchRaycaster: BvhRaycaster = new THREE.Raycaster();
+scratchRaycaster.firstHitOnly = true;
 
 export function linePassesMeshClearance(
     posA: Vec3,

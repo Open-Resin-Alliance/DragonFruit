@@ -149,33 +149,61 @@ export function subscribeHoveredStressLayerZ(listener: () => void): () => void {
 
 const layerProfileCache = new WeakMap<
     THREE.Mesh,
-    { geometryUuid: string; matrixSig: string; layerHeightMm: number | undefined; profile: RepresentativeLayerProfile }
+    {
+        geometryUuid: string;
+        matrixSig: string;
+        cavityUuid: string;
+        cavityMatrixSig: string;
+        layerHeightMm: number | undefined;
+        profile: RepresentativeLayerProfile;
+    }
 >();
+
+function matrixSignature(mesh: THREE.Mesh): string {
+    mesh.updateMatrixWorld();
+    const e = mesh.matrixWorld.elements;
+    let sig = '';
+    for (let i = 0; i < 16; i++) {
+        sig += (i > 0 ? ',' : '') + Math.round(e[i] * 1e4);
+    }
+    return sig;
+}
 
 /**
  * The representative-layer profile for a mesh, sliced at `layerHeightMm` (the
  * print profile's layer height) when given, so the peel curve has one point per
- * printed layer rather than one per cluster. The cache key includes the height:
- * switching profile re-slices, moving supports does not.
+ * printed layer rather than one per cluster. The cache key includes the height
+ * and optional cavity mesh: switching profile or hollowing re-slices, moving
+ * supports does not.
  */
-export function getCachedRepresentativeLayers(mesh: THREE.Mesh, layerHeightMm?: number): RepresentativeLayerProfile {
-    mesh.updateMatrixWorld();
-    const e = mesh.matrixWorld.elements;
-    let matrixSig = '';
-    for (let i = 0; i < 16; i++) {
-        matrixSig += (i > 0 ? ',' : '') + Math.round(e[i] * 1e4);
-    }
+export function getCachedRepresentativeLayers(
+    mesh: THREE.Mesh,
+    layerHeightMm?: number,
+    cavityMesh?: THREE.Mesh,
+): RepresentativeLayerProfile {
+    const matrixSig = matrixSignature(mesh);
     const geometryUuid = mesh.geometry?.uuid ?? '';
+    const cavityUuid = cavityMesh?.geometry?.uuid ?? '';
+    const cavityMatrixSig = cavityMesh ? matrixSignature(cavityMesh) : '';
     const cached = layerProfileCache.get(mesh);
     if (
         cached
         && cached.geometryUuid === geometryUuid
         && cached.matrixSig === matrixSig
+        && cached.cavityUuid === cavityUuid
+        && cached.cavityMatrixSig === cavityMatrixSig
         && cached.layerHeightMm === layerHeightMm
     ) {
         return cached.profile;
     }
-    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm });
-    layerProfileCache.set(mesh, { geometryUuid, matrixSig, layerHeightMm, profile });
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm, cavityMesh });
+    layerProfileCache.set(mesh, {
+        geometryUuid,
+        matrixSig,
+        cavityUuid,
+        cavityMatrixSig,
+        layerHeightMm,
+        profile,
+    });
     return profile;
 }

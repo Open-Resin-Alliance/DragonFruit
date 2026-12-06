@@ -132,6 +132,14 @@ pub struct OverhangRegion {
     /// boundary when available — organic curves are not quantized to 0.25 mm.
     #[serde(default)]
     pub perimeter_loops: Vec<Vec<[f32; 3]>>,
+    /// Maximum 2D horizontal cantilever standoff (mm) from overhang footprint
+    /// pixels to the eroded solid core of the backing slice below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_cantilever_standoff_mm: Option<f32>,
+    /// Fraction `[0, 1]` of overhang footprint pixels within `<= 1.25 mm` of
+    /// the eroded solid core of the backing slice below.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub core_backed_fraction: Option<f32>,
 }
 
 /// Weld a world-space triangle soup (9 floats per triangle), classify overhang
@@ -312,6 +320,8 @@ pub fn classify_overhangs(
     if groups.len() > 1 {
         const COPLANAR_XY_GAP_MM: f32 = 0.5;
         const COPLANAR_Z_GAP_MM: f32 = 1.5;
+        const SMALL_PATCH_AREA_MM2: f32 = 2.0;
+        const SMALL_PATCH_Z_GAP_MM: f32 = 0.35;
         const COPLANAR_NORMAL_DOT_MIN: f32 = 0.866_025_4; // cos(30°)
         #[derive(Clone, Copy)]
         struct GroupSummary {
@@ -319,7 +329,9 @@ pub fn classify_overhangs(
             xy_max: [f32; 2],
             z_min: f32,
             z_max: f32,
+            n_sum: [f32; 3],
             normal: [f32; 3],
+            area_mm2: f32,
         }
         let mut summaries: Vec<GroupSummary> = groups
             .iter()
@@ -329,8 +341,10 @@ pub fn classify_overhangs(
                 let mut z_min = f32::INFINITY;
                 let mut z_max = f32::NEG_INFINITY;
                 let mut n_sum = [0.0f32; 3];
+                let mut area_sum = 0.0f32;
                 for &fi in tris {
                     let area = mesh.tri_area(fi);
+                    area_sum += area;
                     let n = mesh.tri_normal(fi);
                     n_sum[0] += n.x * area;
                     n_sum[1] += n.y * area;
@@ -350,47 +364,180 @@ pub fn classify_overhangs(
                 } else {
                     [0.0, 0.0, -1.0]
                 };
-                GroupSummary { xy_min, xy_max, z_min, z_max, normal }
+                GroupSummary {
+                    xy_min,
+                    xy_max,
+                    z_min,
+                    z_max,
+                    n_sum,
+                    normal,
+                    area_mm2: area_sum,
+                }
             })
             .collect();
 
+        let can_merge_pair = |a: &GroupSummary, b: &GroupSummary| -> Option<(f32, f32)> {
+            let xy_close = a.xy_min[0] - COPLANAR_XY_GAP_MM <= b.xy_max[0]
+                && b.xy_min[0] - COPLANAR_XY_GAP_MM <= a.xy_max[0]
+                && a.xy_min[1] - COPLANAR_XY_GAP_MM <= b.xy_max[1]
+                && b.xy_min[1] - COPLANAR_XY_GAP_MM <= a.xy_max[1];
+            if !xy_close {
+                return None;
+            }
+            let normal_dot = a.normal[0] * b.normal[0]
+                + a.normal[1] * b.normal[1]
+                + a.normal[2] * b.normal[2];
+            if normal_dot < COPLANAR_NORMAL_DOT_MIN {
+                return None;
+            }
+            let merged_z_span = a.z_max.max(b.z_max) - a.z_min.min(b.z_min);
+            if merged_z_span > COPLANAR_Z_GAP_MM {
+                return None;
+            }
+            let inter_z_gap = (a.z_min - b.z_max).max(b.z_min - a.z_max).max(0.0);
+            Some((inter_z_gap, merged_z_span))
+        };
+
+        let union_summaries = |g_parent: &mut [u32], summaries: &mut [GroupSummary], ra: usize, rb: usize| {
+            let a = summaries[ra];
+            let b = summaries[rb];
+            union(g_parent, ra as u32, rb as u32);
+            let new_root = find(g_parent, ra as u32) as usize;
+            let n_sum = [
+                a.n_sum[0] + b.n_sum[0],
+                a.n_sum[1] + b.n_sum[1],
+                a.n_sum[2] + b.n_sum[2],
+            ];
+            let len = (n_sum[0] * n_sum[0] + n_sum[1] * n_sum[1] + n_sum[2] * n_sum[2]).sqrt();
+            let normal = if len > 1e-6 {
+                [n_sum[0] / len, n_sum[1] / len, n_sum[2] / len]
+            } else {
+                [0.0, 0.0, -1.0]
+            };
+            summaries[new_root] = GroupSummary {
+                xy_min: [a.xy_min[0].min(b.xy_min[0]), a.xy_min[1].min(b.xy_min[1])],
+                xy_max: [a.xy_max[0].max(b.xy_max[0]), a.xy_max[1].max(b.xy_max[1])],
+                z_min: a.z_min.min(b.z_min),
+                z_max: a.z_max.max(b.z_max),
+                n_sum,
+                normal,
+                area_mm2: a.area_mm2 + b.area_mm2,
+            };
+        };
+
         let mut g_parent: Vec<u32> = (0..groups.len() as u32).collect();
-        for i in 0..groups.len() {
-            for j in (i + 1)..groups.len() {
-                let ri = find(&mut g_parent, i as u32) as usize;
-                let rj = find(&mut g_parent, j as u32) as usize;
-                if ri == rj {
+        let mut active: Vec<usize> = Vec::with_capacity(groups.len());
+        let mut phase1_pairs: Vec<(f32, f32, usize, usize)> = Vec::new();
+        let mut phase2_pairs: Vec<(f32, usize, usize)> = Vec::new();
+
+        for _pass in 0..16 {
+            let mut changed = false;
+
+            // Phase 1: merge closely Z-aligned pairs (inter_z_gap <= SMALL_PATCH_Z_GAP_MM),
+            // closest Z first so small bevel facets attach to their coplanar sole regardless of order.
+            active.clear();
+            for r in 0..groups.len() {
+                if find(&mut g_parent, r as u32) as usize == r {
+                    active.push(r);
+                }
+            }
+            active.sort_unstable_by(|&a, &b| {
+                summaries[a]
+                    .xy_min[0]
+                    .total_cmp(&summaries[b].xy_min[0])
+                    .then_with(|| a.cmp(&b))
+            });
+            phase1_pairs.clear();
+            for i in 0..active.len() {
+                let ra = active[i];
+                let a = &summaries[ra];
+                for &rb in &active[(i + 1)..] {
+                    let b = &summaries[rb];
+                    if b.xy_min[0] - COPLANAR_XY_GAP_MM > a.xy_max[0] {
+                        break;
+                    }
+                    if let Some((inter_z_gap, merged_z_span)) = can_merge_pair(a, b) {
+                        if inter_z_gap <= SMALL_PATCH_Z_GAP_MM {
+                            phase1_pairs.push((inter_z_gap, merged_z_span, ra.min(rb), ra.max(rb)));
+                        }
+                    }
+                }
+            }
+            phase1_pairs.sort_unstable_by(|x, y| {
+                x.0.total_cmp(&y.0)
+                    .then_with(|| x.1.total_cmp(&y.1))
+                    .then_with(|| x.2.cmp(&y.2))
+                    .then_with(|| x.3.cmp(&y.3))
+            });
+            for &(_, _, c_ra, c_rb) in &phase1_pairs {
+                let ra = find(&mut g_parent, c_ra as u32) as usize;
+                let rb = find(&mut g_parent, c_rb as u32) as usize;
+                if ra == rb {
                     continue;
                 }
-                let a = summaries[ri];
-                let b = summaries[rj];
-                // Only merge flat/coplanar patches; never chain upward across
-                // stepped or tall sloped overhangs.
-                let merged_z_min = a.z_min.min(b.z_min);
-                let merged_z_max = a.z_max.max(b.z_max);
-                if merged_z_max - merged_z_min > COPLANAR_Z_GAP_MM {
+                if let Some((inter_z_gap, _)) = can_merge_pair(&summaries[ra], &summaries[rb]) {
+                    if inter_z_gap <= SMALL_PATCH_Z_GAP_MM {
+                        union_summaries(&mut g_parent, &mut summaries, ra, rb);
+                        changed = true;
+                    }
+                }
+            }
+
+            // Phase 2: merge remaining broad (>= SMALL_PATCH_AREA_MM2) coplanar patches within COPLANAR_Z_GAP_MM.
+            active.clear();
+            for r in 0..groups.len() {
+                if find(&mut g_parent, r as u32) as usize == r {
+                    active.push(r);
+                }
+            }
+            active.sort_unstable_by(|&a, &b| {
+                summaries[a]
+                    .xy_min[0]
+                    .total_cmp(&summaries[b].xy_min[0])
+                    .then_with(|| a.cmp(&b))
+            });
+            phase2_pairs.clear();
+            for i in 0..active.len() {
+                let ra = active[i];
+                let a = &summaries[ra];
+                if a.area_mm2 < SMALL_PATCH_AREA_MM2 {
                     continue;
                 }
-                let normal_dot = a.normal[0] * b.normal[0]
-                    + a.normal[1] * b.normal[1]
-                    + a.normal[2] * b.normal[2];
-                if normal_dot < COPLANAR_NORMAL_DOT_MIN {
+                for &rb in &active[(i + 1)..] {
+                    let b = &summaries[rb];
+                    if b.xy_min[0] - COPLANAR_XY_GAP_MM > a.xy_max[0] {
+                        break;
+                    }
+                    if b.area_mm2 < SMALL_PATCH_AREA_MM2 {
+                        continue;
+                    }
+                    if let Some((_, merged_z_span)) = can_merge_pair(a, b) {
+                        phase2_pairs.push((merged_z_span, ra.min(rb), ra.max(rb)));
+                    }
+                }
+            }
+            phase2_pairs.sort_unstable_by(|x, y| {
+                x.0.total_cmp(&y.0)
+                    .then_with(|| x.1.cmp(&y.1))
+                    .then_with(|| x.2.cmp(&y.2))
+            });
+            for &(_, c_ra, c_rb) in &phase2_pairs {
+                let ra = find(&mut g_parent, c_ra as u32) as usize;
+                let rb = find(&mut g_parent, c_rb as u32) as usize;
+                if ra == rb {
                     continue;
                 }
-                let xy_close = a.xy_min[0] - COPLANAR_XY_GAP_MM <= b.xy_max[0]
-                    && b.xy_min[0] - COPLANAR_XY_GAP_MM <= a.xy_max[0]
-                    && a.xy_min[1] - COPLANAR_XY_GAP_MM <= b.xy_max[1]
-                    && b.xy_min[1] - COPLANAR_XY_GAP_MM <= a.xy_max[1];
-                if xy_close {
-                    union(&mut g_parent, ri as u32, rj as u32);
-                    let new_root = find(&mut g_parent, ri as u32) as usize;
-                    summaries[new_root].xy_min[0] = a.xy_min[0].min(b.xy_min[0]);
-                    summaries[new_root].xy_min[1] = a.xy_min[1].min(b.xy_min[1]);
-                    summaries[new_root].xy_max[0] = a.xy_max[0].max(b.xy_max[0]);
-                    summaries[new_root].xy_max[1] = a.xy_max[1].max(b.xy_max[1]);
-                    summaries[new_root].z_min = merged_z_min;
-                    summaries[new_root].z_max = merged_z_max;
+                if summaries[ra].area_mm2 >= SMALL_PATCH_AREA_MM2
+                    && summaries[rb].area_mm2 >= SMALL_PATCH_AREA_MM2
+                    && can_merge_pair(&summaries[ra], &summaries[rb]).is_some()
+                {
+                    union_summaries(&mut g_parent, &mut summaries, ra, rb);
+                    changed = true;
                 }
+            }
+
+            if !changed {
+                break;
             }
         }
 
@@ -795,7 +942,211 @@ fn build_region(
         },
         steep_flat,
         perimeter_loops,
+        max_cantilever_standoff_mm: None,
+        core_backed_fraction: None,
     }
+}
+
+/// Populate `max_cantilever_standoff_mm` and `core_backed_fraction` on each
+/// non-`steep_flat` overhang region using exact 2D Meijster squared-EDT against
+/// the eroded solid core of the backing slice `dz_back = max(2*h, 0.10 mm)` below.
+pub fn compute_overhang_cantilever_standoffs(
+    regions: &mut [OverhangRegion],
+    masks: &[dragonfruit_islands::model::RleMask],
+    grid: &dragonfruit_islands::model::GridRef,
+    bbox_min_z: f64,
+    layer_height_mm: f64,
+) {
+    use dragonfruit_islands::rle::{
+        edt_2d_sq_rle_crop, rle_encode, EdtPolarity, GridBounds2D, MeijsterScratch,
+    };
+
+    if regions.is_empty() || grid.px_mm <= 0.0 || layer_height_mm <= 0.0 {
+        return;
+    }
+
+    const CROP_PAD_MM: f64 = 1.6;
+    const ERODE_RADIUS_MM: f64 = 0.20;
+    const MAX_BACKED_STANDOFF_MM: f64 = 1.30;
+    const CORE_BACKED_THRESHOLD_MM: f64 = 1.05;
+    const UNBACKED_STANDOFF_CAP_MM: f64 = 2.50;
+
+    let dz_back = (2.0 * layer_height_mm).max(0.10);
+    let dz_depths = [
+        dz_back,
+        0.75_f64.max(dz_back),
+        1.40_f64.max(dz_back),
+    ];
+    let erode_radius_px = ((ERODE_RADIUS_MM / grid.px_mm).round() as u32).max(1);
+    let num_masks = masks.len() as isize;
+
+    regions
+        .par_iter_mut()
+        .for_each_init(MeijsterScratch::default, |scratch, region| {
+            if region.steep_flat {
+                return;
+            }
+            let fp = &region.footprint;
+            let fp_w = fp.width as usize;
+            let fp_h = fp.height as usize;
+            if fp_w == 0 || fp_h == 0 || fp.data.len() < fp_w * fp_h || fp.surface_z.len() < fp_w * fp_h {
+                return;
+            }
+
+            let min_col = (((region.xy_min[0] as f64 - CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
+                .floor() as i32;
+            let max_col = (((region.xy_max[0] as f64 + CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
+                .ceil() as i32;
+            // GridRef: mask_y = -world_y, so higher world Y maps to lower mask row index.
+            let min_row = ((-(region.xy_max[1] as f64 + CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
+                .floor() as i32;
+            let max_row = ((-(region.xy_min[1] as f64 - CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
+                .ceil() as i32;
+
+            let crop = GridBounds2D {
+                min_x: min_col,
+                min_y: min_row,
+                width: (max_col - min_col + 1).max(1) as usize,
+                height: (max_row - min_row + 1).max(1) as usize,
+            };
+
+            let mut pixel_max_d: Vec<f64> = Vec::new();
+            let mut depth_queries: Vec<(usize, usize, i32, i32)> = Vec::new();
+            let x_lo = region.xy_min[0] as f64;
+            let x_hi = region.xy_max[0] as f64;
+            let y_lo = region.xy_min[1] as f64;
+            let y_hi = region.xy_max[1] as f64;
+
+            for py in 0..fp_h {
+                let wy = (fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64).clamp(y_lo, y_hi);
+                let row = ((-wy - grid.origin_z) / grid.px_mm).floor() as i32;
+                let row_off = py * fp_w;
+                for px_idx in 0..fp_w {
+                    let idx = row_off + px_idx;
+                    if fp.data[idx] == 0 {
+                        continue;
+                    }
+                    let p_idx = pixel_max_d.len();
+                    let wz = fp.surface_z[idx] as f64;
+                    let wx = (fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64).clamp(x_lo, x_hi);
+                    let col = ((wx - grid.origin_x) / grid.px_mm).floor() as i32;
+
+                    let mut out_of_bounds = false;
+                    let mut layers = [0usize; 3];
+                    for (k, &dz_k) in dz_depths.iter().enumerate() {
+                        let l_k = ((wz - dz_k - bbox_min_z) / layer_height_mm).floor() as isize;
+                        if l_k < 0 || l_k >= num_masks {
+                            out_of_bounds = true;
+                            break;
+                        }
+                        layers[k] = l_k as usize;
+                    }
+                    if out_of_bounds {
+                        pixel_max_d.push(UNBACKED_STANDOFF_CAP_MM);
+                    } else {
+                        pixel_max_d.push(0.0);
+                        for &l_k in &layers {
+                            depth_queries.push((l_k, p_idx, col, row));
+                        }
+                    }
+                }
+            }
+
+            let total_px = pixel_max_d.len();
+            if total_px == 0 {
+                return;
+            }
+
+            depth_queries.sort_unstable_by_key(|&(l, _, _, _)| l);
+
+            let mut start = 0usize;
+            while start < depth_queries.len() {
+                let l_back = depth_queries[start].0;
+                let mut end = start + 1;
+                while end < depth_queries.len() && depth_queries[end].0 == l_back {
+                    end += 1;
+                }
+
+                let dt_sq = edt_2d_sq_rle_crop(
+                    &masks[l_back],
+                    crop,
+                    EdtPolarity::ToErodedCore { erode_radius_px },
+                    scratch,
+                );
+
+                for &(_, p_idx, col, row) in &depth_queries[start..end] {
+                    if pixel_max_d[p_idx] >= UNBACKED_STANDOFF_CAP_MM {
+                        continue;
+                    }
+                    let cx = col - crop.min_x;
+                    let cy = row - crop.min_y;
+                    let d_mm = if cx < 0
+                        || cy < 0
+                        || (cx as usize) >= crop.width
+                        || (cy as usize) >= crop.height
+                    {
+                        UNBACKED_STANDOFF_CAP_MM
+                    } else {
+                        let d2 = dt_sq[(cy as usize) * crop.width + (cx as usize)];
+                        if d2 == u32::MAX {
+                            UNBACKED_STANDOFF_CAP_MM
+                        } else {
+                            let standoff = ((d2 as f64).sqrt() * grid.px_mm - ERODE_RADIUS_MM).max(0.0);
+                            if standoff > MAX_BACKED_STANDOFF_MM {
+                                UNBACKED_STANDOFF_CAP_MM
+                            } else {
+                                standoff
+                            }
+                        }
+                    };
+                    if d_mm > pixel_max_d[p_idx] {
+                        pixel_max_d[p_idx] = d_mm;
+                    }
+                }
+
+                start = end;
+            }
+
+            let backed_px = pixel_max_d
+                .iter()
+                .filter(|&&d| d <= CORE_BACKED_THRESHOLD_MM)
+                .count();
+            let max_d = pixel_max_d.iter().copied().fold(0.0_f64, f64::max);
+
+            let mut effective_standoff = if pixel_max_d.len() >= 8 {
+                pixel_max_d.sort_unstable_by(|a, b| a.total_cmp(b));
+                let idx = ((pixel_max_d.len() - 1) * 99) / 100;
+                pixel_max_d[idx]
+            } else {
+                max_d
+            };
+
+            // Floor effective standoff by the 2D overhang footprint's maximum inscribed radius
+            // so wide domes/ramps cannot be misclassified as narrow wall-backed ledges.
+            let fp_rle = rle_encode(&fp.data[..fp_w * fp_h], fp_w as i32, fp_h as i32);
+            let fp_crop = GridBounds2D {
+                min_x: 0,
+                min_y: 0,
+                width: fp_w,
+                height: fp_h,
+            };
+            let fp_dt_sq = edt_2d_sq_rle_crop(&fp_rle, fp_crop, EdtPolarity::ToExteriorVoid, scratch);
+            let max_fp_dt_sq = fp_dt_sq
+                .iter()
+                .copied()
+                .filter(|&d2| d2 != u32::MAX)
+                .max()
+                .unwrap_or(0);
+            let r_inscribed_2d = if max_fp_dt_sq > 0 {
+                ((max_fp_dt_sq as f64).sqrt() - 0.5).max(0.0) * (fp.px_mm as f64)
+            } else {
+                0.0
+            };
+            effective_standoff = effective_standoff.max(r_inscribed_2d.min(UNBACKED_STANDOFF_CAP_MM));
+
+            region.max_cantilever_standoff_mm = Some(effective_standoff as f32);
+            region.core_backed_fraction = Some((backed_px as f64 / total_px as f64) as f32);
+        });
 }
 
 /// Rasterize the region's XY-projected triangles into a containment mask.
@@ -904,10 +1255,33 @@ fn build_perimeter_loops(
     if boundary.is_empty() {
         return Vec::new();
     }
+    // Canonical deterministic ordering for boundary edges and adjacency lists
+    // so loop extraction never depends on HashMap randomization.
+    let cmp_vid = |va: u32, vb: u32| -> std::cmp::Ordering {
+        let pa = mesh.positions[va as usize];
+        let pb = mesh.positions[vb as usize];
+        pa.y.total_cmp(&pb.y)
+            .then_with(|| pa.x.total_cmp(&pb.x))
+            .then_with(|| pa.z.total_cmp(&pb.z))
+            .then_with(|| va.cmp(&vb))
+    };
+    boundary.sort_unstable_by(|&(a1, b1, _, _), &(a2, b2, _, _)| {
+        let (lo1, hi1) = if cmp_vid(a1, b1).is_le() { (a1, b1) } else { (b1, a1) };
+        let (lo2, hi2) = if cmp_vid(a2, b2).is_le() { (a2, b2) } else { (b2, a2) };
+        cmp_vid(lo1, lo2).then_with(|| cmp_vid(hi1, hi2))
+    });
+    for nbs in adj.values_mut() {
+        nbs.sort_unstable_by(|&va, &vb| cmp_vid(va, vb));
+    }
     // Trace loops via adjacency
     let mut visited: HashSet<(u32, u32)> = HashSet::new();
     let mut loops: Vec<Vec<u32>> = Vec::new();
-    for &(a, b, _, _) in &boundary {
+    for &(a_raw, b_raw, _, _) in &boundary {
+        let (a, b) = if cmp_vid(a_raw, b_raw).is_le() {
+            (a_raw, b_raw)
+        } else {
+            (b_raw, a_raw)
+        };
         let key = if a < b { (a, b) } else { (b, a) };
         if visited.contains(&key) {
             continue;
@@ -1099,6 +1473,81 @@ fn build_perimeter_loops(
             out.push(inset_loop);
         }
     }
+    // Canonicalize winding (outer CCW, hole CW) and start vertex (minimum (y, x) via total_cmp).
+    let signed_area2 = |ring: &[[f32; 3]]| -> f64 {
+        let m = ring.len();
+        let mut s = 0.0_f64;
+        for i in 0..m {
+            let a = ring[i];
+            let b = ring[(i + 1) % m];
+            s += (a[0] as f64) * (b[1] as f64) - (b[0] as f64) * (a[1] as f64);
+        }
+        s
+    };
+    let point_in_ring_xy = |px: f64, py: f64, ring: &[[f32; 3]]| -> bool {
+        let m = ring.len();
+        let mut inside = false;
+        let mut j = m - 1;
+        for i in 0..m {
+            let xi = ring[i][0] as f64;
+            let yi = ring[i][1] as f64;
+            let xj = ring[j][0] as f64;
+            let yj = ring[j][1] as f64;
+            if ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-30) + xi)
+            {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    };
+    let areas: Vec<f64> = out.iter().map(|r| signed_area2(r)).collect();
+    let mut is_hole = vec![false; out.len()];
+    for i in 0..out.len() {
+        if out[i].is_empty() {
+            continue;
+        }
+        let px = out[i][0][0] as f64;
+        let py = out[i][0][1] as f64;
+        let abs_i = areas[i].abs();
+        let mut depth = 0usize;
+        for j in 0..out.len() {
+            if i == j || areas[j].abs() <= abs_i {
+                continue;
+            }
+            if point_in_ring_xy(px, py, &out[j]) {
+                depth += 1;
+            }
+        }
+        is_hole[i] = depth % 2 == 1;
+    }
+    for (i, ring) in out.iter_mut().enumerate() {
+        let want_ccw = !is_hole[i];
+        let a2 = areas[i];
+        if (want_ccw && a2 < 0.0) || (!want_ccw && a2 > 0.0) {
+            ring.reverse();
+        }
+        if let Some((min_idx, _)) = ring.iter().enumerate().min_by(|(_, a), (_, b)| {
+            a[1].total_cmp(&b[1])
+                .then_with(|| a[0].total_cmp(&b[0]))
+                .then_with(|| a[2].total_cmp(&b[2]))
+        }) {
+            ring.rotate_left(min_idx);
+        }
+    }
+    out.sort_by(|a, b| {
+        signed_area2(b)
+            .abs()
+            .total_cmp(&signed_area2(a).abs())
+            .then_with(|| {
+                let pa = a.first().copied().unwrap_or([0.0; 3]);
+                let pb = b.first().copied().unwrap_or([0.0; 3]);
+                pa[1].total_cmp(&pb[1])
+                    .then_with(|| pa[0].total_cmp(&pb[0]))
+                    .then_with(|| pa[2].total_cmp(&pb[2]))
+            })
+    });
     out
 }
 
@@ -1411,6 +1860,18 @@ pub fn compute_stability_report(
     self_support_angle_deg: f32,
     has_raft: bool,
 ) -> Option<StabilityReport> {
+    compute_stability_report_with_plate(mesh, self_support_angle_deg, has_raft, 0.0, false)
+}
+
+/// Plate-aware stability report: direct plate bearing requires `z_min <= plate_z_mm + 0.10`
+/// unless `grounded_to_plate` is explicitly set (e.g. candidate poses assumed dropped to plate).
+pub fn compute_stability_report_with_plate(
+    mesh: &IndexedMesh,
+    self_support_angle_deg: f32,
+    has_raft: bool,
+    plate_z_mm: f32,
+    grounded_to_plate: bool,
+) -> Option<StabilityReport> {
     let tri_count = mesh.triangle_count();
     if tri_count == 0 {
         return None;
@@ -1457,6 +1918,7 @@ pub fn compute_stability_report(
     // supports, which do not exist yet, so this uses the model's XY shadow as a
     // lower bound on it: smooth under rotation, and it under-estimates the
     // adhesion, which errs toward covering.
+    let has_direct_plate_bearing = grounded_to_plate || z_min <= plate_z_mm + 0.10;
     let mut bearing: Vec<(f32, f32)> = Vec::new();
     if has_raft {
         // Quantized, because a hull over a fine mesh's every vertex costs more
@@ -1476,7 +1938,7 @@ pub fn compute_stability_report(
                 }
             }
         }
-    } else {
+    } else if has_direct_plate_bearing {
         for fi in 0..tri_count as u32 {
             if mesh.tri_area(fi) <= 0.0 {
                 continue;
@@ -3223,6 +3685,45 @@ mod tests {
     }
 
     #[test]
+    fn small_spike_patch_clamps_coplanar_z_merge_while_broad_sole_merges() {
+        // 1) Broad 4x4 mm triangle (8.0 mm²) at z=2.0 + small 0.5x0.5 mm blunt spike patch
+        //    (0.125 mm² < 2.0 mm²) at z=1.4 (deltaZ=0.60 > 0.35, within 0.3 mm XY) -> stay separate.
+        let split_soup = vec![
+            0.0, 0.0, 2.0,   0.0, 4.0, 2.0,   4.0, 0.0, 2.0,
+            4.3, 0.0, 1.4,   4.3, 0.5, 1.4,   4.8, 0.0, 1.4,
+        ];
+        let (split_regions, _) = overhang_and_stability_from_soup(&split_soup, 45.0, 0.25, false);
+        assert_eq!(
+            split_regions.len(),
+            2,
+            "small <2.0 mm² patch must clamp Z merge to 0.35 mm and remain separate: {split_regions:?}"
+        );
+
+        // 2) Two broad >=2.0 mm² patches (3.125 mm² each) separated by deltaZ=0.80 <= 1.50 -> still merge.
+        let merge_soup = vec![
+            0.0, 0.0, 2.0,   0.0, 2.5, 2.0,   2.5, 0.0, 2.0,
+            2.8, 0.0, 2.8,   2.8, 2.5, 2.8,   5.3, 0.0, 2.8,
+        ];
+        let (merged_regions, _) = overhang_and_stability_from_soup(&merge_soup, 45.0, 0.25, false);
+        assert_eq!(
+            merged_regions.len(),
+            1,
+            "broad >=2.0 mm² coplanar patches keep 1.5 mm Z merge: {merged_regions:?}"
+        );
+    }
+
+    /// Downward-facing quad spanning `x ∈ [x0, x1]`, `y ∈ [y0, y1]` with linear Z from `z0` at `y0` to `z1` at `y1`.
+    fn push_down_quad(soup: &mut Vec<f32>, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) {
+        let p00 = [x0, y0, z0];
+        let p10 = [x1, y0, z0];
+        let p11 = [x1, y1, z1];
+        let p01 = [x0, y1, z1];
+        for v in [p00, p01, p11, p00, p11, p10] {
+            soup.extend_from_slice(&v);
+        }
+    }
+
+    #[test]
     fn an_overhang_scan_consumes_its_stored_soup() {
         let id = store_soup("overhang-consumes", &unit_cube_soup());
         scan_stored(id.clone()).unwrap();
@@ -3250,4 +3751,432 @@ mod tests {
         assert!(err.contains("9 floats per triangle"), "{err}");
     }
 
+    #[test]
+    fn small_bevel_facet_merges_with_same_z_sloped_sole_while_stepped_spike_stays_separate() {
+        // 12 mm² gently sloped underside (z = 2.00..2.90, normal near (0, 0.25, -0.968)).
+        let mut sole_and_bevel = Vec::new();
+        push_down_quad(&mut sole_and_bevel, 0.0, 3.333, 0.0, 3.486, 2.00, 2.90);
+        // Adjacent 0.5 mm² bevel facet (0.167 mm X gap <= 0.5 mm, z = 2.05..2.20, inter_z_gap = 0.0 <= 0.35,
+        // even though merged_z_span = 0.90 > 0.35).
+        push_down_quad(&mut sole_and_bevel, 3.50, 4.50, 0.20, 0.677, 2.05, 2.20);
+
+        let (merged_sole_regions, _) =
+            overhang_and_stability_from_soup(&sole_and_bevel, 45.0, 0.25, false);
+        assert_eq!(
+            merged_sole_regions.len(),
+            1,
+            "0.5 mm² bevel with inter_z_gap=0.0 must merge into 12 mm² sloped sole: {merged_sole_regions:?}"
+        );
+
+        // Add stepped 0.5 mm² spike cap (0.20 mm X gap <= 0.5 mm, z = 1.40..1.50, inter_z_gap = 0.50 > 0.35).
+        let mut with_spike = sole_and_bevel;
+        push_down_quad(&mut with_spike, -1.20, -0.20, 0.0, 0.49, 1.40, 1.50);
+
+        let (mut regions, _) = overhang_and_stability_from_soup(&with_spike, 45.0, 0.25, false);
+        assert_eq!(
+            regions.len(),
+            2,
+            "bevel must merge with sole (1) while stepped spike stays separate (2): {regions:?}"
+        );
+        regions.sort_by(|a, b| a.min_z.total_cmp(&b.min_z));
+        assert!((regions[0].area_mm2 - 0.5).abs() < 0.05);
+        assert!((regions[0].max_z - 1.50).abs() < 1e-3);
+        assert!((regions[1].area_mm2 - 12.5).abs() < 0.1);
+        assert!((regions[1].min_z - 2.00).abs() < 1e-3);
+        assert!((regions[1].max_z - 2.90).abs() < 1e-3);
+    }
+
+    #[test]
+    fn overhang_coplanar_merge_is_permutation_invariant_across_split_sole_and_step() {
+        let mut g0_sole_a = Vec::new();
+        push_down_quad(&mut g0_sole_a, 0.0, 2.0, 0.0, 2.993, 2.00, 2.20);
+
+        let mut g1_sole_b = Vec::new();
+        push_down_quad(&mut g1_sole_b, 2.3, 4.3, 0.0, 2.993, 2.65, 2.85);
+
+        let mut g2_small = Vec::new();
+        push_down_quad(&mut g2_small, -0.7, -0.2, 0.0, 0.995, 2.05, 2.15);
+
+        let mut soup_201 = Vec::new();
+        soup_201.extend_from_slice(&g2_small);
+        soup_201.extend_from_slice(&g0_sole_a);
+        soup_201.extend_from_slice(&g1_sole_b);
+
+        let mut soup_012 = Vec::new();
+        soup_012.extend_from_slice(&g0_sole_a);
+        soup_012.extend_from_slice(&g1_sole_b);
+        soup_012.extend_from_slice(&g2_small);
+
+        let (regions_201, _) = overhang_and_stability_from_soup(&soup_201, 45.0, 0.25, false);
+        assert_eq!(
+            regions_201.len(),
+            1,
+            "[G2_small, G0_soleA, G1_soleB] must produce 1 merged region: {regions_201:?}"
+        );
+
+        let (regions_012, _) = overhang_and_stability_from_soup(&soup_012, 45.0, 0.25, false);
+        assert_eq!(
+            regions_012.len(),
+            1,
+            "[G0_soleA, G1_soleB, G2_small] must produce 1 merged region: {regions_012:?}"
+        );
+        assert!((regions_201[0].area_mm2 - 12.5).abs() < 0.1);
+        assert!((regions_012[0].area_mm2 - 12.5).abs() < 0.1);
+    }
+
+    #[test]
+    fn lifted_box_has_no_direct_plate_bearing_unless_grounded_to_plate() {
+        // Translate unit_cube_soup (z in [0, 10]) upward by +5 mm -> z in [5, 15].
+        let mut lifted_soup = unit_cube_soup();
+        for chunk in lifted_soup.chunks_exact_mut(3) {
+            chunk[2] += 5.0;
+        }
+        let mesh = IndexedMesh::from_triangle_soup(&lifted_soup, 1e-5);
+
+        let lifted = compute_stability_report(&mesh, 45.0, false).expect("lifted report");
+        assert_eq!(
+            lifted.bearing_edges, 0,
+            "lifted box z in [5,15] must have 0 direct plate bearing edges"
+        );
+        assert_eq!(
+            lifted.bearing_area_mm2, 0.0,
+            "lifted box z in [5,15] must have 0 direct plate bearing area"
+        );
+
+        let dropped = compute_stability_report_with_plate(&mesh, 45.0, false, 0.0, true)
+            .expect("dropped report");
+        assert_eq!(dropped.bearing_edges, 4);
+        assert!((dropped.bearing_area_mm2 - 100.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn n1_cantilever_standoff_distinguishes_backed_brow_ledge_from_unbacked_chin() {
+        use dragonfruit_islands::model::GridRef;
+        use dragonfruit_islands::rle::rle_encode;
+
+        // Backing grid: 40x40 mm centered at (0, 0), px_mm = 0.05 mm (800x800 px), 60 layers (h = 0.05 mm -> z in [0, 3.0]).
+        let px_mm = 0.05_f64;
+        let w = 400_i32; // [-10, +10] mm
+        let h = 400_i32; // [-10, +10] mm
+        let grid = GridRef {
+            origin_x: -10.0,
+            origin_z: -10.0, // mask_y = -world_y -> world_y in [-10, +10]
+            width: w,
+            height: h,
+            px_mm,
+        };
+        let layer_height_mm = 0.05_f64;
+        let bbox_min_z = 0.0_f64;
+
+        // Solid Ø14 mm cylinder (R = 7.0 mm) centered at (0, 0) on every slice.
+        let mut cyl_dense = vec![0u8; (w * h) as usize];
+        for row in 0..h {
+            for col in 0..w {
+                let (wx, wy) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                if wx * wx + wy * wy <= 7.0 * 7.0 {
+                    cyl_dense[(row * w + col) as usize] = 1;
+                }
+            }
+        }
+        let cyl_mask = rle_encode(&cyl_dense, w, h);
+        let masks = vec![cyl_mask; 60];
+
+        // 1) 5.0 x 0.55 mm curved brow ledge wrapping the Ø14 mm cylinder below (z = 2.0 mm):
+        //    arc θ ∈ [-20°, +20°] (~4.9 mm arc length), radial depth 0.55 mm (r ∈ [6.75, 7.30]).
+        let mut brow_soup = Vec::new();
+        let segs = 12usize;
+        let a0 = -20.0_f32.to_radians();
+        let a1 = 20.0_f32.to_radians();
+        let r_in = 6.75_f32;
+        let r_out = 7.30_f32;
+        for s in 0..segs {
+            let t0 = a0 + (a1 - a0) * (s as f32 / segs as f32);
+            let t1 = a0 + (a1 - a0) * ((s + 1) as f32 / segs as f32);
+            let p00 = [r_in * t0.cos(), r_in * t0.sin(), 2.0];
+            let p10 = [r_out * t0.cos(), r_out * t0.sin(), 2.0];
+            let p11 = [r_out * t1.cos(), r_out * t1.sin(), 2.0];
+            let p01 = [r_in * t1.cos(), r_in * t1.sin(), 2.0];
+            // Winding order for -Z normal: (p00, p01, p11) and (p00, p11, p10)
+            for v in [p00, p01, p11, p00, p11, p10] {
+                brow_soup.extend_from_slice(&v);
+            }
+        }
+        let brow_mesh = IndexedMesh::from_triangle_soup(&brow_soup, 1e-5);
+        let mut brow_regions = classify_overhangs(&brow_mesh, 45.0, 0.25);
+        assert_eq!(brow_regions.len(), 1);
+        assert!(brow_regions[0].max_cantilever_standoff_mm.is_none());
+        assert!(brow_regions[0].core_backed_fraction.is_none());
+
+        compute_overhang_cantilever_standoffs(
+            &mut brow_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let brow_standoff = brow_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("brow standoff populated");
+        let brow_backed = brow_regions[0]
+            .core_backed_fraction
+            .expect("brow core_backed_fraction populated");
+        assert!(
+            brow_standoff <= 0.65,
+            "5.0x0.55 mm backed brow ledge standoff {brow_standoff} mm must be <= 0.65 mm"
+        );
+        assert!(
+            brow_backed >= 0.95,
+            "backed brow ledge core_backed_fraction {brow_backed} must be >= 0.95"
+        );
+
+        // 2) 2.4 mm unbacked chin cantilever extending to x = 9.4 mm (2.4 mm past R=7.0 cylinder):
+        let mut chin_soup = Vec::new();
+        push_down_quad(&mut chin_soup, 7.0, 9.4, -1.0, 1.0, 2.0, 2.0);
+        let chin_mesh = IndexedMesh::from_triangle_soup(&chin_soup, 1e-5);
+        let mut chin_regions = classify_overhangs(&chin_mesh, 45.0, 0.25);
+        assert_eq!(chin_regions.len(), 1);
+
+        compute_overhang_cantilever_standoffs(
+            &mut chin_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let chin_standoff = chin_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("chin standoff populated");
+        let chin_backed = chin_regions[0]
+            .core_backed_fraction
+            .expect("chin core_backed_fraction populated");
+        assert!(
+            chin_standoff >= 1.8,
+            "2.4 mm unbacked chin standoff {chin_standoff} mm must be >= 1.8 mm"
+        );
+        assert!(
+            chin_backed < 0.60,
+            "2.4 mm unbacked chin core_backed_fraction {chin_backed} must be low (< 0.60)"
+        );
+
+        // 3) 0.35 mm flat 0° shelf (r_in = 6.80, r_out = 7.35 against R = 7.0 solid cylinder):
+        let mut shelf_soup = Vec::new();
+        let shelf_r_in = 6.80_f32;
+        let shelf_r_out = 7.35_f32;
+        for s in 0..segs {
+            let t0 = a0 + (a1 - a0) * (s as f32 / segs as f32);
+            let t1 = a0 + (a1 - a0) * ((s + 1) as f32 / segs as f32);
+            let p00 = [shelf_r_in * t0.cos(), shelf_r_in * t0.sin(), 2.0];
+            let p10 = [shelf_r_out * t0.cos(), shelf_r_out * t0.sin(), 2.0];
+            let p11 = [shelf_r_out * t1.cos(), shelf_r_out * t1.sin(), 2.0];
+            let p01 = [shelf_r_in * t1.cos(), shelf_r_in * t1.sin(), 2.0];
+            for v in [p00, p01, p11, p00, p11, p10] {
+                shelf_soup.extend_from_slice(&v);
+            }
+        }
+        let shelf_mesh = IndexedMesh::from_triangle_soup(&shelf_soup, 1e-5);
+        let mut shelf_regions = classify_overhangs(&shelf_mesh, 45.0, 0.25);
+        assert_eq!(shelf_regions.len(), 1);
+        compute_overhang_cantilever_standoffs(
+            &mut shelf_regions,
+            &masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let shelf_standoff = shelf_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("shelf standoff populated");
+        let shelf_backed = shelf_regions[0]
+            .core_backed_fraction
+            .expect("shelf core_backed_fraction populated");
+        assert!(
+            shelf_standoff <= 0.38,
+            "0.35 mm flat shelf standoff {shelf_standoff} mm must be <= 0.38 mm"
+        );
+        assert!(
+            shelf_backed >= 0.95,
+            "0.35 mm flat shelf core_backed_fraction {shelf_backed} must be >= 0.95"
+        );
+    }
+
+    #[test]
+    fn o9_1_cantilever_standoff_rejects_sphere_dome_and_tilted_sole_as_unbacked() {
+        use dragonfruit_islands::model::GridRef;
+        use dragonfruit_islands::rle::rle_encode;
+
+        // 1) Solid 30 mm sphere (R = 15 mm, centered at (0, 0, 20), z_min = 5.0 mm).
+        let px_mm = 0.20_f64;
+        let w = 180_i32; // [-18, +18] mm
+        let h = 180_i32; // [-18, +18] mm
+        let grid = GridRef {
+            origin_x: -18.0,
+            origin_z: -18.0,
+            width: w,
+            height: h,
+            px_mm,
+        };
+        let layer_height_mm = 0.05_f64;
+        let bbox_min_z = 5.0_f64;
+        let r_sphere = 15.0_f64;
+        let cz = 20.0_f64;
+
+        // Build slice masks for z in [5.0, 12.0] (140 layers; 45° cap ends at z ≈ 9.39 mm).
+        let num_layers = 140usize;
+        let mut sphere_masks = Vec::with_capacity(num_layers);
+        for l in 0..num_layers {
+            let z = bbox_min_z + (l as f64 + 0.5) * layer_height_mm;
+            let dz = z - cz;
+            let r2 = (r_sphere * r_sphere - dz * dz).max(0.0);
+            let mut dense = vec![0u8; (w * h) as usize];
+            if r2 > 0.0 {
+                for row in 0..h {
+                    for col in 0..w {
+                        let (wx, wy) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                        if wx * wx + wy * wy <= r2 {
+                            dense[(row * w + col) as usize] = 1;
+                        }
+                    }
+                }
+            }
+            sphere_masks.push(rle_encode(&dense, w, h));
+        }
+
+        // Build UV-sphere mesh (lower hemisphere + cap) so classify_overhangs extracts the 45° dome.
+        let mut sphere_soup = Vec::new();
+        let lat_segs = 32usize;
+        let lon_segs = 48usize;
+        for i in 0..lat_segs {
+            let phi0 = std::f32::consts::PI * (i as f32 / lat_segs as f32);
+            let phi1 = std::f32::consts::PI * ((i + 1) as f32 / lat_segs as f32);
+            for j in 0..lon_segs {
+                let th0 = 2.0 * std::f32::consts::PI * (j as f32 / lon_segs as f32);
+                let th1 = 2.0 * std::f32::consts::PI * ((j + 1) as f32 / lon_segs as f32);
+                let pt = |phi: f32, th: f32| -> [f32; 3] {
+                    let r = 15.0_f32;
+                    [
+                        r * phi.sin() * th.cos(),
+                        r * phi.sin() * th.sin(),
+                        20.0 - r * phi.cos(),
+                    ]
+                };
+                let p00 = pt(phi0, th0);
+                let p10 = pt(phi1, th0);
+                let p11 = pt(phi1, th1);
+                let p01 = pt(phi0, th1);
+                // Outward normal: at phi=0 (south pole z=5), normal is (0, 0, -1).
+                if i > 0 {
+                    for v in [p00, p01, p11] {
+                        sphere_soup.extend_from_slice(&v);
+                    }
+                }
+                if i + 1 < lat_segs {
+                    for v in [p00, p11, p10] {
+                        sphere_soup.extend_from_slice(&v);
+                    }
+                }
+            }
+        }
+        let sphere_mesh = IndexedMesh::from_triangle_soup(&sphere_soup, 1e-4);
+        let mut sphere_regions = classify_overhangs(&sphere_mesh, 45.0, 0.25);
+        assert!(!sphere_regions.is_empty(), "sphere must have 45° overhang region");
+        compute_overhang_cantilever_standoffs(
+            &mut sphere_regions,
+            &sphere_masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let sphere_reg = sphere_regions
+            .iter()
+            .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+            .unwrap();
+        let sphere_standoff = sphere_reg.max_cantilever_standoff_mm.expect("sphere standoff");
+        let sphere_backed = sphere_reg.core_backed_fraction.expect("sphere backed");
+        assert!(
+            sphere_backed <= 0.05,
+            "30 mm sphere core_backed_fraction {sphere_backed} must be <= 0.05"
+        );
+        assert!(
+            sphere_standoff >= 2.5,
+            "30 mm sphere max_cantilever_standoff_mm {sphere_standoff} must be >= 2.5"
+        );
+
+        // 2) 20° tilted 36 x 14 mm sole slab (thickness 8 mm, heel at x=-18, z_min=5.0 mm).
+        let tilt = 20.0_f64.to_radians();
+        let cos_t = tilt.cos();
+        let sin_t = tilt.sin();
+        let sole_px = 0.25_f64;
+        let sw = 180_i32; // [-22.5, +22.5] mm
+        let sh = 100_i32; // [-12.5, +12.5] mm
+        let sole_grid = GridRef {
+            origin_x: -22.5,
+            origin_z: -12.5,
+            width: sw,
+            height: sh,
+            px_mm: sole_px,
+        };
+        let sole_min_z = 5.0_f64;
+        // Local box: u in [0, 36], v in [-7, 7], w in [0, 8].
+        // World: x = -18 + u*cos_t - w*sin_t, y = v, z = 5.0 + u*sin_t + w*cos_t.
+        let sole_layers = 320usize; // up to z = 21.0 mm
+        let mut sole_masks = Vec::with_capacity(sole_layers);
+        for l in 0..sole_layers {
+            let z = sole_min_z + (l as f64 + 0.5) * layer_height_mm;
+            let mut dense = vec![0u8; (sw * sh) as usize];
+            for row in 0..sh {
+                for col in 0..sw {
+                    let (wx, wy) = sole_grid.pixel_center_to_world_xy(col as f64, row as f64);
+                    if wy.abs() > 7.0 {
+                        continue;
+                    }
+                    let dx = wx + 18.0;
+                    let dz = z - 5.0;
+                    let u = dx * cos_t + dz * sin_t;
+                    let w_local = -dx * sin_t + dz * cos_t;
+                    if u >= 0.0 && u <= 36.0 && w_local >= 0.0 && w_local <= 8.0 {
+                        dense[(row * sw + col) as usize] = 1;
+                    }
+                }
+            }
+            sole_masks.push(rle_encode(&dense, sw, sh));
+        }
+
+        // Bottom underside quad of tilted sole (w = 0, u in [0, 36] along X, y in [-7, 7]).
+        let mut sole_soup = Vec::new();
+        let x0 = -18.0_f32;
+        let z0 = 5.0_f32;
+        let x1 = (-18.0 + 36.0 * cos_t) as f32;
+        let z1 = (5.0 + 36.0 * sin_t) as f32;
+        let p00 = [x0, -7.0_f32, z0];
+        let p10 = [x1, -7.0_f32, z1];
+        let p11 = [x1, 7.0_f32, z1];
+        let p01 = [x0, 7.0_f32, z0];
+        for v in [p00, p01, p11, p00, p11, p10] {
+            sole_soup.extend_from_slice(&v);
+        }
+        let sole_mesh = IndexedMesh::from_triangle_soup(&sole_soup, 1e-4);
+        let mut sole_regions = classify_overhangs(&sole_mesh, 45.0, 0.25);
+        assert_eq!(sole_regions.len(), 1);
+        compute_overhang_cantilever_standoffs(
+            &mut sole_regions,
+            &sole_masks,
+            &sole_grid,
+            sole_min_z,
+            layer_height_mm,
+        );
+        let sole_standoff = sole_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("sole standoff");
+        let sole_backed = sole_regions[0]
+            .core_backed_fraction
+            .expect("sole backed");
+        assert!(
+            sole_backed <= 0.10,
+            "20° tilted 36x14 sole core_backed_fraction {sole_backed} must be <= 0.10"
+        );
+        assert!(
+            sole_standoff >= 2.5,
+            "20° tilted 36x14 sole max_cantilever_standoff_mm {sole_standoff} must be >= 2.5"
+        );
+    }
 }

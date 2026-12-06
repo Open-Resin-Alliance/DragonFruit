@@ -8,6 +8,7 @@ interface RawLocalMinimum {
   seedTriangleId: number;
   persistenceMm?: number;
   basinAreaMm2?: number;
+  prominenceMm?: number;
 }
 
 /**
@@ -32,5 +33,6 @@ export async function scanMeshMinima(positions: Float32Array, k?: number): Promi
     seedTriangleId: m.seedTriangleId,
     persistenceMm: m.persistenceMm,
     basinAreaMm2: m.basinAreaMm2,
+    ...(m.prominenceMm !== undefined ? { prominenceMm: m.prominenceMm } : {}),
   }));
 }

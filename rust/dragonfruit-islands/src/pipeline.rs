@@ -10,7 +10,7 @@ use rayon::prelude::*;
 
 use crate::model::*;
 use crate::scan::scan_layer;
-use crate::tracker::IslandTracker;
+use crate::tracker::{IslandTracker, SolidBranchTracker};
 
 /// Run the full island detection pipeline.
 ///
@@ -46,14 +46,23 @@ pub fn run_island_scan(
         })
         .collect();
 
-    // Phase 2: Sequential island tracking
+    // Phase 2: Sequential island tracking + SolidBranchTracker sidecar
     let mut tracker = IslandTracker::with_candidate_reach(
         job.px_mm,
         job.min_overlap_px,
         job.overlap_neighborhood_px,
         job.cantilever_overlap_neighborhood_px(),
         job.connectivity,
-    );
+    )
+    .with_plate_z(job.bbox_min_z, job.plate_z);
+    let mut branch_tracker = SolidBranchTracker::new(
+        job.grid.clone(),
+        job.layer_height_mm,
+        job.bbox_min_z,
+        job.connectivity,
+        num_layers as u32,
+    )
+    .with_plate_z(job.plate_z);
     let mut island_labels_per_layer: Vec<RleLabels> = Vec::with_capacity(num_layers);
 
     for (l, lr) in layer_results.iter().enumerate() {
@@ -71,6 +80,7 @@ pub fn run_island_scan(
             &lr.solid_mask,
             job.candidate_only,
         );
+        branch_tracker.process_layer(l as u32, &lr.solid_mask);
         island_labels_per_layer.push(island_labels);
 
         if let Some(cb) = on_progress {
@@ -82,14 +92,16 @@ pub fn run_island_scan(
 
     // Phase 3: Volume calculation, max-area, placeholder resolution, and
     // min-area filtering — shared with the streaming pipeline.
-    postprocess_with_mode(
+    let mut result = postprocess_with_mode(
         job.grid.clone(),
         tracker.get_islands(),
         island_labels_per_layer,
         job.layer_height_mm,
         job.min_island_area_mm2,
         job.candidate_only,
-    )
+    );
+    result.sub_volume_branches = branch_tracker.finalize();
+    result
 }
 
 /// Phase 3 of the island pipeline: volume calculation, max-area, placeholder
@@ -193,6 +205,7 @@ pub fn postprocess_with_mode(
         grid,
         islands: filtered_islands,
         island_labels_per_layer,
+        sub_volume_branches: Vec::new(),
     }
 }
 
@@ -241,6 +254,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         }
     }
 
@@ -347,6 +362,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let result = run_island_scan(&job, &masks, None);
@@ -513,6 +530,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
         let low_res = run_island_scan(&low_gate_job, &masks, None);
         let l2_islands: Vec<&Island> = low_res
@@ -599,6 +618,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &[m0, m1, m2], None);
@@ -659,6 +680,8 @@ mod tests {
             min_overlap_px: 1,
             overlap_neighborhood_px: 1,
             candidate_only: false,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
         };
 
         let res = run_island_scan(&job, &masks, None);
@@ -667,5 +690,278 @@ mod tests {
             "solid-mode PendingMerge growth (0.10 mm2 >= 0.02) must NOT be blocked by pre_merge_max_area_mm2"
         );
         assert!(res.islands[0].max_area_mm2.unwrap_or(0.0) >= 0.09);
+    }
+
+    fn paint_mm_rect(
+        data: &mut [u8],
+        w: i32,
+        h: i32,
+        px_mm: f64,
+        x0_mm: f64,
+        x1_mm: f64,
+        y0_mm: f64,
+        y1_mm: f64,
+    ) {
+        let col0 = ((x0_mm / px_mm).floor() as i32).max(0);
+        let col1 = ((x1_mm / px_mm).ceil() as i32).min(w);
+        let row0 = ((y0_mm / px_mm).floor() as i32).max(0);
+        let row1 = ((y1_mm / px_mm).ceil() as i32).min(h);
+        for r in row0..row1 {
+            for c in col0..col1 {
+                data[(r * w + c) as usize] = 1;
+            }
+        }
+    }
+
+    #[test]
+    fn opt_a_60deg_tilted_rapier_under_candidate_only_and_parallel_no_crosslink() {
+        let px_mm = 0.05;
+        let layer_h = 0.05;
+        let w = 280; // 14.0 mm
+        let h = 40; // 2.0 mm
+        let num_layers = 140; // 7.0 mm
+        let mut masks = Vec::with_capacity(num_layers);
+        let tan60 = 60.0_f64.to_radians().tan();
+
+        for l in 0..num_layers {
+            let mut d = vec![0u8; (w * h) as usize];
+            // Grounded vertical hilt/root: x in [10.0, 12.5], y in [0.4, 1.6]
+            paint_mm_rect(&mut d, w, h, px_mm, 10.0, 12.5, 0.4, 1.6);
+            // 60-deg tilted rapier starting in mid-air at layer 10 (z ~= 0.55) at x=1.5,
+            // moving +X at dx/dz = tan(60) until merging into hilt around z=5.5 (l=110)
+            if (10..=115).contains(&l) {
+                let dz = (l - 10) as f64 * layer_h;
+                let cx = 1.5 + dz * tan60;
+                paint_mm_rect(&mut d, w, h, px_mm, cx - 0.4, cx + 0.4, 0.75, 1.25);
+            }
+            masks.push(rle_encode(&d, w, h));
+        }
+
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm: layer_h,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -(h as f64) * px_mm,
+                width: w,
+                height: h,
+                px_mm,
+            },
+            num_layers: num_layers as u32,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+
+        let res = run_island_scan(&job, &masks, None);
+        // Existing island detection output unchanged: grounded hilt + detached rapier tip at l=10
+        assert!(res.islands.iter().any(|i| i.first_layer == 0));
+        assert!(res.islands.iter().any(|i| i.first_layer == 10 && i.is_detached));
+
+        let rapier = res
+            .sub_volume_branches
+            .iter()
+            .find(|b| !b.grounded && !b.bottom_anchored)
+            .expect("expected floating 60-deg tilted rapier branch");
+        assert!(rapier.merged_into_root, "rapier must merge into grounded hilt");
+        assert!(!rapier.split_from_parent);
+        assert!(rapier.h_span_mm >= 3.5, "h_span={}", rapier.h_span_mm);
+        assert!(rapier.vol_mm3 >= 0.8, "vol={}", rapier.vol_mm3);
+        assert!(
+            (rapier.axis_unit[2] - 0.5).abs() < 0.08,
+            "60deg tilt from Z gives axis_unit.z ~= cos(60)=0.5, got {:?}",
+            rapier.axis_unit
+        );
+
+        // Close parallel sword + sheath (0.45 mm gap < r_link ~= 0.77 mm) must NOT cross-link
+        let mut parallel_masks = Vec::with_capacity(100);
+        for _ in 0..100 {
+            let mut d = vec![0u8; (w * h) as usize];
+            paint_mm_rect(&mut d, w, h, px_mm, 2.0, 3.0, 0.5, 1.5); // sword
+            paint_mm_rect(&mut d, w, h, px_mm, 3.45, 4.45, 0.5, 1.5); // sheath 0.45 mm away
+            parallel_masks.push(rle_encode(&d, w, h));
+        }
+        let par_res = run_island_scan(
+            &IslandScanJob {
+                num_layers: 100,
+                ..job
+            },
+            &parallel_masks,
+            None,
+        );
+        assert_eq!(
+            par_res.sub_volume_branches.len(),
+            2,
+            "parallel sword + sheath 0.45 mm apart must stay 2 unlinked branches"
+        );
+    }
+
+    #[test]
+    fn opt_a_upward_sword_1_to_2_split_under_candidate_only() {
+        let px_mm = 0.05;
+        let layer_h = 0.05;
+        let w = 160; // 8.0 mm
+        let h = 60; // 3.0 mm
+        let num_layers = 120; // 6.0 mm
+        let mut masks = Vec::with_capacity(num_layers);
+
+        for l in 0..num_layers {
+            let mut d = vec![0u8; (w * h) as usize];
+            if l < 20 {
+                // Grounded trunk: 4.0 x 1.0 mm = 4.0 mm^2
+                paint_mm_rect(&mut d, w, h, px_mm, 1.5, 5.5, 1.0, 2.0);
+            } else {
+                // Dominant child (2.5 x 1.0 = 2.5 mm^2 >= 0.35 * 4.0 = 1.4) + minor child (0.8 x 1.0 = 0.8 mm^2)
+                paint_mm_rect(&mut d, w, h, px_mm, 1.5, 4.0, 1.0, 2.0);
+                paint_mm_rect(&mut d, w, h, px_mm, 4.7, 5.5, 1.0, 2.0);
+            }
+            masks.push(rle_encode(&d, w, h));
+        }
+
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm: layer_h,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -(h as f64) * px_mm,
+                width: w,
+                height: h,
+                px_mm,
+            },
+            num_layers: num_layers as u32,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+
+        let res = run_island_scan(&job, &masks, None);
+        assert_eq!(res.sub_volume_branches.len(), 2);
+
+        let root = res
+            .sub_volume_branches
+            .iter()
+            .find(|b| b.grounded)
+            .expect("grounded root branch continues");
+        assert!(root.bottom_anchored);
+        assert!(!root.split_from_parent);
+        assert!(!root.merged_into_root);
+
+        let minor = res
+            .sub_volume_branches
+            .iter()
+            .find(|b| b.split_from_parent)
+            .expect("minor split child must spawn");
+        assert!(!minor.grounded);
+        assert!(minor.bottom_anchored);
+        assert!(!minor.merged_into_root);
+        assert!((minor.z_birth_mm - 1.05).abs() < 0.26, "z_birth={}", minor.z_birth_mm);
+        assert!(minor.h_span_mm >= 3.5);
+        assert!(minor.vol_mm3 >= 0.8);
+    }
+
+    #[test]
+    fn opt_a_1_to_2_to_1_sword_in_sheath_slot_loop() {
+        let px_mm = 0.05;
+        let layer_h = 0.05;
+        let w = 160; // 8.0 mm
+        let h = 60; // 3.0 mm
+        let num_layers = 140; // 7.0 mm
+        let mut masks = Vec::with_capacity(num_layers);
+
+        for l in 0..num_layers {
+            let mut d = vec![0u8; (w * h) as usize];
+            if l < 15 || l >= 105 {
+                // Single unified solid before split and after rejoin
+                paint_mm_rect(&mut d, w, h, px_mm, 1.0, 5.5, 1.0, 2.0);
+            } else {
+                // Split into dominant root (2.4 x 1.0 = 2.4 >= 0.35 * 4.5) and minor prong (1.2 x 1.0)
+                paint_mm_rect(&mut d, w, h, px_mm, 1.0, 3.4, 1.0, 2.0);
+                paint_mm_rect(&mut d, w, h, px_mm, 4.3, 5.5, 1.0, 2.0);
+            }
+            masks.push(rle_encode(&d, w, h));
+        }
+
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm: layer_h,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -(h as f64) * px_mm,
+                width: w,
+                height: h,
+                px_mm,
+            },
+            num_layers: num_layers as u32,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+
+        let res = run_island_scan(&job, &masks, None);
+        assert_eq!(res.sub_volume_branches.len(), 2);
+
+        let loop_branch = res
+            .sub_volume_branches
+            .iter()
+            .find(|b| b.split_from_parent && b.merged_into_root)
+            .expect("1->2->1 loop branch must have split_from_parent && merged_into_root");
+        assert!(loop_branch.bottom_anchored);
+        assert!(!loop_branch.grounded);
+        assert!(loop_branch.h_span_mm >= 3.5);
+        assert!(loop_branch.vol_mm3 >= 0.8);
+    }
+
+    #[test]
+    fn opt_a_nonzero_bbox_min_z_accuracy_in_batch_scan() {
+        let px_mm = 0.1;
+        let layer_h = 0.05;
+        let w = 20;
+        let h = 20;
+        let num_layers = 100;
+        let bbox_min_z = 25.0;
+        let mut d = vec![0u8; (w * h) as usize];
+        paint_mm_rect(&mut d, w, h, px_mm, 0.2, 1.8, 0.2, 1.8);
+        let mask = rle_encode(&d, w, h);
+        let masks = vec![mask; num_layers];
+        let job = IslandScanJob {
+            px_mm,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.02,
+            layer_height_mm: layer_h,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -2.0,
+                width: w,
+                height: h,
+                px_mm,
+            },
+            num_layers: num_layers as u32,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z,
+            plate_z: 0.0,
+        };
+        let res = run_island_scan(&job, &masks, None);
+        assert_eq!(res.sub_volume_branches.len(), 1);
+        let b = &res.sub_volume_branches[0];
+        assert!((b.z_birth_mm - (25.05 + 1e-6)).abs() < 1e-4);
+        assert!((b.z_merge_mm - (25.0 + 100.0 * 0.05 + 1e-6)).abs() < 1e-4);
     }
 }

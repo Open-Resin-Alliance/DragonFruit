@@ -1,4 +1,4 @@
-import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { footprintFromPoints, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
 /** No auto leaf may be a tapered spike: past the branch threshold it must be a
  *  branch, whichever surface its tip touches and whichever pass attached it. */
 function assertNoLeafPastBranchThreshold(): void {
@@ -20,7 +20,9 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { clearHistory, getUndoCount, undo, registerHistoryHandler } from '../../history/historyStore';
 import { SUPPORT_AUTO_PLACE } from '../history/actionTypes';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
-import { computeAutoSupportPlan, commitAutoPlacePlan, runAutoPlace } from '../autoSupport/autoPlace';
+import { computeAutoSupportPlan, commitAutoPlacePlan, runAutoPlace, syncContactConeDiameters } from '../autoSupport/autoPlace';
+import { collectSupportTips } from '../autoSupport/coverage';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
 import { createOwnedDraft, draftAddEntity, isOwnedDraft, sealOwnedDraft } from '../autoSupport/supportDraft';
 import type { AutoSupportPlan } from '../autoSupport/types';
@@ -34,8 +36,10 @@ import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { createPreset, deletePreset } from '../Settings/presets';
 import { getContactConeLowestZ } from '../SupportPrimitives/ContactCone/contactConeUtils';
+import { corpusEntry } from '../../../scripts/bench-auto-support-corpus';
 import {
     contactBridgeTypes,
+    createEmptySupportCollections,
     defaultPlacementToolTypeId,
     getSupportTypeDescriptor,
     selectTypeForPlacement,
@@ -121,7 +125,7 @@ test('runAutoPlace resolves the underside surface normal from the mesh', () => {
     setModelMesh('model-a', mesh);
 
     const islands = [makeIsland('i1', 0, 0, 20, 0.5)];
-    const result = runAutoPlace(islands, 'model-a', { debugSkipAutoBracing: true });
+    const result = runAutoPlace(islands, 'model-a', { debugSkipAutoBracing: true, stabilizationEnabled: false });
 
     assert.equal(result.placed.trunk, 1, 'underside island places a trunk');
 
@@ -233,8 +237,11 @@ test('runAutoPlace places grid trunks on a rotated mesh via the region normal', 
 
     assert.ok(result.placed.trunk >= 10,
         `placed ${result.placed.trunk} grid trunks on the rotated face`);
-    assert.equal(result.rejectedCandidates, 0,
-        'no rejections: the region normal keeps the cone clear');
+    const nonDuplicateRejects = Object.entries(result.analytics?.rejectionReasons ?? {})
+        .filter(([reason]) => reason !== 'already_supported')
+        .reduce((sum, [, count]) => sum + count, 0);
+    assert.equal(nonDuplicateRejects, 0,
+        `no cone/trunk rejections: the region normal keeps the cone clear (got ${JSON.stringify(result.analytics?.rejectionReasons)})`);
 
     setModelMesh('model-a', null);
     disposeHandlers();
@@ -290,7 +297,9 @@ test('runAutoPlace grids a huge steep flat the self-support angle calls self-sup
     // Off-grid chunk consolidation converts edge grid pillars into tree leaves.
     assert.ok((result.placed.trunk + result.placed.leaf + result.placed.branch) >= 15,
         `placed ${result.placed.trunk + result.placed.leaf + result.placed.branch} grid supports on the 60° face`);
-    assert.ok(result.placed.trunk >= 12,
+    // Full fpMaxZ Phase 1c seed visibility (4A-2) plus mergeNearbyTrunkRoots cleanly
+    // consolidates 17 face trunks onto ~10 shared host trunks (42 supports, 100% coverage).
+    assert.ok(result.placed.trunk >= 8,
         `placed ${result.placed.trunk} grid trunks on the 60° face`);
     // Phase 1c now adds contacts against the measured break load, and this
     // synthetic facet is not marked `steepFlat`, so it is treated as a
@@ -1428,7 +1437,7 @@ test('a voxel island on a steep side wall gets no support', () => {
     const result = runAutoPlace(
         [makeIsland('side', 5, 0, 20, 10)],
         'model-a',
-        { debugSkipAutoBracing: true },
+        { debugSkipAutoBracing: true, stabilizationEnabled: false },
     );
 
     assert.equal(result.placed.trunk, 0, 'no shaft is spent on a self-supporting wall');
@@ -1887,7 +1896,7 @@ test('discrete minima keeps its vertex anchor without teleporting and flags unco
         for (const t of Object.values(plan.support.trunks)) if (t.contactCone) tips.push(t.contactCone.pos);
         for (const b of Object.values(plan.support.branches)) if (b.contactCone) tips.push(b.contactCone.pos);
         for (const l of Object.values(plan.support.leaves)) if (l.contactCone) tips.push(l.contactCone.pos);
-        for (const tw of Object.values(plan.support.twigs)) if (tw.contactCone) tips.push(tw.contactCone.pos);
+        for (const tw of Object.values(plan.support.twigs)) tips.push(tw.contactDiskA.pos, tw.contactDiskB.pos);
 
         assert.ok(
             tips.some((p) => Math.hypot(p.x, p.y) <= 0.29 && Math.abs(p.z - 20) <= 0.15),
@@ -1904,4 +1913,750 @@ test('discrete minima keeps its vertex anchor without teleporting and flags unco
     }
 });
 
+test('4R-5: near-plate sole blocked vertically by lower rock lip is rescued via 4-rung ladder / low-Z silhouette dogleg', () => {
+    const disposeHandlers = registerSupportHistoryHandlers();
+    const prev = getSettings();
 
+    try {
+        // Case A: Narrow rock beneath Z=4.2mm (< 5.0mm stump band) -> routed/dogleg plate Trunk rescue (typeId === 'trunk').
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const settingsA = createDefaultSettings();
+        settingsA.grid.enabled = false;
+        setSettings(settingsA);
+
+        initializeBVH();
+        const soleA = new THREE.BoxGeometry(2.4, 2.4, 0.8).translate(0, 0, 4.6); // bottom Z = 4.2
+        const rockA = new THREE.BoxGeometry(0.8, 0.8, 1.8).translate(0, 0, 0.9); // Z in [0, 1.8] blocks stump & straight pillar
+        const mergedA = mergeGeometries([soleA, rockA], false);
+        assert.ok(mergedA);
+        accelerateGeometry(mergedA);
+        const meshA = new THREE.Mesh(mergedA, new THREE.MeshBasicMaterial());
+        meshA.updateMatrixWorld(true);
+        setModelMesh('model-a', meshA);
+
+        const resA = runAutoPlace([{
+            id: 'near-plate-sole-dogleg',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 4.2),
+            baseZ: 4.2,
+            areaMm2: 5.76,
+            surfaceNormal: new THREE.Vector3(0, 0, -1),
+        }], 'model-a', {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+        });
+        assert.ok(resA.changed, 'blocked Z=4.2mm near-plate sole is rescued by routed/dogleg Trunk');
+        assert.equal(resA.rejectedCandidates, 0, 'Case A produces 0 rejections');
+        const snapA = getSnapshot();
+        assert.ok(Object.keys(snapA.trunks).length >= 1, 'Case A commits valid plate-grounded Trunk');
+        assert.equal(Object.keys(snapA.stumps).length, 0, 'colliding stump was not committed as stump');
+
+        // Case B: Wide rock slab beneath Z=3.0mm -> Rung 3 cavity-bridge Twig/Stick rescue onto rock top.
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const settingsB = createDefaultSettings();
+        settingsB.grid.enabled = false;
+        setSettings(settingsB);
+
+        const soleB = new THREE.BoxGeometry(3.0, 3.0, 0.8).translate(0, 0, 3.4); // bottom Z = 3.0
+        const rockB = new THREE.BoxGeometry(8.0, 8.0, 1.2).translate(0, 0, 0.6); // Z in [0, 1.2]
+        const mergedB = mergeGeometries([soleB, rockB], false);
+        assert.ok(mergedB);
+        accelerateGeometry(mergedB);
+        const meshB = new THREE.Mesh(mergedB, new THREE.MeshBasicMaterial());
+        meshB.updateMatrixWorld(true);
+        setModelMesh('model-a', meshB);
+
+        const resB = runAutoPlace([{
+            id: 'near-plate-sole-bridge',
+            source: 'minima',
+            contact: new THREE.Vector3(0, 0, 3.0),
+            baseZ: 3.0,
+            areaMm2: 9.0,
+            surfaceNormal: new THREE.Vector3(0, 0, -1),
+        }], 'model-a', {
+            debugSkipAutoBracing: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+        });
+        assert.ok(resB.changed, 'blocked Z=3.0mm near-plate sole over wide rock is rescued by Rung 3 bridge');
+        assert.equal(resB.rejectedCandidates, 0, 'Case B produces 0 rejections');
+        const snapB = getSnapshot();
+        assert.ok(
+            Object.keys(snapB.twigs).length + Object.keys(snapB.sticks).length >= 1,
+            'Case B places cavity-bridge twig/stick onto rock top',
+        );
+    } finally {
+        setModelMesh('model-a', null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
+function makeSlopedBoxGeometry4I3(
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    zAtMinX: number,
+    slopeDzDx: number,
+    thicknessMm: number,
+): THREE.BufferGeometry {
+    const z0 = zAtMinX;
+    const z1 = zAtMinX + (maxX - minX) * slopeDzDx;
+    const b00: [number, number, number] = [minX, minY, z0];
+    const b10: [number, number, number] = [maxX, minY, z1];
+    const b11: [number, number, number] = [maxX, maxY, z1];
+    const b01: [number, number, number] = [minX, maxY, z0];
+    const t00: [number, number, number] = [minX, minY, z0 + thicknessMm];
+    const t10: [number, number, number] = [maxX, minY, z1 + thicknessMm];
+    const t11: [number, number, number] = [maxX, maxY, z1 + thicknessMm];
+    const t01: [number, number, number] = [minX, maxY, z0 + thicknessMm];
+    const pos: number[] = [];
+    const pushTri = (a: [number, number, number], b: [number, number, number], c: [number, number, number]) => {
+        pos.push(a[0], a[1], a[2], b[0], b[1], b[2], c[0], c[1], c[2]);
+    };
+    // Bottom (-Z outward)
+    pushTri(b00, b01, b11);
+    pushTri(b00, b11, b10);
+    // Top (+Z outward)
+    pushTri(t00, t10, t11);
+    pushTri(t00, t11, t01);
+    // -Y side
+    pushTri(b00, b10, t10);
+    pushTri(b00, t10, t00);
+    // +Y side
+    pushTri(b01, t11, b11);
+    pushTri(b01, t01, t11);
+    // -X side
+    pushTri(b00, t00, t01);
+    pushTri(b00, t01, b01);
+    // +X side
+    pushTri(b10, t11, t10);
+    pushTri(b10, b11, t11);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geom.computeVertexNormals();
+    accelerateGeometry(geom);
+    return geom;
+}
+
+test('4I3-1(a): sloped perimeter loop and voxel-fallback grid candidates re-snap onto sloped surface Z', () => {
+    const prev = getSettings();
+    const disposeHandlers = registerSupportHistoryHandlers();
+    initializeBVH();
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+
+    const slope = Math.tan(THREE.MathUtils.degToRad(12));
+    const geom = makeSlopedBoxGeometry4I3(0, 6, -1, 1, 10.0, slope, 2.5);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const modelId = 'm-4i3-sloped-perim';
+    setModelMesh(modelId, mesh);
+
+    try {
+        const flatPts: Array<{ x: number; y: number; z: number }> = [];
+        for (let x = 0; x <= 6.0; x += 0.25) {
+            for (let y = -0.5; y <= 0.5; y += 0.25) {
+                flatPts.push({ x, y, z: 10.0 });
+            }
+        }
+        const nSlope = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(12)), 0, -Math.cos(THREE.MathUtils.degToRad(12))).normalize();
+        const slopedIsland: DetectedIsland = {
+            id: 'sloped-perim-oh',
+            source: 'overhang',
+            contact: new THREE.Vector3(3.0, 0, 10.0 + 3.0 * slope),
+            baseZ: 10.0,
+            maxZ: 10.0 + 6.0 * slope,
+            areaMm2: 6.0,
+            overhangAngleDeg: 12,
+            surfaceNormal: { x: nSlope.x, y: nSlope.y, z: nSlope.z },
+            contactVoxels: footprintFromPoints(flatPts),
+            // Deliberately uninterpolated flat Z=10 loop vertices so perim-* must re-snap onto the slope.
+            perimeterLoops: [
+                [[0, -0.5, 10.0], [6, -0.5, 10.0], [6, 0.5, 10.0], [0, 0.5, 10.0]],
+            ],
+        };
+
+        const plan = computeAutoSupportPlan(
+            [slopedIsland],
+            modelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false, gridAreaThresholdMm2: 50 },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        const tips = collectSupportTips(plan.support, modelId);
+        assert.ok(tips.length >= 2, `expected >= 2 tips along sloped overhang, got ${tips.length}`);
+        const highTips = tips.filter((t) => t.x >= 2.0);
+        assert.ok(highTips.length >= 1, 'expected perimeter/span tips on upper slope (x >= 2.0)');
+        for (const t of highTips) {
+            const expectedZ = 10.0 + t.x * slope;
+            assert.ok(
+                Math.abs(t.z - expectedZ) < 0.10,
+                `sloped perim/gap tip at x=${t.x.toFixed(2)} must snap to z=${expectedZ.toFixed(2)}, got ${t.z.toFixed(2)}`,
+            );
+        }
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setModelMesh(modelId, null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
+test('4I3-1(b): top-skin downHit (raw.z > 0.10) is rejected unconditionally when anchorAtRadiusZero is false (r=0 and r>0)', () => {
+    const prev = getSettings();
+    const disposeHandlers = registerSupportHistoryHandlers();
+    initializeBVH();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+
+    const makeHostState = (modelId: string, hostX: number): SupportState => {
+        const st: SupportState = {
+            trunks: {},
+            branches: {},
+            leaves: {},
+            stumps: {},
+            twigs: {},
+            sticks: {},
+            braces: {},
+            kickstands: {},
+            roots: {},
+            knots: {},
+            selectedId: null,
+            hoveredId: null,
+        };
+        st.roots['r-host'] = {
+            id: 'r-host',
+            modelId,
+            transform: { pos: { x: hostX, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+            diameter: 2.0,
+            diskHeight: 0.5,
+            coneHeight: 0.5,
+        };
+        st.trunks['t-host'] = {
+            id: 't-host',
+            modelId,
+            rootId: 'r-host',
+            origin: 'island',
+            segments: [{
+                id: 'seg-host',
+                diameter: 1.0,
+                bottomJoint: { id: 'jb', pos: { x: hostX, y: 0, z: 0 }, diameter: 1.0 },
+                topJoint: { id: 'jt', pos: { x: hostX, y: 0, z: 9.2 }, diameter: 1.0 },
+            }],
+            contactCone: {
+                id: 'cc-host',
+                pos: { x: hostX, y: 0, z: 9.5 },
+                normal: { x: 0, y: 0, z: -1 },
+                surfaceNormal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.3, bodyDiameterMm: 1.0, lengthMm: 2.0, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 },
+            },
+        };
+        return st;
+    };
+
+    // Case 1: voxel candidate buried 0.2 mm inside solid fin (r=0 downHit hits top skin z=12.0, raw.z=+1).
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const finGeom1 = new THREE.BoxGeometry(1.0, 2.0, 2.0).translate(0, 0, 11.0).toNonIndexed();
+    finGeom1.computeVertexNormals();
+    accelerateGeometry(finGeom1);
+    const finMesh1 = new THREE.Mesh(finGeom1, new THREE.MeshBasicMaterial());
+    finMesh1.updateMatrixWorld(true);
+    const model1 = 'm-4i3-downhit-buried';
+    setModelMesh(model1, finMesh1);
+
+    try {
+        const buriedVoxel: DetectedIsland = {
+            id: 'buried-top-skin',
+            source: 'voxel',
+            contact: new THREE.Vector3(0, 0, 11.8),
+            baseZ: 11.8,
+            areaMm2: 0.5,
+        };
+        const plan1 = computeAutoSupportPlan(
+            [buriedVoxel],
+            model1,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            makeHostState(model1, 2.2),
+            finMesh1,
+        );
+        assert.ok(plan1);
+        assert.equal(
+            Object.keys(plan1.support.leaves).length,
+            0,
+            'buried candidate hitting top skin via downHit (anchorAtRadiusZero=false) must be rejected instead of placing negated leaf',
+        );
+        assert.equal(
+            Object.keys(plan1.support.trunks).length,
+            1,
+            'no extra trunk placed for buried top-skin candidate',
+        );
+
+        // Case 2: voxel candidate at r > 0 offset beside fin (x=0.55 outside x=0.20 wall, z=11.9 below z=12.0 top).
+        resetStore();
+        resetKickstandsInState();
+        clearHistory();
+        const finGeom2 = new THREE.BoxGeometry(0.4, 2.0, 4.0).translate(0, 0, 10.0).toNonIndexed();
+        finGeom2.computeVertexNormals();
+        accelerateGeometry(finGeom2);
+        const finMesh2 = new THREE.Mesh(finGeom2, new THREE.MeshBasicMaterial());
+        finMesh2.updateMatrixWorld(true);
+        const model2 = 'm-4i3-downhit-side';
+        setModelMesh(model2, finMesh2);
+        try {
+            const sideVoxel: DetectedIsland = {
+                id: 'side-near-top',
+                source: 'voxel',
+                contact: new THREE.Vector3(0.55, 0, 11.9),
+                baseZ: 11.9,
+                areaMm2: 0.5,
+            };
+            const plan2 = computeAutoSupportPlan(
+                [sideVoxel],
+                model2,
+                { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+                makeHostState(model2, 2.2),
+                finMesh2,
+            );
+            assert.ok(plan2);
+            const leaves2 = Object.values(plan2.support.leaves);
+            for (const leaf of leaves2) {
+                assert.ok(
+                    leaf.contactCone.pos.z < 11.98,
+                    `r>0 downHit must not flip onto top skin at z=12.0 (got z=${leaf.contactCone.pos.z})`,
+                );
+                assert.ok(
+                    (leaf.contactCone.surfaceNormal?.z ?? 0) > -0.5,
+                    `r>0 downHit must not negate top-skin normal to downward (0,0,-1), got ${JSON.stringify(leaf.contactCone.surfaceNormal)}`,
+                );
+            }
+        } finally {
+            clearSDFCacheForMesh(finMesh2.uuid);
+            setModelMesh(model2, null);
+        }
+    } finally {
+        clearSDFCacheForMesh(finMesh1.uuid);
+        setModelMesh(model1, null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
+test('4I3-1(c): CVT-repositioned fill-* candidates are evicted from preResolvedCandidates and re-snapped onto sloped surface', () => {
+    const prev = getSettings();
+    const disposeHandlers = registerSupportHistoryHandlers();
+    initializeBVH();
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const settings = createDefaultSettings();
+    settings.grid.enabled = false;
+    setSettings(settings);
+
+    // 10 deg sloped 10x8 slab (area=80 >= 50, angle=10 <= 15 so CVT moves fill-*):
+    // triangleIds resolve initial fill-* accurately, while contactVoxels carries flat z=10.0 so CVT drops moved fill-* Z down to 10.0 unless evicted and re-snapped.
+    const slope = Math.tan(THREE.MathUtils.degToRad(10));
+    const geom = makeSlopedBoxGeometry4I3(-5, 5, -4, 4, 10.0, slope, 2.5);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const modelId = 'm-4i3-cvt-resnap';
+    setModelMesh(modelId, mesh);
+
+    try {
+        const flatVoxels: Array<{ x: number; y: number; z: number }> = [];
+        for (let x = -5; x <= 5; x += 0.25) {
+            for (let y = -4; y <= 4; y += 0.25) {
+                flatVoxels.push({ x, y, z: 10.0 });
+            }
+        }
+        const nSlope = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(10)), 0, -Math.cos(THREE.MathUtils.degToRad(10))).normalize();
+        const slopedSlab: DetectedIsland = {
+            id: 'cvt-sloped-slab',
+            source: 'overhang',
+            contact: new THREE.Vector3(0, 0, 10.0 + 5.0 * slope),
+            baseZ: 10.0,
+            maxZ: 10.0 + 10.0 * slope,
+            areaMm2: 80.0,
+            overhangAngleDeg: 10,
+            surfaceNormal: { x: nSlope.x, y: nSlope.y, z: nSlope.z },
+            triangleIds: [0, 1], // bottom two triangles of makeSlopedBoxGeometry4I3
+            contactVoxels: footprintFromPoints(flatVoxels),
+            perimeterLoops: [
+                [
+                    [-5, -4, 10.0],
+                    [5, -4, 10.0 + 10 * slope],
+                    [5, 4, 10.0 + 10 * slope],
+                    [-5, 4, 10.0],
+                ],
+            ],
+        };
+
+        const plan = computeAutoSupportPlan(
+            [slopedSlab],
+            modelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        const tips = collectSupportTips(plan.support, modelId);
+        const highSideTips = tips.filter((t) => t.x >= 3.0);
+        assert.ok(highSideTips.length >= 2, 'expected supports on high side (x >= 3.0)');
+        for (const t of highSideTips) {
+            const expectedZ = 10.0 + (t.x + 5.0) * slope;
+            assert.ok(
+                Math.abs(t.z - expectedZ) < 0.12,
+                `CVT-moved fill-* at x=${t.x.toFixed(2)} must re-snap to z=${expectedZ.toFixed(2)}, got ${t.z.toFixed(2)}`,
+            );
+        }
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setModelMesh(modelId, null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
+test('4I3-1(d): postCullNonStarts runs resolveSurfaceNormal even when isl.surfaceNormal is set and sets preResolvedTip only on res.hit', () => {
+    const prev = getSettings();
+    const disposeHandlers = registerSupportHistoryHandlers();
+    initializeBVH();
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    setSettings(createDefaultSettings());
+
+    // 1) isl-unrec at (15,0,14) triggers culledTotal=1.
+    // 2) oh-postcull-snap at (37,0) has stale contact.z=14.0 and stale surfaceNormal=(0,0,-1) while mesh underside sits at z=14.35 tilted 20 deg.
+    // 3) oh-postcull-miss at (55.8,0,14.0) sits 0.8 mm off mesh edge (x<=55.0) so res.hit=false -> preResolvedTip=false lets fanLeafToHost disc-snap onto x<=55.0.
+    const tiltRad = THREE.MathUtils.degToRad(20);
+    const tiltSlope = Math.tan(tiltRad);
+    const tiltedBox = makeSlopedBoxGeometry4I3(35.0, 39.0, -1.5, 1.5, 14.35 - 2.0 * tiltSlope, tiltSlope, 2.0);
+    const geoms = [
+        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(15.0, 0, 15.0).toNonIndexed(),
+        new THREE.BoxGeometry(3.0, 3.0, 2.0).translate(25.0, 0, 15.0).toNonIndexed(),
+        new THREE.BoxGeometry(16.0, 16.0, 1.2).translate(15.0, 0, 0.65).toNonIndexed(),
+        tiltedBox,
+        new THREE.BoxGeometry(4.0, 3.0, 2.0).translate(53.0, 0, 15.0).toNonIndexed(), // x in [51, 55], bottom z = 14.0
+    ].map((g) => {
+        const p = new THREE.BufferGeometry();
+        p.setAttribute('position', g.getAttribute('position'));
+        return p;
+    });
+    const merged = mergeGeometries(geoms)!;
+    merged.computeVertexNormals();
+    accelerateGeometry(merged);
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const modelId = 'm-4i3-postcull-snap';
+    setModelMesh(modelId, mesh);
+
+    const base: SupportState = {
+        trunks: {},
+        branches: {},
+        leaves: {},
+        stumps: {},
+        twigs: {},
+        sticks: {},
+        braces: {},
+        kickstands: {},
+        roots: {},
+        knots: {},
+        selectedId: null,
+        hoveredId: null,
+    };
+    const addTrunk = (id: string, x: number, y = 0) => {
+        base.roots[`r-${id}`] = {
+            id: `r-${id}`,
+            modelId,
+            transform: { pos: { x, y, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+            diameter: 2.5,
+            diskHeight: 0.5,
+            coneHeight: 0.5,
+        };
+        base.trunks[id] = {
+            id,
+            modelId,
+            rootId: `r-${id}`,
+            origin: 'island',
+            segments: [{
+                id: `seg-${id}`,
+                diameter: 1.2,
+                bottomJoint: { id: `${id}-b`, pos: { x, y, z: 0 }, diameter: 1.2 },
+                topJoint: { id: `${id}-t`, pos: { x, y, z: 22 }, diameter: 1.2 },
+            }],
+            contactCone: {
+                id: `c-${id}`,
+                pos: { x, y, z: 22.5 },
+                normal: { x: 0, y: 0, z: -1 },
+                surfaceNormal: { x: 0, y: 0, z: -1 },
+                profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 1.2, lengthMm: 2, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 },
+            },
+        };
+    };
+    addTrunk('T-old', 0);
+    addTrunk('T-blk', 3.5);
+    addTrunk('T-host2', 38.0, 3.2);
+    addTrunk('T-old2', 38.0, 6.5);
+    addTrunk('T-host3', 56.2);
+    addTrunk('T-old3', 59.5);
+
+    base.knots['k-cross'] = { id: 'k-cross', parentShaftId: 'seg-T-old', t: 9 / 22, pos: { x: 0, y: 0, z: 9 }, diameter: 1.2 };
+    base.leaves['l-cross'] = {
+        id: 'l-cross',
+        modelId,
+        origin: 'island',
+        parentKnotId: 'k-cross',
+        contactCone: {
+            id: 'c-cross',
+            pos: { x: 15.0, y: 0, z: 14.0 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 0.9, lengthMm: 2, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 },
+        },
+    };
+    // Drift leaves culled in Phase 4 without requeue so oh-postcull-snap and oh-postcull-miss enter postCullNonStarts.
+    base.knots['k-drift2'] = { id: 'k-drift2', parentShaftId: 'seg-T-old2', t: 12 / 22, pos: { x: 38.0, y: 3.5, z: 12 }, diameter: 1.2 };
+    base.leaves['l-drift2'] = {
+        id: 'l-drift2',
+        modelId,
+        origin: 'overhang',
+        parentKnotId: 'k-drift2',
+        contactCone: {
+            id: 'c-drift2',
+            pos: { x: 37.0, y: 0, z: 14.35 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 0.9, lengthMm: 2, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 },
+        },
+    };
+    base.knots['k-drift3'] = { id: 'k-drift3', parentShaftId: 'seg-T-old3', t: 12 / 22, pos: { x: 57.0, y: 0, z: 12 }, diameter: 1.2 };
+    base.leaves['l-drift3'] = {
+        id: 'l-drift3',
+        modelId,
+        origin: 'overhang',
+        parentKnotId: 'k-drift3',
+        contactCone: {
+            id: 'c-drift3',
+            pos: { x: 55.8, y: 0, z: 14.0 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: { type: 'disk', contactDiameterMm: 0.28, bodyDiameterMm: 0.9, lengthMm: 2, penetrationMm: 0, diskThicknessMm: 0.1, maxStandoffMm: 1.5, standoffAngleThreshold: Math.PI / 4 },
+        },
+    };
+
+    const islands: DetectedIsland[] = [
+        {
+            id: 'isl-trigger',
+            source: 'minima',
+            contact: new THREE.Vector3(25.0, 0, 14.0),
+            baseZ: 14.0,
+            areaMm2: 1.0,
+        },
+        {
+            id: 'isl-unrec',
+            source: 'minima',
+            contact: new THREE.Vector3(15.0, 0, 14.0),
+            baseZ: 14.0,
+            areaMm2: 1.0,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+        },
+        {
+            id: 'oh-postcull-snap',
+            source: 'voxel',
+            contact: new THREE.Vector3(37.0, 0, 14.0),
+            baseZ: 14.0,
+            areaMm2: 0.8,
+            surfaceNormal: { x: 0, y: 0, z: -1 }, // stale flat normal on a 20 deg tilted surface at z=14.35!
+        },
+        {
+            id: 'oh-postcull-miss',
+            source: 'voxel',
+            contact: new THREE.Vector3(55.8, 0, 14.0),
+            baseZ: 14.0,
+            areaMm2: 0.8,
+            surfaceNormal: { x: 0, y: 0, z: -1 }, // 0.8 mm off x=55.0 edge -> res.hit=false -> preResolvedTip=false allows 1.5mm disc snap!
+        },
+    ];
+
+    try {
+        const plan = computeAutoSupportPlan(
+            islands,
+            modelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            base,
+            mesh,
+        );
+        assert.ok(plan);
+
+        const postCullHosted = [
+            ...Object.values(plan.support.leaves),
+            ...Object.values(plan.support.branches),
+        ];
+        const snapLeaf = postCullHosted.find(
+            (l) => l.contactCone && Math.hypot(l.contactCone.pos.x - 37.0, l.contactCone.pos.y) < 0.8,
+        );
+        assert.ok(snapLeaf?.contactCone, 'oh-postcull-snap must place a postcull leaf/branch');
+        assert.ok(
+            Math.abs(snapLeaf.contactCone.pos.z - 14.35) < 0.08,
+            `postCullNonStarts must re-snap onto z=14.35 even when isl.surfaceNormal is set (got z=${snapLeaf.contactCone.pos.z})`,
+        );
+        assert.ok(
+            (snapLeaf.contactCone.surfaceNormal?.x ?? 0) > 0.25,
+            `postCullNonStarts must update tilted normal (got ${JSON.stringify(snapLeaf.contactCone.surfaceNormal)})`,
+        );
+
+        const missLeaf = postCullHosted.find(
+            (l) => l.contactCone && l.contactCone.pos.x > 52.0 && l.contactCone.pos.x < 57.0,
+        );
+        assert.ok(missLeaf?.contactCone, 'oh-postcull-miss must place a postcull leaf');
+        assert.ok(
+            missLeaf.contactCone.pos.x <= 55.05,
+            `when res.hit is false, preResolvedTip must be false so disc search snaps onto x<=55.0 (got x=${missLeaf.contactCone.pos.x})`,
+        );
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setModelMesh(modelId, null);
+        setSettings(prev);
+        disposeHandlers();
+    }
+});
+
+
+
+test('syncContactConeDiameters never widens a contact cone body into an adjacent wall', () => {
+    initializeBVH();
+    // Ceiling underside at z=10 with a wall face hanging down at x=0.6.
+    const geometry = mergeGeometries([
+        new THREE.BoxGeometry(20, 20, 2).translate(0, 0, 11),
+        new THREE.BoxGeometry(2, 20, 6).translate(1.6, 0, 7),
+    ], false)!;
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const draft: SupportState = { ...createEmptySupportCollections(), selectedId: null, hoveredId: null };
+    draft.roots['r-wall'] = {
+        id: 'r-wall',
+        modelId: 'm-wall',
+        transform: { pos: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+        diameter: 2,
+        diskHeight: 0.5,
+        coneHeight: 1.0,
+    };
+    draft.trunks['t-wall'] = {
+        id: 't-wall',
+        modelId: 'm-wall',
+        rootId: 'r-wall',
+        segments: [{
+            id: 'seg-wall',
+            diameter: 1.6,
+            bottomJoint: { id: 'jb-wall', pos: { x: 0, y: 0, z: 1.5 }, diameter: 1.7 },
+            topJoint: { id: 'jt-wall', pos: { x: 0, y: 0, z: 7.4 }, diameter: 1.7 },
+        }],
+        contactCone: {
+            id: 'cc-wall',
+            pos: { x: 0, y: 0, z: 10 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.4,
+                bodyDiameterMm: 0.8,
+                lengthMm: 2.5,
+                penetrationMm: 0.1,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    };
+
+    try {
+        const synced = syncContactConeDiameters(draft, 'm-wall', undefined, mesh);
+        const body = synced.trunks['t-wall'].contactCone!.profile.bodyDiameterMm;
+        assert.ok(body >= 0.8 - 1e-6, `body must not shrink below its placed 0.8 mm, got ${body}`);
+        assert.ok(body <= 2 * (0.6 - 0.035) + 0.02, `body must stay clear of the wall at x=0.6, got ${body}`);
+
+        // Without a mesh the cone still follows its shaft.
+        const free = syncContactConeDiameters(draft, 'm-wall');
+        assert.ok(free.trunks['t-wall'].contactCone!.profile.bodyDiameterMm > 1.5);
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+    }
+});
+
+test('4I3-4: steep-flat-wedge corpus contactVoxels and contact lie cleanly on rotated/seated mesh bottom face (<= 0.25 mm)', () => {
+    initializeBVH();
+    const entry = corpusEntry('steep-flat-wedge');
+    const geo = entry.geometry();
+    accelerateGeometry(geo);
+    const mesh = new THREE.Mesh(geo, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const island = entry.islands!()[0];
+    const bvh = (geo as THREE.BufferGeometry & {
+        boundsTree?: {
+            closestPointToPoint: (
+                pt: THREE.Vector3,
+                target: { point: THREE.Vector3; distance: number; faceIndex: number },
+            ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+        };
+    }).boundsTree!;
+    assert.ok(bvh, 'mesh BVH required');
+
+    const contactHit = bvh.closestPointToPoint(
+        island.contact.clone(),
+        { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+    );
+    assert.ok(contactHit && contactHit.distance <= 0.25,
+        `steep-flat-wedge contact must lie on mesh (dist=${contactHit?.distance.toFixed(3)})`);
+
+    const voxels = island.contactVoxels!;
+    assert.ok(voxels && voxels.count > 0, 'contactVoxels required');
+    const expectedNormal = new THREE.Vector3(0, -Math.sin(Math.PI / 3), -Math.cos(Math.PI / 3)).normalize();
+    const raycaster = new THREE.Raycaster();
+    let maxBvhDist = 0;
+    let maxRayErr = 0;
+    let checked = 0;
+    for (let i = 0; i < voxels.count; i++) {
+        const vx = footprintX(voxels, i);
+        const vy = footprintY(voxels, i);
+        const vz = footprintZ(voxels, i);
+        assert.ok(vz !== null, 'voxel must carry Z');
+
+        const hit = bvh.closestPointToPoint(
+            new THREE.Vector3(vx, vy, vz),
+            { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 },
+        );
+        assert.ok(hit, 'BVH hit expected');
+        maxBvhDist = Math.max(maxBvhDist, hit.distance);
+
+        if (Math.abs(vx - Math.round(vx / 4) * 4) < 0.05 && Math.abs(vy - Math.round(vy / 2) * 2) < 0.05) {
+            raycaster.set(new THREE.Vector3(vx, vy, 0.01), new THREE.Vector3(0, 0, 1));
+            const hits = raycaster.intersectObject(mesh, false);
+            const undersideHit = hits.find((h) => h.face && h.face.normal.dot(expectedNormal) > 0.98);
+            assert.ok(undersideHit, `expected upward ray hit on rotated underside at (${vx}, ${vy})`);
+            maxRayErr = Math.max(maxRayErr, Math.abs(undersideHit.point.z - vz));
+            checked++;
+        }
+    }
+    assert.ok(checked >= 10, `expected >= 10 raycast parity samples, got ${checked}`);
+    assert.ok(maxBvhDist <= 0.25, `steep-flat-wedge max voxel-to-mesh distance ${maxBvhDist.toFixed(3)} mm exceeds 0.25 mm`);
+    assert.ok(maxRayErr <= 0.05, `steep-flat-wedge max raycast underside Z error ${maxRayErr.toFixed(3)} mm exceeds 0.05 mm`);
+    assert.ok((island.maxZ ?? 0) > island.baseZ, 'maxZ must exceed baseZ');
+});

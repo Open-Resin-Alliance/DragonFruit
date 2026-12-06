@@ -58,6 +58,10 @@ export interface OverhangRegion {
   steepFlat?: boolean;
   /** Triangle-accurate perimeter loops, inset by 0.25 mm (world mm, each loop closed). */
   perimeterLoops?: Vec3Loop[];
+  /** Maximum 2D horizontal cantilever standoff (mm) to eroded backing core. */
+  maxCantileverStandoffMm?: number;
+  /** Fraction [0, 1] of overhang footprint pixels within <= 1.25 mm of eroded backing core. */
+  coreBackedFraction?: number;
 }
 
 export type Vec3Loop = Array<[number, number, number]>;
@@ -90,6 +94,30 @@ export interface PoseStabilityWire {
 
 /** Classification once the voxel and minima sets are intersected (Part C). */
 export type IslandClass = 'intersection' | 'voxelOnly' | 'minimaOnly';
+
+/** Non-destructive Stage A structural tier classification. */
+export type IslandStructuralTier =
+  | 'detached_start'
+  | 'structural_island'
+  | 'cosmetic_relief'
+  | 'covered_duplicate';
+
+/** Reason an island is suppressed by Stage B placement policy. */
+export type PlacementSuppressionReason =
+  | 'covered_by_overhang'
+  | 'below_min_area'
+  | 'micro_prominence_relief'
+  | 'crowd_shadowed_by_anchor'
+  | 'trivial_backed_overhang_ledge'
+  | 'steep_flat_stabilization_only';
+
+/** Non-destructive Stage A structural metadata attached to a DetectedIsland. */
+export interface DetectedIslandStructuralMeta {
+  structuralTier?: IslandStructuralTier;
+  prominenceCapped?: boolean;
+  defaultPlacementSuppressed?: boolean;
+  suppressionReason?: PlacementSuppressionReason;
+}
 
 export interface DetectedIsland {
   /** Stable unique id across sources, e.g. "v12" (voxel) or "m7" (minima). */
@@ -151,6 +179,10 @@ export interface DetectedIsland {
    *  overhang regions when `scan_overhangs` supplied them; used by the Poisson
    *  anchor ring and grid boundary fill instead of voxel erosion for organic shapes. */
   perimeterLoops?: Vec3Loop[];
+  /** Maximum 2D horizontal cantilever standoff (mm) to eroded backing core (overhang). */
+  maxCantileverStandoffMm?: number;
+  /** Fraction [0, 1] of overhang footprint pixels within <= 1.25 mm of eroded backing core. */
+  coreBackedFraction?: number;
 
   // --- minima-detector extras (undefined for voxel) ---
   /** Source mesh vertex index. */
@@ -161,6 +193,18 @@ export interface DetectedIsland {
   persistenceMm?: number;
   /** Accumulated sub-saddle surface area (mm²). */
   basinAreaMm2?: number;
+  /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+  prominenceMm?: number;
+  /** Escape saddle height above minimum (mm) when distinct from prominenceMm. */
+  escapeHeightMm?: number;
+  /** Horizontal distance (mm) from minimum to nearest lateral solid wall. */
+  lateralWallDistMm?: number;
+
+  // --- Stage A non-destructive structural metadata ---
+  structuralTier?: IslandStructuralTier;
+  prominenceCapped?: boolean;
+  defaultPlacementSuppressed?: boolean;
+  suppressionReason?: PlacementSuppressionReason;
 
   // --- filtering flags (set by `filtering.ts`, default-ON filter) ---
   /** Contact is within `SUPPORTED_RADIUS_MM` of an existing support tip. */
@@ -188,6 +232,50 @@ export interface DetectedIsland {
 export interface TipInfo {
   pos: THREE.Vector3;
   diameterMm: number;
+}
+
+/** Wire shape of a 2D slice envelope inside `SubVolumeBranch` (camelCase). */
+export interface SubVolumeSliceEnvelope {
+  zMm: number;
+  cXy: [number, number];
+  radiusMm: number;
+  halfMajorMm: number;
+  halfMinorMm: number;
+  areaMm2: number;
+  iMinMm4: number;
+  iMaxMm4: number;
+  hasHole: boolean;
+  weakAxisXy: [number, number];
+  contourXy?: number[];
+}
+
+/** Wire shape of a Reeb solid sub-volume branch emitted by Rust native scan (camelCase). */
+export interface SubVolumeBranch {
+  id: string;
+  zBirthMm: number;
+  zMergeMm: number;
+  hSpanMm: number;
+  arcLengthMm?: number;
+  parentBranchId?: string;
+  volMm3: number;
+  birthAreaMm2: number;
+  minAreaMm2: number;
+  areaP50Mm2: number;
+  iMinP10Mm4: number;
+  iMaxP50Mm4: number;
+  widthMajorMm: number;
+  thicknessMinorMm: number;
+  radiusP50Mm: number;
+  grounded: boolean;
+  bottomAnchored: boolean;
+  splitFromParent: boolean;
+  mergedIntoRoot: boolean;
+  hasInteriorHole: boolean;
+  cBirthXy: [number, number];
+  cMergeXy: [number, number];
+  axisUnit: [number, number, number];
+  weakAxisXy: [number, number];
+  slices: SubVolumeSliceEnvelope[];
 }
 
 /**

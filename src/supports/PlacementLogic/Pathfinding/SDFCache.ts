@@ -120,7 +120,7 @@ export class SDFCache {
     private readonly bvh: MeshBVHLike;
     private inverseMatrix = new THREE.Matrix4();
     private readonly worldBounds = new THREE.Box3();
-    private worldScale = 1;
+    private invScaleMax = 1;
     /** Fallback store, used only once the table is full. */
     private readonly cache = new Map<number, number>();
     /**
@@ -248,7 +248,11 @@ export class SDFCache {
         if (cached !== undefined) return cached;
         const dist = this._computeSignedDistanceAtQuantizedCell(qx, qy, qz, boundMm);
         const capped = dist === Infinity ? boundMm : Math.min(dist, boundMm);
-        this._writeCellAfterMiss(qx, qy, qz, capped);
+        if (dist !== Infinity && dist < boundMm) {
+            this._writeCellAfterMiss(qx, qy, qz, dist);
+        } else if (boundMm >= MARCH_DISTANCE_BOUND_MM) {
+            this._writeCellAfterMiss(qx, qy, qz, MARCH_DISTANCE_BOUND_MM);
+        }
         return capped;
     }
 
@@ -355,9 +359,18 @@ export class SDFCache {
     private _snapshotMatrix(): void {
         this._lastMatrix.copy(this.mesh.matrixWorld);
         this.inverseMatrix.copy(this.mesh.matrixWorld).invert();
-        const scale = new THREE.Vector3();
-        this.mesh.matrixWorld.decompose(new THREE.Vector3(), new THREE.Quaternion(), scale);
-        this.worldScale = (scale.x + scale.y + scale.z) / 3;
+        const inv = this.inverseMatrix.elements;
+        const n0Sq = inv[0] * inv[0] + inv[1] * inv[1] + inv[2] * inv[2];
+        const n1Sq = inv[4] * inv[4] + inv[5] * inv[5] + inv[6] * inv[6];
+        const n2Sq = inv[8] * inv[8] + inv[9] * inv[9] + inv[10] * inv[10];
+        const dot01 = Math.abs(inv[0] * inv[4] + inv[1] * inv[5] + inv[2] * inv[6]);
+        const dot02 = Math.abs(inv[0] * inv[8] + inv[1] * inv[9] + inv[2] * inv[10]);
+        const dot12 = Math.abs(inv[4] * inv[8] + inv[5] * inv[9] + inv[6] * inv[10]);
+        const normSum = n0Sq + n1Sq + n2Sq;
+        const rawInvScaleMax = (dot01 + dot02 + dot12) <= 1e-6 * normSum
+            ? Math.sqrt(Math.max(n0Sq, n1Sq, n2Sq))
+            : Math.sqrt(normSum);
+        this.invScaleMax = Math.max(1e-6, Number.isFinite(rawInvScaleMax) ? rawInvScaleMax : 1);
 
         const geom = this.mesh.geometry;
         if (!geom.boundingBox) {
@@ -427,7 +440,7 @@ export class SDFCache {
 
     private _getOrCreateQuantizedDistance(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
         const cached = this._readCell(qx, qy, qz);
-        if (cached !== undefined) return cached;
+        if (cached !== undefined && cached < MARCH_DISTANCE_BOUND_MM) return cached;
 
         const cs = this.cellSize;
         const cX = qx * cs;
@@ -658,9 +671,9 @@ export class SDFCache {
      * (~0.43mm at 0.5mm cells) — fatal for checks with sub-0.1mm margins like
      * the contact-cone gate.
      */
-    exactSignedDistanceAt(wx: number, wy: number, wz: number): number {
+    exactSignedDistanceAt(wx: number, wy: number, wz: number, maxDistance = Infinity): number {
         this._localPoint.set(wx, wy, wz).applyMatrix4(this.inverseMatrix);
-        return this._signedDistanceAtLocalPoint(Infinity);
+        return this._signedDistanceAtLocalPoint(maxDistance);
     }
 
     private _computeSignedDistanceAtQuantizedCell(qx: number, qy: number, qz: number, maxDistance = Infinity): number {
@@ -677,14 +690,25 @@ export class SDFCache {
     /** Signed distance for the point currently in `_localPoint`. */
     private _signedDistanceAtLocalPoint(maxDistance: number): number {
         this.stats.bvhQueries++;
-        const localMaxDistance = maxDistance === Infinity ? Infinity : maxDistance / Math.max(0.000001, this.worldScale);
+        const localMaxDistance = maxDistance === Infinity ? Infinity : maxDistance * this.invScaleMax;
         const result = this.bvh.closestPointToPoint(this._localPoint, this._resultTarget, 0, localMaxDistance);
 
         if (!result) {
             return Infinity;
         }
 
-        let dist = (result.distance as number) * this.worldScale;
+        const rp = this._resultTarget.point;
+        const dx = rp.x - this._localPoint.x;
+        const dy = rp.y - this._localPoint.y;
+        const dz = rp.z - this._localPoint.z;
+        const m = this._lastMatrix.elements;
+        const wx = m[0] * dx + m[4] * dy + m[8] * dz;
+        const wy = m[1] * dx + m[5] * dy + m[9] * dz;
+        const wz = m[2] * dx + m[6] * dy + m[10] * dz;
+        let dist = Math.sqrt(wx * wx + wy * wy + wz * wz);
+        if (maxDistance !== Infinity && dist > maxDistance) {
+            return Infinity;
+        }
 
         // Sign the distance using the face normal of the nearest triangle.
         //
@@ -925,7 +949,7 @@ export class SDFCache {
         const gap = Math.sqrt(lx * lx + ly * ly + lz * lz);
         if (base + gap < clearance) return -1;
         if (base - gap >= clearance) return base - gap - clearance;
-        const exact = this._exactBoundedDistanceAt(px, py, pz, clearance + 0.001);
+        const exact = this._exactBoundedDistanceAt(px, py, pz, Math.max(clearance, gap - base) + 0.001);
         return exact < clearance ? -1 : exact - clearance;
     }
 
@@ -1045,7 +1069,7 @@ export class SDFCache {
             if (base - gap >= clearance) {
                 advance = base - gap - clearance;
             } else {
-                const exact = this._exactBoundedDistanceAt(x, y, z, clearance + 0.001);
+                const exact = this._exactBoundedDistanceAt(x, y, z, Math.max(clearance, gap - base) + 0.001);
                 if (exact < clearance) return true;
                 advance = exact - clearance;
             }

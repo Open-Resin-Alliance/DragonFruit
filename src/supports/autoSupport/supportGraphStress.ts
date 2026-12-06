@@ -6,6 +6,9 @@ import type { Knot, Roots, Segment, SupportState, Vec3 } from '../types';
 import { referenceStefanMeanPressureMm2, type RepresentativeLayer, type RepresentativeLayerProfile, type StefanPressureField } from './tractionOptimization';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
+import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
+/** Gravitational force per mm³ of cured resin: ρ_resin (1.15e-6 kg/mm³) × g (9.81 m/s²). */
+const CURED_RESIN_WEIGHT_N_PER_MM3 = RESIN_DENSITY_G_PER_MM3 * 1e-3 * 9.81;
 /** Poisson's ratio for green-state cured UV photopolymer resin. */
 const GREEN_RESIN_POISSON = 0.35;
 /** Above this free-node threshold, report rigid-body tip overload only to keep
@@ -17,7 +20,7 @@ const MAX_FRAME_SOLVE_FREE_NODES = 4500;
 /** Extra stages the per-component pass may add beyond the global critical layers. */
 const MAX_COMPONENT_STAGE_LAYERS = 8;
 /** Lateral peel drag fraction during release from flexible FEP film. */
-const LATERAL_PEEL_DRAG_RATIO = 0.08;
+export const LATERAL_PEEL_DRAG_RATIO = 0.08;
 /** Minimum spatial merge tolerance (mm) when connecting shared endpoints & knots. */
 const NODE_MERGE_TOL_MM = 0.15;
 /** Knots weld into any node within this distance. A "member" shorter than this
@@ -523,9 +526,40 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
             if (points.length < 2) continue;
             const nodeA = contactNode(points[0]);
             const nodeB = contactNode(points[1]);
-            if (nodes[nodeA].fixed && nodes[nodeB].fixed) continue;
             const diameter = clampDiameterMm(entity.segments?.[0]?.diameter, 0.8);
-            addBeamMember(entity.id, kind, nodeA, nodeB, diameter);
+            const hostedKnots: Knot[] = [];
+            if (kind === 'stick') {
+                for (const seg of entity.segments ?? []) {
+                    for (const k of knotsBySegment.get(seg.id) ?? []) {
+                        const dA2 = (k.pos.x - points[0].x) ** 2 + (k.pos.y - points[0].y) ** 2 + (k.pos.z - points[0].z) ** 2;
+                        const dB2 = (k.pos.x - points[1].x) ** 2 + (k.pos.y - points[1].y) ** 2 + (k.pos.z - points[1].z) ** 2;
+                        if (dA2 > tolSq && dB2 > tolSq) {
+                            hostedKnots.push(k);
+                        }
+                    }
+                }
+            }
+            if (hostedKnots.length === 0) {
+                if (nodes[nodeA].fixed && nodes[nodeB].fixed) continue;
+                addBeamMember(entity.id, kind, nodeA, nodeB, diameter);
+            } else {
+                const dirX = points[1].x - points[0].x;
+                const dirY = points[1].y - points[0].y;
+                const dirZ = points[1].z - points[0].z;
+                const lenSq = Math.max(1e-9, dirX * dirX + dirY * dirY + dirZ * dirZ);
+                const ordered = [...hostedKnots].sort((a, b) => {
+                    const ta = ((a.pos.x - points[0].x) * dirX + (a.pos.y - points[0].y) * dirY + (a.pos.z - points[0].z) * dirZ) / lenSq;
+                    const tb = ((b.pos.x - points[0].x) * dirX + (b.pos.y - points[0].y) * dirY + (b.pos.z - points[0].z) * dirZ) / lenSq;
+                    return ta - tb;
+                });
+                let prev = nodeA;
+                for (const knot of ordered) {
+                    const kIdx = ensureKnotNode(knot);
+                    addBeamMember(entity.id, kind, prev, kIdx, diameter);
+                    prev = kIdx;
+                }
+                addBeamMember(entity.id, kind, prev, nodeB, diameter);
+            }
         }
     }
 
@@ -1029,14 +1063,46 @@ function stefanLayerForceFactor(
     return Math.max(0.65, Math.min(1.55, factor));
 }
 
+/**
+ * Cumulative dead-weight (N) of cured resin below `upToZMm`:
+ *   W_cured(z) = ρ_resin · g · ∫_{z_min}^{z} A(z') dz'.
+ */
+export function computeCuredDeadWeightN(
+    profile: RepresentativeLayerProfile | undefined,
+    upToZMm: number,
+): number {
+    if (!profile) return 0;
+    const pts = profile.samples && profile.samples.length >= 2
+        ? profile.samples
+        : profile.layers;
+    if (pts.length < 2) return 0;
+    let volMm3 = 0;
+    for (let i = 1; i < pts.length; i++) {
+        const z0 = pts[i - 1].zMm;
+        const z1 = pts[i].zMm;
+        if (z0 >= upToZMm) break;
+        const clampedZ1 = Math.min(z1, upToZMm);
+        const dz = clampedZ1 - z0;
+        if (dz <= 0) continue;
+        const a0 = Math.max(0, pts[i - 1].areaMm2);
+        const a1Raw = Math.max(0, pts[i].areaMm2);
+        const frac = z1 > z0 ? dz / (z1 - z0) : 1;
+        const a1 = a0 + (a1Raw - a0) * frac;
+        volMm3 += 0.5 * (a0 + a1) * dz;
+    }
+    return volMm3 * CURED_RESIN_WEIGHT_N_PER_MM3;
+}
+
 export function computeLayerPeelForceAndCop(
     layer: RepresentativeLayer,
     fallbackAreaMm2: number,
+    curedDeadWeightN: number = 0,
 ): { forceN: number; copX: number; copY: number } {
+    const deadWeightN = Math.max(0, curedDeadWeightN);
     const field = layer.stefanField;
     if (!field || field.maskAreaMm2 <= 0) {
         return {
-            forceN: Math.max(0.01, layer.areaMm2 || fallbackAreaMm2) * NOMINAL_PEEL_PRESSURE_MPA,
+            forceN: Math.max(0.01, layer.areaMm2 || fallbackAreaMm2) * NOMINAL_PEEL_PRESSURE_MPA + deadWeightN,
             copX: 0,
             copY: 0,
         };
@@ -1067,10 +1133,13 @@ export function computeLayerPeelForceAndCop(
     }
 
     const factor = stefanLayerForceFactor(field, layer.areaMm2, layer.areaJumpRatio);
+    // Use exact Green's-theorem slice area (`layer.areaMm2`) so 0.75 mm raster
+    // quantization never inflates peel force on thin 1.5 mm hollow walls.
+    const exactAreaMm2 = Math.max(0.05, layer.areaMm2 > 0 ? layer.areaMm2 : field.maskAreaMm2);
     const forceN = Math.max(
         0.01,
-        Math.max(0.05, field.maskAreaMm2 > 0 ? field.maskAreaMm2 : layer.areaMm2) * factor * NOMINAL_PEEL_PRESSURE_MPA,
-    );
+        exactAreaMm2 * factor * NOMINAL_PEEL_PRESSURE_MPA,
+    ) + deadWeightN;
     if (totalW > 1e-9) {
         return { forceN, copX: sumX / totalW, copY: sumY / totalW };
     }
@@ -1122,7 +1191,16 @@ export function computePeelLayerSamples(
 
     const out: PeelLayerSample[] = [];
     let anchorIndex = 0;
+    let cumVolMm3 = 0;
+    let prevSampleZ: number | null = null;
+    let prevSampleArea = 0;
     for (const sample of samples) {
+        if (prevSampleZ !== null && sample.zMm > prevSampleZ) {
+            cumVolMm3 += 0.5 * (prevSampleArea + Math.max(0, sample.areaMm2)) * (sample.zMm - prevSampleZ);
+        }
+        prevSampleZ = sample.zMm;
+        prevSampleArea = Math.max(0, sample.areaMm2);
+        const deadWeightN = cumVolMm3 * CURED_RESIN_WEIGHT_N_PER_MM3;
         while (anchorIndex + 1 < anchors.length && anchors[anchorIndex + 1].zMm <= sample.zMm) anchorIndex++;
         let ratio = 1;
         if (anchors.length > 0) {
@@ -1139,12 +1217,12 @@ export function computePeelLayerSamples(
         }
         const representative = representativeByZ.get(Math.round(sample.zMm * 1000));
         const cop = representative
-            ? computeLayerPeelForceAndCop(representative, fallbackAreaMm2)
+            ? computeLayerPeelForceAndCop(representative, fallbackAreaMm2, deadWeightN)
             : { copX: 0, copY: 0 };
         out.push({
             zMm: sample.zMm,
             areaMm2: sample.areaMm2,
-            forceN: Math.max(0.01, sample.areaMm2 * ratio) * NOMINAL_PEEL_PRESSURE_MPA,
+            forceN: Math.max(0.01, sample.areaMm2 * ratio) * NOMINAL_PEEL_PRESSURE_MPA + deadWeightN,
             copX: cop.copX,
             copY: cop.copY,
         });
@@ -1290,7 +1368,7 @@ function selectCriticalLayers(
     if (eligibleIndices.length === 0) {
         const lastIdx = profile.layers.length - 1;
         const last = profile.layers[lastIdx];
-        const peel = computeLayerPeelForceAndCop(last, tipCnt * areaPerSupportMm2);
+        const peel = computeLayerPeelForceAndCop(last, tipCnt * areaPerSupportMm2, computeCuredDeadWeightN(profile, last.zMm));
         return [{
             zMm: Math.max(last.zMm, maxTipZ),
             areaMm2: last.areaMm2,
@@ -1349,7 +1427,7 @@ function selectCriticalLayers(
         .map((pos) => {
             const repIndex = eligibleIndices[pos];
             const layer = profile.layers[repIndex];
-            const peel = computeLayerPeelForceAndCop(layer, tipCnt * areaPerSupportMm2);
+            const peel = computeLayerPeelForceAndCop(layer, tipCnt * areaPerSupportMm2, computeCuredDeadWeightN(profile, layer.zMm));
             return { zMm: layer.zMm, areaMm2: layer.areaMm2, peelForceN: peel.forceN, copX: peel.copX, copY: peel.copY, repIndex };
         });
 }
@@ -2174,14 +2252,17 @@ export function reinforceOverloadedFrameMembers(
     /** Bounded per-entity cap lift for a capped member with no brace/strut
      *  available. Absent = the normal 1.4/1.3/1.4 caps. */
     capOverrides?: ReadonlyMap<string, number>,
+    /** Utilization threshold (%) above which a member is reinforced. Default 100. */
+    targetUtilPct: number = 100,
 ): ReinforceFrameMembersResult {
     const peakUtilByTrunkId = new Map<string, number>();
     const peakUtilByBranchId = new Map<string, number>();
     const peakUtilByLeafId = new Map<string, number>();
     const peakUtilByBraceId = new Map<string, number>();
+    const threshold = Math.max(1, targetUtilPct);
 
     for (const seg of report.memberSegments) {
-        if (seg.utilizationPct <= 100) continue;
+        if (seg.utilizationPct <= threshold) continue;
         if (seg.entityKind === 'trunk') {
             const prev = peakUtilByTrunkId.get(seg.entityId) ?? 0;
             if (seg.utilizationPct > prev) peakUtilByTrunkId.set(seg.entityId, seg.utilizationPct);
@@ -2241,7 +2322,7 @@ export function reinforceOverloadedFrameMembers(
         if (modelId && trunk.modelId !== modelId) continue;
 
         const root = snapshot.roots?.[trunk.rootId];
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const typedTrunk = trunk.typeId ? trunk : { ...trunk, typeId: 'trunk' as const };
 
         const trunkCap = capOverrides?.get(trunkId) ?? MAX_REINFORCED_TRUNK_DIA_MM;
@@ -2265,12 +2346,36 @@ export function reinforceOverloadedFrameMembers(
             return true;
         });
 
-        if (acceptedScale === null) {
+        let targetDias: number[] | null = null;
+        if (acceptedScale !== null) {
+            targetDias = computeTargetDias(acceptedScale);
+        } else if (mesh && root && trunk.segments.length > 1) {
+            // Per-segment clearance fallback: a top segment grazing the model
+            // must not prevent lower plate-side segments (where peak root bending
+            // sits) from thickening when they have full clearance.
+            const perSeg = trunk.segments.map((seg, i) => {
+                const ep = resolveSegmentEndpoints(typedTrunk, seg, i, { root });
+                if (!ep) return seg.diameter;
+                const endsAtTip = !seg.topJoint && Boolean(trunk.contactCone?.pos);
+                const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                const s = tryClearedScale(idealScale, (sc) => {
+                    const candDia = Math.min(trunkCap, Math.max(seg.diameter, Number((seg.diameter * sc).toFixed(2))));
+                    if (candDia <= seg.diameter + 1e-4) return false;
+                    return !isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh);
+                });
+                return s !== null
+                    ? Math.min(trunkCap, Math.max(seg.diameter, Number((seg.diameter * s).toFixed(2))))
+                    : seg.diameter;
+            });
+            if (perSeg.some((d, i) => d > trunk.segments[i].diameter + 1e-4)) {
+                targetDias = perSeg;
+            }
+        }
+
+        if (!targetDias) {
             skippedCount++;
             continue;
         }
-
-        const targetDias = computeTargetDias(acceptedScale);
         if (!nextTrunks) nextTrunks = { ...snapshot.trunks };
         const updatedSegments = trunk.segments.map((seg, i) => {
             const newDia = targetDias[i];
@@ -2313,7 +2418,7 @@ export function reinforceOverloadedFrameMembers(
         if (modelId && branch.modelId !== modelId) continue;
 
         const hostKnot = snapshot.knots?.[branch.parentKnotId];
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const typedBranch = branch.typeId ? branch : { ...branch, typeId: 'branch' as const };
 
         const branchCap = capOverrides?.get(branchId) ?? MAX_REINFORCED_BRANCH_DIA_MM;
@@ -2337,12 +2442,33 @@ export function reinforceOverloadedFrameMembers(
             return true;
         });
 
-        if (acceptedScale === null) {
+        let targetDias: number[] | null = null;
+        if (acceptedScale !== null) {
+            targetDias = computeTargetDias(acceptedScale);
+        } else if (mesh && hostKnot && branch.segments.length > 1) {
+            const perSeg = branch.segments.map((seg, i) => {
+                const ep = resolveSegmentEndpoints(typedBranch, seg, i, { hostKnot });
+                if (!ep) return seg.diameter;
+                const endsAtTip = !seg.topJoint && Boolean(branch.contactCone?.pos);
+                const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                const s = tryClearedScale(idealScale, (sc) => {
+                    const candDia = Math.min(branchCap, Math.max(seg.diameter, Number((seg.diameter * sc).toFixed(2))));
+                    if (candDia <= seg.diameter + 1e-4) return false;
+                    return !isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh);
+                });
+                return s !== null
+                    ? Math.min(branchCap, Math.max(seg.diameter, Number((seg.diameter * s).toFixed(2))))
+                    : seg.diameter;
+            });
+            if (perSeg.some((d, i) => d > branch.segments[i].diameter + 1e-4)) {
+                targetDias = perSeg;
+            }
+        }
+
+        if (!targetDias) {
             skippedCount++;
             continue;
         }
-
-        const targetDias = computeTargetDias(acceptedScale);
         if (!nextBranches) nextBranches = { ...snapshot.branches };
         const updatedSegments = branch.segments.map((seg, i) => {
             const newDia = targetDias[i];
@@ -2386,10 +2512,18 @@ export function reinforceOverloadedFrameMembers(
 
         const hostKnot = snapshot.knots?.[leaf.parentKnotId];
         const curBodyDia = leaf.contactCone.profile.bodyDiameterMm ?? 0.9;
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
 
+        const leafCap = capOverrides?.get(leafId)
+            ?? Math.min(
+                MAX_REINFORCED_LEAF_BODY_DIA_MM,
+                leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
+            );
         const computeTargetBodyDia = (scale: number) =>
-            Math.min(capOverrides?.get(leafId) ?? MAX_REINFORCED_LEAF_BODY_DIA_MM, Math.max(curBodyDia, Number((curBodyDia * scale).toFixed(2))));
+            Math.min(
+                leafCap,
+                Math.max(curBodyDia, Number((curBodyDia * scale).toFixed(2))),
+            );
 
         const acceptedScale = tryClearedScale(idealScale, (scale) => {
             const newBodyDia = computeTargetBodyDia(scale);
@@ -2426,7 +2560,7 @@ export function reinforceOverloadedFrameMembers(
         if (!brace) continue;
         if (modelId && brace.modelId !== modelId) continue;
 
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const curDia = brace.profile?.diameter ?? 1.0;
         const startPos = snapshot.knots?.[brace.startKnotId]?.pos;
         const endPos = snapshot.knots?.[brace.endKnotId]?.pos;

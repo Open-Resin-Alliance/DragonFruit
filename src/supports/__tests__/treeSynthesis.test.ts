@@ -546,3 +546,26 @@ test('Path C: collectBranchFanShaftPoints samples branch upper shaft and validat
     assert.equal(cascade.draft.branches.b1, undefined, 'drifted branch culled');
     assert.equal(cascade.draft.leaves.lChild, undefined, '2nd-level child leaf cascade-culled with its parent branch');
 });
+
+test('findOffsetSilhouetteRoute rescues low-Z socket (2.8 mm) with compact radii and unsnapped fallback on coarse 8 mm grid', () => {
+    initializeBVH();
+    const rock = new THREE.BoxGeometry(1.0, 1.0, 1.6).translate(0, 0, 0.8); // z in [0, 1.6] directly below (0,0)
+    accelerateGeometry(rock);
+    const mesh = new THREE.Mesh(rock, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const route = findOffsetSilhouetteRoute(
+        { x: 0, y: 0, z: 2.8 },
+        mesh,
+        0.5,
+        75,
+        [],
+        { enabled: true, spacingMm: 8.0 },
+        2.5,
+        undefined,
+        1.5,
+    );
+    assert.ok(route !== null, 'low-Z offset silhouette route found via compact radii + coarse-grid unsnapped fallback');
+    assert.ok(route.bendJoint.z >= 1.8 - 1e-6, `bendJoint.z (${route.bendJoint.z}) respects rootTopZ + 0.30 floor`);
+    assert.ok(Math.hypot(route.basePos.x, route.basePos.y) >= 1.0, 'base escapes laterally clear of central rock');
+});

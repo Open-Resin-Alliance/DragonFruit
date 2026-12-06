@@ -1,18 +1,19 @@
 import { VoxelFootprintBuilder, cellKey, footprintBounds, footprintToPoints, footprintX, footprintY, footprintZ, type VoxelFootprint } from '@/volumeAnalysis/Islands/voxelFootprint';
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-import type { CandidatePoint, PlacementNormalSynthesisMode } from './types';
+import type { CandidatePoint, PlacementNormalRegime, PlacementNormalSynthesisMode } from './types';
 import {
     OVERHANG_SELF_SUPPORT_ANGLE_DEG,
     GRID_SPACING_MIN_FACTOR,
     SLOPE_RELAX_RAMP_START,
     GRID_SPACING_MAX_FACTOR,
-    ISLAND_TWO_POINT_MAX_MM,
     OVERHANG_GRID_MIN_SPAN_MM,
     INTERIOR_CAVITY_SPACING_SCALE,
 } from './constants';
-import { resolveEffectiveAutoNormalSynthesis, type AutoSupportSettings } from './settings';
+import { resolveEffectiveAutoNormalSynthesis, resolveIslandPlacementPolicy, type AutoSupportSettings } from './settings';
 import { applyContactTipCaps } from './contactTipCap';
+import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
+import { hasSolidSurfaceBridge } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
 import { activeSizingBand } from './parameterSizing';
 import { getSettings } from '../Settings/state';
@@ -382,6 +383,8 @@ export interface BoundarySampleOptions {
     trailingEdgeFactor?: number;
     /** Enable Z-graded leading/trailing spacing when loop Z span >= 0.4 mm (default `true`). */
     tiltEnabled?: boolean;
+    /** When set, apply an intra-region birth-zone Z-gradient for dz = z - baseZ <= 1.40 mm. */
+    birthZoneBaseZ?: number;
 }
 
 export function sampleBoundary2D(
@@ -498,7 +501,8 @@ export function sampleBoundary2D(
 
             const prevS = sampledVerts[(i + n - 1) % n];
             const nextS = sampledVerts[(i + 1) % n];
-            const isLocalZMin = prevS !== null && nextS !== null
+            const isLocalZMin = loopZSpan >= 0.35
+                && prevS !== null && nextS !== null
                 && cur.z <= prevS.z - 0.05
                 && cur.z <= nextS.z - 0.05;
 
@@ -585,6 +589,17 @@ export function sampleBoundary2D(
                     localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * leadFactor);
                 } else if (meanZ >= trailThreshold) {
                     localSpacing = spacing * trailFactor;
+                }
+            }
+            if (options?.birthZoneBaseZ !== undefined && zWeight > 0) {
+                const meanDz = (zSum / zWeight) - options.birthZoneBaseZ;
+                if (meanDz <= 1.40) {
+                    const t = Math.max(0, Math.min(1, (meanDz - 0.15) / 1.25));
+                    const birthScale = 0.68 + 0.32 * t;
+                    const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, spacing * birthScale);
+                    if (birthSpacing < localSpacing) {
+                        localSpacing = birthSpacing;
+                    }
                 }
             }
 
@@ -760,16 +775,18 @@ export function shouldUseDensityGrid(
     const major = Math.max(maxX - minX, maxY - minY);
     if (!island.interior
         && !island.steepFlat
+        && settings.gridAreaThresholdMm2 <= 25
         && (island.contact.z - modelMinZ) <= baseWindowMm
         && ((island.maxZ ?? island.contact.z) - modelMinZ) <= baseWindowMm * 1.5
         && voxels !== undefined && voxels.count > 1
         && ((island.areaMm2 ?? 0) >= 2.0 || major >= 2.0)) {
         return true;
     }
-    // Any overhang at least OVERHANG_GRID_MIN_SPAN_MM (3mm) across — such as a
-    // miniature foot sole, chin, or thin rib — needs its perimeter sampled so
-    // leading edges and corners are pinned instead of getting 1–2 center tips.
-    return major >= Math.min(ISLAND_TWO_POINT_MAX_MM, OVERHANG_GRID_MIN_SPAN_MM);
+    // Any overhang spanning at least the scaled threshold span (3mm at default
+    // gridAreaThresholdMm2=4; scales with sqrt(gridAreaThresholdMm2) so higher
+    // thresholds keep compact ribs/pads on the discrete path) gets perimeter sampling.
+    const minSpanMm = Math.max(OVERHANG_GRID_MIN_SPAN_MM, 1.5 * Math.sqrt(Math.max(0, settings.gridAreaThresholdMm2)));
+    return major >= minSpanMm;
 }
 
 /**
@@ -1031,11 +1048,18 @@ export function generateGridCandidates(
     baseWindowMm?: number,
     /** Discrete anchors (isDetached / intersection) already placed on these regions. */
     pinnedIslands?: readonly DetectedIsland[],
+    /** Optional world-grid alignment parameters when grid placement mode is active. */
+    worldGrid?: { enabled?: boolean; spacingMm?: number },
+    /** Shallow micro-texture attractors eligible to snap non-primary grid/fill seeds onto apices. */
+    microAttractors?: readonly DetectedIsland[],
+    /** Optional shared claimed micro-attractor id set to avoid double-claiming across generators. */
+    claimedMicroIds?: Set<string>,
 ): CandidatePoint[] {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
     if (baseSpacing <= 0) return [];
 
     const bandTipDia = activeSizingBand(settings).tipContactDiameterMm;
+    const placementPolicy = resolveIslandPlacementPolicy({ ...settings, tipContactDiameterMm: bandTipDia });
     const targetInsetMm = computePerimeterInsetMm(bandTipDia);
     const extraLoopInsetMm = Math.max(0, targetInsetMm - SCAN_PERIMETER_BASE_INSET_MM);
     const effective = resolveEffectiveAutoNormalSynthesis(settings);
@@ -1047,21 +1071,46 @@ export function generateGridCandidates(
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
 
+    const sortedMicroAttractors = microAttractors && microAttractors.length > 0
+        ? [...microAttractors].sort(
+            (a, b) =>
+                (a.contact.z - b.contact.z)
+                || (a.contact.x - b.contact.x)
+                || (a.contact.y - b.contact.y)
+                || a.id.localeCompare(b.id),
+        )
+        : [];
+    const claimedMicro = claimedMicroIds ?? new Set<string>();
+    const snappedMicroPositions: Array<{ x: number; y: number; z: number }> = [];
+    const useWorldLattice = Boolean(worldGrid?.enabled && (worldGrid.spacingMm ?? 0) > 0);
+    const sGrid = useWorldLattice ? Math.min(10, Math.max(1, worldGrid!.spacingMm!)) : 0;
+    const isPrimaryWorldNode = (x: number, y: number): boolean => {
+        if (!useWorldLattice || !(sGrid > 0)) return false;
+        const gx = Math.round(x / sGrid) * sGrid;
+        const gy = Math.round(y / sGrid) * sGrid;
+        return Math.hypot(x - gx, y - gy) <= 1e-3;
+    };
+
     const candidates: CandidatePoint[] = [];
 
     for (const island of overhangIslands) {
         if (!shouldUseDensityGrid(island, settings, resolvedMinZ, resolvedWindowMm)) continue;
         const baseSpacing = computeRegionSpacing(island, settings);
         // An internal ceiling is bridged to the cavity floor, not carried to
-        // the plate; the short strut needs far fewer contacts.
+        // the plate; the short strut needs far fewer contacts, capped at 5.4 mm
+        // so shallow hollow ceilings do not sag under coarse Light settings.
         let spacing = baseSpacing
             * steepFlatSpacingMultiplier(island, baseSpacing, partThicknessMm)
             * (island.interior ? INTERIOR_CAVITY_SPACING_SCALE : 1);
+        if (island.interior && !island.steepFlat && (island.overhangAngleDeg ?? 0) <= 20) {
+            spacing = Math.min(spacing, 5.4);
+        }
         const nearPlateFlat = !island.interior
             && !island.steepFlat
             && (island.contact.z - resolvedMinZ) <= resolvedWindowMm
             && ((island.maxZ ?? island.contact.z) - resolvedMinZ) <= resolvedWindowMm * 1.5;
-        if (nearPlateFlat) {
+        const isCompactNearPlate = nearPlateFlat && (island.areaMm2 ?? 0) <= 64;
+        if (isCompactNearPlate) {
             spacing = Math.max(1.8, Math.min(spacing * 0.9, 2.4));
         }
 
@@ -1094,36 +1143,19 @@ export function generateGridCandidates(
         // footprint whose cells map up its height.
         const anchorBandTop = steepFlatAnchorBandTop(island, slenderPart);
         let emittedForRegion = 0;
-
-        const emitPoint = (x: number, y: number, z: number, kind: 'grid' | 'fill', faceIndex?: number | null) => {
-            if (z > anchorBandTop) return;
-            // Support blockers: refuse contacts painted as nogo. Lattice and
-            // ring points carry the sampler's face for free; voxel-fallback
-            // points resolve it with one raycast. Empty mask → no raycasts.
-            if (modelId && mesh && isSupportBlockedContact(modelId, mesh, x, y, z, faceIndex)) return;
-            // The contact leans into the face it actually lands on; the
-            // region-wide normal is only the fallback (voxel sampler, blockers).
-            const faceNormal = mesh && faceIndex != null ? faceNormalAt(mesh, faceIndex) : null;
-            let tipNormal = faceNormal ?? surfaceNormal;
-            if (mesh && faceIndex != null && faceNormal && synthesisOpts) {
-                const synth = synthesizePlacementNormal(mesh, { x, y, z }, faceNormal, synthesisOpts, _gridSynthResult);
-                tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
-            }
-            emittedForRegion++;
-            candidates.push({
-                id: `${kind}-${island.id}-${x.toFixed(2)}-${y.toFixed(2)}`,
-                tipPos: { x, y, z },
-                tipNormal,
-                modelId: '',
-                source: 'overhang',
-                islandAreaMm2: settings.areaPerSupportMm2,
-                zHeight: z,
-                priority: 0,
-                gridPoint: true,
-                interior: island.interior,
-                nearBase: (nearPlateFlat && (z - resolvedMinZ) <= resolvedWindowMm) || undefined,
-            });
-        };
+        const checkPerPointStandoff = Boolean(
+            mesh
+            && !placementPolicy.supportAllIslands
+            && placementPolicy.suppressTrivialOverhangLedges
+            && !island.steepFlat
+            && !island.interior
+            && !island.isDetached
+            && !island.startIsland
+            && (
+                (island.coreBackedFraction ?? 0) >= 0.25
+                || (island.maxCantileverStandoffMm !== undefined && (island.areaMm2 ?? 0) <= 25)
+            ),
+        );
 
         // Sliver test: nothing survives footprint erosion → ring only. A rib
         // thinner than one lattice cell is treated the same way — infilling it
@@ -1194,16 +1226,166 @@ export function generateGridCandidates(
 
         const ringFloor = PERIMETER_SPACING_FLOOR_MM;
         const ringSpacing = Math.max(ringFloor, spacing * PERIMETER_RING_FACTOR) * stride;
-        const anchorBackoffSq = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing) ** 2;
+        const anchorBackoff = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing);
+        const anchorBackoffSq = anchorBackoff * anchorBackoff;
+        const relaxedBackoff = Math.max(0.55, 0.42 * ringSpacing);
+        const relaxedBackoffSq = relaxedBackoff * relaxedBackoff;
         const isNearPinnedAnchor = (x: number, y: number, z: number): boolean => {
             for (const a of pinnedAnchors) {
                 const dx = x - a.x;
                 const dy = y - a.y;
-                if (dx * dx + dy * dy <= anchorBackoffSq && Math.abs(z - a.z) <= 1.0) {
+                const distSq = dx * dx + dy * dy;
+                const dz = z - a.z;
+                if (Math.abs(dz) > 1.0) continue;
+                if (dz >= 0.18 && distSq >= 0.95 * 0.95) {
+                    if (distSq <= relaxedBackoffSq) return true;
+                } else if (distSq <= anchorBackoffSq) {
                     return true;
                 }
             }
             return false;
+        };
+
+        // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm²).
+        let birthZoneActive = false;
+        const birthContourPixels: Array<{ x: number; y: number; z: number }> = [];
+        const birthContourFallback: Array<{ x: number; y: number; z: number }> = [];
+        if ((island.areaMm2 ?? 0) >= 16.0 && !island.steepFlat && voxels.count > 0) {
+            let bMinX = Infinity;
+            let bMaxX = -Infinity;
+            let bMinY = Infinity;
+            let bMaxY = -Infinity;
+            let birthCount = 0;
+            for (let i = 0; i < voxels.count; i++) {
+                const vz = footprintZ(voxels, i) ?? island.baseZ;
+                const dz = vz - island.baseZ;
+                if (dz <= 0.08 || dz > 1.25) continue;
+                const vx = footprintX(voxels, i);
+                const vy = footprintY(voxels, i);
+                if (dz <= 0.60) {
+                    birthCount++;
+                    if (vx < bMinX) bMinX = vx;
+                    if (vx > bMaxX) bMaxX = vx;
+                    if (vy < bMinY) bMinY = vy;
+                    if (vy > bMaxY) bMaxY = vy;
+                }
+                if (dz >= 0.22 && dz <= 0.48) {
+                    birthContourPixels.push({ x: vx, y: vy, z: vz });
+                } else if (dz >= 0.18 && dz <= 0.55) {
+                    birthContourFallback.push({ x: vx, y: vy, z: vz });
+                }
+            }
+            const cellAreaMm2 = (island.areaMm2 ?? 0) / Math.max(1, voxels.count);
+            const birthAreaMm2 = birthCount * cellAreaMm2;
+            const birthSpanXY = birthCount > 0 ? Math.hypot(bMaxX - bMinX, bMaxY - bMinY) : 0;
+            birthZoneActive = birthSpanXY >= 2.4 || birthAreaMm2 >= 4.0;
+        }
+        const regionEmittedXY: Array<{ x: number; y: number }> = [];
+
+        const emitPoint = (
+            x: number,
+            y: number,
+            z: number,
+            kind: 'grid' | 'fill',
+            faceIndex?: number | null,
+            priority = 0,
+        ) => {
+            let emitX = x;
+            let emitY = y;
+            let emitZ = z;
+            let emitFaceIndex = faceIndex;
+            let snappedMicroIslandId: string | undefined;
+
+            const lockedPrimary = useWorldLattice && (priority === 2 || isPrimaryWorldNode(x, y));
+            if (!lockedPrimary && sortedMicroAttractors.length > 0 && z <= anchorBandTop) {
+                const snapReach = Math.min(0.45 * spacing, 0.85);
+                const snapReachSq = snapReach * snapReach;
+                const minInterSnap = Math.max(0.75 * spacing, 2.5 * bandTipDia);
+                const minInterSnapSq = minInterSnap * minInterSnap;
+                for (const m of sortedMicroAttractors) {
+                    if (claimedMicro.has(m.id)) continue;
+                    if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== island.id) continue;
+                    const dx = m.contact.x - x;
+                    const dy = m.contact.y - y;
+                    if (dx * dx + dy * dy > snapReachSq) continue;
+                    if (m.contact.z > z + 0.03) continue;
+                    if (isNearPinnedAnchor(m.contact.x, m.contact.y, m.contact.z)) continue;
+                    let tooCloseToPrevSnap = false;
+                    for (const sp of snappedMicroPositions) {
+                        const sdx = m.contact.x - sp.x;
+                        const sdy = m.contact.y - sp.y;
+                        if (Math.abs(m.contact.z - sp.z) <= 1.5 && sdx * sdx + sdy * sdy < minInterSnapSq) {
+                            tooCloseToPrevSnap = true;
+                            break;
+                        }
+                    }
+                    if (tooCloseToPrevSnap) continue;
+                    if (mesh && !hasSolidSurfaceBridge(mesh, { x, y, z }, m.contact)) continue;
+                    const reSample = surfaceAt(m.contact.x, m.contact.y);
+                    if (!reSample && m.coveredByOverhangId !== island.id) continue;
+                    const candidateFace = reSample && reSample.faceIndex != null && Math.abs(reSample.z - m.contact.z) <= 0.05
+                        ? reSample.faceIndex
+                        : null;
+                    const candidateZ = candidateFace != null ? reSample!.z : m.contact.z;
+                    if (candidateZ > anchorBandTop) continue;
+                    if (modelId && mesh && isSupportBlockedContact(modelId, mesh, m.contact.x, m.contact.y, candidateZ, candidateFace)) continue;
+
+                    emitX = m.contact.x;
+                    emitY = m.contact.y;
+                    emitZ = candidateZ;
+                    emitFaceIndex = candidateFace;
+                    snappedMicroIslandId = m.id;
+                    claimedMicro.add(m.id);
+                    snappedMicroPositions.push({ x: emitX, y: emitY, z: emitZ });
+                    break;
+                }
+            }
+
+            if (emitZ > anchorBandTop) return;
+            // Support blockers: refuse contacts painted as nogo. Lattice and
+            // ring points carry the sampler's face for free; voxel-fallback
+            // points resolve it with one raycast. Empty mask → no raycasts.
+            if (modelId && mesh && isSupportBlockedContact(modelId, mesh, emitX, emitY, emitZ, emitFaceIndex)) return;
+            // The contact leans into the face it actually lands on; the
+            // region-wide normal is only the fallback (voxel sampler, blockers).
+            const faceNormal = mesh && emitFaceIndex != null ? faceNormalAt(mesh, emitFaceIndex) : null;
+            const rawSurfaceNormal = faceNormal ?? surfaceNormal;
+            if (checkPerPointStandoff && !snappedMicroIslandId && mesh) {
+                const rLen = Math.hypot(rawSurfaceNormal.x, rawSurfaceNormal.y, rawSurfaceNormal.z);
+                const localAngleDeg = rLen > 1e-6
+                    ? (Math.acos(Math.min(1, Math.abs(rawSurfaceNormal.z) / rLen)) * 180) / Math.PI
+                    : (island.overhangAngleDeg ?? 0);
+                const wLedge = placementPolicy.maxSelfSupportingLedgeMm(localAngleDeg);
+                if (wLedge > 0 && measureCandidateCantileverStandoffMm({ x: emitX, y: emitY, z: emitZ }, rawSurfaceNormal, mesh) <= wLedge) {
+                    return;
+                }
+            }
+            let tipNormal = rawSurfaceNormal;
+            let synthesisRegime: PlacementNormalRegime | undefined;
+            if (mesh && emitFaceIndex != null && faceNormal && synthesisOpts) {
+                const synth = synthesizePlacementNormal(mesh, { x: emitX, y: emitY, z: emitZ }, faceNormal, synthesisOpts, _gridSynthResult);
+                tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+                synthesisRegime = synth.regime;
+            }
+            emittedForRegion++;
+            candidates.push({
+                id: `${kind}-${island.id}-${emitX.toFixed(2)}-${emitY.toFixed(2)}`,
+                tipPos: { x: emitX, y: emitY, z: emitZ },
+                tipNormal,
+                surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
+                ...(synthesisRegime ? { synthesisRegime } : {}),
+                ...(mesh && emitFaceIndex != null ? { preResolved: true } : {}),
+                ...(snappedMicroIslandId ? { snappedMicroIslandId } : {}),
+                modelId: '',
+                source: 'overhang',
+                islandAreaMm2: settings.areaPerSupportMm2,
+                zHeight: emitZ,
+                priority,
+                gridPoint: true,
+                interior: island.interior,
+                nearBase: (isCompactNearPlate && (emitZ - resolvedMinZ) <= resolvedWindowMm) || undefined,
+            });
+            regionEmittedXY.push({ x: emitX, y: emitY });
         };
 
         const majorDim = Math.max(width, height);
@@ -1232,7 +1414,108 @@ export function generateGridCandidates(
         }
 
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
-        if (!centerlineUsed && hasPolygonLoops) {
+        if (!centerlineUsed && useWorldLattice) {
+            let sSub: number;
+            if (spacing <= sGrid) {
+                let nSub = Math.max(1, Math.ceil(sGrid / spacing));
+                while (
+                    nSub > 1
+                    && (Math.floor(spanX / (sGrid / nSub)) + 2) * (Math.floor(spanY / (sGrid / nSub)) + 2) > MAX_GRID_CANDIDATES_PER_REGION
+                ) {
+                    nSub -= 1;
+                }
+                if (
+                    nSub === 1
+                    && (Math.floor(spanX / sGrid) + 2) * (Math.floor(spanY / sGrid) + 2) > MAX_GRID_CANDIDATES_PER_REGION
+                ) {
+                    let kStride = 2;
+                    while ((Math.floor(spanX / (sGrid * kStride)) + 2) * (Math.floor(spanY / (sGrid * kStride)) + 2) > MAX_GRID_CANDIDATES_PER_REGION) {
+                        kStride += 1;
+                    }
+                    sSub = sGrid * kStride;
+                } else {
+                    sSub = sGrid / nSub;
+                }
+            } else {
+                let kStride = Math.max(1, Math.round(spacing / sGrid));
+                while ((Math.floor(spanX / (sGrid * kStride)) + 2) * (Math.floor(spanY / (sGrid * kStride)) + 2) > MAX_GRID_CANDIDATES_PER_REGION) {
+                    kStride += 1;
+                }
+                sSub = sGrid * kStride;
+            }
+
+            const emittedLattice: Array<{ x: number; y: number }> = [];
+
+            if (!isSliver) {
+                const kxMin = Math.ceil((minX + inset - 1e-6) / sSub);
+                const kxMax = Math.floor((maxX - inset + 1e-6) / sSub);
+                const kyMin = Math.ceil((minY + inset - 1e-6) / sSub);
+                const kyMax = Math.floor((maxY - inset + 1e-6) / sSub);
+                for (let kx = kxMin; kx <= kxMax; kx++) {
+                    const x = kx * sSub;
+                    for (let ky = kyMin; ky <= kyMax; ky++) {
+                        const y = ky * sSub;
+                        const s = surfaceAt(x, y);
+                        if (s && !isNearPinnedAnchor(x, y, s.z)) {
+                            emittedLattice.push({ x, y });
+                            emitPoint(x, y, s.z, 'grid', s.faceIndex, isPrimaryWorldNode(x, y) ? 2 : 1);
+                        }
+                    }
+                }
+                if (emittedLattice.length === 0) {
+                    const cx = minX + 0.5 * width;
+                    const cy = minY + 0.5 * height;
+                    const nx0 = Math.round(cx / sGrid) * sGrid;
+                    const ny0 = Math.round(cy / sGrid) * sGrid;
+                    const s0 = surfaceAt(nx0, ny0);
+                    if (s0 && !isNearPinnedAnchor(nx0, ny0, s0.z)) {
+                        emittedLattice.push({ x: nx0, y: ny0 });
+                        emitPoint(nx0, ny0, s0.z, 'grid', s0.faceIndex, 2);
+                    } else if (Math.min(width, height) < 2.5 * sGrid) {
+                        const sc = surfaceAt(cx, cy);
+                        if (sc && !isNearPinnedAnchor(cx, cy, sc.z)) {
+                            emittedLattice.push({ x: cx, y: cy });
+                            emitPoint(cx, cy, sc.z, 'grid', sc.faceIndex, 1);
+                        }
+                    }
+                }
+            }
+
+            const latticeExclusionSq = (0.45 * Math.min(ringSpacing, sSub)) ** 2;
+            const isNearEmittedLattice = (x: number, y: number): boolean => {
+                for (const lp of emittedLattice) {
+                    const dx = x - lp.x;
+                    const dy = y - lp.y;
+                    if (dx * dx + dy * dy <= latticeExclusionSq) return true;
+                }
+                return false;
+            };
+
+            if (hasPolygonLoops) {
+                const boundary = sampleBoundary2D(
+                    insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
+                    ringSpacing,
+                    surfaceAt,
+                    { tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat },
+                ) ?? [];
+                for (const b of boundary) {
+                    if (isNearEmittedLattice(b.x, b.y) || isNearPinnedAnchor(b.x, b.y, b.z)) continue;
+                    emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null, 0);
+                }
+            } else {
+                const boundary: Array<{ x: number; y: number; z: number; faceIndex?: number }> = buildBoundaryPoints(
+                    eroded.count > 0 ? eroded : voxels,
+                    ringSpacing,
+                    minZ,
+                );
+                for (const b of boundary) {
+                    if (isNearEmittedLattice(b.x, b.y)) continue;
+                    const sampled = surfaceAt(b.x, b.y);
+                    if (!sampled || isNearPinnedAnchor(b.x, b.y, sampled.z)) continue;
+                    emitPoint(b.x, b.y, sampled.z, 'fill', sampled.faceIndex ?? b.faceIndex ?? null, 0);
+                }
+            }
+        } else if (!centerlineUsed && hasPolygonLoops) {
             // Perimeter-first + hexagonal interior infill on real mesh boundaries:
             // emit the corner-pinned, leading-edge-graded boundary ring first so
             // infill never eats edge supports, then pack interior with staggered hex cells.
@@ -1241,7 +1524,10 @@ export function generateGridCandidates(
                 insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
                 ringSpacing,
                 surfaceAt,
-                { tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat },
+                {
+                    tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat,
+                    birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
+                },
             ) ?? [];
             for (const b of boundary) {
                 if (isNearPinnedAnchor(b.x, b.y, b.z)) continue;
@@ -1253,14 +1539,27 @@ export function generateGridCandidates(
                 const hexRowTarget = spacing * Math.sqrt(3) * 0.5;
                 const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
                 const hexRowStep = spanY / nyHex;
+                const stepY = hexRowStep * stride;
+                const stepX = spacingX * stride;
+                const centerX = (minX + maxX) * 0.5;
+                const centerY = (minY + maxY) * 0.5;
+                const xLo = minX + inset - 1e-6;
+                const xHi = maxX - inset + 1e-6;
+                const yLo = minY + inset - 1e-6;
+                const yHi = maxY - inset + 1e-6;
+                const maxRj = stepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / stepY) : 0;
+                const maxRi = stepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / stepX) : 0;
                 const ringExclusionSq = (ringSpacing * 0.62) ** 2;
                 let emittedInfill = 0;
-                for (let j = 0; j <= nyHex; j += stride) {
-                    const rowShift = (Math.floor(j / stride) % 2 === 1) ? 0.5 * spacingX * stride : 0;
-                    const y = minY + inset + j * hexRowStep;
-                    for (let i = 0; i <= nx; i += stride) {
-                        const x = minX + inset + i * spacingX + rowShift;
-                        if (x > maxX - inset + 1e-6) continue;
+                for (let rj = -maxRj; rj <= maxRj; rj++) {
+                    const y = centerY + rj * stepY;
+                    if (y < yLo || y > yHi) continue;
+                    const oddRow = (Math.abs(rj) % 2) === 1;
+                    const iStart = oddRow ? -maxRi - 1 : -maxRi;
+                    const iEnd = maxRi;
+                    for (let ri = iStart; ri <= iEnd; ri++) {
+                        const x = centerX + (oddRow ? (ri + 0.5) * stepX : ri * stepX);
+                        if (x < xLo || x > xHi) continue;
                         let nearRing = false;
                         for (const rp of ringPoints) {
                             const dx = x - rp.x;
@@ -1337,6 +1636,43 @@ export function generateGridCandidates(
                 if (!sampled) continue;
                 if (isNearPinnedAnchor(b.x, b.y, sampled.z)) continue;
                 emitPoint(b.x, b.y, sampled.z, 'fill', sampled.faceIndex ?? b.faceIndex ?? null);
+            }
+        }
+
+        if (birthZoneActive) {
+            const contourPool = birthContourPixels.length > 0 ? birthContourPixels : birthContourFallback;
+            if (contourPool.length > 0) {
+                let cMinX = Infinity;
+                let cMaxX = -Infinity;
+                let cMinY = Infinity;
+                let cMaxY = -Infinity;
+                for (const p of contourPool) {
+                    if (p.x < cMinX) cMinX = p.x;
+                    if (p.x > cMaxX) cMaxX = p.x;
+                    if (p.y < cMinY) cMinY = p.y;
+                    if (p.y > cMaxY) cMaxY = p.y;
+                }
+                const sortByY = (cMaxY - cMinY) >= (cMaxX - cMinX);
+                contourPool.sort((a, b) => (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y));
+                const minDistSq = (0.65 * spacing) ** 2;
+                let contourEmitted = 0;
+                for (const p of contourPool) {
+                    if (contourEmitted >= 8) break;
+                    let covered = false;
+                    for (const existing of regionEmittedXY) {
+                        const dx = p.x - existing.x;
+                        const dy = p.y - existing.y;
+                        if (dx * dx + dy * dy < minDistSq) {
+                            covered = true;
+                            break;
+                        }
+                    }
+                    if (covered) continue;
+                    const s = surfaceAt(p.x, p.y);
+                    if (!s || isNearPinnedAnchor(p.x, p.y, s.z)) continue;
+                    emitPoint(p.x, p.y, s.z, 'fill', s.faceIndex);
+                    contourEmitted++;
+                }
             }
         }
 

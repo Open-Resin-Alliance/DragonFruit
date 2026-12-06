@@ -15,7 +15,7 @@
 
 import * as THREE from 'three';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
-import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import type { DetectedIsland, SubVolumeBranch } from '@/volumeAnalysis/Islands/types';
 import { setSnapshot } from '../state';
 import { setSettings } from '../Settings/state';
 import type { AutoPlaceProgressCallback } from './autoPlace';
@@ -81,6 +81,7 @@ export type AutoPlaceWorkerPayload = {
     sizingBands?: Record<string, SizingBand>;
     modelId: string;
     islands: SerializedIsland[];
+    subVolumeBranches?: SubVolumeBranch[];
     settingsOverride?: Partial<AutoSupportSettings>;
     /** Print profile layer height; the worker has no profile store, so the
      *  sampling resolution must travel with the request. */
@@ -368,6 +369,7 @@ export function runAutoPlaceRequest(
         cavityMesh,
         payload.layerHeightMm,
         payload.tensileStrengthMpa,
+        payload.subVolumeBranches,
     );
 }
 

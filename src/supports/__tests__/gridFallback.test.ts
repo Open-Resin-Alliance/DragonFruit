@@ -25,7 +25,7 @@ import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 
 const MODEL_ID = 'grid-fallback';
-const GRID_SPACING_MM = 4;
+const GRID_SPACING_MM = 6;
 const UNDERSIDE_Z = 18;
 
 /**

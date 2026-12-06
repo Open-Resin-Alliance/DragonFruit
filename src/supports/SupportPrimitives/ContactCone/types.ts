@@ -17,6 +17,11 @@ export interface ContactDiskProfile {
      * joints/twigs; when absent the nib keeps the pure angle-based thickness.
      */
     contactDiameterMm?: number;
+    /**
+     * Explicit per-point penetration depth ceiling (mm), e.g. from Pen-A1
+     * thin-wall ray clamping so global tip offset never punches through thin ribs.
+     */
+    maxSafePenetrationMm?: number;
 }
 
 /**
@@ -40,6 +45,11 @@ export type SupportTipProfile = {
      * shaft thickening (`syncContactConeDiameters`) never blows out narrow features.
      */
     maxContactDiameterMm?: number;
+    /**
+     * Explicit per-point body ceiling (mm), used when an open-plate spike falls
+     * through to a slim Leaf so host thickening keeps cone body <= 0.50 mm.
+     */
+    maxBodyDiameterMm?: number;
     /**
      * Explicit per-point penetration depth ceiling (mm), e.g. from Pen-A1
      * thin-wall ray clamping so global tip offset never punches through thin ribs.

@@ -5,6 +5,8 @@ import type { ToppleRiskReport } from './toppleRisk';
 
 export type { AutoPlacedTypeId };
 
+export type PlacementNormalRegime = 'raw' | 'flat' | 'edge-bisector' | 'curved';
+
 /** A type the ledger can report, from the registry's declared set. */
 export type PlacedKind = AutoPlacedTypeId;
 /** A hosted member auto-placement can attach: what the member walk visits. */
@@ -19,10 +21,16 @@ export type PlacementOutcomeKind = SupportTypeId | 'reject';
 export interface CandidatePoint {
     /** Unique stable id from the source DetectedIsland. */
     id: string;
+    /** Source DetectedIsland id (preserved even on split/sub-apex/fill candidates). */
+    islandId?: string;
     /** Contact point on the model surface in world mm coordinates. */
     tipPos: Vec3;
     /** Surface normal at the contact point (world space, smoothed). */
     tipNormal: Vec3;
+    /** Raw unsmoothed triangle surface normal prior to contact normal synthesis. */
+    surfaceNormal?: Vec3;
+    /** Regime reported by PlacementNormalSynthesis for tipNormal. */
+    synthesisRegime?: PlacementNormalRegime;
     /** The model this candidate belongs to. */
     modelId: string;
     /** Which detector produced this candidate. */
@@ -51,6 +59,22 @@ export interface CandidatePoint {
     /** Detached slice start island (`isDetached`): never dropped by 0.5 mm dedup
      *  or Voronoi pruning; only merged onto a contact covering the same slice layer. */
     isStart?: boolean;
+    /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+    prominenceMm?: number;
+    /** Id of covering OverhangRegion when merged over/near an overhang patch. */
+    coveredByOverhangId?: string;
+    /** True when this discrete candidate represents or evicts an OverhangRegion. */
+    backsOverhangRegion?: boolean;
+    /** Peak pre-merge layer area across the island's Z span (mm²). */
+    peakAreaMm2?: number;
+    /** Unmerged vertical layer span height before merging into model bulk (mm). */
+    unmergedSpanMm?: number;
+    /** True when the enclosing solid component is mid-air detached. */
+    isDetached?: boolean;
+    /** True when tipPos/tipNormal were resolved directly against model triangles. */
+    preResolved?: boolean;
+    /** Id of a shallow overhang micro-texture attractor this candidate snapped onto. */
+    snappedMicroIslandId?: string;
 }
 
 /** Why a candidate was rejected. */
@@ -72,6 +96,7 @@ export interface ForestLedgerEntry {
     displayId: string;
     kind: PlacedKind;
     entityId: string;
+    islandId?: string;
     areaMm2: number;
     zHeight: number;
     preset: 'detail' | 'structure' | 'anchor';

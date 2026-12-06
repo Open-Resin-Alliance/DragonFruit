@@ -331,6 +331,15 @@ export function computeNormalSynthesisMetrics(
             recordCone(stick.contactConeB, 'stick');
         }
     }
+    for (const twig of Object.values(draft.twigs ?? {})) {
+        if (twig.modelId !== modelId) continue;
+        if (typeof twig.contactDiskA?.profile?.maxSafePenetrationMm === 'number') {
+            thinWallClampedCount++;
+        }
+        if (typeof twig.contactDiskB?.profile?.maxSafePenetrationMm === 'number') {
+            thinWallClampedCount++;
+        }
+    }
 
     const byKind = Object.fromEntries(
         SUPPORT_KINDS.map((kind) => [kind, finalizeDistribution(byKindAcc[kind])]),

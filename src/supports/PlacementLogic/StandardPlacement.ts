@@ -2,8 +2,11 @@ import { Vec3, LimitationCode, WarningCode } from '../types';
 import type { SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import { getSocketPosition } from '../SupportPrimitives/ContactCone';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
-import { getSettings } from '../Settings/state';
-import { resolveConeAxisPolicy } from './ConeAxisPolicy';
+import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
+import {
+    clampConeAxisDeviationFromSurfaceNormal,
+    resolveConeAxisPolicy,
+} from './ConeAxisPolicy';
 
 export interface TrunkPlacementInput {
     tipPos: Vec3;
@@ -62,13 +65,35 @@ export function calculateStandardPlacement(input: TrunkPlacementInput): TrunkPla
     const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
     const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
 
-    const { coneAxis, surfaceAngleFromUpDeg, minAllowedSurfaceAngleFromUpDeg } = resolveConeAxisPolicy({
+    const { coneAxis: policyConeAxis, surfaceAngleFromUpDeg, minAllowedSurfaceAngleFromUpDeg } = resolveConeAxisPolicy({
         surfaceNormal: tipNormal,
         coneAngleMode,
         adaptiveConeAngleOffsetDeg,
     });
+    const scoped = getScopedTipConeOverrides();
+    const effectiveMinAllowedDeg =
+        scoped?.minAllowedSurfaceAngleFromUpDeg !== undefined
+            ? Math.min(minAllowedSurfaceAngleFromUpDeg, scoped.minAllowedSurfaceAngleFromUpDeg)
+            : minAllowedSurfaceAngleFromUpDeg;
+    let coneAxis = policyConeAxis;
+    if (scoped?.maxConeAxisDeviationDeg !== undefined && surfaceAngleFromUpDeg < 95) {
+        const horizLen = Math.hypot(tipNormal.x, tipNormal.y);
+        if (horizLen > 1e-6) {
+            const targetLeanRad = (65 * Math.PI) / 180;
+            const targetAxis: Vec3 = {
+                x: (tipNormal.x / horizLen) * Math.sin(targetLeanRad),
+                y: (tipNormal.y / horizLen) * Math.sin(targetLeanRad),
+                z: -Math.cos(targetLeanRad),
+            };
+            coneAxis = clampConeAxisDeviationFromSurfaceNormal(
+                tipNormal,
+                targetAxis,
+                scoped.maxConeAxisDeviationDeg,
+            );
+        }
+    }
 
-    if (surfaceAngleFromUpDeg < minAllowedSurfaceAngleFromUpDeg) {
+    if (surfaceAngleFromUpDeg < effectiveMinAllowedDeg) {
         // Upward facing (or effectively flat/up/vertical)
         error = 'ANGLE_TOO_STEEP';
     } else if (surfaceAngleFromUpDeg <= 115) {

@@ -8,10 +8,11 @@ import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone/cont
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getSettings } from '../../Settings/state';
 import { inlineRootId } from '../../supportTypeRegistry';
-import { resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
+import { clampConeAxisDeviationFromSurfaceNormal, resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
+import { applySizingOverridesToSettings, type SizeOverrides } from '../../autoSupport/parameterSizing';
 import { v4 as uuidv4 } from 'uuid';
-import { getRaftSettings } from '../../Rafts/Crenelated/RaftState';
+import { getRaftSettingsForModel } from '../../Rafts/Crenelated/RaftState';
 
 const STUMP_ROOT_BASE_DIAMETER_MM = 2.0;
 const STUMP_ROOT_TOP_DIAMETER_MM = 1.5;
@@ -23,6 +24,9 @@ export interface StumpBuildInput {
     tipNormal: Vec3;
     modelId: string;
     mesh?: THREE.Mesh;
+    overrides?: SizeOverrides;
+    coneAxisOverride?: Vec3;
+    targetSocketXY?: { x: number; y: number };
 }
 
 export interface StumpBuildResult {
@@ -31,12 +35,43 @@ export interface StumpBuildResult {
 }
 
 export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
-    const { tipPos, tipNormal, modelId, mesh } = input;
+    const { tipPos, tipNormal, modelId, mesh, overrides, coneAxisOverride, targetSocketXY } = input;
 
-    const settings = getSettings();
-    const settingsCodeHex = encodeSupportSettingsHex(settings);
-    const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
-    const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
+    const baseSettings = getSettings();
+    const effectiveSettings = overrides
+        ? applySizingOverridesToSettings(baseSettings, overrides)
+        : baseSettings;
+    const settingsCodeHex = encodeSupportSettingsHex(effectiveSettings);
+    const coneAngleMode = effectiveSettings.tip.coneAngleMode ?? 'normal';
+    const adaptiveConeAngleOffsetDeg = effectiveSettings.tip.adaptiveConeAngleOffsetDeg ?? 30;
+
+    //Tiered sizing when auto-support overrides are provided; preserve legacy manual defaults otherwise.
+    let jointDiameter = STUMP_JOINT_DIAMETER_MM;
+    let coneBodyDiameter = STUMP_JOINT_DIAMETER_MM - 0.1;
+    let rootTopDiameter = STUMP_ROOT_TOP_DIAMETER_MM;
+    let rootBaseDiameter = STUMP_ROOT_BASE_DIAMETER_MM;
+    if (overrides !== undefined) {
+        const dShaft = overrides.shaftDiameterMm ?? effectiveSettings.shaft.diameterMm;
+        const dContact = overrides.tipContactDiameterMm ?? effectiveSettings.tip.contactDiameterMm;
+        const dRoots = overrides.rootsDiameterMm ?? effectiveSettings.roots.diameterMm;
+        jointDiameter = Math.min(1.5, Math.max(0.9, dShaft + 0.1));
+        coneBodyDiameter = Math.min(1.4, Math.max(dContact, jointDiameter - 0.1));
+        rootTopDiameter = jointDiameter;
+        rootBaseDiameter = Math.min(2.0, Math.max(1.4, Math.max(rootTopDiameter + 0.3, 0.85 * dRoots)));
+    }
+
+    const raft = getRaftSettingsForModel(modelId);
+    const raftThickness = raft.thickness ?? 0;
+    const ANCHOR_DISK_HEIGHT_MM = 0.1;
+    const effectiveDiskHeight = ANCHOR_DISK_HEIGHT_MM;
+    const effectiveRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
+        ? Math.max(STUMP_ROOT_HEIGHT_MM, raftThickness + 0.5)
+        : STUMP_ROOT_HEIGHT_MM;
+    const verticalOffset = 0;
+
+    // Sphere center Z = verticalOffset + effectiveDiskHeight + coneHeight
+    // (sphere center is at top of cone, not offset by radius)
+    const targetSocketZ = verticalOffset + effectiveDiskHeight + effectiveRootHeight;
 
     const { coneAxis } = resolveConeAxisPolicy({
         surfaceNormal: tipNormal,
@@ -44,29 +79,34 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         adaptiveConeAngleOffsetDeg,
     });
 
-    const effectiveConeAxis = coneAxis ?? tipNormal;
+    let effectiveConeAxis = coneAxis ?? tipNormal;
+    if (targetSocketXY && tipPos.z > targetSocketZ + 1e-4) {
+        const dx = targetSocketXY.x - tipPos.x;
+        const dy = targetSocketXY.y - tipPos.y;
+        const dz = targetSocketZ - tipPos.z;
+        const len = Math.hypot(dx, dy, dz);
+        if (len > 1e-6) {
+            effectiveConeAxis = clampConeAxisDeviationFromSurfaceNormal(
+                tipNormal,
+                { x: dx / len, y: dy / len, z: dz / len },
+                30,
+            );
+        }
+    } else if (coneAxisOverride) {
+        effectiveConeAxis = clampConeAxisDeviationFromSurfaceNormal(tipNormal, coneAxisOverride, 30);
+    }
+
     const tipProfile: SupportTipProfile = {
         type: 'disk',
-        contactDiameterMm: settings.tip.contactDiameterMm,
-        bodyDiameterMm: settings.tip.bodyDiameterMm,
-        lengthMm: settings.tip.lengthMm,
-        penetrationMm: settings.tip.penetrationMm,
+        contactDiameterMm: effectiveSettings.tip.contactDiameterMm,
+        bodyDiameterMm: coneBodyDiameter,
+        lengthMm: effectiveSettings.tip.lengthMm,
+        penetrationMm: effectiveSettings.tip.penetrationMm,
         diskThicknessMm: 0.1,
         maxStandoffMm: 1.5,
         standoffAngleThreshold: Math.PI / 4,
     };
 
-    // Compute raft vertical offset (must match RootsRenderer logic)
-    const raft = getRaftSettings();
-    const hasSolidBottom = raft.bottomMode === 'solid';
-    const raftThickness = raft.thickness ?? 0;
-    const ANCHOR_DISK_HEIGHT_MM = 0.1;
-    const effectiveDiskHeight = ANCHOR_DISK_HEIGHT_MM;
-    const verticalOffset = 0;
-
-    // Sphere center Z = verticalOffset + effectiveDiskHeight + coneHeight
-    // (sphere center is at top of cone, not offset by radius)
-    const targetSocketZ = verticalOffset + effectiveDiskHeight + STUMP_ROOT_HEIGHT_MM;
     const dzPerUnit = effectiveConeAxis.z;
     const coneLength = Math.abs(dzPerUnit) > 1e-6
         ? (targetSocketZ - tipPos.z) / dzPerUnit
@@ -98,13 +138,15 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
             profile: {
                 ...tipProfile,
                 lengthMm: effectiveConeLength,
-                bodyDiameterMm: STUMP_JOINT_DIAMETER_MM - 0.1,
+                bodyDiameterMm: coneBodyDiameter,
             },
         },
         tipPos,
         tipNormal,
         guessedSocketPos,
         mesh,
+        // Manual placement (no auto tier overrides) gets the Pen-A1 safeguards.
+        { edgeSafeguards: Boolean(mesh && !overrides) },
     );
     const socketPos = getFinalSocketPosition(authoredCone);
 
@@ -114,7 +156,7 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
     const joint: Joint = {
         id: uuidv4(),
         pos: jointPos,
-        diameter: STUMP_JOINT_DIAMETER_MM,
+        diameter: jointDiameter,
     };
 
     const contactCone: ContactCone = {
@@ -129,9 +171,9 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         modelId,
         settingsCodeHex,
         rootPos,
-        rootBaseDiameter: STUMP_ROOT_BASE_DIAMETER_MM,
-        rootTopDiameter: STUMP_ROOT_TOP_DIAMETER_MM,
-        rootHeight: STUMP_ROOT_HEIGHT_MM,
+        rootBaseDiameter,
+        rootTopDiameter,
+        rootHeight: effectiveRootHeight,
         joint,
         segments: [],
         contactCone,
@@ -145,9 +187,9 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
             id: inlineRootId(stumpId),
             modelId,
             transform: { pos: rootPos, rot: { x: 0, y: 0, z: 0, w: 1 } },
-            diameter: STUMP_ROOT_BASE_DIAMETER_MM,
+            diameter: rootBaseDiameter,
             diskHeight: ANCHOR_DISK_HEIGHT_MM,
-            coneHeight: STUMP_ROOT_HEIGHT_MM,
+            coneHeight: effectiveRootHeight,
         },
         segments: [],
         contactCone,

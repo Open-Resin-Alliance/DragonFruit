@@ -690,17 +690,15 @@ whole-frame structural stress on the assembled forest via
     different unbraced spire needs. The buttress is one per trunk and capped at
     `MAX_STRESS_KICKSTANDS_PER_PASS` (2) per round; a trunk that already has a
     kickstand is skipped.
-  - **A capped shaft gets a longer strut before it is left over.** When a
-    member is at its diameter cap and the normal brace search finds no host
-    inside the aesthetic `maxBraceLengthMm`, the request carries
-    `MAX_CAPPED_STRUT_SPAN_MM` (16 mm). `addTargetedStressBraces` then searches
-    that wider plan radius and may place a longer lateral tie; the canopy,
-    clearance, angle and one-pair gates are unchanged. If a trunk already has
-    one plate buttress, a second opposing kickstand strut is allowed
-    (`buttressTrunkWithKickstand(..., { allowAdditional: true })`), capped at
-    two. If neither a host inside 16 mm nor a second legal plate azimuth
-    exists, the member remains over its limit at the cap and the report says
-    so; that residual is a geometric limit, not a missing solve pass.
+  - **A capped shaft gets a brace request and a second plate strut before it is left over.** When a
+    member is at its diameter cap (`memberAtReinforcementCap`), the stress loop
+    queues an `addTargetedStressBraces` lateral tie request; the canopy,
+    clearance, angle and one-pair gates still govern whether a legal tie lands.
+    If a trunk already has one plate buttress, a second opposing kickstand strut
+    is allowed (`buttressTrunkWithKickstand(..., { allowAdditional: true })`),
+    capped at two. If neither a brace nor a second legal plate azimuth exists,
+    the member falls through to the model-coupled twig/cap stages below or
+    remains over its limit at the cap in the report.
   - **A capped member can take a model-coupled twig strut.** When a member is
     at its diameter cap and its brace request does not land, the stress loop
     calls `buildCavityBridge` from that member's own contact to the model below
@@ -1301,13 +1299,11 @@ Every run logs where its time went, one line plus a detail line:
   `resize:validate`, `resize:requeue`, `resize:cross-repair`,
   `resize:cone-sync`, `bracing:auto`, `bracing:stress`. Read those before
   optimizing a phase by name.
-- **Cross repair is local-first and bounded.** It tries another legal Z on the
-  member's existing host first; only then a nearby host (8 mm) and at most
-  `MAX_CROSS_REHOST_REMOTE_ATTEMPTS` (8) forest-wide attempts. Every remote
-  attempt can build a branch cone, and the old unbounded forest pool made this
-  the dominant resize cost. Unresolved `cross` orphans stay flagged in the
-  report rather than paying for a sweep; the flags are the knob if a model
-  needs more repair.
+- **Cross repair re-hosts onto the nearest clear host or falls back standalone.**
+  `resolveCrossOrphansUncapped` (`leafConsolidation.ts`) tries re-hosting each
+  shaft-crossing member onto the nearest non-crossing host inside `CROSS_REHOST_RADIUS_MM`,
+  then falls back to a validated standalone trunk or culls unresolvable
+  crossings so zero intersecting `cross` members remain.
 - The same data is on `result.analytics.timings` (`AutoPlaceTimings`), which is
   what the worker path logs: the worker's own `console` output never reaches the
   log bridge, so the client prints the timing it got back.

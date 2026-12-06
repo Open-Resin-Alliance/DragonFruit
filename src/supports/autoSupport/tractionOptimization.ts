@@ -1,11 +1,14 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { hasSolidSurfaceBridge } from './coverage';
 import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
+import { erodeFootprint } from './gridPlacement';
 import { resolveSizingBand } from './parameterSizing';
+import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 
 /** Coarse occupancy cell size (mm) for cross-sectional layer IoU clustering. */
@@ -66,6 +69,12 @@ export interface StefanPressureField {
     integratedForceMm4: number;
     /** Solid mask area reconstructed on the solver grid (mm²). */
     maskAreaMm2: number;
+    /** Row-major binary mask (`1` = solid cell continuously grounded to the build plate). */
+    coreGroundedMask?: Uint8Array;
+    /** Row-major 4-connected component label (`1..componentCount`, `0` = air). */
+    maskComponentLabels?: Int32Array;
+    /** Number of 4-connected solid components in `maskComponentLabels`. */
+    componentCount?: number;
 }
 
 export interface RepresentativeLayer {
@@ -142,6 +151,8 @@ export interface TractionOptimizationResult {
     candidates: CandidatePoint[];
     stats: TractionOptimizationStats;
     profile: RepresentativeLayerProfile;
+    /** Candidates moved by CVT whose surface positions/normals must be re-snapped. */
+    cvtMovedCandidates?: CandidatePoint[];
 }
 
 /** Modified Bessel function I_0(x) via power series (machine precision for x <= 10). */
@@ -326,30 +337,144 @@ export function solveStefanFieldFromSegments(
     };
 }
 
-/** Sample solved Screened Stefan pressure p̃ (mm²) at world `(x, y)` (3×3 max fallback on rim). */
+/** Sample solved Screened Stefan pressure p̃ (mm²) at world `(x, y)` (weighted 3×3 rim fallback). */
 export function sampleStefanPressure(field: StefanPressureField, x: number, y: number): number {
     const fi = (x - field.minX) / field.cellMm - 0.5;
     const fj = (y - field.minY) / field.cellMm - 0.5;
+    if (fi < -1.0 || fi > field.nx || fj < -1.0 || fj > field.ny) return 0;
     const i = Math.round(fi);
     const j = Math.round(fj);
-    if (i < 0 || i >= field.nx || j < 0 || j >= field.ny) return 0;
-    const direct = field.pressure[j * field.nx + i];
-    if (direct > 0) return direct;
-    // Surface overhang contacts can sit half a cell outside the rasterized interior;
-    // sample the immediate 3×3 neighborhood so rim overhangs feel the adjacent solid.
+    if (i >= 0 && i < field.nx && j >= 0 && j < field.ny) {
+        const direct = field.pressure[j * field.nx + i];
+        if (direct > 0) return direct;
+    }
+    // Surface overhang contacts can sit up to half a cell outside the rasterized
+    // solid boundary (including tight-bbox rims i = -1 / nx); weight the 3×3
+    // neighborhood by Euclidean distance and guard against bleeding across air holes.
+    const maxRimDistMm = 0.85 * field.cellMm;
+    const invFalloffMm = 1 / (1.5 * field.cellMm);
     let best = 0;
     for (let dj = -1; dj <= 1; dj++) {
         const jj = j + dj;
         if (jj < 0 || jj >= field.ny) continue;
+        const dyMm = (fj - jj) * field.cellMm;
         const row = jj * field.nx;
         for (let di = -1; di <= 1; di++) {
             const ii = i + di;
             if (ii < 0 || ii >= field.nx) continue;
             const p = field.pressure[row + ii];
-            if (p > best) best = p;
+            if (p <= 0) continue;
+            const dxMm = (fi - ii) * field.cellMm;
+            const dEuclid = Math.hypot(dxMm, dyMm);
+            if (dEuclid > maxRimDistMm) continue;
+            const weighted = p * Math.max(0, 1 - dEuclid * invFalloffMm);
+            if (weighted > best) best = weighted;
         }
     }
     return best;
+}
+
+/** Label 4-connected solid components (`pressure > 0`) on a Stefan pressure field. */
+export function labelStefanComponents(field: StefanPressureField): { labels: Int32Array; count: number } {
+    if (field.maskComponentLabels && field.componentCount !== undefined) {
+        return { labels: field.maskComponentLabels, count: field.componentCount };
+    }
+    const { nx, ny, pressure } = field;
+    const total = nx * ny;
+    const labels = new Int32Array(total);
+    const queue = new Int32Array(total);
+    let count = 0;
+
+    for (let idx = 0; idx < total; idx++) {
+        if (pressure[idx] <= 0 || labels[idx] !== 0) continue;
+        count++;
+        labels[idx] = count;
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = idx;
+        while (head < tail) {
+            const cur = queue[head++];
+            const ci = cur % nx;
+            const cj = (cur - ci) / nx;
+            if (ci > 0) {
+                const nIdx = cur - 1;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (ci + 1 < nx) {
+                const nIdx = cur + 1;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (cj > 0) {
+                const nIdx = cur - nx;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+            if (cj + 1 < ny) {
+                const nIdx = cur + nx;
+                if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                    labels[nIdx] = count;
+                    queue[tail++] = nIdx;
+                }
+            }
+        }
+    }
+
+    field.maskComponentLabels = labels;
+    field.componentCount = count;
+    return { labels, count };
+}
+
+function propagateGroundedMask(
+    prevField: StefanPressureField,
+    prevMask: Uint8Array,
+    currField: StefanPressureField,
+    dilateMm = 0.45,
+): Uint8Array {
+    const currMask = new Uint8Array(currField.nx * currField.ny);
+    const reachMm = dilateMm + 0.5 * prevField.cellMm;
+    const reachSq = reachMm * reachMm;
+    for (let j = 0; j < currField.ny; j++) {
+        const y = currField.minY + (j + 0.5) * currField.cellMm;
+        const pj0 = Math.max(0, Math.floor((y - reachMm - prevField.minY) / prevField.cellMm));
+        const pj1 = Math.min(prevField.ny - 1, Math.floor((y + reachMm - prevField.minY) / prevField.cellMm));
+        if (pj0 > pj1) continue;
+        const rowOffset = j * currField.nx;
+        for (let i = 0; i < currField.nx; i++) {
+            const idx = rowOffset + i;
+            if (currField.pressure[idx] <= 0) continue;
+            const x = currField.minX + (i + 0.5) * currField.cellMm;
+            const pi0 = Math.max(0, Math.floor((x - reachMm - prevField.minX) / prevField.cellMm));
+            const pi1 = Math.min(prevField.nx - 1, Math.floor((x + reachMm - prevField.minX) / prevField.cellMm));
+            if (pi0 > pi1) continue;
+            let hit = false;
+            for (let pj = pj0; pj <= pj1 && !hit; pj++) {
+                const py = prevField.minY + (pj + 0.5) * prevField.cellMm;
+                const dy = y - py;
+                const dySq = dy * dy;
+                if (dySq > reachSq) continue;
+                const pRow = pj * prevField.nx;
+                for (let pi = pi0; pi <= pi1; pi++) {
+                    if (prevMask[pRow + pi] === 0) continue;
+                    const px = prevField.minX + (pi + 0.5) * prevField.cellMm;
+                    const dx = x - px;
+                    if (dx * dx + dySq <= reachSq) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit) currMask[idx] = 1;
+        }
+    }
+    return currMask;
 }
 
 function packCell(cx: number, cy: number): number {
@@ -469,29 +594,42 @@ function buildLayerGrowth(
     return { growth, grid };
 }
 
-/**
- * Fast single-pass representative-layer slicer (Cao et al. 2025, Algorithm 1).
- *
- * Samples horizontal planes through the world-frame mesh — at the print
- * profile's layer height when `options.layerHeightMm` is given, otherwise one
- * plane per millimetre (24–72 planes) — computes exact closed cross-section
- * area per slice via Green's theorem on triangle-plane intersections, and
- * clusters consecutive coherent slices by coarse 2D IoU and relative area
- * delta. Emits the peak-load representative layer per cluster for the Stefan
- * PDE solve, plus every sampled plane as `samples` for the per-layer curve.
- */
-export function extractRepresentativeLayers(
+export interface WorldMeshBounds {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    minZ: number;
+    maxZ: number;
+}
+
+export interface MeshContourSlice {
+    zMm: number;
+    segments: number[];
+}
+
+export interface MeshContourSlicesResult {
+    bounds: WorldMeshBounds;
+    slices: MeshContourSlice[];
+}
+
+interface WorldMeshTriangles {
+    wx: Float32Array | Float64Array;
+    wy: Float32Array | Float64Array;
+    wz: Float32Array | Float64Array;
+    vCount: number;
+    index: THREE.BufferAttribute | null;
+    triCount: number;
+    bounds: WorldMeshBounds;
+}
+
+function transformWorldMeshTriangles(
     mesh: THREE.Mesh | undefined | null,
-    planeCountOverride?: number,
-    options?: { layerHeightMm?: number },
-): RepresentativeLayerProfile {
-    if (!mesh || !mesh.geometry) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
+    highPrecision: boolean,
+): WorldMeshTriangles | null {
+    if (!mesh || !mesh.geometry) return null;
     const posAttr = mesh.geometry.getAttribute('position');
-    if (!posAttr || posAttr.count < 3) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
+    if (!posAttr || posAttr.count < 3) return null;
 
     mesh.updateMatrixWorld(true);
     const m = mesh.matrixWorld.elements;
@@ -501,9 +639,9 @@ export function extractRepresentativeLayers(
     const m12 = m[12], m13 = m[13], m14 = m[14];
 
     const vCount = posAttr.count;
-    const wx = new Float32Array(vCount);
-    const wy = new Float32Array(vCount);
-    const wz = new Float32Array(vCount);
+    const wx = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
+    const wy = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
+    const wz = highPrecision ? new Float64Array(vCount) : new Float32Array(vCount);
 
     let minZ = Infinity;
     let maxZ = -Infinity;
@@ -529,35 +667,47 @@ export function extractRepresentativeLayers(
         if (z > maxZ) maxZ = z;
     }
 
-    const spanZ = maxZ - minZ;
-    if (!Number.isFinite(spanZ) || spanZ < 0.5) {
-        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
-    }
-
-    const layerHeightMm = options?.layerHeightMm && options.layerHeightMm > 0 ? options.layerHeightMm : null;
-    const planeCount = planeCountOverride !== undefined
-        ? Math.max(4, Math.min(128, Math.round(planeCountOverride)))
-        : layerHeightMm !== null
-            ? Math.max(2, Math.min(MAX_SAMPLED_PLANES, Math.round(spanZ / layerHeightMm)))
-            : Math.max(24, Math.min(72, Math.round(spanZ / 1.0)));
-
-    const zStart = minZ + Math.min(0.25, spanZ * 0.05);
-    const zEnd = maxZ - Math.min(0.25, spanZ * 0.05);
-    const zStep = planeCount > 1 ? (zEnd - zStart) / (planeCount - 1) : 1;
-    const invStep = zStep > 1e-6 ? 1 / zStep : 0;
-
-    const planeZ = new Float64Array(planeCount);
-    const signedArea2 = new Float64Array(planeCount);
-    const occSets: Array<Set<number>> = new Array(planeCount);
-    const sliceSegments: number[][] = new Array(planeCount);
-    for (let k = 0; k < planeCount; k++) {
-        planeZ[k] = zStart + k * zStep;
-        occSets[k] = new Set<number>();
-        sliceSegments[k] = [];
-    }
-
     const index = mesh.geometry.getIndex();
     const triCount = index ? Math.floor(index.count / 3) : Math.floor(vCount / 3);
+    return {
+        wx,
+        wy,
+        wz,
+        vCount,
+        index,
+        triCount,
+        bounds: { minX, maxX, minY, maxY, minZ, maxZ },
+    };
+}
+
+export type UniformPlaneSchedule =
+    | { baseZMm: number; stepMm: number }
+    | { zStart: number; zEnd: number; invStep: number };
+
+export function sliceWorldMeshAtPlanes(
+    world: WorldMeshTriangles,
+    planeZ: ArrayLike<number>,
+    uniformSchedule?: UniformPlaneSchedule,
+): number[][] {
+    const planeCount = planeZ.length;
+    const sliceSegments: number[][] = new Array(planeCount);
+    for (let k = 0; k < planeCount; k++) {
+        sliceSegments[k] = [];
+    }
+    if (planeCount === 0 || world.triCount <= 0) return sliceSegments;
+
+    const { wx, wy, wz, index, triCount } = world;
+    const zFirst = planeZ[0];
+    const zLast = planeZ[planeCount - 1];
+    const uBaseZ = uniformSchedule !== undefined
+        ? ('baseZMm' in uniformSchedule ? uniformSchedule.baseZMm : uniformSchedule.zStart)
+        : 0;
+    const uInvStep = uniformSchedule !== undefined
+        ? ('baseZMm' in uniformSchedule
+            ? (uniformSchedule.stepMm > 1e-9 ? 1 / uniformSchedule.stepMm : 0)
+            : uniformSchedule.invStep)
+        : 0;
+    const useUniform = uniformSchedule !== undefined && uInvStep > 0;
 
     for (let t = 0; t < triCount; t++) {
         const i0 = index ? index.getX(t * 3) : t * 3;
@@ -567,10 +717,36 @@ export function extractRepresentativeLayers(
         const z0 = wz[i0], z1 = wz[i1], z2 = wz[i2];
         const triMinZ = z0 < z1 ? (z0 < z2 ? z0 : z2) : (z1 < z2 ? z1 : z2);
         const triMaxZ = z0 > z1 ? (z0 > z2 ? z0 : z2) : (z1 > z2 ? z1 : z2);
-        if (triMaxZ <= zStart || triMinZ >= zEnd) continue;
 
-        const kStart = Math.max(0, Math.floor((triMinZ - zStart) * invStep) + 1);
-        const kEnd = Math.min(planeCount - 1, Math.floor((triMaxZ - zStart) * invStep));
+        if (triMaxZ < zFirst || triMinZ >= zLast) continue;
+
+        let kStart: number;
+        let kEnd: number;
+        if (useUniform) {
+            kStart = Math.max(0, Math.min(planeCount, Math.floor((triMinZ - uBaseZ) * uInvStep) + 1));
+            while (kStart > 0 && planeZ[kStart - 1] > triMinZ) kStart--;
+            while (kStart < planeCount && planeZ[kStart] <= triMinZ) kStart++;
+            kEnd = Math.max(-1, Math.min(planeCount - 1, Math.floor((triMaxZ - uBaseZ) * uInvStep)));
+            while (kEnd + 1 < planeCount && planeZ[kEnd + 1] <= triMaxZ) kEnd++;
+            while (kEnd >= 0 && planeZ[kEnd] > triMaxZ) kEnd--;
+        } else {
+            let lo = 0;
+            let hi = planeCount;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (planeZ[mid] <= triMinZ) lo = mid + 1;
+                else hi = mid;
+            }
+            kStart = lo;
+            lo = kStart;
+            hi = planeCount;
+            while (lo < hi) {
+                const mid = (lo + hi) >>> 1;
+                if (planeZ[mid] <= triMaxZ) lo = mid + 1;
+                else hi = mid;
+            }
+            kEnd = lo - 1;
+        }
         if (kStart > kEnd) continue;
 
         const x0 = wx[i0], y0 = wy[i0];
@@ -624,19 +800,208 @@ export function extractRepresentativeLayers(
                 qx = tx; qy = ty;
             }
 
-            signedArea2[k] += px * qy - qx * py;
             sliceSegments[k].push(px, py, qx, qy);
-            const occ = occSets[k];
+        }
+    }
+
+    return sliceSegments;
+}
+
+export type MeshContourPlanePlan =
+    | ArrayLike<number>
+    | { planes: ArrayLike<number>; uniformSchedule?: UniformPlaneSchedule };
+
+/**
+ * Extract outward-oriented 2D triangle-plane intersection segments `[px, py, qx, qy, ...]`
+ * across arbitrary monotonically non-decreasing world Z planes in one pass over the mesh.
+ */
+export function extractMeshContourSlices(
+    mesh: THREE.Mesh | undefined | null,
+    planeZOrResolver: MeshContourPlanePlan | ((bounds: WorldMeshBounds) => MeshContourPlanePlan),
+): MeshContourSlicesResult {
+    const world = transformWorldMeshTriangles(mesh, true);
+    if (!world) {
+        return {
+            bounds: { minX: 0, maxX: 0, minY: 0, maxY: 0, minZ: 0, maxZ: 0 },
+            slices: [],
+        };
+    }
+    const resolved = typeof planeZOrResolver === 'function'
+        ? planeZOrResolver(world.bounds)
+        : planeZOrResolver;
+    const planeZ = 'planes' in resolved ? resolved.planes : resolved;
+    const uniformSchedule = 'planes' in resolved ? resolved.uniformSchedule : undefined;
+    const rawSegments = sliceWorldMeshAtPlanes(world, planeZ, uniformSchedule);
+    const slices: MeshContourSlice[] = new Array(planeZ.length);
+    for (let k = 0; k < planeZ.length; k++) {
+        slices[k] = { zMm: planeZ[k], segments: rawSegments[k] };
+    }
+    return { bounds: world.bounds, slices };
+}
+
+/**
+ * Fast single-pass representative-layer slicer (Cao et al. 2025, Algorithm 1).
+ *
+ * Samples horizontal planes through the world-frame mesh — at the print
+ * profile's layer height when `options.layerHeightMm` is given, otherwise one
+ * plane per millimetre (24–72 planes) — computes exact closed cross-section
+ * area per slice via Green's theorem on triangle-plane intersections, and
+ * clusters consecutive coherent slices by coarse 2D IoU and relative area
+ * delta. Emits the peak-load representative layer per cluster for the Stefan
+ * PDE solve, plus every sampled plane as `samples` for the per-layer curve.
+ */
+/**
+ * Detect whether `cavityMesh` is already baked into `mesh` (e.g. a hollowed
+ * single-mesh geometry where inner CW wall triangles were merged into `mesh`,
+ * while the UI still passes `cavityMesh` alongside it).
+ *
+ * Samples up to 24 evenly-spaced vertices of `cavityMesh` and checks whether
+ * at least half lie within `0.15 mm` of `mesh`'s surface. On a baked hollow
+ * ~100% of cavity vertices sit on the inner wall (distance ~0); on an unbaked
+ * solid outer shell 0% do (separated by at least one wall thickness `>= 0.2 mm`).
+ */
+export function isCavityBakedInMesh(
+    mesh: THREE.Mesh | undefined | null,
+    cavityMesh: THREE.Mesh | undefined | null,
+): boolean {
+    if (!mesh || !cavityMesh || !mesh.geometry || !cavityMesh.geometry) return false;
+    const cavPos = cavityMesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!cavPos || cavPos.count === 0) return false;
+    const geomWithBvh = mesh.geometry as THREE.BufferGeometry & {
+        boundsTree?: {
+            closestPointToPoint: (
+                point: THREE.Vector3,
+                target: { point: THREE.Vector3; distance: number; faceIndex: number },
+            ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+        };
+        computeBoundsTree?: () => void;
+    };
+    if (!geomWithBvh.boundsTree && geomWithBvh.computeBoundsTree) {
+        geomWithBvh.computeBoundsTree();
+    }
+    const bvh = geomWithBvh.boundsTree;
+    if (!bvh) return false;
+
+    mesh.updateMatrixWorld(true);
+    cavityMesh.updateMatrixWorld(true);
+    const invMeshMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+    const worldPt = new THREE.Vector3();
+    const localPt = new THREE.Vector3();
+    const worldHit = new THREE.Vector3();
+    const target = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+
+    const sampleCount = Math.min(24, cavPos.count);
+    const step = Math.max(1, Math.floor(cavPos.count / sampleCount));
+    let tested = 0;
+    let onSurface = 0;
+    const ON_SURFACE_MM = 0.15;
+
+    for (let i = 0; i < cavPos.count && tested < sampleCount; i += step) {
+        worldPt.set(cavPos.getX(i), cavPos.getY(i), cavPos.getZ(i)).applyMatrix4(cavityMesh.matrixWorld);
+        localPt.copy(worldPt).applyMatrix4(invMeshMatrix);
+        const hit = bvh.closestPointToPoint(localPt, target);
+        tested++;
+        if (hit) {
+            worldHit.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+            if (worldHit.distanceTo(worldPt) <= ON_SURFACE_MM) {
+                onSurface++;
+            }
+        }
+    }
+    return tested > 0 && onSurface * 2 >= tested;
+}
+
+export function extractRepresentativeLayers(
+    mesh: THREE.Mesh | undefined | null,
+    planeCountOverride?: number,
+    options?: { layerHeightMm?: number; cavityMesh?: THREE.Mesh },
+): RepresentativeLayerProfile {
+    const world = transformWorldMeshTriangles(mesh, false);
+    if (!world) {
+        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
+    }
+    const unbakedCavityWorld = options?.cavityMesh && !isCavityBakedInMesh(mesh, options.cavityMesh)
+        ? transformWorldMeshTriangles(options.cavityMesh, false)
+        : null;
+
+    const { minX, maxX, minY, maxY, minZ, maxZ } = world.bounds;
+    const spanZ = maxZ - minZ;
+    if (!Number.isFinite(spanZ) || spanZ < 0.5) {
+        return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
+    }
+
+    const layerHeightMm = options?.layerHeightMm && options.layerHeightMm > 0 ? options.layerHeightMm : null;
+    const planeCount = planeCountOverride !== undefined
+        ? Math.max(4, Math.min(128, Math.round(planeCountOverride)))
+        : layerHeightMm !== null
+            ? Math.max(2, Math.min(MAX_SAMPLED_PLANES, Math.round(spanZ / layerHeightMm)))
+            : Math.max(24, Math.min(72, Math.round(spanZ / 1.0)));
+
+    const zStart = minZ + Math.min(0.25, spanZ * 0.05);
+    const zEnd = maxZ - Math.min(0.25, spanZ * 0.05);
+    const zStep = planeCount > 1 ? (zEnd - zStart) / (planeCount - 1) : 1;
+    const invStep = zStep > 1e-6 ? 1 / zStep : 0;
+
+    const planeZ = new Float64Array(planeCount);
+    const signedArea2 = new Float64Array(planeCount);
+    const occSets: Array<Set<number>> = new Array(planeCount);
+    for (let k = 0; k < planeCount; k++) {
+        planeZ[k] = zStart + k * zStep;
+        occSets[k] = new Set<number>();
+    }
+
+    const sliceSegments = sliceWorldMeshAtPlanes(world, planeZ, { zStart, zEnd, invStep });
+    if (unbakedCavityWorld) {
+        const cavSegments = sliceWorldMeshAtPlanes(unbakedCavityWorld, planeZ, { zStart, zEnd, invStep });
+        let outerAreaSum = 0;
+        let cavAreaSum = 0;
+        for (let k = 0; k < planeCount; k++) {
+            const os = sliceSegments[k];
+            for (let s = 0; s + 3 < os.length; s += 4) {
+                outerAreaSum += os[s] * os[s + 3] - os[s + 2] * os[s + 1];
+            }
+            const cs = cavSegments[k];
+            for (let s = 0; s + 3 < cs.length; s += 4) {
+                cavAreaSum += cs[s] * cs[s + 3] - cs[s + 2] * cs[s + 1];
+            }
+        }
+        // Invert cavity segments whenever they share winding sign with the outer shell
+        // so Green's theorem subtracts the cavity area and even-odd scanline leaves the void empty.
+        const invertCavity = (outerAreaSum >= 0 && cavAreaSum >= 0) || (outerAreaSum < 0 && cavAreaSum < 0);
+        for (let k = 0; k < planeCount; k++) {
+            const cs = cavSegments[k];
+            if (cs.length === 0) continue;
+            const dst = sliceSegments[k];
+            if (invertCavity) {
+                for (let s = 0; s + 3 < cs.length; s += 4) {
+                    dst.push(cs[s + 2], cs[s + 3], cs[s], cs[s + 1]);
+                }
+            } else {
+                for (let s = 0; s < cs.length; s++) dst.push(cs[s]);
+            }
+        }
+    }
+    for (let k = 0; k < planeCount; k++) {
+        const segs = sliceSegments[k];
+        const occ = occSets[k];
+        let area2 = 0;
+        for (let s = 0; s + 3 < segs.length; s += 4) {
+            const px = segs[s];
+            const py = segs[s + 1];
+            const qx = segs[s + 2];
+            const qy = segs[s + 3];
+            area2 += px * qy - qx * py;
             const segLen = Math.hypot(qx - px, qy - py);
             const steps = Math.max(1, Math.ceil(segLen / LAYER_IOU_CELL_MM));
-            for (let s = 0; s <= steps; s++) {
-                const f = s / steps;
+            for (let step = 0; step <= steps; step++) {
+                const f = step / steps;
                 occ.add(packCell(
                     Math.round((px + (qx - px) * f) / LAYER_IOU_CELL_MM),
                     Math.round((py + (qy - py) * f) / LAYER_IOU_CELL_MM),
                 ));
             }
         }
+        signedArea2[k] = area2;
     }
 
     const areas = new Float64Array(planeCount);
@@ -711,6 +1076,57 @@ export function extractRepresentativeLayers(
     }
     flushCluster(planeCount - 1);
 
+    // Partition representative layers into plate-grounded solid core vs floating/fringe.
+    // When the model sits on the build plate (minZ <= 0.15 mm), propagate the grounded
+    // core mask upward via overlap with Dilate(prevMask, 0.45 mm).
+    if (layers.length > 0) {
+        let prevField: StefanPressureField | undefined;
+        let prevMask: Uint8Array | undefined;
+        if (minZ <= 0.15) {
+            const seedZ = Math.max(minZ + 0.05, 0.05);
+            const seedSegs = sliceWorldMeshAtPlanes(world, [seedZ])[0];
+            if (unbakedCavityWorld && seedSegs) {
+                const cavSeedSegs = sliceWorldMeshAtPlanes(unbakedCavityWorld, [seedZ])[0];
+                if (cavSeedSegs && cavSeedSegs.length > 0) {
+                    for (let s = 0; s + 3 < cavSeedSegs.length; s += 4) {
+                        seedSegs.push(cavSeedSegs[s + 2], cavSeedSegs[s + 3], cavSeedSegs[s], cavSeedSegs[s + 1]);
+                    }
+                }
+            }
+            const seedField = seedSegs && seedSegs.length >= 12
+                ? solveStefanFieldFromSegments(seedSegs)
+                : undefined;
+            if (seedField) {
+                const seedMask = new Uint8Array(seedField.nx * seedField.ny);
+                for (let idx = 0; idx < seedField.pressure.length; idx++) {
+                    if (seedField.pressure[idx] > 0) seedMask[idx] = 1;
+                }
+                prevField = seedField;
+                prevMask = seedMask;
+            }
+        }
+
+        for (const layer of layers) {
+            const field = layer.stefanField;
+            if (!field) continue;
+            labelStefanComponents(field);
+            if (layer.zMm <= 0.15) {
+                const mask = new Uint8Array(field.nx * field.ny);
+                for (let idx = 0; idx < field.pressure.length; idx++) {
+                    if (field.pressure[idx] > 0) mask[idx] = 1;
+                }
+                field.coreGroundedMask = mask;
+                prevField = field;
+                prevMask = mask;
+            } else if (prevField && prevMask) {
+                const mask = propagateGroundedMask(prevField, prevMask, field, 0.45);
+                field.coreGroundedMask = mask;
+                prevField = field;
+                prevMask = mask;
+            }
+        }
+    }
+
     const growthResult = buildLayerGrowth(planeZ, areas, sliceSegments, { minX, minY, maxX, maxY });
     return growthResult.growth.length > 0
         ? {
@@ -750,7 +1166,7 @@ export function stefanTractionFactorAt(
     let foundLayer = false;
 
     for (const layer of profile.layers) {
-        if (layer.zMm >= zMm - 0.5 && layer.zMm <= zMm + 6.0) {
+        if (layer.zMm >= zMm - 0.25 && layer.zMm <= zMm + 1.5) {
             foundLayer = true;
             if (layer.areaJumpRatio > maxJump) maxJump = layer.areaJumpRatio;
             if (layer.stefanField) {
@@ -792,7 +1208,7 @@ export function tractionMultiplierAtZ(
     let found = false;
 
     for (const layer of profile.layers) {
-        if (layer.zMm >= zMm - 0.5 && layer.zMm <= zMm + 6.0) {
+        if (layer.zMm >= zMm - 0.25 && layer.zMm <= zMm + 1.5) {
             found = true;
             if (layer.areaMm2 > maxArea) maxArea = layer.areaMm2;
             if (layer.areaJumpRatio > maxJump) maxJump = layer.areaJumpRatio;
@@ -828,7 +1244,7 @@ export function tractionMultiplierAtZ(
  * from below (`z_c <= z_k + 0.5`), mark those lower contacts as load-protected
  * so Passes B/C never prune anchors carrying a heavy upper cross-section.
  */
-function computeDownwardLoadProtected(
+export function computeDownwardLoadProtected(
     profile: RepresentativeLayerProfile,
     candidates: readonly CandidatePoint[],
     areaPerSupportMm2: number,
@@ -837,33 +1253,121 @@ function computeDownwardLoadProtected(
     if (profile.layers.length === 0 || candidates.length === 0) return protectedSet;
 
     const refMeanP = referenceStefanMeanPressureMm2(areaPerSupportMm2);
+    const maxAssocMm = 4.0;
+    const maxAssocSq = maxAssocMm * maxAssocMm;
+
     for (const layer of profile.layers) {
         const field = layer.stefanField;
         if (!field || layer.areaMm2 < areaPerSupportMm2 * 1.5) continue;
 
-        // Layer's total Stefan-weighted peel demand (mm²-equivalent).
-        const layerTau = Math.max(
-            0.65,
-            Math.min(1.55, 0.50 + 0.50 * Math.pow(field.meanPressureMm2 / refMeanP, 0.22)),
-        );
-        const totalDemandMm2 = layer.areaMm2 * layerTau;
-        const maxX = field.minX + field.nx * field.cellMm + 4.0;
-        const maxY = field.minY + field.ny * field.cellMm + 4.0;
-        const minX = field.minX - 4.0;
-        const minY = field.minY - 4.0;
+        const { labels, count } = labelStefanComponents(field);
+        if (count <= 0) continue;
 
-        const carrying: CandidatePoint[] = [];
+        const groundedMask = field.coreGroundedMask;
+        const { nx, ny, minX, minY, cellMm, pressure } = field;
+        const h2 = cellMm * cellMm;
+        const areaScale = field.maskAreaMm2 > 1e-6 ? layer.areaMm2 / field.maskAreaMm2 : 1.0;
+
+        // Accumulate ungrounded cell counts, pressures, and XY bounds per 2D component.
+        const ungroundedCount = new Int32Array(count + 1);
+        const ungroundedPSum = new Float64Array(count + 1);
+        const compMinX = new Float64Array(count + 1);
+        const compMaxX = new Float64Array(count + 1);
+        const compMinY = new Float64Array(count + 1);
+        const compMaxY = new Float64Array(count + 1);
+        compMinX.fill(Infinity);
+        compMaxX.fill(-Infinity);
+        compMinY.fill(Infinity);
+        compMaxY.fill(-Infinity);
+
+        for (let j = 0; j < ny; j++) {
+            const y = minY + (j + 0.5) * cellMm;
+            const row = j * nx;
+            for (let i = 0; i < nx; i++) {
+                const idx = row + i;
+                const comp = labels[idx];
+                if (comp <= 0) continue;
+                const x = minX + (i + 0.5) * cellMm;
+                if (x < compMinX[comp]) compMinX[comp] = x;
+                if (x > compMaxX[comp]) compMaxX[comp] = x;
+                if (y < compMinY[comp]) compMinY[comp] = y;
+                if (y > compMaxY[comp]) compMaxY[comp] = y;
+                if (groundedMask && groundedMask[idx] === 1) continue;
+                ungroundedCount[comp]++;
+                ungroundedPSum[comp] += pressure[idx];
+            }
+        }
+
+        // Partition carrying candidates by their nearest connected component (within 4 mm).
+        const carryingByComp: CandidatePoint[][] = Array.from({ length: count + 1 }, () => []);
+        const searchCells = Math.ceil(maxAssocMm / cellMm);
+
         for (const c of candidates) {
             const p = c.tipPos;
             if (p.z > layer.zMm + 0.5) continue;
-            if (p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) continue;
-            carrying.push(c);
+            const fi = (p.x - minX) / cellMm - 0.5;
+            const fj = (p.y - minY) / cellMm - 0.5;
+            if (
+                p.x < minX - maxAssocMm
+                || p.x > minX + nx * cellMm + maxAssocMm
+                || p.y < minY - maxAssocMm
+                || p.y > minY + ny * cellMm + maxAssocMm
+            ) {
+                continue;
+            }
+            const ci = Math.round(fi);
+            const cj = Math.round(fj);
+            let ownerComp = 0;
+            if (ci >= 0 && ci < nx && cj >= 0 && cj < ny) {
+                const direct = labels[cj * nx + ci];
+                if (direct > 0) ownerComp = direct;
+            }
+            if (ownerComp === 0) {
+                let bestD2 = maxAssocSq;
+                const i0 = Math.max(0, ci - searchCells);
+                const i1 = Math.min(nx - 1, ci + searchCells);
+                const j0 = Math.max(0, cj - searchCells);
+                const j1 = Math.min(ny - 1, cj + searchCells);
+                for (let jj = j0; jj <= j1; jj++) {
+                    const dy = (fj - jj) * cellMm;
+                    const dySq = dy * dy;
+                    if (dySq > bestD2) continue;
+                    const row = jj * nx;
+                    for (let ii = i0; ii <= i1; ii++) {
+                        const lbl = labels[row + ii];
+                        if (lbl <= 0) continue;
+                        const dx = (fi - ii) * cellMm;
+                        const d2 = dx * dx + dySq;
+                        if (d2 <= bestD2) {
+                            bestD2 = d2;
+                            ownerComp = lbl;
+                        }
+                    }
+                }
+            }
+            if (ownerComp > 0) {
+                carryingByComp[ownerComp].push(c);
+            }
         }
-        if (carrying.length === 0) continue;
 
-        const cumulativeCapacityMm2 = carrying.length * areaPerSupportMm2;
-        if (totalDemandMm2 > cumulativeCapacityMm2 * 0.85) {
-            for (const c of carrying) protectedSet.add(c);
+        for (let comp = 1; comp <= count; comp++) {
+            const uCells = ungroundedCount[comp];
+            if (uCells <= 0) continue;
+            const compAreaMm2 = uCells * h2 * areaScale;
+            if (compAreaMm2 < areaPerSupportMm2 * 1.5) continue;
+            const carrying = carryingByComp[comp];
+            if (carrying.length === 0) continue;
+
+            const meanP = ungroundedPSum[comp] / uCells;
+            const compTau = Math.max(
+                0.65,
+                Math.min(1.55, 0.50 + 0.50 * Math.pow(meanP / refMeanP, 0.22)),
+            );
+            const compDemandMm2 = compAreaMm2 * compTau;
+            const cumulativeCapacityMm2 = carrying.length * areaPerSupportMm2;
+            if (compDemandMm2 > cumulativeCapacityMm2 * 0.85) {
+                for (const c of carrying) protectedSet.add(c);
+            }
         }
     }
     return protectedSet;
@@ -1024,6 +1528,116 @@ interface VoronoiCellStats {
  *   `90%` of bridge reach. Never prunes perimeter corners (`fill-`), `nearBase`
  *   contacts, or primary discrete islands (`voxel`/`minima`/`intersection`).
  */
+function computeFootprintMinorWidthMm(
+    fp: NonNullable<DetectedIsland['contactVoxels']>,
+): number {
+    if (fp.count < 2) return 0;
+    let sumX = 0;
+    let sumY = 0;
+    for (let i = 0; i < fp.count; i++) {
+        sumX += footprintX(fp, i);
+        sumY += footprintY(fp, i);
+    }
+    const cx = sumX / fp.count;
+    const cy = sumY / fp.count;
+    let sxx = 0;
+    let syy = 0;
+    let sxy = 0;
+    for (let i = 0; i < fp.count; i++) {
+        const dx = footprintX(fp, i) - cx;
+        const dy = footprintY(fp, i) - cy;
+        sxx += dx * dx;
+        syy += dy * dy;
+        sxy += dx * dy;
+    }
+    if (sxx + syy < 1e-12) return 0;
+    const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    const minX = -Math.sin(theta);
+    const minY = Math.cos(theta);
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < fp.count; i++) {
+        const proj = footprintX(fp, i) * minX + footprintY(fp, i) * minY;
+        if (proj < lo) lo = proj;
+        if (proj > hi) hi = proj;
+    }
+    return Math.max(0, hi - lo);
+}
+
+/**
+ * Mark candidates sitting within 1.2 mm XY and [-0.25, +0.60] mm Z of rapid
+ * early-layer slice expansion fronts (`addedAreaMm2 >= 3.0 mm²`, `growthRatio >= 0.25`,
+ * within the lowest 1.5 mm above component/region birth Z) as growth-protected.
+ */
+function computeGrowthProtected(
+    profile: RepresentativeLayerProfile,
+    candidates: readonly CandidatePoint[],
+    overhangRegions: readonly DetectedIsland[],
+): Set<CandidatePoint> {
+    const protectedSet = new Set<CandidatePoint>();
+    const growth = profile.growth;
+    const grid = profile.growthGrid;
+    if (!growth || growth.length === 0 || !grid || grid.nx <= 0 || grid.ny <= 0) {
+        return protectedSet;
+    }
+
+    const birthZs: number[] = [];
+    if (profile.layers.length > 0 && Number.isFinite(profile.layers[0].zMm)) {
+        birthZs.push(profile.layers[0].zMm);
+    }
+    for (const r of overhangRegions) {
+        if (r.interior || r.steepFlat || !Number.isFinite(r.baseZ)) continue;
+        birthZs.push(r.baseZ);
+    }
+    if (birthZs.length === 0) return protectedSet;
+
+    const rapidFronts: LayerGrowth[] = [];
+    for (const g of growth) {
+        if (g.addedAreaMm2 < 3.0 || g.growthRatio < 0.25 || g.addedCells.length === 0) continue;
+        let inBirthWindow = false;
+        for (let b = 0; b < birthZs.length; b++) {
+            const dz = g.zMm - birthZs[b];
+            if (dz >= -0.10 && dz <= 1.50) {
+                inBirthWindow = true;
+                break;
+            }
+        }
+        if (inBirthWindow) rapidFronts.push(g);
+    }
+    if (rapidFronts.length === 0) return protectedSet;
+
+    const xyRadiusSq = 1.2 * 1.2;
+    for (const c of candidates) {
+        const px = c.tipPos.x;
+        const py = c.tipPos.y;
+        const pz = c.tipPos.z;
+        for (let fi = 0; fi < rapidFronts.length; fi++) {
+            const g = rapidFronts[fi];
+            if (pz < g.zMm - 0.25 || pz > g.zMm + 0.60) continue;
+            const cells = g.addedCells;
+            let hit = false;
+            for (let ci = 0; ci < cells.length; ci++) {
+                const idx = cells[ci];
+                const iy = Math.floor(idx / grid.nx);
+                const ix = idx - iy * grid.nx;
+                const cx = grid.minX + (ix + 0.5) * grid.cellMm;
+                const cy = grid.minY + (iy + 0.5) * grid.cellMm;
+                const dx = px - cx;
+                const dy = py - cy;
+                if (dx * dx + dy * dy <= xyRadiusSq) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) {
+                protectedSet.add(c);
+                break;
+            }
+        }
+    }
+    return protectedSet;
+}
+
 export function optimizeContactsByTraction(
     candidates: CandidatePoint[],
     overhangRegions: readonly DetectedIsland[],
@@ -1035,11 +1649,18 @@ export function optimizeContactsByTraction(
     options?: {
         layerHeightMm?: number;
         profile?: RepresentativeLayerProfile;
+        /** Optional separate hollow cavity mesh (sliced with inverted winding when unbaked). */
+        cavityMesh?: THREE.Mesh;
         /** Support break strength (MPa), already derated from the datasheet. */
         supportStrengthMpa?: number;
+        /** Active world lattice config; protects on-lattice nodes in Pass B. */
+        gridConfig?: { enabled: boolean; spacingMm: number };
     },
 ): TractionOptimizationResult {
-    const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, { layerHeightMm: options?.layerHeightMm });
+    const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, {
+        layerHeightMm: options?.layerHeightMm,
+        cavityMesh: options?.cavityMesh,
+    });
     const supportStrengthMpa = Math.max(
         0.01,
         options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
@@ -1071,6 +1692,7 @@ export function optimizeContactsByTraction(
 
     const prunedSet = new Set<CandidatePoint>();
     const addedCandidates: CandidatePoint[] = [];
+    const cvtMovedCandidates = new Set<CandidatePoint>();
     const effectiveAreaByCandidate = new Map<CandidatePoint, number>();
     const largeRegionOwnerByCandidate = new Map<CandidatePoint, string>();
     const downwardLoadProtected = computeDownwardLoadProtected(
@@ -1078,25 +1700,32 @@ export function optimizeContactsByTraction(
         candidates,
         settings.areaPerSupportMm2,
     );
+    const growthProtected = computeGrowthProtected(profile, candidates, overhangRegions);
 
     for (const region of overhangRegions) {
         if (region.interior || region.steepFlat) continue;
         const fp = region.contactVoxels;
         if (!fp || fp.count < 4) continue;
 
-        // Compute region XY bbox once for fast candidate association.
+        // Compute region XY/Z bounds once for fast candidate association.
         let minX = Infinity, maxX = -Infinity;
         let minY = Infinity, maxY = -Infinity;
+        let fpMinZ = Infinity, fpMaxZ = -Infinity;
         for (let i = 0; i < fp.count; i++) {
             const vx = footprintX(fp, i);
             const vy = footprintY(fp, i);
+            const vz = footprintZ(fp, i) ?? region.baseZ;
             if (vx < minX) minX = vx;
             if (vx > maxX) maxX = vx;
             if (vy < minY) minY = vy;
             if (vy > maxY) maxY = vy;
+            if (Number.isFinite(vz)) {
+                if (vz < fpMinZ) fpMinZ = vz;
+                if (vz > fpMaxZ) fpMaxZ = vz;
+            }
         }
-        const regionMinZ = region.baseZ - 1.5;
-        const regionMaxZ = (region.maxZ ?? region.baseZ) + 1.5;
+        const regionMinZ = Math.min(region.baseZ, Number.isFinite(fpMinZ) ? fpMinZ : region.baseZ) - 1.5;
+        const regionMaxZ = Math.max(region.maxZ ?? region.baseZ, Number.isFinite(fpMaxZ) ? fpMaxZ : region.baseZ) + 1.5;
 
         const seeds: VoronoiSeed[] = [];
         for (const c of candidates) {
@@ -1106,8 +1735,17 @@ export function optimizeContactsByTraction(
             if (p.x < minX - 1.0 || p.x > maxX + 1.0 || p.y < minY - 1.0 || p.y > maxY + 1.0) continue;
             // Only interior lattice points (`grid-*`, not near-base, not perimeter `fill-*`,
             // not primary discrete islands) are eligible for conservative surplus pruning.
+            const onWorldGrid = Boolean(
+                options?.gridConfig?.enabled
+                && options.gridConfig.spacingMm > 0
+                && Math.hypot(
+                    p.x - Math.round(p.x / options.gridConfig.spacingMm) * options.gridConfig.spacingMm,
+                    p.y - Math.round(p.y / options.gridConfig.spacingMm) * options.gridConfig.spacingMm,
+                ) <= 1e-3,
+            );
             const prunable = Boolean(
                 c.gridPoint
+                && !onWorldGrid
                 && !c.nearBase
                 && !c.isStart
                 && !downwardLoadProtected.has(c)
@@ -1167,7 +1805,12 @@ export function optimizeContactsByTraction(
         // the paper's E_f term pays off.
         const cvTRegion = (region.areaMm2 ?? 0) >= 50 && (region.overhangAngleDeg ?? 0) <= 15;
         const cvtMovable = cvTRegion
-            ? seeds.map((seed) => organicId(seed.candidate.id) && !seed.candidate.nearBase)
+            ? seeds.map((seed) =>
+                organicId(seed.candidate.id)
+                && !seed.candidate.nearBase
+                && !seed.candidate.snappedMicroIslandId
+                && !(growthProtected.has(seed.candidate) && seed.candidate.id.startsWith('fill-')),
+            )
             : [];
         if (cvtMovable.some(Boolean)) {
             const moved = cvtRepositionPoints(
@@ -1180,9 +1823,14 @@ export function optimizeContactsByTraction(
             );
             for (let j = 0; j < seeds.length; j++) {
                 if (!cvtMovable[j]) continue;
+                const cand = seeds[j].candidate;
+                const prev = cand.tipPos;
                 const p = moved[j];
-                seeds[j].candidate.tipPos = { x: p.x, y: p.y, z: p.z };
-                seeds[j].candidate.zHeight = p.z;
+                if (Math.abs(p.x - prev.x) > 1e-9 || Math.abs(p.y - prev.y) > 1e-9 || Math.abs(p.z - prev.z) > 1e-9) {
+                    cand.tipPos = { x: p.x, y: p.y, z: p.z };
+                    cand.zHeight = p.z;
+                    cvtMovedCandidates.add(cand);
+                }
             }
         }
 
@@ -1234,14 +1882,19 @@ export function optimizeContactsByTraction(
             return stats;
         };
 
-        // Pass A: Deficit addition — insert a contact at the furthest point of
-        // the most overloaded Voronoi cell until traction & reach constraints pass.
+        // Pass A: Deficit addition — insert a contact at the furthest eligible
+        // point of the most overloaded Voronoi cell; blocked/colliding cells
+        // exhaust that cell rather than aborting other overloaded cells.
         let addsHere = 0;
+        let passAAttempts = 0;
+        const exhaustedSeeds = new Set<number>();
         let cellStats = computeVoronoi();
-        while (addsHere < MAX_TRACTION_ADDS_PER_REGION) {
+        while (addsHere < MAX_TRACTION_ADDS_PER_REGION && passAAttempts < MAX_TRACTION_ADDS_PER_REGION + seeds.length) {
+            passAAttempts++;
             let worstIdx = -1;
             let worstExcess = 0;
             for (let j = 0; j < seeds.length; j++) {
+                if (exhaustedSeeds.has(j)) continue;
                 const cell = cellStats[j];
                 if (cell.areaMm2 < 1.5) continue;
                 const areaRatio = cell.tractionDemandMm2 / (capacityDemandFor(seeds[j].candidate) * 1.15);
@@ -1255,27 +1908,96 @@ export function optimizeContactsByTraction(
             if (worstIdx < 0) break;
 
             const target = cellStats[worstIdx];
-            // Respect UV-bleed spacing floor against all active seeds.
-            let tooClose = false;
-            for (const s of seeds) {
-                const dx = target.furthestX - s.candidate.tipPos.x;
-                const dy = target.furthestY - s.candidate.tipPos.y;
-                if (dx * dx + dy * dy < minAddSpacingSq) {
-                    tooClose = true;
-                    break;
+            const unitNormal = (v?: { x: number; y: number; z: number }) => {
+                if (!v) return { x: 0, y: 0, z: -1 };
+                const len = Math.hypot(v.x, v.y, v.z);
+                return len > 1e-6 ? { x: v.x / len, y: v.y / len, z: v.z / len } : { x: 0, y: 0, z: -1 };
+            };
+            const nReg = unitNormal(region.surfaceNormal);
+            const perpThresholdMm = Math.max(0.35, MIN_TRACTION_CONTACT_SPACING_MM * 0.75);
+            const isCloseOnSurfaceAt = (
+                px: number,
+                py: number,
+                pz: number,
+                q: { x: number; y: number; z: number },
+                guard3D: boolean,
+            ): boolean => {
+                const dx = px - q.x;
+                const dy = py - q.y;
+                const dz = pz - q.z;
+                const dPerp = dx * nReg.x + dy * nReg.y + dz * nReg.z;
+                const d3Sq = dx * dx + dy * dy + dz * dz;
+                const dTanSq = Math.max(0, d3Sq - dPerp * dPerp);
+                return (Math.abs(dPerp) <= perpThresholdMm && dTanSq < minAddSpacingSq)
+                    || (guard3D && d3Sq < minAddSpacingSq);
+            };
+            const isPointBlockedOrTooClose = (px: number, py: number, pz: number): boolean => {
+                if (modelId && mesh && isSupportBlockedContact(modelId, mesh, px, py, pz)) {
+                    return true;
                 }
+                for (const s of seeds) {
+                    if (isCloseOnSurfaceAt(px, py, pz, s.candidate.tipPos, true)) {
+                        return true;
+                    }
+                }
+                for (const pool of [candidates, addedCandidates]) {
+                    for (const c of pool) {
+                        if (prunedSet.has(c)) continue;
+                        const nc = unitNormal(c.tipNormal);
+                        if (nReg.x * nc.x + nReg.y * nc.y + nReg.z * nc.z < 0.35) continue;
+                        if (isCloseOnSurfaceAt(px, py, pz, c.tipPos, false)) {
+                            return true;
+                        }
+                    }
+                }
+                return false;
+            };
+
+            let addX = target.furthestX;
+            let addY = target.furthestY;
+            let addZ = target.furthestZ;
+            const targetBlocked = Boolean(modelId && mesh && isSupportBlockedContact(modelId, mesh, addX, addY, addZ));
+            if (targetBlocked) {
+                const areaOverloaded = (target.tractionDemandMm2 / (capacityDemandFor(seeds[worstIdx].candidate) * 1.15)) > 1.0;
+                const seedPos = seeds[worstIdx].candidate.tipPos;
+                let bestAltD2 = -1;
+                let bestAltX = 0;
+                let bestAltY = 0;
+                let bestAltZ = 0;
+                for (let i = 0; i < si; i++) {
+                    if (nearestIdx[i] !== worstIdx) continue;
+                    const dx = sx[i] - seedPos.x;
+                    const dy = sy[i] - seedPos.y;
+                    const d2 = dx * dx + dy * dy;
+                    if (!areaOverloaded && d2 <= addRadiusSq) continue;
+                    if (d2 <= bestAltD2) continue;
+                    if (isPointBlockedOrTooClose(sx[i], sy[i], sz[i])) continue;
+                    bestAltD2 = d2;
+                    bestAltX = sx[i];
+                    bestAltY = sy[i];
+                    bestAltZ = sz[i];
+                }
+                if (bestAltD2 < 0) {
+                    exhaustedSeeds.add(worstIdx);
+                    continue;
+                }
+                addX = bestAltX;
+                addY = bestAltY;
+                addZ = bestAltZ;
+            } else if (isPointBlockedOrTooClose(addX, addY, addZ)) {
+                exhaustedSeeds.add(worstIdx);
+                continue;
             }
-            if (tooClose) break;
 
             const n = region.surfaceNormal ?? { x: 0, y: 0, z: -1 };
             const added: CandidatePoint = {
                 id: `traction-${region.id}-${addsHere}`,
-                tipPos: { x: target.furthestX, y: target.furthestY, z: target.furthestZ },
+                tipPos: { x: addX, y: addY, z: addZ },
                 tipNormal: { x: n.x, y: n.y, z: n.z },
                 modelId: modelId || seeds[0].candidate.modelId,
                 source: 'overhang',
                 islandAreaMm2: settings.areaPerSupportMm2,
-                zHeight: target.furthestZ,
+                zHeight: addZ,
                 priority: 0.45,
                 gridPoint: true,
             };
@@ -1285,8 +2007,10 @@ export function optimizeContactsByTraction(
             cellStats = computeVoronoi();
         }
 
-        // Pass B: Conservative surplus pruning — remove interior `grid-` points
-        // when neighbors absorb 100% of their Voronoi voxels with safety headroom.
+        // Pass B: Conservative surplus pruning — only remove interior `grid-`
+        // points when neighbors absorb 100% of their Voronoi voxels with safety
+        // headroom (<= min(80% break load, 85% user areaPerSupportMm2) and <= 95%
+        // of bridge reach), keeping on-lattice world grid nodes immune.
         if (seeds.length > 2) {
             const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
             const beforePassBCount = seeds.length;
@@ -1294,38 +2018,95 @@ export function optimizeContactsByTraction(
             let removedAny = true;
             while (removedAny && seeds.length > 2) {
                 removedAny = false;
-                // Check smallest-load prunable interior seeds first.
+                // Check smallest-load prunable interior seeds first, preferring to keep
+                // `snappedMicroIslandId` seeds over near-tie (<= 25%) unsnapped valley seeds.
+                // Break equal-load ties using symmetric radial distance from region XY centroid.
+                let regionCx = 0;
+                let regionCy = 0;
+                for (let j = 0; j < seeds.length; j++) {
+                    regionCx += seeds[j].candidate.tipPos.x;
+                    regionCy += seeds[j].candidate.tipPos.y;
+                }
+                regionCx /= seeds.length;
+                regionCy /= seeds.length;
                 const order = seeds
-                    .map((s, idx) => ({ idx, load: cellStats[idx].tractionDemandMm2, prunable: s.prunable }))
+                    .map((s, idx) => ({
+                        idx,
+                        load: cellStats[idx].tractionDemandMm2,
+                        r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
+                        prunable: s.prunable,
+                        snapped: Boolean(s.candidate.snappedMicroIslandId),
+                    }))
                     .filter((entry) => entry.prunable)
-                    .sort((a, b) => a.load - b.load);
+                    .sort((a, b) =>
+                        (Math.abs(a.load - b.load) > 1e-4 ? a.load - b.load : 0)
+                        || (Math.abs(a.r2 - b.r2) > 1e-4 ? a.r2 - b.r2 : 0)
+                        || a.idx - b.idx,
+                    );
 
-                for (const { idx } of order) {
-                    // Simulate handing idx's voxels to their 2nd-nearest seed.
+                const isSafeToPruneSeed = (idx: number): boolean => {
+                    const seedCand = seeds[idx].candidate;
+                    const seedPos = seedCand.tipPos;
+                    const isGrowthProtected = growthProtected.has(seedCand);
                     const addedDemand = new Map<number, number>();
-                    let safe = true;
                     for (let i = 0; i < si; i++) {
                         if (nearestIdx[i] !== idx) continue;
                         const alt = secondIdx[i];
-                        if (alt < 0) { safe = false; break; }
+                        if (alt < 0) return false;
                         const altPos = seeds[alt].candidate.tipPos;
+                        if (
+                            isGrowthProtected
+                            && altPos.z < seedPos.z - 0.05
+                            && Math.hypot(seedPos.x - altPos.x, seedPos.y - altPos.y) > 1.25
+                        ) {
+                            return false;
+                        }
                         const dx = sx[i] - altPos.x;
                         const dy = sy[i] - altPos.y;
                         if (dx * dx + dy * dy > pruneReachSqCap) {
-                            safe = false;
-                            break;
+                            return false;
                         }
                         const nextDemand = (addedDemand.get(alt) ?? cellStats[alt].tractionDemandMm2) + cellAreaMm2 * sTraction[i];
-                        if (nextDemand > capacityDemandFor(seeds[alt].candidate) * 0.80) {
-                            safe = false;
-                            break;
+                        const demandCap = Math.min(
+                            capacityDemandFor(seeds[alt].candidate) * 0.80,
+                            settings.areaPerSupportMm2 * 0.85,
+                        );
+                        if (nextDemand > demandCap) {
+                            return false;
                         }
                         addedDemand.set(alt, nextDemand);
                     }
-                    if (!safe) continue;
+                    return true;
+                };
 
-                    prunedSet.add(seeds[idx].candidate);
-                    seeds.splice(idx, 1);
+                const triedOrder = new Set<number>();
+                for (let oi = 0; oi < order.length; oi++) {
+                    const entry = order[oi];
+                    if (triedOrder.has(entry.idx)) continue;
+
+                    let pruneTargetIdx = -1;
+                    if (entry.snapped) {
+                        for (let oj = oi + 1; oj < order.length; oj++) {
+                            const altEntry = order[oj];
+                            if (altEntry.snapped || triedOrder.has(altEntry.idx)) continue;
+                            const maxLoad = Math.max(altEntry.load, entry.load, 1e-9);
+                            if (Math.abs(altEntry.load - entry.load) > 0.25 * maxLoad) break;
+                            triedOrder.add(altEntry.idx);
+                            if (isSafeToPruneSeed(altEntry.idx)) {
+                                pruneTargetIdx = altEntry.idx;
+                                break;
+                            }
+                        }
+                    }
+
+                    if (pruneTargetIdx < 0) {
+                        triedOrder.add(entry.idx);
+                        if (!isSafeToPruneSeed(entry.idx)) continue;
+                        pruneTargetIdx = entry.idx;
+                    }
+
+                    prunedSet.add(seeds[pruneTargetIdx].candidate);
+                    seeds.splice(pruneTargetIdx, 1);
                     cellStats = computeVoronoi();
                     removedAny = true;
                     break;
@@ -1356,14 +2137,18 @@ export function optimizeContactsByTraction(
 
         // Record each surviving seed's exact Voronoi cell area so Pass C knows
         // the true per-contact peel load (rather than the nominal 10 mm² grid stamp).
-        // For large regions (>= 25 mm²), Pass B already solved exact 0.25 mm voxel
-        // Voronoi coverage, so Pass C will not re-prune same-region pairs.
-        const isLargeRegion = (region.areaMm2 ?? 0) >= 25.0;
+        // For gridded 2D cantilevered sheets (>= max(4, min(6, gridAreaThresholdMm2)),
+        // width >= 0.85 mm, >= 3 seeds), Pass B already solved voxel Voronoi coverage,
+        // so Pass C must not re-prune same-sheet perimeter pairs.
+        const isProtected2DSheet = seeds.length >= 3
+            && (region.areaMm2 ?? 0) >= Math.max(4.0, Math.min(6.0, settings.gridAreaThresholdMm2))
+            && erodeFootprint(fp).count > 0
+            && computeFootprintMinorWidthMm(fp) >= 0.85;
         for (let j = 0; j < seeds.length; j++) {
             const c = seeds[j].candidate;
             const prev = effectiveAreaByCandidate.get(c) ?? 0;
             effectiveAreaByCandidate.set(c, Math.max(prev, cellStats[j].areaMm2));
-            if (isLargeRegion) largeRegionOwnerByCandidate.set(c, region.id);
+            if (isProtected2DSheet) largeRegionOwnerByCandidate.set(c, region.id);
         }
     }
 
@@ -1392,6 +2177,9 @@ export function optimizeContactsByTraction(
         const normX = new Float64Array(n);
         const normY = new Float64Array(n);
         const normZ = new Float64Array(n);
+        const rawNormX = new Float64Array(n);
+        const rawNormY = new Float64Array(n);
+        const rawNormZ = new Float64Array(n);
 
         for (let i = 0; i < n; i++) {
             const c = working[i];
@@ -1419,6 +2207,12 @@ export function optimizeContactsByTraction(
             normX[i] = tn.x / nLen;
             normY[i] = tn.y / nLen;
             normZ[i] = tn.z / nLen;
+
+            const sn = c.surfaceNormal ?? tn;
+            const sLen = Math.hypot(sn.x, sn.y, sn.z) || 1;
+            rawNormX[i] = sn.x / sLen;
+            rawNormY[i] = sn.y / sLen;
+            rawNormZ[i] = sn.z / sLen;
         }
 
         // Spatial 3D bucket (3.0 mm cells) for O(N·k) neighborhood lookup.
@@ -1440,26 +2234,44 @@ export function optimizeContactsByTraction(
 
         // Prune smallest-load, highest-Z overhang contacts first so lower leading
         // edges and higher-area anchors naturally survive as the covering hosts.
+        // Break equal-demand / equal-Z ties by symmetric radial distance from XY centroid.
+        let workCx = 0;
+        let workCy = 0;
+        for (let i = 0; i < n; i++) {
+            workCx += working[i].tipPos.x;
+            workCy += working[i].tipPos.y;
+        }
+        workCx /= n;
+        workCy /= n;
+        const workR2 = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+            const dx = working[i].tipPos.x - workCx;
+            const dy = working[i].tipPos.y - workCy;
+            workR2[i] = dx * dx + dy * dy;
+        }
         const order: number[] = [];
         for (let i = 0; i < n; i++) {
             if (!isAnchor[i]) order.push(i);
         }
         order.sort((a, b) =>
-            accumDemand[a] - accumDemand[b]
-            || working[b].tipPos.z - working[a].tipPos.z
+            (Math.abs(accumDemand[a] - accumDemand[b]) > 1e-4 ? accumDemand[a] - accumDemand[b] : 0)
+            || (Math.abs(working[b].tipPos.z - working[a].tipPos.z) > 1e-4 ? working[b].tipPos.z - working[a].tipPos.z : 0)
+            || (Math.abs(workR2[a] - workR2[b]) > 1e-4 ? workR2[a] - workR2[b] : 0)
             || working[a].id.localeCompare(working[b].id),
         );
 
-        for (const i of order) {
-            if (!kept[i] || isAnchor[i]) continue;
+        const tryPruneCandidateInPassC = (i: number): boolean => {
+            if (!kept[i] || isAnchor[i]) return false;
             const c = working[i];
             const p = c.tipPos;
-            const absNz = Math.min(1, Math.abs(normZ[i]));
+            const absNz = c.synthesisRegime === 'edge-bisector'
+                ? Math.min(1, Math.abs(rawNormZ[i]))
+                : Math.min(1, Math.max(Math.abs(rawNormZ[i]), Math.abs(normZ[i])));
             const angleDeg = (Math.acos(absNz) * 180) / Math.PI;
-            // Tighter 0.85× bridge reach ensures well-spaced flat-slab grid points
-            // (spaced >=1.8 mm) stay untouched while crammed 0.8–2.5 mm nose/chin
-            // overhang fragments collapse cleanly.
-            const reachMm = bridgeRadiusForAngleDeg(angleDeg) * 0.90;
+            const ownerI = largeRegionOwnerByCandidate.get(c);
+            const isSheetPerimeter = ownerI !== undefined && c.id.startsWith('fill-');
+            const reachFactor = isSheetPerimeter ? 0.55 : 0.90;
+            const reachMm = bridgeRadiusForAngleDeg(angleDeg) * reachFactor;
             const reachSq = reachMm * reachMm;
 
             const bx = Math.floor(p.x / bucketSize);
@@ -1478,15 +2290,22 @@ export function optimizeContactsByTraction(
                             if (k === i || !kept[k]) continue;
                             const hk = working[k];
                             if (Boolean(hk.interior) !== Boolean(c.interior)) continue;
-                            // Inside a large region (>=25 mm²), Pass B already solved
-                            // exact 0.25 mm voxel Voronoi coverage — only prune cross-region
-                            // overlaps or small-region clutter here.
-                            const ownerI = largeRegionOwnerByCandidate.get(c);
+                            // Inside a gridded 2D sheet, Pass B already solved
+                            // voxel Voronoi coverage — only prune unowned fragments
+                            // or sub-reach cross-region doublets here.
                             if (ownerI !== undefined && ownerI === largeRegionOwnerByCandidate.get(hk)) continue;
+                            if (
+                                growthProtected.has(c)
+                                && hk.tipPos.z < p.z - 0.05
+                                && Math.hypot(p.x - hk.tipPos.x, p.y - hk.tipPos.y) > 1.25
+                            ) {
+                                continue;
+                            }
                             // Only a same-level or slightly lower tip can cover c
-                            // (lower Z prints first — never drop a leading edge for a higher tip).
+                            // (lower Z prints first — never drop a leading edge for a higher tip;
+                            // also block absorption across empty air saddles between spike tips).
                             const zDiff = p.z - hk.tipPos.z;
-                            if (zDiff < -0.6 || zDiff > 2.2) continue;
+                            if (zDiff < -0.25 || zDiff > 2.2) continue;
 
                             const ddx = p.x - hk.tipPos.x;
                             const ddy = p.y - hk.tipPos.y;
@@ -1495,16 +2314,33 @@ export function optimizeContactsByTraction(
                             const dist3Sq = hDistSq + zDiff * zDiff;
                             if (dist3Sq > reachSq) continue;
 
-                            // Must lie on the same underside surface (not opposite side of thin wall).
-                            const dotN = normX[i] * normX[k] + normY[i] * normY[k] + normZ[i] * normZ[k];
-                            if (dotN < 0.70) continue;
+                            if (
+                                mesh
+                                && dist3Sq > 0.25 * 0.25
+                                && !hasSolidSurfaceBridge(mesh, p, hk.tipPos, {
+                                    aNormal: { x: rawNormX[i], y: rawNormY[i], z: rawNormZ[i] },
+                                    bNormal: { x: rawNormX[k], y: rawNormY[k], z: rawNormZ[k] },
+                                })
+                            ) {
+                                continue;
+                            }
 
-                            // Capacity check: host and absorbed cell must stay under
-                            // the host contact's break load (85 % headroom).
-                            if (accumDemand[k] + accumDemand[i] > capacityDemandFor(working[k]) * 0.85) continue;
+                            // Must lie on the same underside surface (allowing micro-facet sculpt jitter
+                            // while blocking opposite faces of thin walls).
+                            const dotTip = normX[i] * normX[k] + normY[i] * normY[k] + normZ[i] * normZ[k];
+                            const dotRaw = rawNormX[i] * rawNormX[k] + rawNormY[i] * rawNormY[k] + rawNormZ[i] * rawNormZ[k];
+                            if (Math.max(dotTip, dotRaw) < 0.70 || dotRaw < -0.20) continue;
 
-                            // Prefer already-anchored/discrete hosts, then closest distance.
-                            const weightedDistSq = isAnchor[k] ? dist3Sq * 0.65 : dist3Sq;
+                            // Capacity check: host and absorbed cell stay under break
+                            // load (and user density ceiling on owned 2D sheets).
+                            const maxHostDemand = ownerI !== undefined
+                                ? Math.min(capacityDemandFor(working[k]) * 0.85, settings.areaPerSupportMm2 * 0.95)
+                                : capacityDemandFor(working[k]) * 0.85;
+                            if (accumDemand[k] + accumDemand[i] > maxHostDemand) continue;
+
+                            // Prefer already-anchored/discrete hosts, then snapped micro-attractors, then closest distance.
+                            const hostWeight = isAnchor[k] ? 0.65 : (hk.snappedMicroIslandId ? 0.75 : 1.0);
+                            const weightedDistSq = dist3Sq * hostWeight;
                             if (weightedDistSq < bestDistSq) {
                                 bestDistSq = weightedDistSq;
                                 bestHost = k;
@@ -1520,7 +2356,49 @@ export function optimizeContactsByTraction(
                 accumArea[bestHost] += accumArea[i];
                 accumDemand[bestHost] += accumDemand[i];
                 globalPruned++;
+                return true;
             }
+            return false;
+        };
+
+        const hasNearTieUnsnappedNeighbor = (i: number): boolean => {
+            const c = working[i];
+            const p = c.tipPos;
+            const bx = Math.floor(p.x / bucketSize);
+            const by = Math.floor(p.y / bucketSize);
+            const bz = Math.floor(p.z / bucketSize);
+            for (let dx = -1; dx <= 1; dx++) {
+                for (let dy = -1; dy <= 1; dy++) {
+                    for (let dz = -1; dz <= 1; dz++) {
+                        const list = buckets.get(bucketKey(bx + dx, by + dy, bz + dz));
+                        if (!list) continue;
+                        for (const k of list) {
+                            if (k === i || !kept[k] || isAnchor[k]) continue;
+                            const hk = working[k];
+                            if (hk.snappedMicroIslandId || !hk.id.startsWith('grid-')) continue;
+                            if (Boolean(hk.interior) !== Boolean(c.interior)) continue;
+                            const maxD = Math.max(accumDemand[k], accumDemand[i], 1e-9);
+                            if (Math.abs(accumDemand[k] - accumDemand[i]) <= 0.25 * maxD) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        };
+
+        const deferredSnapped: number[] = [];
+        for (const i of order) {
+            if (!kept[i] || isAnchor[i]) continue;
+            if (working[i].snappedMicroIslandId && hasNearTieUnsnappedNeighbor(i)) {
+                deferredSnapped.push(i);
+                continue;
+            }
+            tryPruneCandidateInPassC(i);
+        }
+        for (const i of deferredSnapped) {
+            tryPruneCandidateInPassC(i);
         }
 
         if (globalPruned > 0) {
@@ -1537,6 +2415,7 @@ export function optimizeContactsByTraction(
                     pruned: prunedSet.size + globalPruned,
                 },
                 profile,
+                ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
             };
         }
     }
@@ -1551,6 +2430,7 @@ export function optimizeContactsByTraction(
                 pruned: 0,
             },
             profile,
+            ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
         };
     }
 
@@ -1563,5 +2443,6 @@ export function optimizeContactsByTraction(
             pruned: prunedSet.size,
         },
         profile,
+        ...(cvtMovedCandidates.size > 0 ? { cvtMovedCandidates: Array.from(cvtMovedCandidates) } : {}),
     };
 }

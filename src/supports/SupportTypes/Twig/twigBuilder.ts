@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { ContactDisk, Joint, Segment, Twig, Vec3, LimitationCode } from '../../types';
+import { ContactDisk, Joint, Segment, SupportOrigin, Twig, Vec3, LimitationCode } from '../../types';
 import type { ContactDiskProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSettings } from '../../Settings/state';
 import { twigDiskJointStandoff } from './twigJointStandoff';
 import { twigJointDiameterForLocalDiameter } from './twigTaper';
 import { checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
 import { clampConeAxisDeviationFromSurfaceNormal } from '../../PlacementLogic/ConeAxisPolicy';
+import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { v4 as uuidv4 } from 'uuid';
 
 // Twig-local sizing: a joint at a disk-end is 10% larger than that disk's
@@ -23,6 +24,10 @@ export interface TwigBuildInput {
     mesh?: THREE.Mesh;
     /** Auto-support tier tip contact — absent for manual placement. */
     tipContactDiameterMm?: number;
+    /** Enable Pen-A1 thin-wall penetration clamping on disk profiles. */
+    edgeSafeguards?: boolean;
+    /** Auto-support origin stamped onto the built Twig entity when present. */
+    origin?: SupportOrigin;
 }
 
 export interface TwigBuildResult {
@@ -140,11 +145,26 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         topJoint: swap ? socketJointA : socketJointB,
     };
 
+    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
+    const capA = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, aNormal)
+        : undefined;
+    const capB = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, bPos, bNormal)
+        : undefined;
+
+    const profileA: ContactDiskProfile = typeof capA === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capA }
+        : { ...diskProfile };
+    const profileB: ContactDiskProfile = typeof capB === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capB }
+        : { ...diskProfile };
+
     const contactDiskA: ContactDisk = {
         id: uuidv4(),
         pos: aPos,
         surfaceNormal: aNormal,
-        profile: diskProfile,
+        profile: profileA,
         contactDiameterMm: diskAContactDiameter,
         diskLengthOverride: diskThicknessA,
         coneAxis: { x: _axisA.x, y: _axisA.y, z: _axisA.z },
@@ -154,7 +174,7 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         id: uuidv4(),
         pos: bPos,
         surfaceNormal: bNormal,
-        profile: diskProfile,
+        profile: profileB,
         contactDiameterMm: diskBContactDiameter,
         diskLengthOverride: diskThicknessB,
         coneAxis: { x: _axisB.x, y: _axisB.y, z: _axisB.z },
@@ -164,6 +184,7 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
     const twig: Twig = {
         id: twigId,
         modelId,
+        ...(input.origin ? { origin: input.origin } : {}),
         segments: [segment],
         contactDiskA: swap ? contactDiskB : contactDiskA,
         contactDiskB: swap ? contactDiskA : contactDiskB,

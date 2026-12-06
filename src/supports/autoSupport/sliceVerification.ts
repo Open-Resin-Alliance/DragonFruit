@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { putNativeSoup, dropNativeMeshes } from '@/utils/nativeMeshStore';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands } from './autoPlace';
 import type { AutoSupportSettings } from './settings';
@@ -150,13 +151,8 @@ export async function verifyAndCloseSliceIslands(
     mesh: THREE.Mesh,
     options?: SliceVerificationOptions,
 ): Promise<SliceVerificationOutcome> {
-    let core: { invoke: <T>(cmd: string, args?: Record<string, unknown>) => Promise<T> };
-    try {
-        core = await import('@tauri-apps/api/core');
-        if (typeof core.invoke !== 'function') {
-            return { plan: initialPlan, passes: 0, residualCount: 0, closedCount: 0, unresolved: [] };
-        }
-    } catch {
+    const core = await loadTauriCore();
+    if (!core || typeof core.invoke !== 'function') {
         return { plan: initialPlan, passes: 0, residualCount: 0, closedCount: 0, unresolved: [] };
     }
 

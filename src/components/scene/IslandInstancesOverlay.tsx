@@ -91,7 +91,9 @@ export const VERTEX_SHADER = `
     vec2 centerNdc = centerClip.xy / centerClip.w;
     vec2 probeNdc = probeClip.xy / probeClip.w;
     float radiusPx = length((probeNdc - centerNdc) * 0.5 * uViewportPx);
-    float isPin = step(1.5, vType) * (1.0 - step(2.5, vType));
+    float isSuppressed = step(7.5, vType);
+    float baseType = vType - isSuppressed * 8.0;
+    float isPin = step(1.5, baseType) * (1.0 - step(2.5, baseType));
     float minRadiusPx = mix(uMinScreenRadiusPx, uMinPinScreenRadiusPx, isPin);
     float grow = max(1.0, minRadiusPx / max(radiusPx, 1e-6));
 
@@ -148,6 +150,8 @@ export const FRAGMENT_SHADER = `
 
     bool isSelected = uSelectedIslandId >= 0.0 && abs(vMarkerId - uSelectedIslandId) < 0.5;
     bool isHovered = uHoveredIslandId >= 0.0 && abs(vMarkerId - uHoveredIslandId) < 0.5;
+    float isSuppressed = step(7.5, vType);
+    float baseType = vType - isSuppressed * 8.0;
 
     vec3 color;
     if (isSelected) {
@@ -158,19 +162,24 @@ export const FRAGMENT_SHADER = `
       #endif
     } else if (isHovered) {
       color = mix(COLOR_HOVERED, vec3(1.0), (0.5 + 0.5 * sin(uTime * 12.0)) * 0.4);
-    } else if (vType > 2.5) {
+    } else if (baseType > 2.5) {
       color = COLOR_CONSOLIDATED;
-    } else if (vType > 1.5) {
+    } else if (baseType > 1.5) {
       float pxWidth = clamp(length(vec2(dFdx(dist), dFdy(dist))), 0.02, 0.32);
       float haloMix = smoothstep(1.0 - edge - pxWidth, 1.0 - edge, dist);
       color = mix(COLOR_INTERSECTION, vec3(0.08, 0.02, 0.02), haloMix);
-    } else if (vType > 0.5) {
+    } else if (baseType > 0.5) {
       color = COLOR_MINIMA;
     } else {
       color = COLOR_VOXEL;
     }
 
-    fragColor = vec4(color, coverage * uOpacity);
+    if (!isSelected && !isHovered) {
+      color = mix(color, vec3(dot(color, vec3(0.299, 0.587, 0.114))), isSuppressed * 0.25);
+    }
+
+    float alphaScale = (isSelected || isHovered) ? 1.0 : mix(1.0, 0.40, isSuppressed);
+    fragColor = vec4(color, coverage * uOpacity * alphaScale);
   }
 `;
 

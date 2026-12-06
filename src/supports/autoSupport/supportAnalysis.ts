@@ -80,6 +80,7 @@ export function runSupportAnalysis(
         supportStrengthMpa: supportBreakStrengthMpa(tensileStrengthMpa),
         memberStrengthMpa: tensileStrengthMpa,
         plateContacts: plateContactsFromStability(poseStability),
+        taperedConeStress: true,
     });
     onProgress?.({ phase: 'Solving frame', done: 1, total: 1 });
 

@@ -8,6 +8,7 @@ import {
     toppleRiskNeedsCoverage,
 } from '../autoSupport/toppleRisk';
 import { NOMINAL_PEEL_PRESSURE_MPA } from '../autoSupport/treeSynthesis';
+import { computeCuredDeadWeightN } from '../autoSupport/supportGraphStress';
 import { referenceStefanMeanPressureMm2 } from '../autoSupport/tractionOptimization';
 import type { RepresentativeLayerProfile } from '../autoSupport/tractionOptimization';
 
@@ -117,8 +118,9 @@ test('multi-layer profiles take the worst single layer rather than summing acros
         contactDepthMm: 10,
     });
     const forceN = 100 * NOMINAL_PEEL_PRESSURE_MPA;
-    assert.ok(Math.abs(risk.peakLayerForceN - forceN) < 1e-6, `worst single-layer force ${risk.peakLayerForceN}`);
-    assert.ok(Math.abs(risk.peelMomentNmm - forceN * 6.5) < 1e-3, `worst single-layer moment ${risk.peelMomentNmm}`);
+    const expectedTopForceN = forceN + computeCuredDeadWeightN(multiLayer, 15);
+    assert.ok(Math.abs(risk.peakLayerForceN - expectedTopForceN) < 1e-6, `worst single-layer force ${risk.peakLayerForceN}`);
+    assert.ok(Math.abs(risk.peelMomentNmm - expectedTopForceN * 6.5) < 1e-3, `worst single-layer moment ${risk.peelMomentNmm}`);
 });
 
 test('zero bearing area with non-zero peel requires infinite adhesion and needs coverage', () => {

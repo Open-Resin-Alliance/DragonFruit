@@ -143,20 +143,12 @@ export function classifyIntersection(
     vi.matchedWith = mj.id;
     mj.matchedWith = vi.id;
 
-    const oldBaseZ = vi.baseZ;
-    const zDelta = mj.baseZ - oldBaseZ;
     vi.contact = mj.contact.clone(); // Snap voxel island contact to matched mesh minimum coordinate
     vi.baseZ = mj.baseZ;
-    if (vi.contactVoxels && vi.contactVoxels.z !== null && zDelta !== 0) {
-      const shiftedZ = new Float32Array(vi.contactVoxels.z);
-      for (let k = 0; k < vi.contactVoxels.count; k++) {
-        shiftedZ[k] += zDelta;
-      }
-      vi.contactVoxels = {
-        xy: vi.contactVoxels.xy,
-        z: shiftedZ,
-        count: vi.contactVoxels.count,
-      };
+    if (mj.prominenceMm !== undefined) {
+      vi.prominenceMm = vi.prominenceMm !== undefined
+        ? Math.max(vi.prominenceMm, mj.prominenceMm)
+        : mj.prominenceMm;
     }
 
     matched++;
@@ -173,6 +165,9 @@ export function classifyIntersection(
     mj.matchedWith = vi.id;
     if (!vi.subApexes) vi.subApexes = [];
     vi.subApexes.push({ x: mj.contact.x, y: mj.contact.y, z: mj.contact.z });
+    if (vi.prominenceMm !== undefined || mj.prominenceMm !== undefined) {
+      vi.prominenceMm = Math.max(vi.prominenceMm ?? 0, mj.prominenceMm ?? 0);
+    }
   }
 
   for (let i = 0; i < v.length; i++) {

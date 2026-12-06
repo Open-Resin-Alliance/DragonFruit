@@ -436,11 +436,12 @@ test('C2 native mapping: propagates rawBaseZ/peakAreaMm2/isDetached, keeps isDet
     });
     await settle(20);
 
-    const ids = latest!.voxelIslands.map((v) => v.id);
+    const filteredVoxels = latest!.filteredIslands.filter((i) => i.source === 'voxel');
+    const ids = filteredVoxels.map((v) => v.id);
     assert.deepEqual(ids, ['v-detached', 'v-fringe-peak'], 'keeps detached tip and peakAreaMm2 >= minAreaMm2 while culling tiny fringe');
-    assert.equal(latest!.voxelIslands[0].isDetached, true);
-    assert.equal(latest!.voxelIslands[0].rawBaseZ, 1.00);
-    assert.equal(latest!.voxelIslands[1].peakAreaMm2, 0.05);
+    assert.equal(filteredVoxels[0].isDetached, true);
+    assert.equal(filteredVoxels[0].rawBaseZ, 1.00);
+    assert.equal(filteredVoxels[1].peakAreaMm2, 0.05);
     assert.equal(latest!.stats.matched, 1, 'v-detached matches m0 via rawBaseZ + max(2h, 0.10) zBandMm');
     const matched = latest!.filteredIslands.find((i) => i.id === 'v-detached');
     assert.equal(matched?.class, 'intersection');
@@ -891,7 +892,7 @@ test('fallback soup store aborts before scan_overhangs_staged when superseded an
       await latest!.onRunScan();
     });
     assert.deepEqual(
-      latest!.voxelIslands.map((v) => v.id),
+      latest!.filteredIslands.filter((i) => i.source === 'voxel').map((v) => v.id),
       ['v-valid-peak'],
       'isDetached filter must prefer peakAreaMm2 over maxAreaMm2',
     );

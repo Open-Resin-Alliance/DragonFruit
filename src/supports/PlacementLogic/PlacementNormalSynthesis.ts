@@ -2,13 +2,11 @@ import * as THREE from 'three';
 import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 
 import { modelGeometryOf } from '../autoSupport/meshStore';
-import type { PlacementNormalSynthesisMode } from '../autoSupport/types';
+import type { PlacementNormalRegime, PlacementNormalSynthesisMode } from '../autoSupport/types';
 import type { LeafCapAnchor } from '../SupportPrimitives/ContactCone/types';
 import type { Vec3 } from '../types';
 
-export type { PlacementNormalSynthesisMode };
-
-export type PlacementNormalRegime = 'raw' | 'flat' | 'edge-bisector' | 'curved';
+export type { PlacementNormalRegime, PlacementNormalSynthesisMode };
 
 export interface Vec3Like {
     x: number;
@@ -20,6 +18,7 @@ export interface PlacementNormalSynthesisOptions {
     mode: PlacementNormalSynthesisMode;
     contactRadiusMm: number;
     prevNormal?: Vec3Like | THREE.Vector3;
+    prevPoint?: Vec3Like | THREE.Vector3;
     isDiskHudDrag?: boolean;
     maxDragStepDeg?: number;
     sampleRadiusScale?: number;
@@ -66,6 +65,7 @@ const MAX_CLUSTERS = 32;
 const DOWNWARD_NZ_LIMIT = Math.sin((5 * Math.PI) / 180);
 const DEFAULT_CAP_LIMIT_RAD = (45 * Math.PI) / 180;
 const DEFAULT_CAP_DIHEDRAL_COS = Math.cos((125 * Math.PI) / 180);
+const CAP_CLUSTER_COS_FLAT = Math.cos((5 * Math.PI) / 180);
 const EDGE_BISECTOR_MIN_ANGLE_COS = Math.cos((15 * Math.PI) / 180);
 const MIN_AREA = 1e-12;
 const CONCAVITY_EPS = 1e-4;
@@ -87,6 +87,7 @@ const _cDir = new THREE.Vector3();
 const _sumNormal = new THREE.Vector3();
 const _outNormal = new THREE.Vector3();
 const _prevVec = new THREE.Vector3();
+const _prevPointVec = new THREE.Vector3();
 const _ortho = new THREE.Vector3();
 const _refAxis = new THREE.Vector3();
 const _knotDir = new THREE.Vector3();
@@ -127,13 +128,16 @@ interface BoundedTrianglePool {
     dist: Float64Array;
     area: Float64Array;
     triIndex: Int32Array;
+    dirX?: Float64Array;
+    dirY?: Float64Array;
+    dirZ?: Float64Array;
     count: number;
     worstSlot: number;
     worstDist: number;
     worstTriIdx: number;
 }
 
-function createBoundedPool(): BoundedTrianglePool {
+function createBoundedPool(withDir = false): BoundedTrianglePool {
     return {
         nx: new Float64Array(MAX_LOCAL_TRIS),
         ny: new Float64Array(MAX_LOCAL_TRIS),
@@ -141,6 +145,13 @@ function createBoundedPool(): BoundedTrianglePool {
         dist: new Float64Array(MAX_LOCAL_TRIS),
         area: new Float64Array(MAX_LOCAL_TRIS),
         triIndex: new Int32Array(MAX_LOCAL_TRIS),
+        ...(withDir
+            ? {
+                dirX: new Float64Array(MAX_LOCAL_TRIS),
+                dirY: new Float64Array(MAX_LOCAL_TRIS),
+                dirZ: new Float64Array(MAX_LOCAL_TRIS),
+            }
+            : {}),
         count: 0,
         worstSlot: 0,
         worstDist: -1,
@@ -148,8 +159,8 @@ function createBoundedPool(): BoundedTrianglePool {
     };
 }
 
-const _synthPool = createBoundedPool();
-const _capPool = createBoundedPool();
+const _synthPool = createBoundedPool(false);
+const _capPool = createBoundedPool(true);
 const _triOrder = new Int32Array(MAX_LOCAL_TRIS);
 
 // Coplanar clustering pool (MAX_CLUSTERS = 32).
@@ -159,8 +170,16 @@ const _clusterSeedNz = new Float64Array(MAX_CLUSTERS);
 const _clusterSumX = new Float64Array(MAX_CLUSTERS);
 const _clusterSumY = new Float64Array(MAX_CLUSTERS);
 const _clusterSumZ = new Float64Array(MAX_CLUSTERS);
+const _clusterDirX = new Float64Array(MAX_CLUSTERS);
+const _clusterDirY = new Float64Array(MAX_CLUSTERS);
+const _clusterDirZ = new Float64Array(MAX_CLUSTERS);
 const _clusterMinDist = new Float64Array(MAX_CLUSTERS);
+const _clusterAreaSum = new Float64Array(MAX_CLUSTERS);
 const _clusterWeightSum = new Float64Array(MAX_CLUSTERS);
+const _clusterRk = new Float64Array(MAX_CLUSTERS);
+const _clusterUnitNx = new Float64Array(MAX_CLUSTERS);
+const _clusterUnitNy = new Float64Array(MAX_CLUSTERS);
+const _clusterUnitNz = new Float64Array(MAX_CLUSTERS);
 const _clusterMinTriIdx = new Int32Array(MAX_CLUSTERS);
 
 interface ResolvedSynthesisParams {
@@ -187,7 +206,7 @@ function pushBoundedPool(
     dist: number,
     area: number,
     triIndex: number,
-): void {
+): number {
     if (pool.count < MAX_LOCAL_TRIS) {
         const slot = pool.count++;
         pool.nx[slot] = nx;
@@ -201,11 +220,11 @@ function pushBoundedPool(
             pool.worstDist = dist;
             pool.worstTriIdx = triIndex;
         }
-        return;
+        return slot;
     }
 
     if (dist > pool.worstDist || (dist === pool.worstDist && triIndex >= pool.worstTriIdx)) {
-        return;
+        return -1;
     }
 
     const slot = pool.worstSlot;
@@ -230,6 +249,7 @@ function pushBoundedPool(
     pool.worstSlot = worstSlot;
     pool.worstDist = worstDist;
     pool.worstTriIdx = worstTriIdx;
+    return slot;
 }
 
 function normalizeInto(src: Vec3Like, dst: THREE.Vector3, fallbackX = 0, fallbackY = 0, fallbackZ = 1): boolean {
@@ -297,7 +317,7 @@ function resolveSynthesisParams(options: PlacementNormalSynthesisOptions): Resol
     const creaseDeg = hasCreaseOverride ? options.creaseThresholdDeg! : 125;
     const deadband = options.isDiskHudDrag
         ? 0
-        : THREE.MathUtils.clamp(0.375 * dDisk * deadbandScale, 0, 0.65 * blendWidth);
+        : THREE.MathUtils.clamp(0.02 * deadbandScale, 0, Math.min(0.02, 0.65 * blendWidth));
     return {
         radius,
         blendWidth,
@@ -307,10 +327,11 @@ function resolveSynthesisParams(options: PlacementNormalSynthesisOptions): Resol
     };
 }
 
-function resolveCapRadiusMm(contactRadiusMm: number): number {
+function resolveCapRadiusMm(contactRadiusMm: number, minCapRadiusMm = 0.45): number {
     const contactRadius = Number.isFinite(contactRadiusMm) ? contactRadiusMm : 0.15;
     const dDisk = 2 * Math.max(0.05, contactRadius);
-    return Math.max(0.45, 1.5 * dDisk);
+    const minRadius = Number.isFinite(minCapRadiusMm) ? Math.max(0.05, minCapRadiusMm) : 0.45;
+    return Math.max(minRadius, 1.5 * dDisk);
 }
 
 function getBoundsTree(mesh: THREE.Mesh): MeshBVH | undefined {
@@ -380,25 +401,119 @@ function applyDragSlerpClamp(normal: THREE.Vector3, prevNormal: Vec3Like, maxSte
         .normalize();
 }
 
+function findParallelCluster(
+    nx: number,
+    ny: number,
+    nz: number,
+    clusterCount: number,
+    cosThreshold: number,
+): number {
+    let targetCluster = -1;
+    let bestDot = -2;
+    for (let k = 0; k < clusterCount; k++) {
+        const dot = nx * _clusterSeedNx[k] + ny * _clusterSeedNy[k] + nz * _clusterSeedNz[k];
+        if (dot >= cosThreshold && dot > bestDot) {
+            bestDot = dot;
+            targetCluster = k;
+        }
+    }
+    return targetCluster;
+}
+
+function initParallelCluster(
+    clusterIdx: number,
+    nx: number,
+    ny: number,
+    nz: number,
+    dist: number,
+    triIdx = -1,
+): void {
+    _clusterSeedNx[clusterIdx] = nx;
+    _clusterSeedNy[clusterIdx] = ny;
+    _clusterSeedNz[clusterIdx] = nz;
+    _clusterSumX[clusterIdx] = 0;
+    _clusterSumY[clusterIdx] = 0;
+    _clusterSumZ[clusterIdx] = 0;
+    _clusterDirX[clusterIdx] = 0;
+    _clusterDirY[clusterIdx] = 0;
+    _clusterDirZ[clusterIdx] = 0;
+    _clusterMinDist[clusterIdx] = dist;
+    _clusterAreaSum[clusterIdx] = 0;
+    _clusterWeightSum[clusterIdx] = 0;
+    _clusterMinTriIdx[clusterIdx] = triIdx;
+}
+
 function evaluateMacroSmooth(pool: BoundedTrianglePool, radius: number, cosFlat: number): PlacementNormalRegime {
     const clipAreaMax = Math.PI * radius * radius;
-    const twoSigmaSq = 0.5 * radius * radius;
-    _sumNormal.set(0, 0, 0);
+    const invRadius = radius > 1e-9 ? 1 / radius : 0;
+    let clusterCount = 0;
     let minDotToRaw = 1;
+    let overflowSumX = 0;
+    let overflowSumY = 0;
+    let overflowSumZ = 0;
 
     for (let i = 0; i < pool.count; i++) {
         const slot = _triOrder[i];
-        const dist = pool.dist[slot];
-        const areaClip = Math.min(pool.area[slot], clipAreaMax);
-        const weight = areaClip * Math.exp(-(dist * dist) / twoSigmaSq);
         const nx = pool.nx[slot];
         const ny = pool.ny[slot];
         const nz = pool.nz[slot];
-        _sumNormal.x += nx * weight;
-        _sumNormal.y += ny * weight;
-        _sumNormal.z += nz * weight;
+        const dist = pool.dist[slot];
+        const area = pool.area[slot];
+
         const dRaw = nx * _rawNormal.x + ny * _rawNormal.y + nz * _rawNormal.z;
         if (dRaw < minDotToRaw) minDotToRaw = dRaw;
+
+        const u = THREE.MathUtils.clamp(dist * invRadius, 0, 1);
+        const oneMinusU2 = 1 - u * u;
+        const kTri = oneMinusU2 * oneMinusU2;
+        const triWeight = Math.min(area, clipAreaMax) * kTri;
+
+        let targetCluster = findParallelCluster(nx, ny, nz, clusterCount, cosFlat);
+        if (targetCluster === -1) {
+            if (clusterCount < MAX_CLUSTERS) {
+                targetCluster = clusterCount++;
+                initParallelCluster(targetCluster, nx, ny, nz, dist);
+            } else {
+                overflowSumX += nx * triWeight;
+                overflowSumY += ny * triWeight;
+                overflowSumZ += nz * triWeight;
+                continue;
+            }
+        }
+
+        _clusterSumX[targetCluster] += nx * triWeight;
+        _clusterSumY[targetCluster] += ny * triWeight;
+        _clusterSumZ[targetCluster] += nz * triWeight;
+        _clusterWeightSum[targetCluster] += triWeight;
+        _clusterAreaSum[targetCluster] += area;
+        if (dist < _clusterMinDist[targetCluster]) {
+            _clusterMinDist[targetCluster] = dist;
+        }
+    }
+
+    _sumNormal.set(overflowSumX, overflowSumY, overflowSumZ);
+    for (let k = 0; k < clusterCount; k++) {
+        const u = THREE.MathUtils.clamp(_clusterMinDist[k] * invRadius, 0, 1);
+        const oneMinusU2 = 1 - u * u;
+        const kCluster = oneMinusU2 * oneMinusU2;
+        const clusterWeight = Math.min(_clusterAreaSum[k], clipAreaMax) * kCluster;
+        if (clusterWeight <= 0) continue;
+
+        let ckx = _clusterSeedNx[k];
+        let cky = _clusterSeedNy[k];
+        let ckz = _clusterSeedNz[k];
+        const sumLenSq = _clusterSumX[k] * _clusterSumX[k]
+            + _clusterSumY[k] * _clusterSumY[k]
+            + _clusterSumZ[k] * _clusterSumZ[k];
+        if (sumLenSq > 1e-24) {
+            const invLen = 1 / Math.sqrt(sumLenSq);
+            ckx = _clusterSumX[k] * invLen;
+            cky = _clusterSumY[k] * invLen;
+            ckz = _clusterSumZ[k] * invLen;
+        }
+        _sumNormal.x += ckx * clusterWeight;
+        _sumNormal.y += cky * clusterWeight;
+        _sumNormal.z += ckz * clusterWeight;
     }
 
     const lenSq = _sumNormal.lengthSq();
@@ -416,19 +531,11 @@ function evaluateCoplanarClusters(
 ): PlacementNormalRegime {
     const { radius, blendWidth, deadband, cosFlat } = params;
     const clipAreaMax = Math.PI * radius * radius;
-    const denom = Math.max(1e-6, blendWidth - deadband);
+    const rEff = Math.max(1e-6, blendWidth - deadband);
 
     // Seed C_0 at d_0 = 0 with normalized n_0.
     let clusterCount = 1;
-    _clusterSeedNx[0] = _rawNormal.x;
-    _clusterSeedNy[0] = _rawNormal.y;
-    _clusterSeedNz[0] = _rawNormal.z;
-    _clusterSumX[0] = 0;
-    _clusterSumY[0] = 0;
-    _clusterSumZ[0] = 0;
-    _clusterMinDist[0] = 0;
-    _clusterWeightSum[0] = 0;
-    _clusterMinTriIdx[0] = -1;
+    initParallelCluster(0, _rawNormal.x, _rawNormal.y, _rawNormal.z, 0, -1);
 
     for (let i = 0; i < pool.count; i++) {
         const slot = _triOrder[i];
@@ -439,28 +546,12 @@ function evaluateCoplanarClusters(
         const triIdx = pool.triIndex[slot];
         const triWeight = Math.max(1e-6 * radius, radius - dist + 1e-3 * radius) * Math.min(pool.area[slot], clipAreaMax);
 
-        let targetCluster = -1;
-        let bestDot = -2;
-        for (let k = 0; k < clusterCount; k++) {
-            const dot = nx * _clusterSeedNx[k] + ny * _clusterSeedNy[k] + nz * _clusterSeedNz[k];
-            if (dot >= cosFlat && dot > bestDot) {
-                bestDot = dot;
-                targetCluster = k;
-            }
-        }
+        let targetCluster = findParallelCluster(nx, ny, nz, clusterCount, cosFlat);
 
         if (targetCluster === -1) {
             if (clusterCount < MAX_CLUSTERS) {
                 targetCluster = clusterCount++;
-                _clusterSeedNx[targetCluster] = nx;
-                _clusterSeedNy[targetCluster] = ny;
-                _clusterSeedNz[targetCluster] = nz;
-                _clusterSumX[targetCluster] = 0;
-                _clusterSumY[targetCluster] = 0;
-                _clusterSumZ[targetCluster] = 0;
-                _clusterMinDist[targetCluster] = dist;
-                _clusterMinTriIdx[targetCluster] = triIdx;
-                _clusterWeightSum[targetCluster] = 0;
+                initParallelCluster(targetCluster, nx, ny, nz, dist, triIdx);
             } else {
                 // Overflow fallback: merge into closest existing cluster seed (k >= 1).
                 let fallbackCluster = 1;
@@ -503,31 +594,76 @@ function evaluateCoplanarClusters(
         }
     }
 
-    _sumNormal.set(c0x, c0y, c0z);
     let activeNeighbors = 0;
     let minActiveNeighborDot = 1;
+    let rSum = 0;
 
     for (let k = 1; k < clusterCount; k++) {
+        _clusterRk[k] = 0;
         const dK = _clusterMinDist[k];
-        const u = THREE.MathUtils.clamp((dK - deadband) / denom, 0, 1);
-        const wK = 1 - (3 * u * u - 2 * u * u * u);
-        if (wK <= 0) continue;
+        const u = THREE.MathUtils.clamp((dK - deadband) / rEff, 0, 1);
+        const alphaK = Math.max(0, (Math.acos(u) - u * Math.sqrt(Math.max(0, 1 - u * u))) / Math.PI);
+        const rK = alphaK / Math.max(1e-6, 1 - alphaK);
+        if (rK <= 0) continue;
 
         const len = Math.hypot(_clusterSumX[k], _clusterSumY[k], _clusterSumZ[k]);
         if (len <= 1e-12) continue;
-        const ckx = _clusterSumX[k] / len;
-        const cky = _clusterSumY[k] / len;
-        const ckz = _clusterSumZ[k] / len;
 
-        _sumNormal.x += ckx * wK;
-        _sumNormal.y += cky * wK;
-        _sumNormal.z += ckz * wK;
+        _clusterRk[k] = rK;
+        _clusterUnitNx[k] = _clusterSumX[k] / len;
+        _clusterUnitNy[k] = _clusterSumY[k] / len;
+        _clusterUnitNz[k] = _clusterSumZ[k] / len;
+    }
+
+    // Prune top-skin wraparound clusters (>125° from underside cluster 0 or an
+    // active downward flank) in _synthPool only, leaving _capPool untouched
+    // and preserving clusters touching the deadband (e.g. shared conical spikes).
+    if (c0z < -0.25) {
+        for (let k = 1; k < clusterCount; k++) {
+            if (_clusterRk[k] <= 0) continue;
+            if (_clusterMinDist[k] <= deadband + 1e-4) continue;
+            const ckz = _clusterUnitNz[k];
+            if (ckz <= 0.35) continue;
+            const ckx = _clusterUnitNx[k];
+            const cky = _clusterUnitNy[k];
+            let opposing = (c0x * ckx + c0y * cky + c0z * ckz) < DEFAULT_CAP_DIHEDRAL_COS;
+            if (!opposing) {
+                for (let j = 1; j < clusterCount; j++) {
+                    if (j === k || _clusterRk[j] <= 0 || _clusterUnitNz[j] >= -0.35) continue;
+                    if (_clusterUnitNx[j] * ckx + _clusterUnitNy[j] * cky + _clusterUnitNz[j] * ckz < DEFAULT_CAP_DIHEDRAL_COS) {
+                        opposing = true;
+                        break;
+                    }
+                }
+            }
+            if (opposing) {
+                _clusterRk[k] = 0;
+            }
+        }
+    }
+
+    for (let k = 1; k < clusterCount; k++) {
+        const rK = _clusterRk[k];
+        if (rK <= 0) continue;
+        rSum += rK;
         activeNeighbors += 1;
 
-        const dot0K = c0x * ckx + c0y * cky + c0z * ckz;
+        const dot0K = c0x * _clusterUnitNx[k] + c0y * _clusterUnitNy[k] + c0z * _clusterUnitNz[k];
         if (dot0K < minActiveNeighborDot) {
             minActiveNeighborDot = dot0K;
         }
+    }
+
+    const invDenom = 1 / (1 + rSum);
+    const w0 = invDenom;
+    _sumNormal.set(c0x * w0, c0y * w0, c0z * w0);
+    for (let k = 1; k < clusterCount; k++) {
+        const rK = _clusterRk[k];
+        if (rK <= 0) continue;
+        const wK = rK * invDenom;
+        _sumNormal.x += _clusterUnitNx[k] * wK;
+        _sumNormal.y += _clusterUnitNy[k] * wK;
+        _sumNormal.z += _clusterUnitNz[k] * wK;
     }
 
     const finalLenSq = _sumNormal.lengthSq();
@@ -641,7 +777,16 @@ function finalizeSynthesis(
     }
 
     if (synthOptions.isDiskHudDrag && synthOptions.prevNormal) {
-        applyDragSlerpClamp(_outNormal, synthOptions.prevNormal, synthOptions.maxDragStepDeg ?? 15);
+        let maxStepDeg = synthOptions.maxDragStepDeg;
+        if (maxStepDeg === undefined) {
+            const dragDistMm = synthOptions.prevPoint
+                ? _worldPoint.distanceTo(
+                    _prevPointVec.set(synthOptions.prevPoint.x, synthOptions.prevPoint.y, synthOptions.prevPoint.z),
+                )
+                : 0;
+            maxStepDeg = THREE.MathUtils.clamp(15 + 45 * (dragDistMm / Math.max(1e-6, params.radius)), 15, 90);
+        }
+        applyDragSlerpClamp(_outNormal, synthOptions.prevNormal, maxStepDeg);
     }
 
     let thetaSpreadRad = 0;
@@ -670,13 +815,110 @@ function finalizeSynthesis(
 
 function finalizeCapDescriptor(
     capTriTotal: number,
-    capWeightSum: number,
     capRadiusMm: number,
     leafRimSlackDeg: number,
     synthesisNormal?: THREE.Vector3 | null,
     target?: SphericalCapDescriptor,
 ): SphericalCapDescriptor {
-    if (capTriTotal === 0 || capWeightSum <= 0 || _capNormalSum.lengthSq() < 1e-12) {
+    if (capTriTotal === 0 || _capPool.count === 0) {
+        return buildFallbackCap(capRadiusMm, leafRimSlackDeg, target);
+    }
+
+    sortPoolByDistThenTriIndex(_capPool);
+    const invRadius = capRadiusMm > 1e-9 ? 1 / capRadiusMm : 0;
+    const capClipAreaMax = Math.PI * capRadiusMm * capRadiusMm;
+    const dirXArr = _capPool.dirX!;
+    const dirYArr = _capPool.dirY!;
+    const dirZArr = _capPool.dirZ!;
+
+    let clusterCount = 0;
+    let overflowNormalX = 0;
+    let overflowNormalY = 0;
+    let overflowNormalZ = 0;
+    let overflowDirX = 0;
+    let overflowDirY = 0;
+    let overflowDirZ = 0;
+    let overflowWeightSum = 0;
+
+    for (let i = 0; i < _capPool.count; i++) {
+        const slot = _triOrder[i];
+        const nx = _capPool.nx[slot];
+        const ny = _capPool.ny[slot];
+        const nz = _capPool.nz[slot];
+        const dist = _capPool.dist[slot];
+        const area = _capPool.area[slot];
+        const u = THREE.MathUtils.clamp(dist * invRadius, 0, 1);
+        const kTri = (1 - u) * (1 - u);
+        const triW = Math.min(area, capClipAreaMax) * kTri;
+
+        let targetCluster = findParallelCluster(nx, ny, nz, clusterCount, CAP_CLUSTER_COS_FLAT);
+
+        if (targetCluster === -1) {
+            if (clusterCount < MAX_CLUSTERS) {
+                targetCluster = clusterCount++;
+                initParallelCluster(targetCluster, nx, ny, nz, dist);
+            } else {
+                overflowNormalX += nx * triW;
+                overflowNormalY += ny * triW;
+                overflowNormalZ += nz * triW;
+                overflowDirX += dirXArr[slot] * triW;
+                overflowDirY += dirYArr[slot] * triW;
+                overflowDirZ += dirZArr[slot] * triW;
+                overflowWeightSum += triW;
+                continue;
+            }
+        }
+
+        _clusterSumX[targetCluster] += nx * triW;
+        _clusterSumY[targetCluster] += ny * triW;
+        _clusterSumZ[targetCluster] += nz * triW;
+        _clusterDirX[targetCluster] += dirXArr[slot] * triW;
+        _clusterDirY[targetCluster] += dirYArr[slot] * triW;
+        _clusterDirZ[targetCluster] += dirZArr[slot] * triW;
+        _clusterWeightSum[targetCluster] += triW;
+        _clusterAreaSum[targetCluster] += area;
+        if (dist < _clusterMinDist[targetCluster]) {
+            _clusterMinDist[targetCluster] = dist;
+        }
+    }
+
+    _capNormalSum.set(overflowNormalX, overflowNormalY, overflowNormalZ);
+    _capDirSum.set(overflowDirX, overflowDirY, overflowDirZ);
+    let capWeightSum = overflowWeightSum;
+
+    for (let k = 0; k < clusterCount; k++) {
+        const uCluster = THREE.MathUtils.clamp(_clusterMinDist[k] * invRadius, 0, 1);
+        const kCluster = (1 - uCluster) * (1 - uCluster);
+        const wCluster = Math.min(_clusterAreaSum[k], capClipAreaMax) * kCluster;
+        if (wCluster <= 0) continue;
+
+        let ckx = _clusterSeedNx[k];
+        let cky = _clusterSeedNy[k];
+        let ckz = _clusterSeedNz[k];
+        const nLenSq = _clusterSumX[k] * _clusterSumX[k]
+            + _clusterSumY[k] * _clusterSumY[k]
+            + _clusterSumZ[k] * _clusterSumZ[k];
+        if (nLenSq > 1e-24) {
+            const invLen = 1 / Math.sqrt(nLenSq);
+            ckx = _clusterSumX[k] * invLen;
+            cky = _clusterSumY[k] * invLen;
+            ckz = _clusterSumZ[k] * invLen;
+        }
+
+        _capNormalSum.x += ckx * wCluster;
+        _capNormalSum.y += cky * wCluster;
+        _capNormalSum.z += ckz * wCluster;
+        capWeightSum += wCluster;
+
+        if (_clusterWeightSum[k] > 0) {
+            const invTriW = 1 / _clusterWeightSum[k];
+            _capDirSum.x += _clusterDirX[k] * invTriW * wCluster;
+            _capDirSum.y += _clusterDirY[k] * invTriW * wCluster;
+            _capDirSum.z += _clusterDirZ[k] * invTriW * wCluster;
+        }
+    }
+
+    if (capWeightSum <= 0 || _capNormalSum.lengthSq() < 1e-12) {
         return buildFallbackCap(capRadiusMm, leafRimSlackDeg, target);
     }
 
@@ -779,7 +1021,7 @@ function executeSharedShapecast(
     const rCapSq = rCap * rCap;
     const rQuery = Math.max(rSynth, rCap);
     const rQuerySq = rQuery * rQuery;
-    const capClipAreaMax = Math.PI * rCap * rCap;
+    const synthClipAreaMax = Math.PI * rSynth * rSynth;
     const synthDihedralCos = params ? params.dihedralCos : DEFAULT_CAP_DIHEDRAL_COS;
 
     setLocalQueryBox(mesh.matrixWorld, rQuery);
@@ -789,10 +1031,7 @@ function executeSharedShapecast(
     let acceptedSphereTris = 0;
     let synthDirWeightSum = 0;
     let capTriTotal = 0;
-    let capWeightSum = 0;
     _synthDirSum.set(0, 0, 0);
-    _capNormalSum.set(0, 0, 0);
-    _capDirSum.set(0, 0, 0);
 
     bvh.shapecast({
         intersectsBounds: (box: THREE.Box3) => {
@@ -818,9 +1057,15 @@ function executeSharedShapecast(
 
             _triNormal.multiplyScalar(detSign / crossLen);
             const dot0 = _triNormal.dot(_rawNormal);
-            if (dot0 < 0.1) {
-                _delta.subVectors(_closestPt, _worldPoint);
-                if (_delta.dot(_rawNormal) < -0.05 && -_delta.dot(_triNormal) < 0) {
+            _delta.subVectors(_closestPt, _worldPoint);
+            const s0 = _delta.dot(_rawNormal);
+            const st = _delta.dot(_triNormal);
+            if (s0 < -0.025 && st > 0.01) {
+                const creaseMax = rQuery * Math.sqrt(Math.max(0, 1 - dot0 * dot0)) + 0.02;
+                if (st * st > creaseMax * creaseMax) {
+                    return false;
+                }
+                if (dot0 < -0.15 && (-s0 - st * (-dot0)) > 0.14) {
                     return false;
                 }
             }
@@ -831,7 +1076,7 @@ function executeSharedShapecast(
                 acceptedSphereTris += 1;
                 pushBoundedPool(_synthPool, _triNormal.x, _triNormal.y, _triNormal.z, dist, area, triIndex);
                 const uSynth = rSynth > 1e-9 ? THREE.MathUtils.clamp(dist / rSynth, 0, 1) : 0;
-                const wSynth = area * (1 - uSynth) * (1 - uSynth);
+                const wSynth = Math.min(area, synthClipAreaMax) * (1 - uSynth) * (1 - uSynth);
                 if (wSynth > 0) {
                     _centroid.copy(_wA).add(_wB).add(_wC).multiplyScalar(1 / 3);
                     _cDir.subVectors(_centroid, _closestPt);
@@ -848,25 +1093,22 @@ function executeSharedShapecast(
 
             if (wantCap && distSq <= rCapSq && _triNormal.z <= DOWNWARD_NZ_LIMIT && dot0 >= DEFAULT_CAP_DIHEDRAL_COS) {
                 capTriTotal += 1;
-                const u = THREE.MathUtils.clamp(dist / rCap, 0, 1);
-                const w = Math.min(area, capClipAreaMax) * (1 - u) * (1 - u);
-                if (w > 0) {
-                    _capNormalSum.x += _triNormal.x * w;
-                    _capNormalSum.y += _triNormal.y * w;
-                    _capNormalSum.z += _triNormal.z * w;
-                    capWeightSum += w;
-
+                const slot = pushBoundedPool(_capPool, _triNormal.x, _triNormal.y, _triNormal.z, dist, area, triIndex);
+                if (slot >= 0) {
                     _centroid.copy(_wA).add(_wB).add(_wC).multiplyScalar(1 / 3);
                     _cDir.subVectors(_centroid, _closestPt);
                     const cLenSq = _cDir.lengthSq();
                     if (cLenSq > 1e-18) {
                         const invCLen = 1 / Math.sqrt(cLenSq);
-                        _capDirSum.x += _cDir.x * invCLen * w;
-                        _capDirSum.y += _cDir.y * invCLen * w;
-                        _capDirSum.z += _cDir.z * invCLen * w;
+                        _capPool.dirX![slot] = _cDir.x * invCLen;
+                        _capPool.dirY![slot] = _cDir.y * invCLen;
+                        _capPool.dirZ![slot] = _cDir.z * invCLen;
+                    } else {
+                        _capPool.dirX![slot] = 0;
+                        _capPool.dirY![slot] = 0;
+                        _capPool.dirZ![slot] = 0;
                     }
                 }
-                pushBoundedPool(_capPool, _triNormal.x, _triNormal.y, _triNormal.z, dist, area, triIndex);
             }
 
             return false;
@@ -884,7 +1126,7 @@ function executeSharedShapecast(
     return {
         synthesis,
         cap: wantCap
-            ? finalizeCapDescriptor(capTriTotal, capWeightSum, rCap, leafRimSlackDeg, expansionSynthesisNormal, capTarget)
+            ? finalizeCapDescriptor(capTriTotal, rCap, leafRimSlackDeg, expansionSynthesisNormal, capTarget)
             : null,
     };
 }
@@ -931,8 +1173,9 @@ export function extractSphericalCapDescriptor(
     contactRadiusMm: number,
     leafRimSlackDeg = 0,
     target?: SphericalCapDescriptor,
+    options?: { minCapRadiusMm?: number },
 ): SphericalCapDescriptor {
-    const capRadiusMm = resolveCapRadiusMm(contactRadiusMm);
+    const capRadiusMm = resolveCapRadiusMm(contactRadiusMm, options?.minCapRadiusMm);
     const { cap } = executeSharedShapecast(
         mesh,
         worldPoint,

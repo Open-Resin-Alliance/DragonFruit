@@ -51,6 +51,7 @@ export interface MinimaReinforcementPoint {
  * point, so they must not fan onto the tip support they ring.
  */
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
 export function computeMinimaReinforcementPoints(
     islands: DetectedIsland[],
@@ -61,7 +62,8 @@ export function computeMinimaReinforcementPoints(
         settings.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
     const maxRiseMm = MINIMA_RING_RADIUS_MM * Math.tan((selfSupportAngleDeg * Math.PI) / 180);
 
-    const raycaster = new THREE.Raycaster();
+    const raycaster = new THREE.Raycaster() as BvhRaycaster;
+    raycaster.firstHitOnly = true;
     const origin = new THREE.Vector3();
     const up = new THREE.Vector3(0, 0, 1);
     raycaster.near = 0;

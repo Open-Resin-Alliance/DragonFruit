@@ -302,13 +302,12 @@ test('2: toggling showOverhangs false restores CantileverFringe voxel islands wh
     await settle(20);
 
     const before = harness.getHook();
-    assert.deepEqual(before.orderedIslands.map((i) => i.id), ['v1']);
-    assert.equal(before.tableStats.voxelTotal, 1);
+    assert.deepEqual(before.orderedIslands.map((i) => i.id), ['v0', 'v1']);
+    assert.equal(before.orderedIslands[0].coveredByOverhangId, 'o0');
+    assert.equal(before.tableStats.voxelTotal, 2);
     assert.equal(before.tableStats.overhangTotal, 1);
-    const instancesBefore = before.islandInstances.count;
-    assert.equal(instancesBefore, 1);
     const structuralIdsBefore = before.structuralIslands.map((i) => i.id);
-    assert.deepEqual(structuralIdsBefore, ['v1', 'o0']);
+    assert.deepEqual(structuralIdsBefore, ['v0', 'v1', 'o0']);
 
     await act(async () => {
       before.setShowOverhangs(false);
@@ -317,11 +316,12 @@ test('2: toggling showOverhangs false restores CantileverFringe voxel islands wh
 
     const afterToggle = harness.getHook();
     assert.deepEqual(afterToggle.orderedIslands.map((i) => i.id), ['v0', 'v1']);
+    assert.equal(afterToggle.orderedIslands[0].coveredByOverhangId, undefined);
     assert.equal(afterToggle.tableStats.voxelTotal, 2);
     assert.equal(afterToggle.tableStats.voxelUnsupported, 2);
     assert.equal(afterToggle.tableStats.allUnsupported, 2);
     assert.equal(afterToggle.tableStats.overhangTotal, 1);
-    assert.ok(afterToggle.islandInstances.count > instancesBefore, 'restored CantileverFringe adds 3D instances');
+    assert.ok(afterToggle.islandInstances.count >= 2, 'CantileverFringe keeps 3D instances when showOverhangs is false');
     assert.deepEqual(
       afterToggle.structuralIslands.map((i) => i.id),
       structuralIdsBefore,
@@ -580,7 +580,7 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     await settle(20);
 
     const baselineStructuralIds = harness.getHook().structuralIslands.map((i) => i.id);
-    assert.deepEqual(baselineStructuralIds, ['v0', 'v1', 'v2', 'm0', 'm1', 'm2', 'm3', 'm4', 'o0']);
+    assert.deepEqual(baselineStructuralIds, ['v0', 'v1', 'v2', 'v3', 'm0', 'm1', 'm2', 'm3', 'm4', 'o0']);
 
     // Before adding supports: structuralIslands must ignore consolidateVoxel, showOverhangs, showVoxelOnly, showAlreadySupported
     await act(async () => {
@@ -663,7 +663,7 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     const hAfter = harness.getHook();
     assert.deepEqual(
       hAfter.structuralIslands.map((i) => i.id),
-      ['v1', 'v2', 'm1', 'm2', 'm3', 'm4', 'o0'],
+      ['v1', 'v2', 'v3', 'm2', 'm3', 'm4', 'o0'],
       'structuralIslands ignores UI toggles and filters out supported v0/m0 via DEFAULT_FILTER_TOGGLES',
     );
 

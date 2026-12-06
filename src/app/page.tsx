@@ -11372,6 +11372,9 @@ export default function Home() {
             overhangIslands={
               scene.mode === 'support' ? islandsPoc.overhangIslands : []
             }
+            slenderPaintTriangleIds={
+              scene.mode === 'support' ? islandsPoc.slenderPaintTriangleIds : undefined
+            }
             toppleCoverage={islandsPoc.toppleCoverage}
             dragTotalMm3={islandsPoc.dragTotalMm3}
             overlayBrushRadius={islands.overlayBrushRadius}

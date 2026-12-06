@@ -66,7 +66,12 @@ export interface StabilizationAnchor {
  */
 export function computeStabilizationAnchors(
     mesh: THREE.Mesh,
-    options: { hasRaft?: boolean; toppleCoverageNeeded?: boolean } = {},
+    options: {
+        hasRaft?: boolean;
+        toppleCoverageNeeded?: boolean;
+        plateZMm?: number;
+        assumeDroppedToPlate?: boolean;
+    } = {},
 ): StabilizationAnchor[] {
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const posAttr = geometry.getAttribute('position');
@@ -93,14 +98,17 @@ export function computeStabilizationAnchors(
         const x = positions[li];
         const y = positions[li + 1];
         const z = positions[li + 2];
-        const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+        const wx = toX(x, y, z);
+        const wy = toY(x, y, z);
+        const wz = toZ(x, y, z);
+        const key = `${Math.round(wx * 1e4)},${Math.round(wy * 1e4)},${Math.round(wz * 1e4)}`;
         let id = weld.get(key);
         if (id === undefined) {
             id = vx.length;
             weld.set(key, id);
-            vx.push(toX(x, y, z));
-            vy.push(toY(x, y, z));
-            vz.push(toZ(x, y, z));
+            vx.push(wx);
+            vy.push(wy);
+            vz.push(wz);
         }
         return id;
     };
@@ -170,10 +178,15 @@ export function computeStabilizationAnchors(
         comY /= totalArea;
     }
 
-    // Bearing locus: projected hull of the low surface.
+    // Bearing locus: projected hull of the low surface, gated on direct plate
+    // contact unless the caller explicitly evaluates a dropped-to-plate pose (S-A3).
+    const plateZMm = options.plateZMm ?? 0;
+    const hasDirectPlateBearing = options.assumeDroppedToPlate === true || zMin <= plateZMm + 0.10;
     const bearing: THREE.Vector2[] = [];
-    for (let i = 0; i < vx.length; i++) {
-        if (vz[i] - zMin <= BEARING_BAND_MM) bearing.push(new THREE.Vector2(vx[i], vy[i]));
+    if (hasDirectPlateBearing) {
+        for (let i = 0; i < vx.length; i++) {
+            if (vz[i] - zMin <= BEARING_BAND_MM) bearing.push(new THREE.Vector2(vx[i], vy[i]));
+        }
     }
     const hull = convexHull2d(bearing);
     const bearingAreaMm2 = hull.length >= 3 ? hullArea(hull) : 0;

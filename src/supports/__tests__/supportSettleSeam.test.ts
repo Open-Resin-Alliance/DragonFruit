@@ -327,7 +327,7 @@ test('syncContactConeDiameters preserves socket when widening contactDiameterMm 
     const geom = new THREE.BoxGeometry(20, 20, 0.1);
     accelerateGeometry(geom);
     const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
-    mesh.position.set(0, 0, 9.8);
+    mesh.position.set(0, 0, 9.65);
     mesh.updateMatrixWorld(true);
 
     try {

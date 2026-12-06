@@ -8,6 +8,7 @@ import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
 import { footprintFromPoints } from '../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
+import { synthesizePlacementNormal } from '../PlacementLogic/PlacementNormalSynthesis';
 import type { TrunkPlacementResult } from '../PlacementLogic/StandardPlacement';
 import { getSettings, setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
@@ -18,6 +19,7 @@ import {
     computeAutoSupportPlan,
     fanLeafToHost,
 } from '../autoSupport/autoPlace';
+import { resolveSizingBand } from '../autoSupport/parameterSizing';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { modelGeometryOf, setModelNodeGeometries } from '../autoSupport/meshStore';
 import { resetKickstandsInState, resetStore } from '../state';
@@ -170,14 +172,21 @@ test('1. G1 single shapecast per fanLeafToHost tip across multi-host pool + cont
 
     try {
         // Construct a tiny blocker triangle ONLY on the +0.25 offset ray of contactConeCollides
-        // when using the un-orbited bisector normal (1/sqrt(2), 0, -1/sqrt(2)), while the orbited
+        // when using the un-orbited synthesized normal at x = 4.88, while the orbited
         // normal shifts dir x n so all 3 rays clear it.
         const target = { x: 4.88, y: 0, z: 10 };
         const knotPos = new THREE.Vector3(3.5, -1.5, 7.0);
         const dir = new THREE.Vector3(target.x, target.y, target.z).sub(knotPos);
         const totalDist = dir.length();
         dir.normalize();
-        const unorbited = new THREE.Vector3(1 / Math.SQRT2, 0, -1 / Math.SQRT2);
+        const cleanBox = makeBoxMesh(10, 10, 10, [0, 0, 15]);
+        const contactRadiusMm = resolveSizingBand(createDefaultAutoSupportSettings().sizingPreset).tipContactDiameterMm * 0.5;
+        const unorbited = synthesizePlacementNormal(
+            cleanBox,
+            target,
+            { x: 0, y: 0, z: -1 },
+            { mode: 'bisector', contactRadiusMm },
+        ).normal;
         const perp = new THREE.Vector3().crossVectors(dir, unorbited).normalize();
         const rayMid = knotPos.clone().addScaledVector(perp, 0.25).addScaledVector(dir, totalDist * 0.5);
         // Build two-sided tiny blocker (0.018 mm radius) oriented perpendicular to ray dir
@@ -346,7 +355,7 @@ test('2. Convex 90° ridge with inward knot: leafCapOrbit orbits leaf surfaceNor
     try {
         // 10x10x10 box translated so underside is z = 10, +X vertical wall at x = 5.
         const mesh = makeBoxMesh(10, 10, 10, [0, 0, 15]);
-        const tipPos = { x: 4.92, y: 0, z: 10 };
+        const tipPos = { x: 4.985, y: 0, z: 10 }; // d = 0.015 mm <= 0.02 mm micro deadband
 
         // A) fanLeafToHost comparison: leafCapOrbit: false vs true
         const fanHost = emptySupportState();

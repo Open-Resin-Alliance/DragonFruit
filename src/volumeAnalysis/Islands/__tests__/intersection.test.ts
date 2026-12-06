@@ -167,7 +167,7 @@ test('C2: many-to-one coincident grouping attaches subApexes as plain {x,y,z}[] 
   assert.equal(farM.matchedWith, null);
 });
 
-test('C2: matches against vi.rawBaseZ when snapped baseZ moved beyond zBandMm and immutably shifts contactVoxels Z', () => {
+test('C2: matches against vi.rawBaseZ when snapped baseZ moved beyond zBandMm and preserves unshifted contactVoxels Z', () => {
   const vi: DetectedIsland = {
     ...voxel(0, 0, 0, 1.25, [
       { x: 0, y: 0, z: 1.25 },
@@ -187,8 +187,8 @@ test('C2: matches against vi.rawBaseZ when snapped baseZ moved beyond zBandMm an
   const outV = islands.find((i) => i.id === 'v0')!;
   assert.equal(outV.baseZ, 1.03);
   assert.ok(outV.contactVoxels?.z);
-  assert.ok(Math.abs(outV.contactVoxels!.z![0] - 1.03) < 1e-5);
-  assert.ok(Math.abs(outV.contactVoxels!.z![1] - 1.08) < 1e-5);
+  assert.ok(Math.abs(outV.contactVoxels!.z![0] - 1.25) < 1e-5, 'per-voxel z must stay unshifted');
+  assert.ok(Math.abs(outV.contactVoxels!.z![1] - 1.30) < 1e-5, 'per-voxel z must stay unshifted');
 
   // Immutability guard: input vi and its Float32Array must be untouched
   assert.equal(vi.baseZ, 1.25);
@@ -229,4 +229,45 @@ test('C2: non-finite (NaN) baseZ or contact neither matches nor corrupts valid m
   assert.equal(islands.find((i) => i.id === 'm1')!.class, 'minimaOnly');
   assert.equal(islands.find((i) => i.id === 'm5')!.class, 'minimaOnly');
   assert.equal(islands.find((i) => i.id === 'm6')!.class, 'minimaOnly');
+});
+
+test('4I3-1: adjacent bumps retain exact unshifted contactVoxels Z in Pass 1 and max prominenceMm across Pass 2 subApexes', () => {
+  const vMerged = voxel(0, 0, 0, 1.0, [
+    { x: 0, y: 0, z: 1.00 },
+    { x: 0.5, y: 0, z: 1.08 },
+    { x: 1.4, y: 0, z: 1.15 },
+  ]);
+  const mPrimary: DetectedIsland = {
+    ...minima(0, 0.05, 0, 0.96),
+    prominenceMm: 0.11,
+  };
+  const mSubHigh: DetectedIsland = {
+    ...minima(1, 1.4, 0, 1.14),
+    prominenceMm: 0.88,
+  };
+  const { stats, islands } = classifyIntersection([vMerged], [mPrimary, mSubHigh], {
+    xyToleranceMm: 0.5,
+    zBandMm: 0.25,
+  });
+
+  assert.equal(stats.matched, 1);
+  const outV = islands.find((i) => i.id === 'v0')!;
+  assert.equal(outV.baseZ, 0.96);
+  assert.ok(Math.abs(outV.contact.z - 0.96) < 1e-6);
+  assert.deepEqual(outV.subApexes, [{ x: 1.4, y: 0, z: 1.14 }]);
+  assert.ok(outV.contactVoxels?.z, 'per-voxel Z preserved');
+  assert.ok(Math.abs(outV.contactVoxels!.z![0] - 1.00) < 1e-5, 'voxel 0 z must stay 1.00');
+  assert.ok(Math.abs(outV.contactVoxels!.z![1] - 1.08) < 1e-5, 'voxel 1 z must stay 1.08');
+  assert.ok(Math.abs(outV.contactVoxels!.z![2] - 1.15) < 1e-5, 'voxel 2 z must stay 1.15');
+  assert.equal(outV.prominenceMm, 0.88, 'Pass 2 subApex must retain max prominenceMm');
+
+  // Reverse prominence order: higher primary prominence must not be overwritten by lower subApex prominence.
+  const mPrimaryHigh: DetectedIsland = { ...minima(0, 0.05, 0, 0.96), prominenceMm: 0.95 };
+  const mSubLow: DetectedIsland = { ...minima(1, 1.4, 0, 1.14), prominenceMm: 0.09 };
+  const rev = classifyIntersection([vMerged], [mPrimaryHigh, mSubLow], {
+    xyToleranceMm: 0.5,
+    zBandMm: 0.25,
+  });
+  const revV = rev.islands.find((i) => i.id === 'v0')!;
+  assert.equal(revV.prominenceMm, 0.95, 'Pass 2 lower subApex must keep max prominenceMm');
 });

@@ -1,10 +1,10 @@
 import { toVec3 } from '@/supports/Curves/BezierUtils';
 import * as THREE from 'three';
-import { Joint, Segment, Stick, Vec3, LimitationCode } from '../../types';
+import { Joint, Segment, Stick, SupportOrigin, Vec3, LimitationCode } from '../../types';
 import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/contactDiskUtils';
-import { getSettings } from '../../Settings/state';
+import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
 import { getJointDiameter } from '../../constants';
 import { isShaftBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { checkShaftCollision } from '../../PlacementLogic/CollisionUtils';
@@ -23,6 +23,7 @@ export interface StickBuildInput {
     bNormal: Vec3;
     mesh?: THREE.Mesh;
     edgeSafeguards?: boolean;
+    origin?: SupportOrigin;
 }
 
 export interface StickBuildResult {
@@ -117,18 +118,22 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     let diskThicknessA = 0;
     let diskThicknessB = 0;
 
+    const scopedMaxDevDeg = getScopedTipConeOverrides()?.maxConeAxisDeviationDeg;
+
     // Match trunk behavior more closely: the disk stays glued to the local
     // surface normal, but the cone body is allowed to cant toward the bridge.
     for (let pass = 0; pass < 2; pass += 1) {
         const clampedAxisA = clampConeAxisDeviationFromSurfaceNormal(
             toVec3(surfaceNormalA),
             toVec3(coneAxisA),
+            scopedMaxDevDeg,
         );
         coneAxisA.set(clampedAxisA.x, clampedAxisA.y, clampedAxisA.z);
 
         const clampedAxisB = clampConeAxisDeviationFromSurfaceNormal(
             toVec3(surfaceNormalB),
             toVec3(coneAxisB),
+            scopedMaxDevDeg,
         );
         coneAxisB.set(clampedAxisB.x, clampedAxisB.y, clampedAxisB.z);
 
@@ -153,12 +158,14 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     const finalClampedAxisA = clampConeAxisDeviationFromSurfaceNormal(
         toVec3(surfaceNormalA),
         toVec3(coneAxisA),
+        scopedMaxDevDeg,
     );
     coneAxisA.set(finalClampedAxisA.x, finalClampedAxisA.y, finalClampedAxisA.z);
 
     const finalClampedAxisB = clampConeAxisDeviationFromSurfaceNormal(
         toVec3(surfaceNormalB),
         toVec3(coneAxisB),
+        scopedMaxDevDeg,
     );
     coneAxisB.set(finalClampedAxisB.x, finalClampedAxisB.y, finalClampedAxisB.z);
 
@@ -171,8 +178,12 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     coneStartA.set(aPos.x, aPos.y, aPos.z).addScaledVector(surfaceNormalA, diskThicknessA);
     coneStartB.set(bPos.x, bPos.y, bPos.z).addScaledVector(surfaceNormalB, diskThicknessB);
 
-    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, tipProfile.lengthMm, mesh);
-    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, tipProfile.lengthMm, mesh);
+    const coneStartSpanMm = coneStartA.distanceTo(coneStartB);
+    const maxDesiredConeLenMm = input.origin === 'stabilizer'
+        ? Math.max(MIN_CONE_LENGTH_MM, Math.min(tipProfile.lengthMm, 0.28 * coneStartSpanMm))
+        : tipProfile.lengthMm;
+    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, maxDesiredConeLenMm, mesh);
+    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, maxDesiredConeLenMm, mesh);
     const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
     const capA = runEdgeSafeguards
         ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, surfaceNormalA)
@@ -246,6 +257,7 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         segments: [segment],
         contactConeA: swap ? contactConeB : contactConeA,
         contactConeB: swap ? contactConeA : contactConeB,
+        ...(input.origin ? { origin: input.origin } : {}),
     };
 
     let error: LimitationCode | undefined = undefined;
