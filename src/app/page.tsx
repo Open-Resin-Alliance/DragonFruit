@@ -37,11 +37,9 @@ import {
 import { useMeshSmoothingGeometryReplacement } from '@/features/mesh-smoothing/useMeshSmoothingGeometryReplacement';
 import { useMirrorManager, type MirrorSession } from '@/features/mirror/useMirrorManager';
 import { useArrangeManager } from '@/features/scene/arrange/useArrangeManager';
-import { useHolePunchManager } from '@/features/hole-punching/useHolePunchManager';
 import { type MeshShaderType } from '@/features/shaders/mesh';
-import { useHollowingManager } from '@/features/hollowing/useHollowingManager';
-import type { HollowingManagerDeps } from '@/features/hollowing/useHollowingManager';
-import { useModifierApplyOverlay } from '@/features/hollowing/useModifierApplyOverlay';
+import { useModifierSession } from '@/features/modifiers/useModifierSession';
+import { getDefaultHolePunchDepthMm } from '@/features/modifiers/holePunchDepthRules';
 import { useImportExportManager } from '@/features/import-export/useImportExportManager';
 import type { ImportExportManagerDeps } from '@/features/import-export/useImportExportManager';
 import { GlobalUpdateIndicator } from '@/features/updater/GlobalUpdateIndicator';
@@ -583,16 +581,7 @@ function formatEstimatedPrintTimeLabel(translate: (descriptor: MessageDescriptor
 }
 
 const HOLE_PUNCH_OUTSIDE_PROTRUSION_MM = 3;
-const HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM = 1;
-const HOLE_PUNCH_AUTO_DEPTH_RAY_START_OFFSET_MM = 0.3;
-const HOLE_PUNCH_AUTO_DEPTH_MIN_INSIDE_MM = 1;
 const HOLLOW_PREVIEW_DEBOUNCE_MS = 90;
-
-function getDefaultHolePunchDepthMm(shellThicknessMm: number): number {
-  return Number(
-    Math.min(120, Math.max(1, shellThicknessMm + HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM)).toFixed(1),
-  );
-}
 
 function installReactDevtoolsSemverGuard() {
   if (process.env.NODE_ENV !== 'development') return;
@@ -1202,97 +1191,19 @@ export default function Home() {
   // Above the hollowing manager, which takes it as an input.
   const [interiorView, setInteriorView] = React.useState(false);
 
-  // --- Hollowing manager: placed early so its state/setters are in scope for
-  //     useHolePunchManager below. Late/cross deps supplied via a ref populated
-  //     after the hole-punch manager and shared callbacks exist (TDZ break). ---
-  const hollowingDepsRef = React.useRef<HollowingManagerDeps>({
-    showOperationError: () => {},
-    setShowDamagedModelDialog: () => {},
-    beginFinalizing: () => {},
-    clearFinalizing: () => {},
-    nextPaint: async () => {},
-    persistActiveModelModifiers: () => {},
-    setPendingModifierResetAction: () => {},
-    setInteriorView: () => {},
-    computeAutoHolePunchDepthMmForGeometry: () => 0,
-    setHolePunchState: () => {},
-    setHolePunchPlacements: () => {},
-    holePunchPlacementsRef: { current: [] },
-    setPendingHolePunchAutoApplyModelId: () => {},
-    setPendingBlockerResetState: () => {},
-    setSelectedHolePunchPlacementIds: () => {},
-    setHoveredHolePunchPlacementId: () => {},
-    setHolePunchHoverPlacement: () => {},
-  });
-  const hollowing = useHollowingManager({
-    scene,
-    transformMgr,
-    interiorView,
-    deps: hollowingDepsRef,
-  });
-  const {
-    isPreviewingHollowing,
-    setIsPreviewingHollowing,
-    hollowPreview,
-    setHollowPreview,
-    hollowingState,
-    setHollowingState,
-    isShellOpenFaceSelected,
-    setIsShellOpenFaceSelected,
-    hollowingDraftEnabled,
-    setHollowingDraftEnabled,
-    hollowingEditMode,
-    setHollowingEditMode,
-    blockedHollowVoxelIndices,
-    setBlockedHollowVoxelIndices,
-    editingBlockedHollowVoxelIndices,
-    setEditingBlockedHollowVoxelIndices,
-    isApplyingBlockersHollowing,
-    setIsApplyingBlockersHollowing,
-    isApplyingHollowing,
-    setIsApplyingHollowing,
-    editingBlockedHollowVoxelIndicesRef,
-    hollowingEditModeRef,
-    hollowPreviewDebounceTimerRef,
-    hollowPreviewRequestSeqRef,
-    hollowPreviewResultCacheRef,
-    hollowPreviewWarmupKeyRef,
-    hollowingSourceByModelIdRef,
-    cavityGeometryByModelIdRef,
-    cavityGeometryByModelId,
-    defaultHollowingState,
-    isHollowingApplied,
-    persistedHollowingSignature,
-    draftHollowingSignature,
-    isShellFaceSelectionPending,
-    isHollowingDirty,
-    canResetHollowing,
-    blockedHollowVoxelIndexSet,
-    editingBlockedHollowVoxelIndexSet,
-    blockedPreviewVoxelInstanceIdSet,
-    handleApplyHollowing,
-    handleResetHollowing,
-    handleClearAppliedHollowing,
-    handleResetHollowingSettings,
-    handleHollowingStateChange,
-    applyEditingBlockedHollowVoxelIndices,
-    commitBlockedHollowVoxelIndices,
-    toggleBlockedHollowVoxelIndex,
-    requestResetHollowing,
-    requestClearAppliedHollowing,
-    clearPendingHollowPreviewDebounce,
-    buildHollowPreviewRequest,
-    cacheHollowPreviewResult,
-    materializeHollowPreviewCacheEntry,
-    primeHollowPreviewCache,
-    runHollowPreview,
-    clearHollowPreview,
-    resolveBlockedHollowVoxelMarqueeSelection,
-    handleBlockedHollowVoxelMarqueeSelection,
-    handleStartHollowVoxelEditing,
-    handleClearHollowVoxelEditing,
-    handleDoneHollowVoxelEditing,
-  } = hollowing;
+  const sleep = React.useCallback((ms: number) => new Promise<void>((resolve) => {
+    window.setTimeout(resolve, ms);
+  }), []);
+
+  const persistActiveModelModifiers = React.useCallback((
+    next: ModelMeshModifiers | undefined,
+    options?: ModelMeshModifiersHistoryOptions,
+  ) => {
+    const activeModelId = scene.activeModel?.id;
+    if (!activeModelId) return;
+    scene.setModelMeshModifiers(activeModelId, next, options);
+  }, [scene]);
+
 
   // Ref for supports group (used for export)
   const supportsRef = React.useRef<THREE.Group | null>(null);
@@ -1612,37 +1523,118 @@ export default function Home() {
     sceneImportReport: scene.sceneImportReport,
   });
 
+  // Hollowing and hole punching run as one session, which owns the state the
+  // two of them share and resolves their cycle internally.
+  const hollowing = useModifierSession({
+    scene,
+    transformMgr,
+    interiorView,
+    setInteriorView,
+    sleep,
+    persistActiveModelModifiers,
+    showOperationError,
+    setShowDamagedModelDialog,
+  });
+  const holePunch = hollowing;
+  const {
+    isPreviewingHollowing,
+    setIsPreviewingHollowing,
+    hollowPreview,
+    setHollowPreview,
+    hollowingState,
+    setHollowingState,
+    isShellOpenFaceSelected,
+    setIsShellOpenFaceSelected,
+    hollowingDraftEnabled,
+    setHollowingDraftEnabled,
+    hollowingEditMode,
+    setHollowingEditMode,
+    blockedHollowVoxelIndices,
+    setBlockedHollowVoxelIndices,
+    editingBlockedHollowVoxelIndices,
+    setEditingBlockedHollowVoxelIndices,
+    isApplyingBlockersHollowing,
+    setIsApplyingBlockersHollowing,
+    isApplyingHollowing,
+    setIsApplyingHollowing,
+    editingBlockedHollowVoxelIndicesRef,
+    hollowingEditModeRef,
+    hollowPreviewDebounceTimerRef,
+    hollowPreviewRequestSeqRef,
+    hollowPreviewResultCacheRef,
+    hollowPreviewWarmupKeyRef,
+    hollowingSourceByModelIdRef,
+    cavityGeometryByModelIdRef,
+    cavityGeometryByModelId,
+    defaultHollowingState,
+    isHollowingApplied,
+    persistedHollowingSignature,
+    draftHollowingSignature,
+    isShellFaceSelectionPending,
+    isHollowingDirty,
+    canResetHollowing,
+    blockedHollowVoxelIndexSet,
+    editingBlockedHollowVoxelIndexSet,
+    blockedPreviewVoxelInstanceIdSet,
+    handleApplyHollowing,
+    handleResetHollowing,
+    handleClearAppliedHollowing,
+    handleResetHollowingSettings,
+    handleHollowingStateChange,
+    applyEditingBlockedHollowVoxelIndices,
+    commitBlockedHollowVoxelIndices,
+    toggleBlockedHollowVoxelIndex,
+    requestResetHollowing,
+    requestClearAppliedHollowing,
+    clearPendingHollowPreviewDebounce,
+    buildHollowPreviewRequest,
+    cacheHollowPreviewResult,
+    materializeHollowPreviewCacheEntry,
+    primeHollowPreviewCache,
+    runHollowPreview,
+    clearHollowPreview,
+    resolveBlockedHollowVoxelMarqueeSelection,
+    handleBlockedHollowVoxelMarqueeSelection,
+    handleStartHollowVoxelEditing,
+    handleClearHollowVoxelEditing,
+    handleDoneHollowVoxelEditing,
+    // Shared across the session: the modals, the blocking overlay and the
+    // hole-punch panel all read these.
+    defaultHolePunchState,
+    recommendedHolePunchDepthMm,
+    pendingModifierResetAction,
+    setPendingModifierResetAction,
+    pendingBlockerResetState,
+    setPendingBlockerResetState,
+    isApplyingHolePunch,
+    setIsApplyingHolePunch,
+    pendingHolePunchAutoApplyModelId,
+    setPendingHolePunchAutoApplyModelId,
+    selectedHolePunchPlacementIds,
+    setSelectedHolePunchPlacementIds,
+    hoveredHolePunchPlacementId,
+    setHoveredHolePunchPlacementId,
+    holePunchHoverPlacement,
+    setHolePunchHoverPlacement,
+    isFinalizing,
+    beginFinalizing,
+    clearFinalizing,
+    finalizingOverlayContent,
+    nextPaint,
+  } = hollowing;
+
   const isSupportSpotlightHoldActive = useActionActive('SUPPORTS', 'TEMP_SPOTLIGHT_HOLD');
   const [allowPrepareWithoutPrinter, setAllowPrepareWithoutPrinter] = React.useState(false);
   // Owned by FirstRunOnboardingGate; held here only for the top bar, which
   // steps aside while the wizard is up.
   const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = React.useState(false);
   const [prepareSmoothingSettingsExpanded, setPrepareSmoothingSettingsExpanded] = React.useState(true);
-  const [selectedHolePunchPlacementIds, setSelectedHolePunchPlacementIds] = React.useState<string[]>([]);
-  const [hoveredHolePunchPlacementId, setHoveredHolePunchPlacementId] = React.useState<string | null>(null);
-  const [holePunchHoverPlacement, setHolePunchHoverPlacement] = React.useState<HolePunchPlacementState | null>(null);
-  const [isApplyingHolePunch, setIsApplyingHolePunch] = React.useState(false);
-  const [pendingHolePunchAutoApplyModelId, setPendingHolePunchAutoApplyModelId] = React.useState<string | null>(null);
   // Export-tab "Apply to All": sequential bake across every visible model with
   // unapplied holes. The ref holds the remaining model ids after the current
   // one; progress drives the blocking-overlay label. (Orchestration glue — see
   // docs/page-tsx-refactor-handoff.md §5.)
   const holePunchApplyAllQueueRef = React.useRef<string[]>([]);
   const [applyAllHolePunchProgress, setApplyAllHolePunchProgress] = React.useState<{ done: number; total: number } | null>(null);
-  const {
-    isFinalizing,
-    beginFinalizing,
-    clearFinalizing,
-    finalizingOverlayContent,
-    nextPaint,
-  } = useModifierApplyOverlay({
-    hasPendingBackgroundGeometryWork: scene.hasPendingBackgroundGeometryWork,
-    isApplyingHollowing,
-    isApplyingHolePunch,
-    pendingHolePunchAutoApplyModelId,
-  });
-  const [pendingModifierResetAction, setPendingModifierResetAction] = React.useState<PendingModifierResetAction | null>(null);
-  const [pendingBlockerResetState, setPendingBlockerResetState] = React.useState<HollowingPanelState | null>(null);
   // Tool rail's `Models` entry. Defaults to shown, which is how the list behaved
   // before the rail existed; the stored value is applied on mount, not at render,
   // because localStorage does not exist during the server render.
@@ -1772,16 +1764,6 @@ export default function Home() {
     printingArtifact,
   });
 
-  const defaultHolePunchState = React.useMemo<HolePunchPanelState>(() => ({
-    radiusMm: 2.0,
-    radiusYMm: undefined,
-    depthMm: getDefaultHolePunchDepthMm(defaultHollowingState.shellThicknessMm),
-    depthMode: 'manual',
-  }), [defaultHollowingState.shellThicknessMm]);
-  const recommendedHolePunchDepthMm = React.useMemo(
-    () => getDefaultHolePunchDepthMm(hollowingState.shellThicknessMm),
-    [hollowingState.shellThicknessMm],
-  );
   const [exportThumbnailRenderOptions, setExportThumbnailRenderOptions] = React.useState<ExportThumbnailRenderOptions>(resolveInitialExportThumbnailRenderOptions);
   const previousSceneModeRef = React.useRef<typeof scene.mode>(scene.mode);
   // The same value for render to read: `isTransitioningOutOfPrinting` holds for the
@@ -5465,7 +5447,14 @@ export default function Home() {
     }
     setSelectedBodies([]);
     scene.selectModel(modelId, options?.selectionMode ?? 'single');
-  }, [scene, selectedHolePunchPlacementIds.length, transformMgr.transformMode]);
+  }, [
+    scene,
+    selectedHolePunchPlacementIds.length,
+    setHolePunchHoverPlacement,
+    setHoveredHolePunchPlacementId,
+    setSelectedHolePunchPlacementIds,
+    transformMgr.transformMode,
+  ]);
 
   React.useEffect(() => {
     if (
@@ -7561,10 +7550,6 @@ export default function Home() {
     getModelSupportAwareFootprintPolygonRef.current = getModelSupportAwareFootprintPolygon;
   }, [getModelSupportAwareFootprintPolygon]);
 
-  const sleep = React.useCallback((ms: number) => new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms);
-  }), []);
-
   const arrange = useArrangeManager({
     scene,
     transformMgr,
@@ -7856,7 +7841,13 @@ export default function Home() {
     setApplyAllHolePunchProgress({ done: 0, total: queue.length });
     setActiveModelId(queue[0]);
     setPendingHolePunchAutoApplyModelId(queue[0]);
-  }, [getVisibleModelIdsWithUnappliedHoles, setActiveModelId]);
+  }, [
+    getVisibleModelIdsWithUnappliedHoles,
+    setActiveModelId,
+    setApplyAllHolePunchProgress,
+    setPendingHolePunchAutoApplyModelId,
+    setShowUnappliedHolePunchModal,
+  ]);
 
   // Guide the user to the per-model hole-punch UI (Support → Hollowing tool).
   const handleGoToHollowTool = React.useCallback(() => {
@@ -9725,47 +9716,6 @@ export default function Home() {
     setIsTransforming(true);
   }, [ensurePendingTransformHistoryForActiveModel, transformMgr, setIsTransforming]);
 
-  const persistActiveModelModifiers = React.useCallback((
-    next: ModelMeshModifiers | undefined,
-    options?: ModelMeshModifiersHistoryOptions,
-  ) => {
-    const activeModelId = scene.activeModel?.id;
-    if (!activeModelId) return;
-    scene.setModelMeshModifiers(activeModelId, next, options);
-  }, [scene]);
-
-  const holePunch = useHolePunchManager({
-    scene,
-    transformMgr,
-    sleep,
-    hollowingState,
-    hollowingDraftEnabled,
-    hollowPreview,
-    isShellOpenFaceSelected,
-    defaultHolePunchState,
-    recommendedHolePunchDepthMm,
-    setHollowingState,
-    setIsShellOpenFaceSelected,
-    setHollowingDraftEnabled,
-    persistActiveModelModifiers,
-    setPendingModifierResetAction,
-    hollowingSourceByModelIdRef,
-    hollowPreviewResultCacheRef,
-    isApplyingHolePunch,
-    setIsApplyingHolePunch,
-    isApplyingHollowing,
-    pendingHolePunchAutoApplyModelId,
-    setPendingHolePunchAutoApplyModelId,
-    selectedHolePunchPlacementIds,
-    setSelectedHolePunchPlacementIds,
-    setHoveredHolePunchPlacementId,
-    setHolePunchHoverPlacement,
-    showOperationError,
-    setShowDamagedModelDialog,
-    beginFinalizing,
-    clearFinalizing,
-    nextPaint,
-  });
   const {
     holePunchState,
     setHolePunchState,
@@ -9922,31 +9872,6 @@ export default function Home() {
     setShaderType(previous === 'overhang_heatmap' ? 'soft_clay' : previous);
   }, [scene.shaderType, setShaderType]);
 
-  // Populate the hollowing manager deps now that the hole-punch manager and
-  // shared callbacks exist (breaks the TDZ/dependency cycle). In an insertion
-  // effect for the same reason as the import/export deps above.
-  React.useInsertionEffect(() => {
-    hollowingDepsRef.current = {
-      showOperationError,
-      setShowDamagedModelDialog,
-      beginFinalizing,
-      clearFinalizing,
-      nextPaint,
-      persistActiveModelModifiers,
-      setPendingModifierResetAction,
-      setInteriorView,
-      computeAutoHolePunchDepthMmForGeometry,
-      setHolePunchState,
-      setHolePunchPlacements,
-      holePunchPlacementsRef,
-      setPendingHolePunchAutoApplyModelId,
-      setPendingBlockerResetState,
-      setSelectedHolePunchPlacementIds,
-      setHoveredHolePunchPlacementId,
-      setHolePunchHoverPlacement,
-    };
-  });
-
   const handleConfirmModifierReset = React.useCallback(() => {
     const action = pendingModifierResetAction;
     setPendingModifierResetAction(null);
@@ -9961,7 +9886,13 @@ export default function Home() {
     if (action === 'hole_punch') {
       handleResetHolePunch();
     }
-  }, [handleClearAppliedHollowing, handleResetHolePunch, handleResetHollowing, pendingModifierResetAction]);
+  }, [
+    handleClearAppliedHollowing,
+    handleResetHolePunch,
+    handleResetHollowing,
+    pendingModifierResetAction,
+    setPendingModifierResetAction,
+  ]);
 
   const handleConfirmBlockerReset = React.useCallback(() => {
     const next = pendingBlockerResetState;
@@ -9996,7 +9927,7 @@ export default function Home() {
         openFaceSelected: next.mode === 'shell_open_face' ? false : true,
       },
     }, { historyDescription: HOLLOWING_SETTINGS_LABEL });
-  }, [defaultHollowingState, hollowingState, pendingBlockerResetState, persistActiveModelModifiers, scene.activeModel, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices, setHollowingDraftEnabled, setHollowingState, setIsShellOpenFaceSelected]);
+  }, [defaultHollowingState, hollowingState, pendingBlockerResetState, persistActiveModelModifiers, scene.activeModel, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices, setHollowingDraftEnabled, setHollowingState, setIsShellOpenFaceSelected, setPendingBlockerResetState]);
 
 
   const handleToolRailHover = React.useCallback((mode: TransformMode | null) => {
