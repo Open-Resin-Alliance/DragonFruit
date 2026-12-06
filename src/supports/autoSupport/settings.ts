@@ -656,6 +656,17 @@ function isDetachedStart(island: DetectedIsland): boolean {
     return island.isDetached === true || island.startIsland === true;
 }
 
+export function isMinimaFamilyIsland(island: Pick<DetectedIsland, 'source' | 'class'>): boolean {
+    return island.source === 'minima' || island.class === 'intersection';
+}
+
+export function isPolicyProtectedIsland(
+    island: Pick<DetectedIsland, 'source' | 'class'>,
+    policy: Pick<ResolvedIslandPlacementPolicy, 'supportAllIslands' | 'supportAllMinimaIslands'>,
+): boolean {
+    return policy.supportAllIslands || (policy.supportAllMinimaIslands && isMinimaFamilyIsland(island));
+}
+
 function placementPriorityRank(island: DetectedIsland): number {
     if (isDetachedStart(island)) return 0;
     if (island.class === 'intersection') return 1;
@@ -745,7 +756,7 @@ export function selectIslandsForPlacement(
     const crowdZ = policy.crowdRadiusZMm;
 
     for (const island of orderedPoints) {
-        if (isDetachedStart(island) || policy.supportAllIslands) {
+        if (isDetachedStart(island) || isPolicyProtectedIsland(island, policy)) {
             acceptedPoints.push(island);
             selected.push(island);
             continue;

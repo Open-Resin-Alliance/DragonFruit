@@ -298,6 +298,21 @@ test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and ha
   assert.equal(rAllMinima.selected.some((i) => i.id === 'm-crowd'), true, 'crowded minima rescued by supportAllMinimaIslands');
   assert.equal(rAllMinima.selected.some((i) => i.id === 'o-brow'), false, 'trivial brow ledge still suppressed');
   assert.equal(rAllMinima.selected.some((i) => i.id === 'o-real'), true, 'unbacked overhang kept');
+
+  // O6.2: close coincident (class: 'intersection') and minimaOnly islands (0.36 mm apart) have 0 crowding drops under supportAllMinimaIslands
+  const closeMinimaFamily: DetectedIsland[] = [
+    makeVoxel('v-coinc-1', 0, 0, 5.0, 0.04, { class: 'intersection', prominenceMm: 0.08, isDetached: false }),
+    makeVoxel('v-coinc-2', 0.36, 0, 5.0, 0.04, { class: 'intersection', prominenceMm: 0.08, isDetached: false }),
+    makeMinima('m-close-1', 0, 0.36, 5.0, { class: 'minimaOnly', prominenceMm: 0.07 }),
+  ];
+  const rClose = selectIslandsForPlacement(closeMinimaFamily, {
+    islandCoverageSlider: 0.30,
+    supportAllMinimaIslands: true,
+    supportAllIslands: false,
+    suppressTrivialOverhangLedges: true,
+  });
+  assert.equal(rClose.selected.length, 3, 'all 3 close coincident + minimaOnly islands survive Stage B with 0 crowding drops');
+  assert.equal(rClose.suppressed.length, 0, '0 crowding drops under supportAllMinimaIslands');
 });
 
 test('N5 3D marker alpha dimming: visual type offset encoding, instance buffer preservation, and shader decoding', () => {

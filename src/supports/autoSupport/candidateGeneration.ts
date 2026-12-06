@@ -3,6 +3,7 @@ import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mes
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
 import {
+    isPolicyProtectedIsland,
     resolveIslandPlacementPolicy,
     type AutoSupportSettings,
     type ResolvedIslandPlacementPolicy,
@@ -503,6 +504,13 @@ export function isTrivialWallBackedOverhangLedge(
  * sit on a solid >= 0.20 mm thick overhang backing with a shallow (< 35 deg)
  * spherical cap. Never modifies island detection/marking.
  */
+export function isPolicyProtectedCandidate(
+    c: Pick<CandidatePoint, 'source'>,
+    policy: Pick<ResolvedIslandPlacementPolicy, 'supportAllIslands' | 'supportAllMinimaIslands'>,
+): boolean {
+    return policy.supportAllIslands || (policy.supportAllMinimaIslands && (c.source === 'minima' || c.source === 'intersection'));
+}
+
 export function isLowZNoiseMicroTextureIsland(
     island: DetectedIsland,
     overhangIslands: ReadonlyArray<DetectedIsland>,
@@ -511,6 +519,9 @@ export function isLowZNoiseMicroTextureIsland(
     settings?: Partial<AutoSupportSettings>,
     layerHeightMm?: number,
 ): boolean {
+    if (isPolicyProtectedIsland(island, resolveIslandPlacementPolicy({ ...settings, layerHeightMm }))) {
+        return false;
+    }
     const isDiscreteNonStart = (
         island.source === 'minima'
         || (
@@ -658,7 +669,14 @@ export function generateCandidates(
         if (isTrivialWallBackedOverhangLedge(island, policy, prune?.mesh, prune?.layerHeightMm)) {
             return false;
         }
-        if (island.source === 'minima' || island.class === 'intersection' || Boolean(island.isDetached)) return true;
+        if (
+            island.source === 'minima'
+            || island.class === 'intersection'
+            || Boolean(island.isDetached)
+            || isPolicyProtectedIsland(island, policy)
+        ) {
+            return true;
+        }
         const area = island.areaMm2 ?? 0;
         return area >= settings.minIslandAreaMm2;
     });
@@ -912,7 +930,9 @@ export function candidatesFromIsland(
 
     if (island.subApexes && island.subApexes.length > 0) {
         const acceptedPts = out.map((c) => ({ x: c.tipPos.x, y: c.tipPos.y, z: c.tipPos.z }));
-        const useEllipsoid = Boolean(policy && !policy.supportAllIslands);
+        const isProtected = Boolean(policy && isPolicyProtectedIsland(island, policy));
+        const protectedSubSq = (0.42 * smallIslandTipDiameterMm()) ** 2;
+        const useEllipsoid = Boolean(policy && !policy.supportAllIslands && !isProtected);
         const crowdXySq = policy ? policy.crowdRadiusXyMm * policy.crowdRadiusXyMm : 0.8 * 0.8;
         const crowdZ = policy ? policy.crowdRadiusZMm : 0.8;
         let subIdx = 0;
@@ -925,6 +945,13 @@ export function candidatesFromIsland(
                 const dz = ap.z - prev.z;
                 const xySq = dx * dx + dy * dy;
                 const dSq = xySq + dz * dz;
+                if (isProtected) {
+                    if (dSq < protectedSubSq) {
+                        tooClose = true;
+                        break;
+                    }
+                    continue;
+                }
                 if (mesh && !hasSolidSurfaceBridge(mesh, ap, prev)) {
                     if (dSq < 0.35 * 0.35) {
                         tooClose = true;
@@ -1096,10 +1123,17 @@ export function deduplicateCandidates(
                             return Math.max(Math.abs(raw.z), Math.abs(pt.tipNormal.z));
                         };
                         const bothShallowOverhang = absNz(c) > 0.90 && absNz(r) > 0.90;
+                        const cProtected = isPolicyProtectedCandidate(c, policy);
+                        const effBaseRadiusSq = cProtected
+                            ? (0.42 * (c.tipDiameterMm ?? smallIslandTipDiameterMm())) ** 2
+                            : baseRadiusSq;
                         if (c.source !== 'overhang' || r.source !== 'overhang' || (c.nearBase && r.nearBase) || bothShallowOverhang) {
                             if (r.tipPos.z > c.tipPos.z + 0.25) continue;
                             const ddz = c.tipPos.z - r.tipPos.z;
-                            if (xySq + ddz * ddz <= baseRadiusSq) {
+                            if (cProtected && r.source === 'overhang' && xySq + ddz * ddz > effBaseRadiusSq) {
+                                continue;
+                            }
+                            if (xySq + ddz * ddz <= effBaseRadiusSq) {
                                 if (mesh && (xySq > 0.25 * 0.25 || dz > 0.25) && !hasSolidSurfaceBridge(mesh, c.tipPos, r.tipPos, { aNormal: normalOf(c), bNormal: normalOf(r) })) {
                                     continue;
                                 }
@@ -1109,6 +1143,7 @@ export function deduplicateCandidates(
                             if (
                                 mesh
                                 && !policy.supportAllIslands
+                                && !cProtected
                                 && c.source !== 'overhang'
                                 && r.source !== 'overhang'
                                 && !c.isDetached

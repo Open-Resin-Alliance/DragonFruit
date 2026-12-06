@@ -33,6 +33,8 @@ import type { Branch, ContactDisk, Leaf, Roots, Segment, Stick, SupportEntity, S
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import {
+    isMinimaFamilyIsland,
+    isPolicyProtectedIsland,
     normalizeAutoSupportSettings,
     resolveEffectiveAutoNormalSynthesis,
     resolveIslandPlacementPolicy,
@@ -2035,7 +2037,7 @@ function startContactCandidates(
                 { x: point.x, y: point.y, z: island.baseZ },
                 mesh,
                 synthesisOptions,
-                island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
             )
             : null;
         if (resolved && mesh && (!resolved.hit || Math.abs(resolved.point.z - island.baseZ) > START_SUPPORT_CONSTANTS.sameLayerBandMm)) {
@@ -2209,7 +2211,7 @@ function placeOneCandidate(
             candidate.tipPos,
             mesh,
             synthesisOptions,
-            candidate.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+            (candidate.source === 'minima' || candidate.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
         );
     const tipPos = resolved.point;
     const tipNormal = resolved.normal;
@@ -7773,7 +7775,11 @@ export function computeAutoSupportPlan(
         const selfSupportDeg = autoSettings.overhangSelfSupportAngleDeg;
         const before = islands.length;
         islands = islands.filter((island) => {
-            if (isExemptFromSteepWallCull(island)) return true;
+            if (
+                isExemptFromSteepWallCull(island)
+                || autoSettings.supportAllIslands
+                || (autoSettings.supportAllMinimaIslands && isMinimaFamilyIsland(island))
+            ) return true;
             // A hole-tolerant vertical ray is the right answer wherever it
             // hits; only when both rays miss (a side wall) does the nearest
             // triangle answer, so a punched ceiling is not mistaken for the
@@ -8135,7 +8141,7 @@ export function computeAutoSupportPlan(
                     c.tipPos,
                     resolvedMesh,
                     synthesisOpts,
-                    c.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                    (c.source === 'minima' || c.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
                 );
                 c.tipNormal = resolved.normal;
                 if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
@@ -8203,7 +8209,7 @@ export function computeAutoSupportPlan(
                         c.tipPos,
                         resolvedMesh,
                         synthesisOpts,
-                        c.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                        (c.source === 'minima' || c.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
                     );
                     c.tipNormal = resolved.normal;
                     if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
@@ -9040,7 +9046,7 @@ export function computeAutoSupportPlan(
                 candidate.tipPos,
                 resolvedMesh,
                 synthesisOpts,
-                candidate.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                (candidate.source === 'minima' || candidate.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
             );
             if (res.hit) {
                 candidate.tipNormal = res.normal;
@@ -9381,7 +9387,7 @@ export function computeAutoSupportPlan(
             && !island.interior
             && !policySuppressedIds.has(island.id)
             && !skippedMicroIds.has(island.id)
-            && startFootprintAreaMm2(island) >= minClosureAreaMm2)
+            && (startFootprintAreaMm2(island) >= minClosureAreaMm2 || isPolicyProtectedIsland(island, placementPolicy)))
         : [];
     let closureContactsAdded = 0;
     if (closureIslands.length > 0) {
@@ -9472,7 +9478,7 @@ export function computeAutoSupportPlan(
                                 island.contact,
                                 resolvedMesh ?? undefined,
                                 synthesisOpts,
-                                island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                                isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
                             ).normal,
                         modelId,
                         source: island.source,
@@ -9504,7 +9510,7 @@ export function computeAutoSupportPlan(
                             candidate.tipPos,
                             resolvedMesh,
                             synthesisOpts,
-                            island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                            isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
                         );
                         candidate.tipNormal = res.normal;
                         if (res.rawNormal) candidate.surfaceNormal = res.rawNormal;
@@ -9939,7 +9945,7 @@ export function computeAutoSupportPlan(
                     fanCandidate.tipPos,
                     resolvedMesh,
                     synthesisOpts,
-                    island.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                    isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
                 );
                 fanCandidate.tipNormal = resolvedFan.normal;
                 if (resolvedFan.hit) {
@@ -11207,7 +11213,7 @@ export function computeAutoSupportPlan(
                                             seedPos,
                                             resolvedMesh,
                                             synthesisOpts,
-                                            isl.source === 'minima' ? { anchorAtRadiusZero: true } : undefined,
+                                            isMinimaFamilyIsland(isl) ? { anchorAtRadiusZero: true } : undefined,
                                         );
                                         const maxSnapDzMm = isl.source === 'minima'
                                             ? START_SUPPORT_CONSTANTS.sameLayerBandMm
