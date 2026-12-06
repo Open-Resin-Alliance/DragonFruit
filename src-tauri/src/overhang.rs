@@ -821,7 +821,7 @@ pub fn compute_overhang_cantilever_standoffs(
     layer_height_mm: f64,
 ) {
     use dragonfruit_islands::rle::{
-        edt_2d_sq_rle_crop, EdtPolarity, GridBounds2D, MeijsterScratch,
+        edt_2d_sq_rle_crop, rle_encode, EdtPolarity, GridBounds2D, MeijsterScratch,
     };
 
     if regions.is_empty() || grid.px_mm <= 0.0 || layer_height_mm <= 0.0 {
@@ -835,6 +835,11 @@ pub fn compute_overhang_cantilever_standoffs(
     const UNBACKED_STANDOFF_CAP_MM: f64 = 2.50;
 
     let dz_back = (2.0 * layer_height_mm).max(0.10);
+    let dz_depths = [
+        dz_back,
+        0.75_f64.max(dz_back),
+        1.40_f64.max(dz_back),
+    ];
     let erode_radius_px = ((ERODE_RADIUS_MM / grid.px_mm).round() as u32).max(1);
     let num_masks = masks.len() as isize;
 
@@ -868,11 +873,8 @@ pub fn compute_overhang_cantilever_standoffs(
                 height: (max_row - min_row + 1).max(1) as usize,
             };
 
-            let mut total_px: usize = 0;
-            let mut backed_px: usize = 0;
-            let mut max_d: f64 = 0.0;
-            let mut d_samples: Vec<f64> = Vec::new();
-            let mut valid_pixels: Vec<(usize, i32, i32)> = Vec::new();
+            let mut pixel_max_d: Vec<f64> = Vec::new();
+            let mut depth_queries: Vec<(usize, usize, i32, i32)> = Vec::new();
             let x_lo = region.xy_min[0] as f64;
             let x_hi = region.xy_max[0] as f64;
             let y_lo = region.xy_min[1] as f64;
@@ -887,33 +889,44 @@ pub fn compute_overhang_cantilever_standoffs(
                     if fp.data[idx] == 0 {
                         continue;
                     }
-                    total_px += 1;
+                    let p_idx = pixel_max_d.len();
                     let wz = fp.surface_z[idx] as f64;
-                    let l_back = ((wz - dz_back - bbox_min_z) / layer_height_mm).floor() as isize;
-                    if l_back < 0 || l_back >= num_masks {
-                        if UNBACKED_STANDOFF_CAP_MM > max_d {
-                            max_d = UNBACKED_STANDOFF_CAP_MM;
-                        }
-                        d_samples.push(UNBACKED_STANDOFF_CAP_MM);
-                        continue;
-                    }
                     let wx = (fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64).clamp(x_lo, x_hi);
                     let col = ((wx - grid.origin_x) / grid.px_mm).floor() as i32;
-                    valid_pixels.push((l_back as usize, col, row));
+
+                    let mut out_of_bounds = false;
+                    let mut layers = [0usize; 3];
+                    for (k, &dz_k) in dz_depths.iter().enumerate() {
+                        let l_k = ((wz - dz_k - bbox_min_z) / layer_height_mm).floor() as isize;
+                        if l_k < 0 || l_k >= num_masks {
+                            out_of_bounds = true;
+                            break;
+                        }
+                        layers[k] = l_k as usize;
+                    }
+                    if out_of_bounds {
+                        pixel_max_d.push(UNBACKED_STANDOFF_CAP_MM);
+                    } else {
+                        pixel_max_d.push(0.0);
+                        for &l_k in &layers {
+                            depth_queries.push((l_k, p_idx, col, row));
+                        }
+                    }
                 }
             }
 
+            let total_px = pixel_max_d.len();
             if total_px == 0 {
                 return;
             }
 
-            valid_pixels.sort_unstable_by_key(|&(l, _, _)| l);
+            depth_queries.sort_unstable_by_key(|&(l, _, _, _)| l);
 
             let mut start = 0usize;
-            while start < valid_pixels.len() {
-                let l_back = valid_pixels[start].0;
+            while start < depth_queries.len() {
+                let l_back = depth_queries[start].0;
                 let mut end = start + 1;
-                while end < valid_pixels.len() && valid_pixels[end].0 == l_back {
+                while end < depth_queries.len() && depth_queries[end].0 == l_back {
                     end += 1;
                 }
 
@@ -924,7 +937,10 @@ pub fn compute_overhang_cantilever_standoffs(
                     scratch,
                 );
 
-                for &(_, col, row) in &valid_pixels[start..end] {
+                for &(_, p_idx, col, row) in &depth_queries[start..end] {
+                    if pixel_max_d[p_idx] >= UNBACKED_STANDOFF_CAP_MM {
+                        continue;
+                    }
                     let cx = col - crop.min_x;
                     let cy = row - crop.min_y;
                     let d_mm = if cx < 0
@@ -946,25 +962,50 @@ pub fn compute_overhang_cantilever_standoffs(
                             }
                         }
                     };
-                    if d_mm > max_d {
-                        max_d = d_mm;
-                    }
-                    d_samples.push(d_mm);
-                    if d_mm <= CORE_BACKED_THRESHOLD_MM {
-                        backed_px += 1;
+                    if d_mm > pixel_max_d[p_idx] {
+                        pixel_max_d[p_idx] = d_mm;
                     }
                 }
 
                 start = end;
             }
 
-            let effective_standoff = if d_samples.len() >= 8 {
-                d_samples.sort_unstable_by(|a, b| a.total_cmp(b));
-                let idx = ((d_samples.len() - 1) * 95) / 100;
-                d_samples[idx]
+            let backed_px = pixel_max_d
+                .iter()
+                .filter(|&&d| d <= CORE_BACKED_THRESHOLD_MM)
+                .count();
+            let max_d = pixel_max_d.iter().copied().fold(0.0_f64, f64::max);
+
+            let mut effective_standoff = if pixel_max_d.len() >= 8 {
+                pixel_max_d.sort_unstable_by(|a, b| a.total_cmp(b));
+                let idx = ((pixel_max_d.len() - 1) * 99) / 100;
+                pixel_max_d[idx]
             } else {
                 max_d
             };
+
+            // Floor effective standoff by the 2D overhang footprint's maximum inscribed radius
+            // so wide domes/ramps cannot be misclassified as narrow wall-backed ledges.
+            let fp_rle = rle_encode(&fp.data[..fp_w * fp_h], fp_w as i32, fp_h as i32);
+            let fp_crop = GridBounds2D {
+                min_x: 0,
+                min_y: 0,
+                width: fp_w,
+                height: fp_h,
+            };
+            let fp_dt_sq = edt_2d_sq_rle_crop(&fp_rle, fp_crop, EdtPolarity::ToExteriorVoid, scratch);
+            let max_fp_dt_sq = fp_dt_sq
+                .iter()
+                .copied()
+                .filter(|&d2| d2 != u32::MAX)
+                .max()
+                .unwrap_or(0);
+            let r_inscribed_2d = if max_fp_dt_sq > 0 {
+                ((max_fp_dt_sq as f64).sqrt() - 0.5).max(0.0) * (fp.px_mm as f64)
+            } else {
+                0.0
+            };
+            effective_standoff = effective_standoff.max(r_inscribed_2d.min(UNBACKED_STANDOFF_CAP_MM));
 
             region.max_cantilever_standoff_mm = Some(effective_standoff as f32);
             region.core_backed_fraction = Some((backed_px as f64 / total_px as f64) as f32);
@@ -1077,10 +1118,33 @@ fn build_perimeter_loops(
     if boundary.is_empty() {
         return Vec::new();
     }
+    // Canonical deterministic ordering for boundary edges and adjacency lists
+    // so loop extraction never depends on HashMap randomization.
+    let cmp_vid = |va: u32, vb: u32| -> std::cmp::Ordering {
+        let pa = mesh.positions[va as usize];
+        let pb = mesh.positions[vb as usize];
+        pa.y.total_cmp(&pb.y)
+            .then_with(|| pa.x.total_cmp(&pb.x))
+            .then_with(|| pa.z.total_cmp(&pb.z))
+            .then_with(|| va.cmp(&vb))
+    };
+    boundary.sort_unstable_by(|&(a1, b1, _, _), &(a2, b2, _, _)| {
+        let (lo1, hi1) = if cmp_vid(a1, b1).is_le() { (a1, b1) } else { (b1, a1) };
+        let (lo2, hi2) = if cmp_vid(a2, b2).is_le() { (a2, b2) } else { (b2, a2) };
+        cmp_vid(lo1, lo2).then_with(|| cmp_vid(hi1, hi2))
+    });
+    for nbs in adj.values_mut() {
+        nbs.sort_unstable_by(|&va, &vb| cmp_vid(va, vb));
+    }
     // Trace loops via adjacency
     let mut visited: HashSet<(u32, u32)> = HashSet::new();
     let mut loops: Vec<Vec<u32>> = Vec::new();
-    for &(a, b, _, _) in &boundary {
+    for &(a_raw, b_raw, _, _) in &boundary {
+        let (a, b) = if cmp_vid(a_raw, b_raw).is_le() {
+            (a_raw, b_raw)
+        } else {
+            (b_raw, a_raw)
+        };
         let key = if a < b { (a, b) } else { (b, a) };
         if visited.contains(&key) {
             continue;
@@ -1272,6 +1336,81 @@ fn build_perimeter_loops(
             out.push(inset_loop);
         }
     }
+    // Canonicalize winding (outer CCW, hole CW) and start vertex (minimum (y, x) via total_cmp).
+    let signed_area2 = |ring: &[[f32; 3]]| -> f64 {
+        let m = ring.len();
+        let mut s = 0.0_f64;
+        for i in 0..m {
+            let a = ring[i];
+            let b = ring[(i + 1) % m];
+            s += (a[0] as f64) * (b[1] as f64) - (b[0] as f64) * (a[1] as f64);
+        }
+        s
+    };
+    let point_in_ring_xy = |px: f64, py: f64, ring: &[[f32; 3]]| -> bool {
+        let m = ring.len();
+        let mut inside = false;
+        let mut j = m - 1;
+        for i in 0..m {
+            let xi = ring[i][0] as f64;
+            let yi = ring[i][1] as f64;
+            let xj = ring[j][0] as f64;
+            let yj = ring[j][1] as f64;
+            if ((yi > py) != (yj > py))
+                && (px < (xj - xi) * (py - yi) / ((yj - yi) + 1e-30) + xi)
+            {
+                inside = !inside;
+            }
+            j = i;
+        }
+        inside
+    };
+    let areas: Vec<f64> = out.iter().map(|r| signed_area2(r)).collect();
+    let mut is_hole = vec![false; out.len()];
+    for i in 0..out.len() {
+        if out[i].is_empty() {
+            continue;
+        }
+        let px = out[i][0][0] as f64;
+        let py = out[i][0][1] as f64;
+        let abs_i = areas[i].abs();
+        let mut depth = 0usize;
+        for j in 0..out.len() {
+            if i == j || areas[j].abs() <= abs_i {
+                continue;
+            }
+            if point_in_ring_xy(px, py, &out[j]) {
+                depth += 1;
+            }
+        }
+        is_hole[i] = depth % 2 == 1;
+    }
+    for (i, ring) in out.iter_mut().enumerate() {
+        let want_ccw = !is_hole[i];
+        let a2 = areas[i];
+        if (want_ccw && a2 < 0.0) || (!want_ccw && a2 > 0.0) {
+            ring.reverse();
+        }
+        if let Some((min_idx, _)) = ring.iter().enumerate().min_by(|(_, a), (_, b)| {
+            a[1].total_cmp(&b[1])
+                .then_with(|| a[0].total_cmp(&b[0]))
+                .then_with(|| a[2].total_cmp(&b[2]))
+        }) {
+            ring.rotate_left(min_idx);
+        }
+    }
+    out.sort_by(|a, b| {
+        signed_area2(b)
+            .abs()
+            .total_cmp(&signed_area2(a).abs())
+            .then_with(|| {
+                let pa = a.first().copied().unwrap_or([0.0; 3]);
+                let pb = b.first().copied().unwrap_or([0.0; 3]);
+                pa[1].total_cmp(&pb[1])
+                    .then_with(|| pa[0].total_cmp(&pb[0]))
+                    .then_with(|| pa[2].total_cmp(&pb[2]))
+            })
+    });
     out
 }
 
@@ -3481,6 +3620,187 @@ mod tests {
         assert!(
             shelf_backed >= 0.95,
             "0.35 mm flat shelf core_backed_fraction {shelf_backed} must be >= 0.95"
+        );
+    }
+
+    #[test]
+    fn o9_1_cantilever_standoff_rejects_sphere_dome_and_tilted_sole_as_unbacked() {
+        use dragonfruit_islands::model::GridRef;
+        use dragonfruit_islands::rle::rle_encode;
+
+        // 1) Solid 30 mm sphere (R = 15 mm, centered at (0, 0, 20), z_min = 5.0 mm).
+        let px_mm = 0.20_f64;
+        let w = 180_i32; // [-18, +18] mm
+        let h = 180_i32; // [-18, +18] mm
+        let grid = GridRef {
+            origin_x: -18.0,
+            origin_z: -18.0,
+            width: w,
+            height: h,
+            px_mm,
+        };
+        let layer_height_mm = 0.05_f64;
+        let bbox_min_z = 5.0_f64;
+        let r_sphere = 15.0_f64;
+        let cz = 20.0_f64;
+
+        // Build slice masks for z in [5.0, 12.0] (140 layers; 45° cap ends at z ≈ 9.39 mm).
+        let num_layers = 140usize;
+        let mut sphere_masks = Vec::with_capacity(num_layers);
+        for l in 0..num_layers {
+            let z = bbox_min_z + (l as f64 + 0.5) * layer_height_mm;
+            let dz = z - cz;
+            let r2 = (r_sphere * r_sphere - dz * dz).max(0.0);
+            let mut dense = vec![0u8; (w * h) as usize];
+            if r2 > 0.0 {
+                for row in 0..h {
+                    for col in 0..w {
+                        let (wx, wy) = grid.pixel_center_to_world_xy(col as f64, row as f64);
+                        if wx * wx + wy * wy <= r2 {
+                            dense[(row * w + col) as usize] = 1;
+                        }
+                    }
+                }
+            }
+            sphere_masks.push(rle_encode(&dense, w, h));
+        }
+
+        // Build UV-sphere mesh (lower hemisphere + cap) so classify_overhangs extracts the 45° dome.
+        let mut sphere_soup = Vec::new();
+        let lat_segs = 32usize;
+        let lon_segs = 48usize;
+        for i in 0..lat_segs {
+            let phi0 = std::f32::consts::PI * (i as f32 / lat_segs as f32);
+            let phi1 = std::f32::consts::PI * ((i + 1) as f32 / lat_segs as f32);
+            for j in 0..lon_segs {
+                let th0 = 2.0 * std::f32::consts::PI * (j as f32 / lon_segs as f32);
+                let th1 = 2.0 * std::f32::consts::PI * ((j + 1) as f32 / lon_segs as f32);
+                let pt = |phi: f32, th: f32| -> [f32; 3] {
+                    let r = 15.0_f32;
+                    [
+                        r * phi.sin() * th.cos(),
+                        r * phi.sin() * th.sin(),
+                        20.0 - r * phi.cos(),
+                    ]
+                };
+                let p00 = pt(phi0, th0);
+                let p10 = pt(phi1, th0);
+                let p11 = pt(phi1, th1);
+                let p01 = pt(phi0, th1);
+                // Outward normal: at phi=0 (south pole z=5), normal is (0, 0, -1).
+                if i > 0 {
+                    for v in [p00, p01, p11] {
+                        sphere_soup.extend_from_slice(&v);
+                    }
+                }
+                if i + 1 < lat_segs {
+                    for v in [p00, p11, p10] {
+                        sphere_soup.extend_from_slice(&v);
+                    }
+                }
+            }
+        }
+        let sphere_mesh = IndexedMesh::from_triangle_soup(&sphere_soup, 1e-4);
+        let mut sphere_regions = classify_overhangs(&sphere_mesh, 45.0, 0.25);
+        assert!(!sphere_regions.is_empty(), "sphere must have 45° overhang region");
+        compute_overhang_cantilever_standoffs(
+            &mut sphere_regions,
+            &sphere_masks,
+            &grid,
+            bbox_min_z,
+            layer_height_mm,
+        );
+        let sphere_reg = sphere_regions
+            .iter()
+            .max_by(|a, b| a.area_mm2.total_cmp(&b.area_mm2))
+            .unwrap();
+        let sphere_standoff = sphere_reg.max_cantilever_standoff_mm.expect("sphere standoff");
+        let sphere_backed = sphere_reg.core_backed_fraction.expect("sphere backed");
+        assert!(
+            sphere_backed <= 0.05,
+            "30 mm sphere core_backed_fraction {sphere_backed} must be <= 0.05"
+        );
+        assert!(
+            sphere_standoff >= 2.5,
+            "30 mm sphere max_cantilever_standoff_mm {sphere_standoff} must be >= 2.5"
+        );
+
+        // 2) 20° tilted 36 x 14 mm sole slab (thickness 8 mm, heel at x=-18, z_min=5.0 mm).
+        let tilt = 20.0_f64.to_radians();
+        let cos_t = tilt.cos();
+        let sin_t = tilt.sin();
+        let sole_px = 0.25_f64;
+        let sw = 180_i32; // [-22.5, +22.5] mm
+        let sh = 100_i32; // [-12.5, +12.5] mm
+        let sole_grid = GridRef {
+            origin_x: -22.5,
+            origin_z: -12.5,
+            width: sw,
+            height: sh,
+            px_mm: sole_px,
+        };
+        let sole_min_z = 5.0_f64;
+        // Local box: u in [0, 36], v in [-7, 7], w in [0, 8].
+        // World: x = -18 + u*cos_t - w*sin_t, y = v, z = 5.0 + u*sin_t + w*cos_t.
+        let sole_layers = 320usize; // up to z = 21.0 mm
+        let mut sole_masks = Vec::with_capacity(sole_layers);
+        for l in 0..sole_layers {
+            let z = sole_min_z + (l as f64 + 0.5) * layer_height_mm;
+            let mut dense = vec![0u8; (sw * sh) as usize];
+            for row in 0..sh {
+                for col in 0..sw {
+                    let (wx, wy) = sole_grid.pixel_center_to_world_xy(col as f64, row as f64);
+                    if wy.abs() > 7.0 {
+                        continue;
+                    }
+                    let dx = wx + 18.0;
+                    let dz = z - 5.0;
+                    let u = dx * cos_t + dz * sin_t;
+                    let w_local = -dx * sin_t + dz * cos_t;
+                    if u >= 0.0 && u <= 36.0 && w_local >= 0.0 && w_local <= 8.0 {
+                        dense[(row * sw + col) as usize] = 1;
+                    }
+                }
+            }
+            sole_masks.push(rle_encode(&dense, sw, sh));
+        }
+
+        // Bottom underside quad of tilted sole (w = 0, u in [0, 36] along X, y in [-7, 7]).
+        let mut sole_soup = Vec::new();
+        let x0 = -18.0_f32;
+        let z0 = 5.0_f32;
+        let x1 = (-18.0 + 36.0 * cos_t) as f32;
+        let z1 = (5.0 + 36.0 * sin_t) as f32;
+        let p00 = [x0, -7.0_f32, z0];
+        let p10 = [x1, -7.0_f32, z1];
+        let p11 = [x1, 7.0_f32, z1];
+        let p01 = [x0, 7.0_f32, z0];
+        for v in [p00, p01, p11, p00, p11, p10] {
+            sole_soup.extend_from_slice(&v);
+        }
+        let sole_mesh = IndexedMesh::from_triangle_soup(&sole_soup, 1e-4);
+        let mut sole_regions = classify_overhangs(&sole_mesh, 45.0, 0.25);
+        assert_eq!(sole_regions.len(), 1);
+        compute_overhang_cantilever_standoffs(
+            &mut sole_regions,
+            &sole_masks,
+            &sole_grid,
+            sole_min_z,
+            layer_height_mm,
+        );
+        let sole_standoff = sole_regions[0]
+            .max_cantilever_standoff_mm
+            .expect("sole standoff");
+        let sole_backed = sole_regions[0]
+            .core_backed_fraction
+            .expect("sole backed");
+        assert!(
+            sole_backed <= 0.10,
+            "20° tilted 36x14 sole core_backed_fraction {sole_backed} must be <= 0.10"
+        );
+        assert!(
+            sole_standoff >= 2.5,
+            "20° tilted 36x14 sole max_cantilever_standoff_mm {sole_standoff} must be >= 2.5"
         );
     }
 

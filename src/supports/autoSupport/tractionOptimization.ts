@@ -1831,15 +1831,29 @@ export function optimizeContactsByTraction(
                 removedAny = false;
                 // Check smallest-load prunable interior seeds first, preferring to keep
                 // `snappedMicroIslandId` seeds over near-tie (<= 25%) unsnapped valley seeds.
+                // Break equal-load ties using symmetric radial distance from region XY centroid.
+                let regionCx = 0;
+                let regionCy = 0;
+                for (let j = 0; j < seeds.length; j++) {
+                    regionCx += seeds[j].candidate.tipPos.x;
+                    regionCy += seeds[j].candidate.tipPos.y;
+                }
+                regionCx /= seeds.length;
+                regionCy /= seeds.length;
                 const order = seeds
                     .map((s, idx) => ({
                         idx,
                         load: cellStats[idx].tractionDemandMm2,
+                        r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
                         prunable: s.prunable,
                         snapped: Boolean(s.candidate.snappedMicroIslandId),
                     }))
                     .filter((entry) => entry.prunable)
-                    .sort((a, b) => a.load - b.load);
+                    .sort((a, b) =>
+                        (Math.abs(a.load - b.load) > 1e-4 ? a.load - b.load : 0)
+                        || (Math.abs(a.r2 - b.r2) > 1e-4 ? a.r2 - b.r2 : 0)
+                        || a.idx - b.idx,
+                    );
 
                 const isSafeToPruneSeed = (idx: number): boolean => {
                     const addedDemand = new Map<number, number>();
@@ -1999,13 +2013,29 @@ export function optimizeContactsByTraction(
 
         // Prune smallest-load, highest-Z overhang contacts first so lower leading
         // edges and higher-area anchors naturally survive as the covering hosts.
+        // Break equal-demand / equal-Z ties by symmetric radial distance from XY centroid.
+        let workCx = 0;
+        let workCy = 0;
+        for (let i = 0; i < n; i++) {
+            workCx += working[i].tipPos.x;
+            workCy += working[i].tipPos.y;
+        }
+        workCx /= n;
+        workCy /= n;
+        const workR2 = new Float64Array(n);
+        for (let i = 0; i < n; i++) {
+            const dx = working[i].tipPos.x - workCx;
+            const dy = working[i].tipPos.y - workCy;
+            workR2[i] = dx * dx + dy * dy;
+        }
         const order: number[] = [];
         for (let i = 0; i < n; i++) {
             if (!isAnchor[i]) order.push(i);
         }
         order.sort((a, b) =>
-            accumDemand[a] - accumDemand[b]
-            || working[b].tipPos.z - working[a].tipPos.z
+            (Math.abs(accumDemand[a] - accumDemand[b]) > 1e-4 ? accumDemand[a] - accumDemand[b] : 0)
+            || (Math.abs(working[b].tipPos.z - working[a].tipPos.z) > 1e-4 ? working[b].tipPos.z - working[a].tipPos.z : 0)
+            || (Math.abs(workR2[a] - workR2[b]) > 1e-4 ? workR2[a] - workR2[b] : 0)
             || working[a].id.localeCompare(working[b].id),
         );
 

@@ -503,7 +503,8 @@ export function sampleBoundary2D(
 
             const prevS = sampledVerts[(i + n - 1) % n];
             const nextS = sampledVerts[(i + 1) % n];
-            const isLocalZMin = prevS !== null && nextS !== null
+            const isLocalZMin = loopZSpan >= 0.35
+                && prevS !== null && nextS !== null
                 && cur.z <= prevS.z - 0.05
                 && cur.z <= nextS.z - 0.05;
 
@@ -1378,14 +1379,27 @@ export function generateGridCandidates(
                 const hexRowTarget = spacing * Math.sqrt(3) * 0.5;
                 const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
                 const hexRowStep = spanY / nyHex;
+                const stepY = hexRowStep * stride;
+                const stepX = spacingX * stride;
+                const centerX = (minX + maxX) * 0.5;
+                const centerY = (minY + maxY) * 0.5;
+                const xLo = minX + inset - 1e-6;
+                const xHi = maxX - inset + 1e-6;
+                const yLo = minY + inset - 1e-6;
+                const yHi = maxY - inset + 1e-6;
+                const maxRj = stepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / stepY) : 0;
+                const maxRi = stepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / stepX) : 0;
                 const ringExclusionSq = (ringSpacing * 0.62) ** 2;
                 let emittedInfill = 0;
-                for (let j = 0; j <= nyHex; j += stride) {
-                    const rowShift = (Math.floor(j / stride) % 2 === 1) ? 0.5 * spacingX * stride : 0;
-                    const y = minY + inset + j * hexRowStep;
-                    for (let i = 0; i <= nx; i += stride) {
-                        const x = minX + inset + i * spacingX + rowShift;
-                        if (x > maxX - inset + 1e-6) continue;
+                for (let rj = -maxRj; rj <= maxRj; rj++) {
+                    const y = centerY + rj * stepY;
+                    if (y < yLo || y > yHi) continue;
+                    const oddRow = (Math.abs(rj) % 2) === 1;
+                    const iStart = oddRow ? -maxRi - 1 : -maxRi;
+                    const iEnd = maxRi;
+                    for (let ri = iStart; ri <= iEnd; ri++) {
+                        const x = centerX + (oddRow ? (ri + 0.5) * stepX : ri * stepX);
+                        if (x < xLo || x > xHi) continue;
                         let nearRing = false;
                         for (const rp of ringPoints) {
                             const dx = x - rp.x;

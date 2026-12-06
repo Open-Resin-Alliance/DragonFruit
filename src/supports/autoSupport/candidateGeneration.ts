@@ -16,6 +16,7 @@ import { baseOverhangWindowMm, meshWorldZBounds, shouldUseDensityGrid } from './
 import { isSupportBlockedContact } from './supportBlockers';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { extractSphericalCapDescriptor } from '../PlacementLogic/PlacementNormalSynthesis';
+import { closestSurfaceNormal } from './closestSurfaceNormal';
 import type { Vec3 } from '../types';
 
 const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
@@ -387,10 +388,13 @@ const AZIMUTH_8_DIRS: ReadonlyArray<readonly [number, number]> = [
     [Math.SQRT1_2, -Math.SQRT1_2],
 ];
 
+const _standoffPt = new THREE.Vector3();
+
 /**
  * Measure horizontal cantilever standoff (mm) from a surface contact `pt` to a
- * cured solid core (>= 0.50 mm thick, `sdf <= -0.25`) just below `pt.z`.
- * Returns `Infinity` when no solid core backs the contact within 1.25 mm.
+ * cured solid core (>= 0.50 mm thick, `sdf <= -0.25`) across 3 vertical column
+ * depths below `pt.z` (`[max(2*h, 0.10), 0.75, 1.40] mm`).
+ * Returns `Infinity` when no solid vertical core backs the contact within 1.25 mm.
  */
 export function measureCandidateCantileverStandoffMm(
     pt: Vec3,
@@ -401,12 +405,15 @@ export function measureCandidateCantileverStandoffMm(
     if ((mesh.geometry?.getAttribute('position')?.count ?? 0) === 0) return Infinity;
     const sdf = getOrCreateSDFCache(mesh);
     const effLayerH = layerHeightMm && layerHeightMm > 0 ? layerHeightMm : 0.05;
-    const zProbe = pt.z - Math.max(2 * effLayerH, 0.10);
-    const zMid = pt.z + 0.06;
+    const zNear = pt.z - Math.max(2 * effLayerH, 0.10);
+    const zMidCol = pt.z - 0.75;
+    const zDeep = pt.z - 1.40;
+    const zBridge = pt.z + 0.06;
 
-    const hMag = Math.hypot(normal.x, normal.y);
-    const dirs: ReadonlyArray<readonly [number, number]> = hMag >= 1e-3
-        ? [[-normal.x / hMag, -normal.y / hMag]]
+    const localN = closestSurfaceNormal(mesh, _standoffPt.set(pt.x, pt.y, pt.z)) ?? normal;
+    const hMag = Math.hypot(localN.x, localN.y);
+    const dirs: ReadonlyArray<readonly [number, number]> = hMag >= 0.05
+        ? [[-localN.x / hMag, -localN.y / hMag]]
         : AZIMUTH_8_DIRS;
 
     for (let pi = 0; pi < STANDOFF_PROBES_MM.length; pi++) {
@@ -415,13 +422,18 @@ export function measureCandidateCantileverStandoffMm(
         for (let di = 0; di < dirs.length; di++) {
             const ux = dirs[di][0];
             const uy = dirs[di][1];
-            const backingSdf = sdf.exactSignedDistanceAt(pt.x + s * ux, pt.y + s * uy, zProbe);
-            if (backingSdf <= -0.25) {
-                const midSdf = sdf.exactSignedDistanceAt(pt.x + 0.5 * s * ux, pt.y + 0.5 * s * uy, zMid);
-                if (midSdf <= 0) {
-                    const est = Math.max(0, s + backingSdf);
-                    if (est < bestAtStep) bestAtStep = est;
-                }
+            const px = pt.x + s * ux;
+            const py = pt.y + s * uy;
+            const sdfNear = sdf.exactSignedDistanceAt(px, py, zNear);
+            if (sdfNear > -0.25) continue;
+            const sdfMid = sdf.exactSignedDistanceAt(px, py, zMidCol);
+            if (sdfMid > -0.25) continue;
+            const sdfDeep = sdf.exactSignedDistanceAt(px, py, zDeep);
+            if (sdfDeep > -0.25) continue;
+            const bridgeSdf = sdf.exactSignedDistanceAt(pt.x + 0.5 * s * ux, pt.y + 0.5 * s * uy, zBridge);
+            if (bridgeSdf <= 0) {
+                const est = Math.max(0, s + Math.max(sdfNear, sdfMid, sdfDeep));
+                if (est < bestAtStep) bestAtStep = est;
             }
         }
         if (Number.isFinite(bestAtStep)) {

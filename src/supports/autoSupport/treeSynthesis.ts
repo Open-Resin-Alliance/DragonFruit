@@ -381,6 +381,23 @@ export function synthesizeTreeClusters(
         return { nearPlate, trunkAnchors: [], clusteredMembers: [], upperClusters: [], occludedQueue: [] };
     }
 
+    let centroidX = 0;
+    let centroidY = 0;
+    for (let i = 0; i < elevated.length; i++) {
+        centroidX += elevated[i].tipPos.x;
+        centroidY += elevated[i].tipPos.y;
+    }
+    centroidX /= elevated.length;
+    centroidY /= elevated.length;
+    const radialCompare = (a: CandidatePoint, b: CandidatePoint): number => {
+        if (b.priority !== a.priority) return b.priority - a.priority;
+        if (Math.abs(a.tipPos.z - b.tipPos.z) > 1e-4) return a.tipPos.z - b.tipPos.z;
+        const ra = (a.tipPos.x - centroidX) ** 2 + (a.tipPos.y - centroidY) ** 2;
+        const rb = (b.tipPos.x - centroidX) ** 2 + (b.tipPos.y - centroidY) ** 2;
+        if (Math.abs(ra - rb) > 1e-4) return ra - rb;
+        return deterministicCompare(a, b);
+    };
+
     const plateClear = computePlateReachability(elevated, options.mesh);
     const baseMaxAngleDeg = Math.max(5, Math.min(85, options.maxAngleFromVerticalDeg));
     const shaftDiaMm = Math.max(0.4, options.shaftDiameterMm ?? 1.0);
@@ -450,7 +467,7 @@ export function synthesizeTreeClusters(
             const pb = elevated[ib].tipPos;
             const da = (pa.x - a.tipPos.x) ** 2 + (pa.y - a.tipPos.y) ** 2;
             const db = (pb.x - a.tipPos.x) ** 2 + (pb.y - a.tipPos.y) ** 2;
-            return da - db || deterministicCompare(elevated[ia], elevated[ib]);
+            return (Math.abs(da - db) > 1e-4 ? da - db : 0) || radialCompare(elevated[ia], elevated[ib]);
         });
         coneNeighbors[i] = neighbors;
     }
@@ -545,7 +562,7 @@ export function synthesizeTreeClusters(
 
             if (
                 score > bestScore + 1e-9
-                || (Math.abs(score - bestScore) <= 1e-9 && bestIdx >= 0 && deterministicCompare(a, elevated[bestIdx]) < 0)
+                || (Math.abs(score - bestScore) <= 1e-9 && bestIdx >= 0 && radialCompare(a, elevated[bestIdx]) < 0)
             ) {
                 bestScore = score;
                 bestIdx = i;
@@ -671,7 +688,10 @@ export function synthesizeTreeClusters(
     ];
     // Sort lowest-Z first so the primary angled branch lands on the lowest
     // contact in each local crown and sibling leaves fan upward off its shaft.
-    crownAnchors.sort((ia, ib) => elevated[ia].tipPos.z - elevated[ib].tipPos.z || deterministicCompare(elevated[ia], elevated[ib]));
+    crownAnchors.sort((ia, ib) =>
+        (Math.abs(elevated[ia].tipPos.z - elevated[ib].tipPos.z) > 1e-4 ? elevated[ia].tipPos.z - elevated[ib].tipPos.z : 0)
+        || radialCompare(elevated[ia], elevated[ib]),
+    );
     const consumedInCrown = new Set<number>();
 
     for (const anchorIdx of crownAnchors) {
