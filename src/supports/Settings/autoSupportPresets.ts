@@ -95,13 +95,23 @@ const BUILT_IN_PRESETS: readonly AutoSupportPreset[] = [
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 16,
             sizingPreset: 'detail',
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
         },
     },
     {
         id: 'medium',
         name: 'Medium',
         isBuiltIn: true,
-        settings: snapshotPresetSettings(createDefaultAutoSupportSettings()),
+        settings: snapshotPresetSettings({
+            ...createDefaultAutoSupportSettings(),
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
+        }),
     },
     {
         id: 'heavy',
@@ -111,6 +121,10 @@ const BUILT_IN_PRESETS: readonly AutoSupportPreset[] = [
             ...createDefaultAutoSupportSettings(),
             areaPerSupportMm2: 5,
             sizingPreset: 'anchor',
+            islandCoverageSlider: 0.30,
+            supportAllIslands: false,
+            supportAllMinimaIslands: false,
+            suppressTrivialOverhangLedges: true,
         },
     },
 ];
@@ -185,19 +199,8 @@ function readStoredState(): AutoSupportPresetState {
 
         for (const [id, record] of Object.entries(storedById)) {
             if (Object.hasOwn(BUILT_IN_BY_ID, id)) {
-                // Built-in ids are reserved: the factory record is the base, and
-                // only the settings the user saved over it are adopted — never
-                // the stored name, id or `isBuiltIn`.
-                const builtIn = BUILT_IN_BY_ID[id];
-                if (isPlainObject(record) && isPlainObject(record.settings)) {
-                    byId[id] = {
-                        ...builtIn,
-                        settings: snapshotPresetSettings(record.settings as AutoSupportPresetSettings),
-                        updatedAt: typeof record.updatedAt === 'number' && Number.isFinite(record.updatedAt)
-                            ? record.updatedAt
-                            : builtIn.updatedAt,
-                    };
-                }
+                // Built-in ids are locked factory records: ignore stale/pre-Wave-N
+                // stored settings so factory tiers always apply cleanly.
                 continue;
             }
 
@@ -399,7 +402,12 @@ export function isAutoSupportPresetDirty(): boolean {
  * selecting the same preset twice always lands on the same state.
  */
 function applyPresetSettings(preset: AutoSupportPreset): void {
-    updateAutoSupportSettings(preset.settings);
+    const live = getAutoSupportSettings();
+    const next = normalizeAutoSupportSettings(preset.settings);
+    for (const key of DIAGNOSTIC_AUTO_SUPPORT_KEYS) {
+        next[key] = live[key];
+    }
+    updateAutoSupportSettings(next);
     // Keep the persisted settings and the active id in step: without this, a
     // restart would show one preset as active over the settings of another and
     // read as dirty before the user touched anything.
