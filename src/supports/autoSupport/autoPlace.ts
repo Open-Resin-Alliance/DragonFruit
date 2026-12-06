@@ -154,6 +154,7 @@ import {
     type TreeSynthesisGridConfig,
 } from './treeSynthesis';
 import {
+    isCavityBakedInMesh,
     optimizeContactsByTraction,
     type RepresentativeLayerProfile,
     type TractionOptimizationStats,
@@ -164,7 +165,12 @@ import {
     reinforcementDiameterCapMm,
     solveSupportFrameStress,
 } from './supportGraphStress';
-import { computeForceBudgetFromGraph, collectForceBudgetSurfaces } from './forceBudget';
+import {
+    computeCausalComponentDeficits,
+    computeForceBudgetFromGraph,
+    collectForceBudgetSurfaces,
+    VON_MISES_SHEAR_FACTOR,
+} from './forceBudget';
 import { supportBreakStrengthMpa, DEFAULT_RESIN_TENSILE_STRENGTH_MPA } from './greenMaterialCalibration';
 import { buildCavityBridge } from '../SupportTypes/Trunk/useTrunkPlacement';
 import { geometryCentroidMm } from '@/features/printing/modelResinVolume';
@@ -7919,6 +7925,70 @@ function placeSlenderStabilizerRungs(params: {
     return draft;
 }
 
+/**
+ * Classify interior cavity islands on a single-mesh baked hollow when no
+ * separate `cavityMesh` is provided. Casts rays from `contact + 0.08 * normal`
+ * along `+Z` and `-Z` plus the 4 horizontal cardinal directions: an enclosed
+ * hollow cavity hits both `+Z` and `-Z` and at least 3 of 4 horizontal walls
+ * (distinguishing an internal ceiling from an exterior overhang under a limb).
+ */
+export function classifyBakedInteriorIslands(
+    islands: DetectedIsland[],
+    resolvedMesh: THREE.Mesh,
+): { islands: DetectedIsland[]; flagged: number } {
+    if (islands.length === 0) return { islands, flagged: 0 };
+    resolvedMesh.updateMatrixWorld(true);
+    const raycaster = new THREE.Raycaster();
+    raycaster.near = 0.01;
+    raycaster.far = 1e5;
+    const dirs = [
+        new THREE.Vector3(0, 0, 1),
+        new THREE.Vector3(0, 0, -1),
+        new THREE.Vector3(1, 0, 0),
+        new THREE.Vector3(-1, 0, 0),
+        new THREE.Vector3(0, 1, 0),
+        new THREE.Vector3(0, -1, 0),
+    ];
+    const origin = new THREE.Vector3();
+
+    const mats = Array.isArray(resolvedMesh.material)
+        ? resolvedMesh.material
+        : resolvedMesh.material ? [resolvedMesh.material] : [];
+    const prevSides = mats.map((m) => m.side);
+    for (const m of mats) m.side = THREE.DoubleSide;
+
+    let flagged = 0;
+    try {
+        const next = islands.map((island) => {
+            if (island.interior !== undefined) return island;
+            const n = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+            const nLen = Math.hypot(n.x, n.y, n.z) || 1;
+            origin.set(
+                island.contact.x + (0.08 * n.x) / nLen,
+                island.contact.y + (0.08 * n.y) / nLen,
+                island.contact.z + (0.08 * n.z) / nLen,
+            );
+            raycaster.set(origin, dirs[0]);
+            if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
+            raycaster.set(origin, dirs[1]);
+            if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
+            let horizHits = 0;
+            for (let d = 2; d < 6; d++) {
+                raycaster.set(origin, dirs[d]);
+                if (raycaster.intersectObject(resolvedMesh, false).length > 0) horizHits++;
+            }
+            if (horizHits >= 3) {
+                flagged += 1;
+                return { ...island, interior: true };
+            }
+            return island;
+        });
+        return { islands: next, flagged };
+    } finally {
+        for (let i = 0; i < mats.length; i++) mats[i].side = prevSides[i];
+    }
+}
+
 export function computeAutoSupportPlan(
     islands: DetectedIsland[],
     modelId: string,
@@ -8050,8 +8120,12 @@ export function computeAutoSupportPlan(
         console.log(LOG_PREFIX,
             `Interior classification: cavity mesh present, ${flagged}/${islands.length} islands inside the cavity.`);
     } else if (resolvedMesh) {
+        const bakedCheck = classifyBakedInteriorIslands(islands, resolvedMesh);
+        islands = bakedCheck.islands;
         console.log(LOG_PREFIX,
-            'Interior classification: no cavity mesh in this run (model not hollowed, or hollowing not applied).');
+            bakedCheck.flagged > 0
+                ? `Interior classification: baked single-mesh hollow detected, ${bakedCheck.flagged}/${islands.length} islands inside cavity.`
+                : 'Interior classification: no cavity mesh in this run (model not hollowed, or hollowing not applied).');
     }
 
     // A voxel island records that material starts with nothing below it; it
@@ -8126,7 +8200,7 @@ export function computeAutoSupportPlan(
     ) {
         // Shared with the analysis panel: an in-process run seeds the cache the
         // panel reads, so the same mesh is not sliced twice at the same height.
-        toppleProfile = getCachedRepresentativeLayers(resolvedMesh, layerHeightMm);
+        toppleProfile = getCachedRepresentativeLayers(resolvedMesh, layerHeightMm, cavityMesh);
         const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
         if (localCentroid) {
             const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
@@ -8476,6 +8550,7 @@ export function computeAutoSupportPlan(
             {
                 layerHeightMm,
                 profile: toppleProfile,
+                cavityMesh,
                 supportStrengthMpa,
                 gridConfig: liveGrid?.enabled ? { enabled: true, spacingMm: liveGrid.spacingMm } : undefined,
             },
@@ -8574,7 +8649,8 @@ export function computeAutoSupportPlan(
         const size = new THREE.Vector3();
         bbox.getSize(size);
         const outerVolMm3 = resolvedMesh ? computeMeshVolumeMm3(resolvedMesh) : 0;
-        const cavityVolMm3 = cavityMesh ? computeMeshVolumeMm3(cavityMesh) : 0;
+        const cavityBaked = Boolean(resolvedMesh && cavityMesh && isCavityBakedInMesh(resolvedMesh, cavityMesh));
+        const cavityVolMm3 = cavityMesh && !cavityBaked ? computeMeshVolumeMm3(cavityMesh) : 0;
         const modelVolumeMm3 = Math.max(0, outerVolMm3 - cavityVolMm3);
         const rawGrid = getSettings().grid;
         const clampedSizingGrid = rawGrid?.enabled && rawGrid.spacingMm
@@ -10032,123 +10108,265 @@ export function computeAutoSupportPlan(
     // class-2 adds are force repairs and go through the fan/merge path, since a
     // vertical pillar to a leaning face is usually blocked by the part.
     // Everything still passes the usual gates (tip caps, clearance, trunk retry).
-    if (tractionProfile && forceBudgetSurfaces.length > 0) {
-        const budgetGraph = buildSupportGraph(draft, modelId);
+    const causalForceBudgetSurfaces: DetectedIsland[] = [
+        ...forceBudgetSurfaces,
+        ...islandsToCover.filter(
+            (isl) => !isl.interior && isl.source !== 'overhang',
+        ),
+    ];
+    let forceBudgetTipUpsizes = 0;
+    if (tractionProfile && causalForceBudgetSurfaces.length > 0) {
+        const stampForceBudgetGeneratedBy = (ledgerBeforeLen: number) => {
+            for (let li = ledgerBeforeLen; li < forestLedger.length; li++) {
+                const ent = forestLedger[li];
+                const colKey = getSupportTypeDescriptor(ent.kind).location.key;
+                const col = draft[colKey] as unknown as Record<string, { generatedBy?: string }> | undefined;
+                if (col?.[ent.entityId]) {
+                    col[ent.entityId].generatedBy = 'forceBudget';
+                }
+            }
+        };
+
+        let budgetGraph = buildSupportGraph(draft, modelId);
         if (budgetGraph.tipCount > 0) {
-            const budget = computeForceBudgetFromGraph(
+            const initialDeficits = computeCausalComponentDeficits(
                 budgetGraph,
                 tractionProfile,
-                forceBudgetSurfaces,
+                causalForceBudgetSurfaces,
                 supportStrengthMpa,
             );
-            const overBudget = budget.rows
-                .filter((row) => row.addPoint && row.deficitN > 0)
-                .sort((a, b) => Number(a.addPoint!.steepFlat) - Number(b.addPoint!.steepFlat));
 
-            // Paper-aligned one-shot densification (Cao et al. 2025): turn the
-            // tip force deficit into a capacity count and a Gaussian traction
-            // field, then pick the new contacts geometrically. No second frame
-            // or force solve is needed to choose the points.
-            const surfaceById = new Map(forceBudgetSurfaces.map((island) => [island.id, island]));
-            interface DeficitGroup {
-                island: DetectedIsland | undefined;
-                rows: typeof overBudget;
-                deficitN: number;
-                capacityN: number;
-            }
-            const groups = new Map<string, DeficitGroup>();
-            for (const row of overBudget) {
-                const point = row.addPoint!;
-                let group = groups.get(point.islandId);
-                if (!group) {
-                    group = { island: surfaceById.get(point.islandId), rows: [], deficitN: 0, capacityN: 0 };
-                    groups.set(point.islandId, group);
+            // Step 1: Upsize existing overhang tip diameters (up to min(localFreeWidthCap, 0.44 mm))
+            // on under-capacity cured components before spawning additional contacts.
+            const upsizedIds = new Set<string>();
+            const MAX_FORCE_BUDGET_TIP_DIA_MM = 0.44;
+            for (const def of initialDeficits) {
+                if (!(def.deficitN > 1e-4) || def.tipEntityIds.length === 0) continue;
+                const scale = Math.sqrt(def.targetCapacityN / Math.max(1e-4, def.capacityN));
+                if (!(scale > 1.01)) continue;
+                for (const eid of def.tipEntityIds) {
+                    if (upsizedIds.has(eid)) continue;
+                    const entity = draft.trunks[eid]
+                        ?? draft.branches[eid]
+                        ?? draft.leaves[eid]
+                        ?? draft.stumps?.[eid];
+                    if (!entity?.contactCone?.profile) continue;
+                    if (entity.origin && entity.origin !== 'overhang' && entity.origin !== 'standalone') continue;
+                    const profile = entity.contactCone.profile;
+                    const curDia = profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
+                    const localCap = Math.min(profile.maxContactDiameterMm ?? MAX_FORCE_BUDGET_TIP_DIA_MM, MAX_FORCE_BUDGET_TIP_DIA_MM);
+                    if (curDia >= localCap - 0.005) continue;
+                    const newDia = Math.min(localCap, Math.max(curDia, Number((curDia * scale).toFixed(2))));
+                    if (newDia <= curDia + 0.005) continue;
+                    profile.contactDiameterMm = newDia;
+                    const targetBody = Math.min(1.35, Math.max(profile.bodyDiameterMm, Number((newDia * 1.8).toFixed(2))));
+                    if (targetBody > profile.bodyDiameterMm) {
+                        profile.bodyDiameterMm = targetBody;
+                    }
+                    upsizedIds.add(eid);
+                    forceBudgetTipUpsizes++;
                 }
-                group.rows.push(row);
-                group.deficitN += row.deficitN;
-                group.capacityN = Math.max(group.capacityN, row.capacityN);
             }
+            if (forceBudgetTipUpsizes > 0) {
+                budgetGraph = buildSupportGraph(draft, modelId);
+            }
+
+            // Step 2: Add bounded interior/perimeter contacts on under-capacity
+            // component ancestor surfaces where capacity deficit remains.
+            const remainingDeficits = forceBudgetTipUpsizes > 0
+                ? computeCausalComponentDeficits(
+                    budgetGraph,
+                    tractionProfile,
+                    causalForceBudgetSurfaces,
+                    supportStrengthMpa,
+                )
+                : initialDeficits;
 
             const existingTips = collectSupportTips(draft, modelId, spikeTwigExclude);
-            const candidates: CandidatePoint[] = [];
-            for (const [islandId, group] of groups) {
-                if (candidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
-                const needed = forceDrivenContactCount(group.deficitN, group.capacityN);
-                if (needed <= 0) continue;
-                const remaining = MAX_FORCE_BUDGET_ADDS_PER_PASS - candidates.length;
-                const seedRows = group.rows;
-                const firstPoint = seedRows[0].addPoint!;
-                const island = group.island;
-                const seeds = seedRows.map((row) => ({
-                    x: row.addPoint!.pos.x,
-                    y: row.addPoint!.pos.y,
-                    demandN: row.demandN,
-                    capacityN: row.capacityN,
-                }));
-                const points = island && island.contactVoxels && island.contactVoxels.count > 0
-                    ? selectForceCoveragePoints(
-                        island,
-                        seeds,
-                        existingTips,
-                        Math.min(needed, remaining),
-                        {
-                            sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
-                            minSpacingMm: MIN_FORCE_BUDGET_ADD_SPACING_MM,
-                        },
-                    )
-                    : [];
-                if (points.length === 0) {
-                    // No footprint (a point surface): fall back to the deficit
-                    // cells themselves, still respecting the plant spacing.
-                    for (const row of seedRows) {
-                        if (points.length >= Math.min(needed, remaining)) break;
-                        const p = row.addPoint!.pos;
-                        if (points.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < MIN_FORCE_BUDGET_ADD_SPACING_MM)) continue;
-                        points.push({ x: p.x, y: p.y, z: p.z, score: 0 });
-                    }
-                }
+            const fbCandidates: CandidatePoint[] = [];
+            const addTipDiaMm = Math.min(MAX_FORCE_BUDGET_TIP_DIA_MM, Math.max(activeBand.tipContactDiameterMm, 0.38));
+            const perNewTipCapN = (supportStrengthMpa * Math.PI * 0.25 * addTipDiaMm * addTipDiaMm) / VON_MISES_SHEAR_FACTOR;
 
-                for (const point of points) {
-                    if (candidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
-                    const augmented = firstPoint.steepFlat;
-                    const candidate: CandidatePoint = {
-                        id: `force-${islandId}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
-                        tipPos: { x: point.x, y: point.y, z: point.z },
-                        tipNormal: augmented
-                            ? { ...(island?.surfaceNormal ?? firstPoint.normal) }
-                            : { ...firstPoint.normal },
-                        modelId,
-                        source: 'overhang',
-                        islandAreaMm2: island?.areaMm2 ?? autoSettings.areaPerSupportMm2,
-                        zHeight: point.z,
-                        priority: augmented ? -1 : 0,
-                        // A formation patch is a density point (standalone
-                        // pillar). A class-2 steep face is a force repair: let
-                        // the fan/merge path attach it to a host.
-                        gridPoint: !augmented,
-                    };
-                    if (augmented) {
-                        preResolvedCandidates.add(candidate);
-                        forceBudgetAugmentedAttempts++;
+            for (const def of remainingDeficits) {
+                if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                if (!(def.deficitN > 1e-4) || def.ancestorSurfaces.length === 0) continue;
+                let needed = Math.min(
+                    MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length,
+                    Math.ceil(def.deficitN / Math.max(1e-4, perNewTipCapN)),
+                );
+                if (needed <= 0) continue;
+
+                // Prefer formation overhangs first, then steep flats, then discrete flanks.
+                const orderedSurfaces = [...def.ancestorSurfaces].sort((a, b) =>
+                    Number(a.source !== 'overhang') - Number(b.source !== 'overhang')
+                    || Number(Boolean(a.steepFlat)) - Number(Boolean(b.steepFlat))
+                    || (b.areaMm2 ?? 0) - (a.areaMm2 ?? 0)
+                    || a.id.localeCompare(b.id),
+                );
+                const seeds = [{ x: def.copX, y: def.copY, demandN: def.demandN, capacityN: def.capacityN }];
+                const allActiveTips = [
+                    ...existingTips,
+                    ...fbCandidates.map((c) => c.tipPos),
+                ];
+
+                for (const island of orderedSurfaces) {
+                    if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                    const take = Math.min(needed, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
+                    const points = island.contactVoxels && island.contactVoxels.count > 0
+                        ? selectForceCoveragePoints(
+                            island,
+                            seeds,
+                            allActiveTips,
+                            take,
+                            {
+                                sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
+                                minSpacingMm: Math.min(MIN_FORCE_BUDGET_ADD_SPACING_MM, 1.4),
+                            },
+                        )
+                        : [];
+                    for (const point of points) {
+                        if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        const augmented = Boolean(island.steepFlat);
+                        const candidate: CandidatePoint = {
+                            id: `force-${island.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
+                            tipPos: { x: point.x, y: point.y, z: point.z },
+                            tipNormal: { ...(island.surfaceNormal ?? { x: 0, y: 0, z: -1 }) },
+                            modelId,
+                            source: 'overhang',
+                            islandId: island.id,
+                            islandAreaMm2: island.areaMm2 ?? autoSettings.areaPerSupportMm2,
+                            zHeight: point.z,
+                            priority: augmented ? -1 : 0,
+                            gridPoint: !augmented,
+                            tipDiameterMm: addTipDiaMm,
+                        };
+                        if (augmented) {
+                            preResolvedCandidates.add(candidate);
+                            forceBudgetAugmentedAttempts++;
+                        }
+                        forceBudgetAttempts++;
+                        fbCandidates.push(candidate);
+                        allActiveTips.push(candidate.tipPos);
+                        needed--;
                     }
-                    forceBudgetAttempts++;
-                    candidates.push(candidate);
                 }
             }
 
-            if (candidates.length > 0) {
-                applyContactTipCaps(candidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
-                for (const candidate of candidates) {
+            // Also honor any local over-budget Voronoi rows if capacity budget still has headroom.
+            if (fbCandidates.length < MAX_FORCE_BUDGET_ADDS_PER_PASS) {
+                const budget = computeForceBudgetFromGraph(
+                    budgetGraph,
+                    tractionProfile,
+                    forceBudgetSurfaces,
+                    supportStrengthMpa,
+                );
+                const overBudget = budget.rows
+                    .filter((row) => row.addPoint && row.deficitN > 0)
+                    .sort((a, b) => Number(a.addPoint!.steepFlat) - Number(b.addPoint!.steepFlat));
+
+                const surfaceById = new Map(forceBudgetSurfaces.map((island) => [island.id, island]));
+                interface DeficitGroup {
+                    island: DetectedIsland | undefined;
+                    rows: typeof overBudget;
+                    deficitN: number;
+                    capacityN: number;
+                }
+                const groups = new Map<string, DeficitGroup>();
+                for (const row of overBudget) {
+                    const point = row.addPoint!;
+                    let group = groups.get(point.islandId);
+                    if (!group) {
+                        group = { island: surfaceById.get(point.islandId), rows: [], deficitN: 0, capacityN: 0 };
+                        groups.set(point.islandId, group);
+                    }
+                    group.rows.push(row);
+                    group.deficitN += row.deficitN;
+                    group.capacityN = Math.max(group.capacityN, row.capacityN);
+                }
+
+                const existingPlusAdded = [
+                    ...existingTips,
+                    ...fbCandidates.map((c) => c.tipPos),
+                ];
+                for (const [islandId, group] of groups) {
+                    if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                    const needed = forceDrivenContactCount(group.deficitN, group.capacityN);
+                    if (needed <= 0) continue;
+                    const remaining = MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length;
+                    const seedRows = group.rows;
+                    const firstPoint = seedRows[0].addPoint!;
+                    const island = group.island;
+                    const seeds = seedRows.map((row) => ({
+                        x: row.addPoint!.pos.x,
+                        y: row.addPoint!.pos.y,
+                        demandN: row.demandN,
+                        capacityN: row.capacityN,
+                    }));
+                    const points = island && island.contactVoxels && island.contactVoxels.count > 0
+                        ? selectForceCoveragePoints(
+                            island,
+                            seeds,
+                            existingPlusAdded,
+                            Math.min(needed, remaining),
+                            {
+                                sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
+                                minSpacingMm: MIN_FORCE_BUDGET_ADD_SPACING_MM,
+                            },
+                        )
+                        : [];
+                    if (points.length === 0) {
+                        for (const row of seedRows) {
+                            if (points.length >= Math.min(needed, remaining)) break;
+                            const p = row.addPoint!.pos;
+                            if (points.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < MIN_FORCE_BUDGET_ADD_SPACING_MM)) continue;
+                            if (existingPlusAdded.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < MIN_FORCE_BUDGET_ADD_SPACING_MM)) continue;
+                            points.push({ x: p.x, y: p.y, z: p.z, score: 0 });
+                        }
+                    }
+
+                    for (const point of points) {
+                        if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        const augmented = firstPoint.steepFlat;
+                        const candidate: CandidatePoint = {
+                            id: `force-${islandId}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
+                            tipPos: { x: point.x, y: point.y, z: point.z },
+                            tipNormal: augmented
+                                ? { ...(island?.surfaceNormal ?? firstPoint.normal) }
+                                : { ...firstPoint.normal },
+                            modelId,
+                            source: 'overhang',
+                            islandId,
+                            islandAreaMm2: island?.areaMm2 ?? autoSettings.areaPerSupportMm2,
+                            zHeight: point.z,
+                            priority: augmented ? -1 : 0,
+                            gridPoint: !augmented,
+                        };
+                        if (augmented) {
+                            preResolvedCandidates.add(candidate);
+                            forceBudgetAugmentedAttempts++;
+                        }
+                        forceBudgetAttempts++;
+                        fbCandidates.push(candidate);
+                        existingPlusAdded.push(candidate.tipPos);
+                    }
+                }
+            }
+
+            if (fbCandidates.length > 0) {
+                applyContactTipCaps(fbCandidates, resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
+                for (const candidate of fbCandidates) {
+                    const ledgerBefore = forestLedger.length;
                     if (placeOne(candidate) === 'reject') continue;
+                    stampForceBudgetGeneratedBy(ledgerBefore);
                     forceBudgetAdds++;
                     if (!candidate.gridPoint) forceBudgetAugmentedPlaced++;
                 }
             }
         }
     }
-    if (forceBudgetAdds > 0 || forceBudgetAttempts > 0) {
+    if (forceBudgetAdds > 0 || forceBudgetAttempts > 0 || forceBudgetTipUpsizes > 0) {
         console.log(LOG_PREFIX,
-            `Force budget: ${forceBudgetAdds}/${forceBudgetAttempts} contact(s) added on over-loaded cells` +
+            `Force budget: ${forceBudgetTipUpsizes} tip(s) upsized, ${forceBudgetAdds}/${forceBudgetAttempts} contact(s) added on over-loaded cells` +
             (forceBudgetAugmentedAttempts > 0
                 ? ` (${forceBudgetAugmentedPlaced}/${forceBudgetAugmentedAttempts} force-augmented)`
                 : ''));

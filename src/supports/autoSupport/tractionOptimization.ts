@@ -850,15 +850,79 @@ export function extractMeshContourSlices(
  * delta. Emits the peak-load representative layer per cluster for the Stefan
  * PDE solve, plus every sampled plane as `samples` for the per-layer curve.
  */
+/**
+ * Detect whether `cavityMesh` is already baked into `mesh` (e.g. a hollowed
+ * single-mesh geometry where inner CW wall triangles were merged into `mesh`,
+ * while the UI still passes `cavityMesh` alongside it).
+ *
+ * Samples up to 24 evenly-spaced vertices of `cavityMesh` and checks whether
+ * at least half lie within `0.15 mm` of `mesh`'s surface. On a baked hollow
+ * ~100% of cavity vertices sit on the inner wall (distance ~0); on an unbaked
+ * solid outer shell 0% do (separated by at least one wall thickness `>= 0.2 mm`).
+ */
+export function isCavityBakedInMesh(
+    mesh: THREE.Mesh | undefined | null,
+    cavityMesh: THREE.Mesh | undefined | null,
+): boolean {
+    if (!mesh || !cavityMesh || !mesh.geometry || !cavityMesh.geometry) return false;
+    const cavPos = cavityMesh.geometry.getAttribute('position') as THREE.BufferAttribute | undefined;
+    if (!cavPos || cavPos.count === 0) return false;
+    const geomWithBvh = mesh.geometry as THREE.BufferGeometry & {
+        boundsTree?: {
+            closestPointToPoint: (
+                point: THREE.Vector3,
+                target: { point: THREE.Vector3; distance: number; faceIndex: number },
+            ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+        };
+        computeBoundsTree?: () => void;
+    };
+    if (!geomWithBvh.boundsTree && geomWithBvh.computeBoundsTree) {
+        geomWithBvh.computeBoundsTree();
+    }
+    const bvh = geomWithBvh.boundsTree;
+    if (!bvh) return false;
+
+    mesh.updateMatrixWorld(true);
+    cavityMesh.updateMatrixWorld(true);
+    const invMeshMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
+    const worldPt = new THREE.Vector3();
+    const localPt = new THREE.Vector3();
+    const worldHit = new THREE.Vector3();
+    const target = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+
+    const sampleCount = Math.min(24, cavPos.count);
+    const step = Math.max(1, Math.floor(cavPos.count / sampleCount));
+    let tested = 0;
+    let onSurface = 0;
+    const ON_SURFACE_MM = 0.15;
+
+    for (let i = 0; i < cavPos.count && tested < sampleCount; i += step) {
+        worldPt.set(cavPos.getX(i), cavPos.getY(i), cavPos.getZ(i)).applyMatrix4(cavityMesh.matrixWorld);
+        localPt.copy(worldPt).applyMatrix4(invMeshMatrix);
+        const hit = bvh.closestPointToPoint(localPt, target);
+        tested++;
+        if (hit) {
+            worldHit.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+            if (worldHit.distanceTo(worldPt) <= ON_SURFACE_MM) {
+                onSurface++;
+            }
+        }
+    }
+    return tested > 0 && onSurface * 2 >= tested;
+}
+
 export function extractRepresentativeLayers(
     mesh: THREE.Mesh | undefined | null,
     planeCountOverride?: number,
-    options?: { layerHeightMm?: number },
+    options?: { layerHeightMm?: number; cavityMesh?: THREE.Mesh },
 ): RepresentativeLayerProfile {
     const world = transformWorldMeshTriangles(mesh, false);
     if (!world) {
         return { layers: [], peakAreaMm2: 0, sampledPlaneCount: 0 };
     }
+    const unbakedCavityWorld = options?.cavityMesh && !isCavityBakedInMesh(mesh, options.cavityMesh)
+        ? transformWorldMeshTriangles(options.cavityMesh, false)
+        : null;
 
     const { minX, maxX, minY, maxY, minZ, maxZ } = world.bounds;
     const spanZ = maxZ - minZ;
@@ -887,6 +951,36 @@ export function extractRepresentativeLayers(
     }
 
     const sliceSegments = sliceWorldMeshAtPlanes(world, planeZ, { zStart, zEnd, invStep });
+    if (unbakedCavityWorld) {
+        const cavSegments = sliceWorldMeshAtPlanes(unbakedCavityWorld, planeZ, { zStart, zEnd, invStep });
+        let outerAreaSum = 0;
+        let cavAreaSum = 0;
+        for (let k = 0; k < planeCount; k++) {
+            const os = sliceSegments[k];
+            for (let s = 0; s + 3 < os.length; s += 4) {
+                outerAreaSum += os[s] * os[s + 3] - os[s + 2] * os[s + 1];
+            }
+            const cs = cavSegments[k];
+            for (let s = 0; s + 3 < cs.length; s += 4) {
+                cavAreaSum += cs[s] * cs[s + 3] - cs[s + 2] * cs[s + 1];
+            }
+        }
+        // Invert cavity segments whenever they share winding sign with the outer shell
+        // so Green's theorem subtracts the cavity area and even-odd scanline leaves the void empty.
+        const invertCavity = (outerAreaSum >= 0 && cavAreaSum >= 0) || (outerAreaSum < 0 && cavAreaSum < 0);
+        for (let k = 0; k < planeCount; k++) {
+            const cs = cavSegments[k];
+            if (cs.length === 0) continue;
+            const dst = sliceSegments[k];
+            if (invertCavity) {
+                for (let s = 0; s + 3 < cs.length; s += 4) {
+                    dst.push(cs[s + 2], cs[s + 3], cs[s], cs[s + 1]);
+                }
+            } else {
+                for (let s = 0; s < cs.length; s++) dst.push(cs[s]);
+            }
+        }
+    }
     for (let k = 0; k < planeCount; k++) {
         const segs = sliceSegments[k];
         const occ = occSets[k];
@@ -991,6 +1085,14 @@ export function extractRepresentativeLayers(
         if (minZ <= 0.15) {
             const seedZ = Math.max(minZ + 0.05, 0.05);
             const seedSegs = sliceWorldMeshAtPlanes(world, [seedZ])[0];
+            if (unbakedCavityWorld && seedSegs) {
+                const cavSeedSegs = sliceWorldMeshAtPlanes(unbakedCavityWorld, [seedZ])[0];
+                if (cavSeedSegs && cavSeedSegs.length > 0) {
+                    for (let s = 0; s + 3 < cavSeedSegs.length; s += 4) {
+                        seedSegs.push(cavSeedSegs[s + 2], cavSeedSegs[s + 3], cavSeedSegs[s], cavSeedSegs[s + 1]);
+                    }
+                }
+            }
             const seedField = seedSegs && seedSegs.length >= 12
                 ? solveStefanFieldFromSegments(seedSegs)
                 : undefined;
@@ -1547,13 +1649,18 @@ export function optimizeContactsByTraction(
     options?: {
         layerHeightMm?: number;
         profile?: RepresentativeLayerProfile;
+        /** Optional separate hollow cavity mesh (sliced with inverted winding when unbaked). */
+        cavityMesh?: THREE.Mesh;
         /** Support break strength (MPa), already derated from the datasheet. */
         supportStrengthMpa?: number;
         /** Active world lattice config; protects on-lattice nodes in Pass B. */
         gridConfig?: { enabled: boolean; spacingMm: number };
     },
 ): TractionOptimizationResult {
-    const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, { layerHeightMm: options?.layerHeightMm });
+    const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, {
+        layerHeightMm: options?.layerHeightMm,
+        cavityMesh: options?.cavityMesh,
+    });
     const supportStrengthMpa = Math.max(
         0.01,
         options?.supportStrengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,

@@ -6,6 +6,9 @@ import type { Knot, Roots, Segment, SupportState, Vec3 } from '../types';
 import { referenceStefanMeanPressureMm2, type RepresentativeLayer, type RepresentativeLayerProfile, type StefanPressureField } from './tractionOptimization';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
+import { RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
+/** Gravitational force per mm³ of cured resin: ρ_resin (1.15e-6 kg/mm³) × g (9.81 m/s²). */
+const CURED_RESIN_WEIGHT_N_PER_MM3 = RESIN_DENSITY_G_PER_MM3 * 1e-3 * 9.81;
 /** Poisson's ratio for green-state cured UV photopolymer resin. */
 const GREEN_RESIN_POISSON = 0.35;
 /** Above this free-node threshold, report rigid-body tip overload only to keep
@@ -1060,14 +1063,46 @@ function stefanLayerForceFactor(
     return Math.max(0.65, Math.min(1.55, factor));
 }
 
+/**
+ * Cumulative dead-weight (N) of cured resin below `upToZMm`:
+ *   W_cured(z) = ρ_resin · g · ∫_{z_min}^{z} A(z') dz'.
+ */
+export function computeCuredDeadWeightN(
+    profile: RepresentativeLayerProfile | undefined,
+    upToZMm: number,
+): number {
+    if (!profile) return 0;
+    const pts = profile.samples && profile.samples.length >= 2
+        ? profile.samples
+        : profile.layers;
+    if (pts.length < 2) return 0;
+    let volMm3 = 0;
+    for (let i = 1; i < pts.length; i++) {
+        const z0 = pts[i - 1].zMm;
+        const z1 = pts[i].zMm;
+        if (z0 >= upToZMm) break;
+        const clampedZ1 = Math.min(z1, upToZMm);
+        const dz = clampedZ1 - z0;
+        if (dz <= 0) continue;
+        const a0 = Math.max(0, pts[i - 1].areaMm2);
+        const a1Raw = Math.max(0, pts[i].areaMm2);
+        const frac = z1 > z0 ? dz / (z1 - z0) : 1;
+        const a1 = a0 + (a1Raw - a0) * frac;
+        volMm3 += 0.5 * (a0 + a1) * dz;
+    }
+    return volMm3 * CURED_RESIN_WEIGHT_N_PER_MM3;
+}
+
 export function computeLayerPeelForceAndCop(
     layer: RepresentativeLayer,
     fallbackAreaMm2: number,
+    curedDeadWeightN: number = 0,
 ): { forceN: number; copX: number; copY: number } {
+    const deadWeightN = Math.max(0, curedDeadWeightN);
     const field = layer.stefanField;
     if (!field || field.maskAreaMm2 <= 0) {
         return {
-            forceN: Math.max(0.01, layer.areaMm2 || fallbackAreaMm2) * NOMINAL_PEEL_PRESSURE_MPA,
+            forceN: Math.max(0.01, layer.areaMm2 || fallbackAreaMm2) * NOMINAL_PEEL_PRESSURE_MPA + deadWeightN,
             copX: 0,
             copY: 0,
         };
@@ -1098,10 +1133,13 @@ export function computeLayerPeelForceAndCop(
     }
 
     const factor = stefanLayerForceFactor(field, layer.areaMm2, layer.areaJumpRatio);
+    // Use exact Green's-theorem slice area (`layer.areaMm2`) so 0.75 mm raster
+    // quantization never inflates peel force on thin 1.5 mm hollow walls.
+    const exactAreaMm2 = Math.max(0.05, layer.areaMm2 > 0 ? layer.areaMm2 : field.maskAreaMm2);
     const forceN = Math.max(
         0.01,
-        Math.max(0.05, field.maskAreaMm2 > 0 ? field.maskAreaMm2 : layer.areaMm2) * factor * NOMINAL_PEEL_PRESSURE_MPA,
-    );
+        exactAreaMm2 * factor * NOMINAL_PEEL_PRESSURE_MPA,
+    ) + deadWeightN;
     if (totalW > 1e-9) {
         return { forceN, copX: sumX / totalW, copY: sumY / totalW };
     }
@@ -1153,7 +1191,16 @@ export function computePeelLayerSamples(
 
     const out: PeelLayerSample[] = [];
     let anchorIndex = 0;
+    let cumVolMm3 = 0;
+    let prevSampleZ: number | null = null;
+    let prevSampleArea = 0;
     for (const sample of samples) {
+        if (prevSampleZ !== null && sample.zMm > prevSampleZ) {
+            cumVolMm3 += 0.5 * (prevSampleArea + Math.max(0, sample.areaMm2)) * (sample.zMm - prevSampleZ);
+        }
+        prevSampleZ = sample.zMm;
+        prevSampleArea = Math.max(0, sample.areaMm2);
+        const deadWeightN = cumVolMm3 * CURED_RESIN_WEIGHT_N_PER_MM3;
         while (anchorIndex + 1 < anchors.length && anchors[anchorIndex + 1].zMm <= sample.zMm) anchorIndex++;
         let ratio = 1;
         if (anchors.length > 0) {
@@ -1170,12 +1217,12 @@ export function computePeelLayerSamples(
         }
         const representative = representativeByZ.get(Math.round(sample.zMm * 1000));
         const cop = representative
-            ? computeLayerPeelForceAndCop(representative, fallbackAreaMm2)
+            ? computeLayerPeelForceAndCop(representative, fallbackAreaMm2, deadWeightN)
             : { copX: 0, copY: 0 };
         out.push({
             zMm: sample.zMm,
             areaMm2: sample.areaMm2,
-            forceN: Math.max(0.01, sample.areaMm2 * ratio) * NOMINAL_PEEL_PRESSURE_MPA,
+            forceN: Math.max(0.01, sample.areaMm2 * ratio) * NOMINAL_PEEL_PRESSURE_MPA + deadWeightN,
             copX: cop.copX,
             copY: cop.copY,
         });
@@ -1321,7 +1368,7 @@ function selectCriticalLayers(
     if (eligibleIndices.length === 0) {
         const lastIdx = profile.layers.length - 1;
         const last = profile.layers[lastIdx];
-        const peel = computeLayerPeelForceAndCop(last, tipCnt * areaPerSupportMm2);
+        const peel = computeLayerPeelForceAndCop(last, tipCnt * areaPerSupportMm2, computeCuredDeadWeightN(profile, last.zMm));
         return [{
             zMm: Math.max(last.zMm, maxTipZ),
             areaMm2: last.areaMm2,
@@ -1380,7 +1427,7 @@ function selectCriticalLayers(
         .map((pos) => {
             const repIndex = eligibleIndices[pos];
             const layer = profile.layers[repIndex];
-            const peel = computeLayerPeelForceAndCop(layer, tipCnt * areaPerSupportMm2);
+            const peel = computeLayerPeelForceAndCop(layer, tipCnt * areaPerSupportMm2, computeCuredDeadWeightN(profile, layer.zMm));
             return { zMm: layer.zMm, areaMm2: layer.areaMm2, peelForceN: peel.forceN, copX: peel.copX, copY: peel.copY, repIndex };
         });
 }

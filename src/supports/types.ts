@@ -55,7 +55,7 @@ export interface Transform {
  * auto-bracing knew kickstands by an `autoBracingGenerated` flag but had no way
  * to tell a hand-drawn brace from one of its own, so it removed every brace.
  */
-export type SupportGeneratedBy = 'autoSupport' | 'autoBracing';
+export type SupportGeneratedBy = 'autoSupport' | 'autoBracing' | 'forceBudget' | 'stressReinforce';
 
 export interface SupportEntity {
     id: string;
