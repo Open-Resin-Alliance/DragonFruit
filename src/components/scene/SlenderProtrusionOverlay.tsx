@@ -3,8 +3,9 @@ import * as THREE from 'three';
 import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 
 /**
- * Renders FEA-eligible slender protrusion surface highlights (45°–108° band)
- * in translucent pale periwinkle directly on the model triangles.
+ * Renders FEA-eligible slender protrusion surface highlights (0°–90° downward band)
+ * in translucent pale periwinkle directly on the model triangles, layered under
+ * overhang paint.
  *
  * Mounted inside the model's local frame (same context as StlMesh / IslandOverhangOverlay),
  * centered by `-centerOffset`.
@@ -12,8 +13,8 @@ import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
 
 export const SLENDER_PROTRUSION_OVERLAY_COLOR = '#a5b4fc';
 export const SLENDER_PROTRUSION_OVERLAY_OPACITY = 0.46;
-export const SLENDER_PROTRUSION_RENDER_ORDER = 996;
-export const SLENDER_PROTRUSION_POLYGON_OFFSET = { factor: -1, units: -3 } as const;
+export const SLENDER_PROTRUSION_RENDER_ORDER = 994;
+export const SLENDER_PROTRUSION_POLYGON_OFFSET = { factor: -1, units: -1 } as const;
 
 /** Build a merged non-indexed BufferGeometry containing only the requested triangle IDs. */
 export function buildSlenderProtrusionOverlayGeometry(

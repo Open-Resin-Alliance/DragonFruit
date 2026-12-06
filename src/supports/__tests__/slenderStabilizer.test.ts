@@ -322,13 +322,14 @@ test('K-B5 scabbard guard: micro blade beside >=2.0mm thick hip wall places safe
         minimaReinforcementEnabled: false,
     };
 
-    // Subcase A: 1->2->1 sword-in-sheath slot: base (z=0..1.5), micro blade (1.4x0.5mm at y=0, z=1.5..15.5),
-    // thick 3.0mm hip wall (6x3.0mm at y=2.0 -> 0.5mm gap from y=0.25 to y=0.5? Use y_blade=[-0.25,0.25], y_wall=[0.75,3.75] -> exact 0.5mm gap!), cap at top (z=15.5..16.5) optional or open slot.
-    // Let's keep hip wall non-slender (radius > 3.5 or 10x4x17 mm) and blade attached to a bottom/top bridge or bottom plate:
-    const hipWall = new THREE.BoxGeometry(10, 4.0, 17).translate(0, 2.75, 8.5); // y = [0.75, 4.75], wall thickness = 4.0mm >= 2.0mm
-    const microBlade = new THREE.BoxGeometry(1.4, 0.5, 16).translate(0, 0, 8.0); // y = [-0.25, 0.25] -> 0.5mm gap to y=0.75!
-    const topJoin = new THREE.BoxGeometry(1.4, 1.5, 1.0).translate(0, 0.5, 16.5); // top 1->2->1 loop closure
-    const hipGeom = mergeGeometries([hipWall, microBlade, topJoin])!;
+    // Subcase A: 1->2->1 sword-in-sheath slot over a wide scenic platform (z=0..1.5)
+    // so plate trunks/sticks cannot reach the upper rungs and Tier 4a short steep Twig
+    // bridges the 0.5 mm gap into the 4.0 mm thick hip wall.
+    const blockingBase = new THREE.BoxGeometry(36, 36, 1.5).translate(0, 0, 0.75);
+    const hipWall = new THREE.BoxGeometry(10, 4.0, 19).translate(0, 2.75, 11.0); // y = [0.75, 4.75], wall thickness = 4.0mm >= 2.0mm
+    const microBlade = new THREE.BoxGeometry(1.4, 0.5, 18).translate(0, 0, 10.5); // y = [-0.25, 0.25] -> 0.5mm gap to y=0.75!
+    const topJoin = new THREE.BoxGeometry(1.4, 1.5, 1.0).translate(0, 0.5, 20.0); // top 1->2->1 loop closure
+    const hipGeom = mergeGeometries([blockingBase, hipWall, microBlade, topJoin])!;
     const hipMesh = makeMesh(hipGeom, 'sheath-thick-hip');
     const hipBranches = detectSlenderSubVolumes(hipMesh, { layerHeightMm: 0.05 });
 
@@ -885,7 +886,7 @@ test('O5.1 rung density calibration', () => {
     assert.equal(POST_ELIGIBLE_RUNG_STEP_SCALE, 0.76);
 });
 
-test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eligible slender protrusions and excludes caps and non-eligible shapes', () => {
+test('O8.3: extractSlenderProtrusionPaintTriangles paints gapless 0-90deg downward faces with zero top wrap and excludes non-eligible shapes', () => {
     resetTestEnv();
 
     // 1. Vertical slender blade: 2.0 x 0.7 x 18.0 mm standing from z=0 to z=18
@@ -897,9 +898,9 @@ test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eli
     bladeMesh.updateMatrixWorld(true);
     const bladeBranches = detectSlenderSubVolumes(bladeMesh);
     const bladeTriIds = extractSlenderProtrusionPaintTriangles(bladeMesh, bladeBranches);
-    assert.ok(bladeTriIds.length > 0, `vertical blade should emit 45-108deg paint triangles (got ${bladeTriIds.length})`);
+    assert.ok(bladeTriIds.length > 0, `vertical blade should emit 0-90deg paint triangles (got ${bladeTriIds.length})`);
 
-    // Verify every painted triangle has normal.z in [-cos(45°)-0.02, +0.31] (no flat top/bottom caps)
+    // Verify every painted triangle has normal.z in [-1.0, 0.0] (0-90deg downward band, zero top wrap)
     const posAttr = bladeGeom.getAttribute('position') as THREE.BufferAttribute;
     const va = new THREE.Vector3();
     const vb = new THREE.Vector3();
@@ -907,7 +908,7 @@ test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eli
     const ab = new THREE.Vector3();
     const ac = new THREE.Vector3();
     const nrm = new THREE.Vector3();
-    const minNz = -Math.cos((45 * Math.PI) / 180) - 0.02;
+    let sawPureBottom = false;
     for (let i = 0; i < bladeTriIds.length; i++) {
         const fi = bladeTriIds[i]!;
         va.fromBufferAttribute(posAttr, fi * 3);
@@ -917,10 +918,12 @@ test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eli
         ac.subVectors(vc, va);
         nrm.crossVectors(ab, ac).normalize();
         assert.ok(
-            nrm.z >= minNz - 1e-4 && nrm.z <= 0.31 + 1e-4,
-            `painted triangle ${fi} normal.z=${nrm.z.toFixed(3)} must lie in 45-108deg band (excluding flat caps)`,
+            nrm.z >= -1.0 - 1e-4 && nrm.z <= 0.0 + 1e-4,
+            `painted triangle ${fi} normal.z=${nrm.z.toFixed(3)} must lie in 0-90deg downward band (no top wrap)`,
         );
+        if (nrm.z <= -0.99) sawPureBottom = true;
     }
+    assert.equal(sawPureBottom, true, 'pure -Z bottom cap faces on eligible protrusion must paint cleanly');
 
     // 2. Tilted 15° slender sheath: 2.2 x 0.75 x 14.0 mm floating above z=4
     const sheathGeom = new THREE.BoxGeometry(2.2, 0.75, 14.0, 2, 2, 14).toNonIndexed();
@@ -932,7 +935,21 @@ test('O7.3: extractSlenderProtrusionPaintTriangles paints 45-108deg faces on eli
     sheathMesh.updateMatrixWorld(true);
     const sheathBranches = detectSlenderSubVolumes(sheathMesh);
     const sheathTriIds = extractSlenderProtrusionPaintTriangles(sheathMesh, sheathBranches);
-    assert.ok(sheathTriIds.length > 0, `tilted sheath should emit 45-108deg paint triangles (got ${sheathTriIds.length})`);
+    assert.ok(sheathTriIds.length > 0, `tilted sheath should emit 0-90deg paint triangles (got ${sheathTriIds.length})`);
+    const sheathPos = sheathGeom.getAttribute('position') as THREE.BufferAttribute;
+    for (let i = 0; i < sheathTriIds.length; i++) {
+        const fi = sheathTriIds[i]!;
+        va.fromBufferAttribute(sheathPos, fi * 3);
+        vb.fromBufferAttribute(sheathPos, fi * 3 + 1);
+        vc.fromBufferAttribute(sheathPos, fi * 3 + 2);
+        ab.subVectors(vb, va);
+        ac.subVectors(vc, va);
+        nrm.crossVectors(ab, ac).normalize();
+        assert.ok(
+            nrm.z <= 0.0 + 1e-4,
+            `tilted sheath painted triangle ${fi} normal.z=${nrm.z.toFixed(3)} must not wrap onto upward top face`,
+        );
+    }
 
     // 3. Non-eligible wide thick cylinder & wide thin cape emit 0 paint triangles
     const cylGeom = new THREE.CylinderGeometry(4.0, 4.0, 14.0, 20).toNonIndexed();

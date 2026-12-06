@@ -999,7 +999,8 @@ export function extractSlenderStabilizerRungs(
 
 /**
  * Extract deduplicated, sorted face indices on FEA-eligible slender protrusions
- * in the 45°–108° surface normal band for the pale periwinkle viewport overlay.
+ * in the 0°–90° downward surface normal band (zero top wrap) for the pale
+ * periwinkle viewport overlay layered under overhang paint.
  */
 export function extractSlenderProtrusionPaintTriangles(
     mesh: THREE.Mesh,
@@ -1007,6 +1008,7 @@ export function extractSlenderProtrusionPaintTriangles(
     options?: {
         bulkTensileMpa?: number;
         selfSupportAngleDeg?: number;
+        minNormalZ?: number;
         maxNormalZ?: number;
     },
 ): Uint32Array {
@@ -1028,8 +1030,8 @@ export function extractSlenderProtrusionPaintTriangles(
     );
     if (eligibleBranches.length === 0) return new Uint32Array(0);
 
-    const minNormalZ = -Math.cos(((options?.selfSupportAngleDeg ?? 45) * Math.PI) / 180) - 0.02;
-    const maxNormalZ = options?.maxNormalZ ?? MAX_CREST_NORMAL_Z;
+    const minNormalZ = options?.minNormalZ ?? -1.0;
+    const maxNormalZ = options?.maxNormalZ ?? 0.0;
 
     const invMatrix = mesh.matrixWorld.clone().invert();
     const detSign = mesh.matrixWorld.determinant() < 0 ? -1 : 1;
@@ -1049,7 +1051,7 @@ export function extractSlenderProtrusionPaintTriangles(
     const hitSet = new Set<number>();
 
     for (const branch of eligibleBranches) {
-        const zLo = branch.zBirthMm + 0.10;
+        const zLo = branch.zBirthMm - 0.15;
         const zHi = branch.zMergeMm - 0.10;
         if (zHi <= zLo) continue;
 
@@ -1116,10 +1118,17 @@ export function extractSlenderProtrusionPaintTriangles(
                 return;
             }
 
-            const rx = cxTri - slice.cXy[0];
-            const ry = cyTri - slice.cXy[1];
-            const radialDot = rx * nrm.x + ry * nrm.y;
-            if (radialDot <= 0) return;
+            if (Math.hypot(nrm.x, nrm.y) > 0.15) {
+                const rx = cxTri - slice.cXy[0];
+                const ry = cyTri - slice.cXy[1];
+                const radialDot = rx * nrm.x + ry * nrm.y;
+                if (radialDot <= 0) return;
+            }
+
+            if (nrm.z <= -0.174) {
+                hitSet.add(faceIndex);
+                return;
+            }
 
             const [wxRaw, wyRaw] = slice.weakAxisXy;
             const wLen = Math.hypot(wxRaw, wyRaw) || 1;
@@ -1128,7 +1137,7 @@ export function extractSlenderProtrusionPaintTriangles(
             const weakDot = nrm.x * wx + nrm.y * wy;
             const gPerpDot = isTilted ? (nrm.x * gx + nrm.y * gy + nrm.z * gz) : 0;
 
-            if ((isTilted && gPerpDot >= 0.20) || Math.abs(weakDot) >= 0.42) {
+            if ((isTilted && gPerpDot >= 0.15) || Math.abs(weakDot) >= 0.40) {
                 hitSet.add(faceIndex);
             }
         };

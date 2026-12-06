@@ -10,11 +10,11 @@ import {
   SLENDER_PROTRUSION_RENDER_ORDER,
 } from '../SlenderProtrusionOverlay';
 
-test('O7.3: SlenderProtrusionOverlay constants match pale periwinkle overlay contract', () => {
+test('O8.3: SlenderProtrusionOverlay constants layer pale periwinkle under overhang paint', () => {
   assert.equal(SLENDER_PROTRUSION_OVERLAY_COLOR, '#a5b4fc');
   assert.equal(SLENDER_PROTRUSION_OVERLAY_OPACITY, 0.46);
-  assert.equal(SLENDER_PROTRUSION_RENDER_ORDER, 996);
-  assert.deepEqual(SLENDER_PROTRUSION_POLYGON_OFFSET, { factor: -1, units: -3 });
+  assert.equal(SLENDER_PROTRUSION_RENDER_ORDER, 994);
+  assert.deepEqual(SLENDER_PROTRUSION_POLYGON_OFFSET, { factor: -1, units: -1 });
 });
 
 test('O7.3: buildSlenderProtrusionOverlayGeometry extracts indexed and non-indexed triangles safely', () => {
