@@ -1,6 +1,6 @@
 [package]
 name = "dragonfruit-mesh-core"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2021"
 license = "MIT"
 
@@ -14,3 +14,4 @@ bytemuck = { version = "1", features = ["derive"] }
 ahash = "0.8"
 smallvec = "1"
 rayon = "1.10"
+flate2 = "1"

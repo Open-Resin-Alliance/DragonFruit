@@ -4,6 +4,7 @@ import test from 'node:test';
 import { clearHistory, redo, undo } from '../../history/historyStore';
 import { SUPPORT_EDIT_REPLACE } from '../history/actionTypes';
 import { removeJointWithPayload } from '../history/jointRemovalPayload';
+import { diffSupportStates } from '../history/supportDelta';
 import { pushSupportHistory } from '../history/supportHistory';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { addKnot, addRoot, addSupportEntity, getSnapshot, resetStore } from '../state';
@@ -66,7 +67,10 @@ test('a kickstand joint removal records a snapshot that undo restores', () => {
         assert.equal(resolved.typeId, 'kickstand');
         assert.ok(resolved.snapshot, 'a type without an update action reports a snapshot');
 
-        pushSupportHistory({ type: SUPPORT_EDIT_REPLACE, payload: resolved.snapshot });
+        pushSupportHistory({
+            type: SUPPORT_EDIT_REPLACE,
+            payload: { changes: diffSupportStates(resolved.snapshot.before, resolved.snapshot.after) },
+        });
         assert.equal(kickstandSegments(), 1, 'the removal merged the segments');
         assert.equal(getSnapshot().knots['span-knot'].parentShaftId, 'seg-1', 'the knot was rebound');
 

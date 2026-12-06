@@ -1,6 +1,7 @@
-import type { Roots, Trunk, Leaf, Knot, Kickstand, Branch, Brace, SupportState } from '../types';
+import type { Roots, Trunk, Leaf, Knot, Kickstand, Branch, Brace } from '../types';
 import type { SupportEntityPayload, SupportRemovalResult, SupportTypeId } from '../supportTypeRegistry';
 import type { KickstandBuildResult } from '../SupportTypes/Kickstand/types';
+import type { SupportEntityChange } from './supportDelta';
 
 /**
  * Per-type history actions, derived from the type id.
@@ -104,10 +105,16 @@ export interface SupportKickstandPayload {
   knots: KickstandBuildResult['hostKnot'];
 }
 
-export interface SupportReplaceStatePayload {
-  before: SupportState;
-  after: SupportState;
+export interface SupportDeltaPayload {
+  changes: SupportEntityChange[];
 }
+
+/** Actions whose payload is the entities an edit changed. */
+export type SupportDeltaActionType =
+  | typeof SUPPORT_EDIT_REPLACE
+  | typeof SUPPORT_MULTI_DELETE
+  | typeof SUPPORT_AUTO_BRACE_REPLACE
+  | typeof SUPPORT_AUTO_PLACE;
 
 export interface SupportBlockerStrokePayload {
   modelId: string;
@@ -169,9 +176,9 @@ export type SupportHistoryPayloadMap =
   & {
     [SUPPORT_UPDATE_TRUNK]: SupportTrunkUpdatePayload;
     [SUPPORT_UPDATE_BRANCH]: SupportBranchUpdatePayload;
-    [SUPPORT_EDIT_REPLACE]: SupportReplaceStatePayload;
-    [SUPPORT_MULTI_DELETE]: SupportReplaceStatePayload;
-    [SUPPORT_AUTO_BRACE_REPLACE]: SupportReplaceStatePayload;
-    [SUPPORT_AUTO_PLACE]: SupportReplaceStatePayload;
+    [SUPPORT_EDIT_REPLACE]: SupportDeltaPayload;
+    [SUPPORT_MULTI_DELETE]: SupportDeltaPayload;
+    [SUPPORT_AUTO_BRACE_REPLACE]: SupportDeltaPayload;
+    [SUPPORT_AUTO_PLACE]: SupportDeltaPayload;
     [SUPPORT_BLOCKER_STROKE]: SupportBlockerStrokePayload;
   };

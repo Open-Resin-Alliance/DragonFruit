@@ -85,7 +85,7 @@ import { decideGridPlacement } from '../PlacementLogic/Grid/gridPlacement';
 import { calculateSmoothedNormal } from '../PlacementLogic/PlacementUtils';
 import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { buildAutoBracedSnapshot } from '../autoBracing/autoBrace';
-import { pushSupportHistory } from '../history/supportHistory';
+import { pushSupportDelta } from '../history/supportDelta';
 import { SUPPORT_AUTO_PLACE } from '../history/actionTypes';
 import { getModelSourceMesh } from './meshStore';
 import {
@@ -4218,13 +4218,7 @@ export function commitAutoPlacePlan(plan: AutoSupportPlan | null): AutoPlaceResu
         // plan.support carries the kickstands now, so one write restores everything.
         setSnapshot(plan.support);
         try {
-            pushSupportHistory({
-                type: SUPPORT_AUTO_PLACE,
-                payload: {
-                    before: plan.before,
-                    after: plan.support,
-                },
-            });
+            pushSupportDelta(SUPPORT_AUTO_PLACE, plan.before, plan.support);
             console.log(LOG_PREFIX, 'History entry pushed — undo available.');
         } catch (e) {
             console.warn(LOG_PREFIX,
