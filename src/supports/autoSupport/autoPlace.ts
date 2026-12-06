@@ -3194,6 +3194,37 @@ function placeOneCandidate(
         };
     };
 
+    const tryDoglegTrunkRescue = (tag: string) => {
+        if (!mesh || candidate.interior) return null;
+        const synthesisGridConfig: TreeSynthesisGridConfig | undefined = gridEnabled
+            ? { enabled: true, spacingMm: supportSettings.grid?.spacingMm ?? 2.0 }
+            : undefined;
+        const built = buildSilhouetteDoglegCore({
+            candidate: { ...candidate, tipPos, tipNormal },
+            draftForRoots: d,
+            resolvedMesh: mesh,
+            autoSettings: auto as AutoSupportSettings,
+            modelCtx: sizingCtx,
+            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(gridEnabled),
+            synthesisGridConfig,
+            gridEnabled,
+            cavityTester: cavity,
+        });
+        if (!built) return null;
+        const nextTrunk: Trunk = {
+            ...built.trunk,
+            origin: candidate.gridPoint ? 'overhang' : ORIGIN_BY_SOURCE[candidate.source],
+        };
+        if (candidate.tipDiameterMm !== undefined && nextTrunk.contactCone) {
+            const capped = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm);
+            nextTrunk.contactCone = applyExplicitTipCapToCone(nextTrunk.contactCone, capped);
+        }
+        d = draftAddPrimitive(d, 'roots', built.root);
+        d = commitPlacementTips(draftAddEntity(d, 'trunk', nextTrunk), 'trunk', nextTrunk);
+        logPlacement(`Trunk (${tag}) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
+        return { kind: 'trunk' as PlacementOutcomeKind, preset, draft: d, entityId: nextTrunk.id };
+    };
+
     if ((trunkResult.error || trunkCrossesCavity) && !deferToTypeOverride) {
         // Cavity fallback: if the trunk can't reach the build plate (or would
         // thread a cavity opening), try bridging to a lower surface with a
@@ -3201,8 +3232,14 @@ function placeOneCandidate(
         if ((trunkResult.error === 'COLLISION_WITH_MODEL' || trunkResult.error === 'ANGLE_TOO_STEEP' || trunkCrossesCavity) && mesh) {
             const fanRescue = tryFanLeafRescue('cavity-fan');
             if (fanRescue.outcome) return fanRescue.outcome;
-            const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
-            if (bridgeOutcome) return bridgeOutcome;
+            if (!(deferUnstableRoutedTrunk && !trunkCrossesCavity && !candidate.interior)) {
+                if (!deferUnstableRoutedTrunk && !candidate.interior && !trunkCrossesCavity) {
+                    const doglegOutcome = tryDoglegTrunkRescue('cavity-dogleg');
+                    if (doglegOutcome) return doglegOutcome;
+                }
+                const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
+                if (bridgeOutcome) return bridgeOutcome;
+            }
         }
         const bbox = mesh ? new THREE.Box3().setFromObject(mesh) : null;
         const failureReason = trunkResult.error ?? 'CAVITY_SHOOT_THROUGH';
@@ -3243,6 +3280,12 @@ function placeOneCandidate(
         if (deferUnstableRoutedTrunk) {
             logPlacement(`Deferred ${candidate.id}: routed trunk diagonal exceeds cantilever stability envelope`);
             return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
+        }
+        if (!candidate.interior && !trunkCrossesCavity) {
+            const fanRescue = tryFanLeafRescue('unstable-diagonal-fan');
+            if (fanRescue.outcome) return fanRescue.outcome;
+            const doglegOutcome = tryDoglegTrunkRescue('unstable-diagonal-dogleg');
+            if (doglegOutcome) return doglegOutcome;
         }
         const bridgeOutcome = tryCavityBridgeRescue('unstable-diagonal-bridge');
         if (bridgeOutcome) return bridgeOutcome;
@@ -8074,10 +8117,19 @@ export function classifyBakedInteriorIslands(
 ): { islands: DetectedIsland[]; flagged: number } {
     if (islands.length === 0) return { islands, flagged: 0 };
     resolvedMesh.updateMatrixWorld(true);
+    const bbox = new THREE.Box3().setFromObject(resolvedMesh);
+    const bboxSize = new THREE.Vector3();
+    bbox.getSize(bboxSize);
+    const bboxDiagMm = Math.max(1, bboxSize.length());
+
     const raycaster = new THREE.Raycaster();
+    (raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
     raycaster.near = 0.01;
-    raycaster.far = 1e5;
-    const dirs = [
+    raycaster.far = bboxDiagMm * 1.05;
+
+    // 26-direction unit-sphere enclosure check: 6 cardinals + 12 edge diagonals + 8 corner diagonals.
+    const dirs: THREE.Vector3[] = [
+        // 6 cardinals (indices 0..5)
         new THREE.Vector3(0, 0, 1),
         new THREE.Vector3(0, 0, -1),
         new THREE.Vector3(1, 0, 0),
@@ -8085,6 +8137,16 @@ export function classifyBakedInteriorIslands(
         new THREE.Vector3(0, 1, 0),
         new THREE.Vector3(0, -1, 0),
     ];
+    for (let dx = -1; dx <= 1; dx++) {
+        for (let dy = -1; dy <= 1; dy++) {
+            for (let dz = -1; dz <= 1; dz++) {
+                const nonZero = (dx !== 0 ? 1 : 0) + (dy !== 0 ? 1 : 0) + (dz !== 0 ? 1 : 0);
+                if (nonZero >= 2) {
+                    dirs.push(new THREE.Vector3(dx, dy, dz).normalize());
+                }
+            }
+        }
+    }
     const origin = new THREE.Vector3();
 
     const mats = Array.isArray(resolvedMesh.material)
@@ -8104,20 +8166,22 @@ export function classifyBakedInteriorIslands(
                 island.contact.y + (0.08 * n.y) / nLen,
                 island.contact.z + (0.08 * n.z) / nLen,
             );
-            raycaster.set(origin, dirs[0]);
-            if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
-            raycaster.set(origin, dirs[1]);
-            if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
-            let horizHits = 0;
-            for (let d = 2; d < 6; d++) {
+            // Require all 6 cardinal directions to hit resolvedMesh.
+            for (let d = 0; d < 6; d++) {
                 raycaster.set(origin, dirs[d]);
-                if (raycaster.intersectObject(resolvedMesh, false).length > 0) horizHits++;
+                if (raycaster.intersectObject(resolvedMesh, false).length === 0) return island;
             }
-            if (horizHits >= 3) {
-                flagged += 1;
-                return { ...island, interior: true };
+            // Require >= 24 / 26 total directions (at most 2 misses among the 20 diagonals).
+            let misses = 0;
+            for (let d = 6; d < dirs.length; d++) {
+                raycaster.set(origin, dirs[d]);
+                if (raycaster.intersectObject(resolvedMesh, false).length === 0) {
+                    misses++;
+                    if (misses > 2) return island;
+                }
             }
-            return island;
+            flagged += 1;
+            return { ...island, interior: true };
         });
         return { islands: next, flagged };
     } finally {
@@ -9132,14 +9196,30 @@ export function computeAutoSupportPlan(
                 stickVsTwigCutoffMm,
             });
             if (route.kind === 'twig') {
-                spikeTwigQueue.push({
-                    candidate: c,
-                    tipDiameterMm: route.tipDiameterMm,
-                    bridge: route.bridge,
-                    axisNormal: route.axisNormal,
-                    idx,
-                });
-                return;
+                // Only pre-divert a <= 0.50 mm² spike when its downward -Z ray hits
+                // lower resolvedMesh geometry; unobstructed spikes route via normal
+                // Trunk/Leaf/Branch first.
+                let hasLowerMeshUnderSpike = false;
+                if (c.tipPos.z > 0.25) {
+                    const downRay = new THREE.Raycaster(
+                        new THREE.Vector3(c.tipPos.x, c.tipPos.y, c.tipPos.z - 0.15),
+                        new THREE.Vector3(0, 0, -1),
+                        0.01,
+                        Math.max(0.05, c.tipPos.z - 0.2),
+                    );
+                    (downRay as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
+                    hasLowerMeshUnderSpike = downRay.intersectObject(resolvedMesh, false).length > 0;
+                }
+                if (hasLowerMeshUnderSpike) {
+                    spikeTwigQueue.push({
+                        candidate: c,
+                        tipDiameterMm: route.tipDiameterMm,
+                        bridge: route.bridge,
+                        axisNormal: route.axisNormal,
+                        idx,
+                    });
+                    return;
+                }
             }
             if (route.kind === 'spike_open_fallback') {
                 c.tipDiameterMm = Math.max(
@@ -12737,6 +12817,12 @@ export function computeAutoSupportPlan(
                     // pass 2.
                     const structurallyAddressed = new Set<string>();
 
+                    const isConeOnlyOverload = (entityId: string): boolean => {
+                        const overloadedRoles = frameStress.memberSegments
+                            .filter((seg) => seg.entityId === entityId && seg.utilizationPct > STRESS_TARGET_UTIL_PCT)
+                            .map((seg) => seg.role ?? 'shaft');
+                        return overloadedRoles.length > 0 && overloadedRoles.every((role) => role === 'cone');
+                    };
                     const requests: StressBraceRequest[] = [];
                     let promotedThisPass = 0;
                     let promotedTrunksThisPass = 0;
@@ -12758,7 +12844,10 @@ export function computeAutoSupportPlan(
                                     atZMm: action.layerZMm,
                                 });
                             } else if (action.kind === 'brace-member') {
-                                if (memberAtReinforcementCap(draft, action.entityKind, action.entityId)) {
+                                if (
+                                    !isConeOnlyOverload(action.entityId)
+                                    && memberAtReinforcementCap(draft, action.entityKind, action.entityId)
+                                ) {
                                     cappedStrutTargets.push({ entityId: action.entityId, entityKind: action.entityKind });
                                 }
                                 if (
@@ -12809,7 +12898,8 @@ export function computeAutoSupportPlan(
                                         promotionSkips[promoted.reason] = (promotionSkips[promoted.reason] ?? 0) + 1;
                                     }
                                 } else if (requests.length < MAX_STRESS_BRACES_PER_PASS) {
-                                    const capped = memberAtReinforcementCap(draft, action.entityKind, action.entityId);
+                                    const capped = !isConeOnlyOverload(action.entityId)
+                                        && memberAtReinforcementCap(draft, action.entityKind, action.entityId);
                                     if (capped) cappedStrutTargets.push({ entityId: action.entityId, entityKind: action.entityKind });
                                     requests.push({
                                         aEntityId: action.entityId,
@@ -12830,7 +12920,10 @@ export function computeAutoSupportPlan(
                                 if (requests.length >= MAX_STRESS_BRACES_PER_PASS) continue;
                                 if (autoSettings.modelScaleEnabled === false
                                     || memberAtReinforcementCap(draft, action.entityKind, action.entityId)) {
-                                    if (memberAtReinforcementCap(draft, action.entityKind, action.entityId)) {
+                                    if (
+                                        !isConeOnlyOverload(action.entityId)
+                                        && memberAtReinforcementCap(draft, action.entityKind, action.entityId)
+                                    ) {
                                         cappedStrutTargets.push({ entityId: action.entityId, entityKind: action.entityKind });
                                     }
                                     requests.push({
@@ -12956,106 +13049,9 @@ export function computeAutoSupportPlan(
                         }
                     }
 
-                    // A capped member whose brace did not land gets a
-                    // model-coupled twig/stick strut from its own contact to
-                    // the model below. The frame graph now models such a bridge
-                    // (the model end is fixed, the tip is shared), so this is a
-                    // real secondary load path rather than decoration.
-                    let twigStrutsThisPass = 0;
-                    if (resolvedMesh) {
-                        for (const target of cappedStrutTargets) {
-                            if (bracedIds.has(target.entityId) || struttedEntityIds.has(target.entityId)) continue;
-                            const descriptor = getSupportTypeDescriptor(target.entityKind);
-                            const entity = (draft[descriptor.location.key] as unknown as Record<string, {
-                                contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number; bodyDiameterMm?: number } };
-                                segments?: Segment[];
-                            }>)[target.entityId];
-                            const cone = entity?.contactCone;
-                            if (!cone?.pos) continue;
-                            const shaftDiameterMm = entity.segments?.[0]?.diameter
-                                ?? cone.profile?.bodyDiameterMm
-                                ?? activeSizingBand(autoSettings).shaftDiameterMm;
-                            // C1: Phase 5 stress struts intentionally co-locate without tipIndex rejection
-                            const bridge = buildCavityBridge(
-                                cone.pos,
-                                cone.surfaceNormal ?? cone.normal ?? { x: 0, y: 0, z: -1 },
-                                modelId,
-                                resolvedMesh,
-                                {
-                                    shaftDiameterMm,
-                                    tipContactDiameterMm: cone.profile?.maxContactDiameterMm
-                                        ?? activeSizingBand(autoSettings).tipContactDiameterMm,
-                                    origin: 'spike',
-                                },
-                            );
-                            if (!bridge) continue;
-                            const record = bridge.entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
-                            let maxSpanMm = 0;
-                            for (const { field } of contactEndpointsFor(bridge.kind)) {
-                                const p = record[field]?.pos;
-                                if (!p) continue;
-                                maxSpanMm = Math.max(maxSpanMm, Math.hypot(p.x - cone.pos.x, p.y - cone.pos.y, p.z - cone.pos.z));
-                            }
-                            if (maxSpanMm > MAX_CAVITY_BRIDGE_MM) continue;
-                            draft = draftAddEntity(draft, bridge.kind, bridge.entity);
-                            struttedEntityIds.add(target.entityId);
-                            twigStrutsThisPass++;
-                            stressTwigStruts++;
-                            changedThisPass = true;
-                        }
-                        if (twigStrutsThisPass > 0) {
-                            console.log(LOG_PREFIX,
-                                `Stress strut: ${twigStrutsThisPass} model-coupled twig/stick(s) for capped members`);
-                        }
-                    }
-
-                    // A capped member with no brace/strut left gets a bounded
-                    // cap exception (1.9 mm trunk / 1.5 branch / 1.45 leaf), so the last
-                    // residual is a shaft/body step rather than an unreachable
-                    // action. The normal cap stays 1.4 mm / 1.3 mm.
-                    const capOverrides = new Map<string, number>();
-                    for (const target of cappedStrutTargets) {
-                        const overloadedRoles = frameStress.memberSegments
-                            .filter((seg) => seg.entityId === target.entityId && seg.utilizationPct > STRESS_TARGET_UTIL_PCT)
-                            .map((seg) => seg.role ?? 'shaft');
-                        if (overloadedRoles.length > 0 && overloadedRoles.every((role) => role === 'cone')) {
-                            continue;
-                        }
-                        if (target.entityKind === 'trunk') capOverrides.set(target.entityId, MAX_CAPPED_EXCEPTION_DIA_MM);
-                        else if (target.entityKind === 'branch') capOverrides.set(target.entityId, 1.5);
-                        else if (target.entityKind === 'leaf') capOverrides.set(target.entityId, 1.45);
-                    }
-                    if (capOverrides.size > 0) {
-                        console.log(LOG_PREFIX,
-                            `Stress cap exception: ${capOverrides.size} capped shaft(s) take a bounded diameter step`);
-                    }
-
                     // Closed-loop Tip & Tapered-Cone Reinforcement (85% target ceiling):
                     // Step A: upsize tip contact & cone-neck body diameter on overloaded
-                    // tips and tapered cones. Step B: spawn 1-2 nearby flank load-sharing
-                    // supports (<= 6 per pass) where utilization remains > 85%.
-                    if (autoSettings.debugSkipAutoBracing !== true) {
-                    const tipUtilByEntity = new Map<string, number>();
-                    for (const tp of frameStress.tipPoints) {
-                        if (tp.utilizationPct > STRESS_TARGET_UTIL_PCT) {
-                            const prev = tipUtilByEntity.get(tp.entityId) ?? 0;
-                            if (tp.utilizationPct > prev) tipUtilByEntity.set(tp.entityId, tp.utilizationPct);
-                        }
-                    }
-                    const coneUtilByEntity = new Map<string, number>();
-                    for (const seg of frameStress.memberSegments) {
-                        if (seg.role === 'cone' && seg.utilizationPct > STRESS_TARGET_UTIL_PCT) {
-                            const prev = coneUtilByEntity.get(seg.entityId) ?? 0;
-                            if (seg.utilizationPct > prev) coneUtilByEntity.set(seg.entityId, seg.utilizationPct);
-                        }
-                    }
-                    const tipConeHotspotIds = Array.from(new Set([...tipUtilByEntity.keys(), ...coneUtilByEntity.keys()]))
-                        .sort((a, b) =>
-                            Math.max(tipUtilByEntity.get(b) ?? 0, coneUtilByEntity.get(b) ?? 0)
-                            - Math.max(tipUtilByEntity.get(a) ?? 0, coneUtilByEntity.get(a) ?? 0)
-                            || a.localeCompare(b),
-                        );
-
+                    // tips and tapered cones BEFORE shaft capOverrides or model-to-model bridges.
                     interface FlankSpawnTarget {
                         entityId: string;
                         pos: Vec3;
@@ -13065,70 +13061,152 @@ export function computeAutoSupportPlan(
                     }
                     const flankSpawnTargets: FlankSpawnTarget[] = [];
 
-                    for (const eid of tipConeHotspotIds) {
-                        const entity = draft.trunks[eid]
-                            ?? draft.branches[eid]
-                            ?? draft.leaves[eid]
-                            ?? draft.stumps?.[eid];
-                        const cone = entity?.contactCone;
-                        if (!entity || !cone?.pos || !cone.profile) continue;
-
-                        const tipU = tipUtilByEntity.get(eid) ?? 0;
-                        const coneU = coneUtilByEntity.get(eid) ?? 0;
-                        const peakU = Math.max(tipU, coneU);
-                        const isDiscrete = entity.origin === 'island' || entity.origin === 'reinforcement';
-                        const maxTipCapMm = isDiscrete ? 0.45 : 0.50;
-                        const freeWidthCapMm = cone.profile.maxContactDiameterMm ?? maxTipCapMm;
-                        const targetCapMm = Math.min(freeWidthCapMm, maxTipCapMm);
-                        const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
-                        const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
-
-                        const scaleAllowed = autoSettings.modelScaleEnabled !== false;
-                        const desiredTipDia = scaleAllowed
-                            ? Math.min(
-                                targetCapMm,
-                                Math.max(curTipDia, Number((curTipDia * Math.sqrt(peakU / 78)).toFixed(2))),
-                            )
-                            : curTipDia;
-                        const maxBodyCapMm = Math.min(cone.profile.maxBodyDiameterMm ?? 1.35, 1.35);
-                        const desiredBodyDia = scaleAllowed
-                            ? Math.min(
-                                maxBodyCapMm,
-                                Math.max(
-                                    curBodyDia,
-                                    Number((curBodyDia * Math.cbrt(peakU / 78)).toFixed(2)),
-                                    Number((desiredTipDia * 2.0).toFixed(2)),
-                                ),
-                            )
-                            : curBodyDia;
-
-                        if (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005) {
-                            cone.profile.contactDiameterMm = desiredTipDia;
-                            cone.profile.bodyDiameterMm = desiredBodyDia;
-                            stressTipUpsizes++;
-                            changedThisPass = true;
+                    if (autoSettings.debugSkipAutoBracing !== true) {
+                        const tipUtilByEntity = new Map<string, number>();
+                        for (const tp of frameStress.tipPoints) {
+                            if (tp.utilizationPct > STRESS_TARGET_UTIL_PCT) {
+                                const prev = tipUtilByEntity.get(tp.entityId) ?? 0;
+                                if (tp.utilizationPct > prev) tipUtilByEntity.set(tp.entityId, tp.utilizationPct);
+                            }
                         }
+                        const coneUtilByEntity = new Map<string, number>();
+                        for (const seg of frameStress.memberSegments) {
+                            if (seg.role === 'cone' && seg.utilizationPct > STRESS_TARGET_UTIL_PCT) {
+                                const prev = coneUtilByEntity.get(seg.entityId) ?? 0;
+                                if (seg.utilizationPct > prev) coneUtilByEntity.set(seg.entityId, seg.utilizationPct);
+                            }
+                        }
+                        const tipConeHotspotIds = Array.from(new Set([...tipUtilByEntity.keys(), ...coneUtilByEntity.keys()]))
+                            .sort((a, b) =>
+                                Math.max(tipUtilByEntity.get(b) ?? 0, coneUtilByEntity.get(b) ?? 0)
+                                - Math.max(tipUtilByEntity.get(a) ?? 0, coneUtilByEntity.get(a) ?? 0)
+                                || a.localeCompare(b),
+                            );
 
-                        const areaGain = (desiredTipDia / Math.max(0.1, curTipDia)) ** 2;
-                        const estTipU = tipU / areaGain;
-                        const estConeU = coneU / Math.max(areaGain, (desiredBodyDia / Math.max(0.2, curBodyDia)) ** 3);
-                        if (estTipU > STRESS_TARGET_UTIL_PCT || estConeU > STRESS_TARGET_UTIL_PCT) {
-                            flankSpawnTargets.push({
-                                entityId: eid,
-                                pos: { ...cone.pos },
-                                origin: entity.origin,
-                                targetCapMm,
-                                peakUtilPct: Math.max(estTipU, estConeU),
-                            });
+                        for (const eid of tipConeHotspotIds) {
+                            const entity = draft.trunks[eid]
+                                ?? draft.branches[eid]
+                                ?? draft.leaves[eid]
+                                ?? draft.stumps?.[eid];
+                            const cone = entity?.contactCone;
+                            if (!entity || !cone?.pos || !cone.profile) continue;
+
+                            const tipU = tipUtilByEntity.get(eid) ?? 0;
+                            const coneU = coneUtilByEntity.get(eid) ?? 0;
+                            const peakU = Math.max(tipU, coneU);
+                            const isDiscrete = entity.origin === 'island' || entity.origin === 'reinforcement';
+                            const maxTipCapMm = isDiscrete ? 0.45 : 0.50;
+                            const freeWidthCapMm = cone.profile.maxContactDiameterMm ?? maxTipCapMm;
+                            const targetCapMm = Math.min(freeWidthCapMm, maxTipCapMm);
+                            const curTipDia = cone.profile.contactDiameterMm ?? activeBand.tipContactDiameterMm;
+                            const curBodyDia = cone.profile.bodyDiameterMm ?? activeBand.shaftDiameterMm;
+
+                            const scaleAllowed = autoSettings.modelScaleEnabled !== false;
+                            const desiredTipDia = scaleAllowed
+                                ? Math.min(
+                                    targetCapMm,
+                                    Math.max(curTipDia, Number((curTipDia * Math.sqrt(peakU / 78)).toFixed(2))),
+                                )
+                                : curTipDia;
+                            const maxBodyCapMm = Math.min(cone.profile.maxBodyDiameterMm ?? 1.35, 1.35);
+                            const desiredBodyDia = scaleAllowed
+                                ? Math.min(
+                                    maxBodyCapMm,
+                                    Math.max(
+                                        curBodyDia,
+                                        Number((curBodyDia * Math.cbrt(peakU / 78)).toFixed(2)),
+                                        Number((desiredTipDia * 2.0).toFixed(2)),
+                                    ),
+                                )
+                                : curBodyDia;
+
+                            if (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005) {
+                                cone.profile.contactDiameterMm = desiredTipDia;
+                                cone.profile.bodyDiameterMm = desiredBodyDia;
+                                stressTipUpsizes++;
+                                changedThisPass = true;
+                            }
+
+                            const areaGain = (desiredTipDia / Math.max(0.1, curTipDia)) ** 2;
+                            const estTipU = tipU / areaGain;
+                            const estConeU = coneU / Math.max(areaGain, (desiredBodyDia / Math.max(0.2, curBodyDia)) ** 3);
+                            if (estTipU > STRESS_TARGET_UTIL_PCT || estConeU > STRESS_TARGET_UTIL_PCT) {
+                                flankSpawnTargets.push({
+                                    entityId: eid,
+                                    pos: { ...cone.pos },
+                                    origin: entity.origin,
+                                    targetCapMm,
+                                    peakUtilPct: Math.max(estTipU, estConeU),
+                                });
+                            }
                         }
                     }
 
-                    if (resolvedMesh && flankSpawnTargets.length > 0) {
+                    // Bounded cap exception (1.9 mm trunk / 1.5 branch / 1.45 leaf) and shaft
+                    // thickening run BEFORE model-to-model bridges so capped shafts thicken
+                    // before spawning secondary stick/twig struts.
+                    const capOverrides = new Map<string, number>();
+                    const preThickDiaById = new Map<string, number>();
+                    for (const target of cappedStrutTargets) {
+                        if (isConeOnlyOverload(target.entityId)) continue;
+                        if (target.entityKind === 'trunk') capOverrides.set(target.entityId, MAX_CAPPED_EXCEPTION_DIA_MM);
+                        else if (target.entityKind === 'branch') capOverrides.set(target.entityId, 1.5);
+                        else if (target.entityKind === 'leaf') capOverrides.set(target.entityId, 1.45);
+                        const descriptor = getSupportTypeDescriptor(target.entityKind);
+                        const ent = (draft[descriptor.location.key] as unknown as Record<string, { segments?: Segment[] }>)[target.entityId];
+                        const maxD = ent?.segments?.reduce((m, s) => Math.max(m, s.diameter), 0) ?? 0;
+                        preThickDiaById.set(target.entityId, maxD);
+                    }
+                    if (capOverrides.size > 0) {
+                        console.log(LOG_PREFIX,
+                            `Stress cap exception: ${capOverrides.size} capped shaft(s) take a bounded diameter step`);
+                    }
+
+                    const thickenedByCapOverride = new Set<string>();
+                    if (memberOverTarget && autoSettings.modelScaleEnabled !== false) {
+                        const reinforced = reinforceOverloadedFrameMembers(
+                            draft,
+                            frameStress,
+                            resolvedMesh ?? undefined,
+                            modelId,
+                            structurallyAddressed,
+                            capOverrides,
+                            memberReinforceThresholdPct,
+                        );
+                        if (reinforced.changed) {
+                            draft = reinforced.snapshot;
+                            reinforcedThisPass = reinforced.totalReinforced;
+                            reinforcedTotal += reinforced.totalReinforced;
+                            changedThisPass = true;
+                            for (const target of cappedStrutTargets) {
+                                const prevD = preThickDiaById.get(target.entityId);
+                                if (prevD === undefined) continue;
+                                const descriptor = getSupportTypeDescriptor(target.entityKind);
+                                const ent = (draft[descriptor.location.key] as unknown as Record<string, { segments?: Segment[] }>)[target.entityId];
+                                const nextD = ent?.segments?.reduce((m, s) => Math.max(m, s.diameter), 0) ?? 0;
+                                if (nextD > prevD + 0.005) {
+                                    thickenedByCapOverride.add(target.entityId);
+                                }
+                            }
+                        }
+                    }
+
+                    // Step B: spawn 1-2 nearby flank load-sharing supports (<= 6 per pass)
+                    // strictly ordered: 1) straight Trunk -> 2) buildSilhouetteDoglegCore ->
+                    // 3) fanLeafToHost / Branch (allowing hotspotOwnerTrunkId when shaft util <= 80%) ->
+                    // 4) buildCavityBridge (guarded by MAX_CAVITY_BRIDGE_MM, cavityTester, leafConeCrossesSupports).
+                    if (autoSettings.debugSkipAutoBracing !== true && resolvedMesh && flankSpawnTargets.length > 0) {
                         const MAX_FLANK_SPAWNS_PER_PASS = 6;
                         const MAX_FLANK_SPAWNS_PER_HOTSPOT = 2;
                         let spawnedThisPass = 0;
                         const existingTips: Vec3[] = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
                         let fanPool: FanShaftPoint[] | null = null;
+                        const maxShaftUtilByEntity = new Map<string, number>();
+                        for (const seg of frameStress.memberSegments) {
+                            if (seg.role === 'cone') continue;
+                            const prev = maxShaftUtilByEntity.get(seg.entityId) ?? 0;
+                            if (seg.utilizationPct > prev) maxShaftUtilByEntity.set(seg.entityId, seg.utilizationPct);
+                        }
 
                         for (const target of flankSpawnTargets) {
                             if (spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
@@ -13169,6 +13247,7 @@ export function computeAutoSupportPlan(
 
                             let spawnedForTarget = 0;
                             const hotspotOwnerTrunkId = owningTrunkId(draft, target.entityId);
+                            const ownerShaftUtil = hotspotOwnerTrunkId ? (maxShaftUtilByEntity.get(hotspotOwnerTrunkId) ?? 0) : Infinity;
                             for (const rc of ringCandidates) {
                                 if (spawnedForTarget >= MAX_FLANK_SPAWNS_PER_HOTSPOT || spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
                                 if (existingTips.some((et) =>
@@ -13177,7 +13256,7 @@ export function computeAutoSupportPlan(
                                     continue;
                                 }
 
-                                // 1. Try independent load-sharing Trunk
+                                // 1. Try independent straight Trunk
                                 let placedFlank = false;
                                 try {
                                     const straight = buildTrunkData({
@@ -13223,14 +13302,56 @@ export function computeAutoSupportPlan(
                                         }
                                     }
                                 } catch {
-                                    // Fall through to branch/bridge fallback.
+                                    // Fall through to dogleg fallback.
                                 }
 
-                                // 2. Fallback: separate-host Branch or cavity bridge if plate-occluded
+                                // 2. Fallback: silhouette dogleg Trunk
+                                if (!placedFlank) {
+                                    try {
+                                        const doglegCand: CandidatePoint = {
+                                            id: `stress-flank-dogleg-${pass}-${spawnedThisPass}`,
+                                            modelId,
+                                            source: 'overhang',
+                                            tipPos: rc.pos,
+                                            tipNormal: rc.normal,
+                                            islandAreaMm2: 10,
+                                            zHeight: rc.pos.z,
+                                            tipDiameterMm: spawnTipDia,
+                                        };
+                                        const dogleg = buildSilhouetteDoglegCore({
+                                            candidate: doglegCand,
+                                            draftForRoots: draft,
+                                            resolvedMesh,
+                                            autoSettings,
+                                            modelCtx,
+                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
+                                            synthesisGridConfig,
+                                            gridEnabled: Boolean(gridEnabled),
+                                            cavityTester,
+                                        });
+                                        if (dogleg) {
+                                            const nextTrunk: Trunk = {
+                                                ...dogleg.trunk,
+                                                origin: target.origin ?? 'overhang',
+                                                generatedBy: 'stressReinforce',
+                                            };
+                                            draft = draftAddPrimitive(draft, 'roots', dogleg.root);
+                                            draft = draftAddEntity(draft, 'trunk', nextTrunk);
+                                            existingTips.push(rc.pos);
+                                            fanPool = null;
+                                            placedFlank = true;
+                                        }
+                                    } catch {
+                                        // Fall through to fan fallback.
+                                    }
+                                }
+
+                                // 3. Fallback: fanLeafToHost / Branch (allow hotspotOwnerTrunkId when shaft util <= 80%)
                                 if (!placedFlank) {
                                     try {
                                         if (!fanPool) fanPool = collectFanShaftPoints(draft);
-                                        const altPool = hotspotOwnerTrunkId
+                                        const allowOwner = hotspotOwnerTrunkId !== null && ownerShaftUtil <= 80;
+                                        const altPool = hotspotOwnerTrunkId && !allowOwner
                                             ? fanPool.filter((sp) => sp.hostId !== hotspotOwnerTrunkId)
                                             : fanPool;
                                         if (altPool.length > 0) {
@@ -13269,6 +13390,7 @@ export function computeAutoSupportPlan(
                                     }
                                 }
 
+                                // 4. Last resort: guarded buildCavityBridge
                                 if (!placedFlank) {
                                     try {
                                         const bridge = buildCavityBridge(
@@ -13283,10 +13405,29 @@ export function computeAutoSupportPlan(
                                             },
                                         );
                                         if (bridge) {
-                                            (bridge.entity as { generatedBy?: string }).generatedBy = 'stressReinforce';
-                                            draft = draftAddEntity(draft, bridge.kind, bridge.entity);
-                                            existingTips.push(rc.pos);
-                                            placedFlank = true;
+                                            const record = bridge.entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+                                            let maxSpanMm = 0;
+                                            let farEnd: Vec3 | null = null;
+                                            for (const { field } of contactEndpointsFor(bridge.kind)) {
+                                                const p = record[field]?.pos;
+                                                if (!p) continue;
+                                                const dLen = Math.hypot(p.x - rc.pos.x, p.y - rc.pos.y, p.z - rc.pos.z);
+                                                if (dLen > maxSpanMm) {
+                                                    maxSpanMm = dLen;
+                                                    farEnd = p;
+                                                }
+                                            }
+                                            const clearCav = !cavityTester
+                                                || !crossesCavityBoundary(memberCavityPaths(draft, bridge.kind, bridge.entity), cavityTester, modelId);
+                                            const bridgeR = (activeBand.shaftDiameterMm) * 0.5;
+                                            const clearSup = !farEnd
+                                                || !leafConeCrossesSupports(rc.pos, farEnd, bridgeR, bridgeR, draft, null, { marginMm: 0.05 });
+                                            if (maxSpanMm <= MAX_CAVITY_BRIDGE_MM && clearCav && clearSup) {
+                                                (bridge.entity as { generatedBy?: string }).generatedBy = 'stressReinforce';
+                                                draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+                                                existingTips.push(rc.pos);
+                                                placedFlank = true;
+                                            }
                                         }
                                     } catch {
                                         // Best-effort flank spawn.
@@ -13302,27 +13443,72 @@ export function computeAutoSupportPlan(
                             }
                         }
                     }
-                    }
 
-                    // Every action is applied from the same first solve: members
-                    // that got a brace/promotion/kickstand are left to the
-                    // verification solve, the rest take one thickening step up
-                    // to the structure cap.
-                    if (memberOverTarget && autoSettings.modelScaleEnabled !== false) {
-                        const reinforced = reinforceOverloadedFrameMembers(
-                            draft,
-                            frameStress,
-                            resolvedMesh ?? undefined,
-                            modelId,
-                            structurallyAddressed,
-                            capOverrides,
-                            memberReinforceThresholdPct,
-                        );
-                        if (reinforced.changed) {
-                            draft = reinforced.snapshot;
-                            reinforcedThisPass = reinforced.totalReinforced;
-                            reinforcedTotal += reinforced.totalReinforced;
+                    // Remaining capped shaft members whose brace/thickening did not land
+                    // get a guarded model-coupled twig/stick strut as last resort.
+                    let twigStrutsThisPass = 0;
+                    if (resolvedMesh) {
+                        for (const target of cappedStrutTargets) {
+                            if (
+                                bracedIds.has(target.entityId)
+                                || struttedEntityIds.has(target.entityId)
+                                || thickenedByCapOverride.has(target.entityId)
+                                || isConeOnlyOverload(target.entityId)
+                            ) continue;
+                            const descriptor = getSupportTypeDescriptor(target.entityKind);
+                            const entity = (draft[descriptor.location.key] as unknown as Record<string, {
+                                contactCone?: { pos: Vec3; normal?: Vec3; surfaceNormal?: Vec3; profile?: { maxContactDiameterMm?: number; bodyDiameterMm?: number } };
+                                segments?: Segment[];
+                            }>)[target.entityId];
+                            const cone = entity?.contactCone;
+                            if (!cone?.pos) continue;
+                            const shaftDiameterMm = entity.segments?.[0]?.diameter
+                                ?? cone.profile?.bodyDiameterMm
+                                ?? activeSizingBand(autoSettings).shaftDiameterMm;
+                            // C1: Phase 5 stress struts intentionally co-locate without tipIndex rejection
+                            const bridge = buildCavityBridge(
+                                cone.pos,
+                                cone.surfaceNormal ?? cone.normal ?? { x: 0, y: 0, z: -1 },
+                                modelId,
+                                resolvedMesh,
+                                {
+                                    shaftDiameterMm,
+                                    tipContactDiameterMm: cone.profile?.maxContactDiameterMm
+                                        ?? activeSizingBand(autoSettings).tipContactDiameterMm,
+                                    origin: 'spike',
+                                },
+                            );
+                            if (!bridge) continue;
+                            const record = bridge.entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+                            let maxSpanMm = 0;
+                            let farEnd: Vec3 | null = null;
+                            for (const { field } of contactEndpointsFor(bridge.kind)) {
+                                const p = record[field]?.pos;
+                                if (!p) continue;
+                                const dLen = Math.hypot(p.x - cone.pos.x, p.y - cone.pos.y, p.z - cone.pos.z);
+                                if (dLen > maxSpanMm) {
+                                    maxSpanMm = dLen;
+                                    farEnd = p;
+                                }
+                            }
+                            if (maxSpanMm > MAX_CAVITY_BRIDGE_MM) continue;
+                            if (
+                                cavityTester
+                                && crossesCavityBoundary(memberCavityPaths(draft, bridge.kind, bridge.entity), cavityTester, modelId)
+                            ) continue;
+                            if (
+                                farEnd
+                                && leafConeCrossesSupports(cone.pos, farEnd, shaftDiameterMm * 0.5, shaftDiameterMm * 0.5, draft, null, { marginMm: 0.05 })
+                            ) continue;
+                            draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+                            struttedEntityIds.add(target.entityId);
+                            twigStrutsThisPass++;
+                            stressTwigStruts++;
                             changedThisPass = true;
+                        }
+                        if (twigStrutsThisPass > 0) {
+                            console.log(LOG_PREFIX,
+                                `Stress strut: ${twigStrutsThisPass} model-coupled twig/stick(s) for capped members`);
                         }
                     }
 

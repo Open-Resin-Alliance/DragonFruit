@@ -775,14 +775,15 @@ export function findOffsetSilhouetteRoute(
     const sdf = getOrCreateSDFCache(mesh);
     const baseMaxAngleDeg = Math.max(45, Math.min(80, maxAngleFromVerticalDeg));
     const shaftDiaMm = Math.max(0.4, shaftRadiusMm * 2);
-    const maxActualH = socketPos.z >= 14.0
-        ? Math.min(16.0, socketPos.z * Math.tan((baseMaxAngleDeg * Math.PI) / 180))
-        : 6.5;
+    const evalDoglegDiaMm = Math.max(shaftDiaMm, 1.25);
+    const doglegStabDiaMm = Math.max(evalDoglegDiaMm, shaftDiaMm * 1.19);
+    const maxActualH = Math.min(
+        16.0,
+        Math.max(0, (socketPos.z - minBendZ) * Math.tan((baseMaxAngleDeg * Math.PI) / 180)),
+    );
     const maxDoglegSpanMm = Math.min(
-        socketPos.z >= 14.0
-            ? Math.max(MAX_ROUTED_TRUNK_DIAGONAL_SPAN_MM, Math.hypot(maxActualH, socketPos.z))
-            : MAX_ROUTED_TRUNK_DIAGONAL_SPAN_MM,
-        maxEulerBucklingSpanMm(shaftDiaMm),
+        Math.max(MAX_ROUTED_TRUNK_DIAGONAL_SPAN_MM, Math.hypot(maxActualH, Math.max(0, socketPos.z - minBendZ))),
+        maxEulerBucklingSpanMm(evalDoglegDiaMm),
     );
     const clearanceMm = Math.max(0.25, shaftRadiusMm + 0.15);
     const bvhRadiusMm = Math.max(0.2, shaftRadiusMm);
@@ -809,18 +810,16 @@ export function findOffsetSilhouetteRoute(
         return best;
     };
 
-    const radii = socketPos.z < 3.5
-        ? [1.25, 1.8, 2.5, 4.0, 5.0, 6.0]
-        : (socketPos.z >= 14.0
-            ? [2.5, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 14.0, 16.0]
-            : [2.5, 4.0, 5.0, 6.0]);
-    const minActualH = socketPos.z < 3.5 ? 1.0 : 1.5;
+    const radii = [1.25, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0, 10.5, 12.0, 14.0, 16.0].filter(
+        (r) => r <= maxActualH + 1e-4,
+    );
+    const minActualH = socketPos.z < 3.5 ? 1.0 : 1.25;
     const minRiseFloor = socketPos.z < 3.5 ? 0.75 : 1.0;
     const azimuthCount = 12;
 
     const searchPass = (passGrid?: TreeSynthesisGridConfig): SilhouetteEscapeRoute | null => {
         for (const radius of radii) {
-            const nominalRise = minStableRiseForLateralMm(radius, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
+            const nominalRise = minStableRiseForLateralMm(radius, baseMaxAngleDeg, maxDoglegSpanMm, doglegStabDiaMm);
             if (nominalRise === null) continue;
             const bendZ = socketPos.z - Math.max(minRiseFloor, nominalRise);
             if (bendZ < minBendZ - 1e-4) continue;
@@ -838,7 +837,7 @@ export function findOffsetSilhouetteRoute(
                 }
                 const actualH = Math.hypot(socketPos.x - rx, socketPos.y - ry);
                 if (actualH < minActualH || actualH > maxActualH) continue;
-                const actualMinRise = minStableRiseForLateralMm(actualH, baseMaxAngleDeg, maxDoglegSpanMm, shaftDiaMm * 1.19);
+                const actualMinRise = minStableRiseForLateralMm(actualH, baseMaxAngleDeg, maxDoglegSpanMm, doglegStabDiaMm);
                 if (actualMinRise === null) continue;
 
                 if (isTooCloseToExistingTrunk(rx, ry, existingRoots, minTrunkSpacingMm, passGrid)) {
