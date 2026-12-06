@@ -58,13 +58,16 @@ export function annotateFilterFlags(
   const zTolerance = 2 * layerHeight;
   const maxTipAboveContactMm = Math.min(0.20, layerHeight);
 
+  const discreteMinDz = -Math.max(zTolerance, 0.22);
+  const discreteMaxDz = Math.max(maxTipAboveContactMm, 0.36);
+
   // Build grid over supportTips
   const grid = new SpatialHashGrid2D<TipInfo>(1.0);
   let maxRadius = input.supportedRadiusMm ?? SUPPORTED_RADIUS_MM;
 
   for (const tip of input.supportTips) {
     grid.insert(tip.pos.x, tip.pos.y, tip);
-    const actualRadius = tip.diameterMm / 2 + 0.15;
+    const actualRadius = Math.max(tip.diameterMm / 2 + 0.15, tip.diameterMm * 1.55, 0.44);
     if (actualRadius > maxRadius) {
       maxRadius = actualRadius;
     }
@@ -86,19 +89,32 @@ export function annotateFilterFlags(
     island.grounded = island.contact.z <= plateCeil
       && (topZ <= plateCeil + zTolerance || plateContactPatch);
 
-    const candidates = grid.query(island.contact.x, island.contact.y, maxRadius);
+    const isDiscrete = island.source !== 'overhang';
+    const minDz = isDiscrete ? discreteMinDz : -zTolerance;
+    const maxDz = isDiscrete ? discreteMaxDz : maxTipAboveContactMm;
+    const queryPoints = isDiscrete && island.subApexes && island.subApexes.length > 0
+      ? [island.contact, ...island.subApexes]
+      : [island.contact];
+
     let isSupported = false;
-    for (const tip of candidates) {
-      const actualRadius = tip.diameterMm / 2 + 0.15;
-      const dz = tip.pos.z - island.contact.z;
-      if (dz <= maxTipAboveContactMm && dz >= -zTolerance) {
-        const dx = tip.pos.x - island.contact.x;
-        const dy = tip.pos.y - island.contact.y;
-        if (dx * dx + dy * dy <= actualRadius * actualRadius) {
-          isSupported = true;
-          break;
+    for (const pt of queryPoints) {
+      const candidates = grid.query(pt.x, pt.y, maxRadius);
+      for (const tip of candidates) {
+        const baseRadius = tip.diameterMm / 2 + 0.15;
+        const actualRadius = isDiscrete
+          ? Math.max(baseRadius, tip.diameterMm * 1.55, 0.44)
+          : baseRadius;
+        const dz = tip.pos.z - pt.z;
+        if (dz <= maxDz && dz >= minDz) {
+          const dx = tip.pos.x - pt.x;
+          const dy = tip.pos.y - pt.y;
+          if (dx * dx + dy * dy <= actualRadius * actualRadius) {
+            isSupported = true;
+            break;
+          }
         }
       }
+      if (isSupported) break;
     }
     island.supported = isSupported;
   }

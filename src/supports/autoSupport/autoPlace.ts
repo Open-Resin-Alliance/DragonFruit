@@ -49,6 +49,7 @@ import {
     generateCandidates,
     deduplicateCandidates,
     isLowZNoiseMicroTextureIsland,
+    isPolicyProtectedCandidate,
     isTrivialWallBackedOverhangLedge,
     measureCandidateCantileverStandoffMm,
 } from './candidateGeneration';
@@ -1258,6 +1259,7 @@ export function cullLoadSurplusStandaloneOverhangs(
         const row = rowById.get(islandId);
         const areaMm2 = island?.areaMm2 ?? 0;
         let localMinimaPromMm = 0;
+        let nearCoveredMinima = false;
         if (island) {
             const coveredMinima = coveredMinimaByOverhangId.get(island.id);
             if (coveredMinima) {
@@ -1266,6 +1268,7 @@ export function cullLoadSurplusStandaloneOverhangs(
                         Math.hypot(tipPos.x - m.contact.x, tipPos.y - m.contact.y) <= 0.85
                         && Math.abs(tipPos.z - m.contact.z) <= 0.50
                     ) {
+                        nearCoveredMinima = true;
                         if ((m.prominenceMm ?? 0) > localMinimaPromMm) {
                             localMinimaPromMm = m.prominenceMm ?? 0;
                         }
@@ -1278,6 +1281,8 @@ export function cullLoadSurplusStandaloneOverhangs(
             : 0;
         const promLimit = Math.max(0.35, policy.minProminenceMm);
         if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached
+            || isPolicyProtectedIsland(island, policy)
+            || (policy.supportAllMinimaIslands && nearCoveredMinima)
             || effectiveProminenceMm >= promLimit) {
             kept.push(entry);
             continue;
@@ -2221,16 +2226,20 @@ function placeOneCandidate(
     const area = candidate.islandAreaMm2;
     const preset = presetForArea(area);
 
-    if (mesh && !resolved.hit && isUnresolvedTipInsideMesh(mesh, tipPos, candidate.source === 'minima')) {
+    if (mesh && !resolved.hit && isUnresolvedTipInsideMesh(mesh, tipPos, candidate.source === 'minima' || candidate.source === 'intersection')) {
         logPlacement(`Rejected ${candidate.id}: unresolved tip inside mesh (SDF < -0.035)`);
         return { kind: 'reject', rejectedReason: 'grid_reject_collision', preset, draft: d };
     }
 
     const defaultTipDiaMm = activeSizingBand(auto).tipContactDiameterMm;
     const tipRadiusMm = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm ?? defaultTipDiaMm) * 0.5;
+    const relaxedProtectedPacking = isPolicyProtectedCandidate(candidate, {
+        supportAllIslands: Boolean(auto.supportAllIslands),
+        supportAllMinimaIslands: Boolean(auto.supportAllMinimaIslands),
+    });
     let supersededConflict: PlacedTipEntry | null = null;
     if (tipIndex) {
-        const conflict = tipIndex.findConflict(tipPos, tipNormal, tipRadiusMm);
+        const conflict = tipIndex.findConflict(tipPos, tipNormal, tipRadiusMm, { relaxedProtectedPacking });
         if (conflict) {
             if (canSupersedeOverhangLeaf(d, conflict, tipPos.z)) {
                 supersededConflict = conflict;
@@ -5275,6 +5284,50 @@ function buildSilhouetteDoglegCore(params: {
     return { root: trunkBuilt.root, trunk: rescuedTrunk };
 }
 
+function isProtectedApexCoveredByTips(
+    apex: { x: number; y: number; z: number },
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    tipContactDiameterMm: number,
+    mesh?: THREE.Mesh,
+): boolean {
+    const directXy = Math.max(0.30, 0.5 * tipContactDiameterMm + 0.14);
+    const directXySq = directXy * directXy;
+    const flankXy = Math.max(0.46, 1.55 * tipContactDiameterMm);
+    const flankXySq = flankXy * flankXy;
+    for (const tip of tips) {
+        const dx = tip.x - apex.x;
+        const dy = tip.y - apex.y;
+        const xySq = dx * dx + dy * dy;
+        const dz = tip.z - apex.z;
+        if (xySq <= directXySq && dz >= -0.22 && dz <= 0.22) {
+            return true;
+        }
+        if (xySq <= flankXySq && dz >= -0.20 && dz <= 0.38) {
+            if (!mesh || hasSolidSurfaceBridge(mesh, apex, tip)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+function isProtectedDiscreteIslandCoveredByTips(
+    island: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    tipContactDiameterMm: number,
+    mesh?: THREE.Mesh,
+): boolean {
+    const apexes = island.subApexes && island.subApexes.length > 0
+        ? [island.contact, ...island.subApexes]
+        : [island.contact];
+    for (const ap of apexes) {
+        if (!isProtectedApexCoveredByTips(ap, tips, tipContactDiameterMm, mesh)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 function computeCoverageAnalyticsSnapshot(
     currentDraft: SupportState,
     islands: ReadonlyArray<DetectedIsland>,
@@ -5307,12 +5360,17 @@ function computeCoverageAnalyticsSnapshot(
             ? nonSpikeTwigAnalyticsTips
             : allTips;
         let fraction: number;
-        if (island.contactVoxels && island.contactVoxels.count > 0) {
+        if (placementPolicy && isPolicyProtectedIsland(island, placementPolicy) && island.source !== 'overhang') {
+            fraction = isProtectedDiscreteIslandCoveredByTips(
+                island,
+                tipsForIsland,
+                placementPolicy.tipContactDiameterMm,
+                resolvedMesh,
+            ) ? 1 : 0;
+        } else if (island.contactVoxels && island.contactVoxels.count > 0) {
             fraction = computeRegionCoverage(island, tipsForIsland, coverageRadiusForRegion(island, SUPPORT_COVERAGE_RADIUS_MM), resolvedMesh);
         } else {
-            const pointCovR = placementPolicy && isPolicyProtectedIsland(island, placementPolicy)
-                ? Math.max(0.28, 0.5 * placementPolicy.tipContactDiameterMm + 0.12)
-                : SUPPORT_COVERAGE_RADIUS_MM;
+            const pointCovR = SUPPORT_COVERAGE_RADIUS_MM;
             const pointCovR2 = pointCovR * pointCovR;
             let hit = false;
             for (const tip of tipsForIsland) {
@@ -5374,6 +5432,7 @@ export function fanLeafToHost(
         excludeEntityIds?: ReadonlySet<string>;
         excludeCandidateHostIds?: ReadonlySet<string>;
         allowColocatedBrace?: boolean;
+        relaxedProtectedPacking?: boolean;
         deferTipIndexUpdate?: boolean;
         allowSupersede?: boolean;
         preResolvedTip?: boolean;
@@ -5701,6 +5760,7 @@ export function fanLeafToHost(
                 {
                     excludeEntityIds: tipOptions.excludeEntityIds,
                     allowColocatedBrace: tipOptions.allowColocatedBrace,
+                    relaxedProtectedPacking: tipOptions.relaxedProtectedPacking,
                 },
             );
             if (conflict) {
@@ -8426,20 +8486,38 @@ export function computeAutoSupportPlan(
             if (deferTrunkError && result.kind === 'reject' && result.rejectedReason === 'trunk_build_error') {
                 return 'defer_rescue';
             }
+            const isProtectedCand = isPolicyProtectedCandidate(activeCandidate, placementPolicy);
+            const canPerturbReason =
+                result.rejectedReason !== 'already_supported'
+                || (
+                    isProtectedCand
+                    && !collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true }).some((t) =>
+                        Math.hypot(
+                            t.x - activeCandidate.tipPos.x,
+                            t.y - activeCandidate.tipPos.y,
+                            t.z - activeCandidate.tipPos.z,
+                        ) <= 0.18,
+                    )
+                );
             if (
                 result.kind === 'reject'
-                && result.rejectedReason !== 'already_supported'
+                && canPerturbReason
                 && !activeCandidate.gridPoint
                 && (activeCandidate.source === 'voxel' || activeCandidate.source === 'minima' || activeCandidate.source === 'intersection')
                 && resolvedMesh
             ) {
+                const useExtended =
+                    activeCandidate.source === 'minima'
+                    || activeCandidate.source === 'intersection'
+                    || isProtectedCand;
                 const perturbations = generateDiskCoveringPerturbations({
                     originPos: activeCandidate.tipPos,
                     tipDiameterMm: activeCandidate.tipDiameterMm ?? activeBand.tipContactDiameterMm,
                     mesh: resolvedMesh,
                     synthesisOptions: synthesisOpts,
                     tipIndex,
-                    maxCandidates: 6,
+                    extendedSearch: useExtended,
+                    relaxedConflictPacking: isProtectedCand,
                 });
                 for (const p of perturbations) {
                     const perturbedCandidate: CandidatePoint = {
@@ -9115,7 +9193,8 @@ export function computeAutoSupportPlan(
 
     const tryCommitDoglegWithTipIndex = (candidate: CandidatePoint, preset: SizingPreset): boolean => {
         const tipDia = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm ?? activeBand.tipContactDiameterMm);
-        const conflict = tipIndex.findConflict(candidate.tipPos, candidate.tipNormal, tipDia * 0.5);
+        const relaxedProtectedPacking = isPolicyProtectedCandidate(candidate, placementPolicy);
+        const conflict = tipIndex.findConflict(candidate.tipPos, candidate.tipNormal, tipDia * 0.5, { relaxedProtectedPacking });
         let supersededId: string | undefined;
         if (conflict) {
             if (!canSupersedeOverhangLeaf(draft, conflict, candidate.tipPos.z)) return false;
@@ -9154,11 +9233,12 @@ export function computeAutoSupportPlan(
                     candidate.zHeight = res.point.z;
                     preResolvedCandidates.add(candidate);
                 }
-            } else if (isUnresolvedTipInsideMesh(resolvedMesh, candidate.tipPos, candidate.source === 'minima')) {
+            } else if (isUnresolvedTipInsideMesh(resolvedMesh, candidate.tipPos, candidate.source === 'minima' || candidate.source === 'intersection')) {
                 skipUnresolvedBuriedRescue = true;
             }
         }
 
+        const isProtectedRescue = isPolicyProtectedCandidate(candidate, placementPolicy);
         // Tier 1: Wide branch/leaf onto any unobstructed trunk in the full skeleton.
         if (resolvedMesh && !candidate.interior && !skipUnresolvedBuriedRescue) {
             if (!rescuePool) rescuePool = collectFanShaftPoints(draft);
@@ -9181,7 +9261,7 @@ export function computeAutoSupportPlan(
                 autoSettings,
                 candidate.tipDiameterMm,
                 undefined,
-                { tipIndex },
+                { tipIndex, relaxedProtectedPacking: isProtectedRescue },
             );
             if (fan.ok) {
                 draft = fan.draft;
@@ -9220,7 +9300,8 @@ export function computeAutoSupportPlan(
                     mesh: resolvedMesh,
                     synthesisOptions: synthesisOpts,
                     tipIndex,
-                    maxCandidates: 6,
+                    extendedSearch: candidate.source === 'minima' || candidate.source === 'intersection' || isProtectedRescue,
+                    relaxedConflictPacking: isProtectedRescue,
                 });
                 let rescuedPerturbed = false;
                 for (const p of rescuePerturbations) {
@@ -9253,7 +9334,7 @@ export function computeAutoSupportPlan(
                         autoSettings,
                         pCand.tipDiameterMm,
                         undefined,
-                        { tipIndex },
+                        { tipIndex, relaxedProtectedPacking: isProtectedRescue },
                     );
                     if (pFan.ok) {
                         draft = pFan.draft;
@@ -9569,6 +9650,9 @@ export function computeAutoSupportPlan(
             let placedThisPass = 0;
             for (const island of closureIslands) {
                 const isStart = island.startIsland === true;
+                const isProtectedDiscrete = !isStart
+                    && island.source !== 'overhang'
+                    && isPolicyProtectedIsland(island, placementPolicy);
                 const islandTips = (isStart || island.source === 'overhang' || island.coveredByOverhangId !== undefined)
                     ? nonSpikeTwigClosureTips
                     : tips;
@@ -9578,8 +9662,7 @@ export function computeAutoSupportPlan(
                     ? recipe.coverageRadiusMm
                     : island.source === 'overhang'
                         ? coverageRadiusForRegion(island)
-                        : isPolicyProtectedIsland(island, placementPolicy)
-                            && (!island.contactVoxels || island.contactVoxels.count === 0)
+                        : isProtectedDiscrete
                             ? Math.max(0.28, 0.5 * placementPolicy.tipContactDiameterMm + 0.12)
                             : TIP_COVERAGE_RADIUS_MM;
                 const eligible = isStart
@@ -9601,6 +9684,17 @@ export function computeAutoSupportPlan(
                     if (!status.pancakeRisk) continue;
                     countFloor = Math.max(0, status.minContacts - status.contacts);
                     coverageTarget = recipe.coverageTarget;
+                } else if (isProtectedDiscrete) {
+                    if (isProtectedDiscreteIslandCoveredByTips(
+                        island,
+                        islandTips,
+                        placementPolicy.tipContactDiameterMm,
+                        resolvedMesh,
+                    )) {
+                        continue;
+                    }
+                    coverageTarget = 1.0;
+                    countFloor = 1;
                 } else {
                     // The main density pass honours the user's coverage target;
                     // this is the final closure and a visibly uncovered island
@@ -9628,6 +9722,26 @@ export function computeAutoSupportPlan(
                         synthesisOpts,
                         { tipDiameterMm: activeBand.tipContactDiameterMm, existingSameLayerTips: eligible },
                     );
+                } else if (isProtectedDiscrete) {
+                    const allApexes = island.subApexes && island.subApexes.length > 0
+                        ? [island.contact, ...island.subApexes]
+                        : [island.contact];
+                    const uncoveredApexes = allApexes.filter(
+                        (ap) => !isProtectedApexCoveredByTips(ap, islandTips, placementPolicy.tipContactDiameterMm, resolvedMesh),
+                    );
+                    candidates = uncoveredApexes.map((ap, idx): CandidatePoint => ({
+                        id: idx === 0 ? `island-${island.id}-point` : `island-${island.id}-sub-${idx}`,
+                        islandId: island.id,
+                        tipPos: { x: ap.x, y: ap.y, z: ap.z },
+                        tipNormal: island.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                        modelId,
+                        source: island.class === 'intersection' ? 'intersection' : island.source,
+                        islandAreaMm2: Math.max(0.05, island.areaMm2 ?? autoSettings.areaPerSupportMm2),
+                        zHeight: ap.z,
+                        priority: 0,
+                        gridPoint: false,
+                        interior: false,
+                    }));
                 } else {
                     candidates = buildGapFillCandidates([island], autoSettings, eligible, effectiveLayerHeightMm, resolvedMesh, {
                         coverageTarget,
@@ -9658,7 +9772,7 @@ export function computeAutoSupportPlan(
                         islandAreaMm2: autoSettings.areaPerSupportMm2,
                         zHeight: island.contact.z,
                         priority: 0,
-                        gridPoint: !isStart,
+                        gridPoint: island.source === 'overhang' && !isStart,
                         interior: false,
                     }];
                 }
@@ -9677,20 +9791,23 @@ export function computeAutoSupportPlan(
                 // trunk into the model on a side/steep face even though a
                 // manual contact reaches it. Resolve the face under each
                 // candidate before placement, the same way a click does.
-                if (!island.surfaceNormal && resolvedMesh) {
+                if ((isProtectedDiscrete || !island.surfaceNormal) && resolvedMesh) {
                     for (const candidate of candidates) {
                         const res = resolveSurfaceNormal(
                             candidate.tipPos,
                             resolvedMesh,
                             synthesisOpts,
-                            isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
+                            (isProtectedDiscrete || isMinimaFamilyIsland(island)) ? { anchorAtRadiusZero: true } : undefined,
                         );
                         candidate.tipNormal = res.normal;
                         if (res.rawNormal) candidate.surfaceNormal = res.rawNormal;
                         if (res.synthesisRegime) candidate.synthesisRegime = res.synthesisRegime;
-                        if (res.hit && Math.abs(res.point.z - island.baseZ) <= START_SUPPORT_CONSTANTS.sameLayerBandMm) {
+                        const snapTol = isProtectedDiscrete ? 0.35 : START_SUPPORT_CONSTANTS.sameLayerBandMm;
+                        const refZ = isProtectedDiscrete ? candidate.tipPos.z : island.baseZ;
+                        if (res.hit && Math.abs(res.point.z - refZ) <= snapTol) {
                             candidate.tipPos = { x: res.point.x, y: res.point.y, z: res.point.z };
                             candidate.zHeight = res.point.z;
+                            if (isProtectedDiscrete) preResolvedCandidates.add(candidate);
                         }
                     }
                 }
@@ -9870,6 +9987,7 @@ export function computeAutoSupportPlan(
         for (const candidate of trunkErrorBacklog.slice(0, MAX_TRUNK_ERROR_RETRIES)) {
             trunkErrorRetriesAttempted++;
             const preset = presetForArea(candidate.islandAreaMm2);
+            const isProtectedRetry = isPolicyProtectedCandidate(candidate, placementPolicy);
             try {
                 if (!retryPool) retryPool = collectFanShaftPoints(draft);
                 const fan = fanLeafToHost(
@@ -9891,7 +10009,7 @@ export function computeAutoSupportPlan(
                     autoSettings,
                     candidate.tipDiameterMm,
                     undefined,
-                    { tipIndex },
+                    { tipIndex, relaxedProtectedPacking: isProtectedRetry },
                 );
                 if (fan.ok) {
                     draft = fan.draft;
@@ -9924,6 +10042,89 @@ export function computeAutoSupportPlan(
                     if (rejectionReasons.trunk_build_error) {
                         rejectionReasons.trunk_build_error--;
                         rejectedCount = Math.max(0, rejectedCount - 1);
+                    }
+                    continue;
+                }
+                if (
+                    !candidate.gridPoint
+                    && (candidate.source === 'voxel' || candidate.source === 'minima' || candidate.source === 'intersection')
+                ) {
+                    const retryPerturbations = generateDiskCoveringPerturbations({
+                        originPos: candidate.tipPos,
+                        tipDiameterMm: candidate.tipDiameterMm ?? activeBand.tipContactDiameterMm,
+                        mesh: resolvedMesh,
+                        synthesisOptions: synthesisOpts,
+                        tipIndex,
+                        extendedSearch: candidate.source === 'minima' || candidate.source === 'intersection' || isProtectedRetry,
+                        relaxedConflictPacking: isProtectedRetry,
+                    });
+                    for (const p of retryPerturbations) {
+                        const pCand: CandidatePoint = {
+                            ...candidate,
+                            tipPos: p.pos,
+                            tipNormal: p.synthNormal,
+                            surfaceNormal: p.rawNormal,
+                            ...(p.synthesisRegime ? { synthesisRegime: p.synthesisRegime } : {}),
+                            zHeight: p.pos.z,
+                            preResolved: true,
+                        };
+                        preResolvedCandidates.add(pCand);
+                        if (!retryPool) retryPool = collectFanShaftPoints(draft);
+                        const pFan = fanLeafToHost(
+                            pCand.tipPos,
+                            pCand.modelId,
+                            retryPool,
+                            gridHostIds,
+                            `auto-retry-${pCand.id}`,
+                            CAVITY_FAN_RADIUS_MM,
+                            CAVITY_FAN_RADIUS_MM,
+                            synthesisMaxAngleDeg,
+                            autoSettings.maxAttachmentsPerTrunk,
+                            draft,
+                            resolvedMesh,
+                            hostedOriginForSource(pCand.source),
+                            'steepest',
+                            MAX_UNBRACED_BRANCH_SPAN_MM,
+                            undefined,
+                            autoSettings,
+                            pCand.tipDiameterMm,
+                            undefined,
+                            { tipIndex, relaxedProtectedPacking: isProtectedRetry },
+                        );
+                        if (pFan.ok) {
+                            draft = pFan.draft;
+                            trunkErrorRetriesRescued++;
+                            placed[pFan.kind]++;
+                            presets[preset]++;
+                            diagnostics.candidatesBySource[pCand.source] =
+                                (diagnostics.candidatesBySource[pCand.source] ?? 0) + 1;
+                            if (rejectionReasons.trunk_build_error) {
+                                rejectionReasons.trunk_build_error--;
+                                rejectedCount = Math.max(0, rejectedCount - 1);
+                            }
+                            if (pFan.entityId && isLedgerKind(pFan.kind)) {
+                                forestLedger.push({
+                                    displayId: pCand.id,
+                                    kind: pFan.kind,
+                                    entityId: pFan.entityId,
+                                    ...(pCand.islandId ? { islandId: pCand.islandId } : {}),
+                                    areaMm2: pCand.islandAreaMm2,
+                                    zHeight: pCand.zHeight,
+                                    preset,
+                                    bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                                });
+                            }
+                            break;
+                        }
+                        if (tryCommitDoglegWithTipIndex(pCand, preset)) {
+                            retryPool = null;
+                            trunkErrorRetriesRescued++;
+                            if (rejectionReasons.trunk_build_error) {
+                                rejectionReasons.trunk_build_error--;
+                                rejectedCount = Math.max(0, rejectedCount - 1);
+                            }
+                            break;
+                        }
                     }
                 }
             } catch {
@@ -10111,114 +10312,141 @@ export function computeAutoSupportPlan(
             // An internal contact may not fan to an exterior host; its only
             // legal support is the cavity bridge tried at placement time.
             if (island.interior) continue;
-            const fanCandidate = candidateFromIsland(island, effectiveLayerHeightMm);
-            fanCandidate.modelId = modelId;
-            if (resolvedMesh) {
-                const resolvedFan = resolveSurfaceNormal(
-                    fanCandidate.tipPos,
-                    resolvedMesh,
-                    synthesisOpts,
-                    isMinimaFamilyIsland(island) ? { anchorAtRadiusZero: true } : undefined,
-                );
-                fanCandidate.tipNormal = resolvedFan.normal;
-                if (resolvedFan.hit) {
-                    fanCandidate.tipPos = resolvedFan.point;
-                    fanCandidate.zHeight = resolvedFan.point.z;
-                }
-                applyContactTipCaps([fanCandidate], resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
-            }
-            let fan = fanLeafToHost(
-                { x: fanCandidate.tipPos.x, y: fanCandidate.tipPos.y, z: fanCandidate.tipPos.z },
-                modelId,
-                shaftPoints,
-                gridHostIds,
-                `auto-fan-${island.id}-p${pass}`,
-                fanRadiusMm,
-                GRID_HOST_FAN_RADIUS_MM,
-                fanMaxAngleDeg,
-                autoSettings.maxAttachmentsPerTrunk,
-                draft,
-                resolvedMesh ?? undefined,
-                island.source === 'overhang' ? 'overhang' : 'island',
-                undefined,
-                undefined,
-                undefined,
-                autoSettings,
-                fanCandidate.tipDiameterMm,
-                undefined,
-                { tipIndex },
-            );
-            if (
-                !fan.ok
-                && resolvedMesh
-                && (island.source === 'voxel' || island.source === 'minima')
-            ) {
-                const fanPerturbations = generateDiskCoveringPerturbations({
-                    originPos: fanCandidate.tipPos,
-                    tipDiameterMm: fanCandidate.tipDiameterMm ?? activeBand.tipContactDiameterMm,
-                    mesh: resolvedMesh,
-                    synthesisOptions: synthesisOpts,
-                    tipIndex,
-                    maxCandidates: 6,
-                });
-                for (const p of fanPerturbations) {
-                    const retryFan = fanLeafToHost(
-                        p.pos,
-                        modelId,
-                        shaftPoints,
-                        gridHostIds,
-                        `auto-fan-${island.id}-p${pass}`,
-                        fanRadiusMm,
-                        GRID_HOST_FAN_RADIUS_MM,
-                        fanMaxAngleDeg,
-                        autoSettings.maxAttachmentsPerTrunk,
-                        draft,
+            const isProtectedFanIsland = isPolicyProtectedIsland(island, placementPolicy);
+            const isProtectedDiscreteFan = isProtectedFanIsland && island.source !== 'overhang';
+            const currentFanTips = isProtectedDiscreteFan
+                ? collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true })
+                : undefined;
+            const fanTargets = isProtectedDiscreteFan && island.subApexes && island.subApexes.length > 0
+                ? [island.contact, ...island.subApexes].filter(
+                    (ap) => !isProtectedApexCoveredByTips(ap, currentFanTips!, placementPolicy.tipContactDiameterMm, resolvedMesh),
+                )
+                : [island.contact];
+            if (fanTargets.length === 0) continue;
+
+            for (let tIdx = 0; tIdx < fanTargets.length; tIdx++) {
+                const targetPt = fanTargets[tIdx];
+                const fanCandidate = candidateFromIsland(island, effectiveLayerHeightMm);
+                fanCandidate.modelId = modelId;
+                fanCandidate.tipPos = { x: targetPt.x, y: targetPt.y, z: targetPt.z };
+                fanCandidate.zHeight = targetPt.z;
+                if (resolvedMesh) {
+                    const resolvedFan = resolveSurfaceNormal(
+                        fanCandidate.tipPos,
                         resolvedMesh,
-                        'island',
-                        undefined,
-                        undefined,
-                        undefined,
-                        autoSettings,
-                        fanCandidate.tipDiameterMm,
-                        undefined,
-                        { tipIndex },
+                        synthesisOpts,
+                        (isProtectedDiscreteFan || isMinimaFamilyIsland(island)) ? { anchorAtRadiusZero: true } : undefined,
                     );
-                    if (retryFan.ok) {
-                        fan = retryFan;
-                        break;
+                    fanCandidate.tipNormal = resolvedFan.normal;
+                    if (resolvedFan.hit) {
+                        fanCandidate.tipPos = resolvedFan.point;
+                        fanCandidate.zHeight = resolvedFan.point.z;
+                    }
+                    applyContactTipCaps([fanCandidate], resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
+                }
+                const fanTag = tIdx === 0 ? `auto-fan-${island.id}-p${pass}` : `auto-fan-${island.id}-sub${tIdx}-p${pass}`;
+                let fan = fanLeafToHost(
+                    { x: fanCandidate.tipPos.x, y: fanCandidate.tipPos.y, z: fanCandidate.tipPos.z },
+                    modelId,
+                    shaftPoints,
+                    gridHostIds,
+                    fanTag,
+                    fanRadiusMm,
+                    GRID_HOST_FAN_RADIUS_MM,
+                    fanMaxAngleDeg,
+                    autoSettings.maxAttachmentsPerTrunk,
+                    draft,
+                    resolvedMesh ?? undefined,
+                    island.source === 'overhang' ? 'overhang' : 'island',
+                    undefined,
+                    undefined,
+                    undefined,
+                    autoSettings,
+                    fanCandidate.tipDiameterMm,
+                    undefined,
+                    { tipIndex, relaxedProtectedPacking: isProtectedFanIsland },
+                );
+                if (
+                    !fan.ok
+                    && resolvedMesh
+                    && (island.source === 'voxel' || island.source === 'minima' || island.class === 'intersection')
+                ) {
+                    const fanPerturbations = generateDiskCoveringPerturbations({
+                        originPos: fanCandidate.tipPos,
+                        tipDiameterMm: fanCandidate.tipDiameterMm ?? activeBand.tipContactDiameterMm,
+                        mesh: resolvedMesh,
+                        synthesisOptions: synthesisOpts,
+                        tipIndex,
+                        extendedSearch: isProtectedFanIsland || island.source === 'minima' || island.class === 'intersection',
+                        relaxedConflictPacking: isProtectedFanIsland,
+                    });
+                    for (const p of fanPerturbations) {
+                        const retryFan = fanLeafToHost(
+                            p.pos,
+                            modelId,
+                            shaftPoints,
+                            gridHostIds,
+                            fanTag,
+                            fanRadiusMm,
+                            GRID_HOST_FAN_RADIUS_MM,
+                            fanMaxAngleDeg,
+                            autoSettings.maxAttachmentsPerTrunk,
+                            draft,
+                            resolvedMesh,
+                            'island',
+                            undefined,
+                            undefined,
+                            undefined,
+                            autoSettings,
+                            fanCandidate.tipDiameterMm,
+                            undefined,
+                            { tipIndex, relaxedProtectedPacking: isProtectedFanIsland },
+                        );
+                        if (retryFan.ok) {
+                            fan = retryFan;
+                            break;
+                        }
                     }
                 }
+                if (!fan.ok) {
+                    if (fan.reason === 'noHost') skippedDist++;
+                    else if (fan.reason === 'angle') skippedAngle++;
+                    else if (fan.reason === 'sameZ') skippedSameZ++;
+                    else if (fan.reason === 'cross') skippedCross++;
+                    else skippedOther++;
+                    continue;
+                }
+                draft = fan.draft;
+                fannedCount++;
+                placed[fan.kind]++;
+                if (!supportedIds.has(island.id)) {
+                    const allCoveredNow = !isProtectedDiscreteFan || isProtectedDiscreteIslandCoveredByTips(
+                        island,
+                        collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true }),
+                        placementPolicy.tipContactDiameterMm,
+                        resolvedMesh,
+                    );
+                    if (allCoveredNow) {
+                        analytics.islandsCovered += 1;
+                        analytics.islandsUncovered = Math.max(0, analytics.islandsUncovered - 1);
+                        coveredArea += (island.areaMm2 ?? 0);
+                        supportedIds.add(island.id);
+                    }
+                }
+                forestLedger.push({
+                    displayId: island.id,
+                    kind: fan.kind,
+                    entityId: fan.entityId,
+                    islandId: island.id,
+                    areaMm2: island.areaMm2 ?? 0,
+                    zHeight: fanCandidate.zHeight,
+                    preset: presetForArea(island.areaMm2 ?? 0),
+                    bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                });
+                console.log(LOG_PREFIX,
+                    `${typeWord(fan.kind)} (fan p${pass}) ${island.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} ` +
+                    `dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
             }
-            if (!fan.ok) {
-                if (fan.reason === 'noHost') skippedDist++;
-                else if (fan.reason === 'angle') skippedAngle++;
-                else if (fan.reason === 'sameZ') skippedSameZ++;
-                else if (fan.reason === 'cross') skippedCross++;
-                else skippedOther++;
-                continue;
-            }
-            draft = fan.draft;
-            fannedCount++;
-            placed[fan.kind]++;
-            if (!supportedIds.has(island.id)) {
-                analytics.islandsCovered += 1;
-                analytics.islandsUncovered = Math.max(0, analytics.islandsUncovered - 1);
-                coveredArea += (island.areaMm2 ?? 0);
-                supportedIds.add(island.id);
-            }
-            forestLedger.push({
-                displayId: island.id,
-                kind: fan.kind,
-                entityId: fan.entityId,
-                islandId: island.id,
-                areaMm2: island.areaMm2 ?? 0,
-                zHeight: island.contact.z,
-                preset: presetForArea(island.areaMm2 ?? 0),
-                bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
-            });
-            console.log(LOG_PREFIX,
-                `${typeWord(fan.kind)} (fan p${pass}) ${island.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} ` +
-                `dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
         }
 
         if (fannedCount > 0) {
@@ -11215,92 +11443,124 @@ export function computeAutoSupportPlan(
                             }
                             if (culledTotal > 0 && resolvedMesh) {
                                 const tryPlacePostCullCandidate = (rc: CandidatePoint, displaySuffix: string, preResolvedTip = true): boolean => {
-                                    const pool = [
-                                        ...collectFanShaftPoints(draft, rc.tipPos, CROSS_REHOST_RADIUS_MM + 1),
-                                        ...collectBranchFanShaftPoints(draft, modelId, undefined, rc.tipPos, CROSS_REHOST_RADIUS_MM + 1),
-                                    ];
-                                    const fan = fanLeafToHost(
-                                        rc.tipPos,
-                                        modelId,
-                                        pool,
-                                        gridHostIds,
-                                        `auto-${displaySuffix}-${rc.id}`,
-                                        CROSS_REHOST_RADIUS_MM,
-                                        CROSS_REHOST_RADIUS_MM,
-                                        crossMaxAngleDeg,
-                                        autoSettings.maxAttachmentsPerTrunk,
-                                        draft,
-                                        resolvedMesh,
-                                        hostedOriginForSource(rc.source),
-                                        'nearest',
-                                        undefined,
-                                        undefined,
-                                        autoSettings,
-                                        rc.tipDiameterMm,
-                                        undefined,
-                                        {
-                                            tipIndex,
-                                            deferTipIndexUpdate: false,
-                                            allowSupersede: false,
-                                            preResolvedTip,
-                                            preResolvedNormal: rc.tipNormal,
-                                        },
-                                    );
-                                    const rcPreset = presetForArea(rc.islandAreaMm2);
-                                    if (fan.ok) {
-                                        draft = fan.draft;
+                                    const isProtectedRc = isPolicyProtectedCandidate(rc, placementPolicy);
+                                    const tryOnce = (cand: CandidatePoint, isPreResolved: boolean): boolean => {
+                                        const pool = [
+                                            ...collectFanShaftPoints(draft, cand.tipPos, CROSS_REHOST_RADIUS_MM + 1),
+                                            ...collectBranchFanShaftPoints(draft, modelId, undefined, cand.tipPos, CROSS_REHOST_RADIUS_MM + 1),
+                                        ];
+                                        const fan = fanLeafToHost(
+                                            cand.tipPos,
+                                            modelId,
+                                            pool,
+                                            gridHostIds,
+                                            `auto-${displaySuffix}-${cand.id}`,
+                                            CROSS_REHOST_RADIUS_MM,
+                                            CROSS_REHOST_RADIUS_MM,
+                                            crossMaxAngleDeg,
+                                            autoSettings.maxAttachmentsPerTrunk,
+                                            draft,
+                                            resolvedMesh,
+                                            hostedOriginForSource(cand.source),
+                                            'nearest',
+                                            undefined,
+                                            undefined,
+                                            autoSettings,
+                                            cand.tipDiameterMm,
+                                            undefined,
+                                            {
+                                                tipIndex,
+                                                relaxedProtectedPacking: isProtectedRc,
+                                                deferTipIndexUpdate: false,
+                                                allowSupersede: false,
+                                                preResolvedTip: isPreResolved,
+                                                preResolvedNormal: cand.tipNormal,
+                                            },
+                                        );
+                                        const rcPreset = presetForArea(cand.islandAreaMm2);
+                                        if (fan.ok) {
+                                            draft = fan.draft;
+                                            bumpDraftVersion(draft);
+                                            placed[fan.kind]++;
+                                            presets[rcPreset]++;
+                                            if (fan.entityId && isLedgerKind(fan.kind)) {
+                                                forestLedger.push({
+                                                    displayId: `${cand.id}-${displaySuffix}`,
+                                                    kind: fan.kind,
+                                                    entityId: fan.entityId,
+                                                    ...(cand.islandId ? { islandId: cand.islandId } : {}),
+                                                    areaMm2: cand.islandAreaMm2,
+                                                    zHeight: cand.tipPos.z,
+                                                    preset: rcPreset,
+                                                    bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                                                });
+                                            }
+                                            return true;
+                                        }
+                                        if (!isPreResolved && (resolvedMesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+                                            const sdf = getOrCreateSDFCache(resolvedMesh);
+                                            sdf.refreshMatrix();
+                                            if (sdf.exactSignedDistanceAt(cand.tipPos.x, cand.tipPos.y, cand.tipPos.z) < -0.035) {
+                                                return false;
+                                            }
+                                        }
+                                        const tf = tryStandaloneTrunkForContact(draft, {
+                                            id: cand.id,
+                                            tipPos: cand.tipPos,
+                                            tipNormal: cand.tipNormal,
+                                            origin: ORIGIN_BY_SOURCE[cand.source],
+                                            tipDiameterMm: cand.tipDiameterMm,
+                                        });
+                                        if (!tf) return false;
+                                        draft = tf.draft;
                                         bumpDraftVersion(draft);
-                                        placed[fan.kind]++;
+                                        const tfKey = getSupportTypeDescriptor(tf.kind).location.key;
+                                        const tfEntity = (draft[tfKey] as unknown as Record<string, unknown> | undefined)?.[tf.entityId];
+                                        if (tfEntity) registerEntityTips(tipIndex, tf.kind, tfEntity, activeBand.tipContactDiameterMm);
+                                        placed[tf.kind]++;
                                         presets[rcPreset]++;
-                                        if (fan.entityId && isLedgerKind(fan.kind)) {
+                                        if (isLedgerKind(tf.kind)) {
                                             forestLedger.push({
-                                                displayId: `${rc.id}-${displaySuffix}`,
-                                                kind: fan.kind,
-                                                entityId: fan.entityId,
-                                                ...(rc.islandId ? { islandId: rc.islandId } : {}),
-                                                areaMm2: rc.islandAreaMm2,
-                                                zHeight: rc.tipPos.z,
+                                                displayId: `${cand.id}-${displaySuffix}`,
+                                                kind: tf.kind,
+                                                entityId: tf.entityId,
+                                                ...(cand.islandId ? { islandId: cand.islandId } : {}),
+                                                areaMm2: cand.islandAreaMm2,
+                                                zHeight: cand.tipPos.z,
                                                 preset: rcPreset,
                                                 bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
                                             });
                                         }
                                         return true;
-                                    }
-                                    if (!preResolvedTip && (resolvedMesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
-                                        const sdf = getOrCreateSDFCache(resolvedMesh);
-                                        sdf.refreshMatrix();
-                                        if (sdf.exactSignedDistanceAt(rc.tipPos.x, rc.tipPos.y, rc.tipPos.z) < -0.035) {
-                                            return false;
+                                    };
+                                    if (tryOnce(rc, preResolvedTip)) return true;
+                                    if (
+                                        !rc.gridPoint
+                                        && (rc.source === 'voxel' || rc.source === 'minima' || rc.source === 'intersection')
+                                    ) {
+                                        const postPerturbs = generateDiskCoveringPerturbations({
+                                            originPos: rc.tipPos,
+                                            tipDiameterMm: rc.tipDiameterMm ?? activeBand.tipContactDiameterMm,
+                                            mesh: resolvedMesh,
+                                            synthesisOptions: synthesisOpts,
+                                            tipIndex,
+                                            extendedSearch: rc.source === 'minima' || rc.source === 'intersection' || isProtectedRc,
+                                            relaxedConflictPacking: isProtectedRc,
+                                        });
+                                        for (const p of postPerturbs) {
+                                            const pCand: CandidatePoint = {
+                                                ...rc,
+                                                tipPos: p.pos,
+                                                tipNormal: p.synthNormal,
+                                                surfaceNormal: p.rawNormal,
+                                                ...(p.synthesisRegime ? { synthesisRegime: p.synthesisRegime } : {}),
+                                                zHeight: p.pos.z,
+                                                preResolved: true,
+                                            };
+                                            if (tryOnce(pCand, true)) return true;
                                         }
                                     }
-                                    const tf = tryStandaloneTrunkForContact(draft, {
-                                        id: rc.id,
-                                        tipPos: rc.tipPos,
-                                        tipNormal: rc.tipNormal,
-                                        origin: ORIGIN_BY_SOURCE[rc.source],
-                                        tipDiameterMm: rc.tipDiameterMm,
-                                    });
-                                    if (!tf) return false;
-                                    draft = tf.draft;
-                                    bumpDraftVersion(draft);
-                                    const tfKey = getSupportTypeDescriptor(tf.kind).location.key;
-                                    const tfEntity = (draft[tfKey] as unknown as Record<string, unknown> | undefined)?.[tf.entityId];
-                                    if (tfEntity) registerEntityTips(tipIndex, tf.kind, tfEntity, activeBand.tipContactDiameterMm);
-                                    placed[tf.kind]++;
-                                    presets[rcPreset]++;
-                                    if (isLedgerKind(tf.kind)) {
-                                        forestLedger.push({
-                                            displayId: `${rc.id}-${displaySuffix}`,
-                                            kind: tf.kind,
-                                            entityId: tf.entityId,
-                                            ...(rc.islandId ? { islandId: rc.islandId } : {}),
-                                            areaMm2: rc.islandAreaMm2,
-                                            zHeight: rc.tipPos.z,
-                                            preset: rcPreset,
-                                            bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
-                                        });
-                                    }
-                                    return true;
+                                    return false;
                                 };
 
                                 const phase4SpikeTwigExclude = spikeTwigEntityIds.size > 0
@@ -11355,7 +11615,11 @@ export function computeAutoSupportPlan(
                                         && !isl.interior
                                         && !intentionallyUncoveredIds.has(isl.id)
                                         && !skippedMicroIds.has(isl.id)
-                                        && (startFootprintAreaMm2(isl) >= minClosureAreaMm2 || isl.source === 'minima'),
+                                        && (
+                                            startFootprintAreaMm2(isl) >= minClosureAreaMm2
+                                            || isl.source === 'minima'
+                                            || isPolicyProtectedIsland(isl, placementPolicy)
+                                        ),
                                 );
                                 const isNonStartCovered = (
                                     isl: DetectedIsland,
@@ -11367,6 +11631,19 @@ export function computeAutoSupportPlan(
                                         : allTips;
                                     const radius = isl.source === 'overhang' ? coverageRadiusForRegion(isl) : TIP_COVERAGE_RADIUS_MM;
                                     const target = isl.source === 'overhang' ? POST_CULL_REGION_COVERAGE_TARGET : 0.90;
+                                    if (isPolicyProtectedIsland(isl, placementPolicy) && isl.source !== 'overhang') {
+                                        return {
+                                            covered: isProtectedDiscreteIslandCoveredByTips(
+                                                isl,
+                                                islandTips,
+                                                placementPolicy.tipContactDiameterMm,
+                                                resolvedMesh,
+                                            ),
+                                            eligible: islandTips,
+                                            radius,
+                                            target,
+                                        };
+                                    }
                                     if (isl.contactVoxels && isl.contactVoxels.count > 0) {
                                         const cov = computeRegionCoverage(isl, islandTips, radius, resolvedMesh);
                                         return { covered: cov >= target, eligible: islandTips, radius, target };
@@ -11391,31 +11668,56 @@ export function computeAutoSupportPlan(
                                     const initialCov = isNonStartCovered(isl, allTips, nonSpikeTwigTips);
                                     if (initialCov.covered) continue;
 
-                                    let recovCandidates: CandidatePoint[] = (isl.contactVoxels && isl.contactVoxels.count > 0)
-                                        ? buildGapFillCandidates([isl], autoSettings, initialCov.eligible, effectiveLayerHeightMm, resolvedMesh, {
-                                            coverageTarget: initialCov.target,
-                                            radiusMm: initialCov.radius,
-                                            minCandidatesPerRegion: 1,
-                                            includeNonOverhang: true,
-                                            source: isl.source,
-                                            idPrefix: 'postcull',
-                                        }).map((c): CandidatePoint => ({ ...c, modelId, islandId: isl.id, interior: false }))
-                                        : [];
-                                    if (recovCandidates.length === 0) {
-                                        const seedZ = isl.contact.z || isl.baseZ;
-                                        recovCandidates = [{
-                                            id: `postcull-${isl.id}-point`,
+                                    const isProtectedPostCullDiscrete =
+                                        isPolicyProtectedIsland(isl, placementPolicy) && isl.source !== 'overhang';
+                                    let recovCandidates: CandidatePoint[];
+                                    if (isProtectedPostCullDiscrete) {
+                                        const allApexes = isl.subApexes && isl.subApexes.length > 0
+                                            ? [isl.contact, ...isl.subApexes]
+                                            : [isl.contact];
+                                        const uncoveredApexes = allApexes.filter(
+                                            (ap) => !isProtectedApexCoveredByTips(ap, initialCov.eligible, placementPolicy.tipContactDiameterMm, resolvedMesh),
+                                        );
+                                        recovCandidates = uncoveredApexes.map((ap, idx): CandidatePoint => ({
+                                            id: idx === 0 ? `postcull-${isl.id}-point` : `postcull-${isl.id}-sub-${idx}`,
                                             islandId: isl.id,
-                                            tipPos: { x: isl.contact.x, y: isl.contact.y, z: seedZ },
+                                            tipPos: { x: ap.x, y: ap.y, z: ap.z || isl.baseZ },
                                             tipNormal: isl.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                                             modelId,
-                                            source: isl.source,
+                                            source: isl.class === 'intersection' ? 'intersection' : isl.source,
                                             islandAreaMm2: Math.max(0.05, isl.areaMm2 ?? autoSettings.areaPerSupportMm2),
-                                            zHeight: seedZ,
+                                            zHeight: ap.z || isl.baseZ,
                                             priority: 0,
-                                            gridPoint: true,
+                                            gridPoint: false,
                                             interior: false,
-                                        }];
+                                        }));
+                                    } else {
+                                        recovCandidates = (isl.contactVoxels && isl.contactVoxels.count > 0)
+                                            ? buildGapFillCandidates([isl], autoSettings, initialCov.eligible, effectiveLayerHeightMm, resolvedMesh, {
+                                                coverageTarget: initialCov.target,
+                                                radiusMm: initialCov.radius,
+                                                minCandidatesPerRegion: 1,
+                                                includeNonOverhang: true,
+                                                source: isl.source,
+                                                idPrefix: 'postcull',
+                                            }).map((c): CandidatePoint => ({ ...c, modelId, islandId: isl.id, interior: false }))
+                                            : [];
+                                        if (recovCandidates.length === 0) {
+                                            const seedZ = isl.contact.z || isl.baseZ;
+                                            recovCandidates = [{
+                                                id: `postcull-${isl.id}-point`,
+                                                islandId: isl.id,
+                                                tipPos: { x: isl.contact.x, y: isl.contact.y, z: seedZ },
+                                                tipNormal: isl.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                                                modelId,
+                                                source: isl.source,
+                                                islandAreaMm2: Math.max(0.05, isl.areaMm2 ?? autoSettings.areaPerSupportMm2),
+                                                zHeight: seedZ,
+                                                priority: 0,
+                                                gridPoint: isl.source === 'overhang',
+                                                interior: false,
+                                            }];
+                                        }
                                     }
                                     for (const rc of recovCandidates) {
                                         const seedPos = {

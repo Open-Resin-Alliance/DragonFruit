@@ -23,6 +23,7 @@ export interface PlacedTipEntry {
 export interface TipConflictFindOptions {
     excludeEntityIds?: ReadonlySet<string>;
     allowColocatedBrace?: boolean;
+    relaxedProtectedPacking?: boolean;
 }
 
 const FALLBACK_NORMAL: Vec3 = { x: 0, y: 0, z: -1 };
@@ -165,7 +166,10 @@ export class PlacedTipSpatialIndex {
                     if (Math.abs(dPerp) > Math.max(0.22, 0.75 * (r1 + r2))) continue;
 
                     const dTan = Math.sqrt(Math.max(0, dSq - dPerp * dPerp));
-                    if (dTan < Math.max(0.24, 1.10 * (r1 + r2))) {
+                    const tanThreshold = options?.relaxedProtectedPacking
+                        ? Math.max(0.14, 0.60 * (r1 + r2))
+                        : Math.max(0.24, 1.10 * (r1 + r2));
+                    if (dTan < tanThreshold) {
                         if (
                             dTan < bestTan - 1e-12
                             || (Math.abs(dTan - bestTan) <= 1e-12

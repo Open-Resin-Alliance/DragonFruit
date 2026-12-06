@@ -29,6 +29,8 @@ export interface DiskPerturbationOptions {
     tipIndex?: PlacedTipSpatialIndex;
     excludeEntityIds?: ReadonlySet<string>;
     maxCandidates?: number;
+    extendedSearch?: boolean;
+    relaxedConflictPacking?: boolean;
 }
 
 const AZIMUTHS_8: ReadonlyArray<readonly [number, number]> = [
@@ -42,10 +44,17 @@ const AZIMUTHS_8: ReadonlyArray<readonly [number, number]> = [
     [Math.SQRT1_2, -Math.SQRT1_2],
 ];
 
+const AZIMUTHS_12: ReadonlyArray<readonly [number, number]> = Array.from({ length: 12 }, (_, i) => {
+    const a = (i * Math.PI) / 6;
+    return [Math.cos(a), Math.sin(a)] as const;
+});
+
 const _invMat = new THREE.Matrix4();
 const _normMat = new THREE.Matrix3();
 const _localBox = new THREE.Box3();
 const _localOrigin = new THREE.Vector3();
+const _originVec = new THREE.Vector3();
+const _centroid = new THREE.Vector3();
 const _va = new THREE.Vector3();
 const _vb = new THREE.Vector3();
 const _vc = new THREE.Vector3();
@@ -69,8 +78,10 @@ function collectNearbyDownwardTriangles(
     mesh: THREE.Mesh,
     originPos: Vec3,
     searchRadiusMm: number,
+    searchDzMm = searchRadiusMm,
 ): DownwardTri[] {
-    const geom = mesh.geometry as THREE.BufferGeometry & { boundsTree?: MeshBVH };
+    const userModelGeom = mesh.userData?.modelGeometry as (THREE.BufferGeometry & { boundsTree?: MeshBVH }) | undefined;
+    const geom = (userModelGeom?.boundsTree ? userModelGeom : mesh.geometry) as THREE.BufferGeometry & { boundsTree?: MeshBVH };
     const posAttr = geom?.getAttribute('position');
     if (!posAttr || posAttr.count < 3) return [];
 
@@ -80,9 +91,10 @@ function collectNearbyDownwardTriangles(
     _normMat.getNormalMatrix(mw);
 
     _localOrigin.set(originPos.x, originPos.y, originPos.z).applyMatrix4(_invMat);
-    const pad = searchRadiusMm + 0.08;
-    _localBox.min.set(_localOrigin.x - pad, _localOrigin.y - pad, _localOrigin.z - pad);
-    _localBox.max.set(_localOrigin.x + pad, _localOrigin.y + pad, _localOrigin.z + pad);
+    const padXy = searchRadiusMm + 0.08;
+    const padZ = Math.max(searchRadiusMm, searchDzMm) + 0.08;
+    _localBox.min.set(_localOrigin.x - padXy, _localOrigin.y - padXy, _localOrigin.z - padZ);
+    _localBox.max.set(_localOrigin.x + padXy, _localOrigin.y + padXy, _localOrigin.z + padZ);
 
     const idxAttr = geom.getIndex();
     const out: DownwardTri[] = [];
@@ -142,24 +154,96 @@ export function generateDiskCoveringPerturbations(
         synthesisOptions,
         tipIndex,
         excludeEntityIds,
-        maxCandidates = 6,
+        extendedSearch = false,
+        relaxedConflictPacking = false,
     } = options;
+    const maxCandidates = options.maxCandidates ?? (extendedSearch ? 10 : 6);
     if (maxCandidates <= 0) return [];
 
     const effTipDia = Math.max(0.20, tipDiameterMm);
-    const maxOffsetMm = 0.45 * effTipDia;
-    const maxDzMm = 0.16;
-    const rings = [0.22 * effTipDia, 0.42 * effTipDia];
+    const maxOffsetMm = extendedSearch
+        ? Math.max(0.42, 1.50 * effTipDia)
+        : Math.max(0.18, 0.65 * effTipDia);
+    const minDzMm = extendedSearch ? -0.16 : -0.14;
+    const maxDzMm = extendedSearch ? Math.max(0.34, 0.85 * maxOffsetMm) : 0.24;
+    const rings = extendedSearch
+        ? [
+            0.22 * effTipDia,
+            0.45 * effTipDia,
+            Math.max(0.18, 0.75 * effTipDia),
+            Math.max(0.28, 1.10 * effTipDia),
+            Math.max(0.40, 1.45 * effTipDia),
+        ]
+        : [0.25 * effTipDia, 0.50 * effTipDia, Math.max(0.16, 0.62 * effTipDia)];
+    const azimuths = extendedSearch ? AZIMUTHS_12 : AZIMUTHS_8;
 
-    const tris = collectNearbyDownwardTriangles(mesh, originPos, maxOffsetMm);
+    const tris = collectNearbyDownwardTriangles(mesh, originPos, maxOffsetMm, maxDzMm);
     if (tris.length === 0) return [];
 
     const sdf = getOrCreateSDFCache(mesh);
     const tipRadius = 0.5 * effTipDia;
     const scored: PerturbedSurfaceContact[] = [];
 
+    const evaluateCandidate = (bestPos: Vec3, bestRawNormal: Vec3): void => {
+        if (bestRawNormal.z >= -0.04) return;
+        const dz = bestPos.z - originPos.z;
+        if (dz < minDzMm || dz > maxDzMm) return;
+        const offsetMm = Math.hypot(
+            bestPos.x - originPos.x,
+            bestPos.y - originPos.y,
+            dz,
+        );
+        if (offsetMm > maxOffsetMm) return;
+        if (!hasSolidSurfaceBridge(mesh, originPos, bestPos)) return;
+        if (!isSurfaceContactValid(sdf, bestPos, bestRawNormal)) return;
+
+        let synthNormal: Vec3 = bestRawNormal;
+        let synthesisRegime: PlacementNormalRegime | undefined;
+        if (synthesisOptions) {
+            const synth = synthesizePlacementNormal(mesh, bestPos, bestRawNormal, synthesisOptions, _synthOut);
+            synthNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+            synthesisRegime = synth.regime;
+        }
+        if (synthNormal.z >= -0.04) return;
+
+        if (tipIndex) {
+            const conflict = tipIndex.findConflict(
+                bestPos,
+                synthNormal,
+                tipRadius,
+                {
+                    ...(excludeEntityIds ? { excludeEntityIds } : {}),
+                    relaxedProtectedPacking: Boolean(relaxedConflictPacking),
+                },
+            );
+            if (conflict) return;
+        }
+
+        const outwardClearance = sdf.exactSignedDistanceAt(
+            bestPos.x + 0.15 * bestRawNormal.x,
+            bestPos.y + 0.15 * bestRawNormal.y,
+            bestPos.z + 0.15 * bestRawNormal.z,
+        );
+        const clearanceTerm = Number.isFinite(outwardClearance)
+            ? Math.max(-0.25, Math.min(0.25, outwardClearance))
+            : 0;
+        const score =
+            -bestRawNormal.z
+            + clearanceTerm * 2.0
+            - 0.55 * (offsetMm / Math.max(1e-6, maxOffsetMm));
+
+        scored.push({
+            pos: bestPos,
+            rawNormal: bestRawNormal,
+            synthNormal,
+            ...(synthesisRegime ? { synthesisRegime } : {}),
+            offsetMm,
+            score,
+        });
+    };
+
     for (const r of rings) {
-        for (const [ux, uy] of AZIMUTHS_8) {
+        for (const [ux, uy] of azimuths) {
             _queryPt.set(originPos.x + r * ux, originPos.y + r * uy, originPos.z);
 
             let bestDistSq = Infinity;
@@ -171,12 +255,13 @@ export function generateDiskCoveringPerturbations(
                 entry.tri.closestPointToPoint(_queryPt, _projPt);
                 const dSq = _projPt.distanceToSquared(_queryPt);
                 if (dSq < bestDistSq) {
+                    const dz = _projPt.z - originPos.z;
                     const offset3D = Math.hypot(
                         _projPt.x - originPos.x,
                         _projPt.y - originPos.y,
-                        _projPt.z - originPos.z,
+                        dz,
                     );
-                    if (offset3D > maxOffsetMm || Math.abs(_projPt.z - originPos.z) > maxDzMm) {
+                    if (offset3D > maxOffsetMm || dz < minDzMm || dz > maxDzMm) {
                         continue;
                     }
                     bestDistSq = dSq;
@@ -185,55 +270,27 @@ export function generateDiskCoveringPerturbations(
                 }
             }
 
-            if (!bestPos || !bestRawNormal) continue;
-            if (bestRawNormal.z >= -0.04) continue;
-            if (!hasSolidSurfaceBridge(mesh, originPos, bestPos)) continue;
-            if (!isSurfaceContactValid(sdf, bestPos, bestRawNormal)) continue;
-
-            let synthNormal: Vec3 = bestRawNormal;
-            let synthesisRegime: PlacementNormalRegime | undefined;
-            if (synthesisOptions) {
-                const synth = synthesizePlacementNormal(mesh, bestPos, bestRawNormal, synthesisOptions, _synthOut);
-                synthNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
-                synthesisRegime = synth.regime;
+            if (bestPos && bestRawNormal) {
+                evaluateCandidate(bestPos, bestRawNormal);
             }
-            if (synthNormal.z >= -0.04) continue;
+        }
+    }
 
-            const offsetMm = Math.hypot(
-                bestPos.x - originPos.x,
-                bestPos.y - originPos.y,
-                bestPos.z - originPos.z,
+    if (extendedSearch) {
+        _originVec.set(originPos.x, originPos.y, originPos.z);
+        for (let ti = 0; ti < tris.length; ti++) {
+            const entry = tris[ti];
+            entry.tri.closestPointToPoint(_originVec, _projPt);
+            entry.tri.getMidpoint(_centroid);
+            _projPt.lerp(_centroid, 0.35);
+            const dz = _projPt.z - originPos.z;
+            const offset3D = Math.hypot(
+                _projPt.x - originPos.x,
+                _projPt.y - originPos.y,
+                dz,
             );
-            const hasConflict = Boolean(
-                tipIndex?.findConflict(
-                    bestPos,
-                    synthNormal,
-                    tipRadius,
-                    excludeEntityIds ? { excludeEntityIds } : undefined,
-                ),
-            );
-            const outwardClearance = sdf.exactSignedDistanceAt(
-                bestPos.x + 0.15 * bestRawNormal.x,
-                bestPos.y + 0.15 * bestRawNormal.y,
-                bestPos.z + 0.15 * bestRawNormal.z,
-            );
-            const clearanceTerm = Number.isFinite(outwardClearance)
-                ? Math.max(-0.25, Math.min(0.25, outwardClearance))
-                : 0;
-            const score =
-                -bestRawNormal.z
-                + clearanceTerm * 2.0
-                - 0.35 * (offsetMm / Math.max(1e-6, maxOffsetMm))
-                - (hasConflict ? 1.5 : 0);
-
-            scored.push({
-                pos: bestPos,
-                rawNormal: bestRawNormal,
-                synthNormal,
-                ...(synthesisRegime ? { synthesisRegime } : {}),
-                offsetMm,
-                score,
-            });
+            if (offset3D > maxOffsetMm || dz < minDzMm || dz > maxDzMm) continue;
+            evaluateCandidate({ x: _projPt.x, y: _projPt.y, z: _projPt.z }, entry.normal);
         }
     }
 
@@ -254,8 +311,35 @@ export function generateDiskCoveringPerturbations(
         }
         if (tooClose) continue;
         deduped.push(item);
-        if (deduped.length >= maxCandidates) break;
     }
 
-    return deduped;
+    if (deduped.length <= maxCandidates) return deduped;
+
+    // 2-pass quadrant-diverse selection:
+    // Pass 1: highest-scoring candidate per XY quadrant around originPos.
+    // Pass 2: fill remaining slots by descending score.
+    const selected: PerturbedSurfaceContact[] = [];
+    const pickedIndices = new Set<number>();
+    const pickedQuadrants = new Set<number>();
+
+    for (let i = 0; i < deduped.length && selected.length < maxCandidates; i++) {
+        const item = deduped[i];
+        const angle = Math.atan2(item.pos.y - originPos.y, item.pos.x - originPos.x);
+        const quadrant = angle >= 0
+            ? (angle < Math.PI * 0.5 ? 0 : 1)
+            : (angle < -Math.PI * 0.5 ? 2 : 3);
+        if (pickedQuadrants.has(quadrant)) continue;
+        pickedQuadrants.add(quadrant);
+        pickedIndices.add(i);
+        selected.push(item);
+        if (pickedQuadrants.size === 4) break;
+    }
+
+    for (let i = 0; i < deduped.length && selected.length < maxCandidates; i++) {
+        if (pickedIndices.has(i)) continue;
+        pickedIndices.add(i);
+        selected.push(deduped[i]);
+    }
+
+    return selected;
 }
