@@ -64,7 +64,7 @@ Everything that indexes a mesh in this format is an index into **one order**, an
 survives every hop of the pipeline. State it once; do not re-derive it per consumer.
 
 - Rust hands geometry to TypeScript as a corner soup in `IndexedMesh.triangles` order
-  (`dragonfruit-mesh-core`, `mesh.rs`): `DFMX` bodies, the writer's `write_soup` and the
+  (`dragonfruit-mesh-core`, `mesh.rs`): DFIM reads of resident meshes, the writer's `write_soup` and the
   `MESH` chunk's STL bytes all carry that order unchanged. A `MESH` payload is the scene
   geometry translated by `-geometry.center`; nothing else about it is reordered.
 - A classification boundary (`model_triangle_count`), the baked-occlusion attribute
@@ -321,7 +321,7 @@ Requirements:
   store that refined mesh, and are read as they store it.
 - A reader that has the *file's path* may leave the `MESH` chunks packed: the directory
   already carries `(offset, compressedSize, uncompressedSize, compression)`, and
-  `load_mesh_range` reads and inflates a range natively, so a scene never holds its
+  `mesh_load_resident` reads and inflates a range natively, so a scene never holds its
   meshes' bytes in the webview (`parseVoxlBinaryV2(bytes, { deferMeshChunks: true })`
   returns those descriptors as `meshRanges`). A reader holding only bytes inflates them
   itself, which is the default and stays supported — a file out of a zip has no range

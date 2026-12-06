@@ -1,11 +1,9 @@
-# Mesh Wire Formats (DFIM, DFMX)
+# Mesh Wire Formats (DFIM)
 
-Two binary payloads carry meshes across the IPC. `DFIM` is one indexed mesh: what the
-frontend uploads to the native mesh store, what the store returns, and what a `.dfim` file
-holds. `DFMX` wraps one or more DFIM bodies with the facts a load needs: it is written by
-`encode_mesh_bodies` and returned by the `load_mesh_*` commands and by
-`refine_display_mesh` (a model's display mesh: no bodies when there is nothing to split,
-otherwise one, kept for the bake when the caller asked).
+`DFIM` is the one binary payload that carries a mesh across the IPC: one indexed mesh. It
+is what the frontend uploads to the native mesh store, what the store returns, and what a
+`.dfim` file holds. A native load answers with JSON naming the bodies it kept resident
+(`mesh_load_resident`, `dev/native-mesh-store.md`), so no other mesh payload crosses.
 
 ## DFIM
 
@@ -39,79 +37,52 @@ The native store refuses an upload that does not decode with `mesh-store/bad-mes
 `decodeDfim` returns views into the bytes when they are 4-byte aligned, and aligned copies
 otherwise.
 
-## DFMX
+## DFSP: support primitive records
 
-Little-endian, versioned, and holds one or more *bodies*. Each body is one zlib-packed DFIM
-mesh, packed by `encode_body_deflated`. There are no normals: the renderer shades flat.
+The desktop slice does not send its supports as triangles. `walkSupportPrimitives`
+(`src/features/slicing/rasterLayerZipExport.ts`) resolves every support the way the slice
+mesh always did and hands each primitive, with its final values, to a sink; `dfspSink`
+records them with `encodeDfsp` (`src/features/slicing/dfsp.ts`) and joins the raft meshes into
+one DFIM. Rust decodes the records with `dragonfruit_mesh_core::primitives::dfsp::decode` and
+builds each one's three.js geometry (`CylinderGeometry`, `SphereGeometry`, the contact disk's
+frame) operation for operation in `f64`, so the triangles match three.js bit for bit.
 
-### Layout
-
-Header (32 bytes):
+Little-endian, every record 8-byte aligned:
 
 | Offset | Size | Field |
 | --- | --- | --- |
-| 0..3 | 4 | magic `DFMX` (`0x44464D58`) |
-| 4..7 | 4 | version — `4` |
-| 8..11 | 4 | flags — bit 0 `IS_PREVIEW` |
-| 12..15 | 4 | body count |
-| 16..19 | 4 | original input triangle count |
-| 20..23 | 4 | model-section triangle count (`0` when absent) |
-| 24..27 | 4 | metadata JSON byte length (`0` when absent) |
-| 28..31 | 4 | kept-mesh id length in bytes, `0` when the loader kept none |
+| 0 | 4 | magic ASCII `DFSP` |
+| 4 | 4 | version — `1` |
+| 8 | 4 | table count |
+| 12 | 4 | record count |
+| 16 | … | the trig tables, then the records |
 
-Body table: `bodyCount` entries of 8 bytes, in payload order — triangle count
-(4 bytes) and the length of that body's packed stream (4 bytes).
+A **trig table** is `u32 kind`, `u32 n`, then `n + 1` pairs `(f64 sin, f64 cos)` for
+`k = 0..=n`: kind 0 is a full turn, angle `(k / n) * (Math.PI * 2)`, kind 1 a half turn,
+`(k / n) * Math.PI`. TypeScript computes them with `Math.sin` and `Math.cos`, so Rust never
+evaluates a trig function and cannot disagree with the browser's. Each distinct `(kind, n)` a
+record needs is written once: a cylinder of `r` radial segments needs `(0, r)`, a sphere
+`(w, h)` needs `(0, w)` and `(1, h)`.
 
-Kept-mesh id: that many bytes of UTF-8 right after the table, the native mesh store id
-of the mesh the loader kept for the model's AO bake.
+A **record** starts with `u32 kind, u32 pad`; a point is three `f64` (x, y, z):
 
-Payload: each body in table order, as a zlib stream. Offsets are derived from the
-table; there is no per-body offset scalar. A body unpacks to its DFIM mesh, whose
-triangle count must equal its table entry's. The metadata JSON, when present, is the
-last `metadataLength` bytes — a reader that does not know the key reads the bodies and
-ignores the tail. `decodeDfmx` accepts version 4 only.
+| Kind | Size | Fields | Builds |
+| --- | --- | --- | --- |
+| 1 frustum | 80 | `start`, `end` (points), `radiusStart`, `radiusEnd` (`f64`), `radialSegments`, pad (`u32`) | `createFrustumGeometryBetween`: nothing for a non-finite or `<= 1e-6` length, radii clamped to `0.001` |
+| 2 sphere | 48 | `center` (point), `radius` (`f64`), `widthSegments`, `heightSegments` (`u32`) | `SphereGeometry(radius, w, h)` moved to `center` |
+| 3 disk | 96 | `pos`, `surfaceNormal` (points), `thickness`, `radius`, `penetration` (`f64`), `cylinderSegments`, `sphereWidthSegments`, `sphereHeightSegments`, pad (`u32`) | the contact disk's cylinder, then its cap sphere, placed by `getDiskCenter` and `getDiskRotation` |
 
-**Why the bodies are packed.** The transfer and the single main thread that receives
-and prepares each model take turns during an import, so the volume is what a load pays.
-zlib level 1 is the fastest level, and runs per model on the import's critical path.
-Each body is its own stream so a reader turns one body into one geometry without
-unpacking another's bytes.
+Records build in order, so the support triangles come out in the order the walk emitted them.
+`DfspError` names why a buffer does not decode: `dfsp/bad-magic`,
+`dfsp/unsupported-version: {v}`, `dfsp/truncated`, `dfsp/missing-table: kind {k} n {n}` and
+`dfsp/unknown-record: {kind}`.
 
-The reader unpacks with the platform's `DecompressionStream`, four bodies at a time —
-**not `fflate`'s async pool**, which in this app's `crossOriginIsolated` webview waits
-on its workers through `SharedArrayBuffer`/`Atomics` and blocks the main thread the
-pool exists to free (that cost 2.8-10 s stalls at scene open and, once, a content
-process the watchdog had to declare dead). That is why `decodeDfmx` is asynchronous;
-the unpacked DFIM is a fresh buffer the geometry views directly.
+The DFSP goes into the native mesh store as a buffer put (`putNativeBuffer`, header
+`x-mesh-kind: buffer`) and the slice names it as `supportPrimitivesId` in its assembly
+(`dev/native-mesh-store.md`). `scene slice` writes it to `supports.dfsp` beside the assembly
+(`docs/reference/cli.md`). The STL and 3MF export still builds its supports in TypeScript.
 
-The metadata is the classification report for the load. `load_mesh_file`
-classifies a **single-body** load itself, when the caller asks for it, and ships
-the report here, so the frontend has nothing to stage or round-trip for the
-common case: the geometry arrives section-ordered, and the frontend passes the
-report to `processGeometry` as its `bakedClassification`, which skips the native
-classify pass entirely. A caller that will repair passes `classify: false`. A
-multi-body 3MF is left to the frontend, whose merged geometry is its own
-construction.
-
-Bodies are separate meshes, so a body's vertices are not shared *across* bodies —
-matching a 3MF, where each build item is an independent solid.
-
-The reader is `decodeDfmx` (`src/utils/dfmx.ts`), which returns the bodies
-plus the header facts a preview needs (flags, original and model counts). Each packed
-body is a view into the payload buffer — the payload is the body of a `fetch` response
-(Tauri's IPC is a custom-protocol fetch) and belongs to that call — and the unpacked
-DFIM becomes the geometry's storage, so nothing is copied twice.
-
-**The kept-mesh id keeps the mesh off the wire a second time.** The loader has each
-model's mesh in hand when it encodes the payload, so when the caller will bake the AO it
-keeps that mesh in the native mesh store (an `Indexed` entry, `dev/native-mesh-store.md`)
-and names it here, and `refine_display_mesh` does the same for a display mesh; the AO bake
-names that mesh instead of uploading it again. The bake returns one value per vertex of the
-kept mesh, which is the geometry's own vertex table. A bake whose geometry is no longer that
-mesh — a repair, a swap, a clone — or whose kept mesh is gone uploads the geometry instead,
-and the native side refuses a mesh whose vertex count disagrees with the caller's.
-
-## Bodies come from the loader, not this format
+## Bodies come from the loader
 
 What counts as a body is the loader's decision:
 
@@ -130,18 +101,22 @@ What counts as a body is the loader's decision:
   with `object 1 referenced but not defined`, which is every Bambu or Orca export
   rather than an edge case.
 
-`load_mesh_file` calls the body dispatcher, with one format-specific step in
-front of it: `stl_special_case_response`. A binary STL announces its triangle
-count in its 84-byte header, so a mesh too large to render is decimated into a
-single-body preview there (flagging `IS_PREVIEW` and filling the model count),
-and an oversized ASCII STL is refused. The TS seam is
-`loadMeshFileFromNativePath` (`src/features/slicing/tauri/nativeSlicerBridge.ts`).
+Bodies are separate meshes, so a body's vertices are not shared *across* bodies —
+matching a 3MF, where each build item is an independent solid.
 
-`load_mesh_bytes` is the same pipeline for a source with no on-disk path — a VOXL
-model's embedded mesh chunk, or a file expanded out of a zip. It takes the file's
-bytes in the request body and writes the same payload, so both share one decoder.
-`load_mesh_range` is that pipeline for bytes that are already on disk: the caller
-passes `(sourcePath, offset, length, compression)` and the file's range is read and
+`mesh_load_resident` (`src-tauri/src/mesh_resident.rs`) calls the body dispatcher, with one
+format-specific step in front of it: `stl_preview`. A binary STL announces its triangle
+count in its 84-byte header, so a mesh too large to render is decimated into a single-body
+preview there (`isPreview`, with `originalTriangleCount` and `modelTriangleCount`), and an
+oversized ASCII STL is refused. With `classify` and a single body it also classifies, and
+returns the report as `report`; the frontend passes it to prep as its
+`bakedClassification`, which skips the native classify pass entirely. A caller that will
+repair passes `classify: false`.
+
+`mesh_load_resident_bytes` is the same pipeline for a source with no on-disk path — a VOXL
+model's embedded mesh chunk, or a file expanded out of a zip — taking the file's bytes in the
+request body. A `range` source to `mesh_load_resident` is that pipeline for bytes already on
+disk: the caller passes `{ path, offset, length, compression }` and the range is read and
 inflated inside Rust, so a VOXL scene never holds its meshes' bytes in the webview.
 
 **Nothing a loader returns is refined.** Every loader returns the mesh as written,
@@ -156,12 +131,12 @@ loaders still refined stores that refined mesh, and is read as it stores it.
 
 **The repair passes run on the native mesh store.** The VOXL import builds four models
 concurrently, and a model whose stored classification does not address its payload runs
-`classifyFromGeometry` inside its own build. Classify, analyze, both path repairs, the path
+`classifyStoredMesh` inside its own build. Classify, analyze, both path repairs, the path
 load, hollowing, hole punching, the organic cut, the island and overhang scans, the three
-surfacing modes and slicing put their mesh into the native mesh store and name it by id,
-so concurrent passes each read their own (`dev/native-mesh-store.md`).
+surfacing modes and slicing name their mesh by id, so concurrent passes each read their own
+(`dev/native-mesh-store.md`).
 
-## What DFMX deliberately drops
+## What a load deliberately drops
 
 Matching the renderer's own loaders, so a cutover does not move geometry:
 
@@ -174,17 +149,17 @@ Matching the renderer's own loaders, so a cutover does not move geometry:
 
 ## Compression and encoding
 
-Only DFMX bodies are compressed (zlib, above); a DFIM upload or read is sent raw. There is
-no LZ4 anywhere in the repo. The in-tree codecs are deflate (`flate2`, `zip`, and VOXL's
-`zlib` code — see `dev/voxl-format-spec.md`) and zstd (via `plugins/lumen`).
+A DFIM upload or read is sent raw. There is no LZ4 anywhere in the repo. The in-tree codecs
+are deflate (`flate2`, `zip`, and VOXL's `zlib` code — see `dev/voxl-format-spec.md`) and
+zstd (via `plugins/lumen`).
 
-## Superseded: DFST
+## Superseded: DFST and DFMX
 
-An earlier single-mesh `DFST` payload carried the STL path, with the preview
-counts in a 64-byte header. It was retired when the STL load folded into
-`load_mesh_file`: `DFMX` carries the same facts (flag, original count, model
-count) plus any number of bodies, so one format now serves every input.
-ADR-0027 keeps the DFST decision as the record of why the preview path exists.
+An earlier single-mesh `DFST` payload carried the STL path, with the preview counts in a
+64-byte header. It was replaced by `DFMX`, which carried the same facts plus any number of
+zlib-packed DFIM bodies. `DFMX` went in turn when the loaders started keeping their bodies
+resident: the facts now ride in the load's JSON answer and the bodies never cross. ADR-0027
+keeps the DFST decision as the record of why the preview path exists.
 
 ## Related pages
 

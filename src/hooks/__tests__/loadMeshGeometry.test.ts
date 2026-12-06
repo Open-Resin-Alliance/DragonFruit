@@ -9,6 +9,8 @@ import {
   processGeometry,
 } from '../useStlGeometry';
 import type { MeshHealthReport } from '@/utils/meshRepair';
+import { putNativeIndexedMesh } from '@/utils/nativeMeshStore';
+import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
 
 function ensureProgressEventPolyfill() {
   if (typeof globalThis.ProgressEvent !== 'undefined') return;
@@ -242,9 +244,9 @@ describe('processGeometry classification bypass', () => {
     let repairCalled = false;
     await processGeometry(geom, {
       skipClassification: true,
-      _isTauriRuntime: () => true,
-      _classifyFromGeometry: async () => { classifyCalled = true; return null; },
-      _repairFromGeometry: async () => { repairCalled = true; return null; }
+      _core: fakeMeshStoreCore().core,
+      _classifyResident: async () => { classifyCalled = true; return null; },
+      _repairResident: async () => { repairCalled = true; return null; }
     });
     assert.equal(classifyCalled, false, 'should not run classification');
     assert.equal(repairCalled, false, 'should not run repair');
@@ -259,9 +261,9 @@ describe('processGeometry classification bypass', () => {
     await processGeometry(geom, {
       skipClassification: false,
       nativeProcessingMode: 'classify-only',
-      _isTauriRuntime: () => true,
-      _classifyFromGeometry: async () => { classifyCalled = true; return null; },
-      _repairFromGeometry: async () => { repairCalled = true; return null; }
+      _core: fakeMeshStoreCore().core,
+      _classifyResident: async () => { classifyCalled = true; return null; },
+      _repairResident: async () => { repairCalled = true; return null; }
     });
     assert.equal(classifyCalled, true, 'should run classification');
     assert.equal(repairCalled, false, 'should not run repair');
@@ -275,9 +277,9 @@ describe('processGeometry classification bypass', () => {
     let repairCalled = false;
     await processGeometry(geom, {
       nativeProcessingMode: 'none',
-      _isTauriRuntime: () => true,
-      _classifyFromGeometry: async () => { classifyCalled = true; return null; },
-      _repairFromGeometry: async () => { repairCalled = true; return null; }
+      _core: fakeMeshStoreCore().core,
+      _classifyResident: async () => { classifyCalled = true; return null; },
+      _repairResident: async () => { repairCalled = true; return null; }
     });
     assert.equal(classifyCalled, true, 'should run classification');
     assert.equal(repairCalled, false, 'should not run repair');
@@ -286,8 +288,8 @@ describe('processGeometry classification bypass', () => {
   /**
    * A VOXL entry's baked classification is the answer the native pass would
    * produce for these exact triangles, so re-running the classifier can only
-   * reproduce it — at the cost of staging the whole mesh across the IPC
-   * boundary. These two tests pin that the split is restored instead.
+   * reproduce it — at the cost of a native pass over the whole mesh. These two
+   * tests pin that the split is restored instead.
    */
   it('uses a baked classification instead of running the native classifier', async () => {
     // Four triangles laid out model-first: the baked boundary puts the first
@@ -305,9 +307,9 @@ describe('processGeometry classification bypass', () => {
 
     const result = await processGeometry(geom, {
       bakedClassification: { ...makeReport(), model_triangle_count: 3 },
-      _isTauriRuntime: () => true,
-      _classifyFromGeometry: async () => { classifyCalled = true; return null; },
-      _repairFromGeometry: async () => { repairCalled = true; return null; },
+      _core: fakeMeshStoreCore().core,
+      _classifyResident: async () => { classifyCalled = true; return null; },
+      _repairResident: async () => { repairCalled = true; return null; },
     });
 
     assert.equal(classifyCalled, false, 'baked classification must not be recomputed');
@@ -334,8 +336,8 @@ describe('processGeometry classification bypass', () => {
     const result = await processGeometry(geom, {
       // null (not undefined): classified, and there is no boundary to split at.
       bakedClassification: { ...makeReport(), model_triangle_count: null },
-      _isTauriRuntime: () => true,
-      _classifyFromGeometry: async () => { classifyCalled = true; return null; },
+      _core: fakeMeshStoreCore().core,
+      _classifyResident: async () => { classifyCalled = true; return null; },
     });
 
     assert.equal(classifyCalled, false, 'a no-split classification is still an answer');
@@ -365,11 +367,12 @@ describe('processGeometry parts flow', () => {
       { index: 0, triangles_before: 2, triangles_after: 2, fully_repaired: true, residual_issues: [] },
       { index: 1, triangles_before: 2, triangles_after: 2, fully_repaired: false, residual_issues: ['inconsistent winding'] },
     ] };
+    const { core } = fakeMeshStoreCore();
 
     const result = await processGeometry(geom, {
       sourcePath: 'C:/models/plate.stl',
-      _isTauriRuntime: () => true,
-      _analyzeFromGeometry: async () => ({
+      _core: core,
+      _analyzeResident: async () => ({
         triangle_count: 2,
         vertex_count: 6,
         non_manifold_edges: 0,
@@ -389,16 +392,16 @@ describe('processGeometry parts flow', () => {
         confirmAsked += 1;
         return 'repair_parts';
       },
-      // `_repairFromGeometry` is deliberately not injected: injecting it is what switches the import
+      // `_repairResident` is deliberately not injected: injecting it is what switches the import
       // off the loader path, and the loader path is the one the parts runner needs (it reads the file).
       _repairPartsFromPath: async () => {
         partsCalled = true;
         return {
           report,
-          mesh: {
+          meshId: await putNativeIndexedMesh(core, {
             positions: new Float32Array([0,0,0, 1,0,0, 0,1,0, 0,0,1, 1,0,1, 0,1,1]),
             index: new Uint32Array([0, 1, 2, 3, 4, 5]),
-          },
+          }),
         };
       },
     });
@@ -416,8 +419,8 @@ describe('processGeometry parts flow', () => {
     let partsCalled = false;
     let wholeCalled = false;
     await processGeometry(geom, {
-      _isTauriRuntime: () => true,
-      _analyzeFromGeometry: async () => ({
+      _core: fakeMeshStoreCore().core,
+      _analyzeResident: async () => ({
         triangle_count: 1,
         vertex_count: 3,
         non_manifold_edges: 0,
@@ -434,7 +437,7 @@ describe('processGeometry parts flow', () => {
         timings_ms: { topology_ms: 0, self_intersections_ms: 0, components_ms: 0, total_ms: 0 },
       }),
       onConfirmHeavyRepair: async () => 'repair_parts',
-      _repairFromGeometry: async () => {
+      _repairResident: async () => {
         wholeCalled = true;
         return null;
       },

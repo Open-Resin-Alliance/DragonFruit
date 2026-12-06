@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
 import { decodeDfim, encodeDfim } from '@/utils/dfim';
 import { NativeMeshStoreError } from '@/utils/nativeMeshStore';
+import { residentMeshId } from '@/utils/residentMesh';
 import {
   computeGeodesicLoop,
   computeMembranePreview,
@@ -138,7 +139,7 @@ test('a cut session is opened once per source and the previous one dropped', asy
     const first = await openCutSource(geometry, 'reuse::a');
     assert.ok(first);
     assert.equal(await openCutSource(geometry, 'reuse::a'), first);
-    assert.deepEqual([...store.entries.keys()], [first.id], 'the mesh it opened on is dropped');
+    assert.equal(store.calls.filter(({ cmd }) => cmd === 'mesh_store_put').length, 1, 'the geometry is uploaded once');
 
     // The same key with a new geometry object (a cut then undo), or a new scale, is a new source.
     const replaced = await openCutSource(triangles(2), 'reuse::a');
@@ -146,35 +147,37 @@ test('a cut session is opened once per source and the previous one dropped', asy
     const rescaled = await openCutSource(geometry, 'reuse::a', [2, 2, 2]);
     assert.ok(rescaled && rescaled.id !== replaced.id);
     await settle();
-    assert.deepEqual([...store.entries.keys()], [rescaled.id], 'each previous session is dropped');
+    const sessions = [...store.entries].filter(([, entry]) => entry.kind === 'session').map(([id]) => id);
+    assert.deepEqual(sessions, [rescaled.id], 'each previous session is dropped');
     assert.equal(store.calls.filter(({ cmd }) => cmd === 'mesh_organic_cut_session_open').length, 3);
   } finally {
     restore();
   }
 });
 
-test('a session holds the mesh at printed size and everything read back is unscaled', async () => {
+test('a session is opened at the model scale and its results are used as returned', async () => {
   const store = fakeCutStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
     const scale: CutScale = [2, 3, 4];
     const source = await openCutSource(triangles(1), 'scaled::a', scale);
     assert.ok(source);
-    assert.deepEqual([...decodeDfim(store.entries.get(source.id)!.bytes).positions].slice(0, 3), [2, 3, 4]);
+    const open = store.calls.find(({ cmd }) => cmd === 'mesh_organic_cut_session_open');
+    assert.deepEqual(open?.args.scale, scale, 'Rust scales the resident mesh');
 
     const loop = await computeGeodesicLoop(source, square, true);
     const sent = JSON.parse(String(store.calls.at(-1)!.args.requestJson)) as { points: { position: number[] }[] };
     assert.deepEqual(sent.points[2].position, [2, 3, 0], 'waypoints go out scaled');
-    assert.deepEqual([...loop!].slice(6, 9), [1, 1, 0], 'and the seam comes back unscaled');
+    assert.deepEqual([...loop!].slice(6, 9), [2, 3, 0], 'the seam Rust unscaled is not unscaled again');
 
     const result = await cutFromSource(source, flatCut);
-    assert.deepEqual([...result!.parts[1].positions].slice(0, 3), [0, 0, 5], 'parts come back unscaled');
+    assert.deepEqual([...result!.parts[1].getAttribute('position').array].slice(0, 3), [0, 0, 20]);
   } finally {
     restore();
   }
 });
 
-test('a cut collects every part and leaves only its session', async () => {
+test('a cut keeps every part resident beside its session', async () => {
   const store = fakeCutStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
@@ -185,19 +188,24 @@ test('a cut collects every part and leaves only its session', async () => {
       assert.ok(result);
       assert.equal(result.report.sourceTriangleCount, 3);
       assert.equal('partIds' in result.report, false, 'the part ids are not part of the report');
-      assert.deepEqual(result.parts.map((part) => part.positions[2]), [10, 20]);
+      assert.deepEqual(result.parts.map((part) => part.getAttribute('position').array[2]), [10, 20]);
+      for (const part of result.parts) {
+        const partId = residentMeshId(part);
+        assert.ok(partId && store.entries.get(partId)?.kind === 'mesh', 'the part stays resident');
+      }
     }
-    assert.deepEqual([...store.entries.keys()], [source.id]);
+    assert.ok(store.entries.has(source.id));
   } finally {
     restore();
   }
 });
 
-test('the previews collect their meshes and leave only the session', async () => {
+test('the previews collect their meshes and leave only the session and its source', async () => {
   const store = fakeCutStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
-    const source = await openCutSource(triangles(1), 'preview::a');
+    const geometry = triangles(1);
+    const source = await openCutSource(geometry, 'preview::a');
     assert.ok(source);
 
     const membrane = await computeMembranePreview(source, square, 0.5, 1, 0, true);
@@ -211,7 +219,7 @@ test('the previews collect their meshes and leave only the session', async () =>
     assert.equal(plane.tenonFits, false);
     assert.equal(plane.tenonDetail, 'too thin');
 
-    assert.deepEqual([...store.entries.keys()], [source.id]);
+    assert.deepEqual([...store.entries.keys()], [residentMeshId(geometry), source.id]);
     assert.ok(store.calls.every(({ cmd, args }) => !SESSION_COMMANDS.includes(cmd) || args.sessionId === source.id));
   } finally {
     restore();

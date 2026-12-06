@@ -66,3 +66,31 @@ export function decodeDfim(bytes: Uint8Array): IndexedMeshArrays {
   }
   return { positions, index };
 }
+
+/** FNV-1a over the vertex count, triangle count, position bits and indices; matches `mesh_ops::content_hash`. */
+export function meshContentHash(mesh: IndexedMeshArrays): number {
+  let h = 0x811c9dc5;
+  h = Math.imul(h ^ (mesh.positions.length / 3), 0x01000193);
+  h = Math.imul(h ^ (mesh.index.length / 3), 0x01000193);
+  const bits = new Uint32Array(mesh.positions.buffer, mesh.positions.byteOffset, mesh.positions.length);
+  for (let i = 0; i < bits.length; i++) h = Math.imul(h ^ bits[i], 0x01000193);
+  const index = mesh.index;
+  for (let i = 0; i < index.length; i++) h = Math.imul(h ^ index[i], 0x01000193);
+  return h >>> 0;
+}
+
+/** The meshes as one: vertices in order, each mesh's indices offset by the vertices before it. */
+export function mergeIndexedMeshes(meshes: readonly IndexedMeshArrays[]): IndexedMeshArrays {
+  const positions = new Float32Array(meshes.reduce((sum, mesh) => sum + mesh.positions.length, 0));
+  const index = new Uint32Array(meshes.reduce((sum, mesh) => sum + mesh.index.length, 0));
+  let vertexFloats = 0;
+  let indexAt = 0;
+  for (const mesh of meshes) {
+    positions.set(mesh.positions, vertexFloats);
+    const base = vertexFloats / 3;
+    for (let i = 0; i < mesh.index.length; i += 1) index[indexAt + i] = mesh.index[i] + base;
+    vertexFloats += mesh.positions.length;
+    indexAt += mesh.index.length;
+  }
+  return { positions, index };
+}

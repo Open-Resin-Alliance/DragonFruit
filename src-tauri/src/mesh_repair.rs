@@ -12,9 +12,6 @@
 //!   three surfacing modes (deliberately separate from `repair`): rebuild the stored mesh a
 //!   `mesh_id` names, store the result for the input's owner, return the report JSON with the
 //!   result's id as `meshId`.
-//! - `load_mesh_file` — parse `stl`/`obj`/`3mf` and return its bodies (one per
-//!   build item for 3MF, a decimated single body for an oversized STL) in the
-//!   `DFMX` wire format.
 
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -29,7 +26,6 @@ use dragonfruit_mesh_repair::{
     TetWrapOptions,
     Vec3,
 };
-use dragonfruit_mesh_core::dfim;
 // The organic cut feature now lives in its own crate.
 use dragonfruit_organic_cut::{organic_cut, OrganicCutOptions};
 use rayon::prelude::*;
@@ -38,7 +34,8 @@ use tauri::ipc::Response;
 use tauri::Emitter;
 
 use crate::hollow_source::HollowSource;
-use crate::mesh_store;
+use crate::mesh_resident::{binary_stl_bounds, read_binary_stl_vertex};
+use crate::mesh_store::{self, Owner};
 use crate::organic_cut_source::OrganicCutSource;
 
 #[derive(Debug, Default, Deserialize)]
@@ -316,7 +313,7 @@ pub async fn mesh_repair_from_path(
     client_id: String,
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
-    let owner = client_owner(&client_id, "mesh_repair_from_path")?;
+    let owner = Owner::client(&client_id, "mesh_repair_from_path")?;
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!(
@@ -386,7 +383,7 @@ pub async fn mesh_repair_parts_from_path(
     client_id: String,
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
-    let owner = client_owner(&client_id, "mesh_repair_parts_from_path")?;
+    let owner = Owner::client(&client_id, "mesh_repair_parts_from_path")?;
     let path = PathBuf::from(&file_path);
     if !path.exists() {
         return Err(format!(
@@ -433,31 +430,6 @@ pub async fn mesh_repair_parts_from_path(
     report_json(&report, result_id)
 }
 
-/// Loads a mesh from a path and stages it, repairing nothing.
-///
-/// The webview refuses a `file://` fetch at the security boundary, so a model's file cannot be read
-/// back from the UI directly. This is the first half of [`mesh_repair_from_path`] on its own, for
-/// putting a model back to how it arrived.
-///
-/// The mesh goes into the store for `client_id`, and its id comes back.
-#[tauri::command]
-pub async fn mesh_load_from_path(file_path: String, client_id: String) -> Result<String, String> {
-    let owner = client_owner(&client_id, "mesh_load_from_path")?;
-    let path = PathBuf::from(&file_path);
-    if !path.exists() {
-        return Err(format!(
-            "mesh_load_from_path: not found: {}",
-            path.display()
-        ));
-    }
-    let mesh = tauri::async_runtime::spawn_blocking(move || {
-        io::load_mesh_from_path(&path).map_err(|e| e.to_string())
-    })
-    .await
-    .map_err(|e| format!("load task panicked: {e}"))??;
-    Ok(deliver_result(mesh, &owner))
-}
-
 /// Asks the repair carrying this token to stop at its next stage boundary.
 ///
 /// Returns whether a repair was actually carrying that token: a cancel that arrives
@@ -476,13 +448,15 @@ pub async fn mesh_repair_staged(
     app: crate::DragonFruitAppHandle,
 ) -> Result<String, String> {
     let options = parse_options(&options_json)?;
-    let owner = result_owner(&mesh_id, client_id.as_deref())?;
+    let owner = mesh_store::global().result_owner(&mesh_id, client_id.as_deref())?;
+    let input = mesh_store::global().get_indexed(&mesh_id)?;
 
     let cancel = crate::cancel_tokens::register(progress_token.as_deref());
     let token = progress_token.clone();
 
     let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
-        let (mesh, _) = mesh_store::global().take_indexed_counting_copies(&mesh_id)?;
+        let mesh = (*input).clone();
+        drop(input);
         let mut sink = progress_sink("mesh-repair-progress", token, cancel, app);
         let outcome = repair_auto_with_progress(mesh, &options, Some(&mut sink));
         Ok::<_, String>((outcome.mesh, outcome.report))
@@ -505,9 +479,11 @@ pub async fn mesh_classify_staged(
     client_id: Option<String>,
 ) -> Result<String, String> {
     let options = parse_options(&options_json.unwrap_or_default())?;
-    let owner = result_owner(&mesh_id, client_id.as_deref())?;
+    let owner = mesh_store::global().result_owner(&mesh_id, client_id.as_deref())?;
+    let input = mesh_store::global().get_indexed(&mesh_id)?;
     let (mesh, report) = tauri::async_runtime::spawn_blocking(move || {
-        let (mesh, _) = mesh_store::global().take_indexed_counting_copies(&mesh_id)?;
+        let mesh = (*input).clone();
+        drop(input);
         let outcome = classify_support_split(mesh, &options);
         Ok::<_, String>((outcome.mesh, outcome.report))
     })
@@ -532,7 +508,7 @@ pub async fn mesh_analyze_staged(mesh_id: String) -> Result<String, String> {
 }
 
 /// Hollows a stored mesh once, with no session: the output path, where nothing is previewed.
-/// The input is taken out of the store.
+/// The input stays in the store.
 ///
 /// Returns the report JSON with the result's id as `meshId` and, when the mode leaves an
 /// interior surface, that surface's id as `cavityId`. Both belong to the input's owner.
@@ -540,9 +516,11 @@ pub async fn mesh_analyze_staged(mesh_id: String) -> Result<String, String> {
 pub async fn mesh_hollow_staged(options_json: String, mesh_id: String) -> Result<String, String> {
     let options = parse_hollow_options(&options_json)?;
     let store = mesh_store::global();
+    let input = store.get_indexed(&mesh_id)?;
     let owner = store.owner_of(&mesh_id)?;
     let (outputs, report) = tauri::async_runtime::spawn_blocking(move || {
-        let (mesh, _) = mesh_store::global().take_indexed_counting_copies(&mesh_id)?;
+        let mesh = (*input).clone();
+        drop(input);
         let outcome = hollow_voxel(mesh, &options);
         Ok::<_, String>((
             HollowOutputs::mesh_and_cavity(outcome.mesh, outcome.cavity_mesh),
@@ -911,14 +889,22 @@ fn dump_organic_cut_inputs(mesh: &IndexedMesh, options_json: &str) {
     );
 }
 
-/// Opens an organic cut session on a stored mesh and returns the session's id, owned by the
-/// mesh's owner. The session shares the stored mesh, so its entry can be dropped as soon as
-/// this returns. The geodesic solver is built on the first seam and kept.
+/// Opens an organic cut session on a stored mesh at the model's `scale` (per axis), so the cut
+/// works in printed millimetres, and returns the session's id, owned by the mesh's owner. Every
+/// mesh and seam the session returns is back at the model's own scale; what the frontend sends
+/// it stays in the scaled space. At scale 1 the session shares the stored mesh, so its entry can
+/// be dropped as soon as this returns. The geodesic solver is built on the first seam and kept.
 #[tauri::command]
-pub async fn mesh_organic_cut_session_open(mesh_id: String) -> Result<String, String> {
+pub async fn mesh_organic_cut_session_open(
+    mesh_id: String,
+    scale: [f64; 3],
+) -> Result<String, String> {
     let store = mesh_store::global();
-    let source = OrganicCutSource::new(store.get_indexed(&mesh_id)?);
+    let mesh = store.get_indexed(&mesh_id)?;
     let owner = store.owner_of(&mesh_id)?;
+    let source = tauri::async_runtime::spawn_blocking(move || OrganicCutSource::new(mesh, scale))
+        .await
+        .map_err(|e| format!("organic cut open task panicked: {e}"))?;
     Ok(store.put(
         owner,
         mesh_store::Entry::Session(mesh_store::Session::OrganicCut(Arc::new(source))),
@@ -943,7 +929,12 @@ pub async fn mesh_organic_cut_session_apply(
     let (parts, report) = tauri::async_runtime::spawn_blocking(move || {
         dump_organic_cut_inputs(source.mesh(), &options_json);
         let outcome = organic_cut(source.mesh().clone(), &options);
-        (outcome.parts, outcome.report)
+        let parts: Vec<IndexedMesh> = outcome
+            .parts
+            .into_iter()
+            .map(|part| source.unscaled_mesh(part))
+            .collect();
+        (parts, outcome.report)
     })
     .await
     .map_err(|e| format!("organic cut task panicked: {e}"))?;
@@ -988,7 +979,13 @@ pub async fn mesh_organic_cut_session_geodesic_loop(
             .solver()
             .surface_loop_smoothed(&waypoints, close, smoothing)
             .ok_or_else(|| "geodesic loop could not be computed".to_string())?;
-        let flat: Vec<f32> = loop_pts.iter().flat_map(|v| [v.x, v.y, v.z]).collect();
+        let flat: Vec<f32> = loop_pts
+            .iter()
+            .flat_map(|&v| {
+                let p = source.unscaled_point(v);
+                [p.x, p.y, p.z]
+            })
+            .collect();
         Ok::<_, String>(bytemuck::cast_slice::<f32, u8>(&flat).to_vec())
     })
     .await
@@ -1076,7 +1073,10 @@ pub async fn mesh_organic_cut_session_membrane_preview(
             density,
         )
         .ok_or_else(|| "cutter could not be built from the loop".to_string())?;
-        Ok::<_, String>((membrane, tenon))
+        Ok::<_, String>((
+            source.unscaled_mesh(membrane),
+            tenon.map(|tenon| unscaled_tenon(&source, tenon)),
+        ))
     })
     .await
     .map_err(|e| format!("membrane preview task panicked: {e}"))??;
@@ -1135,7 +1135,7 @@ pub async fn mesh_organic_cut_session_plane_tenon_preview(
     let tenon = tauri::async_runtime::spawn_blocking(move || {
         let mesh = source.mesh();
         let frame = dragonfruit_organic_cut::frame_from_plane(mesh, normal, offset, tenon_at)?;
-        Some(dragonfruit_organic_cut::build_tenon_preview_at_frame(
+        let tenon = dragonfruit_organic_cut::build_tenon_preview_at_frame(
             mesh,
             frame,
             tenon_shape,
@@ -1145,7 +1145,8 @@ pub async fn mesh_organic_cut_session_plane_tenon_preview(
             tenon_depth_mm,
             tenon_fillet_mm,
             tenon_tolerance_mm,
-        ))
+        );
+        Some(unscaled_tenon(&source, tenon))
     })
     .await
     .map_err(|e| format!("plane tenon preview task panicked: {e}"))?;
@@ -1155,6 +1156,15 @@ pub async fn mesh_organic_cut_session_plane_tenon_preview(
         &report,
         store_tenon(store, owner, tenon).into_iter().collect(),
     )
+}
+
+/// A previewed tenon with its mesh back at the model's own scale.
+fn unscaled_tenon(
+    source: &OrganicCutSource,
+    mut tenon: dragonfruit_organic_cut::TenonPreview,
+) -> dragonfruit_organic_cut::TenonPreview {
+    tenon.mesh = source.unscaled_mesh(std::mem::take(&mut tenon.mesh));
+    tenon
 }
 
 /// What a cut preview reports besides its ids: the cutter's triangle count and, for the tenon,
@@ -1213,580 +1223,6 @@ fn store_tenon(
     ))
 }
 
-/// The STL-only step of a native load.
-///
-/// A binary STL announces its triangle count in its 84-byte header, so a file
-/// too large to render can be found — and decimated — before the repair loader
-/// reads and indexes the whole thing. This is also where an oversized ASCII STL
-/// is refused, because its parser has to hold the file in memory.
-///
-/// `Ok(Some(bytes))` when the preview path produced a `DFMX` payload,
-/// `Ok(None)` when the file is ordinary and the caller should load it normally,
-/// `Err` for an input the renderer cannot take.
-///
-/// `forced_model_triangle_count` skips classification with a count the caller
-/// already knows, re-decimating without repeating the classification pass; only
-/// tests pass it, so the trigger is otherwise the file size alone.
-fn stl_special_case_response(
-    path: &std::path::Path,
-    file_path: &str,
-    forced_model_triangle_count: Option<u32>,
-) -> Result<Option<Vec<u8>>, String> {
-    use dragonfruit_mesh_repair::io;
-
-    // The payload is 72 bytes/triangle before Three.js builds its BVH and
-    // uploads buffers, so reject inputs that cannot fit that representation
-    // before the repair loader reads and indexes the entire STL in memory.
-    const TRIGGER_TRIANGLES: u64 = 4_000_000;
-    const MAX_NATIVE_ASCII_STL_BYTES: u64 = 300_000_000;
-
-    let file_size = std::fs::metadata(path)
-        .map_err(|e| format!("Failed to inspect STL '{file_path}': {e}"))?
-        .len();
-    let mut header = [0u8; 84];
-    let mut file = std::fs::File::open(path)
-        .map_err(|e| format!("Failed to open STL '{file_path}': {e}"))?;
-    let header_len = file
-        .read(&mut header)
-        .map_err(|e| format!("Failed to read STL header '{file_path}': {e}"))?;
-
-    if header_len == header.len() {
-        let triangle_count = u32::from_le_bytes(header[80..84].try_into().unwrap()) as u64;
-        let expected_binary_size = 84u64.saturating_add(triangle_count.saturating_mul(50));
-        let force_decimate = forced_model_triangle_count.is_some();
-        if expected_binary_size == file_size && (triangle_count > TRIGGER_TRIANGLES || force_decimate) {
-            let (bbox_min, bbox_max) = binary_stl_bounds(path, triangle_count as u32)?;
-            let bbox_diagonal_mm = bbox_max.sub(bbox_min).length() as f64;
-            drop(file);
-
-            let budget = dragonfruit_mesh_repair::stl_budget::compute_triangle_budget(
-                triangle_count as usize,
-                bbox_diagonal_mm,
-                None,
-            );
-
-            let mesh = io::load_mesh_from_path(path)
-                .map_err(|e| format!("Failed to load STL '{file_path}': {e}"))?;
-
-            let (mesh_to_decimate, model_tri_count) = match forced_model_triangle_count {
-                Some(provided) => {
-                    let count = provided.min(mesh.triangles.len() as u32) as usize;
-                    (mesh, count)
-                }
-                None => {
-                    let classify_outcome = dragonfruit_mesh_repair::repair::classify_support_split(
-                        mesh,
-                        &dragonfruit_mesh_repair::RepairOptions::default(),
-                    );
-                    let count = classify_outcome
-                        .report
-                        .model_triangle_count
-                        .unwrap_or(classify_outcome.mesh.triangles.len());
-                    (classify_outcome.mesh, count)
-                }
-            };
-
-            let outcome = dragonfruit_mesh_repair::repair::decimate_sections_to_budget(
-                mesh_to_decimate,
-                model_tri_count,
-                &budget,
-            );
-            let preview = outcome.mesh;
-
-            log::info!(
-                "[load_mesh_file] Preview complete: {} -> {} triangles (budget: {}, error: {:.4})",
-                triangle_count,
-                preview.triangles.len(),
-                budget.budget_tris,
-                outcome.achieved_error
-            );
-            return encode_mesh_bodies(
-                std::slice::from_ref(&preview),
-                triangle_count as u32,
-                true,
-                Some(outcome.model_triangle_count as u32),
-                None,
-                None,
-            )
-            .map(Some);
-        }
-    }
-    if file_size > MAX_NATIVE_ASCII_STL_BYTES && header.starts_with(b"solid") {
-        return Err(format!(
-            "ASCII STL is too large for the current renderer ({:.2} GB on disk; limit {:.2} GB). Decimate or convert it before importing.",
-            file_size as f64 / 1_000_000_000.0,
-            MAX_NATIVE_ASCII_STL_BYTES as f64 / 1_000_000_000.0,
-        ));
-    }
-    Ok(None)
-}
-
-/// Parse a mesh file of any supported format and return its bodies in the
-/// `DFMX` wire format that [`encode_mesh_bodies`] writes: a 32-byte header, a
-/// body table, then one DFIM mesh per body.
-///
-/// The format-agnostic entry point: it dispatches through
-/// `io::load_mesh_bodies_from_path` (`stl`/`obj` give one body; `3mf` gives one
-/// per build item expanded through its components, with transforms baked), so
-/// the face normals are the same ones every other import path gets. Materials and units are dropped, matching the renderer's
-/// loaders. STL adds one format-specific step — [`stl_special_case_response`],
-/// which turns a mesh too large to render into a decimated preview.
-///
-/// `classify` (default true) runs the model/support classifier on a single-body
-/// load and returns its report in the payload's metadata tail. Pass `false` when
-/// the caller will repair instead: that pass classifies too.
-///
-/// `step_linear_mm` and `step_angular_rad` are the STEP tessellation quality; a
-/// STEP is never classified, since a CAD file carries no support section.
-#[tauri::command]
-pub async fn load_mesh_file(
-    file_path: String,
-    classify: Option<bool>,
-    step_linear_mm: Option<f64>,
-    step_angular_rad: Option<f64>,
-) -> Result<Response, String> {
-    let path = std::path::Path::new(&file_path);
-    log::info!("[load_mesh_file] Starting native mesh load: {file_path}");
-
-    let extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| extension.to_ascii_lowercase());
-    let is_step = matches!(extension.as_deref(), Some("step" | "stp"));
-    let is_stl = extension.as_deref() == Some("stl");
-    if is_stl {
-        if let Some(bytes) = stl_special_case_response(path, &file_path, None)? {
-            return Ok(Response::new(bytes));
-        }
-    }
-
-    // Through the dispatcher, not a format loader: `load_mesh_bodies_from_path`
-    // resolves a 3MF's build items into one body each. STEP takes the caller's
-    // tessellation quality, which only this command knows.
-    let bodies = if is_step {
-        let default = io::step::StepTolerance::default();
-        let tolerance = io::step::StepTolerance::new(
-            step_linear_mm.unwrap_or(default.linear_mm),
-            step_angular_rad.unwrap_or(default.angular_rad),
-        );
-        io::step::load_bodies_with(path, tolerance)
-    } else {
-        io::load_mesh_bodies_from_path(path)
-    }
-    .map_err(|e| format!("Failed to load mesh '{file_path}': {e}"))?;
-
-    // Classify a single-body load here, when the caller asks, and ship the report
-    // in the payload: the frontend then has nothing to stage or round-trip, the
-    // geometry arrives section-ordered, and the report it would have produced is
-    // already in hand. A caller that will repair passes `classify: false` — the
-    // repair pass classifies too, and that report is the one that matters.
-    let want_classify = classify.unwrap_or(true) && !is_step && bodies.len() == 1;
-    let (bodies, metadata_json) = if want_classify {
-        classify_single_body(bodies.into_iter().next().expect("length checked above"))
-    } else {
-        (bodies, None)
-    };
-
-    let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
-    encode_mesh_bodies(&bodies, tri_count as u32, false, None, metadata_json.as_deref(), None)
-        .map(Response::new)
-}
-
-/// Parse a mesh's bytes with the native loader, for a source that has no on-disk
-/// path: a VOXL's embedded mesh chunk, or a file expanded out of a zip. The body
-/// is the raw file (binary or ASCII STL today), exactly the bytes the path loader
-/// would have read, and the response is the same `DFMX` payload `load_mesh_file`
-/// writes, classification tail included.
-///
-/// A raw-body command cannot also take JSON arguments, so its one option rides in
-/// a header: `x-mesh-classify: 0` skips the classifier for a caller that will
-/// repair, because that pass classifies too. Absent means classify. STEP quality
-/// rides in `x-mesh-step-linear` (millimetres) and `x-mesh-step-angular`
-/// (radians); absent or unparsable takes the default.
-#[tauri::command]
-pub async fn load_mesh_bytes(request: tauri::ipc::Request<'_>) -> Result<Response, String> {
-    let classify = request
-        .headers()
-        .get("x-mesh-classify")
-        .and_then(|value| value.to_str().ok())
-        .is_none_or(|value| value.trim() != "0");
-    let read_number = |name: &str| {
-        request
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.trim().parse::<f64>().ok())
-    };
-    let default = io::step::StepTolerance::default();
-    let step_tolerance = io::step::StepTolerance::new(
-        read_number("x-mesh-step-linear").unwrap_or(default.linear_mm),
-        read_number("x-mesh-step-angular").unwrap_or(default.angular_rad),
-    );
-    let bytes = match request.body() {
-        tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
-        tauri::ipc::InvokeBody::Json(_) => {
-            return Err("load_mesh_bytes expects a raw binary body".into())
-        }
-    };
-    log::info!(
-        "[load_mesh_bytes] Starting native mesh load from {} bytes",
-        bytes.len()
-    );
-    load_mesh_bytes_response(&bytes, classify, step_tolerance).map(Response::new)
-}
-
-/// Parse a mesh that sits at a known offset inside a file on disk.
-///
-/// This is a VOXL's embedded mesh chunk: the container stores it as a packed
-/// (zlib) STL at a directory-recorded offset, and the frontend used to inflate all
-/// of them in the webview before handing them over — 677 MB of heap and ~2 s of a
-/// scene load that happens before any model work starts. The bytes never need to
-/// cross: the range is read here, inflated here, and the same pipeline the
-/// byte-source loader runs (parse, classify, encode) produces the same
-/// `DFMX` payload.
-///
-/// `compression` is the container's own code: 0 none, 1 zlib. Anything else is
-/// refused rather than guessed, and a range that does not read exactly `length`
-/// bytes is an error — the container has already been parsed by then, so a short
-/// read means the file changed under it.
-///
-/// `bake_client_id` is the caller's native mesh store client, sent when it will bake
-/// the model's AO: a single-body load then keeps its mesh for that bake and writes
-/// the kept mesh's id into the payload (`ao_vertex::keep_mesh_for_bake`).
-#[tauri::command]
-pub async fn load_mesh_range(
-    source_path: String,
-    offset: u64,
-    length: u64,
-    compression: u16,
-    classify: Option<bool>,
-    bake_client_id: Option<String>,
-) -> Result<Response, String> {
-    let started = std::time::Instant::now();
-    let path = source_path.clone();
-    let (bytes, read_ms) = tauri::async_runtime::spawn_blocking(move || {
-        use std::io::{Read, Seek, SeekFrom};
-        let mut file = std::fs::File::open(&path)
-            .map_err(|e| format!("Failed to open '{path}': {e}"))?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|e| format!("Failed to seek to {offset} in '{path}': {e}"))?;
-        let mut raw = vec![0u8; length as usize];
-        file.read_exact(&mut raw)
-            .map_err(|e| format!("Failed to read {length} bytes at {offset} in '{path}': {e}"))?;
-        let read_at = std::time::Instant::now();
-        let bytes = match compression {
-            0 => raw,
-            // The container's zlib chunks: inflate where the parse happens, on this
-            // side of the IPC.
-            1 => {
-                let mut soup = Vec::with_capacity(raw.len() * 3);
-                flate2::read::ZlibDecoder::new(raw.as_slice())
-                    .read_to_end(&mut soup)
-                    .map_err(|e| format!("Failed to inflate the mesh chunk at {offset}: {e}"))?;
-                soup
-            }
-            other => {
-                return Err(format!(
-                    "Unsupported mesh chunk compression {other} at {offset} in '{path}'"
-                ))
-            }
-        };
-        Ok((bytes, read_at.elapsed().as_millis()))
-    })
-    .await
-    .map_err(|e| format!("mesh range task panicked: {e}"))??;
-
-    let started_parse = std::time::Instant::now();
-    // A VOXL chunk is a packed STL; its bytes never reach the STEP reader, so the
-    // STEP tolerance here is the default and unused.
-    let (mut bodies, metadata_json) = mesh_bodies(
-        &bytes,
-        classify.unwrap_or(true),
-        io::step::StepTolerance::default(),
-    )?;
-    let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
-
-    // Keep the mesh for its AO bake when the caller will bake. The bake needs exactly
-    // this mesh, and sending one back costs 36 bytes a triangle; a single body is the
-    // VOXL case, and only a single body can be named by one id. Not a copy: the store
-    // and the encoder below share the one welded mesh, so the payload is the mesh the
-    // store holds.
-    let kept = match bake_client_id.filter(|client| !client.is_empty()) {
-        Some(client) if bodies.len() == 1 => {
-            let mesh = Arc::new(bodies.pop().expect("one body"));
-            let id = crate::ao_vertex::keep_mesh_for_bake(&client, mesh.clone());
-            Some((mesh, id))
-        }
-        _ => None,
-    };
-    log::info!(
-        "[load_mesh_range] {} bytes at {offset} in {}ms (read+inflate), parsed in {}ms, of {}ms total{}",
-        bytes.len(),
-        read_ms,
-        started_parse.elapsed().as_millis(),
-        started.elapsed().as_millis(),
-        if kept.is_some() { ", mesh kept for the bake" } else { "" },
-    );
-    let encoded = match &kept {
-        Some((mesh, id)) => encode_mesh_bodies(
-            std::slice::from_ref(&**mesh),
-            tri_count as u32,
-            false,
-            None,
-            metadata_json.as_deref(),
-            Some(id),
-        ),
-        None => encode_mesh_bodies(
-            &bodies,
-            tri_count as u32,
-            false,
-            None,
-            metadata_json.as_deref(),
-            None,
-        ),
-    };
-    if encoded.is_err() {
-        // No payload names the kept mesh, so no bake will take it.
-        if let Some((_, id)) = &kept {
-            mesh_store::global().drop_ids(&[id]);
-        }
-    }
-    encoded.map(Response::new)
-}
-
-/// Parse a file's bytes as written, and classify when asked.
-///
-/// Split out of the encoders so a caller that wants to *keep* the mesh (the range
-/// loader does, for the AO bake — see `ao_vertex::keep_mesh_for_bake`) gets the same meshes the
-/// payload was built from, without a second parse.
-///
-/// Nothing is refined here, a VOXL's stored mesh least of all: refinement is not
-/// idempotent, and when the loaders refined, a scene of 81,282 triangles came back as
-/// 126,386, a `classification` written for the first count could never address the
-/// second, and every save/load cycle grew the mesh by half. The renderer refines a
-/// copy it draws instead (`refine_display_mesh`).
-fn mesh_bodies(
-    bytes: &[u8],
-    classify: bool,
-    step_tolerance: io::step::StepTolerance,
-) -> Result<(Vec<IndexedMesh>, Option<String>), String> {
-    // The bytes route carries no file name, so STEP is recognised by its
-    // exchange-structure header. A STEP has one body per placed solid and is
-    // never classified: a CAD file carries no support section.
-    let is_step = io::step::is_step_bytes(bytes);
-    let bodies = if is_step {
-        io::step::parse_bytes_with(bytes, step_tolerance)
-            .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?
-    } else {
-        vec![io::stl::parse_bytes(bytes)
-            .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?]
-    };
-    Ok(if classify && !is_step && bodies.len() == 1 {
-        classify_single_body(bodies.into_iter().next().expect("length checked above"))
-    } else {
-        (bodies, None)
-    })
-}
-
-/// The pipeline behind `load_mesh_bytes`: parse the file's bytes, classify when
-/// asked, and encode the same `DFMX` payload the path loader writes.
-fn load_mesh_bytes_response(
-    bytes: &[u8],
-    classify: bool,
-    step_tolerance: io::step::StepTolerance,
-) -> Result<Vec<u8>, String> {
-    let started = std::time::Instant::now();
-    let (bodies, metadata_json) = mesh_bodies(bytes, classify, step_tolerance)?;
-
-    let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
-    let encoded = encode_mesh_bodies(&bodies, tri_count as u32, false, None, metadata_json.as_deref(), None)?;
-    // The other half of the import's per-model time: the frontend logs its own
-    // round trip for the same call, and the wire between them measures 110-135
-    // MB/s, so this line and that one together say where a model's load went.
-    log::info!(
-        "[load_mesh_bytes] parsed and encoded in {}ms",
-        started.elapsed().as_millis()
-    );
-    Ok(encoded)
-}
-
-/// Classify one body: section-ordered mesh plus the report as JSON.
-///
-/// Both loaders share this, so a file and a byte payload produce the same report
-/// for the same mesh, and the report rides the `DFMX` metadata tail either way.
-fn classify_single_body(mesh: IndexedMesh) -> (Vec<IndexedMesh>, Option<String>) {
-    let started = std::time::Instant::now();
-    let outcome = classify_support_split(mesh, &RepairOptions::default());
-    log::info!(
-        "[load_mesh] classified in {}ms (model section {:?} triangles)",
-        started.elapsed().as_millis(),
-        outcome.report.model_triangle_count,
-    );
-    // The report timestamps its own sub-steps, so the share each pass holds is
-    // visible without a profiler: total minus the split step is the analysis and
-    // manifold work around it.
-    for step in &outcome.report.steps {
-        log::info!("[load_mesh]   step {} in {:.1}ms", step.name, step.elapsed_ms);
-    }
-    log::info!(
-        "[load_mesh]   native report total {:.1}ms",
-        outcome.report.total_ms
-    );
-    (
-        vec![outcome.mesh],
-        serde_json::to_string(&outcome.report).ok(),
-    )
-}
-
-/// DragonFruit Mesh Transfer (DFMX) Binary IPC Protocol Specification:
-/// Format Version: 1
-///
-/// The one wire format a native load returns, for a single body (STL, OBJ) or
-/// several (a 3MF). Versioned, so an encoding flag (quantized positions,
-/// compression) can be added without breaking readers.
-///
-/// Header (32 bytes):
-///   0 ..  3 : ASCII Magic "DFMX" (0x44464D58)
-///   4 ..  7 : Version u32 LE (currently 4)
-///   8 .. 11 : Flags u32 LE (Bit 0: IS_PREVIEW)
-///  12 .. 15 : Body count u32 LE
-///  16 .. 19 : Original input triangle count u32 LE
-///  20 .. 23 : Model section triangle count u32 LE (0 when absent)
-///  24 .. 27 : Metadata JSON byte length (u32 LE, 0 when absent)
-///  28 .. 31 : Kept-mesh id byte length u32 LE (0 when the loader kept nothing)
-///
-/// Body table: `bodyCount` entries of 8 bytes each, in payload order:
-///   0 .. 3 : Triangle count u32 LE
-///   4 .. 7 : Length of this body's packed stream u32 LE
-///
-/// Kept-mesh id: that many bytes of UTF-8, the native mesh store id of the mesh the
-/// loader kept for the model's AO bake, so the bake can be asked for it instead of
-/// being sent the mesh back (`ao_vertex::keep_mesh_for_bake`).
-///
-/// Payload: each body in table order, as a zlib stream. A body unpacks to its
-/// DFIM mesh (`dragonfruit_mesh_core::dfim`). The metadata JSON, when present, is
-/// the last `metadataLength` bytes of the payload — a reader that does not know
-/// the key reads the bodies and ignores the tail.
-const MESH_RESPONSE_MAGIC: &[u8; 4] = b"DFMX";
-/// Version 2: each body is a zlib stream holding that body's soup.
-///
-/// Version 1 wrote the soup raw, and a soup is 72 bytes a triangle — 910 MB across
-/// the 15-model scene this is measured on, which is the largest single cost in a
-/// scene load. Tauri's IPC does 189 MB/s with thirteen transfers in flight but only
-/// ~75 MB/s effective during an import, because the transfer and the single main
-/// thread that receives and prepares each model take turns; the volume is what the
-/// load pays. The same soup deflates 2.7x at zlib level 1 (65.8 -> 24.2 MB on an
-/// 869k-triangle model), and the renderer inflates it with the platform's
-/// `DecompressionStream` — off the main thread, unlike `fflate`'s pool, which waits
-/// on its workers through SharedArrayBuffer and blocks the thread it should free.
-///
-/// Version 3: the last header slot is the byte length of the kept mesh's store id,
-/// which follows the body table. Version 2 put a registry token there.
-///
-/// Version 4: each body is zlib(DFIM), the indexed mesh, instead of a soup of
-/// positions and per-corner normals.
-const MESH_RESPONSE_VERSION: u32 = 4;
-const MESH_RESPONSE_HEADER_BYTES: usize = 32;
-const MESH_RESPONSE_BODY_ENTRY_BYTES: usize = 8;
-const MESH_RESPONSE_FLAG_PREVIEW: u32 = 1;
-
-pub(crate) fn encode_mesh_bodies(
-    bodies: &[IndexedMesh],
-    original_triangle_count: u32,
-    is_preview: bool,
-    model_triangle_count: Option<u32>,
-    metadata_json: Option<&str>,
-    kept_mesh_id: Option<&str>,
-) -> Result<Vec<u8>, String> {
-    let total_triangles: usize = bodies.iter().map(|body| body.triangles.len()).sum();
-    let metadata_len = metadata_json.map_or(0, str::len);
-    let kept_id = kept_mesh_id.unwrap_or("").as_bytes();
-    // Each body is encoded and packed on its own: a body is the unit a reader turns
-    // into a geometry, and packing bodies together would make one body's first byte
-    // depend on another's.
-    let packed: Vec<Vec<u8>> = bodies
-        .iter()
-        .map(encode_body_deflated)
-        .collect::<Result<_, _>>()?;
-    let packed_len: usize = packed.iter().map(Vec::len).sum();
-    let response_len = MESH_RESPONSE_HEADER_BYTES
-        .checked_add(bodies.len() * MESH_RESPONSE_BODY_ENTRY_BYTES)
-        .and_then(|size| size.checked_add(kept_id.len()))
-        .and_then(|size| size.checked_add(packed_len))
-        .and_then(|size| size.checked_add(metadata_len))
-        .ok_or_else(|| "DFMX response size overflow".to_string())?;
-
-    let mut result = Vec::new();
-    result.try_reserve_exact(response_len).map_err(|_| {
-        format!(
-            "Not enough memory for the mesh response ({:.2} GB)",
-            response_len as f64 / 1_000_000_000.0
-        )
-    })?;
-    result.extend_from_slice(MESH_RESPONSE_MAGIC);
-    result.extend_from_slice(&MESH_RESPONSE_VERSION.to_le_bytes());
-    result.extend_from_slice(
-        &(if is_preview {
-            MESH_RESPONSE_FLAG_PREVIEW
-        } else {
-            0
-        })
-        .to_le_bytes(),
-    );
-    result.extend_from_slice(&(bodies.len() as u32).to_le_bytes());
-    result.extend_from_slice(&original_triangle_count.to_le_bytes());
-    result.extend_from_slice(&model_triangle_count.unwrap_or(0).to_le_bytes());
-    result.extend_from_slice(&(metadata_len as u32).to_le_bytes());
-    // The kept mesh's store id, when the loader kept one for the bake (0 = none).
-    result.extend_from_slice(&(kept_id.len() as u32).to_le_bytes());
-    for (body, bytes) in bodies.iter().zip(&packed) {
-        result.extend_from_slice(&(body.triangles.len() as u32).to_le_bytes());
-        result.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
-    }
-    result.extend_from_slice(kept_id);
-    for bytes in &packed {
-        result.extend_from_slice(bytes);
-    }
-    if let Some(json) = metadata_json {
-        result.extend_from_slice(json.as_bytes());
-    }
-    debug_assert_eq!(result.len(), response_len);
-
-    log::info!(
-        "[load_mesh] {} bodies, {} triangles, {:.1} MB payload ({:.1}x deflated), {} B metadata",
-        bodies.len(),
-        total_triangles,
-        (response_len - MESH_RESPONSE_HEADER_BYTES) as f64 / 1_000_000.0,
-        bodies.iter().map(dfim::encoded_len).sum::<usize>() as f64 / packed_len.max(1) as f64,
-        metadata_len,
-    );
-    Ok(result)
-}
-
-/// One body's DFIM, zlib-packed at the fastest level.
-///
-/// Level 1 rather than the default: the encoder runs per model on the import's
-/// critical path, and on this data the difference is 2.7x against 3.6x for six
-/// times the CPU (36 ms against 226 ms on an 869k-triangle model, measured with
-/// Node's zlib on a real soup).
-fn encode_body_deflated(body: &IndexedMesh) -> Result<Vec<u8>, String> {
-    use std::io::Write;
-
-    let raw = dfim::encode(body);
-    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-    encoder
-        .write_all(&raw)
-        .map_err(|e| format!("DFMX body compression failed: {e}"))?;
-    encoder
-        .finish()
-        .map_err(|e| format!("DFMX body compression failed: {e}"))
-}
-
-fn read_binary_stl_vertex(record: &[u8; 50], offset: usize) -> Vec3 {
-    let read_f32 = |at: usize| f32::from_le_bytes(record[at..at + 4].try_into().unwrap());
-    Vec3::new(read_f32(offset), read_f32(offset + 4), read_f32(offset + 8))
-}
-
 // PRESERVED (Low-RAM Fallback / Feasibility Baseline):
 // Legacy streaming disk-bucket preview generator from origin/dev.
 // Kept in-place for future low-RAM system fallbacks and streaming decimation feasibility benchmarks.
@@ -1798,29 +1234,6 @@ impl Drop for PreviewTempDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
-}
-
-fn binary_stl_bounds(path: &std::path::Path, triangle_count: u32) -> Result<(Vec3, Vec3), String> {
-    let file =
-        std::fs::File::open(path).map_err(|e| format!("Failed to open STL preview source: {e}"))?;
-    let mut reader = BufReader::with_capacity(1024 * 1024, file);
-    reader
-        .seek(SeekFrom::Start(84))
-        .map_err(|e| format!("Failed seeking STL: {e}"))?;
-    let mut record = [0u8; 50];
-    let mut min = Vec3::new(f32::INFINITY, f32::INFINITY, f32::INFINITY);
-    let mut max = Vec3::new(f32::NEG_INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
-    for triangle_index in 0..triangle_count {
-        reader
-            .read_exact(&mut record)
-            .map_err(|e| format!("Truncated binary STL at triangle {triangle_index}: {e}"))?;
-        for offset in [12, 24, 36] {
-            let vertex = read_binary_stl_vertex(&record, offset);
-            min = min.min(vertex);
-            max = max.max(vertex);
-        }
-    }
-    Ok((min, max))
 }
 
 #[allow(dead_code)]
@@ -2079,23 +1492,6 @@ mod stl_preview_tests {
 
 // --- internal helpers ----------------------------------------------------
 
-/// The frontend client a command that loads its own mesh stores its result for.
-fn client_owner(client_id: &str, command: &str) -> Result<mesh_store::Owner, String> {
-    let client = client_id.trim();
-    if client.is_empty() {
-        return Err(format!("{command} requires a non-empty client id"));
-    }
-    Ok(mesh_store::Owner::Frontend(client.to_string()))
-}
-
-/// Who owns a command's result: the client it names, or whoever owns its input.
-fn result_owner(mesh_id: &str, client_id: Option<&str>) -> Result<mesh_store::Owner, String> {
-    match client_id.map(str::trim).filter(|c| !c.is_empty()) {
-        Some(client) => Ok(mesh_store::Owner::Frontend(client.to_string())),
-        None => Ok(mesh_store::global().owner_of(mesh_id)?),
-    }
-}
-
 /// Puts a result into the store for `owner` and returns its id.
 fn deliver_result(mesh: IndexedMesh, owner: &mesh_store::Owner) -> String {
     mesh_store::global().put(owner.clone(), mesh_store::Entry::Indexed(Arc::new(mesh)))
@@ -2148,391 +1544,6 @@ mod tests {
     fn repair_and_punch_options_parsing_reject_malformed_json() {
         assert!(parse_options(r#"{"weldToleranceMm": "tiny"}"#).is_err());
         assert!(parse_hole_punch_options(r#"{"punches": {}}"#).is_err());
-    }
-
-    #[test]
-    fn test_stl_preview_reports_its_model_triangle_count() {
-        use std::io::Write;
-
-        let path = std::env::temp_dir().join("test_stl_preview.stl");
-        let mut file = std::fs::File::create(&path).unwrap();
-        let mut header = [0u8; 84];
-        header[80..84].copy_from_slice(&10u32.to_le_bytes());
-        file.write_all(&header).unwrap();
-        for _ in 0..10 {
-            let record = [0u8; 50];
-            file.write_all(&record).unwrap();
-        }
-        drop(file);
-
-        // The forced count stands in for a re-decimation, so the preview path
-        // runs on a 10-triangle fixture instead of a 4M-triangle one.
-        let bytes = stl_special_case_response(&path, path.to_str().unwrap(), Some(6))
-            .unwrap()
-            .expect("the forced count should trigger the preview path");
-        let _ = std::fs::remove_file(&path);
-
-        assert_eq!(&bytes[0..4], b"DFMX");
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()) & 1, 1, "preview flag");
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 10, "original count");
-        assert_eq!(u32::from_le_bytes(bytes[20..24].try_into().unwrap()), 6, "model count");
-    }
-
-    #[test]
-    fn test_load_mesh_file_dispatches_by_extension() {
-        use std::io::Write;
-        use tauri::ipc::IpcResponse;
-
-        let dir = std::env::temp_dir();
-        let stl_path = dir.join("test_load_mesh_file.stl");
-        let obj_path = dir.join("test_load_mesh_file.obj");
-
-        // Binary STL with three degenerate (all-zero) triangles.
-        {
-            let mut file = std::fs::File::create(&stl_path).unwrap();
-            let mut header = [0u8; 84];
-            header[80..84].copy_from_slice(&3u32.to_le_bytes());
-            file.write_all(&header).unwrap();
-            for _ in 0..3 {
-                file.write_all(&[0u8; 50]).unwrap();
-            }
-        }
-        // OBJ with one triangle, far coarser than the display refine's target: the
-        // model is read as written, so it arrives as one triangle.
-        std::fs::write(&obj_path, b"v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let raw = |resp: Result<Response, String>| match resp.unwrap().body().unwrap() {
-            tauri::ipc::InvokeResponseBody::Raw(b) => b,
-            _ => panic!("Expected Raw body"),
-        };
-        // DFMX: body count at 12, body table at 32 (8 bytes each: triangles, then
-        // the packed stream's length), then the packed bodies.
-        let u32_at = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
-        let bodies = |bytes: &[u8]| u32_at(bytes, 12);
-        let body_triangles = |bytes: &[u8], index: usize| u32_at(bytes, 32 + index * 8);
-        let body_packed_len = |bytes: &[u8], index: usize| u32_at(bytes, 36 + index * 8);
-        let described_len = |bytes: &[u8]| {
-            let count = bodies(bytes) as usize;
-            let metadata = u32_at(bytes, 24) as usize;
-            (0..count).fold(32 + count * 8 + metadata, |sum, i| {
-                sum + body_packed_len(bytes, i) as usize
-            })
-        };
-
-        let stl = raw(rt.block_on(load_mesh_file(
-            stl_path.to_str().unwrap().to_string(),
-            Some(true),
-        )));
-        assert_eq!(&stl[0..4], b"DFMX");
-        assert_eq!(u32_at(&stl, 4), MESH_RESPONSE_VERSION, "DFMX version");
-        assert_eq!(bodies(&stl), 1);
-        assert_eq!(body_triangles(&stl, 0), 3);
-        assert_eq!(stl.len(), described_len(&stl));
-        // A single-body load is classified natively, so its report rides the tail
-        // and the frontend has nothing to stage back.
-        let metadata_len = u32_at(&stl, 24) as usize;
-        assert!(metadata_len > 0, "the single-body load should carry a report");
-        let metadata = std::str::from_utf8(&stl[stl.len() - metadata_len..]).unwrap();
-        // `model_triangle_count` is skipped when the classifier found no split, so
-        // the identity assertion is the JSON envelope, not a particular key.
-        assert!(
-            metadata.starts_with("{\"version\""),
-            "the tail should be the report JSON: {metadata}"
-        );
-
-        let obj = raw(rt.block_on(load_mesh_file(
-            obj_path.to_str().unwrap().to_string(),
-            None,
-        )));
-        assert_eq!(&obj[0..4], b"DFMX");
-        assert_eq!(bodies(&obj), 1);
-        assert_eq!(body_triangles(&obj, 0), 1, "the coarse OBJ is read as written");
-        assert_eq!(obj.len(), described_len(&obj));
-
-        // An unsupported extension is an error, not a panic.
-        let bad = dir.join("test_load_mesh_file.xyz");
-        assert!(rt
-            .block_on(load_mesh_file(bad.to_str().unwrap().to_string(), None))
-            .is_err());
-
-        let _ = std::fs::remove_file(&stl_path);
-        let _ = std::fs::remove_file(&obj_path);
-    }
-
-    /// The range loader: a container chunk read from a file, inflated and parsed.
-    ///
-    /// The same pipeline as the byte loader, so what this pins is the range
-    /// arithmetic and the compression codes — a wrong offset or a zlib stream read
-    /// as raw would decode to a mesh that is not the one in the file.
-    #[test]
-    fn test_load_mesh_range_reads_inflates_and_parses_a_chunk() {
-        use std::io::Write;
-        use tauri::ipc::IpcResponse;
-
-        let mut stl = vec![0u8; 84];
-        stl[80..84].copy_from_slice(&3u32.to_le_bytes());
-        stl.extend(std::iter::repeat_n(0u8, 3 * 50));
-        let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
-        encoder.write_all(&stl).unwrap();
-        let packed = encoder.finish().unwrap();
-
-        let dir = std::env::temp_dir().join(format!("df-load-mesh-range-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("container.bin");
-        {
-            let mut file = std::fs::File::create(&path).unwrap();
-            file.write_all(&[0xABu8; 64]).unwrap();
-            file.write_all(&packed).unwrap();
-        }
-        let path = path.to_str().unwrap().to_string();
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let raw = |resp: Result<Response, String>| match resp.unwrap().body().unwrap() {
-            tauri::ipc::InvokeResponseBody::Raw(b) => b,
-            _ => panic!("Expected Raw body"),
-        };
-
-        let bytes = raw(rt.block_on(load_mesh_range(
-            path.clone(),
-            64,
-            packed.len() as u64,
-            1,
-            Some(false),
-            None,
-        )));
-        assert_eq!(&bytes[0..4], b"DFMX");
-        assert_eq!(
-            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            MESH_RESPONSE_VERSION
-        );
-        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 3, "triangles");
-        assert_eq!(
-            u32::from_le_bytes(bytes[28..32].try_into().unwrap()),
-            0,
-            "a caller that will not bake keeps nothing"
-        );
-
-        // The same chunk read as raw bytes is not an STL, and a range that runs off
-        // the end of the file is an error rather than a short payload.
-        assert!(rt
-            .block_on(load_mesh_range(
-                path.clone(),
-                64,
-                packed.len() as u64,
-                7,
-                None,
-                None
-            ))
-            .is_err());
-        assert!(rt
-            .block_on(load_mesh_range(
-                path.clone(),
-                64,
-                100_000_000,
-                1,
-                None,
-                None
-            ))
-            .is_err());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// A caller that will bake gets the mesh kept in the store, under its own client, and
-    /// the payload names it right after the body table.
-    #[test]
-    fn test_load_mesh_range_keeps_the_mesh_for_a_caller_that_will_bake() {
-        use std::io::Write;
-        use tauri::ipc::IpcResponse;
-
-        let mut stl = vec![0u8; 84];
-        stl[80..84].copy_from_slice(&2u32.to_le_bytes());
-        stl.extend(std::iter::repeat_n(0u8, 2 * 50));
-        let dir =
-            std::env::temp_dir().join(format!("df-load-mesh-range-keep-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("container.bin");
-        std::fs::File::create(&path)
-            .unwrap()
-            .write_all(&stl)
-            .unwrap();
-        let path = path.to_str().unwrap().to_string();
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let response = rt
-            .block_on(load_mesh_range(
-                path,
-                0,
-                stl.len() as u64,
-                0,
-                Some(false),
-                Some("range-keep-test".into()),
-            ))
-            .unwrap();
-        let bytes = match response.body().unwrap() {
-            tauri::ipc::InvokeResponseBody::Raw(b) => b,
-            _ => panic!("Expected Raw body"),
-        };
-
-        let id_len = u32::from_le_bytes(bytes[28..32].try_into().unwrap()) as usize;
-        assert!(id_len > 0, "the payload names the kept mesh");
-        let id_at = MESH_RESPONSE_HEADER_BYTES + MESH_RESPONSE_BODY_ENTRY_BYTES;
-        let id = std::str::from_utf8(&bytes[id_at..id_at + id_len]).unwrap();
-        let store = mesh_store::global();
-        assert_eq!(
-            store.owner_of(id).unwrap(),
-            mesh_store::Owner::Frontend("range-keep-test".into())
-        );
-        assert_eq!(store.take_indexed(id).unwrap().triangles.len(), 2);
-
-        // The body still unpacks: the id sits between the table and the packed stream.
-        let packed_len = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
-        let body_at = id_at + id_len;
-        assert_eq!(bytes.len(), body_at + packed_len);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn test_load_mesh_bytes_reads_a_coarse_mesh_as_written() {
-        // One 100 mm triangle: its longest edge is 70x the display refine's threshold
-        // (2% of the bbox diagonal).
-        let corners = [[0.0f32, 0.0, 0.0], [100.0, 0.0, 0.0], [0.0, 100.0, 0.0]];
-        let mut stl = vec![0u8; 84];
-        stl[80..84].copy_from_slice(&1u32.to_le_bytes());
-        stl.extend(std::iter::repeat_n(0u8, 12)); // face normal
-        for corner in corners {
-            for value in corner {
-                stl.extend_from_slice(&value.to_le_bytes());
-            }
-        }
-        stl.extend_from_slice(&[0u8; 2]); // attribute byte count
-        let triangle_count = |response: &[u8]| {
-            u32::from_le_bytes(response[16..20].try_into().unwrap()) as usize
-        };
-
-        // The model is the file: refining it here would move the triangle ids a
-        // stored classification addresses, and grow the mesh on every reload.
-        let as_stored = load_mesh_bytes_response(&stl, false, io::step::StepTolerance::default()).unwrap();
-        assert_eq!(triangle_count(&as_stored), 1);
-    }
-
-    #[test]
-    fn test_load_mesh_bytes_routes_step_by_header() {
-        // The byte route has no file name; the exchange-structure header is what
-        // sends these bytes to the STEP reader instead of the STL one.
-        let step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1 = PRODUCT('p','p','',());\nENDSEC;\nEND-ISO-10303-21;\n";
-        let error = load_mesh_bytes_response(step, false, io::step::StepTolerance::default()).unwrap_err();
-        assert!(error.contains("STEP"), "routed to the STEP reader: {error}");
-    }
-
-    #[test]
-    fn test_load_mesh_bytes_parses_and_classifies() {
-        let mut stl = vec![0u8; 84];
-        stl[80..84].copy_from_slice(&3u32.to_le_bytes());
-        stl.extend(std::iter::repeat_n(0u8, 3 * 50));
-
-        let classified = load_mesh_bytes_response(&stl, true, io::step::StepTolerance::default()).unwrap();
-        assert_eq!(&classified[0..4], b"DFMX");
-        assert_eq!(u32::from_le_bytes(classified[12..16].try_into().unwrap()), 1);
-        let metadata_len = u32::from_le_bytes(classified[24..28].try_into().unwrap()) as usize;
-        assert!(metadata_len > 0, "classify should attach a report");
-        let json = std::str::from_utf8(&classified[classified.len() - metadata_len..]).unwrap();
-        assert!(json.starts_with("{\"version\""));
-
-        // A caller that will repair asks for no report and gets no tail.
-        let plain = load_mesh_bytes_response(&stl, false, io::step::StepTolerance::default()).unwrap();
-        assert_eq!(&plain[0..4], b"DFMX");
-        assert_eq!(u32::from_le_bytes(plain[24..28].try_into().unwrap()), 0);
-        let packed = u32::from_le_bytes(plain[36..40].try_into().unwrap()) as usize;
-        assert_eq!(
-            plain.len(),
-            MESH_RESPONSE_HEADER_BYTES + MESH_RESPONSE_BODY_ENTRY_BYTES + packed
-        );
-        assert!(
-            packed < 16 + 12 + 3 * 12,
-            "the body ships packed, not as raw DFIM"
-        );
-    }
-
-    #[test]
-    fn test_encode_mesh_bodies_appends_metadata_at_the_tail() {
-        let body = IndexedMesh {
-            positions: vec![
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-            ],
-            triangles: vec![[0, 1, 2]],
-        };
-        let json = r#"{"model_triangle_count":1}"#;
-        let bytes =
-            encode_mesh_bodies(std::slice::from_ref(&body), 1, false, Some(1), Some(json), None).unwrap();
-
-        let metadata_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
-        assert_eq!(metadata_len, json.len(), "header carries the metadata length");
-        let packed = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
-        assert_eq!(
-            bytes.len(),
-            MESH_RESPONSE_HEADER_BYTES + MESH_RESPONSE_BODY_ENTRY_BYTES + packed + metadata_len,
-            "tail sits after every body"
-        );
-        assert_eq!(&bytes[bytes.len() - metadata_len..], json.as_bytes());
-    }
-
-    #[test]
-    fn test_encode_mesh_bodies_lays_out_every_body() {
-        let bodies = vec![
-            IndexedMesh {
-                positions: vec![
-                    Vec3::new(0.0, 0.0, 0.0),
-                    Vec3::new(1.0, 0.0, 0.0),
-                    Vec3::new(0.0, 1.0, 0.0),
-                ],
-                triangles: vec![[0, 1, 2]],
-            },
-            IndexedMesh {
-                positions: vec![Vec3::new(0.0, 0.0, 0.0); 4],
-                triangles: vec![[0, 1, 2], [0, 2, 3]],
-            },
-        ];
-        let bytes = encode_mesh_bodies(&bodies, 3, false, None, None, None).unwrap();
-
-        assert_eq!(&bytes[0..4], b"DFMX");
-        assert_eq!(
-            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
-            MESH_RESPONSE_VERSION
-        );
-        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(bytes[16..20].try_into().unwrap()), 3);
-        // Body table records each body's triangle count, in payload order.
-        assert_eq!(u32::from_le_bytes(bytes[32..36].try_into().unwrap()), 1);
-        assert_eq!(u32::from_le_bytes(bytes[40..44].try_into().unwrap()), 2);
-        let packed0 = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
-        let packed1 = u32::from_le_bytes(bytes[44..48].try_into().unwrap()) as usize;
-        assert_eq!(
-            bytes.len(),
-            MESH_RESPONSE_HEADER_BYTES + 2 * MESH_RESPONSE_BODY_ENTRY_BYTES + packed0 + packed1
-        );
-
-        // Bodies are independent streams, each unpacking to its own DFIM: body 1's
-        // vertices are the origin it was built with, so a reader that shared one
-        // stream between them would see body 0's data here.
-        use std::io::Read;
-        let first = MESH_RESPONSE_HEADER_BYTES + 2 * MESH_RESPONSE_BODY_ENTRY_BYTES;
-        let mut raw0 = Vec::new();
-        flate2::read::ZlibDecoder::new(&bytes[first..first + packed0])
-            .read_to_end(&mut raw0)
-            .unwrap();
-        let mut raw1 = Vec::new();
-        flate2::read::ZlibDecoder::new(&bytes[first + packed0..first + packed0 + packed1])
-            .read_to_end(&mut raw1)
-            .unwrap();
-        let body0 = dfim::decode(&raw0).unwrap();
-        let body1 = dfim::decode(&raw1).unwrap();
-        assert_eq!(body0.positions, bodies[0].positions);
-        assert_eq!(body0.triangles, bodies[0].triangles);
-        assert_eq!(body1.positions, bodies[1].positions, "body 1 is the degenerate fixture");
-        assert_eq!(body1.triangles, bodies[1].triangles);
     }
 }
 
@@ -2801,7 +1812,7 @@ mod store_isolation_tests {
     }
 
     #[test]
-    fn a_classify_takes_its_input_and_a_punch_leaves_its_source() {
+    fn a_classify_and_a_punch_leave_their_inputs() {
         let store = mesh_store::global();
         let owner = Owner::Frontend("input-ownership".to_string());
 
@@ -2813,10 +1824,9 @@ mod store_isolation_tests {
         ))
         .expect("classify ran");
         let report: serde_json::Value = serde_json::from_str(&report_json).unwrap();
-        assert_eq!(
-            store.get(&classified).unwrap_err().code(),
-            "unknown",
-            "classify took its input out of the store"
+        assert!(
+            store.get_indexed(&classified).is_ok(),
+            "classify left its input in the store"
         );
 
         let punched = store.put(owner, indexed(cube()));
@@ -2829,6 +1839,7 @@ mod store_isolation_tests {
         assert!(store.get_indexed(&punched).is_ok(), "the punch source is still readable");
 
         store.drop_ids(&[
+            classified,
             punched,
             report["meshId"].as_str().unwrap().to_string(),
             punch["meshId"].as_str().unwrap().to_string(),
@@ -2924,14 +1935,67 @@ mod store_isolation_tests {
     }
 
     fn open_organic_cut_session(owner: &Owner, mesh: IndexedMesh) -> String {
+        open_scaled_organic_cut_session(owner, mesh, [1.0; 3])
+    }
+
+    fn open_scaled_organic_cut_session(owner: &Owner, mesh: IndexedMesh, scale: [f64; 3]) -> String {
         let store = mesh_store::global();
         let mesh_id = store.put(owner.clone(), indexed(mesh));
         let session_id =
-            tauri::async_runtime::block_on(mesh_organic_cut_session_open(mesh_id.clone()))
+            tauri::async_runtime::block_on(mesh_organic_cut_session_open(mesh_id.clone(), scale))
                 .expect("session opened");
         // The session shares the mesh: the entry it was opened from can go at once.
         store.drop_ids(&[mesh_id]);
         session_id
+    }
+
+    /// A session opened at scale 2 cuts the doubled cube, and returns its parts and seam at the
+    /// model's own scale.
+    #[test]
+    fn a_scaled_organic_cut_session_returns_meshes_at_the_model_scale() {
+        let store = mesh_store::global();
+        let owner = Owner::Frontend("organic-cut-scale-test".to_string());
+        let session_id = open_scaled_organic_cut_session(&owner, cube(), [2.0; 3]);
+
+        let report_json = tauri::async_runtime::block_on(mesh_organic_cut_session_apply(
+            session_id.clone(),
+            MID_PLANE_CUT.to_string(),
+        ))
+        .expect("cut ran");
+        let report: serde_json::Value = serde_json::from_str(&report_json).unwrap();
+        let part_ids: Vec<String> = report["partIds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|id| id.as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(part_ids.len(), 2, "{report_json}");
+        let mut top = f32::NEG_INFINITY;
+        let mut seam_plane = Vec::new();
+        for id in &part_ids {
+            let part = store.get_indexed(id).unwrap();
+            top = part.positions.iter().fold(top, |m, p| m.max(p.z));
+            seam_plane.extend(
+                part.positions
+                    .iter()
+                    .map(|p| p.z)
+                    .filter(|z| (z - 2.5).abs() < 1e-4),
+            );
+        }
+        assert_eq!(top, 10.0, "parts come back at the model's scale");
+        assert!(!seam_plane.is_empty(), "the cut at 5 in cut space lands at 2.5");
+        store.drop_ids(&part_ids);
+
+        let belt = r#"{"points":[{"position":[10,0,10]},{"position":[20,10,10]},{"position":[10,20,10]},{"position":[0,10,10]}],"close":true}"#;
+        let response = tauri::async_runtime::block_on(mesh_organic_cut_session_geodesic_loop(
+            session_id.clone(),
+            belt.to_string(),
+        ))
+        .expect("seam walked");
+        for point in f32s(&raw(response)).chunks_exact(3) {
+            assert!((point[2] - 5.0).abs() < 1e-3, "{point:?} is not at the model's scale");
+        }
+        store.drop_ids(&[session_id]);
     }
 
     fn raw(response: Response) -> Vec<u8> {
@@ -3115,8 +2179,11 @@ mod store_isolation_tests {
         assert!(err.starts_with("mesh-store/wrong_kind:"), "{err}");
 
         let session_id = open_organic_cut_session(&owner, cube());
-        let err = tauri::async_runtime::block_on(mesh_organic_cut_session_open(session_id.clone()))
-            .unwrap_err();
+        let err = tauri::async_runtime::block_on(mesh_organic_cut_session_open(
+            session_id.clone(),
+            [1.0; 3],
+        ))
+        .unwrap_err();
         assert!(err.starts_with("mesh-store/wrong_kind:"), "{err}");
 
         store.drop_ids(&[mesh_id, session_id.clone()]);

@@ -96,7 +96,6 @@ function completeEnvelope(): NativeSolidSliceJobEnvelope {
     zaaKernel: 'perturb',
     zaaPattern: 'base2',
     zaaDuplicateZ: false,
-    modelTriangleCount: 10_000_000,
     supportHaloEnabled: true,
     supportHaloRadiusMm: 0.22,
     supportHaloInverseScalePercent: 80,
@@ -198,12 +197,10 @@ test('multi-tank envelope emits tank and boundary preservation fields declared b
   const emitted = toNativeMetadataPayload({
     ...completeEnvelope(),
     tankCount: 2,
-    triangleTankIndex: [0],
     aaPreserveMaterialBoundaries: true,
   });
 
   assert.equal(emitted.tank_count, 2);
-  assert.deepEqual(emitted.triangle_tank_index, [0]);
   assert.equal(emitted.aa_preserve_material_boundaries, true);
 
   const orphans = Object.keys(emitted).filter((key) => !known.has(key));

@@ -1,4 +1,4 @@
-//! The native mesh store's commands: put a mesh or upload one in chunks, read an entry's bytes
+//! The native mesh store's commands: put a mesh, read an entry's bytes
 //! back, drop ids, open a client, and the counters. The store itself is `mesh_store.rs`;
 //! `docs/dev/native-mesh-store.md` has the contract.
 
@@ -7,14 +7,17 @@ use std::sync::Arc;
 use dragonfruit_mesh_core::dfim;
 use tauri::ipc::{InvokeBody, Response};
 
-use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats};
+use crate::mesh_store::{self, Entry, Owner, StoreStats};
 
-/// The header that names the client a raw-body command stores for: `mesh_store_put`, and
-/// `refine_display_mesh` keeping a display mesh for the bake. A raw-body command cannot take JSON
+/// The header that names the client a raw-body command stores for: `mesh_store_put` and
+/// `mesh_load_resident_bytes`. A raw-body command cannot take JSON
 /// arguments as well, so it rides in a header.
 pub(crate) const CLIENT_ID_HEADER: &str = "x-mesh-client-id";
 
-/// Stores a DFIM mesh sent as the raw request body and returns its id.
+const KIND_HEADER: &str = "x-mesh-kind";
+
+/// Stores a DFIM mesh sent as the raw request body and returns its id. With an
+/// `x-mesh-kind: buffer` header the body is stored as a buffer instead.
 #[tauri::command]
 pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let bytes = match request.body() {
@@ -34,49 +37,16 @@ pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, 
     if client.is_empty() {
         return Err("mesh_store_put received an empty x-mesh-client-id header".into());
     }
-    let mesh = dfim::decode(bytes).map_err(|err| format!("mesh-store/bad-mesh: {err}"))?;
-    Ok(mesh_store::global().put(Owner::Frontend(client), Entry::Indexed(Arc::new(mesh))))
-}
-
-/// The header that names the upload a `mesh_store_append` chunk belongs to.
-const UPLOAD_ID_HEADER: &str = "x-mesh-upload-id";
-
-/// Starts an upload of a DFIM mesh of about `total_bytes`, sent in chunks, and returns the
-/// id its entry will have. The entry is for one command to take straight away (the slice), so
-/// it costs the store's budget nothing; see `MeshStore::finish_upload`.
-#[tauri::command]
-pub async fn mesh_store_begin(client_id: String, total_bytes: usize) -> Result<String, String> {
-    let client = client_id.trim();
-    if client.is_empty() {
-        return Err("mesh_store_begin requires a non-empty client id".into());
-    }
-    Ok(mesh_store::global().begin_upload(Owner::Frontend(client.to_string()), total_bytes))
-}
-
-/// Appends the raw request body to the upload named by the `x-mesh-upload-id` header, and
-/// returns the bytes received so far.
-#[tauri::command]
-pub async fn mesh_store_append(request: tauri::ipc::Request<'_>) -> Result<u64, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes,
-        InvokeBody::Json(_) => {
-            return Err("mesh_store_append expects a raw binary body, got JSON".into())
-        }
-    };
-    let upload_id = request
+    let owner = Owner::Frontend(client);
+    if request
         .headers()
-        .get(UPLOAD_ID_HEADER)
-        .ok_or("mesh_store_append is missing its x-mesh-upload-id header")?
-        .to_str()
-        .map_err(|e| format!("invalid x-mesh-upload-id header: {e}"))?
-        .trim();
-    mesh_store::global().append_upload(upload_id, bytes)
-}
-
-/// Finishes an upload: its mesh becomes an entry under the id `mesh_store_begin` returned.
-#[tauri::command]
-pub async fn mesh_store_finish(mesh_id: String) -> Result<FinishedUpload, String> {
-    mesh_store::global().finish_upload(&mesh_id)
+        .get(KIND_HEADER)
+        .is_some_and(|kind| kind.as_bytes() == b"buffer")
+    {
+        return Ok(mesh_store::global().put(owner, Entry::Buffer(bytes.to_vec())));
+    }
+    let mesh = dfim::decode(bytes).map_err(|err| format!("mesh-store/bad-mesh: {err}"))?;
+    Ok(mesh_store::global().put(owner, Entry::Indexed(Arc::new(mesh))))
 }
 
 /// Returns a stored mesh as DFIM, or a buffer's bytes. With `release`, the entry is dropped as
@@ -112,6 +82,34 @@ pub async fn mesh_store_open_client(client_id: String) -> Result<usize, String> 
         log::info!("[mesh_store] dropped {dropped} entries left by an earlier page load");
     }
     Ok(dropped)
+}
+
+/// The ids `mesh_store_lease` found expired or unknown.
+#[derive(serde::Serialize)]
+pub struct LeaseResult {
+    missing: Vec<String>,
+}
+
+/// Keeps these ids from eviction until `mesh_store_release_lease(leaseId)`, and returns the
+/// ids that are gone. A second call with the same lease id adds to it.
+#[tauri::command]
+pub async fn mesh_store_lease(
+    lease_id: String,
+    mesh_ids: Vec<String>,
+    client_id: String,
+) -> Result<LeaseResult, String> {
+    let missing = mesh_store::global().lease(
+        &lease_id,
+        Owner::Frontend(client_id.trim().to_string()),
+        &mesh_ids,
+    );
+    Ok(LeaseResult { missing })
+}
+
+#[tauri::command]
+pub async fn mesh_store_release_lease(lease_id: String) -> Result<(), String> {
+    mesh_store::global().release_lease(&lease_id);
+    Ok(())
 }
 
 #[tauri::command]
