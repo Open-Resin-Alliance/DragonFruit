@@ -1462,6 +1462,80 @@ function computeFootprintMinorWidthMm(
     return Math.max(0, hi - lo);
 }
 
+/**
+ * Mark candidates sitting within 1.2 mm XY and [-0.25, +0.60] mm Z of rapid
+ * early-layer slice expansion fronts (`addedAreaMm2 >= 3.0 mm²`, `growthRatio >= 0.25`,
+ * within the lowest 1.5 mm above component/region birth Z) as growth-protected.
+ */
+function computeGrowthProtected(
+    profile: RepresentativeLayerProfile,
+    candidates: readonly CandidatePoint[],
+    overhangRegions: readonly DetectedIsland[],
+): Set<CandidatePoint> {
+    const protectedSet = new Set<CandidatePoint>();
+    const growth = profile.growth;
+    const grid = profile.growthGrid;
+    if (!growth || growth.length === 0 || !grid || grid.nx <= 0 || grid.ny <= 0) {
+        return protectedSet;
+    }
+
+    const birthZs: number[] = [];
+    if (profile.layers.length > 0 && Number.isFinite(profile.layers[0].zMm)) {
+        birthZs.push(profile.layers[0].zMm);
+    }
+    for (const r of overhangRegions) {
+        if (r.interior || r.steepFlat || !Number.isFinite(r.baseZ)) continue;
+        birthZs.push(r.baseZ);
+    }
+    if (birthZs.length === 0) return protectedSet;
+
+    const rapidFronts: LayerGrowth[] = [];
+    for (const g of growth) {
+        if (g.addedAreaMm2 < 3.0 || g.growthRatio < 0.25 || g.addedCells.length === 0) continue;
+        let inBirthWindow = false;
+        for (let b = 0; b < birthZs.length; b++) {
+            const dz = g.zMm - birthZs[b];
+            if (dz >= -0.10 && dz <= 1.50) {
+                inBirthWindow = true;
+                break;
+            }
+        }
+        if (inBirthWindow) rapidFronts.push(g);
+    }
+    if (rapidFronts.length === 0) return protectedSet;
+
+    const xyRadiusSq = 1.2 * 1.2;
+    for (const c of candidates) {
+        const px = c.tipPos.x;
+        const py = c.tipPos.y;
+        const pz = c.tipPos.z;
+        for (let fi = 0; fi < rapidFronts.length; fi++) {
+            const g = rapidFronts[fi];
+            if (pz < g.zMm - 0.25 || pz > g.zMm + 0.60) continue;
+            const cells = g.addedCells;
+            let hit = false;
+            for (let ci = 0; ci < cells.length; ci++) {
+                const idx = cells[ci];
+                const iy = Math.floor(idx / grid.nx);
+                const ix = idx - iy * grid.nx;
+                const cx = grid.minX + (ix + 0.5) * grid.cellMm;
+                const cy = grid.minY + (iy + 0.5) * grid.cellMm;
+                const dx = px - cx;
+                const dy = py - cy;
+                if (dx * dx + dy * dy <= xyRadiusSq) {
+                    hit = true;
+                    break;
+                }
+            }
+            if (hit) {
+                protectedSet.add(c);
+                break;
+            }
+        }
+    }
+    return protectedSet;
+}
+
 export function optimizeContactsByTraction(
     candidates: CandidatePoint[],
     overhangRegions: readonly DetectedIsland[],
@@ -1519,6 +1593,7 @@ export function optimizeContactsByTraction(
         candidates,
         settings.areaPerSupportMm2,
     );
+    const growthProtected = computeGrowthProtected(profile, candidates, overhangRegions);
 
     for (const region of overhangRegions) {
         if (region.interior || region.steepFlat) continue;
@@ -1622,7 +1697,12 @@ export function optimizeContactsByTraction(
         // the paper's E_f term pays off.
         const cvTRegion = (region.areaMm2 ?? 0) >= 50 && (region.overhangAngleDeg ?? 0) <= 15;
         const cvtMovable = cvTRegion
-            ? seeds.map((seed) => organicId(seed.candidate.id) && !seed.candidate.nearBase && !seed.candidate.snappedMicroIslandId)
+            ? seeds.map((seed) =>
+                organicId(seed.candidate.id)
+                && !seed.candidate.nearBase
+                && !seed.candidate.snappedMicroIslandId
+                && !(growthProtected.has(seed.candidate) && seed.candidate.id.startsWith('fill-')),
+            )
             : [];
         if (cvtMovable.some(Boolean)) {
             const moved = cvtRepositionPoints(
@@ -1856,12 +1936,22 @@ export function optimizeContactsByTraction(
                     );
 
                 const isSafeToPruneSeed = (idx: number): boolean => {
+                    const seedCand = seeds[idx].candidate;
+                    const seedPos = seedCand.tipPos;
+                    const isGrowthProtected = growthProtected.has(seedCand);
                     const addedDemand = new Map<number, number>();
                     for (let i = 0; i < si; i++) {
                         if (nearestIdx[i] !== idx) continue;
                         const alt = secondIdx[i];
                         if (alt < 0) return false;
                         const altPos = seeds[alt].candidate.tipPos;
+                        if (
+                            isGrowthProtected
+                            && altPos.z < seedPos.z - 0.05
+                            && Math.hypot(seedPos.x - altPos.x, seedPos.y - altPos.y) > 1.25
+                        ) {
+                            return false;
+                        }
                         const dx = sx[i] - altPos.x;
                         const dy = sy[i] - altPos.y;
                         if (dx * dx + dy * dy > pruneReachSqCap) {
@@ -2073,6 +2163,13 @@ export function optimizeContactsByTraction(
                             // voxel Voronoi coverage — only prune unowned fragments
                             // or sub-reach cross-region doublets here.
                             if (ownerI !== undefined && ownerI === largeRegionOwnerByCandidate.get(hk)) continue;
+                            if (
+                                growthProtected.has(c)
+                                && hk.tipPos.z < p.z - 0.05
+                                && Math.hypot(p.x - hk.tipPos.x, p.y - hk.tipPos.y) > 1.25
+                            ) {
+                                continue;
+                            }
                             // Only a same-level or slightly lower tip can cover c
                             // (lower Z prints first — never drop a leading edge for a higher tip;
                             // also block absorption across empty air saddles between spike tips).

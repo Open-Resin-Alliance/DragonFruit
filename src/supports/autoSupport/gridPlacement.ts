@@ -387,6 +387,8 @@ export interface BoundarySampleOptions {
     trailingEdgeFactor?: number;
     /** Enable Z-graded leading/trailing spacing when loop Z span >= 0.4 mm (default `true`). */
     tiltEnabled?: boolean;
+    /** When set, apply an intra-region birth-zone Z-gradient for dz = z - baseZ <= 1.40 mm. */
+    birthZoneBaseZ?: number;
 }
 
 export function sampleBoundary2D(
@@ -591,6 +593,17 @@ export function sampleBoundary2D(
                     localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * leadFactor);
                 } else if (meanZ >= trailThreshold) {
                     localSpacing = spacing * trailFactor;
+                }
+            }
+            if (options?.birthZoneBaseZ !== undefined && zWeight > 0) {
+                const meanDz = (zSum / zWeight) - options.birthZoneBaseZ;
+                if (meanDz <= 1.40) {
+                    const t = Math.max(0, Math.min(1, (meanDz - 0.15) / 1.25));
+                    const birthScale = 0.68 + 0.32 * t;
+                    const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, spacing * birthScale);
+                    if (birthSpacing < localSpacing) {
+                        localSpacing = birthSpacing;
+                    }
                 }
             }
 
@@ -1139,17 +1152,61 @@ export function generateGridCandidates(
 
         const ringFloor = nearPlateFlat ? 1.2 : PERIMETER_SPACING_FLOOR_MM;
         const ringSpacing = Math.max(ringFloor, spacing * PERIMETER_RING_FACTOR) * stride;
-        const anchorBackoffSq = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing) ** 2;
+        const anchorBackoff = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing);
+        const anchorBackoffSq = anchorBackoff * anchorBackoff;
+        const relaxedBackoff = Math.max(0.55, 0.42 * ringSpacing);
+        const relaxedBackoffSq = relaxedBackoff * relaxedBackoff;
         const isNearPinnedAnchor = (x: number, y: number, z: number): boolean => {
             for (const a of pinnedAnchors) {
                 const dx = x - a.x;
                 const dy = y - a.y;
-                if (dx * dx + dy * dy <= anchorBackoffSq && Math.abs(z - a.z) <= 1.0) {
+                const distSq = dx * dx + dy * dy;
+                const dz = z - a.z;
+                if (Math.abs(dz) > 1.0) continue;
+                if (dz >= 0.18 && distSq >= 0.95 * 0.95) {
+                    if (distSq <= relaxedBackoffSq) return true;
+                } else if (distSq <= anchorBackoffSq) {
                     return true;
                 }
             }
             return false;
         };
+
+        // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm²).
+        let birthZoneActive = false;
+        const birthContourPixels: Array<{ x: number; y: number; z: number }> = [];
+        const birthContourFallback: Array<{ x: number; y: number; z: number }> = [];
+        if ((island.areaMm2 ?? 0) >= 16.0 && !island.steepFlat && voxels.count > 0) {
+            let bMinX = Infinity;
+            let bMaxX = -Infinity;
+            let bMinY = Infinity;
+            let bMaxY = -Infinity;
+            let birthCount = 0;
+            for (let i = 0; i < voxels.count; i++) {
+                const vz = footprintZ(voxels, i) ?? island.baseZ;
+                const dz = vz - island.baseZ;
+                if (dz <= 0.08 || dz > 1.25) continue;
+                const vx = footprintX(voxels, i);
+                const vy = footprintY(voxels, i);
+                if (dz <= 0.60) {
+                    birthCount++;
+                    if (vx < bMinX) bMinX = vx;
+                    if (vx > bMaxX) bMaxX = vx;
+                    if (vy < bMinY) bMinY = vy;
+                    if (vy > bMaxY) bMaxY = vy;
+                }
+                if (dz >= 0.22 && dz <= 0.48) {
+                    birthContourPixels.push({ x: vx, y: vy, z: vz });
+                } else if (dz >= 0.18 && dz <= 0.55) {
+                    birthContourFallback.push({ x: vx, y: vy, z: vz });
+                }
+            }
+            const cellAreaMm2 = (island.areaMm2 ?? 0) / Math.max(1, voxels.count);
+            const birthAreaMm2 = birthCount * cellAreaMm2;
+            const birthSpanXY = birthCount > 0 ? Math.hypot(bMaxX - bMinX, bMaxY - bMinY) : 0;
+            birthZoneActive = birthSpanXY >= 2.4 || birthAreaMm2 >= 4.0;
+        }
+        const regionEmittedXY: Array<{ x: number; y: number }> = [];
 
         const emitPoint = (
             x: number,
@@ -1254,6 +1311,7 @@ export function generateGridCandidates(
                 interior: island.interior,
                 nearBase: (isCompactNearPlate && (emitZ - resolvedMinZ) <= resolvedWindowMm) || undefined,
             });
+            regionEmittedXY.push({ x: emitX, y: emitY });
         };
 
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
@@ -1367,7 +1425,10 @@ export function generateGridCandidates(
                 insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
                 ringSpacing,
                 surfaceAt,
-                { tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat },
+                {
+                    tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat,
+                    birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
+                },
             ) ?? [];
             for (const b of boundary) {
                 if (isNearPinnedAnchor(b.x, b.y, b.z)) continue;
@@ -1476,6 +1537,43 @@ export function generateGridCandidates(
                 if (!sampled) continue;
                 if (isNearPinnedAnchor(b.x, b.y, sampled.z)) continue;
                 emitPoint(b.x, b.y, sampled.z, 'fill', sampled.faceIndex ?? b.faceIndex ?? null);
+            }
+        }
+
+        if (birthZoneActive) {
+            const contourPool = birthContourPixels.length > 0 ? birthContourPixels : birthContourFallback;
+            if (contourPool.length > 0) {
+                let cMinX = Infinity;
+                let cMaxX = -Infinity;
+                let cMinY = Infinity;
+                let cMaxY = -Infinity;
+                for (const p of contourPool) {
+                    if (p.x < cMinX) cMinX = p.x;
+                    if (p.x > cMaxX) cMaxX = p.x;
+                    if (p.y < cMinY) cMinY = p.y;
+                    if (p.y > cMaxY) cMaxY = p.y;
+                }
+                const sortByY = (cMaxY - cMinY) >= (cMaxX - cMinX);
+                contourPool.sort((a, b) => (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y));
+                const minDistSq = (0.65 * spacing) ** 2;
+                let contourEmitted = 0;
+                for (const p of contourPool) {
+                    if (contourEmitted >= 8) break;
+                    let covered = false;
+                    for (const existing of regionEmittedXY) {
+                        const dx = p.x - existing.x;
+                        const dy = p.y - existing.y;
+                        if (dx * dx + dy * dy < minDistSq) {
+                            covered = true;
+                            break;
+                        }
+                    }
+                    if (covered) continue;
+                    const s = surfaceAt(p.x, p.y);
+                    if (!s || isNearPinnedAnchor(p.x, p.y, s.z)) continue;
+                    emitPoint(p.x, p.y, s.z, 'fill', s.faceIndex);
+                    contourEmitted++;
+                }
             }
         }
 
