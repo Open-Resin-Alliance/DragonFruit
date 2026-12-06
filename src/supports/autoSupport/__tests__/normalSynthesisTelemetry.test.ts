@@ -824,3 +824,169 @@ test('autoPlace L5225 self-support wall filter stays invariant between raw and m
         setSettings(prevSettings);
     }
 });
+
+test('autoPlace resolves downward overhang above upward-facing shell 0.04 mm below on DoubleSide mesh', () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    try {
+        // Upper box [x:-3..3, y:-3..3, z:12..18] plus a narrow upward-facing patch at z=11.96 directly beneath (0,0,12),
+        // paired with an unobstructed anchor on the same overhang face at (2.2, 0, 12).
+        const box = new THREE.BoxGeometry(6, 6, 6).toNonIndexed();
+        box.translate(0, 0, 15);
+        const boxPos = box.getAttribute('position') as THREE.BufferAttribute;
+        const patchVerts = new Float32Array([
+            -0.35, -0.35, 11.96,  0.35, -0.35, 11.96,  0.35, 0.35, 11.96,
+            -0.35, -0.35, 11.96,  0.35,  0.35, 11.96, -0.35, 0.35, 11.96,
+        ]);
+        const merged = new Float32Array(boxPos.array.length + patchVerts.length);
+        merged.set(boxPos.array as Float32Array, 0);
+        merged.set(patchVerts, boxPos.array.length);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(merged, 3));
+        geo.computeVertexNormals();
+        accelerateGeometry(geo);
+        const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+
+        const islands: DetectedIsland[] = [
+            {
+                id: 'v-over-seam',
+                source: 'voxel',
+                class: 'minimaOnly',
+                isDetached: false,
+                interior: false,
+                contact: new THREE.Vector3(0, 0, 12),
+                baseZ: 12,
+                areaMm2: 0.4,
+            },
+            {
+                id: 'v-host',
+                source: 'voxel',
+                class: 'minimaOnly',
+                isDetached: false,
+                interior: false,
+                contact: new THREE.Vector3(2.2, 0, 12),
+                baseZ: 12,
+                areaMm2: 0.4,
+            },
+        ];
+
+        const plan = computeAutoSupportPlan(
+            islands,
+            'seam-model',
+            {
+                debugSkipAutoBracing: true,
+                stabilizationEnabled: false,
+                minimaReinforcementEnabled: false,
+                leafCapOrbit: false,
+            },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        assert.equal(plan.analytics.islandsUncovered, 0);
+        const placedCones = [
+            ...Object.values(plan.support.trunks),
+            ...Object.values(plan.support.leaves),
+            ...Object.values(plan.support.branches),
+        ]
+            .map((e) => e.contactCone)
+            .filter((c): c is NonNullable<typeof c> => Boolean(c));
+        const nearSeam = placedCones.filter(
+            (c) => Math.hypot(c.pos.x, c.pos.y) < 0.5 && Math.abs(c.pos.z - 12) < 0.2,
+        );
+        assert.ok(nearSeam.length >= 1, 'expected support placed on downward overhang above seam');
+        for (const cone of nearSeam) {
+            const snz = cone.surfaceNormal?.z ?? cone.normal.z;
+            assert.ok(snz < -0.5, `expected downward surface normal, got z=${snz}`);
+        }
+    } finally {
+        setSettings(prevSettings);
+    }
+});
+
+test('autoPlace leaf fanning does not push analytics.areaCoverage above 1.0', () => {
+    const prevSettings = getSettings();
+    setSettings(createDefaultSettings());
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    initializeBVH();
+
+    try {
+        // Two islands on a slab: overhang at (4.5,0,12) sits above a lower box blocking its vertical trunk,
+        // and voxel island at (1.5,0,12.1) places a host later that leaf-fans to (4.5,0,12).
+        const upper = new THREE.BoxGeometry(12, 6, 4).toNonIndexed();
+        upper.translate(2, 0, 14);
+        const blocker = new THREE.BoxGeometry(3, 3, 2).toNonIndexed();
+        blocker.translate(4.5, 0, 7);
+        const uArr = upper.getAttribute('position').array as Float32Array;
+        const bArr = blocker.getAttribute('position').array as Float32Array;
+        const combined = new Float32Array(uArr.length + bArr.length);
+        combined.set(uArr, 0);
+        combined.set(bArr, uArr.length);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(combined, 3));
+        geo.computeVertexNormals();
+        accelerateGeometry(geo);
+        const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }));
+        mesh.updateMatrixWorld(true);
+
+        const partialVoxels = [
+            ...Array.from({ length: 8 }, (_, k) => ({ x: 1.5 + k * 0.05, y: 0, z: 12 })),
+            { x: 4.5, y: 0, z: 12 },
+            { x: 4.6, y: 0, z: 12 },
+        ];
+        const islands: DetectedIsland[] = [
+            {
+                id: 'ov-partial',
+                source: 'overhang',
+                isDetached: false,
+                interior: false,
+                contact: new THREE.Vector3(4.5, 0, 12),
+                baseZ: 12,
+                maxZ: 12,
+                areaMm2: 2.0,
+                overhangAngleDeg: 0,
+                surfaceNormal: { x: 0, y: 0, z: -1 },
+                contactVoxels: footprintFromPoints(partialVoxels, 0.25),
+            },
+            {
+                id: 'isl-host',
+                source: 'voxel',
+                class: 'minimaOnly',
+                isDetached: false,
+                interior: false,
+                contact: new THREE.Vector3(1.5, 0, 12.1),
+                baseZ: 12.1,
+                areaMm2: 1.0,
+            },
+        ];
+
+        const plan = computeAutoSupportPlan(
+            islands,
+            'coverage-cap-model',
+            {
+                debugSkipAutoBracing: true,
+                stabilizationEnabled: false,
+                minimaReinforcementEnabled: false,
+                gridAreaThresholdMm2: 20,
+            },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        assert.equal(plan.analytics.islandsUncovered, 0);
+        assert.ok(
+            plan.analytics.areaCoverage <= 1.0 + 1e-9,
+            `expected areaCoverage <= 1.0, got ${plan.analytics.areaCoverage}`,
+        );
+    } finally {
+        setSettings(prevSettings);
+    }
+});

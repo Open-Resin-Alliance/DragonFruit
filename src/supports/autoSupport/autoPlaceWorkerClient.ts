@@ -19,6 +19,7 @@ import { getRegisteredMeshesForAutoBrace } from '../autoBracing/meshGeometryStor
 import { SUPPORT_TYPES, type SupportCollectionKey } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { commitAutoPlacePlan, logAutoPlaceTimings, runAutoPlace } from './autoPlace';
+import { verifyAndCloseSliceIslands } from './sliceVerification';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import * as THREE from 'three';
 import { getModelMesh, getModelSourceMesh } from './meshStore';
@@ -478,6 +479,21 @@ export async function runAutoPlaceInWorker(
     // timing breakdown is the whole point of having it: log it here, where the
     // log bridge can see it.
     logAutoPlaceTimings(plan?.analytics.timings);
+
+    if (plan) {
+        const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
+        if (verifyMesh) {
+            try {
+                const verified = await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
+                    layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
+                    settingsOverride,
+                });
+                plan = verified.plan;
+            } catch (error) {
+                console.warn('[AutoSupport] Slice verification pass skipped (non-fatal):', error);
+            }
+        }
+    }
 
     return commitAutoPlacePlan(plan, beforeOverride);
 }

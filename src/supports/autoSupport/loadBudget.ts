@@ -187,11 +187,27 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
             const distanceMm = cells.has(cell) ? 0 : nearestCellDistanceMm(cells, cell);
             if (distanceMm > CONTACT_ASSIGNMENT_MM) continue;
             // A contact belongs to the surface it landed on, not to the platform
-            // under it: plan distance decides, and the island whose own height
-            // matches the tip decides the tie.
-            const heightMm = Math.abs(island.baseZ - contact.tip.z);
+            // under it: plan distance decides, and the island whose Z span
+            // contains the tip breaks ties in favor of the sheet over a co-located speck.
+            const maxZ = Math.max(island.baseZ, island.maxZ ?? island.baseZ);
+            const heightMm = contact.tip.z < island.baseZ
+                ? island.baseZ - contact.tip.z
+                : contact.tip.z > maxZ
+                    ? contact.tip.z - maxZ
+                    : 0;
             const score = distanceMm + heightMm;
-            if (score < bestScoreMm) {
+            const candidateIsOverhang = island.source === 'overhang';
+            const ownerIsTinyNonOverhang =
+                owner !== null && owner.source !== 'overhang' && (owner.areaMm2 ?? 0) <= 0.5;
+            const ownerIsOverhang = owner !== null && owner.source === 'overhang';
+            const candidateIsTinyNonOverhang =
+                !candidateIsOverhang && (island.areaMm2 ?? 0) <= 0.5;
+
+            const wins = owner === null
+                || (candidateIsOverhang && ownerIsTinyNonOverhang && score <= bestScoreMm + 0.15)
+                || (!(ownerIsOverhang && candidateIsTinyNonOverhang && bestScoreMm <= score + 0.15)
+                    && score < bestScoreMm);
+            if (wins) {
                 bestScoreMm = score;
                 owner = island;
             }

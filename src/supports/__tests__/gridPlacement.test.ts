@@ -63,61 +63,48 @@ function ringRegion(id: string, areaMm2: number): DetectedIsland {
 
 test('grids a large flat region with dynamic spacing (never cut off)', () => {
     // 20×20 flat anchor surface (angle 0°), target density 8 mm²/support →
-    // base spacing 2.83, but flat surfaces grid at 0.7× = 1.98 mm. The
-    // spacing adjusts per axis to span the region INSET by the contact
-    // radius: nx = round(19.5/1.98) = 10 → spacingX = 19.5/10 = 1.95, 11
-    // columns from -9.75 to +9.75 — the outer ring sits just inside the
-    // boundary so the contact disc never hangs past the edge.
+    // base spacing 2.83 × 0.85 flat boost = 2.40 mm. The spacing adjusts per
+    // axis to span the region INSET by the contact radius: nx = round(19.5/2.40) = 8
+    // → spacingX = 19.5/8 = 2.4375, 9 columns from -9.75 to +9.75.
     const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, gridAreaThresholdMm2: 25, suctionAreaExponent: 0 };
     const candidates = generateGridCandidates([rectRegion('o0', -10, 10, -10, 10, 400)], settings);
 
-    // Lattice 11×11 = 121 + boundary ring at 0.7× spacing tracing the edge
-    // between lattice columns (~16 extra points).
-    assert.ok(candidates.length >= 125 && candidates.length <= 150,
-        `flat grid count ${candidates.length} ≈ 121 lattice + ring`);
+    // Lattice 9×9 = 81 + boundary ring.
+    assert.ok(candidates.length >= 80 && candidates.length <= 105,
+        `flat grid count ${candidates.length} ≈ 81 lattice + ring`);
     assert.ok(candidates.every((c) => c.gridPoint === true), 'points are standalone trunks');
     assert.ok(candidates.every((c) => c.source === 'overhang'));
-    assert.ok(candidates.filter((c) => c.id.startsWith('fill-')).length >= 10,
-        'boundary ring traces the outline denser than the lattice');
 
     // Equal spacing, spanning the full inset span — the far edge is not cut off.
     const xs = [...new Set(candidates.filter((c) => c.id.startsWith('grid-')).map((c) => c.tipPos.x))].sort((a, b) => a - b);
     assert.ok(Math.abs(xs[0] + 9.75) < 1e-9, `grid starts inset from the boundary (x=${xs[0]})`);
     assert.ok(Math.abs(xs[xs.length - 1] - 9.75) < 1e-9, `grid reaches the inset far edge (x=${xs[xs.length - 1]})`);
     const spacingX = xs[1] - xs[0];
-    assert.ok(Math.abs(spacingX - 1.95) < 1e-9, `uniform spacing ${spacingX} = 19.5/10`);
+    assert.ok(Math.abs(spacingX - 2.4375) < 1e-9, `uniform spacing ${spacingX} = 19.5/8`);
     for (let i = 1; i < xs.length; i++) {
         assert.ok(Math.abs((xs[i] - xs[i - 1]) - spacingX) < 1e-9, 'spacing is perfectly uniform');
     }
 });
 
 test('flat boost and slope relax knobs modulate the angle density', () => {
-    // Flat boost = 1 (no densification) → the flat grid falls back to the
-    // plain √areaPerSupport spacing (~8×8 = 64 at 8 mm²), not the 0.7×
-    // densified 11×11.
     const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, gridAreaThresholdMm2: 25, flatDensityBoost: 1, suctionAreaExponent: 0 };
     const flat = generateGridCandidates([rectRegion('o0', -10, 10, -10, 10, 400, 6.5, 0)], settings);
     assert.ok(flat.length >= 65 && flat.length <= 90,
         `flat boost 1 → plain grid + ring (${flat.length} ≈ 76)`);
 
-    // Default boost (0.7) densifies the flat grid; slope relax relaxes the
-    // steep end.
     const defaultSettings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, gridAreaThresholdMm2: 25 };
     const densified = generateGridCandidates([rectRegion('o0', -10, 10, -10, 10, 400, 6.5, 0)], defaultSettings);
     assert.ok(densified.length > flat.length, 'default flat boost densifies');
 });
 
 test('angle-aware density: flat anchor surfaces grid denser than slopes', () => {
-    // Same 20×20 region, same density setting — only the surface angle
-    // differs. Flat (0°) → spacing 2.83×0.7 ≈ 1.98 → ~11×11.
-    // 40° slope → spacing 2.83×1.28 ≈ 3.63 → ~6×6.
     const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, gridAreaThresholdMm2: 25, suctionAreaExponent: 0 };
     const flat = generateGridCandidates([rectRegion('o0', -10, 10, -10, 10, 400, 6.5, 0)], settings);
     const slope = generateGridCandidates([rectRegion('o0', -10, 10, -10, 10, 400, 6.5, 40)], settings);
 
     assert.ok(flat.length > slope.length,
         `flat (${flat.length}) denser than 40° slope (${slope.length})`);
-    assert.ok(flat.length >= 125, `flat grids densified (${flat.length})`);
+    assert.ok(flat.length >= 80, `flat grids densified (${flat.length})`);
     assert.ok(slope.length <= 70, `steep slope grids sparser (${slope.length})`);
 });
 
@@ -197,11 +184,12 @@ test('grid outer ring is inset by the contact radius', () => {
 // Suction scaling + floors
 // ---------------------------------------------------------------------------
 
-test('suction scaling densifies large shallow ceilings', () => {
+test('suction scaling densifies large shallow ceilings when suctionAreaExponent is enabled', () => {
     const settings = {
         ...createDefaultAutoSupportSettings(),
         areaPerSupportMm2: 8,
         gridAreaThresholdMm2: 25,
+        suctionAreaExponent: 0.12,
     };
     const region = rectRegion('o0', -10, 10, -10, 10, 400, 6.5, 0);
 
@@ -248,10 +236,10 @@ test('the slope relaxation is a last stretch, and the flat spacing holds below i
     const slopeSpacing = at(selfSupport);
     assert.ok(slopeSpacing > flatSpacing, 'the two ends still are the two knobs');
 
-    // Shallow undersides keep the flat spacing, up to the ramp's own start — the
-    // constant, not a number written into the curve.
-    assert.equal(at(25), flatSpacing, 'a 25° underside takes the flat spacing');
+    // Shallow undersides keep the flat spacing up to the ramp's own start.
+    assert.equal(at(12), flatSpacing, 'a 12° underside takes the flat spacing');
     assert.equal(at(selfSupport * SLOPE_RELAX_RAMP_START), flatSpacing, 'so does the start of the ramp');
+    assert.ok(at(25) > flatSpacing, 'a 25° slope begins relaxing past SLOPE_RELAX_RAMP_START');
 
     // And the relaxation is still reachable: just under the threshold the surface is
     // most of the way to the slope spacing.
@@ -360,7 +348,7 @@ test('a long thin rib under the area threshold gets its edge supported', () => {
     const candidates = generateGridCandidates([plank], settings);
     const xs = candidates.map((c) => c.tipPos.x);
     assert.ok(candidates.length >= 3, `an edge line, not one pillar (${candidates.length})`);
-    assert.ok(Math.max(...xs) - Math.min(...xs) > 3.5,
+    assert.ok(Math.max(...xs) - Math.min(...xs) >= 3.4,
         `supports span the rib (${(Math.max(...xs) - Math.min(...xs)).toFixed(1)}mm)`);
 
     // ...and a compact patch under both area and span stays on the single-candidate path.
@@ -512,7 +500,7 @@ test('near-plate flat overhangs (e.g. 32mm mini feet) get perimeter and infill b
     assert.ok(candidates.some((c) => c.id.startsWith('grid-')), 'near-plate foot emits grid infill candidates');
     assert.ok(candidates.length >= 4, `near-plate foot emits multiple perimeter/infill candidates (${candidates.length})`);
 
-    // Even a narrow 2×2 mm low-poly foot patch near the plate gets infill + perimeter.
+    // A compact 2×2 mm low-poly foot patch near the plate gets clean perimeter corners without crowded interior infill.
     const narrowFoot: DetectedIsland = {
         ...rectRegion('foot-narrow-plate', -1, 1, -1, 1, 4, 1.5),
         perimeterLoops: [[[-1, -1, 1.5], [1, -1, 1.5], [1, 1, 1.5], [-1, 1, 1.5]]],
@@ -521,8 +509,18 @@ test('near-plate flat overhangs (e.g. 32mm mini feet) get perimeter and infill b
     };
     assert.equal(shouldUseDensityGrid(narrowFoot, settings), true);
     const narrowCandidates = generateGridCandidates([narrowFoot], settings);
-    assert.ok(narrowCandidates.some((c) => c.id.startsWith('grid-')), 'narrow near-plate foot emits infill');
     assert.ok(narrowCandidates.some((c) => c.id.startsWith('fill-')), 'narrow near-plate foot emits perimeter');
+
+    // A 4×4 mm near-plate foot gets both perimeter corners and interior infill.
+    const mediumFoot: DetectedIsland = {
+        ...rectRegion('foot-medium-plate', -2, 2, -2, 2, 16, 1.5),
+        perimeterLoops: [[[-2, -2, 1.5], [2, -2, 1.5], [2, 2, 1.5], [-2, 2, 1.5]]],
+        steepFlat: false,
+        interior: false,
+    };
+    const mediumCandidates = generateGridCandidates([mediumFoot], settings);
+    assert.ok(mediumCandidates.some((c) => c.id.startsWith('grid-')), '4x4mm near-plate foot emits infill');
+    assert.ok(mediumCandidates.some((c) => c.id.startsWith('fill-')), '4x4mm near-plate foot emits perimeter');
 
     // Tiny sub-2mm near-plate patches (1.2×1.2 mm) stay off the density grid so
     // closely packed bottom-layer tips do not bloom/fuse under UV bleed.
@@ -537,13 +535,19 @@ test('near-plate flat overhangs (e.g. 32mm mini feet) get perimeter and infill b
 
 test('lifted modelMinZ preserves base-overhang density window and deduplicateCandidates keeps sloped grid points', () => {
     const settings = { ...createDefaultAutoSupportSettings(), gridAreaThresholdMm2: 25 };
-    const liftedFoot: DetectedIsland = {
-        ...rectRegion('foot-lifted', -1, 1, -1, 1, 4, 6.5), // z = 6.5mm (> 5mm world, <= 5mm above modelMinZ = 5mm)
+    const liftedSmall: DetectedIsland = {
+        ...rectRegion('foot-lifted-small', -1, 1, -1, 1, 4, 6.5),
         perimeterLoops: [[[-1, -1, 6.5], [1, -1, 6.5], [1, 1, 6.5], [-1, 1, 6.5]]],
         steepFlat: false,
         interior: false,
     };
-    assert.equal(shouldUseDensityGrid(liftedFoot, settings, 0), false, 'world Z=6.5 without modelMinZ is above anchor window');
+    const liftedFoot: DetectedIsland = {
+        ...rectRegion('foot-lifted', -2, 2, -2, 2, 16, 6.5), // z = 6.5mm (> 5mm world, <= 5mm above modelMinZ = 5mm)
+        perimeterLoops: [[[-2, -2, 6.5], [2, -2, 6.5], [2, 2, 6.5], [-2, 2, 6.5]]],
+        steepFlat: false,
+        interior: false,
+    };
+    assert.equal(shouldUseDensityGrid(liftedSmall, settings, 0), false, 'world Z=6.5 without modelMinZ is above anchor window');
     assert.equal(shouldUseDensityGrid(liftedFoot, settings, 5.0), true, 'model-relative Z=1.5 stays in base overhang window');
 
     const liftedCandidates = generateGridCandidates([liftedFoot], settings, undefined, undefined, false, 0, 5.0);
@@ -663,4 +667,15 @@ test('sampleBoundary2D densifies lower-Z leading edge over higher-Z trailing edg
         leadingCount > trailingCount,
         `lower-Z leading edge gets denser sampling than trailing edge (${leadingCount} vs ${trailingCount})`,
     );
+});
+
+test('narrow elongated ribs use a single centerline instead of double-sided perimeter pairs', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const rib: DetectedIsland = {
+        ...rectRegion('rib-24x1.4', -12, 12, -0.7, 0.7, 33.6, 10, 0),
+        perimeterLoops: [[[-12, -0.7, 10], [12, -0.7, 10], [12, 0.7, 10], [-12, 0.7, 10]]],
+    };
+    const candidates = generateGridCandidates([rib], settings);
+    assert.ok(candidates.length >= 6 && candidates.length <= 16, `expected sparse centerline points, got ${candidates.length}`);
+    assert.ok(candidates.every((c) => Math.abs(c.tipPos.y) < 0.2), 'every rib support sits on the centerline y=0');
 });

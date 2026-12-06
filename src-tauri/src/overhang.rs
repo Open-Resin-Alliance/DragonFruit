@@ -200,6 +200,41 @@ pub fn classify_overhangs(
         is_overhang.push(o);
     }
 
+    if is_overhang.iter().any(|&o| o) {
+        let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(mesh);
+        let down = Vec3::new(0.0, 0.0, -1.0);
+        // Reject overhang triangles buried inside solid shells or inside
+        // unprintable thin air gaps where no support tip or side member fits.
+        is_overhang = (0..tri_count)
+            .into_par_iter()
+            .map(|fi| {
+                if !is_overhang[fi] {
+                    return false;
+                }
+                let fi_u32 = fi as u32;
+                let [a, b, c] = mesh.tri_positions(fi_u32);
+                let centroid = a.add(b).add(c).scale(1.0 / 3.0);
+                let n = normal[fi];
+                let orig = centroid
+                    .add(n.scale(1e-4))
+                    .add(Vec3::new(1.123e-5, 2.456e-5, 0.0));
+                let exits = bvh.ray_hit_count_with_filter(mesh, orig, down, &|hit_fi| {
+                    hit_fi != fi_u32 && normal[hit_fi as usize].z < 0.0
+                });
+                let entries = bvh.ray_hit_count_with_filter(mesh, orig, down, &|hit_fi| {
+                    hit_fi != fi_u32 && normal[hit_fi as usize].z > 0.0
+                });
+                if exits > entries {
+                    return false;
+                }
+                let gap_orig = centroid
+                    .add(n.scale(5e-3))
+                    .add(Vec3::new(1.123e-5, 2.456e-5, 0.0));
+                !is_unreachable_thin_air_gap(&bvh, mesh, gap_orig, 0.05)
+            })
+            .collect();
+    }
+
     // Triangle adjacency through undirected edges (min, max vertex id), as one
     // flat array sorted by edge key. Union-find is order-independent over the
     // edge pairs, so grouping stays deterministic.
@@ -392,10 +427,12 @@ pub fn classify_overhangs(
         return Vec::new();
     }
 
-    let mut regions: Vec<OverhangRegion> = groups
+    let regions: Vec<OverhangRegion> = groups
         .into_par_iter()
         .map(|(_, triangle_ids)| build_region(mesh, &normal, triangle_ids, px_mm, base_z, false))
         .collect();
+
+    let mut regions = filter_self_supporting_micro_overhangs(mesh, &edges, &is_overhang, regions);
 
     // Steep flats ride the same region shape, so the density grid, the surface
     // sampler and the perimeter ring all treat them as ordinary overhangs.
@@ -403,6 +440,106 @@ pub fn classify_overhangs(
         mesh, &normal, &edges, threshold, px_mm, base_z,
     ));
     regions
+}
+
+/// Filter tiny sub-tip overhang facets and short self-supporting cantilevers
+/// anchored directly to a rising wall below them.
+fn filter_self_supporting_micro_overhangs(
+    mesh: &IndexedMesh,
+    edges: &[EdgeRef],
+    is_overhang: &[bool],
+    regions: Vec<OverhangRegion>,
+) -> Vec<OverhangRegion> {
+    const DEGENERATE_PROJECTED_AREA_MM2: f32 = 0.02;
+    const MICRO_PROJECTED_AREA_MM2: f32 = 0.12;
+    const MICRO_MAJOR_SPAN_MM: f32 = 0.6;
+    const CANTILEVER_CHECK_MAX_AREA_MM2: f32 = 4.0;
+
+    regions
+        .into_iter()
+        .filter(|r| {
+            if r.projected_area_mm2 < DEGENERATE_PROJECTED_AREA_MM2 {
+                return false;
+            }
+            let major_span = (r.xy_max[0] - r.xy_min[0]).max(r.xy_max[1] - r.xy_min[1]);
+            if r.projected_area_mm2 < MICRO_PROJECTED_AREA_MM2 && major_span < MICRO_MAJOR_SPAN_MM {
+                return false;
+            }
+            if r.projected_area_mm2 >= CANTILEVER_CHECK_MAX_AREA_MM2 {
+                return true;
+            }
+
+            let mut anchored_verts: Vec<u32> = Vec::new();
+            let mut region_verts: Vec<u32> = Vec::with_capacity(r.triangle_ids.len() * 3);
+
+            for &fi in &r.triangle_ids {
+                let tri = mesh.triangles[fi as usize];
+                region_verts.extend_from_slice(&tri);
+                for (u, v) in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                    let key = edge_key(u, v);
+                    let start = edges.partition_point(|edge| edge.key < key);
+                    let end = edges.partition_point(|edge| edge.key <= key);
+                    let edge_min_z = mesh.positions[u as usize]
+                        .z
+                        .min(mesh.positions[v as usize].z);
+
+                    let mut anchored = false;
+                    for edge in &edges[start..end] {
+                        let nb = edge.tri;
+                        if nb == fi || is_overhang[nb as usize] {
+                            continue;
+                        }
+                        let nb_tri = mesh.triangles[nb as usize];
+                        if nb_tri.iter().any(|&w| {
+                            w != u && w != v && mesh.positions[w as usize].z < edge_min_z - 1e-3
+                        }) {
+                            anchored = true;
+                            break;
+                        }
+                    }
+                    if anchored {
+                        anchored_verts.push(u);
+                        anchored_verts.push(v);
+                    }
+                }
+            }
+
+            if anchored_verts.is_empty() {
+                return true;
+            }
+
+            anchored_verts.sort_unstable();
+            anchored_verts.dedup();
+            region_verts.sort_unstable();
+            region_verts.dedup();
+
+            let mut max_run_sq = 0.0_f32;
+            for vi in region_verts {
+                let p = mesh.positions[vi as usize];
+                let mut min_d2 = f32::INFINITY;
+                for &ai in &anchored_verts {
+                    let a = mesh.positions[ai as usize];
+                    let dx = p.x - a.x;
+                    let dy = p.y - a.y;
+                    let d2 = dx * dx + dy * dy;
+                    if d2 < min_d2 {
+                        min_d2 = d2;
+                    }
+                }
+                if min_d2 > max_run_sq {
+                    max_run_sq = min_d2;
+                }
+            }
+
+            let max_run_mm = max_run_sq.sqrt();
+            let threshold_mm = if r.angle_deg <= 15.0 {
+                0.30
+            } else {
+                0.30 + ((r.angle_deg - 15.0) / 30.0).clamp(0.0, 1.0) * 0.90
+            };
+            max_run_mm >= threshold_mm
+        })
+        .collect()
 }
 
 /// Large planar faces just past the self-support angle — the topple levers
@@ -1750,6 +1887,42 @@ pub async fn scan_overhangs_staged(
 }
 
 
+pub(crate) fn is_unreachable_thin_air_gap(
+    bvh: &dragonfruit_mesh_repair::core::bvh::Bvh,
+    mesh: &IndexedMesh,
+    origin: Vec3,
+    layer_height_mm: f32,
+) -> bool {
+    const THIN_GAP_ENCLOSED_Z_MM: f32 = 0.35;
+    const SIDE_ESCAPE_MM: f32 = 0.80;
+    const SIN_35_DEG: f32 = 0.573_576_44;
+    const COS_35_DEG: f32 = 0.819_152_04;
+
+    let bleed_z = (layer_height_mm * 3.0).clamp(0.12, 0.16);
+    let Some(clear_z) = bvh.ray_nearest_within(
+        mesh,
+        origin,
+        Vec3::new(0.0, 0.0, -1.0),
+        THIN_GAP_ENCLOSED_Z_MM,
+        0.0,
+    ) else {
+        return false;
+    };
+    if clear_z <= bleed_z {
+        return true;
+    }
+
+    let side_dirs = [
+        Vec3::new(SIN_35_DEG, 0.0, -COS_35_DEG),
+        Vec3::new(-SIN_35_DEG, 0.0, -COS_35_DEG),
+        Vec3::new(0.0, SIN_35_DEG, -COS_35_DEG),
+        Vec3::new(0.0, -SIN_35_DEG, -COS_35_DEG),
+    ];
+    side_dirs
+        .iter()
+        .all(|&dir| bvh.ray_occluded_within(mesh, origin, dir, SIDE_ESCAPE_MM))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2814,6 +2987,181 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn small_chamfer_on_rising_wall_is_filtered_as_self_supporting() {
+        // 0.6 mm horizontal run × 4.0 mm long chamfer at 35° from horizontal
+        // (anchored at x = 0.6 to a rising wall below). Threshold at 35° is 0.90 mm.
+        let dz = 0.6_f32 * 35.0_f32.to_radians().tan();
+        let section = [
+            (2.6, 0.0),         // 0: V-keel apex
+            (4.6, 3.5),         // 1: right keel shoulder (~60 deg)
+            (4.6, 14.0),        // 2: top right
+            (0.0, 14.0),        // 3: top left
+            (0.0, 10.0 + dz),   // 4: chamfer outer edge
+            (0.6, 10.0),        // 5: chamfer inner anchor on rising wall
+            (0.6, 3.5),         // 6: left keel shoulder (~60 deg)
+        ];
+        let cap_tris = [
+            [0, 1, 6],
+            [6, 1, 2],
+            [6, 2, 5],
+            [5, 2, 3],
+            [5, 3, 4],
+        ];
+        let soup = manifold_prism(&section, &cap_tris, 4.0);
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert!(
+            regions.is_empty(),
+            "short 0.6 mm chamfer at 35° should be filtered as self-supporting: {regions:?}"
+        );
+    }
+
+    #[test]
+    fn micro_overhang_facet_is_filtered() {
+        // Isolated 0.2 mm × 0.2 mm downward triangle (projected area 0.02 mm²).
+        let soup = vec![
+            0.0_f32, 0.0, 5.0,
+            0.0, 0.2, 5.0,
+            0.2, 0.0, 5.0,
+        ];
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert!(
+            regions.is_empty(),
+            "sub-tip 0.02 mm² overhang facet should be filtered: {regions:?}"
+        );
+    }
+
+    #[test]
+    fn degenerate_needle_overhang_sliver_is_filtered() {
+        // Long thin downward needle: span 2.0 mm, width 0.01 mm -> projected area 0.01 mm² (< 0.02 mm²).
+        let soup = vec![
+            0.0_f32, 0.0, 5.0,
+            0.0, 0.01, 5.0,
+            2.0, 0.0, 5.0,
+        ];
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert!(
+            regions.is_empty(),
+            "degenerate needle sliver (< 0.02 mm²) should be filtered: {regions:?}"
+        );
+    }
+
+    #[test]
+    fn buried_sub_box_overhang_is_filtered() {
+        let mut soup = unit_cube_soup();
+        // Smaller closed box [2..8] × [2..8] × [3..7] completely inside unit_cube_soup [0..10]³
+        let v: [[f32; 3]; 8] = [
+            [2.0, 2.0, 3.0],
+            [8.0, 2.0, 3.0],
+            [8.0, 8.0, 3.0],
+            [2.0, 8.0, 3.0],
+            [2.0, 2.0, 7.0],
+            [8.0, 2.0, 7.0],
+            [8.0, 8.0, 7.0],
+            [2.0, 8.0, 7.0],
+        ];
+        let tris: [[usize; 3]; 12] = [
+            [0, 3, 2], [0, 2, 1],
+            [4, 5, 6], [4, 6, 7],
+            [0, 5, 4], [0, 1, 5],
+            [3, 7, 6], [3, 6, 2],
+            [0, 4, 7], [0, 7, 3],
+            [1, 6, 5], [1, 2, 6],
+        ];
+        for t in tris {
+            for &i in &t {
+                soup.extend_from_slice(&v[i]);
+            }
+        }
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert_eq!(
+            regions.len(),
+            1,
+            "buried sub-box bottom at Z=3 must be filtered, leaving only outer bottom: {regions:?}"
+        );
+        assert!((regions[0].min_z - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn enclosed_thin_air_gap_overhang_is_filtered() {
+        let box_soup = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2], [0, 2, 1],
+                [4, 5, 6], [4, 6, 7],
+                [0, 5, 4], [0, 1, 5],
+                [3, 7, 6], [3, 6, 2],
+                [0, 4, 7], [0, 7, 3],
+                [1, 6, 5], [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+        // 0.08 mm thin air slit between lower top (Z=2.0) and upper bottom (Z=2.08)
+        let mut soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
+        soup.extend(box_soup(0.0, 0.0, 2.08, 4.0, 4.0, 4.0));
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert_eq!(
+            regions.len(),
+            1,
+            "0.08 mm thin air-gap ceiling at Z=2.08 must be filtered, leaving only Z=0 bottom: {regions:?}"
+        );
+        assert!((regions[0].min_z - 0.0).abs() < 1e-4);
+
+        // 0.13 mm cure-bleed air slit between lower top (Z=2.0) and upper bottom (Z=2.13)
+        let mut bleed_soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
+        bleed_soup.extend(box_soup(0.0, 0.0, 2.13, 4.0, 4.0, 4.0));
+        let (bleed_regions, _) = overhang_and_stability_from_soup(&bleed_soup, 45.0, 0.25, false);
+        assert_eq!(
+            bleed_regions.len(),
+            1,
+            "0.13 mm cure-bleed air-gap ceiling at Z=2.13 must be filtered, leaving only Z=0 bottom: {bleed_regions:?}"
+        );
+        assert!((bleed_regions[0].min_z - 0.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn open_side_ledge_above_floor_is_kept() {
+        let box_soup = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| -> Vec<f32> {
+            let v = [
+                [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+            ];
+            let tris = [
+                [0, 3, 2], [0, 2, 1],
+                [4, 5, 6], [4, 6, 7],
+                [0, 5, 4], [0, 1, 5],
+                [3, 7, 6], [3, 6, 2],
+                [0, 4, 7], [0, 7, 3],
+                [1, 6, 5], [1, 2, 6],
+            ];
+            let mut out = Vec::new();
+            for t in tris {
+                for i in t {
+                    out.extend_from_slice(&v[i]);
+                }
+            }
+            out
+        };
+        // Narrow pedestal [1.9..2.1] at Z=[0..2.0], wide overhang [0..4] at Z=[2.25..4.0]
+        // Side-angled rays miss the narrow pedestal -> open-side overhang stays kept.
+        let mut soup = box_soup(1.9, 1.9, 0.0, 2.1, 2.1, 2.0);
+        soup.extend(box_soup(0.0, 0.0, 2.25, 4.0, 4.0, 4.0));
+        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
+        assert!(
+            regions.iter().any(|r| (r.min_z - 2.25).abs() < 1e-3),
+            "open-side overhang at Z=2.25 must be kept: {regions:?}"
+        );
     }
 
     // --- scans on the native mesh store ------------------------------------

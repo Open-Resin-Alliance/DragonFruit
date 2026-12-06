@@ -168,3 +168,28 @@ test('a minima tip ends up held by its own tip plus a ring of contacts', () => {
 
     setModelMesh('model-a', null);
 });
+
+test('micro-minima below basin/persistence thresholds are skipped from reinforcement ringing', () => {
+    const mesh = makeDownConeMesh(60, 20);
+    const shallowDimple: DetectedIsland = {
+        ...minimaIsland('m-dimple', 0, 0, 20),
+        basinAreaMm2: 0.4,
+        persistenceMm: 0.2,
+    };
+    const deepTip: DetectedIsland = {
+        ...minimaIsland('m-deep', 0, 0, 20),
+        basinAreaMm2: 2.0,
+        persistenceMm: 1.5,
+    };
+    assert.deepEqual(computeMinimaReinforcementPoints([shallowDimple], mesh, settings), []);
+    assert.equal(computeMinimaReinforcementPoints([deepTip], mesh, settings).length, MINIMA_RING_COUNT);
+});
+
+test('reinforcement ring rays reject non-downward surfaces (walls and upward faces)', () => {
+    // Upward-facing Box top at z = 20.5 cannot be downward-reinforced when a minima sits at z = 20.0.
+    const plateGeo = new THREE.BoxGeometry(10, 10, 0.5).translate(0, 0, 20.25);
+    const plateMesh = new THREE.Mesh(plateGeo);
+    plateMesh.updateMatrixWorld();
+    const pts = computeMinimaReinforcementPoints([minimaIsland('m-up', 0, 0, 20.0)], plateMesh, settings);
+    assert.deepEqual(pts, [], 'hits on upward-facing top faces (normal.z >= -0.15) are ignored');
+});

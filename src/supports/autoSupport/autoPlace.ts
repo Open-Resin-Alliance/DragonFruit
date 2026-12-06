@@ -61,7 +61,7 @@ import {
     coverageRadiusForRegion,
     TIP_COVERAGE_RADIUS_MM,
 } from './coverage';
-import { sizeParameters, presetForArea, modelSizingFactors, RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
+import { sizeParameters, smallIslandTipDiameterMm, presetForArea, modelSizingFactors, RESIN_DENSITY_G_PER_MM3 } from './parameterSizing';
 import { computeLoadBudget, type PlacedContact } from './loadBudget';
 import { forceDrivenContactCount, selectForceCoveragePoints } from './tractionCovering';
 import {
@@ -578,35 +578,55 @@ function resolveSurfaceNormal(
     }
 
     const raycaster = new THREE.Raycaster();
-    const SEARCH_RADII_MM = [0, 0.75, 1.5, 2.25];
     // A contact never sits BELOW its own candidate: a hit further down than
     // this came through a hole or gap, not from the surface being supported.
     const SAME_SIDE_TOLERANCE_MM = 0.5;
 
     /**
-     * Cast `direction` from the tip's height (±2 mm) at each offset, nearest
-     * radius first, and take the first hit that is still on the tip's side.
+     * Cast `direction` from the tip's height (±2 mm) at tight sub-tip offsets first,
+     * falling back to wider radii with bounded upward drift only when needed.
      */
     const castFromDisc = (directionZ: 1 | -1): THREE.Intersection | null => {
         const seedZ = directionZ === 1 ? tipPos.z - 2 : tipPos.z + 2;
-        for (const radiusMm of SEARCH_RADII_MM) {
-            const steps = radiusMm === 0 ? 1 : 8;
-            for (let i = 0; i < steps; i++) {
-                const angle = (i / steps) * Math.PI * 2;
-                raycaster.set(
-                    new THREE.Vector3(
-                        tipPos.x + Math.cos(angle) * radiusMm,
-                        tipPos.y + Math.sin(angle) * radiusMm,
-                        seedZ,
-                    ),
-                    new THREE.Vector3(0, 0, directionZ),
-                );
-                const hit = raycaster.intersectObject(mesh, false)
-                    .find((h) => h.point.z >= tipPos.z - SAME_SIDE_TOLERANCE_MM);
-                if (hit) return hit;
+        const probeRing = (radii: readonly number[], accept: (hz: number) => boolean): THREE.Intersection | null => {
+            for (const radiusMm of radii) {
+                const steps = radiusMm === 0 ? 1 : 8;
+                for (let i = 0; i < steps; i++) {
+                    const angle = (i / steps) * Math.PI * 2;
+                    raycaster.set(
+                        new THREE.Vector3(
+                            tipPos.x + Math.cos(angle) * radiusMm,
+                            tipPos.y + Math.sin(angle) * radiusMm,
+                            seedZ,
+                        ),
+                        new THREE.Vector3(0, 0, directionZ),
+                    );
+                    let bestHit: THREE.Intersection | null = null;
+                    let bestDz = Infinity;
+                    let bestNz = directionZ === 1 ? Infinity : -Infinity;
+                    for (const h of raycaster.intersectObject(mesh, false)) {
+                        if (!accept(h.point.z)) continue;
+                        const nz = calculateRawWorldNormal(h).z;
+                        if (directionZ === 1 ? nz > 0.05 : nz < -0.05) continue;
+                        const dz = Math.abs(h.point.z - tipPos.z);
+                        const betterZ = dz < bestDz - 1e-4;
+                        const tieBetterNormal = Math.abs(dz - bestDz) <= 1e-4
+                            && (directionZ === 1 ? nz < bestNz : nz > bestNz);
+                        if (!bestHit || betterZ || tieBetterNormal) {
+                            bestHit = h;
+                            bestDz = dz;
+                            bestNz = nz;
+                        }
+                    }
+                    if (bestHit) return bestHit;
+                }
             }
-        }
-        return null;
+            return null;
+        };
+        return (
+            probeRing([0, 0.05, 0.12, 0.25], (hz) => hz >= tipPos.z - SAME_SIDE_TOLERANCE_MM && Math.abs(hz - tipPos.z) <= 0.35)
+            ?? probeRing([0.75, 1.5, 2.25], (hz) => hz >= tipPos.z - SAME_SIDE_TOLERANCE_MM && hz <= tipPos.z + 1.5)
+        );
     };
 
     // Primary: upward ray from just below the tip (underside contact).
@@ -660,9 +680,55 @@ function resolveSurfaceNormal(
         };
     }
 
-    // Fallback: keep the existing normal. `hit` says so, so the steepness
-    // check can ask the nearest triangle instead of trusting "down".
     return { point: tipPos, normal: { x: 0, y: 0, z: -1 }, hit: false };
+}
+
+function applyResolvedSurfaceToCandidate(
+    candidate: CandidatePoint,
+    resolved: { point: { x: number; y: number; z: number }; normal: { x: number; y: number; z: number }; hit: boolean },
+): void {
+    candidate.tipNormal = resolved.normal;
+    if (!resolved.hit) return;
+    if (candidate.source !== 'overhang' && !candidate.gridPoint) {
+        const xyShift = Math.hypot(resolved.point.x - candidate.tipPos.x, resolved.point.y - candidate.tipPos.y);
+        const zShift = Math.abs(resolved.point.z - candidate.tipPos.z);
+        if (xyShift > 0.22 || zShift > 0.10) return;
+    }
+    candidate.tipPos = resolved.point;
+    candidate.zHeight = resolved.point.z;
+}
+
+function isDiscreteIslandHit(
+    island: DetectedIsland,
+    tips: ReadonlyArray<{ x: number; y: number; z: number }>,
+    xyRadiusMm = 0.29,
+    zTolMm = 0.10,
+): boolean {
+    const r2 = xyRadiusMm * xyRadiusMm;
+    const hitPoint = (px: number, py: number, pz: number): boolean => {
+        for (const tip of tips) {
+            if (Math.abs(tip.z - pz) > zTolMm) continue;
+            const dx = tip.x - px;
+            const dy = tip.y - py;
+            if (dx * dx + dy * dy <= r2) return true;
+        }
+        return false;
+    };
+    if (hitPoint(island.contact.x, island.contact.y, island.contact.z)) return true;
+    if (island.subApexes) {
+        for (const ap of island.subApexes) {
+            if (hitPoint(ap.x, ap.y, ap.z)) return true;
+        }
+    }
+    const fp = island.contactVoxels;
+    if (fp && fp.count > 0) {
+        const stride = fp.count > 200 ? Math.floor(fp.count / 100) : 1;
+        for (let i = 0; i < fp.count; i += stride) {
+            const vz = footprintZ(fp, i) ?? island.contact.z;
+            if (hitPoint(footprintX(fp, i), footprintY(fp, i), vz)) return true;
+        }
+    }
+    return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -1672,11 +1738,20 @@ function placeOneCandidate(
     // the classifier's own triangles, world space). Re-resolving via a
     // whole-mesh raycast hits the wrong face on sloped geometry (side walls
     // below the region face at the same XY), so trust the region data.
-    const resolved = (preResolvedCandidates?.has(candidate)
-        || (candidate.gridPoint && candidate.tipNormal && candidate.tipNormal.z < 0))
-        ? { point: candidate.tipPos, normal: candidate.tipNormal }
+    const isPreResolved = preResolvedCandidates?.has(candidate)
+        || (candidate.gridPoint && candidate.tipNormal && candidate.tipNormal.z < 0);
+    const resolved = isPreResolved
+        ? { point: candidate.tipPos, normal: candidate.tipNormal, hit: false }
         : resolveSurfaceNormal(candidate.tipPos, mesh, synthesisOptions);
-    const tipPos = resolved.point;
+    const keepDiscreteAnchor = !isPreResolved
+        && candidate.source !== 'overhang'
+        && !candidate.gridPoint
+        && resolved.hit
+        && (
+            Math.hypot(resolved.point.x - candidate.tipPos.x, resolved.point.y - candidate.tipPos.y) > 0.22
+            || Math.abs(resolved.point.z - candidate.tipPos.z) > 0.10
+        );
+    const tipPos = keepDiscreteAnchor ? candidate.tipPos : resolved.point;
     const tipNormal = resolved.normal;
 
     // Determine preset band for analytics + empirical sizing.
@@ -2126,103 +2201,95 @@ function placeOneCandidate(
         ? selectTypeForPlacement('tipHeight', tipPos.z)
         : null;
     const deferToTypeOverride = claimedType ? Boolean(buildContactOverride(claimedType)) : false;
-    if ((trunkResult.error || trunkCrossesCavity) && !deferToTypeOverride) {
-        // Cavity fallback: if the trunk can't reach the build plate (or would
-        // thread a cavity opening), try bridging to a lower surface with a
-        // Stick (model-to-model) or carry the tip on a nearby host.
-        if ((trunkResult.error === 'COLLISION_WITH_MODEL' || trunkCrossesCavity) && mesh) {
-            // Before bridging model-to-model, try to carry the tip as a fan
-            // leaf on a nearby host. A jaw tip whose straight pillar pierces
-            // the chest often has a trunk within 5 mm that can host it — that
-            // reads as a regular tree, not a "stick under the jaw". The trunk
-            // build's COLLISION_WITH_MODEL means "no plate route found", not
-            // "nowhere to attach".
-            let cavityFanRefusal: string | undefined;
-            try {
-                const fan = fanLeafToHost(
-                    tipPos,
-                    candidate.modelId,
-                    fanShaftPoints(),
-                    gridHostIds ?? new Set<string>(),
-                    `auto-cavity-fan-${candidate.id}`,
-                    // The widest search in the pipeline, and the same for a grid
-                    // host: the alternative to carrying this tip is a
-                    // model-to-model bridge, which leaves a second scar on the
-                    // model, and the grid forest's 2.5 mm limit is there to keep
-                    // ordinary fan leaves off it, not to strand a cavity tip.
-                    CAVITY_FAN_RADIUS_MM,
-                    CAVITY_FAN_RADIUS_MM,
-                    auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-                    auto.maxAttachmentsPerTrunk ?? 12,
-                    draft,
-                    mesh,
-                    hostedOriginForSource(candidate.source),
-                    'steepest',
-                    MAX_UNBRACED_BRANCH_SPAN_MM,
-                    undefined,
-                    auto,
-                    candidate.tipDiameterMm,
-                );
-                if (fan.ok) {
-                    const fanEntity = supportEntityById(fan.draft, fan.kind, fan.entityId);
-                    const fanCrossesCavity = cavity && fanEntity
-                        ? crossesCavityBoundary(memberCavityPaths(fan.draft, fan.kind, fanEntity), cavity, candidate.modelId)
-                        : false;
-                    if (!fanCrossesCavity) {
-                        const fanKind = typeWord(fan.kind);
-                        logPlacement(`${fanKind} (cavity-fan) ${candidate.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
-                        return { kind: fan.kind, preset, draft: fan.draft, entityId: fan.entityId };
-                    }
-                    cavityFanRefusal = 'cavityCross';
-                } else {
-                    // Carry the numbers: `noHost` cannot say whether there was
-                    // no host at all or only a far one, and that decides whether
-                    // the reach is the lever or the angle gate is.
-                    const nearest = fan.nearestHostMm;
-                    const steep = fan.nearestSteepMm;
-                    cavityFanRefusal = nearest === undefined
-                        ? fan.reason
-                        : `${fan.reason} (nearest ${nearest.toFixed(1)}mm plan${
-                            steep === undefined
-                                ? ', no legal host'
-                                : `, nearest legal ${steep.toFixed(1)}mm @ ${(fan.steepAngleDeg ?? 0).toFixed(0)}°`
-                        })`;
+    const tryBlockedPlacementRescue = (): {
+        kind: PlacementOutcomeKind;
+        preset: 'detail' | 'structure' | 'anchor';
+        draft: SupportState;
+        entityId?: string;
+        cavityFanRefusal?: string;
+    } | null => {
+        if (!mesh) return null;
+        let cavityFanRefusal: string | undefined;
+        try {
+            const fan = fanLeafToHost(
+                tipPos,
+                candidate.modelId,
+                fanShaftPoints(),
+                gridHostIds ?? new Set<string>(),
+                `auto-cavity-fan-${candidate.id}`,
+                CAVITY_FAN_RADIUS_MM,
+                CAVITY_FAN_RADIUS_MM,
+                auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
+                auto.maxAttachmentsPerTrunk ?? 12,
+                draft,
+                mesh,
+                hostedOriginForSource(candidate.source),
+                'steepest',
+                MAX_UNBRACED_BRANCH_SPAN_MM,
+                undefined,
+                auto,
+                candidate.tipDiameterMm,
+            );
+            if (fan.ok) {
+                const fanEntity = supportEntityById(fan.draft, fan.kind, fan.entityId);
+                const fanCrossesCavity = cavity && fanEntity
+                    ? crossesCavityBoundary(memberCavityPaths(fan.draft, fan.kind, fanEntity), cavity, candidate.modelId)
+                    : false;
+                if (!fanCrossesCavity) {
+                    const fanKind = typeWord(fan.kind);
+                    logPlacement(`${fanKind} (cavity-fan) ${candidate.id} → ${typeWord(fan.hostTypeId).toLowerCase()} ${fan.hostId} dist=${fan.distMm.toFixed(1)}mm angle=${fan.angleDeg.toFixed(0)}°`);
+                    return { kind: fan.kind, preset, draft: fan.draft, entityId: fan.entityId };
                 }
-            } catch {}
-            const band = activeSizingBand(auto);
-            const cappedBridgeTip = candidate.tipDiameterMm !== undefined
-                ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
-                : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
-            const cavityResult = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
-                shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
-                tipContactDiameterMm: cappedBridgeTip,
-            });
-            if (cavityResult && cavity
-                && crossesCavityBoundary(memberCavityPaths(draft, cavityResult.kind, cavityResult.entity), cavity, candidate.modelId)) {
-                logPlacement(`Cavity ${cavityResult.kind} rejected (crosses the cavity boundary) ${candidate.id}`);
-            } else if (cavityResult) {
-                // Keep short cavity twigs but cap long bridges at 12mm; a
-                // rejected tip is reconsidered by fan/merge in a later pass.
-                const entity = cavityResult.entity;
-                const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
-                let maxSpanMm = -1;
-                for (const { field } of contactEndpointsFor(cavityResult.kind)) {
-                    const p = record[field]?.pos;
-                    if (!p) continue;
-                    const d = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
-                    if (d > maxSpanMm) maxSpanMm = d;
-                }
-                const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
-
-                if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
-                    logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
-                    // fall through to rejected trunk path below
-                } else {
-                    d = draftAddEntity(d, cavityResult.kind, entity);
-                    logPlacement(`${cavityResult.kind} (cavity) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
-                    return { kind: cavityResult.kind, preset, draft: d, entityId: entity.id, cavityFanRefusal };
-                }
+                cavityFanRefusal = 'cavityCross';
+            } else {
+                const nearest = fan.nearestHostMm;
+                const steep = fan.nearestSteepMm;
+                cavityFanRefusal = nearest === undefined
+                    ? fan.reason
+                    : `${fan.reason} (nearest ${nearest.toFixed(1)}mm plan${
+                        steep === undefined
+                            ? ', no legal host'
+                            : `, nearest legal ${steep.toFixed(1)}mm @ ${(fan.steepAngleDeg ?? 0).toFixed(0)}°`
+                    })`;
             }
+        } catch {}
+        const band = activeSizingBand(auto);
+        const cappedBridgeTip = candidate.tipDiameterMm !== undefined
+            ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
+            : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
+        const cavityResult = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
+            shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
+            tipContactDiameterMm: cappedBridgeTip,
+        });
+        if (cavityResult && cavity
+            && crossesCavityBoundary(memberCavityPaths(draft, cavityResult.kind, cavityResult.entity), cavity, candidate.modelId)) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (crosses the cavity boundary) ${candidate.id}`);
+        } else if (cavityResult) {
+            const entity = cavityResult.entity;
+            const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+            let maxSpanMm = -1;
+            for (const { field } of contactEndpointsFor(cavityResult.kind)) {
+                const p = record[field]?.pos;
+                if (!p) continue;
+                const dist = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
+                if (dist > maxSpanMm) maxSpanMm = dist;
+            }
+            const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
+            if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
+                logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
+            } else {
+                d = draftAddEntity(d, cavityResult.kind, entity);
+                logPlacement(`${cavityResult.kind} (cavity) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
+                return { kind: cavityResult.kind, preset, draft: d, entityId: entity.id, cavityFanRefusal };
+            }
+        }
+        return null;
+    };
+
+    if ((trunkResult.error || trunkCrossesCavity) && !deferToTypeOverride) {
+        if ((trunkResult.error === 'COLLISION_WITH_MODEL' || trunkResult.error === 'ANGLE_TOO_STEEP' || trunkCrossesCavity) && mesh) {
+            const rescued = tryBlockedPlacementRescue();
+            if (rescued) return rescued;
         }
         const bbox = mesh ? new THREE.Box3().setFromObject(mesh) : null;
         const failureReason = trunkResult.error ?? 'CAVITY_SHOOT_THROUGH';
@@ -2234,20 +2301,13 @@ function placeOneCandidate(
         return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
     }
 
-    // Side-wall guard at placement time: do not build a trunk whose contact
-    // points sideways. Previously this was a post-resize cull that orphaned
-    // leaves; rejecting at placement prevents the trunk and its leaves from
-    // ever being created.
-    //
-    // Measured on the cone the contact will render, not on the raw normal, and
-    // held to one bound: a cone leaning past 75° from vertical lies within 15°
-    // of flat, which is the "near-horizontal cone" this refuses. Minima used to
-    // get 85° and kept contacts at 80.8° whose cones render sideways; under
-    // `adaptive` those same contacts now measure ~69° (the policy tilts the axis
-    // toward the plate) and stay.
     {
         const coneRejection = trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id);
         if (coneRejection) {
+            if (candidate.source !== 'overhang' && mesh) {
+                const rescued = tryBlockedPlacementRescue();
+                if (rescued) return rescued;
+            }
             logPlacement(coneRejection);
             return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
         }
@@ -5171,6 +5231,10 @@ export function forestReportToText(report: ForestReport, autoSettings?: Partial<
         if (rejectEntries.length > 0) {
             lines.push(`  → rejected as: ${rejectEntries.map(([k, v]) => `${k}=${v}`).join(', ')}`);
         }
+        if (report.sliceVerification) {
+            const sv = report.sliceVerification;
+            lines.push(`  → slice verify: ${sv.passes} pass(es) · ${sv.closedCount} residual closed · ${sv.unresolvedCount} remaining`);
+        }
         lines.push('');
     }
     if (report.starts && report.starts.count > 0) {
@@ -5872,12 +5936,7 @@ export function computeAutoSupportPlan(
     if (resolvedMesh) {
         for (const c of candidates) {
             if (!(c.gridPoint && c.tipNormal && c.tipNormal.z < 0)) {
-                const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
-                c.tipNormal = resolved.normal;
-                if (resolved.hit) {
-                    c.tipPos = resolved.point;
-                    c.zHeight = resolved.point.z;
-                }
+                applyResolvedSurfaceToCandidate(c, resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts));
             }
             preResolvedCandidates.add(c);
         }
@@ -5916,12 +5975,7 @@ export function computeAutoSupportPlan(
         if (resolvedMesh) {
             for (const c of candidates) {
                 if (!preResolvedCandidates.has(c)) {
-                    const resolved = resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts);
-                    c.tipNormal = resolved.normal;
-                    if (resolved.hit) {
-                        c.tipPos = resolved.point;
-                        c.zHeight = resolved.point.z;
-                    }
+                    applyResolvedSurfaceToCandidate(c, resolveSurfaceNormal(c.tipPos, resolvedMesh, synthesisOpts));
                     preResolvedCandidates.add(c);
                 }
             }
@@ -6823,7 +6877,10 @@ export function computeAutoSupportPlan(
     const closureIslands = resolvedMesh
         ? islands.filter((island) => !island.grounded
             && !island.interior
-            && startFootprintAreaMm2(island) >= minClosureAreaMm2)
+            && (island.startIsland === true
+                || island.source === 'minima'
+                || island.class === 'intersection'
+                || startFootprintAreaMm2(island) >= minClosureAreaMm2))
         : [];
     let closureContactsAdded = 0;
     if (closureIslands.length > 0) {
@@ -6853,15 +6910,16 @@ export function computeAutoSupportPlan(
                 let coverageTarget: number;
                 if (isStart) {
                     const status = assessStartSupport(island, tips, resolvedMesh);
-                    if (!status.pancakeRisk) continue;
-                    countFloor = Math.max(0, recipe.minContacts - status.contacts);
+                    const directHit = isDiscreteIslandHit(island, tips);
+                    if (!status.pancakeRisk && directHit) continue;
+                    countFloor = Math.max(directHit ? 0 : 1, recipe.minContacts - status.contacts);
                     coverageTarget = recipe.coverageTarget;
+                } else if (island.source !== 'overhang') {
+                    if (isDiscreteIslandHit(island, tips)) continue;
+                    coverageTarget = 1;
+                    countFloor = 1;
                 } else {
-                    // The main density pass honours the user's coverage target;
-                    // this is the final closure and a visibly uncovered island
-                    // reads as a bug no matter what the percentage says. Cover
-                    // the remaining footprint completely.
-                    coverageTarget = 1.0;
+                    coverageTarget = Math.min(1, Math.max(0.5, (autoSettings.coverageTargetPercent ?? 95) / 100));
                     const contacts = countIslandContacts(island, eligible, radius);
                     const coverage = island.contactVoxels && island.contactVoxels.count > 0
                         ? computeRegionCoverage(island, eligible, radius, resolvedMesh)
@@ -6882,6 +6940,36 @@ export function computeAutoSupportPlan(
                         autoSettings.areaPerSupportMm2,
                         synthesisOpts,
                     );
+                    if (candidates.length === 0 && countFloor > 0) {
+                        candidates = [{
+                            id: `start-${island.id}-point`,
+                            tipPos: { x: island.contact.x, y: island.contact.y, z: island.contact.z },
+                            tipNormal: island.surfaceNormal
+                                ?? resolveSurfaceNormal(island.contact, resolvedMesh ?? undefined, synthesisOpts).normal,
+                            modelId,
+                            source: island.source,
+                            islandAreaMm2: autoSettings.areaPerSupportMm2,
+                            zHeight: island.contact.z,
+                            priority: 0,
+                            gridPoint: false,
+                            interior: false,
+                        }];
+                    }
+                } else if (island.source !== 'overhang') {
+                    candidates = [{
+                        id: `island-${island.id}-point`,
+                        tipPos: { x: island.contact.x, y: island.contact.y, z: island.contact.z },
+                        tipNormal: island.surfaceNormal
+                            ?? resolveSurfaceNormal(island.contact, resolvedMesh ?? undefined, synthesisOpts).normal,
+                        modelId,
+                        source: island.source,
+                        islandAreaMm2: island.areaMm2 ?? 0.05,
+                        zHeight: island.contact.z,
+                        priority: 0,
+                        gridPoint: false,
+                        interior: false,
+                    }];
+                    preResolvedCandidates.add(candidates[0]);
                 } else {
                     candidates = buildGapFillCandidates([island], autoSettings, eligible, 0.05, resolvedMesh, {
                         coverageTarget,
@@ -6940,7 +7028,7 @@ export function computeAutoSupportPlan(
                             collectSupportTips(draft, modelId),
                             resolvedMesh,
                         );
-                        if (!after.pancakeRisk) break;
+                        if (!after.pancakeRisk && isDiscreteIslandHit(island, collectSupportTips(draft, modelId))) break;
                     }
                 }
             }
@@ -7155,6 +7243,103 @@ export function computeAutoSupportPlan(
                         rejectionReasons.trunk_build_error--;
                         rejectedCount = Math.max(0, rejectedCount - 1);
                     }
+                    continue;
+                }
+                const microOffsets: ReadonlyArray<readonly [number, number]> = [[0.12, 0], [-0.12, 0], [0, 0.12], [0, -0.12]];
+                for (const [ox, oy] of microOffsets) {
+                    const probed = resolveSurfaceNormal(
+                        { x: candidate.tipPos.x + ox, y: candidate.tipPos.y + oy, z: candidate.tipPos.z },
+                        resolvedMesh,
+                        synthesisOpts,
+                    );
+                    if (!probed.hit) continue;
+                    if (Math.hypot(probed.point.x - candidate.tipPos.x, probed.point.y - candidate.tipPos.y) > 0.22) continue;
+                    if (Math.abs(probed.point.z - candidate.tipPos.z) > 0.10) continue;
+                    if (!retryPool) retryPool = collectFanShaftPoints(draft);
+                    const offFan = fanLeafToHost(
+                        probed.point,
+                        candidate.modelId,
+                        retryPool,
+                        gridHostIds,
+                        `auto-retry-off-${candidate.id}`,
+                        CAVITY_FAN_RADIUS_MM,
+                        CAVITY_FAN_RADIUS_MM,
+                        synthesisMaxAngleDeg,
+                        autoSettings.maxAttachmentsPerTrunk,
+                        draft,
+                        resolvedMesh,
+                        hostedOriginForSource(candidate.source),
+                        'steepest',
+                        MAX_UNBRACED_BRANCH_SPAN_MM,
+                        undefined,
+                        autoSettings,
+                        candidate.tipDiameterMm,
+                    );
+                    if (offFan.ok) {
+                        draft = offFan.draft;
+                        trunkErrorRetriesRescued++;
+                        placed[offFan.kind]++;
+                        presets[preset]++;
+                        diagnostics.candidatesBySource[candidate.source] =
+                            (diagnostics.candidatesBySource[candidate.source] ?? 0) + 1;
+                        if (rejectionReasons.trunk_build_error) {
+                            rejectionReasons.trunk_build_error--;
+                            rejectedCount = Math.max(0, rejectedCount - 1);
+                        }
+                        if (offFan.entityId && isLedgerKind(offFan.kind)) {
+                            forestLedger.push({
+                                displayId: candidate.id,
+                                kind: offFan.kind,
+                                entityId: offFan.entityId,
+                                areaMm2: candidate.islandAreaMm2,
+                                zHeight: probed.point.z,
+                                preset,
+                                bandShaftMm: activeSizingBand(autoSettings).shaftDiameterMm,
+                            });
+                        }
+                        break;
+                    }
+                    const band = activeSizingBand(autoSettings);
+                    const offBridge = buildCavityBridge(probed.point, probed.normal, candidate.modelId, resolvedMesh, {
+                        shaftDiameterMm: band.shaftDiameterMm,
+                        tipContactDiameterMm: candidate.tipDiameterMm ?? band.tipContactDiameterMm,
+                    });
+                    if (!offBridge) continue;
+                    if (cavityTester && crossesCavityBoundary(
+                        memberCavityPaths(draft, offBridge.kind, offBridge.entity),
+                        cavityTester,
+                        candidate.modelId,
+                    )) {
+                        continue;
+                    }
+                    const rec = offBridge.entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
+                    let bridgeSpan = 0;
+                    for (const { field } of contactEndpointsFor(offBridge.kind)) {
+                        const pt = rec[field]?.pos;
+                        if (!pt) continue;
+                        bridgeSpan = Math.max(bridgeSpan, Math.hypot(probed.point.x - pt.x, probed.point.y - pt.y, probed.point.z - pt.z));
+                    }
+                    if (bridgeSpan > MAX_CAVITY_BRIDGE_MM) continue;
+                    draft = draftAddEntity(draft, offBridge.kind, offBridge.entity);
+                    trunkErrorRetriesRescued++;
+                    placed[offBridge.kind]++;
+                    presets[preset]++;
+                    diagnostics.candidatesBySource[candidate.source] =
+                        (diagnostics.candidatesBySource[candidate.source] ?? 0) + 1;
+                    if (rejectionReasons.trunk_build_error) {
+                        rejectionReasons.trunk_build_error--;
+                        rejectedCount = Math.max(0, rejectedCount - 1);
+                    }
+                    forestLedger.push({
+                        displayId: candidate.id,
+                        kind: offBridge.kind,
+                        entityId: offBridge.entity.id,
+                        areaMm2: candidate.islandAreaMm2,
+                        zHeight: probed.point.z,
+                        preset,
+                        bandShaftMm: band.shaftDiameterMm,
+                    });
+                    break;
                 }
             } catch {
                 // A rescue is best-effort; the original rejection stands.
@@ -7224,6 +7409,7 @@ export function computeAutoSupportPlan(
 
     let coveredArea = 0;
     let totalArea = 0;
+    const coverageFractionByIslandId = new Map<string, number>();
     for (const island of islands) {
         const area = island.areaMm2 ?? 0;
         totalArea += area;
@@ -7233,22 +7419,26 @@ export function computeAutoSupportPlan(
         // grid read 1% covered — which sent the fanning pass after
         // already-supported surfaces (redundant "floating" leaves).
         let fraction: number;
-        if (island.contactVoxels && island.contactVoxels.count > 0) {
-            fraction = computeRegionCoverage(island, allTips, coverageRadiusForRegion(island, SUPPORT_COVERAGE_RADIUS_MM), resolvedMesh);
-        } else {
-            // No footprint (minima islands): centroid proximity fallback.
-            let hit = false;
-            for (const tip of allTips) {
-                const dx = island.contact.x - tip.x;
-                const dy = island.contact.y - tip.y;
-                const dz = island.contact.z - tip.z;
-                if (dx * dx + dy * dy + dz * dz <= covR2) {
-                    hit = true;
-                    break;
+        if (island.source === 'overhang') {
+            if (island.contactVoxels && island.contactVoxels.count > 0) {
+                fraction = computeRegionCoverage(island, allTips, coverageRadiusForRegion(island, SUPPORT_COVERAGE_RADIUS_MM), resolvedMesh);
+            } else {
+                let hit = false;
+                for (const tip of allTips) {
+                    const dx = island.contact.x - tip.x;
+                    const dy = island.contact.y - tip.y;
+                    const dz = island.contact.z - tip.z;
+                    if (dx * dx + dy * dy + dz * dz <= covR2) {
+                        hit = true;
+                        break;
+                    }
                 }
+                fraction = hit ? 1 : 0;
             }
-            fraction = hit ? 1 : 0;
+        } else {
+            fraction = isDiscreteIslandHit(island, allTips) ? 1 : 0;
         }
+        coverageFractionByIslandId.set(island.id, fraction);
         coveredArea += area * fraction;
         if (fraction >= 0.9) supportedIds.add(island.id);
     }
@@ -7310,7 +7500,7 @@ export function computeAutoSupportPlan(
         startsUnderSupported: 0,
         presets,
         rejectionReasons,
-        areaCoverage: totalArea > 0 ? coveredArea / totalArea : 0,
+        areaCoverage: totalArea > 0 ? Math.min(1, coveredArea / totalArea) : 0,
         placement: diagnostics,
         sizingDebug,
     };
@@ -7361,12 +7551,7 @@ export function computeAutoSupportPlan(
             const fanCandidate = candidateFromIsland(island);
             fanCandidate.modelId = modelId;
             if (resolvedMesh) {
-                const resolvedFan = resolveSurfaceNormal(fanCandidate.tipPos, resolvedMesh, synthesisOpts);
-                fanCandidate.tipNormal = resolvedFan.normal;
-                if (resolvedFan.hit) {
-                    fanCandidate.tipPos = resolvedFan.point;
-                    fanCandidate.zHeight = resolvedFan.point.z;
-                }
+                applyResolvedSurfaceToCandidate(fanCandidate, resolveSurfaceNormal(fanCandidate.tipPos, resolvedMesh, synthesisOpts));
                 applyContactTipCaps([fanCandidate], resolvedMesh, autoSettings.tipContactMarginScale, autoSettings);
             }
             const fan = fanLeafToHost(
@@ -7400,7 +7585,9 @@ export function computeAutoSupportPlan(
             fannedCount++;
             placed[fan.kind]++;
             supportedIds.add(island.id);
-            coveredArea += (island.areaMm2 ?? 0);
+            const prevFraction = coverageFractionByIslandId.get(island.id) ?? 0;
+            coveredArea += (island.areaMm2 ?? 0) * Math.max(0, 1 - prevFraction);
+            coverageFractionByIslandId.set(island.id, 1);
             forestLedger.push({
                 displayId: island.id,
                 kind: fan.kind,
@@ -7418,7 +7605,7 @@ export function computeAutoSupportPlan(
         if (fannedCount > 0) {
             analytics.islandsCovered += fannedCount;
             analytics.islandsUncovered -= fannedCount;
-            analytics.areaCoverage = totalArea > 0 ? coveredArea / totalArea : 0;
+            analytics.areaCoverage = totalArea > 0 ? Math.min(1, coveredArea / totalArea) : 0;
             console.log(LOG_PREFIX,
                 `Leaf fanning pass ${pass}: ${fannedCount} leaves, ` +
                 `${analytics.islandsUncovered} islands still uncovered.`);
@@ -8228,11 +8415,7 @@ export function computeAutoSupportPlan(
             const allStartIslands = islands.filter(
                 (island) => island.startIsland === true && !island.interior && !island.grounded,
             );
-            const reportableStartIslands = allStartIslands.filter(
-                (island) => startFootprintAreaMm2(island) >= minClosureAreaMm2,
-            );
-            const ignoredTinyStarts = allStartIslands.length - reportableStartIslands.length;
-            const startRows = reportableStartIslands
+            const startRows = allStartIslands
                 .map((island) => {
                     const status = assessStartSupport(island, startSupportTips, resolvedMesh);
                     if (status.pancakeRisk) {
@@ -8261,10 +8444,7 @@ export function computeAutoSupportPlan(
             analytics.startIslands = forestReport.starts.count;
             analytics.startsUnderSupported = forestReport.starts.underSupported;
             console.log(LOG_PREFIX,
-                `Starts: ${forestReport.starts.count} (${forestReport.starts.underSupported} under-supported)` +
-                (ignoredTinyStarts > 0
-                    ? ` · ${ignoredTinyStarts} below min island area ${minClosureAreaMm2}mm² ignored`
-                    : ''));
+                `Starts: ${forestReport.starts.count} (${forestReport.starts.underSupported} under-supported)`);
             analytics.forestReport = forestReport;
             console.log(LOG_PREFIX,
                 `Forest report: ${forestReport.hostCount} hosts, ${forestReport.leafCount} leaves, ` +
@@ -8740,6 +8920,195 @@ export function computeAutoSupportPlan(
         support: draft,
         analytics,
         result,
+    };
+}
+
+/**
+ * Targeted closure for detached islands reported by post-placement slice
+ * verification on `Model ∪ Supports`. Mutates an owned draft of `plan.support`
+ * while leaving `plan.before` intact so the whole run commits atomically.
+ */
+export function closeResidualSliceIslands(
+    plan: AutoSupportPlan,
+    residualIslands: DetectedIsland[],
+    modelId: string,
+    mesh: THREE.Mesh,
+    settingsOverride?: Partial<AutoSupportSettings>,
+): { plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] } {
+    if (residualIslands.length === 0) {
+        return { plan, placed: 0, unresolved: [] };
+    }
+
+    mesh.updateMatrixWorld();
+    const definedOverrides = settingsOverride
+        ? Object.fromEntries(Object.entries(settingsOverride).filter(([, v]) => v !== undefined))
+        : {};
+    const appSettings = getSettings();
+    const autoSettings: AutoSupportSettings = normalizeAutoSupportSettings({
+        ...(appSettings.autoSupport ?? {}),
+        ...definedOverrides,
+    });
+    const effective = resolveEffectiveAutoNormalSynthesis(autoSettings, {
+        enabled: appSettings.devToolsEnabled,
+        leafRimSlackDeg: appSettings.devTools?.leafRimSlackDeg,
+    });
+    const band = activeSizingBand(autoSettings);
+    const synthesisOpts = buildPlacementNormalSynthesisOptions(
+        effective.mode,
+        band.tipContactDiameterMm,
+    );
+    const synthesisMaxAngleDeg = Math.min(
+        autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
+        memberMaxAngleFromVerticalDeg(false),
+    );
+
+    let draft: SupportState = createOwnedDraft(plan.support);
+    const placedCounts = { ...plan.result.placed };
+    let placedHere = 0;
+    const unresolved: DetectedIsland[] = [];
+    const gridHostIds = new Set<string>();
+    let shaftPool = collectFanShaftPoints(draft);
+
+    const tryAttachPoint = (
+        island: DetectedIsland,
+        tipPos: Vec3,
+        tipNormal: Vec3,
+        tipDiameterMm: number,
+        suffix: string,
+    ): boolean => {
+        if (shaftPool.length > 0) {
+            const fan = fanLeafToHost(
+                tipPos,
+                modelId,
+                shaftPool,
+                gridHostIds,
+                `slice-close-${island.id}${suffix}`,
+                CAVITY_FAN_RADIUS_MM,
+                CAVITY_FAN_RADIUS_MM,
+                synthesisMaxAngleDeg,
+                autoSettings.maxAttachmentsPerTrunk,
+                draft,
+                mesh,
+                'island',
+                'steepest',
+                MAX_UNBRACED_BRANCH_SPAN_MM,
+                undefined,
+                autoSettings,
+                tipDiameterMm,
+            );
+            if (fan.ok) {
+                draft = fan.draft;
+                placedCounts[fan.kind]++;
+                placedHere++;
+                return true;
+            }
+        }
+
+        const candidate: CandidatePoint = {
+            ...candidateFromIsland(island),
+            id: `slice-${island.id}${suffix}`,
+            modelId,
+            source: 'voxel',
+            isStart: true,
+            tipPos,
+            tipNormal,
+            tipDiameterMm,
+        };
+        const placedCandidate = placeOneCandidate(
+            candidate,
+            draft,
+            autoSettings,
+            gridHostIds,
+            mesh,
+            undefined,
+            true,
+            undefined,
+            false,
+            undefined,
+            synthesisOpts,
+        );
+        if (placedCandidate.kind !== 'reject') {
+            draft = placedCandidate.draft;
+            placedCounts[placedCandidate.kind]++;
+            placedHere++;
+            shaftPool = collectFanShaftPoints(draft);
+            return true;
+        }
+
+        const bridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh, {
+            shaftDiameterMm: band.shaftDiameterMm,
+            tipContactDiameterMm: tipDiameterMm,
+        });
+        if (bridge) {
+            draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+            placedCounts[bridge.kind]++;
+            placedHere++;
+            return true;
+        }
+        return false;
+    };
+
+    const microOffsets: ReadonlyArray<readonly [number, number]> = [
+        [0.08, 0],
+        [-0.08, 0],
+        [0, 0.08],
+        [0, -0.08],
+    ];
+
+    for (const island of residualIslands) {
+        if (island.interior || island.grounded) continue;
+        const resolved = resolveSurfaceNormal(island.contact, mesh, synthesisOpts);
+        const keepDiscreteAnchor = resolved.hit
+            && (
+                Math.hypot(resolved.point.x - island.contact.x, resolved.point.y - island.contact.y) > 0.22
+                || Math.abs(resolved.point.z - island.contact.z) > 0.10
+            );
+        const primaryPos: Vec3 = keepDiscreteAnchor
+            ? { x: island.contact.x, y: island.contact.y, z: island.contact.z }
+            : resolved.point;
+        const tipDiam = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
+
+        if (tryAttachPoint(island, primaryPos, resolved.normal, tipDiam, '')) {
+            continue;
+        }
+
+        let rescued = false;
+        for (let i = 0; i < microOffsets.length; i++) {
+            const [ox, oy] = microOffsets[i];
+            const probed = resolveSurfaceNormal(
+                { x: island.contact.x + ox, y: island.contact.y + oy, z: island.contact.z },
+                mesh,
+                synthesisOpts,
+            );
+            if (!probed.hit) continue;
+            if (Math.hypot(probed.point.x - island.contact.x, probed.point.y - island.contact.y) > 0.22) continue;
+            if (Math.abs(probed.point.z - island.contact.z) > 0.08) continue;
+            if (tryAttachPoint(island, probed.point, probed.normal, tipDiam, `-m${i}`)) {
+                rescued = true;
+                break;
+            }
+        }
+        if (!rescued) {
+            unresolved.push(island);
+        }
+    }
+
+    if (placedHere === 0) {
+        return { plan, placed: 0, unresolved };
+    }
+
+    return {
+        plan: {
+            ...plan,
+            support: draft,
+            result: {
+                ...plan.result,
+                placed: placedCounts,
+                changed: plan.result.changed || placedHere > 0,
+            },
+        },
+        placed: placedHere,
+        unresolved,
     };
 }
 

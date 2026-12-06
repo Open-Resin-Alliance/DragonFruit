@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from './settings';
+import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
     MINIMA_RING_COUNT,
     MINIMA_RING_MIN_RISE_MM,
@@ -72,6 +73,13 @@ export function computeMinimaReinforcementPoints(
     try {
         for (const island of islands) {
             if (island.source !== 'minima' || island.class !== 'minimaOnly' || island.coveredByOverhangId != null) continue;
+            if (
+                island.basinAreaMm2 !== undefined
+                && island.basinAreaMm2 < 1.5
+                && (island.persistenceMm ?? Infinity) < 0.5
+            ) {
+                continue;
+            }
             const { x: cx, y: cy, z: cz } = island.contact;
             for (let i = 0; i < MINIMA_RING_COUNT; i++) {
                 const angle = (i / MINIMA_RING_COUNT) * Math.PI * 2;
@@ -82,7 +90,11 @@ export function computeMinimaReinforcementPoints(
                 origin.set(x, y, cz - 0.02);
                 raycaster.set(origin, up);
                 const firstHit = raycaster.intersectObject(mesh, false)[0];
-                if (firstHit && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM) {
+                if (
+                    firstHit
+                    && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM
+                    && calculateRawWorldNormal(firstHit).z < -0.15
+                ) {
                     points.push({ islandId: island.id, x, y, z: firstHit.point.z });
                 }
             }

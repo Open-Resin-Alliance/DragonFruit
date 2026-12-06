@@ -4243,6 +4243,7 @@ fn main() {
             mesh_minima::scan_voxel_islands_from_path,
             mesh_minima::scan_islands_from_path,
             mesh_minima::scan_islands_staged,
+            mesh_minima::verify_supports_slice_islands,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs,

@@ -26,7 +26,7 @@ Six phases inside `computeAutoSupportPlan` (`autoPlace.ts`):
 | # | Phase | What happens |
 | - | ----- | ------------ |
 | 0 | Settings | Normalize; bail out returning `null` when disabled |
-| 1 | Generate candidates | Turn detected islands into `CandidatePoint`s (with corner-first perimeter + interior sampling on overhangs `≥ 4 mm²` or `≥ 3 mm` span), stabilization anchors, minima reinforcement, and Phase 1c representative-layer Voronoi traction optimization (`tractionOptimization.ts`) |
+| 1 | Generate candidates | Turn detected islands into `CandidatePoint`s (with corner-first perimeter + interior sampling on overhangs `≥ 6 mm²` or `≥ 4 mm` span, and 1D centerline sampling on thin elongated ribs), stabilization anchors, minima reinforcement, and Phase 1c representative-layer Voronoi traction optimization (`tractionOptimization.ts`) |
 | 2 | Deduplicate | Collapse nearby candidates (flat overhang pairs keep a 3D ball so lower heels never erase higher toes; sloped overhangs use grown influence) |
 | 3 | Synthesize & place | Cluster-first tree synthesis (`treeSynthesis.ts`) places well-spaced cluster trunks first (`MIN_TRUNK_SPACING_MM` or distinct grid nodes) with a tall-solo flagpole penalty, attaches 1-level contacts (Pass 2b), builds 2-level `Trunk → Branch → Leaf` crowns for upper/occluded clusters (Pass 2c), runs the 3-tier plate-first occluded rescue ladder, then chunk consolidation, angle-aware gap filling, the one-shot traction-constrained densification pass (`tractionCovering.ts` over `forceBudget.ts`), and the per-support force report |
 | 4 | Forest resize & cross-fix | Re-derive stepwise trunk diameters, sync member-proportioned leaf cone bodies (`syncContactConeDiameters`), validate/cascade-cull orphans across 2-level trees, and actively re-host shaft-crossing (`cross`) members onto clear hosts |
@@ -78,19 +78,22 @@ pass cannot convert them into trees.
 A mesh minima is the first point of a section — the lowest vertex of whatever
 is about to start printing — so one tip under it holds a *point* while the
 section's whole cross-section hangs off that contact. `computeMinimaReinforcementPoints`
-(`minimaReinforcement.ts`) rings it: `MINIMA_RING_COUNT` (6) contacts on a
-circle of `MINIMA_RING_RADIUS_MM` (2.5 mm) around the minima, each landing on
-the feature's own flank, so the section starts on a base instead of a needle.
+(`minimaReinforcement.ts`) skips micro-minima (`basinAreaMm2 < 1.5` and
+`persistenceMm < 0.5`) and rings larger/deeper `minimaOnly` islands with
+`MINIMA_RING_COUNT` (3) contacts on a circle of `MINIMA_RING_RADIUS_MM` (2.5 mm),
+each landing on the feature's own downward flank.
 
 Only `minimaOnly` islands are reinforced — a minima the voxel mask already saw
 (`class: 'intersection'`) sits on a surface the island/overhang passes cover,
 and ringing those would double supports on every ordinary overhang. A ring
-direction is dropped unless its upward ray finds the flank within
+direction is dropped unless its upward ray hits a downward-facing surface
+(`calculateRawWorldNormal(firstHit).z < -0.15`) within
 `MINIMA_RING_MIN_RISE_MM` (0.2 mm) … `radius · tan(selfSupportAngleDeg)` above
 the minima: a flat (a sub-voxel dip in a plane) has no flank and is served by
-its single tip, a needle's flanks are steeper than the self-support angle and
-hold themselves, and a direction that leaves the model ends in air. The ring is
-drawn in XY, like the grid's boundary ring, so it cannot climb a limb.
+its single tip, vertical walls and upward ledges are rejected by the normal check,
+a needle's flanks are steeper than the self-support angle and hold themselves, and
+a direction that leaves the model ends in air. The ring is drawn in XY, like the
+grid's boundary ring, so it cannot climb a limb.
 
 Reinforcement points enter placement as `source: 'reinforcement'` candidates
 with their own support origin, and that origin is declared
@@ -159,15 +162,20 @@ overhang region above `gridAreaThresholdMm2` gets the same treatment in
   one lattice cell (`Math.min(width, height) < spacing`), where the rows would
   land a fraction of a millimeter apart and double the density of a rib the
   ring already carries end to end.
+- **Narrow elongated ribs (`sampleCenterline1D`)**: elongated printable strips
+  (`minDim >= 0.6` mm, thinner than `Math.max(2.0, ringSpacing * 1.1)` mm, and
+  aspect ratio ≥ 2.2) emit a single sampled centerline along the major axis at
+  `ringSpacing` (`PERIMETER_SPACING_FLOOR_MM`, 1.5 mm floor) instead of stacking
+  parallel rails on both edges.
 - **Shape handles degenerate cases**: `shouldUseDensityGrid` routes any overhang
   at or above `gridAreaThresholdMm2` (default `OVERHANG_GRID_MIN_AREA_MM2`,
-  4 mm²) **or** with major footprint span at or above
-  `OVERHANG_GRID_MIN_SPAN_MM` (3 mm) to perimeter + interior sampling — catching
-  miniature soles, chins, cuffs, and thin ribs that a 25 mm² gate used to leave
-  on one center pillar. Compact patches under both thresholds keep the
-  single-candidate path. Sliver → ring only; normal face → ring + infill.
-  `MAX_GRID_CANDIDATES_PER_REGION` (800) caps each region, falling back to
-  angle-only spacing and even subsampling — never silently denser.
+  6 mm²) **or** with major footprint span at or above
+  `OVERHANG_GRID_MIN_SPAN_MM` (4 mm) to centerline/perimeter/interior sampling.
+  Compact patches under both thresholds keep the single-candidate path. Default
+  spacing modifiers are `flatDensityBoost` (0.85), `suctionAreaExponent` (0),
+  and `SLOPE_RELAX_RAMP_START` (0.33). `MAX_GRID_CANDIDATES_PER_REGION` (800)
+  caps each region, falling back to angle-only spacing and even subsampling —
+  never silently denser.
 
 Every grid cell also takes the **normal of the face it lands on** (`faceNormalAt`),
 not the region's single `surfaceNormal`: a region's cells sit on a surface that
@@ -182,6 +190,10 @@ Surface resolution is triangle-accurate: `createTriangleSurfaceAt` upward-raycas
 the model mesh and accepts only hits whose face index is in the region's
 `triangleIds` (exact barycentric Z); `createVoxelSurfaceAt` (0.25 mm mask +
 lazily-built hash) is the fallback when no mesh or triangle list exists.
+Candidate and leaf normal resolution (`resolveSurfaceNormal` in `autoPlace.ts`)
+filters hits by face orientation on double-sided meshes so an upward ray picks
+the nearest downward-facing surface rather than grabbing the back side of an
+upward-facing lower shell sitting just beneath a tight overhang seam.
 
 Deleted with the old scheme (do not reintroduce without a run-level reason):
 anchor bands/column tests (`anchorBands.ts`), the competitive bake-off
@@ -196,17 +208,18 @@ Coverage uses an underside-angle bridge radius (`bridgeRadiusForAngleDeg`,
 combined with footprint area via `coverageRadiusForRegion`) rather than a single
 3→6 mm disc everywhere:
 
-- Flat ceilings (0–15°) peel hard and bridge only `FLAT_OVERHANG_BRIDGE_RADIUS_MM`
-  (1.8 mm) in green-state resin, with **zero upward influence growth** across
+- Flat ceilings (< 15°) peel hard and bridge `FLAT_OVERHANG_BRIDGE_RADIUS_MM`
+  (2.3 mm) in green-state resin, with **zero upward influence growth** across
   flat faces (`coverRadiusSq` disables `influenceRadiusMm` growth at ≤ 15° and
   caps it at +1.5 mm above 15°).
-- Moderate slopes (15–35°) ramp linearly from 1.8 mm to 2.6 mm; steep
-  self-supporting faces (≥ 35°) keep `TIP_COVERAGE_RADIUS_MM` (3.0 mm).
-- Large flat regions still pack denser via `coverageRadiusForArea` (floored at
-  half radius).
+- Moderate slopes (≥ 15°) ramp linearly from 2.3 mm to 3.0 mm; steep
+  self-supporting faces keep `TIP_COVERAGE_RADIUS_MM` (3.0 mm).
+- Large flat regions (< 15°) pack gently denser above 50 mm² via
+  `coverageRadiusForArea` (floored at 0.85× base radius).
 
-A region needs no uncovered-cluster fill once `REGION_COVERAGE_TARGET` (95%) is
-met; uncovered clusters below `MIN_GAP_CLUSTER_MM2` (1.5 mm²) are skipped
+A region needs no uncovered-cluster or `sampleLoopByArc` perimeter fill once
+`coverageTarget` (`REGION_COVERAGE_TARGET`, 95%) and `minCandidatesPerRegion`
+are met; uncovered clusters below `MIN_GAP_CLUSTER_MM2` (1.5 mm²) are skipped
 **unless** their extent reaches `HIGH_LEVERAGE_SPAN_MM` (4 mm), so a long thin
 bare sliver (a 5 mm × 0.25 mm line is 0.3 mm²) still gets a contact. Coverage is
 a disc test and cannot see distance: `buildGapFillCandidates` also indexes the
@@ -250,6 +263,48 @@ peel before the island's cross-section can carry the part.
 | ≤ 3 mm² | 2 | 1.8 mm | 99% |
 | > 3 mm² | 3 | 2.5 mm | 99% |
 
+**Protection across candidate stages (`isStart`)**: `candidateFromIsland` marks
+detached slice starts with `isStart: true`. `deduplicateCandidates` shields
+`isStart` candidates from the `0.50 mm` ball and overhang pair eviction (only a
+co-located tip within `0.18 mm` XY / `0.08 mm` Z on or below the start layer
+counts as a duplicate), `optimizeContactsByTraction` never prunes `isStart`
+seeds in Passes B/C, and `generateCandidates` suppresses shallow standalone
+`minimaOnly` noise (`persistenceMm < 0.25 && basinAreaMm2 < 0.25`) when a voxel
+scan is present. Both start closure (`closureIslands`) and start reporting cover
+every non-interior, non-grounded `startIsland === true` island regardless of
+`minIslandAreaMm2`.
+
+## Closed-loop slice verification (`sliceVerification.ts`)
+
+After worker placement returns an `AutoSupportPlan` for a live model mesh,
+`runAutoPlaceInWorker` (`src/supports/autoSupport/autoPlaceWorkerClient.ts`) runs
+`verifyAndCloseSliceIslands` (`src/supports/autoSupport/sliceVerification.ts`)
+before committing the atomic history entry:
+
+- **Surface**: `buildWorldMeshTriangleSoup(mesh)`,
+  `buildSupportTriangleSoup(state, modelId)` (reusing
+  `buildScopedSupportGeometryGroup`), `mapResidualToDetectedIsland`,
+  `verifyAndCloseSliceIslands`, and `closeResidualSliceIslands`
+  (`src/supports/autoSupport/autoPlace.ts`).
+- **Loop**: up to `maxPasses` (default 2) iterations stage the model and placed
+  supports into the native soup store (`putNativeSoup` / `dropNativeMeshes`) and
+  invoke `verify_supports_slice_islands`. Any residual detached model starts are
+  routed to `closeResidualSliceIslands` (fan leaf → standalone/dogleg placement
+  → cavity bridge, plus `±0.08 mm` micro-offset probe) on an owned draft of
+  `plan.support` so `plan.before` stays untouched.
+- **Usage**:
+
+```ts
+const verified = await verifyAndCloseSliceIslands(plan, modelId, modelMesh, {
+  layerHeightMm: 0.05,
+});
+```
+
+- **Constraints**: requires Tauri runtime for `verify_supports_slice_islands`; in
+  plain browser/unit environments without `@tauri-apps/api/core` `invoke`, it
+  no-ops (`passes: 0`) without failing placement. See
+  [Island Detection](island-detection.md#closed-loop-combined-slice-verification-verify_supports_slice_islands).
+
 The larger footprint's three contacts are a base plane, not a count: a single
 trunk under a 20 mm² start is the pancake case the recipe exists to stop.
 
@@ -261,11 +316,18 @@ cluster floor, contact-count floor, non-overhang sources, id prefix) and
 deduped only against tips in the same cross-section — a 0.25 mm band around
 `baseZ` — so a contact several millimetres above/below can never suppress it.
 The same pass is the **densification/coverage closure for every non-grounded
-island**: a voxel/minima island the generic passes missed gets at least one
-holding contact and its normal coverage target, and an overhang region that
-still sits under target after gap-fill gets the rest. It runs at most
+island**: every unhit discrete island (`voxel`, `minima`, `intersection` checked by
+direct tip-hit proximity via `isDiscreteIslandHit`) gets a holding contact anchored
+at its detected contact (with `resolveSurfaceNormal` probing tight sub-tip offsets first
+so sharp minima cannot teleport onto adjacent faces, and `generateCandidates` keeping
+paired `intersection` minima whenever their voxel partner sits > 0.24 mm away),
+and any overhang region still sitting under `(coverageTargetPercent ?? 95) / 100`
+(clamped to `[0.5, 1]`) after gap-fill gets the rest (with at least one contact if it
+has zero). It runs at most
 `START_SUPPORT_CONSTANTS.maxPasses` (3) passes and stops when a pass places
-nothing.
+nothing. Post-placement analytics and leaf fanning use `isDiscreteIslandHit` for
+discrete islands rather than the 4 mm overhang sphere, and `trunk_build_error` retries
+include `ANGLE_TOO_STEEP` / discrete side-wall fallbacks plus bounded micro-offset probes.
 
 **Report fields.** `ForestReport.starts` holds `count`, `underSupported` and one
 `StartReportRow` per start: `id`, `areaMm2`, `contacts`, `minContacts`,
@@ -333,12 +395,14 @@ adapting Cao et al. (2025) to run interactively inside the auto-support worker:
   or `bridgeRadiusForAngleDeg` receive a reinforcement contact at their furthest
   point (respecting a 1.2 mm UV-bleed spacing floor). Within each region,
   redundant interior `grid-*` points are pruned when neighbors absorb 100% of
-  their voxels within ≤ 80% of the absorbing tip's break load and ≤ 90% reach.
+  their voxels within ≤ 80% of the absorbing tip's break load and ≤ 95% reach;
+  whenever Pass B prunes at least one seed, surviving prunable interior seeds
+  run 2 iterations of `cvtRepositionPoints` to re-center on their expanded cells.
   A final **Pass C global cross-region Voronoi pruner** then runs across all
   candidates (using exact mesh-resolved normals, local `stefanTractionFactorAt`,
   and measured Voronoi demand per candidate) to collapse crammed micro-overhang
   fragments (`o*`) and tight upper perimeters (`fill-*`) that sit within
-  `0.85 × bridgeRadiusForAngleDeg` of a same-or-lower-Z compatible-normal contact
+  `0.90 × bridgeRadiusForAngleDeg` of a same-or-lower-Z compatible-normal contact
   whose accumulated demand stays below `85%` of that host tip's break load.
   Same-region pairs inside large (`≥ 25 mm²`) overhangs are skipped so Pass B's
   exact `0.25 mm` voxel Voronoi coverage is preserved.

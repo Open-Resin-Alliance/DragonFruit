@@ -110,13 +110,13 @@ test('Phase 1: 4×3mm scalloped foot sole enters perimeter sampling, pins convex
     assert.ok(candidates.length >= 4, `foot sole emits perimeter + infill contacts (got ${candidates.length})`);
     assert.ok(candidates.some((c) => c.tipPos.y > 0.8), 'forefoot / toe area receives contacts');
 
-    // Angle-dependent flat bridge radius (1.8 mm) refuses fake 100% coverage when only the heel is supported.
-    assert.equal(bridgeRadiusForAngleDeg(0), 1.8);
-    assert.ok(bridgeRadiusForAngleDeg(25) > 1.8 && bridgeRadiusForAngleDeg(25) < 3.0);
+    // Angle-dependent flat bridge radius (2.3 mm) refuses fake 100% coverage when only the heel is supported.
+    assert.equal(bridgeRadiusForAngleDeg(0), 2.3);
+    assert.ok(bridgeRadiusForAngleDeg(25) > 2.3 && bridgeRadiusForAngleDeg(25) < 3.0);
     assert.equal(bridgeRadiusForAngleDeg(40), 3.0);
 
     const flatRadius = coverageRadiusForRegion(sole);
-    assert.ok(flatRadius <= 1.81, `flat sole coverage radius stays tight (${flatRadius}mm)`);
+    assert.ok(flatRadius <= 2.31, `flat sole coverage radius stays tight (${flatRadius}mm)`);
     const heelOnlyCoverage = computeRegionCoverage(sole, [{ x: 0, y: -1.5, z: 15 }], flatRadius);
     assert.ok(heelOnlyCoverage < 0.75,
         `bare forefoot must fail flat coverage when only heel is supported (got ${(heelOnlyCoverage * 100).toFixed(1)}%)`);

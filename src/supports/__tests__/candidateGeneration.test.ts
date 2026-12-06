@@ -396,3 +396,32 @@ test('generateCandidates refuses contacts painted as support blockers', async ()
         deleteSupportBlockers(modelId);
     }
 });
+
+test('generateCandidates only suppresses paired intersection minima when voxel partner is within 0.24mm', () => {
+    const settings = createDefaultAutoSupportSettings();
+    const voxel = makeIsland({ id: 'v0', contact: new THREE.Vector3(0, 0, 10), baseZ: 10, areaMm2: 0.2 });
+    const closeMinima: DetectedIsland = {
+        id: 'm-close',
+        source: 'minima',
+        class: 'intersection',
+        matchedWith: 'v0',
+        contact: new THREE.Vector3(0.15, 0, 10),
+        baseZ: 10,
+    };
+    const farMinima: DetectedIsland = {
+        id: 'm-far',
+        source: 'minima',
+        class: 'intersection',
+        matchedWith: 'v0',
+        contact: new THREE.Vector3(0.45, 0, 10),
+        baseZ: 10,
+    };
+
+    const withClose = generateCandidates([voxel, closeMinima], settings);
+    assert.deepEqual(withClose.map((c) => c.id), ['v0'], 'close paired intersection minima is suppressed');
+
+    const withFar = generateCandidates([voxel, farMinima], settings);
+    const farIds = new Set(withFar.map((c) => c.id));
+    assert.equal(farIds.has('v0'), true);
+    assert.equal(farIds.has('m-far'), true, 'paired intersection minima 0.45mm away keeps its own candidate');
+});

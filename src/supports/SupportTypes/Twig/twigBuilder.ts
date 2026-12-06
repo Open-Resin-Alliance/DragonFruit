@@ -88,18 +88,22 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
 
     // Joint stand-off scales with joint diameter so a large disk-end joint
     // never punches through the model.
-    const diskThicknessA = twigDiskJointStandoff({
+    const rawDiskThicknessA = twigDiskJointStandoff({
         surfaceNormal: aNormal,
         coneAxis: { x: _axisA.x, y: _axisA.y, z: _axisA.z },
         profile: diskProfile,
         jointDiameterMm: jointDiameterA,
     });
-    const diskThicknessB = twigDiskJointStandoff({
+    const rawDiskThicknessB = twigDiskJointStandoff({
         surfaceNormal: bNormal,
         coneAxis: { x: _axisB.x, y: _axisB.y, z: _axisB.z },
         profile: diskProfile,
         jointDiameterMm: jointDiameterB,
     });
+    const spanMm = _aVec.distanceTo(_bVec);
+    const maxShortStandoff = spanMm > 1e-4 ? spanMm * 0.4 : Infinity;
+    const diskThicknessA = Math.min(rawDiskThicknessA, maxShortStandoff);
+    const diskThicknessB = Math.min(rawDiskThicknessB, maxShortStandoff);
 
     // Shaft connects to the center of the disk tip sphere at each end.
     const jointPosA: Vec3 = {

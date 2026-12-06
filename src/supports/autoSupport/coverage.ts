@@ -21,26 +21,27 @@ type TipPos = { x: number; y: number; z: number };
 
 /**
  * Effective cover radius for a region of the given footprint area: large
- * flat regions peel harder (traction ∝ cross-section), so their discs
- * shrink sublinearly → denser packing. At/near the 8 mm² cell reference
- * the full radius applies; floored at half radius.
+ * flat regions peel harder, so their cover radius tightens gently above
+ * 50 mm² down to a 0.85× floor.
  */
 export function coverageRadiusForArea(areaMm2: number, baseRadiusMm: number = TIP_COVERAGE_RADIUS_MM): number {
     if (!(areaMm2 > 0)) return baseRadiusMm;
-    const scale = Math.sqrt(8 / Math.max(areaMm2, 8));
-    return baseRadiusMm * Math.max(0.5, scale);
+    const scale = Math.sqrt(50 / Math.max(areaMm2, 50));
+    return baseRadiusMm * Math.max(0.85, scale);
 }
 
 /**
  * Angle- and area-aware effective bridge radius (mm) for an overhang region.
- * Flat ceilings (0–15°) bridge only ~1.8 mm laterally in green-state resin;
- * steeper slopes bridge further up to `baseRadiusMm` (3.0 mm).
+ * Flat ceilings (< 15°) scale down gently with area; steeper slopes use the
+ * angle-based bridge radius directly.
  */
 export function coverageRadiusForRegion(
     region: Pick<DetectedIsland, 'areaMm2' | 'overhangAngleDeg'>,
     baseRadiusMm: number = TIP_COVERAGE_RADIUS_MM,
 ): number {
-    const angleCap = Math.min(baseRadiusMm, bridgeRadiusForAngleDeg(region.overhangAngleDeg));
+    const angleDeg = region.overhangAngleDeg ?? 0;
+    const angleCap = Math.min(baseRadiusMm, bridgeRadiusForAngleDeg(angleDeg));
+    if (angleDeg >= 15) return angleCap;
     const areaRadius = coverageRadiusForArea(region.areaMm2 ?? 0, baseRadiusMm);
     return Math.min(angleCap, areaRadius);
 }
@@ -599,7 +600,8 @@ export function buildGapFillCandidates(
             });
         };
         let added = 0;
-        if (loops && loops.length > 0) {
+        const needPerim = coverage < coverageTarget || out.length - outStart < minCandidatesPerRegion;
+        if (needPerim && loops && loops.length > 0) {
             for (const loop of loops) {
                 if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
                 for (const point of sampleLoopByArc(loop, spacingMm)) {

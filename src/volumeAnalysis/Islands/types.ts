@@ -157,6 +157,10 @@ export interface DetectedIsland {
   vertexIndex?: number;
   /** Seed triangle id. */
   seedTriangleId?: number;
+  /** Vertical saddle-to-minimum persistence (mm). */
+  persistenceMm?: number;
+  /** Accumulated sub-saddle surface area (mm²). */
+  basinAreaMm2?: number;
 
   // --- filtering flags (set by `filtering.ts`, default-ON filter) ---
   /** Contact is within `SUPPORTED_RADIUS_MM` of an existing support tip. */

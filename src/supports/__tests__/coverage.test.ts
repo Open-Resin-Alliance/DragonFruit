@@ -9,6 +9,7 @@ import {
     findUncoveredClusters,
     buildGapFillCandidates,
     coverageRadiusForArea,
+    coverageRadiusForRegion,
     TIP_COVERAGE_RADIUS_MM,
     REGION_COVERAGE_TARGET,
 } from '../autoSupport/coverage';
@@ -168,19 +169,25 @@ test('tip influence grows with height above the tip on sloped overhangs and stay
     assert.equal(flatBelow, flatAtZ, 'flat overhang does not grow influence upward with diffZ');
 });
 
-test('coverageRadiusForArea shrinks discs on large regions', () => {
+test('coverageRadiusForArea shrinks discs gently above 50 mm² down to 0.85x floor', () => {
     assert.equal(coverageRadiusForArea(0), TIP_COVERAGE_RADIUS_MM, 'empty area keeps base');
-    assert.equal(coverageRadiusForArea(8), TIP_COVERAGE_RADIUS_MM, 'cell reference keeps base');
-    assert.equal(coverageRadiusForArea(32), TIP_COVERAGE_RADIUS_MM / 2, '32mm² halves the radius');
-    assert.equal(coverageRadiusForArea(400), TIP_COVERAGE_RADIUS_MM / 2, 'floored at half radius');
+    assert.equal(coverageRadiusForArea(8), TIP_COVERAGE_RADIUS_MM, 'below 50 mm² reference keeps base');
+    assert.equal(coverageRadiusForArea(50), TIP_COVERAGE_RADIUS_MM, '50 mm² reference keeps base');
+    assert.equal(coverageRadiusForArea(400), TIP_COVERAGE_RADIUS_MM * 0.85, 'floored at 0.85x base radius');
 });
-test('gap-fill packs large flats denser than small sloped regions', () => {
-    // 4mm tip grid over a 20×20 footprint: on a small steep overhang (3mm bridge
-    // radius) the discs overlap to full coverage → no fills; on a large flat
-    // (1.5mm area-shrunk radius) only ~44% is covered → fills emitted.
+
+test('coverageRadiusForRegion applies area tightening only on flat overhangs (< 15 deg)', () => {
+    const flatLarge = coverageRadiusForRegion({ areaMm2: 400, overhangAngleDeg: 0 });
+    const slopedLarge = coverageRadiusForRegion({ areaMm2: 400, overhangAngleDeg: 25 });
+    const slopedExpected = coverageRadiusForRegion({ areaMm2: 4, overhangAngleDeg: 25 });
+    assert.equal(flatLarge, 2.3);
+    assert.equal(slopedLarge, slopedExpected, '>= 15° ignores area tightening and follows bridgeRadiusForAngleDeg');
+});
+
+test('gap-fill emits fills only below coverage target', () => {
     const tips = [];
-    for (let x = -10; x <= 10; x += 4) {
-        for (let y = -10; y <= 10; y += 4) {
+    for (let x = -10; x <= 10; x += 4.5) {
+        for (let y = -10; y <= 10; y += 4.5) {
             tips.push({ x, y, z: 10 });
         }
     }
@@ -189,8 +196,8 @@ test('gap-fill packs large flats denser than small sloped regions', () => {
         [{ ...rectRegion('small', -10, 10, -10, 10), areaMm2: 4, overhangAngleDeg: 35 }], settings, tips);
     const bigGaps = buildGapFillCandidates(
         [{ ...rectRegion('big', -10, 10, -10, 10), areaMm2: 400, overhangAngleDeg: 0 }], settings, tips);
-    assert.equal(smallGaps.length, 0, 'small sloped region fully covered at 3mm discs');
-    assert.ok(bigGaps.length > 0, 'large flat needs fills at 1.5mm discs');
+    assert.equal(smallGaps.length, 0, 'small sloped region covered at 4.5mm grid');
+    assert.ok(bigGaps.length > 0, 'large flat needs fills at 2.3mm discs when grid is 4.5mm');
 });
 
 function makeCone(id: string, pos: Vec3): ContactCone {

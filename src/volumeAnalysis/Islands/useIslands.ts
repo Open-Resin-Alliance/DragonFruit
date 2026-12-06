@@ -488,6 +488,8 @@ export type CombinedNativeScanResult = {
     position: { x: number; y: number; z: number };
     vertexIndex?: number;
     seedTriangleId?: number;
+    persistenceMm?: number;
+    basinAreaMm2?: number;
   }>;
   overhangIslands: OverhangRegion[];
   stability?: PoseStabilityWire | null;
@@ -725,7 +727,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     const voxelMapped: DetectedIsland[] = combined.voxelIslands
       .filter((v) => {
         const peak = v.peakAreaMm2 ?? v.maxAreaMm2 ?? v.areaMm2 ?? 0;
-        return (v.isDetached && peak > 0) || peak >= minAreaMm2;
+        const keepDetached = Boolean(v.isDetached) && peak > 0;
+        return keepDetached || peak >= minAreaMm2;
       })
       .map((v) => ({
         id: v.id,
@@ -748,6 +751,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       baseZ: m.position.z,
       vertexIndex: m.vertexIndex,
       seedTriangleId: m.seedTriangleId,
+      persistenceMm: m.persistenceMm,
+      basinAreaMm2: m.basinAreaMm2,
     }));
     const overhangMapped = remapOverhangTriangleIds(
       combined.overhangIslands ?? [],

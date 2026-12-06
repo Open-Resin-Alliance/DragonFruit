@@ -97,16 +97,6 @@ export function buildCavityBridge(
     mesh: THREE.Mesh,
     sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number },
 ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null {
-    // Offset origin slightly inward along tip normal so we don't self-hit the
-    // surface we just clicked.
-    const OFFSET_MM = 0.5;
-    const baseOrigin = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z)
-        .addScaledVector(new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z), OFFSET_MM);
-    baseOrigin.z -= OFFSET_MM * 0.1; // nudge down past origin surface
-
-    // Prefer a true "floor" hit (normal has meaningful +Z) so the bottom
-    // endpoint clings vertically down when possible. Only fall back to any
-    // below-tip hit (e.g. sidewall) if no floor-like surface is found.
     const BELOW_EPS_MM = 0.1;
     const FLOOR_Z_MIN = 0.35;
     const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
@@ -114,36 +104,6 @@ export function buildCavityBridge(
     type Candidate = { hit: THREE.Intersection; normal: THREE.Vector3 };
     const MAX_HIT_SCAN = 64;
 
-    const scanDown = (ox: number, oy: number): { floor: Candidate | null; first: Candidate | null } => {
-        _cavityRaycaster.set(new THREE.Vector3(ox, oy, baseOrigin.z), _downDir);
-        const hits = _cavityRaycaster.intersectObject(mesh, false);
-
-        let floor: Candidate | null = null;
-        let first: Candidate | null = null;
-        let scanned = 0;
-        for (const h of hits) {
-            scanned += 1;
-            if (scanned > MAX_HIT_SCAN) break;
-            if (h.point.z >= tipPos.z - BELOW_EPS_MM) continue;
-            if (!h.face) continue;
-            const n = h.face.normal.clone().applyNormalMatrix(normalMatrix).normalize();
-            const candidate = { hit: h, normal: n };
-            if (!first) first = candidate;
-            if (n.z >= FLOOR_Z_MIN) {
-                floor = candidate;
-                break;
-            }
-        }
-        return { floor, first };
-    };
-
-    // Straight down first, then a small disc around it: when the surface
-    // directly below is missing — a punched drain hole, a gap between
-    // features — the vertical ray escapes and the tip used to end up with no
-    // support at all, even though the floor a couple of mm to the side is
-    // right there. Nearest radius wins; the kind's own verticality gate — 20°
-    // for a stick, 45° for a twig, both enforced in the type's registered
-    // builder — and the shaft-blocked check after the build bound the cant.
     const settings = getSettings();
     const cutoff = settings.meshToMesh?.stickVsTwigCutoffMm ?? 5;
     const NEAR_RADII_MM = [0, 0.75, 1.5, 2.25] as const;
@@ -153,86 +113,124 @@ export function buildCavityBridge(
         { length: Math.max(0, Math.floor(cutoff / 0.75)) },
         (_, i) => 0.75 * (i + 1),
     ).filter((r) => r > NEAR_RADII_MM[NEAR_RADII_MM.length - 1]);
-    const runSearch = (radii: readonly number[]): { hit: Candidate | null; usedExtendedReach: boolean } => {
-        let firstBelow: Candidate | null = null;
-        for (const radiusMm of radii) {
-            const steps = radiusMm === 0 ? 1 : 8;
-            for (let i = 0; i < steps; i++) {
-                const angle = (i / steps) * Math.PI * 2;
-                const { floor, first } = scanDown(
-                    baseOrigin.x + Math.cos(angle) * radiusMm,
-                    baseOrigin.y + Math.sin(angle) * radiusMm,
-                );
-                if (floor) return { hit: floor, usedExtendedReach: radiusMm > NEAR_RADII_MM[NEAR_RADII_MM.length - 1] };
-                if (first && !firstBelow) firstBelow = first;
+
+    const tryBuildBridge = (
+        offsetMm: number,
+        zNudgeMm: number,
+        maxSpanMm: number,
+        shortMarginMm: number,
+    ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null => {
+        const baseOrigin = new THREE.Vector3(tipPos.x, tipPos.y, tipPos.z)
+            .addScaledVector(new THREE.Vector3(tipNormal.x, tipNormal.y, tipNormal.z), offsetMm);
+        baseOrigin.z -= zNudgeMm;
+
+        // Prefer a true "floor" hit (normal has meaningful +Z) so the bottom
+        // endpoint clings vertically down when possible. Only fall back to any
+        // below-tip hit (e.g. sidewall) if no floor-like surface is found.
+        const scanDown = (ox: number, oy: number): { floor: Candidate | null; first: Candidate | null } => {
+            _cavityRaycaster.set(new THREE.Vector3(ox, oy, baseOrigin.z), _downDir);
+            const hits = _cavityRaycaster.intersectObject(mesh, false);
+
+            let floor: Candidate | null = null;
+            let first: Candidate | null = null;
+            let scanned = 0;
+            for (const h of hits) {
+                scanned += 1;
+                if (scanned > MAX_HIT_SCAN) break;
+                if (h.point.z >= tipPos.z - BELOW_EPS_MM) continue;
+                if (!h.face) continue;
+                const n = h.face.normal.clone().applyNormalMatrix(normalMatrix).normalize();
+                const candidate = { hit: h, normal: n };
+                if (!first) first = candidate;
+                if (n.z >= FLOOR_Z_MIN) {
+                    floor = candidate;
+                    break;
+                }
             }
+            return { floor, first };
+        };
+
+        const runSearch = (radii: readonly number[]): { hit: Candidate | null; usedExtendedReach: boolean } => {
+            let firstBelow: Candidate | null = null;
+            for (const radiusMm of radii) {
+                const steps = radiusMm === 0 ? 1 : 8;
+                for (let i = 0; i < steps; i++) {
+                    const angle = (i / steps) * Math.PI * 2;
+                    const { floor, first } = scanDown(
+                        baseOrigin.x + Math.cos(angle) * radiusMm,
+                        baseOrigin.y + Math.sin(angle) * radiusMm,
+                    );
+                    if (floor) return { hit: floor, usedExtendedReach: radiusMm > NEAR_RADII_MM[NEAR_RADII_MM.length - 1] };
+                    if (first && !firstBelow) firstBelow = first;
+                }
+            }
+            return { hit: firstBelow, usedExtendedReach: false };
+        };
+
+        const near = runSearch(NEAR_RADII_MM);
+        let chosen = near.hit;
+        let reachedSideways = near.usedExtendedReach;
+        if (!chosen) {
+            // Nothing straight down: a TWIG may still prop the contact off a
+            // neighbouring surface (the underside of a pointed tip, a ledge beside
+            // it). Twigs are short (<= stickVsTwigCutoffMm), so the search may
+            // reach that far sideways; a stick still may not — it has to stay near
+            // vertical, so it keeps the near search it always had.
+            const wide = runSearch(twigReachRadii);
+            chosen = wide.hit;
+            reachedSideways = wide.usedExtendedReach;
         }
-        return { hit: firstBelow, usedExtendedReach: false };
+        if (!chosen) return null;
+
+        const bPos = { x: chosen.hit.point.x, y: chosen.hit.point.y, z: chosen.hit.point.z };
+        const bNormal = { x: chosen.normal.x, y: chosen.normal.y, z: chosen.normal.z };
+
+        const dx = tipPos.x - bPos.x;
+        const dy = tipPos.y - bPos.y;
+        const dz = tipPos.z - bPos.z;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist > maxSpanMm) return null;
+        const kind = selectTypeForPlacement('contactSpan', dist);
+        if (kind === null) return null;
+        const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
+        if (maxSpanMm < Infinity && !shortBridge) return null;
+
+        // Landing beyond the near cutoff on the wide search is a lateral prop, which
+        // only a type declaring `mayReachSideways` may build. The rule is a plain
+        // function because this caller is a hook and cannot be exercised in tests.
+        if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
+
+        const built = buildContactBridge(kind, {
+            modelId,
+            aPos: tipPos,
+            aNormal: tipNormal,
+            bPos,
+            bNormal,
+            shaftDiameterMm: sizing?.shaftDiameterMm,
+            tipContactDiameterMm: sizing?.tipContactDiameterMm,
+        });
+        if (!built) return null;
+        const entity = built.entity as BridgingEntity;
+
+        // The shaft must not pierce the model. Matches the trunk post-cull
+        // clearance and catches the bridges that shot straight
+        // through geometry in auto supports.
+        const seg = entity.segments[0];
+        const start = seg?.bottomJoint?.pos ?? bPos;
+        const end = seg?.topJoint?.pos ?? tipPos;
+        const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + (shortBridge ? shortMarginMm : 0.15);
+        // Ray-based for a twig, like buildTwig: the SDF reads the thin gap a twig
+        // spans as material, so a signed-distance gate would refuse it.
+        const blocked = shortBridge
+            ? checkShortBridgeCollision(start, end, radius, mesh).hit
+            : isShaftBlocked(start, end, radius, mesh);
+        if (blocked) return null;
+
+        return { kind, entity, supportData: supportDataForEntity(kind, entity) };
     };
 
-    const near = runSearch(NEAR_RADII_MM);
-    let chosen = near.hit;
-    let reachedSideways = near.usedExtendedReach;
-    if (!chosen) {
-        // Nothing straight down: a TWIG may still prop the contact off a
-        // neighbouring surface (the underside of a pointed tip, a ledge beside
-        // it). Twigs are short (<= stickVsTwigCutoffMm), so the search may
-        // reach that far sideways; a stick still may not — it has to stay near
-        // vertical, so it keeps the near search it always had.
-        const wide = runSearch(twigReachRadii);
-        chosen = wide.hit;
-        reachedSideways = wide.usedExtendedReach;
-    }
-    if (!chosen) return null;
-
-    const bPos = { x: chosen.hit.point.x, y: chosen.hit.point.y, z: chosen.hit.point.z };
-    const bNormal = { x: chosen.normal.x, y: chosen.normal.y, z: chosen.normal.z };
-
-    const dx = tipPos.x - bPos.x;
-    const dy = tipPos.y - bPos.y;
-    const dz = tipPos.z - bPos.z;
-    const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-    const kind = selectTypeForPlacement('contactSpan', dist);
-    if (kind === null) return null;
-
-    // Landing beyond the near cutoff on the wide search is a lateral prop, which
-    // only a type declaring `mayReachSideways` may build. The rule is a plain
-    // function because this caller is a hook and cannot be exercised in tests.
-    if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
-
-    const built = buildContactBridge(kind, {
-        modelId,
-        aPos: tipPos,
-        aNormal: tipNormal,
-        bPos,
-        bNormal,
-        shaftDiameterMm: sizing?.shaftDiameterMm,
-        tipContactDiameterMm: sizing?.tipContactDiameterMm,
-    });
-    if (!built) return null;
-    const entity = built.entity as BridgingEntity;
-    // The SHORT bridge is the type whose contact-span rule is bounded above --
-    // the registry's own way of saying it serves only the spans under the
-    // stick/twig cutoff. Its shaft is a thin strut, so it tolerates cant a
-    // column cannot; the longer bridge keeps the near-search behaviour.
-    const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
-
-
-    // The shaft must not pierce the model. Matches the trunk post-cull
-    // clearance (radius + 0.15mm) and catches the bridges that shot straight
-    // through geometry in auto supports.
-    const seg = entity.segments[0];
-    const start = seg?.bottomJoint?.pos ?? bPos;
-    const end = seg?.topJoint?.pos ?? tipPos;
-    const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + 0.15;
-    // Ray-based for a twig, like buildTwig: the SDF reads the thin gap a twig
-    // spans as material, so a signed-distance gate would refuse it.
-    const blocked = shortBridge
-        ? checkShortBridgeCollision(start, end, radius, mesh).hit
-        : isShaftBlocked(start, end, radius, mesh);
-    if (blocked) return null;
-
-    return { kind, entity, supportData: supportDataForEntity(kind, entity) };
+    return tryBuildBridge(0.5, 0.05, Infinity, 0.15)
+        ?? tryBuildBridge(0.03, 0.01, 0.80, 0.02);
 }
 
 type CavityBridgeBuildResult = NonNullable<ReturnType<typeof buildCavityBridge>>;

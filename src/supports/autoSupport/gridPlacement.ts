@@ -300,15 +300,11 @@ export function erodeFootprint(voxels: VoxelFootprint): VoxelFootprint {
     return interior.build();
 }
 
-/** Boundary-ring spacing relative to the infill spacing. The perimeter is
- *  deliberately tighter than the interior — the region edge engages peel
- *  first, and on small regions a same-spacing ring would dedupe away to
- *  nothing against the lattice. */
-export const PERIMETER_RING_FACTOR = 0.7;
+/** Boundary-ring spacing relative to the infill spacing. */
+export const PERIMETER_RING_FACTOR = 0.85;
 
-/** Floor on the boundary-ring spacing (mm) — the only thing stopping the
- *  ring from fusing on small regions. */
-export const PERIMETER_SPACING_FLOOR_MM = 1.0;
+/** Floor on the boundary-ring spacing (mm). */
+export const PERIMETER_SPACING_FLOOR_MM = 1.5;
 
 /** Per-region candidate cap: the placement pipeline pathfinds every candidate
  *  synchronously, so densification must never silently exceed this. */
@@ -398,10 +394,10 @@ export function sampleBoundary2D(
     if (!loops.some((l) => l.length >= 2)) return null;
 
     const deduped: Array<{ x: number; y: number; z: number; faceIndex?: number }> = [];
-    const cornerMinDist = Math.max(1.1, spacing * 0.55);
+    const cornerMinDist = Math.max(1.4, spacing * 0.6);
     const cornerMinDistSq = cornerMinDist * cornerMinDist;
     const tiltEnabled = options?.tiltEnabled !== false;
-    const leadFactor = options?.leadingEdgeFactor ?? 0.72;
+    const leadFactor = options?.leadingEdgeFactor ?? 0.85;
     const trailFactor = options?.trailingEdgeFactor ?? 1.12;
 
     const tryPush = (p: { x: number; y: number; z: number; faceIndex?: number }, distSq: number): boolean => {
@@ -938,6 +934,84 @@ export function insetPolygonLoops2D(
     return out;
 }
 
+/** Sample a single centerline along the major axis of a narrow sliver/rib footprint. */
+function sampleCenterline1D(
+    voxels: VoxelFootprint,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    ringSpacing: number,
+    inset: number,
+    surfaceAt: SurfaceSampler,
+): Array<{ x: number; y: number; z: number; faceIndex?: number }> {
+    if (voxels.count === 0) return [];
+    const extX = maxX - minX;
+    const extY = maxY - minY;
+    const alongX = extX >= extY;
+    const majorMin = alongX ? minX : minY;
+    const majorMax = alongX ? maxX : maxY;
+    const majorSpan = majorMax - majorMin;
+    const numBins = majorSpan >= ringSpacing ? Math.max(2, Math.round(majorSpan / ringSpacing)) : 1;
+
+    const sumX = new Float64Array(numBins);
+    const sumY = new Float64Array(numBins);
+    const counts = new Int32Array(numBins);
+    const binVoxels: number[][] = Array.from({ length: numBins }, () => []);
+
+    for (let i = 0; i < voxels.count; i++) {
+        const vx = footprintX(voxels, i);
+        const vy = footprintY(voxels, i);
+        const val = alongX ? vx : vy;
+        const t = majorSpan > 1e-6 ? (val - majorMin) / majorSpan : 0;
+        const bin = Math.min(numBins - 1, Math.max(0, Math.floor(t * numBins)));
+        sumX[bin] += vx;
+        sumY[bin] += vy;
+        counts[bin]++;
+        binVoxels[bin].push(i);
+    }
+
+    const endInset = Math.min(inset, majorSpan * 0.25);
+    const clampMin = majorMin + endInset;
+    const clampMax = majorMax - endInset;
+    const points: Array<{ x: number; y: number; z: number; faceIndex?: number }> = [];
+
+    for (let bin = 0; bin < numBins; bin++) {
+        const cnt = counts[bin];
+        if (cnt === 0) continue;
+        let cx = sumX[bin] / cnt;
+        let cy = sumY[bin] / cnt;
+        if (numBins >= 2) {
+            if (alongX) cx = Math.min(clampMax, Math.max(clampMin, cx));
+            else cy = Math.min(clampMax, Math.max(clampMin, cy));
+        }
+
+        let sampled = surfaceAt(cx, cy);
+        if (!sampled) {
+            let bestIdx = -1;
+            let bestD2 = Infinity;
+            for (const vi of binVoxels[bin]) {
+                const dx = footprintX(voxels, vi) - cx;
+                const dy = footprintY(voxels, vi) - cy;
+                const d2 = dx * dx + dy * dy;
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    bestIdx = vi;
+                }
+            }
+            if (bestIdx >= 0) {
+                cx = footprintX(voxels, bestIdx);
+                cy = footprintY(voxels, bestIdx);
+                sampled = surfaceAt(cx, cy);
+            }
+        }
+        if (sampled) {
+            points.push({ x: cx, y: cy, z: sampled.z, faceIndex: sampled.faceIndex });
+        }
+    }
+    return points;
+}
+
 export function generateGridCandidates(
     overhangIslands: DetectedIsland[],
     settings: AutoSupportSettings,
@@ -988,7 +1062,7 @@ export function generateGridCandidates(
             && (island.contact.z - resolvedMinZ) <= resolvedWindowMm
             && ((island.maxZ ?? island.contact.z) - resolvedMinZ) <= resolvedWindowMm * 1.5;
         if (nearPlateFlat) {
-            spacing = Math.max(1.35, Math.min(spacing * 0.8, 1.75));
+            spacing = Math.max(1.8, Math.min(spacing * 0.9, 2.4));
         }
 
         const voxels = island.contactVoxels;
@@ -1118,7 +1192,7 @@ export function generateGridCandidates(
             }
         }
 
-        const ringFloor = nearPlateFlat ? 1.2 : PERIMETER_SPACING_FLOOR_MM;
+        const ringFloor = PERIMETER_SPACING_FLOOR_MM;
         const ringSpacing = Math.max(ringFloor, spacing * PERIMETER_RING_FACTOR) * stride;
         const anchorBackoffSq = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing) ** 2;
         const isNearPinnedAnchor = (x: number, y: number, z: number): boolean => {
@@ -1132,8 +1206,33 @@ export function generateGridCandidates(
             return false;
         };
 
+        const majorDim = Math.max(width, height);
+        const narrowRibMode = minDim >= 0.6
+            && minDim < Math.max(2.0, ringSpacing * 1.1)
+            && majorDim >= Math.max(3.0, minDim * 2.2);
+        let centerlineUsed = false;
+        if (narrowRibMode) {
+            const centerPts = sampleCenterline1D(
+                voxels,
+                minX,
+                maxX,
+                minY,
+                maxY,
+                ringSpacing,
+                inset,
+                surfaceAt,
+            );
+            if (centerPts.length > 0) {
+                centerlineUsed = true;
+                for (const pt of centerPts) {
+                    if (isNearPinnedAnchor(pt.x, pt.y, pt.z)) continue;
+                    emitPoint(pt.x, pt.y, pt.z, 'fill', pt.faceIndex ?? null);
+                }
+            }
+        }
+
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
-        if (hasPolygonLoops) {
+        if (!centerlineUsed && hasPolygonLoops) {
             // Perimeter-first + hexagonal interior infill on real mesh boundaries:
             // emit the corner-pinned, leading-edge-graded boundary ring first so
             // infill never eats edge supports, then pack interior with staggered hex cells.
@@ -1200,7 +1299,7 @@ export function generateGridCandidates(
                     }
                 }
             }
-        } else {
+        } else if (!centerlineUsed) {
             // Voxel-only fallback (no perimeter loops): uniform rectangular lattice + voxel perimeter.
             const lattice: Array<{ x: number; y: number; z: number }> = [];
             if (!isSliver && Math.min(width, height) >= spacing) {

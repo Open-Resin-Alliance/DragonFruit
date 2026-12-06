@@ -38,22 +38,42 @@ export function generateCandidates(
     // Note: grounded/plate-contact filtering is handled upstream by the
     // Islands panel's Plate toggle — filteredIslands already reflects it.
     const areaEligible = islands.filter(island => {
-        if (island.source === 'minima' || island.class === 'intersection' || Boolean(island.isDetached)) return true;
-        const area = island.areaMm2 ?? 0;
-        return area >= settings.minIslandAreaMm2;
+        if (island.source === 'minima' || island.class === 'intersection') return true;
+        if (island.isDetached) return true;
+        return (island.areaMm2 ?? 0) >= settings.minIslandAreaMm2;
     });
 
-    const presentVoxelIds = new Set<string>();
+    const presentVoxelById = new Map<string, DetectedIsland>();
     for (const isl of areaEligible) {
-        if (isl.source === 'voxel') presentVoxelIds.add(isl.id);
+        if (isl.source === 'voxel') presentVoxelById.set(isl.id, isl);
     }
 
-    const eligible = areaEligible.filter(
-        (isl) => !(isl.source === 'minima' && isl.class === 'intersection' && isl.matchedWith != null && presentVoxelIds.has(isl.matchedWith)),
-    );
+    const isMatchedPartnerClose = (minima: DetectedIsland, voxel: DetectedIsland): boolean => {
+        const hitNear = (px: number, py: number, pz: number): boolean =>
+            Math.hypot(minima.contact.x - px, minima.contact.y - py) <= 0.24
+            && Math.abs(minima.contact.z - pz) <= 0.10;
+        if (hitNear(voxel.contact.x, voxel.contact.y, voxel.contact.z)) return true;
+        return Boolean(voxel.subApexes?.some((ap) => hitNear(ap.x, ap.y, ap.z)));
+    };
+
+    const eligible = areaEligible.filter((isl) => {
+        if (isl.source !== 'minima' || isl.class !== 'intersection' || isl.matchedWith == null) return true;
+        const partner = presentVoxelById.get(isl.matchedWith);
+        return !partner || !isMatchedPartnerClose(isl, partner);
+    });
+    const hasVoxelScan = presentVoxelById.size > 0;
+    const prunedEligible = hasVoxelScan
+        ? eligible.filter((isl) => !(
+            isl.source === 'minima'
+            && isl.class === 'minimaOnly'
+            && isl.persistenceMm !== undefined
+            && isl.persistenceMm < 0.25
+            && (isl.basinAreaMm2 ?? 0) < 0.25
+        ))
+        : eligible;
 
     // Map to candidates
-    let candidates = eligible.flatMap(island => candidatesFromIsland(island));
+    let candidates = prunedEligible.flatMap(island => candidatesFromIsland(island));
     // Support blockers: refuse contacts painted as nogo. The mask check
     // early-outs internally, so unpainted models skip the raycasts.
     if (prune?.mesh && prune?.modelId) {
@@ -107,6 +127,9 @@ export function candidateFromIsland(island: DetectedIsland): CandidatePoint {
         // `computeAutoSupportPlan` runs the free-width cap after normal resolution.
         tipDiameterMm: area < SMALL_ISLAND_TIP_AREA_MM2 ? smallIslandTipDiameterMm() : undefined,
         interior: island.interior,
+        ...(island.startIsland === true || (island.source === 'voxel' && island.isDetached === true)
+            ? { isStart: true }
+            : {}),
     };
 }
 /**
@@ -325,6 +348,20 @@ export function deduplicateCandidates(
                         const ddx = c.tipPos.x - r.tipPos.x;
                         const ddy = c.tipPos.y - r.tipPos.y;
                         const dz = Math.abs(c.tipPos.z - r.tipPos.z);
+                        if (c.isStart) {
+                            // Detached slice starts survive 0.5 mm dedup; only an earlier contact
+                            // hitting essentially the same XY on/below the start layer covers it.
+                            if (
+                                Math.hypot(ddx, ddy) <= 0.18
+                                && dz <= 0.08
+                                && r.tipPos.z <= c.tipPos.z + 0.05
+                            ) {
+                                duplicate = true;
+                                break;
+                            }
+                            continue;
+                        }
+                        if (r.isStart) continue;
                         const rDiscreteCOverhang = r.source !== 'overhang' && !r.gridPoint && c.source === 'overhang';
                         const cDiscreteROverhang = c.source !== 'overhang' && !c.gridPoint && r.source === 'overhang';
                         if (rDiscreteCOverhang || cDiscreteROverhang) {

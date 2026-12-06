@@ -1109,6 +1109,7 @@ export function optimizeContactsByTraction(
             const prunable = Boolean(
                 c.gridPoint
                 && !c.nearBase
+                && !c.isStart
                 && !downwardLoadProtected.has(c)
                 && c.source === 'overhang'
                 && c.id.startsWith('grid-'),
@@ -1284,12 +1285,11 @@ export function optimizeContactsByTraction(
             cellStats = computeVoronoi();
         }
 
-        // Pass B: Conservative surplus pruning — only remove interior `grid-`
-        // points when neighbors absorb 100% of their Voronoi voxels with safety
-        // headroom (<= 80% of the absorbing tip's break load and <= 90% of
-        // bridge reach).
+        // Pass B: Conservative surplus pruning — remove interior `grid-` points
+        // when neighbors absorb 100% of their Voronoi voxels with safety headroom.
         if (seeds.length > 2) {
-            const pruneReachSqCap = (angleBridgeRadiusMm * 0.90) ** 2;
+            const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
+            const beforePassBCount = seeds.length;
 
             let removedAny = true;
             while (removedAny && seeds.length > 2) {
@@ -1329,6 +1329,27 @@ export function optimizeContactsByTraction(
                     cellStats = computeVoronoi();
                     removedAny = true;
                     break;
+                }
+            }
+
+            if (seeds.length < beforePassBCount && cvtSamples.length > 0) {
+                const postMovable = seeds.map((s) => s.prunable);
+                if (postMovable.some(Boolean)) {
+                    const moved = cvtRepositionPoints(
+                        seeds.map((s) => s.candidate.tipPos),
+                        cvtSamples,
+                        2,
+                        2,
+                        postMovable,
+                        angleBridgeRadiusMm,
+                    );
+                    for (let j = 0; j < seeds.length; j++) {
+                        if (!postMovable[j]) continue;
+                        const p = moved[j];
+                        seeds[j].candidate.tipPos = { x: p.x, y: p.y, z: p.z };
+                        seeds[j].candidate.zHeight = p.z;
+                    }
+                    cellStats = computeVoronoi();
                 }
             }
         }
@@ -1376,6 +1397,7 @@ export function optimizeContactsByTraction(
             const c = working[i];
             const hardProtected = c.source !== 'overhang'
                 || Boolean(c.nearBase)
+                || Boolean(c.isStart)
                 || Boolean(c.interior)
                 || downwardLoadProtected.has(c)
                 || addedSet.has(c);
@@ -1437,7 +1459,7 @@ export function optimizeContactsByTraction(
             // Tighter 0.85× bridge reach ensures well-spaced flat-slab grid points
             // (spaced >=1.8 mm) stay untouched while crammed 0.8–2.5 mm nose/chin
             // overhang fragments collapse cleanly.
-            const reachMm = bridgeRadiusForAngleDeg(angleDeg) * 0.85;
+            const reachMm = bridgeRadiusForAngleDeg(angleDeg) * 0.90;
             const reachSq = reachMm * reachMm;
 
             const bx = Math.floor(p.x / bucketSize);

@@ -48,6 +48,9 @@ export interface CandidatePoint {
     /** Base overhang within ANCHOR_HEIGHT_THRESHOLD_MM of the model's lowest Z.
      *  Preserves generated density on slightly sloped soles during dedup. */
     nearBase?: boolean;
+    /** Detached slice start island (`isDetached`): never dropped by 0.5 mm dedup
+     *  or Voronoi pruning; only merged onto a contact covering the same slice layer. */
+    isStart?: boolean;
 }
 
 /** Why a candidate was rejected. */
@@ -132,6 +135,13 @@ export interface ForestReport {
     bareHosts: Array<{ id: string; z: number; shaftDiameterMm: number; sizingNote: string }>;
     /** Input-side island/overhang scan metrics (set by the orchestrator). */
     scan?: ForestScanMetrics;
+    /** Post-placement `Model ∪ Supports` slice-verification closure summary. */
+    sliceVerification?: {
+        passes: number;
+        residualCount: number;
+        closedCount: number;
+        unresolvedCount: number;
+    };
     /** Leaves/branches whose host knot drifted, crossed, or lost its host segment. */
     orphans?: OrphanInfo[];
     /** What a deficit budget would add and cull, when the run computed one. */

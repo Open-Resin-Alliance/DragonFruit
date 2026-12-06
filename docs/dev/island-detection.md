@@ -272,6 +272,49 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
 - **A missing soup is not fatal for `scan_islands_from_path`.** It logs and
   classifies overhang on the file mesh instead of failing the scan.
 
+### Noise Filtering in Minima & Overhangs
+
+- **0D sublevel persistence & signed winding in `mesh_minima.rs`**: `scan_minima_internal` sorts
+  vertices by world Z and runs an Elder-Rule Union-Find height filtration to
+  assign each local minimum its vertical saddle-to-minimum persistence
+  (`LocalMinimum.persistence_mm` / `persistenceMm`) and accumulated sub-saddle
+  basin area (`LocalMinimum.basin_area_mm2` / `basinAreaMm2`). Co-Z flat plateaus
+  collapse to a single minimum, and shallow dimples (`persistence_mm < k * layer_height_mm`
+  and `basin_area_mm2 < 0.25`) are pruned before BVH interior filtering. Signed
+  downward ray winding (`exits > entries`) filters minima buried inside closed
+  or overlapping kitbash shells regardless of local vertex normal orientation.
+- **Self-supporting micro-overhangs, buried shells, thin air gaps & chamfers in `overhang.rs`**:
+  `classify_overhangs` discards downward triangles buried inside solid geometry
+  (`exits > entries`) or inside enclosed unprintable thin air gaps
+  (`is_unreachable_thin_air_gap`: vertical clearance `<= 3 * layer_height`
+  clamped to `0.12–0.16 mm`, or `<= 0.35 mm` with all four `35°` escape rays
+  occluded within `0.80 mm`), then runs `filter_self_supporting_micro_overhangs`
+  to drop degenerate slivers (`projected_area_mm2 < 0.02`), sub-tip overhang
+  facets (`projected_area_mm2 < 0.12` and `major_span < 0.6`), and small
+  (`< 4.0 mm²`) regions anchored along a lower edge to a rising non-overhang
+  wall whenever their horizontal run stays below the angle-ramped self-support
+  band (`0.30 mm` at `<= 15°` up to `1.20 mm` at `45°`).
+- **Voxel & minima unreachable air-gap pruning (`mesh_minima.rs`)**:
+  `scan_minima_internal`, `scan_voxel_islands_from_path`, and
+  `scan_islands_from_mesh` apply the same `contact_is_reachable` check
+  (downward signed winding + `is_unreachable_thin_air_gap`), pruning buried
+  overlapping-shell artifacts and thin air-gap slits before islands enter the
+  UI or auto-support pipeline.
+
+### Closed-Loop Combined Slice Verification (`verify_supports_slice_islands`)
+
+`verify_supports_slice_islands` (`verify_combined_slice_islands` in
+`src-tauri/src/mesh_minima.rs`, registered in `src-tauri/src/main.rs`) accepts
+two stored triangle-soup IDs (`modelMeshId` and optional `supportMeshId`, staged
+via `withNativeSoup` / `putNativeSoup`), concatenates the support mesh onto the
+model mesh, and runs `run_island_scan_streaming` from
+`max(0, bbox.min.z - 2 * layerHeight)` through `bbox.max.z` with
+`min_island_area_mm2 = 0.0001`. Each still-detached island is checked against
+the model BVH (`Bvh::nearest_triangle`) to ignore support-only geometry and
+passed through `contact_is_reachable`, returning only real reachable model
+starts that remain unsupported in the combined slice stack (`VoxelIsland[]`
+with `rv*` ids).
+
 ### Files
 
 | File | Purpose |

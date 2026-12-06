@@ -25,10 +25,10 @@ export const SMALL_ISLAND_TIP_AREA_MM2 = 0.15;
 export const CONTACT_WIDTH_PROBE_MM = 0.5;
 
 /** Minimum overhang footprint area (mm²) that enters perimeter + interior contact sampling. */
-export const OVERHANG_GRID_MIN_AREA_MM2 = 4.0;
+export const OVERHANG_GRID_MIN_AREA_MM2 = 6.0;
 
 /** Minimum overhang footprint span (mm) that enters perimeter sampling even below the area threshold. */
-export const OVERHANG_GRID_MIN_SPAN_MM = 3.0;
+export const OVERHANG_GRID_MIN_SPAN_MM = 4.0;
 
 /** Minimum XY spacing (mm) between cluster-synthesized trunks in organic mode. */
 export const MIN_TRUNK_SPACING_MM = 2.5;
@@ -37,20 +37,19 @@ export const MIN_TRUNK_SPACING_MM = 2.5;
 export const MAX_CONSOLIDATION_CONTACTS_PER_CHUNK = 8;
 
 /** Lateral bridge radius (mm) a single support tip reliably covers on a flat (0–15°) overhang. */
-export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 1.8;
+export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 2.3;
 
 /**
  * Angle-dependent lateral coverage / bridge radius (mm) for an overhang region.
- * Flat ceilings (0–15°) peel hard and bridge only ~1.8 mm in green-state resin;
- * moderate slopes (15–35°) ramp linearly to 2.6 mm; steep self-supporting faces
- * (≥35°) keep the full 3.0 mm radius.
+ * Flat ceilings (0–15°) bridge ~2.3 mm laterally in green-state resin; moderate
+ * slopes (15–35°) ramp linearly to 3.0 mm; steep faces (≥35°) keep 3.0 mm.
  */
 export function bridgeRadiusForAngleDeg(overhangAngleDeg?: number): number {
     const angle = Number.isFinite(overhangAngleDeg) ? Math.max(0, overhangAngleDeg!) : 0;
     if (angle <= 15) return FLAT_OVERHANG_BRIDGE_RADIUS_MM;
     if (angle < 35) {
         const t = (angle - 15) / 20;
-        return FLAT_OVERHANG_BRIDGE_RADIUS_MM + t * (2.6 - FLAT_OVERHANG_BRIDGE_RADIUS_MM);
+        return FLAT_OVERHANG_BRIDGE_RADIUS_MM + t * (3.0 - FLAT_OVERHANG_BRIDGE_RADIUS_MM);
     }
     return 3.0;
 }
@@ -136,10 +135,8 @@ export const ALREADY_SUPPORTED_RADIUS_MM = 3.0;
  *  cone's own body, so the ring never collides with the tip support it rings. */
 export const MINIMA_RING_RADIUS_MM = 2.5;
 
-/** Minima reinforcement: contact directions sampled on the ring (mm apart at
- *  the default radius ≈ the default density-grid spacing). Directions whose
- *  ray finds no valid flank are dropped, so this is an upper bound. */
-export const MINIMA_RING_COUNT = 6;
+/** Minima reinforcement: contact directions sampled on the ring (tripod base plane). */
+export const MINIMA_RING_COUNT = 3;
 
 /** Minima reinforcement: least rise (mm) at the ring radius for a contact to
  *  count as the feature's flank. Below it the surface around the minima is flat
@@ -202,11 +199,9 @@ export const CONSOLIDATION_BRANCH_MIN_HEIGHT_MM = 10;
  *  (deg) are flagged as overhang. Density modulation is normalized to it. */
 export const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
 
-/** Grid density modulation by surface angle. A flat ceiling (0° — an anchor
- *  surface like a model's feet) is the densest: spacing × 0.7 (≈2× the
- *  supports). A slope at the self-support threshold (45°) is the sparsest:
- *  spacing × 1.3 (≈0.6×). */
-export const GRID_SPACING_MIN_FACTOR = 0.7;
+/** Grid density modulation by surface angle. A flat ceiling (0°) uses
+ *  spacing × 0.85; a slope at the self-support threshold (45°) uses 1.3. */
+export const GRID_SPACING_MIN_FACTOR = 0.85;
 
 /** Interior (cavity) ceilings are bridged, not pillared: the short strut carries
  *  less peel than a full-height shaft, and the cavity forest is hard to see and
@@ -215,18 +210,8 @@ export const INTERIOR_CAVITY_SPACING_SCALE = 3;
 export const GRID_SPACING_MAX_FACTOR = 1.3;
 
 /**
- * Where the relaxation toward the slope spacing *starts*, as a fraction of the
- * self-support angle (0.6 ⇒ 27° at the 45° default).
- *
- * Relaxation is for a surface that prints by itself, and only the end of the band
- * is that: a 25° underside peels and needs the density exactly as a flat ceiling
- * does. Blending linearly from 0° put that underside more than half way to the
- * slope spacing, which starves a part's shallow rims and ledges — the sections a
- * cauldron's lip is made of — and is what made dropping `slopeRelaxFactor` and
- * boosting `flatDensityBoost` by hand visibly help.
- *
- * Below the start the region keeps the flat spacing; from there to the threshold it
- * ramps, so the spacing stays continuous and the knob keeps its meaning at the end
- * of the band it describes.
+ * Where the relaxation toward the slope spacing starts, as a fraction of the
+ * self-support angle (0.33 ⇒ ~15° at the 45° default). Below the start the
+ * region keeps flat spacing; above it spacing ramps smoothly to slopeRelaxFactor.
  */
-export const SLOPE_RELAX_RAMP_START = 0.6;
+export const SLOPE_RELAX_RAMP_START = 0.33;

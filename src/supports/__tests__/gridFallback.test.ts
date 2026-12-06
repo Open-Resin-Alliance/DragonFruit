@@ -37,7 +37,7 @@ const UNDERSIDE_Z = 18;
 function sliverOverPost(): { mesh: THREE.Mesh; islands: DetectedIsland[] } {
     initializeBVH();
     const geometry = mergeGeometries([
-        new THREE.BoxGeometry(24, 1.4, 1.2).translate(0, 0, UNDERSIDE_Z + 0.6),
+        new THREE.BoxGeometry(24, 3.2, 1.2).translate(0, 0, UNDERSIDE_Z + 0.6),
         new THREE.BoxGeometry(2, 2, UNDERSIDE_Z).translate(0, 0, UNDERSIDE_Z / 2),
     ])!;
     accelerateGeometry(geometry);
@@ -46,7 +46,7 @@ function sliverOverPost(): { mesh: THREE.Mesh; islands: DetectedIsland[] } {
 
     const voxels: { x: number; y: number; z: number }[] = [];
     for (let x = -12; x <= 12; x += 0.25) {
-        for (let y = -0.5; y <= 0.5; y += 0.25) voxels.push({ x, y, z: UNDERSIDE_Z });
+        for (let y = -1.5; y <= 1.5; y += 0.25) voxels.push({ x, y, z: UNDERSIDE_Z });
     }
     const islands: DetectedIsland[] = [{
         id: 'o-rib',
@@ -54,7 +54,7 @@ function sliverOverPost(): { mesh: THREE.Mesh; islands: DetectedIsland[] } {
         class: 'voxelOnly',
         contact: new THREE.Vector3(-10, 0, UNDERSIDE_Z),
         baseZ: UNDERSIDE_Z,
-        areaMm2: 24 * 1.4,
+        areaMm2: 24 * 3.2,
         overhangAngleDeg: 0,
         surfaceNormal: { x: 0, y: 0, z: -1 },
         contactVoxels: footprintFromPoints(voxels),

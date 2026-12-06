@@ -225,3 +225,33 @@ test('BUG-LB-01: PlacedContact honours actual shaftDiameterMm and poseTotalDragM
         'unprojected poseTotalDragMomentMm3 (500 / 2000 = 0.25) overrides projected poseDragMomentMm3',
     );
 });
+
+test('sloped overhang credits contacts across [baseZ, maxZ] over co-located micro voxel starts', () => {
+    const overhang = island({
+        id: 'sloped-ov',
+        source: 'overhang',
+        baseZ: 35.0,
+        maxZ: 37.5,
+        areaMm2: 10,
+        contactVoxels: square(0, 0, 4, 35.0),
+    });
+    const voxelStart = island({
+        id: 'v-start',
+        source: 'voxel',
+        baseZ: 36.0,
+        areaMm2: 0.03,
+        contactVoxels: square(0, 0, 0.25, 36.0),
+    });
+
+    const budget = computeLoadBudget({
+        islands: [voxelStart, overhang],
+        contacts: [{ tip: { x: 0, y: 0, z: 36.0 }, preset: 'structure' }],
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        toppleCoverageNeeded: false,
+    });
+
+    const ovRow = budget.rows.find((r) => r.islandId === 'sloped-ov')!;
+    assert.equal(ovRow.capacityMm2, AREA_PER_SUPPORT_MM2);
+    assert.ok(ovRow.deficitMm2 <= 0.05, `expected near-zero deficit, got ${ovRow.deficitMm2}`);
+    assert.equal(budget.islandsInDeficit, 0);
+});

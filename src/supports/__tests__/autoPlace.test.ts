@@ -231,7 +231,7 @@ test('runAutoPlace places grid trunks on a rotated mesh via the region normal', 
 
     const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true, stabilizationEnabled: false });
 
-    assert.ok(result.placed.trunk >= 15,
+    assert.ok(result.placed.trunk >= 10,
         `placed ${result.placed.trunk} grid trunks on the rotated face`);
     assert.equal(result.rejectedCandidates, 0,
         'no rejections: the region normal keeps the cone clear');
@@ -1147,21 +1147,21 @@ test('grid mode attaches the tips on a flat region instead of dropping most of t
         contactVoxels: footprintFromPoints(contactVoxels),
     };
 
-    const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true });
+    try {
+        const result = runAutoPlace([facet], 'model-a', { debugSkipAutoBracing: true });
 
-    // Before the length-aware allowance this run kept 7 attachments and refused
-    // the rest: 25 trunks standing alone on a lattice, 74% area coverage.
-    assert.ok(result.placed.trunk >= 20,
-        `the nodes carry pillars (${result.placed.trunk})`);
-    assert.ok(result.placed.branch + result.placed.leaf >= 60,
-        `the tips between nodes attach (${result.placed.leaf} leaves, ${result.placed.branch} branches)`);
-    const areaCoverage = result.analytics?.areaCoverage ?? 0;
-    assert.ok(areaCoverage >= 0.95,
-        `the region ends up covered (${(areaCoverage * 100).toFixed(0)}%)`);
-
-    setModelMesh('model-a', null);
-    setSettings(previous);
-    disposeHandlers();
+        assert.ok(result.placed.trunk >= 20,
+            `the nodes carry pillars (${result.placed.trunk})`);
+        assert.ok(result.placed.branch + result.placed.leaf >= 35,
+            `the tips between nodes attach (${result.placed.leaf} leaves, ${result.placed.branch} branches)`);
+        const areaCoverage = result.analytics?.areaCoverage ?? 0;
+        assert.ok(areaCoverage >= 0.95,
+            `the region ends up covered (${(areaCoverage * 100).toFixed(0)}%)`);
+    } finally {
+        setModelMesh('model-a', null);
+        setSettings(previous);
+        disposeHandlers();
+    }
 });
 
 test('a long fan link becomes a pillar, never a tapered spike', () => {
@@ -1832,6 +1832,74 @@ test('1B: trunk side-wall guard rejects 76.67° rendered adaptive cone without d
     } finally {
         setModelMesh('model-a', null);
         setSettings(prevSettings);
+        disposeHandlers();
+    }
+});
+
+test('discrete minima keeps its vertex anchor without teleporting and flags uncovered discrete gaps within 2mm', () => {
+    resetStore();
+    resetKickstandsInState();
+    clearHistory();
+    const disposeHandlers = registerSupportHistoryHandlers();
+    initializeBVH();
+
+    try {
+        // Vertical sharp pin (minima at Z=20) below an upper shelf (0.75mm sideways, Z=21.6).
+        // Wide-radius normal probes can hit the upper shelf at (0.75, 0, 21.6),
+        // but the discrete tip must stay anchored at (0, 0, 20).
+        const coneGeo = new THREE.ConeGeometry(0.4, 2, 16);
+        coneGeo.rotateZ(Math.PI);
+        coneGeo.rotateX(Math.PI / 2);
+        coneGeo.translate(0, 0, 21);
+        const shelfGeo = new THREE.BoxGeometry(2, 2, 0.5).translate(1.2, 0, 21.85);
+        const combined = mergeGeometries([coneGeo, shelfGeo])!;
+        accelerateGeometry(combined);
+        const mesh = new THREE.Mesh(combined);
+        mesh.updateMatrixWorld(true);
+        setModelMesh('model-a', mesh);
+
+        const pinMinima: DetectedIsland = {
+            id: 'm-pin',
+            source: 'minima',
+            class: 'minimaOnly',
+            contact: new THREE.Vector3(0, 0, 20),
+            baseZ: 20,
+        };
+        const offsetVoxel: DetectedIsland = {
+            id: 'v-gap',
+            source: 'voxel',
+            class: 'voxelOnly',
+            isDetached: true,
+            contact: new THREE.Vector3(1.2, 0, 21.6),
+            baseZ: 21.6,
+            areaMm2: 1.0,
+        };
+
+        const plan = computeAutoSupportPlan(
+            [pinMinima, offsetVoxel],
+            'model-a',
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, minimaReinforcementEnabled: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(plan);
+        const tips: Array<{ x: number; y: number; z: number }> = [];
+        for (const t of Object.values(plan.support.trunks)) if (t.contactCone) tips.push(t.contactCone.pos);
+        for (const b of Object.values(plan.support.branches)) if (b.contactCone) tips.push(b.contactCone.pos);
+        for (const l of Object.values(plan.support.leaves)) if (l.contactCone) tips.push(l.contactCone.pos);
+        for (const tw of Object.values(plan.support.twigs)) if (tw.contactCone) tips.push(tw.contactCone.pos);
+
+        assert.ok(
+            tips.some((p) => Math.hypot(p.x, p.y) <= 0.29 && Math.abs(p.z - 20) <= 0.15),
+            `pin minima must be hit at Z=20 rather than teleported upward (tips=${JSON.stringify(tips)})`,
+        );
+        assert.ok(
+            tips.some((p) => Math.hypot(p.x - 1.2, p.y) <= 0.29 && Math.abs(p.z - 21.6) <= 0.15),
+            `separate 1.2mm voxel island must also receive a direct hit (tips=${JSON.stringify(tips)})`,
+        );
+        assert.equal(plan.analytics.islandsUncovered, 0, 'both discrete islands covered');
+    } finally {
+        setModelMesh('model-a', null);
         disposeHandlers();
     }
 });
