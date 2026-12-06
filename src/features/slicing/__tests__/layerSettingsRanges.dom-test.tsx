@@ -8,6 +8,8 @@ import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom
 import { GOO_FORMAT_DEFINITION } from '../../../../plugins/elegoo/slicing/gooFormatDefinition';
 import { CTB_FORMAT_DEFINITION } from '../../../../plugins/ctb/slicing/ctbFormatDefinition';
 import { LUMEN_FORMAT_DEFINITION } from '../../../../plugins/lumen/slicing/lumenFormatDefinition';
+import { ANYCUBIC_AFF_FORMAT_DEFINITION } from '../../../../plugins/anycubic/slicing/affFormatDefinition';
+import { ANYCUBIC_AZF_FORMAT_DEFINITION } from '../../../../plugins/anycubic/slicing/azfFormatDefinition';
 import { LayerSettingsRangeEditor } from '../components/LayerSettingsRangeEditor';
 import type { SlicingFormatDefinition } from '../formats/types';
 import { formatLayerSettingsRangeBounds } from '../layerSettingsRangeMessages';
@@ -152,6 +154,10 @@ function button(root: ParentNode, text: string) {
   const element = [...root.querySelectorAll<HTMLButtonElement>('button')].find((candidate) => candidate.textContent?.trim() === text);
   assert.ok(element, `button ${text}`);
   return element;
+}
+
+function hasButton(root: ParentNode, text: string) {
+  return [...root.querySelectorAll('button')].some((candidate) => candidate.textContent?.trim() === text);
 }
 
 async function click(element: HTMLElement) {
@@ -396,7 +402,7 @@ test('printer switches preserve incompatible values for repair; unsupported form
 
     await act(async () => tree.state().setProfile(LUMEN_FORMAT_DEFINITION));
     await tree.rightClick(5);
-    assert.equal(button(menu(), 'Add range').disabled, true);
+    assert.equal(hasButton(menu(), 'Add range'), false);
     await click(button(menu(), 'Manage ranges'));
     await click(button(savedRows()[2], 'Edit'));
     assert.equal(field('Start layer').disabled, true);
@@ -411,8 +417,14 @@ test('printer switches preserve incompatible values for repair; unsupported form
     await click(button(dialog(), 'Close'));
     await act(async () => tree.state().setProfile(null));
     await tree.rightClick(5);
-    assert.equal(button(menu(), 'Add range').disabled, true);
+    assert.equal(hasButton(menu(), 'Add range'), false);
     assert.equal(button(menu(), 'Manage ranges').disabled, false);
+    for (const format of [ANYCUBIC_AFF_FORMAT_DEFINITION, ANYCUBIC_AZF_FORMAT_DEFINITION]) {
+      await escape();
+      await act(async () => tree.state().setProfile(format));
+      await tree.rightClick(5);
+      assert.equal(hasButton(menu(), 'Add range'), false, format.displayName);
+    }
   } finally {
     await tree.unmount();
   }

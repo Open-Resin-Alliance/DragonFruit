@@ -6,6 +6,7 @@ import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import { Trans } from '@lingui/react/macro';
 import { MATCAP_OPTIONS, MESH_SHADER_OPTIONS, type MatcapVariant, type MeshShaderType } from '@/features/shaders/mesh';
+import { isMeshShaderAvailable } from '@/features/slicing/perLayerSettingsExperiment';
 import { HexColorPicker } from 'react-colorful';
 import { MeshShaderPreviewSlot } from '@/components/settings/meshSettings/MeshShaderPreviewSlot';
 import { MeshShaderPreviewCanvas } from '@/components/settings/meshSettings/MeshShaderPreviewCanvas';
@@ -217,7 +218,7 @@ export function MeshSettingsTab({
               onChange={(e) => onConfiguredShaderTypeChange(e.target.value as MeshShaderType)}
               className="w-full !h-8"
             >
-              {MESH_SHADER_OPTIONS.map((opt) => (
+              {MESH_SHADER_OPTIONS.filter((opt) => isMeshShaderAvailable(opt.value)).map((opt) => (
                 <option key={opt.value} value={opt.value}>{_(opt.label)}</option>
               ))}
             </Select>

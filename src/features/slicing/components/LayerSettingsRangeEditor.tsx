@@ -183,7 +183,7 @@ export function LayerSettingsRangeEditor({
     .filter(({ range }) => layerSettingsRangeInfluence(range, layerNumber, layerHeightMm) > 0)
     .sort((a, b) => a.span - b.span || b.index - a.index);
   const entries: ContextMenuEntry[] = [
-    { id: 'add-range', label: _(msg`Add range`), icon: Plus, disabled: !canAdd },
+    ...(canEditNumbers ? [{ id: 'add-range', label: _(msg`Add range`), icon: Plus, disabled: !canAdd }] : []),
     { id: 'manage-ranges', label: _(msg`Manage ranges`) },
     ...matchingRanges.map(({ range }, index): ContextMenuEntry => ({
       id: `range:${range.id}`,

@@ -27,7 +27,12 @@ Rafts improve adhesion and support stability, especially in resin workflows.
 
 ## Per-layer print settings
 
-Select a supported GOO, CTB or Anycubic printer/material profile, then right-click
+Per-layer settings are experimental: turn on **Settings → Experiments → Per-Layer
+Settings** and reload. While it is off, the slider offers no range commands, the
+**Profile** view is hidden, and slicing ignores ranges saved in the scene (they stay
+in the saved file). Anycubic printers have no per-layer settings.
+
+Select a supported GOO or CTB printer/material profile, then right-click
 **the layer slider track**, not a handle, and choose **Add range**. Right-clicking
 a handle still opens its exact-value editor. The keyboard Context Menu key or
 Shift+F10 also opens range commands at the current layer.

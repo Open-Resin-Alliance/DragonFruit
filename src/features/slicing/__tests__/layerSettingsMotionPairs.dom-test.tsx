@@ -4,7 +4,6 @@ import React, { act, useLayoutEffect, useState } from 'react';
 import { renderWithProviders } from '@/utils/__tests__/helpers/renderDom';
 import { GOO_FORMAT_DEFINITION } from '../../../../plugins/elegoo/slicing/gooFormatDefinition';
 import { CTB_FORMAT_DEFINITION } from '../../../../plugins/ctb/slicing/ctbFormatDefinition';
-import { ANYCUBIC_AFF_FORMAT_DEFINITION } from '../../../../plugins/anycubic/slicing/affFormatDefinition';
 import { LayerSettingsRangeEditor } from '../components/LayerSettingsRangeEditor';
 import { parseLayerSettingsRanges, type LayerPrintSettingsPatch, type LayerSettingsRange } from '../layerSettingsRanges';
 import type { SlicingFormatDefinition } from '../formats/types';
@@ -165,7 +164,6 @@ test('opening and cancelling a partial motion pair never materializes its inheri
 test('profile modes and encoder capabilities both prevent unsupported companions', async (t) => {
   for (const [format, mode, label, supportedField, unsupportedLabel, expected] of [
     [CTB_FORMAT_DEFINITION, 'simple', 'Lift speed', 'Lift speed', 'Stage 2 lift speed', { exposureSec: 7, liftSpeedMmMin: 60 }],
-    [ANYCUBIC_AFF_FORMAT_DEFINITION, 'twostage', 'Total lift travel', 'Total lift travel', 'Stage 2 lift travel', { exposureSec: 7, liftHeightMm: 8 }],
   ] as const) {
     await t.test(format.displayName, async () => {
       const tree = await mountEditor({ exposureSec: 7 }, format, mode);

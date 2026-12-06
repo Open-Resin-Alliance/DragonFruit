@@ -126,8 +126,8 @@ and material-settings mode schema. Both compiled adapters and runtime-installed
   intersected with the selected format/version's existing `layerSettingsFields`.
   Do not flag global layer height, anti-aliasing, raster/geometry settings, layer
   counts, burn-in-only duplicates, or values absent from physical layer records.
-  Anycubic currently supports only exposure, lift travel and first lift speed in
-  its layer records; other advanced-mode settings remain material-only.
+  Anycubic AFF and AZF declare no `layerSettingsFields`, and their encoder rejects
+  layer settings ranges, so Anycubic printers offer no per-layer settings.
 
 Built-in schema data lives in `plugins/ctb/materialSettings/`,
 `plugins/elegoo/materialSettings/` and `plugins/anycubic/materialSettings/`; add

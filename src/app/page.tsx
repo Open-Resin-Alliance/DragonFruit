@@ -78,7 +78,7 @@ import { buildSceneSaveContext } from '@/features/export/logic/sceneSaveContext'
 import { fingerprintLayerSettingsRanges, parseLayerSettingsRanges, type LayerSettingsRange } from '@/features/slicing/layerSettingsRanges';
 import { LayerSettingsRangeEditor } from '@/features/slicing/components/LayerSettingsRangeEditor';
 import { buildLayerSettingsProfileBands } from '@/features/slicing/layerSettingsProfileBands';
-import { useLayerSettingsRangeColors } from '@/features/slicing/useLayerSettingsRangeColors';
+import { isPerLayerSettingsEnabled, usePerLayerSettingsRanges } from '@/features/slicing/perLayerSettingsExperiment';
 import { formatLayerSettingsRangeBounds } from '@/features/slicing/layerSettingsRangeMessages';
 import { buildLayerSettingsRangeBands } from '@/features/slicing/layerSettingsSliderBands';
 import { resolveEntirePlateExportBaseName } from '@/features/export/logic/exportFileNaming';
@@ -823,7 +823,7 @@ export default function Home() {
   const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
   const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
   const [layerSettingsMenuRequest, setLayerSettingsMenuRequest] = React.useState<React.ComponentProps<typeof LayerSettingsRangeEditor>['menuRequest']>(null);
-  const layerSettingsRangeColors = useLayerSettingsRangeColors(scene.layerSettingsRanges);
+  const { ranges: layerSettingsRanges, colors: layerSettingsRangeColors } = usePerLayerSettingsRanges(scene.layerSettingsRanges);
 
   /**
    * The build volume of every plate, in world coordinates. Every plate is a valid
@@ -1662,7 +1662,7 @@ export default function Home() {
     point: null,
   });
 
-  const activeSliceProfileFingerprint = `${sliceProfileFingerprint(activePrinterProfile?.id, activeMaterialProfile?.id)}::layer-settings:${fingerprintLayerSettingsRanges(scene.layerSettingsRanges)}`;
+  const activeSliceProfileFingerprint = `${sliceProfileFingerprint(activePrinterProfile?.id, activeMaterialProfile?.id)}::layer-settings:${fingerprintLayerSettingsRanges(layerSettingsRanges)}`;
   const slicedPlatesView = useSlicedPlates({
     activePlateId: scene.activePlateId,
     models: scene.models,
@@ -7183,13 +7183,13 @@ export default function Home() {
   }, [activePrinterProfile?.buildVolumeMm.height, crossSectionLayerHeightMm, sceneZRange.max, slicingModels.length]);
 
   const sceneLayerSettingsBands = React.useMemo(() => buildLayerSettingsRangeBands(
-    scene.layerSettingsRanges, layerSettingsRangeColors, slicing.numLayers, false, slicing.layerHeightMm,
+    layerSettingsRanges, layerSettingsRangeColors, slicing.numLayers, false, slicing.layerHeightMm,
     (range) => formatLayerSettingsRangeBounds(_, fmt, range),
-  ), [scene.layerSettingsRanges, layerSettingsRangeColors, slicing.numLayers, slicing.layerHeightMm, _, fmt]);
+  ), [layerSettingsRanges, layerSettingsRangeColors, slicing.numLayers, slicing.layerHeightMm, _, fmt]);
   const printingLayerSettingsBands = React.useMemo(() => buildLayerSettingsRangeBands(
-    scene.layerSettingsRanges, layerSettingsRangeColors, printingPreviewTotalLayers, true, crossSectionLayerHeightMm,
+    layerSettingsRanges, layerSettingsRangeColors, printingPreviewTotalLayers, true, crossSectionLayerHeightMm,
     (range) => formatLayerSettingsRangeBounds(_, fmt, range),
-  ), [scene.layerSettingsRanges, layerSettingsRangeColors, printingPreviewTotalLayers, crossSectionLayerHeightMm, _, fmt]);
+  ), [layerSettingsRanges, layerSettingsRangeColors, printingPreviewTotalLayers, crossSectionLayerHeightMm, _, fmt]);
   const handleSceneRangeContextMenu = React.useCallback((value: number, position: { x: number; y: number }) => {
     const total = slicing.numLayers;
     setLayerSettingsMenuRequest({ layerNumber: total > 0 ? Math.max(1, Math.min(total, Math.ceil(value))) : null, position });
@@ -10289,8 +10289,8 @@ export default function Home() {
     ? 'xray'
     : scene.shaderType;
   const profileColorBands = React.useMemo(() => effectiveShaderType === 'profile'
-    ? buildLayerSettingsProfileBands(scene.layerSettingsRanges, layerSettingsRangeColors, scene.mode === 'printing' ? crossSectionLayerHeightMm : slicing.layerHeightMm)
-    : undefined, [effectiveShaderType, scene.layerSettingsRanges, layerSettingsRangeColors, scene.mode, crossSectionLayerHeightMm, slicing.layerHeightMm]);
+    ? buildLayerSettingsProfileBands(layerSettingsRanges, layerSettingsRangeColors, scene.mode === 'printing' ? crossSectionLayerHeightMm : slicing.layerHeightMm)
+    : undefined, [effectiveShaderType, layerSettingsRanges, layerSettingsRangeColors, scene.mode, crossSectionLayerHeightMm, slicing.layerHeightMm]);
 
   // The Overhangs quick toggle remembers what it interrupted, so turning it off
   // puts the viewport back where it was rather than on an arbitrary mode.
@@ -10687,7 +10687,7 @@ export default function Home() {
   return (
     <EditorLayout>
       <LayerSettingsRangeEditor
-        ranges={scene.layerSettingsRanges}
+        ranges={layerSettingsRanges}
         rangeColors={layerSettingsRangeColors}
         totalLayers={scene.mode === 'printing' ? printingPreviewTotalLayers : slicing.numLayers}
         layerHeightMm={scene.mode === 'printing' ? crossSectionLayerHeightMm : slicing.layerHeightMm}
@@ -11046,7 +11046,7 @@ export default function Home() {
         >
           <CrossSliderPanel
             rangeBands={sceneLayerSettingsBands}
-            onRangeContextMenu={handleSceneRangeContextMenu}
+            onRangeContextMenu={isPerLayerSettingsEnabled() ? handleSceneRangeContextMenu : undefined}
             layerIndex={slicing.layerIndex}
             maxLayers={slicing.numLayers}
             onLayerIndexChange={slicing.setLayerIndex}
@@ -11460,7 +11460,7 @@ export default function Home() {
         {scene.mode === 'printing' && (
           <PrintingPreviewPane
             rangeBands={printingLayerSettingsBands}
-            onRangeContextMenu={handlePrintingRangeContextMenu}
+            onRangeContextMenu={isPerLayerSettingsEnabled() ? handlePrintingRangeContextMenu : undefined}
             printingPreviewTotalLayers={printingPreviewTotalLayers}
             printingSelectedLayer={printingSelectedLayer}
             handlePrintingLayerChange={handlePrintingLayerChange}

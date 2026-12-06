@@ -35,6 +35,7 @@ import { peekUndo } from '@/history/historyStore';
 import { createTypedHistory } from '@/history/typedHistory';
 import type { ModelTransform } from '@/hooks/useModelTransform';
 import { parseLayerSettingsRanges, type LayerSettingsRange } from '@/features/slicing/layerSettingsRanges';
+import { isMeshShaderAvailable } from '@/features/slicing/perLayerSettingsExperiment';
 import { forgetCenteredPositions } from '@/utils/modelBounds';
 import { releasePrepareMergedSupportsFor } from '@/supports/prepare/mergedSupportCache';
 import { releaseGeometryStorage as releaseGeometryStorageBase } from '@/utils/releaseGeometry';
@@ -939,7 +940,7 @@ function clampMatcapVariant(input: unknown, fallback: MatcapVariant): MatcapVari
 }
 
 function clampPersistedMeshShaderType(input: unknown, fallback: MeshShaderType): MeshShaderType {
-  return typeof input === 'string' && (MESH_SHADER_TYPES as readonly string[]).includes(input)
+  return typeof input === 'string' && (MESH_SHADER_TYPES as readonly string[]).includes(input) && isMeshShaderAvailable(input as MeshShaderType)
     ? (input as MeshShaderType)
     : fallback;
 }

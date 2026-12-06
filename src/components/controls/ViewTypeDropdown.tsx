@@ -14,6 +14,7 @@ import {
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { MESH_SHADER_OPTIONS, type MeshShaderType } from '@/features/shaders/mesh';
+import { isMeshShaderAvailable } from '@/features/slicing/perLayerSettingsExperiment';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { AlertDiamondIcon } from '@/components/atoms/AlertDiamondIcon';
 
@@ -67,7 +68,7 @@ export function ViewTypeDropdown({
   }, [_, value]);
 
   const dropdownOptions = React.useMemo(
-    () => MESH_SHADER_OPTIONS.map((option) => ({
+    () => MESH_SHADER_OPTIONS.filter((option) => isMeshShaderAvailable(option.value)).map((option) => ({
       value: option.value,
       label: _(option.label),
       icon: getViewTypeIcon(option.value),

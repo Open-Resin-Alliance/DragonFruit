@@ -2,6 +2,7 @@ import React from 'react';
 import * as THREE from 'three';
 import { ExportPanel } from '@/features/export/components/ExportPanel';
 import { SlicingPanel, type SliceIntent } from '@/features/slicing/components/SlicingPanel';
+import { perLayerSettingsRanges } from '@/features/slicing/perLayerSettingsExperiment';
 import type { SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { modelsOnPlate, plateSliceScope } from '@/features/scene/plates/plateLayout';
@@ -130,7 +131,7 @@ export function ExportPanelStack({
       <SlicingPanel
         key="export-slicing"
         models={scene.models}
-        layerSettingsRanges={scene.layerSettingsRanges}
+        layerSettingsRanges={perLayerSettingsRanges(scene.layerSettingsRanges)}
         plateSliceScopes={plateSliceScopes}
         activePlateSliceIndex={activePlateSliceIndex}
         excludedModelIds={excludedSliceModelIds}

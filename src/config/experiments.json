@@ -19,6 +19,12 @@
       "name": "Auto Orientation",
       "description": "Orientation suggestions that minimize support contact area. Early access.",
       "defaultEnabled": true
+    },
+    {
+      "id": "per-layer-settings",
+      "name": "Per-Layer Settings",
+      "description": "Override exposure, lift and other print settings for ranges of layers from the layer slider, with a Profile view that colours models by range. Not available for Anycubic printers.",
+      "defaultEnabled": false
     }
   ]
 }
