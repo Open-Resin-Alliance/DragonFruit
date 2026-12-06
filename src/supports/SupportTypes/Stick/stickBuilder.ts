@@ -178,8 +178,12 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     coneStartA.set(aPos.x, aPos.y, aPos.z).addScaledVector(surfaceNormalA, diskThicknessA);
     coneStartB.set(bPos.x, bPos.y, bPos.z).addScaledVector(surfaceNormalB, diskThicknessB);
 
-    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, tipProfile.lengthMm, mesh);
-    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, tipProfile.lengthMm, mesh);
+    const coneStartSpanMm = coneStartA.distanceTo(coneStartB);
+    const maxDesiredConeLenMm = input.origin === 'stabilizer'
+        ? Math.max(MIN_CONE_LENGTH_MM, Math.min(tipProfile.lengthMm, 0.28 * coneStartSpanMm))
+        : tipProfile.lengthMm;
+    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, maxDesiredConeLenMm, mesh);
+    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, maxDesiredConeLenMm, mesh);
     const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? (settings.smoothContactNormals !== false)));
     const capA = runEdgeSafeguards
         ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, surfaceNormalA)

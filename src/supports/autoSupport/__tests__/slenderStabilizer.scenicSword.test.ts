@@ -259,3 +259,95 @@ test('O4 broadside 60-deg sheath blade J_perp recovery & 20 mm cape 3.5 mm air-g
         '20 mm cape 3.5 mm across air must return isSheetParentChild === false',
     );
 });
+
+test('O5.2 horizontal bridge guard', () => {
+    resetTestEnv();
+
+    // Steep vertical blade (1.6 x 0.6 x 14 mm at x=0, y=0, z in [4, 18])
+    const blade = new THREE.BoxGeometry(1.6, 0.6, 14.0).translate(0, 0, 11.0);
+    // Blocking vertical thin inner rib/wall (6 x 0.8 x 14 mm at x=0, y=2.2, z in [2, 16])
+    const blockingRib = new THREE.BoxGeometry(6.0, 0.8, 14.0).translate(0, 2.2, 9.0);
+    // Adjacent pillar/shelf (8 x 4 x 10 mm at x=0, y=7.5, z in [0, 10])
+    const adjacentShelf = new THREE.BoxGeometry(8.0, 4.0, 10.0).translate(0, 7.5, 5.0);
+    // Lower shelf/base at z in [0, 2] spanning under y in [-6, 10]
+    const lowerBase = new THREE.BoxGeometry(12.0, 16.0, 2.0).translate(0, 2.0, 1.0);
+
+    const mesh = makeMesh(
+        mergeGeometries([blade, blockingRib, adjacentShelf, lowerBase])!,
+        'o52-horizontal-bridge-guard',
+    );
+    const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+
+    const islands: DetectedIsland[] = [
+        {
+            id: 'blade-bottom',
+            source: 'voxel',
+            contact: new THREE.Vector3(0, 0, 4.0),
+            baseZ: 4.0,
+            areaMm2: 0.96,
+            overhangAngleDeg: 0,
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            isDetached: true,
+        },
+    ];
+
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        debugSkipAutoBracing: true,
+        stabilizationEnabled: false,
+        minimaReinforcementEnabled: false,
+    };
+
+    const plan = computeAutoSupportPlan(
+        islands,
+        'o52-horizontal-bridge-guard',
+        settings,
+        getSnapshot(),
+        mesh,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        branches,
+    );
+    assert.ok(plan);
+
+    for (const stick of Object.values(plan.support.sticks)) {
+        if (stick.origin !== 'stabilizer') continue;
+        const seg = stick.segments[0];
+        assert.ok(seg?.topJoint && seg.bottomJoint, 'stabilizer stick must have a rendered segment');
+        const dz = seg.topJoint.pos.z - seg.bottomJoint.pos.z;
+        const dxy = Math.hypot(
+            seg.topJoint.pos.x - seg.bottomJoint.pos.x,
+            seg.topJoint.pos.y - seg.bottomJoint.pos.y,
+        );
+        const angleDeg = (Math.atan2(dxy, dz) * 180) / Math.PI;
+        assert.ok(
+            dz >= 1.0 && angleDeg <= 45.01,
+            `stabilizer stick must be steep (dz >= 1.0 mm, angle <= 45 deg), got dz=${dz.toFixed(3)} mm, angle=${angleDeg.toFixed(2)} deg`,
+        );
+    }
+
+    for (const twig of Object.values(plan.support.twigs)) {
+        if (twig.origin !== 'stabilizer') continue;
+        const contactSpanMm = Math.hypot(
+            twig.contactDiskA.pos.x - twig.contactDiskB.pos.x,
+            twig.contactDiskA.pos.y - twig.contactDiskB.pos.y,
+            twig.contactDiskA.pos.z - twig.contactDiskB.pos.z,
+        );
+        if (contactSpanMm > 1.85) {
+            const seg = twig.segments[0];
+            assert.ok(seg?.topJoint && seg.bottomJoint, 'stabilizer twig must have a rendered segment');
+            const dz = seg.topJoint.pos.z - seg.bottomJoint.pos.z;
+            const dxy = Math.hypot(
+                seg.topJoint.pos.x - seg.bottomJoint.pos.x,
+                seg.topJoint.pos.y - seg.bottomJoint.pos.y,
+            );
+            const angleDeg = (Math.atan2(dxy, dz) * 180) / Math.PI;
+            assert.ok(
+                dz >= 0.45 && angleDeg <= 45.01,
+                `stabilizer twig (>1.85 mm span) must be steep (dz >= 0.45 mm, angle <= 45 deg), got span=${contactSpanMm.toFixed(3)} mm, dz=${dz.toFixed(3)} mm, angle=${angleDeg.toFixed(2)} deg`,
+            );
+        }
+    }
+});
