@@ -628,14 +628,14 @@ function SupportStressPanelImpl({
     [toppleBase, toppleComplianceMm],
   );
   const overlayEnabled = stressSnap.overlayEnabled;
-  const copiedReport = report !== null && copiedForReport === report;
+  const copiedReport = report !== null && report !== undefined && copiedForReport === report;
   const setCopiedReport = React.useCallback(
-    (copied: boolean) => setCopiedForReport(copied ? report : null),
+    (copied: boolean) => setCopiedForReport(copied ? (report ?? null) : null),
     [report],
   );
-  const hoveredIdx = hoveredState.report === report ? hoveredState.idx : null;
+  const hoveredIdx = hoveredState.report === (report ?? null) ? hoveredState.idx : null;
   const setHoveredIdx = React.useCallback(
-    (idx: number | null) => setHoveredState({ report, idx }),
+    (idx: number | null) => setHoveredState({ report: report ?? null, idx }),
     [report],
   );
   const reinforceFeedback = report !== null

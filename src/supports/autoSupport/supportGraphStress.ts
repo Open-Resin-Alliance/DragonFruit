@@ -2252,14 +2252,17 @@ export function reinforceOverloadedFrameMembers(
     /** Bounded per-entity cap lift for a capped member with no brace/strut
      *  available. Absent = the normal 1.4/1.3/1.4 caps. */
     capOverrides?: ReadonlyMap<string, number>,
+    /** Utilization threshold (%) above which a member is reinforced. Default 100. */
+    targetUtilPct: number = 100,
 ): ReinforceFrameMembersResult {
     const peakUtilByTrunkId = new Map<string, number>();
     const peakUtilByBranchId = new Map<string, number>();
     const peakUtilByLeafId = new Map<string, number>();
     const peakUtilByBraceId = new Map<string, number>();
+    const threshold = Math.max(1, targetUtilPct);
 
     for (const seg of report.memberSegments) {
-        if (seg.utilizationPct <= 100) continue;
+        if (seg.utilizationPct <= threshold) continue;
         if (seg.entityKind === 'trunk') {
             const prev = peakUtilByTrunkId.get(seg.entityId) ?? 0;
             if (seg.utilizationPct > prev) peakUtilByTrunkId.set(seg.entityId, seg.utilizationPct);
@@ -2319,7 +2322,7 @@ export function reinforceOverloadedFrameMembers(
         if (modelId && trunk.modelId !== modelId) continue;
 
         const root = snapshot.roots?.[trunk.rootId];
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const typedTrunk = trunk.typeId ? trunk : { ...trunk, typeId: 'trunk' as const };
 
         const trunkCap = capOverrides?.get(trunkId) ?? MAX_REINFORCED_TRUNK_DIA_MM;
@@ -2343,12 +2346,36 @@ export function reinforceOverloadedFrameMembers(
             return true;
         });
 
-        if (acceptedScale === null) {
+        let targetDias: number[] | null = null;
+        if (acceptedScale !== null) {
+            targetDias = computeTargetDias(acceptedScale);
+        } else if (mesh && root && trunk.segments.length > 1) {
+            // Per-segment clearance fallback: a top segment grazing the model
+            // must not prevent lower plate-side segments (where peak root bending
+            // sits) from thickening when they have full clearance.
+            const perSeg = trunk.segments.map((seg, i) => {
+                const ep = resolveSegmentEndpoints(typedTrunk, seg, i, { root });
+                if (!ep) return seg.diameter;
+                const endsAtTip = !seg.topJoint && Boolean(trunk.contactCone?.pos);
+                const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                const s = tryClearedScale(idealScale, (sc) => {
+                    const candDia = Math.min(trunkCap, Math.max(seg.diameter, Number((seg.diameter * sc).toFixed(2))));
+                    if (candDia <= seg.diameter + 1e-4) return false;
+                    return !isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh);
+                });
+                return s !== null
+                    ? Math.min(trunkCap, Math.max(seg.diameter, Number((seg.diameter * s).toFixed(2))))
+                    : seg.diameter;
+            });
+            if (perSeg.some((d, i) => d > trunk.segments[i].diameter + 1e-4)) {
+                targetDias = perSeg;
+            }
+        }
+
+        if (!targetDias) {
             skippedCount++;
             continue;
         }
-
-        const targetDias = computeTargetDias(acceptedScale);
         if (!nextTrunks) nextTrunks = { ...snapshot.trunks };
         const updatedSegments = trunk.segments.map((seg, i) => {
             const newDia = targetDias[i];
@@ -2391,7 +2418,7 @@ export function reinforceOverloadedFrameMembers(
         if (modelId && branch.modelId !== modelId) continue;
 
         const hostKnot = snapshot.knots?.[branch.parentKnotId];
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const typedBranch = branch.typeId ? branch : { ...branch, typeId: 'branch' as const };
 
         const branchCap = capOverrides?.get(branchId) ?? MAX_REINFORCED_BRANCH_DIA_MM;
@@ -2415,12 +2442,33 @@ export function reinforceOverloadedFrameMembers(
             return true;
         });
 
-        if (acceptedScale === null) {
+        let targetDias: number[] | null = null;
+        if (acceptedScale !== null) {
+            targetDias = computeTargetDias(acceptedScale);
+        } else if (mesh && hostKnot && branch.segments.length > 1) {
+            const perSeg = branch.segments.map((seg, i) => {
+                const ep = resolveSegmentEndpoints(typedBranch, seg, i, { hostKnot });
+                if (!ep) return seg.diameter;
+                const endsAtTip = !seg.topJoint && Boolean(branch.contactCone?.pos);
+                const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                const s = tryClearedScale(idealScale, (sc) => {
+                    const candDia = Math.min(branchCap, Math.max(seg.diameter, Number((seg.diameter * sc).toFixed(2))));
+                    if (candDia <= seg.diameter + 1e-4) return false;
+                    return !isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh);
+                });
+                return s !== null
+                    ? Math.min(branchCap, Math.max(seg.diameter, Number((seg.diameter * s).toFixed(2))))
+                    : seg.diameter;
+            });
+            if (perSeg.some((d, i) => d > branch.segments[i].diameter + 1e-4)) {
+                targetDias = perSeg;
+            }
+        }
+
+        if (!targetDias) {
             skippedCount++;
             continue;
         }
-
-        const targetDias = computeTargetDias(acceptedScale);
         if (!nextBranches) nextBranches = { ...snapshot.branches };
         const updatedSegments = branch.segments.map((seg, i) => {
             const newDia = targetDias[i];
@@ -2464,12 +2512,16 @@ export function reinforceOverloadedFrameMembers(
 
         const hostKnot = snapshot.knots?.[leaf.parentKnotId];
         const curBodyDia = leaf.contactCone.profile.bodyDiameterMm ?? 0.9;
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
 
+        const leafCap = capOverrides?.get(leafId)
+            ?? Math.min(
+                MAX_REINFORCED_LEAF_BODY_DIA_MM,
+                leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
+            );
         const computeTargetBodyDia = (scale: number) =>
             Math.min(
-                capOverrides?.get(leafId) ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
-                leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
+                leafCap,
                 Math.max(curBodyDia, Number((curBodyDia * scale).toFixed(2))),
             );
 
@@ -2508,7 +2560,7 @@ export function reinforceOverloadedFrameMembers(
         if (!brace) continue;
         if (modelId && brace.modelId !== modelId) continue;
 
-        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.10, Math.cbrt(utilPct / 90)));
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
         const curDia = brace.profile?.diameter ?? 1.0;
         const startPos = snapshot.knots?.[brace.startKnotId]?.pos;
         const endPos = snapshot.knots?.[brace.endKnotId]?.pos;
