@@ -187,12 +187,25 @@ export function getAutoSupportSettings() {
     return currentSettings.autoSupport;
 }
 
+export interface ScopedTipConeOverrides {
+    minAllowedSurfaceAngleFromUpDeg?: number;
+    maxConeAxisDeviationDeg?: number;
+}
+
+let scopedTipConeOverrides: ScopedTipConeOverrides | undefined;
+
+export function getScopedTipConeOverrides(): ScopedTipConeOverrides | undefined {
+    return scopedTipConeOverrides;
+}
+
 export function withScopedTipConePolicy<T>(
     coneAngleMode: 'normal' | 'adaptive' | 'locked',
     adaptiveConeAngleOffsetDeg: number,
     fn: () => T,
+    overrides?: ScopedTipConeOverrides,
 ): T {
     const prev = currentSettings;
+    const prevOverrides = scopedTipConeOverrides;
     currentSettings = {
         ...prev,
         tip: {
@@ -204,10 +217,12 @@ export function withScopedTipConePolicy<T>(
             ),
         },
     };
+    scopedTipConeOverrides = overrides;
     try {
         return fn();
     } finally {
         currentSettings = prev;
+        scopedTipConeOverrides = prevOverrides;
     }
 }
 

@@ -523,9 +523,40 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
             if (points.length < 2) continue;
             const nodeA = contactNode(points[0]);
             const nodeB = contactNode(points[1]);
-            if (nodes[nodeA].fixed && nodes[nodeB].fixed) continue;
             const diameter = clampDiameterMm(entity.segments?.[0]?.diameter, 0.8);
-            addBeamMember(entity.id, kind, nodeA, nodeB, diameter);
+            const hostedKnots: Knot[] = [];
+            if (kind === 'stick') {
+                for (const seg of entity.segments ?? []) {
+                    for (const k of knotsBySegment.get(seg.id) ?? []) {
+                        const dA2 = (k.pos.x - points[0].x) ** 2 + (k.pos.y - points[0].y) ** 2 + (k.pos.z - points[0].z) ** 2;
+                        const dB2 = (k.pos.x - points[1].x) ** 2 + (k.pos.y - points[1].y) ** 2 + (k.pos.z - points[1].z) ** 2;
+                        if (dA2 > tolSq && dB2 > tolSq) {
+                            hostedKnots.push(k);
+                        }
+                    }
+                }
+            }
+            if (hostedKnots.length === 0) {
+                if (nodes[nodeA].fixed && nodes[nodeB].fixed) continue;
+                addBeamMember(entity.id, kind, nodeA, nodeB, diameter);
+            } else {
+                const dirX = points[1].x - points[0].x;
+                const dirY = points[1].y - points[0].y;
+                const dirZ = points[1].z - points[0].z;
+                const lenSq = Math.max(1e-9, dirX * dirX + dirY * dirY + dirZ * dirZ);
+                const ordered = [...hostedKnots].sort((a, b) => {
+                    const ta = ((a.pos.x - points[0].x) * dirX + (a.pos.y - points[0].y) * dirY + (a.pos.z - points[0].z) * dirZ) / lenSq;
+                    const tb = ((b.pos.x - points[0].x) * dirX + (b.pos.y - points[0].y) * dirY + (b.pos.z - points[0].z) * dirZ) / lenSq;
+                    return ta - tb;
+                });
+                let prev = nodeA;
+                for (const knot of ordered) {
+                    const kIdx = ensureKnotNode(knot);
+                    addBeamMember(entity.id, kind, prev, kIdx, diameter);
+                    prev = kIdx;
+                }
+                addBeamMember(entity.id, kind, prev, nodeB, diameter);
+            }
         }
     }
 

@@ -833,7 +833,7 @@ const SUPPORT_TYPE_DECLARATIONS: readonly Omit<SupportTypeDescriptor, 'historyAd
         jointDragCanCurveShaft: false,
         contactFields: ['contactConeA', 'contactConeB'],
         shaftFallback: { stubLengthMm: 5, startFallsBackToSplitPoint: true },
-        hasOrigin: false,
+        hasOrigin: true,
         hasPlacementPreview: false,
         claimsModelSurfaceGestures: false,
         placementRule: { metric: 'contactSpan', minMm: { setting: 'meshToMesh.stickVsTwigCutoffMm', fallback: 5 } },

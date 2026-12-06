@@ -29,7 +29,7 @@ import type { ContactCone, LeafCapAnchor } from '../SupportPrimitives/ContactCon
 import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalRegime, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
 import { isLedgerKind } from './types';
 import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
-import type { Branch, ContactDisk, Leaf, Roots, Segment, SupportEntity, SupportOrigin, SupportState, Trunk, Vec3 } from '../types';
+import type { Branch, ContactDisk, Leaf, Roots, Segment, Stick, SupportEntity, SupportOrigin, SupportState, Trunk, Twig, Vec3 } from '../types';
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import {
@@ -131,8 +131,10 @@ import type { DetectedIsland, SubVolumeBranch } from '../../volumeAnalysis/Islan
 import { detectSlenderSubVolumes } from './slenderSubVolume';
 import {
     computeSlenderCantileverQuota,
+    isSheetCrossSection,
     visitCausalSlenderStabilizerRungs,
 } from './slenderStabilizer';
+import { buildStick } from '../SupportTypes/Stick/stickBuilder';
 import { buildTrunkData, buildTrunkDataFromPlacement } from '../SupportTypes/Trunk/trunkBuilder';
 import { getFinalSocketPosition, getSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
@@ -3716,6 +3718,60 @@ export function collectFanShaftPoints(
 }
 
 /**
+ * Sample shaft points (`t ∈ [0.20, 0.85]`) on placed Sticks with diameter >= 0.70 mm
+ * so stabilizer Leaves can fan onto anchored scenic-base/body Stick struts.
+ */
+export function collectStickFanShaftPoints(
+    draft: SupportState,
+    modelId: string,
+    near?: { x: number; y: number },
+    radiusMm?: number,
+    excludeStickIds?: ReadonlySet<string>,
+): FanShaftPoint[] {
+    const shaftPoints: FanShaftPoint[] = [];
+    const radiusSq = radiusMm !== undefined ? radiusMm * radiusMm : undefined;
+    for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
+        if (stick.modelId !== modelId) continue;
+        if (excludeStickIds?.has(stickId)) continue;
+        for (const seg of stick.segments ?? []) {
+            const diameter = seg.diameter ?? 0.8;
+            if (diameter < 0.70) continue;
+            const start = seg.bottomJoint?.pos ?? stick.contactConeA.pos;
+            const end = seg.topJoint?.pos ?? stick.contactConeB.pos;
+            if (!start || !end) continue;
+            if (near && radiusSq !== undefined) {
+                const sx = end.x - start.x;
+                const sy = end.y - start.y;
+                const lenSq = sx * sx + sy * sy;
+                const tProj = lenSq > 1e-9
+                    ? Math.min(1, Math.max(0, ((near.x - start.x) * sx + (near.y - start.y) * sy) / lenSq))
+                    : 0;
+                const dx = start.x + sx * tProj - near.x;
+                const dy = start.y + sy * tProj - near.y;
+                if (dx * dx + dy * dy > radiusSq) continue;
+            }
+            const sampleCount = 6;
+            for (let i = 0; i <= sampleCount; i++) {
+                const t = 0.20 + (i / sampleCount) * 0.65;
+                shaftPoints.push({
+                    hostTypeId: 'stick',
+                    hostId: stickId,
+                    segmentId: seg.id,
+                    t,
+                    pos: {
+                        x: start.x + (end.x - start.x) * t,
+                        y: start.y + (end.y - start.y) * t,
+                        z: start.z + (end.z - start.z) * t,
+                    },
+                    diameter,
+                });
+            }
+        }
+    }
+    return shaftPoints;
+}
+
+/**
  * Sample upper shaft points (`t ∈ [0.35, 0.90]`) on placed Branches for
  * 2-level `Trunk -> Branch -> Leaf` crown attachments. Excludes the lowest
  * 35% of the branch shaft so child leaves sprout near the upper crown rather
@@ -4197,6 +4253,7 @@ function stripStickThinWallCaps(draft: SupportState, modelId: string): SupportSt
     const nextTwigs: SupportState['twigs'] = { ...twigs };
     for (const [twid, tw] of Object.entries(twigs)) {
         if (tw.modelId !== modelId) continue;
+        if (tw.origin === 'stabilizer') continue;
         const diskA = stripDiskThinWallCap(tw.contactDiskA);
         const diskB = stripDiskThinWallCap(tw.contactDiskB);
         if (diskA !== tw.contactDiskA || diskB !== tw.contactDiskB) {
@@ -4220,8 +4277,11 @@ function stripStickThinWallCaps(draft: SupportState, modelId: string): SupportSt
 
 function applyConeThinWallPenetrationCap(cone: ContactCone, mesh: THREE.Mesh): ContactCone {
     const surfaceNormal = cone.surfaceNormal ?? cone.normal;
-    const maxSafePen = computeThinWallMaxSafePenetrationMm(mesh, cone.pos, surfaceNormal);
+    const rawMaxSafe = computeThinWallMaxSafePenetrationMm(mesh, cone.pos, surfaceNormal);
     const prevMaxSafe = cone.profile.maxSafePenetrationMm;
+    const maxSafePen = typeof rawMaxSafe === 'number'
+        ? (typeof prevMaxSafe === 'number' ? Math.min(prevMaxSafe, rawMaxSafe) : rawMaxSafe)
+        : undefined;
     const hasProp = 'maxSafePenetrationMm' in cone.profile;
     const changed = typeof maxSafePen === 'number'
         ? prevMaxSafe !== maxSafePen
@@ -4238,8 +4298,11 @@ function applyConeThinWallPenetrationCap(cone: ContactCone, mesh: THREE.Mesh): C
 
 function applyDiskThinWallPenetrationCap(disk: ContactDisk, mesh: THREE.Mesh): ContactDisk {
     const surfaceNormal = disk.surfaceNormal ?? disk.coneAxis;
-    const maxSafePen = computeThinWallMaxSafePenetrationMm(mesh, disk.pos, surfaceNormal);
+    const rawMaxSafe = computeThinWallMaxSafePenetrationMm(mesh, disk.pos, surfaceNormal);
     const prevMaxSafe = disk.profile.maxSafePenetrationMm;
+    const maxSafePen = typeof rawMaxSafe === 'number'
+        ? (typeof prevMaxSafe === 'number' ? Math.min(prevMaxSafe, rawMaxSafe) : rawMaxSafe)
+        : undefined;
     const hasProp = 'maxSafePenetrationMm' in disk.profile;
     const changed = typeof maxSafePen === 'number'
         ? prevMaxSafe !== maxSafePen
@@ -5441,6 +5504,11 @@ export function fanLeafToHost(
             hostBySegmentId.set(hostId, hostId);
             for (const s of entity.segments ?? []) hostBySegmentId.set(s.id, hostId);
         }
+        for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
+            if (stick.modelId !== modelId) continue;
+            hostBySegmentId.set(stickId, stickId);
+            for (const s of stick.segments ?? []) hostBySegmentId.set(s.id, stickId);
+        }
         for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
             const coll = hostedMemberEntities(draft, collectionKey);
             for (const [mId, member] of Object.entries(coll)) {
@@ -5552,8 +5620,8 @@ export function fanLeafToHost(
         for (const { sp, dist2, angleDeg, reuseKnotId } of pool) {
             const spanMm = Math.sqrt(dist2);
             if (!allowBranch && spanMm > leafSpanCeilingMm) continue;
-            const isBranchHost = sp.hostTypeId === 'branch';
-            if (isBranchHost && spanMm > MAX_LEAF_FALLBACK_SPAN_MM) continue;
+            const isSecondaryHost = sp.hostTypeId === 'branch' || sp.hostTypeId === 'stick';
+            if (isSecondaryHost && spanMm > MAX_LEAF_FALLBACK_SPAN_MM) continue;
             if (isHostAtCapacityCached(sp.hostTypeId, sp.hostId)) {
                 lastBlockedReason = 'capacity';
                 continue;
@@ -5580,7 +5648,7 @@ export function fanLeafToHost(
              * branch, which is a real shaft, still has to reach a point short of the
              * tip, because its own collision test runs after it is built.
              */
-            const isBranchAttempt = allowBranch && !isBranchHost && spanMm > leafSpanCeilingMm;
+            const isBranchAttempt = allowBranch && !isSecondaryHost && spanMm > leafSpanCeilingMm;
             const leafSurfaceNormal = !isBranchAttempt && effective.leafCapOrbit && resolved.capAnchor
                 ? orbitLeafCapAnchorTowardKnot(resolved.point, sp.pos, resolved.capAnchor)
                 : resolved.normal;
@@ -6905,7 +6973,89 @@ function placeSlenderStabilizerRungs(params: {
         return true;
     };
 
-    let pool = collectFanShaftPoints(draft);
+    const isThinSheetWall = (pos: Vec3): boolean =>
+        branches.some(
+            (br) =>
+                isSheetCrossSection(br.widthMajorMm, br.thicknessMinorMm) &&
+                br.thicknessMinorMm < 1.2 &&
+                isPosInsideSlenderEnvelope(pos, br, 0.35),
+        );
+
+    const stampThinWallCapDisk = (disk: ContactDisk): ContactDisk => {
+        const rawPen = computeThinWallMaxSafePenetrationMm(resolvedMesh, disk.pos, disk.surfaceNormal, 1.2);
+        if (typeof rawPen !== 'number') return disk;
+        const wallThicknessMm = rawPen / 0.45;
+        const capMm = Math.max(0.04, 0.28 * wallThicknessMm);
+        const prevCap = disk.profile.maxSafePenetrationMm;
+        const nextCap = typeof prevCap === 'number' ? Math.min(prevCap, capMm) : capMm;
+        return {
+            ...disk,
+            profile: {
+                ...disk.profile,
+                maxSafePenetrationMm: nextCap,
+            },
+        };
+    };
+
+    const stampThinWallCapCone = (cone: ContactCone): ContactCone => {
+        const normal = cone.surfaceNormal ?? cone.normal;
+        const rawPen = computeThinWallMaxSafePenetrationMm(resolvedMesh, cone.pos, normal, 1.2);
+        if (typeof rawPen !== 'number') return cone;
+        const wallThicknessMm = rawPen / 0.45;
+        const capMm = Math.max(0.04, 0.28 * wallThicknessMm);
+        const prevCap = cone.profile.maxSafePenetrationMm;
+        const nextCap = typeof prevCap === 'number' ? Math.min(prevCap, capMm) : capMm;
+        return {
+            ...cone,
+            profile: {
+                ...cone.profile,
+                maxSafePenetrationMm: nextCap,
+            },
+        };
+    };
+
+    const clampSteepConeBody = (cone: ContactCone): ContactCone => {
+        const maxBody = maxConeBodyDiameterForContact({
+            coneAxis: cone.normal,
+            socketPos: getFinalSocketPosition(cone),
+            tipPos: cone.pos,
+        });
+        if (!Number.isFinite(maxBody)) return cone;
+        const cap = Math.max(cone.profile.contactDiameterMm, maxBody - 0.01);
+        if (cap < cone.profile.bodyDiameterMm) {
+            return {
+                ...cone,
+                profile: {
+                    ...cone.profile,
+                    bodyDiameterMm: cap,
+                },
+            };
+        }
+        return cone;
+    };
+
+    const refreshPool = (): FanShaftPoint[] => {
+        const excludedStickIds = new Set<string>();
+        for (const [sid, st] of Object.entries(draft.sticks ?? {})) {
+            if (st.modelId !== modelId) continue;
+            if (isProtectedSlenderTarget(st.contactConeA.pos, '')) {
+                excludedStickIds.add(sid);
+            }
+        }
+        return [
+            ...collectFanShaftPoints(draft),
+            ...collectBranchFanShaftPoints(draft, modelId),
+            ...collectStickFanShaftPoints(draft, modelId, undefined, undefined, excludedStickIds),
+        ];
+    };
+
+    const scenicRaycaster = new THREE.Raycaster();
+    const scenicNormalMat = new THREE.Matrix3().getNormalMatrix(resolvedMesh.matrixWorld);
+    const scenicOrigin = new THREE.Vector3();
+    const scenicDir = new THREE.Vector3();
+    const scenicHitNormal = new THREE.Vector3();
+
+    let pool = refreshPool();
     let idx = 0;
 
     visitCausalSlenderStabilizerRungs(
@@ -6915,10 +7065,12 @@ function placeSlenderStabilizerRungs(params: {
         (rung) => {
             const rungIdx = idx++;
             const displayId = `auto-stabilizer-${rung.branchId}-${Math.round(rung.zMm * 100)}-${rungIdx}`;
-            const isMicro = rung.sliceRadiusMm <= 1.25 || rung.sliceHalfMajorMm < 1.5;
+            const isMicro = rung.sliceRadiusMm <= 2.25;
+            const dSafeSource = (rung.sliceHalfMajorMm / Math.max(0.05, rung.sliceHalfMinorMm) > 3.0) ? 0.60 : 0.40;
+            const sourceThicknessOk = 2 * rung.sliceHalfMinorMm >= dSafeSource;
             let placedZMm: number | undefined;
 
-            if (isMicro) {
+            if (isMicro && sourceThicknessOk) {
                 for (const cand of rung.candidates) {
                     if (!isOutwardContact(cand.tipPos, cand.tipNormal)) continue;
                     if (tipIndex.findConflict(cand.tipPos, cand.tipNormal, radiusMm)) continue;
@@ -6939,7 +7091,8 @@ function placeSlenderStabilizerRungs(params: {
                             !tipIndex.findConflict(a, cand.tipNormal, radiusMm) &&
                             !tipIndex.findConflict(b, bNorm, radiusMm) &&
                             !isProtectedSlenderTarget(b, rung.branchId) &&
-                            computeThinWallMaxSafePenetrationMm(resolvedMesh, b, bNorm, 1.2) === undefined &&
+                            !isThinSheetWall(b) &&
+                            computeThinWallMaxSafePenetrationMm(resolvedMesh, b, bNorm, 0.60) === undefined &&
                             !leafConeCrossesSupports(a, b, radiusMm, radiusMm, draft, null, { marginMm: 0.05 }),
                     });
                     if (!bridge) continue;
@@ -6963,13 +7116,11 @@ function placeSlenderStabilizerRungs(params: {
                     ) {
                         continue;
                     }
-                    const twig = effectiveEdgeSafeguards
-                        ? built.twig
-                        : {
-                            ...built.twig,
-                            contactDiskA: stripDiskThinWallCap(built.twig.contactDiskA),
-                            contactDiskB: stripDiskThinWallCap(built.twig.contactDiskB),
-                        };
+                    const twig = {
+                        ...built.twig,
+                        contactDiskA: stampThinWallCapDisk(built.twig.contactDiskA),
+                        contactDiskB: stampThinWallCapDisk(built.twig.contactDiskB),
+                    };
                     registerEntityTips(tipIndex, 'twig', twig, band.tipContactDiameterMm);
                     spikeTwigEntityIds.add(twig.id);
                     draft = draftAddEntity(draft, 'twig', twig);
@@ -7035,7 +7186,10 @@ function placeSlenderStabilizerRungs(params: {
                                 | Leaf
                                 | Branch
                                 | undefined;
-                            const cone = entity?.contactCone;
+                            const rawCone = entity?.contactCone;
+                            const cone = rawCone
+                                ? stampThinWallCapCone(clampSteepConeBody(rawCone))
+                                : undefined;
                             const cavityBad = Boolean(
                                 cavityTester &&
                                 entity &&
@@ -7046,9 +7200,14 @@ function placeSlenderStabilizerRungs(params: {
                                 ),
                             );
                             if (entity && cone && !cavityBad && canAcceptCone(cone)) {
-                                draft = fan.draft;
+                                const updatedEntity = cone === rawCone
+                                    ? entity
+                                    : { ...entity, contactCone: cone };
+                                draft = cone === rawCone
+                                    ? fan.draft
+                                    : draftAddEntity(fan.draft, fan.kind, updatedEntity);
                                 bumpDraftVersion(draft);
-                                registerEntityTips(tipIndex, fan.kind, entity, tipDiaMm);
+                                registerEntityTips(tipIndex, fan.kind, updatedEntity, tipDiaMm);
                                 placed[fan.kind]++;
                                 presets.structure++;
                                 if (isLedgerKind(fan.kind)) {
@@ -7063,7 +7222,7 @@ function placeSlenderStabilizerRungs(params: {
                                     });
                                 }
                                 if (fan.kind === 'branch') {
-                                    pool = collectFanShaftPoints(draft);
+                                    pool = refreshPool();
                                 }
                                 placedZMm = cone.pos.z;
                                 return true;
@@ -7085,8 +7244,11 @@ function placeSlenderStabilizerRungs(params: {
                     };
 
                     const commitTrunk = (root: Roots, trunk: Trunk): boolean => {
-                        if (trunkContactConeRejectionMessage(trunk.contactCone, displayId)) return false;
-                        if (!canAcceptCone(trunk.contactCone)) return false;
+                        const cappedCone = trunk.contactCone
+                            ? stampThinWallCapCone(clampSteepConeBody(trunk.contactCone))
+                            : undefined;
+                        if (trunkContactConeRejectionMessage(cappedCone, displayId)) return false;
+                        if (!canAcceptCone(cappedCone)) return false;
                         if (isHostShaftBlocked(trunk, resolvedMesh)) return false;
                         const paths = rawCavityPaths(trunk, root.transform.pos);
                         if (cavityTester && crossesCavityBoundary(paths, cavityTester, modelId)) return false;
@@ -7096,7 +7258,11 @@ function placeSlenderStabilizerRungs(params: {
                                 return false;
                             }
                         }
-                        const nextTrunk: Trunk = { ...trunk, origin: 'stabilizer' };
+                        const nextTrunk: Trunk = {
+                            ...trunk,
+                            ...(cappedCone ? { contactCone: cappedCone } : {}),
+                            origin: 'stabilizer',
+                        };
                         draft = draftAddPrimitive(draft, 'roots', root);
                         draft = draftAddEntity(draft, 'trunk', nextTrunk);
                         bumpDraftVersion(draft);
@@ -7114,7 +7280,7 @@ function placeSlenderStabilizerRungs(params: {
                                 bandShaftMm: band.shaftDiameterMm,
                             });
                         }
-                        pool = collectFanShaftPoints(draft);
+                        pool = refreshPool();
                         placedZMm = nextTrunk.contactCone?.pos.z ?? cand.tipPos.z;
                         return true;
                     };
@@ -7148,11 +7314,189 @@ function placeSlenderStabilizerRungs(params: {
                     if (dogleg && commitTrunk(dogleg.root, dogleg.trunk)) {
                         return true;
                     }
+
+                    // Tier 4a: Angled scenic-base Stick strut (25°/35°/45° from -Z, span <= 18 mm)
+                    const minStickSpanMm = Math.max(3.0, stickVsTwigCutoffMm * 0.6);
+                    const maxStickSpanMm = 18.0;
+                    const baseAz = Math.hypot(cand.tipNormal.x, cand.tipNormal.y) > 1e-4
+                        ? Math.atan2(cand.tipNormal.y, cand.tipNormal.x)
+                        : 0;
+                    const azSteps = [0, 1, -1, 2, -2, 3, -3, 4];
+                    const anglesFromDownDeg = [25, 35, 45];
+                    scenicOrigin.set(
+                        cand.tipPos.x + cand.tipNormal.x * 0.15,
+                        cand.tipPos.y + cand.tipNormal.y * 0.15,
+                        cand.tipPos.z + cand.tipNormal.z * 0.15,
+                    );
+                    scenicRaycaster.near = 0.05;
+                    scenicRaycaster.far = maxStickSpanMm;
+
+                    for (const thetaDeg of anglesFromDownDeg) {
+                        const thetaRad = (thetaDeg * Math.PI) / 180;
+                        const sinT = Math.sin(thetaRad);
+                        const cosT = Math.cos(thetaRad);
+                        for (const azStep of azSteps) {
+                            const az = baseAz + azStep * (Math.PI / 4);
+                            scenicDir.set(sinT * Math.cos(az), sinT * Math.sin(az), -cosT).normalize();
+                            scenicRaycaster.set(scenicOrigin, scenicDir);
+                            const hits = scenicRaycaster.intersectObject(resolvedMesh, false);
+                            for (const h of hits) {
+                                if (!h.face) continue;
+                                const spanMm = Math.hypot(
+                                    h.point.x - cand.tipPos.x,
+                                    h.point.y - cand.tipPos.y,
+                                    h.point.z - cand.tipPos.z,
+                                );
+                                if (spanMm < minStickSpanMm || spanMm > maxStickSpanMm) continue;
+                                scenicHitNormal.copy(h.face.normal).applyMatrix3(scenicNormalMat).normalize();
+                                if (scenicHitNormal.z < 0.45) continue;
+                                const bPos: Vec3 = { x: h.point.x, y: h.point.y, z: h.point.z };
+                                const bNormal: Vec3 = { x: scenicHitNormal.x, y: scenicHitNormal.y, z: scenicHitNormal.z };
+                                if (!isOutwardContact(bPos, bNormal)) continue;
+                                if (isProtectedSlenderTarget(bPos, rung.branchId)) continue;
+                                if (isThinSheetWall(bPos)) continue;
+                                if (computeThinWallMaxSafePenetrationMm(resolvedMesh, bPos, bNormal, 1.0) !== undefined) continue;
+                                if (tipIndex.findConflict(bPos, bNormal, tipDiaMm * 0.5)) continue;
+
+                                const builtStick = buildStick({
+                                    modelId,
+                                    aPos: cand.tipPos,
+                                    aNormal: cand.tipNormal,
+                                    bPos,
+                                    bNormal,
+                                    mesh: resolvedMesh,
+                                    tipContactDiameterMm: tipDiaMm,
+                                    shaftDiameterMm: band.shaftDiameterMm,
+                                    edgeSafeguards: true,
+                                    origin: 'stabilizer',
+                                });
+                                if (builtStick.error) continue;
+                                if (
+                                    cavityTester &&
+                                    crossesCavityBoundary(memberCavityPaths(draft, 'stick', builtStick.stick), cavityTester, modelId)
+                                ) {
+                                    continue;
+                                }
+                                if (
+                                    leafConeCrossesSupports(
+                                        cand.tipPos,
+                                        bPos,
+                                        band.shaftDiameterMm * 0.5,
+                                        band.shaftDiameterMm * 0.5,
+                                        draft,
+                                        null,
+                                        { marginMm: 0.05 },
+                                    )
+                                ) {
+                                    continue;
+                                }
+                                const stick: Stick = {
+                                    ...builtStick.stick,
+                                    contactConeA: stampThinWallCapCone(builtStick.stick.contactConeA),
+                                    contactConeB: stampThinWallCapCone(builtStick.stick.contactConeB),
+                                };
+                                draft = draftAddEntity(draft, 'stick', stick);
+                                bumpDraftVersion(draft);
+                                registerEntityTips(tipIndex, 'stick', stick, tipDiaMm);
+                                placed.stick++;
+                                presets.structure++;
+                                if (isLedgerKind('stick')) {
+                                    forestLedger.push({
+                                        displayId,
+                                        kind: 'stick',
+                                        entityId: stick.id,
+                                        areaMm2: 1.0,
+                                        zHeight: rung.zMm,
+                                        preset: 'structure',
+                                        bandShaftMm: band.shaftDiameterMm,
+                                    });
+                                }
+                                pool = refreshPool();
+                                placedZMm = cand.tipPos.z;
+                                return true;
+                            }
+                        }
+                    }
+
+                    // Tier 4b: buildCavityBridge fallback
+                    const cavBridge = buildCavityBridge(
+                        cand.tipPos,
+                        cand.tipNormal,
+                        modelId,
+                        resolvedMesh,
+                        {
+                            tipContactDiameterMm: tipDiaMm,
+                            shaftDiameterMm: band.shaftDiameterMm,
+                            origin: 'stabilizer',
+                        },
+                    );
+                    if (cavBridge) {
+                        const { kind, entity } = cavBridge;
+                        const lowerPos = kind === 'stick'
+                            ? (entity as Stick).contactConeA.pos
+                            : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
+                                ? (entity as Twig).contactDiskA.pos
+                                : (entity as Twig).contactDiskB.pos);
+                        const lowerNormal = kind === 'stick'
+                            ? ((entity as Stick).contactConeA.surfaceNormal ?? (entity as Stick).contactConeA.normal)
+                            : ((entity as Twig).contactDiskA.pos.z <= (entity as Twig).contactDiskB.pos.z
+                                ? (entity as Twig).contactDiskA.surfaceNormal
+                                : (entity as Twig).contactDiskB.surfaceNormal);
+                        if (
+                            !isProtectedSlenderTarget(lowerPos, rung.branchId) &&
+                            !isThinSheetWall(lowerPos) &&
+                            !tipIndex.findConflict(lowerPos, lowerNormal, tipDiaMm * 0.5) &&
+                            !(cavityTester && crossesCavityBoundary(memberCavityPaths(draft, kind, entity), cavityTester, modelId)) &&
+                            !leafConeCrossesSupports(cand.tipPos, lowerPos, radiusMm, radiusMm, draft, null, { marginMm: 0.05 })
+                        ) {
+                            const cappedEntity = kind === 'stick'
+                                ? {
+                                    ...(entity as Stick),
+                                    origin: 'stabilizer' as const,
+                                    contactConeA: stampThinWallCapCone((entity as Stick).contactConeA),
+                                    contactConeB: stampThinWallCapCone((entity as Stick).contactConeB),
+                                }
+                                : {
+                                    ...(entity as Twig),
+                                    origin: 'stabilizer' as const,
+                                    contactDiskA: stampThinWallCapDisk((entity as Twig).contactDiskA),
+                                    contactDiskB: stampThinWallCapDisk((entity as Twig).contactDiskB),
+                                };
+                            draft = draftAddEntity(draft, kind, cappedEntity);
+                            bumpDraftVersion(draft);
+                            registerEntityTips(tipIndex, kind, cappedEntity, tipDiaMm);
+                            if (kind === 'twig') {
+                                spikeTwigEntityIds.add(cappedEntity.id);
+                            }
+                            placed[kind]++;
+                            presets.structure++;
+                            if (isLedgerKind(kind)) {
+                                forestLedger.push({
+                                    displayId,
+                                    kind,
+                                    entityId: cappedEntity.id,
+                                    areaMm2: 1.0,
+                                    zHeight: rung.zMm,
+                                    preset: 'structure',
+                                    bandShaftMm: band.shaftDiameterMm,
+                                });
+                            }
+                            if (kind === 'stick') {
+                                pool = refreshPool();
+                            }
+                            placedZMm = cand.tipPos.z;
+                            return true;
+                        }
+                    }
+
                     return false;
                 };
 
                 const ok = cand.tipNormal.z > -0.26
-                    ? withScopedTipConePolicy('adaptive', 30, tryPlaceExternal)
+                    ? withScopedTipConePolicy('adaptive', 30, tryPlaceExternal, {
+                        minAllowedSurfaceAngleFromUpDeg: 72,
+                        maxConeAxisDeviationDeg: 42,
+                    })
                     : tryPlaceExternal();
                 if (ok) {
                     return { placed: true, zPlacedMm: placedZMm ?? cand.tipPos.z };
