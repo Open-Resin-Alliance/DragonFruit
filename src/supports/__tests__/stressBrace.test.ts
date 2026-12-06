@@ -4,7 +4,7 @@ import test from 'node:test';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { addTargetedStressBraces, BRACE_CANOPY_KEEP_OUT_MM } from '../autoBracing/autoBrace';
-import { buttressTrunkWithKickstand, promoteOverloadedLeaf } from '../autoSupport/autoPlace';
+import { buttressTrunkWithKickstand, promoteOverloadedLeaf, tryPromoteMemberToStandaloneTrunk } from '../autoSupport/autoPlace';
 import { createDefaultAutoBracingSettings } from '../autoBracing/settings';
 
 function twoTrunks(distanceMm = 5): SupportState {
@@ -70,7 +70,10 @@ test('a targeted stress brace spans the two requested supports with knots on the
     assert.equal(start.parentShaftId, 'sA');
     assert.equal(end.parentShaftId, 'sB');
     assert.ok(Math.abs(start.pos.z - 5) < 1e-9, `low knot at requested height, got ${start.pos.z}`);
-    assert.ok(Math.abs(end.pos.z - start.pos.z) < 1e-9, 'a lateral tie is horizontal at the layer');
+    const hDist = Math.hypot(end.pos.x - start.pos.x, end.pos.y - start.pos.y);
+    const vDist = Math.abs(end.pos.z - start.pos.z);
+    const climbDeg = (Math.atan2(vDist, hDist) * 180) / Math.PI;
+    assert.ok(climbDeg >= 40 - 1e-6, `stress brace must climb >= 40° diagonally, got ${climbDeg.toFixed(1)}°`);
 });
 
 test('a second pass does not duplicate the same brace', () => {
@@ -331,4 +334,93 @@ test('a capped shaft may take a second opposing kickstand strut, never a third',
     assert.equal(Object.keys(second.draft.kickstands).length, 2);
     const third = buttressTrunkWithKickstand(second.draft, 'model-a', 'tA', 8, undefined, { allowAdditional: true });
     assert.equal(third.added, false, 'never more than two');
+});
+
+test('stress braces reject flat (< 38°) and overspan (> maxBraceLengthMm) links', () => {
+    const settings = createDefaultAutoBracingSettings();
+    // Two short trunks 5 mm apart with only 2.0 mm usable vertical band (z = 1..5.5, canopy keep-out 2.5 -> top 3.0)
+    // cannot achieve >= 40° climb (needs >= 4.2 mm rise) and must be rejected rather than falling back to 0°.
+    const shortTrunks = twoTrunks(5);
+    shortTrunks.trunks.tA.segments[0]!.topJoint!.pos.z = 5.5;
+    shortTrunks.trunks.tB.segments[0]!.topJoint!.pos.z = 5.5;
+    const flatReject = addTargetedStressBraces(
+        shortTrunks,
+        [{ aEntityId: 'tA', bEntityId: 'tB', atZMm: 2 }],
+        settings,
+        new Set(['model-a']),
+    );
+    assert.equal(flatReject.added, 0, 'flat < 38° stress brace is rejected');
+    assert.equal(Object.keys(flatReject.snapshot.braces).length, 0);
+
+    // Trunks 10 mm apart require >= 13.05 mm 3D diagonal span at 40°, exceeding default 10 mm maxBraceLengthMm.
+    const overspanReject = addTargetedStressBraces(
+        twoTrunks(10),
+        [{ aEntityId: 'tA', bEntityId: 'tB', atZMm: 5 }],
+        settings,
+        new Set(['model-a']),
+    );
+    assert.equal(overspanReject.added, 0, 'overspan > 10 mm stress brace is rejected');
+    assert.equal(Object.keys(overspanReject.snapshot.braces).length, 0);
+});
+
+test('distant rocking trunks (25 mm apart) are rejected by stress braces and buttressed with a kickstand', () => {
+    const settings = createDefaultAutoBracingSettings();
+    const distant = twoTrunks(25);
+    const braceAttempt = addTargetedStressBraces(
+        distant,
+        [{ aEntityId: 'tA', bEntityId: 'tB', atZMm: 10 }],
+        settings,
+        new Set(['model-a']),
+    );
+    assert.equal(braceAttempt.added, 0, 'no 25 mm horizontal tie between distant rocking trunks');
+    assert.equal(Object.keys(braceAttempt.snapshot.braces).length, 0);
+
+    const buttress = buttressTrunkWithKickstand(braceAttempt.snapshot, 'model-a', 'tA', 10);
+    assert.equal(buttress.added, true, 'distant rocking trunk receives a plate kickstand instead');
+    assert.equal(Object.keys(buttress.draft.kickstands).length, 1);
+});
+
+test('an overloaded stretched branch promotes to a 2nd standalone trunk and cleans up its unused parent knot', () => {
+    const base = twoTrunks(20);
+    const withStretchedBranch: SupportState = {
+        ...base,
+        knots: {
+            kStretch: { id: 'kStretch', parentShaftId: 'sA', t: 0.4, pos: { x: 0, y: 0, z: 8 }, diameter: 1.0 },
+        },
+        branches: {
+            bStretch: {
+                id: 'bStretch',
+                modelId: 'model-a',
+                parentKnotId: 'kStretch',
+                segments: [{
+                    id: 'sbStretch',
+                    diameter: 0.9,
+                    bottomJoint: { id: 'sbStretch-b', pos: { x: 0, y: 0, z: 8 }, diameter: 0.9 },
+                    topJoint: { id: 'sbStretch-t', pos: { x: 5.5, y: 0, z: 14 }, diameter: 0.9 },
+                }],
+                contactCone: {
+                    id: 'bStretch-c',
+                    pos: { x: 5.5, y: 0, z: 16 },
+                    normal: { x: 0, y: 0, z: -1 },
+                    profile: {
+                        type: 'disk',
+                        contactDiameterMm: 0.3,
+                        bodyDiameterMm: 0.9,
+                        lengthMm: 2.0,
+                        penetrationMm: 0,
+                        diskThicknessMm: 0.1,
+                        maxStandoffMm: 1.5,
+                        standoffAngleThreshold: Math.PI / 4,
+                    },
+                },
+            },
+        },
+    } as never;
+
+    const result = tryPromoteMemberToStandaloneTrunk(withStretchedBranch, 'branch', 'bStretch');
+    assert.equal(result.promoted, true, result.reason);
+    assert.equal(result.draft.branches.bStretch, undefined, 'stretched branch detached');
+    assert.equal(result.draft.knots.kStretch, undefined, 'unused parent knot cleaned up');
+    assert.equal(Object.keys(result.draft.trunks).length, 3, '2nd standalone trunk added');
+    assert.ok(result.trunkId && result.draft.trunks[result.trunkId], 'returned trunkId exists in draft');
 });

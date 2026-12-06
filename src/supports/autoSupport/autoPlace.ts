@@ -242,18 +242,14 @@ const MAX_STRESS_BRACES_PER_PASS = 4;
  *  brace reach. A kickstand is the answer for a lone tall spire: it cannot be
  *  braced to a neighbour that does not exist, and it must not be clubbed. */
 const MAX_STRESS_KICKSTANDS_PER_PASS = 2;
-/** Strut reach for a shaft already at the diameter cap: a capped trunk with no
- *  neighbour inside the aesthetic brace length can still take a longer lateral
- *  tie instead of staying over its limit. Clearance/angle gates still apply. */
-const MAX_CAPPED_STRUT_SPAN_MM = 16;
 /** Last-resort cap lift for a capped member with no brace, plate strut or
  *  model-coupled bridge. Bounded: a trunk may reach 1.6 mm only in this case;
  *  the normal structure cap stays 1.4 mm. */
 const MAX_CAPPED_EXCEPTION_DIA_MM = 1.6;
 /** Uncapped search radius (mm) for Phase 4 active cross repair. */
 const CROSS_REHOST_RADIUS_MM = 8;
-/** Overloaded leaves a single feedback pass may promote to branches. */
-const MAX_STRESS_LEAF_PROMOTIONS_PER_PASS = 2;
+/** Overloaded leaves/branches a single feedback pass may promote. */
+const MAX_STRESS_LEAF_PROMOTIONS_PER_PASS = 3;
 /** Most trunk-build failures retried as wide fans after gap-fill. The retry is
  *  a rescue, not a second placement pass; a run with dozens of blocked pillars
  *  should not spend its budget here. */
@@ -1651,6 +1647,143 @@ export function promoteOverloadedLeaf(
         let next = draftRemoveEntity(draft, 'leaf', leafId);
         next = draftAddEntity(next, 'branch', built.branch);
         return { draft: next, promoted: true };
+    } catch {
+        return { draft, promoted: false, reason: 'buildFailed' };
+    }
+}
+
+/**
+ * Promote an overloaded stretched `leaf` or `branch` (with no child attachments)
+ * into a 2nd standalone plate-rooted `Trunk`, detaching it and any unused
+ * parent knot before routing straight or via silhouette dogleg.
+ */
+export function tryPromoteMemberToStandaloneTrunk(
+    draft: SupportState,
+    entityKind: 'leaf' | 'branch',
+    entityId: string,
+    options?: {
+        resolvedMesh?: THREE.Mesh;
+        autoSettings?: Partial<AutoSupportSettings>;
+        modelCtx?: ModelSizingContext;
+        synthesisMaxAngleDeg?: number;
+        synthesisGridConfig?: TreeSynthesisGridConfig;
+        gridEnabled?: boolean;
+        cavityTester?: CavityTester;
+    },
+): { draft: SupportState; promoted: boolean; trunkId?: string; reason?: string } {
+    const member = entityKind === 'leaf' ? draft.leaves[entityId] : draft.branches[entityId];
+    if (!member) return { draft, promoted: false, reason: 'missingMember' };
+    if (countAttachmentsOnHost(entityKind, entityId, draft) > 0) {
+        return { draft, promoted: false, reason: 'hasAttachments' };
+    }
+    const parentKnot = draft.knots[member.parentKnotId];
+    if (!parentKnot) return { draft, promoted: false, reason: 'missingKnot' };
+    const contactCone = member.contactCone;
+    if (!contactCone) return { draft, promoted: false, reason: 'missingContactCone' };
+
+    const tipPos = contactCone.pos;
+    const hOffset = Math.hypot(tipPos.x - parentKnot.pos.x, tipPos.y - parentKnot.pos.y);
+    const span3d = Math.hypot(
+        tipPos.x - parentKnot.pos.x,
+        tipPos.y - parentKnot.pos.y,
+        tipPos.z - parentKnot.pos.z,
+    );
+    if (hOffset < 3.2 && span3d < 4.5) {
+        return { draft, promoted: false, reason: 'compactSpan' };
+    }
+
+    let draftWithoutOld = draftRemoveEntity(draft, entityKind, entityId);
+    if (!isKnotReferenced(draftWithoutOld, member.parentKnotId)) {
+        draftWithoutOld = draftRemovePrimitive(draftWithoutOld, 'knots', member.parentKnotId);
+    }
+
+    const resolvedMesh = options?.resolvedMesh;
+    const autoSettings = options?.autoSettings;
+    const gridEnabled = Boolean(options?.gridEnabled);
+    const cavityTester = options?.cavityTester;
+    const band = activeSizingBand(autoSettings);
+    const tipNormal = contactCone.surfaceNormal ?? contactCone.normal;
+    const minRootSpacingSq = 1.8 * 1.8;
+
+    const acceptCandidateTrunk = (root: Roots, trunk: Trunk): boolean => {
+        for (const existingRoot of Object.values(draftWithoutOld.roots)) {
+            if (existingRoot.modelId !== member.modelId) continue;
+            const dx = existingRoot.transform.pos.x - root.transform.pos.x;
+            const dy = existingRoot.transform.pos.y - root.transform.pos.y;
+            if (dx * dx + dy * dy < minRootSpacingSq) return false;
+        }
+        if (resolvedMesh && isHostShaftBlocked(trunk, resolvedMesh)) return false;
+        const paths = rawCavityPaths(trunk, root.transform.pos);
+        if (cavityTester && crossesCavityBoundary(paths, cavityTester, member.modelId)) return false;
+        const trunkRadius = (trunk.segments[0]?.diameter ?? band.shaftDiameterMm) * 0.5;
+        for (const p of paths) {
+            if (leafConeCrossesSupports(p.start, p.end, trunkRadius, trunkRadius, draftWithoutOld, null, { marginMm: 0 })) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    const commitStandalone = (root: Roots, trunk: Trunk) => {
+        const nextTrunk: Trunk = {
+            ...trunk,
+            origin: member.origin ?? 'overhang',
+            ...(member.generatedBy ? { generatedBy: member.generatedBy } : {}),
+        };
+        let next = draftAddPrimitive(draftWithoutOld, 'roots', root);
+        next = draftAddEntity(next, 'trunk', nextTrunk);
+        return { draft: next, promoted: true, trunkId: nextTrunk.id };
+    };
+
+    try {
+        const overrides = {
+            tipContactDiameterMm: contactCone.profile?.contactDiameterMm ?? band.tipContactDiameterMm,
+            tipBodyDiameterMm: contactCone.profile?.bodyDiameterMm ?? band.shaftDiameterMm,
+            shaftDiameterMm: band.shaftDiameterMm,
+            rootsDiameterMm: band.rootDiameterMm,
+        };
+        const straight = buildTrunkData({
+            tipPos,
+            tipNormal,
+            modelId: member.modelId,
+            mesh: resolvedMesh,
+            overrides,
+            isPreview: false,
+            ignoreGrid: !gridEnabled,
+        });
+        if (!straight.error && straight.root && straight.trunk && acceptCandidateTrunk(straight.root, straight.trunk)) {
+            return commitStandalone(straight.root, straight.trunk);
+        }
+
+        if (resolvedMesh) {
+            const fullAutoSettings: AutoSupportSettings = normalizeAutoSupportSettings(autoSettings);
+            const dogleg = buildSilhouetteDoglegCore({
+                candidate: {
+                    id: `stress-promote-${entityId}`,
+                    tipPos: { ...tipPos },
+                    tipNormal: { ...tipNormal },
+                    modelId: member.modelId,
+                    source: 'overhang',
+                    islandAreaMm2: 1.0,
+                    zHeight: tipPos.z,
+                    priority: 0,
+                    preResolved: true,
+                    tipDiameterMm: contactCone.profile?.contactDiameterMm,
+                },
+                draftForRoots: draftWithoutOld,
+                resolvedMesh,
+                autoSettings: fullAutoSettings,
+                modelCtx: options?.modelCtx,
+                synthesisMaxAngleDeg: options?.synthesisMaxAngleDeg ?? memberMaxAngleFromVerticalDeg(gridEnabled),
+                synthesisGridConfig: options?.synthesisGridConfig,
+                gridEnabled,
+                cavityTester,
+            });
+            if (dogleg && acceptCandidateTrunk(dogleg.root, dogleg.trunk)) {
+                return commitStandalone(dogleg.root, dogleg.trunk);
+            }
+        }
+        return { draft, promoted: false, reason: 'noClearTrunkRoute' };
     } catch {
         return { draft, promoted: false, reason: 'buildFailed' };
     }
@@ -6904,14 +7037,22 @@ export function isExemptFromSteepWallCull(
 }
 
 /** The trunk a stress action belongs to: the entity itself when it is a trunk,
- *  otherwise the trunk owning the segment its knot hangs from. */
+ *  otherwise walking up to 4 parent-knot hops (`leaf -> branch -> ... -> trunk`). */
 function owningTrunkId(draft: SupportState, entityId: string): string | undefined {
-    if (draft.trunks[entityId]) return entityId;
-    const knotId = draft.branches[entityId]?.parentKnotId ?? draft.leaves[entityId]?.parentKnotId;
-    const knot = knotId ? draft.knots[knotId] : undefined;
-    if (!knot) return undefined;
-    return Object.values(draft.trunks).find((trunk) =>
-        trunk.segments.some((seg) => seg.id === knot.parentShaftId))?.id;
+    let currentId: string | undefined = entityId;
+    for (let hop = 0; hop < 4 && currentId; hop++) {
+        if (draft.trunks[currentId]) return currentId;
+        const knotId: string | undefined = draft.branches[currentId]?.parentKnotId ?? draft.leaves[currentId]?.parentKnotId;
+        const knot: SupportState['knots'][string] | undefined = knotId ? draft.knots[knotId] : undefined;
+        if (!knot) return undefined;
+        const ownerTrunk = Object.values(draft.trunks).find((trunk) =>
+            trunk.segments.some((seg) => seg.id === knot.parentShaftId));
+        if (ownerTrunk) return ownerTrunk.id;
+        const ownerBranch: Branch | undefined = Object.values(draft.branches).find((branch) =>
+            branch.segments.some((seg) => seg.id === knot.parentShaftId));
+        currentId = ownerBranch?.id;
+    }
+    return undefined;
 }
 
 /**
@@ -12167,15 +12308,36 @@ export function computeAutoSupportPlan(
                                     aEntityId: action.aEntityId,
                                     bEntityId: action.bEntityId,
                                     atZMm: action.layerZMm,
-                                    maxSpanMm: Math.min(60, Math.hypot(
-                                        action.aPos.x - action.bPos.x,
-                                        action.aPos.y - action.bPos.y,
-                                        action.aPos.z - action.bPos.z,
-                                    ) + 1),
                                 });
                             } else if (action.kind === 'brace-member') {
                                 if (memberAtReinforcementCap(draft, action.entityKind, action.entityId)) {
                                     cappedStrutTargets.push({ entityId: action.entityId, entityKind: action.entityKind });
+                                }
+                                if (
+                                    (action.entityKind === 'leaf' || action.entityKind === 'branch')
+                                    && promotedThisPass < MAX_STRESS_LEAF_PROMOTIONS_PER_PASS
+                                ) {
+                                    const standalone = tryPromoteMemberToStandaloneTrunk(
+                                        draft,
+                                        action.entityKind,
+                                        action.entityId,
+                                        {
+                                            resolvedMesh: resolvedMesh ?? undefined,
+                                            autoSettings,
+                                            modelCtx,
+                                            synthesisMaxAngleDeg: memberMaxAngleFromVerticalDeg(Boolean(gridEnabled)),
+                                            gridEnabled: Boolean(gridEnabled),
+                                            cavityTester,
+                                        },
+                                    );
+                                    if (standalone.promoted) {
+                                        draft = standalone.draft;
+                                        structurallyAddressed.add(action.entityId);
+                                        promotedThisPass++;
+                                        stressLeafPromotions++;
+                                        changedThisPass = true;
+                                        continue;
+                                    }
                                 }
                                 if (action.entityKind === 'leaf') {
                                     // A leaf has no shaft to knot a brace onto.
@@ -12208,7 +12370,6 @@ export function computeAutoSupportPlan(
                                         // from that shaft.
                                         atZMm: action.pos.z,
                                         near: action.pos,
-                                        ...(capped ? { maxSpanMm: MAX_CAPPED_STRUT_SPAN_MM } : {}),
                                     });
                                 }
                             } else if (action.kind === 'thicken-member') {
@@ -12227,7 +12388,6 @@ export function computeAutoSupportPlan(
                                         aEntityId: action.entityId,
                                         atZMm: action.layerZMm,
                                         near: action.pos,
-                                        maxSpanMm: MAX_CAPPED_STRUT_SPAN_MM,
                                     });
                                 }
                             }
