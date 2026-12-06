@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { quantizeToCell } from '@/utils/math';
+import { geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 
 /**
  * Splitting the faces a smoothing stroke covers, so the brush has vertices to move.
@@ -34,13 +35,13 @@ const edgeKey = (a: number, b: number): number => (a < b ? a * EDGE_KEY_BASE + b
 /**
  * The mesh with the faces near the stroke split until no edge there is longer than
  * `maxEdge`, or `null` when there is nothing to split (the common case) or the mesh is
- * one this does not rebuild — per-vertex data beyond position and normal, or more than
- * one material group, which the split would have to invent.
+ * one this does not rebuild — per-vertex data beyond position, or more than one
+ * material group, which the split would have to invent.
  *
  * `samples` are the stroke's brush centres, xyz in the geometry's own space; a face is
  * near when it comes within `radius` of one. Triangle `i` of the input is triangle `i` of
  * the output, or the first of its pieces when it was split; the other pieces are
- * appended. The result is a non-indexed soup with face normals and a bounding box.
+ * appended. The result is indexed on the welded vertex table, with a bounding box.
  */
 export function refineUnderStroke(
   geometry: THREE.BufferGeometry,
@@ -52,7 +53,7 @@ export function refineUnderStroke(
   if (!source || source.itemSize !== 3 || source.count === 0) return null;
   if (!(radius > 0) || !(maxEdge > 0) || samples.length < 3) return null;
   for (const name of Object.keys(geometry.attributes)) {
-    if (name !== 'position' && name !== 'normal') return null;
+    if (name !== 'position') return null;
   }
 
   const index = geometry.getIndex();
@@ -224,18 +225,8 @@ export function refineUnderStroke(
     candidates = pieces.filter((t) => tooLongEdge(t) >= 0 && isNearStroke(t));
   }
 
-  const soup = new Float32Array(triangles * 9);
-  for (let corner = 0; corner < triangles * 3; corner++) {
-    const id = corners[corner];
-    soup[corner * 3] = positions[id * 3];
-    soup[corner * 3 + 1] = positions[id * 3 + 1];
-    soup[corner * 3 + 2] = positions[id * 3 + 2];
-  }
-  const refined = new THREE.BufferGeometry();
-  refined.setAttribute('position', new THREE.BufferAttribute(soup, 3));
+  const refined = geometryFromIndexedMesh({ positions: new Float32Array(positions), index: Uint32Array.from(corners) });
   if (group) refined.addGroup(0, triangles * 3, group.materialIndex);
-  refined.computeVertexNormals();
-  refined.computeBoundingBox();
   refined.computeBoundingSphere();
   return refined;
 }

@@ -2,17 +2,19 @@
 //! back, drop ids, open a client, and the counters. The store itself is `mesh_store.rs`;
 //! `docs/dev/native-mesh-store.md` has the contract.
 
+use std::sync::Arc;
+
+use dragonfruit_mesh_core::dfim;
 use tauri::ipc::{InvokeBody, Response};
 
 use crate::mesh_store::{self, Entry, FinishedUpload, Owner, StoreStats};
 
 /// The header that names the client a raw-body command stores for: `mesh_store_put`, and
-/// `refine_mesh_soup` keeping a display mesh for the bake. A raw-body command cannot take JSON
+/// `refine_display_mesh` keeping a display mesh for the bake. A raw-body command cannot take JSON
 /// arguments as well, so it rides in a header.
 pub(crate) const CLIENT_ID_HEADER: &str = "x-mesh-client-id";
 
-/// Stores a triangle soup sent as the raw request body (little-endian `f32`, nine per
-/// triangle) and returns its id.
+/// Stores a DFIM mesh sent as the raw request body and returns its id.
 #[tauri::command]
 pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, String> {
     let bytes = match request.body() {
@@ -32,19 +34,14 @@ pub async fn mesh_store_put(request: tauri::ipc::Request<'_>) -> Result<String, 
     if client.is_empty() {
         return Err("mesh_store_put received an empty x-mesh-client-id header".into());
     }
-    if bytes.len() % 36 != 0 {
-        return Err(format!(
-            "mesh_store_put: {} bytes is not a triangle soup (9 x f32 per triangle)",
-            bytes.len()
-        ));
-    }
-    Ok(mesh_store::global().put(Owner::Frontend(client), Entry::Soup(bytes.to_vec())))
+    let mesh = dfim::decode(bytes).map_err(|err| format!("mesh-store/bad-mesh: {err}"))?;
+    Ok(mesh_store::global().put(Owner::Frontend(client), Entry::Indexed(Arc::new(mesh))))
 }
 
 /// The header that names the upload a `mesh_store_append` chunk belongs to.
 const UPLOAD_ID_HEADER: &str = "x-mesh-upload-id";
 
-/// Starts an upload of a triangle soup of about `total_bytes`, sent in chunks, and returns the
+/// Starts an upload of a DFIM mesh of about `total_bytes`, sent in chunks, and returns the
 /// id its entry will have. The entry is for one command to take straight away (the slice), so
 /// it costs the store's budget nothing; see `MeshStore::finish_upload`.
 #[tauri::command]
@@ -76,15 +73,15 @@ pub async fn mesh_store_append(request: tauri::ipc::Request<'_>) -> Result<u64, 
     mesh_store::global().append_upload(upload_id, bytes)
 }
 
-/// Finishes an upload: its soup becomes an entry under the id `mesh_store_begin` returned.
+/// Finishes an upload: its mesh becomes an entry under the id `mesh_store_begin` returned.
 #[tauri::command]
 pub async fn mesh_store_finish(mesh_id: String) -> Result<FinishedUpload, String> {
     mesh_store::global().finish_upload(&mesh_id)
 }
 
-/// Returns the bytes of a stored soup or buffer. With `release`, the entry is dropped as it is
-/// read, and its bytes leave without a copy when no operation still holds them. A session id
-/// fails with `wrong_kind` and stays in the store.
+/// Returns a stored mesh as DFIM, or a buffer's bytes. With `release`, the entry is dropped as
+/// it is read, and a buffer leaves without a copy when no operation still holds it. A session
+/// id fails with `wrong_kind` and stays in the store.
 #[tauri::command]
 pub async fn mesh_store_read(mesh_id: String, release: Option<bool>) -> Result<Response, String> {
     let store = mesh_store::global();

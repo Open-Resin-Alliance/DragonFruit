@@ -129,17 +129,12 @@ async function main() {
 
     console.log('\n--- Verification Checks ---');
     console.log(`model_triangle_count: ${jsonResult.model_triangle_count} (expected: 8192)`);
-    console.log(`mesh_encoding: ${jsonResult.mesh_encoding} (expected: voxl_orig)`);
     console.log(`slice layers: ${jsonResult.layers}`);
     console.log(`output file exists: ${existsSync(outFile)}`);
 
     let passed = true;
     if (jsonResult.model_triangle_count !== 8192) {
       console.error('FAILED: model_triangle_count does not equal 8192!');
-      passed = false;
-    }
-    if (jsonResult.mesh_encoding !== 'voxl_orig') {
-      console.error('FAILED: mesh_encoding does not equal voxl_orig!');
       passed = false;
     }
     if (!existsSync(outFile)) {

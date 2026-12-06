@@ -16,7 +16,6 @@ import type { useTransformManager } from '@/features/transform/useTransformManag
 import {
   mirrorModelLabel,
 } from '@/features/scene/sceneHistoryLabels';
-import { swapTriangleCorners } from '@/features/mirror/logic/swapTriangleCorners';
 
 export type MirrorSession = {
   modelId: string;
@@ -232,8 +231,9 @@ export function useMirrorManager({
     // Snapshot the geometry arrays needed by the worker.
     const source = initialGeometry.geometry;
     const posAttr = source.getAttribute('position') as THREE.BufferAttribute | undefined;
-    if (!posAttr) {
-      // No position attribute – fall back to synchronous bake.
+    const idxAttr = source.getIndex();
+    if (!posAttr || !idxAttr) {
+      // Nothing the worker can bake – fall back to synchronous bake.
       finalizeMirrorSession();
       return;
     }
@@ -241,16 +241,8 @@ export function useMirrorManager({
     // Slice (memcpy) the arrays we need to modify; the originals stay on the
     // main thread so the session geometry remains intact for flush fallback.
     const positions = (posAttr.array as Float32Array).slice();
-    const normAttr = source.getAttribute('normal') as THREE.BufferAttribute | undefined;
-    const normals = normAttr ? (normAttr.array as Float32Array).slice() : null;
-    const idxAttr = source.getIndex();
-    const rawIdx = idxAttr?.array;
-    let indices: Uint16Array | Uint32Array | null = null;
-    if (rawIdx) {
-      indices = rawIdx.slice() as Uint16Array | Uint32Array;
-    }
+    const indices = (idxAttr.array as Uint16Array | Uint32Array).slice();
     const posItemSize = posAttr.itemSize;
-    const normItemSize = normAttr?.itemSize ?? 3;
     const axes: number[] = [];
     if (flips.x) axes.push(0);
     if (flips.y) axes.push(1);
@@ -263,10 +255,7 @@ export function useMirrorManager({
     );
     pendingBakeWorkerRef.current = worker;
 
-    const transferables: Transferable[] = [positions.buffer];
-    if (normals) transferables.push(normals.buffer);
-    if (indices) transferables.push(indices.buffer);
-    worker.postMessage({ positions, normals, indices, posItemSize, normItemSize, axes }, transferables);
+    worker.postMessage({ positions, indices, posItemSize, axes }, [positions.buffer, indices.buffer]);
 
     worker.onmessage = (e: MessageEvent) => {
       // Discard result if a newer bake/flush already took over.
@@ -280,41 +269,22 @@ export function useMirrorManager({
       // Clear the session now that the worker has committed the bake.
       mirrorSessionRef.current = null;
 
-      const { positions: bp, normals: bn, indices: bi } = e.data as {
+      const { positions: bp, indices: bi } = e.data as {
         positions: Float32Array;
-        normals: Float32Array | null;
-        indices: Uint16Array | Uint32Array | null;
+        indices: Uint16Array | Uint32Array;
       };
 
       // Reconstruct a Three.js geometry from the worker-returned arrays.
       // We avoid a full geometry.clone() – only the modified arrays were
-      // copied; all other attributes (UV, vertex colour, etc.) are shared
+      // copied; all other per-vertex attributes (baked AO, etc.) are shared
       // by reference from the source (safe since they are never modified).
       const baked = new THREE.BufferGeometry();
       baked.setAttribute('position', new THREE.BufferAttribute(bp, posItemSize));
-      if (bn) {
-        baked.setAttribute('normal', new THREE.BufferAttribute(bn, normItemSize));
-      } else {
-        baked.computeVertexNormals();
-      }
-      if (bi) {
-        baked.setIndex(new THREE.BufferAttribute(bi, 1));
-      }
-      // A non-indexed soup reverses its winding by swapping corners, which the
-      // worker did to positions and normals once per axis: with an odd number of
-      // axes every other per-corner attribute has to swap as well, on a copy.
-      const cornersSwapped = !bi && axes.length % 2 === 1;
+      baked.setIndex(new THREE.BufferAttribute(bi, 1));
       const srcAttrs = source.attributes;
       for (const name of Object.keys(srcAttrs)) {
-        if (name === 'position' || name === 'normal') continue;
-        const attr = srcAttrs[name];
-        if (cornersSwapped && attr instanceof THREE.BufferAttribute && attr.count === posAttr.count) {
-          const swapped = attr.clone();
-          swapTriangleCorners(swapped.array, swapped.itemSize);
-          baked.setAttribute(name, swapped);
-        } else {
-          baked.setAttribute(name, attr as THREE.BufferAttribute);
-        }
+        if (name === 'position') continue;
+        baked.setAttribute(name, srcAttrs[name] as THREE.BufferAttribute);
       }
       baked.computeBoundingBox();
       baked.computeBoundingSphere();

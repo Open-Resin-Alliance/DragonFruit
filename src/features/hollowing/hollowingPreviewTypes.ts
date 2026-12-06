@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 import type { HollowReport } from '@/utils/meshHollowing';
 
 export type HollowPreviewState = {
@@ -25,8 +26,8 @@ export type HollowPreviewState = {
 export type HollowPreviewCacheEntry = {
   modelId: string;
   report: HollowReport;
-  positions: Float32Array;
-  infillPositions?: Float32Array;
+  mesh: IndexedMeshArrays;
+  infill?: IndexedMeshArrays;
   removedVoxelCenters?: Float32Array;
   removedVoxelIndices?: Uint32Array;
   blockedVoxelCenters?: Float32Array;

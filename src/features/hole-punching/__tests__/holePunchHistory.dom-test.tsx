@@ -13,6 +13,7 @@ import { useSceneCollectionManager } from '@/features/scene/useSceneCollectionMa
 import { useTransformManager } from '@/features/transform/useTransformManager';
 import { clearHistory, getUndoCount, redo, undo } from '@/history/historyStore';
 import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom';
+import { encodeDfim } from '@/utils/dfim';
 
 type Scene = ReturnType<typeof useSceneCollectionManager>;
 type HolePunch = ReturnType<typeof useHolePunchManager>;
@@ -190,7 +191,10 @@ test('hole punch edits land in undo history', async (t) => {
     });
 
     await t.test('applying the holes is one step that restores geometry and drafts together', async () => {
-      const punched = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0]);
+      const punched = encodeDfim({
+        positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1, 1, 0, 0, 0, 1, 0]),
+        index: new Uint32Array([0, 1, 2, 3, 4, 5]),
+      });
       const tauriWindow = window as unknown as { __TAURI_INTERNALS__?: unknown };
       tauriWindow.__TAURI_INTERNALS__ ??= {};
       mockIPC((cmd) => {
@@ -198,7 +202,7 @@ test('hole punch edits land in undo history', async (t) => {
         if (cmd === 'mesh_punch_staged') {
           return JSON.stringify({ sourceTriangleCount: 12, outputTriangleCount: 2, removedTriangleCount: 10, punchCount: 3, meshId: 'punched' });
         }
-        if (cmd === 'mesh_store_read') return new Uint8Array(punched.buffer);
+        if (cmd === 'mesh_store_read') return punched.slice();
         return null;
       });
       try {

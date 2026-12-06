@@ -1,4 +1,3 @@
-import * as THREE from 'three';
 import { isTauriRuntime } from './tauriRuntime';
 
 export type TauriInvoke = <T>(
@@ -40,33 +39,6 @@ export async function loadTauriCore(): Promise<TauriCoreModule | null> {
       .catch(() => null);
   }
   return tauriCorePromise;
-}
-
-/**
- * Flatten a geometry into a non-indexed f32 triangle soup, expanding the index
- * buffer when present. Returns the existing array when already flat.
- */
-export function expandGeometryToTriangleSoup(geometry: THREE.BufferGeometry): Float32Array {
-  const posAttr = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!posAttr) throw new Error('expandGeometryToTriangleSoup: geometry has no position attribute');
-
-  const positions = posAttr.array as ArrayLike<number>;
-  const index = geometry.getIndex();
-  if (!index) {
-    if (positions instanceof Float32Array) return positions;
-    return Float32Array.from(positions);
-  }
-
-  const indexArr = index.array as ArrayLike<number>;
-  const soup = new Float32Array(indexArr.length * 3);
-  for (let i = 0; i < indexArr.length; i += 1) {
-    const src = indexArr[i] * 3;
-    const dst = i * 3;
-    soup[dst] = positions[src];
-    soup[dst + 1] = positions[src + 1];
-    soup[dst + 2] = positions[src + 2];
-  }
-  return soup;
 }
 
 /**
@@ -318,8 +290,7 @@ export async function tetSurfaceStoredMesh(
  * A VOXL stores each model's mesh as a packed STL chunk at a directory-recorded
  * offset. Handing the native loader those numbers lets it read and inflate the chunk
  * where it already parses, so the bytes never enter the webview: the alternative
- * inflated 677 MB across a 15-model scene in JS before any model work started, and
- * everything that arrived here came back out again as a soup for the AO bake.
+ * inflated 677 MB across a 15-model scene in JS before any model work started.
  *
  * Desktop only, and only for a source that has a path — a file out of a zip has no
  * range to give.

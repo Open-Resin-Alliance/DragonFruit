@@ -43,13 +43,13 @@ let workerAnswers = true;
 class FakeBakeWorker {
   onmessage: ((event: MessageEvent) => void) | null = null;
   onerror: (() => void) | null = null;
-  postMessage(data: { positions: Float32Array; normals: Float32Array | null; indices: Uint32Array | null; posItemSize: number; axes: number[] }) {
+  postMessage(data: { positions: Float32Array; indices: Uint32Array; posItemSize: number; axes: number[] }) {
     if (!workerAnswers) return;
     const positions = data.positions.slice();
     for (let i = 0; i < positions.length; i += data.posItemSize) {
       for (const axis of data.axes) positions[i + axis] = -positions[i + axis];
     }
-    setTimeout(() => this.onmessage?.({ data: { positions, normals: null, indices: data.indices } } as MessageEvent), 0);
+    setTimeout(() => this.onmessage?.({ data: { positions, indices: data.indices } } as MessageEvent), 0);
   }
   terminate() {}
 }
@@ -170,9 +170,9 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       // No native side here, so no refine: the test hands the model a display mesh
       // the way a loaded one carries it, then checks it comes back reflected.
       workerAnswers = true;
-      const display = model().geometry.geometry.toNonIndexed();
-      const corners = display.getAttribute('position').count;
-      display.setAttribute('aBakedAo', new THREE.BufferAttribute(Float32Array.from({ length: corners }, (_, i) => i / corners), 1));
+      const display = model().geometry.geometry.clone();
+      const vertices = display.getAttribute('position').count;
+      display.setAttribute('aBakedAo', new THREE.BufferAttribute(Float32Array.from({ length: vertices }, (_, i) => i / vertices), 1));
       model().geometry.displayGeometry = display;
       const geometryBefore = model().geometry.geometry;
       current().mirror.handleMirror('z');
@@ -182,9 +182,10 @@ test('a mirror session is one undo step back to the unmirrored model', async (t)
       assert.ok(reflected.getAttribute('aBakedAo'), 'and with its AO, so no frame draws it unoccluded');
       const before = display.getAttribute('position').array;
       const after = reflected.getAttribute('position').array;
-      // Corner 0 keeps its place; corners 1 and 2 swap to keep the triangle facing out.
+      // Each vertex keeps its slot and its AO; corners 1 and 2 swap in the index to keep the triangle facing out.
       assert.deepEqual([after[0], after[1], after[2]], [before[0], before[1], -before[2]]);
-      assert.equal(reflected.getAttribute('aBakedAo').getX(2), display.getAttribute('aBakedAo').getX(1));
+      assert.equal(reflected.getAttribute('aBakedAo').getX(1), display.getAttribute('aBakedAo').getX(1));
+      assert.equal(reflected.getIndex()!.getX(1), display.getIndex()!.getX(2));
     });
   } finally {
     await tree.unmount();

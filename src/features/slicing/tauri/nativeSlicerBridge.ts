@@ -49,7 +49,7 @@ export type NativeSolidSliceJobEnvelope = {
   modelTriangleCount: number;
   /** Resin tanks this job prints; `1` on a single-material printer. */
   tankCount?: number;
-  /** Tank per triangle, aligned with `trianglesXYZ`. */
+  /** Tank per triangle, in the stored mesh's triangle order. */
   triangleTankIndex?: Uint32Array | number[];
   supportHaloEnabled?: boolean;
   supportHaloRadiusMm?: number;
@@ -64,16 +64,6 @@ export type NativeSolidSliceJobEnvelope = {
   layerHeightMm: number;
   totalLayers: number;
   exportThumbnailPngBase64?: string | null;
-  trianglesXYZ: Float32Array;
-  meshEncoding?: 'raw_f32' | 'quantized_u16';
-  meshQuantization?: {
-    minX: number;
-    minY: number;
-    minZ: number;
-    maxX: number;
-    maxY: number;
-    maxZ: number;
-  } | null;
   metadataJson: string;
   ditherEnabled?: boolean;
   ditherBitDepth?: number;
@@ -244,17 +234,6 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
     layer_height_mm: job.layerHeightMm,
     total_layers: job.totalLayers,
     export_thumbnail_png_base64: job.exportThumbnailPngBase64 ?? null,
-    mesh_encoding: job.meshEncoding ?? 'raw_f32',
-    mesh_quantization: job.meshQuantization
-      ? {
-          min_x: job.meshQuantization.minX,
-          min_y: job.meshQuantization.minY,
-          min_z: job.meshQuantization.minZ,
-          max_x: job.meshQuantization.maxX,
-          max_y: job.meshQuantization.maxY,
-          max_z: job.meshQuantization.maxZ,
-        }
-      : null,
     metadata_json: job.metadataJson,
     dither_enabled: job.ditherEnabled ?? false,
     dither_bit_depth: job.ditherBitDepth ?? null,
@@ -317,9 +296,6 @@ export type NativeSlicerBridgeMetrics = {
   invokeRoundTripMs: number;
   bridgeTotalMs: number;
   payloadChars: number;
-  triangleFloatCount: number;
-  /** Raw binary mesh size in bytes (Float32Array.byteLength). */
-  meshBytesLen: number;
   /** Time to stage mesh binary via IPC (ms). */
   stageMeshMs: number;
 };
@@ -391,8 +367,6 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     );
   }
 
-  const triangleFloatCount = job.trianglesXYZ.length;
-
   const cleanup = () => {
     if (unlistenProgress) {
       unlistenProgress();
@@ -405,11 +379,7 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     const payloadBuildStart = performance.now();
     const metadataJson = JSON.stringify(toNativeMetadataPayload(job));
 
-    const meshBytesLen = job.trianglesXYZ.byteLength;
     const stageMeshMs = 0; // Handled concurrently by Orchestrator now!
-
-    // Release the JS-side empty array 
-    job.trianglesXYZ = new Float32Array(0);
 
     const payloadBuildMs = performance.now() - payloadBuildStart;
 
@@ -445,8 +415,6 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
         invokeRoundTripMs: performance.now() - invokeStart,
         bridgeTotalMs: performance.now() - bridgeStart,
         payloadChars: metadataJson.length,
-        triangleFloatCount,
-        meshBytesLen,
         stageMeshMs,
       },
     });
@@ -927,33 +895,32 @@ export async function writeFileAtomicToNativePath(
   );
 }
 
-/** Chunk size for uploading an export's soup to the native mesh store. */
+/** Chunk size for uploading an export's mesh to the native mesh store. */
 const EXPORT_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
 
 /**
- * Writes a triangle soup (9 × f32 LE per triangle: v0xyz, v1xyz, v2xyz) to a mesh file
- * (STL / 3MF) at `destPath`.
+ * Writes a DFIM indexed mesh to a mesh file (STL / 3MF) at `destPath`.
  *
- * The soup goes into the native mesh store as an upload, which costs the store's budget
+ * The mesh goes into the native mesh store as an upload, which costs the store's budget
  * nothing, and `export_mesh_file` takes it from there. For 3MF, Rust uses the `zip` crate
  * with DEFLATE compression: XML text compresses ~10–20×, so the output is compact (often
  * smaller than STL).
  *
  * @returns The destination path on success.
  */
-export async function exportSoupToMeshFile(
-  soup: Uint8Array,
+export async function exportMeshToFile(
+  dfim: Uint8Array,
   destPath: string,
   format: 'stl' | '3mf',
 ): Promise<string> {
   const core = await loadMeshStoreCore();
   if (!core) {
-    throw new Error('exportSoupToMeshFile is only available in DragonFruit Desktop (Tauri runtime).');
+    throw new Error('exportMeshToFile is only available in DragonFruit Desktop (Tauri runtime).');
   }
-  const upload = await beginNativeUpload(core, soup.byteLength);
+  const upload = await beginNativeUpload(core, dfim.byteLength);
   try {
-    for (let offset = 0; offset < soup.byteLength; offset += EXPORT_UPLOAD_CHUNK_BYTES) {
-      await upload.append(soup.subarray(offset, Math.min(offset + EXPORT_UPLOAD_CHUNK_BYTES, soup.byteLength)));
+    for (let offset = 0; offset < dfim.byteLength; offset += EXPORT_UPLOAD_CHUNK_BYTES) {
+      await upload.append(dfim.subarray(offset, Math.min(offset + EXPORT_UPLOAD_CHUNK_BYTES, dfim.byteLength)));
     }
     await upload.finish();
     return await core.invoke<string>('export_mesh_file', {

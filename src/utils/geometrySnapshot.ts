@@ -1,32 +1,28 @@
 import * as THREE from 'three';
 import { base64ToBytes, bytesToBase64 } from '@/utils/base64';
+import { geometryFromIndexedMesh, indexedMeshFromGeometry, weldExactPositions } from '@/utils/indexedGeometry';
 
-/** Capture a geometry's position buffer as a base64 snapshot (for history/undo). */
+/** Capture an indexed geometry as a base64 Float32 corner snapshot in triangle order (for history/undo). */
 export function snapshotGeometryPositions(geometry: THREE.BufferGeometry): {
   sourcePositionsBase64: string;
   sourcePositionCount: number;
 } {
-  const position = geometry.getAttribute('position');
-  if (!(position instanceof THREE.BufferAttribute)) {
-    throw new Error('Geometry has no position attribute.');
+  const { positions, index } = indexedMeshFromGeometry(geometry);
+  const corners = new Float32Array(index.length * 3);
+  for (let i = 0; i < index.length; i++) {
+    const vertex = index[i] * 3;
+    corners[i * 3] = positions[vertex];
+    corners[i * 3 + 1] = positions[vertex + 1];
+    corners[i * 3 + 2] = positions[vertex + 2];
   }
 
-  const floatArray = position.array instanceof Float32Array
-    ? position.array
-    : new Float32Array(position.array);
-  const bytes = new Uint8Array(
-    floatArray.buffer,
-    floatArray.byteOffset,
-    floatArray.byteLength,
-  );
-
   return {
-    sourcePositionsBase64: bytesToBase64(bytes),
-    sourcePositionCount: position.count,
+    sourcePositionsBase64: bytesToBase64(new Uint8Array(corners.buffer)),
+    sourcePositionCount: index.length,
   };
 }
 
-/** Rebuild a BufferGeometry from a base64 position snapshot. Returns null if invalid. */
+/** Rebuild an indexed BufferGeometry from a base64 corner snapshot. Returns null if invalid. */
 export function geometryFromSnapshot(snapshot: {
   sourcePositionsBase64?: string;
   sourcePositionCount?: number;
@@ -42,22 +38,16 @@ export function geometryFromSnapshot(snapshot: {
     return null;
   }
 
-  const view = new Float32Array(
+  const corners = new Float32Array(
     bytes.buffer,
     bytes.byteOffset,
     bytes.byteLength / Float32Array.BYTES_PER_ELEMENT,
   );
-  const positions = new Float32Array(view.length);
-  positions.set(view);
-
-  if (positions.length !== (count as number) * 3) {
+  if (corners.length !== (count as number) * 3 || (count as number) % 3 !== 0) {
     return null;
   }
 
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
+  const geometry = geometryFromIndexedMesh(weldExactPositions(corners));
   geometry.computeBoundingSphere();
   return geometry;
 }

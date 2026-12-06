@@ -6,6 +6,8 @@ import { analyzeFromGeometry, classifyFromGeometry } from '../meshRepair';
 import { asNativeMeshStoreError, NativeMeshStoreError } from '../nativeMeshStore';
 import { installFakeWindow } from './helpers/fakeWindow';
 
+const dfimTriangles = (bytes: Uint8Array) => new DataView(bytes.buffer, bytes.byteOffset).getUint32(12, true);
+
 /**
  * A stand-in for the Rust store behind the IPC boundary: entries by id, owned by a client,
  * and a classify command that answers after a delay so two passes overlap.
@@ -43,12 +45,12 @@ function fakeNativeStore() {
       case 'mesh_analyze_staged': {
         const found = entry(named.meshId);
         await settle();
-        return JSON.stringify({ triangle_count: found.bytes.byteLength / 36 });
+        return JSON.stringify({ triangle_count: dfimTriangles(found.bytes) });
       }
       case 'mesh_classify_staged': {
         const input = entry(named.meshId);
         await settle();
-        const triangles = input.bytes.byteLength / 36;
+        const triangles = dfimTriangles(input.bytes);
         const resultId = `m${nextId++}`;
         entries.set(resultId, { bytes: input.bytes.slice(), owner: input.owner });
         return JSON.stringify({
@@ -72,6 +74,7 @@ function fakeNativeStore() {
 function geometryWithTriangles(triangles: number, fill: number): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(triangles * 9).fill(fill), 3));
+  geometry.setIndex(new THREE.BufferAttribute(Uint32Array.from({ length: triangles * 3 }, (_, i) => i), 1));
   return geometry;
 }
 
@@ -90,10 +93,10 @@ test('two classify passes in flight at once each get their own mesh back, and le
   assert.ok(one && three);
   assert.equal(one.report.pre.triangle_count, 1);
   assert.equal(three.report.pre.triangle_count, 3);
-  assert.equal(one.positions.length, 9);
-  assert.ok(one.positions.every((value) => value === 1), 'the first pass got the second mesh');
-  assert.equal(three.positions.length, 27);
-  assert.ok(three.positions.every((value) => value === 3), 'the second pass got the first mesh');
+  assert.equal(one.mesh.index.length, 3);
+  assert.ok(one.mesh.positions.every((value) => value === 1), 'the first pass got the second mesh');
+  assert.equal(three.mesh.index.length, 9);
+  assert.ok(three.mesh.positions.every((value) => value === 3), 'the second pass got the first mesh');
   assert.equal(store.entries.size, 0, 'inputs are dropped and results are released as read');
   assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_open_client').length, 1);
   assert.ok(!store.calls.includes('stage_mesh_binary_set'), 'nothing went through the staging register');
