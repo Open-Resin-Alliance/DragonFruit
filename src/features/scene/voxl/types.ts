@@ -308,25 +308,8 @@ export type VoxlChunkRange = {
   uncompressedSize: number;
 };
 
-/** A MESH chunk `voxl_open_file` loaded into the native mesh store. */
-export type VoxlResidentMesh = {
-  chunkIndex: number;
-  meshId: string;
-  vertexCount: number;
-  triangleCount: number;
-  /** The classification of the loaded payload, when it was asked for. */
-  report: MeshHealthReport | null;
-  repairedFloats: number;
-  totalVertices: number;
-  range: VoxlChunkRange;
-};
-
-/** A model's `BODY` chunk, loaded into the native mesh store. */
-export type VoxlResidentBodies = {
-  index: number;
-  center: [number, number, number];
-  meshes: Array<{ meshId: string; vertexCount: number; triangleCount: number }>;
-};
+/** A chunk of the opened file: its directory index and where it is stored. */
+export type VoxlIndexedChunk = { index: number; range: VoxlChunkRange };
 
 /** What `voxl_open_file` returns. Missing optional JSON chunks are null. */
 export type VoxlOpenResult = {
@@ -337,9 +320,9 @@ export type VoxlOpenResult = {
   supports: DragonfruitImportFormat;
   extensions: Record<string, unknown> | null;
   materials: unknown[] | null;
-  meshes: VoxlResidentMesh[];
-  bodies: VoxlResidentBodies[];
-  originals: Array<{ index: number; range: VoxlChunkRange }>;
+  meshes: VoxlIndexedChunk[];
+  bodies: VoxlIndexedChunk[];
+  originals: VoxlIndexedChunk[];
   modifiers: Array<{ kind: 'HSRC' | 'CAVT' | 'PSRC'; index: number; range: VoxlChunkRange }>;
 };
 
@@ -349,15 +332,13 @@ export type ParsedVoxlResult = {
   /** Pre-decoded mesh bytes keyed by model ID (populated for V2 bytes parses). */
   meshBytes: Map<string, Uint8Array>;
   /**
-   * Set when Rust opened the file (`voxl_open_file`): the MESH and BODY chunks are
-   * resident in the native mesh store, keyed by chunk index, and the MESH and ORIG
-   * chunk ranges are keyed by model ID.
+   * Set when Rust opened the file (`voxl_open_file`): the ranges of each model's MESH,
+   * BODY and ORIG chunks, keyed by model ID, which the import loads natively.
    */
   native?: {
     sourceId: string;
-    meshes: Map<number, VoxlResidentMesh>;
-    bodies: Map<number, VoxlResidentBodies>;
     meshRanges: Map<string, VoxlFileRange>;
+    bodyRanges: Map<string, VoxlFileRange>;
     originalRanges: Map<string, VoxlFileRange>;
   };
   /** Pre-decoded original full-res mesh bytes keyed by model ID (if ORIG chunk present). */

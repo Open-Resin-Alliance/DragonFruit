@@ -115,9 +115,9 @@ repair passes `classify: false`.
 
 `mesh_load_resident_bytes` is the same pipeline for a source with no on-disk path — a VOXL
 model's embedded mesh chunk, or a file expanded out of a zip — taking the file's bytes in the
-request body. A VOXL scene opened from a path goes through `voxl_open_file` instead
-(`src-tauri/src/voxl_source.rs`), which parses each `MESH` chunk in Rust, so the scene never
-holds its meshes' bytes in the webview.
+request body. A VOXL scene opened from a path goes through `voxl_open_file` and
+`voxl_load_mesh` instead (`src-tauri/src/voxl_source.rs`), which parse each `MESH` chunk in
+Rust, so the scene never holds its meshes' bytes in the webview.
 
 **Nothing a loader returns is refined.** Every loader returns the mesh as written,
 because that mesh is the model: what is saved, exported, sliced and indexed by

@@ -1,11 +1,15 @@
 /**
- * The native side of a path-backed `.voxl`: Rust opens the file once, loads its MESH
- * and BODY chunks into the native mesh store, and keeps the file open so the ORIG
- * and modifier-snapshot chunks are read, or copied into a save, by range.
+ * The native side of a path-backed `.voxl`: Rust opens the file once and keeps it open,
+ * and every chunk past the document (MESH, BODY, ORIG, the modifier snapshots) is loaded
+ * into the native mesh store, or copied into a save, by range.
  */
-import { Channel } from '@tauri-apps/api/core';
 import { openNativeMeshClient } from '@/utils/nativeMeshStore';
-import { loadTauriCore, type ResidentLoadBody, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import {
+  loadTauriCore,
+  type ResidentLoadBody,
+  type ResidentLoadResult,
+  type TauriCoreModule,
+} from '@/utils/tauriMeshBridge';
 import { VOXL_V2_INLINE_REVISION, VOXL_V3_SEMANTIC_REVISION } from './codec-v2';
 import {
   VOXL_MAGIC,
@@ -15,29 +19,16 @@ import {
   type VoxlOpenResult,
 } from './types';
 
-export type VoxlOpenProgress = { loaded: number; total: number; name: string };
-
 async function requireCore(): Promise<TauriCoreModule> {
   const core = await loadTauriCore();
   if (!core) throw new Error('VOXL file access needs DragonFruit Desktop');
   return core;
 }
 
-/** Open `path` natively; its meshes and bodies stay resident for this page load's client. */
-export async function openVoxlNative(
-  path: string,
-  options: { classify: boolean; onProgress: (progress: VoxlOpenProgress) => void },
-): Promise<VoxlOpenResult> {
+/** Open `path` natively: its document, and the ranges of the chunks left in the file. */
+export async function openVoxlNative(path: string): Promise<VoxlOpenResult> {
   const core = await requireCore();
-  const clientId = await openNativeMeshClient(core);
-  const onProgress = new Channel<VoxlOpenProgress>();
-  onProgress.onmessage = options.onProgress;
-  return core.invoke<VoxlOpenResult>('voxl_open_file', {
-    path,
-    clientId,
-    classify: options.classify,
-    onProgress,
-  });
+  return core.invoke<VoxlOpenResult>('voxl_open_file', { path });
 }
 
 /** The parsed scene of a native open: the native twin of `parseVoxlBinaryV2`'s result. */
@@ -48,16 +39,21 @@ export function voxlDocumentFromNative(result: VoxlOpenResult): ParsedVoxlResult
   const modifierRanges = new Map(
     result.modifiers.map(({ kind, index, range }) => [`${kind}:${index}`, fileRange(range)]),
   );
-  const originalByChunk = new Map(result.originals.map(({ index, range }) => [index, fileRange(range)]));
-  const meshRangeByChunk = new Map(result.meshes.map((mesh) => [mesh.chunkIndex, fileRange(mesh.range)]));
+  const byIndex = (chunks: VoxlOpenResult['meshes']) => new Map(chunks.map(({ index, range }) => [index, fileRange(range)]));
+  const meshByChunk = byIndex(result.meshes);
+  const bodyByModel = byIndex(result.bodies);
+  const originalByChunk = byIndex(result.originals);
   const meshRanges = new Map<string, VoxlFileRange>();
+  const bodyRanges = new Map<string, VoxlFileRange>();
   const originalRanges = new Map<string, VoxlFileRange>();
 
   for (let i = 0; i < models.length; i += 1) {
     const model = models[i];
     const chunkIndex = typeof model.mesh?.chunkIndex === 'number' ? model.mesh.chunkIndex : i;
-    const meshRange = model.mesh?.mode === 'embedded-chunk' ? meshRangeByChunk.get(chunkIndex) : undefined;
+    const meshRange = model.mesh?.mode === 'embedded-chunk' ? meshByChunk.get(chunkIndex) : undefined;
     if (meshRange) meshRanges.set(model.id, meshRange);
+    const bodyRange = bodyByModel.get(i);
+    if (bodyRange) bodyRanges.set(model.id, bodyRange);
     const originalRange = originalByChunk.get(chunkIndex);
     if (originalRange) originalRanges.set(model.id, originalRange);
 
@@ -95,29 +91,39 @@ export function voxlDocumentFromNative(result: VoxlOpenResult): ParsedVoxlResult
       ...(result.materials ? { materials: result.materials } : {}),
     },
     meshBytes: new Map(),
-    native: {
-      sourceId,
-      meshes: new Map(result.meshes.map((mesh) => [mesh.chunkIndex, mesh])),
-      bodies: new Map(result.bodies.map((bodies) => [bodies.index, bodies])),
-      meshRanges,
-      originalRanges,
-    },
+    native: { sourceId, meshRanges, bodyRanges, originalRanges },
     sourceVersion: result.modifiers.length > 0 ? VOXL_V3_SEMANTIC_REVISION : VOXL_V2_INLINE_REVISION,
   };
+}
+
+/** Load a MESH chunk into the native mesh store, classified when asked, as `loadResidentMesh` does a file. */
+export async function loadVoxlMesh(range: VoxlFileRange, classify: boolean): Promise<ResidentLoadResult> {
+  const core = await requireCore();
+  const clientId = await openNativeMeshClient(core);
+  const json = await core.invoke<string>('voxl_load_mesh', { sourceId: range.sourceId, range, classify, clientId });
+  return JSON.parse(json) as ResidentLoadResult;
+}
+
+/** Load a BODY chunk's bodies into the native mesh store, moved to sit around `targetCenter`. */
+export async function loadVoxlBodies(
+  range: VoxlFileRange,
+  targetCenter: { x: number; y: number; z: number },
+): Promise<ResidentLoadBody[]> {
+  const core = await requireCore();
+  const clientId = await openNativeMeshClient(core);
+  return core.invoke<ResidentLoadBody[]>('voxl_load_bodies', {
+    sourceId: range.sourceId,
+    range,
+    targetCenter: [targetCenter.x, targetCenter.y, targetCenter.z],
+    clientId,
+  });
 }
 
 /** Load a modifier snapshot chunk into the native mesh store as a welded mesh. */
 export async function loadVoxlModifierMesh(range: VoxlFileRange): Promise<ResidentLoadBody> {
   const core = await requireCore();
   const clientId = await openNativeMeshClient(core);
-  return core.invoke<ResidentLoadBody>('voxl_load_modifier_mesh', {
-    sourceId: range.sourceId,
-    offset: range.offset,
-    compressedSize: range.compressedSize,
-    compression: range.compression,
-    uncompressedSize: range.uncompressedSize,
-    clientId,
-  });
+  return core.invoke<ResidentLoadBody>('voxl_load_modifier_mesh', { sourceId: range.sourceId, range, clientId });
 }
 
 /** The stored (still compressed) bytes of a chunk range. */

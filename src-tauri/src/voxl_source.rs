@@ -1,10 +1,10 @@
-//! Scene files read natively. `voxl_open_file` parses a `.voxl` in one pass and keeps its
-//! meshes resident; the file then stays open under a source id until the app exits, so the
-//! chunks it did not read (`ORIG`, the modifier snapshots) can be loaded or copied into a save
-//! later, even after a save replaced the file on disk. `docs/dev/tauri-ipc-bridge.md` has the
-//! contract.
+//! Scene files read natively. `voxl_open_file` reads a `.voxl`'s directory and JSON chunks;
+//! the file then stays open under a source id until the app exits, so its other chunks
+//! (`MESH`, `BODY`, `ORIG`, the modifier snapshots) are loaded or copied into a save by
+//! range later, even after a save replaced the file on disk. `docs/dev/tauri-ipc-bridge.md`
+//! has the contract.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -13,11 +13,13 @@ use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
-use dragonfruit_mesh_repair::{io, MeshHealthReport};
+use dragonfruit_mesh_repair::io;
 use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
-use crate::mesh_resident::{blocking, classified, keep_resident, ResidentBody};
+use crate::mesh_resident::{
+    blocking, classified, keep_resident, response_json, LoadResidentResponse, ResidentBody,
+};
 use crate::mesh_store::{self, Entry, MeshStore, Owner};
 
 const HEADER_SIZE: u64 = 16;
@@ -191,7 +193,7 @@ impl OpenSource {
 }
 
 /// Where a chunk is stored in its file.
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ChunkRange {
     offset: u64,
@@ -206,38 +208,9 @@ struct ChunkEntry {
     range: ChunkRange,
 }
 
-#[derive(Clone, Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoxlOpenProgress {
-    loaded: usize,
-    total: usize,
-    name: String,
-}
-
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VoxlMesh {
-    chunk_index: u16,
-    mesh_id: String,
-    vertex_count: usize,
-    triangle_count: usize,
-    report: Option<MeshHealthReport>,
-    repaired_floats: u32,
-    total_vertices: usize,
-    range: ChunkRange,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoxlBodies {
-    index: u16,
-    center: [f32; 3],
-    meshes: Vec<ResidentBody>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct VoxlOriginal {
+pub struct VoxlChunk {
     index: u16,
     range: ChunkRange,
 }
@@ -250,7 +223,7 @@ pub struct VoxlModifier {
     range: ChunkRange,
 }
 
-/// The document chunks as stored, the resident meshes by chunk, and the chunks left unread.
+/// The document chunks as stored and the ranges of every chunk left in the file.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VoxlOpenResult {
@@ -261,48 +234,58 @@ pub struct VoxlOpenResult {
     supports: Box<RawValue>,
     extensions: Option<Box<RawValue>>,
     materials: Option<Box<RawValue>>,
-    meshes: Vec<VoxlMesh>,
-    bodies: Vec<VoxlBodies>,
-    originals: Vec<VoxlOriginal>,
+    meshes: Vec<VoxlChunk>,
+    bodies: Vec<VoxlChunk>,
+    originals: Vec<VoxlChunk>,
     modifiers: Vec<VoxlModifier>,
 }
 
-/// The parts of a `MODL` entry the load reads.
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ModlEntry {
-    name: Option<String>,
-    is_support_geometry: Option<bool>,
-    mesh: Option<ModlMesh>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ModlMesh {
-    mode: Option<String>,
-    chunk_index: Option<u16>,
-}
-
-/// Opens a `.voxl`, keeps every `MESH` and `BODY` chunk resident for `clientId`, and returns
-/// the document with the ranges of the chunks it left in the file. `classify` classifies each
-/// mesh whose first model is not support geometry. `onProgress` hears after each mesh.
+/// Opens a `.voxl` and returns its document with the ranges of its mesh, body, original and
+/// modifier-snapshot chunks. Nothing is loaded into the mesh store.
 #[tauri::command]
-pub async fn voxl_open_file(
-    path: String,
-    client_id: String,
+pub async fn voxl_open_file(path: String) -> Result<VoxlOpenResult, String> {
+    blocking("voxl_open_file", move || open_file(Path::new(&path))).await
+}
+
+/// Parses a `MESH` chunk of an opened scene file and keeps it resident for `clientId`,
+/// classified when asked. Returns a `LoadResidentResponse` as JSON, as `mesh_load_resident`.
+#[tauri::command]
+pub async fn voxl_load_mesh(
+    source_id: String,
+    range: ChunkRange,
     classify: bool,
-    on_progress: tauri::ipc::Channel<VoxlOpenProgress>,
-) -> Result<VoxlOpenResult, String> {
-    let owner = Owner::client(&client_id, "voxl_open_file")?;
-    blocking("voxl_open_file", move || {
-        open_file(
-            Path::new(&path),
+    client_id: String,
+) -> Result<String, String> {
+    let owner = Owner::client(&client_id, "voxl_load_mesh")?;
+    blocking("voxl_load_mesh", move || {
+        response_json(&load_mesh(
             mesh_store::global(),
             &owner,
+            &source_id,
+            range,
             classify,
-            |progress| {
-                let _ = on_progress.send(progress);
-            },
+        )?)
+    })
+    .await
+}
+
+/// Decodes a `BODY` chunk of an opened scene file and keeps each body resident for
+/// `clientId`, moved by `targetCenter` minus the centre the bodies were captured around.
+#[tauri::command]
+pub async fn voxl_load_bodies(
+    source_id: String,
+    range: ChunkRange,
+    target_center: [f64; 3],
+    client_id: String,
+) -> Result<Vec<ResidentBody>, String> {
+    let owner = Owner::client(&client_id, "voxl_load_bodies")?;
+    blocking("voxl_load_bodies", move || {
+        load_bodies(
+            mesh_store::global(),
+            &owner,
+            &source_id,
+            range,
+            target_center,
         )
     })
     .await
@@ -313,19 +296,10 @@ pub async fn voxl_open_file(
 #[tauri::command]
 pub async fn voxl_load_modifier_mesh(
     source_id: String,
-    offset: u64,
-    compressed_size: u64,
-    compression: u16,
-    uncompressed_size: u64,
+    range: ChunkRange,
     client_id: String,
 ) -> Result<ResidentBody, String> {
     let owner = Owner::client(&client_id, "voxl_load_modifier_mesh")?;
-    let range = ChunkRange {
-        offset,
-        compressed_size,
-        compression,
-        uncompressed_size,
-    };
     blocking("voxl_load_modifier_mesh", move || {
         load_modifier_mesh(mesh_store::global(), &owner, &source_id, range)
     })
@@ -346,171 +320,105 @@ pub async fn voxl_source_read(
     .await
 }
 
-pub(crate) fn open_file(
-    path: &Path,
-    store: &MeshStore,
-    owner: &Owner,
-    classify: bool,
-    mut progress: impl FnMut(VoxlOpenProgress),
-) -> Result<VoxlOpenResult, String> {
+pub(crate) fn open_file(path: &Path) -> Result<VoxlOpenResult, String> {
     let started = std::time::Instant::now();
     let source = OpenSource::open(path)?;
     let id = format!("v{}", NEXT_SOURCE.fetch_add(1, Ordering::Relaxed));
-    let mut stored = Vec::new();
-    match read_scene(
-        &source,
-        &id,
-        store,
-        owner,
-        classify,
-        &mut progress,
-        &mut stored,
-    ) {
-        Ok(result) => {
-            sources().insert(id, Arc::new(source));
-            log::info!(
-                "[voxl_open_file] {} meshes and {} body chunks of '{}' in {}ms",
-                result.meshes.len(),
-                result.bodies.len(),
-                path.display(),
-                started.elapsed().as_millis()
-            );
-            Ok(result)
-        }
-        Err(error) => {
-            store.drop_ids(&stored);
-            Err(error)
-        }
-    }
+    let result = read_document(&source, &id)?;
+    sources().insert(id, Arc::new(source));
+    log::info!(
+        "[voxl_open_file] '{}': {} mesh chunks, read in {}ms",
+        path.display(),
+        result.meshes.len(),
+        started.elapsed().as_millis()
+    );
+    Ok(result)
 }
 
-fn read_scene(
-    source: &OpenSource,
-    id: &str,
-    store: &MeshStore,
-    owner: &Owner,
-    classify: bool,
-    progress: &mut impl FnMut(VoxlOpenProgress),
-    stored: &mut Vec<String>,
-) -> Result<VoxlOpenResult, String> {
+fn read_document(source: &OpenSource, id: &str) -> Result<VoxlOpenResult, String> {
     let entries = read_directory(source, id)?;
     let json = |kind: &str| json_chunk(source, id, &entries, kind);
-    let meta = json("META")?.ok_or("VOXL V2: missing META chunk.")?;
-    let scene = json("SCNE")?;
-    let models = json("MODL")?;
-    let supports = json("SUPP")?.ok_or("VOXL V2: missing SUPP chunk.")?;
-    let extensions = json("EXTD")?;
-    let materials = json("MATP")?;
-    let modl: Vec<ModlEntry> = match &models {
-        Some(raw) => serde_json::from_str::<Option<Vec<ModlEntry>>>(raw.get())
-            .map_err(|e| format!("VOXL V2: MODL chunk: {e}"))?
-            .unwrap_or_default(),
-        None => Vec::new(),
-    };
-
-    let mut users = BTreeMap::new();
-    for (model, modl_entry) in modl.iter().enumerate() {
-        let Some(mesh) = modl_entry
-            .mesh
-            .as_ref()
-            .filter(|mesh| mesh.mode.as_deref() == Some("embedded-chunk"))
-        else {
-            continue;
-        };
-        let chunk = mesh.chunk_index.map_or(model, usize::from);
-        if let Some(entry) = find(&entries, "MESH", chunk) {
-            users.entry(chunk).or_insert((model, entry));
-        }
-    }
-    let total = users.len();
-    let mut meshes = Vec::with_capacity(total);
-    for (done, (model, entry)) in users.into_values().enumerate() {
-        let user = &modl[model];
-        let bytes = chunk_bytes(source, id, entry)?;
-        let mesh = io::stl::parse_bytes(&bytes)
-            .map_err(|e| format!("VOXL V2: MESH[{}]: {e}", entry.index))?;
-        drop(bytes);
-        let support = user.is_support_geometry == Some(true);
-        let mut response =
-            keep_resident(store, owner, classified(vec![mesh], classify && !support));
-        let body = response.bodies.swap_remove(0);
-        stored.push(body.mesh_id.clone());
-        meshes.push(VoxlMesh {
-            chunk_index: entry.index,
-            mesh_id: body.mesh_id,
-            vertex_count: body.vertex_count,
-            triangle_count: body.triangle_count,
-            report: response.report,
-            repaired_floats: response.repaired_floats,
-            total_vertices: response.total_vertices,
-            range: entry.range,
-        });
-        progress(VoxlOpenProgress {
-            loaded: done + 1,
-            total,
-            name: user.name.clone().unwrap_or_default(),
-        });
-    }
-
-    let mut bodies = Vec::new();
-    for entry in entries
-        .iter()
-        .filter(|entry| entry.kind == "BODY" && usize::from(entry.index) < modl.len())
-    {
-        let bytes = chunk_bytes(source, id, entry)?;
-        let (center, decoded) = decode_bodies(&bytes, entry.index)?;
-        drop(bytes);
-        let meshes = decoded
-            .into_iter()
-            .map(|mesh| {
-                let (vertex_count, triangle_count) = (mesh.positions.len(), mesh.triangles.len());
-                let mesh_id = store.put(owner.clone(), Entry::Indexed(Arc::new(mesh)));
-                stored.push(mesh_id.clone());
-                ResidentBody {
-                    mesh_id,
-                    vertex_count,
-                    triangle_count,
-                }
+    let chunks = |kind: &str| {
+        entries
+            .iter()
+            .filter(|entry| entry.kind == kind)
+            .map(|entry| VoxlChunk {
+                index: entry.index,
+                range: entry.range,
             })
-            .collect();
-        bodies.push(VoxlBodies {
-            index: entry.index,
-            center,
-            meshes,
-        });
-    }
-
-    let originals = entries
-        .iter()
-        .filter(|entry| entry.kind == "ORIG")
-        .map(|entry| VoxlOriginal {
-            index: entry.index,
-            range: entry.range,
-        })
-        .collect();
-    let modifiers = entries
-        .iter()
-        .filter(|entry| matches!(entry.kind.as_str(), "HSRC" | "CAVT" | "PSRC"))
-        .map(|entry| VoxlModifier {
-            kind: entry.kind.clone(),
-            index: entry.index,
-            range: entry.range,
-        })
-        .collect();
-
+            .collect::<Vec<_>>()
+    };
     Ok(VoxlOpenResult {
         source_id: id.to_string(),
-        meta,
-        scene,
-        models,
-        supports,
-        extensions,
-        materials,
-        meshes,
-        bodies,
-        originals,
-        modifiers,
+        meta: json("META")?.ok_or("VOXL V2: missing META chunk.")?,
+        scene: json("SCNE")?,
+        models: json("MODL")?,
+        supports: json("SUPP")?.ok_or("VOXL V2: missing SUPP chunk.")?,
+        extensions: json("EXTD")?,
+        materials: json("MATP")?,
+        meshes: chunks("MESH"),
+        bodies: chunks("BODY"),
+        originals: chunks("ORIG"),
+        modifiers: entries
+            .iter()
+            .filter(|entry| matches!(entry.kind.as_str(), "HSRC" | "CAVT" | "PSRC"))
+            .map(|entry| VoxlModifier {
+                kind: entry.kind.clone(),
+                index: entry.index,
+                range: entry.range,
+            })
+            .collect(),
     })
+}
+
+fn load_mesh(
+    store: &MeshStore,
+    owner: &Owner,
+    source_id: &str,
+    range: ChunkRange,
+    classify: bool,
+) -> Result<LoadResidentResponse, String> {
+    let bytes = range_bytes(source_id, range)?;
+    let mesh =
+        io::stl::parse_bytes(&bytes).map_err(|e| format!("Failed to parse mesh bytes: {e}"))?;
+    drop(bytes);
+    Ok(keep_resident(
+        store,
+        owner,
+        classified(vec![mesh], classify),
+    ))
+}
+
+fn load_bodies(
+    store: &MeshStore,
+    owner: &Owner,
+    source_id: &str,
+    range: ChunkRange,
+    target_center: [f64; 3],
+) -> Result<Vec<ResidentBody>, String> {
+    let bytes = range_bytes(source_id, range)?;
+    let (center, meshes) = decode_bodies(&bytes)?;
+    drop(bytes);
+    let delta: [f64; 3] = std::array::from_fn(|axis| target_center[axis] - f64::from(center[axis]));
+    let moved = delta != [0.0; 3];
+    Ok(meshes
+        .into_iter()
+        .map(|mut mesh| {
+            if moved {
+                for p in &mut mesh.positions {
+                    p.x = (f64::from(p.x) + delta[0]) as f32;
+                    p.y = (f64::from(p.y) + delta[1]) as f32;
+                    p.z = (f64::from(p.z) + delta[2]) as f32;
+                }
+            }
+            let (vertex_count, triangle_count) = (mesh.positions.len(), mesh.triangles.len());
+            ResidentBody {
+                mesh_id: store.put(owner.clone(), Entry::Indexed(Arc::new(mesh))),
+                vertex_count,
+                triangle_count,
+            }
+        })
+        .collect())
 }
 
 fn read_directory(source: &OpenSource, id: &str) -> Result<Vec<ChunkEntry>, String> {
@@ -576,6 +484,16 @@ fn chunk_bytes(source: &OpenSource, id: &str, entry: &ChunkEntry) -> Result<Vec<
         .map_err(|e| format!("VOXL V2: chunk {}[{}]: {e}", entry.kind, entry.index))
 }
 
+fn range_bytes(source_id: &str, range: ChunkRange) -> Result<Vec<u8>, String> {
+    source(source_id)?.read_range(
+        source_id,
+        range.offset,
+        range.compressed_size,
+        range.compression,
+        Some(range.uncompressed_size),
+    )
+}
+
 fn json_chunk(
     source: &OpenSource,
     id: &str,
@@ -593,12 +511,12 @@ fn json_chunk(
 
 /// A `BODY` chunk's capture centre and its bodies. A body stored without an index is welded
 /// from its corners.
-fn decode_bodies(bytes: &[u8], index: u16) -> Result<([f32; 3], Vec<IndexedMesh>), String> {
+fn decode_bodies(bytes: &[u8]) -> Result<([f32; 3], Vec<IndexedMesh>), String> {
     let mut center = [0.0f32; 3];
     if bytes.len() < 16 {
         return Ok((center, Vec::new()));
     }
-    let truncated = || format!("VOXL V2: BODY[{index}] is truncated");
+    let truncated = || "VOXL V2: a BODY chunk is truncated".to_string();
     let mut cursor = Cursor { bytes, at: 0 };
     let count = cursor.u32().ok_or_else(truncated)?;
     for value in &mut center {
@@ -627,7 +545,7 @@ fn decode_bodies(bytes: &[u8], index: u16) -> Result<([f32; 3], Vec<IndexedMesh>
                 .flatten()
                 .any(|&vertex| vertex as usize >= positions.len())
             {
-                return Err(format!("VOXL V2: BODY[{index}] index out of range"));
+                return Err("VOXL V2: a BODY chunk's index is out of range".into());
             }
             IndexedMesh {
                 positions,
@@ -676,13 +594,7 @@ fn load_modifier_mesh(
     source_id: &str,
     range: ChunkRange,
 ) -> Result<ResidentBody, String> {
-    let bytes = source(source_id)?.read_range(
-        source_id,
-        range.offset,
-        range.compressed_size,
-        range.compression,
-        Some(range.uncompressed_size),
-    )?;
+    let bytes = range_bytes(source_id, range)?;
     if bytes.len() % 36 != 0 {
         return Err(format!(
             "voxl-source/bad-snapshot: {} bytes is not a whole number of triangles",
@@ -817,7 +729,8 @@ mod tests {
         (file, offsets)
     }
 
-    /// A one-model scene; `offsets[4]` is the `ORIG` chunk's, `offsets[6]` the `HSRC`'s.
+    /// A one-model scene; `offsets[4]` is the `ORIG` chunk's, `offsets[5]` the `MESH`'s,
+    /// `offsets[6]` the `HSRC`'s and `offsets[7]` the `BODY`'s.
     fn scene() -> (Vec<u8>, Vec<u64>) {
         let models = br#"[{"id":"m0","name":"cube","mesh":{"mode":"embedded-chunk"},
             "meshModifiers":{"hollowing":{"sourcePositionCount":12}}}]"#;
@@ -833,46 +746,28 @@ mod tests {
         ])
     }
 
-    fn open_scene(tag: &str, store: &MeshStore) -> (PathBuf, Vec<u64>, VoxlOpenResult) {
+    fn open_scene(tag: &str) -> (PathBuf, Vec<u64>, VoxlOpenResult) {
         let path = temp_path(tag);
         let (bytes, offsets) = scene();
         std::fs::write(&path, bytes).unwrap();
-        let result = open_file(&path, store, &client(), false, |_| {}).unwrap();
+        let result = open_file(&path).unwrap();
         (path, offsets, result)
     }
 
     #[test]
-    fn an_open_keeps_meshes_resident_and_leaves_the_lazy_chunks_in_the_file() {
-        let store = MeshStore::new(1 << 24);
-        let path = temp_path("open");
-        let (bytes, offsets) = scene();
-        std::fs::write(&path, bytes).unwrap();
-        let mut heard = Vec::new();
-        let result = open_file(&path, &store, &client(), false, |p| heard.push(p)).unwrap();
+    fn an_open_returns_the_chunk_ranges_and_loads_nothing() {
+        let (path, offsets, result) = open_scene("open");
         let _ = std::fs::remove_file(&path);
 
-        assert_eq!(result.meshes.len(), 1);
-        let mesh = &result.meshes[0];
-        assert_eq!((mesh.chunk_index, mesh.triangle_count), (0, 12));
-        assert_eq!(
-            store.get_indexed(&mesh.mesh_id).unwrap().triangles.len(),
-            12
-        );
-        assert_eq!(heard.len(), 1);
-        assert_eq!((heard[0].loaded, heard[0].total), (1, 1));
-        assert_eq!(heard[0].name, "cube");
-
-        assert_eq!(result.bodies.len(), 1);
-        assert_eq!(result.bodies[0].center, [1.0, 2.0, 3.0]);
-        let body = &result.bodies[0].meshes[0];
-        assert_eq!((body.vertex_count, body.triangle_count), (4, 4));
-        assert_eq!(
-            store.get_indexed(&body.mesh_id).unwrap().triangles,
-            TETRA_FACES
-        );
-
-        assert_eq!(result.originals.len(), 1);
-        assert_eq!(result.originals[0].range.offset, offsets[4]);
+        let ranges = |chunks: &[VoxlChunk]| -> Vec<(u16, u64)> {
+            chunks
+                .iter()
+                .map(|chunk| (chunk.index, chunk.range.offset))
+                .collect()
+        };
+        assert_eq!(ranges(&result.meshes), [(0, offsets[5])]);
+        assert_eq!(ranges(&result.bodies), [(0, offsets[7])]);
+        assert_eq!(ranges(&result.originals), [(0, offsets[4])]);
         assert_eq!(
             result.originals[0].range.compressed_size,
             ORIG_BYTES.len() as u64
@@ -883,9 +778,58 @@ mod tests {
     }
 
     #[test]
+    fn a_mesh_chunk_loads_resident() {
+        let store = MeshStore::new(1 << 24);
+        let (path, _, result) = open_scene("mesh");
+        let loaded = load_mesh(
+            &store,
+            &client(),
+            &result.source_id,
+            result.meshes[0].range,
+            false,
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(loaded.bodies.len(), 1);
+        assert_eq!(loaded.bodies[0].triangle_count, 12);
+        assert_eq!(
+            store
+                .get_indexed(&loaded.bodies[0].mesh_id)
+                .unwrap()
+                .triangles
+                .len(),
+            12
+        );
+    }
+
+    #[test]
+    fn a_body_chunk_loads_moved_to_the_target_centre() {
+        let store = MeshStore::new(1 << 24);
+        let (path, _, result) = open_scene("bodies");
+        let bodies = load_bodies(
+            &store,
+            &client(),
+            &result.source_id,
+            result.bodies[0].range,
+            [1.0, 2.0, 4.0],
+        )
+        .unwrap();
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(bodies.len(), 1);
+        assert_eq!((bodies[0].vertex_count, bodies[0].triangle_count), (4, 4));
+        let mesh = store.get_indexed(&bodies[0].mesh_id).unwrap();
+        assert_eq!(mesh.triangles, TETRA_FACES);
+        let moved: Vec<[f32; 3]> = mesh.positions.iter().map(|p| [p.x, p.y, p.z]).collect();
+        let expected: Vec<[f32; 3]> = TETRA.iter().map(|&[x, y, z]| [x, y, z + 1.0]).collect();
+        assert_eq!(moved, expected);
+    }
+
+    #[test]
     fn a_snapshot_still_loads_after_a_rename_replaced_the_file() {
         let store = MeshStore::new(1 << 24);
-        let (path, _, result) = open_scene("rename", &store);
+        let (path, _, result) = open_scene("rename");
         let range = result.modifiers[0].range;
         let snapshot = load_modifier_mesh(&store, &client(), &result.source_id, range).unwrap();
         assert_eq!(snapshot.triangle_count, 4);
@@ -902,7 +846,7 @@ mod tests {
     #[test]
     fn a_file_rewritten_in_place_is_refused() {
         let store = MeshStore::new(1 << 24);
-        let (path, _, result) = open_scene("in-place", &store);
+        let (path, _, result) = open_scene("in-place");
         let mut file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
         file.write_all(&vec![0u8; result.modifiers[0].range.offset as usize + 4096])
             .unwrap();

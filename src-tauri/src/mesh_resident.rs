@@ -86,9 +86,9 @@ pub struct LoadResidentResponse {
     is_preview: bool,
     original_triangle_count: u32,
     model_triangle_count: Option<u32>,
-    pub(crate) report: Option<MeshHealthReport>,
-    pub(crate) repaired_floats: u32,
-    pub(crate) total_vertices: usize,
+    report: Option<MeshHealthReport>,
+    repaired_floats: u32,
+    total_vertices: usize,
 }
 
 /// Parses `stl`/`obj`/`3mf`/`step` (one body per 3MF build item or STEP solid) and keeps each
@@ -154,7 +154,7 @@ fn step_tolerance(linear_mm: Option<f64>, angular_rad: Option<f64>) -> io::step:
     )
 }
 
-fn response_json(response: &LoadResidentResponse) -> Result<String, String> {
+pub(crate) fn response_json(response: &LoadResidentResponse) -> Result<String, String> {
     serde_json::to_string(response).map_err(|e| format!("serialize load response: {e}"))
 }
 
