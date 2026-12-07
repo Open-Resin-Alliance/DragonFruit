@@ -35,12 +35,15 @@ export async function prefetchIslandScanForImport(args: {
   settings: IslandScanSettings;
 }): Promise<void> {
   if (!isTauriRuntime()) return;
+  const overhangSelfSupportAngleDeg = args.settings.overhangSelfSupportAngleDeg
+    ?? getSettings().autoSupport?.overhangSelfSupportAngleDeg
+    ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG;
   const key = islandScanCacheKey({
     modelId: args.modelId,
     sourcePath: args.sourcePath,
     geometryUuid: args.geometryUuid,
     transform: args.transform,
-    settings: args.settings,
+    settings: { ...args.settings, overhangSelfSupportAngleDeg },
   });
   if (!key || readCachedIslandScan(key)) return;
   markIslandScanPending(key);
@@ -64,8 +67,7 @@ export async function prefetchIslandScanForImport(args: {
       supportBufferMm: args.settings.supportBufMm,
       connectivity: args.settings.connectivity,
       k: args.settings.minimaK,
-      overhangSelfSupportAngleDeg: getSettings().autoSupport?.overhangSelfSupportAngleDeg
-        ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
+      overhangSelfSupportAngleDeg,
       overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
       hasRaft: args.settings.hasRaft,
     });

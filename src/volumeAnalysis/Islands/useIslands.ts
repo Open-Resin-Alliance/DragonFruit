@@ -800,7 +800,17 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     sourcePath,
     geometryUuid: geom?.geometry.uuid,
     transform,
-    settings: { layerHeightMm, pxMm, supportBufMm, connectivity, minimaK, minAreaMm2, hasRaft },
+    settings: {
+      layerHeightMm,
+      pxMm,
+      supportBufMm,
+      connectivity,
+      minimaK,
+      minAreaMm2,
+      hasRaft,
+      overhangSelfSupportAngleDeg: getSettings().autoSupport?.overhangSelfSupportAngleDeg
+        ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
+    },
   });
 
 

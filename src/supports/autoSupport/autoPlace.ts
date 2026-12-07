@@ -3295,6 +3295,10 @@ function placeOneCandidate(
             if (candidate.source !== 'overhang' && mesh) {
                 const fanRescue = tryFanLeafRescue('cavity-fan');
                 if (fanRescue.outcome) return fanRescue.outcome;
+                if (!deferUnstableRoutedTrunk && !candidate.interior && !trunkCrossesCavity) {
+                    const doglegOutcome = tryDoglegTrunkRescue('cone-reject-dogleg');
+                    if (doglegOutcome) return doglegOutcome;
+                }
                 const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
                 if (bridgeOutcome) return bridgeOutcome;
             }
@@ -13819,16 +13823,35 @@ export function closeResidualSliceIslands(
         effective.mode,
         band.tipContactDiameterMm,
     );
+    const gridCfg = appSettings.grid;
+    const gridEnabled = Boolean(gridCfg?.enabled);
+    const gridSpacingMm = Math.max(0.5, gridCfg?.spacingMm ?? 2.5);
+    const isOnWorldGrid = (x: number, y: number): boolean => {
+        if (!gridEnabled) return false;
+        const gx = Math.round(x / gridSpacingMm) * gridSpacingMm;
+        const gy = Math.round(y / gridSpacingMm) * gridSpacingMm;
+        return Math.hypot(x - gx, y - gy) <= 0.02;
+    };
     const synthesisMaxAngleDeg = Math.min(
         autoSettings.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
-        memberMaxAngleFromVerticalDeg(false),
+        memberMaxAngleFromVerticalDeg(gridEnabled),
     );
 
     let draft: SupportState = createOwnedDraft(plan.support);
     const placedCounts = { ...plan.result.placed };
     let placedHere = 0;
+    let newTrunksSpawned = 0;
     const unresolved: DetectedIsland[] = [];
     const gridHostIds = new Set<string>();
+    if (gridEnabled) {
+        for (const trunk of Object.values(draft.trunks)) {
+            if (trunk.modelId !== modelId) continue;
+            const root = draft.roots[trunk.rootId];
+            if (root && isOnWorldGrid(root.transform.pos.x, root.transform.pos.y)) {
+                gridHostIds.add(trunk.id);
+            }
+        }
+    }
     let shaftPool = collectFanShaftPoints(draft);
 
     const tryAttachPoint = (
@@ -13883,7 +13906,7 @@ export function closeResidualSliceIslands(
             gridHostIds,
             mesh,
             undefined,
-            true,
+            !gridEnabled,
             undefined,
             false,
             undefined,
@@ -13893,6 +13916,16 @@ export function closeResidualSliceIslands(
             draft = placedCandidate.draft;
             placedCounts[placedCandidate.kind]++;
             placedHere++;
+            if (placedCandidate.kind === 'trunk') {
+                newTrunksSpawned++;
+                if (gridEnabled && placedCandidate.entityId) {
+                    const placedTrunk = draft.trunks[placedCandidate.entityId];
+                    const placedRoot = placedTrunk ? draft.roots[placedTrunk.rootId] : undefined;
+                    if (placedRoot && isOnWorldGrid(placedRoot.transform.pos.x, placedRoot.transform.pos.y)) {
+                        gridHostIds.add(placedCandidate.entityId);
+                    }
+                }
+            }
             shaftPool = collectFanShaftPoints(draft);
             return true;
         }
@@ -13957,6 +13990,21 @@ export function closeResidualSliceIslands(
 
     if (placedHere === 0) {
         return { plan, placed: 0, unresolved };
+    }
+
+    if (
+        newTrunksSpawned > 0
+        && autoSettings.debugSkipAutoBracing !== true
+    ) {
+        const rebraced = buildAutoBracedSnapshot(
+            draft,
+            { ...appSettings.autoBracing, removeExistingBracing: false },
+            { modelId },
+        );
+        if (rebraced.generatedBraceCount > 0) {
+            draft = rebraced.snapshot;
+            placedCounts.brace += rebraced.generatedBraceCount;
+        }
     }
 
     return {

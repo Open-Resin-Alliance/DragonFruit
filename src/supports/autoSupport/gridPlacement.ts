@@ -1389,7 +1389,8 @@ export function generateGridCandidates(
         };
 
         const majorDim = Math.max(width, height);
-        const narrowRibMode = minDim >= 0.6
+        const narrowRibMode = !useWorldLattice
+            && minDim >= 0.6
             && minDim < Math.max(2.0, ringSpacing * 1.1)
             && majorDim >= Math.max(3.0, minDim * 2.2);
         let centerlineUsed = false;

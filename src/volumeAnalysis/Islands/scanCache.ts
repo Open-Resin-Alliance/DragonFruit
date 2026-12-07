@@ -1,4 +1,4 @@
-import type { DetectedIsland } from './types';
+import { OVERHANG_SELF_SUPPORT_ANGLE_DEG, type DetectedIsland } from './types';
 import type { CombinedNativeScanResult } from './useIslands';
 
 /**
@@ -14,6 +14,7 @@ export interface IslandScanSettings {
   minimaK: number;
   minAreaMm2: number;
   hasRaft: boolean;
+  overhangSelfSupportAngleDeg?: number;
 }
 
 /**
@@ -100,6 +101,7 @@ export function islandScanCacheKey(parts: {
     parts.geometryUuid,
     transformSignature(parts.transform),
     s.layerHeightMm, s.pxMm, s.supportBufMm, s.connectivity, s.minimaK, s.minAreaMm2, s.hasRaft ? 1 : 0,
+    s.overhangSelfSupportAngleDeg ?? OVERHANG_SELF_SUPPORT_ANGLE_DEG,
   ].join('|');
 }
 
