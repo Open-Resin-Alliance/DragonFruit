@@ -62,17 +62,8 @@ function openResult(): VoxlOpenResult {
     supports: EMPTY_SUPPORTS,
     extensions: null,
     materials: null,
-    meshes: [0, 2].map((chunkIndex) => ({
-      chunkIndex,
-      meshId: `mesh-${chunkIndex}`,
-      vertexCount: 3,
-      triangleCount: 1,
-      report: null,
-      repairedFloats: 0,
-      totalVertices: 3,
-      range: chunk(1000 + chunkIndex),
-    })),
-    bodies: [{ index: 2, center: [1, 2, 3], meshes: [{ meshId: 'body-2', vertexCount: 3, triangleCount: 1 }] }],
+    meshes: [0, 2].map((index) => ({ index, range: chunk(1000 + index) })),
+    bodies: [{ index: 2, range: chunk(4000) }],
     originals: [{ index: 2, range: chunk(3000) }],
     modifiers: [
       { kind: 'HSRC', index: 0, range: chunk(2000) },
@@ -109,14 +100,13 @@ test('a native open becomes the document a bytes parse produces, with ranges for
   }
 });
 
-test('the native maps are keyed by chunk index and by model id', () => {
+test('the native ranges are keyed by model id', () => {
   const native = voxlDocumentFromNative(openResult()).native;
   assert.ok(native);
 
   assert.equal(native.sourceId, 'v7');
-  assert.deepEqual([...native.meshes.keys()], [0, 2]);
-  assert.equal(native.meshes.get(2)?.meshId, 'mesh-2');
-  assert.deepEqual(native.bodies.get(2)?.meshes.map((mesh) => mesh.meshId), ['body-2']);
+  assert.deepEqual([...native.bodyRanges.keys()], ['m2']);
+  assert.deepEqual(native.bodyRanges.get('m2'), { sourceId: 'v7', ...chunk(4000) });
   assert.deepEqual(native.meshRanges.get('m0'), { sourceId: 'v7', ...chunk(1000) });
   assert.deepEqual(native.meshRanges.get('m1'), native.meshRanges.get('m0'), 'a duplicate points at the owner chunk');
   assert.deepEqual(native.meshRanges.get('m2'), { sourceId: 'v7', ...chunk(1002) });

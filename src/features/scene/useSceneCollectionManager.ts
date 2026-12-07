@@ -4,7 +4,6 @@ import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import * as THREE from 'three';
 import { loadResidentMesh, loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
-import { dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { geometryFromResident, residentMeshId } from '@/utils/residentMesh';
 import {
   acknowledgeEditInPlace,
@@ -18,7 +17,7 @@ import {
 } from './displayMesh';
 import { SOLID_REMESH_DEFAULT_OPTIONS, TET_SURFACE_DEFAULT_OPTIONS, solidRemeshFromGeometry, tetSurfaceFromGeometry, type SolidRemeshProgressSink, type SolidRemeshOptions, type TetSurfaceProgressSink, type TetWrapOptions } from '@/utils/meshShrinkwrap';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { loadMeshGeometry, load3mfGeometryMergedWithSplitData, processGeometry, processResidentMesh, residentPrepSource, skipsNativePassForModelOnly, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
+import { loadMeshGeometry, load3mfGeometryMergedWithSplitData, processGeometry, processResidentMesh, residentPrepSource, skipsNativePassForModelOnly, wantsLoaderClassification, type GeometryWithBounds, type ProcessGeometryOptions } from '@/hooks/useStlGeometry';
 import type { MeshHealthReport, MeshAnalysisJson, MeshRepairProgressSink } from '@/utils/meshRepair';
 import { computeFlatteningPlanes } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 import {
@@ -43,8 +42,8 @@ import {
   type PlateFootprint,
   type PlateFrame,
 } from '@/features/scene/plates/plateLayout';
-import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChunkStore, parseVoxlBinaryV2, readScenePlates, readSidecarFileBytes, resolveOriginalRefSidecar, VoxlObsoleteVersionError, type ParsedVoxlResult, type VoxlDocumentV1, type VoxlMeshRef, type VoxlResidentBodies, type VoxlResidentMesh } from '@/features/scene/voxl';
-import { openVoxlNative, readVoxlFileRange, voxlDocumentFromNative } from '@/features/scene/voxl/voxlSource';
+import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChunkStore, parseVoxlBinaryV2, readScenePlates, readSidecarFileBytes, resolveOriginalRefSidecar, VoxlObsoleteVersionError, type ParsedVoxlResult, type VoxlDocumentV1, type VoxlFileRange, type VoxlMeshRef } from '@/features/scene/voxl';
+import { loadVoxlBodies, loadVoxlMesh, openVoxlNative, readVoxlFileRange, voxlDocumentFromNative } from '@/features/scene/voxl/voxlSource';
 import { clearPaintToBase } from '@/components/analysis/MeshPainter';
 import { applySupportEntityChanges, getSnapshot, loadFromImportFormat, mergeFromImportFormat, reassignAllSupportModelIds, removeSupportEntitiesForModels, resetStore, transformAllSupportsForSingleModel, transformSupportsForModel } from '@/supports/state';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
@@ -591,31 +590,15 @@ async function decodeBodyChunk(bytes: Uint8Array, targetCenter: { x: number; y: 
   return bodies;
 }
 
-/** {@link decodeBodyChunk} for the bodies a native VOXL open left resident. */
+/** {@link decodeBodyChunk} for a BODY chunk read natively from the opened scene file. */
 async function residentBodyGeometries(
   core: TauriCoreModule,
-  resident: VoxlResidentBodies,
+  range: VoxlFileRange,
   targetCenter: { x: number; y: number; z: number },
 ): Promise<GeometryWithBounds[]> {
-  const dx = targetCenter.x - resident.center[0];
-  const dy = targetCenter.y - resident.center[1];
-  const dz = targetCenter.z - resident.center[2];
   const bodies: GeometryWithBounds[] = [];
-  for (const body of resident.meshes) {
-    let { meshId } = body;
-    if (dx !== 0 || dy !== 0 || dz !== 0) {
-      const moved = await core.invoke<{ meshId: string }>('mesh_store_transform', {
-        meshId,
-        pre: null,
-        matrix: new THREE.Matrix4().makeTranslation(dx, dy, dz).elements,
-        post: null,
-        mode: 'oneRounding',
-        swapWhenMirrored: false,
-      });
-      await dropNativeMeshes(core, [meshId]);
-      meshId = moved.meshId;
-    }
-    bodies.push(await bodyGeometryWithBounds(await geometryFromResident(core, meshId)));
+  for (const body of await loadVoxlBodies(range, targetCenter)) {
+    bodies.push(await bodyGeometryWithBounds(await geometryFromResident(core, body.meshId)));
   }
   return bodies;
 }
@@ -7197,16 +7180,7 @@ export function useSceneCollectionManager(options?: {
         const core = voxlPath ? await loadTauriCore() : null;
         let parsed: ParsedVoxlResult;
         if (voxlPath && core) {
-          parsed = voxlDocumentFromNative(await openVoxlNative(voxlPath, {
-            classify: !autoRepairScenes,
-            onProgress: ({ loaded, total, name }) => setImportProgress({
-              active: true,
-              type: 'scene',
-              label: importLabelVoxlScene(_),
-              detail: importDetailVoxlModel(loaded, total, name, _),
-              progress: null,
-            }),
-          }));
+          parsed = voxlDocumentFromNative(await openVoxlNative(voxlPath));
         } else {
           // Peek at the first 6 bytes to detect the container. The binary container
           // starts with "VOXL" magic (0x56 0x4F 0x58 0x4C) + uint16 version >= 2;
@@ -7226,7 +7200,7 @@ export function useSceneCollectionManager(options?: {
         const document: VoxlDocumentV1 = parsed.document;
         const sceneMaterials: unknown[] = Array.isArray(document.materials) ? document.materials : [];
 
-        // Check the printer's plugin before building a single mesh: a scene owned by
+        // Check the printer's plugin before inflating a single mesh: a scene owned by
         // an uninstalled plugin can only keep geometry, and the answer decides whether
         // this load is worth starting at all.
         let skipPrinterMetadata = false;
@@ -7242,14 +7216,7 @@ export function useSceneCollectionManager(options?: {
               pluginName: missing.name,
               ...(recordedName ? { printerName: recordedName } : {}),
             });
-            if (choice === 'manage') {
-              if (native && core) {
-                const loaded = [...native.meshes.values(), ...[...native.bodies.values()].flatMap((entry) => entry.meshes)];
-                void dropNativeMeshes(core, loaded.map((mesh) => mesh.meshId))
-                  .catch((error: unknown) => console.warn('[SceneCollection] could not drop VOXL meshes', error));
-              }
-              return false;
-            }
+            if (choice === 'manage') return false;
             skipPrinterMetadata = true;
           }
         }
@@ -7314,7 +7281,7 @@ export function useSceneCollectionManager(options?: {
           string,
           {
             bytes?: Uint8Array;
-            resident?: VoxlResidentMesh;
+            range?: VoxlFileRange;
             name: string;
             model: (typeof document.models)[number];
           }
@@ -7322,22 +7289,22 @@ export function useSceneCollectionManager(options?: {
         for (const [index, model] of document.models.entries()) {
           const meshRef = model.mesh;
           const bytes = resolvedMeshBytes.get(model.id);
-          const resident = native?.meshes.get(meshRef?.chunkIndex ?? index);
-          if (!meshRef || meshRef.mode !== 'embedded-chunk' || (!bytes && !resident)) continue;
+          const range = native?.meshRanges.get(model.id);
+          if (!meshRef || meshRef.mode !== 'embedded-chunk' || (!bytes && !range)) continue;
           const declaredSha = typeof meshRef.sha256 === 'string' && meshRef.sha256.trim().length > 0
             ? meshRef.sha256.trim().toLowerCase()
             : undefined;
-          // A resident chunk has no bytes here to hash. Its identity inside the file is
-          // its chunk anyway — a V3 duplicate points at the owner's chunk — so the chunk
-          // index is the dedup key, and it is stable for the whole parse.
+          // A chunk left in the file has no bytes here to hash. Its identity inside the
+          // file is its chunk anyway — a V3 duplicate points at the owner's chunk — so the
+          // chunk index is the dedup key, and it is stable for the whole parse.
           const contentHash = declaredSha
-            ?? (resident
+            ?? (range
               ? `chunk:${typeof meshRef.chunkIndex === 'number' ? meshRef.chunkIndex : index}`
               : await sha256Hex(bytes!));
           hashByModelId.set(model.id, contentHash);
           if (builtGeometryByHash.has(contentHash) || uniqueBuilds.has(contentHash)) continue;
           uniqueBuilds.set(contentHash, {
-            ...(bytes ? { bytes } : { resident: resident! }),
+            ...(bytes ? { bytes } : { range: range! }),
             name: meshRef.fileName?.trim() || `${model.name || 'model'}.stl`,
             model,
           });
@@ -7359,15 +7326,18 @@ export function useSceneCollectionManager(options?: {
                 ...buildOptionsFor(spec.model),
                 _deferOcclusionBake: (bake: Promise<boolean>) => pendingOcclusionBakes.push(bake),
               };
-              const built = spec.resident
-                ? await processResidentMesh(core!, [spec.resident.meshId], {
-                  repairedFloats: spec.resident.repairedFloats,
-                  totalVertices: spec.resident.totalVertices,
-                  triangleCount: spec.resident.triangleCount,
-                }, { ...options, bakedClassification: spec.resident.report ?? undefined })
-                : await loadMeshGeometry(spec.bytes!, spec.name, options);
+              let built: GeometryWithBounds;
+              if (spec.range) {
+                const load = await loadVoxlMesh(spec.range, wantsLoaderClassification(options));
+                built = await processResidentMesh(core!, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
+                  ...options,
+                  bakedClassification: load.report ?? undefined,
+                });
+                if (residentMeshId(built.geometry) === load.bodies[0]?.meshId) storedHashes.add(hash);
+              } else {
+                built = await loadMeshGeometry(spec.bytes!, spec.name, options);
+              }
               builtGeometryByHash.set(hash, built);
-              if (spec.resident && residentMeshId(built.geometry) === spec.resident.meshId) storedHashes.add(hash);
             });
             if (!outcome.ok) {
               const error = outcome.error;
@@ -7385,15 +7355,6 @@ export function useSceneCollectionManager(options?: {
             });
           });
           await Promise.all(pendingOcclusionBakes);
-        }
-        if (native && core) {
-          // Two chunk indices that declare one sha build once; the other mesh is unused.
-          const used = new Set([...uniqueBuilds.values()].map((spec) => spec.resident?.meshId));
-          const unused = [...native.meshes.values()].map((mesh) => mesh.meshId).filter((id) => !used.has(id));
-          if (unused.length > 0) {
-            void dropNativeMeshes(core, unused)
-              .catch((error: unknown) => console.warn('[SceneCollection] could not drop unused VOXL meshes', error));
-          }
         }
         const builtAt = performance.now();
 
@@ -7422,9 +7383,9 @@ export function useSceneCollectionManager(options?: {
           }
 
           // Mesh bytes arrive pre-decoded from the container's MESH chunks, or
-          // resident in the native mesh store when Rust opened the file.
+          // were loaded natively from the opened file by the build pass.
           const meshDataBytes = resolvedMeshBytes.get(model.id);
-          if (!meshDataBytes && !native?.meshes.has(meshRef.chunkIndex ?? i)) {
+          if (!meshDataBytes && !native?.meshRanges.has(model.id)) {
             console.warn(`[SceneCollection] Skipping VOXL model "${model.name}": missing embedded mesh payload.`);
             skippedModels += 1;
             continue;
@@ -7477,10 +7438,10 @@ export function useSceneCollectionManager(options?: {
             existingIds.add(resolvedId);
             idMap.set(model.id, resolvedId);
 
-            const residentBodies = native?.bodies.get(i);
+            const bodyRange = native?.bodyRanges.get(model.id);
             let decodedSplitBodies: GeometryWithBounds[] | undefined;
-            if (residentBodies && core) {
-              decodedSplitBodies = await residentBodyGeometries(core, residentBodies, geometry.center);
+            if (bodyRange && core) {
+              decodedSplitBodies = await residentBodyGeometries(core, bodyRange, geometry.center);
             } else if (bodyChunks?.has(model.id)) {
               decodedSplitBodies = await decodeBodyChunk(bodyChunks.get(model.id) as Uint8Array, geometry.center);
             }

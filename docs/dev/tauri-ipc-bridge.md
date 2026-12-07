@@ -431,33 +431,38 @@ punch, and a model restored from a project.
 ## Opening a scene file natively (`voxl_open_file`)
 
 A `.voxl` opened from a path is read in Rust, so the file's bytes never enter the webview.
-`src-tauri/src/voxl_source.rs` parses it once, keeps its meshes in the native mesh store, and
-keeps the file open under a **source id** so the chunks it did not read can be loaded or
-copied into a save later. The TS seam is `src/features/scene/voxl/voxlSource.ts`
-(`openVoxlNative`, `voxlDocumentFromNative`, `loadVoxlModifierMesh`, `readVoxlFileRange`). A
-web build, or a file with no path, keeps `parseVoxlBinaryV2` over the bytes.
+`src-tauri/src/voxl_source.rs` reads its directory and JSON chunks and keeps the file open
+under a **source id**; every other chunk is loaded into the native mesh store, or copied into
+a save, by range. The TS seam is `src/features/scene/voxl/voxlSource.ts` (`openVoxlNative`,
+`voxlDocumentFromNative`, `loadVoxlMesh`, `loadVoxlBodies`, `loadVoxlModifierMesh`,
+`readVoxlFileRange`). A web build, or a file with no path, keeps `parseVoxlBinaryV2` over the
+bytes.
 
 | Command | Arguments | Result |
 | --- | --- | --- |
-| `voxl_open_file` | `path`, `clientId`, `classify`, `onProgress` (a `Channel` of `{ loaded, total, name }`, sent after each `MESH` chunk) | `{ sourceId, meta, scene, models, supports, extensions, materials, meshes, bodies, originals, modifiers }` |
-| `voxl_load_modifier_mesh` | `sourceId`, `offset`, `compressedSize`, `compression`, `uncompressedSize`, `clientId` | `{ meshId, vertexCount, triangleCount }` |
+| `voxl_open_file` | `path` | `{ sourceId, meta, scene, models, supports, extensions, materials, meshes, bodies, originals, modifiers }` |
+| `voxl_load_mesh` | `sourceId`, `range`, `classify`, `clientId` | the `mesh_load_resident` response, as JSON |
+| `voxl_load_bodies` | `sourceId`, `range`, `targetCenter`, `clientId` | `[{ meshId, vertexCount, triangleCount }]` |
+| `voxl_load_modifier_mesh` | `sourceId`, `range`, `clientId` | `{ meshId, vertexCount, triangleCount }` |
 | `voxl_source_read` | `sourceId`, `offset`, `length` | the stored bytes, raw |
 | `file_write_append_range` | `handle`, `sourceId`, `offset`, `length` | the output file's length so far |
 
 `voxl_open_file` returns the JSON chunks as stored (`scene`, `models`, `extensions` and
-`materials` are `null` when the file has none). Every `MESH` chunk a model references is
-parsed, classified when `classify` is set and its first model is not support geometry, and
-kept for `clientId`; `meshes` lists one per chunk:
-`{ chunkIndex, meshId, vertexCount, triangleCount, report, repairedFloats, totalVertices, range }`.
-Each `BODY` chunk's bodies are kept as stored, as `bodies: [{ index, center, meshes }]`, with
-`center` the capture centre the caller translates them from. `ORIG` and the
-`HSRC`/`CAVT`/`PSRC` snapshots are not read: `originals` and `modifiers` give their `range`,
-`{ offset, compressedSize, compression, uncompressedSize }`. A failed open drops every mesh it
-stored and registers no source. The header and directory errors match `parseVoxlBinaryV2`'s.
+`materials` are `null` when the file has none) and loads nothing. `meshes`, `bodies` and
+`originals` list each `MESH`, `BODY` and `ORIG` chunk as `{ index, range }`, and `modifiers` each
+`HSRC`/`CAVT`/`PSRC` snapshot as `{ kind, index, range }`, with `range`
+`{ offset, compressedSize, compression, uncompressedSize }`. A failed open registers no source.
+The header and directory errors match `parseVoxlBinaryV2`'s.
+
+The import loads a model's chunks while it builds that model, a few models at a time, so only
+the meshes in flight are held raw. `voxl_load_mesh` parses a `MESH` range and keeps it for
+`clientId`, classified when `classify` is set, with the response `mesh_load_resident` gives.
+`voxl_load_bodies` keeps each body of a `BODY` range as stored, moved by `targetCenter` minus the
+centre the bodies were captured around.
 
 ```ts
-const result = await openVoxlNative(path, { classify: true, onProgress: ({ loaded, total }) => {} });
-const parsed = voxlDocumentFromNative(result);
+const parsed = voxlDocumentFromNative(await openVoxlNative(path));
+const load = await loadVoxlMesh(parsed.native!.meshRanges.get(modelId)!, true);
 // Later, a hollowing snapshot left in the file:
 const { meshId } = await loadVoxlModifierMesh(hollowing.sourcePositionsRange);
 ```

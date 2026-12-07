@@ -3868,6 +3868,8 @@ fn main() {
             file_writer_ipc::file_write_close,
             file_writer_ipc::file_write_append_range,
             voxl_source::voxl_open_file,
+            voxl_source::voxl_load_mesh,
+            voxl_source::voxl_load_bodies,
             voxl_source::voxl_load_modifier_mesh,
             voxl_source::voxl_source_read,
             scene_file_begin_atomic_write,

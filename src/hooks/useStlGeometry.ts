@@ -1147,7 +1147,7 @@ async function loadNativeMeshBodies(filePath: string | undefined): Promise<Nativ
  * auto-repair does not, because that pass classifies too. Nor does a mesh already
  * known to be support-only, which skips classification entirely.
  */
-function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
+export function wantsLoaderClassification(options: ProcessGeometryOptions): boolean {
   if (options.skipClassification) return false;
   const mode = options.nativeProcessingMode ?? 'auto';
   return mode === 'none' || mode === 'classify-only';

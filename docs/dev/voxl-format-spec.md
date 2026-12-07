@@ -320,10 +320,9 @@ Requirements:
   store that refined mesh, and are read as they store it.
 - A reader that has the *file's path* never holds the file in the webview: `voxl_open_file`
   (`src-tauri/src/voxl_source.rs`, contract in `docs/dev/tauri-ipc-bridge.md`) walks the
-  directory in Rust, inflates the JSON chunks, keeps every `MESH` and `BODY` chunk resident in
-  the native mesh store, and returns the
-  `(offset, compressedSize, compression, uncompressedSize)` of the `ORIG` and
-  `HSRC`/`CAVT`/`PSRC` chunks without reading them. A
+  directory in Rust, inflates the JSON chunks, and returns the
+  `(offset, compressedSize, compression, uncompressedSize)` of every other chunk; the import
+  loads each model's `MESH` and `BODY` chunks natively while it builds that model. A
   reader holding only bytes (`parseVoxlBinaryV2`) inflates them itself, which stays supported —
   a file out of a zip has no path to give.
 - Readers must accept a `MODL` entry without it and classify as before. `classification` is never
