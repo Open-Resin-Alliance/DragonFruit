@@ -64,9 +64,22 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
     const raftThickness = raft.thickness ?? 0;
     const ANCHOR_DISK_HEIGHT_MM = 0.1;
     const effectiveDiskHeight = ANCHOR_DISK_HEIGHT_MM;
-    const effectiveRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
+    const nominalRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
         ? Math.max(STUMP_ROOT_HEIGHT_MM, raftThickness + 0.5)
         : STUMP_ROOT_HEIGHT_MM;
+    let effectiveRootHeight = nominalRootHeight;
+    if (overrides !== undefined && tipPos.z > 0.15) {
+        const minHeadroom = Math.max(0.30, jointDiameter * 0.5 + 0.10);
+        if (
+            (raft.bottomMode !== 'off' && raftThickness > 0 && tipPos.z < effectiveDiskHeight + nominalRootHeight + 0.35)
+            || tipPos.z <= 1.45
+        ) {
+            effectiveRootHeight = Math.max(
+                0.20,
+                Math.min(nominalRootHeight, tipPos.z - effectiveDiskHeight - minHeadroom),
+            );
+        }
+    }
     const verticalOffset = 0;
 
     // Sphere center Z = verticalOffset + effectiveDiskHeight + coneHeight

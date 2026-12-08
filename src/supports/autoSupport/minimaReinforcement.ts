@@ -3,6 +3,7 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { AutoSupportSettings } from './settings';
 import { calculateRawWorldNormal } from '../PlacementLogic/PlacementUtils';
 import {
+    ANCHOR_HEIGHT_THRESHOLD_MM,
     MINIMA_RING_COUNT,
     MINIMA_RING_MIN_RISE_MM,
     MINIMA_RING_RADIUS_MM,
@@ -92,12 +93,19 @@ export function computeMinimaReinforcementPoints(
                 origin.set(x, y, cz - 0.02);
                 raycaster.set(origin, up);
                 const firstHit = raycaster.intersectObject(mesh, false)[0];
-                if (
-                    firstHit
-                    && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM
-                    && calculateRawWorldNormal(firstHit).z < -0.15
-                ) {
-                    points.push({ islandId: island.id, x, y, z: firstHit.point.z });
+                if (firstHit && firstHit.point.z - cz >= MINIMA_RING_MIN_RISE_MM) {
+                    const hitNormal = calculateRawWorldNormal(firstHit);
+                    if (hitNormal.z < -0.15) {
+                        // Skip outward-tilted (> 25° from -Z) flank ring points in the near-plate
+                        // stump band (z < 5 mm) so central minima don't spawn splaying flank stumps.
+                        if (
+                            (cz < ANCHOR_HEIGHT_THRESHOLD_MM || firstHit.point.z < ANCHOR_HEIGHT_THRESHOLD_MM)
+                            && hitNormal.z > -0.906
+                        ) {
+                            continue;
+                        }
+                        points.push({ islandId: island.id, x, y, z: firstHit.point.z });
+                    }
                 }
             }
         }

@@ -120,18 +120,33 @@ export function handleReplaceSupportsError(
 
 export function computeAutoSupportIslandSummary(
   islands: readonly DetectedIsland[] | undefined,
-): { voxel: number; minima: number; total: number } {
+): { voxel: number; minima: number; total: number; maxUnsupportedAreaMm2?: number } {
   if (!islands || islands.length === 0) return { voxel: 0, minima: 0, total: 0 };
   let voxel = 0;
   let minima = 0;
+  let maxAreaMm2: number | undefined;
+  let allVoxelHaveArea = true;
   for (const i of islands) {
     if (i.source === 'voxel') {
       voxel++;
+      const a = Math.max(i.areaMm2 ?? 0, i.peakAreaMm2 ?? 0);
+      if (i.areaMm2 === undefined && i.peakAreaMm2 === undefined) {
+        allVoxelHaveArea = false;
+      } else {
+        maxAreaMm2 = maxAreaMm2 === undefined ? a : Math.max(maxAreaMm2, a);
+      }
     } else if (i.source === 'minima' && i.class !== 'intersection') {
       minima++;
+      // Minima islands are real structural local minima, not sub-pixel grazing specks.
+      allVoxelHaveArea = false;
     }
   }
-  return { voxel, minima, total: voxel + minima };
+  return {
+    voxel,
+    minima,
+    total: voxel + minima,
+    ...(allVoxelHaveArea && maxAreaMm2 !== undefined ? { maxUnsupportedAreaMm2: maxAreaMm2 } : {}),
+  };
 }
 
 interface AutoSupportPanelProps {

@@ -630,13 +630,19 @@ fn build_staged_mesh(
     matrix: Option<[f32; 16]>,
     center: Option<[f32; 3]>,
 ) -> IndexedMesh {
-    // Pose-invariant weld in local space before TRS so rotation never splits seams.
-    // The epsilon is relative to the bbox diagonal. 1e-6 sat *below* f32 noise at
-    // model scale (a shared corner computed twice differs by ~1e-7 relative), so a
-    // soup whose corners were not copied verbatim — a VOXL scene's decoded mesh —
-    // welded almost nothing and every triangle became its own island. 1e-5 is
-    // still sub-micron-scale on a 200 mm model, far under any real feature.
-    let mut mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+    // Unify staged and file weld epsilon to DEFAULT_MERGE_EPSILON (1e-6) so
+    // staged topology matches file-path loading. Fall back to 1e-5 only for
+    // unwelded world-space soups (matrix.is_none()) with TRS float drift.
+    let mut mesh = IndexedMesh::from_triangle_soup(
+        soup,
+        dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON,
+    );
+    if matrix.is_none()
+        && mesh.triangle_count() > 16
+        && mesh.vertex_count() * 2 > mesh.triangle_count() * 5
+    {
+        mesh = IndexedMesh::from_triangle_soup(soup, 1e-5);
+    }
     if let Some(m) = matrix {
         apply_transform_and_winding(&mut mesh, m, center);
     } else if let Some(c) = center {
@@ -1279,7 +1285,12 @@ pub async fn scan_islands_from_path(
         let mesh = load_and_transform_mesh(&file_path, matrix, center)?;
         let staged_overhang_mesh = staged_overhang_soup
             .as_deref()
-            .map(|soup| IndexedMesh::from_triangle_soup(soup, 1e-5));
+            .map(|soup| {
+                IndexedMesh::from_triangle_soup(
+                    soup,
+                    dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON,
+                )
+            });
         scan_islands_from_mesh(
             app,
             mesh,
@@ -1489,7 +1500,47 @@ fn contact_is_reachable(
     layer_height_mm: f32,
 ) -> bool {
     let down = Vec3::new(0.0, 0.0, -1.0);
-    let orig = Vec3::new(pos.x + 1.123e-5, pos.y + 2.456e-5, pos.z - 5e-3);
+    let px = pos.x + 1.123e-5;
+    let py = pos.y + 2.456e-5;
+    let probe_start_z = pos.z + 1e-4;
+    let max_skin_step = (2.5 * layer_height_mm).max(0.15);
+
+    // When snap_to_surface falls back to an interior slice raw_z, pos.z sits
+    // inside the island's first solid layer above its own bottom exit skin.
+    // Step below that exit face before counting exits vs entries.
+    let probe_orig = Vec3::new(px, py, probe_start_z);
+    let query = dragonfruit_mesh_repair::core::mesh::Aabb {
+        min: Vec3::new(px - 1e-4, py - 1e-4, probe_start_z - max_skin_step - 1e-4),
+        max: Vec3::new(px + 1e-4, py + 1e-4, probe_start_z + 1e-4),
+    };
+    let mut nearest_t = f32::INFINITY;
+    let mut nearest_fi: Option<u32> = None;
+    let mut nearest_entry_t = f32::INFINITY;
+    bvh.query_aabb(mesh, &query, |fi| {
+        let [v0, v1, v2] = mesh.tri_positions(fi);
+        if let Some(t) = ray_triangle_intersect(&probe_orig, &down, &v0, &v1, &v2) {
+            if t <= max_skin_step {
+                if normals[fi as usize].z > 0.0 && t < nearest_entry_t {
+                    nearest_entry_t = t;
+                }
+                if t < nearest_t {
+                    nearest_t = t;
+                    nearest_fi = Some(fi);
+                }
+            }
+        }
+    });
+
+    let probe_z = match nearest_fi {
+        Some(fi_near)
+            if normals[fi_near as usize].z < 0.0 && nearest_entry_t > nearest_t + 1e-6 =>
+        {
+            probe_start_z - nearest_t - 5e-3
+        }
+        _ => pos.z - 5e-3,
+    };
+
+    let orig = Vec3::new(px, py, probe_z);
     let exits = bvh.ray_hit_count_with_filter(mesh, orig, down, &|fi| {
         normals[fi as usize].z < 0.0
     });
@@ -1687,7 +1738,10 @@ pub async fn verify_supports_slice_islands(
     let buf = support_buffer_mm.unwrap_or_else(|| (px_mm * 1.5).clamp(0.05, 0.15));
 
     tauri::async_runtime::spawn_blocking(move || {
-        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let model_mesh = IndexedMesh::from_triangle_soup(
+            &model_soup,
+            dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON,
+        );
         let residuals =
             verify_combined_slice_islands(&model_mesh, &support_soup, layer_height_mm, px_mm, buf);
         log::info!(
@@ -2571,7 +2625,10 @@ endsolid tet
 
         // Floating box [0..4] × [0..4] × [2.0..4.0]
         let model_soup = make_box(0.0, 0.0, 2.0, 4.0, 4.0, 4.0);
-        let model_mesh = IndexedMesh::from_triangle_soup(&model_soup, 1e-5);
+        let model_mesh = IndexedMesh::from_triangle_soup(
+            &model_soup,
+            dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON,
+        );
 
         let without_support = verify_combined_slice_islands(&model_mesh, &[], 0.05, 0.05, 0.10);
         assert_eq!(without_support.len(), 1, "expected 1 detached floating island: {without_support:?}");
@@ -2900,5 +2957,47 @@ mod scan_profile {
         let stability_start = Instant::now();
         let _ = overhang::compute_stability_report(&mesh, 45.0, false);
         eprintln!("stability {:.3}s", stability_start.elapsed().as_secs_f64());
+    }
+
+    #[test]
+    fn unsnapped_interior_raw_z_exterior_spike_is_reachable() {
+        let mut soup = Vec::new();
+        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            soup.extend_from_slice(&a);
+            soup.extend_from_slice(&b);
+            soup.extend_from_slice(&c);
+        };
+        // Exterior floating box [-2..2] x [-2..2] x [5.0..9.0] with outward normals.
+        let v: [[f32; 3]; 8] = [
+            [-2.0, -2.0, 5.0],
+            [2.0, -2.0, 5.0],
+            [2.0, 2.0, 5.0],
+            [-2.0, 2.0, 5.0],
+            [-2.0, -2.0, 9.0],
+            [2.0, -2.0, 9.0],
+            [2.0, 2.0, 9.0],
+            [-2.0, 2.0, 9.0],
+        ];
+        for t in [
+            [0, 3, 2], [0, 2, 1], // bottom (-Z)
+            [4, 5, 6], [4, 6, 7], // top (+Z)
+            [0, 5, 4], [0, 1, 5],
+            [3, 7, 6], [3, 6, 2],
+            [0, 4, 7], [0, 7, 3],
+            [1, 6, 5], [1, 2, 6],
+        ] {
+            push_tri(v[t[0]], v[t[1]], v[t[2]]);
+        }
+        let mesh = IndexedMesh::from_triangle_soup(&soup, dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON);
+        let bvh = dragonfruit_mesh_repair::core::bvh::Bvh::build(&mesh);
+        let normals: Vec<Vec3> = (0..mesh.triangle_count())
+            .map(|fi| mesh.tri_normal(fi as u32))
+            .collect();
+        // Simulates snap_to_surface fallback to interior slice raw_z (0.06 mm above bottom skin).
+        let raw_pos = Vec3::new(0.0, 0.0, 5.06);
+        assert!(
+            contact_is_reachable(&bvh, &mesh, &normals, raw_pos, 0.05),
+            "exterior island with unsnapped interior raw_z above its own bottom skin must be reachable"
+        );
     }
 }

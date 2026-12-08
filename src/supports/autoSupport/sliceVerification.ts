@@ -117,8 +117,8 @@ export function mapResidualToDetectedIsland(raw: NativeResidualVoxelIsland): Det
         contact: new THREE.Vector3(raw.contact.x, raw.contact.y, raw.contact.z),
         baseZ: raw.baseZ,
         rawBaseZ: raw.rawBaseZ ?? raw.baseZ,
-        areaMm2: Math.max(0.01, raw.areaMm2 ?? 0.01),
-        peakAreaMm2: raw.peakAreaMm2 ?? raw.areaMm2 ?? 0.01,
+        areaMm2: Math.max(1e-4, raw.areaMm2 ?? 0.0025),
+        peakAreaMm2: raw.peakAreaMm2 ?? raw.areaMm2 ?? 0.0025,
         layerSpan: raw.layerSpan,
     };
 }

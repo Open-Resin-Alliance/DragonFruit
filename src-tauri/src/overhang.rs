@@ -579,7 +579,8 @@ pub fn classify_overhangs(
         .map(|(_, triangle_ids)| build_region(mesh, &normal, triangle_ids, px_mm, base_z, false))
         .collect();
 
-    let mut regions = filter_self_supporting_micro_overhangs(mesh, &edges, &is_overhang, regions);
+    let mut regions =
+        filter_self_supporting_micro_overhangs(mesh, &normal, &edges, &is_overhang, base_z, regions);
 
     // Steep flats ride the same region shape, so the density grid, the surface
     // sampler and the perimeter ring all treat them as ordinary overhangs.
@@ -593,14 +594,20 @@ pub fn classify_overhangs(
 /// anchored directly to a rising wall below them.
 fn filter_self_supporting_micro_overhangs(
     mesh: &IndexedMesh,
+    normal: &[Vec3],
     edges: &[EdgeRef],
     is_overhang: &[bool],
+    base_z: f32,
     regions: Vec<OverhangRegion>,
 ) -> Vec<OverhangRegion> {
     const DEGENERATE_PROJECTED_AREA_MM2: f32 = 0.02;
     const MICRO_PROJECTED_AREA_MM2: f32 = 0.12;
     const MICRO_MAJOR_SPAN_MM: f32 = 0.6;
     const CANTILEVER_CHECK_MAX_AREA_MM2: f32 = 4.0;
+    const WALL_MAX_NORMAL_Z: f32 = 0.25;
+    const WALL_DROP_DIRECT_MM: f32 = 0.20;
+    const WALL_DROP_STEP1_MM: f32 = 0.04;
+    const MIN_ANCHORED_EDGE_RATIO: f32 = 0.35;
 
     regions
         .into_iter()
@@ -615,9 +622,13 @@ fn filter_self_supporting_micro_overhangs(
             if r.projected_area_mm2 >= CANTILEVER_CHECK_MAX_AREA_MM2 {
                 return true;
             }
+            if (r.min_z - base_z) <= WALL_DROP_DIRECT_MM {
+                return true;
+            }
 
             let mut anchored_verts: Vec<u32> = Vec::new();
             let mut region_verts: Vec<u32> = Vec::with_capacity(r.triangle_ids.len() * 3);
+            let mut anchored_edge_len = 0.0_f32;
 
             for &fi in &r.triangle_ids {
                 let tri = mesh.triangles[fi as usize];
@@ -626,9 +637,9 @@ fn filter_self_supporting_micro_overhangs(
                     let key = edge_key(u, v);
                     let start = edges.partition_point(|edge| edge.key < key);
                     let end = edges.partition_point(|edge| edge.key <= key);
-                    let edge_min_z = mesh.positions[u as usize]
-                        .z
-                        .min(mesh.positions[v as usize].z);
+                    let pu = mesh.positions[u as usize];
+                    let pv = mesh.positions[v as usize];
+                    let edge_min_z = pu.z.min(pv.z);
 
                     let mut anchored = false;
                     for edge in &edges[start..end] {
@@ -636,22 +647,63 @@ fn filter_self_supporting_micro_overhangs(
                         if nb == fi || is_overhang[nb as usize] {
                             continue;
                         }
+                        if normal[nb as usize].z > WALL_MAX_NORMAL_Z {
+                            continue;
+                        }
                         let nb_tri = mesh.triangles[nb as usize];
-                        if nb_tri.iter().any(|&w| {
-                            w != u && w != v && mesh.positions[w as usize].z < edge_min_z - 1e-3
-                        }) {
-                            anchored = true;
+                        for &w in &nb_tri {
+                            if w == u || w == v {
+                                continue;
+                            }
+                            let wz = mesh.positions[w as usize].z;
+                            if wz <= edge_min_z - WALL_DROP_DIRECT_MM {
+                                anchored = true;
+                                break;
+                            }
+                            if wz <= edge_min_z - WALL_DROP_STEP1_MM {
+                                // Check 2-face vertical wall chain descending from w.
+                                'chain: for (ea, eb) in [(u, w), (v, w)] {
+                                    let k2 = edge_key(ea, eb);
+                                    let s2 = edges.partition_point(|e2| e2.key < k2);
+                                    let e2_end = edges.partition_point(|e2| e2.key <= k2);
+                                    for e2 in &edges[s2..e2_end] {
+                                        let nb2 = e2.tri;
+                                        if nb2 == nb || nb2 == fi || is_overhang[nb2 as usize] {
+                                            continue;
+                                        }
+                                        if normal[nb2 as usize].z > WALL_MAX_NORMAL_Z {
+                                            continue;
+                                        }
+                                        let nb2_tri = mesh.triangles[nb2 as usize];
+                                        if nb2_tri.iter().any(|&w2| {
+                                            w2 != ea
+                                                && w2 != eb
+                                                && mesh.positions[w2 as usize].z
+                                                    <= edge_min_z - WALL_DROP_DIRECT_MM
+                                        }) {
+                                            anchored = true;
+                                            break 'chain;
+                                        }
+                                    }
+                                }
+                                if anchored {
+                                    break;
+                                }
+                            }
+                        }
+                        if anchored {
                             break;
                         }
                     }
                     if anchored {
                         anchored_verts.push(u);
                         anchored_verts.push(v);
+                        anchored_edge_len += pu.sub(pv).length();
                     }
                 }
             }
 
-            if anchored_verts.is_empty() {
+            if anchored_verts.is_empty() || anchored_edge_len < MIN_ANCHORED_EDGE_RATIO * major_span {
                 return true;
             }
 
@@ -4177,6 +4229,51 @@ mod tests {
         assert!(
             sole_standoff >= 2.5,
             "20° tilted 36x14 sole max_cantilever_standoff_mm {sole_standoff} must be >= 2.5"
+        );
+    }
+
+    #[test]
+    fn floating_thin_blade_with_micro_bevel_rim_is_preserved() {
+        // Floating 2.0 mm x 0.4 mm horizontal blade bottom at z = 10.0 (projected area 0.8 mm² < 4.0 mm²)
+        // surrounded by non-overhang upward-facing bevel strips whose outer rim dips 2 µm below z = 10.0.
+        let mut soup = Vec::new();
+        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
+            soup.extend_from_slice(&a);
+            soup.extend_from_slice(&b);
+            soup.extend_from_slice(&c);
+        };
+        // Separate grounded upward (+Z) triangle at z = 0.0 so base_z = 0.0 (not an overhang)
+        push_tri([10.0_f32, 0.0, 0.0], [12.0, 0.0, 0.0], [12.0, 2.0, 0.0]);
+
+        // Blade bottom overhang quad at z = 10.0, normal = (0, 0, -1), width 0.4 mm (max_run = 0.20 mm < 0.30 mm)
+        let b0 = [0.0_f32, 0.0, 10.0];
+        let b1 = [2.0, 0.0, 10.0];
+        let b2 = [2.0, 0.4, 10.0];
+        let b3 = [0.0, 0.4, 10.0];
+        push_tri(b0, b3, b2);
+        push_tri(b0, b2, b1);
+
+        // Non-overhang upward-facing (+Z normal) bevel rim dipping 2 µm (0.002 mm) below z = 10.0
+        let r0 = [-0.05_f32, -0.05, 9.998];
+        let r1 = [2.05, -0.05, 9.998];
+        let r2 = [2.05, 0.45, 9.998];
+        let r3 = [-0.05, 0.45, 9.998];
+        // Reversed winding so normals point +Z (non-overhang)
+        push_tri(b0, r1, b1);
+        push_tri(b0, r0, r1);
+        push_tri(b1, r2, b2);
+        push_tri(b1, r1, r2);
+        push_tri(b2, r3, b3);
+        push_tri(b2, r2, r3);
+        push_tri(b3, r0, b0);
+        push_tri(b3, r3, r0);
+
+        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-6);
+        let regions = classify_overhangs(&mesh, 45.0, 0.25);
+        assert_eq!(
+            regions.len(),
+            1,
+            "floating < 4 mm² thin blade with 2 µm bevel rim must NOT be pruned as rising-wall chamfer: {regions:?}"
         );
     }
 }

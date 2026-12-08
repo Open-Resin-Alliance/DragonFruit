@@ -48,6 +48,8 @@ export interface SupportStressReportInput {
      * that is unsupported; this is the count, so either one alone is a failure.
      */
     unsupportedIslands?: number;
+    /** Largest area (mm²) among remaining unsupported islands, when known. */
+    maxUnsupportedIslandAreaMm2?: number;
 }
 
 /**
@@ -119,8 +121,14 @@ export function summarizeSupportStress(input: SupportStressReportInput): Support
     }
     // Coverage and islands measure the same defect two ways, so whichever the
     // scan reported fails the verdict; the area names the size, the count names
-    // the pieces.
-    if (scanned && (input.unsupportedIslands ?? 0) > 0) {
+    // the pieces. Exempt grazing sub-pixel residuals (< 0.01 mm² at <= 1% uncovered).
+    const grazingSubPixelOnly = Boolean(
+        printability
+        && printability.uncoveredFraction <= 0.01
+        && input.maxUnsupportedIslandAreaMm2 !== undefined
+        && input.maxUnsupportedIslandAreaMm2 < 0.01,
+    );
+    if (scanned && (input.unsupportedIslands ?? 0) > 0 && !grazingSubPixelOnly) {
         return {
             level: 'critical',
             primaryIssue: 'unsupportedIslands',

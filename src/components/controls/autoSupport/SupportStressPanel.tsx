@@ -922,8 +922,9 @@ function SupportStressPanelImpl({
       modelMinZMm: modelMinZMm ?? undefined,
       hasScan: hasScanned,
       unsupportedIslands: islandSummary.total,
+      maxUnsupportedIslandAreaMm2: islandSummary.maxUnsupportedAreaMm2,
     }),
-    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandSummary.total],
+    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandSummary.total, islandSummary.maxUnsupportedAreaMm2],
   );
 
   const issueSubtitle = formatPrimaryIssueSubtitle(

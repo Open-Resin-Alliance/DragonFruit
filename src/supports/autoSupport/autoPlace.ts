@@ -2345,10 +2345,20 @@ function startContactCandidates(
     return candidates;
 }
 
-function trunkContactConeRejectionMessage(
+function clampDiscreteAnchorNormal(normal: Vec3, hitDistXY: number): Vec3 {
+    const maxTiltDeg = hitDistXY > 0.55 ? 15 : 22;
+    const maxTiltRad = (maxTiltDeg * Math.PI) / 180;
+    const maxNz = -Math.cos(maxTiltRad);
+    if (normal.z <= maxNz) return normal;
+    const hLen = Math.hypot(normal.x, normal.y);
+    if (hLen <= 1e-6) return { x: 0, y: 0, z: -1 };
+    const hScale = Math.sin(maxTiltRad) / hLen;
+    return { x: normal.x * hScale, y: normal.y * hScale, z: maxNz };
+}
+
+function trunkContactConeRejectionKind(
     cone: ContactCone | undefined,
-    candidateId: string,
-): string | null {
+): 'side-wall' | 'above-tip' | null {
     if (!cone) return null;
     // A standoff disk is part of the rendered contact: when it is lengthened,
     // the tip->socket chord leans too, not only the cone body past the disk.
@@ -2371,7 +2381,7 @@ function trunkContactConeRejectionMessage(
             )
             : false));
     if (isSideWall) {
-        return `Rejected ${candidateId}: side-wall trunk too shallow (cone within ${90 - MAX_SIDE_WALL_CONTACT_LEAN_DEG}° of flat)`;
+        return 'side-wall';
     }
     // The axis policy's side-wall bound is not the whole geometry: a socket
     // moved by the disk/standoff pass can still lift the cone's body rim over
@@ -2382,6 +2392,20 @@ function trunkContactConeRejectionMessage(
         tipPos: cone.pos,
         bodyDiameterMm: cone.profile.bodyDiameterMm,
     })) {
+        return 'above-tip';
+    }
+    return null;
+}
+
+function trunkContactConeRejectionMessage(
+    cone: ContactCone | undefined,
+    candidateId: string,
+): string | null {
+    const kind = trunkContactConeRejectionKind(cone);
+    if (kind === 'side-wall') {
+        return `Rejected ${candidateId}: side-wall trunk too shallow (cone within ${90 - MAX_SIDE_WALL_CONTACT_LEAN_DEG}° of flat)`;
+    }
+    if (kind === 'above-tip') {
         return `Rejected ${candidateId}: contact cone rises above its tip after socket placement`;
     }
     return null;
@@ -2489,16 +2513,21 @@ function placeOneCandidate(
             synthesisOptions,
             (candidate.source === 'minima' || candidate.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
         );
+    const hitDistXY = resolved.hit
+        ? Math.hypot(resolved.point.x - candidate.tipPos.x, resolved.point.y - candidate.tipPos.y)
+        : 0;
     const keepDiscreteAnchor = !isPreResolved
         && candidate.source !== 'overhang'
         && !candidate.gridPoint
         && resolved.hit
         && (
-            Math.hypot(resolved.point.x - candidate.tipPos.x, resolved.point.y - candidate.tipPos.y) > 0.22
+            hitDistXY > 0.22
             || Math.abs(resolved.point.z - candidate.tipPos.z) > 0.10
         );
     const tipPos = keepDiscreteAnchor ? candidate.tipPos : resolved.point;
-    const tipNormal = resolved.normal;
+    const tipNormal = keepDiscreteAnchor
+        ? clampDiscreteAnchorNormal(resolved.normal, hitDistXY)
+        : resolved.normal;
 
     // Determine preset band for analytics + empirical sizing.
     const area = candidate.islandAreaMm2;
@@ -3001,7 +3030,7 @@ function placeOneCandidate(
         ? selectTypeForPlacement('tipHeight', tipPos.z)
         : null;
     const deferToTypeOverride = claimedType ? Boolean(buildContactOverride(claimedType)) : false;
-    const tryFanLeafRescue = (tag: string): {
+    const tryFanLeafRescue = (tag: string, maxRadiusMm: number = CAVITY_FAN_RADIUS_MM): {
         outcome?: { kind: PlacementOutcomeKind; draft: SupportState; rejectedReason?: RejectReason; preset?: SizingPreset; entityId?: string; stickCount?: number; fanRefusal?: FanLeafRefusal; mergeRefusal?: 'noHost' | 'rejected'; cavityFanRefusal?: string; gridFallback?: boolean };
         fanRefusalDetail?: string;
     } => {
@@ -3018,8 +3047,8 @@ function placeOneCandidate(
                 // model-to-model bridge, which leaves a second scar on the
                 // model, and the grid forest's 2.5 mm limit is there to keep
                 // ordinary fan leaves off it, not to strand a cavity tip.
-                CAVITY_FAN_RADIUS_MM,
-                CAVITY_FAN_RADIUS_MM,
+                maxRadiusMm,
+                maxRadiusMm,
                 auto.leafFanMaxAngleDeg ?? LEAF_FAN_MAX_ANGLE_DEG,
                 auto.maxAttachmentsPerTrunk ?? 12,
                 draft,
@@ -3129,6 +3158,13 @@ function placeOneCandidate(
             return null;
         }
         if (!cavityResult) return null;
+        if (
+            cavityResult.kind === 'stick'
+            && trunkContactConeRejectionMessage((cavityResult.entity as Stick).contactConeA, candidate.id)
+        ) {
+            logPlacement(`Cavity stick rejected (contact cone invariant) ${candidate.id}`);
+            return null;
+        }
         const entity = cavityResult.entity;
         const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
         let maxSpanMm = -1;
@@ -3253,6 +3289,9 @@ function placeOneCandidate(
             const capped = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm);
             nextTrunk.contactCone = applyExplicitTipCapToCone(nextTrunk.contactCone, capped);
         }
+        if (trunkContactConeRejectionMessage(nextTrunk.contactCone, candidate.id)) {
+            return null;
+        }
         d = draftAddPrimitive(d, 'roots', built.root);
         d = commitPlacementTips(draftAddEntity(d, 'trunk', nextTrunk), 'trunk', nextTrunk);
         logPlacement(`Trunk (${tag}) ${candidate.id} Z=${candidate.zHeight.toFixed(1)}mm`);
@@ -3263,7 +3302,12 @@ function placeOneCandidate(
         // Cavity fallback: if the trunk can't reach the build plate (or would
         // thread a cavity opening), try bridging to a lower surface with a
         // Stick (model-to-model) or carry the tip on a nearby host.
-        if ((trunkResult.error === 'COLLISION_WITH_MODEL' || trunkResult.error === 'ANGLE_TOO_STEEP' || trunkCrossesCavity) && mesh) {
+        const steepObstructed = trunkResult.error === 'ANGLE_TOO_STEEP' && (
+            candidate.interior
+            || trunkCrossesCavity
+            || (mesh ? getOrCreateSDFCache(mesh).columnBlocked(tipPos.x, tipPos.y, Math.max(0.8, tipPos.z - 0.6), 0.8, 0.25) : false)
+        );
+        if ((trunkResult.error === 'COLLISION_WITH_MODEL' || steepObstructed || trunkCrossesCavity) && mesh) {
             const fanRescue = tryFanLeafRescue('cavity-fan');
             if (fanRescue.outcome) return fanRescue.outcome;
             if (!(deferUnstableRoutedTrunk && !trunkCrossesCavity && !candidate.interior)) {
@@ -3290,17 +3334,25 @@ function placeOneCandidate(
     // leaves; rejecting at placement prevents the trunk and its leaves from
     // ever being created.
     if (!deferToTypeOverride) {
+        const coneRejectionKind = trunkContactConeRejectionKind(trunkResult.trunk.contactCone);
         const coneRejection = trunkContactConeRejectionMessage(trunkResult.trunk.contactCone, candidate.id);
         if (coneRejection) {
             if (candidate.source !== 'overhang' && mesh) {
                 const fanRescue = tryFanLeafRescue('cavity-fan');
                 if (fanRescue.outcome) return fanRescue.outcome;
-                if (!deferUnstableRoutedTrunk && !candidate.interior && !trunkCrossesCavity) {
-                    const doglegOutcome = tryDoglegTrunkRescue('cone-reject-dogleg');
-                    if (doglegOutcome) return doglegOutcome;
+                if (coneRejectionKind !== 'above-tip') {
+                    if (!deferUnstableRoutedTrunk && !candidate.interior && !trunkCrossesCavity) {
+                        const doglegOutcome = tryDoglegTrunkRescue('cone-reject-dogleg');
+                        if (doglegOutcome) return doglegOutcome;
+                    }
+                    const obstructed = candidate.interior
+                        || trunkCrossesCavity
+                        || getOrCreateSDFCache(mesh).columnBlocked(tipPos.x, tipPos.y, Math.max(0.8, tipPos.z - 0.6), 0.8, 0.25);
+                    if (obstructed) {
+                        const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
+                        if (bridgeOutcome) return bridgeOutcome;
+                    }
                 }
-                const bridgeOutcome = tryCavityBridgeRescue('cavity', fanRescue.fanRefusalDetail);
-                if (bridgeOutcome) return bridgeOutcome;
             }
             logPlacement(coneRejection);
             return { kind: 'reject', rejectedReason: 'trunk_build_error', preset, draft: d };
@@ -3366,9 +3418,10 @@ function placeOneCandidate(
 
             if (deferToTypeOverride) {
                 // Non-recursive 4-rung fallback ladder when a near-plate override (stump) refuses:
-                // Rung 1: Fan leaf/branch onto an adjacent host within cavity reach.
-                if (mesh && tipPos.z > 0.15) {
-                    const fanRescue = tryFanLeafRescue('near-plate-fan');
+                // Rung 1: Fan leaf/branch onto an adjacent host within compact near-plate reach.
+                if (mesh && tipPos.z > 0.15 && decision.reason !== 'STUMP_BELOW_ROOT') {
+                    const nearPlateRadius = Math.min(3.2, Math.max(1.8, tipPos.z * 0.9));
+                    const fanRescue = tryFanLeafRescue('near-plate-fan', nearPlateRadius);
                     if (fanRescue.outcome) return fanRescue.outcome;
                 }
                 // Rung 2: Valid routed Trunk bypassing the stump contact override (`skipContactOverride: true`).
@@ -8765,13 +8818,16 @@ export function computeAutoSupportPlan(
                 if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
                 if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
                 if (resolved.hit) {
+                    const hitDistXY = Math.hypot(resolved.point.x - c.tipPos.x, resolved.point.y - c.tipPos.y);
                     const keepDiscreteAnchor = c.source !== 'overhang'
                         && !c.gridPoint
                         && (
-                            Math.hypot(resolved.point.x - c.tipPos.x, resolved.point.y - c.tipPos.y) > 0.22
+                            hitDistXY > 0.22
                             || Math.abs(resolved.point.z - c.tipPos.z) > 0.10
                         );
-                    if (!keepDiscreteAnchor) {
+                    if (keepDiscreteAnchor) {
+                        c.tipNormal = clampDiscreteAnchorNormal(resolved.normal, hitDistXY);
+                    } else {
                         c.tipPos = resolved.point;
                         c.zHeight = resolved.point.z;
                     }
@@ -8821,8 +8877,11 @@ export function computeAutoSupportPlan(
         candidates = tractionResult.candidates;
         tractionStats = tractionResult.stats;
         tractionProfile = tractionResult.profile;
-        if (tractionResult.cvtMovedCandidates) {
-            for (const moved of tractionResult.cvtMovedCandidates) {
+        const cvtMovedSet = tractionResult.cvtMovedCandidates
+            ? new Set(tractionResult.cvtMovedCandidates)
+            : null;
+        if (cvtMovedSet) {
+            for (const moved of cvtMovedSet) {
                 preResolvedCandidates.delete(moved);
                 delete moved.preResolved;
                 delete moved.surfaceNormal;
@@ -8832,23 +8891,33 @@ export function computeAutoSupportPlan(
         if (resolvedMesh) {
             for (const c of candidates) {
                 if (!preResolvedCandidates.has(c)) {
+                    const prevPos = { ...c.tipPos };
+                    const isCvtMoved = Boolean(cvtMovedSet?.has(c));
                     const resolved = resolveSurfaceNormal(
                         c.tipPos,
                         resolvedMesh,
                         synthesisOpts,
                         (c.source === 'minima' || c.source === 'intersection') ? { anchorAtRadiusZero: true } : undefined,
                     );
+                    if (isCvtMoved && (!resolved.hit || Math.abs(resolved.point.z - prevPos.z) > 0.60)) {
+                        c.tipPos = prevPos;
+                        c.zHeight = prevPos.z;
+                        continue;
+                    }
                     c.tipNormal = resolved.normal;
                     if (resolved.rawNormal) c.surfaceNormal = resolved.rawNormal;
                     if (resolved.synthesisRegime) c.synthesisRegime = resolved.synthesisRegime;
                     if (resolved.hit) {
+                        const hitDistXY = Math.hypot(resolved.point.x - c.tipPos.x, resolved.point.y - c.tipPos.y);
                         const keepDiscreteAnchor = c.source !== 'overhang'
                             && !c.gridPoint
                             && (
-                                Math.hypot(resolved.point.x - c.tipPos.x, resolved.point.y - c.tipPos.y) > 0.22
+                                hitDistXY > 0.22
                                 || Math.abs(resolved.point.z - c.tipPos.z) > 0.10
                             );
-                        if (!keepDiscreteAnchor) {
+                        if (keepDiscreteAnchor) {
+                            c.tipNormal = clampDiscreteAnchorNormal(resolved.normal, hitDistXY);
+                        } else {
                             c.tipPos = resolved.point;
                             c.zHeight = resolved.point.z;
                         }
@@ -11071,12 +11140,15 @@ export function computeAutoSupportPlan(
                     );
                     fanCandidate.tipNormal = resolvedFan.normal;
                     if (resolvedFan.hit) {
+                        const hitDistXY = Math.hypot(resolvedFan.point.x - fanCandidate.tipPos.x, resolvedFan.point.y - fanCandidate.tipPos.y);
                         const keepDiscreteAnchor = fanCandidate.source !== 'overhang'
                             && (
-                                Math.hypot(resolvedFan.point.x - fanCandidate.tipPos.x, resolvedFan.point.y - fanCandidate.tipPos.y) > 0.22
+                                hitDistXY > 0.22
                                 || Math.abs(resolvedFan.point.z - fanCandidate.tipPos.z) > 0.10
                             );
-                        if (!keepDiscreteAnchor) {
+                        if (keepDiscreteAnchor) {
+                            fanCandidate.tipNormal = clampDiscreteAnchorNormal(resolvedFan.normal, hitDistXY);
+                        } else {
                             fanCandidate.tipPos = resolvedFan.point;
                             fanCandidate.zHeight = resolvedFan.point.z;
                         }
@@ -13935,6 +14007,12 @@ export function closeResidualSliceIslands(
             tipContactDiameterMm: tipDiameterMm,
         });
         if (bridge) {
+            if (
+                bridge.kind === 'stick'
+                && trunkContactConeRejectionMessage((bridge.entity as Stick).contactConeA, `slice-${island.id}${suffix}`)
+            ) {
+                return false;
+            }
             draft = draftAddEntity(draft, bridge.kind, bridge.entity);
             placedCounts[bridge.kind]++;
             placedHere++;
@@ -13953,17 +14031,23 @@ export function closeResidualSliceIslands(
     for (const island of residualIslands) {
         if (island.interior || island.grounded) continue;
         const resolved = resolveSurfaceNormal(island.contact, mesh, synthesisOpts);
+        const hitDistXY = resolved.hit
+            ? Math.hypot(resolved.point.x - island.contact.x, resolved.point.y - island.contact.y)
+            : 0;
         const keepDiscreteAnchor = resolved.hit
             && (
-                Math.hypot(resolved.point.x - island.contact.x, resolved.point.y - island.contact.y) > 0.22
+                hitDistXY > 0.22
                 || Math.abs(resolved.point.z - island.contact.z) > 0.10
             );
         const primaryPos: Vec3 = keepDiscreteAnchor
             ? { x: island.contact.x, y: island.contact.y, z: island.contact.z }
             : resolved.point;
+        const primaryNormal: Vec3 = keepDiscreteAnchor
+            ? clampDiscreteAnchorNormal(resolved.normal, hitDistXY)
+            : resolved.normal;
         const tipDiam = Math.max(MIN_CONTACT_TIP_DIAMETER_MM, smallIslandTipDiameterMm());
 
-        if (tryAttachPoint(island, primaryPos, resolved.normal, tipDiam, '')) {
+        if (tryAttachPoint(island, primaryPos, primaryNormal, tipDiam, '')) {
             continue;
         }
 
@@ -14007,15 +14091,93 @@ export function closeResidualSliceIslands(
         }
     }
 
+    // Reconcile orphans, placedCounts, and post-closure forestReport (loadBudget / frameStress / toppleRisk).
+    const culled = validateAndCullOrphans(draft, mesh, modelId);
+    draft = culled.draft;
+
+    for (const descriptor of SUPPORT_STATE_TYPES) {
+        if (!descriptor.isAutoPlaced) continue;
+        const key = descriptor.location.key;
+        const beforeColl = (plan.before[key] ?? {}) as Record<string, unknown>;
+        const finalColl = (draft[key] ?? {}) as Record<string, { modelId?: string }>;
+        let netRunCount = 0;
+        for (const [id, ent] of Object.entries(finalColl)) {
+            if (id in beforeColl) continue;
+            if (ent.modelId !== modelId) continue;
+            netRunCount++;
+        }
+        placedCounts[descriptor.id] = netRunCount;
+    }
+
+    let nextAnalytics = plan.analytics;
+    const prevForest = plan.analytics.forestReport;
+    if (prevForest) {
+        const rebuiltForest = buildForestReport(draft, [], modelId);
+        const mergedOrphans = [
+            ...(prevForest.orphans ?? []),
+            ...culled.orphans,
+        ];
+        const nextForest: ForestReport = {
+            ...prevForest,
+            ...rebuiltForest,
+            ...(mergedOrphans.length > 0 ? { orphans: mergedOrphans } : {}),
+            ...(prevForest.scan ? { scan: prevForest.scan } : {}),
+            ...(prevForest.diagnostics ? { diagnostics: prevForest.diagnostics } : {}),
+            ...(prevForest.sliceVerification ? { sliceVerification: prevForest.sliceVerification } : {}),
+            ...(prevForest.forceBudget ? { forceBudget: prevForest.forceBudget } : {}),
+        };
+        if (prevForest.loadBudget) {
+            const postClosureContacts = collectPlacedContactsForBudget(draft, [], modelId);
+            nextForest.loadBudget = computeLoadBudget({
+                islands: residualIslands,
+                contacts: postClosureContacts,
+                areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                toppleCoverageNeeded: false,
+            });
+        }
+        const postGraph = buildSupportGraph(draft, modelId);
+        if (postGraph.rootCount > 0 && postGraph.tipCount > 0 && (prevForest.frameStress || placedHere > 0)) {
+            try {
+                const postStress = solveSupportFrameStress(postGraph, undefined, {
+                    areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                    taperedConeStress: true,
+                });
+                nextForest.frameStress = postStress;
+                if (prevForest.toppleRisk) {
+                    const prevTopple = prevForest.toppleRisk;
+                    const rockingExceeded = postStress.maxTipRockingMm > ROCKING_THRESHOLD_MM;
+                    nextForest.toppleRisk = {
+                        ...prevTopple,
+                        complianceMm: postStress.maxTipRockingMm,
+                        outcome: prevTopple.outcome === 'pastEdge'
+                            ? 'pastEdge'
+                            : (rockingExceeded ? 'rocking' : (prevTopple.outcome === 'rocking' ? 'adhesionBound' : prevTopple.outcome)),
+                    };
+                }
+            } catch (e) {
+                console.warn(LOG_PREFIX,
+                    `Post-closure frame stress refresh failed (non-fatal): ${e instanceof Error ? e.message : String(e)}`);
+            }
+        }
+        nextAnalytics = {
+            ...plan.analytics,
+            forestReport: nextForest,
+        };
+    }
+
+    const nextResult: AutoPlaceResult = {
+        ...plan.result,
+        placed: placedCounts,
+        changed: plan.result.changed || placedHere > 0,
+        analytics: nextAnalytics,
+    };
+
     return {
         plan: {
             ...plan,
             support: draft,
-            result: {
-                ...plan.result,
-                placed: placedCounts,
-                changed: plan.result.changed || placedHere > 0,
-            },
+            analytics: nextAnalytics,
+            result: nextResult,
         },
         placed: placedHere,
         unresolved,

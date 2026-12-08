@@ -775,10 +775,10 @@ export function findOffsetSilhouetteRoute(
     const sdf = getOrCreateSDFCache(mesh);
     const baseMaxAngleDeg = Math.max(45, Math.min(80, maxAngleFromVerticalDeg));
     const shaftDiaMm = Math.max(0.4, shaftRadiusMm * 2);
-    const evalDoglegDiaMm = Math.max(shaftDiaMm, 1.25);
-    const doglegStabDiaMm = Math.max(evalDoglegDiaMm, shaftDiaMm * 1.19);
+    const evalDoglegDiaMm = shaftDiaMm;
+    const doglegStabDiaMm = shaftDiaMm;
     const maxActualH = Math.min(
-        16.0,
+        8.5,
         Math.max(0, (socketPos.z - minBendZ) * Math.tan((baseMaxAngleDeg * Math.PI) / 180)),
     );
     const maxDoglegSpanMm = Math.min(
@@ -810,7 +810,7 @@ export function findOffsetSilhouetteRoute(
         return best;
     };
 
-    const radii = [1.25, 2.0, 3.0, 4.0, 5.0, 6.0, 7.5, 9.0, 10.5, 12.0, 14.0, 16.0].filter(
+    const radii = [1.25, 1.85, 2.5, 3.25, 4.0, 5.0, 6.25, 7.5, 8.5].filter(
         (r) => r <= maxActualH + 1e-4,
     );
     const minActualH = socketPos.z < 3.5 ? 1.0 : 1.25;

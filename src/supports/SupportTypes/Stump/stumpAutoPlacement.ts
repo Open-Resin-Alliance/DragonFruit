@@ -238,21 +238,41 @@ registerContactOverride('stump', (request) => {
         return toResult(built, 'STUMP_BELOW_ROOT');
     }
 
-    // Tier 1: World-grid lattice snap when enabled and reachable within 45 deg and <= 30 deg normal deviation.
+    // Tier 1: World-grid lattice snap when enabled and reachable within cone/lean bounds.
     if (request.grid?.enabled && (request.grid.spacingMm ?? 0) > 0) {
         const s = request.grid.spacingMm!;
         const gx = snapToGridIndex(request.tipPos.x, s) * s;
         const gy = snapToGridIndex(request.tipPos.y, s) * s;
         const nodeKey = gridNodeKeyFromXY(gx, gy, s);
         const raft = getRaftSettingsForModel(request.modelId);
-        const effectiveRootHeight = raft.bottomMode !== 'off' && (raft.thickness ?? 0) > 0
-            ? Math.max(1.0, (raft.thickness ?? 0) + 0.5)
+        const raftThickness = raft.thickness ?? 0;
+        const nominalRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
+            ? Math.max(1.0, raftThickness + 0.5)
             : 1.0;
+        let effectiveRootHeight = nominalRootHeight;
+        if (overrides !== undefined && request.tipPos.z > 0.15) {
+            const dShaft = overrides.shaftDiameterMm ?? getSettings().shaft.diameterMm;
+            const jointDiameter = Math.min(1.5, Math.max(0.9, dShaft + 0.1));
+            const minHeadroom = Math.max(0.30, jointDiameter * 0.5 + 0.10);
+            if (
+                (raft.bottomMode !== 'off' && raftThickness > 0 && request.tipPos.z < 0.1 + nominalRootHeight + 0.35)
+                || request.tipPos.z <= 1.45
+            ) {
+                effectiveRootHeight = Math.max(
+                    0.20,
+                    Math.min(nominalRootHeight, request.tipPos.z - 0.1 - minHeadroom),
+                );
+            }
+        }
         const targetSocketZ = 0.1 + effectiveRootHeight;
+        const dz = request.tipPos.z - targetSocketZ;
+        const maxSnapReach = overrides !== undefined
+            ? Math.min(s * Math.SQRT1_2, Math.max(0.75, dz) * Math.tan((28 * Math.PI) / 180))
+            : dz;
         if (
             !request.occupiedGridNodes?.has(nodeKey)
             && request.tipPos.z > targetSocketZ + 0.05
-            && Math.hypot(gx - request.tipPos.x, gy - request.tipPos.y) <= (request.tipPos.z - targetSocketZ)
+            && Math.hypot(gx - request.tipPos.x, gy - request.tipPos.y) <= maxSnapReach
         ) {
             const snappedAttempt = buildStumpData({
                 tipPos: request.tipPos,
@@ -271,7 +291,65 @@ registerContactOverride('stump', (request) => {
         }
     }
 
-    // Tier 2: Nominal policy axis (lambda = 0) followed by -Z cone steering if colliding with adjacent geometry.
+    // Tier 2: For auto-placed stumps (overrides !== undefined), evaluate -Z-steered
+    // axes (<= 25° lean) first so unobstructed near-plate stumps drop vertically instead
+    // of splaying along tilted normals. Manual stumps keep nominal policyAxis first.
+    if (overrides !== undefined) {
+        const tipSettings = getSettings().tip;
+        const { coneAxis } = resolveConeAxisPolicy({
+            surfaceNormal: request.tipNormal,
+            coneAngleMode: tipSettings.coneAngleMode ?? 'normal',
+            adaptiveConeAngleOffsetDeg: tipSettings.adaptiveConeAngleOffsetDeg ?? 30,
+        });
+        const policyAxis = coneAxis ?? request.tipNormal;
+        let down25Axis = clampConeAxisDeviationFromSurfaceNormal(
+            request.tipNormal,
+            { x: 0, y: 0, z: -1 },
+            30,
+        );
+        // Cap down25Axis to <= 25° from -Z whenever the underside normal is not nearly vertical.
+        const maxLeanRad = (25 * Math.PI) / 180;
+        const maxNz = -Math.cos(maxLeanRad);
+        if (request.tipNormal.z <= -0.50 && down25Axis.z > maxNz) {
+            const hLen = Math.hypot(down25Axis.x, down25Axis.y);
+            const hScale = hLen > 1e-6 ? Math.sin(maxLeanRad) / hLen : 0;
+            down25Axis = {
+                x: down25Axis.x * hScale,
+                y: down25Axis.y * hScale,
+                z: maxNz,
+            };
+        }
+        let firstAttempt: StumpBuildResult | null = null;
+        let firstRefusal: 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null = null;
+        for (const lambda of [1.0, 0.70, 0.35, 0.0]) {
+            const bx = policyAxis.x * (1 - lambda) + down25Axis.x * lambda;
+            const by = policyAxis.y * (1 - lambda) + down25Axis.y * lambda;
+            const bz = policyAxis.z * (1 - lambda) + down25Axis.z * lambda;
+            const blen = Math.hypot(bx, by, bz);
+            if (blen <= 1e-6) continue;
+            const attempt = buildStumpData({
+                tipPos: request.tipPos,
+                tipNormal: request.tipNormal,
+                modelId: request.modelId,
+                mesh,
+                overrides,
+                coneAxisOverride: lambda === 0 ? undefined : { x: bx / blen, y: by / blen, z: bz / blen },
+            });
+            const refusal = validateBuiltStump(attempt);
+            if (refusal === null) {
+                return toResult(attempt, null);
+            }
+            if (!firstAttempt) {
+                firstAttempt = attempt;
+                firstRefusal = refusal;
+            }
+        }
+        if (firstAttempt) {
+            return toResult(firstAttempt, firstRefusal);
+        }
+    }
+
+    // Manual Tier 2: Nominal policy axis (lambda = 0) followed by -Z cone steering if colliding with adjacent geometry.
     const baseAttempt = buildStumpData({
         tipPos: request.tipPos,
         tipNormal: request.tipNormal,

@@ -2013,7 +2013,6 @@ export function optimizeContactsByTraction(
         // of bridge reach), keeping on-lattice world grid nodes immune.
         if (seeds.length > 2) {
             const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
-            const beforePassBCount = seeds.length;
 
             let removedAny = true;
             while (removedAny && seeds.length > 2) {
@@ -2110,27 +2109,6 @@ export function optimizeContactsByTraction(
                     cellStats = computeVoronoi();
                     removedAny = true;
                     break;
-                }
-            }
-
-            if (seeds.length < beforePassBCount && cvtSamples.length > 0) {
-                const postMovable = seeds.map((s) => s.prunable);
-                if (postMovable.some(Boolean)) {
-                    const moved = cvtRepositionPoints(
-                        seeds.map((s) => s.candidate.tipPos),
-                        cvtSamples,
-                        2,
-                        2,
-                        postMovable,
-                        angleBridgeRadiusMm,
-                    );
-                    for (let j = 0; j < seeds.length; j++) {
-                        if (!postMovable[j]) continue;
-                        const p = moved[j];
-                        seeds[j].candidate.tipPos = { x: p.x, y: p.y, z: p.z };
-                        seeds[j].candidate.zHeight = p.z;
-                    }
-                    cellStats = computeVoronoi();
                 }
             }
         }
