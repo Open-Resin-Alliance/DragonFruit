@@ -11,6 +11,7 @@ import {
     normalizeDevToolsSettings,
 } from './types';
 import {
+    DEFAULT_GRID_SPACING_MM,
     DEFAULT_ROOTS_CONE_HEIGHT_MM,
     DEFAULT_ROOTS_DIAMETER_MM,
     DEFAULT_ROOTS_DISK_HEIGHT_MM,
@@ -85,13 +86,28 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
         mergedTip.coneAngleMode = 'locked';
     }
 
-    const mergedGridRaw: SupportSettings['grid'] = { ...defaults.grid, ...(settings as any).grid };
+    const rawGrid = settings.grid as Partial<SupportSettings['grid']> | undefined;
+    const rawAutoSupport = settings.autoSupport as Partial<SupportSettings['autoSupport']> | undefined;
+    const mergedGridRaw: SupportSettings['grid'] = { ...defaults.grid, ...rawGrid };
+    const normalizedGridEnabled = coerceBoolean(mergedGridRaw.enabled, defaults.grid.enabled);
+    const normalizedGridSpacingMm = clampToRange(mergedGridRaw.spacingMm, defaults.grid.spacingMm, { min: 1, max: 10 });
+
+    const autoSupportHasGridEnabled = typeof rawAutoSupport?.gridSupportRoots === 'boolean';
+    const autoSupportHasGridSpacing = typeof rawAutoSupport?.gridSpacingMm === 'number' && Number.isFinite(rawAutoSupport.gridSpacingMm);
+
+    const mergedAutoSupport = normalizeAutoSupportSettings({
+        ...defaults.autoSupport,
+        ...(rawAutoSupport ?? {}),
+        gridSupportRoots: autoSupportHasGridEnabled ? rawAutoSupport.gridSupportRoots : normalizedGridEnabled,
+        gridSpacingMm: autoSupportHasGridSpacing ? rawAutoSupport.gridSpacingMm : normalizedGridSpacingMm,
+    });
+
     const mergedGrid: SupportSettings['grid'] = {
-        enabled: coerceBoolean((mergedGridRaw as any).enabled, defaults.grid.enabled),
-        spacingMm: clampToRange((mergedGridRaw as any).spacingMm, defaults.grid.spacingMm, { min: 1, max: 10 }),
-        minBranchAngleDeg: coerceNumber((mergedGridRaw as any).minBranchAngleDeg, defaults.grid.minBranchAngleDeg),
-        attachSearchStepMm: coerceNumber((mergedGridRaw as any).attachSearchStepMm, defaults.grid.attachSearchStepMm),
-        minRoutedTrunkAngleDeg: coerceNumber((mergedGridRaw as any).minRoutedTrunkAngleDeg, defaults.grid.minRoutedTrunkAngleDeg),
+        enabled: mergedAutoSupport.gridSupportRoots,
+        spacingMm: mergedAutoSupport.gridSpacingMm,
+        minBranchAngleDeg: coerceNumber(mergedGridRaw.minBranchAngleDeg, defaults.grid.minBranchAngleDeg),
+        attachSearchStepMm: coerceNumber(mergedGridRaw.attachSearchStepMm, defaults.grid.attachSearchStepMm),
+        minRoutedTrunkAngleDeg: coerceNumber(mergedGridRaw.minRoutedTrunkAngleDeg, defaults.grid.minRoutedTrunkAngleDeg),
     };
 
     const mergedAutoBracing = normalizeAutoBracingSettings({
@@ -114,10 +130,7 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
         grid: mergedGrid,
         meshToMesh: { ...defaults.meshToMesh, ...(settings as any).meshToMesh },
         autoBracing: mergedAutoBracing,
-        autoSupport: normalizeAutoSupportSettings({
-            ...defaults.autoSupport,
-            ...((settings as any).autoSupport ?? {}),
-        }),
+        autoSupport: mergedAutoSupport,
         devToolsEnabled: coerceBoolean(settings.devToolsEnabled, defaults.devToolsEnabled),
         devTools: normalizeDevToolsSettings(settings.devTools, defaults.devTools),
         debugSimpleSupportRender: typeof settings.debugSimpleSupportRender === 'boolean' ? settings.debugSimpleSupportRender : defaults.debugSimpleSupportRender,
@@ -222,7 +235,23 @@ export function withScopedTipConePolicy<T>(
 // --- Setters ---
 
 export function setSettings(settings: SupportSettings): void {
-    const merged = mergeWithDefaults(settings);
+    const gridChanged =
+        settings.grid?.enabled !== currentSettings.grid.enabled
+        || settings.grid?.spacingMm !== currentSettings.grid.spacingMm;
+    const autoGridChanged =
+        settings.autoSupport?.gridSupportRoots !== currentSettings.autoSupport.gridSupportRoots
+        || settings.autoSupport?.gridSpacingMm !== currentSettings.autoSupport.gridSpacingMm;
+    const reconciled: SupportSettings = gridChanged && !autoGridChanged
+        ? {
+            ...settings,
+            autoSupport: {
+                ...settings.autoSupport,
+                gridSupportRoots: settings.grid.enabled,
+                gridSpacingMm: settings.grid.spacingMm,
+            },
+        }
+        : settings;
+    const merged = mergeWithDefaults(reconciled);
     // Clamp contact cone body diameter so it never exceeds the trunk diameter
     if (merged.tip.bodyDiameterMm > merged.shaft.diameterMm) {
         merged.tip.bodyDiameterMm = merged.shaft.diameterMm;
@@ -284,10 +313,19 @@ export function updateJointProfile(joint: Partial<SupportSettings['joint']>): vo
 }
 
 export function updateGridSettings(grid: Partial<SupportSettings['grid']>): void {
+    const nextGrid = { ...currentSettings.grid, ...grid };
+    const autoSupportGridPatch: Partial<SupportSettings['autoSupport']> = {};
+    if (grid.enabled !== undefined) autoSupportGridPatch.gridSupportRoots = nextGrid.enabled;
+    if (grid.spacingMm !== undefined) autoSupportGridPatch.gridSpacingMm = nextGrid.spacingMm;
     currentSettings = mergeWithDefaults({
         ...currentSettings,
-        grid: { ...currentSettings.grid, ...grid },
+        grid: nextGrid,
+        autoSupport: {
+            ...currentSettings.autoSupport,
+            ...autoSupportGridPatch,
+        },
     });
+    saveSettingsToLocalStorage();
     notify();
 }
 
@@ -304,6 +342,7 @@ export function updateAutoBracingSettings(autoBracing: Partial<SupportSettings['
         ...currentSettings,
         autoBracing: applyAutoBracingSettingsPatch(currentSettings.autoBracing, autoBracing),
     };
+    saveSettingsToLocalStorage();
     notify();
 }
 
@@ -323,10 +362,23 @@ export function restorePreEditGeometrySettings(
 
 export function updateAutoSupportSettings(autoSupport: Partial<SupportSettings['autoSupport']>): void {
     const nextAutoSupport = applyAutoSupportSettingsPatch(currentSettings.autoSupport, autoSupport);
+    const shouldMirrorGrid =
+        autoSupport.gridSupportRoots !== undefined
+        || autoSupport.gridSpacingMm !== undefined;
     currentSettings = {
         ...currentSettings,
         autoSupport: nextAutoSupport,
+        ...(shouldMirrorGrid
+            ? {
+                grid: {
+                    ...currentSettings.grid,
+                    enabled: nextAutoSupport.gridSupportRoots,
+                    spacingMm: nextAutoSupport.gridSpacingMm,
+                },
+            }
+            : {}),
     };
+    saveSettingsToLocalStorage();
     notify();
 }
 
@@ -407,12 +459,16 @@ const STORAGE_KEY = 'support-settings';
  * Whether this context has the storage the settings persist to. The worker
  * loads this module and has none; tested directly rather than through `window`.
  */
-function hasLocalStorage(): boolean {
-    return typeof localStorage !== 'undefined';
+function hasLocalStorageRead(): boolean {
+    return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function';
+}
+
+function hasLocalStorageWrite(): boolean {
+    return typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function';
 }
 
 export function saveSettingsToLocalStorage(): void {
-    if (!hasLocalStorage()) return;
+    if (!hasLocalStorageWrite()) return;
     try {
         // Exclude dev tools settings from saved state to reset on next app startup
         const toSave = {
@@ -428,7 +484,7 @@ export function saveSettingsToLocalStorage(): void {
 }
 
 export function loadSettingsFromLocalStorage(): boolean {
-    if (!hasLocalStorage()) return false;
+    if (!hasLocalStorageRead()) return false;
     try {
         const stored = localStorage.getItem(STORAGE_KEY);
         if (!stored) return false;
@@ -440,6 +496,14 @@ export function loadSettingsFromLocalStorage(): boolean {
         // stray key would ride into the live block and back out to storage on the
         // next save.
         delete (parsed as Partial<Record<typeof SUPPORT_DEFAULTS_VERSION_KEY, unknown>>)[SUPPORT_DEFAULTS_VERSION_KEY];
+        // Migrate untouched legacy grid default (4.0 mm with grid off) -> 3.0 mm.
+        if (
+            parsed?.autoSupport?.gridSpacingMm === undefined
+            && parsed?.grid?.enabled === false
+            && parsed?.grid?.spacingMm === 4
+        ) {
+            parsed.grid.spacingMm = DEFAULT_GRID_SPACING_MM;
+        }
         // Force reset dev tools on load
         parsed.devToolsEnabled = false;
         parsed.devTools = createDefaultSettings().devTools;

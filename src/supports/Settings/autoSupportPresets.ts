@@ -152,8 +152,14 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
     return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasLocalStorage(): boolean {
-    return typeof localStorage !== 'undefined';
+function hasLocalStorageRead(): boolean {
+    return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function';
+}
+
+function hasLocalStorageWrite(): boolean {
+    return typeof localStorage !== 'undefined'
+        && typeof localStorage.setItem === 'function'
+        && typeof localStorage.removeItem === 'function';
 }
 
 /**
@@ -256,7 +262,7 @@ function readStoredCollection(): Record<string, unknown> | null {
 }
 
 function readStoredValue(key: string): string | null {
-    if (!hasLocalStorage()) return null;
+    if (!hasLocalStorageRead()) return null;
     try {
         return localStorage.getItem(key);
     } catch (err) {
@@ -268,7 +274,7 @@ function readStoredValue(key: string): string | null {
 const state: AutoSupportPresetState = readStoredState();
 
 function writeStoredState(): void {
-    if (!hasLocalStorage()) return;
+    if (!hasLocalStorageWrite()) return;
     try {
         localStorage.setItem(
             AUTO_SUPPORT_PRESETS_STORAGE_KEY,
@@ -407,12 +413,38 @@ function applyPresetSettings(preset: AutoSupportPreset): void {
     for (const key of DIAGNOSTIC_AUTO_SUPPORT_KEYS) {
         next[key] = live[key];
     }
+    // `updateAutoSupportSettings` mirrors `gridSupportRoots`/`gridSpacingMm` into
+    // `currentSettings.grid` and persists `support-settings`.
     updateAutoSupportSettings(next);
     // Keep the persisted settings and the active id in step: without this, a
     // restart would show one preset as active over the settings of another and
     // read as dirty before the user touched anything.
     saveSettingsToLocalStorage();
 }
+
+/**
+ * Hydrate live `autoSupport` (and mirrored `grid.{enabled, spacingMm}`) from the
+ * active stored preset, preserving diagnostic switches and syncing `support-settings`.
+ */
+export function hydrateActiveAutoSupportPreset(): boolean {
+    if (!state.activeId) return false;
+    const preset = state.byId[state.activeId];
+    if (!preset) return false;
+    applyPresetSettings(preset);
+    return true;
+}
+
+/** Test/reopen helper: re-read preset storage and re-hydrate the active preset. */
+export function reloadAutoSupportPresetsFromStorage(): void {
+    const reloaded = readStoredState();
+    state.byId = reloaded.byId;
+    state.allIds = reloaded.allIds;
+    state.activeId = reloaded.activeId;
+    hydrateActiveAutoSupportPreset();
+    notify();
+}
+
+hydrateActiveAutoSupportPreset();
 
 export function setActiveAutoSupportPreset(id: string | null): void {
     if (id === null) {
@@ -478,13 +510,15 @@ function insertPreset(preset: AutoSupportPreset, activate: boolean): AutoSupport
 
 /** Captures the live `autoSupport` block as a new preset and makes it active. */
 export function createAutoSupportPreset(name: string): AutoSupportPreset {
-    return insertPreset({
+    const created = insertPreset({
         id: makeAutoSupportPresetId(),
         name: ensureUniquePresetName(name),
         isBuiltIn: false,
         settings: snapshotPresetSettings(getAutoSupportSettings()),
         updatedAt: Date.now(),
     }, true);
+    saveSettingsToLocalStorage();
+    return created;
 }
 
 /** Writes the live `autoSupport` block into a preset — the UI's Save. */
@@ -510,6 +544,7 @@ export function saveAutoSupportPreset(id: string): void {
     };
 
     writeStoredState();
+    saveSettingsToLocalStorage();
     notify();
 }
 
@@ -532,7 +567,11 @@ export function saveAutoSupportPreset(id: string): void {
 export function commitAutoSupportSettings(draft: AutoSupportSettings): void {
     updateAutoSupportSettings(draft);
     const activeId = state.activeId;
-    if (activeId && isAutoSupportPresetDirty()) saveAutoSupportPreset(activeId);
+    if (activeId && isAutoSupportPresetDirty()) {
+        saveAutoSupportPreset(activeId);
+    } else {
+        saveSettingsToLocalStorage();
+    }
 }
 
 /**
@@ -591,13 +630,15 @@ export function duplicateAutoSupportPreset(id: string, copyName?: string): AutoS
         return null;
     }
 
-    return insertPreset({
+    const duplicated = insertPreset({
         id: makeAutoSupportPresetId(),
         name: ensureUniquePresetName(copyName ?? `${source.name} copy`),
         isBuiltIn: false,
         settings: snapshotPresetSettings(source.settings),
         updatedAt: Date.now(),
     }, true);
+    saveSettingsToLocalStorage();
+    return duplicated;
 }
 
 /**

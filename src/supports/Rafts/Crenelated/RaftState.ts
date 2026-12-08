@@ -10,6 +10,39 @@ const perModelRaftSettings: Map<string, RaftSettings> = new Map();
 let wasManuallyModifiedInSession = false;
 
 const FOOTPRINT_BORDER_MARGIN_MAX_MM = 0.05;
+const RAFT_STORAGE_KEY = 'raft-settings';
+
+function hasLocalStorageRead(): boolean {
+  return typeof localStorage !== 'undefined' && typeof localStorage.getItem === 'function';
+}
+
+function hasLocalStorageWrite(): boolean {
+  return typeof localStorage !== 'undefined' && typeof localStorage.setItem === 'function';
+}
+
+function saveRaftSettingsToLocalStorage(): void {
+  if (!hasLocalStorageWrite()) return;
+  try {
+    localStorage.setItem(RAFT_STORAGE_KEY, JSON.stringify(currentRaftSettings));
+  } catch (err) {
+    console.error('[RaftStore] Failed to save raft settings:', err);
+  }
+}
+
+function loadRaftSettingsFromLocalStorage(): boolean {
+  if (!hasLocalStorageRead()) return false;
+  try {
+    const stored = localStorage.getItem(RAFT_STORAGE_KEY);
+    if (!stored) return false;
+    const parsed = JSON.parse(stored) as Partial<RaftSettings>;
+    if (!parsed || typeof parsed !== 'object') return false;
+    currentRaftSettings = resolveRaftSettings({ ...DEFAULT_RAFT_SETTINGS, ...parsed }, true);
+    return true;
+  } catch (err) {
+    console.error('[RaftStore] Failed to load raft settings:', err);
+    return false;
+  }
+}
 
 function normalizeRaftSettings(settings: RaftSettings): RaftSettings {
   return {
@@ -86,6 +119,7 @@ export function updateRaftSettings(partial: Partial<RaftSettings>): void {
     Object.prototype.hasOwnProperty.call(partial, 'wallEnabled'),
   );
   wasManuallyModifiedInSession = true;
+  saveRaftSettingsToLocalStorage();
   notify();
 }
 
@@ -209,3 +243,5 @@ export function seedRaftStateSnapshot(snapshot: RaftStateSnapshot): void {
   }
   raftStoreRevision += 1;
 }
+
+loadRaftSettingsFromLocalStorage();

@@ -12,7 +12,6 @@ import {
     getSettings,
     subscribeToSettings,
     saveSettingsToLocalStorage,
-    loadSettingsFromLocalStorage,
     setSettings,
     restorePreEditGeometrySettings,
     updateTipProfile,
@@ -438,8 +437,6 @@ export function SupportSidebar({
     useEffect(() => {
         const RAFT_STORAGE_KEY = 'raft-settings';
 
-        loadSettingsFromLocalStorage();
-        
         // Skip loading localStorage raft settings if the user already manually modified them in this session.
         // This preserves manual changes when reopening Support Studio and respects import defaults.
         if (!wasRaftSettingsManuallyModified()) {

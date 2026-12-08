@@ -200,7 +200,7 @@ const DETAIL_PRESET: SupportPreset = {
         },
         grid: {
             enabled: false,
-            spacingMm: 4.0,
+            spacingMm: 3.0,
             minBranchAngleDeg: 60,
             attachSearchStepMm: 2.0,
             minRoutedTrunkAngleDeg: 60,
@@ -308,7 +308,7 @@ const ANCHOR_PRESET: SupportPreset = {
         },
         grid: {
             enabled: false,
-            spacingMm: 4.0,
+            spacingMm: 3.0,
             minBranchAngleDeg: 60,
             attachSearchStepMm: 2.0,
             minRoutedTrunkAngleDeg: 60,

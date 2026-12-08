@@ -168,6 +168,11 @@ type ParsedProfilesSnapshot = {
 
 const KNOWN_LOCAL_STORAGE_KEYS = [
   'support-settings',
+  'auto-support-presets-v1',
+  'auto-support-active-preset-id-v1',
+  'support-presets-v1',
+  'support-active-preset-id-v1',
+  'raft-settings',
   'app-hotkeys-config',
   'app-theme-preference',
   'app-theme-colors',

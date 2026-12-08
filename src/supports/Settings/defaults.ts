@@ -36,7 +36,7 @@ export const DEFAULT_JOINT_MAX_SLIDE_MM = 5;
 
 // --- Grid ---
 export const DEFAULT_GRID_ENABLED = false;
-export const DEFAULT_GRID_SPACING_MM = 4.0;
+export const DEFAULT_GRID_SPACING_MM = 3.0;
 
 export const DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG = 60;
 export const DEFAULT_GRID_ATTACH_SEARCH_STEP_MM = 2.0;

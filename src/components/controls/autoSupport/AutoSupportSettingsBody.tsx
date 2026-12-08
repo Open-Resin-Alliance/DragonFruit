@@ -37,6 +37,7 @@ import {
   AUTO_SUPPORT_POLICY_SECTIONS,
   DEBUG_DIAGNOSTICS_HEADING,
   DIAGNOSTIC_TOGGLES,
+  GRID_SPACING_DISABLED_HINT,
   KNOBS_BY_SECTION,
   LOCKED_PROFILE_HINT,
   TOGGLES_BY_SECTION,
@@ -71,20 +72,24 @@ function NumberField({
   draft,
   setDraft,
   locked,
+  disabledHint,
 }: {
   knob: KnobDef;
   draft: AutoSupportSettings;
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
   /** The active preset is a built-in, so this field cannot be edited. */
   locked?: boolean;
+  /** Optional non-lock disabled reason (e.g. Grid Spacing while Grid Support Roots is off). */
+  disabledHint?: string;
 }) {
   const { _ } = useLingui();
   const hint = _(knob.hint);
   const label = _(knob.label);
+  const isDisabled = Boolean(locked || disabledHint);
   // Locked, the field's help *is* the lock's: the ⓘ carries it for assistive tech,
   // the hover popover carries it for the pointer, and the browser's own `title` is
   // left off so there is one tooltip rather than two.
-  const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
+  const help = locked ? _(LOCKED_PROFILE_HINT) : (disabledHint ?? hint);
 
   const field = (
     <LabeledNumberInput
@@ -93,8 +98,8 @@ function NumberField({
       // is the name alone. A knob with no unit passes none, rather than an empty box.
       unit={knob.unit || undefined}
       helpText={help}
-      title={locked ? undefined : hint}
-      disabled={locked}
+      title={isDisabled ? undefined : hint}
+      disabled={isDisabled}
       value={draft[knob.key]}
       step={knob.step}
       onChange={(value) => setDraft((current) => ({
@@ -104,8 +109,8 @@ function NumberField({
     />
   );
 
-  if (!locked) return <div className="space-y-1">{field}</div>;
-  // The app's own tooltip, on the whole field: a locked control is dead to the
+  if (!isDisabled) return <div className="space-y-1">{field}</div>;
+  // The app's own tooltip, on the whole field: a locked/disabled control is dead to the
   // pointer (hence `disabled:pointer-events-none` on it), so the wrapper is what
   // receives the hover. `[&>*]:w-full` is load-bearing: the wrapper is a flex
   // container, so without it the field's label would be a content-sized flex item and
@@ -297,22 +302,57 @@ export function AutoSupportSettingsBody({
             default, so a short card leaves no dead space beside a tall one. Six
             cards fill three rows exactly; the disclosure below spans both columns. */}
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {AUTO_SUPPORT_POLICY_SECTIONS.map((section) => (
-            <FieldCard key={section.key} section={section}>
-              {section.key === 'detection' && (
-                <AutoSupportIslandCoverageField draft={draft} setDraft={setDraft} presetLocked={presetLocked} />
-              )}
-              {TOGGLES_BY_SECTION[section.key].map((toggle) => (
-                <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
-              ))}
-              {section.key === 'density' && (
-                <AutoSupportSizingTierField draft={draft} setDraft={setDraft} disabled={presetLocked} />
-              )}
-              {KNOBS_BY_SECTION[section.key].map((knob) => (
-                <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
-              ))}
-            </FieldCard>
-          ))}
+          {AUTO_SUPPORT_POLICY_SECTIONS.map((section) => {
+            if (section.key === 'distribution') {
+              const gridToggle = TOGGLES_BY_SECTION.distribution.find((t) => t.key === 'gridSupportRoots');
+              const otherToggles = TOGGLES_BY_SECTION.distribution.filter((t) => t.key !== 'gridSupportRoots');
+              const gridSpacingKnob = KNOBS_BY_SECTION.distribution.find((k) => k.key === 'gridSpacingMm');
+              const otherKnobs = KNOBS_BY_SECTION.distribution.filter((k) => k.key !== 'gridSpacingMm');
+              const gridSpacingDisabledHint = !presetLocked && !draft.gridSupportRoots
+                ? _(GRID_SPACING_DISABLED_HINT)
+                : undefined;
+
+              return (
+                <FieldCard key={section.key} section={section}>
+                  {otherKnobs.map((knob) => (
+                    <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                  ))}
+                  {gridToggle && (
+                    <ToggleField toggle={gridToggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                  )}
+                  {gridSpacingKnob && (
+                    <NumberField
+                      knob={gridSpacingKnob}
+                      draft={draft}
+                      setDraft={setDraft}
+                      locked={presetLocked}
+                      disabledHint={gridSpacingDisabledHint}
+                    />
+                  )}
+                  {otherToggles.map((toggle) => (
+                    <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                  ))}
+                </FieldCard>
+              );
+            }
+
+            return (
+              <FieldCard key={section.key} section={section}>
+                {section.key === 'detection' && (
+                  <AutoSupportIslandCoverageField draft={draft} setDraft={setDraft} presetLocked={presetLocked} />
+                )}
+                {TOGGLES_BY_SECTION[section.key].map((toggle) => (
+                  <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                ))}
+                {section.key === 'density' && (
+                  <AutoSupportSizingTierField draft={draft} setDraft={setDraft} disabled={presetLocked} />
+                )}
+                {KNOBS_BY_SECTION[section.key].map((knob) => (
+                  <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+                ))}
+              </FieldCard>
+            );
+          })}
 
           {/* Diagnostics is a card like the others: the switches are always on
               screen, not behind a disclosure. */}
