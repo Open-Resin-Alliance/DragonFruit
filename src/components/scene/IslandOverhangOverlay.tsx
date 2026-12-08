@@ -144,6 +144,7 @@ export function IslandOverhangOverlay({
       };
     }
     const index = geometry.index;
+    const renderedTriCount = index ? Math.floor(index.count / 3) : Math.floor(pos.count / 3);
     const maxMomentMm3 = regions.reduce((m, r) => Math.max(m, r.dragMomentMm3 ?? 0), 0);
 
     // One merged geometry per class instead of one mesh per region: a scan can
@@ -161,9 +162,11 @@ export function IslandOverhangOverlay({
         ? Math.min(1, Math.max(0, (region.dragMomentMm3 ?? 0) / maxMomentMm3))
         : 0;
       for (const ti of ids) {
+        if (!Number.isInteger(ti) || ti < 0 || ti >= renderedTriCount) continue;
         const i0 = index ? index.getX(ti * 3) : ti * 3;
         const i1 = index ? index.getX(ti * 3 + 1) : ti * 3 + 1;
         const i2 = index ? index.getX(ti * 3 + 2) : ti * 3 + 2;
+        if (i0 < 0 || i1 < 0 || i2 < 0 || i0 >= pos.count || i1 >= pos.count || i2 >= pos.count) continue;
         into.push(
           pos.getX(i0), pos.getY(i0), pos.getZ(i0),
           pos.getX(i1), pos.getY(i1), pos.getZ(i1),

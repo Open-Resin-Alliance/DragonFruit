@@ -160,6 +160,24 @@ interface AutoSupportPanelProps {
 
 type AutoPlaceArgs = Parameters<typeof runAutoPlaceInWorker>;
 
+/** Clears existing supports for a replace run, rolling back on failure (module-scope for React Compiler). */
+function prepareReplaceSupportsSafe(modelId: string): SupportState | null {
+  let replaceBefore: SupportState | null = null;
+  try {
+    const prep = prepareReplaceSupports(modelId);
+    if (prep.removedCount > 0) {
+      replaceBefore = prep.replaceBefore;
+      return replaceBefore;
+    }
+    return null;
+  } catch (err) {
+    if (replaceBefore) {
+      setSnapshot(replaceBefore);
+    }
+    throw err;
+  }
+}
+
 /** Plans auto supports on the worker; null when it fails, with replace rollback on error. */
 async function planAutoSupports(
   list: AutoPlaceArgs[0],
@@ -325,22 +343,8 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const doRun = React.useCallback((replace: boolean) => {
     if (!activeModelId) return;
     if (replace) {
-      let replaceBefore: SupportState | null = null;
-      try {
-        const prep = prepareReplaceSupports(activeModelId);
-        if (prep.removedCount > 0) {
-          replaceBefore = prep.replaceBefore;
-          pendingReplaceBeforeRef.current = replaceBefore;
-        } else {
-          pendingReplaceBeforeRef.current = null;
-        }
-      } catch (err) {
-        if (replaceBefore) {
-          setSnapshot(replaceBefore);
-        }
-        pendingReplaceBeforeRef.current = null;
-        throw err;
-      }
+      pendingReplaceBeforeRef.current = null;
+      pendingReplaceBeforeRef.current = prepareReplaceSupportsSafe(activeModelId);
       // rAF fires after React flushes the snapshot, giving us
       // fresh structural islands with updated supported flags.
       requestAnimationFrame(() => {

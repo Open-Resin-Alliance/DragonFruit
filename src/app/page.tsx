@@ -280,6 +280,7 @@ import {
   type SupportStudioMode,
 } from '@/supports/Settings/supportStudioMode';
 import { AUTO_PLACE_STEP_COUNT } from '@/supports/autoSupport/autoPlaceProgress';
+import { setStressOverlayEnabled } from '@/supports/autoSupport';
 import { SupportStressPanel } from '@/components/controls/autoSupport/SupportStressPanel';
 import { installPerfConsoleAPI } from '@/supports/PlacementLogic/Pathfinding/pathfindingPerf';
 import { getUnappliedModifiers } from '@/features/mesh-modifiers/unappliedModifiers';
@@ -5957,7 +5958,10 @@ export default function Home() {
       );
     };
 
-    const onOrbitChange = () => markSuppressed(300);
+    const onOrbitChange = () => {
+      if (rightClickGestureRef.current && !rightClickGestureRef.current.moved) return;
+      markSuppressed(300);
+    };
 
     window.addEventListener('picking-orbit-change', onOrbitChange as EventListener);
 
@@ -6830,6 +6834,7 @@ export default function Home() {
     prefetchIslandScanRef.current = (model) => {
       const sourcePath = model.sourcePath?.trim();
       if (!sourcePath) return;
+      if (model.geometry.meshDefects?.nativeRepairReport) return;
       if ((model.polygonCount ?? 0) > ISLAND_SCAN_PREFETCH_MAX_TRIANGLES) return;
       void prefetchIslandScanForImport({
         modelId: model.id,
@@ -7154,6 +7159,7 @@ export default function Home() {
     modelId: scene.activeModel?.id,
     sourcePath: scene.activeModel?.sourcePath,
     activeTab: scene.mode,
+    autoScan: scene.mode === 'support' || scene.mode === 'analysis',
     hasRaft: getRaftSettingsForModel(scene.activeModel?.id).bottomMode !== 'off',
   });
 
@@ -10968,6 +10974,7 @@ export default function Home() {
               scene.mode === 'support' ? islandsPoc.selectedMarkerId : islands.selectedIslandId
             }
             showOverhangs={islandsPoc.showOverhangs}
+            suppressStressOverlay={supportRailMode === 'islands'}
             ambientIntensity={scene.ambientIntensity}
             directionalIntensity={scene.directionalIntensity}
             materialRoughness={scene.materialRoughness}
@@ -11244,6 +11251,9 @@ export default function Home() {
               mode: supportRailMode,
               onModeChange: (nextMode) => {
                 setSupportRailMode(nextMode);
+                if (nextMode === 'islands') {
+                  setStressOverlayEnabled(false);
+                }
                 // Picking a panel tool leaves the Hollowing transform mode, so its
                 // panel gives way to the selected one.
                 if (transformMgr.transformMode === 'hollowing') {

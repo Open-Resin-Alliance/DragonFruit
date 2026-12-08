@@ -13,7 +13,9 @@ import { raftBandTopMm } from '../geometry/computeRaftFootprint';
 import type { PolygonWithHoles } from '../geometry/polygonSet2d';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey, type RaftFootprintSource } from '../raftFootprintCircles';
 import { noteActivity } from '@/utils/debug/heartbeatContext';
-import { assignFields } from '@/utils/compilerControlFlow';
+import { assignFields, recomputeOn } from '@/utils/compilerControlFlow';
+
+const noopRaycast = () => null;
 
 /**
  * RaftRenderer
@@ -231,7 +233,7 @@ export default function RaftRenderer({
   const raftTransparent = raftOpacity < 0.999;
 
   const raftMeshes = React.useMemo(
-    () => buildSolidViewportRaftMeshes(supportState, {
+    () => recomputeOn(raftRevision, () => buildSolidViewportRaftMeshes(supportState, {
       modelFilterId,
       excludeModelId,
       excludedModelIds: excludedModelIdSet,
@@ -240,7 +242,7 @@ export default function RaftRenderer({
       raftTransparent,
       ghostRenderOrder,
       clippingPlanes,
-    }),
+    })),
     [excludeModelId, excludedModelIdSet, modelFilterId, plateClearanceTargets, supportState, raftRevision, raftOpacity, raftTransparent, ghostRenderOrder, clippingPlanes],
   );
 
@@ -288,11 +290,12 @@ export default function RaftRenderer({
     // Clear existing
     while (group.children.length) group.remove(group.children[0]);
     if (raftMeshes) {
+      const raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : noopRaycast;
       for (const meshes of raftMeshes) {
-        assignFields(meshes.baseMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
+        assignFields(meshes.baseMesh, { raycast });
         group.add(meshes.baseMesh);
         if (meshes.wallMesh) {
-          assignFields(meshes.wallMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
+          assignFields(meshes.wallMesh, { raycast });
           group.add(meshes.wallMesh);
         }
       }

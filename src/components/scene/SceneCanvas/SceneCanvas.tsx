@@ -615,6 +615,7 @@ export function SceneCanvas({
   overlayOpacity,
   overlaySelectedIslandId,
   showOverhangs = true,
+  suppressStressOverlay = false,
   materialRoughness,
   bakedAoIntensity,
   scanResults,
@@ -699,6 +700,7 @@ export function SceneCanvas({
 }: {
   models?: LoadedModel[];
   cavityGeometryByModelId?: Map<string, THREE.BufferGeometry>;
+  suppressStressOverlay?: boolean;
   onClearSelection?: () => void;
   activeModelId?: string | null;
   visualActiveModelId?: string | null;
@@ -1252,6 +1254,7 @@ export function SceneCanvas({
   const colorActiveModelId = React.useMemo(() => committedActiveModelId, [committedActiveModelId]);
 
   const stressOverlayActive = mode === 'support'
+    && !suppressStressOverlay
     && frameStressSnap.overlayEnabled
     && Boolean(activeModelId);
   const activeStressReport = stressOverlayActive && activeModelId

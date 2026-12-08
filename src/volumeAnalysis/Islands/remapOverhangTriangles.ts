@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import type { OverhangRegion } from './types';
 
 export interface IslandTransform {
@@ -56,7 +57,29 @@ function idsAlreadyIndexRendered(
       sampled++;
     }
   }
-  return true;
+  return sampled > 0;
+}
+
+function clampIds(ids: readonly number[], triCount: number): number[] | null {
+  let allValid = true;
+  for (let i = 0; i < ids.length; i++) {
+    const ti = ids[i];
+    if (!Number.isInteger(ti) || ti < 0 || ti >= triCount) {
+      allValid = false;
+      break;
+    }
+  }
+  if (allValid) return null;
+  return ids.filter((ti) => Number.isInteger(ti) && ti >= 0 && ti < triCount);
+}
+
+function sanitizeRegion(region: OverhangRegion, triCount: number): OverhangRegion {
+  const clamped = clampIds(region.triangleIds, triCount);
+  return clamped === null ? region : { ...region, triangleIds: clamped };
+}
+
+function sanitizeRegions(regions: readonly OverhangRegion[], triCount: number): OverhangRegion[] {
+  return regions.map((region) => sanitizeRegion(region, triCount));
 }
 
 /**
@@ -78,20 +101,22 @@ export function remapOverhangTriangleIds(
   if (!geometry || regions.length === 0) return [...regions];
   const position = geometry.getAttribute('position');
   if (!position) return [...regions];
-  // The ids came from a soup this geometry produced, so they already index it.
-  if (options?.idsIndexGeometry) return [...regions];
   const index = geometry.index;
-  const triCount = index ? index.count / 3 : position.count / 3;
+  const triCount = index ? Math.floor(index.count / 3) : Math.floor(position.count / 3);
+  // The ids came from a soup this geometry produced, so they already index it.
+  if (options?.idsIndexGeometry) return sanitizeRegions(regions, triCount);
   if (!geometry.boundingBox) geometry.computeBoundingBox();
   const center = geometry.boundingBox?.getCenter(new THREE.Vector3()) ?? new THREE.Vector3();
   const matrix = new THREE.Matrix4().compose(
     new THREE.Vector3(transform.position.x, transform.position.y, transform.position.z),
-    new THREE.Quaternion().setFromEuler(new THREE.Euler(transform.rotation.x, transform.rotation.y, transform.rotation.z)),
+    quaternionFromGlobalEuler(transform.rotation),
     new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z),
   );
   // Sampling costs a handful of triangles; the full map costs ~650 ms per
   // million, and it is only needed when a loader reordered the mesh.
-  if (idsAlreadyIndexRendered(regions, triCount, position, index, center, matrix)) return [...regions];
+  if (idsAlreadyIndexRendered(regions, triCount, position, index, center, matrix)) {
+    return sanitizeRegions(regions, triCount);
+  }
   const a = new THREE.Vector3();
   const b = new THREE.Vector3();
   const c = new THREE.Vector3();
@@ -136,7 +161,7 @@ export function remapOverhangTriangleIds(
   const remappedRegions = regions.map((region) => {
     const centroids = region.triangleCentroids;
     if (!centroids || centroids.length === 0 || centroids.length !== region.triangleIds.length) {
-      return region;
+      return sanitizeRegion(region, triCount);
     }
     centroidTotal += centroids.length;
     const remapped: number[] = [];
@@ -154,7 +179,7 @@ export function remapOverhangTriangleIds(
     resolvedTotal += resolved;
     if (resolved < centroids.length * 0.5) {
       keptRegions++;
-      return region;
+      return sanitizeRegion(region, triCount);
     }
     return { ...region, triangleIds: remapped };
   });

@@ -29,6 +29,7 @@ import {
 import { collectModelPlateFootprint, type PlateFootprintSource } from './Rafts/Crenelated/geometry/modelPlateFootprint';
 import { raftBandTopMm } from './Rafts/Crenelated/geometry/computeRaftFootprint';
 import type { PolygonWithHoles } from './Rafts/Crenelated/geometry/polygonSet2d';
+import { recomputeOn } from '@/utils/compilerControlFlow';
 
 interface RaftProxyMeshLayerProps {
   activeModelId?: string | null;
@@ -414,7 +415,7 @@ export function RaftProxyMeshLayer({
   );
 
   const hasSelectedModels = selectedModelIdSet.size > 0;
-  const raftSignature = React.useMemo(() => {
+  const raftSignature = React.useMemo(() => recomputeOn(raftRevision, () => {
     const globalSig = buildRaftSignature(getRaftSettings());
     const perModelSigs = Array.from(getAllPerModelRaftSettings().entries())
       .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
@@ -422,7 +423,7 @@ export function RaftProxyMeshLayer({
     return perModelSigs.length === 0
       ? globalSig
       : `${globalSig}::${JSON.stringify(perModelSigs)}`;
-  }, [raftRevision]);
+  }), [raftRevision]);
 
   const geometriesByModel = React.useMemo(
     () => raftProxyGeometries(supportState, raftSignature, plateClearanceTargets, footprintSourceRefs),

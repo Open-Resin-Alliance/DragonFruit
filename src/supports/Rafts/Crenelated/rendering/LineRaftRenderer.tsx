@@ -18,7 +18,9 @@ import { generateChamferedBeam } from '../geometry/generateChamferedBeam';
 import { generatePerimeterWall } from '../geometry/generatePerimeterWall';
 import { generateCrenelatedWallManual } from '../geometry/generateCrenelatedWallManual';
 import { collectRaftBaseCirclesByModel, fromRaftModelKey, type RaftFootprintSource } from '../raftFootprintCircles';
-import { assignFields } from '@/utils/compilerControlFlow';
+import { assignFields, recomputeOn } from '@/utils/compilerControlFlow';
+
+const noopRaycast = () => null;
 
 type EdgeKey = string;
 
@@ -398,7 +400,7 @@ export default function LineRaftRenderer({
   const raftTransparent = raftOpacity < 0.999;
 
   const raftMeshes = React.useMemo(
-    () => buildLineViewportRaftMeshes(supportState, {
+    () => recomputeOn(raftRevision, () => buildLineViewportRaftMeshes(supportState, {
       modelFilterId,
       excludeModelId,
       excludedModelIds: excludedModelIdSet,
@@ -407,7 +409,7 @@ export default function LineRaftRenderer({
       raftTransparent,
       ghostRenderOrder,
       clippingPlanes,
-    }),
+    })),
     [excludeModelId, excludedModelIdSet, modelFilterId, plateClearanceTargets, supportState, raftRevision, raftOpacity, raftTransparent, ghostRenderOrder, clippingPlanes],
   );
 
@@ -453,13 +455,14 @@ export default function LineRaftRenderer({
     while (group.children.length) group.remove(group.children[0]);
 
     if (raftMeshes) {
+      const raycast = interactionEnabled ? THREE.Mesh.prototype.raycast : noopRaycast;
       for (const meshes of raftMeshes) {
         for (const m of meshes.beamMeshes) {
-          assignFields(m, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
+          assignFields(m, { raycast });
           group.add(m);
         }
         if (meshes.wallMesh) {
-          assignFields(meshes.wallMesh, { raycast: interactionEnabled ? THREE.Mesh.prototype.raycast : () => null });
+          assignFields(meshes.wallMesh, { raycast });
           group.add(meshes.wallMesh);
         }
       }

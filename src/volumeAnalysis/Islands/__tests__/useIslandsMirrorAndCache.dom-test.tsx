@@ -959,3 +959,199 @@ test('a fresh pose scans itself once it settles, as a background pass', async ()
     tauri.uninstall();
   }
 });
+
+test('B2-Fix1: staged scan cache write preserves idsIndexGeometry without self-overwrite', async () => {
+  // Triangle 1 of createOutwardTetrahedronGeometry has centered centroid (-2, -2/3, -2/3).
+  // Staged scan returns triangleIds: [0] with triangle 1's centroid. Because staged scans
+  // pass idsIndexGeometry: true, triangleIds must stay [0] even after writeCachedIslandScan
+  // notifies subscribers (must not re-run applyCachedScan with idsIndexGeometry = false).
+  const tauri = installTauriMock({
+    onScanStaged: () => ({
+      voxelIslands: [],
+      minimaIslands: [],
+      overhangIslands: [
+        {
+          triangleIds: [0],
+          triangleCentroids: [[-2, -2 / 3, -2 / 3]],
+          areaMm2: 1,
+          projectedAreaMm2: 1,
+          angleDeg: 0,
+          normal: [0, 0, -1],
+          xyMin: [0, 0],
+          xyMax: [1, 1],
+          minZ: 0,
+          maxZ: 1,
+          footprint: { width: 1, height: 1, originX: 0, originY: 0, pxMm: 1, data: [1], surfaceZ: [0] },
+        },
+      ],
+      stability: {
+        bearingAreaMm2: 10,
+        bearingEdges: 4,
+        centroidDepthMm: 2,
+        contactDepthMm: 2,
+        dragMomentMm3: 0,
+        marginMm: 1,
+        adhesionRatio: 1000,
+        pushDirDeg: 0,
+        dragTopMm: 5,
+        bearingIsRaft: false,
+      },
+    }),
+  });
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: Awaited<ReturnType<typeof renderWithProviders>> | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: false,
+          plateZ: 0,
+          modelId: 'b2-fix1-cache-ids',
+          sourcePath: 'C:\\models\\tet.stl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    await act(async () => {
+      await latest!.onRunScan();
+    });
+    await settle(30);
+
+    assert.equal(latest!.overhangIslands.length, 1);
+    assert.deepEqual(
+      latest!.overhangIslands[0].triangleIds,
+      [0],
+      'staged scan idsIndexGeometry=true must not be overwritten by cache subscription',
+    );
+  } finally {
+    await tree?.unmount();
+    geom.geometry.dispose();
+    tauri.uninstall();
+  }
+});
+
+test('B2-Fix1: backgroundFromFile failure on missing .voxl sourcePath falls through to scan_islands_staged', async () => {
+  const tauri = installTauriMock({
+    onScanStaged: (args) => {
+      if ('filePath' in args) {
+        throw new Error('ENOENT: stale .voxl sourcePath not found');
+      }
+      return {
+        voxelIslands: [
+          { id: 'v-staged', contact: { x: 1, y: 1, z: 0.5 }, baseZ: 0.5, areaMm2: 1.5, layerSpan: [1, 3] },
+        ],
+        minimaIslands: [],
+        overhangIslands: [],
+        stability: {
+          bearingAreaMm2: 10,
+          bearingEdges: 4,
+          centroidDepthMm: 2,
+          contactDepthMm: 2,
+          dragMomentMm3: 0,
+          marginMm: 1,
+          adhesionRatio: 1000,
+          pushDirDeg: 0,
+          dragTopMm: 5,
+          bearingIsRaft: false,
+        },
+      };
+    },
+  });
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: Awaited<ReturnType<typeof renderWithProviders>> | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: false,
+          plateZ: 0,
+          modelId: 'b2-fix1-stale-voxl',
+          sourcePath: 'C:\\moved\\stale.voxl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    await act(async () => {
+      await latest!.onRunScan({ background: true });
+    });
+    await settle(30);
+
+    assert.ok(
+      tauri.commands.includes('scan_islands_from_path'),
+      `expected background pass to attempt scan_islands_from_path, got: ${tauri.commands.join(', ')}`,
+    );
+    assert.ok(
+      tauri.commands.includes('scan_islands_staged'),
+      `expected failed scan_islands_from_path to fall through to scan_islands_staged, got: ${tauri.commands.join(', ')}`,
+    );
+    assert.ok(
+      !tauri.commands.includes('scan_overhangs_staged'),
+      `must not fall back to client scan_overhangs_staged when staged native succeeds, got: ${tauri.commands.join(', ')}`,
+    );
+    assert.equal(latest!.voxelIslands.length, 1);
+    assert.equal(latest!.voxelIslands[0].id, 'v-staged');
+  } finally {
+    await tree?.unmount();
+    geom.geometry.dispose();
+    tauri.uninstall();
+  }
+});
+
+test('B2-Fix1: prepare mode skips autoScan', async () => {
+  const tauri = installTauriMock();
+  const geom = createOutwardTetrahedronGeometry();
+  let latest: UseIslandsReturn | null = null;
+  let tree: Awaited<ReturnType<typeof renderWithProviders>> | null = null;
+
+  try {
+    tree = await renderWithProviders(
+      <IslandsHarness
+        input={{
+          geom,
+          transform: makeTransform(1),
+          layerHeightMm: 0.05,
+          supportTips: [],
+          autoScan: true,
+          activeTab: 'prepare',
+          plateZ: 0,
+          modelId: 'b2-fix1-prepare-mode',
+          sourcePath: 'C:\\models\\tet.stl',
+        }}
+        onHook={(v) => {
+          latest = v;
+        }}
+      />,
+    );
+
+    await settle(600);
+
+    assert.equal(
+      tauri.commands.length,
+      0,
+      `expected prepare mode to skip autoScan, got commands: ${tauri.commands.join(', ')}`,
+    );
+    assert.equal(latest!.hasScanned, false);
+  } finally {
+    await tree?.unmount();
+    geom.geometry.dispose();
+    tauri.uninstall();
+  }
+});

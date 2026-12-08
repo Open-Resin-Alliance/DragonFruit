@@ -38,7 +38,7 @@ export const ISLAND_SCAN_DEFAULTS = {
 export const ISLAND_SCAN_PREFETCH_MAX_TRIANGLES = 1_000_000;
 
 export type CachedIslandScan =
-  | { kind: 'native'; combined: CombinedNativeScanResult }
+  | { kind: 'native'; combined: CombinedNativeScanResult; idsIndexGeometry?: boolean }
   | {
     kind: 'client';
     voxel: DetectedIsland[];
