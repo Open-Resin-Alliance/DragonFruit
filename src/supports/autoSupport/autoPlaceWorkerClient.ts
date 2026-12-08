@@ -40,7 +40,12 @@ import {
 
 let worker: Worker | null = null;
 let requestSeq = 1;
-type WorkerPendingResult = AutoSupportPlan | null | SupportAnalysisResult;
+type WorkerPendingResult =
+    | AutoSupportPlan
+    | null
+    | SupportAnalysisResult
+    | Float32Array
+    | { plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] };
 const pending = new Map<number, {
     resolve: (result: WorkerPendingResult) => void;
     reject: (error: Error) => void;
@@ -128,6 +133,20 @@ const ensureWorker = (): Worker | null => {
                 entry.reject(error);
             } else if (msg.type === 'analysis') {
                 entry.resolve(msg.result);
+            } else if (msg.type === 'support-soup') {
+                entry.resolve(msg.soup);
+            } else if (msg.type === 'closed-residuals') {
+                entry.resolve({
+                    plan: msg.plan,
+                    placed: msg.placed,
+                    unresolved: msg.unresolved.map((u) => ({
+                        ...u,
+                        contact: new THREE.Vector3(u.contact.x, u.contact.y, u.contact.z),
+                        ...(u.subApexes
+                            ? { subApexes: u.subApexes.map((p) => ({ x: p.x, y: p.y, z: p.z })) }
+                            : {}),
+                    })),
+                });
             } else {
                 entry.resolve(msg.plan);
             }
@@ -488,9 +507,65 @@ export async function runAutoPlaceInWorker(
         const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
         if (verifyMesh) {
             try {
+                const activeWorker = ensureWorker();
+                const buildSupportSoupInWorker = activeWorker
+                    ? (state: SupportState, mId: string): Promise<Float32Array> => {
+                        const requestId = requestSeq++;
+                        return new Promise<Float32Array>((resolve, reject) => {
+                            const startupTimer = setTimeout(() => {
+                                pending.delete(requestId);
+                                reject(new Error('support-soup worker request timed out'));
+                            }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS);
+                            pending.set(requestId, {
+                                resolve: (result) => resolve(result as Float32Array),
+                                reject,
+                                startupTimer,
+                            });
+                            activeWorker.postMessage({
+                                type: 'build-support-soup',
+                                requestId,
+                                modelId: mId,
+                                support: state,
+                            });
+                        });
+                    }
+                    : undefined;
+                const closeResidualsInWorker = activeWorker
+                    ? (
+                        curPlan: AutoSupportPlan,
+                        residuals: DetectedIsland[],
+                        mId: string,
+                        override?: Partial<AutoSupportSettings>,
+                    ): Promise<{ plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] }> => {
+                        const requestId = requestSeq++;
+                        return new Promise((resolve, reject) => {
+                            const startupTimer = setTimeout(() => {
+                                pending.delete(requestId);
+                                reject(new Error('close-residuals worker request timed out'));
+                            }, AUTO_PLACE_WORKER_STARTUP_TIMEOUT_MS);
+                            pending.set(requestId, {
+                                resolve: (result) => resolve(result as { plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] }),
+                                reject,
+                                startupTimer,
+                                onProgress,
+                            });
+                            activeWorker.postMessage({
+                                type: 'close-residuals',
+                                requestId,
+                                modelId: mId,
+                                plan: curPlan,
+                                residuals: residuals.map(serializeIsland),
+                                settingsOverride: override,
+                            });
+                        });
+                    }
+                    : undefined;
                 const verified = await verifyAndCloseSliceIslands(plan, modelId, verifyMesh, {
                     layerHeightMm: getActiveMaterialProfile()?.layerHeightMm,
                     settingsOverride,
+                    buildSupportSoup: buildSupportSoupInWorker,
+                    closeResiduals: closeResidualsInWorker,
+                    onProgress,
                 });
                 plan = verified.plan;
             } catch (error) {

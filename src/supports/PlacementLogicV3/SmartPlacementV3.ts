@@ -41,6 +41,7 @@ import { buildNearestCandidateNodeKeys } from '../PlacementLogic/Grid/nearestCan
 import type { SDFCache } from '../PlacementLogic/Pathfinding/SDFCache';
 import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 import { requestColumnClearanceMap } from '../PlacementLogic/Pathfinding/columnMapWorkerClient';
+import { meshWorldScaleInvariants, smoothColPxMm } from '../autoSupport/smoothScale';
 import { isContactConeBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { buildDirectionFan, findEscapeJoint, findGridJoint } from './EscapeJointSearch';
 import {
@@ -159,6 +160,8 @@ export interface SmartPlacementV3Context {
      * Defaults to false so callers stay on-grid unless they explicitly opt in.
      */
     allowGridFallback?: boolean;
+    /** Permit synchronous ColumnClearanceMap construction (used in worker realm). */
+    allowSyncColumnMap?: boolean;
 }
 
 // Standoff from model geometry, matching the shaft collision gate used
@@ -170,12 +173,25 @@ const COLLISION_AVOIDANCE_MM = 0.48;
  * One function for both the ask and the prewarm below, so a prewarmed map cannot
  * miss the clearance the hover then asks for and rebuild anyway.
  */
-function columnClearanceMm(shaftDiameterMm: number): number {
+export function columnClearanceMm(shaftDiameterMm: number): number {
     return shaftDiameterMm / 2 + COLLISION_AVOIDANCE_MM;
 }
 
-/** The column map's cell size, shared with the prewarm for the same reason. */
+/** The column map's base cell size (used for <= 75 mm models). */
 export const COLUMN_MAP_CELL_MM = 0.2;
+
+/** Smooth C1 multi-scale column map cell size for a mesh (0.20 mm exact <= 75 mm). */
+export function computeColumnMapCellMm(mesh: THREE.Mesh): number {
+    const { dXy } = meshWorldScaleInvariants(mesh);
+    return smoothColPxMm(dXy);
+}
+
+let allowSyncColumnMapInRealm = false;
+
+/** Enable synchronous column map construction in worker realms so `_columnMap` is never null. */
+export function setAllowSyncColumnMapInRealm(enabled: boolean): void {
+    allowSyncColumnMapInRealm = enabled;
+}
 
 /** How many preset slots the hotkeys can switch between. */
 const PINNED_PRESET_SLOT_COUNT = 6;
@@ -231,7 +247,7 @@ export function prewarmSupportPlacement(mesh: THREE.Mesh): void {
     const sdf = getOrCreateSDFCache(mesh);
     sdf.refreshMatrix();
     const settings = getSettings();
-    sdf.enableColumnMap(columnClearanceMm(settings.shaft.diameterMm), COLUMN_MAP_CELL_MM);
+    sdf.enableColumnMap(columnClearanceMm(settings.shaft.diameterMm), computeColumnMapCellMm(mesh));
 }
 
 /**
@@ -658,11 +674,14 @@ export function calculateSmartPlacementV3(
     // only *activates* one — building it here put the whole walk on the hover
     // that opened Support, which is the placement latency it exists to avoid.
     // A missing map is requested from the worker and the next hover finds it.
+    const colCellMm = computeColumnMapCellMm(input.mesh);
     perfMark('placement:columnMap');
-    const columnMapReady = sdf.tryUseColumnMap(clearanceMm, COLUMN_MAP_CELL_MM);
+    const columnMapReady = (context?.allowSyncColumnMap || allowSyncColumnMapInRealm)
+        ? sdf.enableColumnMap(clearanceMm, colCellMm)
+        : sdf.tryUseColumnMap(clearanceMm, colCellMm);
     perfMeasure('placement:columnMap', 'placement:columnMap');
     if (!columnMapReady && typeof Worker !== 'undefined') {
-        void requestColumnClearanceMap(input.mesh, clearanceMm, COLUMN_MAP_CELL_MM).catch(() => {
+        void requestColumnClearanceMap(input.mesh, clearanceMm, colCellMm).catch(() => {
             // Opportunistic: the router runs without the map in the meantime.
         });
     }

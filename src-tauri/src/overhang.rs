@@ -999,9 +999,61 @@ fn build_region(
     }
 }
 
+/// Universal C1-smooth multi-scale ramp (Directive 3b):
+/// 0.000% drift for `x <= x0`, strictly C1 smooth with bounded asymptote.
+#[inline]
+pub fn s_c1(x: f64, x0: f64, w: f64) -> f64 {
+    if !(x > x0) {
+        return 0.0;
+    }
+    let d = x - x0;
+    let d2 = d * d;
+    d2 / (d2 + w * w)
+}
+
+#[inline]
+pub fn compute_d_xy(dx: f64, dy: f64) -> f64 {
+    let ax = dx.max(0.0);
+    let ay = dy.max(0.0);
+    ((ax * ax + ay * ay) * 0.5).sqrt()
+}
+
+#[inline]
+pub fn compute_d_char(dx: f64, dy: f64, dz: f64) -> f64 {
+    let ax = dx.max(0.0);
+    let ay = dy.max(0.0);
+    let az = dz.max(0.0);
+    ((ax * ax + ay * ay + az * az) / 3.0).sqrt()
+}
+
+#[inline]
+pub fn smooth_standoff_px_mm(d_xy: f64, grid_px_mm: f64) -> f64 {
+    (0.05 + 0.19 * s_c1(d_xy, 75.0, 165.0)).max(grid_px_mm)
+}
+
+#[inline]
+pub fn smooth_overhang_px_mm(d_xy: f64) -> f64 {
+    0.25 + 0.30 * s_c1(d_xy, 75.0, 140.0)
+}
+
+#[inline]
+pub fn smooth_scan_px_mm(d_char: f64) -> f64 {
+    0.05 + 0.08 * s_c1(d_char, 75.0, 130.0)
+}
+
+#[allow(dead_code)]
+#[inline]
+pub fn smooth_verify_px_mm(d_char: f64) -> f64 {
+    0.05 + 0.09 * s_c1(d_char, 75.0, 135.0)
+}
+
 /// Populate `max_cantilever_standoff_mm` and `core_backed_fraction` on each
 /// non-`steep_flat` overhang region using exact 2D Meijster squared-EDT against
 /// the eroded solid core of the backing slice `dz_back = max(2*h, 0.10 mm)` below.
+///
+/// Uses direct RLE-to-`standoffPxMm` rasterization, per-`l_back` tight XY crops
+/// padded by `1.60 mm` split into sparse active `64×64`-px tiles on wide rings,
+/// and a single global Rayon `par_iter` over `(region, l_back, tile)` work items.
 pub fn compute_overhang_cantilever_standoffs(
     regions: &mut [OverhangRegion],
     masks: &[dragonfruit_islands::model::RleMask],
@@ -1009,19 +1061,42 @@ pub fn compute_overhang_cantilever_standoffs(
     bbox_min_z: f64,
     layer_height_mm: f64,
 ) {
+    use dragonfruit_islands::model::GridRef;
     use dragonfruit_islands::rle::{
-        edt_2d_sq_rle_crop, rle_encode, EdtPolarity, GridBounds2D, MeijsterScratch,
+        edt_2d_sq_rle_crop, edt_2d_sq_rle_crop_scaled, rle_encode, EdtPolarity, GridBounds2D,
+        MeijsterScratch,
     };
+    use std::collections::HashMap;
 
     if regions.is_empty() || grid.px_mm <= 0.0 || layer_height_mm <= 0.0 {
         return;
     }
 
-    const CROP_PAD_MM: f64 = 1.6;
+    const CROP_PAD_MM: f64 = 1.60;
     const ERODE_RADIUS_MM: f64 = 0.20;
     const MAX_BACKED_STANDOFF_MM: f64 = 1.30;
     const CORE_BACKED_THRESHOLD_MM: f64 = 1.05;
     const UNBACKED_STANDOFF_CAP_MM: f64 = 2.50;
+    const TILE_SIZE_PX: i32 = 64;
+
+    let d_xy = compute_d_xy(
+        grid.width as f64 * grid.px_mm,
+        grid.height as f64 * grid.px_mm,
+    );
+    let standoff_px_mm = smooth_standoff_px_mm(d_xy, grid.px_mm);
+    let dst_w = ((grid.width as f64 * grid.px_mm) / standoff_px_mm)
+        .ceil()
+        .max(1.0) as i32;
+    let dst_h = ((grid.height as f64 * grid.px_mm) / standoff_px_mm)
+        .ceil()
+        .max(1.0) as i32;
+    let dst_grid = GridRef {
+        origin_x: grid.origin_x,
+        origin_z: grid.origin_z,
+        width: dst_w,
+        height: dst_h,
+        px_mm: standoff_px_mm,
+    };
 
     let dz_back = (2.0 * layer_height_mm).max(0.10);
     let dz_depths = [
@@ -1029,135 +1104,243 @@ pub fn compute_overhang_cantilever_standoffs(
         0.75_f64.max(dz_back),
         1.40_f64.max(dz_back),
     ];
-    let erode_radius_px = ((ERODE_RADIUS_MM / grid.px_mm).round() as u32).max(1);
+    let erode_radius_px = ((ERODE_RADIUS_MM / standoff_px_mm).round() as u32).max(1);
+    let pad_px = (CROP_PAD_MM / standoff_px_mm).ceil() as i32;
     let num_masks = masks.len() as isize;
 
+    struct StandoffTileWork {
+        region_idx: usize,
+        l_back: usize,
+        crop: GridBounds2D,
+        queries: Vec<(usize, i32, i32)>,
+    }
+
+    // Step 1: Collect per-region pixel_max_d buffers and flattened (region, l_back, tile) work items.
+    let mut region_pixel_max_d: Vec<Vec<f64>> = vec![Vec::new(); regions.len()];
+    let mut work_items: Vec<StandoffTileWork> = Vec::new();
+
+    for (region_idx, region) in regions.iter().enumerate() {
+        if region.steep_flat {
+            continue;
+        }
+        let fp = &region.footprint;
+        let fp_w = fp.width as usize;
+        let fp_h = fp.height as usize;
+        if fp_w == 0
+            || fp_h == 0
+            || fp.data.len() < fp_w * fp_h
+            || fp.surface_z.len() < fp_w * fp_h
+        {
+            continue;
+        }
+
+        let mut pixel_max_d: Vec<f64> = Vec::new();
+        let mut depth_queries: Vec<(usize, usize, i32, i32)> = Vec::new();
+        let x_lo = region.xy_min[0] as f64;
+        let x_hi = region.xy_max[0] as f64;
+        let y_lo = region.xy_min[1] as f64;
+        let y_hi = region.xy_max[1] as f64;
+
+        for py in 0..fp_h {
+            let wy = (fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64).clamp(y_lo, y_hi);
+            let row = ((-wy - dst_grid.origin_z) / standoff_px_mm).floor() as i32;
+            let row_off = py * fp_w;
+            for px_idx in 0..fp_w {
+                let idx = row_off + px_idx;
+                if fp.data[idx] == 0 {
+                    continue;
+                }
+                let p_idx = pixel_max_d.len();
+                let wz = fp.surface_z[idx] as f64;
+                let wx =
+                    (fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64).clamp(x_lo, x_hi);
+                let col = ((wx - dst_grid.origin_x) / standoff_px_mm).floor() as i32;
+
+                let mut out_of_bounds = false;
+                let mut layers = [0usize; 3];
+                for (k, &dz_k) in dz_depths.iter().enumerate() {
+                    let l_k = ((wz - dz_k - bbox_min_z) / layer_height_mm).floor() as isize;
+                    if l_k < 0 || l_k >= num_masks {
+                        out_of_bounds = true;
+                        break;
+                    }
+                    layers[k] = l_k as usize;
+                }
+                if out_of_bounds {
+                    pixel_max_d.push(UNBACKED_STANDOFF_CAP_MM);
+                } else {
+                    pixel_max_d.push(0.0);
+                    for &l_k in &layers {
+                        depth_queries.push((l_k, p_idx, col, row));
+                    }
+                }
+            }
+        }
+
+        if pixel_max_d.is_empty() {
+            continue;
+        }
+        region_pixel_max_d[region_idx] = pixel_max_d;
+
+        depth_queries.sort_unstable_by_key(|&(l, _, _, _)| l);
+
+        let mut start = 0usize;
+        while start < depth_queries.len() {
+            let l_back = depth_queries[start].0;
+            let mut end = start + 1;
+            while end < depth_queries.len() && depth_queries[end].0 == l_back {
+                end += 1;
+            }
+            let slice = &depth_queries[start..end];
+
+            let mut min_c = i32::MAX;
+            let mut max_c = i32::MIN;
+            let mut min_r = i32::MAX;
+            let mut max_r = i32::MIN;
+            for &(_, _, col, row) in slice {
+                if col < min_c {
+                    min_c = col;
+                }
+                if col > max_c {
+                    max_c = col;
+                }
+                if row < min_r {
+                    min_r = row;
+                }
+                if row > max_r {
+                    max_r = row;
+                }
+            }
+
+            let bbox_w = (max_c - min_c + 1 + 2 * pad_px).max(1) as usize;
+            let bbox_h = (max_r - min_r + 1 + 2 * pad_px).max(1) as usize;
+            let bbox_area = bbox_w.saturating_mul(bbox_h);
+
+            // Split sparse/hollow wide rings into 64×64-px tiles so empty interior void is skipped.
+            if bbox_area > 8 * slice.len() && bbox_area > 128 * 128 {
+                let mut tiles: HashMap<(i32, i32), Vec<(usize, i32, i32)>> = HashMap::new();
+                for &(_, p_idx, col, row) in slice {
+                    let tx = col.div_euclid(TILE_SIZE_PX);
+                    let ty = row.div_euclid(TILE_SIZE_PX);
+                    tiles.entry((tx, ty)).or_default().push((p_idx, col, row));
+                }
+                for (_, tile_queries) in tiles {
+                    let mut t_min_c = i32::MAX;
+                    let mut t_max_c = i32::MIN;
+                    let mut t_min_r = i32::MAX;
+                    let mut t_max_r = i32::MIN;
+                    for &(_, col, row) in &tile_queries {
+                        if col < t_min_c {
+                            t_min_c = col;
+                        }
+                        if col > t_max_c {
+                            t_max_c = col;
+                        }
+                        if row < t_min_r {
+                            t_min_r = row;
+                        }
+                        if row > t_max_r {
+                            t_max_r = row;
+                        }
+                    }
+                    let crop = GridBounds2D {
+                        min_x: t_min_c - pad_px,
+                        min_y: t_min_r - pad_px,
+                        width: (t_max_c - t_min_c + 1 + 2 * pad_px).max(1) as usize,
+                        height: (t_max_r - t_min_r + 1 + 2 * pad_px).max(1) as usize,
+                    };
+                    work_items.push(StandoffTileWork {
+                        region_idx,
+                        l_back,
+                        crop,
+                        queries: tile_queries,
+                    });
+                }
+            } else {
+                let crop = GridBounds2D {
+                    min_x: min_c - pad_px,
+                    min_y: min_r - pad_px,
+                    width: bbox_w,
+                    height: bbox_h,
+                };
+                let queries = slice
+                    .iter()
+                    .map(|&(_, p_idx, col, row)| (p_idx, col, row))
+                    .collect();
+                work_items.push(StandoffTileWork {
+                    region_idx,
+                    l_back,
+                    crop,
+                    queries,
+                });
+            }
+
+            start = end;
+        }
+    }
+
+    // Step 2: Evaluate all (region, l_back, tile) items across one global Rayon pool.
+    let tile_results: Vec<(usize, Vec<(usize, f64)>)> = work_items
+        .par_iter()
+        .map_init(MeijsterScratch::default, |scratch, work| {
+            let dt_sq = edt_2d_sq_rle_crop_scaled(
+                &masks[work.l_back],
+                grid,
+                &dst_grid,
+                work.crop,
+                EdtPolarity::ToErodedCore { erode_radius_px },
+                scratch,
+            );
+            let mut updates = Vec::with_capacity(work.queries.len());
+            for &(p_idx, col, row) in &work.queries {
+                let cx = col - work.crop.min_x;
+                let cy = row - work.crop.min_y;
+                let d_mm = if cx < 0
+                    || cy < 0
+                    || (cx as usize) >= work.crop.width
+                    || (cy as usize) >= work.crop.height
+                {
+                    UNBACKED_STANDOFF_CAP_MM
+                } else {
+                    let d2 = dt_sq[(cy as usize) * work.crop.width + (cx as usize)];
+                    if d2 == u32::MAX {
+                        UNBACKED_STANDOFF_CAP_MM
+                    } else {
+                        let standoff = ((d2 as f64).sqrt() * standoff_px_mm - ERODE_RADIUS_MM).max(0.0);
+                        if standoff > MAX_BACKED_STANDOFF_MM {
+                            UNBACKED_STANDOFF_CAP_MM
+                        } else {
+                            standoff
+                        }
+                    }
+                };
+                updates.push((p_idx, d_mm));
+            }
+            (work.region_idx, updates)
+        })
+        .collect();
+
+    for (region_idx, updates) in tile_results {
+        let pixel_max_d = &mut region_pixel_max_d[region_idx];
+        for (p_idx, d_mm) in updates {
+            if d_mm > pixel_max_d[p_idx] {
+                pixel_max_d[p_idx] = d_mm;
+            }
+        }
+    }
+
+    // Step 3: Reduce per-region p99 standoff + 2D footprint inscribed-radius floor in parallel.
     regions
         .par_iter_mut()
-        .for_each_init(MeijsterScratch::default, |scratch, region| {
-            if region.steep_flat {
+        .zip(region_pixel_max_d.par_iter_mut())
+        .for_each_init(MeijsterScratch::default, |scratch, (region, pixel_max_d)| {
+            let total_px = pixel_max_d.len();
+            if total_px == 0 {
                 return;
             }
             let fp = &region.footprint;
             let fp_w = fp.width as usize;
             let fp_h = fp.height as usize;
-            if fp_w == 0 || fp_h == 0 || fp.data.len() < fp_w * fp_h || fp.surface_z.len() < fp_w * fp_h {
-                return;
-            }
-
-            let min_col = (((region.xy_min[0] as f64 - CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
-                .floor() as i32;
-            let max_col = (((region.xy_max[0] as f64 + CROP_PAD_MM) - grid.origin_x) / grid.px_mm)
-                .ceil() as i32;
-            // GridRef: mask_y = -world_y, so higher world Y maps to lower mask row index.
-            let min_row = ((-(region.xy_max[1] as f64 + CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
-                .floor() as i32;
-            let max_row = ((-(region.xy_min[1] as f64 - CROP_PAD_MM) - grid.origin_z) / grid.px_mm)
-                .ceil() as i32;
-
-            let crop = GridBounds2D {
-                min_x: min_col,
-                min_y: min_row,
-                width: (max_col - min_col + 1).max(1) as usize,
-                height: (max_row - min_row + 1).max(1) as usize,
-            };
-
-            let mut pixel_max_d: Vec<f64> = Vec::new();
-            let mut depth_queries: Vec<(usize, usize, i32, i32)> = Vec::new();
-            let x_lo = region.xy_min[0] as f64;
-            let x_hi = region.xy_max[0] as f64;
-            let y_lo = region.xy_min[1] as f64;
-            let y_hi = region.xy_max[1] as f64;
-
-            for py in 0..fp_h {
-                let wy = (fp.origin_y as f64 + (py as f64 + 0.5) * fp.px_mm as f64).clamp(y_lo, y_hi);
-                let row = ((-wy - grid.origin_z) / grid.px_mm).floor() as i32;
-                let row_off = py * fp_w;
-                for px_idx in 0..fp_w {
-                    let idx = row_off + px_idx;
-                    if fp.data[idx] == 0 {
-                        continue;
-                    }
-                    let p_idx = pixel_max_d.len();
-                    let wz = fp.surface_z[idx] as f64;
-                    let wx = (fp.origin_x as f64 + (px_idx as f64 + 0.5) * fp.px_mm as f64).clamp(x_lo, x_hi);
-                    let col = ((wx - grid.origin_x) / grid.px_mm).floor() as i32;
-
-                    let mut out_of_bounds = false;
-                    let mut layers = [0usize; 3];
-                    for (k, &dz_k) in dz_depths.iter().enumerate() {
-                        let l_k = ((wz - dz_k - bbox_min_z) / layer_height_mm).floor() as isize;
-                        if l_k < 0 || l_k >= num_masks {
-                            out_of_bounds = true;
-                            break;
-                        }
-                        layers[k] = l_k as usize;
-                    }
-                    if out_of_bounds {
-                        pixel_max_d.push(UNBACKED_STANDOFF_CAP_MM);
-                    } else {
-                        pixel_max_d.push(0.0);
-                        for &l_k in &layers {
-                            depth_queries.push((l_k, p_idx, col, row));
-                        }
-                    }
-                }
-            }
-
-            let total_px = pixel_max_d.len();
-            if total_px == 0 {
-                return;
-            }
-
-            depth_queries.sort_unstable_by_key(|&(l, _, _, _)| l);
-
-            let mut start = 0usize;
-            while start < depth_queries.len() {
-                let l_back = depth_queries[start].0;
-                let mut end = start + 1;
-                while end < depth_queries.len() && depth_queries[end].0 == l_back {
-                    end += 1;
-                }
-
-                let dt_sq = edt_2d_sq_rle_crop(
-                    &masks[l_back],
-                    crop,
-                    EdtPolarity::ToErodedCore { erode_radius_px },
-                    scratch,
-                );
-
-                for &(_, p_idx, col, row) in &depth_queries[start..end] {
-                    if pixel_max_d[p_idx] >= UNBACKED_STANDOFF_CAP_MM {
-                        continue;
-                    }
-                    let cx = col - crop.min_x;
-                    let cy = row - crop.min_y;
-                    let d_mm = if cx < 0
-                        || cy < 0
-                        || (cx as usize) >= crop.width
-                        || (cy as usize) >= crop.height
-                    {
-                        UNBACKED_STANDOFF_CAP_MM
-                    } else {
-                        let d2 = dt_sq[(cy as usize) * crop.width + (cx as usize)];
-                        if d2 == u32::MAX {
-                            UNBACKED_STANDOFF_CAP_MM
-                        } else {
-                            let standoff = ((d2 as f64).sqrt() * grid.px_mm - ERODE_RADIUS_MM).max(0.0);
-                            if standoff > MAX_BACKED_STANDOFF_MM {
-                                UNBACKED_STANDOFF_CAP_MM
-                            } else {
-                                standoff
-                            }
-                        }
-                    };
-                    if d_mm > pixel_max_d[p_idx] {
-                        pixel_max_d[p_idx] = d_mm;
-                    }
-                }
-
-                start = end;
-            }
 
             let backed_px = pixel_max_d
                 .iter()
@@ -4418,6 +4601,114 @@ mod tests {
             regions.len(),
             1,
             "floating < 4 mm² thin blade with 2 µm bevel rim must NOT be pruned as rising-wall chamfer: {regions:?}"
+        );
+    }
+
+    #[test]
+    fn tiled_coarse_standoffs_220mm_tilted_ring_under_500ms() {
+        use dragonfruit_islands::model::{GridRef, RleMask, RleRun};
+
+        // Synthetic 220 mm tilted hollow ring: XY in [-110, 110], Z in [2.0, 12.0] across 60 layers.
+        let grid_px = 0.05_f64;
+        let gw = (220.0 / grid_px).ceil() as i32; // 4400
+        let gh = (220.0 / grid_px).ceil() as i32; // 4400
+        let grid = GridRef {
+            origin_x: -110.0,
+            origin_z: -110.0,
+            width: gw,
+            height: gh,
+            px_mm: grid_px,
+        };
+        let layer_height_mm = 0.10_f64;
+        let num_masks = 60usize;
+        let mut masks = Vec::with_capacity(num_masks);
+        for l in 0..num_masks {
+            let mut rows = vec![Vec::<RleRun>::new(); gh as usize];
+            let r_outer = 105.0 - (l as f64) * 0.05;
+            let r_inner = r_outer - 2.0;
+            for row in 0..gh {
+                let wy = -(grid.origin_z + (row as f64 + 0.5) * grid_px);
+                let dy2 = wy * wy;
+                if dy2 >= r_outer * r_outer {
+                    continue;
+                }
+                let x_out = (r_outer * r_outer - dy2).sqrt();
+                let c_lo = (((-x_out - grid.origin_x) / grid_px).floor() as i32).clamp(0, gw - 1);
+                let c_hi = (((x_out - grid.origin_x) / grid_px).ceil() as i32).clamp(0, gw);
+                if dy2 >= r_inner * r_inner {
+                    if c_hi > c_lo {
+                        rows[row as usize].push(RleRun { start: c_lo, length: c_hi - c_lo });
+                    }
+                } else {
+                    let x_in = (r_inner * r_inner - dy2).sqrt();
+                    let ci_lo = (((-x_in - grid.origin_x) / grid_px).ceil() as i32).clamp(0, gw);
+                    let ci_hi = (((x_in - grid.origin_x) / grid_px).floor() as i32).clamp(0, gw - 1);
+                    if ci_lo > c_lo {
+                        rows[row as usize].push(RleRun { start: c_lo, length: ci_lo - c_lo });
+                    }
+                    if c_hi > ci_hi {
+                        rows[row as usize].push(RleRun { start: ci_hi, length: c_hi - ci_hi });
+                    }
+                }
+            }
+            masks.push(RleMask { width: gw, height: gh, rows });
+        }
+
+        // Build a synthetic tilted ring OverhangRegion footprint at 0.5 mm px
+        let fp_px = 0.5_f32;
+        let fp_w = 440u32;
+        let fp_h = 440u32;
+        let mut data = vec![0u8; (fp_w * fp_h) as usize];
+        let mut surface_z = vec![0.0_f32; (fp_w * fp_h) as usize];
+        for py in 0..fp_h {
+            let wy = -110.0 + (py as f32 + 0.5) * fp_px;
+            for px in 0..fp_w {
+                let wx = -110.0 + (px as f32 + 0.5) * fp_px;
+                let r = (wx * wx + wy * wy).sqrt();
+                if (101.5..=104.5).contains(&r) {
+                    let idx = (py * fp_w + px) as usize;
+                    data[idx] = 1;
+                    // Tilt Z across X from 2.0 to 5.5 mm so queries hit ~35 distinct backing layers
+                    surface_z[idx] = 3.75 + (wx / 110.0) * 1.75;
+                }
+            }
+        }
+        let mut regions = vec![OverhangRegion {
+            triangle_ids: vec![0],
+            triangle_centroids: vec![[0.0, 0.0, 3.75]],
+            area_mm2: 2000.0,
+            projected_area_mm2: 1900.0,
+            angle_deg: 20.0,
+            normal: [0.0, 0.0, -1.0],
+            xy_min: [-105.0, -105.0],
+            xy_max: [105.0, 105.0],
+            min_z: 2.0,
+            max_z: 5.5,
+            footprint: FootprintMask {
+                width: fp_w,
+                height: fp_h,
+                origin_x: -110.0,
+                origin_y: -110.0,
+                px_mm: fp_px,
+                data,
+                surface_z,
+            },
+            drag_moment_mm3: 0.0,
+            drag_dir_deg: 0.0,
+            steep_flat: false,
+            perimeter_loops: Vec::new(),
+            max_cantilever_standoff_mm: None,
+            core_backed_fraction: None,
+        }];
+
+        let t0 = std::time::Instant::now();
+        compute_overhang_cantilever_standoffs(&mut regions, &masks, &grid, 0.0, layer_height_mm);
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert!(regions[0].max_cantilever_standoff_mm.is_some());
+        assert!(regions[0].core_backed_fraction.is_some());
+        assert!(
+            elapsed_ms < 500,
+            "220 mm tilted ring standoff EDT took {elapsed_ms} ms, expected < 500 ms"
         );
     }
 }

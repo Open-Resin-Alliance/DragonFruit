@@ -30,12 +30,19 @@ import {
     unregisterMeshForAutoBrace,
 } from '../autoBracing/meshGeometryStore';
 import { runSupportAnalysis, type SupportAnalysisResult } from './supportAnalysis';
-import { computeAutoSupportPlan } from './autoPlace';
+import { closeResidualSliceIslands, computeAutoSupportPlan } from './autoPlace';
+import { buildSupportTriangleSoup } from './sliceVerification';
 import { setResolvedSizingBands } from './parameterSizing';
 import type { SizingBand } from './settings';
-import { setModelMesh } from './meshStore';
+import { getModelMesh, setModelMesh } from './meshStore';
 import type { AutoSupportSettings } from './settings';
 import type { AutoSupportPlan } from './types';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import {
+    columnClearanceMm,
+    computeColumnMapCellMm,
+    setAllowSyncColumnMapInRealm,
+} from '../PlacementLogicV3/SmartPlacementV3';
 
 /**
  * A scene mesh on the wire. Arrays are **copied**, never transferred: the main
@@ -115,13 +122,30 @@ export type AutoPlaceWorkerPayload = {
 
 export type AutoPlaceWorkerRequest =
     | { type: 'run'; requestId: number; payload: AutoPlaceWorkerPayload }
-    | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload };
+    | { type: 'analyze'; requestId: number; payload: AutoPlaceWorkerPayload }
+    | { type: 'build-support-soup'; requestId: number; modelId: string; support: SupportState }
+    | {
+        type: 'close-residuals';
+        requestId: number;
+        modelId: string;
+        plan: AutoSupportPlan;
+        residuals: SerializedIsland[];
+        settingsOverride?: Partial<AutoSupportSettings>;
+    };
 
 export type AutoPlaceWorkerResponse =
     | { type: 'started'; requestId: number }
     | { type: 'progress'; requestId: number; progress: AutoPlaceProgress }
     | { type: 'result'; requestId: number; plan: AutoSupportPlan | null }
     | { type: 'analysis'; requestId: number; result: SupportAnalysisResult }
+    | { type: 'support-soup'; requestId: number; soup: Float32Array }
+    | {
+        type: 'closed-residuals';
+        requestId: number;
+        plan: AutoSupportPlan;
+        placed: number;
+        unresolved: SerializedIsland[];
+    }
     | { type: 'error'; requestId: number; error: string; stack?: string };
 
 export function serializeIsland(island: DetectedIsland): SerializedIsland {
@@ -311,6 +335,25 @@ export function seedAutoPlaceEnvironment(payload: AutoPlaceWorkerPayload): {
         setModelMesh(payload.modelId, mesh);
         registerMeshForAutoBrace(payload.modelId, mesh.geometry as THREE.BufferGeometry, mesh.matrixWorld);
         activeMeshModelIds.add(payload.modelId);
+        // Synchronously prewarm ColumnClearanceMap in worker realm so _columnMap is never null.
+        setAllowSyncColumnMapInRealm(true);
+        const sdf = getOrCreateSDFCache(mesh);
+        sdf.refreshMatrix();
+        const colCellMm = computeColumnMapCellMm(mesh);
+        const clearances = new Set<number>();
+        if (typeof payload.appSettings.shaft?.diameterMm === 'number' && Number.isFinite(payload.appSettings.shaft.diameterMm)) {
+            clearances.add(columnClearanceMm(payload.appSettings.shaft.diameterMm));
+        }
+        if (payload.sizingBands) {
+            for (const band of Object.values(payload.sizingBands)) {
+                if (typeof band.shaftDiameterMm === 'number' && Number.isFinite(band.shaftDiameterMm)) {
+                    clearances.add(columnClearanceMm(band.shaftDiameterMm));
+                }
+            }
+        }
+        for (const clearance of clearances) {
+            sdf.prewarmColumnMap(clearance, colCellMm);
+        }
     } else {
         setModelMesh(payload.modelId, null);
     }
@@ -383,4 +426,41 @@ export function runSupportAnalysisRequest(
     const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload);
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
     return runSupportAnalysis(payload, mesh, onProgress, cavityMesh);
+}
+
+/** Build flat Float32Array support triangle soup off the UI thread. */
+export function runBuildSupportSoupRequest(
+    modelId: string,
+    support: SupportState,
+): Float32Array {
+    return buildSupportTriangleSoup(support, modelId);
+}
+
+/** Close residual slice islands off the UI thread, reusing the warm worker SDF + ColumnClearanceMap. */
+export function runCloseResidualsRequest(
+    modelId: string,
+    plan: AutoSupportPlan,
+    residuals: SerializedIsland[],
+    settingsOverride?: Partial<AutoSupportSettings>,
+    onProgress?: (progress: AutoPlaceProgress) => void,
+): { plan: AutoSupportPlan; placed: number; unresolved: SerializedIsland[] } {
+    const mesh = getModelMesh(modelId);
+    if (!mesh) {
+        return { plan, placed: 0, unresolved: residuals };
+    }
+    onProgress?.(autoPlaceProgress('Verifying slice islands', 0, Math.max(1, residuals.length)));
+    const detected: DetectedIsland[] = residuals.map((island) => ({
+        ...island,
+        contact: new THREE.Vector3(island.contact.x, island.contact.y, island.contact.z),
+        ...(island.subApexes
+            ? { subApexes: island.subApexes.map((p) => ({ x: p.x, y: p.y, z: p.z })) }
+            : {}),
+    }));
+    const closed = closeResidualSliceIslands(plan, detected, modelId, mesh, settingsOverride);
+    onProgress?.(autoPlaceProgress('Verifying slice islands', Math.max(1, residuals.length), Math.max(1, residuals.length)));
+    return {
+        plan: closed.plan,
+        placed: closed.placed,
+        unresolved: closed.unresolved.map(serializeIsland),
+    };
 }

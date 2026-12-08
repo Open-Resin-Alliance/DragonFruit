@@ -1,10 +1,12 @@
 use crate::model::*;
 use crate::pipeline::postprocess_with_mode;
 use crate::rasterize::rasterize_triangles_for_island_scan;
+use crate::rle::coarsen_rle_mask;
 use crate::scan::scan_layer;
 use crate::tracker::{IslandTracker, SolidBranchTracker};
 use dragonfruit_slicing_engine::geometry::Triangle;
 use rayon::prelude::*;
+use std::collections::{HashMap, HashSet};
 
 const EPS: f64 = 1e-6;
 
@@ -41,6 +43,32 @@ pub fn run_island_scan_streaming(
     store_labels: bool,
     on_progress: Option<&(dyn Fn(u32, u32) + Sync)>,
 ) -> IslandScanResult {
+    run_island_scan_streaming_with_standoff_masks(
+        job,
+        triangles,
+        bbox_min_z,
+        bbox_max_z,
+        store_labels,
+        None,
+        on_progress,
+    )
+    .0
+}
+
+/// Streaming island scan with optional on-the-fly coarsened standoff mask capture.
+///
+/// Always captures compact first-layer birth runs when `store_labels == false`
+/// so `extract_first_layer_footprints_world_f32()` works identically to the batch
+/// pipeline without retaining the full 3D label volume.
+pub fn run_island_scan_streaming_with_standoff_masks(
+    job: &IslandScanJob,
+    triangles: &[Triangle],
+    bbox_min_z: f64,
+    bbox_max_z: f64,
+    store_labels: bool,
+    standoff_grid: Option<&GridRef>,
+    on_progress: Option<&(dyn Fn(u32, u32) + Sync)>,
+) -> (IslandScanResult, Vec<RleMask>) {
     let num_layers = job.num_layers as usize;
 
     let mut tracker = IslandTracker::with_candidate_reach(
@@ -103,6 +131,10 @@ pub fn run_island_scan_streaming(
     let mut prev_mask: Option<RleMask> = None;
     let mut prev_island_labels: Option<RleLabels> = None;
     let mut island_labels_per_layer = Vec::with_capacity(if store_labels { num_layers } else { 0 });
+    let mut birth_label_runs: HashMap<i32, Vec<(usize, i32, i32)>> = HashMap::new();
+    let mut seen_birth_ids: HashSet<i32> = HashSet::new();
+    let mut standoff_masks: Vec<RleMask> =
+        Vec::with_capacity(if standoff_grid.is_some() { num_layers } else { 0 });
 
     let mut chunk_start = 0usize;
     while chunk_start < num_layers {
@@ -156,7 +188,30 @@ pub fn run_island_scan_streaming(
             branch_tracker.process_layer(l as u32, &lr.solid_mask);
 
             // Update window (older layers are dropped from memory here)
+            if let Some(sg) = standoff_grid {
+                standoff_masks.push(coarsen_rle_mask(&current_mask, &job.grid, sg));
+            }
             prev_mask = Some(current_mask);
+
+            if !store_labels {
+                let mut new_ids_this_layer: Vec<i32> = Vec::new();
+                for (row, runs) in island_labels.rows.iter().enumerate() {
+                    for run in runs {
+                        if run.id <= 0 || seen_birth_ids.contains(&run.id) {
+                            continue;
+                        }
+                        let entry = birth_label_runs.entry(run.id).or_insert_with(|| {
+                            new_ids_this_layer.push(run.id);
+                            Vec::new()
+                        });
+                        entry.push((row, run.start, run.length));
+                    }
+                }
+                for id in new_ids_this_layer {
+                    seen_birth_ids.insert(id);
+                }
+            }
+
             prev_island_labels = Some(island_labels.clone());
 
             if store_labels {
@@ -184,7 +239,10 @@ pub fn run_island_scan_streaming(
         job.candidate_only,
     );
     result.sub_volume_branches = branch_tracker.finalize();
-    result
+    if !store_labels {
+        result.birth_label_runs = birth_label_runs;
+    }
+    (result, standoff_masks)
 }
 
 #[cfg(test)]
@@ -541,5 +599,69 @@ mod tests {
         );
         assert!(b.h_span_mm >= 4.5, "h_span={}", b.h_span_mm);
         assert!((b.slices[0].z_mm - b.z_birth_mm).abs() < 1e-9);
+    }
+
+    #[test]
+    fn streaming_birth_footprints_match_batch_without_store_labels() {
+        let mut flat: Vec<f32> = Vec::new();
+        for (x0, x1, y0, y1, z0, z1) in [
+            (1.0_f32, 3.0_f32, 1.0_f32, 3.0_f32, 0.0_f32, 0.50_f32),
+            (5.0_f32, 7.0_f32, 1.0_f32, 3.0_f32, 0.20_f32, 0.50_f32),
+        ] {
+            flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
+            flat.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
+            flat.extend_from_slice(&[x1, y0, z0, x1, y0, z1, x1, y1, z1]);
+            flat.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y1, z0]);
+            flat.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
+            flat.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
+            flat.extend_from_slice(&[x0, y1, z0, x0, y1, z1, x1, y1, z1]);
+            flat.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x1, y1, z0]);
+            flat.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
+            flat.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+            flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x1, y1, z0]);
+            flat.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x1, y0, z0]);
+        }
+        let tris = parse_triangles(&flat);
+        let job = IslandScanJob {
+            px_mm: 0.25,
+            support_buffer_mm: 0.25,
+            connectivity: Connectivity::Eight,
+            min_island_area_mm2: 0.0001,
+            layer_height_mm: 0.05,
+            grid: GridRef {
+                origin_x: 0.0,
+                origin_z: -4.0,
+                width: 32,
+                height: 16,
+                px_mm: 0.25,
+            },
+            num_layers: 10,
+            min_overlap_px: 1,
+            overlap_neighborhood_px: 1,
+            candidate_only: true,
+            bbox_min_z: 0.0,
+            plate_z: 0.0,
+        };
+        let with_labels = run_island_scan_streaming(&job, &tris, 0.0, 0.50, true, None);
+        let without_labels = run_island_scan_streaming(&job, &tris, 0.0, 0.50, false, None);
+        assert!(without_labels.island_labels_per_layer.is_empty());
+        let fp_ref: std::collections::BTreeMap<u32, Vec<f32>> = with_labels
+            .islands
+            .iter()
+            .zip(with_labels.extract_first_layer_footprints_world_f32())
+            .map(|(isl, fp)| (isl.id.0, fp))
+            .collect();
+        let fp_stream: std::collections::BTreeMap<u32, Vec<f32>> = without_labels
+            .islands
+            .iter()
+            .zip(without_labels.extract_first_layer_footprints_world_f32())
+            .map(|(isl, fp)| (isl.id.0, fp))
+            .collect();
+        assert_eq!(fp_stream.len(), fp_ref.len());
+        assert!(!fp_ref.is_empty() && fp_ref.values().any(|v| !v.is_empty()));
+        assert_eq!(
+            fp_stream, fp_ref,
+            "streaming scan with store_labels=false must preserve exact first-layer footprints"
+        );
     }
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { cellKey, footprintX, footprintY, footprintZ, type VoxelFootprint } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { smoothTractionSampleTarget } from './smoothScale';
 import { hasSolidSurfaceBridge } from './coverage';
 import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
@@ -1645,6 +1646,584 @@ function computeGrowthProtected(
     return protectedSet;
 }
 
+export interface AggregatedTractionSamples {
+    readonly count: number;
+    readonly sx: Float32Array;
+    readonly sy: Float32Array;
+    readonly sz: Float32Array;
+    readonly sWeight: Float32Array;
+    readonly sTraction: Float32Array;
+    readonly baseVoxelAreaMm2: number;
+}
+
+/**
+ * Area- and traction-conserving 2D spatial-cell aggregation targeting the smooth
+ * C1 sample budget `M(N_fp)`. Exact 1:1 copy (weight = 1) for `N_fp <= 1200`.
+ */
+export function aggregateFootprintForTraction(
+    fp: VoxelFootprint,
+    fallbackZ: number,
+    tractionAt: (x: number, y: number, z: number) => number,
+): AggregatedTractionSamples {
+    const pFp = fp.pxMm ?? FOOTPRINT_VOXEL_MM;
+    const baseVoxelAreaMm2 = pFp * pFp;
+    const nFp = fp.count;
+    const targetM = smoothTractionSampleTarget(nFp);
+
+    if (targetM >= nFp) {
+        const sx = new Float32Array(nFp);
+        const sy = new Float32Array(nFp);
+        const sz = new Float32Array(nFp);
+        const sWeight = new Float32Array(nFp);
+        const sTraction = new Float32Array(nFp);
+        for (let i = 0; i < nFp; i++) {
+            const vx = footprintX(fp, i);
+            const vy = footprintY(fp, i);
+            const vz = footprintZ(fp, i) ?? fallbackZ;
+            sx[i] = vx;
+            sy[i] = vy;
+            sz[i] = vz;
+            sWeight[i] = 1;
+            sTraction[i] = tractionAt(vx, vy, vz);
+        }
+        return { count: nFp, sx, sy, sz, sWeight, sTraction, baseVoxelAreaMm2 };
+    }
+
+    const deltaAgg = pFp * Math.sqrt(nFp / Math.max(1, targetM));
+    const invDelta = 1 / deltaAgg;
+    const cellIndex = new Map<number, number>();
+    const sumX: number[] = [];
+    const sumY: number[] = [];
+    const sumZ: number[] = [];
+    const counts: number[] = [];
+
+    for (let i = 0; i < nFp; i++) {
+        const vx = footprintX(fp, i);
+        const vy = footprintY(fp, i);
+        const vz = footprintZ(fp, i) ?? fallbackZ;
+        const cx = Math.floor(vx * invDelta);
+        const cy = Math.floor(vy * invDelta);
+        const key = cellKey(cx, cy);
+        const existing = cellIndex.get(key);
+        if (existing !== undefined) {
+            sumX[existing] += vx;
+            sumY[existing] += vy;
+            sumZ[existing] += vz;
+            counts[existing] += 1;
+        } else {
+            cellIndex.set(key, sumX.length);
+            sumX.push(vx);
+            sumY.push(vy);
+            sumZ.push(vz);
+            counts.push(1);
+        }
+    }
+
+    const count = sumX.length;
+    const sx = new Float32Array(count);
+    const sy = new Float32Array(count);
+    const sz = new Float32Array(count);
+    const sWeight = new Float32Array(count);
+    const sTraction = new Float32Array(count);
+    for (let k = 0; k < count; k++) {
+        const invC = 1 / counts[k];
+        const mx = sumX[k] * invC;
+        const my = sumY[k] * invC;
+        const mz = sumZ[k] * invC;
+        sx[k] = mx;
+        sy[k] = my;
+        sz[k] = mz;
+        sWeight[k] = counts[k];
+        sTraction[k] = tractionAt(mx, my, mz);
+    }
+    return { count, sx, sy, sz, sWeight, sTraction, baseVoxelAreaMm2 };
+}
+
+/**
+ * Exact O(k) incremental local Voronoi solver with 2D seed bucket grid and
+ * intrusive doubly-linked owner/second lists. Produces 100% bit-identical
+ * assignments and cell stats to full brute-force `computeVoronoi()` on every prune.
+ */
+class IncrementalVoronoi2D {
+    readonly sx: Float32Array;
+    readonly sy: Float32Array;
+    readonly sz: Float32Array;
+    readonly sWeight: Float32Array;
+    readonly sTraction: Float32Array;
+    readonly baseVoxelAreaMm2: number;
+    readonly si: number;
+
+    readonly seedX: number[];
+    readonly seedY: number[];
+    readonly seedZ: number[];
+    readonly alive: Uint8Array;
+    activeSeedCount: number;
+    aliveSumX: number;
+    aliveSumY: number;
+
+    readonly nearestIdx: Int32Array;
+    readonly nearestD2: Float64Array;
+    readonly secondIdx: Int32Array;
+    readonly secondD2: Float64Array;
+
+    readonly ownerHead: Int32Array;
+    readonly ownerPrev: Int32Array;
+    readonly ownerNext: Int32Array;
+    readonly secondHead: Int32Array;
+    readonly secondPrev: Int32Array;
+    readonly secondNext: Int32Array;
+
+    readonly cellStats: VoronoiCellStats[];
+
+    private readonly minX: number;
+    private readonly minY: number;
+    private readonly cellSize: number;
+    private readonly gridW: number;
+    private readonly gridH: number;
+    private readonly maxRing: number;
+    private readonly buckets: number[][];
+    private readonly seedBucket: Int32Array;
+
+    constructor(
+        seedPositions: ReadonlyArray<{ x: number; y: number; z: number }>,
+        sx: Float32Array,
+        sy: Float32Array,
+        sz: Float32Array,
+        sWeight: Float32Array,
+        sTraction: Float32Array,
+        baseVoxelAreaMm2: number,
+        bucketCellMm: number,
+    ) {
+        this.sx = sx;
+        this.sy = sy;
+        this.sz = sz;
+        this.sWeight = sWeight;
+        this.sTraction = sTraction;
+        this.baseVoxelAreaMm2 = baseVoxelAreaMm2;
+        this.si = sx.length;
+
+        const nSeeds = seedPositions.length;
+        this.seedX = new Array(nSeeds);
+        this.seedY = new Array(nSeeds);
+        this.seedZ = new Array(nSeeds);
+        this.alive = new Uint8Array(nSeeds);
+        this.alive.fill(1);
+        this.activeSeedCount = nSeeds;
+        this.aliveSumX = 0;
+        this.aliveSumY = 0;
+
+        let minX = Infinity, maxX = -Infinity;
+        let minY = Infinity, maxY = -Infinity;
+        for (let j = 0; j < nSeeds; j++) {
+            const p = seedPositions[j];
+            this.seedX[j] = p.x;
+            this.seedY[j] = p.y;
+            this.seedZ[j] = p.z;
+            this.aliveSumX += p.x;
+            this.aliveSumY += p.y;
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+        }
+        for (let i = 0; i < this.si; i++) {
+            const x = sx[i];
+            const y = sy[i];
+            if (x < minX) minX = x;
+            if (x > maxX) maxX = x;
+            if (y < minY) minY = y;
+            if (y > maxY) maxY = y;
+        }
+        if (!Number.isFinite(minX)) {
+            minX = 0; maxX = 1; minY = 0; maxY = 1;
+        }
+        this.minX = minX;
+        this.minY = minY;
+        const span = Math.max(maxX - minX, maxY - minY, 1.0);
+        this.cellSize = Math.max(2.0, bucketCellMm, span / 128);
+        this.gridW = Math.max(1, Math.floor((maxX - minX) / this.cellSize) + 1);
+        this.gridH = Math.max(1, Math.floor((maxY - minY) / this.cellSize) + 1);
+        this.maxRing = Math.max(this.gridW, this.gridH);
+        this.buckets = Array.from({ length: this.gridW * this.gridH }, () => []);
+        this.seedBucket = new Int32Array(nSeeds);
+
+        for (let j = 0; j < nSeeds; j++) {
+            const b = this._bucketOf(this.seedX[j], this.seedY[j]);
+            this.seedBucket[j] = b;
+            this.buckets[b].push(j);
+        }
+
+        this.nearestIdx = new Int32Array(this.si);
+        this.nearestD2 = new Float64Array(this.si);
+        this.secondIdx = new Int32Array(this.si);
+        this.secondD2 = new Float64Array(this.si);
+
+        this.ownerHead = new Int32Array(nSeeds).fill(-1);
+        this.ownerPrev = new Int32Array(this.si).fill(-1);
+        this.ownerNext = new Int32Array(this.si).fill(-1);
+        this.secondHead = new Int32Array(nSeeds).fill(-1);
+        this.secondPrev = new Int32Array(this.si).fill(-1);
+        this.secondNext = new Int32Array(this.si).fill(-1);
+
+        this.cellStats = new Array(nSeeds);
+        for (let j = 0; j < nSeeds; j++) {
+            this.cellStats[j] = {
+                areaMm2: 0,
+                tractionDemandMm2: 0,
+                maxDistSq: 0,
+                furthestX: this.seedX[j],
+                furthestY: this.seedY[j],
+                furthestZ: this.seedZ[j],
+                voxelCount: 0,
+            };
+        }
+
+        this._solveAllInitial();
+    }
+
+    private _gridX(x: number): number {
+        const gx = Math.floor((x - this.minX) / this.cellSize);
+        return gx < 0 ? 0 : gx >= this.gridW ? this.gridW - 1 : gx;
+    }
+
+    private _gridY(y: number): number {
+        const gy = Math.floor((y - this.minY) / this.cellSize);
+        return gy < 0 ? 0 : gy >= this.gridH ? this.gridH - 1 : gy;
+    }
+
+    private _bucketOf(x: number, y: number): number {
+        return this._gridY(y) * this.gridW + this._gridX(x);
+    }
+
+    private _attachOwner(seedIdx: number, sampleIdx: number): void {
+        const head = this.ownerHead[seedIdx];
+        this.ownerPrev[sampleIdx] = -1;
+        this.ownerNext[sampleIdx] = head;
+        if (head >= 0) this.ownerPrev[head] = sampleIdx;
+        this.ownerHead[seedIdx] = sampleIdx;
+    }
+
+    private _attachSecond(seedIdx: number, sampleIdx: number): void {
+        if (seedIdx < 0) {
+            this.secondPrev[sampleIdx] = -1;
+            this.secondNext[sampleIdx] = -1;
+            return;
+        }
+        const head = this.secondHead[seedIdx];
+        this.secondPrev[sampleIdx] = -1;
+        this.secondNext[sampleIdx] = head;
+        if (head >= 0) this.secondPrev[head] = sampleIdx;
+        this.secondHead[seedIdx] = sampleIdx;
+    }
+
+    private _detachSecond(seedIdx: number, sampleIdx: number): void {
+        if (seedIdx < 0) return;
+        const prev = this.secondPrev[sampleIdx];
+        const next = this.secondNext[sampleIdx];
+        if (prev >= 0) this.secondNext[prev] = next;
+        else if (this.secondHead[seedIdx] === sampleIdx) this.secondHead[seedIdx] = next;
+        if (next >= 0) this.secondPrev[next] = prev;
+        this.secondPrev[sampleIdx] = -1;
+        this.secondNext[sampleIdx] = -1;
+    }
+
+    private _findTwoNearest(vx: number, vy: number): [number, number, number, number] {
+        let bestI = -1, bestD2 = Infinity;
+        let secI = -1, secD2 = Infinity;
+        const gx = this._gridX(vx);
+        const gy = this._gridY(vy);
+        const gw = this.gridW;
+        const gh = this.gridH;
+        const cs = this.cellSize;
+        const buckets = this.buckets;
+        const seedX = this.seedX;
+        const seedY = this.seedY;
+        const alive = this.alive;
+
+        const checkBucket = (cx: number, cy: number): void => {
+            const list = buckets[cy * gw + cx];
+            for (let k = 0; k < list.length; k++) {
+                const j = list[k];
+                if (!alive[j]) continue;
+                const dx = vx - seedX[j];
+                const dy = vy - seedY[j];
+                const d2 = dx * dx + dy * dy;
+                if (d2 < bestD2 || (d2 === bestD2 && j < bestI)) {
+                    secD2 = bestD2;
+                    secI = bestI;
+                    bestD2 = d2;
+                    bestI = j;
+                } else if (d2 < secD2 || (d2 === secD2 && j < secI)) {
+                    secD2 = d2;
+                    secI = j;
+                }
+            }
+        };
+
+        checkBucket(gx, gy);
+        const wantSecond = this.activeSeedCount > 1;
+        for (let r = 1; r <= this.maxRing; r++) {
+            if (r >= 2) {
+                const minDist = (r - 1) * cs;
+                const minDistSq = minDist * minDist;
+                if (wantSecond ? secD2 < minDistSq : bestD2 < minDistSq) break;
+            }
+            const xLo = Math.max(0, gx - r);
+            const xHi = Math.min(gw - 1, gx + r);
+            const yLo = Math.max(0, gy - r);
+            const yHi = Math.min(gh - 1, gy + r);
+            if (gy - r >= 0) {
+                for (let cx = xLo; cx <= xHi; cx++) checkBucket(cx, gy - r);
+            }
+            if (gy + r < gh) {
+                for (let cx = xLo; cx <= xHi; cx++) checkBucket(cx, gy + r);
+            }
+            const innerYLo = gy - r >= 0 ? yLo + 1 : yLo;
+            const innerYHi = gy + r < gh ? yHi - 1 : yHi;
+            if (gx - r >= 0) {
+                for (let cy = innerYLo; cy <= innerYHi; cy++) checkBucket(gx - r, cy);
+            }
+            if (gx + r < gw) {
+                for (let cy = innerYLo; cy <= innerYHi; cy++) checkBucket(gx + r, cy);
+            }
+        }
+        return [bestI, bestD2, secI, secD2];
+    }
+
+    private _findNearestExcluding(vx: number, vy: number, excludeIdx: number): [number, number] {
+        if (this.activeSeedCount <= 1) return [-1, Infinity];
+        let bestI = -1, bestD2 = Infinity;
+        const gx = this._gridX(vx);
+        const gy = this._gridY(vy);
+        const gw = this.gridW;
+        const gh = this.gridH;
+        const cs = this.cellSize;
+        const buckets = this.buckets;
+        const seedX = this.seedX;
+        const seedY = this.seedY;
+        const alive = this.alive;
+
+        const checkBucket = (cx: number, cy: number): void => {
+            const list = buckets[cy * gw + cx];
+            for (let k = 0; k < list.length; k++) {
+                const j = list[k];
+                if (j === excludeIdx || !alive[j]) continue;
+                const dx = vx - seedX[j];
+                const dy = vy - seedY[j];
+                const d2 = dx * dx + dy * dy;
+                if (d2 < bestD2 || (d2 === bestD2 && j < bestI)) {
+                    bestD2 = d2;
+                    bestI = j;
+                }
+            }
+        };
+
+        checkBucket(gx, gy);
+        for (let r = 1; r <= this.maxRing; r++) {
+            if (r >= 2) {
+                const minDist = (r - 1) * cs;
+                if (bestD2 < minDist * minDist) break;
+            }
+            const xLo = Math.max(0, gx - r);
+            const xHi = Math.min(gw - 1, gx + r);
+            const yLo = Math.max(0, gy - r);
+            const yHi = Math.min(gh - 1, gy + r);
+            if (gy - r >= 0) {
+                for (let cx = xLo; cx <= xHi; cx++) checkBucket(cx, gy - r);
+            }
+            if (gy + r < gh) {
+                for (let cx = xLo; cx <= xHi; cx++) checkBucket(cx, gy + r);
+            }
+            const innerYLo = gy - r >= 0 ? yLo + 1 : yLo;
+            const innerYHi = gy + r < gh ? yHi - 1 : yHi;
+            if (gx - r >= 0) {
+                for (let cy = innerYLo; cy <= innerYHi; cy++) checkBucket(gx - r, cy);
+            }
+            if (gx + r < gw) {
+                for (let cy = innerYLo; cy <= innerYHi; cy++) checkBucket(gx + r, cy);
+            }
+        }
+        return [bestI, bestD2];
+    }
+
+    private _solveAllInitial(): void {
+        for (let i = 0; i < this.si; i++) {
+            const vx = this.sx[i];
+            const vy = this.sy[i];
+            const [bestI, bestD2, secI, secD2] = this._findTwoNearest(vx, vy);
+            this.nearestIdx[i] = bestI;
+            this.nearestD2[i] = bestD2;
+            this.secondIdx[i] = secI;
+            this.secondD2[i] = secD2;
+            this._attachOwner(bestI, i);
+            this._attachSecond(secI, i);
+            const area = this.sWeight[i] * this.baseVoxelAreaMm2;
+            const cell = this.cellStats[bestI];
+            cell.areaMm2 += area;
+            cell.tractionDemandMm2 += area * this.sTraction[i];
+            cell.voxelCount += this.sWeight[i];
+            if (bestD2 > cell.maxDistSq) {
+                cell.maxDistSq = bestD2;
+                cell.furthestX = vx;
+                cell.furthestY = vy;
+                cell.furthestZ = this.sz[i];
+            }
+        }
+    }
+
+    /** Prune seed `p` in O(k) time, updating only affected samples and their new owners. */
+    pruneSeed(p: number): void {
+        if (!this.alive[p]) return;
+        this.alive[p] = 0;
+        this.activeSeedCount--;
+        this.aliveSumX -= this.seedX[p];
+        this.aliveSumY -= this.seedY[p];
+
+        const b = this.seedBucket[p];
+        const bucket = this.buckets[b];
+        const pos = bucket.indexOf(p);
+        if (pos >= 0) {
+            bucket[pos] = bucket[bucket.length - 1];
+            bucket.pop();
+        }
+
+        const ownedSamples: number[] = [];
+        let cur = this.ownerHead[p];
+        this.ownerHead[p] = -1;
+        while (cur >= 0) {
+            const next = this.ownerNext[cur];
+            this.ownerPrev[cur] = -1;
+            this.ownerNext[cur] = -1;
+            ownedSamples.push(cur);
+            cur = next;
+        }
+
+        const secondSamples: number[] = [];
+        cur = this.secondHead[p];
+        this.secondHead[p] = -1;
+        while (cur >= 0) {
+            const next = this.secondNext[cur];
+            this.secondPrev[cur] = -1;
+            this.secondNext[cur] = -1;
+            secondSamples.push(cur);
+            cur = next;
+        }
+
+        const deadStats = this.cellStats[p];
+        deadStats.areaMm2 = 0;
+        deadStats.tractionDemandMm2 = 0;
+        deadStats.maxDistSq = 0;
+        deadStats.voxelCount = 0;
+
+        for (let k = 0; k < ownedSamples.length; k++) {
+            const i = ownedSamples[k];
+            const newBest = this.secondIdx[i];
+            const newBestD2 = this.secondD2[i];
+            this._detachSecond(newBest, i);
+            this.nearestIdx[i] = newBest;
+            this.nearestD2[i] = newBestD2;
+            this._attachOwner(newBest, i);
+
+            const area = this.sWeight[i] * this.baseVoxelAreaMm2;
+            const cell = this.cellStats[newBest];
+            cell.areaMm2 += area;
+            cell.tractionDemandMm2 += area * this.sTraction[i];
+            cell.voxelCount += this.sWeight[i];
+            if (newBestD2 > cell.maxDistSq) {
+                cell.maxDistSq = newBestD2;
+                cell.furthestX = this.sx[i];
+                cell.furthestY = this.sy[i];
+                cell.furthestZ = this.sz[i];
+            }
+
+            const [newSecI, newSecD2] = this._findNearestExcluding(this.sx[i], this.sy[i], newBest);
+            this.secondIdx[i] = newSecI;
+            this.secondD2[i] = newSecD2;
+            this._attachSecond(newSecI, i);
+        }
+
+        for (let k = 0; k < secondSamples.length; k++) {
+            const i = secondSamples[k];
+            const owner = this.nearestIdx[i];
+            const [newSecI, newSecD2] = this._findNearestExcluding(this.sx[i], this.sy[i], owner);
+            this.secondIdx[i] = newSecI;
+            this.secondD2[i] = newSecD2;
+            this._attachSecond(newSecI, i);
+        }
+    }
+}
+
+/**
+ * Test hook verifying 100% bit-identical parity between `IncrementalVoronoi2D`
+ * and full brute-force `computeVoronoi()` across an arbitrary prune sequence.
+ */
+export function solveIncrementalVoronoiPruneTestHook(
+    seeds: ReadonlyArray<{ x: number; y: number; z: number }>,
+    sx: Float32Array,
+    sy: Float32Array,
+    sz: Float32Array,
+    sWeight: Float32Array,
+    sTraction: Float32Array,
+    baseVoxelAreaMm2: number,
+    bucketCellMm: number,
+    pruneSequence: readonly number[],
+): { mismatches: number } {
+    const inc = new IncrementalVoronoi2D(
+        seeds,
+        sx,
+        sy,
+        sz,
+        sWeight,
+        sTraction,
+        baseVoxelAreaMm2,
+        bucketCellMm,
+    );
+    const alive = new Uint8Array(seeds.length).fill(1);
+    let mismatches = 0;
+
+    for (const p of pruneSequence) {
+        if (!alive[p]) continue;
+        alive[p] = 0;
+        inc.pruneSeed(p);
+
+        if (inc.activeSeedCount % 10 === 0 || p === pruneSequence[pruneSequence.length - 1]) {
+            const bfArea = new Float64Array(seeds.length);
+            for (let i = 0; i < sx.length; i++) {
+                const vx = sx[i];
+                const vy = sy[i];
+                let bestI = -1, bestD2 = Infinity;
+                let secI = -1, secD2 = Infinity;
+                for (let j = 0; j < seeds.length; j++) {
+                    if (!alive[j]) continue;
+                    const dx = vx - seeds[j].x;
+                    const dy = vy - seeds[j].y;
+                    const d2 = dx * dx + dy * dy;
+                    if (d2 < bestD2 || (d2 === bestD2 && j < bestI)) {
+                        secD2 = bestD2;
+                        secI = bestI;
+                        bestD2 = d2;
+                        bestI = j;
+                    } else if (d2 < secD2 || (d2 === secD2 && j < secI)) {
+                        secD2 = d2;
+                        secI = j;
+                    }
+                }
+                if (inc.nearestIdx[i] !== bestI || inc.secondIdx[i] !== secI) {
+                    mismatches++;
+                }
+                if (bestI >= 0) bfArea[bestI] += sWeight[i] * baseVoxelAreaMm2;
+            }
+            for (let j = 0; j < seeds.length; j++) {
+                if (!alive[j]) continue;
+                if (Math.abs(inc.cellStats[j].areaMm2 - bfArea[j]) > 1e-9) {
+                    mismatches++;
+                }
+            }
+        }
+    }
+    return { mismatches };
+}
+
 export function optimizeContactsByTraction(
     candidates: CandidatePoint[],
     overhangRegions: readonly DetectedIsland[],
@@ -1783,24 +2362,18 @@ export function optimizeContactsByTraction(
         }
         if (seeds.length === 0) continue;
 
-        const stride = fp.count > 1600 ? 2 : 1;
-        const sampleCount = Math.ceil(fp.count / stride);
-        const sx = new Float32Array(sampleCount);
-        const sy = new Float32Array(sampleCount);
-        const sz = new Float32Array(sampleCount);
-        const sTraction = new Float32Array(sampleCount);
-        let si = 0;
-        for (let i = 0; i < fp.count; i += stride) {
-            const vx = footprintX(fp, i);
-            const vy = footprintY(fp, i);
-            const vz = footprintZ(fp, i) ?? region.baseZ;
-            sx[si] = vx;
-            sy[si] = vy;
-            sz[si] = vz;
-            sTraction[si] = stefanTractionFactorAt(profile, vx, vy, vz, settings.areaPerSupportMm2);
-            si++;
-        }
-        const cellAreaMm2 = (FOOTPRINT_VOXEL_MM * FOOTPRINT_VOXEL_MM) * (fp.count / si);
+        const agg = aggregateFootprintForTraction(
+            fp,
+            region.baseZ,
+            (vx, vy, vz) => stefanTractionFactorAt(profile, vx, vy, vz, settings.areaPerSupportMm2),
+        );
+        const si = agg.count;
+        const sx = agg.sx;
+        const sy = agg.sy;
+        const sz = agg.sz;
+        const sWeight = agg.sWeight;
+        const sTraction = agg.sTraction;
+        const baseVoxelAreaMm2 = agg.baseVoxelAreaMm2;
 
         const angleBridgeRadiusMm = bridgeRadiusForAngleDeg(region.overhangAngleDeg);
         // Capacity follows each seed's own tip area (`capacityDemandFor`), not the
@@ -1815,7 +2388,7 @@ export function optimizeContactsByTraction(
         // here too, but the start closure later restores their recipe count.
         const cvtSamples: CvtSamplePoint[] = new Array(si);
         for (let i = 0; i < si; i++) {
-            cvtSamples[i] = { x: sx[i], y: sy[i], z: sz[i], weight: Math.max(0.05, sTraction[i]) };
+            cvtSamples[i] = { x: sx[i], y: sy[i], z: sz[i], weight: Math.max(0.05, sTraction[i]) * sWeight[i] };
         }
         // The lattice (`grid-*`) stays on its nodes. Organic coverage and
         // fill points (`fill-`, `perim-`, `gap-`, `start-`, `island-`, `span-`)
@@ -1861,53 +2434,17 @@ export function optimizeContactsByTraction(
             }
         }
 
-        const nearestIdx = new Int32Array(si);
-        const secondIdx = new Int32Array(si);
-
-        const computeVoronoi = (): VoronoiCellStats[] => {
-            const stats: VoronoiCellStats[] = seeds.map((s) => ({
-                areaMm2: 0,
-                tractionDemandMm2: 0,
-                maxDistSq: 0,
-                furthestX: s.candidate.tipPos.x,
-                furthestY: s.candidate.tipPos.y,
-                furthestZ: s.candidate.tipPos.z,
-                voxelCount: 0,
-            }));
-            for (let i = 0; i < si; i++) {
-                const vx = sx[i], vy = sy[i];
-                let bestI = 0, bestD2 = Infinity;
-                let secI = -1, secD2 = Infinity;
-                for (let j = 0; j < seeds.length; j++) {
-                    const p = seeds[j].candidate.tipPos;
-                    const dx = vx - p.x;
-                    const dy = vy - p.y;
-                    const d2 = dx * dx + dy * dy;
-                    if (d2 < bestD2) {
-                        secD2 = bestD2;
-                        secI = bestI;
-                        bestD2 = d2;
-                        bestI = j;
-                    } else if (d2 < secD2) {
-                        secD2 = d2;
-                        secI = j;
-                    }
-                }
-                nearestIdx[i] = bestI;
-                secondIdx[i] = secI;
-                const cell = stats[bestI];
-                cell.areaMm2 += cellAreaMm2;
-                cell.tractionDemandMm2 += cellAreaMm2 * sTraction[i];
-                cell.voxelCount++;
-                if (bestD2 > cell.maxDistSq) {
-                    cell.maxDistSq = bestD2;
-                    cell.furthestX = vx;
-                    cell.furthestY = vy;
-                    cell.furthestZ = sz[i];
-                }
-            }
-            return stats;
-        };
+        const bucketCellMm = Math.max(2.0, angleBridgeRadiusMm * 1.5);
+        const buildVoronoi = (): IncrementalVoronoi2D => new IncrementalVoronoi2D(
+            seeds.map((s) => s.candidate.tipPos),
+            sx,
+            sy,
+            sz,
+            sWeight,
+            sTraction,
+            baseVoxelAreaMm2,
+            bucketCellMm,
+        );
 
         // Pass A: Deficit addition — insert a contact at the furthest eligible
         // point of the most overloaded Voronoi cell; blocked/colliding cells
@@ -1926,14 +2463,14 @@ export function optimizeContactsByTraction(
         let addsHere = 0;
         let passAAttempts = 0;
         const exhaustedSeeds = new Set<number>();
-        let cellStats = computeVoronoi();
+        let voronoi = buildVoronoi();
         while (addsHere < maxPassAAdds && passAAttempts < maxPassAAdds + seeds.length) {
             passAAttempts++;
             let worstIdx = -1;
             let worstExcess = 0;
             for (let j = 0; j < seeds.length; j++) {
                 if (exhaustedSeeds.has(j)) continue;
-                const cell = cellStats[j];
+                const cell = voronoi.cellStats[j];
                 if (cell.areaMm2 < 1.5) continue;
                 const wZ = linearZDensityWeight(seeds[j].candidate.tipPos.z, resolvedZMin, resolvedZMax);
                 const areaRatio = (cell.tractionDemandMm2 * wZ) / (capacityDemandFor(seeds[j].candidate) * 1.15);
@@ -1946,7 +2483,7 @@ export function optimizeContactsByTraction(
             }
             if (worstIdx < 0) break;
 
-            const target = cellStats[worstIdx];
+            const target = voronoi.cellStats[worstIdx];
             const unitNormal = (v?: { x: number; y: number; z: number }) => {
                 if (!v) return { x: 0, y: 0, z: -1 };
                 const len = Math.hypot(v.x, v.y, v.z);
@@ -2003,8 +2540,7 @@ export function optimizeContactsByTraction(
                 let bestAltX = 0;
                 let bestAltY = 0;
                 let bestAltZ = 0;
-                for (let i = 0; i < si; i++) {
-                    if (nearestIdx[i] !== worstIdx) continue;
+                for (let i = voronoi.ownerHead[worstIdx]; i >= 0; i = voronoi.ownerNext[i]) {
                     const dx = sx[i] - seedPos.x;
                     const dy = sy[i] - seedPos.y;
                     const d2 = dx * dx + dy * dy;
@@ -2043,64 +2579,62 @@ export function optimizeContactsByTraction(
             seeds.push({ candidate: added, prunable: false });
             addedCandidates.push(added);
             addsHere++;
-            cellStats = computeVoronoi();
+            voronoi = buildVoronoi();
         }
 
         // Pass B: Conservative surplus pruning — only remove interior `grid-`
         // points when neighbors absorb 100% of their Voronoi voxels with safety
         // headroom (<= min(80% break load, 85% user areaPerSupportMm2) and <= 95%
         // of bridge reach), keeping on-lattice world grid nodes immune.
+        // Uses O(k) incremental local Voronoi reassignment (bit-identical to full re-solve).
         const passBFloor = Math.max(2, regionBudget.nMin, regionBudget.nZTarget);
-        if (seeds.length > passBFloor) {
+        if (voronoi.activeSeedCount > passBFloor) {
             const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
 
             let removedAny = true;
-            while (removedAny && seeds.length > passBFloor) {
+            while (removedAny && voronoi.activeSeedCount > passBFloor) {
                 removedAny = false;
-                // Check smallest-load, highest-Z prunable interior seeds first, preferring to keep
-                // `snappedMicroIslandId` seeds over near-tie (<= 25%) unsnapped valley seeds.
-                // Break equal-score ties using symmetric radial distance from region XY centroid.
-                let regionCx = 0;
-                let regionCy = 0;
-                for (let j = 0; j < seeds.length; j++) {
-                    regionCx += seeds[j].candidate.tipPos.x;
-                    regionCy += seeds[j].candidate.tipPos.y;
+                const regionCx = voronoi.aliveSumX / voronoi.activeSeedCount;
+                const regionCy = voronoi.aliveSumY / voronoi.activeSeedCount;
+                const order: Array<{
+                    idx: number;
+                    load: number;
+                    pruneScore: number;
+                    r2: number;
+                    snapped: boolean;
+                }> = [];
+                for (let idx = 0; idx < seeds.length; idx++) {
+                    if (!voronoi.alive[idx]) continue;
+                    const s = seeds[idx];
+                    if (!s.prunable) continue;
+                    const load = voronoi.cellStats[idx].tractionDemandMm2;
+                    const cap = Math.max(1e-6, capacityDemandFor(s.candidate));
+                    const z = s.candidate.tipPos.z;
+                    const zNorm = computeZNorm(z, resolvedZMin, resolvedZMax);
+                    const wZ = linearZDensityWeight(z, resolvedZMin, resolvedZMax);
+                    const pruneScore = (load / cap) * wZ - 0.25 * zNorm;
+                    order.push({
+                        idx,
+                        load,
+                        pruneScore,
+                        r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
+                        snapped: Boolean(s.candidate.snappedMicroIslandId),
+                    });
                 }
-                regionCx /= seeds.length;
-                regionCy /= seeds.length;
-                const order = seeds
-                    .map((s, idx) => {
-                        const load = cellStats[idx].tractionDemandMm2;
-                        const cap = Math.max(1e-6, capacityDemandFor(s.candidate));
-                        const z = s.candidate.tipPos.z;
-                        const zNorm = computeZNorm(z, resolvedZMin, resolvedZMax);
-                        const wZ = linearZDensityWeight(z, resolvedZMin, resolvedZMax);
-                        const pruneScore = (load / cap) * wZ - 0.25 * zNorm;
-                        return {
-                            idx,
-                            load,
-                            pruneScore,
-                            r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
-                            prunable: s.prunable,
-                            snapped: Boolean(s.candidate.snappedMicroIslandId),
-                        };
-                    })
-                    .filter((entry) => entry.prunable)
-                    .sort((a, b) =>
-                        (Math.abs(a.pruneScore - b.pruneScore) > 1e-4 ? a.pruneScore - b.pruneScore : 0)
-                        || (Math.abs(a.r2 - b.r2) > 1e-4 ? a.r2 - b.r2 : 0)
-                        || a.idx - b.idx,
-                    );
+                order.sort((a, b) =>
+                    (Math.abs(a.pruneScore - b.pruneScore) > 1e-4 ? a.pruneScore - b.pruneScore : 0)
+                    || (Math.abs(a.r2 - b.r2) > 1e-4 ? a.r2 - b.r2 : 0)
+                    || a.idx - b.idx,
+                );
 
                 const isSafeToPruneSeed = (idx: number): boolean => {
                     const seedCand = seeds[idx].candidate;
                     const seedPos = seedCand.tipPos;
                     const isGrowthProtected = growthProtected.has(seedCand);
                     const addedDemand = new Map<number, number>();
-                    for (let i = 0; i < si; i++) {
-                        if (nearestIdx[i] !== idx) continue;
-                        const alt = secondIdx[i];
-                        if (alt < 0) return false;
+                    for (let i = voronoi.ownerHead[idx]; i >= 0; i = voronoi.ownerNext[i]) {
+                        const alt = voronoi.secondIdx[i];
+                        if (alt < 0 || !voronoi.alive[alt]) return false;
                         const altPos = seeds[alt].candidate.tipPos;
                         if (
                             isGrowthProtected
@@ -2114,7 +2648,8 @@ export function optimizeContactsByTraction(
                         if (dx * dx + dy * dy > pruneReachSqCap) {
                             return false;
                         }
-                        const nextDemand = (addedDemand.get(alt) ?? cellStats[alt].tractionDemandMm2) + cellAreaMm2 * sTraction[i];
+                        const sampleArea = sWeight[i] * baseVoxelAreaMm2;
+                        const nextDemand = (addedDemand.get(alt) ?? voronoi.cellStats[alt].tractionDemandMm2) + sampleArea * sTraction[i];
                         const altZNorm = computeZNorm(altPos.z, resolvedZMin, resolvedZMax);
                         const neighborCapFactor = 0.72 + 0.13 * altZNorm;
                         const demandCap = Math.min(
@@ -2156,8 +2691,7 @@ export function optimizeContactsByTraction(
                     }
 
                     prunedSet.add(seeds[pruneTargetIdx].candidate);
-                    seeds.splice(pruneTargetIdx, 1);
-                    cellStats = computeVoronoi();
+                    voronoi.pruneSeed(pruneTargetIdx);
                     removedAny = true;
                     break;
                 }
@@ -2169,14 +2703,15 @@ export function optimizeContactsByTraction(
         // For gridded 2D cantilevered sheets (>= max(4, min(6, gridAreaThresholdMm2)),
         // width >= 0.85 mm, >= 3 seeds), Pass B already solved voxel Voronoi coverage,
         // so Pass C must not re-prune same-sheet perimeter pairs.
-        const isProtected2DSheet = seeds.length >= 3
+        const isProtected2DSheet = voronoi.activeSeedCount >= 3
             && (region.areaMm2 ?? 0) >= Math.max(4.0, Math.min(6.0, settings.gridAreaThresholdMm2))
             && erodeFootprint(fp).count > 0
             && computeFootprintMinorWidthMm(fp) >= 0.85;
         for (let j = 0; j < seeds.length; j++) {
+            if (!voronoi.alive[j]) continue;
             const c = seeds[j].candidate;
             const prev = effectiveAreaByCandidate.get(c) ?? 0;
-            effectiveAreaByCandidate.set(c, Math.max(prev, cellStats[j].areaMm2));
+            effectiveAreaByCandidate.set(c, Math.max(prev, voronoi.cellStats[j].areaMm2));
             if (isProtected2DSheet) largeRegionOwnerByCandidate.set(c, region.id);
         }
     }

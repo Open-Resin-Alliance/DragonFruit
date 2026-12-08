@@ -521,6 +521,11 @@ pub struct IslandScanResult {
     pub island_labels_per_layer: Vec<RleLabels>,
     #[serde(default)]
     pub sub_volume_branches: Vec<SubVolumeBranch>,
+    /// Compact first-layer `(row, start_col, length)` runs per island id captured
+    /// during streaming scans (`store_labels == false`) so base-layer footprints
+    /// are available without retaining the full 3D label volume in memory.
+    #[serde(skip)]
+    pub birth_label_runs: HashMap<i32, Vec<(usize, i32, i32)>>,
 }
 
 impl IslandScanResult {
@@ -528,6 +533,27 @@ impl IslandScanResult {
     pub fn extract_first_layer_footprints_world_f32(&self) -> Vec<Vec<f32>> {
         let num_layers = self.island_labels_per_layer.len();
         let mut footprints: Vec<Vec<f32>> = vec![Vec::new(); self.islands.len()];
+        if num_layers == 0 {
+            if self.birth_label_runs.is_empty() {
+                return footprints;
+            }
+            for (idx, island) in self.islands.iter().enumerate() {
+                let Some(runs) = self.birth_label_runs.get(&(island.id.0 as i32)) else {
+                    continue;
+                };
+                let out = &mut footprints[idx];
+                for &(row, start, length) in runs {
+                    let (_, y_f64) = self.grid.pixel_center_to_world_xy(0.0, row as f64);
+                    let y = y_f64 as f32;
+                    for col in start..start + length {
+                        let (x_f64, _) = self.grid.pixel_center_to_world_xy(col as f64, row as f64);
+                        out.push(x_f64 as f32);
+                        out.push(y);
+                    }
+                }
+            }
+            return footprints;
+        }
         let mut by_layer: Vec<Vec<(i32, usize)>> = vec![Vec::new(); num_layers];
         for (idx, island) in self.islands.iter().enumerate() {
             if let Some(slot) = by_layer.get_mut(island.first_layer as usize) {

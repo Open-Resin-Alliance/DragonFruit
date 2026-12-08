@@ -10,9 +10,12 @@
 
 use dragonfruit_islands::{
     model::{Connectivity, GridRef, IslandScanJob, SubVolumeBranch},
+    stream::{run_island_scan_streaming, run_island_scan_streaming_with_standoff_masks},
+};
+#[cfg(test)]
+use dragonfruit_islands::{
     pipeline::run_island_scan,
     rasterize::rasterize_for_island_scan,
-    stream::run_island_scan_streaming,
 };
 use dragonfruit_mesh_repair::{core::mesh::Vec3, IndexedMesh};
 use rayon::prelude::*;
@@ -1039,22 +1042,43 @@ fn scan_islands_from_mesh(
     let soup = mesh.to_triangle_soup();
     let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&soup);
 
+    let dx_mm = (bbox.max.x as f64 - bbox.min.x as f64).max(0.0);
+    let dy_mm = (bbox.max.y as f64 - bbox.min.y as f64).max(0.0);
+    let dz_mm = (bbox.max.z as f64 - bbox.min.z as f64).max(0.0);
+    let d_xy = overhang::compute_d_xy(dx_mm, dy_mm);
+    let d_char = overhang::compute_d_char(dx_mm, dy_mm, dz_mm);
+
+    // Smooth C1 default scan pitch when caller passes default 0.05 mm (0.0500 exact <= 75 mm).
+    let effective_px_mm = if (px_mm - 0.05).abs() < 1e-6 {
+        overhang::smooth_scan_px_mm(d_char)
+    } else {
+        px_mm
+    };
+    let standoff_px_mm = overhang::smooth_standoff_px_mm(d_xy, effective_px_mm);
+
     let ox = bbox.min.x as f64;
     let oz = -bbox.max.y as f64;
-    let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px_mm).ceil().max(1.0) as i32;
-    let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm).ceil().max(1.0) as i32;
-    let model_height = bbox.max.z as f64 - bbox.min.z as f64;
+    let gw = (dx_mm / effective_px_mm).ceil().max(1.0) as i32;
+    let gh = (dy_mm / effective_px_mm).ceil().max(1.0) as i32;
+    let standoff_grid = GridRef {
+        origin_x: ox,
+        origin_z: oz,
+        width: (dx_mm / standoff_px_mm).ceil().max(1.0) as i32,
+        height: (dy_mm / standoff_px_mm).ceil().max(1.0) as i32,
+        px_mm: standoff_px_mm,
+    };
+    let model_height = dz_mm;
     let num_layers = (model_height / layer_height_mm).ceil().max(0.0) as usize;
 
     let connectivity_enum = if connectivity == 4 { Connectivity::Four } else { Connectivity::Eight };
 
     let job = IslandScanJob {
-        px_mm,
+        px_mm: effective_px_mm,
         support_buffer_mm,
         connectivity: connectivity_enum,
         min_island_area_mm2: 0.0001,
         layer_height_mm,
-        grid: GridRef { origin_x: ox, origin_z: oz, width: gw, height: gh, px_mm },
+        grid: GridRef { origin_x: ox, origin_z: oz, width: gw, height: gh, px_mm: effective_px_mm },
         num_layers: num_layers as u32,
         min_overlap_px: 1,
         overlap_neighborhood_px: 1,
@@ -1063,44 +1087,37 @@ fn scan_islands_from_mesh(
         plate_z: 0.0,
     };
 
-    // ── 2. Run voxel rasterization + scan, minima scan, AND overhang
+    // ── 2. Run streaming voxel scan, minima scan, AND overhang
     //       classification CONCURRENTLY (all share the loaded mesh) ──
     let angle_deg = overhang_self_support_angle_deg.unwrap_or(45.0);
-    let oh_px_mm = overhang_px_mm.unwrap_or(0.25);
+    let oh_px_mm = overhang_px_mm.unwrap_or_else(|| overhang::smooth_overhang_px_mm(d_xy) as f32);
     // The caller passes the geometry the frontend renders for overhang: the
     // staged soup when it supplied one, otherwise the scan mesh itself.
     let overhang_mesh: &IndexedMesh = overhang_mesh_input.as_ref().unwrap_or(&mesh);
     let app_a = app.clone();
     let app_b = app.clone();
     let app_c = app.clone();
-    let ((voxel_islands, sub_volume_branches, masks, scan_grid), minima_islands, mut overhang_islands, stability) = std::thread::scope(|s| {
-        // Thread A: voxel rasterization + scan, then the surface snap. The snap
-        // only needs the voxel result, so it runs here and overlaps the minima
-        // and overhang threads instead of starting after they join.
+    let ((voxel_islands, sub_volume_branches, standoff_masks), minima_islands, mut overhang_islands, stability) = std::thread::scope(|s| {
+        // Thread A: streaming voxel rasterization + scan, then the surface snap.
         let voxel_handle = s.spawn(|| {
             log::info!(
-                "[islands-combined] Rasterizing {} layers (batch, {}×{} grid)…",
-                num_layers, gw, gh,
+                "[islands-combined] Streaming island scan: {} layers ({}×{} @ {:.4} mm, standoff {:.4} mm)…",
+                num_layers, gw, gh, effective_px_mm, standoff_px_mm,
             );
-            let rasterize_start = std::time::Instant::now();
-            let (masks, _, _, _, _, _) = rasterize_for_island_scan(
-                &triangles,
-                bbox.min.x as f64, bbox.max.x as f64,
-                bbox.min.y as f64, bbox.max.y as f64,
-                bbox.min.z as f64, bbox.max.z as f64,
-                px_mm, layer_height_mm,
-            );
-            let rasterize_sec = rasterize_start.elapsed().as_secs_f64();
-            log::info!("[islands-combined] Rasterized {} layers in {:.1}s", num_layers, rasterize_sec);
-            let _ = app_a.emit("island-scan-progress", serde_json::json!({ "done": 30, "total": 100 }));
-
-            log::info!("[islands-combined] Running island scan (batch pipeline)…");
             let scan_start = std::time::Instant::now();
-            let scan_result = run_island_scan(&job, &masks, None);
+            let (scan_result, standoff_masks) = run_island_scan_streaming_with_standoff_masks(
+                &job,
+                &triangles,
+                bbox.min.z as f64,
+                bbox.max.z as f64,
+                false,
+                Some(&standoff_grid),
+                None,
+            );
             let scan_sec = scan_start.elapsed().as_secs_f64();
             log::info!(
-                "[islands-combined] Island scan done in {:.1}s — {} islands (rasterize {:.1}s + scan {:.1}s = {:.1}s)",
-                scan_sec + rasterize_sec, scan_result.islands.len(), rasterize_sec, scan_sec, rasterize_sec + scan_sec,
+                "[islands-combined] Streaming island scan done in {:.1}s — {} islands",
+                scan_sec, scan_result.islands.len(),
             );
             let _ = app_a.emit("island-scan-progress", serde_json::json!({ "done": 65, "total": 100 }));
 
@@ -1185,7 +1202,7 @@ fn scan_islands_from_mesh(
                 snap_start.elapsed().as_secs_f64(),
                 voxel_islands.len(),
             );
-            (voxel_islands, scan_result.sub_volume_branches, masks, scan_result.grid)
+            (voxel_islands, scan_result.sub_volume_branches, standoff_masks)
         });
 
         // Thread B: mesh minima scan (uses rayon internally)
@@ -1228,8 +1245,8 @@ fn scan_islands_from_mesh(
 
     overhang::compute_overhang_cantilever_standoffs(
         &mut overhang_islands,
-        &masks,
-        &scan_grid,
+        &standoff_masks,
+        &standoff_grid,
         bbox.min.z as f64,
         layer_height_mm,
     );
@@ -1580,6 +1597,24 @@ pub fn verify_combined_slice_islands(
     px_mm: f64,
     support_buffer_mm: f64,
 ) -> Vec<VoxelIsland> {
+    verify_combined_slice_islands_cropped(
+        model_mesh,
+        support_soup,
+        layer_height_mm,
+        px_mm,
+        support_buffer_mm,
+        None,
+    )
+}
+
+pub fn verify_combined_slice_islands_cropped(
+    model_mesh: &IndexedMesh,
+    support_soup: &[f32],
+    layer_height_mm: f64,
+    px_mm: f64,
+    support_buffer_mm: f64,
+    crop_bounds: Option<[f64; 6]>,
+) -> Vec<VoxelIsland> {
     if model_mesh.triangle_count() == 0 {
         return Vec::new();
     }
@@ -1595,16 +1630,33 @@ pub fn verify_combined_slice_islands(
     }
     let triangles = dragonfruit_slicing_engine::geometry::parse_triangles(&combined_soup);
 
-    let ox = bbox.min.x as f64;
-    let oz = -bbox.max.y as f64;
-    let gw = ((bbox.max.x as f64 - bbox.min.x as f64) / px_mm)
-        .ceil()
-        .max(1.0) as i32;
-    let gh = ((bbox.max.y as f64 - bbox.min.y as f64) / px_mm)
-        .ceil()
-        .max(1.0) as i32;
-    let scan_z_min = (bbox.min.z as f64 - 2.0 * layer_height_mm).max(0.0);
-    let num_layers = ((bbox.max.z as f64 - scan_z_min) / layer_height_mm)
+    let (min_x, max_x, min_y, max_y, scan_z_min, scan_z_max) = if let Some([cx0, cy0, cz0, cx1, cy1, cz1]) = crop_bounds {
+        let x0 = cx0.max(bbox.min.x as f64);
+        let x1 = cx1.min(bbox.max.x as f64);
+        let y0 = cy0.max(bbox.min.y as f64);
+        let y1 = cy1.min(bbox.max.y as f64);
+        let z0 = cz0.max((bbox.min.z as f64 - 2.0 * layer_height_mm).max(0.0));
+        let z1 = cz1.min(bbox.max.z as f64);
+        if x1 <= x0 || y1 <= y0 || z1 <= z0 {
+            return Vec::new();
+        }
+        (x0, x1, y0, y1, z0, z1)
+    } else {
+        (
+            bbox.min.x as f64,
+            bbox.max.x as f64,
+            bbox.min.y as f64,
+            bbox.max.y as f64,
+            (bbox.min.z as f64 - 2.0 * layer_height_mm).max(0.0),
+            bbox.max.z as f64,
+        )
+    };
+
+    let ox = min_x;
+    let oz = -max_y;
+    let gw = ((max_x - min_x) / px_mm).ceil().max(1.0) as i32;
+    let gh = ((max_y - min_y) / px_mm).ceil().max(1.0) as i32;
+    let num_layers = ((scan_z_max - scan_z_min) / layer_height_mm)
         .ceil()
         .max(1.0) as u32;
 
@@ -1633,7 +1685,7 @@ pub fn verify_combined_slice_islands(
         &job,
         &triangles,
         scan_z_min,
-        bbox.max.z as f64,
+        scan_z_max,
         false,
         None,
     );
@@ -1729,6 +1781,7 @@ pub async fn verify_supports_slice_islands(
     layer_height_mm: f64,
     px_mm: f64,
     support_buffer_mm: Option<f64>,
+    crop_bounds: Option<[f64; 6]>,
 ) -> Result<Vec<VoxelIsland>, String> {
     let model_soup = crate::take_stored_soup(&model_mesh_id, "Slice verification model")?;
     let support_soup = match support_mesh_id.as_deref() {
@@ -1742,8 +1795,14 @@ pub async fn verify_supports_slice_islands(
             &model_soup,
             dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON,
         );
-        let residuals =
-            verify_combined_slice_islands(&model_mesh, &support_soup, layer_height_mm, px_mm, buf);
+        let residuals = verify_combined_slice_islands_cropped(
+            &model_mesh,
+            &support_soup,
+            layer_height_mm,
+            px_mm,
+            buf,
+            crop_bounds,
+        );
         log::info!(
             "[slice-verify] {} residual detached island(s) at lh={} px={}",
             residuals.len(),

@@ -5,7 +5,9 @@ import { putNativeSoup, dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { SupportState } from '../types';
 import { closeResidualSliceIslands } from './autoPlace';
+import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
 import type { AutoSupportSettings } from './settings';
+import { meshWorldScaleInvariants, smoothVerifyPxMm } from './smoothScale';
 import type { AutoSupportPlan, ForestReport } from './types';
 
 export interface NativeResidualVoxelIsland {
@@ -26,6 +28,16 @@ export interface SliceVerificationOptions {
     supportBufferMm?: number;
     maxPasses?: number;
     settingsOverride?: Partial<AutoSupportSettings>;
+    /** Optional off-main-thread hook to build support triangle soup inside autoPlace.worker. */
+    buildSupportSoup?: (state: SupportState, modelId: string) => Promise<Float32Array>;
+    /** Optional off-main-thread hook to close residual islands inside autoPlace.worker. */
+    closeResiduals?: (
+        plan: AutoSupportPlan,
+        residuals: DetectedIsland[],
+        modelId: string,
+        settingsOverride?: Partial<AutoSupportSettings>,
+    ) => Promise<{ plan: AutoSupportPlan; placed: number; unresolved: DetectedIsland[] }>;
+    onProgress?: (progress: AutoPlaceProgress) => void;
 }
 
 export interface SliceVerificationOutcome {
@@ -157,7 +169,8 @@ export async function verifyAndCloseSliceIslands(
     }
 
     const layerHeightMm = Math.max(0.01, options?.layerHeightMm ?? 0.05);
-    const pxMm = Math.max(0.02, options?.pxMm ?? 0.05);
+    const defaultPxMm = smoothVerifyPxMm(meshWorldScaleInvariants(mesh).dChar);
+    const pxMm = Math.max(0.02, options?.pxMm ?? defaultPxMm);
     const maxPasses = Math.max(1, options?.maxPasses ?? 2);
     const modelSoup = buildWorldMeshTriangleSoup(mesh);
     if (modelSoup.length === 0) {
@@ -169,9 +182,13 @@ export async function verifyAndCloseSliceIslands(
     let totalClosed = 0;
     let lastResidualCount = 0;
     let lastUnresolved: DetectedIsland[] = [];
+    let cropBounds: [number, number, number, number, number, number] | null = null;
 
     for (let pass = 0; pass < maxPasses; pass++) {
-        const supportSoup = buildSupportTriangleSoup(plan.support, modelId);
+        options?.onProgress?.(autoPlaceProgress('Verifying slice islands', pass, maxPasses));
+        const supportSoup = options?.buildSupportSoup
+            ? await options.buildSupportSoup(plan.support, modelId)
+            : buildSupportTriangleSoup(plan.support, modelId);
         let modelMeshId: string | null = null;
         let supportMeshId: string | null = null;
         let residualsRaw: NativeResidualVoxelIsland[];
@@ -189,6 +206,7 @@ export async function verifyAndCloseSliceIslands(
                     layerHeightMm,
                     pxMm,
                     supportBufferMm: options?.supportBufferMm ?? null,
+                    cropBounds,
                 },
             );
         } finally {
@@ -206,13 +224,38 @@ export async function verifyAndCloseSliceIslands(
         }
 
         const residualIslands = residualsRaw.map(mapResidualToDetectedIsland);
-        const closed = closeResidualSliceIslands(
-            plan,
-            residualIslands,
-            modelId,
-            mesh,
-            options?.settingsOverride,
-        );
+        // Crop Pass-2+ re-verification to Pass-1 residual XY/Z AABB padded by 8.0 mm XY & 4*layerHeight below.
+        let rMinX = Infinity, rMinY = Infinity, rMinZ = Infinity;
+        let rMaxX = -Infinity, rMaxY = -Infinity, rMaxZ = -Infinity;
+        for (const r of residualIslands) {
+            if (r.contact.x < rMinX) rMinX = r.contact.x;
+            if (r.contact.x > rMaxX) rMaxX = r.contact.x;
+            if (r.contact.y < rMinY) rMinY = r.contact.y;
+            if (r.contact.y > rMaxY) rMaxY = r.contact.y;
+            if (r.contact.z < rMinZ) rMinZ = r.contact.z;
+            if (r.contact.z > rMaxZ) rMaxZ = r.contact.z;
+        }
+        if (Number.isFinite(rMinX) && Number.isFinite(rMaxX)) {
+            const padXY = 8.0;
+            cropBounds = [
+                rMinX - padXY,
+                rMinY - padXY,
+                Math.max(0, rMinZ - 4.0 * layerHeightMm),
+                rMaxX + padXY,
+                rMaxY + padXY,
+                rMaxZ + padXY,
+            ];
+        }
+
+        const closed = options?.closeResiduals
+            ? await options.closeResiduals(plan, residualIslands, modelId, options?.settingsOverride)
+            : closeResidualSliceIslands(
+                plan,
+                residualIslands,
+                modelId,
+                mesh,
+                options?.settingsOverride,
+            );
         plan = closed.plan;
         totalClosed += closed.placed;
         lastUnresolved = closed.unresolved;
@@ -223,6 +266,7 @@ export async function verifyAndCloseSliceIslands(
         );
         if (closed.placed === 0) break;
     }
+    options?.onProgress?.(autoPlaceProgress('Verifying slice islands', maxPasses, maxPasses));
 
     const finalPlan = passes > 0
         ? withSliceVerificationReport(plan, {

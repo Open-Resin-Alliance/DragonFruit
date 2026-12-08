@@ -350,7 +350,7 @@ export function overhangRegionToIsland(region: OverhangRegion, i: number): Detec
     steepFlat: region.steepFlat,
     triangleIds: region.triangleIds,
     surfaceNormal: { x: region.normal[0], y: region.normal[1], z: region.normal[2] },
-    contactVoxels: contactVoxels.build(),
+    contactVoxels: contactVoxels.build(pxMm),
     perimeterLoops: region.perimeterLoops,
     ...(region.maxCantileverStandoffMm !== undefined ? { maxCantileverStandoffMm: region.maxCantileverStandoffMm } : {}),
     ...(region.coreBackedFraction !== undefined ? { coreBackedFraction: region.coreBackedFraction } : {}),

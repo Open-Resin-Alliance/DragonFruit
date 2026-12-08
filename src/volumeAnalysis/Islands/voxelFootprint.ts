@@ -19,6 +19,8 @@ export interface VoxelFootprint {
     readonly z: Float32Array | null;
     /** Number of voxels, not the length of `xy`. */
     readonly count: number;
+    /** Footprint pixel pitch in mm (defaults to 0.25 mm when omitted). */
+    readonly pxMm?: number;
 }
 
 export function footprintX(footprint: VoxelFootprint, index: number): number {
@@ -113,11 +115,12 @@ export class VoxelFootprintBuilder {
     }
 
     /** Trims to size. The builder must not be used afterwards. */
-    build(): VoxelFootprint {
+    build(pxMm?: number): VoxelFootprint {
         return {
             xy: this.xy.subarray(0, this.size * 2),
             z: this.z ? this.z.subarray(0, this.size) : null,
             count: this.size,
+            ...(pxMm !== undefined ? { pxMm } : {}),
         };
     }
 }

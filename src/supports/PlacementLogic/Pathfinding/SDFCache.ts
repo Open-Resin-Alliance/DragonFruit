@@ -26,6 +26,8 @@ import { ColumnClearanceMap } from './ColumnClearanceMap';
 export interface SDFCacheOptions {
     /** Grid cell size in mm. Smaller = more precise but more lookups. Default 0.5. */
     cellSize?: number;
+    /** Initial power-of-two slot capacity for the open-addressed cell table. */
+    initialTableSlots?: number;
 }
 
 export interface SDFQuery {
@@ -96,11 +98,12 @@ function notifySDFMatrixDrift(meshUuid: string): void {
  */
 const MARCH_DISTANCE_BOUND_MM = 8;
 /**
- * Slots in the cell table, as a power of two. 4M slots is 16 MB of keys plus
- * 16 MB of values, and holds ~2.8M cells before it fills; past that the cache
- * falls back to a `Map` (correct, just slower).
+ * Default initial and maximum slot counts for the open-addressed cell table
+ * (powers of two). Rehashes at 62.5% load factor up to `MAX_CELL_TABLE_SLOTS`
+ * so linear probe lengths stay < 2.5 and never degrade into near-100% scans.
  */
-const CELL_TABLE_SLOTS = 1 << 22;
+const DEFAULT_INITIAL_TABLE_SLOTS = 1 << 21;
+const MAX_CELL_TABLE_SLOTS = 1 << 25;
 /**
  * How much the reused column maps may hold, in bytes. A map is one float per XY
  * cell of the mesh, so a plate at 0.2 mm is a few megabytes; this holds several
@@ -131,7 +134,10 @@ export class SDFCache {
      * could never equal the probed one and every lookup would walk the whole
      * table (measured: 26 us a lookup against 62 ns for a `Map`).
      */
-    private readonly cellKeys = new Float64Array(CELL_TABLE_SLOTS).fill(-1);
+    private tableSlots: number;
+    private tableMask: number;
+    private growThreshold: number;
+    private cellKeys: Float64Array;
     /**
      * Slot the last miss found empty, so the write that follows the BVH query
      * reuses it instead of probing the table a second time. Set by `_readCell`
@@ -139,7 +145,7 @@ export class SDFCache {
      * between them (`_computeSignedDistanceAtQuantizedCell` never reads cells).
      */
     private _lastEmptySlot = -1;
-    private readonly cellValues = new Float32Array(CELL_TABLE_SLOTS);
+    private cellValues: Float32Array;
     private cellCount = 0;
     /** Opt-in exact fast path for vertical segments; see `enableColumnMap`. */
     private _columnMap: ColumnClearanceMap | null = null;
@@ -187,6 +193,17 @@ export class SDFCache {
     constructor(mesh: THREE.Mesh, opts?: SDFCacheOptions) {
         this.cellSize = opts?.cellSize ?? 0.5;
         this.mesh = mesh;
+
+        const requestedSlots = opts?.initialTableSlots ?? DEFAULT_INITIAL_TABLE_SLOTS;
+        let slots = 1024;
+        while (slots < requestedSlots && slots < MAX_CELL_TABLE_SLOTS) {
+            slots <<= 1;
+        }
+        this.tableSlots = slots;
+        this.tableMask = slots - 1;
+        this.growThreshold = (slots >>> 1) + (slots >>> 3); // 62.5% max load factor
+        this.cellKeys = new Float64Array(slots).fill(-1);
+        this.cellValues = new Float32Array(slots);
 
         const geom = mesh.geometry as THREE.BufferGeometry & { boundsTree?: MeshBVHLike; computeBoundsTree?: unknown };
         this.geometry = geom;
@@ -272,12 +289,70 @@ export class SDFCache {
      * is taken. It is also the only store: one code path, no cliff.
      */
     private _tableIndex(key: number): number {
-        // Mix *all* of the key's bits: it is ~42 bits wide, and `Math.imul`
-        // sees only the low 32, so hashing it directly would collide every pair
-        // of cells that differ only in x or y. Split, mix, then fold.
+        // Mix *all* of the key's bits with a full 32-bit avalanche (fmix32)
+        // so high-order x/y bits reach the low bits selected by `tableMask`.
         const low = key >>> 0;
-        const high = Math.floor(key / 0x100000000);
-        return (Math.imul(low ^ Math.imul(high, 2654435761), 2654435761) >>> 0) & (CELL_TABLE_SLOTS - 1);
+        const high = Math.floor(key / 0x100000000) >>> 0;
+        let h = (low ^ Math.imul(high, 0x9e3779b1)) >>> 0;
+        h ^= h >>> 16;
+        h = Math.imul(h, 0x85ebca6b) >>> 0;
+        h ^= h >>> 13;
+        h = Math.imul(h, 0xc2b2ae35) >>> 0;
+        h ^= h >>> 16;
+        return h & this.tableMask;
+    }
+
+    private _growTable(): void {
+        const nextSlots = this.tableSlots << 1;
+        if (nextSlots > MAX_CELL_TABLE_SLOTS) return;
+        const nextMask = nextSlots - 1;
+        const nextKeys = new Float64Array(nextSlots).fill(-1);
+        const nextValues = new Float32Array(nextSlots);
+        const oldKeys = this.cellKeys;
+        const oldValues = this.cellValues;
+        for (let i = 0; i < oldKeys.length; i++) {
+            const k = oldKeys[i];
+            if (k === -1) continue;
+            const low = k >>> 0;
+            const high = Math.floor(k / 0x100000000) >>> 0;
+            let h = (low ^ Math.imul(high, 0x9e3779b1)) >>> 0;
+            h ^= h >>> 16;
+            h = Math.imul(h, 0x85ebca6b) >>> 0;
+            h ^= h >>> 13;
+            h = Math.imul(h, 0xc2b2ae35) >>> 0;
+            h ^= h >>> 16;
+            let idx = h & nextMask;
+            while (nextKeys[idx] !== -1) {
+                idx = (idx + 1) & nextMask;
+            }
+            nextKeys[idx] = k;
+            nextValues[idx] = oldValues[i];
+        }
+        this.tableSlots = nextSlots;
+        this.tableMask = nextMask;
+        this.growThreshold = (nextSlots >>> 1) + (nextSlots >>> 3);
+        this.cellKeys = nextKeys;
+        this.cellValues = nextValues;
+        this._lastEmptySlot = -1;
+    }
+
+    /** Diagnostics for unit tests verifying 62.5% rehash load factor and probe lengths. */
+    getTableDiagnostics(): { tableSlots: number; cellCount: number; loadFactor: number; avgProbeLength: number } {
+        let totalProbes = 0;
+        let occupied = 0;
+        for (let i = 0; i < this.tableSlots; i++) {
+            const k = this.cellKeys[i];
+            if (k === -1) continue;
+            const home = this._tableIndex(k);
+            totalProbes += ((i - home) & this.tableMask) + 1;
+            occupied++;
+        }
+        return {
+            tableSlots: this.tableSlots,
+            cellCount: this.cellCount,
+            loadFactor: this.cellCount / this.tableSlots,
+            avgProbeLength: occupied > 0 ? totalProbes / occupied : 0,
+        };
     }
 
     /** Cached distance for a cell, or undefined when it has not been computed. */
@@ -287,12 +362,12 @@ export class SDFCache {
         // no valid insertion point.
         this._lastEmptySlot = -1;
         const key = cellKey(qx, qy, qz);
-        for (let index = this._tableIndex(key); ; index = (index + 1) & (CELL_TABLE_SLOTS - 1)) {
+        for (let index = this._tableIndex(key); ; index = (index + 1) & this.tableMask) {
             const stored = this.cellKeys[index];
             if (stored === key) return this.cellValues[index];
             if (stored === -1) {
                 this._lastEmptySlot = index;
-                return this.cache.get(key);
+                return this.cache.size > 0 ? this.cache.get(key) : undefined;
             }
         }
     }
@@ -300,12 +375,12 @@ export class SDFCache {
     /**
      * Store the value for the miss `_readCell` just reported, at the slot it
      * already found. Falls back to a normal write when that slot is no longer
-     * usable (the table filled in between, or a Map fallback answer was live).
+     * usable (the table grew/filled in between, or a Map fallback answer was live).
      */
     private _writeCellAfterMiss(qx: number, qy: number, qz: number, value: number): void {
         const index = this._lastEmptySlot;
         this._lastEmptySlot = -1;
-        if (index < 0 || this.cellCount >= CELL_TABLE_SLOTS - 1 || this.cellKeys[index] !== -1) {
+        if (index < 0 || this.cellCount >= this.growThreshold || this.cellKeys[index] !== -1) {
             this._writeCell(qx, qy, qz, value);
             return;
         }
@@ -315,16 +390,19 @@ export class SDFCache {
     }
 
     private _writeCell(qx: number, qy: number, qz: number, value: number): void {
+        if (this.cellCount >= this.growThreshold && this.tableSlots < MAX_CELL_TABLE_SLOTS) {
+            this._growTable();
+        }
         const key = cellKey(qx, qy, qz);
-        for (let index = this._tableIndex(key); ; index = (index + 1) & (CELL_TABLE_SLOTS - 1)) {
+        for (let index = this._tableIndex(key); ; index = (index + 1) & this.tableMask) {
             const stored = this.cellKeys[index];
             if (stored === key) {
                 this.cellValues[index] = value;
                 return;
             }
             if (stored === -1) {
-                if (this.cellCount >= CELL_TABLE_SLOTS - 1) {
-                    // Full: keep the answer, just on the slower path.
+                if (this.cellCount >= this.growThreshold) {
+                    // At 62.5% of MAX_CELL_TABLE_SLOTS: keep empty sentinels intact.
                     this.cache.set(key, value);
                     return;
                 }
@@ -1089,7 +1167,7 @@ export class SDFCache {
         return {
             kind: this.cache.size > 0 ? 'table+map' : 'table',
             cells: this.cellCount,
-            slots: CELL_TABLE_SLOTS,
+            slots: this.tableSlots,
         };
     }
 

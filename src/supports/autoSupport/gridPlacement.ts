@@ -16,6 +16,12 @@ import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
 import { hasSolidSurfaceBridge } from './coverage';
 import { isSupportBlockedContact } from './supportBlockers';
 import { activeSizingBand } from './parameterSizing';
+import {
+    computeDchar,
+    meshWorldScaleInvariants,
+    smoothGridBezierSpacingFactor,
+    smoothGridRegionBudget,
+} from './smoothScale';
 import { getSettings } from '../Settings/state';
 import {
     synthesizePlacementNormal,
@@ -1078,6 +1084,37 @@ export function generateGridCandidates(
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
 
+    let modelDChar = 0;
+    if (mesh) {
+        modelDChar = meshWorldScaleInvariants(mesh).dChar;
+    } else if (overhangIslands.length > 0) {
+        let gMinX = Infinity, gMaxX = -Infinity;
+        let gMinY = Infinity, gMaxY = -Infinity;
+        let gMinZ = Infinity, gMaxZ = -Infinity;
+        for (const isl of overhangIslands) {
+            const b = isl.contactVoxels ? footprintBounds(isl.contactVoxels) : null;
+            if (b) {
+                if (b.minX < gMinX) gMinX = b.minX;
+                if (b.maxX > gMaxX) gMaxX = b.maxX;
+                if (b.minY < gMinY) gMinY = b.minY;
+                if (b.maxY > gMaxY) gMaxY = b.maxY;
+            } else {
+                if (isl.contact.x < gMinX) gMinX = isl.contact.x;
+                if (isl.contact.x > gMaxX) gMaxX = isl.contact.x;
+                if (isl.contact.y < gMinY) gMinY = isl.contact.y;
+                if (isl.contact.y > gMaxY) gMaxY = isl.contact.y;
+            }
+            const zLo = isl.baseZ;
+            const zHi = isl.maxZ ?? isl.baseZ;
+            if (zLo < gMinZ) gMinZ = zLo;
+            if (zHi > gMaxZ) gMaxZ = zHi;
+        }
+        if (Number.isFinite(gMinX) && Number.isFinite(gMaxX)) {
+            modelDChar = computeDchar(gMaxX - gMinX, gMaxY - gMinY, Math.max(0, gMaxZ - gMinZ));
+        }
+    }
+    const gridRegionBudget = smoothGridRegionBudget(modelDChar);
+
     const sortedMicroAttractors = microAttractors && microAttractors.length > 0
         ? [...microAttractors].sort(
             (a, b) =>
@@ -1170,37 +1207,20 @@ export function generateGridCandidates(
         const eroded = erodeFootprint(voxels);
         const isSliver = eroded.count === 0;
 
-        // Candidate-cap guard: on overflow, fall back to the angle-only
-        // spacing, then subsample evenly — never silently denser than the cap.
+        // Smooth C1 candidate-budget floor over true projected area (no stride cliff).
         const width = maxX - minX;
         const height = maxY - minY;
         const minDim = Math.min(width, height);
         const inset = minDim < 1.0 ? Math.min(targetInsetMm, 0.25 * minDim) : PERIMETER_CONTACT_INSET_MM;
         const spanX = Math.max(0.5, width - 2 * inset);
         const spanY = Math.max(0.5, height - 2 * inset);
-        let stride = 1;
-        let nx: number;
-        let ny: number;
-        const estimate = (Math.floor(spanX / spacing) + 2) * (Math.floor(spanY / spacing) + 2);
-        if (estimate > MAX_GRID_CANDIDATES_PER_REGION) {
-            const fallbackBaseSpacing = computeRegionSpacing(island, { ...settings, suctionAreaExponent: 0 });
-            const fallbackSpacing = fallbackBaseSpacing
-                * steepFlatSpacingMultiplier(island, fallbackBaseSpacing, partThicknessMm)
-                * (island.interior ? INTERIOR_CAVITY_SPACING_SCALE : 1);
-            spacing = fallbackSpacing;
-            nx = Math.max(1, Math.round(spanX / spacing));
-            ny = Math.max(1, Math.round(spanY / spacing));
-            const baseEstimate = (Math.floor(spanX / fallbackSpacing) + 2) * (Math.floor(spanY / fallbackSpacing) + 2);
-            if (baseEstimate > MAX_GRID_CANDIDATES_PER_REGION) {
-                stride = Math.ceil(Math.sqrt(baseEstimate / MAX_GRID_CANDIDATES_PER_REGION));
-            }
-            while ((Math.floor(nx / stride) + 1) * (Math.floor(ny / stride) + 1) > MAX_GRID_CANDIDATES_PER_REGION) {
-                stride += 1;
-            }
-        } else {
-            nx = Math.max(1, Math.round(spanX / spacing));
-            ny = Math.max(1, Math.round(spanY / spacing));
-        }
+        const pFp = voxels.pxMm ?? 0.25;
+        const aEff = Math.min(spanX * spanY, Math.max(island.areaMm2 ?? 0, voxels.count * pFp * pFp, 0.5));
+        const sCap = Math.sqrt(aEff / ((Math.sqrt(3) * 0.5) * gridRegionBudget));
+        const capRatio = spacing > 1e-9 ? sCap / spacing : 1;
+        spacing = spacing * smoothGridBezierSpacingFactor(capRatio);
+        const nx = Math.max(1, Math.round(spanX / spacing));
+        const ny = Math.max(1, Math.round(spanY / spacing));
         const spacingX = spanX / nx;
         const spacingY = spanY / ny;
 
@@ -1232,7 +1252,7 @@ export function generateGridCandidates(
         }
 
         const ringFloor = PERIMETER_SPACING_FLOOR_MM;
-        const ringSpacing = Math.max(ringFloor, spacing * PERIMETER_RING_FACTOR) * stride;
+        const ringSpacing = Math.max(ringFloor, spacing * PERIMETER_RING_FACTOR);
         const anchorBackoff = Math.max(settings.tipInfluenceRadiusMm, 0.6 * ringSpacing);
         const anchorBackoffSq = anchorBackoff * anchorBackoff;
         const relaxedBackoff = Math.max(0.55, 0.42 * ringSpacing);
@@ -1424,30 +1444,42 @@ export function generateGridCandidates(
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
         if (!centerlineUsed && useWorldLattice) {
             let sSub: number;
+            let checkerboard = false;
             if (spacing <= sGrid) {
                 let nSub = Math.max(1, Math.ceil(sGrid / spacing));
                 while (
                     nSub > 1
-                    && (Math.floor(spanX / (sGrid / nSub)) + 2) * (Math.floor(spanY / (sGrid / nSub)) + 2) > MAX_GRID_CANDIDATES_PER_REGION
+                    && aEff / ((sGrid / nSub) * (sGrid / nSub)) > gridRegionBudget
                 ) {
                     nSub -= 1;
                 }
-                if (
-                    nSub === 1
-                    && (Math.floor(spanX / sGrid) + 2) * (Math.floor(spanY / sGrid) + 2) > MAX_GRID_CANDIDATES_PER_REGION
-                ) {
-                    let kStride = 2;
-                    while ((Math.floor(spanX / (sGrid * kStride)) + 2) * (Math.floor(spanY / (sGrid * kStride)) + 2) > MAX_GRID_CANDIDATES_PER_REGION) {
-                        kStride += 1;
+                if (nSub === 1 && aEff / (sGrid * sGrid) > gridRegionBudget) {
+                    if (aEff / (2 * sGrid * sGrid) <= gridRegionBudget) {
+                        sSub = sGrid;
+                        checkerboard = true;
+                    } else {
+                        let kStride = 2;
+                        while (aEff / ((sGrid * kStride) * (sGrid * kStride)) > gridRegionBudget) {
+                            kStride += 1;
+                        }
+                        sSub = sGrid * kStride;
                     }
-                    sSub = sGrid * kStride;
                 } else {
                     sSub = sGrid / nSub;
                 }
             } else {
                 let kStride = Math.max(1, Math.round(spacing / sGrid));
-                while ((Math.floor(spanX / (sGrid * kStride)) + 2) * (Math.floor(spanY / (sGrid * kStride)) + 2) > MAX_GRID_CANDIDATES_PER_REGION) {
-                    kStride += 1;
+                if (kStride === 1 && aEff / (sGrid * sGrid) > gridRegionBudget) {
+                    if (aEff / (2 * sGrid * sGrid) <= gridRegionBudget) {
+                        checkerboard = true;
+                    } else {
+                        kStride = 2;
+                    }
+                }
+                if (!checkerboard) {
+                    while (aEff / ((sGrid * kStride) * (sGrid * kStride)) > gridRegionBudget) {
+                        kStride += 1;
+                    }
                 }
                 sSub = sGrid * kStride;
             }
@@ -1462,6 +1494,7 @@ export function generateGridCandidates(
                 for (let kx = kxMin; kx <= kxMax; kx++) {
                     const x = kx * sSub;
                     for (let ky = kyMin; ky <= kyMax; ky++) {
+                        if (checkerboard && ((kx + ky) & 1) !== 0) continue;
                         const y = ky * sSub;
                         const s = surfaceAt(x, y);
                         if (s && !isNearPinnedAnchor(x, y, s.z)) {
@@ -1606,8 +1639,8 @@ export function generateGridCandidates(
                 const spanT3d = Number.isFinite(tMax - tMin) ? (tMax - tMin) : 0;
                 const spanG3d = Number.isFinite(gMax - gMin) ? ((gMax - gMin) / cosTheta) : 0;
                 if (!isSliver && Math.min(spanT3d, spanG3d) >= spacing) {
-                    const colStepT = spacing * stride;
-                    const rowStepG = cosTheta * ((spacing * stride * Math.sqrt(3)) / 2);
+                    const colStepT = spacing;
+                    const rowStepG = cosTheta * ((spacing * Math.sqrt(3)) / 2);
                     const tCenter = 0.5 * (tMin + tMax);
                     const gCenter = 0.5 * (gMin + gMax);
                     const maxRg = rowStepG > 1e-6 ? Math.floor((0.5 * (gMax - gMin) + 1e-6) / rowStepG) : 0;
@@ -1647,8 +1680,8 @@ export function generateGridCandidates(
                 const hexRowTarget = spacing * Math.sqrt(3) * 0.5;
                 const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
                 const hexRowStep = spanY / nyHex;
-                const stepY = hexRowStep * stride;
-                const stepX = spacingX * stride;
+                const stepY = hexRowStep;
+                const stepX = spacingX;
                 const xLo = minX + inset - 1e-6;
                 const xHi = maxX - inset + 1e-6;
                 const yLo = minY + inset - 1e-6;
@@ -1689,8 +1722,8 @@ export function generateGridCandidates(
             // Voxel-only fallback (no perimeter loops): uniform rectangular lattice + voxel perimeter.
             const lattice: Array<{ x: number; y: number; z: number }> = [];
             if (!isSliver && Math.min(width, height) >= spacing) {
-                for (let i = 0; i <= nx; i += stride) {
-                    for (let j = 0; j <= ny; j += stride) {
+                for (let i = 0; i <= nx; i++) {
+                    for (let j = 0; j <= ny; j++) {
                         const x = minX + inset + i * spacingX;
                         const y = minY + inset + j * spacingY;
                         const s = surfaceAt(x, y);

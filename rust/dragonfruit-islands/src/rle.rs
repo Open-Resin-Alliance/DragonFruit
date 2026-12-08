@@ -1382,6 +1382,247 @@ pub fn edt_2d_sq_rle_crop<'a>(
     }
 }
 
+/// Coarsen an `RleMask` from `src_grid` directly onto `dst_grid` without
+/// allocating a dense bitmap. When grids match, returns an exact clone.
+pub fn coarsen_rle_mask(mask: &RleMask, src_grid: &GridRef, dst_grid: &GridRef) -> RleMask {
+    if (src_grid.px_mm - dst_grid.px_mm).abs() <= 1e-9
+        && (src_grid.origin_x - dst_grid.origin_x).abs() <= 1e-9
+        && (src_grid.origin_z - dst_grid.origin_z).abs() <= 1e-9
+        && src_grid.width == dst_grid.width
+        && src_grid.height == dst_grid.height
+    {
+        return mask.clone();
+    }
+    let dst_w = dst_grid.width.max(0);
+    let dst_h = dst_grid.height.max(0);
+    let mut intervals_per_row: Vec<Vec<(i32, i32)>> = vec![Vec::new(); dst_h as usize];
+    if dst_w == 0 || dst_h == 0 || mask.width <= 0 || mask.height <= 0 {
+        return RleMask {
+            width: dst_w,
+            height: dst_h,
+            rows: vec![Vec::new(); dst_h as usize],
+        };
+    }
+
+    let valid_rows = mask.height.min(mask.rows.len() as i32) as usize;
+    let inv_dst_px = 1.0 / dst_grid.px_mm;
+    for my in 0..valid_rows {
+        let src_runs = &mask.rows[my];
+        if src_runs.is_empty() {
+            continue;
+        }
+        let mz_lo = src_grid.origin_z + (my as f64) * src_grid.px_mm;
+        let mz_hi = mz_lo + src_grid.px_mm;
+        let dr0 = (((mz_lo - dst_grid.origin_z) * inv_dst_px).floor() as i32).clamp(0, dst_h - 1);
+        let dr1 = (((mz_hi - dst_grid.origin_z) * inv_dst_px).ceil() as i32 - 1).clamp(dr0, dst_h - 1);
+        for run in src_runs {
+            if run.length <= 0 {
+                continue;
+            }
+            let wx_lo = src_grid.origin_x + (run.start as f64) * src_grid.px_mm;
+            let wx_hi = src_grid.origin_x + ((run.start + run.length) as f64) * src_grid.px_mm;
+            let dc0 = (((wx_lo - dst_grid.origin_x) * inv_dst_px).floor() as i32).clamp(0, dst_w);
+            let dc1 = (((wx_hi - dst_grid.origin_x) * inv_dst_px).ceil() as i32).clamp(0, dst_w);
+            if dc1 <= dc0 {
+                continue;
+            }
+            for dr in dr0..=dr1 {
+                intervals_per_row[dr as usize].push((dc0, dc1));
+            }
+        }
+    }
+
+    let mut rows: Vec<Vec<RleRun>> = Vec::with_capacity(dst_h as usize);
+    for mut ivs in intervals_per_row {
+        if ivs.is_empty() {
+            rows.push(Vec::new());
+            continue;
+        }
+        ivs.sort_unstable_by_key(|&(s, _)| s);
+        let merged = merge_intervals(&ivs);
+        rows.push(
+            merged
+                .into_iter()
+                .map(|(s, e)| RleRun {
+                    start: s,
+                    length: e - s,
+                })
+                .collect(),
+        );
+    }
+
+    RleMask {
+        width: dst_w,
+        height: dst_h,
+        rows,
+    }
+}
+
+/// Direct RLE-to-coarse crop rasterizer + Meijster 2D squared EDT.
+/// Rasterizes `mask` (in `src_grid` coordinates) directly into `dst_crop` (in
+/// `dst_grid` coordinates) without allocating any intermediate fine-grid bitmap.
+pub fn edt_2d_sq_rle_crop_scaled<'a>(
+    mask: &RleMask,
+    src_grid: &GridRef,
+    dst_grid: &GridRef,
+    dst_crop: GridBounds2D,
+    polarity: EdtPolarity,
+    scratch: &'a mut MeijsterScratch,
+) -> &'a [u32] {
+    if (src_grid.px_mm - dst_grid.px_mm).abs() <= 1e-9
+        && (src_grid.origin_x - dst_grid.origin_x).abs() <= 1e-9
+        && (src_grid.origin_z - dst_grid.origin_z).abs() <= 1e-9
+    {
+        return edt_2d_sq_rle_crop(mask, dst_crop, polarity, scratch);
+    }
+    if dst_crop.width == 0 || dst_crop.height == 0 {
+        scratch.dt_sq.clear();
+        return &scratch.dt_sq;
+    }
+
+    let rasterize_scaled = |crop: GridBounds2D, out_solid: &mut Vec<u8>| {
+        let n = crop.width * crop.height;
+        out_solid.clear();
+        out_solid.resize(n, 0);
+        if n == 0 || mask.width <= 0 || mask.height <= 0 {
+            return;
+        }
+        let valid_rows = mask.height.min(mask.rows.len() as i32);
+        let inv_dst_px = 1.0 / dst_grid.px_mm;
+        let x_lo = crop.min_x;
+        let x_hi = crop.min_x.saturating_add(crop.width as i32);
+        let y_lo = crop.min_y;
+        let y_hi = crop.min_y.saturating_add(crop.height as i32);
+
+        // Restrict source rows to those overlapping [y_lo, y_hi) in dst_grid
+        let z_world_lo = dst_grid.origin_z + (y_lo as f64) * dst_grid.px_mm;
+        let z_world_hi = dst_grid.origin_z + (y_hi as f64) * dst_grid.px_mm;
+        let src_r0 = (((z_world_lo - src_grid.origin_z) / src_grid.px_mm).floor() as i32).max(0);
+        let src_r1 = (((z_world_hi - src_grid.origin_z) / src_grid.px_mm).ceil() as i32).min(valid_rows);
+        if src_r1 <= src_r0 {
+            return;
+        }
+        let x_world_lo = dst_grid.origin_x + (x_lo as f64) * dst_grid.px_mm;
+        let x_world_hi = dst_grid.origin_x + (x_hi as f64) * dst_grid.px_mm;
+        let src_c_lo = ((x_world_lo - src_grid.origin_x) / src_grid.px_mm).floor() as i32;
+        let src_c_hi = ((x_world_hi - src_grid.origin_x) / src_grid.px_mm).ceil() as i32;
+
+        for my in src_r0..src_r1 {
+            let src_runs = &mask.rows[my as usize];
+            if src_runs.is_empty() {
+                continue;
+            }
+            let mz_lo = src_grid.origin_z + (my as f64) * src_grid.px_mm;
+            let mz_hi = mz_lo + src_grid.px_mm;
+            let dr0 = (((mz_lo - dst_grid.origin_z) * inv_dst_px).floor() as i32).max(y_lo);
+            let dr1 = ((((mz_hi - dst_grid.origin_z) * inv_dst_px).ceil() as i32) - 1)
+                .max(dr0)
+                .min(y_hi - 1);
+            if dr0 >= y_hi || dr1 < y_lo {
+                continue;
+            }
+            for run in src_runs {
+                if run.length <= 0 {
+                    continue;
+                }
+                let rs = run.start;
+                let re = run.start.saturating_add(run.length);
+                if re <= src_c_lo {
+                    continue;
+                }
+                if rs >= src_c_hi {
+                    break;
+                }
+                let wx_lo = src_grid.origin_x + (rs as f64) * src_grid.px_mm;
+                let wx_hi = src_grid.origin_x + (re as f64) * src_grid.px_mm;
+                let dc0 = (((wx_lo - dst_grid.origin_x) * inv_dst_px).floor() as i32).max(x_lo);
+                let dc1 = (((wx_hi - dst_grid.origin_x) * inv_dst_px).ceil() as i32).min(x_hi);
+                if dc1 <= dc0 {
+                    continue;
+                }
+                let c0 = (dc0 - x_lo) as usize;
+                let c1 = (dc1 - x_lo) as usize;
+                for dr in dr0..=dr1 {
+                    let row_off = (dr - y_lo) as usize * crop.width;
+                    out_solid[row_off + c0..row_off + c1].fill(1);
+                }
+            }
+        }
+    };
+
+    match polarity {
+        EdtPolarity::ToExteriorVoid => {
+            rasterize_scaled(dst_crop, &mut scratch.solid);
+            meijster_2d_sq_pass(
+                &scratch.solid,
+                0,
+                dst_crop.width,
+                dst_crop.height,
+                &mut scratch.g,
+                &mut scratch.dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+            &scratch.dt_sq
+        }
+        EdtPolarity::ToErodedCore { erode_radius_px } => {
+            let pad = erode_radius_px as usize;
+            let pad_i32 = erode_radius_px as i32;
+            let padded_crop = GridBounds2D {
+                min_x: dst_crop.min_x.saturating_sub(pad_i32),
+                min_y: dst_crop.min_y.saturating_sub(pad_i32),
+                width: dst_crop.width + 2 * pad,
+                height: dst_crop.height + 2 * pad,
+            };
+            rasterize_scaled(padded_crop, &mut scratch.pad_solid);
+            meijster_2d_sq_pass(
+                &scratch.pad_solid,
+                0,
+                padded_crop.width,
+                padded_crop.height,
+                &mut scratch.pad_g,
+                &mut scratch.pad_dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+
+            let thresh_sq = (erode_radius_px as u64).saturating_mul(erode_radius_px as u64);
+            let n = dst_crop.width * dst_crop.height;
+            scratch.solid.clear();
+            scratch.solid.resize(n, 0);
+            let mut has_core = false;
+            for cy in 0..dst_crop.height {
+                let pad_row_off = (cy + pad) * padded_crop.width + pad;
+                let dst_row_off = cy * dst_crop.width;
+                for cx in 0..dst_crop.width {
+                    if (scratch.pad_dt_sq[pad_row_off + cx] as u64) > thresh_sq {
+                        scratch.solid[dst_row_off + cx] = 1;
+                        has_core = true;
+                    }
+                }
+            }
+
+            if !has_core {
+                scratch.dt_sq.clear();
+                scratch.dt_sq.resize(n, u32::MAX);
+                return &scratch.dt_sq;
+            }
+
+            meijster_2d_sq_pass(
+                &scratch.solid,
+                1,
+                dst_crop.width,
+                dst_crop.height,
+                &mut scratch.g,
+                &mut scratch.dt_sq,
+                &mut scratch.s,
+                &mut scratch.t,
+            );
+            &scratch.dt_sq
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------

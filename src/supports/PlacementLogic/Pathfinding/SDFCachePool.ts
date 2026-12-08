@@ -13,6 +13,7 @@
 
 import * as THREE from 'three';
 import { SDFCache } from './SDFCache';
+import { meshWorldScaleInvariants, smoothSdfCellMm } from '../../autoSupport/smoothScale';
 
 const sdfCachePool = new Map<string, SDFCache>();
 
@@ -36,7 +37,10 @@ export function getOrCreateSDFCache(mesh: THREE.Mesh): SDFCache {
     if (existing && existing.geometry === mesh.geometry) return existing;
     if (existing) existing.clear();
 
-    const cache = new SDFCache(mesh, { cellSize: SDF_DEFAULT_CELL_SIZE_MM });
+    const { dChar } = meshWorldScaleInvariants(mesh);
+    const cellSize = smoothSdfCellMm(dChar);
+    const initialTableSlots = dChar > 100 ? (1 << 22) : (1 << 21);
+    const cache = new SDFCache(mesh, { cellSize, initialTableSlots });
     sdfCachePool.set(mesh.uuid, cache);
     return cache;
 }

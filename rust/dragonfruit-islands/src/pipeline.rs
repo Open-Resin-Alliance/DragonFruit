@@ -206,6 +206,7 @@ pub fn postprocess_with_mode(
         islands: filtered_islands,
         island_labels_per_layer,
         sub_volume_branches: Vec::new(),
+        birth_label_runs: HashMap::new(),
     }
 }
 
