@@ -477,7 +477,9 @@ function loadPresetsFromStorage(): PresetCollection {
                 for (const id of defaults.allIds) {
                     const preset = defaults.byId[id];
                     if (!preset) continue;
-                    if (doesPresetMatchSettings(preset.settings, normalizedCurrent)) {
+                    if (doesPresetMatchSettings(preset.settings, normalizedCurrent, {
+                        includeCustomProfileFields: !isFactoryPresetId(id),
+                    })) {
                         defaults.activePresetId = id;
                         break;
                     }
@@ -607,8 +609,16 @@ export function getPresetById(id: string): SupportPreset | undefined {
     return presets.byId[id];
 }
 
-function doesPresetMatchSettings(presetSettings: SupportSettings, current: SupportSettings): boolean {
-    return (
+function isFactoryPresetId(id: string): boolean {
+    return id === 'detail' || id === 'structure' || id === 'anchor';
+}
+
+function doesPresetMatchSettings(
+    presetSettings: SupportSettings,
+    current: SupportSettings,
+    options?: { includeCustomProfileFields?: boolean },
+): boolean {
+    const baseMatch = (
         current.tip.shape === presetSettings.tip.shape
         && current.tip.contactDiameterMm === presetSettings.tip.contactDiameterMm
         && current.tip.bodyDiameterMm === presetSettings.tip.bodyDiameterMm
@@ -619,20 +629,35 @@ function doesPresetMatchSettings(presetSettings: SupportSettings, current: Suppo
         && JSON.stringify(current.roots) === JSON.stringify(presetSettings.roots)
         && JSON.stringify(current.baseFlare) === JSON.stringify(presetSettings.baseFlare)
     );
+    if (!baseMatch) return false;
+    if (options?.includeCustomProfileFields) {
+        return (
+            current.tip.coneAngleMode === presetSettings.tip.coneAngleMode
+            && current.tip.adaptiveConeAngleOffsetDeg === presetSettings.tip.adaptiveConeAngleOffsetDeg
+            && current.tip.coneAngleDeg === presetSettings.tip.coneAngleDeg
+            && JSON.stringify(current.joint) === JSON.stringify(presetSettings.joint)
+            && JSON.stringify(current.meshToMesh) === JSON.stringify(presetSettings.meshToMesh)
+        );
+    }
+    return true;
 }
 
 export function isPresetDirtyForSettings(presetId: string | null | undefined, current: SupportSettings): boolean {
     if (!presetId) return false;
     const preset = presets.byId[presetId];
     if (!preset) return false;
-    return !doesPresetMatchSettings(preset.settings, current);
+    return !doesPresetMatchSettings(preset.settings, current, {
+        includeCustomProfileFields: !isFactoryPresetId(presetId),
+    });
 }
 
 export function findMatchingPresetIdForSettings(current: SupportSettings): string | null {
     for (const id of presets.allIds) {
         const preset = presets.byId[id];
         if (!preset) continue;
-        if (doesPresetMatchSettings(preset.settings, current)) {
+        if (doesPresetMatchSettings(preset.settings, current, {
+            includeCustomProfileFields: !isFactoryPresetId(id),
+        })) {
             return id;
         }
     }
@@ -688,22 +713,26 @@ export function checkPresetDrift(current: SupportSettings): void {
 export function applyPresetToSettings(
     presetSettings: SupportSettings,
     current: SupportSettings,
+    options?: { restoreCustomProfileFields?: boolean },
 ): SupportSettings {
+    const restoreCustom = options?.restoreCustomProfileFields === true;
     return {
         ...presetSettings,
-        tip: {
-            ...presetSettings.tip,
-            coneAngleMode: current.tip.coneAngleMode,
-            adaptiveConeAngleOffsetDeg: current.tip.adaptiveConeAngleOffsetDeg,
-            coneAngleDeg: current.tip.coneAngleDeg,
-        },
+        tip: restoreCustom
+            ? { ...presetSettings.tip }
+            : {
+                ...presetSettings.tip,
+                coneAngleMode: current.tip.coneAngleMode,
+                adaptiveConeAngleOffsetDeg: current.tip.adaptiveConeAngleOffsetDeg,
+                coneAngleDeg: current.tip.coneAngleDeg,
+            },
         // Preserve current Grid settings
         grid: {
             ...current.grid, // Use current, ignore preset
         },
-        meshToMesh: {
-            ...current.meshToMesh,
-        },
+        meshToMesh: restoreCustom
+            ? { ...presetSettings.meshToMesh }
+            : { ...current.meshToMesh },
         // Preserve current Auto Bracing settings
         autoBracing: {
             ...current.autoBracing,
@@ -746,7 +775,9 @@ export function setActivePreset(id: string | null): void {
     const preset = presets.byId[id];
     const current = getSettings();
 
-    setSettings(applyPresetToSettings(preset.settings, current));
+    setSettings(applyPresetToSettings(preset.settings, current, {
+        restoreCustomProfileFields: !isFactoryPresetId(id),
+    }));
 
     // Keep selected preset + persisted settings in sync across app restarts.
     // Without this, active preset can persist while support-settings storage
@@ -789,6 +820,9 @@ export function savePreset(id: string): void {
         updatedAt: Date.now(),
     };
 
+    if (presets.activePresetId === id) {
+        saveSettingsToLocalStorage();
+    }
     savePresetsToStorage();
     notify();
     console.log('[PresetStore] Saved settings to preset:', id);
@@ -905,6 +939,7 @@ export function createPreset(name: string): SupportPreset {
     presets.allIds = [...presets.allIds, id];
     presets.activePresetId = id;
 
+    saveSettingsToLocalStorage();
     savePresetsToStorage();
     notify();
     return preset;
