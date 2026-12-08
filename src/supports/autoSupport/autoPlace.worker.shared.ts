@@ -380,7 +380,7 @@ export function runSupportAnalysisRequest(
     onProgress?: (progress: AutoPlaceProgress) => void,
 ): SupportAnalysisResult {
     onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
-    const { mesh } = seedAutoPlaceEnvironment(payload);
+    const { mesh, cavityMesh } = seedAutoPlaceEnvironment(payload);
     onProgress?.({ phase: 'Preparing model', done: 1, total: 1 });
-    return runSupportAnalysis(payload, mesh, onProgress);
+    return runSupportAnalysis(payload, mesh, onProgress, cavityMesh);
 }

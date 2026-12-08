@@ -905,13 +905,19 @@ export function buildCavityBridge(
 
             if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
 
+            const baseShaftDia = sizing?.shaftDiameterMm;
+            const scaledShaftDia = kind === 'stick' && dist > 12.0 && baseShaftDia !== undefined
+                ? Math.min(1.45, Number((baseShaftDia * Math.sqrt(dist / 12.0)).toFixed(2)))
+                : baseShaftDia;
+
             const built = buildContactBridge(kind, {
                 modelId,
                 aPos: tipPos,
                 aNormal: tipNormal,
                 bPos,
                 bNormal,
-                shaftDiameterMm: sizing?.shaftDiameterMm,
+                mesh,
+                shaftDiameterMm: scaledShaftDia,
                 tipContactDiameterMm: sizing?.tipContactDiameterMm,
                 ...(sizing?.origin ? { origin: sizing.origin } : {}),
             });

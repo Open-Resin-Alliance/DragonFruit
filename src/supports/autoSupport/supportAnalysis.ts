@@ -7,10 +7,11 @@ import type { AutoPlaceWorkerPayload } from './autoPlace.worker.shared';
 import { getCachedRepresentativeLayers } from './frameStressState';
 import { supportBreakStrengthMpa, DEFAULT_RESIN_TENSILE_STRENGTH_MPA } from './greenMaterialCalibration';
 import { evaluatePrintability, type PrintabilityReport } from './printability';
-import { measurePoseStability, plateContactsFromStability, posedPositions } from './poseStability';
+import { measurePoseStability, plateContactsFromStability, posedPositions, type CavityGeometryInput } from './poseStability';
 import { buildSupportGraph, solveSupportFrameStress, type SupportFrameStressReport } from './supportGraphStress';
-import { evaluateToppleRisk, toppleRiskNeedsCoverage, type ToppleRiskReport } from './toppleRisk';
+import { evaluateToppleRisk, toppleRiskNeedsCoverage, type TopplePlacedTip, type ToppleRiskReport } from './toppleRisk';
 import { FLOATING_Z_THRESHOLD_MM } from './supportStressReport';
+import { isCavityBakedInMesh } from './tractionOptimization';
 
 export interface SupportAnalysisProgress {
     phase: string;
@@ -45,16 +46,40 @@ function hasContact(snapshot: SupportState): boolean {
  * thread. It is pure apart from the seeded store/mesh/settings, so the worker
  * and the in-process fallback run the same code.
  */
+function collectPlacedTipsForTopple(snapshot: SupportState, modelId: string): TopplePlacedTip[] {
+    const tips: TopplePlacedTip[] = [];
+    const pushTip = (cone: { pos?: { x: number; y: number; z: number }; profile?: { contactDiameterMm?: number } } | undefined) => {
+        if (!cone?.pos) return;
+        tips.push({
+            pos: cone.pos,
+            contactDiameterMm: cone.profile?.contactDiameterMm ?? 0.30,
+        });
+    };
+    for (const t of Object.values(snapshot.trunks ?? {})) if (t.modelId === modelId) pushTip(t.contactCone);
+    for (const b of Object.values(snapshot.branches ?? {})) if (b.modelId === modelId) pushTip(b.contactCone);
+    for (const l of Object.values(snapshot.leaves ?? {})) if (l.modelId === modelId) pushTip(l.contactCone);
+    for (const s of Object.values(snapshot.stumps ?? {})) if (s.modelId === modelId) pushTip(s.contactCone);
+    return tips;
+}
+
 export function runSupportAnalysis(
     payload: AutoPlaceWorkerPayload,
     mesh: THREE.Mesh | undefined,
     onProgress?: (progress: SupportAnalysisProgress) => void,
+    cavityMesh?: THREE.Mesh,
 ): SupportAnalysisResult {
     const layerHeightMm = payload.layerHeightMm;
     const tensileStrengthMpa = payload.tensileStrengthMpa ?? DEFAULT_RESIN_TENSILE_STRENGTH_MPA;
+    const liveCavityMesh = mesh && cavityMesh && !isCavityBakedInMesh(mesh, cavityMesh) ? cavityMesh : undefined;
+    const liveCavityInput: CavityGeometryInput | null = liveCavityMesh
+        ? {
+            positions: posedPositions(liveCavityMesh),
+            index: liveCavityMesh.geometry.getIndex()?.array ?? null,
+        }
+        : null;
 
     onProgress?.({ phase: 'Sampling layers', done: 0, total: 1 });
-    const profile = mesh ? getCachedRepresentativeLayers(mesh, layerHeightMm) : undefined;
+    const profile = mesh ? getCachedRepresentativeLayers(mesh, layerHeightMm, liveCavityMesh) : undefined;
     onProgress?.({ phase: 'Sampling layers', done: 1, total: 1 });
 
     onProgress?.({ phase: 'Building support graph', done: 0, total: 1 });
@@ -73,6 +98,7 @@ export function runSupportAnalysis(
             0,
             undefined,
             hasRaft,
+            liveCavityInput,
         )
         : null;
     const frame = solveSupportFrameStress(graph, profile, {
@@ -85,12 +111,16 @@ export function runSupportAnalysis(
     onProgress?.({ phase: 'Solving frame', done: 1, total: 1 });
 
     onProgress?.({ phase: 'Stability', done: 0, total: 1 });
+    const placedTips = collectPlacedTipsForTopple(payload.baseState, payload.modelId);
     const topple = mesh ? computeLiveToppleRisk(
         payload.modelId,
         mesh,
         profile,
         frame.maxTipRockingMm,
         frame.tipCount > 0 || hasContact(payload.baseState),
+        liveCavityInput,
+        placedTips,
+        supportBreakStrengthMpa(tensileStrengthMpa),
     ) : null;
     onProgress?.({ phase: 'Stability', done: 1, total: 1 });
 
@@ -123,6 +153,9 @@ function computeLiveToppleRisk(
     profile: Parameters<typeof evaluateToppleRisk>[0]['profile'],
     rockingMm: number,
     hasSupports: boolean,
+    liveCavityInput?: CavityGeometryInput | null,
+    placedTips?: ReadonlyArray<TopplePlacedTip>,
+    supportStrengthMpa?: number,
 ): ToppleRiskReport | null {
     if (!mesh.geometry) return null;
     const indexAttr = mesh.geometry.getIndex();
@@ -134,6 +167,7 @@ function computeLiveToppleRisk(
         0,
         undefined,
         hasRaft,
+        liveCavityInput,
     );
     if (!hasSupports && poseStability.plateZMm > FLOATING_Z_THRESHOLD_MM) {
         return null;
@@ -147,17 +181,26 @@ function computeLiveToppleRisk(
     ) {
         return null;
     }
-    const localCentroid = geometryCentroidMm(mesh.geometry);
-    if (!localCentroid) return null;
-    mesh.updateMatrixWorld();
-    const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
-        .applyMatrix4(mesh.matrixWorld);
+    let centroidXY: { x: number; y: number; z?: number };
+    if (poseStability.worldCentroid) {
+        centroidXY = poseStability.worldCentroid;
+    } else {
+        const localCentroid = geometryCentroidMm(mesh.geometry);
+        if (!localCentroid) return null;
+        mesh.updateMatrixWorld();
+        const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
+            .applyMatrix4(mesh.matrixWorld);
+        centroidXY = { x: worldCentroid.x, y: worldCentroid.y, z: worldCentroid.z };
+    }
     return evaluateToppleRisk({
         profile,
-        centroid: { x: worldCentroid.x, y: worldCentroid.y },
+        centroid: centroidXY,
         edge: { point: poseStability.worstEdgePoint, normal: edgeNormal },
         bearingAreaMm2: poseStability.bearingAreaMm2,
         contactDepthMm: poseStability.contactDepthMm,
+        bearingHull: poseStability.bearingHull,
         frameRockingMm: rockingMm,
+        placedTips,
+        supportStrengthMpa,
     });
 }

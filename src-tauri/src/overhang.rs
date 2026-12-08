@@ -2024,6 +2024,139 @@ pub fn compute_stability_report_with_plate(
         })
         .collect();
     let mut edge_sums = vec![0.0f64; edges.len()];
+    let mut eff_edge_sums = vec![0.0f64; edges.len()];
+
+    // Pre-pass volume & 32-slab slow-drift bulk damping factor eta_cant(z_b) in [0.20, 1.00].
+    // Keeps eta_cant === 1.000 on small blocks (V <= 2500 mm^3) and thin horizontal cantilevers,
+    // while damping false cantilever overturning moment on massive slowly-drifting tilted bases.
+    const SLAB_COUNT: usize = 32;
+    const MASS_ONSET_MM3: f64 = 2500.0;
+    const MASS_REF_MM3: f64 = 12000.0;
+    const DRIFT_SCALE_MM: f64 = 12.0;
+    const DRIFT_REF_RATIO: f64 = 0.35;
+    const ETA_MIN: f64 = 0.20;
+
+    let mut pre_vol6 = 0.0f64;
+    for fi in 0..tri_count as u32 {
+        let [a, b, c] = mesh.tri_positions(fi);
+        let (ax, ay, az) = (a.x as f64, a.y as f64, a.z as f64);
+        let (bx, by, bz) = (b.x as f64, b.y as f64, b.z as f64);
+        let (gx, gy, gz) = (c.x as f64, c.y as f64, c.z as f64);
+        pre_vol6 += ax * (by * gz - bz * gy) - ay * (bx * gz - bz * gx) + az * (bx * gy - by * gx);
+    }
+    let pre_volume_mm3 = (pre_vol6 / 6.0).abs();
+    let mut eta_slabs = [1.0f64; SLAB_COUNT];
+    let slab_height = (z_max - z_min) as f64;
+    if pre_volume_mm3 > MASS_ONSET_MM3 && slab_height > 1e-3 {
+        let dz = slab_height / SLAB_COUNT as f64;
+        let mut area2 = [0.0f64; SLAB_COUNT];
+        let mut mx = [0.0f64; SLAB_COUNT];
+        let mut my = [0.0f64; SLAB_COUNT];
+        let mut min_x = [f64::INFINITY; SLAB_COUNT];
+        let mut max_x = [f64::NEG_INFINITY; SLAB_COUNT];
+        let mut min_y = [f64::INFINITY; SLAB_COUNT];
+        let mut max_y = [f64::NEG_INFINITY; SLAB_COUNT];
+
+        for fi in 0..tri_count as u32 {
+            let [a, b, c] = mesh.tri_positions(fi);
+            let tx = [a.x as f64, b.x as f64, c.x as f64];
+            let ty = [a.y as f64, b.y as f64, c.y as f64];
+            let tz = [a.z as f64, b.z as f64, c.z as f64];
+            let t_z_min = tz[0].min(tz[1]).min(tz[2]);
+            let t_z_max = tz[0].max(tz[1]).max(tz[2]);
+            if t_z_max - t_z_min <= 1e-9 {
+                continue;
+            }
+            let b_lo = (((t_z_min - z_min as f64) / dz).floor() as isize).clamp(0, (SLAB_COUNT - 1) as isize) as usize;
+            let b_hi = (((t_z_max - z_min as f64) / dz).floor() as isize).clamp(0, (SLAB_COUNT - 1) as isize) as usize;
+            if b_hi < b_lo {
+                continue;
+            }
+            let n = mesh.tri_normal(fi);
+            let (nx, ny) = (n.x as f64, n.y as f64);
+            for s in b_lo..=b_hi {
+                let z_plane = z_min as f64 + (s as f64 + 0.5) * dz;
+                if z_plane <= t_z_min || z_plane >= t_z_max {
+                    continue;
+                }
+                let mut ix = [0.0f64; 2];
+                let mut iy = [0.0f64; 2];
+                let mut hits = 0usize;
+                for e in 0..3 {
+                    if hits >= 2 {
+                        break;
+                    }
+                    let e2 = (e + 1) % 3;
+                    let (za, zb) = (tz[e], tz[e2]);
+                    if (za <= z_plane && zb > z_plane) || (zb <= z_plane && za > z_plane) {
+                        let f = (z_plane - za) / (zb - za);
+                        ix[hits] = tx[e] + f * (tx[e2] - tx[e]);
+                        iy[hits] = ty[e] + f * (ty[e2] - ty[e]);
+                        hits += 1;
+                    }
+                }
+                if hits < 2 {
+                    continue;
+                }
+                let (mut p0x, mut p0y, mut p1x, mut p1y) = (ix[0], iy[0], ix[1], iy[1]);
+                let (ex, ey) = (p1x - p0x, p1y - p0y);
+                if ey * nx - ex * ny < 0.0 {
+                    std::mem::swap(&mut p0x, &mut p1x);
+                    std::mem::swap(&mut p0y, &mut p1y);
+                }
+                let cross = p0x * p1y - p1x * p0y;
+                area2[s] += cross;
+                mx[s] += (p0x + p1x) * cross;
+                my[s] += (p0y + p1y) * cross;
+                min_x[s] = min_x[s].min(p0x).min(p1x);
+                max_x[s] = max_x[s].max(p0x).max(p1x);
+                min_y[s] = min_y[s].min(p0y).min(p1y);
+                max_y[s] = max_y[s].max(p0y).max(p1y);
+            }
+        }
+
+        let mut cx = [0.0f64; SLAB_COUNT];
+        let mut cy = [0.0f64; SLAB_COUNT];
+        let mut has_slab = [false; SLAB_COUNT];
+        let mut v_below = 0.0f64;
+        for s in 0..SLAB_COUNT {
+            let out_a = area2[s].abs() * 0.5;
+            v_below += out_a * dz;
+            if out_a > 1e-6 {
+                cx[s] = mx[s] / (3.0 * area2[s]);
+                cy[s] = my[s] / (3.0 * area2[s]);
+                has_slab[s] = true;
+            } else if s > 0 && has_slab[s - 1] {
+                cx[s] = cx[s - 1];
+                cy[s] = cy[s - 1];
+                has_slab[s] = true;
+            }
+            let prev = if s > 0 && has_slab[s - 1] { s - 1 } else { s };
+            let drift = if has_slab[s] && has_slab[prev] {
+                (cx[s] - cx[prev]).hypot(cy[s] - cy[prev])
+            } else {
+                0.0
+            };
+            let gamma = drift / dz.max(0.5);
+            let span_x = if max_x[s].is_finite() && min_x[s].is_finite() {
+                (max_x[s] - min_x[s]).max(0.0)
+            } else {
+                0.0
+            };
+            let span_y = if max_y[s].is_finite() && min_y[s].is_finite() {
+                (max_y[s] - min_y[s]).max(0.0)
+            } else {
+                0.0
+            };
+            let d_bulk = (2.0 * (out_a.max(0.0) / std::f64::consts::PI).sqrt())
+                .max(((span_x * span_x + span_y * span_y) * 0.5).sqrt());
+            let rho_drift = (gamma * DRIFT_SCALE_MM) / d_bulk.max(4.0);
+            let excess_mass = (v_below - MASS_ONSET_MM3).max(0.0);
+            let beta_mass = excess_mass / (excess_mass + MASS_REF_MM3);
+            let ratio = rho_drift / DRIFT_REF_RATIO;
+            eta_slabs[s] = (1.0 - beta_mass * ((1.0 - ETA_MIN) / (1.0 + ratio * ratio))).clamp(ETA_MIN, 1.0);
+        }
+    }
 
     // Volume, volume centroid and the drag moment per bearing edge: one pass.
     let steep_threshold = -self_support_angle_deg.to_radians().cos();
@@ -2080,10 +2213,18 @@ pub fn compute_stability_report_with_plate(
         // and no direction binning — a binned distribution leaks moment onto
         // edges the face does not push on at all.
         let (nhx, nhy) = (n.x as f64, n.y as f64);
+        let slab_idx = if slab_height > 1e-6 {
+            ((z / slab_height) * SLAB_COUNT as f64).floor().clamp(0.0, (SLAB_COUNT - 1) as f64) as usize
+        } else {
+            0
+        };
+        let eta = eta_slabs[slab_idx];
         for (ei, e) in edges.iter().enumerate() {
             let proj = nhx * e.0 + nhy * e.1;
             if proj > 0.0 {
-                edge_sums[ei] += area * proj * z;
+                let raw_m = area * proj * z;
+                edge_sums[ei] += raw_m;
+                eff_edge_sums[ei] += eta * raw_m;
             }
         }
 
@@ -2117,17 +2258,18 @@ pub fn compute_stability_report_with_plate(
     // INWARD, so it is positive while the mass is still over the edge. A mesh
     // with no enclosed volume has no restoring moment at all, so its margin is
     // 0 (least stable) rather than infinite — the drag never even enters.
-    let mut worst: Option<(f32, f32, f32, f32, f64, [f32; 2], [f32; 2])> = None;
+    let mut worst: Option<(f32, f32, f32, f32, f64, f64, [f32; 2], [f32; 2])> = None;
     for (ei, e) in edges.iter().enumerate() {
         let depth = (e.2 - centroid_mm[0] as f64) * e.0 + (e.3 - centroid_mm[1] as f64) * e.1;
         let contact_depth = contact_centroid
             .map(|c| (e.2 - c.0) * e.0 + (e.3 - c.1) * e.1)
             .unwrap_or(0.0);
         let sum = edge_sums[ei];
+        let eff_sum = eff_edge_sums[ei];
         let margin = if volume_mm3 <= 1e-9 {
             0.0
-        } else if sum > 1e-9 {
-            (volume_mm3 * depth / sum) as f32
+        } else if eff_sum > 1e-9 {
+            (volume_mm3 * depth / eff_sum) as f32
         } else {
             f32::INFINITY
         };
@@ -2141,6 +2283,7 @@ pub fn compute_stability_report_with_plate(
                 depth as f32,
                 contact_depth as f32,
                 sum,
+                eff_sum,
                 [e.2 as f32, e.3 as f32],
                 [e.0 as f32, e.1 as f32],
             ));
@@ -2152,17 +2295,18 @@ pub fn compute_stability_report_with_plate(
         centroid_depth_mm,
         contact_depth_mm,
         worst_edge_drag_mm3,
+        worst_edge_eff_drag_mm3,
         worst_edge_point_mm,
         worst_edge_normal,
     ) = match worst {
         // A point or edge contact has no bearing polygon: no static margin.
-        Some((margin, dir, depth, contact_depth, sum, point, normal)) => {
-            (margin, dir, depth, contact_depth, sum, point, normal)
+        Some((margin, dir, depth, contact_depth, sum, eff_sum, point, normal)) => {
+            (margin, dir, depth, contact_depth, sum, eff_sum, point, normal)
         }
-        None => (0.0, 0.0, 0.0, 0.0, 0.0, [0.0, 0.0], [0.0, 0.0]),
+        None => (0.0, 0.0, 0.0, 0.0, 0.0, 0.0, [0.0, 0.0], [0.0, 0.0]),
     };
-    let adhesion_ratio = if worst_edge_drag_mm3 > 1e-9 {
-        (bearing_area_mm2 as f64 * contact_depth_mm as f64) / worst_edge_drag_mm3
+    let adhesion_ratio = if worst_edge_eff_drag_mm3 > 1e-9 {
+        (bearing_area_mm2 as f64 * contact_depth_mm as f64) / worst_edge_eff_drag_mm3
     } else if edges.is_empty() && drag_total > 1e-9 {
         0.0
     } else {

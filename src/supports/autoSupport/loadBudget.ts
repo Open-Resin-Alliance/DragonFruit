@@ -69,6 +69,14 @@ export interface LoadBudgetInput {
     poseTotalDragMomentMm3?: number;
     /** Whether the pose's verdict asked for anti-topple coverage at all. */
     toppleCoverageNeeded: boolean;
+    /** Optional fulcrum edge point in world XY for downward cantilever moment lever calculation. */
+    fulcrumPointXY?: { x: number; y: number };
+    /** Optional outward overturning unit normal in world XY. */
+    overturnDirXY?: { x: number; y: number };
+    /** Optional already-placed tips (pos + areaMm2) anchored below cantilever islands. */
+    existingTips?: ReadonlyArray<{ pos: Vec3; areaMm2: number }>;
+    /** Optional overall model height (mm) for downward lever weighting. */
+    modelHeightMm?: number;
 }
 
 /** Index of the footprint cells one island occupies, or null when it carries none. */
@@ -162,15 +170,70 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
         }
     }
 
-    // Topple channel: a patch that carries drag is charged a share of the forest's
-    // demand, and only when the pose's verdict asked for coverage at all.
+    // Topple channel: route unanchored cantilever drag demand strictly downward
+    // to reaction islands at `z_i <= z_m + 0.5 mm`, subtracting already-anchored
+    // below-`z_m` support moment capacity. Single-island inputs preserve exact
+    // `forestDemandMm2 * share` identity to machine precision.
     const totalPoseDrag = input.poseTotalDragMomentMm3 ?? poseDragMomentMm3;
     if (toppleCoverageNeeded && totalPoseDrag && totalPoseDrag > 0) {
+        const heightMm = Math.max(
+            10.0,
+            input.modelHeightMm ?? withArea.reduce((maxZ, isl) => Math.max(maxZ, isl.baseZ), 0),
+        );
+        const fulcrum = input.fulcrumPointXY;
+        const dir = input.overturnDirXY;
+        const existingTips = input.existingTips;
+        const leverForXY = (x: number, y: number): number => {
+            if (!fulcrum || !dir) return 1.0;
+            return Math.max(0.25, (fulcrum.x - x) * dir.x + (fulcrum.y - y) * dir.y);
+        };
+
         for (const island of withArea) {
             const drag = island.dragMomentMm3 ?? 0;
             if (drag <= 0) continue;
             const share = Math.min(1, drag / totalPoseDrag);
-            demandById.set(island.id, (demandById.get(island.id) ?? 0) + forestDemandMm2 * share);
+            let unanchoredFraction = 1.0;
+            if (existingTips && existingTips.length > 0) {
+                let anchoredMoment = 0;
+                for (const tip of existingTips) {
+                    if (tip.pos.z > island.baseZ - 0.5) continue;
+                    anchoredMoment += tip.areaMm2 * leverForXY(tip.pos.x, tip.pos.y) * Math.max(1.0, island.baseZ - tip.pos.z);
+                }
+                let dragBelowOrAt = 0;
+                for (const other of withArea) {
+                    if (other.baseZ <= island.baseZ + 0.5) {
+                        dragBelowOrAt += other.dragMomentMm3 ?? 0;
+                    }
+                }
+                if (dragBelowOrAt > 1e-6) {
+                    unanchoredFraction = Math.min(1, Math.max(0, 1 - anchoredMoment / dragBelowOrAt));
+                }
+            }
+            const deltaD = forestDemandMm2 * share * unanchoredFraction;
+            if (deltaD <= 0) continue;
+
+            const reactionCandidates = withArea.filter((cand) => cand.baseZ <= island.baseZ + 0.5);
+            if (reactionCandidates.length <= 1) {
+                demandById.set(island.id, (demandById.get(island.id) ?? 0) + deltaD);
+                continue;
+            }
+            let weightSum = 0;
+            const weights = reactionCandidates.map((cand) => {
+                const area = Math.max(1e-6, cand.areaMm2 ?? 0);
+                const lever = leverForXY(cand.contact?.x ?? 0, cand.contact?.y ?? 0);
+                const zAdvantage = 1.0 + Math.max(0, island.baseZ - cand.baseZ) / heightMm;
+                const w = area * lever * zAdvantage;
+                weightSum += w;
+                return w;
+            });
+            if (weightSum <= 1e-9) {
+                demandById.set(island.id, (demandById.get(island.id) ?? 0) + deltaD);
+                continue;
+            }
+            for (let ri = 0; ri < reactionCandidates.length; ri++) {
+                const cand = reactionCandidates[ri];
+                demandById.set(cand.id, (demandById.get(cand.id) ?? 0) + deltaD * (weights[ri] / weightSum));
+            }
         }
     }
 

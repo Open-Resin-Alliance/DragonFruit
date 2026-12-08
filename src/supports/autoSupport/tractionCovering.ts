@@ -1,5 +1,6 @@
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import { footprintX, footprintY, footprintZ } from '../../volumeAnalysis/Islands/voxelFootprint';
+import { linearZDensityWeight, type ZRange } from './zDensityBudget';
 
 /**
  * Paper-aligned, simulation-free support densification (Cao et al. 2025,
@@ -54,6 +55,8 @@ export interface ForceCoveringOptions {
     sigmaMm?: number;
     minSpacingMm?: number;
     maxTipWeight?: number;
+    /** Optional model Z bounds for linear-Z low-Z priority weighting. */
+    zRange?: ZRange;
 }
 
 /**
@@ -113,13 +116,17 @@ export function selectForceCoveragePoints(
         nearestMm[i] = Math.sqrt(best);
     }
 
+    const zRange = options.zRange;
     const used = new Uint8Array(countCells);
     for (let pick = 0; pick < count; pick++) {
         let bestIndex = -1;
         let bestScore = -Infinity;
         for (let i = 0; i < countCells; i++) {
             if (used[i] || nearestMm[i] < minSpacing) continue;
-            const score = density[i] * nearestMm[i];
+            const zWeight = zRange
+                ? linearZDensityWeight(footprintZ(voxels, i) ?? island.baseZ, zRange.zMin, zRange.zMax)
+                : 1.0;
+            const score = density[i] * nearestMm[i] * zWeight;
             if (score > bestScore) {
                 bestScore = score;
                 bestIndex = i;

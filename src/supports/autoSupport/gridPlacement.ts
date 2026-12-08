@@ -385,6 +385,8 @@ export interface BoundarySampleOptions {
     tiltEnabled?: boolean;
     /** When set, apply an intra-region birth-zone Z-gradient for dz = z - baseZ <= 1.40 mm. */
     birthZoneBaseZ?: number;
+    /** When true, measure chain arc length and dedup spacing in 3D surface metric (for steep tilted flats). */
+    use3DArcLength?: boolean;
 }
 
 export function sampleBoundary2D(
@@ -403,11 +405,13 @@ export function sampleBoundary2D(
     const leadFactor = options?.leadingEdgeFactor ?? 0.85;
     const trailFactor = options?.trailingEdgeFactor ?? 1.12;
 
+    const use3DArc = options?.use3DArcLength === true;
     const tryPush = (p: { x: number; y: number; z: number; faceIndex?: number }, distSq: number): boolean => {
         for (const q of deduped) {
             const dx = p.x - q.x;
             const dy = p.y - q.y;
-            if (dx * dx + dy * dy < distSq) return false;
+            const dz = use3DArc ? (p.z - q.z) : 0;
+            if (dx * dx + dy * dy + dz * dz < distSq) return false;
         }
         deduped.push(p);
         return true;
@@ -566,13 +570,16 @@ export function sampleBoundary2D(
             for (const vi of segIndices) {
                 const a = loop[vi];
                 const b = loop[(vi + 1) % n];
-                const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
-                segLens.push(len);
-                chainLen += len;
                 const sa = sampledVerts[vi];
                 const sb = sampledVerts[(vi + 1) % n];
                 const za = sa?.z ?? a[2];
                 const zb = sb?.z ?? b[2];
+                const len2d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+                const len = use3DArc && Number.isFinite(za) && Number.isFinite(zb)
+                    ? Math.min(len2d / 0.35, Math.hypot(b[0] - a[0], b[1] - a[1], zb - za))
+                    : len2d;
+                segLens.push(len);
+                chainLen += len;
                 if (Number.isFinite(za) && Number.isFinite(zb) && len > 1e-6) {
                     zSum += 0.5 * (za + zb) * len;
                     zWeight += len;
@@ -1482,12 +1489,22 @@ export function generateGridCandidates(
                 }
             }
 
+            const nSurf = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+            const cosTheta = Math.min(1.0, Math.max(0.25, Math.abs(nSurf.z)));
+            const tiltSin = Math.hypot(nSurf.x, nSurf.y);
+            const gx = tiltSin > 1e-3 ? nSurf.x / tiltSin : 1;
+            const gy = tiltSin > 1e-3 ? nSurf.y / tiltSin : 0;
+            const surfGradFactor = cosTheta < 0.999 ? (1 / (cosTheta * cosTheta) - 1) : 0;
+            const dSurfSqWorld = (dx: number, dy: number): number => {
+                const gProj = dx * gx + dy * gy;
+                return dx * dx + dy * dy + surfGradFactor * gProj * gProj;
+            };
             const latticeExclusionSq = (0.45 * Math.min(ringSpacing, sSub)) ** 2;
             const isNearEmittedLattice = (x: number, y: number): boolean => {
                 for (const lp of emittedLattice) {
                     const dx = x - lp.x;
                     const dy = y - lp.y;
-                    if (dx * dx + dy * dy <= latticeExclusionSq) return true;
+                    if (dSurfSqWorld(dx, dy) <= latticeExclusionSq) return true;
                 }
                 return false;
             };
@@ -1497,7 +1514,10 @@ export function generateGridCandidates(
                     insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
                     ringSpacing,
                     surfaceAt,
-                    { tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat },
+                    {
+                        tiltEnabled: !island.interior && tiltSin >= 0.087,
+                        use3DArcLength: !isSliver && cosTheta < 0.90,
+                    },
                 ) ?? [];
                 for (const b of boundary) {
                     if (isNearEmittedLattice(b.x, b.y) || isNearPinnedAnchor(b.x, b.y, b.z)) continue;
@@ -1520,14 +1540,27 @@ export function generateGridCandidates(
             // Perimeter-first + hexagonal interior infill on real mesh boundaries:
             // emit the corner-pinned, leading-edge-graded boundary ring first so
             // infill never eats edge supports, then pack interior with staggered hex cells.
+            const nSurf = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+            const cosTheta = Math.min(1.0, Math.max(0.25, Math.abs(nSurf.z)));
+            const tiltSin = Math.hypot(nSurf.x, nSurf.y);
+            const gx = tiltSin > 1e-3 ? nSurf.x / tiltSin : 1;
+            const gy = tiltSin > 1e-3 ? nSurf.y / tiltSin : 0;
+            const tx = -gy;
+            const ty = gx;
+            const surfGradFactor = cosTheta < 0.999 ? (1 / (cosTheta * cosTheta) - 1) : 0;
+            const dSurfSq = (dx: number, dy: number): number => {
+                const gProj = dx * gx + dy * gy;
+                return dx * dx + dy * dy + surfGradFactor * gProj * gProj;
+            };
             const ringPoints: Array<{ x: number; y: number; z: number }> = [];
             const boundary = sampleBoundary2D(
                 insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
                 ringSpacing,
                 surfaceAt,
                 {
-                    tiltEnabled: (island.overhangAngleDeg ?? 0) <= 30 && !island.steepFlat,
+                    tiltEnabled: !island.interior && tiltSin >= 0.087,
                     birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
+                    use3DArcLength: !isSliver && cosTheta < 0.90,
                 },
             ) ?? [];
             for (const b of boundary) {
@@ -1536,21 +1569,92 @@ export function generateGridCandidates(
                 emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null);
             }
 
-            if (!isSliver && Math.min(width, height) >= spacing) {
+            const centerX = (minX + maxX) * 0.5;
+            const centerY = (minY + maxY) * 0.5;
+            const ringExclusionSq = (ringSpacing * 0.62) ** 2;
+            const isNearRing2D = (x: number, y: number, exclSq: number): boolean => {
+                for (const rp of ringPoints) {
+                    if (dSurfSq(x - rp.x, y - rp.y) <= exclSq) return true;
+                }
+                return false;
+            };
+            const isNearRing3D = (x: number, y: number, z: number, exclSq: number): boolean => {
+                for (const rp of ringPoints) {
+                    const dx = x - rp.x;
+                    const dy = y - rp.y;
+                    const dz = z - rp.z;
+                    if (dx * dx + dy * dy + dz * dz <= exclSq) return true;
+                }
+                return false;
+            };
+
+            if (!useWorldLattice && cosTheta < 0.94) {
+                // Rotated tangent/gradient (t_hat, g_hat) hex infill compensating for
+                // 1/cos(theta) XY foreshortening on steep tilted undersides.
+                let tMin = Infinity, tMax = -Infinity;
+                let gMin = Infinity, gMax = -Infinity;
+                for (let vi = 0; vi < voxels.count; vi++) {
+                    const dx = footprintX(voxels, vi) - centerX;
+                    const dy = footprintY(voxels, vi) - centerY;
+                    const t = dx * tx + dy * ty;
+                    const g = dx * gx + dy * gy;
+                    if (t < tMin) tMin = t;
+                    if (t > tMax) tMax = t;
+                    if (g < gMin) gMin = g;
+                    if (g > gMax) gMax = g;
+                }
+                const spanT3d = Number.isFinite(tMax - tMin) ? (tMax - tMin) : 0;
+                const spanG3d = Number.isFinite(gMax - gMin) ? ((gMax - gMin) / cosTheta) : 0;
+                if (!isSliver && Math.min(spanT3d, spanG3d) >= spacing) {
+                    const colStepT = spacing * stride;
+                    const rowStepG = cosTheta * ((spacing * stride * Math.sqrt(3)) / 2);
+                    const tCenter = 0.5 * (tMin + tMax);
+                    const gCenter = 0.5 * (gMin + gMax);
+                    const maxRg = rowStepG > 1e-6 ? Math.floor((0.5 * (gMax - gMin) + 1e-6) / rowStepG) : 0;
+                    const maxRt = colStepT > 1e-6 ? Math.floor((0.5 * (tMax - tMin) + 1e-6) / colStepT) : 0;
+                    let emittedInfill = 0;
+                    for (let rg = -maxRg; rg <= maxRg; rg++) {
+                        const g = gCenter + rg * rowStepG;
+                        if (g < gMin - 1e-6 || g > gMax + 1e-6) continue;
+                        const oddRow = (Math.abs(rg) % 2) === 1;
+                        const tStart = oddRow ? -maxRt - 1 : -maxRt;
+                        for (let rt = tStart; rt <= maxRt; rt++) {
+                            const t = tCenter + (oddRow ? (rt + 0.5) * colStepT : rt * colStepT);
+                            if (t < tMin - 1e-6 || t > tMax + 1e-6) continue;
+                            const x = centerX + t * tx + g * gx;
+                            const y = centerY + t * ty + g * gy;
+                            if (isNearRing2D(x, y, ringExclusionSq)) continue;
+                            const s = surfaceAt(x, y);
+                            if (s && !isNearRing3D(x, y, s.z, ringExclusionSq) && !isNearPinnedAnchor(x, y, s.z)) {
+                                emitPoint(x, y, s.z, 'grid', s.faceIndex);
+                                emittedInfill++;
+                            }
+                        }
+                    }
+                    if (emittedInfill === 0) {
+                        const cx = centerX + tCenter * tx + gCenter * gx;
+                        const cy = centerY + tCenter * ty + gCenter * gy;
+                        const centerExclusionSq = (ringSpacing * 0.55) ** 2;
+                        if (!isNearRing2D(cx, cy, centerExclusionSq)) {
+                            const s = surfaceAt(cx, cy);
+                            if (s && !isNearRing3D(cx, cy, s.z, centerExclusionSq) && !isNearPinnedAnchor(cx, cy, s.z)) {
+                                emitPoint(cx, cy, s.z, 'grid', s.faceIndex);
+                            }
+                        }
+                    }
+                }
+            } else if (!isSliver && Math.min(width, height) >= spacing) {
                 const hexRowTarget = spacing * Math.sqrt(3) * 0.5;
                 const nyHex = Math.max(1, Math.round(spanY / hexRowTarget));
                 const hexRowStep = spanY / nyHex;
                 const stepY = hexRowStep * stride;
                 const stepX = spacingX * stride;
-                const centerX = (minX + maxX) * 0.5;
-                const centerY = (minY + maxY) * 0.5;
                 const xLo = minX + inset - 1e-6;
                 const xHi = maxX - inset + 1e-6;
                 const yLo = minY + inset - 1e-6;
                 const yHi = maxY - inset + 1e-6;
                 const maxRj = stepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / stepY) : 0;
                 const maxRi = stepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / stepX) : 0;
-                const ringExclusionSq = (ringSpacing * 0.62) ** 2;
                 let emittedInfill = 0;
                 for (let rj = -maxRj; rj <= maxRj; rj++) {
                     const y = centerY + rj * stepY;
@@ -1561,16 +1665,7 @@ export function generateGridCandidates(
                     for (let ri = iStart; ri <= iEnd; ri++) {
                         const x = centerX + (oddRow ? (ri + 0.5) * stepX : ri * stepX);
                         if (x < xLo || x > xHi) continue;
-                        let nearRing = false;
-                        for (const rp of ringPoints) {
-                            const dx = x - rp.x;
-                            const dy = y - rp.y;
-                            if (dx * dx + dy * dy <= ringExclusionSq) {
-                                nearRing = true;
-                                break;
-                            }
-                        }
-                        if (nearRing) continue;
+                        if (isNearRing2D(x, y, ringExclusionSq)) continue;
                         const s = surfaceAt(x, y);
                         if (s && !isNearPinnedAnchor(x, y, s.z)) {
                             emitPoint(x, y, s.z, 'grid', s.faceIndex);
@@ -1582,16 +1677,7 @@ export function generateGridCandidates(
                     const cx = minX + inset + 0.5 * spanX;
                     const cy = minY + inset + 0.5 * spanY;
                     const centerExclusionSq = (ringSpacing * 0.55) ** 2;
-                    let nearRing = false;
-                    for (const rp of ringPoints) {
-                        const dx = cx - rp.x;
-                        const dy = cy - rp.y;
-                        if (dx * dx + dy * dy <= centerExclusionSq) {
-                            nearRing = true;
-                            break;
-                        }
-                    }
-                    if (!nearRing) {
+                    if (!isNearRing2D(cx, cy, centerExclusionSq)) {
                         const s = surfaceAt(cx, cy);
                         if (s && !isNearPinnedAnchor(cx, cy, s.z)) {
                             emitPoint(cx, cy, s.z, 'grid', s.faceIndex);

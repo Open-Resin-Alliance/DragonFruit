@@ -10,6 +10,13 @@ import { erodeFootprint } from './gridPlacement';
 import { resolveSizingBand } from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
+import {
+    computeRegionDensityBudget,
+    computeZNorm,
+    linearZDensityWeight,
+    type RegionDensityBudget,
+    type ZRange,
+} from './zDensityBudget';
 
 /** Coarse occupancy cell size (mm) for cross-sectional layer IoU clustering. */
 const LAYER_IOU_CELL_MM = 2.0;
@@ -1655,6 +1662,10 @@ export function optimizeContactsByTraction(
         supportStrengthMpa?: number;
         /** Active world lattice config; protects on-lattice nodes in Pass B. */
         gridConfig?: { enabled: boolean; spacingMm: number };
+        /** Optional per-region +-15% density budgets from initial Option 2B layout. */
+        regionBudgets?: ReadonlyMap<string, RegionDensityBudget>;
+        /** Optional model Z bounds for linear-Z retention and top-down pruning. */
+        zRange?: ZRange;
     },
 ): TractionOptimizationResult {
     const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, {
@@ -1701,6 +1712,22 @@ export function optimizeContactsByTraction(
         settings.areaPerSupportMm2,
     );
     const growthProtected = computeGrowthProtected(profile, candidates, overhangRegions);
+
+    let resolvedZMin = options?.zRange?.zMin ?? Infinity;
+    let resolvedZMax = options?.zRange?.zMax ?? -Infinity;
+    if (!Number.isFinite(resolvedZMin) || !Number.isFinite(resolvedZMax)) {
+        for (const c of candidates) {
+            if (c.tipPos.z < resolvedZMin) resolvedZMin = c.tipPos.z;
+            if (c.tipPos.z > resolvedZMax) resolvedZMax = c.tipPos.z;
+        }
+        for (const r of overhangRegions) {
+            if (r.baseZ < resolvedZMin) resolvedZMin = r.baseZ;
+            const rMax = Number.isFinite(r.maxZ) ? (r.maxZ as number) : r.baseZ;
+            if (rMax > resolvedZMax) resolvedZMax = rMax;
+        }
+        if (!Number.isFinite(resolvedZMin)) resolvedZMin = 0;
+        if (!Number.isFinite(resolvedZMax)) resolvedZMax = resolvedZMin + 10;
+    }
 
     for (const region of overhangRegions) {
         if (region.interior || region.steepFlat) continue;
@@ -1885,11 +1912,22 @@ export function optimizeContactsByTraction(
         // Pass A: Deficit addition — insert a contact at the furthest eligible
         // point of the most overloaded Voronoi cell; blocked/colliding cells
         // exhaust that cell rather than aborting other overloaded cells.
+        const regionMeanZ = Number.isFinite(fpMinZ) && Number.isFinite(fpMaxZ)
+            ? 0.5 * (fpMinZ + fpMaxZ)
+            : region.baseZ;
+        const regionBudget = options?.regionBudgets?.get(region.id) ?? computeRegionDensityBudget({
+            nBase: Math.max(1, seeds.length),
+            nTopo: 1,
+            regionMeanZ,
+            zMin: resolvedZMin,
+            zMax: resolvedZMax,
+        });
+        const maxPassAAdds = Math.max(0, Math.min(MAX_TRACTION_ADDS_PER_REGION, regionBudget.nMax - seeds.length));
         let addsHere = 0;
         let passAAttempts = 0;
         const exhaustedSeeds = new Set<number>();
         let cellStats = computeVoronoi();
-        while (addsHere < MAX_TRACTION_ADDS_PER_REGION && passAAttempts < MAX_TRACTION_ADDS_PER_REGION + seeds.length) {
+        while (addsHere < maxPassAAdds && passAAttempts < maxPassAAdds + seeds.length) {
             passAAttempts++;
             let worstIdx = -1;
             let worstExcess = 0;
@@ -1897,7 +1935,8 @@ export function optimizeContactsByTraction(
                 if (exhaustedSeeds.has(j)) continue;
                 const cell = cellStats[j];
                 if (cell.areaMm2 < 1.5) continue;
-                const areaRatio = cell.tractionDemandMm2 / (capacityDemandFor(seeds[j].candidate) * 1.15);
+                const wZ = linearZDensityWeight(seeds[j].candidate.tipPos.z, resolvedZMin, resolvedZMax);
+                const areaRatio = (cell.tractionDemandMm2 * wZ) / (capacityDemandFor(seeds[j].candidate) * 1.15);
                 const reachRatio = cell.maxDistSq / addRadiusSq;
                 const excess = Math.max(areaRatio, reachRatio);
                 if (excess > 1.0 && excess > worstExcess) {
@@ -2011,15 +2050,16 @@ export function optimizeContactsByTraction(
         // points when neighbors absorb 100% of their Voronoi voxels with safety
         // headroom (<= min(80% break load, 85% user areaPerSupportMm2) and <= 95%
         // of bridge reach), keeping on-lattice world grid nodes immune.
-        if (seeds.length > 2) {
+        const passBFloor = Math.max(2, regionBudget.nMin, regionBudget.nZTarget);
+        if (seeds.length > passBFloor) {
             const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
 
             let removedAny = true;
-            while (removedAny && seeds.length > 2) {
+            while (removedAny && seeds.length > passBFloor) {
                 removedAny = false;
-                // Check smallest-load prunable interior seeds first, preferring to keep
+                // Check smallest-load, highest-Z prunable interior seeds first, preferring to keep
                 // `snappedMicroIslandId` seeds over near-tie (<= 25%) unsnapped valley seeds.
-                // Break equal-load ties using symmetric radial distance from region XY centroid.
+                // Break equal-score ties using symmetric radial distance from region XY centroid.
                 let regionCx = 0;
                 let regionCy = 0;
                 for (let j = 0; j < seeds.length; j++) {
@@ -2029,16 +2069,25 @@ export function optimizeContactsByTraction(
                 regionCx /= seeds.length;
                 regionCy /= seeds.length;
                 const order = seeds
-                    .map((s, idx) => ({
-                        idx,
-                        load: cellStats[idx].tractionDemandMm2,
-                        r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
-                        prunable: s.prunable,
-                        snapped: Boolean(s.candidate.snappedMicroIslandId),
-                    }))
+                    .map((s, idx) => {
+                        const load = cellStats[idx].tractionDemandMm2;
+                        const cap = Math.max(1e-6, capacityDemandFor(s.candidate));
+                        const z = s.candidate.tipPos.z;
+                        const zNorm = computeZNorm(z, resolvedZMin, resolvedZMax);
+                        const wZ = linearZDensityWeight(z, resolvedZMin, resolvedZMax);
+                        const pruneScore = (load / cap) * wZ - 0.25 * zNorm;
+                        return {
+                            idx,
+                            load,
+                            pruneScore,
+                            r2: (s.candidate.tipPos.x - regionCx) ** 2 + (s.candidate.tipPos.y - regionCy) ** 2,
+                            prunable: s.prunable,
+                            snapped: Boolean(s.candidate.snappedMicroIslandId),
+                        };
+                    })
                     .filter((entry) => entry.prunable)
                     .sort((a, b) =>
-                        (Math.abs(a.load - b.load) > 1e-4 ? a.load - b.load : 0)
+                        (Math.abs(a.pruneScore - b.pruneScore) > 1e-4 ? a.pruneScore - b.pruneScore : 0)
                         || (Math.abs(a.r2 - b.r2) > 1e-4 ? a.r2 - b.r2 : 0)
                         || a.idx - b.idx,
                     );
@@ -2066,9 +2115,11 @@ export function optimizeContactsByTraction(
                             return false;
                         }
                         const nextDemand = (addedDemand.get(alt) ?? cellStats[alt].tractionDemandMm2) + cellAreaMm2 * sTraction[i];
+                        const altZNorm = computeZNorm(altPos.z, resolvedZMin, resolvedZMax);
+                        const neighborCapFactor = 0.72 + 0.13 * altZNorm;
                         const demandCap = Math.min(
-                            capacityDemandFor(seeds[alt].candidate) * 0.80,
-                            settings.areaPerSupportMm2 * 0.85,
+                            capacityDemandFor(seeds[alt].candidate) * Math.min(0.80, neighborCapFactor),
+                            settings.areaPerSupportMm2 * neighborCapFactor,
                         );
                         if (nextDemand > demandCap) {
                             return false;
@@ -2227,12 +2278,24 @@ export function optimizeContactsByTraction(
             const dy = working[i].tipPos.y - workCy;
             workR2[i] = dx * dx + dy * dy;
         }
+        const pruneScoreC = new Float64Array(n);
+        const regionRemainingCount = new Map<string, number>();
+        for (let i = 0; i < n; i++) {
+            const c = working[i];
+            const cap = Math.max(1e-6, capacityDemandFor(c));
+            const zNorm = computeZNorm(c.tipPos.z, resolvedZMin, resolvedZMax);
+            pruneScoreC[i] = accumDemand[i] / cap - 0.35 * zNorm;
+            const regId = largeRegionOwnerByCandidate.get(c) ?? c.islandId;
+            if (regId !== undefined) {
+                regionRemainingCount.set(regId, (regionRemainingCount.get(regId) ?? 0) + 1);
+            }
+        }
         const order: number[] = [];
         for (let i = 0; i < n; i++) {
             if (!isAnchor[i]) order.push(i);
         }
         order.sort((a, b) =>
-            (Math.abs(accumDemand[a] - accumDemand[b]) > 1e-4 ? accumDemand[a] - accumDemand[b] : 0)
+            (Math.abs(pruneScoreC[a] - pruneScoreC[b]) > 1e-4 ? pruneScoreC[a] - pruneScoreC[b] : 0)
             || (Math.abs(working[b].tipPos.z - working[a].tipPos.z) > 1e-4 ? working[b].tipPos.z - working[a].tipPos.z : 0)
             || (Math.abs(workR2[a] - workR2[b]) > 1e-4 ? workR2[a] - workR2[b] : 0)
             || working[a].id.localeCompare(working[b].id),
@@ -2241,6 +2304,13 @@ export function optimizeContactsByTraction(
         const tryPruneCandidateInPassC = (i: number): boolean => {
             if (!kept[i] || isAnchor[i]) return false;
             const c = working[i];
+            const regIdForBudget = largeRegionOwnerByCandidate.get(c) ?? c.islandId;
+            if (regIdForBudget !== undefined && options?.regionBudgets) {
+                const rb = options.regionBudgets.get(regIdForBudget);
+                if (rb && (regionRemainingCount.get(regIdForBudget) ?? 0) <= rb.nMin) {
+                    return false;
+                }
+            }
             const p = c.tipPos;
             const absNz = c.synthesisRegime === 'edge-bisector'
                 ? Math.min(1, Math.abs(rawNormZ[i]))
@@ -2333,6 +2403,9 @@ export function optimizeContactsByTraction(
                 isAnchor[bestHost] = 1;
                 accumArea[bestHost] += accumArea[i];
                 accumDemand[bestHost] += accumDemand[i];
+                if (regIdForBudget !== undefined) {
+                    regionRemainingCount.set(regIdForBudget, Math.max(0, (regionRemainingCount.get(regIdForBudget) ?? 1) - 1));
+                }
                 globalPruned++;
                 return true;
             }

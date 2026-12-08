@@ -161,6 +161,12 @@ import {
     type TractionOptimizationStats,
 } from './tractionOptimization';
 import {
+    computeRegionDensityBudget,
+    computeZNorm,
+    type RegionDensityBudget,
+    type ZRange,
+} from './zDensityBudget';
+import {
     buildSupportGraph,
     computeCuredDeadWeightN,
     computeLayerPeelForceAndCop,
@@ -1280,7 +1286,8 @@ export function cullLoadSurplusStandaloneOverhangs(
         }
     }
 
-    for (const entry of ledger) {
+    const orderedLedger = [...ledger].sort((a, b) => b.zHeight - a.zHeight);
+    for (const entry of orderedLedger) {
         const kind = entry.kind;
         if (kind !== 'trunk' && kind !== 'leaf' && kind !== 'branch' && kind !== 'stump') {
             kept.push(entry);
@@ -3108,7 +3115,7 @@ function placeOneCandidate(
             shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
             tipContactDiameterMm: cappedBridgeTip,
         });
-        if (!cavityResult && candidate.source !== 'overhang') {
+        if (!cavityResult && (candidate.source !== 'overhang' || !candidate.interior)) {
             const sdf = getOrCreateSDFCache(mesh);
             const twigRadiusMm = cappedBridgeTip * 0.5;
             const angledBridge = probeAngledShortBridge({
@@ -3118,7 +3125,7 @@ function placeOneCandidate(
                 aNormal: tipNormal,
                 twigRadiusMm,
                 minSpanMm: 0.35,
-                maxSpanMm: 4.5,
+                maxSpanMm: candidate.source === 'overhang' ? 5.0 : 4.5,
                 minDropZMm: 0.40,
                 maxCantDeg: 45,
                 extraAnglesDeg: [35, 45],
@@ -3168,15 +3175,32 @@ function placeOneCandidate(
         const entity = cavityResult.entity;
         const record = entity as unknown as Record<string, { pos?: Vec3 } | undefined>;
         let maxSpanMm = -1;
+        let maxHorizSpanMm = 0;
         for (const { field } of contactEndpointsFor(cavityResult.kind)) {
             const p = record[field]?.pos;
             if (!p) continue;
             const dist = Math.hypot(tipPos.x - p.x, tipPos.y - p.y, tipPos.z - p.z);
-            if (dist > maxSpanMm) maxSpanMm = dist;
+            const hDist = Math.hypot(tipPos.x - p.x, tipPos.y - p.y);
+            if (dist > maxSpanMm) {
+                maxSpanMm = dist;
+                maxHorizSpanMm = hDist;
+            }
         }
         const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
-        if (bridgeLen !== null && bridgeLen > MAX_CAVITY_BRIDGE_MM) {
-            logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${MAX_CAVITY_BRIDGE_MM}mm) ${candidate.id}`);
+        let effectiveMaxBridgeMm = MAX_CAVITY_BRIDGE_MM;
+        if (!candidate.interior && cavityResult.kind === 'stick' && maxHorizSpanMm <= 3.5) {
+            let extentMm = sizingCtx?.modelSizeMm ?? 0;
+            if (mesh) {
+                if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+                if (mesh.geometry.boundingBox) {
+                    const box = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+                    extentMm = Math.max(box.max.z - box.min.z, Math.hypot(box.max.x - box.min.x, box.max.y - box.min.y));
+                }
+            }
+            effectiveMaxBridgeMm = Math.min(42.0, Math.max(MAX_CAVITY_BRIDGE_MM, 0.20 * extentMm));
+        }
+        if (bridgeLen !== null && bridgeLen > effectiveMaxBridgeMm) {
+            logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${effectiveMaxBridgeMm.toFixed(1)}mm) ${candidate.id}`);
             return null;
         }
         if (tipIndex && extractBridgeConflict(tipIndex, cavityResult.kind, entity, cappedBridgeTip, supersededExcludeIds)) {
@@ -8484,6 +8508,13 @@ export function computeAutoSupportPlan(
     // cap on its own bottom, which is the cap whose centre wanders with the
     // tilt and flips the verdict on a fraction of a degree.
     const hasRaft = getRaftSettingsForModel(modelId).bottomMode !== 'off';
+    const cavityBaked = Boolean(resolvedMesh && cavityMesh && isCavityBakedInMesh(resolvedMesh, cavityMesh));
+    const liveCavityInput = !cavityBaked && cavityMesh
+        ? {
+            positions: posedPositions(cavityMesh),
+            index: cavityMesh.geometry.index?.array ?? null,
+        }
+        : null;
     const poseStability = resolvedMesh
         ? measurePoseStability(
               posedPositions(resolvedMesh),
@@ -8492,6 +8523,7 @@ export function computeAutoSupportPlan(
               0,
               undefined,
               hasRaft,
+              liveCavityInput,
           )
         : null;
     let toppleProfile: RepresentativeLayerProfile | undefined;
@@ -8501,24 +8533,31 @@ export function computeAutoSupportPlan(
         && poseStability
         && poseStability.bearingEdges > 0
         && poseStability.bearingAreaMm2 > 0
-        && poseStability.dragMomentMm3 > 1e-9
+        && (poseStability.effectiveDragMomentMm3 ?? poseStability.dragMomentMm3) > 1e-9
         && poseStability.worstEdgePoint
         && poseStability.worstEdgeNormal
         && Math.hypot(poseStability.worstEdgeNormal.x, poseStability.worstEdgeNormal.y) > 1e-6
     ) {
         // Shared with the analysis panel: an in-process run seeds the cache the
         // panel reads, so the same mesh is not sliced twice at the same height.
-        toppleProfile = getCachedRepresentativeLayers(resolvedMesh, layerHeightMm, cavityMesh);
-        const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
-        if (localCentroid) {
-            const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
-                .applyMatrix4(resolvedMesh.matrixWorld);
+        toppleProfile = getCachedRepresentativeLayers(resolvedMesh, layerHeightMm, !cavityBaked ? cavityMesh : undefined);
+        let centroidForTopple: { x: number; y: number; z?: number } | null = poseStability.worldCentroid ?? null;
+        if (!centroidForTopple) {
+            const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
+            if (localCentroid) {
+                const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
+                    .applyMatrix4(resolvedMesh.matrixWorld);
+                centroidForTopple = { x: worldCentroid.x, y: worldCentroid.y, z: worldCentroid.z };
+            }
+        }
+        if (centroidForTopple) {
             prePlacementTopple = evaluateToppleRisk({
                 profile: toppleProfile,
-                centroid: { x: worldCentroid.x, y: worldCentroid.y },
+                centroid: centroidForTopple,
                 edge: { point: poseStability.worstEdgePoint, normal: poseStability.worstEdgeNormal },
                 bearingAreaMm2: poseStability.bearingAreaMm2,
                 contactDepthMm: poseStability.contactDepthMm,
+                bearingHull: poseStability.bearingHull,
             });
         }
     }
@@ -8604,6 +8643,8 @@ export function computeAutoSupportPlan(
     }
     const intentionallyUncoveredIds = new Set<string>(policySuppressedIds);
     const islandsToCover = baseIslandsToCover.filter((i) => !policySuppressedIds.has(i.id));
+    const selectedIslandIdSet = new Set(islandsToCover.map((i) => i.id));
+    const deferredIslands = baseIslandsToCover.filter((i) => !selectedIslandIdSet.has(i.id));
 
     const overhangBackingIslands = islandsToCover.filter((i) => i.source === 'overhang');
     const startIds = new Set(islands.filter((i) => i.startIsland).map((i) => i.id));
@@ -8857,6 +8898,45 @@ export function computeAutoSupportPlan(
     // layer height; the frame report must use the same profile even when the
     // traction pass does not run (no overhang islands), or it falls back to the
     // single synthetic layer and a coarse peel curve.
+    // Compute per-region +-15% linear-Z density budgets from the initial
+    // Option 2B candidate set before traction Pass A/B/C and downstream passes.
+    const modelZRange: ZRange = {
+        zMin: poseStability ? poseStability.plateZMm : 0,
+        zMax: poseStability ? poseStability.plateZMm + Math.max(poseStability.heightMm, 10.0) : 100,
+    };
+    const regionBudgets = new Map<string, RegionDensityBudget>();
+    {
+        const baseCountByRegion = new Map<string, number>();
+        for (const c of candidates) {
+            let rid = c.islandId;
+            if (!rid) {
+                for (const r of overhangIslands) {
+                    if (c.id.includes(`-${r.id}-`) || c.id.endsWith(`-${r.id}`) || c.id === r.id) {
+                        rid = r.id;
+                        break;
+                    }
+                }
+            }
+            if (rid) baseCountByRegion.set(rid, (baseCountByRegion.get(rid) ?? 0) + 1);
+        }
+        for (const isl of islandsToCover) {
+            const nBase = Math.max(1, baseCountByRegion.get(isl.id) ?? 1);
+            const nTopo = isl.startIsland ? startRecipeForArea(isl.areaMm2 ?? 0).minContacts : 1;
+            const maxZ = Number.isFinite(isl.maxZ) ? (isl.maxZ as number) : isl.baseZ;
+            const regionMeanZ = 0.5 * (isl.baseZ + maxZ);
+            regionBudgets.set(
+                isl.id,
+                computeRegionDensityBudget({
+                    nBase,
+                    nTopo,
+                    regionMeanZ,
+                    zMin: modelZRange.zMin,
+                    zMax: modelZRange.zMax,
+                }),
+            );
+        }
+    }
+
     let tractionProfile: RepresentativeLayerProfile | undefined = toppleProfile;
     if (overhangIslands.length > 0 && candidates.length > 0) {
         const liveGrid = getSettings().grid;
@@ -8872,6 +8952,8 @@ export function computeAutoSupportPlan(
                 cavityMesh,
                 supportStrengthMpa,
                 gridConfig: liveGrid?.enabled ? { enabled: true, spacingMm: liveGrid.spacingMm } : undefined,
+                regionBudgets,
+                zRange: modelZRange,
             },
         );
         candidates = tractionResult.candidates;
@@ -8995,7 +9077,6 @@ export function computeAutoSupportPlan(
         const size = new THREE.Vector3();
         bbox.getSize(size);
         const outerVolMm3 = resolvedMesh ? computeMeshVolumeMm3(resolvedMesh) : 0;
-        const cavityBaked = Boolean(resolvedMesh && cavityMesh && isCavityBakedInMesh(resolvedMesh, cavityMesh));
         const cavityVolMm3 = cavityMesh && !cavityBaked ? computeMeshVolumeMm3(cavityMesh) : 0;
         const modelVolumeMm3 = Math.max(0, outerVolMm3 - cavityVolMm3);
         const rawGrid = getSettings().grid;
@@ -9056,6 +9137,22 @@ export function computeAutoSupportPlan(
     const hostOriginById = new Map<string, 'gridInfill' | 'coverageFill'>();
     // Per-placed-entity ledger for the Forest Report (display id, sizing inputs).
     let forestLedger: ForestLedgerEntry[] = [];
+    const countPlacedByRegion = (): Map<string, number> => {
+        const counts = new Map<string, number>();
+        for (const entry of forestLedger) {
+            let rid = entry.islandId;
+            if (!rid) {
+                for (const r of overhangIslands) {
+                    if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`) || entry.displayId === r.id) {
+                        rid = r.id;
+                        break;
+                    }
+                }
+            }
+            if (rid) counts.set(rid, (counts.get(rid) ?? 0) + 1);
+        }
+        return counts;
+    };
     const slimSpikeCandidateIds = new Set<string>();
     const spikeTwigEntityIds = new Set<string>();
     for (const tw of Object.values(draft.twigs ?? {})) {
@@ -10027,7 +10124,11 @@ export function computeAutoSupportPlan(
         // per sample. The pool keeps every sample; a converted host's samples
         // no longer resolve in the draft, so they are skipped.
         const pool = collectFanShaftPoints(draft);
-        for (const { hostTypeId, hostId, entity } of collectHostEntities(draft)) {
+        // Top-down consolidation: convert higher-Z bare pillars into fan leaves/branches
+        // onto lower-Z trunks first so grounded trunks concentrate toward low Z.
+        const topDownHosts = collectHostEntities(draft)
+            .sort((a, b) => (b.entity.contactCone?.pos.z ?? 0) - (a.entity.contactCone?.pos.z ?? 0));
+        for (const { hostTypeId, hostId, entity } of topDownHosts) {
             // Only this model's hosts are ours to convert (and to delete --
             // the conversion replaces the pillar with a leaf of ours).
             if (entity.modelId !== modelId) continue;
@@ -10223,6 +10324,9 @@ export function computeAutoSupportPlan(
         const tips = collectSupportTips(draft, modelId, spikeTwigExclude);
         const gapCandidates = buildGapFillCandidates(overhangIslands, autoSettings, tips, effectiveLayerHeightMm, resolvedMesh, {
             microAttractors,
+            regionBudgets,
+            placedCountByRegion: countPlacedByRegion(),
+            zRange: modelZRange,
         })
             .map((c): CandidatePoint => ({ ...c, modelId }));
         if (gapCandidates.length === 0) break;
@@ -10597,11 +10701,27 @@ export function computeAutoSupportPlan(
                 );
                 if (needed <= 0) continue;
 
-                // Prefer formation overhangs first, then steep flats, then discrete flanks.
-                const orderedSurfaces = [...def.ancestorSurfaces].sort((a, b) =>
-                    Number(a.source !== 'overhang') - Number(b.source !== 'overhang')
-                    || Number(Boolean(a.steepFlat)) - Number(Boolean(b.steepFlat))
-                    || (b.areaMm2 ?? 0) - (a.areaMm2 ?? 0)
+                // 3-tier uncovered-first + low-Z priority across ancestor surfaces
+                // and any deferred islands below the slice, respecting region `nMax`.
+                const placedByRegionFb = countPlacedByRegion();
+                const ancestorIdSet = new Set(def.ancestorSurfaces.map((s) => s.id));
+                const candidateSurfaces: DetectedIsland[] = [...def.ancestorSurfaces];
+                for (const di of deferredIslands) {
+                    if (!di.interior && di.baseZ <= def.layerZMm + 0.5 && !ancestorIdSet.has(di.id)) {
+                        candidateSurfaces.push(di);
+                    }
+                }
+                const tierFor = (s: DetectedIsland): number => {
+                    const placedCnt = placedByRegionFb.get(s.id) ?? 0;
+                    const b = regionBudgets.get(s.id);
+                    if (placedCnt === 0 || (b && placedCnt < b.nZTarget && !s.steepFlat)) return 0;
+                    if (!s.steepFlat) return 1;
+                    return 2;
+                };
+                const orderedSurfaces = candidateSurfaces.sort((a, b) =>
+                    (tierFor(a) - tierFor(b))
+                    || (a.baseZ - b.baseZ)
+                    || ((b.areaMm2 ?? 0) - (a.areaMm2 ?? 0))
                     || a.id.localeCompare(b.id),
                 );
                 const seeds = [{ x: def.copX, y: def.copY, demandN: def.demandN, capacityN: def.capacityN }];
@@ -10612,7 +10732,11 @@ export function computeAutoSupportPlan(
 
                 for (const island of orderedSurfaces) {
                     if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
-                    const take = Math.min(needed, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
+                    const rb = regionBudgets.get(island.id);
+                    const curPlaced = placedByRegionFb.get(island.id) ?? 0;
+                    const regionHeadroom = rb ? Math.max(0, rb.nMax - curPlaced) : needed;
+                    if (regionHeadroom <= 0) continue;
+                    const take = Math.min(needed, regionHeadroom, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
                     const points = island.contactVoxels && island.contactVoxels.count > 0
                         ? selectForceCoveragePoints(
                             island,
@@ -10622,11 +10746,13 @@ export function computeAutoSupportPlan(
                             {
                                 sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
                                 minSpacingMm: Math.min(MIN_FORCE_BUDGET_ADD_SPACING_MM, 1.4),
+                                zRange: modelZRange,
                             },
                         )
                         : [];
                     for (const point of points) {
                         if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        placedByRegionFb.set(island.id, (placedByRegionFb.get(island.id) ?? 0) + 1);
                         const augmented = Boolean(island.steepFlat);
                         const candidate: CandidatePoint = {
                             id: `force-${island.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
@@ -13357,6 +13483,19 @@ export function computeAutoSupportPlan(
                             if (seg.utilizationPct > prev) maxShaftUtilByEntity.set(seg.entityId, seg.utilizationPct);
                         }
 
+                        const placedByRegionFlank = countPlacedByRegion();
+                        const ledgerByEntityId = new Map(forestLedger.map((e) => [e.entityId, e]));
+                        const resolveRegionIdForEntity = (eid: string): string | undefined => {
+                            const entry = ledgerByEntityId.get(eid);
+                            if (!entry) return undefined;
+                            if (entry.islandId) return entry.islandId;
+                            for (const r of overhangIslands) {
+                                if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`) || entry.displayId === r.id) {
+                                    return r.id;
+                                }
+                            }
+                            return undefined;
+                        };
                         for (const target of flankSpawnTargets) {
                             if (spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
                             const spawnTipDia = Math.min(target.targetCapMm, Math.max(activeBand.tipContactDiameterMm, 0.42));
@@ -13364,32 +13503,73 @@ export function computeAutoSupportPlan(
                             const minSpacing = Math.max(0.85, 1.35 * spawnTipDia);
                             const minSpacingSq = minSpacing * minSpacing;
 
-                            const ringCandidates: Array<{ pos: Vec3; normal: Vec3; minDistSq: number }> = [];
-                            for (const radius of [1.2, 1.8, 2.3]) {
-                                for (let k = 0; k < 12; k++) {
-                                    const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
-                                    const probe: Vec3 = {
-                                        x: target.pos.x + Math.cos(theta) * radius,
-                                        y: target.pos.y + Math.sin(theta) * radius,
-                                        z: target.pos.z,
-                                    };
-                                    const res = resolveSurfaceNormal(probe, resolvedMesh, synthesisOpts);
-                                    if (!res.hit) continue;
-                                    const rawNz = res.rawNormal?.z ?? res.normal.z;
-                                    if (rawNz > -0.15) continue;
-                                    if (Math.abs(res.point.z - target.pos.z) > 2.5 || res.point.z < 0.4) continue;
-                                    if (cavityTester && cavityTester.distanceToSurface(res.point, modelId) <= 0.15) continue;
-                                    let minD2 = Infinity;
-                                    for (const et of existingTips) {
-                                        const d2 = (et.x - res.point.x) ** 2 + (et.y - res.point.y) ** 2 + (et.z - res.point.z) ** 2;
-                                        if (d2 < minD2) minD2 = d2;
+                            const ringCandidates: Array<{ pos: Vec3; normal: Vec3; minDistSq: number; regionId?: string }> = [];
+                            // 1. Prioritize nearby uncovered deferred islands or under-Z-target overhangs first (ascending Z).
+                            const nearbyUncovered = [...deferredIslands, ...overhangIslands]
+                                .filter((isl) => {
+                                    if (isl.interior) return false;
+                                    const placedCnt = placedByRegionFlank.get(isl.id) ?? 0;
+                                    const rb = regionBudgets.get(isl.id);
+                                    const underTarget = placedCnt === 0 || (rb !== undefined && placedCnt < rb.nZTarget);
+                                    if (!underTarget) return false;
+                                    if (rb && placedCnt >= rb.nMax) return false;
+                                    if (isl.baseZ > target.pos.z + 1.0) return false;
+                                    const dxy = Math.hypot(isl.contact.x - target.pos.x, isl.contact.y - target.pos.y);
+                                    return dxy <= CAVITY_FAN_RADIUS_MM;
+                                })
+                                .sort((a, b) => a.baseZ - b.baseZ);
+                            for (const isl of nearbyUncovered) {
+                                const pt = { x: isl.contact.x, y: isl.contact.y, z: isl.contact.z };
+                                if (pt.z < 0.4) continue;
+                                if (cavityTester && cavityTester.distanceToSurface(pt, modelId) <= 0.15) continue;
+                                let minD2 = Infinity;
+                                for (const et of existingTips) {
+                                    const d2 = (et.x - pt.x) ** 2 + (et.y - pt.y) ** 2 + (et.z - pt.z) ** 2;
+                                    if (d2 < minD2) minD2 = d2;
+                                }
+                                if (minD2 < minSpacingSq) continue;
+                                ringCandidates.push({
+                                    pos: pt,
+                                    normal: isl.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                                    minDistSq: minD2 + 1000, // sort ahead of tight ring probes
+                                    regionId: isl.id,
+                                });
+                            }
+
+                            // 2. Gate tight ring flanks on target's own region by `placedCount < budget.nMax`.
+                            const targetRegionId = resolveRegionIdForEntity(target.entityId);
+                            const targetBudget = targetRegionId ? regionBudgets.get(targetRegionId) : undefined;
+                            const targetPlaced = targetRegionId ? (placedByRegionFlank.get(targetRegionId) ?? 0) : 0;
+                            const allowOwnRingFlank = !targetBudget || targetPlaced < targetBudget.nMax;
+
+                            if (allowOwnRingFlank) {
+                                for (const radius of [1.2, 1.8, 2.3]) {
+                                    for (let k = 0; k < 12; k++) {
+                                        const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
+                                        const probe: Vec3 = {
+                                            x: target.pos.x + Math.cos(theta) * radius,
+                                            y: target.pos.y + Math.sin(theta) * radius,
+                                            z: target.pos.z,
+                                        };
+                                        const res = resolveSurfaceNormal(probe, resolvedMesh, synthesisOpts);
+                                        if (!res.hit) continue;
+                                        const rawNz = res.rawNormal?.z ?? res.normal.z;
+                                        if (rawNz > -0.15) continue;
+                                        if (Math.abs(res.point.z - target.pos.z) > 2.5 || res.point.z < 0.4) continue;
+                                        if (cavityTester && cavityTester.distanceToSurface(res.point, modelId) <= 0.15) continue;
+                                        let minD2 = Infinity;
+                                        for (const et of existingTips) {
+                                            const d2 = (et.x - res.point.x) ** 2 + (et.y - res.point.y) ** 2 + (et.z - res.point.z) ** 2;
+                                            if (d2 < minD2) minD2 = d2;
+                                        }
+                                        if (minD2 < minSpacingSq) continue;
+                                        ringCandidates.push({
+                                            pos: res.point,
+                                            normal: res.normal,
+                                            minDistSq: minD2,
+                                            regionId: targetRegionId,
+                                        });
                                     }
-                                    if (minD2 < minSpacingSq) continue;
-                                    ringCandidates.push({
-                                        pos: res.point,
-                                        normal: res.normal,
-                                        minDistSq: minD2,
-                                    });
                                 }
                             }
                             ringCandidates.sort((a, b) => b.minDistSq - a.minDistSq);
@@ -13744,6 +13924,225 @@ export function computeAutoSupportPlan(
                         + `${stressTipUpsizes} tip/cone upsize(s), `
                         + `${stressFlankSpawns} flank spawn(s) applied`);
                 }
+                // Post-FEA top-to-bottom de-densification of low-utilization interior
+                // `grid-*` overhang supports: prunes unbraced, non-hosting, non-world-grid
+                // supports descending by tip.z down to `max(nMin, nZTarget)`, with a
+                // 1-pass FEA verification rolling back if any remaining member exceeds 85%.
+                if (frameStress.overloadedTips === 0 && frameStress.overloadedMembers === 0) {
+                    const bracedEntityIds = new Set<string>();
+                    const segOwnerById = new Map<string, string>();
+                    for (const t of Object.values(draft.trunks ?? {})) {
+                        for (const s of t.segments ?? []) segOwnerById.set(s.id, t.id);
+                    }
+                    for (const b of Object.values(draft.branches ?? {})) {
+                        for (const s of b.segments ?? []) segOwnerById.set(s.id, b.id);
+                    }
+                    for (const br of Object.values(draft.braces ?? {})) {
+                        const ka = draft.knots?.[br.startKnotId];
+                        const kb = draft.knots?.[br.endKnotId];
+                        if (ka?.parentShaftId) {
+                            const o = segOwnerById.get(ka.parentShaftId);
+                            if (o) bracedEntityIds.add(o);
+                        }
+                        if (kb?.parentShaftId) {
+                            const o = segOwnerById.get(kb.parentShaftId);
+                            if (o) bracedEntityIds.add(o);
+                        }
+                    }
+
+                    const tipUtilByEntity = new Map<string, number>();
+                    for (const tip of frameStress.tipPoints ?? []) {
+                        const prev = tipUtilByEntity.get(tip.entityId) ?? 0;
+                        if (tip.utilizationPct > prev) tipUtilByEntity.set(tip.entityId, tip.utilizationPct);
+                    }
+                    const memberUtilByEntity = new Map<string, number>();
+                    for (const seg of frameStress.memberSegments ?? []) {
+                        const prev = memberUtilByEntity.get(seg.entityId) ?? 0;
+                        if (seg.utilizationPct > prev) memberUtilByEntity.set(seg.entityId, seg.utilizationPct);
+                    }
+
+                    const overhangById = new Map(overhangIslands.map((o) => [o.id, o]));
+                    const placedByRegionDeDens = countPlacedByRegion();
+                    const totalOverhangTips = Array.from(placedByRegionDeDens.values()).reduce((s, c) => s + c, 0);
+                    const maxDeDensRemovals = Math.ceil(0.15 * totalOverhangTips);
+
+                    interface DeDensCandidate {
+                        entry: ForestLedgerEntry;
+                        regionId: string;
+                        tipPos: Vec3;
+                        uPeak: number;
+                        uTip: number;
+                        rootId?: string;
+                    }
+                    const deDensCandidates: DeDensCandidate[] = [];
+                    for (const entry of forestLedger) {
+                        if (!entry.displayId.startsWith('grid-')) continue;
+                        if (entry.kind !== 'trunk' && entry.kind !== 'leaf' && entry.kind !== 'branch') continue;
+                        if (gridEnabled && gridHostIds.has(entry.entityId)) continue;
+                        if (bracedEntityIds.has(entry.entityId)) continue;
+
+                        let entity: { modelId?: string; origin?: SupportOrigin; generatedBy?: string; contactCone?: { pos?: Vec3 }; rootId?: string } | undefined;
+                        if (entry.kind === 'trunk') {
+                            const t = draft.trunks?.[entry.entityId];
+                            if (t && countAttachmentsOnHost('trunk', t.id, draft) === 0) entity = t;
+                        } else if (entry.kind === 'leaf') {
+                            entity = draft.leaves?.[entry.entityId];
+                        } else if (entry.kind === 'branch') {
+                            const b = draft.branches?.[entry.entityId];
+                            if (b && countAttachmentsOnHost('branch', b.id, draft) === 0) entity = b;
+                        }
+                        if (!entity || entity.modelId !== modelId) continue;
+                        if (entity.origin !== 'overhang') continue;
+                        if (entity.generatedBy === 'forceBudget' || entity.generatedBy === 'stressReinforce') continue;
+                        const tipPos = entity.contactCone?.pos;
+                        if (!tipPos) continue;
+
+                        let regionId = entry.islandId;
+                        if (!regionId) {
+                            for (const r of overhangIslands) {
+                                if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`)) {
+                                    regionId = r.id;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!regionId) continue;
+                        const rb = regionBudgets.get(regionId);
+                        if (!rb) continue;
+
+                        const zNorm = computeZNorm(tipPos.z, modelZRange.zMin, modelZRange.zMax);
+                        const uTip = tipUtilByEntity.get(entry.entityId) ?? 0;
+                        const uPeak = Math.max(uTip, memberUtilByEntity.get(entry.entityId) ?? 0);
+                        const uPruneMax = 18.0 + 24.0 * zNorm;
+                        if (uPeak > uPruneMax) continue;
+
+                        deDensCandidates.push({
+                            entry,
+                            regionId,
+                            tipPos,
+                            uPeak,
+                            uTip,
+                            rootId: entity.rootId,
+                        });
+                    }
+
+                    // Top-to-bottom order: highest tip.z first, tie-break lowest utilization.
+                    deDensCandidates.sort((a, b) => (b.tipPos.z - a.tipPos.z) || (a.uPeak - b.uPeak));
+
+                    const preDeDensDraft = draft;
+                    const preDeDensLedger = forestLedger;
+                    const removedIds = new Set<string>();
+                    const activeTipsByRegion = new Map<string, Array<{ entityId: string; pos: Vec3; uTip: number }>>();
+                    for (const entry of forestLedger) {
+                        const ent = entry.kind === 'trunk'
+                            ? draft.trunks?.[entry.entityId]
+                            : entry.kind === 'leaf'
+                                ? draft.leaves?.[entry.entityId]
+                                : entry.kind === 'branch'
+                                    ? draft.branches?.[entry.entityId]
+                                    : entry.kind === 'stump'
+                                        ? draft.stumps?.[entry.entityId]
+                                        : undefined;
+                        if (!ent?.contactCone?.pos) continue;
+                        let rid = entry.islandId;
+                        if (!rid) {
+                            for (const r of overhangIslands) {
+                                if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`)) {
+                                    rid = r.id;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!rid) continue;
+                        let list = activeTipsByRegion.get(rid);
+                        if (!list) {
+                            list = [];
+                            activeTipsByRegion.set(rid, list);
+                        }
+                        list.push({
+                            entityId: entry.entityId,
+                            pos: ent.contactCone.pos,
+                            uTip: tipUtilByEntity.get(entry.entityId) ?? 0,
+                        });
+                    }
+
+                    for (const cand of deDensCandidates) {
+                        if (removedIds.size >= maxDeDensRemovals) break;
+                        const rb = regionBudgets.get(cand.regionId);
+                        if (!rb) continue;
+                        const curCount = placedByRegionDeDens.get(cand.regionId) ?? 0;
+                        if (curCount - 1 < Math.max(rb.nMin, rb.nZTarget)) continue;
+
+                        const regionTips = (activeTipsByRegion.get(cand.regionId) ?? [])
+                            .filter((t) => t.entityId !== cand.entry.entityId && !removedIds.has(t.entityId));
+                        if (regionTips.length === 0) continue;
+
+                        const oh = overhangById.get(cand.regionId);
+                        const bridgeR = oh ? coverageRadiusForRegion(oh) : 3.5;
+                        const neighbors = regionTips
+                            .map((t) => ({
+                                ...t,
+                                dist: Math.hypot(t.pos.x - cand.tipPos.x, t.pos.y - cand.tipPos.y, t.pos.z - cand.tipPos.z),
+                            }))
+                            .sort((a, b) => a.dist - b.dist);
+                        if (neighbors[0].dist > 1.35 * bridgeR) continue;
+
+                        // Local FEA load redistribution check across up to 3 nearest neighbors within 2.2 * bridgeR.
+                        const absorbNeighbors = neighbors.filter((n) => n.dist <= 2.2 * bridgeR).slice(0, 3);
+                        if (absorbNeighbors.length === 0) continue;
+                        const invSum = absorbNeighbors.reduce((s, n) => s + 1 / Math.max(0.25, n.dist), 0);
+                        let neighborSafe = true;
+                        for (const n of absorbNeighbors) {
+                            const share = (1 / Math.max(0.25, n.dist)) / invSum;
+                            if (n.uTip + cand.uTip * share > 75.0) {
+                                neighborSafe = false;
+                                break;
+                            }
+                        }
+                        if (!neighborSafe) continue;
+
+                        draft = draftRemoveEntity(draft, cand.entry.kind, cand.entry.entityId);
+                        if (cand.rootId && !Object.values(draft.trunks ?? {}).some((t) => t.rootId === cand.rootId)) {
+                            draft = draftRemovePrimitive(draft, 'roots', cand.rootId);
+                        }
+                        removedIds.add(cand.entry.entityId);
+                        placedByRegionDeDens.set(cand.regionId, curCount - 1);
+                    }
+
+                    if (removedIds.size > 0) {
+                        const verifyGraph = buildSupportGraph(draft, modelId);
+                        if (verifyGraph.rootCount > 0 && verifyGraph.tipCount > 0) {
+                            const verifyStress = solveSupportFrameStress(verifyGraph, tractionProfile, {
+                                areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                                supportStrengthMpa,
+                                memberStrengthMpa,
+                                ...(plateContacts ? { plateContacts } : {}),
+                                taperedConeStress: true,
+                            });
+                            if (
+                                verifyStress.overloadedTips > 0
+                                || verifyStress.overloadedMembers > 0
+                                || verifyStress.maxTipUtilizationPct > 85
+                                || verifyStress.maxMemberUtilizationPct > 85
+                            ) {
+                                // Rollback to pre-de-densification snapshot if any member exceeded 85%.
+                                draft = preDeDensDraft;
+                                forestLedger = preDeDensLedger;
+                            } else {
+                                bumpDraftVersion(draft);
+                                forestLedger = forestLedger.filter((e) => !removedIds.has(e.entityId));
+                                frameStress = {
+                                    ...verifyStress,
+                                    ...(frameStress.reinforcedCount !== undefined ? { reinforcedCount: frameStress.reinforcedCount } : {}),
+                                };
+                                console.log(LOG_PREFIX,
+                                    `Post-FEA top-down de-densification: pruned ${removedIds.size} low-utilization upper-Z grid support(s) ` +
+                                    `(max tip ${verifyStress.maxTipUtilizationPct.toFixed(0)}%, member ${verifyStress.maxMemberUtilizationPct.toFixed(0)}%)`);
+                            }
+                        }
+                    }
+                }
+
                 analytics.forestReport.frameStress = frameStress;
                 // Solved-demand topple margin about the pose's worst edge: the
                 // per-layer Stefan force at its own CoP, not the nominal
@@ -13752,17 +14151,47 @@ export function computeAutoSupportPlan(
                 const edgeNormal = poseStability?.worstEdgeNormal;
                 if (resolvedMesh && poseStability?.worstEdgePoint && edgeNormal
                     && Math.hypot(edgeNormal.x, edgeNormal.y) > 1e-6) {
-                    const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
-                    if (localCentroid) {
-                        const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
-                            .applyMatrix4(resolvedMesh.matrixWorld);
+                    let postCentroid: { x: number; y: number; z?: number } | null = poseStability.worldCentroid ?? null;
+                    if (!postCentroid) {
+                        const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
+                        if (localCentroid) {
+                            const worldCentroid = new THREE.Vector3(localCentroid.x, localCentroid.y, localCentroid.z)
+                                .applyMatrix4(resolvedMesh.matrixWorld);
+                            postCentroid = { x: worldCentroid.x, y: worldCentroid.y, z: worldCentroid.z };
+                        }
+                    }
+                    if (postCentroid) {
+                        const placedTipsForTopple: Array<{ pos: Vec3; contactDiameterMm: number }> = [];
+                        for (const t of Object.values(draft.trunks ?? {})) {
+                            if (t.modelId === modelId && t.contactCone?.pos) {
+                                placedTipsForTopple.push({ pos: t.contactCone.pos, contactDiameterMm: t.contactCone.profile?.contactDiameterMm ?? 0.30 });
+                            }
+                        }
+                        for (const b of Object.values(draft.branches ?? {})) {
+                            if (b.modelId === modelId && b.contactCone?.pos) {
+                                placedTipsForTopple.push({ pos: b.contactCone.pos, contactDiameterMm: b.contactCone.profile?.contactDiameterMm ?? 0.30 });
+                            }
+                        }
+                        for (const l of Object.values(draft.leaves ?? {})) {
+                            if (l.modelId === modelId && l.contactCone?.pos) {
+                                placedTipsForTopple.push({ pos: l.contactCone.pos, contactDiameterMm: l.contactCone.profile?.contactDiameterMm ?? 0.30 });
+                            }
+                        }
+                        for (const s of Object.values(draft.stumps ?? {})) {
+                            if (s.modelId === modelId && s.contactCone?.pos) {
+                                placedTipsForTopple.push({ pos: s.contactCone.pos, contactDiameterMm: s.contactCone.profile?.contactDiameterMm ?? 0.30 });
+                            }
+                        }
                         const toppleRisk = evaluateToppleRisk({
                             profile: tractionProfile,
-                            centroid: { x: worldCentroid.x, y: worldCentroid.y },
+                            centroid: postCentroid,
                             edge: { point: poseStability.worstEdgePoint, normal: edgeNormal },
                             bearingAreaMm2: poseStability.bearingAreaMm2,
                             contactDepthMm: poseStability.contactDepthMm,
+                            bearingHull: poseStability.bearingHull,
                             frameRockingMm: frameStress.maxTipRockingMm,
+                            placedTips: placedTipsForTopple,
+                            supportStrengthMpa,
                         });
                         analytics.forestReport.toppleRisk = toppleRisk;
                         console.log(LOG_PREFIX,

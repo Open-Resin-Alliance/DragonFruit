@@ -1784,6 +1784,30 @@ export function addTargetedStressBraces(
 ): StressBraceResult {
     const next = cloneSupportState(snapshot);
     const samples = buildSupportSamples(next);
+    // Include long rim-shadow Stick struts (>= 14 mm) in targeted stress-brace
+    // lookup without modifying `autoBraceableShaftTypes()`.
+    const MIN_STRESS_BRACE_STICK_LEN_MM = 14.0;
+    for (const stick of Object.values(next.sticks ?? {})) {
+        if (!stick?.segments || stick.segments.length === 0) continue;
+        const stickSegments: SegmentSample[] = [];
+        let totalLen = 0;
+        stick.segments.forEach((seg, idx) => {
+            const ep = resolveSegmentEndpoints(stick, seg, idx, {});
+            if (ep) {
+                totalLen += Math.hypot(ep.end.x - ep.start.x, ep.end.y - ep.start.y, ep.end.z - ep.start.z);
+                stickSegments.push({ segmentId: seg.id, segment: seg, start: ep.start, end: ep.end, diameterMm: seg.diameter });
+            }
+        });
+        if (stickSegments.length > 0 && totalLen >= MIN_STRESS_BRACE_STICK_LEN_MM) {
+            samples.push({
+                supportId: stick.id,
+                supportKind: 'stick',
+                modelId: stick.modelId,
+                segments: stickSegments,
+                ...collectSegmentExtrema(stickSegments),
+            });
+        }
+    }
     const sampleById = new Map(samples.map((sample) => [sample.supportId, sample]));
     const supportBySegment = new Map<string, string>();
     for (const sample of samples) {

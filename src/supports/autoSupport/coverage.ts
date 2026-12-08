@@ -941,6 +941,12 @@ export interface GapFillOptions {
     microAttractors?: readonly DetectedIsland[];
     /** Shared claimed micro-attractor ID set across gap-fill passes. */
     claimedMicroIds?: Set<string>;
+    /** Optional per-region +-15% density budgets capping gap-fill additions at `budget.nMax`. */
+    regionBudgets?: ReadonlyMap<string, import('./zDensityBudget').RegionDensityBudget>;
+    /** Optional current placed support count per region ID. */
+    placedCountByRegion?: ReadonlyMap<string, number>;
+    /** Optional model Z bounds for linear-Z target scaling. */
+    zRange?: import('./zDensityBudget').ZRange;
 }
 
 export function buildGapFillCandidates(
@@ -973,6 +979,19 @@ export function buildGapFillCandidates(
         // through coverage convergence defeats that.
         if (region.interior) continue;
         if (!region.contactVoxels || region.contactVoxels.count === 0) continue;
+        const regionBudget = options.regionBudgets?.get(region.id);
+        const currentPlaced = options.placedCountByRegion?.get(region.id) ?? 0;
+        const startUnderTopo = Boolean(region.startIsland && regionBudget && currentPlaced < regionBudget.nTopo);
+        if (regionBudget && currentPlaced >= regionBudget.nMax && !startUnderTopo) continue;
+        const maxAddsForRegion = regionBudget
+            ? Math.max(startUnderTopo ? regionBudget.nTopo - currentPlaced : 0, regionBudget.nMax - currentPlaced)
+            : Infinity;
+        let effectiveCoverageTarget = coverageTarget;
+        if (options.zRange && coverageTarget > 0) {
+            const zSpan = Math.max(options.zRange.zMax - options.zRange.zMin, 10.0);
+            const zNorm = Math.min(1, Math.max(0, (region.baseZ - options.zRange.zMin) / zSpan));
+            effectiveCoverageTarget = Math.min(0.99, Math.max(0.85, coverageTarget * (1.03 - 0.06 * zNorm)));
+        }
         const regionTips = mesh
             ? tips
             : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
@@ -1008,7 +1027,7 @@ export function buildGapFillCandidates(
                 layerHeightMm,
             ) <= regionStandoffLimit;
 
-        if (coverage < coverageTarget) {
+        if (coverage < effectiveCoverageTarget) {
             const clusters = clusterUncoveredCells(
                 region,
                 uncoveredCells,
@@ -1017,6 +1036,7 @@ export function buildGapFillCandidates(
                 HIGH_LEVERAGE_SPAN_MM,
             );
             for (const c of clusters) {
+                if (out.length - outStart >= maxAddsForRegion) break;
                 let emitPos = c;
                 let snappedMicroIslandId: string | undefined;
                 if (sortedMicros.length > 0) {
@@ -1059,7 +1079,9 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanCell = longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh);
+        const spanCell = out.length - outStart < maxAddsForRegion
+            ? longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh)
+            : null;
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
             const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);
@@ -1108,12 +1130,12 @@ export function buildGapFillCandidates(
             });
         };
         let added = 0;
-        const needPerim = coverage < coverageTarget || coverageTarget <= 0 || out.length - outStart < minCandidatesPerRegion;
-        if (needPerim && loops && loops.length > 0) {
+        const needPerim = coverage < effectiveCoverageTarget || effectiveCoverageTarget <= 0 || out.length - outStart < minCandidatesPerRegion;
+        if (needPerim && loops && loops.length > 0 && out.length - outStart < maxAddsForRegion) {
             for (const loop of loops) {
-                if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
+                if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION || out.length - outStart >= maxAddsForRegion) break;
                 for (const point of sampleLoopByArc(loop, spacingMm)) {
-                    if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
+                    if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION || out.length - outStart >= maxAddsForRegion) break;
                     const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
                     if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow, mesh)) continue;
                     if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;

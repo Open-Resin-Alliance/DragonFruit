@@ -84,8 +84,14 @@ export interface PoseStability {
     contactDepthMm: number;
     /** Driving moment about the worst edge (mm³); 0 when nothing leans. */
     dragMomentMm3: number;
+    /** Slow-drift bulk-damped driving moment about the worst edge (mm³). Equals `dragMomentMm3` on small models (`V <= 2500 mm³`) and thin horizontal cantilevers. */
+    effectiveDragMomentMm3?: number;
     /** Unprojected scalar peel-drag moment `Σ A·|n_xy|·z` across all down-facing faces (mm³); matches Rust `StabilityReport.drag_moment_mm3`. */
     totalDragMomentMm3: number;
+    /** Slow-drift bulk-damped unprojected peel-drag moment (mm³). */
+    effectiveTotalDragMomentMm3?: number;
+    /** Net world-space volume centroid (outer minus live cavity when provided). */
+    worldCentroid?: { x: number; y: number; z: number };
     /** `V·d_e/M_e` (mm) — the gravity verdict's geometry. `Infinity` when the
      *  pose carries no lateral drag. */
     marginMm: number;
@@ -271,6 +277,207 @@ export function isStaticallyUnstable(s: PoseStability): boolean {
     return s.volumeMm3 > MIN_VOLUME_MM3 && s.centroidDepthMm <= 0;
 }
 
+export interface CavityGeometryInput {
+    positions: ArrayLike<number>;
+    index?: ArrayLike<number> | null;
+}
+
+const SLAB_COUNT = 32;
+const DRIFT_SCALE_MM = 12.0;
+const MASS_ONSET_MM3 = 2500.0;
+const MASS_REF_MM3 = 12000.0;
+const DRIFT_REF_RATIO = 0.35;
+const ETA_MIN = 0.20;
+
+interface SlabStats {
+    area2: Float64Array;
+    mx: Float64Array;
+    my: Float64Array;
+    minX: Float64Array;
+    maxX: Float64Array;
+    minY: Float64Array;
+    maxY: Float64Array;
+}
+
+function accumulateMeshSlabs(
+    positions: ArrayLike<number>,
+    index: ArrayLike<number> | null | undefined,
+    sa: number,
+    ca: number,
+    sb: number,
+    cb: number,
+    zMin: number,
+    dz: number,
+): SlabStats {
+    const area2 = new Float64Array(SLAB_COUNT);
+    const mx = new Float64Array(SLAB_COUNT);
+    const my = new Float64Array(SLAB_COUNT);
+    const minX = new Float64Array(SLAB_COUNT).fill(Infinity);
+    const maxX = new Float64Array(SLAB_COUNT).fill(-Infinity);
+    const minY = new Float64Array(SLAB_COUNT).fill(Infinity);
+    const maxY = new Float64Array(SLAB_COUNT).fill(-Infinity);
+
+    const hasIndex = !!index && index.length > 0;
+    const triCount = hasIndex
+        ? Math.floor((index as ArrayLike<number>).length / 3)
+        : Math.floor(positions.length / 9);
+    const tx = [0, 0, 0];
+    const ty = [0, 0, 0];
+    const tz = [0, 0, 0];
+    const ix = [0, 0];
+    const iy = [0, 0];
+
+    for (let t = 0; t < triCount; t++) {
+        for (let k = 0; k < 3; k++) {
+            const corner = t * 3 + k;
+            const i = (hasIndex ? (index as ArrayLike<number>)[corner] : corner) * 3;
+            const x = positions[i];
+            const y = positions[i + 1];
+            const z = positions[i + 2];
+            const y1 = y * ca - z * sa;
+            const z1 = y * sa + z * ca;
+            tx[k] = x * cb + z1 * sb;
+            ty[k] = y1;
+            tz[k] = -x * sb + z1 * cb;
+        }
+        const tZMin = Math.min(tz[0], tz[1], tz[2]);
+        const tZMax = Math.max(tz[0], tz[1], tz[2]);
+        if (tZMax - tZMin <= 1e-9) continue;
+
+        const bLo = Math.max(0, Math.floor((tZMin - zMin) / dz));
+        const bHi = Math.min(SLAB_COUNT - 1, Math.floor((tZMax - zMin) / dz));
+        if (bHi < bLo) continue;
+
+        // Triangle outward normal XY for consistent Green's-theorem segment orientation.
+        const ax = tx[1] - tx[0];
+        const ay = ty[1] - ty[0];
+        const az = tz[1] - tz[0];
+        const bx = tx[2] - tx[0];
+        const by = ty[2] - ty[0];
+        const bz = tz[2] - tz[0];
+        const nx = ay * bz - az * by;
+        const ny = az * bx - ax * bz;
+
+        for (let b = bLo; b <= bHi; b++) {
+            const zPlane = zMin + (b + 0.5) * dz;
+            if (zPlane <= tZMin || zPlane >= tZMax) continue;
+            let nHits = 0;
+            for (let e = 0; e < 3 && nHits < 2; e++) {
+                const e2 = (e + 1) % 3;
+                const za = tz[e];
+                const zb = tz[e2];
+                if ((za <= zPlane && zb > zPlane) || (zb <= zPlane && za > zPlane)) {
+                    const f = (zPlane - za) / (zb - za);
+                    ix[nHits] = tx[e] + f * (tx[e2] - tx[e]);
+                    iy[nHits] = ty[e] + f * (ty[e2] - ty[e]);
+                    nHits++;
+                }
+            }
+            if (nHits < 2) continue;
+            let p0x = ix[0], p0y = iy[0], p1x = ix[1], p1y = iy[1];
+            // Orient segment p0->p1 so outward edge normal (p1y-p0y, -(p1x-p0x)) aligns with (nx, ny).
+            const ex = p1x - p0x;
+            const ey = p1y - p0y;
+            if (ey * nx - ex * ny < 0) {
+                const tmpX = p0x; p0x = p1x; p1x = tmpX;
+                const tmpY = p0y; p0y = p1y; p1y = tmpY;
+            }
+            const cross = p0x * p1y - p1x * p0y;
+            area2[b] += cross;
+            mx[b] += (p0x + p1x) * cross;
+            my[b] += (p0y + p1y) * cross;
+            if (p0x < minX[b]) minX[b] = p0x;
+            if (p1x < minX[b]) minX[b] = p1x;
+            if (p0x > maxX[b]) maxX[b] = p0x;
+            if (p1x > maxX[b]) maxX[b] = p1x;
+            if (p0y < minY[b]) minY[b] = p0y;
+            if (p1y < minY[b]) minY[b] = p1y;
+            if (p0y > maxY[b]) maxY[b] = p0y;
+            if (p1y > maxY[b]) maxY[b] = p1y;
+        }
+    }
+
+    return { area2, mx, my, minX, maxX, minY, maxY };
+}
+
+function computeSlowDriftEtaSlabs(
+    positions: ArrayLike<number>,
+    index: ArrayLike<number> | null | undefined,
+    cavity: CavityGeometryInput | null | undefined,
+    sa: number,
+    ca: number,
+    sb: number,
+    cb: number,
+    zMin: number,
+    zMax: number,
+    netVolumeMm3: number,
+): Float64Array {
+    const eta = new Float64Array(SLAB_COUNT).fill(1.0);
+    const height = zMax - zMin;
+    if (!(netVolumeMm3 > MASS_ONSET_MM3) || !(height > 1e-3)) return eta;
+
+    const dz = height / SLAB_COUNT;
+    const outer = accumulateMeshSlabs(positions, index, sa, ca, sb, cb, zMin, dz);
+    const cav = cavity
+        ? accumulateMeshSlabs(cavity.positions, cavity.index, sa, ca, sb, cb, zMin, dz)
+        : null;
+
+    const cX = new Float64Array(SLAB_COUNT);
+    const cY = new Float64Array(SLAB_COUNT);
+    const hasSlab = new Uint8Array(SLAB_COUNT);
+    let vBelow = 0;
+
+    for (let b = 0; b < SLAB_COUNT; b++) {
+        const outA = Math.abs(outer.area2[b]) * 0.5;
+        const cavA = cav ? Math.min(outA * 0.95, Math.abs(cav.area2[b]) * 0.5) : 0;
+        const netA = Math.max(0, outA - cavA);
+        vBelow += netA * dz;
+
+        if (outA > 1e-6) {
+            const outCx = outer.mx[b] / (3 * outer.area2[b]);
+            const outCy = outer.my[b] / (3 * outer.area2[b]);
+            if (cav && cavA > 1e-6 && netA > 1e-6 && Math.abs(cav.area2[b]) > 1e-6) {
+                const cavCx = cav.mx[b] / (3 * cav.area2[b]);
+                const cavCy = cav.my[b] / (3 * cav.area2[b]);
+                cX[b] = (outA * outCx - cavA * cavCx) / netA;
+                cY[b] = (outA * outCy - cavA * cavCy) / netA;
+            } else {
+                cX[b] = outCx;
+                cY[b] = outCy;
+            }
+            hasSlab[b] = 1;
+        } else if (b > 0 && hasSlab[b - 1]) {
+            cX[b] = cX[b - 1];
+            cY[b] = cY[b - 1];
+            hasSlab[b] = 1;
+        }
+
+        const prevIdx = b > 0 && hasSlab[b - 1] ? b - 1 : b;
+        const driftDist = hasSlab[b] && hasSlab[prevIdx]
+            ? Math.hypot(cX[b] - cX[prevIdx], cY[b] - cY[prevIdx])
+            : 0;
+        const gamma = driftDist / Math.max(dz, 0.5);
+        const spanX = Number.isFinite(outer.maxX[b]) && Number.isFinite(outer.minX[b])
+            ? Math.max(0, outer.maxX[b] - outer.minX[b])
+            : 0;
+        const spanY = Number.isFinite(outer.maxY[b]) && Number.isFinite(outer.minY[b])
+            ? Math.max(0, outer.maxY[b] - outer.minY[b])
+            : 0;
+        const dBulk = Math.max(
+            2 * Math.sqrt(Math.max(outA, 0) / Math.PI),
+            Math.sqrt((spanX * spanX + spanY * spanY) * 0.5),
+        );
+        const rhoDrift = (gamma * DRIFT_SCALE_MM) / Math.max(dBulk, 4.0);
+        const excessMass = Math.max(0, vBelow - MASS_ONSET_MM3);
+        const betaMass = excessMass / (excessMass + MASS_REF_MM3);
+        const ratio = rhoDrift / DRIFT_REF_RATIO;
+        const etaVal = 1.0 - betaMass * ((1.0 - ETA_MIN) / (1.0 + ratio * ratio));
+        eta[b] = Math.min(1.0, Math.max(ETA_MIN, etaVal));
+    }
+
+    return eta;
+}
+
 export function measurePoseStability(
     positions: ArrayLike<number>,
     index: ArrayLike<number> | null | undefined,
@@ -278,6 +485,7 @@ export function measurePoseStability(
     rotYRad: number,
     terms?: SupportTerms,
     hasRaft = false,
+    cavity?: CavityGeometryInput | null,
 ): PoseStability {
     const sa = Math.sin(rotXRad);
     const ca = Math.cos(rotXRad);
@@ -330,6 +538,7 @@ export function measurePoseStability(
     let vol6 = 0;
     let cx = 0;
     let cy = 0;
+    let cz = 0;
     for (let t = 0; t < triCount; t++) {
         if (load(t)) continue;
         for (let k = 0; k < 3; k++) {
@@ -343,6 +552,7 @@ export function measurePoseStability(
         vol6 += det;
         cx += (det * (vx[0] + vx[1] + vx[2])) / 4;
         cy += (det * (vy[0] + vy[1] + vy[2])) / 4;
+        cz += (det * (vz[0] + vz[1] + vz[2])) / 4;
     }
     if (!Number.isFinite(zMin)) {
         return {
@@ -353,7 +563,10 @@ export function measurePoseStability(
             centroidDepthMm: 0,
             contactDepthMm: 0,
             dragMomentMm3: 0,
+            effectiveDragMomentMm3: 0,
             totalDragMomentMm3: 0,
+            effectiveTotalDragMomentMm3: 0,
+            worldCentroid: { x: 0, y: 0, z: 0 },
             marginMm: 0,
             adhesionRatio: 0,
             pushDirDeg: 0,
@@ -364,9 +577,63 @@ export function measurePoseStability(
             restingContact: EMPTY_RESTING,
         };
     }
-    const volumeMm3 = Math.abs(vol6 / 6);
-    const comX = vol6 !== 0 ? cx / vol6 : 0;
-    const comY = vol6 !== 0 ? cy / vol6 : 0;
+    const outerVol = Math.abs(vol6 / 6);
+    const outerComX = vol6 !== 0 ? cx / vol6 : 0;
+    const outerComY = vol6 !== 0 ? cy / vol6 : 0;
+    const outerComZ = vol6 !== 0 ? cz / vol6 : 0;
+
+    let cavVol = 0;
+    let cavComX = 0;
+    let cavComY = 0;
+    let cavComZ = 0;
+    if (cavity && cavity.positions.length >= 9) {
+        const cavHasIdx = !!cavity.index && cavity.index.length > 0;
+        const cavTriCount = cavHasIdx
+            ? Math.floor((cavity.index as ArrayLike<number>).length / 3)
+            : Math.floor(cavity.positions.length / 9);
+        let cavVol6 = 0;
+        let cavCx = 0;
+        let cavCy = 0;
+        let cavCz = 0;
+        const cvx = [0, 0, 0];
+        const cvy = [0, 0, 0];
+        const cvz = [0, 0, 0];
+        for (let t = 0; t < cavTriCount; t++) {
+            for (let k = 0; k < 3; k++) {
+                const corner = t * 3 + k;
+                const i = (cavHasIdx ? (cavity.index as ArrayLike<number>)[corner] : corner) * 3;
+                const x = cavity.positions[i];
+                const y = cavity.positions[i + 1];
+                const z = cavity.positions[i + 2];
+                const y1 = y * ca - z * sa;
+                const z1 = y * sa + z * ca;
+                cvx[k] = x * cb + z1 * sb;
+                cvy[k] = y1;
+                cvz[k] = -x * sb + z1 * cb;
+            }
+            const det =
+                cvx[0] * (cvy[1] * cvz[2] - cvz[1] * cvy[2]) -
+                cvy[0] * (cvx[1] * cvz[2] - cvz[1] * cvx[2]) +
+                cvz[0] * (cvx[1] * cvy[2] - cvy[1] * cvx[2]);
+            cavVol6 += det;
+            cavCx += (det * (cvx[0] + cvx[1] + cvx[2])) / 4;
+            cavCy += (det * (cvy[0] + cvy[1] + cvy[2])) / 4;
+            cavCz += (det * (cvz[0] + cvz[1] + cvz[2])) / 4;
+        }
+        if (Math.abs(cavVol6) > 1e-6) {
+            cavVol = Math.min(outerVol * 0.95, Math.abs(cavVol6) / 6);
+            cavComX = cavCx / cavVol6;
+            cavComY = cavCy / cavVol6;
+            cavComZ = cavCz / cavVol6;
+        }
+    }
+
+    const volumeMm3 = Math.max(0, outerVol - cavVol);
+    const comX = volumeMm3 > 1e-6 ? (outerVol * outerComX - cavVol * cavComX) / volumeMm3 : outerComX;
+    const comY = volumeMm3 > 1e-6 ? (outerVol * outerComY - cavVol * cavComY) / volumeMm3 : outerComY;
+    const comZ = volumeMm3 > 1e-6 ? (outerVol * outerComZ - cavVol * cavComZ) / volumeMm3 : outerComZ;
+    const etaSlabs = computeSlowDriftEtaSlabs(positions, index, cavity, sa, ca, sb, cb, zMin, zMax, volumeMm3);
+    const slabHeight = Math.max(1e-6, zMax - zMin);
 
     // Pass 2 — bearing locus, quantized.
     //
@@ -425,6 +692,7 @@ export function measurePoseStability(
     const edgeX: number[] = [];
     const edgeY: number[] = [];
     const edgeSum: number[] = [];
+    const effEdgeSum: number[] = [];
     for (let i = 0; i < hull.length && hull.length >= 3; i++) {
         const p = hull[i];
         const q = hull[(i + 1) % hull.length];
@@ -437,17 +705,20 @@ export function measurePoseStability(
         edgeX.push(p.x);
         edgeY.push(p.y);
         edgeSum.push(0);
+        effEdgeSum.push(0);
     }
     let worstMargin = Infinity;
     let worstDepth = 0;
     let worstContactDepth = 0;
     let worstSum = 0;
+    let worstEffSum = 0;
     let worstDirDeg = 0;
     let worstEdgePoint = { x: 0, y: 0 };
     let worstEdgeNormal = { x: 0, y: 0 };
     let haveWorst = false;
     let dragTopMm = 0;
     let totalDragMomentMm3 = 0;
+    let effectiveTotalDragMomentMm3 = 0;
     let dragVecX = 0;
     let dragVecY = 0;
     let dragQuadX = 0;
@@ -493,14 +764,21 @@ export function measurePoseStability(
         if (faceTop > dragTopMm) dragTopMm = faceTop;
         const nhx = nx / twiceArea;
         const nhy = ny / twiceArea;
+        const slabIdx = Math.min(SLAB_COUNT - 1, Math.max(0, Math.floor((height / slabHeight) * SLAB_COUNT)));
+        const eta = etaSlabs[slabIdx];
         totalDragMomentMm3 += area * sinTheta * height;
+        effectiveTotalDragMomentMm3 += eta * area * sinTheta * height;
         dragVecX += area * nhx * height;
         dragVecY += area * nhy * height;
         dragQuadX += area * height * (nhx * nhx - nhy * nhy);
         dragQuadY += area * height * (2 * nhx * nhy);
         for (let e = 0; e < edgeSum.length; e++) {
             const proj = nhx * edgeNx[e] + nhy * edgeNy[e];
-            if (proj > 0) edgeSum[e] += area * proj * height;
+            if (proj > 0) {
+                const rawM = area * proj * height;
+                edgeSum[e] += rawM;
+                effEdgeSum[e] += eta * rawM;
+            }
         }
     }
     for (let e = 0; e < edgeSum.length; e++) {
@@ -510,14 +788,16 @@ export function measurePoseStability(
         const depth = (edgeX[e] - comX) * edgeNx[e] + (edgeY[e] - comY) * edgeNy[e];
         const contactDepth = (edgeX[e] - contactX) * edgeNx[e] + (edgeY[e] - contactY) * edgeNy[e];
         const sum = edgeSum[e];
+        const effSum = effEdgeSum[e];
         const margin =
-            volumeMm3 <= MIN_VOLUME_MM3 ? 0 : sum > 1e-9 ? (volumeMm3 * depth) / sum : Infinity;
+            volumeMm3 <= MIN_VOLUME_MM3 ? 0 : effSum > 1e-9 ? (volumeMm3 * depth) / effSum : Infinity;
         if (!haveWorst || margin < worstMargin) {
             haveWorst = true;
             worstMargin = margin;
             worstDepth = depth;
             worstContactDepth = contactDepth;
             worstSum = sum;
+            worstEffSum = effSum;
             worstDirDeg = (Math.atan2(edgeNy[e], edgeNx[e]) * 180) / Math.PI;
             // The edge line the margin was measured about. `edgeX/edgeY` is a
             // point on it; the outward normal is unit by construction.
@@ -530,6 +810,7 @@ export function measurePoseStability(
         worstDepth = 0;
         worstContactDepth = 0;
         worstSum = 0;
+        worstEffSum = 0;
         if (totalDragMomentMm3 > 1e-9) {
             if (Math.hypot(dragVecX, dragVecY) > 1e-6 * totalDragMomentMm3) {
                 worstDirDeg = (Math.atan2(dragVecY, dragVecX) * 180) / Math.PI;
@@ -547,11 +828,14 @@ export function measurePoseStability(
         centroidDepthMm: worstDepth,
         contactDepthMm: worstContactDepth,
         dragMomentMm3: worstSum,
+        effectiveDragMomentMm3: worstEffSum,
         totalDragMomentMm3,
+        effectiveTotalDragMomentMm3,
+        worldCentroid: { x: comX, y: comY, z: comZ },
         marginMm: worstMargin,
         adhesionRatio:
-            worstSum > 1e-9
-                ? (bearingAreaMm2 * worstContactDepth) / worstSum
+            worstEffSum > 1e-9
+                ? (bearingAreaMm2 * worstContactDepth) / worstEffSum
                 : edgeSum.length === 0 && totalDragMomentMm3 > 1e-9
                   ? 0
                   : Infinity,
