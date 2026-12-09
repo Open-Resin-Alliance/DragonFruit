@@ -303,3 +303,69 @@ test('anchor contact cones shrink only the contact face, preserving socket, shaf
     model.geometry.geometry.dispose();
   }
 });
+
+test('disk-profile contact cones slice as a ContactDisk cylinder plus a socket-offset cone frustum', async () => {
+  const model = createMockModel('m1', 2, false);
+  const joint = { id: 'anchor-2-joint', pos: { x: 0, y: 0, z: 1.1 }, diameter: 1.5 };
+  const mockAnchor = {
+    id: 'anchor-2',
+    modelId: 'm1',
+    rootPos: { x: 0, y: 0, z: 0 },
+    rootBaseDiameter: 2,
+    rootTopDiameter: 1.5,
+    rootHeight: 1,
+    joint,
+    segments: [{
+      id: 'anchor-2-segment',
+      type: 'straight' as const,
+      diameter: 0.7,
+      bottomJoint: joint,
+      topJoint: { id: 'anchor-2-socket', pos: { x: 0, y: 0, z: 1.45 }, diameter: 1.3 },
+    }],
+    contactCone: {
+      id: 'anchor-2-cone',
+      pos: { x: 0, y: 0, z: 4 },
+      normal: { x: 0, y: 0, z: -1 },
+      surfaceNormal: { x: 0, y: 0, z: -1 },
+      // Overrides the computed 0.2 mm nib: coneStart = 4 - 0.5 = 3.5, socket = 3.5 - 2.05 = 1.45.
+      diskLengthOverride: 0.5,
+      profile: {
+        type: 'disk' as const,
+        contactDiameterMm: 0.4,
+        bodyDiameterMm: 1.4,
+        lengthMm: 2.05,
+        penetrationMm: 0.05,
+        diskThicknessMm: 0.1,
+        maxStandoffMm: 0.2,
+        standoffAngleThreshold: Math.PI / 4,
+      },
+    },
+  };
+  const emptyState = {
+    ...createEmptySupportCollections(),
+    selectedId: null,
+    hoveredId: null,
+    selectedCategory: null,
+    hoveredCategory: 'none' as const,
+    interactionWarning: null,
+  };
+  const savedSupportState = getSnapshot();
+  try {
+    setSnapshot({ ...emptyState, stumps: { 'anchor-2': mockAnchor } });
+    for (const [percent, diameter] of [[0, 0.4], [25, 0.3]]) {
+      const mesh = await buildSolidSliceMeshForWasm({
+        models: [model],
+        printerProfile: mockPrinterProfile,
+        materialProfile: mockMaterialProfile,
+        filenameBase: 'test_disk_cone_parity',
+        supportTipShrinkPercent: percent,
+      });
+      assertRingAt(mesh.trianglesXYZ, 4, diameter); // Tip-scaled disk contact face.
+      assertRingAt(mesh.trianglesXYZ, 3.5, 0.4); // Disk top == cone start seam keeps the authored radius.
+      assertRingAt(mesh.trianglesXYZ, 1.45, 1.4); // Cone body ends at the socket.
+    }
+  } finally {
+    setSnapshot(savedSupportState);
+    model.geometry.geometry.dispose();
+  }
+});

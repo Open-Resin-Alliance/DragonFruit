@@ -16,13 +16,11 @@ type Translate = (descriptor: MessageDescriptor) => string;
 
 const NAMES: Record<string, MessageDescriptor> = {
   'chitubox-import': msg`Chitubox File Import`,
-  'auto-supports': msg`Auto Supports`,
   'auto-rotation': msg`Auto Orientation`,
 };
 
 const DESCRIPTIONS: Record<string, MessageDescriptor> = {
   'chitubox-import': msg`Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files.`,
-  'auto-supports': msg`Automatic support generation from model analysis. Early access.`,
 };
 
 export function translateExperimentName(definition: ExperimentDefinition, translate: Translate): string {

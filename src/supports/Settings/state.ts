@@ -5,7 +5,11 @@
  * Uses a simple subscription pattern for React integration.
  */
 
-import { SupportSettings, createDefaultSettings } from './types';
+import {
+    SupportSettings,
+    createDefaultSettings,
+    normalizeDevToolsSettings,
+} from './types';
 import {
     DEFAULT_ROOTS_CONE_HEIGHT_MM,
     DEFAULT_ROOTS_DIAMETER_MM,
@@ -84,7 +88,7 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
     const mergedGridRaw: SupportSettings['grid'] = { ...defaults.grid, ...(settings as any).grid };
     const mergedGrid: SupportSettings['grid'] = {
         enabled: coerceBoolean((mergedGridRaw as any).enabled, defaults.grid.enabled),
-        spacingMm: coerceNumber((mergedGridRaw as any).spacingMm, defaults.grid.spacingMm),
+        spacingMm: clampToRange((mergedGridRaw as any).spacingMm, defaults.grid.spacingMm, { min: 1, max: 10 }),
         minBranchAngleDeg: coerceNumber((mergedGridRaw as any).minBranchAngleDeg, defaults.grid.minBranchAngleDeg),
         attachSearchStepMm: coerceNumber((mergedGridRaw as any).attachSearchStepMm, defaults.grid.attachSearchStepMm),
         minRoutedTrunkAngleDeg: coerceNumber((mergedGridRaw as any).minRoutedTrunkAngleDeg, defaults.grid.minRoutedTrunkAngleDeg),
@@ -114,8 +118,8 @@ function mergeWithDefaults(settings: SupportSettings): SupportSettings {
             ...defaults.autoSupport,
             ...((settings as any).autoSupport ?? {}),
         }),
-        devToolsEnabled: settings.devToolsEnabled !== undefined ? settings.devToolsEnabled : defaults.devToolsEnabled,
-        devTools: settings.devTools ? { ...defaults.devTools, ...settings.devTools } : defaults.devTools,
+        devToolsEnabled: coerceBoolean(settings.devToolsEnabled, defaults.devToolsEnabled),
+        devTools: normalizeDevToolsSettings(settings.devTools, defaults.devTools),
         debugSimpleSupportRender: typeof settings.debugSimpleSupportRender === 'boolean' ? settings.debugSimpleSupportRender : defaults.debugSimpleSupportRender,
         navigationDiscsOnly: typeof settings.navigationDiscsOnly === 'boolean' ? settings.navigationDiscsOnly : defaults.navigationDiscsOnly,
     });
@@ -174,6 +178,45 @@ export function getAutoBracingSettings() {
 
 export function getAutoSupportSettings() {
     return currentSettings.autoSupport;
+}
+
+export interface ScopedTipConeOverrides {
+    minAllowedSurfaceAngleFromUpDeg?: number;
+    maxConeAxisDeviationDeg?: number;
+}
+
+let scopedTipConeOverrides: ScopedTipConeOverrides | undefined;
+
+export function getScopedTipConeOverrides(): ScopedTipConeOverrides | undefined {
+    return scopedTipConeOverrides;
+}
+
+export function withScopedTipConePolicy<T>(
+    coneAngleMode: 'normal' | 'adaptive' | 'locked',
+    adaptiveConeAngleOffsetDeg: number,
+    fn: () => T,
+    overrides?: ScopedTipConeOverrides,
+): T {
+    const prev = currentSettings;
+    const prevOverrides = scopedTipConeOverrides;
+    currentSettings = {
+        ...prev,
+        tip: {
+            ...prev.tip,
+            coneAngleMode,
+            adaptiveConeAngleOffsetDeg: Math.max(
+                prev.tip.adaptiveConeAngleOffsetDeg ?? 30,
+                adaptiveConeAngleOffsetDeg,
+            ),
+        },
+    };
+    scopedTipConeOverrides = overrides;
+    try {
+        return fn();
+    } finally {
+        currentSettings = prev;
+        scopedTipConeOverrides = prevOverrides;
+    }
 }
 
 // --- Setters ---
@@ -264,10 +307,25 @@ export function updateAutoBracingSettings(autoBracing: Partial<SupportSettings['
     notify();
 }
 
+export function restorePreEditGeometrySettings(
+    saved: SupportSettings,
+    live: SupportSettings,
+): SupportSettings {
+    return {
+        ...live,
+        tip: { ...saved.tip },
+        shaft: { ...saved.shaft },
+        roots: { ...saved.roots },
+        baseFlare: { ...saved.baseFlare },
+        joint: { ...saved.joint },
+    };
+}
+
 export function updateAutoSupportSettings(autoSupport: Partial<SupportSettings['autoSupport']>): void {
+    const nextAutoSupport = applyAutoSupportSettingsPatch(currentSettings.autoSupport, autoSupport);
     currentSettings = {
         ...currentSettings,
-        autoSupport: applyAutoSupportSettingsPatch(currentSettings.autoSupport, autoSupport),
+        autoSupport: nextAutoSupport,
     };
     notify();
 }
@@ -275,7 +333,7 @@ export function updateAutoSupportSettings(autoSupport: Partial<SupportSettings['
 export function updateDevToolsSettings(devTools: Partial<SupportSettings['devTools']>): void {
     currentSettings = {
         ...currentSettings,
-        devTools: { ...currentSettings.devTools, ...devTools },
+        devTools: normalizeDevToolsSettings({ ...currentSettings.devTools, ...devTools }, currentSettings.devTools),
     };
     notify();
 }

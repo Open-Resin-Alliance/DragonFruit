@@ -2,7 +2,11 @@ import * as THREE from 'three';
 import { Vec3 } from '../types';
 import { bezierToLineSegments } from '../Curves/BezierUtils';
 
+type BvhRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
 const DOUBLE_SIDED_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+const _defaultRaycaster: BvhRaycaster = new THREE.Raycaster();
+_defaultRaycaster.firstHitOnly = true;
 
 const WHISKER_DIAGONAL = 0.7071067811865476;
 const WHISKER_OFFSETS: ReadonlyArray<{ u: number; v: number }> = [
@@ -41,7 +45,7 @@ export function checkShaftCollision(
     end: Vec3,
     radius: number,
     mesh: THREE.Mesh,
-    raycaster: THREE.Raycaster = new THREE.Raycaster()
+    raycaster: BvhRaycaster = _defaultRaycaster
 ): CollisionResult {
     const startVec = new THREE.Vector3(start.x, start.y, start.z);
     const direction = new THREE.Vector3(end.x - start.x, end.y - start.y, end.z - start.z);
@@ -81,6 +85,11 @@ export function checkShaftCollision(
         }
     };
 
+    mesh.updateMatrixWorld();
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const toWorldNormal = (localNormal?: THREE.Vector3): THREE.Vector3 | undefined =>
+        localNormal ? localNormal.clone().applyMatrix3(normalMatrix).normalize() : undefined;
+
     // 1. Check Center Ray
     const centerHit = castFirstHit(
         startVec.x + direction.x * eps,
@@ -92,7 +101,7 @@ export function checkShaftCollision(
         return {
             hit: true,
             point: centerHit.point,
-            normal: centerHit.face?.normal ? centerHit.face.normal : undefined,
+            normal: toWorldNormal(centerHit.face?.normal),
             distance: centerHit.distance
         };
     }
@@ -122,7 +131,7 @@ export function checkShaftCollision(
             return {
                 hit: true,
                 point: whiskerHit.point,
-                normal: whiskerHit.face?.normal ? whiskerHit.face.normal : undefined,
+                normal: toWorldNormal(whiskerHit.face?.normal),
                 distance: whiskerHit.distance
             };
         }
@@ -178,7 +187,7 @@ export function checkBezierCollision(
     p3: Vec3,
     radius: number,
     mesh: THREE.Mesh,
-    raycaster: THREE.Raycaster = new THREE.Raycaster(),
+    raycaster: BvhRaycaster = _defaultRaycaster,
     resolution: number = 8
 ): CollisionResult {
     // Convert to line segments

@@ -66,7 +66,12 @@ export interface StabilizationAnchor {
  */
 export function computeStabilizationAnchors(
     mesh: THREE.Mesh,
-    options: { hasRaft?: boolean } = {},
+    options: {
+        hasRaft?: boolean;
+        toppleCoverageNeeded?: boolean;
+        plateZMm?: number;
+        assumeDroppedToPlate?: boolean;
+    } = {},
 ): StabilizationAnchor[] {
     const geometry = mesh.geometry as THREE.BufferGeometry;
     const posAttr = geometry.getAttribute('position');
@@ -93,14 +98,17 @@ export function computeStabilizationAnchors(
         const x = positions[li];
         const y = positions[li + 1];
         const z = positions[li + 2];
-        const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+        const wx = toX(x, y, z);
+        const wy = toY(x, y, z);
+        const wz = toZ(x, y, z);
+        const key = `${Math.round(wx * 1e4)},${Math.round(wy * 1e4)},${Math.round(wz * 1e4)}`;
         let id = weld.get(key);
         if (id === undefined) {
             id = vx.length;
             weld.set(key, id);
-            vx.push(toX(x, y, z));
-            vy.push(toY(x, y, z));
-            vz.push(toZ(x, y, z));
+            vx.push(wx);
+            vy.push(wy);
+            vz.push(wz);
         }
         return id;
     };
@@ -170,14 +178,45 @@ export function computeStabilizationAnchors(
         comY /= totalArea;
     }
 
-    // Bearing locus: projected hull of the low surface.
+    // Bearing locus: projected hull of the low surface, gated on direct plate
+    // contact unless the caller explicitly evaluates a dropped-to-plate pose (S-A3).
+    const plateZMm = options.plateZMm ?? 0;
+    const hasDirectPlateBearing = options.assumeDroppedToPlate === true || zMin <= plateZMm + 0.10;
     const bearing: THREE.Vector2[] = [];
-    for (let i = 0; i < vx.length; i++) {
-        if (vz[i] - zMin <= BEARING_BAND_MM) bearing.push(new THREE.Vector2(vx[i], vy[i]));
+    if (hasDirectPlateBearing) {
+        for (let i = 0; i < vx.length; i++) {
+            if (vz[i] - zMin <= BEARING_BAND_MM) bearing.push(new THREE.Vector2(vx[i], vy[i]));
+        }
     }
     const hull = convexHull2d(bearing);
     const bearingAreaMm2 = hull.length >= 3 ? hullArea(hull) : 0;
     const depthMm = centroidDepth(comX, comY, hull);
+    let stanceX = comX;
+    let stanceY = comY;
+    if (hull.length >= 3 && bearingAreaMm2 > 1e-9) {
+        let area2 = 0;
+        let sx = 0;
+        let sy = 0;
+        for (let i = 0; i < hull.length; i++) {
+            const p = hull[i];
+            const q = hull[(i + 1) % hull.length];
+            const cross = p.x * q.y - q.x * p.y;
+            area2 += cross;
+            sx += (p.x + q.x) * cross;
+            sy += (p.y + q.y) * cross;
+        }
+        stanceX = sx / (3 * area2);
+        stanceY = sy / (3 * area2);
+    } else if (hull.length > 0) {
+        let sx = 0;
+        let sy = 0;
+        for (const p of hull) {
+            sx += p.x;
+            sy += p.y;
+        }
+        stanceX = sx / hull.length;
+        stanceY = sy / hull.length;
+    }
 
     // Stable = enough bearing area AND the centroid over (or within a margin
     // of) that area. Either failing means the part can tip — and so does the
@@ -200,7 +239,8 @@ export function computeStabilizationAnchors(
         options.hasRaft === true,
     );
     const standsOnBase = hull.length >= 3 && bearingAreaMm2 >= MIN_BEARING_AREA_MM2 && depthMm >= -MARGIN_MM;
-    if (standsOnBase && !needsToppleCoverage(poseStability)) {
+    const needsTopple = options.toppleCoverageNeeded ?? needsToppleCoverage(poseStability);
+    if (standsOnBase && !needsTopple) {
         logVerdict('stable', 0, bearingAreaMm2, depthMm);
         return [];
     }
@@ -263,12 +303,12 @@ export function computeStabilizationAnchors(
         if (!existing || betterThan(tooth, existing)) best.set(key, tooth);
     };
     // The drag pushes the part over the edge on `pushDirDeg`; the material that
-    // lifts is on the far side. Azimuth 0 = +X, 90 = +Y.
+    // lifts is on the far side of the bearing stance. Azimuth 0 = +X, 90 = +Y.
     const tensionRad = ((poseStability.pushDirDeg + 180) * Math.PI) / 180;
     const tensionX = Math.cos(tensionRad);
     const tensionY = Math.sin(tensionRad);
     const tensionSide = (id: number): boolean =>
-        (vx[id] - comX) * tensionX + (vy[id] - comY) * tensionY > 0;
+        (vx[id] - stanceX) * tensionX + (vy[id] - stanceY) * tensionY > 1e-3;
     const emitEdge = (a: number, b: number, cap: number, spacing: number, tier: number): void => {
         const lo = vz[a] <= vz[b] ? a : b;
         const hi = lo === a ? b : a;

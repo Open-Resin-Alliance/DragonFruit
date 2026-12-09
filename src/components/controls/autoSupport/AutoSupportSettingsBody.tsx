@@ -12,34 +12,44 @@
  *
  * Two layout rules are load-bearing:
  *
- * - There is no tab row and no rail. With every knob a compact field instead of
- *   a slider the whole policy fits in one scroll, so navigation between sections
- *   would be a second way to reach something already on screen. The sections
- *   still order the cards, which is what keeps the dialog readable.
- * - Debug & Advanced is a closed `<details>`, last. It holds every debug switch,
- *   every diagnostic and the calibration constants, so a user changing how
- *   supports are made never scrolls past any of it.
+ * - Two tabs: `General` (the whole run policy, one card per section in reading
+ *   order) and `Advanced` (the debug switches plus calibration). The split keeps
+ *   the diagnostics out of a run's way without hiding the policy. The cards used
+ *   to share a 2-column grid, where every card stretched to its row's height: a
+ *   three-field section was drawn as tall as its seven-field neighbour, and that
+ *   empty card was most of the dialog. Under a tab each card sizes to its own
+ *   fields and the fields get the dialog's full width (up to four per row).
+ * - The tab strip is the only navigation in the dialog. There is no second axis
+ *   (no rail, no disclosure): `AUTO_SUPPORT_TABS` orders the sections by the
+ *   question a user is asking, and Diagnostics / calibration get tabs of their
+ *   own instead of sitting under the policy on every visit.
  */
 import React from 'react';
+import { Bug, SlidersHorizontal } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { CSSProperties } from 'react';
 import { LabeledNumberInput, LabeledToggleInput } from '@/components/settings/profileFormAtoms';
 import type { AutoSupportSettings, AutoSupportDiagnosticKey } from '@/supports/autoSupport';
 import { AutoSupportPresetSelector, AutoSupportSettingsFooterActions } from './AutoSupportPresets';
+import { AutoSupportIslandCoverageField } from './AutoSupportIslandCoverageField';
 import { AutoSupportSizingTierField } from './AutoSupportSizingTierField';
 import { Tooltip } from '@/components/ui/Tooltip';
 import {
   ADVANCED_CALIBRATION_KNOBS,
   ADVANCED_CALIBRATION_TOGGLE,
   AUTO_SUPPORT_ADVANCED_SECTION,
+  AUTO_SUPPORT_FIELD_GROUPS,
   AUTO_SUPPORT_POLICY_SECTIONS,
+  AUTO_SUPPORT_TABS,
+  KNOB_BY_KEY,
+  TOGGLE_BY_KEY,
   DEBUG_DIAGNOSTICS_HEADING,
   DIAGNOSTIC_TOGGLES,
-  KNOBS_BY_SECTION,
   LOCKED_PROFILE_HINT,
-  TOGGLES_BY_SECTION,
+  type AutoSupportFieldRef,
   type AutoSupportSectionDef,
+  type AutoSupportTabKey,
   type KnobDef,
   type ToggleDef,
 } from './autoSupportPanelTabs';
@@ -126,6 +136,7 @@ function ToggleField({
   locked?: boolean;
 }) {
   const { _ } = useLingui();
+  const disabled = Boolean(locked);
   const hint = _(toggle.hint);
   const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
@@ -133,8 +144,8 @@ function ToggleField({
     <LabeledToggleInput
       label={_(toggle.label)}
       helpText={help}
-      title={locked ? undefined : hint}
-      disabled={locked}
+      title={locked ? undefined : help}
+      disabled={disabled}
       checked={draft[toggle.key]}
       onChange={(next) => setDraft((current) => ({ ...current, [toggle.key]: next }))}
     />
@@ -146,21 +157,16 @@ function ToggleField({
   return <Tooltip content={help} fullWidth wrapperClassName="w-full [&>*]:w-full">{field}</Tooltip>;
 }
 
-/** A card of fields: the section's uppercase header, its one-liner, and a 2-column grid. */
+/** A card of fields: the section's uppercase header, its one-liner, and the field grid. */
 function FieldCard({ section, children }: { section: AutoSupportSectionDef; children: React.ReactNode }) {
   const { _ } = useLingui();
 
   return (
-    <section className="rounded-xl border p-3" style={FIELD_CARD_STYLE}>
+    <section className="rounded-xl border p-3.5" style={FIELD_CARD_STYLE}>
       <div className="ui-meta font-semibold uppercase tracking-wide" title={_(section.hint)}>
         {_(section.label)}
       </div>
-      {section.subtitle && (
-        <p className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
-          {_(section.subtitle)}
-        </p>
-      )}
-      <div className="mt-2 grid grid-cols-2 gap-2">{children}</div>
+      <div className="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">{children}</div>
     </section>
   );
 }
@@ -189,10 +195,10 @@ function DiagnosticsCard({
   const debugModeHint = _(msg`Debug: show the last run's sizing factors and forest report in the panel`);
 
   return (
-    <section className="rounded-xl border p-3" style={FIELD_CARD_STYLE}>
+    <section className="rounded-xl border p-3.5" style={FIELD_CARD_STYLE}>
       <div className="ui-meta font-semibold uppercase tracking-wide">{_(DEBUG_DIAGNOSTICS_HEADING)}</div>
 
-      <div className="mt-2 grid grid-cols-2 gap-2">
+      <div className="mt-2.5 grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
         {DIAGNOSTIC_TOGGLES.map((toggle) => (
           <LabeledToggleInput
             key={toggle.key}
@@ -238,7 +244,7 @@ function CalibrationFields({
   locked?: boolean;
 }) {
   return (
-    <div className="grid grid-cols-2 gap-2">
+    <div className="grid grid-cols-1 gap-x-4 gap-y-3 sm:grid-cols-2 lg:grid-cols-3">
       <ToggleField toggle={ADVANCED_CALIBRATION_TOGGLE} draft={draft} setDraft={setDraft} locked={locked} />
       {ADVANCED_CALIBRATION_KNOBS.map((knob) => (
         <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={locked} />
@@ -270,6 +276,12 @@ export type AutoSupportSettingsBodyProps = {
    * nothing to do with which preset is selected.
    */
   presetLocked: boolean;
+  /**
+   * The tab the dialog opens on. Defaults to the first policy section; the panel
+   * shell passes the last one it used, and the render tests drive this to cover
+   * every tab without a DOM.
+   */
+  initialTab?: AutoSupportTabKey;
 }
 
 export function AutoSupportSettingsBody({
@@ -282,64 +294,166 @@ export function AutoSupportSettingsBody({
   debugMode,
   onToggleDebugMode,
   presetLocked,
+  initialTab = 'general',
 }: AutoSupportSettingsBodyProps) {
   const { _ } = useLingui();
+  const [activeTab, setActiveTab] = React.useState<AutoSupportTabKey>(initialTab);
+  const activeTabDef = AUTO_SUPPORT_TABS.find((tab) => tab.key === activeTab) ?? AUTO_SUPPORT_TABS[0];
+
+  // One renderer for a catalogue field, so a card's arrangement lives in
+  // `AUTO_SUPPORT_FIELD_GROUPS` rather than in this file's JSX order.
+  const renderField = (field: AutoSupportFieldRef) => {
+    switch (field.kind) {
+      case 'islandCoverage':
+        return (
+          <AutoSupportIslandCoverageField
+            key="islandCoverage"
+            draft={draft}
+            setDraft={setDraft}
+            presetLocked={presetLocked}
+          />
+        );
+      case 'sizingTier':
+        return (
+          <AutoSupportSizingTierField
+            key="sizingTier"
+            draft={draft}
+            setDraft={setDraft}
+            disabled={presetLocked}
+          />
+        );
+      case 'toggle': {
+        const toggle = TOGGLE_BY_KEY.get(field.key);
+        return toggle ? (
+          <ToggleField key={field.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
+        ) : null;
+      }
+      case 'knob': {
+        const knob = KNOB_BY_KEY.get(field.key);
+        return knob ? (
+          <NumberField key={field.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+        ) : null;
+      }
+    }
+  };
 
   return (
     <div className="flex-1 min-h-0 flex flex-col">
-      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar p-4 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden custom-scrollbar p-4 space-y-5">
         <AutoSupportPresetSelector draft={draft} setDraft={setDraft} />
 
-        {/* The cards stretch to their row's height — the anti-aliasing section's
-            idiom (`profileFormAtoms.tsx`): a plain grid, whose items stretch by
-            default, so a short card leaves no dead space beside a tall one. Six
-            cards fill three rows exactly; the disclosure below spans both columns. */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
-          {AUTO_SUPPORT_POLICY_SECTIONS.map((section) => (
+        {/* A tab owns a handful of section cards, not the whole dialog. The
+            cards used to share a 2-column grid and stretch to their row's
+            height: a three-field section was drawn as tall as its seven-field
+            neighbour, and that empty card was most of the dialog. Grouping the
+            cards under four question-shaped tabs keeps each card sized to its
+            own fields, gives the fields the dialog's full width, and leaves a
+            tab that fits one screen. */}
+        {/* The two surfaces as selector cards, the settings modal's sidebar
+            idiom laid out 2-up: icon, name and the one-line scope, with the open
+            one tinted and ringed in the accent. */}
+        <div
+          className="grid grid-cols-2 gap-2"
+          role="tablist"
+          aria-label={_(msg`Auto-support settings sections`)}
+        >
+          {AUTO_SUPPORT_TABS.map((tab) => {
+            const active = tab.key === activeTab;
+            const Icon = tab.key === 'general' ? SlidersHorizontal : Bug;
+            const tint = 'var(--accent)';
+            return (
+              <button
+                key={tab.key}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                title={_(tab.title)}
+                onClick={() => setActiveTab(tab.key)}
+                className="flex items-center gap-2.5 rounded-md border px-3 py-2 text-left transition-all duration-150"
+                style={active
+                  ? {
+                      borderColor: `color-mix(in srgb, ${tint}, var(--border-subtle) 35%)`,
+                      background: `color-mix(in srgb, ${tint}, var(--surface-0) 88%)`,
+                      boxShadow: `0 0 0 1px color-mix(in srgb, ${tint}, transparent 76%) inset`,
+                    }
+                  : {
+                      borderColor: 'var(--border-subtle)',
+                      background: 'var(--surface-1)',
+                    }}
+              >
+                <Icon
+                  className="h-5 w-5 shrink-0"
+                  style={{ color: active ? tint : 'var(--text-muted)' }}
+                  aria-hidden="true"
+                />
+                <span className="min-w-0 flex-1">
+                  <span
+                    className="block text-[13px] font-semibold leading-tight"
+                    style={{ color: 'var(--text-strong)' }}
+                  >
+                    {_(tab.label)}
+                  </span>
+                  <span className="mt-0.5 block truncate text-[11px] leading-tight" style={{ color: 'var(--text-muted)' }}>
+                    {_(tab.description)}
+                  </span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {activeTabDef.key === 'general' && activeTabDef.sections.map((sectionKey) => {
+          const section = AUTO_SUPPORT_POLICY_SECTIONS.find((candidate) => candidate.key === sectionKey);
+          if (!section) return null;
+          return (
             <FieldCard key={section.key} section={section}>
-              {TOGGLES_BY_SECTION[section.key].map((toggle) => (
-                <ToggleField key={toggle.key} toggle={toggle} draft={draft} setDraft={setDraft} locked={presetLocked} />
-              ))}
-              {section.key === 'density' && (
-                <AutoSupportSizingTierField draft={draft} setDraft={setDraft} disabled={presetLocked} />
-              )}
-              {KNOBS_BY_SECTION[section.key].map((knob) => (
-                <NumberField key={knob.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
+              {AUTO_SUPPORT_FIELD_GROUPS[section.key].map((group, groupIndex) => (
+                <React.Fragment key={group.key}>
+                  {groupIndex > 0 && (
+                    <div
+                      className="col-span-full border-t"
+                      style={{ borderColor: 'var(--border-subtle)' }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  {group.fields.map(renderField)}
+                </React.Fragment>
               ))}
             </FieldCard>
-          ))}
+          );
+        })}
 
-          {/* Diagnostics is a card like the others: the switches are always on
-              screen, not behind a disclosure. */}
-          <DiagnosticsCard
-            debugSimpleRender={debugSimpleRender}
-            onToggleDebugSimpleRender={onToggleDebugSimpleRender}
-            diagnostics={diagnostics}
-            onToggleDiagnostic={onToggleDiagnostic}
-            debugMode={debugMode}
-            onToggleDebugMode={onToggleDebugMode}
-          />
+        {activeTabDef.key === 'advanced' && (
+          <>
+            <DiagnosticsCard
+              debugSimpleRender={debugSimpleRender}
+              onToggleDebugSimpleRender={onToggleDebugSimpleRender}
+              diagnostics={diagnostics}
+              onToggleDiagnostic={onToggleDiagnostic}
+              debugMode={debugMode}
+              onToggleDebugMode={onToggleDebugMode}
+            />
 
-          {/* Advanced (calibration) is always visible too, but framed in the
-              app's warning tone (the material modal's official-profile banner:
-              `#d97706` mixed into the border and the surface) so it reads as the
-              tuning constants rather than another preference. No callout text: the
-              fields' tooltips carry it. */}
-          <section
-            className="lg:col-span-2 rounded-xl border p-3"
-            style={{
-              borderColor: 'color-mix(in srgb, #d97706, var(--border-subtle) 36%)',
-              background: 'color-mix(in srgb, #d97706, var(--surface-1) 92%)',
-            }}
-          >
-            <div className="ui-meta font-semibold uppercase tracking-wide" title={_(AUTO_SUPPORT_ADVANCED_SECTION.hint)}>
-              {_(AUTO_SUPPORT_ADVANCED_SECTION.label)}
-            </div>
-            <div className="mt-2">
-              <CalibrationFields draft={draft} setDraft={setDraft} locked={presetLocked} />
-            </div>
-          </section>
-        </div>
+            {/* Calibration shares the diagnostics tab — both are read-at-a-run
+                surfaces, not policy — and keeps its warning tone (the material
+                modal's official-profile banner: `#d97706` mixed into the border
+                and the surface). No callout text: the field tooltips carry it. */}
+            <section
+              className="rounded-xl border p-2.5"
+              style={{
+                borderColor: 'color-mix(in srgb, #d97706, var(--border-subtle) 36%)',
+                background: 'color-mix(in srgb, #d97706, var(--surface-1) 92%)',
+              }}
+            >
+              <div className="ui-meta font-semibold uppercase tracking-wide" title={_(AUTO_SUPPORT_ADVANCED_SECTION.hint)}>
+                {_(AUTO_SUPPORT_ADVANCED_SECTION.label)}
+              </div>
+              <div className="mt-1.5">
+                <CalibrationFields draft={draft} setDraft={setDraft} locked={presetLocked} />
+              </div>
+            </section>
+          </>
+        )}
       </div>
 
       {/* The footer's actions are the preset's, in the reference's arrangement:

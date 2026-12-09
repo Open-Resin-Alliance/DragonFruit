@@ -8,6 +8,10 @@ import { buildContactOverride } from '../supportTypeRegistry';
 import { initializeBVH, accelerateGeometry } from '@/utils/bvh';
 import { setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
+import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
+import { buildStumpData } from '../SupportTypes/Stump/stumpBuilder';
+import { clearRaftSettingsForModel, getRaftSettings, setRaftSettingsForModel } from '../Rafts/Crenelated/RaftState';
+import type { Stump } from '../types';
 
 /**
  * A stump must not print through the model.
@@ -105,4 +109,176 @@ test('a stump on a model lifted well clear of the plate is placed', () => {
 
   const result = placeStumpOn(30);
   assert.equal(result?.refusal, undefined);
+});
+
+test('a stump aligns joint.pos and socketJointId with getFinalSocketPosition under wall standoff and short spans', () => {
+  resetStore();
+  const defaults = createDefaultSettings();
+  setSettings({
+    ...defaults,
+    tip: {
+      ...defaults.tip,
+      coneAngleMode: 'adaptive',
+      adaptiveConeAngleOffsetDeg: 30,
+      maxStandoffMm: 1.0,
+    },
+  });
+
+  try {
+    initializeBVH();
+    const wall = new THREE.BoxGeometry(0.4, 2, 1).translate(-0.15, 0, 2.2);
+    accelerateGeometry(wall);
+    const mesh = new THREE.Mesh(wall, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const override = buildContactOverride('stump');
+    assert.ok(override, 'the stump registers a contact override');
+
+    const tipNormal = { x: Math.sin(Math.PI / 3), y: 0, z: -Math.cos(Math.PI / 3) };
+    const result = override({
+      tipPos: { x: 0, y: 0, z: 2.0 },
+      tipNormal,
+      modelId: 'model-a',
+      mesh,
+    });
+    assert.equal(result?.refusal, undefined);
+
+    const stump = result?.placed.entity as Stump;
+    const finalSocket = getFinalSocketPosition(stump.contactCone);
+    assert.ok((stump.contactCone.diskLengthOverride ?? 0) > 0.15,
+      `wall box triggers standoff backoff (got ${stump.contactCone.diskLengthOverride})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(stump.joint.pos[axis] - finalSocket[axis]) < 1e-9,
+        `stump.joint.pos.${axis} (${stump.joint.pos[axis]}) matches getFinalSocketPosition (${finalSocket[axis]})`,
+      );
+    }
+    assert.equal(stump.contactCone.socketJointId, stump.joint.id);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('an uncollided side-wall or short-span stump converges socket.z to 1.1 without diskLengthOverride and aligns joint.pos', () => {
+  resetStore();
+  setSettings(createDefaultSettings());
+
+  try {
+    const sideSpan = buildStumpData({
+      tipPos: { x: 0, y: 0, z: 1.5 },
+      tipNormal: { x: 1, y: 0, z: 0 },
+      modelId: 'model-a',
+    }).stump;
+    const sideSocket = getFinalSocketPosition(sideSpan.contactCone);
+    assert.equal(sideSpan.contactCone.diskLengthOverride, undefined);
+    assert.ok(sideSocket.x > 0.6, `side socket.x extended laterally > 0.6 (got ${sideSocket.x})`);
+    assert.ok(Math.abs(sideSocket.z - 1.1) < 1e-6, `side socket.z converged to 1.1 (got ${sideSocket.z})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(sideSpan.joint.pos[axis] - sideSocket[axis]) < 1e-9,
+        `side stump joint.pos.${axis} (${sideSpan.joint.pos[axis]}) matches getFinalSocketPosition (${sideSocket[axis]})`,
+      );
+    }
+    assert.equal(sideSpan.contactCone.socketJointId, sideSpan.joint.id);
+
+    const shortSpan = buildStumpData({
+      tipPos: { x: 0, y: 0, z: 1.23 },
+      tipNormal: { x: 0, y: 0, z: -1 },
+      modelId: 'model-a',
+    }).stump;
+    const shortSocket = getFinalSocketPosition(shortSpan.contactCone);
+    assert.equal(shortSpan.contactCone.diskLengthOverride, undefined);
+    assert.ok(Math.abs(shortSocket.z - 1.1) < 1e-6, `short socket.z converged to 1.1 (got ${shortSocket.z})`);
+    for (const axis of ['x', 'y', 'z'] as const) {
+      assert.ok(
+        Math.abs(shortSpan.joint.pos[axis] - shortSocket[axis]) < 1e-9,
+        `short stump joint.pos.${axis} (${shortSpan.joint.pos[axis]}) matches getFinalSocketPosition (${shortSocket[axis]})`,
+      );
+    }
+    assert.equal(shortSpan.contactCone.socketJointId, shortSpan.joint.id);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('a stump whose contact sits below the root top at tipZ = 0.5 is refused as STUMP_BELOW_ROOT', () => {
+  resetStore();
+  const defaults = createDefaultSettings();
+  setSettings({
+    ...defaults,
+    tip: {
+      ...defaults.tip,
+      lengthMm: 6,
+    },
+  });
+
+  try {
+    const result = placeStumpOn(0.5);
+    assert.equal(result?.refusal, 'STUMP_BELOW_ROOT');
+    const stump = result?.placed.entity as Stump;
+    assert.equal(stump.joint.pos.z, 1.1);
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('a sloped near-plate stump steers cone axis toward -Z around an adjacent obstacle with exact joint alignment', () => {
+  resetStore();
+  setSettings(createDefaultSettings());
+  try {
+    initializeBVH();
+    const obstacle = new THREE.BoxGeometry(1.5, 4, 2.8).translate(2.20, 0, 1.4); // x in [1.45, 2.95]
+    accelerateGeometry(obstacle);
+    const mesh = new THREE.Mesh(obstacle, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const override = buildContactOverride('stump');
+    assert.ok(override);
+    const result = override({
+      tipPos: { x: 0, y: 0, z: 2.5 },
+      tipNormal: { x: Math.SQRT1_2, y: 0, z: -Math.SQRT1_2 },
+      modelId: 'model-a',
+      mesh,
+    });
+    assert.equal(result?.refusal, undefined, 'stump steers toward -Z to clear obstacle');
+    const stump = result?.placed.entity as Stump;
+    const finalSocket = getFinalSocketPosition(stump.contactCone);
+    assert.ok(Math.hypot(stump.joint.pos.x - finalSocket.x, stump.joint.pos.y - finalSocket.y, stump.joint.pos.z - finalSocket.z) < 1e-9);
+    assert.ok(
+      stump.rootPos.x + stump.rootBaseDiameter * 0.5 < 1.45,
+      `steered root edge (${(stump.rootPos.x + stump.rootBaseDiameter * 0.5).toFixed(2)}) clears obstacle at x=1.45`,
+    );
+  } finally {
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
+});
+
+test('a flat-base contact at Z <= 0.15 mm is refused as STUMP_BELOW_ROOT and per-model raft thickness raises stump rootHeight', () => {
+  resetStore();
+  setSettings(createDefaultSettings());
+  try {
+    const flatBase = placeStumpOn(0.15);
+    assert.equal(flatBase?.refusal, 'STUMP_BELOW_ROOT');
+
+    setRaftSettingsForModel('model-raft', {
+      ...getRaftSettings(),
+      bottomMode: 'solid',
+      thickness: 1.5,
+    });
+    const rafted = buildStumpData({
+      tipPos: { x: 0, y: 0, z: 3.0 },
+      tipNormal: { x: 0, y: 0, z: -1 },
+      modelId: 'model-raft',
+    }).stump;
+    assert.equal(rafted.rootHeight, 2.0);
+    assert.ok(Math.abs(rafted.joint.pos.z - 2.1) < 1e-6);
+  } finally {
+    clearRaftSettingsForModel('model-raft');
+    setSettings(createDefaultSettings());
+    resetStore();
+  }
 });

@@ -1802,6 +1802,13 @@ export function useSceneCollectionManager(options?: {
    * saying "the plate" about the wrong bed is worse than saying nothing.
    */
   onBlockedByLock?: (plateId?: string) => void;
+  /**
+   * Called once per model an import adds, after it is in the scene. The caller
+   * uses it to prefetch the island scan while the import dialog is still up;
+   * it must not await anything, and the model may already be stale by the time
+   * the scan returns.
+   */
+  onModelAdded?: (model: LoadedModel) => void;
 }) {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -2009,6 +2016,7 @@ export function useSceneCollectionManager(options?: {
   // Told, not shown: the manager has no UI, so a refused gesture reports through this
   // callback and the page decides what that looks like.
   const onBlockedByLockRef = useRef<((plateId?: string) => void) | undefined>(undefined);
+  const onModelAddedRef = useRef<((model: LoadedModel) => void) | undefined>(undefined);
 
   /**
    * The plate whose lock refused a gesture about `model`: the bed it would land on
@@ -2035,6 +2043,7 @@ export function useSceneCollectionManager(options?: {
   useInsertionEffect(() => {
     modelsRef.current = models;
     onBlockedByLockRef.current = options?.onBlockedByLock;
+    onModelAddedRef.current = options?.onModelAdded;
     activeModelIdRef.current = activeModelId;
     selectedModelIdsRef.current = selectedModelIds;
   });
@@ -3148,7 +3157,9 @@ export function useSceneCollectionManager(options?: {
         return;
       }
 
-      accelerateGeometry(geometry);
+      if (!(geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree) {
+        accelerateGeometry(geometry);
+      }
 
       if (deferredAccelerationQueueRef.current.length === 0) {
         deferredAccelerationProcessingRef.current = false;
@@ -3640,6 +3651,7 @@ export function useSceneCollectionManager(options?: {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
+            onModelAddedRef.current?.(model);
 
             if (merged.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -3688,6 +3700,7 @@ export function useSceneCollectionManager(options?: {
             stagedNewModels.push(model);
             if (!firstLoadedModelId) firstLoadedModelId = model.id;
             setModels((prev) => [...prev, model]);
+            onModelAddedRef.current?.(model);
 
             if (geom.meshDefects?.nativeRepairReport) {
               repairReports.push({
@@ -4422,6 +4435,8 @@ export function useSceneCollectionManager(options?: {
       m.id === id
         ? {
             ...m,
+            sourcePath: null,
+            originalRef: undefined,
             geometry: nextGeometry,
             polygonCount,
             ...(options?.transformAfter ? { transform: cloneTransform(options.transformAfter) } : {}),
@@ -4633,6 +4648,8 @@ export function useSceneCollectionManager(options?: {
         m.id === sourceId
           ? {
               ...m,
+              sourcePath: null,
+              originalRef: undefined,
               geometry: part0,
               polygonCount: countTriangles(part0.geometry),
               transform: {

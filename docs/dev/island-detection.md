@@ -258,11 +258,62 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
   id and the overlay can copy the exact triangles it is shading.
 - **No matrix or center arguments.** The pose is baked into the stored
   positions.
+- **Overhang triangle ids are remapped by centroid on ingestion.** A loader
+  (LYS in particular) can re-index or reorder the same triangles, leaving the
+  raw ids pointing at unrelated faces. `OverhangRegion.triangleCentroids` is
+  returned by the scan, and `remapOverhangTriangles` maps each centroid through
+  the model's centre and pose onto the rendered index/non-index order before
+  any region reaches the overlay or placement. If no centroid resolves, the
+  region's ids are cleared and a dev `[IslandsPerf]` warning names the geometry,
+  so the overlay is hidden rather than drawn on wrong faces.
 - **The soup is consumed.** A command takes it out of the store, so its id is
   gone once the scan has it; `withNativeSoup` puts it for one scan and drops it
   only if the scan never took it. Two scans store twice.
 - **A missing soup is not fatal for `scan_islands_from_path`.** It logs and
   classifies overhang on the file mesh instead of failing the scan.
+
+### Noise Filtering in Minima & Overhangs
+
+- **0D sublevel persistence & signed winding in `mesh_minima.rs`**: `scan_minima_internal` sorts
+  vertices by world Z and runs an Elder-Rule Union-Find height filtration to
+  assign each local minimum its vertical saddle-to-minimum persistence
+  (`LocalMinimum.persistence_mm` / `persistenceMm`) and accumulated sub-saddle
+  basin area (`LocalMinimum.basin_area_mm2` / `basinAreaMm2`). Co-Z flat plateaus
+  collapse to a single minimum, and shallow dimples (`persistence_mm < k * layer_height_mm`
+  and `basin_area_mm2 < 0.25`) are pruned before BVH interior filtering. Signed
+  downward ray winding (`exits > entries`) filters minima buried inside closed
+  or overlapping kitbash shells regardless of local vertex normal orientation.
+- **Self-supporting micro-overhangs, buried shells, thin air gaps & chamfers in `overhang.rs`**:
+  `classify_overhangs` discards downward triangles buried inside solid geometry
+  (`exits > entries`) or inside enclosed unprintable thin air gaps
+  (`is_unreachable_thin_air_gap`: vertical clearance `<= 3 * layer_height`
+  clamped to `0.12–0.16 mm`, or `<= 0.35 mm` with all four `35°` escape rays
+  occluded within `0.80 mm`), then runs `filter_self_supporting_micro_overhangs`
+  to drop degenerate slivers (`projected_area_mm2 < 0.02`), sub-tip overhang
+  facets (`projected_area_mm2 < 0.12` and `major_span < 0.6`), and small
+  (`< 4.0 mm²`) regions anchored along a lower edge to a rising non-overhang
+  wall whenever their horizontal run stays below the angle-ramped self-support
+  band (`0.30 mm` at `<= 15°` up to `1.20 mm` at `45°`).
+- **Voxel & minima unreachable air-gap pruning (`mesh_minima.rs`)**:
+  `scan_minima_internal`, `scan_voxel_islands_from_path`, and
+  `scan_islands_from_mesh` apply the same `contact_is_reachable` check
+  (downward signed winding + `is_unreachable_thin_air_gap`), pruning buried
+  overlapping-shell artifacts and thin air-gap slits before islands enter the
+  UI or auto-support pipeline.
+
+### Closed-Loop Combined Slice Verification (`verify_supports_slice_islands`)
+
+`verify_supports_slice_islands` (`verify_combined_slice_islands` in
+`src-tauri/src/mesh_minima.rs`, registered in `src-tauri/src/main.rs`) accepts
+two stored triangle-soup IDs (`modelMeshId` and optional `supportMeshId`, staged
+via `withNativeSoup` / `putNativeSoup`), concatenates the support mesh onto the
+model mesh, and runs `run_island_scan_streaming` from
+`max(0, bbox.min.z - 2 * layerHeight)` through `bbox.max.z` with
+`min_island_area_mm2 = 0.0001`. Each still-detached island is checked against
+the model BVH (`Bvh::nearest_triangle`) to ignore support-only geometry and
+passed through `contact_is_reachable`, returning only real reachable model
+starts that remain unsupported in the combined slice stack (`VoxelIsland[]`
+with `rv*` ids).
 
 ### Files
 
@@ -277,6 +328,15 @@ scan_islands_staged(...)  ───►  meshId, params    ──────► 
 
 ## Design Notes
 
+### Frontend: scans run unprompted
+
+`useIslands` (`src/volumeAnalysis/Islands/useIslands.ts`) no longer waits to be asked. It scans a pose once it first appears — import, scene load, model switch — and again after a transform edit settles (scale, rotate, move), debounced by `AUTO_SCAN_SETTLE_MS` (320 ms) so dragging scans only where it stops and a superseded pass discards itself through `scanEpochRef`.
+
+The pass carries `scanKind: 'auto'`; only `scanKind: 'manual'` — the panel's own Scan button — raises the blocking dialog, so an import or a rotate is reported through the panels and never covers the viewport. A background pass also reports no progress at all: the state update per tick would re-render the page for a bar nothing is showing.
+
+It runs on idle (`requestIdleCallback`, 320 ms settle first) and, while the rendered mesh is still the one the model was loaded with, it does **not** build a triangle soup in the browser — it asks Rust to read the file (`scan_islands_from_path`), which is the same triangles without a copy or a main-thread pause. Once an edit replaces the mesh (repair, hollow, mirror bake), the file no longer describes it and the pass falls back to the staged-soup path. Results are cached per `modelId|geometry.uuid|transform`, so returning to a pose costs nothing.
+
+
 ### GPU acceleration — evaluated and rejected
 
 An experimental GPU path (wgpu compute shaders) was prototyped and removed because CPU+RLE is consistently faster:
@@ -288,14 +348,13 @@ An experimental GPU path (wgpu compute shaders) was prototyped and removed becau
 
 ### Deterministic rasterization
 
-The rasterizer uses `IndexMap` (not `HashMap`) for polygon loop stitching. This preserves insertion order, matching JavaScript's `Map` iteration semantics. Without this, the same model produces different rasterized masks across runs due to non-deterministic iteration affecting edge-case loop construction at degenerate triangle intersections.
+Per-layer mask rasterization delegates to `rasterize_triangles_at_z_nonzero_spans` (deterministic non-zero winding scanline rasterizer in `dragonfruit-slicing-engine`), producing coalesced RLE spans with consistent orientation across runs.
 
 ## Dependencies
 
 | Crate | Purpose |
 |-------|---------|
-| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `parse_triangles`) |
+| `dragonfruit-slicing-engine` | Geometry types (`Vec3`, `Triangle`, `parse_triangles`) and `rasterize_triangles_at_z_nonzero_spans` |
 | `serde` | Serialization for island types |
 | `rayon` | Parallel rasterization |
-| `indexmap` | Insertion-order map for deterministic loop stitching |
 | `clap` | CLI argument parsing for tooling binaries |

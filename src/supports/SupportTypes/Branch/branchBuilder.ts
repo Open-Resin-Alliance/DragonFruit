@@ -15,6 +15,7 @@ import { getJointDiameter } from '../../constants';
 import { resolveConeAxisPolicy, normalizeVectorOrFallback } from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
+import { isContactConeFrustumClearOnMesh } from '../../PlacementLogic/contactConeInvariant';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 
 const BRANCH_CONE_COLLISION_SAFETY_MM = 0.3;
@@ -62,6 +63,12 @@ function getConeStartPosition(cone: ContactCone): Vec3 {
 function isConePlacementClear(cone: ContactCone, mesh?: THREE.Mesh): boolean {
     if (!mesh) return true;
 
+    // With an SDF, the tangent-aware exact frustum gate: the padded quantized
+    // frustum below reads the cone's own attachment surface as a collision,
+    // so on a BVH mesh it refused every placement.
+    const exact = isContactConeFrustumClearOnMesh(cone, mesh);
+    if (exact !== null) return exact;
+
     const coneStart = getConeStartPosition(cone);
     const socketPos = getFinalSocketPosition(cone);
     const contactRadius = (cone.profile.contactDiameterMm / 2) + BRANCH_CONE_COLLISION_SAFETY_MM;
@@ -75,6 +82,8 @@ function buildAuthoredBranchCone(
     effectiveConeAxis: Vec3,
     tipProfile: SupportTipProfile,
     socketTarget: Vec3,
+    mesh?: THREE.Mesh,
+    edgeSafeguards = false,
 ): ContactCone {
     return recomputeContactConeForMovedDisk(
         {
@@ -87,6 +96,8 @@ function buildAuthoredBranchCone(
         tipPos,
         tipNormal,
         socketTarget,
+        mesh,
+        { edgeSafeguards },
     );
 }
 
@@ -136,15 +147,18 @@ function findBestBranchConePlacement(args: {
     effectiveConeAxis: Vec3;
     tipProfile: SupportTipProfile;
     mesh?: THREE.Mesh;
-}): { cone: ContactCone; socketPos: Vec3; rerouted: boolean } {
-    const { tipPos, tipNormal, effectiveConeAxis, tipProfile, mesh } = args;
+    edgeSafeguards?: boolean;
+}): { cone: ContactCone; socketPos: Vec3; rerouted: boolean; blocked: boolean } {
+    const { tipPos, tipNormal, effectiveConeAxis, tipProfile, mesh, edgeSafeguards = false } = args;
     const nominalSocketTarget = buildNominalBranchSocketTarget(
         tipPos,
         tipNormal,
         effectiveConeAxis,
         tipProfile,
     );
-    const directCone = buildAuthoredBranchCone(tipPos, tipNormal, effectiveConeAxis, tipProfile, nominalSocketTarget);
+    const directCone = buildAuthoredBranchCone(
+        tipPos, tipNormal, effectiveConeAxis, tipProfile, nominalSocketTarget, mesh, edgeSafeguards,
+    );
     const directSocketPos = getFinalSocketPosition(directCone);
 
     const surfaceNormal = normalizeVectorOrFallback(
@@ -201,12 +215,22 @@ function findBestBranchConePlacement(args: {
         });
     }
 
+    if (best.preferred !== null && best.preferred.score <= 1e-4) {
+        return {
+            cone: best.preferred.cone,
+            socketPos: best.preferred.socketPos,
+            rerouted: false,
+            blocked: false,
+        };
+    }
+
     for (const polarDeg of BRANCH_SOCKET_POLAR_DEG) {
         const polarRad = THREE.MathUtils.degToRad(polarDeg);
         const sinPolar = Math.sin(polarRad);
         const cosPolar = Math.cos(polarRad);
+        const azimuths = polarDeg === 0 ? [0] : BRANCH_SOCKET_AZIMUTH_DEG;
 
-        for (const azimuthDeg of BRANCH_SOCKET_AZIMUTH_DEG) {
+        for (const azimuthDeg of azimuths) {
             const azimuthRad = THREE.MathUtils.degToRad(azimuthDeg);
             const tangentComponent = tangentForward.clone().multiplyScalar(Math.cos(azimuthRad) * sinPolar)
                 .add(tangentRight.clone().multiplyScalar(Math.sin(azimuthRad) * sinPolar));
@@ -220,15 +244,43 @@ function findBestBranchConePlacement(args: {
                 continue;
             }
 
+            const preSurfacePenalty = (1 - Math.max(-1, Math.min(1, axis.dot(surfaceNormal)))) * 6.75;
+            const preDesiredPenalty = (1 - Math.max(-1, Math.min(1, axis.dot(desiredDirection)))) * 0.35;
+
             for (const stretch of BRANCH_SOCKET_STRETCH_FACTORS) {
                 const candidateLength = Math.max(nominalLengthMm, nominalLengthMm * stretch);
                 const candidateSocket = coneStart.clone().add(axis.clone().multiplyScalar(candidateLength));
+                const lean = coneLeanFromVerticalDeg(tipPos, candidateSocket);
+                const preExtraLengthMm = Math.max(0, candidateLength - nominalLengthMm);
+                const candidateScore = preSurfacePenalty
+                    + preDesiredPenalty
+                    + candidateSocket.distanceTo(desiredSocket) * 0.95
+                    + preExtraLengthMm * 5.5
+                    + preExtraLengthMm * preExtraLengthMm * 1.6;
+
+                if (
+                    best.preferred !== null
+                    && (lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG || candidateScore >= best.preferred.score - 1e-9)
+                ) {
+                    continue;
+                }
+                if (
+                    best.preferred === null
+                    && best.candidate !== null
+                    && lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
+                    && candidateScore >= best.candidate.score - 1e-9
+                ) {
+                    continue;
+                }
+
                 const candidateCone = buildAuthoredBranchCone(
                     tipPos,
                     tipNormal,
                     effectiveConeAxis,
                     tipProfile,
                     { x: candidateSocket.x, y: candidateSocket.y, z: candidateSocket.z },
+                    mesh,
+                    edgeSafeguards,
                 );
 
                 if (!isConePlacementClear(candidateCone, mesh)) {
@@ -268,13 +320,17 @@ function findBestBranchConePlacement(args: {
             cone: chosen.cone,
             socketPos: chosen.socketPos,
             rerouted,
+            blocked: false,
         };
     }
 
+    // Nothing cleared: the direct cone stands in, reported as blocked when a
+    // mesh was there to block it.
     return {
         cone: directCone,
         socketPos: directSocketPos,
         rerouted: false,
+        blocked: mesh !== undefined,
     };
 }
 
@@ -346,12 +402,14 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
     const shaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
     const jointDiameter = getJointDiameter(shaftDiameter);
     perfMark('branch:cone-search');
-    const { cone: authoredCone, socketPos, rerouted } = findBestBranchConePlacement({
+    const { cone: authoredCone, socketPos, rerouted, blocked } = findBestBranchConePlacement({
         tipPos,
         tipNormal,
         effectiveConeAxis,
         tipProfile,
         mesh,
+        // Manual placement (no auto tier contact) gets the Pen-A1 safeguards.
+        edgeSafeguards: Boolean(mesh && input.tipContactDiameterMm === undefined),
     });
     perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
 
@@ -462,6 +520,7 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         knot: parentKnot,
         segments,
         contactCone,
+        ...(blocked ? { error: 'COLLISION_WITH_MODEL' as const } : {}),
     };
 
     return { branch, supportData };

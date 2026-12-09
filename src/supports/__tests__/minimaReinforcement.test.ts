@@ -134,21 +134,25 @@ test('a minima tip ends up held by its own tip plus a ring of contacts', () => {
     assert.ok(ringed.length >= MINIMA_RING_COUNT,
         `ring contacts sit off the minima's axis (${ringed.length} of ${contacts.length})`);
 
-    // ... and the crown chunks: ring pillars are stamped with their own origin,
-    // declared convertible, so the consolidation pass pulls them onto the pillar
-    // they ring (one plate contact per chunk) wherever the link clears the
-    // model. On this cone the tip pillar leans off its own axis, so its crown
-    // links pierce the section and only some convert; the plate contacts still
-    // come out below one-per-contact.
+    // ... and the crown chunks: ring supports are stamped with their own origin,
+    // declared convertible, so Dumas merge and the consolidation pass pull them
+    // onto the central minima pillar (one plate contact per chunk) while
+    // preserving the reinforcement origin across trunks, branches, and leaves.
     const snapshot = getSnapshot();
     const roots = Object.keys(snapshot.roots).length;
     assert.ok(
         roots < MINIMA_RING_COUNT + 1,
         `the crown chunks: ${roots} plate contacts for ${MINIMA_RING_COUNT + 1} contacts`,
     );
-    assert.ok(
-        Object.values(snapshot.trunks).some((t) => t.origin === 'reinforcement'),
-        'ring pillars carry the reinforcement origin (what makes them convertible)',
+    const reinforcementSupports = [
+        ...Object.values(snapshot.trunks),
+        ...Object.values(snapshot.branches),
+        ...Object.values(snapshot.leaves),
+    ].filter((e) => e.origin === 'reinforcement');
+    assert.equal(
+        reinforcementSupports.length,
+        MINIMA_RING_COUNT,
+        'all ring supports preserve the reinforcement origin across merge and consolidation',
     );
 
     // Re-running on the now-supported model stacks nothing: the ring sits
@@ -163,4 +167,29 @@ test('a minima tip ends up held by its own tip plus a ring of contacts', () => {
     assert.equal(Object.keys(getSnapshot().trunks).length, trunksAfterFirst);
 
     setModelMesh('model-a', null);
+});
+
+test('micro-minima below basin/persistence thresholds are skipped from reinforcement ringing', () => {
+    const mesh = makeDownConeMesh(60, 20);
+    const shallowDimple: DetectedIsland = {
+        ...minimaIsland('m-dimple', 0, 0, 20),
+        basinAreaMm2: 0.4,
+        persistenceMm: 0.2,
+    };
+    const deepTip: DetectedIsland = {
+        ...minimaIsland('m-deep', 0, 0, 20),
+        basinAreaMm2: 2.0,
+        persistenceMm: 1.5,
+    };
+    assert.deepEqual(computeMinimaReinforcementPoints([shallowDimple], mesh, settings), []);
+    assert.equal(computeMinimaReinforcementPoints([deepTip], mesh, settings).length, MINIMA_RING_COUNT);
+});
+
+test('reinforcement ring rays reject non-downward surfaces (walls and upward faces)', () => {
+    // Upward-facing Box top at z = 20.5 cannot be downward-reinforced when a minima sits at z = 20.0.
+    const plateGeo = new THREE.BoxGeometry(10, 10, 0.5).translate(0, 0, 20.25);
+    const plateMesh = new THREE.Mesh(plateGeo);
+    plateMesh.updateMatrixWorld();
+    const pts = computeMinimaReinforcementPoints([minimaIsland('m-up', 0, 0, 20.0)], plateMesh, settings);
+    assert.deepEqual(pts, [], 'hits on upward-facing top faces (normal.z >= -0.15) are ignored');
 });

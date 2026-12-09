@@ -33,6 +33,7 @@
 
 import { readFileSync, readdirSync, existsSync, writeFileSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
 
@@ -51,15 +52,17 @@ import {
     type AutoPlaceWorkerPayload,
 } from '../src/supports/autoSupport/autoPlace.worker.shared';
 import { getRouterStats, resetRouterStats } from '../src/supports/PlacementLogicV3/SmartPlacementV3';
+import { setAutoSupportVerboseLogging } from '../src/supports/autoSupport/autoPlace';
 import { disposeEventLoopChannel } from '../src/utils/yieldToEventLoop';
 import { supportProxyGeometryOf, type ProxyGeometryContext } from '../src/supports/proxyGeometry/seam';
 import { getFinalSocketPosition } from '../src/supports/SupportPrimitives/ContactCone';
 import type { ContactDiskProfile } from '../src/supports/SupportPrimitives/ContactCone/types';
 import { calculateDiskThickness } from '../src/supports/SupportPrimitives/ContactDisk/contactDiskUtils';
 import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../src/supports/supportTypeRegistry';
-import type { AutoSupportSettings } from '../src/supports/autoSupport/settings';
-import type { AutoSupportPlan } from '../src/supports/autoSupport/types';
+import { resolveEffectiveAutoNormalSynthesis, type AutoSupportSettings } from '../src/supports/autoSupport/settings';
+import type { AutoSupportPlan, LeafCapRegimeSummary, NormalSynthesisMetrics, PlacementNormalSynthesisMode } from '../src/supports/autoSupport/types';
 import type { SupportState, Vec3 } from '../src/supports/types';
+import type { SupportFrameStressReport } from '../src/supports/autoSupport/supportGraphStress';
 import type { DetectedIsland } from '../src/volumeAnalysis/Islands/types';
 import type { InstancedShaft } from '../src/supports/SupportPrimitives/Shaft/InstancedShaftGroup';
 import type { InstancedRoot } from '../src/supports/SupportPrimitives/Roots/InstancedRootsGroup';
@@ -98,6 +101,17 @@ interface ModelMetrics {
     /** Contacts whose own cone or socket joint rises over the tip it touches. */
     aboveContact: number;
     worstAboveContactMm: number;
+    aboveContactDetails: AboveContactDetail[];
+    /** Coplanar non-brace tip pairs with >= 70% disk area overlap. */
+    overlapPairs?: number;
+    /** Coplanar non-brace tip pairs within 1.10*(r1+r2) (or 0.24mm) tangent distance. */
+    overlapAnyPairs?: number;
+    /** 90th-percentile leaf knot-to-tip span (mm). */
+    leafSpanP90Mm?: number;
+    /** Maximum leaf knot-to-tip span (mm). */
+    leafSpanMaxMm?: number;
+    /** Count of placed leaves whose knot-to-tip span >= 3.5 mm. */
+    longLeavesOver35Mm?: number;
     coveragePct: number;
     islandsCovered: number;
     islandsUncovered: number;
@@ -117,11 +131,63 @@ interface ModelMetrics {
     routerProbes: number;
     totalMs: number;
     phases: Record<string, number>;
+    /** Frame solve on the committed supports, or null when the run placed none. */
+    stress: StressMetrics | null;
+    /** Pre-constraint normal-synthesis & disk-thickness telemetry (H1-H4). */
+    normalSynthesis?: NormalSynthesisMetrics;
+}
+
+export interface StressMetrics {
+    maxMemberUtilPct: number;
+    overloadedMembers: number;
+    overloadedConeMembers: number;
+    maxTipUtilPct: number;
+    overloadedTips: number;
+    maxTipRockingMm: number;
+    maxTipDeflectionMm: number;
+    reinforcedCount: number;
+    hotspots: Array<{
+        kind: 'tip' | 'member';
+        role?: 'shaft' | 'cone';
+        entityKind: string;
+        utilizationPct: number;
+        layerZMm: number;
+        pos: Vec3;
+    }>;
 }
 
 type Interval = { low: number; high: number };
 
-function parseArgs(argv: string[]): {
+function parseLeafRimSlackDeg(raw: string): number {
+    const trimmed = raw.trim();
+    const parsed = trimmed.length > 0 ? Number(trimmed) : Number.NaN;
+    if (!Number.isFinite(parsed)) {
+        throw new Error(`invalid --leaf-rim-slack "${raw}" (expected finite number in [0, 35])`);
+    }
+    return Math.min(35, Math.max(0, parsed));
+}
+
+function parseEdgeSafeguardsToggle(raw: string): boolean {
+    if (raw === 'on') return true;
+    if (raw === 'off') return false;
+    throw new Error(`invalid --edge-safeguards "${raw}" (expected on|off)`);
+}
+
+export function normalizeModeForCheck<T extends { settings?: Partial<AutoSupportSettings> }>(
+    candidate: T,
+    baselineMode?: { settings?: Partial<AutoSupportSettings> } | null,
+): T {
+    if (baselineMode?.settings?.edgeSafeguards === undefined && candidate.settings?.edgeSafeguards === false) {
+        const { edgeSafeguards: _omitted, ...restSettings } = candidate.settings;
+        return {
+            ...candidate,
+            settings: restSettings,
+        };
+    }
+    return candidate;
+}
+
+export function parseArgs(argv: string[]): {
     only: string[] | null;
     corpusDir: string | null;
     json: boolean;
@@ -134,6 +200,8 @@ function parseArgs(argv: string[]): {
     verbose: boolean;
     detect: boolean;
     detectOptions: DetectOptions;
+    stress: boolean;
+    failOnOverload: boolean;
 } {
     const options = {
         only: null as string[] | null,
@@ -148,7 +216,13 @@ function parseArgs(argv: string[]): {
         verbose: false,
         detect: false,
         detectOptions: { ...DEFAULT_DETECT_OPTIONS },
+        stress: false,
+        failOnOverload: false,
     };
+    let normalSynthesisMode: PlacementNormalSynthesisMode | undefined;
+    let leafCapOrbit: boolean | undefined;
+    let leafRimSlackDeg: number | undefined;
+    let edgeSafeguards: boolean | undefined;
     for (let i = 0; i < argv.length; i++) {
         const arg = argv[i];
         const value = (): string => {
@@ -163,10 +237,32 @@ function parseArgs(argv: string[]): {
         else if (arg === '--update-baseline') options.updateBaseline = true;
         else if (arg === '--baseline') options.baselinePath = value();
         else if (arg === '--settings') options.settings = JSON.parse(value()) as Partial<AutoSupportSettings>;
-        else if (arg === '--repeat') options.repeat = Math.max(1, Number(value()));
+        else if (arg === '--normal-synthesis') {
+            const mode = value();
+            if (mode !== 'raw' && mode !== 'bisector' && mode !== 'crease-lock' && mode !== 'macro-smooth') {
+                throw new Error(`invalid --normal-synthesis "${mode}" (expected raw|bisector|crease-lock|macro-smooth)`);
+            }
+            normalSynthesisMode = mode;
+        } else if (arg === '--leaf-cap-orbit') {
+            const toggle = value();
+            if (toggle !== 'on' && toggle !== 'off') {
+                throw new Error(`invalid --leaf-cap-orbit "${toggle}" (expected on|off)`);
+            }
+            leafCapOrbit = toggle === 'on';
+        } else if (arg === '--leaf-rim-slack') {
+            leafRimSlackDeg = parseLeafRimSlackDeg(value());
+        } else if (arg.startsWith('--leaf-rim-slack=')) {
+            leafRimSlackDeg = parseLeafRimSlackDeg(arg.slice('--leaf-rim-slack='.length));
+        } else if (arg === '--edge-safeguards') {
+            edgeSafeguards = parseEdgeSafeguardsToggle(value());
+        } else if (arg.startsWith('--edge-safeguards=')) {
+            edgeSafeguards = parseEdgeSafeguardsToggle(arg.slice('--edge-safeguards='.length));
+        } else if (arg === '--repeat') options.repeat = Math.max(1, Number(value()));
         else if (arg === '--grid') options.grid = true;
         else if (arg === '--verbose') options.verbose = true;
         else if (arg === '--detect') options.detect = true;
+        else if (arg === '--stress') options.stress = true;
+        else if (arg === '--fail-on-overload') { options.stress = true; options.failOnOverload = true; }
         else if (arg === '--px-mm') options.detectOptions.pxMm = Number(value());
         else if (arg === '--layer-height') options.detectOptions.layerHeightMm = Number(value());
         else if (arg === '--help' || arg === '-h') {
@@ -176,6 +272,10 @@ function parseArgs(argv: string[]): {
             throw new Error(`unknown argument "${arg}" (try --help)`);
         }
     }
+    if (normalSynthesisMode !== undefined) options.settings.normalSynthesisMode = normalSynthesisMode;
+    if (leafCapOrbit !== undefined) options.settings.leafCapOrbit = leafCapOrbit;
+    if (leafRimSlackDeg !== undefined) options.settings.leafRimSlackDeg = leafRimSlackDeg;
+    if (edgeSafeguards !== undefined) options.settings.edgeSafeguards = edgeSafeguards;
     return options;
 }
 
@@ -185,17 +285,46 @@ function corpusFromDirectory(dir: string): CorpusEntry[] {
         .filter((file) => file.toLowerCase().endsWith('.stl'))
         .map((file) => basename(file, file.slice(file.lastIndexOf('.'))))
         .sort()
-        .map((name) => ({
-            name,
-            exercises: `model from ${dir}`,
-            geometry: () => {
-                const buffer = readFileSync(join(dir, `${name}.stl`));
-                return new STLLoader().parse(
-                    buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer,
-                );
-            },
-            islands: null,
-        }));
+        .map((name) => {
+            const islandsPath = join(dir, `${name}.islands.json`);
+            return {
+                name,
+                exercises: `model from ${dir}`,
+                geometry: () => {
+                    const buffer = readFileSync(join(dir, `${name}.stl`));
+                    return new STLLoader().parse(
+                        buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer,
+                    );
+                },
+                // The app's scan output, when present. Without it the harness
+                // falls back to the voxel detector, which under-represents
+                // overhangs (the Rust overhang/minima scanners are Tauri-only).
+                islands: existsSync(islandsPath)
+                    ? () => (JSON.parse(readFileSync(islandsPath, 'utf8')) as Array<DetectedIsland & {
+                        contact: Vec3;
+                        contactVoxels?: { xy: number[] | Float32Array; z?: number[] | Float32Array | null; count: number };
+                    }>).map((island) => ({
+                        ...island,
+                        contact: new THREE.Vector3(island.contact.x, island.contact.y, island.contact.z),
+                        ...(island.contactVoxels
+                            ? {
+                                contactVoxels: {
+                                    xy: island.contactVoxels.xy instanceof Float32Array
+                                        ? island.contactVoxels.xy
+                                        : Float32Array.from(island.contactVoxels.xy),
+                                    z: island.contactVoxels.z
+                                        ? (island.contactVoxels.z instanceof Float32Array
+                                            ? island.contactVoxels.z
+                                            : Float32Array.from(island.contactVoxels.z))
+                                        : null,
+                                    count: island.contactVoxels.count,
+                                },
+                            }
+                            : {}),
+                    }) as DetectedIsland)
+                    : null,
+            };
+        });
 }
 
 interface InstancedPrimitives {
@@ -303,6 +432,77 @@ function measurePrimitives(primitives: InstancedPrimitives): {
     return { volumeMm3, lengthMm, curvedSegments };
 }
 
+function normalizeNormalOrDown(v: Vec3 | undefined): Vec3 {
+    if (!v) return { x: 0, y: 0, z: -1 };
+    const len = Math.hypot(v.x, v.y, v.z);
+    if (len < 1e-9) return { x: 0, y: 0, z: -1 };
+    return { x: v.x / len, y: v.y / len, z: v.z / len };
+}
+
+function circleOverlapArea(d: number, r1: number, r2: number): number {
+    const rMin = Math.min(r1, r2);
+    const rMax = Math.max(r1, r2);
+    if (rMin <= 0 || d >= r1 + r2) return 0;
+    if (d <= rMax - rMin) return Math.PI * rMin * rMin;
+    const d1 = (d * d - r2 * r2 + r1 * r1) / (2 * d);
+    const d2 = d - d1;
+    const c1 = Math.max(-1, Math.min(1, d1 / r1));
+    const c2 = Math.max(-1, Math.min(1, d2 / r2));
+    const term = Math.max(0, (-d + r1 + r2) * (d + r1 - r2) * (d - r1 + r2) * (d + r1 + r2));
+    return r1 * r1 * Math.acos(c1) + r2 * r2 * Math.acos(c2) - 0.5 * Math.sqrt(term);
+}
+
+function measureTipOverlaps(
+    cones: readonly InstancedContactCone[],
+    state: SupportState,
+): { overlapPairs: number; overlapAnyPairs: number } {
+    const braces = state.braces ?? {};
+    const filtered: Array<{ pos: Vec3; normal: Vec3; radiusMm: number }> = [];
+    for (const cone of cones) {
+        if (cone.supportId && cone.supportId in braces) continue;
+        const dia = cone.profile?.contactDiameterMm ?? 0;
+        filtered.push({
+            pos: cone.pos,
+            normal: normalizeNormalOrDown(cone.surfaceNormal ?? cone.normal),
+            radiusMm: Math.max(0, Number.isFinite(dia) ? dia * 0.5 : 0),
+        });
+    }
+
+    let overlapPairs = 0;
+    let overlapAnyPairs = 0;
+    for (let i = 0; i < filtered.length; i++) {
+        const a = filtered[i];
+        for (let j = i + 1; j < filtered.length; j++) {
+            const b = filtered[j];
+            const dot = a.normal.x * b.normal.x + a.normal.y * b.normal.y + a.normal.z * b.normal.z;
+            if (dot < 0.35) continue;
+
+            const nAvg = normalizeNormalOrDown({
+                x: a.normal.x + b.normal.x,
+                y: a.normal.y + b.normal.y,
+                z: a.normal.z + b.normal.z,
+            });
+            const vx = b.pos.x - a.pos.x;
+            const vy = b.pos.y - a.pos.y;
+            const vz = b.pos.z - a.pos.z;
+            const dSq = vx * vx + vy * vy + vz * vz;
+            const dPerp = vx * nAvg.x + vy * nAvg.y + vz * nAvg.z;
+            if (Math.abs(dPerp) > Math.max(0.22, 0.75 * (a.radiusMm + b.radiusMm))) continue;
+
+            const dTan = Math.sqrt(Math.max(0, dSq - dPerp * dPerp));
+            if (dTan < Math.max(0.24, 1.10 * (a.radiusMm + b.radiusMm))) {
+                overlapAnyPairs++;
+            }
+            const rMin = Math.min(a.radiusMm, b.radiusMm);
+            if (rMin > 0 && dTan < a.radiusMm + b.radiusMm) {
+                const ratio = circleOverlapArea(dTan, a.radiusMm, b.radiusMm) / (Math.PI * rMin * rMin);
+                if (ratio >= 0.70) overlapPairs++;
+            }
+        }
+    }
+    return { overlapPairs, overlapAnyPairs };
+}
+
 /**
  * Contacts whose own cone rises over the tip they touch.
  *
@@ -316,9 +516,10 @@ function measurePrimitives(primitives: InstancedPrimitives): {
  * Read through the registry's declared contact fields, so a type that adds a
  * contact is checked without an edit here.
  */
-function measureAboveContact(state: SupportState): { count: number; worstMm: number } {
+function measureAboveContact(state: SupportState): { count: number; worstMm: number; details: AboveContactDetail[] } {
     let count = 0;
     let worstMm = 0;
+    const details: AboveContactDetail[] = [];
     for (const descriptor of SUPPORT_STATE_TYPES) {
         const upperFields = contactEndpointsFor(descriptor.id)
             .filter((endpoint) => endpoint.end === 'upper')
@@ -333,11 +534,38 @@ function measureAboveContact(state: SupportState): { count: number; worstMm: num
                 if (above > ABOVE_CONTACT_TOLERANCE_MM) {
                     count++;
                     worstMm = Math.max(worstMm, above);
+                    details.push({
+                        type: descriptor.id,
+                        entityId: (entity as { id?: string }).id ?? '?',
+                        field,
+                        pos: contact.pos,
+                        socket: contact.socket,
+                        contactDiameterMm: contact.contactDiameterMm,
+                        bodyDiameterMm: contact.bodyDiameterMm,
+                        leanSin: contact.leanSin,
+                        aboveMm: above,
+                        ...(contact.normal ? { normal: contact.normal } : {}),
+                        ...(contact.surfaceNormal ? { surfaceNormal: contact.surfaceNormal } : {}),
+                    });
                 }
             }
         }
     }
-    return { count, worstMm };
+    return { count, worstMm, details };
+}
+
+export interface AboveContactDetail {
+    type: string;
+    entityId: string;
+    field: string;
+    pos: Vec3;
+    socket: Vec3;
+    contactDiameterMm: number;
+    bodyDiameterMm: number;
+    leanSin: number;
+    aboveMm: number;
+    normal?: Vec3;
+    surfaceNormal?: Vec3;
 }
 
 interface DeclaredContact {
@@ -347,6 +575,9 @@ interface DeclaredContact {
     bodyDiameterMm: number;
     /** Sine of the axis's lean from vertical, for the socket-end rise. */
     leanSin: number;
+    contactDiameterMm: number;
+    normal?: Vec3;
+    surfaceNormal?: Vec3;
 }
 
 /** A value the registry declared as a contact: a tip, an axis and a tip profile. */
@@ -391,6 +622,9 @@ function contactOf(value: unknown): DeclaredContact | null {
         },
         bodyDiameterMm,
         leanSin: Math.hypot(value.normal.x, value.normal.y) / axisLength,
+        contactDiameterMm,
+        normal: value.normal,
+        surfaceNormal,
     };
 }
 
@@ -480,6 +714,32 @@ async function runModel(
     }
 }
 
+export function computeLeafSpanMetrics(
+    support: SupportState,
+): { leafSpanP90Mm: number; leafSpanMaxMm: number; longLeavesOver35Mm: number } {
+    const spans: number[] = [];
+    for (const leaf of Object.values(support.leaves ?? {})) {
+        const tip = leaf?.contactCone?.pos;
+        const knot = leaf?.parentKnotId ? support.knots?.[leaf.parentKnotId]?.pos : undefined;
+        if (!tip || !knot) continue;
+        spans.push(Math.hypot(tip.x - knot.x, tip.y - knot.y, tip.z - knot.z));
+    }
+    if (spans.length === 0) {
+        return { leafSpanP90Mm: 0, leafSpanMaxMm: 0, longLeavesOver35Mm: 0 };
+    }
+    spans.sort((a, b) => a - b);
+    const p90Idx = Math.min(spans.length - 1, Math.floor(0.9 * (spans.length - 1)));
+    let longLeavesOver35Mm = 0;
+    for (const s of spans) {
+        if (s >= 3.5) longLeavesOver35Mm++;
+    }
+    return {
+        leafSpanP90Mm: spans[p90Idx],
+        leafSpanMaxMm: spans[spans.length - 1],
+        longLeavesOver35Mm,
+    };
+}
+
 function metricsFrom(
     plan: AutoSupportPlan,
     islands: DetectedIsland[],
@@ -490,6 +750,8 @@ function metricsFrom(
     const { primitives, entitiesByType, entities } = collectPrimitives(plan.support);
     const analysis = measurePrimitives(primitives);
     const aboveContact = measureAboveContact(plan.support);
+    const tipOverlaps = measureTipOverlaps(primitives.cones, plan.support);
+    const leafSpans = computeLeafSpanMetrics(plan.support);
     const report = plan.analytics.forestReport;
     const diagnostics = report?.diagnostics;
     const sumCounts = (counts: Partial<Record<string, number>> | undefined): number =>
@@ -514,6 +776,12 @@ function metricsFrom(
         memberVolumeMm3: analysis.volumeMm3,
         aboveContact: aboveContact.count,
         worstAboveContactMm: aboveContact.worstMm,
+        aboveContactDetails: aboveContact.details,
+        overlapPairs: tipOverlaps.overlapPairs,
+        overlapAnyPairs: tipOverlaps.overlapAnyPairs,
+        leafSpanP90Mm: leafSpans.leafSpanP90Mm,
+        leafSpanMaxMm: leafSpans.leafSpanMaxMm,
+        longLeavesOver35Mm: leafSpans.longLeavesOver35Mm,
         coveragePct: plan.analytics.areaCoverage * 100,
         islandsCovered: plan.analytics.islandsCovered,
         islandsUncovered: plan.analytics.islandsUncovered,
@@ -542,6 +810,31 @@ function metricsFrom(
         phases: Object.fromEntries(
             (plan.analytics.timings?.phases ?? []).map((phase) => [phase.label, Math.round(phase.durationMs)]),
         ),
+        stress: stressFrom(report?.frameStress),
+        ...(plan.analytics.normalSynthesisMetrics ? { normalSynthesis: plan.analytics.normalSynthesisMetrics } : {}),
+    };
+}
+
+/** Reduce the frame solve to what a real-model run needs to judge a part. */
+function stressFrom(frame: SupportFrameStressReport | undefined): StressMetrics | null {
+    if (!frame) return null;
+    return {
+        maxMemberUtilPct: frame.maxMemberUtilizationPct,
+        overloadedMembers: frame.overloadedMembers,
+        overloadedConeMembers: frame.memberSegments.filter((seg) => seg.role === 'cone' && seg.utilizationPct > 100).length,
+        maxTipUtilPct: frame.maxTipUtilizationPct,
+        overloadedTips: frame.overloadedTips,
+        maxTipRockingMm: frame.maxTipRockingMm,
+        maxTipDeflectionMm: frame.maxTipDeflectionMm,
+        reinforcedCount: frame.reinforcedCount ?? 0,
+        hotspots: frame.hotspots.map((hotspot) => ({
+            kind: hotspot.kind,
+            ...(hotspot.role ? { role: hotspot.role } : {}),
+            entityKind: hotspot.entityKind,
+            utilizationPct: hotspot.utilizationPct,
+            layerZMm: hotspot.layerZMm,
+            pos: hotspot.pos,
+        })),
     };
 }
 
@@ -550,12 +843,14 @@ function sameForestAs(first: ModelMetrics, second: ModelMetrics): boolean {
     const keys: (keyof ModelMetrics)[] = [
         'islands', 'candidates', 'entities', 'contacts', 'roots', 'joints', 'curvedSegments',
         'memberVolumeMm3', 'coveragePct', 'islandsCovered', 'islandsUncovered', 'orphans', 'aboveContact',
+        'leafSpanP90Mm', 'leafSpanMaxMm', 'longLeavesOver35Mm',
         'routerPlacements', 'routerCones', 'routerProbes',
     ];
     return keys.every((key) => JSON.stringify(first[key]) === JSON.stringify(second[key]))
         && JSON.stringify(first.entitiesByType) === JSON.stringify(second.entitiesByType)
         && JSON.stringify(first.placedByType) === JSON.stringify(second.placedByType)
-        && JSON.stringify(first.refusals) === JSON.stringify(second.refusals);
+        && JSON.stringify(first.refusals) === JSON.stringify(second.refusals)
+        && JSON.stringify(first.normalSynthesis) === JSON.stringify(second.normalSynthesis);
 }
 
 /** The metrics that must match the baseline exactly. */
@@ -597,7 +892,7 @@ function compareWithBaseline(metrics: ModelMetrics, baseline: ModelMetrics | und
 }
 
 function formatTable(rows: ModelMetrics[]): string {
-    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
+    const header = ['model', 'islands', 'cand', 'entities', 'contacts', 'ov70', 'lf>=3.5', 'lfP90', 'lfMax', 'vol mm3', 'len mm', 'cover %', 'orphans', 'above', 'fallbk', 'budget', 'probes', 'ms'];
     const sum = (pick: (row: ModelMetrics) => number): number => rows.reduce((total, row) => total + pick(row), 0);
     const body = rows.map((row) => [
         row.name,
@@ -605,6 +900,10 @@ function formatTable(rows: ModelMetrics[]): string {
         String(row.candidates),
         String(row.entities),
         String(row.contacts),
+        String(row.overlapPairs ?? 0),
+        String(row.longLeavesOver35Mm ?? 0),
+        (row.leafSpanP90Mm ?? 0).toFixed(1),
+        (row.leafSpanMaxMm ?? 0).toFixed(1),
         row.memberVolumeMm3.toFixed(1),
         row.memberLengthMm.toFixed(0),
         row.coveragePct.toFixed(1),
@@ -615,9 +914,12 @@ function formatTable(rows: ModelMetrics[]): string {
         String(row.routerProbes),
         row.totalMs.toFixed(0),
     ]);
+    const maxLeafSpan = rows.reduce((m, row) => Math.max(m, row.leafSpanMaxMm ?? 0), 0);
     const totals = [
         'TOTAL', String(sum((row) => row.islands)), String(sum((row) => row.candidates)),
         String(sum((row) => row.entities)), String(sum((row) => row.contacts)),
+        String(sum((row) => row.overlapPairs ?? 0)),
+        String(sum((row) => row.longLeavesOver35Mm ?? 0)), '', maxLeafSpan.toFixed(1),
         sum((row) => row.memberVolumeMm3).toFixed(1), sum((row) => row.memberLengthMm).toFixed(0), '',
         String(sum((row) => row.orphans)), String(sum((row) => row.aboveContact)),
         String(sum((row) => row.gridFallbacks)),
@@ -631,6 +933,102 @@ function formatTable(rows: ModelMetrics[]): string {
     ));
     const line = (cells: string[]): string => cells.map((cell, column) => cell.padEnd(widths[column])).join('  ');
     return [line(header), widths.map((width) => '-'.repeat(width)).join('  '), ...body.map(line), line(totals)].join('\n');
+}
+
+function formatStressTable(rows: ModelMetrics[]): string {
+    const header = ['model', 'member %', 'over', 'cones', 'tip %', 'tipOver', 'rock mm', 'defl mm', 'top hotspot'];
+    const topHotspot = (row: ModelMetrics): string => {
+        const hotspot = row.stress?.hotspots[0];
+        if (!hotspot) return '—';
+        return `${hotspot.entityKind}${hotspot.role ? `/${hotspot.role}` : ''} ${hotspot.utilizationPct.toFixed(0)}% @Z${hotspot.layerZMm.toFixed(1)}`;
+    };
+    const body = rows.map((row) => {
+        const stress = row.stress;
+        return [
+            row.name,
+            stress ? stress.maxMemberUtilPct.toFixed(0) : '—',
+            stress ? String(stress.overloadedMembers) : '—',
+            stress ? String(stress.overloadedConeMembers) : '—',
+            stress ? stress.maxTipUtilPct.toFixed(0) : '—',
+            stress ? String(stress.overloadedTips) : '—',
+            stress ? stress.maxTipRockingMm.toFixed(3) : '—',
+            stress ? stress.maxTipDeflectionMm.toFixed(3) : '—',
+            topHotspot(row),
+        ];
+    });
+    const widths = header.map((_, column) => Math.max(
+        header[column].length,
+        ...body.map((row) => row[column].length),
+    ));
+    const line = (cells: string[]): string => cells.map((cell, column) => cell.padEnd(widths[column])).join('  ');
+    return [line(header), widths.map((width) => '-'.repeat(width)).join('  '), ...body.map(line)].join('\n');
+}
+
+function formatCapRegime(label: string, summary: LeafCapRegimeSummary): string {
+    return `${label}[n=${summary.count} fl/ang/col=${summary.flushCount}/${summary.angleDrivenCount}/${summary.collisionDrivenCount} reach=${summary.capReachableCount} orb=${summary.orbitedCount} conc=${summary.concaveCount} shift=${summary.meanOrbitShiftDeg.toFixed(1)}/${summary.maxOrbitShiftDeg.toFixed(1)}°]`;
+}
+
+interface NormalSynthesisMetricsWithEdge extends NormalSynthesisMetrics {
+    thinWallClampedCount?: number;
+    concaveFloorCount?: number;
+}
+
+export function formatNormalSynthesisTable(
+    rows: Array<{ name: string; normalSynthesis?: NormalSynthesisMetrics }>,
+    leafRimSlackDeg = 0,
+): string {
+    const header = ['model', 'mode', 'n', 'p50', 'p90', 'max', '>0.25', '=0.35', 'fl/ang/col', 'devP90', 'lean(0/30/60/90+)', 'H4(c/lf/br/blk)'];
+    const slackSuffix = leafRimSlackDeg > 0 ? `+slack${leafRimSlackDeg}` : '';
+    const body = rows.map((row) => {
+        const ns = row.normalSynthesis as NormalSynthesisMetricsWithEdge | undefined;
+        if (!ns) {
+            return [row.name, '—', '—', '—', '—', '—', '—', '—', '—', '—', '—', '—'];
+        }
+        const o = ns.overall;
+        const l = ns.surfaceLeanFromDownDeg;
+        const edgeSuffix = (ns.thinWallClampedCount !== undefined || ns.concaveFloorCount !== undefined) ? '+edge' : '';
+        return [
+            row.name,
+            `${ns.mode}${ns.leafCapOrbit ? '+orb' : ''}${slackSuffix}${edgeSuffix}`,
+            String(o.count),
+            o.p50Mm.toFixed(3),
+            o.p90Mm.toFixed(3),
+            o.maxMm.toFixed(3),
+            String(o.extendedOver025Count),
+            String(o.maxClamped035Count),
+            `${o.flushCount}/${o.angleDrivenCount}/${o.collisionDrivenCount}`,
+            ns.coneDeviationFromSurfaceDeg.p90Deg.toFixed(1),
+            `${l.downward0To30Count}/${l.oblique30To60Count}/${l.steep60To90Count}/${l.upwardOver90Count}`,
+            `${ns.consolidationCandidates}/${ns.consolidationConvertedLeaves}/${ns.consolidationConvertedBranches}/${ns.consolidationBlockedCount}`,
+        ];
+    });
+    const widths = header.map((_, column) => Math.max(
+        header[column].length,
+        ...body.map((row) => row[column].length),
+    ));
+    const line = (cells: string[]): string => cells.map((cell, column) => cell.padEnd(widths[column])).join('  ');
+    const table = [line(header), widths.map((width) => '-'.repeat(width)).join('  '), ...body.map(line)].join('\n');
+    const sections = [table];
+    const capRows = rows.filter((row) => row.normalSynthesis?.capSplit);
+    if (capRows.length > 0) {
+        const capLines = capRows.map((row) => {
+            const split = row.normalSynthesis!.capSplit!;
+            return `  ${row.name}: ${formatCapRegime('flat', split.flatOrSmooth)} | ${formatCapRegime('ridge', split.ridgeOrCorner)}`;
+        });
+        sections.push(`== Leaf Cap Split (H1-H2) ==\n${capLines.join('\n')}`);
+    }
+    const edgeRows = rows.filter((row) => {
+        const ns = row.normalSynthesis as NormalSynthesisMetricsWithEdge | undefined;
+        return ns?.thinWallClampedCount !== undefined || ns?.concaveFloorCount !== undefined;
+    });
+    if (edgeRows.length > 0) {
+        const edgeLines = edgeRows.map((row) => {
+            const ns = row.normalSynthesis as NormalSynthesisMetricsWithEdge;
+            return `  ${row.name}: thinWallClamped=${ns.thinWallClampedCount ?? 0} | concaveFloor=${ns.concaveFloorCount ?? 0}`;
+        });
+        sections.push(`== Edge Safeguards (Pen-A1/A2) ==\n${edgeLines.join('\n')}`);
+    }
+    return sections.join('\n\n');
 }
 
 async function main(): Promise<void> {
@@ -648,6 +1046,7 @@ async function main(): Promise<void> {
         settings: options.settings,
     };
     const metrics: ModelMetrics[] = [];
+    if (options.verbose) setAutoSupportVerboseLogging(true);
     const restoreLogs = options.verbose ? null : silencePipelineLogs();
     for (const entry of selected) {
         process.stderr.write(`  running ${entry.name}\n`);
@@ -675,7 +1074,7 @@ async function main(): Promise<void> {
     }));
 
     if (options.json) {
-        console.log(JSON.stringify({ models: metrics, differences }, null, 2));
+        console.log(JSON.stringify({ mode, models: metrics, differences }, null, 2));
     } else {
         const overrides = Object.entries(options.settings).map(([key, value]) => `${key}=${JSON.stringify(value)}`);
         const sources = [...new Set(metrics.map((row) => row.islandSource))].join(', ');
@@ -690,13 +1089,34 @@ async function main(): Promise<void> {
         }
         console.log(`   corpus: ${options.corpusDir ?? 'synthetic (scripts/bench-auto-support-corpus.ts)'}\n`);
         console.log(formatTable(metrics));
+        if (metrics.some((row) => row.normalSynthesis)) {
+            const activeRimSlackDeg = resolveEffectiveAutoNormalSynthesis(options.settings).leafRimSlackDeg;
+            console.log('\n== Normal synthesis (H1-H4) ==');
+            console.log(formatNormalSynthesisTable(metrics, activeRimSlackDeg));
+        }
         const undetermined = metrics.filter((row) => !row.deterministic);
         if (undetermined.length > 0) console.log(`\nNOT DETERMINISTIC: ${undetermined.map((row) => row.name).join(', ')}`);
         for (const row of metrics.filter((candidate) => candidate.aboveContact > 0)) {
             console.log(`\nCONTACT ABOVE TIP: ${row.name}: ${row.aboveContact} contact(s), worst ${row.worstAboveContactMm.toFixed(3)}mm`);
+            for (const detail of row.aboveContactDetails) {
+                console.log(`  ${detail.type} ${detail.entityId} ${detail.field}: ${detail.aboveMm.toFixed(3)}mm above · body ${detail.bodyDiameterMm.toFixed(2)} · contact ${detail.contactDiameterMm.toFixed(2)} · leanSin ${detail.leanSin.toFixed(3)}`);
+                console.log(`    pos ${JSON.stringify(detail.pos)} socket ${JSON.stringify(detail.socket)}`);
+                if (detail.surfaceNormal) console.log(`    surfaceNormal ${JSON.stringify(detail.surfaceNormal)} normal ${JSON.stringify(detail.normal)}`);
+            }
         }
         for (const row of metrics.filter((candidate) => candidate.orphans > 0)) {
             console.log(`\nORPHANS: ${row.name}: ${row.orphans} (${JSON.stringify(row.orphansByReason)})`);
+        }
+        if (options.stress) {
+            console.log('\n== Frame stress ==');
+            console.log(formatStressTable(metrics));
+            for (const row of metrics.filter((candidate) => (candidate.stress?.overloadedMembers ?? 0) > 0)) {
+                const over = row.stress!;
+                console.log(`\nOVERLOADED: ${row.name}: ${over.overloadedMembers} member(s), ${over.overloadedConeMembers} cone(s), max ${over.maxMemberUtilPct.toFixed(0)}%`);
+            }
+            for (const row of metrics.filter((candidate) => candidate.entities === 0)) {
+                console.log(`\nNO SUPPORTS: ${row.name}: placement produced no entities`);
+            }
         }
         if (baseline.length > 0) {
             console.log('\n== against baseline ==');
@@ -721,18 +1141,33 @@ async function main(): Promise<void> {
         }
         // A different corpus, mode or resolution is a different measurement, not
         // a regression: comparing them would fail on every flag.
-        if (stored?.mode && JSON.stringify(stored.mode) !== JSON.stringify(mode)) {
+        const normalizedMode = normalizeModeForCheck(mode, stored?.mode);
+        if (stored?.mode && JSON.stringify(stored.mode) !== JSON.stringify(normalizedMode)) {
             throw new Error(
                 `the baseline was recorded with ${JSON.stringify(stored.mode)}\n`
-                + `   this run is            ${JSON.stringify(mode)}\n`
+                + `   this run is            ${JSON.stringify(normalizedMode)}\n`
                 + '   rerun with the baseline\'s flags, or --update-baseline for this mode',
             );
         }
         if (differences.some((entry) => entry.hard.length > 0 || entry.soft.length > 0)) process.exitCode = 1;
     }
+
+    if (options.failOnOverload) {
+        const overloaded = metrics.filter((row) => (row.stress?.overloadedMembers ?? 0) > 0);
+        if (overloaded.length > 0) {
+            console.error(`overloaded members: ${overloaded.map((row) => row.name).join(', ')}`);
+            process.exitCode = 1;
+        }
+    }
 }
 
-main().catch((error) => {
-    console.error(error instanceof Error ? error.message : error);
-    process.exitCode = 1;
-});
+const isDirectCli =
+    typeof process.argv[1] === 'string' &&
+    resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase();
+
+if (isDirectCli) {
+    main().catch((error) => {
+        console.error(error instanceof Error ? (error.stack ?? error.message) : error);
+        process.exitCode = 1;
+    });
+}

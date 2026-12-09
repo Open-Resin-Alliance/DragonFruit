@@ -17,6 +17,10 @@ msgstr ""
 msgid ".env template"
 msgstr "Plantilla de .env"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:90
+msgid "({voxel} voxel · {minima} minima)"
+msgstr ""
+
 #. placeholder {0}: sortedIslands.length
 #: src/components/controls/IslandListCard.tsx:185
 msgid "{0, plural, one {# island} other {# islands}}"
@@ -53,6 +57,14 @@ msgstr "{0, plural, one {Añadir # impresora} other {Añadir # impresoras}}"
 msgid "{0} of {1, plural, one {# model carries an interior cavity.} other {# models carry an interior cavity.}}"
 msgstr "{0} de {1, plural, one {# modelo tiene una cavidad interior.} other {# modelos tienen una cavidad interior.}}"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:250
+msgid "{area} of overhang surface is unsupported."
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:281
+msgid "{area} uncovered"
+msgstr ""
+
 #: src/components/settings/settingsMessages.ts:24
 msgid "{channel} Build"
 msgstr "Compilación {channel}"
@@ -76,6 +88,10 @@ msgstr "{count, plural, one {# hija} other {# hijas}}"
 msgid "{count, plural, one {# found} other {# found}}"
 msgstr "{count, plural, one {Encontrada #} other {Encontradas #}}"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:214
+msgid "{count, plural, one {# island has no supports.} other {# islands have no supports.}}"
+msgstr ""
+
 #. Counter under a printer profile in a backup snapshot: how many materials belong to it.
 #. Counter under a printer profile in a backup snapshot: how many materials belong to it.
 #: src/components/settings/BackupsSettingsTab.tsx:30
@@ -92,11 +108,11 @@ msgid "{count, plural, one {# mesh} other {# meshes}} · {duration} · {repaired
 msgstr "{count, plural, one {# malla} other {# mallas}} · {duration} · {repaired} limpias · {residual} con problemas"
 
 #. Warning badge over the viewport when models stick out of the printer build volume.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:278
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:283
 msgid "{count, plural, one {# model out of build volume} other {# models out of build volume}}"
 msgstr "{count, plural, one {# modelo fuera del volumen de impresión} other {# modelos fuera del volumen de impresión}}"
 
-#: src/app/page.tsx:488
+#: src/app/page.tsx:498
 #: src/components/controls/ArrangePanel.tsx:55
 msgid "{count, plural, one {# model} other {# models}}"
 msgstr "{count, plural, one {# modelo} other {# modelos}}"
@@ -201,6 +217,22 @@ msgctxt "Undo history entry"
 msgid "{count, plural, one {Unlink # model} other {Unlink # models}}"
 msgstr "{count, plural, one {Desvincular # modelo} other {Desvincular # modelos}}"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:342
+msgid "{count} hotspots"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:328
+msgid "{count} overloaded"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:286
+msgid "{count} short regions"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:244
+msgid "{count} support elements exceed limit ({peak})."
+msgstr ""
+
 #: src/components/layout/EmptySceneState.tsx:65
 msgid "{deltaDays} d"
 msgstr "{deltaDays} d"
@@ -221,11 +253,19 @@ msgstr "{done}/{total} procesados"
 msgid "{downloaded} / {total} ({pct}%)"
 msgstr "{downloaded} / {total} ({pct} %)"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:354
+msgid "{entity} shaft"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:352
+msgid "{entity} tip"
+msgstr ""
+
 #: src/components/organisms/modals/SceneFileModals.tsx:84
 msgid "{feature} is Experimental"
 msgstr "{feature} es experimental"
 
-#: src/app/page.tsx:580
+#: src/app/page.tsx:590
 #: src/components/controls/ModelStatsCard.tsx:51
 msgid "{hours} h {minutes} min"
 msgstr "{hours} h {minutes} min"
@@ -261,8 +301,8 @@ msgstr "{materialName} ({sourceName})"
 msgid "{minutes} min"
 msgstr "{minutes} min"
 
-#: src/app/page.tsx:519
-#: src/app/page.tsx:581
+#: src/app/page.tsx:529
+#: src/app/page.tsx:591
 #: src/components/controls/ModelStatsCard.tsx:55
 msgid "{minutes} min {seconds} s"
 msgstr "{minutes} min {seconds} s"
@@ -291,7 +331,7 @@ msgid "{name} — open sponsor profile"
 msgstr "{name}: abrir su perfil de patrocinador"
 
 #. One row of the per-model breakdown when a scene is too large to save.
-#: src/app/page.tsx:528
+#: src/app/page.tsx:538
 msgid "{name}: {megabytes} MB compressed"
 msgstr "{name}: {megabytes} MB comprimido"
 
@@ -303,6 +343,10 @@ msgstr "{offPlate} de {modelCount, plural, one {# modelo aparece} other {# model
 msgid "{pct}%"
 msgstr "{pct} %"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:305
+msgid "{peak} · {count} over"
+msgstr ""
+
 #: src/features/slicing/components/SlicingPanel.tsx:174
 msgid "{pixels}px Edge Blur"
 msgstr "{pixels} px de desenfoque de borde"
@@ -312,7 +356,7 @@ msgid "{pixels}px XY · {layers}L Z"
 msgstr "{pixels} px en XY · {layers} capas en Z"
 
 #. {plateName} is the locked build plate, named as the Models panel names it: its own name, or "Plate 1".
-#: src/app/page.tsx:753
+#: src/app/page.tsx:763
 msgid "{plateName} is locked."
 msgstr "{plateName} está bloqueada."
 
@@ -328,6 +372,10 @@ msgstr "{printer} está desconectada"
 #: src/features/slicing/components/SlicingPanel.tsx:272
 msgid "{rate} layers/s"
 msgstr "{rate} capas/s"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:265
+msgid "{regions} overhang regions are short on support."
+msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:367
 msgid "{repaired} of {total} parts repaired"
@@ -399,12 +447,12 @@ msgid "{trianglesBefore} → {trianglesAfter} tris"
 msgstr "{trianglesBefore} → {trianglesAfter} triángulos"
 
 #. A rate: how many times per second. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:40
+#: src/utils/unitFormatting.ts:42
 msgid "{value} /s"
 msgstr "{value}/s"
 
 #. File or memory size in bytes. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:32
+#: src/utils/unitFormatting.ts:34
 msgid "{value} B"
 msgstr "{value} B"
 
@@ -414,7 +462,7 @@ msgid "{value} cm³"
 msgstr "{value} cm³"
 
 #. Frame rate, frames per second. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:39
+#: src/utils/unitFormatting.ts:41
 msgid "{value} fps"
 msgstr "{value} fps"
 
@@ -424,17 +472,17 @@ msgid "{value} g"
 msgstr "{value} g"
 
 #. File or memory size in gigabytes. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:35
+#: src/utils/unitFormatting.ts:37
 msgid "{value} GB"
 msgstr "{value} GB"
 
 #. File or memory size in kilobytes (1024 bytes). {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:33
+#: src/utils/unitFormatting.ts:35
 msgid "{value} KB"
 msgstr "{value} KB"
 
 #. File or memory size in megabytes. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:34
+#: src/utils/unitFormatting.ts:36
 msgid "{value} MB"
 msgstr "{value} MB"
 
@@ -463,18 +511,28 @@ msgstr "{value} mm²"
 msgid "{value} mm³"
 msgstr "{value} mm³"
 
+#. Stress in megapascals. {value} is an already formatted number.
+#: src/utils/unitFormatting.ts:33
+msgid "{value} MPa"
+msgstr ""
+
 #. Duration in milliseconds. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:38
+#: src/utils/unitFormatting.ts:40
 msgid "{value} ms"
 msgstr "{value} ms"
 
+#. Force in newtons. {value} is an already formatted number.
+#: src/utils/unitFormatting.ts:32
+msgid "{value} N"
+msgstr ""
+
 #. Duration in seconds (exposure, run time). {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:37
+#: src/utils/unitFormatting.ts:39
 msgid "{value} s"
 msgstr "{value} s"
 
 #. File size in terabytes. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:36
+#: src/utils/unitFormatting.ts:38
 msgid "{value} TB"
 msgstr "{value} TB"
 
@@ -484,27 +542,27 @@ msgid "{value} μm"
 msgstr "{value} μm"
 
 #. Percentage. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:41
+#: src/utils/unitFormatting.ts:43
 msgid "{value}%"
 msgstr "{value} %"
 
 #. Angle in degrees. {value} is an already formatted, possibly signed number.
-#: src/utils/unitFormatting.ts:42
+#: src/utils/unitFormatting.ts:44
 msgid "{value}°"
 msgstr "{value}°"
 
 #. Compact count in thousands, as in "50K polygons". {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:44
+#: src/utils/unitFormatting.ts:46
 msgid "{value}K"
 msgstr "{value} mil"
 
 #. Compact count in millions, as in "1.38M polygons". {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:45
+#: src/utils/unitFormatting.ts:47
 msgid "{value}M"
 msgstr "{value} M"
 
 #. A multiplier, as in "1.50x" faster. {value} is an already formatted number.
-#: src/utils/unitFormatting.ts:43
+#: src/utils/unitFormatting.ts:45
 msgid "{value}x"
 msgstr "{value}x"
 
@@ -586,14 +644,30 @@ msgid "<0>Load As-Is</0> keeps scene coordinates exactly as stored in the file."
 msgstr "<0>Cargar tal cual</0> conserva las coordenadas de la escena exactamente como están guardadas en el archivo."
 
 #. Approximate estimated print time (the "~" marks it as a rough estimate). {hours}/{mins} are whole-number quantities.
-#: src/app/page.tsx:511
+#: src/app/page.tsx:521
 msgid "~{hours} h {mins} min"
 msgstr "~{hours} h {mins} min"
 
 #. Approximate estimated print time under an hour (the "~" marks it as a rough estimate).
-#: src/app/page.tsx:512
+#: src/app/page.tsx:522
 msgid "~{mins} min"
 msgstr "~{mins} min"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:341
+msgid "1 hotspot"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:264
+msgid "1 overhang region is short on support."
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:285
+msgid "1 short region"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:243
+msgid "1 support element exceeds limit ({peak})."
+msgstr ""
 
 #: src/components/settings/MultiPlateSettingsTab.tsx:96
 msgid "1-2-3-4 across, then the next row. Adding a bed never moves the ones already placed."
@@ -642,10 +716,6 @@ msgstr "Un preajuste integrado no se puede sobrescribir: duplícalo para tener t
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:376
 msgid "A built-in's name is translated and cannot be renamed"
 msgstr "El nombre de un preajuste integrado se traduce y no se puede cambiar"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:146
-msgid "A candidate within this 3D distance of an existing support merges into it instead of starting a new trunk"
-msgstr "Un candidato que esté a esta distancia 3D de un soporte existente se fusiona con él en vez de arrancar un tronco nuevo"
 
 #: src/features/organicCut/OrganicCutPanel.tsx:799
 msgid "A cut needs at least one loop."
@@ -696,6 +766,10 @@ msgstr "Acento al pasar por encima"
 msgid "Accent secondary"
 msgstr "Acento secundario"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:203
+msgid "Action Needed"
+msgstr ""
+
 #. Badge next to the currently-selected printer in the fleet list (adjective describing the device, e.g. "the active one").
 #: src/components/controls/IslandListCard.tsx:129
 #: src/components/layout/TopBar.tsx:979
@@ -714,7 +788,7 @@ msgstr "ACTIVO"
 msgid "Active Model"
 msgstr "Modelo activo"
 
-#: src/components/controls/AutoRotationPanel.tsx:71
+#: src/components/controls/AutoRotationPanel.tsx:72
 msgid "Active model has no readable geometry."
 msgstr "El modelo activo no tiene geometría legible."
 
@@ -723,20 +797,20 @@ msgid "Active print thumbnail"
 msgstr "Miniatura de la impresión en curso"
 
 #: src/supports/Settings/components/TipSettingsCard.tsx:62
-#: src/supports/Settings/SupportSidebar.tsx:905
-#: src/supports/Settings/SupportSidebar.tsx:1069
+#: src/supports/Settings/SupportSidebar.tsx:993
+#: src/supports/Settings/SupportSidebar.tsx:1164
 msgid "Adaptive"
 msgstr "Adaptativo"
 
-#: src/supports/Settings/SupportSidebar.tsx:910
-#: src/supports/Settings/SupportSidebar.tsx:1074
+#: src/supports/Settings/SupportSidebar.tsx:998
+#: src/supports/Settings/SupportSidebar.tsx:1169
 msgid "Adaptive mode"
 msgstr "Modo adaptativo"
 
-#: src/supports/Settings/SupportSidebar.tsx:928
-#: src/supports/Settings/SupportSidebar.tsx:929
-#: src/supports/Settings/SupportSidebar.tsx:1091
-#: src/supports/Settings/SupportSidebar.tsx:1092
+#: src/supports/Settings/SupportSidebar.tsx:1016
+#: src/supports/Settings/SupportSidebar.tsx:1017
+#: src/supports/Settings/SupportSidebar.tsx:1186
+#: src/supports/Settings/SupportSidebar.tsx:1187
 msgid "Adaptive offset"
 msgstr "Desfase adaptativo"
 
@@ -762,7 +836,7 @@ msgctxt "Undo history entry"
 msgid "Add branch"
 msgstr "Añadir rama"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:196
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:211
 msgid "Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)"
 msgstr "Añade contactos a lo largo del borde o la esquina en que se apoya la pose, para que una pieza inclinada no vuelque ni se despegue (activado por defecto)"
 
@@ -776,7 +850,7 @@ msgctxt "Undo history entry"
 msgid "Add hole"
 msgstr "Añadir agujero"
 
-#: src/app/page.tsx:2870
+#: src/app/page.tsx:2883
 msgid "Add joint"
 msgstr "Añadir articulación"
 
@@ -800,7 +874,7 @@ msgid "Add or switch printer anytime from the top bar."
 msgstr "Añade o cambia de impresora en cualquier momento desde la barra superior."
 
 #. Accessible name of the button beside the build plate that will add another plate. Inert for now, so it reads as unavailable to a screen reader too.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1899
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1922
 msgid "Add plate"
 msgstr "Añadir placa"
 
@@ -837,7 +911,7 @@ msgctxt "Undo history entry"
 msgid "Add stump"
 msgstr "Añadir tocón"
 
-#: src/components/controls/AutoSupportPanel.tsx:584
+#: src/components/controls/AutoSupportPanel.tsx:704
 msgid "Add to existing"
 msgstr "Añadir a los existentes"
 
@@ -881,11 +955,15 @@ msgstr "Ajustar la tensión de la curva"
 msgid "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
 msgstr "Ajusta el tamaño de toda la interfaz. El 100 % se adapta a tu pantalla automáticamente."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:92
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:397
+msgid "Advanced"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:84
 msgid "Advanced (calibration)"
 msgstr "Avanzado (calibración)"
 
-#: src/components/controls/IslandsPanel.tsx:330
+#: src/components/controls/IslandsPanel.tsx:347
 msgid "Advanced mode"
 msgstr "Modo avanzado"
 
@@ -902,6 +980,14 @@ msgstr "Tras un guardado automático, aplaza los siguientes hasta que acabe este
 #: src/components/settings/BackupsSettingsTab.tsx:1052
 msgid "After updating .env, restart the app, then click “I configured it”."
 msgstr "Después de actualizar el .env, reinicia la aplicación y pulsa «Ya lo he configurado»."
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:292
+msgid "All covered"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:25
+msgid "All Islands"
+msgstr ""
 
 #: src/features/export/components/ExportPanel.tsx:78
 #: src/features/slicing/components/SlicingPanel.tsx:225
@@ -964,11 +1050,15 @@ msgstr "Analizando soportes"
 msgid "Analysis"
 msgstr "Análisis"
 
-#: src/app/page.tsx:11399
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1019
+msgid "Analyzing"
+msgstr ""
+
+#: src/app/page.tsx:11482
 msgid "Analyzing Model Islands & Minima"
 msgstr "Analizando islas y mínimos del modelo"
 
-#: src/components/controls/AutoRotationPanel.tsx:240
+#: src/components/controls/AutoRotationPanel.tsx:242
 msgid "Analyzing…"
 msgstr "Analizando…"
 
@@ -1010,12 +1100,12 @@ msgstr "Se aplican automáticamente al importar archivos de escena."
 msgid "Applied immediately across the app."
 msgstr "Se aplica de inmediato en toda la aplicación."
 
-#: src/components/controls/IslandsPanel.tsx:313
+#: src/components/controls/IslandsPanel.tsx:330
 #: src/components/settings/SettingsModal.tsx:1839
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
 #: src/features/updater/UpdatesSettingsTab.tsx:125
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:236
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:213
 msgid "Apply"
 msgstr "Aplicar"
 
@@ -1036,7 +1126,7 @@ msgctxt "Undo history entry"
 msgid "Apply orientation suggestion"
 msgstr "Aplicar la orientación sugerida"
 
-#: src/app/page.tsx:7976
+#: src/app/page.tsx:8035
 msgid "Apply the holes to every visible model, or open the Hollow tool to review and apply them per model."
 msgstr "Aplica los agujeros a todos los modelos visibles, o abre la herramienta Vaciar para revisarlos y aplicarlos modelo a modelo."
 
@@ -1044,7 +1134,7 @@ msgstr "Aplica los agujeros a todos los modelos visibles, o abre la herramienta 
 msgid "Apply this preset to the auto-support settings"
 msgstr "Aplica este preajuste a los ajustes de autosoportes"
 
-#: src/app/page.tsx:7987
+#: src/app/page.tsx:8046
 msgid "Apply to All bakes the holes into every visible model when applicable. Or open the Hollow tool to review and apply holes individually."
 msgstr "Aplicar a todos integra los agujeros en todos los modelos visibles a los que se puedan aplicar. También puedes abrir la herramienta Vaciar para revisarlos y aplicarlos uno a uno."
 
@@ -1052,19 +1142,19 @@ msgstr "Aplicar a todos integra los agujeros en todos los modelos visibles a los
 msgid "Applying Array Arrange…"
 msgstr "Aplicando la organización en matriz…"
 
-#: src/app/page.tsx:2161
+#: src/app/page.tsx:2179
 msgid "Applying Hole Punches..."
 msgstr "Aplicando agujeros..."
 
-#: src/app/page.tsx:2139
+#: src/app/page.tsx:2157
 msgid "Applying Hollowing and Hole Punches..."
 msgstr "Aplicando vaciado y agujeros..."
 
-#: src/app/page.tsx:2151
+#: src/app/page.tsx:2169
 msgid "Applying Hollowing..."
 msgstr "Aplicando vaciado..."
 
-#: src/app/page.tsx:2180
+#: src/app/page.tsx:2198
 msgid "Applying Model Changes..."
 msgstr "Aplicando cambios al modelo..."
 
@@ -1072,11 +1162,11 @@ msgstr "Aplicando cambios al modelo..."
 msgid "Applying Solid Areas"
 msgstr "Aplicando zonas macizas"
 
-#: src/app/page.tsx:2171
+#: src/app/page.tsx:2189
 msgid "Applying Solid Areas..."
 msgstr "Aplicando zonas macizas..."
 
-#: src/app/page.tsx:524
+#: src/app/page.tsx:534
 msgid "Applying to model {current} of {total}"
 msgstr "Aplicando al modelo {current} de {total}"
 
@@ -1085,7 +1175,7 @@ msgstr "Aplicando al modelo {current} de {total}"
 msgid "Applying…"
 msgstr "Aplicando…"
 
-#: src/app/page.tsx:11540
+#: src/app/page.tsx:11623
 msgid "Are you sure you want to remove every model from the plate?"
 msgstr "¿Seguro que quieres quitar todos los modelos de la placa?"
 
@@ -1095,7 +1185,7 @@ msgid "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 msgstr "Área Σ {totalAreaLabel} • Mín {minAreaLabel} • Máx {maxAreaLabel}"
 
 #: src/components/controls/ArrangePanel.tsx:142
-#: src/components/controls/toolRailEntries.ts:60
+#: src/components/controls/toolRailEntries.ts:62
 msgid "Arrange"
 msgstr "Organizar"
 
@@ -1121,7 +1211,7 @@ msgid "Arrange model and transforms"
 msgstr "Colocar el modelo y aplicar transformaciones"
 
 #. Tool rail entry. The tool that auto-packs the models onto the plate.
-#: src/components/controls/toolRailEntries.ts:60
+#: src/components/controls/toolRailEntries.ts:62
 msgid "Arrange models on the plate"
 msgstr "Organizar los modelos en la placa"
 
@@ -1147,7 +1237,7 @@ msgstr "Organizando los modelos…"
 msgid "Arranging…"
 msgstr "Organizando…"
 
-#: src/components/controls/toolRailEntries.ts:59
+#: src/components/controls/toolRailEntries.ts:61
 msgid "Array copies across the plate"
 msgstr "Distribuir copias en matriz por la placa"
 
@@ -1204,7 +1294,7 @@ msgid "Auto adapts by AA level, Off is fastest, On favors smaller PNG files"
 msgstr "Automático se adapta al nivel de AA, Desactivado es lo más rápido, Activado prioriza archivos PNG más pequeños"
 
 #. Tooltip on the arrange button beside the build plate. Runs the standard arrange across every model, 1mm apart, with Z-rotation allowed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1988
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2011
 msgid "Auto arrange the plate"
 msgstr "Ordenar la placa automáticamente"
 
@@ -1212,7 +1302,7 @@ msgstr "Ordenar la placa automáticamente"
 msgid "Auto Brace complete: {generated, plural, one {# brace generated} other {# braces generated}}, {removed, plural, one {# legacy brace removed} other {# legacy braces removed}}."
 msgstr "Arriostrado automático completado: {generated, plural, one {# arriostre generado} other {# arriostres generados}}, {removed, plural, one {# arriostre antiguo eliminado} other {# arriostres antiguos eliminados}}."
 
-#: src/supports/Settings/SupportSidebar.tsx:171
+#: src/supports/Settings/SupportSidebar.tsx:238
 msgid "Auto Brace failed. Check console for details."
 msgstr "El arriostrado automático ha fallado. Mira la consola para más detalles."
 
@@ -1233,35 +1323,26 @@ msgstr "«Automático» deduce los ajustes de laminado de la resolución de tu i
 msgid "Auto Detect"
 msgstr "Detección automática"
 
-#: src/features/experiments/experimentMessages.ts:20
+#: src/features/experiments/experimentMessages.ts:19
 msgid "Auto Orientation"
 msgstr "Orientación automática"
 
-#: src/components/controls/AutoRotationPanel.tsx:65
+#: src/components/controls/AutoRotationPanel.tsx:66
 msgid "Auto Orientation (Beta)"
 msgstr "Orientación automática (beta)"
-
-#. Tool rail entry in Support mode. Selecting it shows the Auto Supports panel, which generates supports.
-#: src/components/controls/toolRailEntries.ts:169
-msgid "Auto support generation"
-msgstr "Generación automática de soportes"
 
 #: src/supports/history/supportHistoryLabels.ts:35
 msgctxt "Undo history entry"
 msgid "Auto supports"
 msgstr "Soportes automáticos"
 
-#: src/features/experiments/experimentMessages.ts:19
+#: src/components/controls/AutoSupportPanel.tsx:452
 msgid "Auto Supports"
-msgstr "Soportes automáticos"
+msgstr ""
 
-#: src/components/controls/AutoSupportPanel.tsx:317
-msgid "Auto Supports (Beta)"
-msgstr "Soportes automáticos (beta)"
-
-#: src/components/controls/AutoSupportPanel.tsx:473
-msgid "Auto Supports (Beta) Settings"
-msgstr "Ajustes de los soportes automáticos (beta)"
+#: src/components/controls/AutoSupportPanel.tsx:592
+msgid "Auto Supports Settings"
+msgstr ""
 
 #: src/components/organisms/modals/SceneFileModals.tsx:329
 msgid "Auto-Arrange"
@@ -1271,17 +1352,7 @@ msgstr "Organizar automáticamente"
 msgid "Auto-Discover"
 msgstr "Detectar automáticamente"
 
-#. Toggle button sharing a narrow row with the preset dropdown. Keep it about as short as the English.
-#: src/components/controls/autoSupport/AutoSupportPresetRow.tsx:30
-msgid "Auto-Lift OFF"
-msgstr "Autoelevar: NO"
-
-#. Toggle button sharing a narrow row with the preset dropdown. Keep it about as short as the English.
-#: src/components/controls/autoSupport/AutoSupportPresetRow.tsx:29
-msgid "Auto-Lift ON"
-msgstr "Autoelevar: SÍ"
-
-#: src/app/page.tsx:2916
+#: src/app/page.tsx:2929
 #: src/components/settings/GeneralSettingsTab.tsx:503
 #: src/components/settings/GeneralSettingsTab.tsx:507
 #: src/components/ui/EditorContextMenu.tsx:129
@@ -1330,23 +1401,27 @@ msgstr "Archivo de preajuste de autosoportes"
 msgid "Auto-support preset, modified"
 msgstr "Preajuste de autosoportes, modificado"
 
-#: src/components/controls/AutoSupportPanel.tsx:321
-#: src/components/controls/AutoSupportPanel.tsx:458
+#: src/components/controls/AutoSupportPanel.tsx:577
 msgid "Auto-support settings"
 msgstr "Ajustes de los soportes automáticos"
 
-#. Tool rail label in Support mode. Short for the Auto Supports panel, which generates supports automatically.
-#: src/components/controls/toolRailEntries.ts:168
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:358
+msgid "Auto-support settings sections"
+msgstr ""
+
+#. Support Studio switch. Automatic generation: scan for islands and place supports for you.
+#: src/components/controls/SupportStudioModeSwitch.tsx:42
 msgid "Automatic"
 msgstr "Automático"
+
+#. Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.
+#: src/components/controls/toolRailEntries.ts:171
+msgid "Automatic and manual supports"
+msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1254
 msgid "Automatic backups"
 msgstr "Copias de seguridad automáticas"
-
-#: src/features/experiments/experimentMessages.ts:25
-msgid "Automatic support generation from model analysis. Early access."
-msgstr "Generación automática de soportes a partir del análisis del modelo. Acceso anticipado."
 
 #: src/components/settings/UvToolsSettingsTab.tsx:122
 msgid "Automatically open sliced print files in UVTools for further inspection and repair. After slicing, the file is sent directly to UVTools for analysis."
@@ -1401,7 +1476,7 @@ msgstr "Los archivos de guardado automático solo existen en la versión de escr
 msgid "Autosave idle delay"
 msgstr "Espera antes de guardar"
 
-#: src/app/page.tsx:1550
+#: src/app/page.tsx:1559
 msgid "Autosave is not working"
 msgstr "El guardado automático no funciona"
 
@@ -1433,7 +1508,7 @@ msgstr "Área media de isla"
 #: src/components/layout/FirstRunOnboarding.tsx:279
 #: src/components/layout/OnboardingPrinterLibrary.tsx:280
 #: src/components/modals/PrintingResliceModal.tsx:38
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1994
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2017
 msgid "Back"
 msgstr "Atrás"
 
@@ -1523,11 +1598,12 @@ msgstr "Esta compilación aún no tiene configuradas las copias. Añade las vari
 msgid "Backups are stored in your own private GitHub repository. DragonFruit does not run a central backup server and does not keep a copy of your backup data outside your repository."
 msgstr "Las copias se guardan en tu propio repositorio privado de GitHub. DragonFruit no tiene un servidor central de copias ni guarda tus datos fuera de ese repositorio."
 
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:22
 #: src/features/slicing/components/SlicingPanel.tsx:789
 msgid "Balanced"
 msgstr "Equilibrado"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:247
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:417
 msgid "Balanced supports — the structure sizing band"
 msgstr "Soportes equilibrados: la banda de dimensionado estructural"
 
@@ -1581,11 +1657,11 @@ msgstr "Base binaria"
 msgid "Binary STL (recommended)"
 msgstr "STL binario (recomendado)"
 
-#: src/components/controls/AutoRotationPanel.tsx:77
+#: src/components/controls/AutoRotationPanel.tsx:78
 msgid "Blocker Painting Mode"
 msgstr "Modo de pintado de bloqueos"
 
-#: src/components/controls/AutoRotationPanel.tsx:72
+#: src/components/controls/AutoRotationPanel.tsx:73
 msgid "Blockers"
 msgstr "Bloqueos"
 
@@ -1615,7 +1691,7 @@ msgid "Border subtle"
 msgstr "Borde suave"
 
 #. View cube face (seen from below), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1998
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2021
 msgid "Bottom"
 msgstr "Abajo"
 
@@ -1636,7 +1712,11 @@ msgctxt "Mesh analysis row"
 msgid "Boundary loops"
 msgstr "Contornos abiertos"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:119
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:149
+msgid "Brace"
+msgstr ""
+
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:90
 msgid "Brace Diameter"
 msgstr "Diámetro del arriostre"
 
@@ -1649,7 +1729,11 @@ msgstr "Riostras"
 msgid "Bracing supports"
 msgstr "Arriostrando soportes"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:147
+msgid "Branch"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Branches per Column"
 msgstr "Ramas por columna"
 
@@ -1665,7 +1749,7 @@ msgstr "Carga una malla o escena para empezar a preparar, analizar, añadir sopo
 msgid "Brush"
 msgstr "Pincel"
 
-#: src/components/controls/AutoRotationPanel.tsx:79
+#: src/components/controls/AutoRotationPanel.tsx:80
 #: src/components/controls/IslandOverlayControls.tsx:94
 msgid "Brush Size"
 msgstr "Tamaño del pincel"
@@ -1766,13 +1850,13 @@ msgstr "Modo de vista de la cámara: {currentLabel}"
 msgid "Can't open this scene"
 msgstr "No se puede abrir esta escena"
 
-#: src/app/page.tsx:11454
-#: src/app/page.tsx:11503
+#: src/app/page.tsx:11537
+#: src/app/page.tsx:11586
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:472
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:668
-#: src/components/controls/AutoSupportPanel.tsx:576
+#: src/components/controls/AutoSupportPanel.tsx:696
 #: src/components/controls/IslandScanCard.tsx:187
-#: src/components/controls/IslandsPanel.tsx:304
+#: src/components/controls/IslandsPanel.tsx:321
 #: src/components/controls/ModelManagerPanel.tsx:871
 #: src/components/modals/DestructiveTransformModal.tsx:44
 #: src/components/organisms/modals/PrintingModals.tsx:552
@@ -1841,8 +1925,8 @@ msgstr "Cancelar la restauración"
 msgid "Cancel Slicing"
 msgstr "Cancelar el laminado"
 
-#: src/app/page.tsx:5272
-#: src/app/page.tsx:5273
+#: src/app/page.tsx:5285
+#: src/app/page.tsx:5286
 msgid "Canceling upload…"
 msgstr "Cancelando la subida…"
 
@@ -1862,6 +1946,10 @@ msgstr "Cancelado"
 #: src/features/slicing/components/SlicingPanel.tsx:198
 msgid "Cancelling"
 msgstr "Cancelando"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
+msgid "Candidate dedup radius — nearby support candidate points within this distance are merged, keeping the highest-priority point"
+msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:64
 msgid "Candidates"
@@ -1889,15 +1977,15 @@ msgctxt "Undo history entry"
 msgid "Cavity hollowing"
 msgstr "Vaciado de cavidad"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:178
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:190
 msgid "Ceiling of the height factor for a tall column, whose buckling load falls with height. The default, 1.35, bounds how much a tall support thickens."
 msgstr "Techo del factor de altura para una columna alta, cuya carga de pandeo cae con la altura. El valor por defecto, 1,35, limita cuánto engrosa un soporte alto."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:177
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:189
 msgid "Ceiling of the load factor derived from resin mass per support. The default, 1.3, bounds how much a heavy part's shafts thicken."
 msgstr "Techo del factor de carga que se deduce de la masa de resina por soporte. El valor por defecto, 1,3, limita cuánto engrosan los vástagos de una pieza pesada."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:176
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:188
 msgid "Ceiling of the size factor derived from the model's bounding-box diagonal. The default, 1.45, bounds how much a large part's shafts thicken."
 msgstr "Techo del factor de tamaño que se deduce de la diagonal de la caja envolvente del modelo. El valor por defecto, 1,45, limita cuánto engrosan los vástagos de una pieza grande."
 
@@ -1910,9 +1998,17 @@ msgctxt "Placement anchor"
 msgid "Center"
 msgstr "Centro"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1312
+msgid "Center of Mass depth"
+msgstr ""
+
 #: src/components/controls/TransformControls.tsx:276
 msgid "Center Selection"
 msgstr "Centrar la selección"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:247
+msgid "Centre of mass sits past the bearing edge."
+msgstr ""
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:150
 msgid "Chamfer Angle"
@@ -1956,6 +2052,10 @@ msgstr "Comprobando la cobertura"
 #: src/features/updater/UpdateCheckerSection.tsx:118
 msgid "Checking for Updates…"
 msgstr "Buscando actualizaciones…"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:199
+msgid "Checks Passed"
+msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:853
 msgid "Checks the publisher signature, then unseals and installs the .dfplugin file."
@@ -2070,7 +2170,7 @@ msgstr "Limpio (nada que recuperar)"
 msgid "Cleaned up {cleanedNonManifoldEdges, plural, one {# non-manifold edge} other {# non-manifold edges}}."
 msgstr "{cleanedNonManifoldEdges, plural, one {Se limpió # arista no manifold} other {Se limpiaron # aristas no manifold}}."
 
-#: src/components/controls/AutoRotationPanel.tsx:73
+#: src/components/controls/AutoRotationPanel.tsx:74
 #: src/components/layout/EmptySceneState.tsx:647
 #: src/features/hollowing/HollowingPanel.tsx:301
 #: src/volumeAnalysis/IslandVolumes/components/IslandVolumesHierarchyCard.tsx:876
@@ -2084,22 +2184,22 @@ msgid "Clear"
 msgstr "Transparente"
 
 #: src/features/organicCut/OrganicCutPanel.tsx:889
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:249
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:226
 msgid "Clear All"
 msgstr "Borrar todo"
 
-#: src/supports/Settings/SupportSidebar.tsx:624
+#: src/supports/Settings/SupportSidebar.tsx:712
 msgid "Clear All failed. Check console for details."
 msgstr "«Borrar todo» ha fallado. Mira la consola para más detalles."
 
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
-#: src/app/page.tsx:10848
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1985
+#: src/app/page.tsx:10928
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2008
 msgid "Clear build plate"
 msgstr "Vaciar la placa de impresión"
 
-#: src/app/page.tsx:11492
+#: src/app/page.tsx:11575
 msgid "Clear Build Plate?"
 msgstr "¿Vaciar la placa de impresión?"
 
@@ -2117,7 +2217,7 @@ msgstr "Quitar el vaciado"
 msgid "Clear Override"
 msgstr "Quitar la anulación"
 
-#: src/app/page.tsx:11531
+#: src/app/page.tsx:11614
 msgid "Clear Plate"
 msgstr "Vaciar placa"
 
@@ -2175,7 +2275,8 @@ msgstr "Haz clic para ver la vista detallada"
 msgid "Client ID"
 msgstr "ID de cliente"
 
-#: src/components/controls/AutoSupportPanel.tsx:429
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1437
+#: src/components/controls/AutoSupportPanel.tsx:548
 #: src/components/layout/TopBar.tsx:1184
 #: src/components/modals/IslandHierarchyModal.tsx:93
 #: src/components/modals/SliceCompletedModal.tsx:80
@@ -2189,7 +2290,7 @@ msgstr "ID de cliente"
 msgid "Close"
 msgstr "Cerrar"
 
-#: src/app/page.tsx:11498
+#: src/app/page.tsx:11581
 msgid "Close clear-plate confirmation"
 msgstr "Cerrar la confirmación de vaciado"
 
@@ -2209,7 +2310,7 @@ msgstr "Cerrar la confirmación de borrado"
 msgid "Close delete theme confirmation"
 msgstr "Cerrar la confirmación de eliminar el tema"
 
-#: src/components/controls/AutoSupportPanel.tsx:485
+#: src/components/controls/AutoSupportPanel.tsx:604
 msgid "Close dialog"
 msgstr "Cerrar la ventana"
 
@@ -2297,6 +2398,10 @@ msgstr "Cerrar el diálogo de renombrado del tema personalizado"
 msgid "Close repair mesh dialog"
 msgstr "Cerrar el diálogo de reparación de malla"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1406
+msgid "Close report"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1891
 msgid "Close restart prompt"
 msgstr "Cerrar el aviso de reinicio"
@@ -2342,11 +2447,12 @@ msgstr "Cerrar la ventana de soportes"
 msgid "Close tank material comparison"
 msgstr "Cerrar la comparación de materiales de las cubetas"
 
-#: src/components/controls/AutoSupportPanel.tsx:548
+#: src/components/controls/AutoSupportPanel.tsx:668
 msgid "Close the dialog and discard the edits"
 msgstr "Cierra la ventana y descarta los cambios"
 
-#: src/components/controls/AutoSupportPanel.tsx:427
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1435
+#: src/components/controls/AutoSupportPanel.tsx:546
 msgid "Close the report"
 msgstr "Cerrar el informe"
 
@@ -2366,7 +2472,7 @@ msgstr "Cerrar el aviso"
 msgid "Close window"
 msgstr "Cerrar ventana"
 
-#: src/components/controls/AutoSupportPanel.tsx:486
+#: src/components/controls/AutoSupportPanel.tsx:605
 msgid "Close without applying the edits made in this dialog"
 msgstr "Cierra sin aplicar los cambios hechos en esta ventana"
 
@@ -2378,7 +2484,7 @@ msgstr "{closedHoles, plural, one {Se cerró # agujero abierto} other {Se cerrar
 msgid "Closing gaps"
 msgstr "Cerrando huecos"
 
-#: src/components/controls/AutoSupportPanel.tsx:556
+#: src/components/controls/AutoSupportPanel.tsx:676
 msgid "Closing now leaves the auto-support settings as they are. Save in the dialog's footer writes them."
 msgstr "Si cierras ahora, los ajustes de autosoportes se quedan como están. «Guardar», al pie de la ventana, los escribe."
 
@@ -2390,16 +2496,20 @@ msgstr "Cerrando agujeros pequeños"
 msgid "Closing the remaining gaps"
 msgstr "Cerrando los huecos restantes"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:185
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:162
 msgid "Cluster Spacing"
 msgstr "Separación entre grupos"
 
-#: src/components/controls/IslandsPanel.tsx:386
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
+msgid "Cluster Tint"
+msgstr ""
+
+#: src/components/controls/IslandsPanel.tsx:403
 msgid "Clustering"
 msgstr "Agrupación"
 
-#: src/components/controls/IslandsPanel.tsx:197
-#: src/components/controls/IslandsPanel.tsx:259
+#: src/components/controls/IslandsPanel.tsx:209
+#: src/components/controls/IslandsPanel.tsx:276
 msgid "Coincident"
 msgstr "Coincidentes"
 
@@ -2443,12 +2553,12 @@ msgid "Colors"
 msgstr "Colores"
 
 #. Hover text on the add-plate button beside the build plate. The app has one plate for now, so the button says so instead of doing nothing.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1900
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1923
 msgid "Coming Soon!"
 msgstr "¡Próximamente!"
 
-#: src/components/settings/profileFormAtoms.tsx:888
-#: src/components/settings/profileFormAtoms.tsx:924
+#: src/components/settings/profileFormAtoms.tsx:917
+#: src/components/settings/profileFormAtoms.tsx:929
 msgid "Compatible Machines"
 msgstr "Máquinas compatibles"
 
@@ -2476,10 +2586,10 @@ msgstr "Compresión"
 msgid "Computing placements and resolving collisions."
 msgstr "Calculando posiciones y resolviendo colisiones."
 
-#: src/supports/Settings/SupportSidebar.tsx:891
-#: src/supports/Settings/SupportSidebar.tsx:891
-#: src/supports/Settings/SupportSidebar.tsx:1055
-#: src/supports/Settings/SupportSidebar.tsx:1055
+#: src/supports/Settings/SupportSidebar.tsx:979
+#: src/supports/Settings/SupportSidebar.tsx:979
+#: src/supports/Settings/SupportSidebar.tsx:1150
+#: src/supports/Settings/SupportSidebar.tsx:1150
 msgid "Cone Angle"
 msgstr "Ángulo del cono"
 
@@ -2492,13 +2602,13 @@ msgstr "Modo del ángulo del cono"
 msgid "Cone H"
 msgstr "Alt. cono"
 
-#: src/supports/Settings/SupportSidebar.tsx:994
-#: src/supports/Settings/SupportSidebar.tsx:1152
-#: src/supports/Settings/SupportSidebar.tsx:1152
+#: src/supports/Settings/SupportSidebar.tsx:1089
+#: src/supports/Settings/SupportSidebar.tsx:1252
+#: src/supports/Settings/SupportSidebar.tsx:1252
 msgid "Cone Height"
 msgstr "Altura del cono"
 
-#: src/components/controls/IslandsPanel.tsx:292
+#: src/components/controls/IslandsPanel.tsx:309
 msgid "Configure island detection parameters"
 msgstr "Configura los parámetros de detección de islas"
 
@@ -2514,7 +2624,7 @@ msgstr "Confirmar la cancelación"
 msgid "Confirm cancel print"
 msgstr "Confirmar la cancelación de la impresión"
 
-#: src/app/page.tsx:11491
+#: src/app/page.tsx:11574
 msgid "Confirm clearing the build plate"
 msgstr "Confirmar el vaciado de la placa de impresión"
 
@@ -2538,7 +2648,7 @@ msgstr "Confirmar el borrado del archivo reciente"
 msgid "Confirm delete snapshot"
 msgstr "Confirmar el borrado de la instantánea"
 
-#: src/app/page.tsx:11490
+#: src/app/page.tsx:11573
 msgid "Confirm deleting the plate"
 msgstr "Confirmar la eliminación de la placa"
 
@@ -2631,7 +2741,7 @@ msgstr "Conexión"
 msgid "Connectivity"
 msgstr "Conectividad"
 
-#: src/components/controls/IslandsPanel.tsx:405
+#: src/components/controls/IslandsPanel.tsx:422
 msgid "Consolidate"
 msgstr "Consolidar"
 
@@ -2644,18 +2754,18 @@ msgid "Contact"
 msgstr "Contacto"
 
 #: src/supports/Settings/components/PresetCard.tsx:132
-#: src/supports/Settings/SupportSidebar.tsx:867
-#: src/supports/Settings/SupportSidebar.tsx:867
-#: src/supports/Settings/SupportSidebar.tsx:1032
-#: src/supports/Settings/SupportSidebar.tsx:1032
+#: src/supports/Settings/SupportSidebar.tsx:955
+#: src/supports/Settings/SupportSidebar.tsx:955
+#: src/supports/Settings/SupportSidebar.tsx:1127
+#: src/supports/Settings/SupportSidebar.tsx:1127
 msgid "Contact Cone Length"
 msgstr "Longitud del cono de contacto"
 
 #: src/supports/Settings/components/PresetCard.tsx:115
-#: src/supports/Settings/SupportSidebar.tsx:851
-#: src/supports/Settings/SupportSidebar.tsx:851
-#: src/supports/Settings/SupportSidebar.tsx:1017
-#: src/supports/Settings/SupportSidebar.tsx:1017
+#: src/supports/Settings/SupportSidebar.tsx:939
+#: src/supports/Settings/SupportSidebar.tsx:939
+#: src/supports/Settings/SupportSidebar.tsx:1112
+#: src/supports/Settings/SupportSidebar.tsx:1112
 msgid "Contact Diameter"
 msgstr "Diámetro de contacto"
 
@@ -2676,7 +2786,7 @@ msgid "Contents"
 msgstr "Contenido"
 
 #. Confirms proceeding with the profile change despite the re-slice warning above (paired with "Keep current profiles", which cancels).
-#: src/app/page.tsx:11466
+#: src/app/page.tsx:11549
 #: src/components/layout/FirstRunOnboarding.tsx:287
 #: src/components/layout/TopBar.tsx:1223
 #: src/components/organisms/modals/SceneFileModals.tsx:542
@@ -2689,11 +2799,15 @@ msgstr "Continuar"
 msgid "Continue to Slicing"
 msgstr "Continuar al laminado"
 
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
+msgid "Continuous placement aggressiveness from Necessary (0%, critical detached starts and structural overhangs only) to All Islands (100%, unbundling close minima and shallow ledges). Default: 30%."
+msgstr ""
+
 #: src/features/organicCut/OrganicCutPanel.tsx:457
 msgid "Contour"
 msgstr "Contorno"
 
-#: src/components/controls/IslandsPanel.tsx:427
+#: src/components/controls/IslandsPanel.tsx:444
 msgid "Contoured regions"
 msgstr "Regiones contorneadas"
 
@@ -2701,7 +2815,7 @@ msgstr "Regiones contorneadas"
 msgid "Contrast"
 msgstr "Contraste"
 
-#: src/app/page.tsx:8282
+#: src/app/page.tsx:8341
 msgid "Converting support data and model metadata"
 msgstr "Convirtiendo los datos de soportes y los metadatos del modelo"
 
@@ -2710,6 +2824,7 @@ msgstr "Convirtiendo los datos de soportes y los metadatos del modelo"
 msgid "Cool"
 msgstr "Frío"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1426
 #: src/components/settings/PluginsSettingsTab.tsx:1427
 msgid "Copied"
 msgstr "Copiada"
@@ -2719,7 +2834,8 @@ msgstr "Copiada"
 msgid "Copied!"
 msgstr "¡Copiado!"
 
-#: src/components/controls/AutoSupportPanel.tsx:421
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1426
+#: src/components/controls/AutoSupportPanel.tsx:540
 #: src/components/ui/EditorContextMenu.tsx:118
 msgid "Copy"
 msgstr "Copiar"
@@ -2745,11 +2861,15 @@ msgstr "Copiar la plantilla"
 msgid "Copy the Client ID and Client Secret into your local <0>.env</0>."
 msgstr "Copia el Client ID y el Client Secret en tu <0>.env</0> local."
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1422
+msgid "Copy the full printability report to the clipboard"
+msgstr ""
+
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:392
 msgid "Copy the selected preset under a new name"
 msgstr "Copia el preajuste seleccionado con otro nombre"
 
-#: src/components/controls/AutoSupportPanel.tsx:419
+#: src/components/controls/AutoSupportPanel.tsx:538
 msgid "Copy the whole report to the clipboard"
 msgstr "Copia el informe completo al portapapeles"
 
@@ -2774,11 +2894,11 @@ msgstr "No se han podido leer los datos de la impresora."
 msgid "Could not reopen this file from cache."
 msgstr "No se pudo reabrir este archivo desde la caché."
 
-#: src/features/scene/useSceneCollectionManager.ts:8353
+#: src/features/scene/useSceneCollectionManager.ts:8370
 msgid "Could not restore the model."
 msgstr "No se pudo restaurar el modelo."
 
-#: src/app/page.tsx:4507
+#: src/app/page.tsx:4520
 msgid "Could not save the scene"
 msgstr "No se ha podido guardar la escena"
 
@@ -2796,11 +2916,14 @@ msgstr "No se ha podido conectar con {host}."
 msgid "Count"
 msgstr "Cantidad"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:99
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1116
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1471
 #: src/features/slicing/components/SlicingPanel.tsx:1512
 msgid "Coverage"
 msgstr "Cobertura"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:161
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
 msgid "Coverage Target"
 msgstr "Cobertura objetivo"
 
@@ -2826,7 +2949,7 @@ msgstr "Crea un perfil de respuesta alfa personalizado"
 msgid "Create a snapshot now and refresh history."
 msgstr "Crea una instantánea ahora y actualiza el historial."
 
-#: src/components/controls/toolRailEntries.ts:214
+#: src/components/controls/toolRailEntries.ts:223
 msgid "Create cavity or open-face shell"
 msgstr "Crear cavidad o carcasa de cara abierta"
 
@@ -2874,7 +2997,7 @@ msgstr "Creando el repositorio nuevo: {repoName}"
 msgid "Crisp text and details."
 msgstr "Texto y detalles nítidos."
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:101
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:72
 msgid "Crosses"
 msgstr "Cruces"
 
@@ -2915,7 +3038,7 @@ msgstr "Nombre de la curva"
 msgid "Curve Settings"
 msgstr "Ajustes de la curva"
 
-#: src/supports/Settings/SupportSidebar.tsx:1214
+#: src/supports/Settings/SupportSidebar.tsx:1328
 msgid "Curves"
 msgstr "Curvas"
 
@@ -2998,7 +3121,7 @@ msgstr "Colores de la herramienta de corte"
 msgid "Cutter poly count — higher is a denser cut mesh. Contour cut only."
 msgstr "Número de polígonos de la cuchilla: más alto, malla de corte más densa. Solo en corte por contorno."
 
-#: src/app/page.tsx:2163
+#: src/app/page.tsx:2181
 msgid "Cutting hole punches into the current model geometry."
 msgstr "Abriendo los agujeros en la geometría actual del modelo."
 
@@ -3024,25 +3147,37 @@ msgstr "Oscuro"
 msgid "Dashboard View"
 msgstr "Vista de panel"
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:219
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:225
 msgid "Debug Mode"
 msgstr "Modo de depuración"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:198
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:398
+msgid "Debug switches and calibration"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:399
+msgid "Debug switches, and the calibration constants the engine ships with"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:213
 msgid "Debug: color supports by origin — stump (red), overhang (orange), island (blue), standalone (purple), reinforcement (teal)"
 msgstr "Depuración: colorea los soportes por origen: tocón (rojo), voladizo (naranja), isla (azul), suelto (morado), refuerzo (verde azulado)"
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:189
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:195
 msgid "Debug: show the last run's sizing factors and forest report in the panel"
 msgstr "Depuración: muestra en el panel los factores de dimensionado y el informe del bosque de la última ejecución"
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:188
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:194
 msgid "Debug: simplified support render — contact disks/cones plus line vectors instead of full shafts"
 msgstr "Depuración: render simplificado de soportes: discos y conos de contacto más vectores de línea en vez de vástagos completos"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:199
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:214
 msgid "Debug: skip automatic bracing for this run"
 msgstr "Depuración: sáltate el arriostrado automático en esta pasada"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
+msgid "Debug: tint consolidated island clusters teal in the island overlay instead of the voxel blue"
+msgstr ""
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1614
 msgid "Decrease maximum alpha"
@@ -3091,6 +3226,10 @@ msgstr "Pared de balsa predeterminada"
 #: src/components/controls/ModelStatsCard.tsx:492
 msgid "Defective — {0} errors"
 msgstr "Defectuoso — {0} errores"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:332
+msgid "Defl. {formattedDefl}"
+msgstr ""
 
 #: src/components/scene/MeshRepairReportModal.tsx:763
 #: src/components/scene/MeshRepairReportModal.tsx:804
@@ -3177,7 +3316,7 @@ msgctxt "Undo history entry"
 msgid "Delete models and plates"
 msgstr "Eliminar modelos y placas"
 
-#: src/app/page.tsx:11531
+#: src/app/page.tsx:11614
 #: src/components/controls/ModelManagerPanel.tsx:487
 #: src/components/controls/ModelManagerPanel.tsx:859
 #: src/components/controls/ModelManagerPanel.tsx:880
@@ -3246,16 +3385,16 @@ msgstr "Eliminar este preajuste de curva"
 msgid "Delete this curve preset?"
 msgstr "¿Eliminar este preajuste de curva?"
 
-#: src/components/controls/AutoSupportPanel.tsx:591
+#: src/components/controls/AutoSupportPanel.tsx:711
 msgid "Delete this model's existing supports and place the new ones"
 msgstr "Elimina los soportes que ya tiene este modelo y coloca los nuevos"
 
 #. Tooltip on the bin beside the build plate when the plate can go: it removes the bed and the models standing on it. Undo brings them back.
-#: src/app/page.tsx:10847
+#: src/app/page.tsx:10927
 msgid "Delete this plate"
 msgstr "Eliminar esta placa"
 
-#: src/app/page.tsx:11492
+#: src/app/page.tsx:11575
 #: src/components/controls/ModelManagerPanel.tsx:860
 msgid "Delete this plate?"
 msgstr "¿Eliminar esta placa?"
@@ -3268,11 +3407,15 @@ msgstr "Eliminar punto"
 msgid "Deleted files cannot be restored from this monitor."
 msgstr "Los archivos eliminados no se pueden recuperar desde este monitor."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:248
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:24
+msgid "Dense Micro"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:418
 msgid "Dense supports — the anchor sizing band"
 msgstr "Soportes densos: la banda de dimensionado de anclaje"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:67
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:62
 msgid "Density & Sizing"
 msgstr "Densidad y tamaño"
 
@@ -3306,6 +3449,10 @@ msgstr "Detalle"
 msgid "Detail View"
 msgstr "Vista detallada"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1216
+msgid "Details"
+msgstr ""
+
 #. Auto-detection found a bit depth with no matching variant. {bitsLabel} is the detected bit depth, {presetName} the printer family name.
 #: src/components/printers/PrinterVariantPickerModal.tsx:52
 msgid "Detected a {bitsLabel} screen that doesn't match any known variant of {presetName}."
@@ -3315,7 +3462,7 @@ msgstr "Se ha detectado una pantalla de {bitsLabel} que no coincide con ninguna 
 msgid "Detected renderer"
 msgstr "Renderizador detectado"
 
-#: src/components/controls/AutoSupportPanel.tsx:476
+#: src/components/controls/AutoSupportPanel.tsx:595
 msgid "Detected surfaces, density and sizing, stability, and the saved presets a run follows"
 msgstr "Superficies detectadas, densidad y dimensionado, estabilidad y los preajustes guardados que sigue una ejecución"
 
@@ -3328,19 +3475,23 @@ msgstr "Detectada: {variantName}"
 msgid "Detecting model…"
 msgstr "Detectando el modelo…"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:55
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:52
 msgid "Detection"
 msgstr "Detección"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:391
+msgid "Detection, placement, density and stability"
+msgstr ""
 
 #: src/features/updater/UpdatesSettingsTab.tsx:160
 msgid "Development Previews"
 msgstr "Versiones de desarrollo"
 
-#: src/app/page.tsx:5188
+#: src/app/page.tsx:5201
 msgid "Device still processing"
 msgstr "La impresora sigue procesando"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:242
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:366
 msgid "Diagnostics"
 msgstr "Diagnóstico"
 
@@ -3354,7 +3505,7 @@ msgstr "Las marcas del dial atraen a 5° / 10° / 45°"
 msgid "Diameter"
 msgstr "Diámetro"
 
-#: src/components/settings/profileFormAtoms.tsx:941
+#: src/components/settings/profileFormAtoms.tsx:946
 msgid "Different material settings or output format"
 msgstr "Ajustes de material o formato de salida distintos"
 
@@ -3366,12 +3517,12 @@ msgstr "Desactivar la instalación desde archivo"
 msgid "Disabled"
 msgstr "Desactivado"
 
-#: src/components/controls/AutoSupportPanel.tsx:550
+#: src/components/controls/AutoSupportPanel.tsx:670
 #: src/components/scene/SceneAutosaveRecoveryModal.tsx:161
 msgid "Discard"
 msgstr "Descartar"
 
-#: src/components/controls/AutoSupportPanel.tsx:519
+#: src/components/controls/AutoSupportPanel.tsx:639
 msgid "Discard auto-support settings changes"
 msgstr "Descartar los cambios en los ajustes de autosoportes"
 
@@ -3379,7 +3530,7 @@ msgstr "Descartar los cambios en los ajustes de autosoportes"
 msgid "Discard Changes"
 msgstr "Descartar los cambios"
 
-#: src/components/controls/AutoSupportPanel.tsx:520
+#: src/components/controls/AutoSupportPanel.tsx:640
 msgid "Discard Changes?"
 msgstr "¿Descartar los cambios?"
 
@@ -3413,7 +3564,7 @@ msgstr "Cuenta de GitHub desconectada."
 msgid "Discovered Printers"
 msgstr "Impresoras encontradas"
 
-#: src/app/page.tsx:11588
+#: src/app/page.tsx:11671
 #: src/components/modals/ManifoldWarningModal.tsx:38
 #: src/components/organisms/SystemNotificationStack.tsx:285
 #: src/components/scene/MeshRepairReportModal.tsx:349
@@ -3421,7 +3572,7 @@ msgstr "Impresoras encontradas"
 msgid "Dismiss"
 msgstr "Cerrar"
 
-#: src/components/controls/IslandsPanel.tsx:322
+#: src/components/controls/IslandsPanel.tsx:339
 msgid "Display"
 msgstr "Visualización"
 
@@ -3433,7 +3584,7 @@ msgstr "Visualización"
 msgid "Display: {0} × {1}{2}"
 msgstr "Pantalla: {0} × {1}{2}"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:61
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:57
 msgid "Distribution"
 msgstr "Distribución"
 
@@ -3472,8 +3623,8 @@ msgstr "No añade espiga de registro: las mitades se separan sin forma de volver
 msgid "Don't show again"
 msgstr "No volver a mostrar"
 
-#: src/components/controls/AutoRotationPanel.tsx:74
-#: src/components/settings/profileFormAtoms.tsx:932
+#: src/components/controls/AutoRotationPanel.tsx:75
+#: src/components/settings/profileFormAtoms.tsx:937
 #: src/features/hollowing/HollowingPanel.tsx:316
 msgid "Done"
 msgstr "Terminar"
@@ -3496,7 +3647,7 @@ msgid "Downloading update"
 msgstr "Descargando la actualización"
 
 #. Tool rail label. The tool that drags and places models on the plate. Deliberately "Drag" rather than "Arrange": the app uses "Arrange" elsewhere for arranging the whole plate, and Spanish distinguishes the two.
-#: src/components/controls/toolRailEntries.ts:49
+#: src/components/controls/toolRailEntries.ts:51
 msgid "Drag"
 msgstr "Arrastrar"
 
@@ -3582,12 +3733,17 @@ msgctxt "Drop button"
 msgid "Drop"
 msgstr "Bajar"
 
-#: src/app/page.tsx:10793
+#. Button next to Generate. The models are held clear of the plate; pressing returns them to the height they came in at.
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:27
+msgid "Drop Model"
+msgstr ""
+
+#: src/app/page.tsx:10873
 msgid "Drop supported files to import"
 msgstr "Suelta aquí los ficheros compatibles para importarlos"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:395
-#: src/components/controls/toolRailEntries.ts:59
+#: src/components/controls/toolRailEntries.ts:61
 msgid "Duplicate"
 msgstr "Duplicar"
 
@@ -3630,6 +3786,11 @@ msgstr "Redondeo de aristas"
 #: src/features/slicing/components/SlicingPanel.tsx:2670
 msgid "Edit"
 msgstr "Editar"
+
+#: src/components/controls/AutoSupportPanel.tsx:456
+#: src/components/controls/AutoSupportPanel.tsx:482
+msgid "Edit auto-support settings"
+msgstr ""
 
 #: src/supports/history/supportHistoryLabels.ts:31
 msgctxt "Undo history entry"
@@ -3681,7 +3842,7 @@ msgctxt "Undo history entry"
 msgid "Edit trunk"
 msgstr "Editar tronco"
 
-#: src/app/page.tsx:2876
+#: src/app/page.tsx:2889
 msgid "Editor"
 msgstr "Editor"
 
@@ -3689,7 +3850,7 @@ msgstr "Editor"
 msgid "Editor context menu"
 msgstr "Menú contextual del editor"
 
-#: src/components/controls/ToolRail.tsx:513
+#: src/components/controls/ToolRail.tsx:520
 msgid "Editor tools"
 msgstr "Herramientas del editor"
 
@@ -3698,11 +3859,19 @@ msgid "Elapsed {slicingElapsedLabel}"
 msgstr "Transcurrido {slicingElapsedLabel}"
 
 #. Time a blocking task has been running, e.g. "Elapsed: 1 min 12 s".
-#: src/app/page.tsx:532
-#: src/components/controls/AutoRotationPanel.tsx:61
+#: src/app/page.tsx:542
+#: src/components/controls/AutoRotationPanel.tsx:62
 #: src/components/organisms/modals/SceneFileModals.tsx:80
 msgid "Elapsed: {elapsed}"
 msgstr "Transcurrido: {elapsed}"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1324
+msgid "Elastic rotation"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:320
+msgid "Elastic rotation · {defl}"
+msgstr ""
 
 #. Paraphrase of "Elementary, my dear Watson", the line associated with Sherlock Holmes (Arthur Conan Doyle stories; multiple film and TV adaptations).
 #: src/components/layout/EmptySceneState.tsx:100
@@ -3733,7 +3902,7 @@ msgstr "Actívalas y úsalas bajo tu propia responsabilidad."
 msgid "Enable automatic backups"
 msgstr "Activar las copias automáticas"
 
-#: src/features/experiments/experimentMessages.ts:24
+#: src/features/experiments/experimentMessages.ts:23
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr "Permite importar ficheros de proyecto .chitubox. No está probado a fondo y puede que no funcione con todos los ficheros."
 
@@ -3758,10 +3927,6 @@ msgstr "Activar la integración con UVTools"
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:65
 msgid "Enable Visuals"
 msgstr "Activar los visuales"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:194
-msgid "Enabled"
-msgstr "Activado"
 
 #: src/features/slicing/components/SlicingPanel.tsx:1242
 msgid "Encoded Layers"
@@ -3845,7 +4010,7 @@ msgid "Every other point on the loop."
 msgstr "Todos los demás puntos del bucle."
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:85
-#: src/components/controls/AutoSupportPanel.tsx:404
+#: src/components/controls/AutoSupportPanel.tsx:523
 msgid "Every placed support with its size and fan-out groups"
 msgstr "Todos los soportes colocados con su tamaño y sus grupos de abanico"
 
@@ -3853,8 +4018,8 @@ msgstr "Todos los soportes colocados con su tamaño y sus grupos de abanico"
 msgid "Existing backup repository detected"
 msgstr "Ya existe un repositorio de copias"
 
-#: src/components/controls/AutoSupportPanel.tsx:562
-#: src/components/controls/AutoSupportPanel.tsx:563
+#: src/components/controls/AutoSupportPanel.tsx:682
+#: src/components/controls/AutoSupportPanel.tsx:683
 msgid "Existing Supports Detected"
 msgstr "Se han detectado soportes existentes"
 
@@ -3936,6 +4101,10 @@ msgstr "La exportación ha fallado. Consulta la consola para más detalles."
 msgid "Export format"
 msgstr "Formato de exportación"
 
+#: src/components/controls/IslandsPanel.tsx:151
+msgid "Export islands as JSON"
+msgstr ""
+
 #: src/features/export/components/ExportPanel.tsx:706
 msgid "Export layout"
 msgstr "Disposición de exportación"
@@ -3960,7 +4129,7 @@ msgstr "Exportar la curva seleccionada"
 msgid "Export the selected preset as a JSON file"
 msgstr "Exporta el preajuste seleccionado como archivo JSON"
 
-#: src/app/page.tsx:11432
+#: src/app/page.tsx:11515
 #: src/features/export/components/ExportPanel.tsx:769
 msgid "Exporting…"
 msgstr "Exportando…"
@@ -4087,11 +4256,11 @@ msgstr "No se pudo iniciar OAuth de GitHub."
 msgid "Failed to start OAuth."
 msgstr "No se pudo iniciar OAuth."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:149
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
 msgid "Fan Angle"
 msgstr "Ángulo del abanico"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:150
 msgid "Fan Reach"
 msgstr "Alcance del abanico"
 
@@ -4108,7 +4277,7 @@ msgstr "Caras lejanas, más oscuras para que la forma se lea como sólida."
 msgid "Feedback colors for success and destructive actions."
 msgstr "Colores de respuesta para las acciones correctas y las destructivas."
 
-#: src/components/controls/AutoRotationPanel.tsx:67
+#: src/components/controls/AutoRotationPanel.tsx:68
 msgid "Fewest Supports"
 msgstr "Menos soportes"
 
@@ -4150,7 +4319,7 @@ msgstr "Rellenando huecos"
 msgid "Filtering supports"
 msgstr "Filtrando soportes"
 
-#: src/components/controls/IslandsPanel.tsx:361
+#: src/components/controls/IslandsPanel.tsx:378
 msgid "Filters"
 msgstr "Filtros"
 
@@ -4207,11 +4376,11 @@ msgstr "Corrigiendo los problemas de geometría."
 msgid "Flat"
 msgstr "Plano"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
 msgid "Flat Boost"
 msgstr "Refuerzo en zonas planas"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
 msgid "Flat regions at/above this area get a full grid; smaller regions get a single support"
 msgstr "Las regiones planas de esta área o mayores reciben una rejilla completa; las menores, un único soporte"
 
@@ -4246,6 +4415,11 @@ msgstr "Girar la tarjeta de datos del modelo"
 msgid "Flip Tenon"
 msgstr "Invertir la espiga"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1195
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1486
+msgid "Floating"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:318
 msgid "Floating Windows"
 msgstr "Ventanas flotantes"
@@ -4266,8 +4440,8 @@ msgstr "Si editas sin parar, guarda al menos con esta frecuencia."
 msgid "Force Push Local"
 msgstr "Forzar el envío local"
 
-#: src/components/controls/AutoSupportPanel.tsx:402
-#: src/components/controls/AutoSupportPanel.tsx:403
+#: src/components/controls/AutoSupportPanel.tsx:521
+#: src/components/controls/AutoSupportPanel.tsx:522
 msgid "Forest Report"
 msgstr "Informe del bosque"
 
@@ -4283,12 +4457,24 @@ msgstr "¡Encontrado!"
 msgid "Foundation surfaces"
 msgstr "Superficies base"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:97
+msgid "Frame"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1268
+msgid "Frame max"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1027
+msgid "Frame, coverage and stability checks"
+msgstr ""
+
 #: src/components/layout/FirstRunOnboarding.tsx:180
 msgid "From the community, for the community. Free to use, open to contribute, and shaped by the people who print with it."
 msgstr "De la comunidad y para la comunidad. Libre de usar, abierto a contribuciones y moldeado por quienes imprimen con él."
 
 #. Orientation label, rendered uppercase on the view cube and on the build plate's front edge. Keep it as short as possible — long words are auto-shrunk to fit and become hard to read.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1990
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2013
 msgid "Front"
 msgstr "Frente"
 
@@ -4318,6 +4504,7 @@ msgid "Gap Width"
 msgstr "Anchura del hueco"
 
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:390
 #: src/components/settings/SettingsModal.tsx:1235
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:20
 msgid "General"
@@ -4327,6 +4514,7 @@ msgstr "General"
 msgid "General UI"
 msgstr "Interfaz general"
 
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:102
 #: src/components/settings/BackupsSettingsTab.tsx:1681
 msgid "Generate"
 msgstr "Generar"
@@ -4339,19 +4527,15 @@ msgstr "Genera un secreto local (de 32 caracteres como mínimo) y úsalo en tu .
 msgid "Generate a secret…"
 msgstr "Genera un secreto…"
 
-#: src/components/controls/AutoSupportPanel.tsx:344
-msgid "Generate Supports"
-msgstr "Generar soportes"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:194
-msgid "Generate supports automatically on scan"
-msgstr "Generar los soportes automáticamente al escanear"
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1252
+msgid "Generate supports or analyze existing ones to inspect peel loads."
+msgstr ""
 
 #: src/features/printing/components/PrintingPanel.tsx:146
 msgid "Generated file"
 msgstr "Archivo generado"
 
-#: src/app/page.tsx:11411
+#: src/app/page.tsx:11494
 msgid "Generating Supports"
 msgstr "Generando soportes"
 
@@ -4376,7 +4560,7 @@ msgid "GitHub OAuth popup opened."
 msgstr "Ventana de OAuth de GitHub abierta."
 
 #. Tooltip on the build plate's name widget while it is still unnamed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1898
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1921
 msgid "Give this build plate a name"
 msgstr "Dale un nombre a esta placa de impresión"
 
@@ -4384,11 +4568,11 @@ msgstr "Dale un nombre a esta placa de impresión"
 msgid "Glow and accent wash used by the app bar."
 msgstr "Resplandor y tinte de acento que usa la barra de la aplicación."
 
-#: src/components/controls/AutoSupportPanel.tsx:532
+#: src/components/controls/AutoSupportPanel.tsx:652
 msgid "Go back to the settings dialog"
 msgstr "Vuelve a la ventana de ajustes"
 
-#: src/app/page.tsx:11580
+#: src/app/page.tsx:11663
 msgid "Go to Settings → 3D Mouse to configure or block it."
 msgstr "Ve a Ajustes → Ratón 3D para configurarlo o bloquearlo."
 
@@ -4421,15 +4605,15 @@ msgstr "Rejilla"
 msgid "Grid infill trunks"
 msgstr "Troncos de relleno de la rejilla"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
 msgid "Grid spacing on flat ceilings — lower = denser supports on anchor surfaces (0.7 = ~2× the supports)"
 msgstr "Separación de la rejilla en techos planos: cuanto más bajo, más densos son los soportes en las superficies de anclaje (0,7 = el doble de soportes aprox.)"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
 msgid "Grid spacing on slopes at the self-support angle — higher = sparser"
 msgstr "Separación de la rejilla en pendientes al ángulo de autosoporte: cuanto más alto, más dispersa"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
 msgid "Grid Threshold"
 msgstr "Umbral de la rejilla"
 
@@ -4482,7 +4666,7 @@ msgstr "Soportes robustos para voladizos grandes"
 msgid "Height"
 msgstr "Altura"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:178
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:190
 msgid "Height Factor Cap"
 msgstr "Tope del factor de altura"
 
@@ -4498,10 +4682,6 @@ msgstr "Altura (mm)"
 #: src/components/controls/ModelStatsCard.tsx:478
 msgid "Height:"
 msgstr "Altura:"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:74
-msgid "Held against toppling and peel"
-msgstr "Sujeción frente al vuelco y al despegue"
 
 #: src/components/controls/ModelManagerPanel.tsx:740
 msgid "Hide"
@@ -4524,10 +4704,14 @@ msgstr "Ocultar el afinador"
 msgid "Hierarchy"
 msgstr "Jerarquía"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:190
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:167
 msgctxt "Cluster spacing"
 msgid "High"
 msgstr "Alta"
+
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:23
+msgid "High Detail"
+msgstr ""
 
 #: src/components/controls/ArrangePanel.tsx:238
 msgid "High-Precision"
@@ -4592,12 +4776,12 @@ msgid "holes {holesBefore} → {holesAfter}"
 msgstr "agujeros {holesBefore} → {holesAfter}"
 
 #. Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).
-#: src/components/controls/toolRailEntries.ts:213
+#: src/components/controls/toolRailEntries.ts:222
 msgid "Hollow"
 msgstr "Vaciar"
 
 #. Tool rail entry in Support mode, shown greyed when the model has no cavity yet.
-#: src/components/controls/toolRailEntries.ts:226
+#: src/components/controls/toolRailEntries.ts:235
 msgid "Hollow the model first to look inside it"
 msgstr "Primero vacía el modelo para poder ver su interior"
 
@@ -4626,7 +4810,7 @@ msgctxt "Undo history entry"
 msgid "Hollowing settings"
 msgstr "Ajustes de vaciado"
 
-#: src/components/controls/ToolRail.tsx:500
+#: src/components/controls/ToolRail.tsx:507
 msgid "Horizontal"
 msgstr "Horizontal"
 
@@ -4637,6 +4821,10 @@ msgstr "Los ángulos horizontales no sirven para sostener voladizos. Solo aporta
 #: src/components/settings/SettingsModal.tsx:1277
 msgid "Hotkeys"
 msgstr "Atajos de teclado"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1337
+msgid "Hotspots"
+msgstr ""
 
 #: src/components/settings/MeshSettingsTab.tsx:568
 msgctxt "Tint intensity"
@@ -4664,23 +4852,19 @@ msgctxt "Preview state"
 msgid "hovered"
 msgstr "por encima"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:63
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:58
 msgid "How a region's contacts scatter across it, and how far leaves fan out from a trunk"
 msgstr "Cómo se reparten los contactos por una región y cuánto se abren las hojas desde un tronco"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:69
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:63
 msgid "How dense and how thick the supports are"
 msgstr "Qué densidad y qué grosor tienen los soportes"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:68
-msgid "How many supports, and how thick"
-msgstr "Cuántos soportes y de qué grosor"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:161
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
 msgid "How much of each region's footprint the grid must cover before gap-filling stops"
 msgstr "Cuánta huella de cada región debe cubrir la rejilla antes de dejar de rellenar huecos"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:174
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:186
 msgid "How much of the free width a contact tip may occupy. The default, 0.9, keeps the disc just inside the feature it lands on; lower values shrink every tip on a feature narrower than the band tip."
 msgstr "Qué parte del ancho libre puede ocupar una punta de contacto. El valor por defecto, 0,9, deja el disco justo dentro del detalle en que se apoya; valores más bajos encogen todas las puntas en detalles más estrechos que la punta de la banda."
 
@@ -4692,16 +4876,16 @@ msgstr "Cómo se resaltan en toda la aplicación los modelos seleccionados y los
 msgid "How smooth/taut the curved cutter surface is — contour cut only."
 msgstr "Cómo de suave o tensa es la superficie curva de corte; solo en corte por contorno."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
 msgid "How strongly flat density grows with region area — large shallow ceilings carry more peel. 0 = off"
 msgstr "Cuánto crece la densidad en zonas planas según el área de la región: los techos amplios y poco profundos sufren más despegue. 0 = desactivado"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:75
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:68
 msgid "How the part is held against toppling and peel — self-support angle, stabilization anchors and minima reinforcement"
 msgstr "Cómo se sujeta la pieza frente al vuelco y al despegue: ángulo de autosoporte, anclajes de estabilización y refuerzo de mínimos"
 
 #. Tool rail entry in Support mode. A toggle: lit means the line view, unlit the solid one.
-#: src/components/controls/toolRailEntries.ts:236
+#: src/components/controls/toolRailEntries.ts:212
 msgid "How the support forest is drawn"
 msgstr "Cómo se dibuja el bosque de soportes"
 
@@ -4797,11 +4981,11 @@ msgid "Import a preset from a JSON file, and apply it"
 msgstr "Importa un preajuste desde un archivo JSON y lo aplica"
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:555
+#: src/app/page.tsx:565
 msgid "Import complete • Plate #{plateId}. Click Print Now when ready."
 msgstr "Importación completa • Placa n.º {plateId}. Pulsa Imprimir ahora cuando esté lista."
 
-#: src/app/page.tsx:556
+#: src/app/page.tsx:566
 msgid "Import complete. Click Print Now when ready."
 msgstr "Importación completa. Pulsa Imprimir ahora cuando esté lista."
 
@@ -4896,7 +5080,7 @@ msgstr "Incluir balsa"
 msgid "Include Supports"
 msgstr "Incluir soportes"
 
-#: src/components/settings/profileFormAtoms.tsx:972
+#: src/components/settings/profileFormAtoms.tsx:977
 msgid "Incompatible"
 msgstr "Incompatible"
 
@@ -4938,7 +5122,7 @@ msgstr "Aumentar el valor"
 msgid "Indicator"
 msgstr "Indicador"
 
-#: src/components/controls/IslandsPanel.tsx:258
+#: src/components/controls/IslandsPanel.tsx:275
 msgid "Individual lowest-vertex triangles on the mesh surface"
 msgstr "Triángulos sueltos con el vértice más bajo en la superficie de la malla"
 
@@ -4972,11 +5156,11 @@ msgstr "Vaciado con relleno"
 msgid "Infill Type"
 msgstr "Tipo de relleno"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:149
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:120
 msgid "Initial Distance"
 msgstr "Distancia inicial"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:179
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:150
 msgid "Initial Pattern"
 msgstr "Patrón inicial"
 
@@ -4985,10 +5169,18 @@ msgstr "Patrón inicial"
 msgid "Initial Setup"
 msgstr "Configuración inicial"
 
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:52
+msgid "Initial Zig Zag climbs continuously to the top — repeating tiers have no effect"
+msgstr ""
+
 #. LUT curve axis end: the inner edge of the anti-aliasing gradient.
 #: src/features/slicing/components/LutCurveEditor.tsx:489
 msgid "Inner"
 msgstr "Interior"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1211
+msgid "Inspect peel loads, coverage, frame stress, stability metrics, and hotspots"
+msgstr ""
 
 #: src/components/layout/TopBar.tsx:658
 msgid "Inspect sliced layers before printing"
@@ -5078,13 +5270,17 @@ msgid "Interface scale"
 msgstr "Escala de la interfaz"
 
 #. Tool rail label in Support mode. Toggles looking inside a hollowed model instead of at its outside.
-#: src/components/controls/toolRailEntries.ts:223
+#: src/components/controls/toolRailEntries.ts:232
 msgid "Interior View"
 msgstr "Vista interior"
 
 #: src/features/hole-punching/HolePunchPanel.tsx:105
 msgid "Interior View Mode"
 msgstr "Modo de vista interior"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:429
+msgid "Island Coverage"
+msgstr ""
 
 #: src/components/modals/IslandHierarchyModal.tsx:84
 msgid "Island Hierarchy"
@@ -5115,12 +5311,13 @@ msgid "Island Voxels"
 msgstr "Vóxeles de isla"
 
 #. Tool rail label in Support mode. Short for the Islands panel, which scans the model for unsupported islands.
-#: src/components/controls/IslandsPanel.tsx:140
-#: src/components/controls/toolRailEntries.ts:163
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1085
+#: src/components/controls/IslandsPanel.tsx:142
+#: src/components/controls/toolRailEntries.ts:165
 msgid "Islands"
 msgstr "Islas"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:195
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:206
 msgid "Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)"
 msgstr "Las islas que encuentran AMBOS escaneos, el de capas y el de malla, se colocan primero (son las más seguras)"
 
@@ -5142,7 +5339,7 @@ msgstr "¡Es una trampa! ...es broma, suelta tu STL."
 msgid "Iterations"
 msgstr "Iteraciones"
 
-#: src/app/page.tsx:11473
+#: src/app/page.tsx:11556
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene and its models are shown in their normal colour while this printer is selected."
 msgstr "Sus materiales están repartidos en varias cubetas, y la impresora seleccionada ahora no puede imprimir así. Las asignaciones se quedan en la escena y sus modelos se muestran con su color normal mientras esta impresora esté seleccionada."
 
@@ -5150,7 +5347,7 @@ msgstr "Sus materiales están repartidos en varias cubetas, y la impresora selec
 msgid "Its materials are split across several tanks, which the printer selected now cannot print. The assignments stay with the scene, hidden while this printer is selected — switch to a multi-material printer to print them."
 msgstr "Sus materiales están repartidos en varias cubetas, y la impresora seleccionada ahora no puede imprimir así. Las asignaciones se quedan en la escena, ocultas mientras esta impresora esté seleccionada: cambia a una impresora multimaterial para imprimirlas."
 
-#: src/app/page.tsx:11443
+#: src/app/page.tsx:11526
 msgid "Its materials stay hidden until you switch back"
 msgstr "Sus materiales siguen ocultos hasta que vuelvas a la impresora anterior"
 
@@ -5212,7 +5409,7 @@ msgstr "Mantener los actuales"
 msgid "Keep current profiles"
 msgstr "Mantener perfiles actuales"
 
-#: src/components/controls/AutoSupportPanel.tsx:534
+#: src/components/controls/AutoSupportPanel.tsx:654
 #: src/features/slicing/components/LutCurveEditor.tsx:1706
 msgid "Keep Editing"
 msgstr "Seguir editando"
@@ -5241,15 +5438,15 @@ msgstr "Conservar el original"
 msgid "Keep Printing"
 msgstr "Seguir imprimiendo"
 
-#: src/components/controls/AutoSupportPanel.tsx:574
+#: src/components/controls/AutoSupportPanel.tsx:694
 msgid "Keep the existing supports and do nothing"
 msgstr "Conserva los soportes existentes y no hace nada"
 
-#: src/components/controls/AutoSupportPanel.tsx:582
+#: src/components/controls/AutoSupportPanel.tsx:702
 msgid "Keep the existing supports and place the new ones around them"
 msgstr "Conserva los soportes existentes y coloca los nuevos alrededor"
 
-#: src/app/page.tsx:11446
+#: src/app/page.tsx:11529
 msgid "Keep the Multi-Tank printer"
 msgstr "Conservar la impresora multicubeta"
 
@@ -5268,6 +5465,10 @@ msgstr "Conservando las piezas más grandes"
 #: src/components/settings/SettingsModal.tsx:1278
 msgid "Keyboard bindings and presets"
 msgstr "Combinaciones de teclas y perfiles"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:151
+msgid "Kickstand"
+msgstr ""
 
 #. A torus-knot preview shape.
 #: src/components/settings/MeshSettingsTab.tsx:238
@@ -5321,7 +5522,7 @@ msgid "Last remote backup"
 msgstr "Última copia remota"
 
 #. {timestamp} is a locale-formatted date and time.
-#: src/app/page.tsx:740
+#: src/app/page.tsx:750
 msgid "Last successful autosave: {timestamp}. Save your project manually."
 msgstr "Último guardado automático correcto: {timestamp}. Guarda tu proyecto a mano."
 
@@ -5405,6 +5606,7 @@ msgid "Layer:"
 msgstr "Capa:"
 
 #. Sort order for the island list: by layer span. One of three narrow buttons (ID / Volume / Layers).
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:95
 #: src/components/controls/IslandListCard.tsx:177
 #: src/features/slicing/components/SlicingPanel.tsx:2455
 msgid "Layers"
@@ -5418,19 +5620,27 @@ msgstr "Capas:"
 msgid "Layout Mode"
 msgstr "Modo de disposición"
 
-#: src/app/page.tsx:11598
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:148
+msgid "Leaf"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
+msgid "Leaf Cap Orbiting"
+msgstr ""
+
+#: src/app/page.tsx:11681
 msgid "Leaf Fanning Active: Click model to sprout leaf"
 msgstr "Abanico de hojas activo: haz clic en el modelo para que brote una hoja"
 
-#: src/app/page.tsx:11599
+#: src/app/page.tsx:11682
 msgid "Leaf Fanning: Click a support shaft to lock anchor knot"
 msgstr "Abanico de hojas: haz clic en el fuste de un soporte para fijar el nudo de anclaje"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:175
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:187
 msgid "Least diameter a branch or leaf takes as a fraction of the trunk it grows from. The default, 0.7, keeps a hosted member a step below its host instead of a needle beside it."
 msgstr "Diámetro mínimo de una rama u hoja como fracción del tronco del que sale. El valor por defecto, 0,7, deja al elemento un escalón por debajo de su portador en vez de una aguja a su lado."
 
-#: src/components/controls/AutoRotationPanel.tsx:69
+#: src/components/controls/AutoRotationPanel.tsx:70
 msgid "Least Scarring"
 msgstr "Menos marcas"
 
@@ -5439,7 +5649,7 @@ msgid "Leave the collection as it is"
 msgstr "Deja la colección como está"
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1996
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2019
 #: src/components/settings/GeneralSettingsTab.tsx:285
 msgid "Left"
 msgstr "Izq."
@@ -5456,7 +5666,7 @@ msgstr "Longitud"
 msgid "Less"
 msgstr "Menos"
 
-#: src/app/page.tsx:8322
+#: src/app/page.tsx:8381
 msgid "Letting DragonFruit finish its startup animation before loading your scene."
 msgstr "Dejando que DragonFruit termine su animación de arranque antes de cargar la escena."
 
@@ -5478,9 +5688,18 @@ msgctxt "Transform panel section"
 msgid "Lift"
 msgstr "Elevación"
 
-#: src/components/controls/autoSupport/AutoSupportPresetRow.tsx:37
-msgid "Lift the selected models to this distance so a support can stand under them; off returns them to the height they were at."
-msgstr "Eleva los modelos seleccionados hasta esta distancia para que quepa un soporte debajo; al desactivarlo vuelven a la altura que tenían."
+#. Button next to Generate. The models sit on the plate; pressing holds them clear of it so a support can stand under them.
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:26
+msgid "Lift Model"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:32
+msgid "Lift the selected models to the lift distance so a support can stand under them."
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1318
+msgid "Lift threshold"
+msgstr ""
 
 #: src/components/layout/FirstRunOnboarding.tsx:259
 #: src/components/settings/SettingsModal.tsx:2066
@@ -5530,7 +5749,7 @@ msgstr "Vincular X e Y"
 msgid "Live"
 msgstr "En directo"
 
-#: src/components/controls/AutoSupportPanel.tsx:393
+#: src/components/controls/AutoSupportPanel.tsx:512
 msgid "Load a model and scan for islands."
 msgstr "Carga un modelo y escanea en busca de islas."
 
@@ -5538,7 +5757,7 @@ msgstr "Carga un modelo y escanea en busca de islas."
 msgid "Load a model in Prepare to unlock this stage"
 msgstr "Carga un modelo en Preparar para desbloquear esta etapa"
 
-#: src/components/controls/AutoRotationPanel.tsx:70
+#: src/components/controls/AutoRotationPanel.tsx:71
 msgid "Load a model to get an orientation suggestion."
 msgstr "Carga un modelo para recibir una sugerencia de orientación."
 
@@ -5601,7 +5820,7 @@ msgstr "Cargando los materiales de la impresora seleccionada…"
 msgid "Loading Mesh Files…"
 msgstr "Cargando ficheros de malla…"
 
-#: src/app/page.tsx:8272
+#: src/app/page.tsx:8331
 #: src/features/scene/sceneImportMessages.ts:23
 msgid "Loading Mesh…"
 msgstr "Cargando malla…"
@@ -5614,9 +5833,9 @@ msgstr "Cargando los archivos de impresión recientes…"
 msgid "Loading remote material…"
 msgstr "Cargando el material remoto…"
 
-#: src/app/page.tsx:4384
-#: src/app/page.tsx:8272
-#: src/app/page.tsx:8281
+#: src/app/page.tsx:4397
+#: src/app/page.tsx:8331
+#: src/app/page.tsx:8340
 msgid "Loading Scene…"
 msgstr "Cargando escena…"
 
@@ -5684,7 +5903,7 @@ msgid "LocalStorage Keys"
 msgstr "Claves de LocalStorage"
 
 #. Tooltip on the lock button beside the build plate while it is unlocked. Locking refuses new meshes and moves of the models already on the plate.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1983
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2006
 msgid "Lock build plate"
 msgstr "Bloquear la placa de impresión"
 
@@ -5699,8 +5918,8 @@ msgid "Lock waypoint"
 msgstr "Fijar punto de paso"
 
 #: src/supports/Settings/components/TipSettingsCard.tsx:61
-#: src/supports/Settings/SupportSidebar.tsx:904
-#: src/supports/Settings/SupportSidebar.tsx:1068
+#: src/supports/Settings/SupportSidebar.tsx:992
+#: src/supports/Settings/SupportSidebar.tsx:1163
 msgid "Locked"
 msgstr "Fijo"
 
@@ -5724,8 +5943,12 @@ msgstr "Volúmenes lógicos: incluir nodos de evento"
 msgid "Logical Volumes: Show Ownership Leaves Only"
 msgstr "Volúmenes lógicos: mostrar solo hojas de propiedad"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:269
+msgid "Long unsupported span ({span})."
+msgstr ""
+
 #. Tool rail entry in Support mode, enabled once the model has been hollowed.
-#: src/components/controls/toolRailEntries.ts:225
+#: src/components/controls/toolRailEntries.ts:234
 msgid "Look inside the hollow, at the cavity and its drain holes"
 msgstr "Ver el interior del hueco, la cavidad y sus agujeros de drenaje"
 
@@ -5749,7 +5972,7 @@ msgstr "Bucle {loop} — {points, plural, one {# punto} other {# puntos}} (neces
 msgid "Loops of a multi-loop cut you are not editing."
 msgstr "Los bucles de un corte de varios bucles que no estás editando."
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:188
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:165
 msgctxt "Cluster spacing"
 msgid "Low"
 msgstr "Baja"
@@ -5800,9 +6023,9 @@ msgstr "Impresoras gestionadas"
 msgid "Manifest"
 msgstr "Manifiesto"
 
-#. Tool rail label in Support mode. Short for the manual support settings panel (tip, shaft, roots, bracing).
+#. Support Studio switch. Manual: place and edit supports by hand, with these parameters.
 #: src/components/controls/ArrangePanel.tsx:176
-#: src/components/controls/toolRailEntries.ts:173
+#: src/components/controls/SupportStudioModeSwitch.tsx:49
 #: src/components/printers/SetupMethodChooser.tsx:28
 #: src/features/hole-punching/HolePunchPanel.tsx:135
 msgid "Manual"
@@ -5835,11 +6058,11 @@ msgstr "Marcar como soporte"
 msgid "Mark Recovery Clean"
 msgstr "Marcar la recuperación como limpia"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:152
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
 msgid "Master multiplier over the preset sizing bands — thicker or thinner everywhere"
 msgstr "Multiplicador general sobre las bandas de tamaño del preajuste: todo más grueso o más fino"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:211
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:227
 msgid "Master switch for the run-level size, load and height factors. Off pins all three to ×1, so sizing is the active band plus the local terms alone (default: on)."
 msgstr "Interruptor general de los factores de tamaño, carga y altura de la ejecución. Apagado los fija los tres a ×1, de modo que el dimensionado es solo la banda activa más los términos locales (por defecto: encendido)."
 
@@ -5847,7 +6070,7 @@ msgstr "Interruptor general de los factores de tamaño, carga y altura de la eje
 msgid "Matcap Style"
 msgstr "Estilo de matcap"
 
-#: src/app/page.tsx:2941
+#: src/app/page.tsx:2954
 #: src/features/slicing/components/SlicingPanel.tsx:2444
 msgid "Material"
 msgstr "Material"
@@ -5884,7 +6107,7 @@ msgstr "Alfa máx. {units}"
 msgid "Max Angle"
 msgstr "Ángulo máximo"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:149
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
 msgid "Max angle from vertical for fan-out leaves"
 msgstr "Ángulo máximo respecto a la vertical para las hojas en abanico"
 
@@ -5893,21 +6116,29 @@ msgstr "Ángulo máximo respecto a la vertical para las hojas en abanico"
 msgid "Max area: {area} at L{layer}"
 msgstr "Área máx.: {area} en L{layer}"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:132
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:103
 msgid "Max Brace Distance"
 msgstr "Distancia máxima del arriostre"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Max branches + leaves one trunk may carry before new trunks are started — the cap on chunk consolidation"
 msgstr "Máximo de ramas más hojas que puede cargar un tronco antes de empezar troncos nuevos: el tope de la consolidación por bloques"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1274
+msgid "Max deflection"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:150
 msgid "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 msgstr "Distancia horizontal máxima que puede abarcar una hoja en abanico desde el vástago del tronco"
 
 #: src/components/settings/MeshSettingsTab.tsx:467
 msgid "Max Overhang"
 msgstr "Voladizo máximo"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1289
+msgid "Max span"
+msgstr ""
 
 #: src/components/layout/TopBar.tsx:1162
 msgid "Maximize"
@@ -5921,17 +6152,21 @@ msgstr "Maximizar ventana"
 msgid "Maximum autosave interval"
 msgstr "Intervalo máximo de guardado"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:316
+msgid "May tip"
+msgstr ""
+
 #. Built-in auto-support preset for balanced supports — the Medium tier in the Auto Support panel's preset selector.
 #: src/supports/Settings/autoSupportPresetMessages.ts:29
 msgctxt "auto-support preset"
 msgid "Medium"
 msgstr "Medio"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:175
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:187
 msgid "Member / Host Ratio"
 msgstr "Proporción elemento/portador"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:146
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
 msgid "Merge Radius"
 msgstr "Radio de fusión"
 
@@ -6002,7 +6237,7 @@ msgstr "Suavizado de malla"
 msgid "Meshes"
 msgstr "Mallas"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:189
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:166
 msgctxt "Cluster spacing"
 msgid "Mid"
 msgstr "Media"
@@ -6030,7 +6265,7 @@ msgstr "Área mínima (mm²)"
 msgid "Min Area: 0"
 msgstr "Área mínima: 0"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:145
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:147
 msgid "Min Island Size"
 msgstr "Tamaño mínimo de isla"
 
@@ -6046,13 +6281,12 @@ msgstr "Solapamiento mínimo (px)"
 msgid "Min Overlap: 4"
 msgstr "Solapamiento mínimo: 4"
 
-#: src/components/controls/AutoSupportPanel.tsx:352
-#: src/components/controls/IslandsPanel.tsx:196
-#: src/components/controls/IslandsPanel.tsx:258
+#: src/components/controls/IslandsPanel.tsx:208
+#: src/components/controls/IslandsPanel.tsx:275
 msgid "Minima"
 msgstr "Mínimos"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:197
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:212
 msgid "Minima Reinforcement"
 msgstr "Refuerzo de mínimos"
 
@@ -6072,11 +6306,11 @@ msgstr "Minutos entre copias locales automáticas."
 msgid "Minutes between automatic sync attempts."
 msgstr "Minutos entre intentos de sincronización automática."
 
-#: src/components/controls/toolRailEntries.ts:57
+#: src/components/controls/toolRailEntries.ts:59
 msgid "Mirror"
 msgstr "Reflejar"
 
-#: src/components/controls/toolRailEntries.ts:57
+#: src/components/controls/toolRailEntries.ts:59
 msgid "Mirror across X, Y, or Z"
 msgstr "Reflejar en X, Y o Z"
 
@@ -6089,6 +6323,10 @@ msgstr "Reflejar en {axes}"
 #: src/features/slicing/components/SlicingPanel.tsx:2622
 msgid "Mode"
 msgstr "Modo"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:94
+msgid "Model"
+msgstr ""
 
 #. Prefilled name when renaming a model whose file name is only an extension, e.g. ".stl".
 #: src/components/controls/ModelManagerPanel.tsx:418
@@ -6119,7 +6357,15 @@ msgstr "Acciones del modelo…"
 msgid "Model details"
 msgstr "Detalles del modelo"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:177
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:236
+msgid "Model floats {height} above the build plate with no supports."
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:238
+msgid "Model floats above the build plate with no supports."
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:189
 msgid "Model Load Cap"
 msgstr "Tope por carga del modelo"
 
@@ -6127,7 +6373,7 @@ msgstr "Tope por carga del modelo"
 msgid "Model size"
 msgstr "Tamaño del modelo"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:176
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:188
 msgid "Model Size Cap"
 msgstr "Tope por tamaño del modelo"
 
@@ -6144,7 +6390,7 @@ msgstr "Modelo que exportar"
 msgid "Model volume"
 msgstr "Volumen del modelo"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:226
 msgid "Model-Scale Sizing"
 msgstr "Dimensionado a escala del modelo"
 
@@ -6152,8 +6398,8 @@ msgstr "Dimensionado a escala del modelo"
 #. Title of the panel listing every model loaded into the scene.
 #: src/components/controls/ModelManagerPanel.tsx:838
 #: src/components/controls/ModelManagerPanel.tsx:1118
-#: src/components/controls/toolRailEntries.ts:71
-#: src/components/controls/toolRailEntries.ts:196
+#: src/components/controls/toolRailEntries.ts:73
+#: src/components/controls/toolRailEntries.ts:193
 msgid "Models"
 msgstr "Modelos"
 
@@ -6202,7 +6448,7 @@ msgctxt "Undo history entry"
 msgid "Move {modelName}"
 msgstr "Mover {modelName}"
 
-#: src/components/controls/toolRailEntries.ts:49
+#: src/components/controls/toolRailEntries.ts:51
 msgid "Move and place models on the plate"
 msgstr "Mover y colocar los modelos en la placa"
 
@@ -6234,7 +6480,7 @@ msgctxt "Undo history entry"
 msgid "Move tip knot"
 msgstr "Mover nudo de la punta"
 
-#: src/components/controls/toolRailEntries.ts:50
+#: src/components/controls/toolRailEntries.ts:52
 msgid "Move, rotate, and scale"
 msgstr "Mover, rotar y escalar"
 
@@ -6242,7 +6488,7 @@ msgstr "Mover, rotar y escalar"
 msgid "Moved off centre"
 msgstr "Desplazada del centro"
 
-#: src/app/page.tsx:11441
+#: src/app/page.tsx:11524
 msgid "Multi-Material scene on a single-material printer"
 msgstr "Escena multimaterial en una impresora de un solo material"
 
@@ -6254,7 +6500,7 @@ msgstr "Multiplaca"
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
 #. Material value for a printer whose resin is split across tanks.
-#: src/app/page.tsx:3786
+#: src/app/page.tsx:3799
 #: src/components/controls/ModelStatsCard.tsx:154
 #: src/features/slicing/components/SlicingPanel.tsx:1720
 msgid "Multi-Tank"
@@ -6285,9 +6531,17 @@ msgstr "Nombre"
 msgid "Native"
 msgstr "Nativo"
 
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:21
+msgid "Necessary Only"
+msgstr ""
+
 #: src/components/controls/ArrangePanel.tsx:356
 msgid "Need at least 2 visible models to arrange"
 msgstr "Hacen falta al menos 2 modelos visibles para organizar"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:201
+msgid "Needs Attention"
+msgstr ""
 
 #: src/components/settings/PluginsSettingsTab.tsx:126
 msgctxt "plugin capability"
@@ -6341,7 +6595,7 @@ msgstr "Nunca"
 msgid "New Curve"
 msgstr "Curva nueva"
 
-#: src/app/page.tsx:11579
+#: src/app/page.tsx:11662
 msgid "New input device detected."
 msgstr "Se ha detectado un dispositivo de entrada nuevo."
 
@@ -6365,7 +6619,7 @@ msgstr "Nuevo preajuste…"
 msgid "New scene"
 msgstr "Nueva escena"
 
-#: src/components/controls/IslandsPanel.tsx:245
+#: src/components/controls/IslandsPanel.tsx:262
 msgid "Next (N)"
 msgstr "Siguiente (N)"
 
@@ -6407,7 +6661,7 @@ msgstr "No hay ninguna impresión en curso."
 msgid "No active printer"
 msgstr "Sin impresora activa"
 
-#: src/app/page.tsx:1554
+#: src/app/page.tsx:1563
 msgid "No autosave has succeeded this session. Save your project manually."
 msgstr "Ningún guardado automático ha funcionado en esta sesión. Guarda tu proyecto a mano."
 
@@ -6415,7 +6669,7 @@ msgstr "Ningún guardado automático ha funcionado en esta sesión. Guarda tu pr
 msgid "No autosave manifest found"
 msgstr "No hay ningún manifiesto de guardado automático"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:199
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:214
 msgid "No Brace"
 msgstr "Sin arriostrado"
 
@@ -6423,8 +6677,8 @@ msgstr "Sin arriostrado"
 msgid "No braces to remove on this model."
 msgstr "Este modelo no tiene riostras que quitar."
 
-#: src/app/page.tsx:5237
-#: src/app/page.tsx:5243
+#: src/app/page.tsx:5250
+#: src/app/page.tsx:5256
 msgid "No connected printer is available for upload."
 msgstr "No hay ninguna impresora conectada disponible para subir."
 
@@ -6512,12 +6766,12 @@ msgstr "No hay modelos cargados"
 msgid "No networked printers with valid IP addresses were found in this fleet"
 msgstr "No se ha encontrado en esta flota ninguna impresora en red con una dirección IP válida"
 
-#: src/app/page.tsx:3913
-#: src/app/page.tsx:3937
+#: src/app/page.tsx:3926
+#: src/app/page.tsx:3950
 msgid "No online printer is available for upload."
 msgstr "No hay ninguna impresora en línea disponible para subir."
 
-#: src/components/settings/profileFormAtoms.tsx:874
+#: src/components/settings/profileFormAtoms.tsx:903
 msgid "No other printer uses the same material settings and file format"
 msgstr "Ninguna otra impresora usa los mismos ajustes de material y formato de archivo"
 
@@ -6529,11 +6783,11 @@ msgstr "Aún no hay vista previa."
 msgid "No printer connected"
 msgstr "Sin impresora conectada"
 
-#: src/app/page.tsx:5298
+#: src/app/page.tsx:5311
 msgid "No printer IP address available for Print Now."
 msgstr "No hay dirección IP de impresora para Imprimir ahora."
 
-#: src/app/page.tsx:4970
+#: src/app/page.tsx:4983
 msgid "No printer IP address available for send operation."
 msgstr "No hay dirección IP de impresora para el envío."
 
@@ -6572,7 +6826,11 @@ msgstr "No hay archivos recientes"
 msgid "No registered scene import handler for {extension}."
 msgstr "No hay ningún importador de escenas para {extension}."
 
-#: src/app/page.tsx:3808
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:557
+msgid "No representative layers sampled"
+msgstr ""
+
+#: src/app/page.tsx:3821
 msgid "No resin selected"
 msgstr "Ninguna resina seleccionada"
 
@@ -6580,13 +6838,17 @@ msgstr "Ninguna resina seleccionada"
 msgid "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 msgstr "Todavía no hay instantáneas. Usa «Copiar ahora» para crear la primera copia local."
 
-#: src/features/scene/useSceneCollectionManager.ts:8324
+#: src/features/scene/useSceneCollectionManager.ts:8341
 msgid "No source file to restore this model from."
 msgstr "No hay un archivo de origen desde el que restaurar este modelo."
 
 #: src/components/settings/SponsorsCarousel.tsx:520
 msgid "No sponsors yet — be the first!"
 msgstr "Aún no hay patrocinadores. ¡Sé el primero!"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:301
+msgid "No supports"
+msgstr ""
 
 #: src/components/layout/EmptySceneState.tsx:104
 msgid "No supports needed for an empty scene."
@@ -6626,13 +6888,17 @@ msgctxt "Mesh analysis row"
 msgid "Non-manifold verts"
 msgstr "Vértices no manifold"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1100
+msgid "None"
+msgstr ""
+
 #: src/components/modals/SceneMaterialReassignModal.tsx:162
 msgid "None of these materials are available on <0>{newPrinterName}</0>."
 msgstr "Ninguno de estos materiales está disponible en <0>{newPrinterName}</0>."
 
 #: src/supports/Settings/components/TipSettingsCard.tsx:60
-#: src/supports/Settings/SupportSidebar.tsx:903
-#: src/supports/Settings/SupportSidebar.tsx:1067
+#: src/supports/Settings/SupportSidebar.tsx:991
+#: src/supports/Settings/SupportSidebar.tsx:1162
 msgid "Normal"
 msgstr "Normal"
 
@@ -6646,6 +6912,10 @@ msgstr "Normales"
 msgid "Not all slicers are created equal. This one's free!"
 msgstr "No todos los laminadores son iguales. ¡Este es gratis!"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:205
+msgid "Not Checked"
+msgstr ""
+
 #: src/components/settings/BackupsSettingsTab.tsx:1128
 msgid "Not connected"
 msgstr "Sin conectar"
@@ -6657,6 +6927,11 @@ msgstr "Aún sin crear"
 #: src/components/settings/SettingsModal.tsx:1900
 msgid "Not Now"
 msgstr "Ahora no"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1128
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1491
+msgid "Not scanned"
+msgstr ""
 
 #: src/components/settings/LocalBackupsSettingsTab.tsx:766
 msgid "Not selected"
@@ -6760,10 +7035,10 @@ msgstr "Altura de capa sin conexión"
 msgid "Offline layer height override in micrometers"
 msgstr "Altura de capa sin conexión, en micrómetros"
 
-#: src/supports/Settings/SupportSidebar.tsx:893
-#: src/supports/Settings/SupportSidebar.tsx:893
-#: src/supports/Settings/SupportSidebar.tsx:1057
-#: src/supports/Settings/SupportSidebar.tsx:1057
+#: src/supports/Settings/SupportSidebar.tsx:981
+#: src/supports/Settings/SupportSidebar.tsx:981
+#: src/supports/Settings/SupportSidebar.tsx:1152
+#: src/supports/Settings/SupportSidebar.tsx:1152
 msgid "Offset"
 msgstr "Desfase"
 
@@ -6817,7 +7092,7 @@ msgid "ON (Required)"
 msgstr "SÍ (obligatorio)"
 
 #. Tool rail label. Short for "lay the model flat on a selected face"; keep it terse so the rail entry stays one line.
-#: src/components/controls/toolRailEntries.ts:53
+#: src/components/controls/toolRailEntries.ts:55
 msgid "On-Face"
 msgstr "Sobre cara"
 
@@ -6854,7 +7129,7 @@ msgstr "Un archivo por modelo"
 msgid "One file per plate"
 msgstr "Un archivo por placa"
 
-#: src/app/page.tsx:7986
+#: src/app/page.tsx:8045
 msgid "One or more models have hole punches that haven’t been applied. Hole punches must be baked into the geometry before slicing or they will not appear in the output."
 msgstr "Uno o varios modelos tienen agujeros sin aplicar. Los agujeros tienen que integrarse en la geometría antes de laminar; si no, no aparecerán en el resultado."
 
@@ -6980,7 +7255,11 @@ msgstr "Abrir escena…"
 msgid "Open Settings..."
 msgstr "Abrir los ajustes..."
 
-#: src/app/page.tsx:7977
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:961
+msgid "Open the full Printability Report"
+msgstr ""
+
+#: src/app/page.tsx:8036
 msgid "Open the Hollow tool to apply the hollowing, or continue and supports will follow the current mesh."
 msgstr "Abre la herramienta Vaciar para aplicar el vaciado, o continúa y los soportes seguirán la malla actual."
 
@@ -6993,7 +7272,7 @@ msgstr "Abriendo"
 msgid "Opening in UVTools"
 msgstr "Abriendo en UVTools"
 
-#: src/app/page.tsx:8319
+#: src/app/page.tsx:8378
 msgid "Opening scene…"
 msgstr "Abriendo escena…"
 
@@ -7005,20 +7284,24 @@ msgstr "Operación"
 msgid "Optional details if you want them."
 msgstr "Detalles opcionales, por si te interesan."
 
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
+msgid "Orbit leaf contact disks inside the local downward surface cap toward their host knot to reduce standoff cylinders on edges and corners."
+msgstr ""
+
 #: src/features/scene/sceneHistoryLabels.ts:25
 msgctxt "Undo history entry"
 msgid "Organic cut"
 msgstr "Corte orgánico"
 
-#: src/components/controls/toolRailEntries.ts:54
+#: src/components/controls/toolRailEntries.ts:56
 msgid "Orient flat against plate"
 msgstr "Orientar plano sobre la placa"
 
-#: src/components/controls/AutoRotationPanel.tsx:66
+#: src/components/controls/AutoRotationPanel.tsx:67
 msgid "Orient Model"
 msgstr "Orientar modelo"
 
-#: src/app/page.tsx:11422
+#: src/app/page.tsx:11505
 msgid "Orienting Model"
 msgstr "Orientando el modelo"
 
@@ -7026,7 +7309,7 @@ msgstr "Orientando el modelo"
 msgid "Origin"
 msgstr "Origen"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:198
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:213
 msgid "Origin Colors"
 msgstr "Colores de origen"
 
@@ -7063,7 +7346,7 @@ msgid "Outside plate"
 msgstr "Fuera de la placa"
 
 #. View mode colouring surfaces by how steeply they overhang, which is where supports are needed.
-#: src/components/controls/IslandsPanel.tsx:260
+#: src/components/controls/IslandsPanel.tsx:277
 #: src/features/shaders/mesh/types.ts:44
 msgid "Overhangs"
 msgstr "Voladizos"
@@ -7090,6 +7373,10 @@ msgstr "Radio de solapamiento: 1"
 #: src/features/slicing/components/SlicingPanel.tsx:2670
 msgid "Override On"
 msgstr "Anulación activa"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:207
+msgid "Override the coverage slider to 100% and place supports on every detected island, including shallow ledges and surface micro-texture."
+msgstr ""
 
 #: src/components/settings/BackupsSettingsTab.tsx:1419
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1138
@@ -7135,11 +7422,11 @@ msgstr "Frase de contraseña del paquete"
 msgid "Packages you import run with your permissions and can read any file you can read, open network connections, and crash the app if they misbehave. Disabling this stops new imports; packages already installed stay on disk."
 msgstr "Los paquetes que importas se ejecutan con tus permisos y pueden leer cualquier archivo que tú puedas leer, abrir conexiones de red y hacer que la aplicación se cierre si fallan. Al desactivar esto se impiden nuevas importaciones; los paquetes ya instalados se quedan en el disco."
 
-#: src/components/controls/AutoRotationPanel.tsx:75
+#: src/components/controls/AutoRotationPanel.tsx:76
 msgid "Paint areas to keep support-free. Orientation avoids them."
 msgstr "Pinta las zonas que quieres dejar sin soportes. La orientación las evita."
 
-#: src/components/controls/AutoRotationPanel.tsx:76
+#: src/components/controls/AutoRotationPanel.tsx:77
 msgid "Paint nogo areas for supports. Blocked contact is refused when generating supports and avoided when orienting."
 msgstr "Pinta zonas vetadas para los soportes. Un contacto bloqueado se rechaza al generar soportes y se evita al orientar."
 
@@ -7162,6 +7449,10 @@ msgstr "Coloca las herramientas en una columna en el borde izquierdo o en una ba
 msgid "Part {0}: {1} triangles"
 msgstr "Pieza {0}: {1} triángulos"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:260
+msgid "Part rocking ({defl}) exceeds the layer-shift limit."
+msgstr ""
+
 #: src/components/scene/MeshRepairReportModal.tsx:453
 msgid "Parts"
 msgstr "Piezas"
@@ -7170,7 +7461,7 @@ msgstr "Piezas"
 msgid "Parts of this mesh are not closed — edges are left open, faces cross through each other, or surfaces do not quite meet. Slicing and support placement expect a sealed solid, so defects can reach the print without showing up here first."
 msgstr "Algunas partes de esta malla no están cerradas: hay aristas abiertas, caras que se cruzan entre sí o superficies que no llegan a unirse. El laminado y la colocación de soportes necesitan un sólido cerrado, así que los defectos pueden llegar a la impresión sin que se vean antes aquí."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:81
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:73
 msgid "Passes that run after placement — how much one trunk may carry, and the coverage the gap-filler must reach"
 msgstr "Pasadas que se ejecutan tras la colocación: cuánto puede cargar un tronco y qué cobertura debe alcanzar el relleno de huecos"
 
@@ -7207,6 +7498,18 @@ msgstr "En pausa"
 #: src/components/organisms/modals/PrintingModals.tsx:1861
 msgid "Pausing…"
 msgstr "Pausando…"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1258
+msgid "Peak peel"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:256
+msgid "Peak support load reaches {peak}."
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:540
+msgid "Peel Profile"
+msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:873
 #: src/components/organisms/modals/PrintingModals.tsx:874
@@ -7296,7 +7599,7 @@ msgstr "Punto de anclaje"
 msgid "Placement message."
 msgstr "Mensaje de colocación."
 
-#: src/app/page.tsx:11412
+#: src/app/page.tsx:11495
 msgid "Placing and bracing supports…"
 msgstr "Colocando y arriostrando los soportes…"
 
@@ -7314,7 +7617,7 @@ msgid "Plate {index}"
 msgstr "Placa {index}"
 
 #. What the build plate's name widget shows while the plate has no name of its own, including after the plate is cleared or a new scene is started. The number is the plate's, plural forms come later with multiple plates.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1896
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1919
 msgid "Plate 1"
 msgstr "Placa 1"
 
@@ -7351,7 +7654,7 @@ msgstr "Ten paciencia mientras calculamos el relleno válido más denso."
 msgid "Please be patient while we process your models."
 msgstr "Ten paciencia mientras procesamos tus modelos."
 
-#: src/app/page.tsx:2142
+#: src/app/page.tsx:2160
 msgid "Please be patient while we rebuild the model."
 msgstr "Ten paciencia mientras reconstruimos el modelo."
 
@@ -7376,10 +7679,10 @@ msgstr "Usa: {extensions}"
 msgid "Please verify before continuing:"
 msgstr "Comprueba lo siguiente antes de continuar:"
 
-#: src/app/page.tsx:2154
-#: src/app/page.tsx:2164
-#: src/app/page.tsx:2174
-#: src/app/page.tsx:2183
+#: src/app/page.tsx:2172
+#: src/app/page.tsx:2182
+#: src/app/page.tsx:2192
+#: src/app/page.tsx:2201
 #: src/features/scene/arrange/useArrangeManager.ts:200
 msgid "Please wait a moment."
 msgstr "Espera un momento."
@@ -7436,7 +7739,7 @@ msgstr "Posición"
 msgid "Positioning models and validating placement."
 msgstr "Colocando los modelos y validando la posición."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:79
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:72
 msgid "Post-processing"
 msgstr "Posprocesado"
 
@@ -7508,7 +7811,7 @@ msgid "Presets"
 msgstr "Preajustes"
 
 #. Sits under the Blocker Painting Mode heading. {clearLabel} and {doneLabel} are the Clear and Done button labels; keep them as placeholders so the two always match the buttons.
-#: src/components/controls/AutoRotationPanel.tsx:220
+#: src/components/controls/AutoRotationPanel.tsx:222
 msgid "Press <0>{clearLabel}</0> to reset all, or <1>{doneLabel}</1> to apply."
 msgstr "Pulsa <0>{clearLabel}</0> para reiniciar todo, o <1>{doneLabel}</1> para aplicar."
 
@@ -7525,7 +7828,7 @@ msgstr "La vista previa es en vivo. <0>Aplicar</0> la guarda."
 msgid "Preview Model"
 msgstr "Modelo de vista previa"
 
-#: src/components/controls/IslandsPanel.tsx:221
+#: src/components/controls/IslandsPanel.tsx:238
 msgid "Previous (B)"
 msgstr "Anterior (B)"
 
@@ -7573,27 +7876,36 @@ msgstr "Archivos de impresión"
 msgid "Print readiness confirmation"
 msgstr "Comprobación previa a la impresión"
 
-#: src/app/page.tsx:572
+#: src/app/page.tsx:582
 msgid "Print start failed: {reason}"
 msgstr "No se ha podido iniciar la impresión: {reason}"
 
-#: src/app/page.tsx:3984
-#: src/app/page.tsx:5319
+#: src/app/page.tsx:3997
+#: src/app/page.tsx:5332
 msgid "Print started"
 msgstr "Impresión iniciada"
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:567
+#: src/app/page.tsx:577
 msgid "Print started successfully • Plate #{plateId}."
 msgstr "Impresión iniciada correctamente • Placa n.º {plateId}."
 
-#: src/app/page.tsx:568
+#: src/app/page.tsx:578
 msgid "Print started successfully."
 msgstr "Impresión iniciada correctamente."
 
 #: src/components/organisms/modals/PrintingModals.tsx:891
 msgid "Print started. Use <0>Monitor</0> in the top bar to view live progress and webcam."
 msgstr "Impresión iniciada. Usa <0>Monitor</0> en la barra superior para seguir el progreso y la cámara web en directo."
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:977
+msgid "Printability"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1400
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1401
+msgid "Printability Report"
+msgstr ""
 
 #. Static field-label shown above the printer name in the topbar badge (like "Printer: <name>"), not an instruction. Only shown when a profile has a single printer, so there is no fleet to pick from.
 #: src/components/layout/TopBar.tsx:528
@@ -7708,7 +8020,7 @@ msgctxt "Title of the panel with the sliced file and its print actions"
 msgid "Printing"
 msgstr "Impresión"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:195
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:206
 msgid "Prioritize Dual"
 msgstr "Priorizar los dobles"
 
@@ -7728,7 +8040,7 @@ msgstr "Copias privadas en GitHub"
 msgid "Private repo ready"
 msgstr "Repositorio privado listo"
 
-#: src/app/page.tsx:3986
+#: src/app/page.tsx:3999
 msgid "Processing"
 msgstr "Procesando"
 
@@ -7736,9 +8048,9 @@ msgstr "Procesando"
 msgid "Processing {count, plural, one {# model} other {# models}}"
 msgstr "Procesando {count, plural, one {# modelo} other {# modelos}}"
 
-#: src/app/page.tsx:2133
-#: src/app/page.tsx:11402
-#: src/app/page.tsx:11414
+#: src/app/page.tsx:2151
+#: src/app/page.tsx:11485
+#: src/app/page.tsx:11497
 msgid "Processing 1 model"
 msgstr "Procesando 1 modelo"
 
@@ -7750,11 +8062,11 @@ msgstr "Procesando la importación…"
 msgid "Processing on {backend}… elapsed {elapsed}"
 msgstr "Procesando en {backend}… transcurrido {elapsed}"
 
-#: src/app/page.tsx:3981
+#: src/app/page.tsx:3994
 msgid "Processing on device"
 msgstr "Procesando en la impresora"
 
-#: src/app/page.tsx:5080
+#: src/app/page.tsx:5093
 msgid "Processing on device…"
 msgstr "Procesando en la impresora…"
 
@@ -7766,6 +8078,10 @@ msgstr "Perfil"
 msgid "Profile packs add presets and material profiles. A sideloaded package adds code and needs a publisher you trust."
 msgstr "Los paquetes de perfiles añaden preajustes y perfiles de material. Un paquete instalado desde archivo añade código y necesita un editor de tu confianza."
 
+#: src/components/settings/profileFormAtoms.tsx:898
+msgid "Profile Sharing"
+msgstr ""
+
 #: src/components/settings/BackupsSettingsTab.tsx:1421
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1140
 msgid "Profiles"
@@ -7775,7 +8091,7 @@ msgstr "Perfiles"
 msgid "Progress"
 msgstr "Progreso"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
 msgid "Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)"
 msgstr "Área proyectada que soporta cada soporte: cuanto menor, más soportes y más juntos (separación de la rejilla ≈ √valor)"
 
@@ -7857,7 +8173,7 @@ msgstr "Volver a laminar"
 msgid "Re-slice required after profile change"
 msgstr "Es necesario volver a laminar tras cambiar de perfil"
 
-#: src/app/page.tsx:4385
+#: src/app/page.tsx:4398
 msgid "Reading autosaved scene…"
 msgstr "Leyendo la escena guardada automáticamente…"
 
@@ -7870,8 +8186,8 @@ msgstr "Listo"
 msgid "Ready for your next adventure?"
 msgstr "¿Todo listo para tu próxima aventura?"
 
-#: src/app/page.tsx:3982
-#: src/app/page.tsx:5180
+#: src/app/page.tsx:3995
+#: src/app/page.tsx:5193
 msgid "Ready to print"
 msgstr "Lista para imprimir"
 
@@ -7884,7 +8200,7 @@ msgstr "Reasignar materiales"
 msgid "Reassign scene materials"
 msgstr "Reasignar los materiales de la escena"
 
-#: src/app/page.tsx:2153
+#: src/app/page.tsx:2171
 msgid "Rebuilding the model geometry with the latest hollowing settings."
 msgstr "Reconstruyendo la geometría del modelo con los últimos ajustes de vaciado."
 
@@ -7900,7 +8216,7 @@ msgstr "Superficie reconstruida como sólido: {to} triángulos (antes {from}), c
 msgid "Rebuilt the surface into a solid: {to} triangles from {from}, with {percent}% more volume."
 msgstr "Superficie reconstruida como sólido: {to} triángulos (antes {from}), con un {percent}% más de volumen."
 
-#: src/components/controls/IslandsPanel.tsx:166
+#: src/components/controls/IslandsPanel.tsx:178
 msgid "Recalculating…"
 msgstr "Recalculando…"
 
@@ -7951,10 +8267,6 @@ msgstr "Avisar al arrancar"
 msgid "Recovery state"
 msgstr "Estado de recuperación"
 
-#: src/components/controls/IslandsPanel.tsx:471
-msgid "Reduce intersections"
-msgstr "Reducir intersecciones"
-
 #: src/components/controls/ArrangePanel.tsx:354
 #: src/components/controls/ArrangePanel.tsx:377
 msgid "Reduce Total Copies to 1 before arranging"
@@ -7986,9 +8298,25 @@ msgstr "Actualizar el historial"
 msgid "Refresh print files"
 msgstr "Actualizar los archivos de impresión"
 
-#: src/components/controls/IslandsPanel.tsx:259
+#: src/components/controls/IslandsPanel.tsx:276
 msgid "Regions where both voxel and geometric islands overlap"
 msgstr "Regiones donde se solapan las islas de vóxeles y las geométricas"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1378
+msgid "Reinforce"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:69
+msgid "Reinforce overloaded supports"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:337
+msgid "Reinforced {count} weak members"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:336
+msgid "Reinforced 1 weak member"
+msgstr ""
 
 #: src/features/updater/updaterMessages.ts:24
 msgid "Release {releaseDate}"
@@ -8044,6 +8372,10 @@ msgstr "Al recargar se carga el código de un complemento instalado o se liberan
 msgid "Remaining"
 msgstr "Restante"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1389
+msgid "Remaining hotspots are at clearance or size limit"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:329
 #: src/components/settings/GeneralSettingsTab.tsx:333
 msgid "Remember window positions"
@@ -8063,7 +8395,7 @@ msgstr "Remallar {modelName}"
 msgid "Remesh failed: {message}"
 msgstr "Falló el remallado: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8495
+#: src/features/scene/useSceneCollectionManager.ts:8512
 msgid "Remesh needs the desktop app."
 msgstr "El remallado necesita la aplicación de escritorio."
 
@@ -8173,7 +8505,7 @@ msgctxt "Undo history entry"
 msgid "Remove stump"
 msgstr "Quitar tocón"
 
-#: src/components/controls/IslandsPanel.tsx:449
+#: src/components/controls/IslandsPanel.tsx:466
 msgid "Remove supported clusters"
 msgstr "Quitar los grupos ya soportados"
 
@@ -8228,7 +8560,7 @@ msgid "Rename {name}"
 msgstr "Renombrar {name}"
 
 #. Tooltip on the pencil beside the build plate's name.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1897
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1920
 msgid "Rename build plate"
 msgstr "Renombrar la placa de impresión"
 
@@ -8308,7 +8640,7 @@ msgctxt "Undo history entry"
 msgid "Repair {modelName}"
 msgstr "Reparar {modelName}"
 
-#: src/app/page.tsx:2916
+#: src/app/page.tsx:2929
 msgid "Repair Again"
 msgstr "Reparar de nuevo"
 
@@ -8386,15 +8718,15 @@ msgstr "Reparando malla"
 msgid "Repairs holes, broken surfaces, and other mesh problems."
 msgstr "Repara agujeros, superficies rotas y otros problemas de malla."
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:162
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:133
 msgid "Repeat Interval"
 msgstr "Intervalo de repetición"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:180
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:152
 msgid "Repeating Pattern"
 msgstr "Patrón repetido"
 
-#: src/components/controls/AutoSupportPanel.tsx:593
+#: src/components/controls/AutoSupportPanel.tsx:713
 msgid "Replace all"
 msgstr "Sustituirlos todos"
 
@@ -8451,7 +8783,7 @@ msgstr "Restablece los cambios del tema actual a los valores del preajuste selec
 msgid "Reset cut settings to defaults"
 msgstr "Restablecer los ajustes de corte"
 
-#: src/components/controls/IslandsPanel.tsx:499
+#: src/components/controls/IslandsPanel.tsx:494
 msgid "Reset defaults"
 msgstr "Restablecer los valores por defecto"
 
@@ -8465,11 +8797,11 @@ msgctxt "Undo history entry"
 msgid "Reset hollowing"
 msgstr "Restablecer el vaciado"
 
-#: src/components/layout/FloatingPanelStack.tsx:1063
+#: src/components/layout/FloatingPanelStack.tsx:1065
 msgid "Reset Layout"
 msgstr "Restablecer disposición"
 
-#: src/app/page.tsx:9050
+#: src/app/page.tsx:9109
 #: src/components/controls/TransformControls.tsx:442
 msgid "Reset Rotation"
 msgstr "Restablecer rotación"
@@ -8478,7 +8810,7 @@ msgstr "Restablecer rotación"
 msgid "Reset saved window layout"
 msgstr "Restablecer la distribución guardada"
 
-#: src/app/page.tsx:9050
+#: src/app/page.tsx:9109
 #: src/components/controls/TransformControls.tsx:592
 msgid "Reset Scale"
 msgstr "Restablecer escala"
@@ -8492,7 +8824,7 @@ msgstr "Restablecer los colores predeterminados de selección y de puntero encim
 msgid "Reset stream slot"
 msgstr "Restablecer la emisión"
 
-#: src/components/layout/FloatingPanelStack.tsx:1062
+#: src/components/layout/FloatingPanelStack.tsx:1064
 msgid "Reset Window"
 msgstr "Restablecer ventana"
 
@@ -8518,7 +8850,7 @@ msgstr "La resina está mezclada, hay suficiente para la impresión y está a te
 msgid "Resizing supports"
 msgstr "Redimensionando soportes"
 
-#: src/components/controls/IslandsPanel.tsx:342
+#: src/components/controls/IslandsPanel.tsx:359
 msgid "Resolution"
 msgstr "Resolución"
 
@@ -8545,7 +8877,7 @@ msgid "Restore as Current"
 msgstr "Restaurar como actual"
 
 #: src/features/mesh-smoothing/MeshSmoothingSettingsPanel.tsx:206
-#: src/supports/Settings/SupportSidebar.tsx:1200
+#: src/supports/Settings/SupportSidebar.tsx:1300
 msgid "Restore defaults"
 msgstr "Restaurar los valores por defecto"
 
@@ -8564,8 +8896,8 @@ msgstr "¿Restaurar los valores por defecto?"
 msgid "Restore Factory Defaults?"
 msgstr "¿Restaurar los valores de fábrica?"
 
-#: src/app/page.tsx:4417
 #: src/app/page.tsx:4430
+#: src/app/page.tsx:4443
 msgid "Restore Failed"
 msgstr "Error al restaurar"
 
@@ -8608,6 +8940,10 @@ msgstr "Reintentar"
 msgid "Retry Upload"
 msgstr "Reintentar la subida"
 
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:33
+msgid "Return the selected models to the height they came in at."
+msgstr ""
+
 #: src/supports/Settings/components/PresetSelector.tsx:611
 msgid "Revert Changes"
 msgstr "Descartar los cambios"
@@ -8617,7 +8953,7 @@ msgid "Review plugin before install"
 msgstr "Revisar el complemento antes de instalarlo"
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1995
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2018
 msgid "Right"
 msgstr "Dcha."
 
@@ -8625,7 +8961,7 @@ msgstr "Dcha."
 msgid "Right-click to add · Drag to move · Use inspector to remove"
 msgstr "Clic derecho para añadir · Arrastra para mover · Quítalo desde el inspector"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:197
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:212
 msgid "Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)"
 msgstr "Rodea cada mínimo de la malla con contactos en su propio flanco, para que una sección arranque sobre una base y no sobre una aguja (activado por defecto)"
 
@@ -8634,14 +8970,22 @@ msgstr "Rodea cada mínimo de la malla con contactos en su propio flanco, para q
 msgid "Roads? Where we're printing, we don't need roads."
 msgstr "¿Carreteras? Donde imprimimos, no necesitamos carreteras."
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1325
+msgid "Rocking"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:321
+msgid "Rocking · {defl}"
+msgstr ""
+
 #. Abbreviated label for the root disk height, in a three-column grid of narrow number inputs. Keep it short.
 #: src/supports/Settings/components/RootsSettingsCard.tsx:32
 msgid "Root Disk H"
 msgstr "Alt. disco"
 
-#: src/supports/Settings/SupportSidebar.tsx:979
-#: src/supports/Settings/SupportSidebar.tsx:1137
-#: src/supports/Settings/SupportSidebar.tsx:1137
+#: src/supports/Settings/SupportSidebar.tsx:1074
+#: src/supports/Settings/SupportSidebar.tsx:1237
+#: src/supports/Settings/SupportSidebar.tsx:1237
 msgid "Root Disk Height"
 msgstr "Altura del disco de la raíz"
 
@@ -8649,10 +8993,10 @@ msgstr "Altura del disco de la raíz"
 msgid "Roots"
 msgstr "Raíces"
 
-#: src/supports/Settings/SupportSidebar.tsx:963
-#: src/supports/Settings/SupportSidebar.tsx:963
-#: src/supports/Settings/SupportSidebar.tsx:1120
-#: src/supports/Settings/SupportSidebar.tsx:1120
+#: src/supports/Settings/SupportSidebar.tsx:1058
+#: src/supports/Settings/SupportSidebar.tsx:1058
+#: src/supports/Settings/SupportSidebar.tsx:1220
+#: src/supports/Settings/SupportSidebar.tsx:1220
 msgid "Roots Diameter"
 msgstr "Diámetro de las raíces"
 
@@ -8724,7 +9068,7 @@ msgstr "Ejecutar el escaneo por líneas en TypeScript"
 msgid "Running"
 msgstr "En curso"
 
-#: src/components/controls/AutoSupportPanel.tsx:344
+#: src/components/controls/autoSupport/AutoSupportActionsRow.tsx:102
 msgid "Running…"
 msgstr "Ejecutando…"
 
@@ -8776,7 +9120,7 @@ msgstr "Guardar los ajustes actuales en este preajuste"
 msgid "Save Error"
 msgstr "Error al guardar"
 
-#: src/supports/Settings/SupportSidebar.tsx:1193
+#: src/supports/Settings/SupportSidebar.tsx:1293
 msgid "Save failed"
 msgstr "No se ha podido guardar"
 
@@ -8810,7 +9154,7 @@ msgstr "Guardar escena como…"
 msgid "Save scene options"
 msgstr "Opciones de guardado de la escena"
 
-#: src/supports/Settings/SupportSidebar.tsx:1193
+#: src/supports/Settings/SupportSidebar.tsx:1293
 msgid "Save settings"
 msgstr "Guardar los ajustes"
 
@@ -8832,7 +9176,7 @@ msgid "Save webcam snapshot"
 msgstr "Guardar una captura de la cámara web"
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:639
-#: src/supports/Settings/SupportSidebar.tsx:1193
+#: src/supports/Settings/SupportSidebar.tsx:1293
 msgid "Saved"
 msgstr "Guardado"
 
@@ -8867,11 +9211,11 @@ msgctxt "Undo history entry"
 msgid "Scale {modelName}"
 msgstr "Escalar {modelName}"
 
-#: src/components/controls/IslandsPanel.tsx:392
+#: src/components/controls/IslandsPanel.tsx:409
 msgid "Scale markers with area"
 msgstr "Escalar los marcadores según el área"
 
-#: src/components/controls/IslandsPanel.tsx:337
+#: src/components/controls/IslandsPanel.tsx:354
 msgid "Scan"
 msgstr "Escaneo"
 
@@ -8884,7 +9228,7 @@ msgstr "Volver a escanear"
 msgid "Scan failed: {message}"
 msgstr "No se han podido buscar los soportes: {message}"
 
-#: src/components/controls/AutoSupportPanel.tsx:334
+#: src/components/controls/AutoSupportPanel.tsx:496
 msgid "Scan for islands if needed, then place automatic supports on this model"
 msgstr "Busca islas si hace falta y coloca soportes automáticos en este modelo"
 
@@ -8892,29 +9236,33 @@ msgstr "Busca islas si hace falta y coloca soportes automáticos en este modelo"
 msgid "Scan for Supports"
 msgstr "Buscar soportes"
 
-#: src/components/controls/IslandsPanel.tsx:184
+#: src/components/controls/IslandsPanel.tsx:196
 msgid "Scan Islands"
 msgstr "Escanear islas"
 
-#: src/components/scene/ScanProgressBar.tsx:51
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:230
+msgid "Scan overhangs or generate supports to check printability."
+msgstr ""
+
+#: src/components/scene/ScanProgressBar.tsx:56
 msgid "Scan progress"
 msgstr "Progreso del escaneo"
 
-#: src/components/controls/IslandsPanel.tsx:147
+#: src/components/controls/IslandsPanel.tsx:158
 msgid "Scan settings"
 msgstr "Ajustes del escaneo"
 
-#: src/components/controls/IslandsPanel.tsx:290
-#: src/components/controls/IslandsPanel.tsx:291
+#: src/components/controls/IslandsPanel.tsx:307
+#: src/components/controls/IslandsPanel.tsx:308
 msgid "Scan Settings"
 msgstr "Ajustes del escaneo"
 
 #. Tool rail entry in Support mode. Selecting it shows the Islands panel.
-#: src/components/controls/toolRailEntries.ts:164
+#: src/components/controls/toolRailEntries.ts:166
 msgid "Scan the model for unsupported islands"
 msgstr "Escanear el modelo en busca de islas sin soporte"
 
-#: src/components/controls/IslandsPanel.tsx:280
+#: src/components/controls/IslandsPanel.tsx:297
 msgid "Scan the model to detect unsupported islands"
 msgstr "Escanea el modelo para detectar islas sin soporte"
 
@@ -8926,7 +9274,7 @@ msgstr "Soportes buscados en {modelName}."
 msgid "Scanning for Supports…"
 msgstr "Buscando soportes…"
 
-#: src/app/page.tsx:11412
+#: src/app/page.tsx:11495
 msgid "Scanning islands & minima…"
 msgstr "Buscando islas y mínimos…"
 
@@ -8944,7 +9292,7 @@ msgid "Scanning your network for {presetName} printers…"
 msgstr "Buscando impresoras {presetName} en tu red…"
 
 #: src/components/controls/IslandScanCard.tsx:146
-#: src/components/controls/IslandsPanel.tsx:184
+#: src/components/controls/IslandsPanel.tsx:196
 #: src/components/settings/UvToolsSettingsTab.tsx:176
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:49
 msgid "Scanning…"
@@ -8995,7 +9343,7 @@ msgstr "Decisión de vaciado al importar la escena"
 msgid "Scene import placement decision"
 msgstr "Colocación de la escena importada"
 
-#: src/app/page.tsx:4499
+#: src/app/page.tsx:4512
 msgid "Scene is too large to save"
 msgstr "La escena es demasiado grande para guardarla"
 
@@ -9020,7 +9368,7 @@ msgstr "Superposición ambiental de la escena en la miniatura"
 msgid "Scene was hollowed before export"
 msgstr "La escena se vació antes de exportarla"
 
-#: src/components/controls/toolRailEntries.ts:62
+#: src/components/controls/toolRailEntries.ts:64
 msgid "Sculpt and smooth surface"
 msgstr "Esculpir y suavizar la superficie"
 
@@ -9129,7 +9477,7 @@ msgstr "Elige una clave de LocalStorage a la izquierda para ver su valor."
 msgid "Select a matching material during import instead."
 msgstr "Elige un material equivalente al importar."
 
-#: src/app/page.tsx:4974
+#: src/app/page.tsx:4987
 msgid "Select a matching material profile before upload."
 msgstr "Selecciona un perfil de material que encaje antes de subir."
 
@@ -9224,7 +9572,7 @@ msgstr "Carpeta elegida"
 msgid "Selected material"
 msgstr "Material seleccionado"
 
-#: src/app/page.tsx:542
+#: src/app/page.tsx:552
 msgid "Selected material on this printer does not match sliced layer height {layerHeight} mm."
 msgstr "El material seleccionado en esta impresora no coincide con la altura de capa laminada de {layerHeight} mm."
 
@@ -9270,12 +9618,12 @@ msgid "Selection Color"
 msgstr "Color de selección"
 
 #. Shown while dragging a selection rectangle right to left, which takes every object the rectangle touches. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3603
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3672
 msgid "Selection Mode: Contact (Right to Left)"
 msgstr "Modo de selección: contacto (de derecha a izquierda)"
 
 #. Shown while dragging a selection rectangle left to right, which takes only the objects the rectangle fully encloses. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3607
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3676
 msgid "Selection Mode: Enclosed (Left to Right)"
 msgstr "Modo de selección: volumen completo (de izquierda a derecha)"
 
@@ -9294,7 +9642,7 @@ msgctxt "Mesh analysis row"
 msgid "Self-intersections"
 msgstr "Autointersecciones"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
 msgid "Self-Support Angle"
 msgstr "Ángulo de autosoporte"
 
@@ -9302,7 +9650,7 @@ msgstr "Ángulo de autosoporte"
 msgid "Semantic status colors"
 msgstr "Colores semánticos de estado"
 
-#: src/app/page.tsx:550
+#: src/app/page.tsx:560
 msgid "Send failed: {reason}"
 msgstr "No se ha podido enviar: {reason}"
 
@@ -9318,7 +9666,7 @@ msgstr "Enviar el archivo de impresión generado a la impresora seleccionada"
 msgid "Send sliced files to UVTools for analysis"
 msgstr "Envía los archivos laminados a UVTools para analizarlos"
 
-#: src/app/page.tsx:3821
+#: src/app/page.tsx:3834
 #: src/features/printing/components/PrintingPanel.tsx:76
 msgid "Send to Printer"
 msgstr "Enviar a la impresora"
@@ -9424,11 +9772,11 @@ msgstr "Vástago"
 msgid "Shaft Ø range"
 msgstr "Rango de Ø del vástago"
 
-#: src/components/controls/IslandsPanel.tsx:260
+#: src/components/controls/IslandsPanel.tsx:277
 msgid "Shallow surfaces detected by the mesh-normal classifier (the surfaces auto-supports grid)"
 msgstr "Superficies poco inclinadas detectadas por el clasificador de normales de la malla (las superficies que los soportes automáticos cubren con rejilla)"
 
-#: src/components/settings/profileFormAtoms.tsx:925
+#: src/components/settings/profileFormAtoms.tsx:930
 msgid "Share this material profile with other printers"
 msgstr "Compartir este perfil de material con otras impresoras"
 
@@ -9464,7 +9812,11 @@ msgstr "Grosor de la pared en milímetros"
 msgid "Shells:"
 msgstr "Cascarones:"
 
-#: src/components/controls/AutoRotationPanel.tsx:68
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1295
+msgid "Short regions"
+msgstr ""
+
+#: src/components/controls/AutoRotationPanel.tsx:69
 msgid "Shortest Print Time"
 msgstr "Menor tiempo de impresión"
 
@@ -9489,7 +9841,7 @@ msgstr "Mostrar el alfa como 0-100 %"
 msgid "Show alpha as 0-255"
 msgstr "Mostrar el alfa como 0-255"
 
-#: src/components/controls/IslandsPanel.tsx:370
+#: src/components/controls/IslandsPanel.tsx:387
 msgid "Show already-supported islands"
 msgstr "Mostrar las islas ya soportadas"
 
@@ -9524,8 +9876,8 @@ msgstr "Mostrar los nodos en los vóxeles"
 
 #. Tool rail entry that toggles the model list panel on the left. The list is the panel titled "Models".
 #. Tool rail entry that toggles the model list panel on the left. The list is the panel titled "Models".
-#: src/components/controls/toolRailEntries.ts:72
-#: src/components/controls/toolRailEntries.ts:197
+#: src/components/controls/toolRailEntries.ts:74
+#: src/components/controls/toolRailEntries.ts:194
 msgid "Show or hide the model list"
 msgstr "Mostrar u ocultar la lista de modelos"
 
@@ -9533,7 +9885,7 @@ msgstr "Mostrar u ocultar la lista de modelos"
 msgid "Show placement tooltips next to the cursor while adding supports."
 msgstr "Muestra consejos de colocación junto al cursor al añadir soportes."
 
-#: src/components/controls/IslandsPanel.tsx:379
+#: src/components/controls/IslandsPanel.tsx:396
 msgid "Show plate-contact islands"
 msgstr "Mostrar las islas en contacto con la placa"
 
@@ -9545,7 +9897,7 @@ msgstr "Mostrar los archivos de impresión del almacenamiento local"
 msgid "Show print files from USB storage"
 msgstr "Mostrar los archivos de impresión del almacenamiento USB"
 
-#: src/app/page.tsx:2921
+#: src/app/page.tsx:2934
 msgid "Show Report"
 msgstr "Mostrar informe"
 
@@ -9566,11 +9918,15 @@ msgstr "Mostrar la vista previa del corte"
 msgid "Show Tuner"
 msgstr "Mostrar el afinador"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:951
+msgid "Show unsupported areas and support stress on the model"
+msgstr ""
+
 #: src/components/settings/GeneralSettingsTab.tsx:392
 msgid "Shows \"Cannot Place Support\" and \"Stability Warning\" tooltips."
 msgstr "Muestra los consejos «No se puede colocar el soporte» y «Aviso de estabilidad»."
 
-#: src/components/controls/IslandsPanel.tsx:332
+#: src/components/controls/IslandsPanel.tsx:349
 msgid "Shows the Voxels, Minima, Coincident, and Overhangs layer toggles."
 msgstr "Muestra los interruptores de capa Vóxeles, Mínimos, Coincidentes y Voladizos."
 
@@ -9587,7 +9943,7 @@ msgstr "Envolver {modelName}"
 msgid "Shrink-Wrap failed: {message}"
 msgstr "Falló la envoltura: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8550
+#: src/features/scene/useSceneCollectionManager.ts:8567
 msgid "Shrink-Wrap needs the desktop app."
 msgstr "Envolver necesita la aplicación de escritorio."
 
@@ -9625,11 +9981,11 @@ msgstr "Volumen con signo"
 msgid "Signing key"
 msgstr "Clave de firma"
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:208
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:214
 msgid "Simplified"
 msgstr "Simplificado"
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:101
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:72
 msgid "Single Diagonal"
 msgstr "Diagonal simple"
 
@@ -9641,13 +9997,17 @@ msgstr "Depuración del dimensionado"
 msgid "Sizing factors"
 msgstr "Factores de dimensionado"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:253
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:423
 msgid "Sizing Tier"
 msgstr "Nivel de dimensionado"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:145
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:147
 msgid "Skip detected areas smaller than this — tiny specks rarely need supports"
 msgstr "Ignora las áreas detectadas menores que esta: las motas diminutas rara vez necesitan soportes"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:209
+msgid "Skip shallow wall-backed ledges (such as brows, eyelids, and armor trim) that are self-supported by the cured solid core below (default on)."
+msgstr ""
 
 #: src/features/organicCut/OrganicCutPanel.tsx:724
 msgid "Slack between tenon and mortise, on every face. 0 = press fit (needs force). 0.1mm is a slide fit on a well-calibrated printer; raise it if the halves won't go together."
@@ -9700,7 +10060,7 @@ msgstr "Codificador de laminado"
 msgid "Slicing"
 msgstr "Laminado"
 
-#: src/app/page.tsx:11400
+#: src/app/page.tsx:11483
 msgid "Slicing and analysis in progress..."
 msgstr "Laminado y análisis en curso..."
 
@@ -9716,7 +10076,7 @@ msgstr "Laminado terminado"
 msgid "Slicing in progress. Topbar actions are temporarily disabled."
 msgstr "Laminado en curso. Las acciones de la barra superior están temporalmente deshabilitadas."
 
-#: src/components/controls/IslandsPanel.tsx:257
+#: src/components/controls/IslandsPanel.tsx:274
 msgid "Slicing islands and suspended areas detected from layer contours"
 msgstr "Islas de laminado y áreas suspendidas detectadas a partir de los contornos de capa"
 
@@ -9736,7 +10096,7 @@ msgstr "Tiempo de laminado"
 msgid "Slicing…"
 msgstr "Laminando…"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
 msgid "Slope Relax"
 msgstr "Relajación en pendiente"
 
@@ -9745,7 +10105,7 @@ msgid "Slot {slot}"
 msgstr "Ranura {slot}"
 
 #. Tool rail label in Prepare mode. The tool brushes and smooths local surface regions.
-#: src/components/controls/toolRailEntries.ts:62
+#: src/components/controls/toolRailEntries.ts:64
 msgid "Smooth"
 msgstr "Suavizar"
 
@@ -9804,16 +10164,16 @@ msgstr "Sólida"
 msgid "Solid Areas"
 msgstr "Zonas macizas"
 
-#: src/app/page.tsx:7964
-#: src/app/page.tsx:7984
+#: src/app/page.tsx:8023
+#: src/app/page.tsx:8043
 msgid "Some models have unapplied hole punches"
 msgstr "Algunos modelos tienen agujeros sin aplicar"
 
-#: src/app/page.tsx:7963
+#: src/app/page.tsx:8022
 msgid "Some models have unapplied hole punches and hollowing"
 msgstr "Algunos modelos tienen agujeros y vaciado sin aplicar"
 
-#: src/app/page.tsx:7964
+#: src/app/page.tsx:8023
 msgid "Some models have unapplied hollowing"
 msgstr "Algunos modelos tienen vaciado sin aplicar"
 
@@ -9821,7 +10181,11 @@ msgstr "Algunos modelos tienen vaciado sin aplicar"
 msgid "Source"
 msgstr "Procedencia"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:246
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:290
+msgid "Span {span}"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:416
 msgid "Sparse supports — the detail sizing band"
 msgstr "Soportes escasos: la banda de dimensionado de detalle"
 
@@ -9836,7 +10200,7 @@ msgstr "Esfera"
 
 #. Title of the panel that splits one model along a drawn seam. The tool rail calls this tool Split; keep the two identical.
 #. Tool rail label in Prepare mode. Splits the model along a drawn seam.
-#: src/components/controls/toolRailEntries.ts:61
+#: src/components/controls/toolRailEntries.ts:63
 #: src/features/organicCut/OrganicCutPanel.tsx:392
 msgid "Split"
 msgstr "Dividir"
@@ -9860,7 +10224,7 @@ msgctxt "Undo history entry"
 msgid "Split supports from {modelName}"
 msgstr "Separar los soportes de {modelName}"
 
-#: src/components/controls/toolRailEntries.ts:61
+#: src/components/controls/toolRailEntries.ts:63
 msgid "Split the model along a drawn seam"
 msgstr "Dividir el modelo por una costura dibujada"
 
@@ -9886,7 +10250,10 @@ msgstr "Patrocínanos"
 msgid "Sponsors"
 msgstr "Patrocinadores"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:73
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:67
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:98
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1182
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1471
 msgid "Stability"
 msgstr "Estabilidad"
 
@@ -9894,9 +10261,13 @@ msgstr "Estabilidad"
 msgid "Stability Warning"
 msgstr "Aviso de estabilidad"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:196
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:211
 msgid "Stabilization Anchors"
 msgstr "Anclajes de estabilización"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:323
+msgid "Stable"
+msgstr ""
 
 #: src/features/updater/UpdatesSettingsTab.tsx:143
 msgid "Stable Builds"
@@ -9936,8 +10307,8 @@ msgstr "Iniciar la placa n.º {plateId}"
 msgid "Start Print"
 msgstr "Iniciar la impresión"
 
-#: src/app/page.tsx:5326
-#: src/app/page.tsx:5334
+#: src/app/page.tsx:5339
+#: src/app/page.tsx:5347
 msgid "Start print failed"
 msgstr "No se ha podido iniciar la impresión"
 
@@ -9960,14 +10331,18 @@ msgstr "Empezar a usar DragonFruit"
 msgid "Starting"
 msgstr "Empezando"
 
-#: src/app/page.tsx:3983
+#: src/app/page.tsx:3996
 msgid "Starting print"
 msgstr "Iniciando la impresión"
 
-#: src/app/page.tsx:5303
+#: src/app/page.tsx:5316
 #: src/components/organisms/modals/PrintingModals.tsx:1004
 msgid "Starting print…"
 msgstr "Iniciando la impresión…"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1446
+msgid "Status"
+msgstr ""
 
 #: src/components/organisms/modals/PrintingModals.tsx:1269
 msgid "Status unavailable"
@@ -9984,6 +10359,10 @@ msgstr "Paso 1: ejecutar el escaneo por líneas"
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:55
 msgid "Step 2: Enable Debug Visuals (IDs + Voxels)"
 msgstr "Paso 2: activar los visuales de depuración (ID + vóxeles)"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:153
+msgid "Stick"
+msgstr ""
 
 #: src/features/export/components/ExportPanel.tsx:119
 msgid "STL"
@@ -10023,6 +10402,10 @@ msgstr "Intensidad"
 msgid "Structure"
 msgstr "Estructura"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:150
+msgid "Stump"
+msgstr ""
+
 #: src/components/settings/UISettingsTab.tsx:89
 msgid "Success"
 msgstr "Correcto"
@@ -10036,7 +10419,7 @@ msgstr "Estados correctos, confirmaciones y señales saludables."
 msgid "Successfully oriented {modelName}"
 msgstr "{modelName} orientado correctamente"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
 msgid "Suction Scale"
 msgstr "Escala de succión"
 
@@ -10048,6 +10431,18 @@ msgstr "Valores iniciales sugeridos:"
 msgid "Support"
 msgstr "Soportes"
 
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:207
+msgid "Support All Islands"
+msgstr ""
+
+#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:48
+msgid "Support All Islands is enabled — uncheck it to adjust the coverage slider."
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:208
+msgid "Support All Minima Islands"
+msgstr ""
+
 #: src/supports/PlacementLogic/SupportLimitations.tsx:21
 msgid "Support angle is too flat (must be >10° from horizontal)."
 msgstr "El ángulo del soporte es demasiado plano (debe ser mayor de 10° respecto a la horizontal)."
@@ -10056,13 +10451,17 @@ msgstr "El ángulo del soporte es demasiado plano (debe ser mayor de 10° respec
 msgid "Support base must be below the tip (knot cannot be above the tip)."
 msgstr "La base del soporte debe estar por debajo de la punta (el nudo no puede quedar por encima de la punta)."
 
-#: src/components/controls/IslandsPanel.tsx:351
+#: src/components/controls/IslandsPanel.tsx:368
 msgid "Support buffer"
 msgstr "Margen del soporte"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
 msgid "Support Density"
 msgstr "Densidad de soportes"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:208
+msgid "Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression."
+msgstr ""
 
 #: src/components/modals/ModelSupportsModal.tsx:199
 msgid "Support IDs by type"
@@ -10076,20 +10475,30 @@ msgstr "No se han podido importar los soportes: formato JSON de soportes no comp
 msgid "Support import failed."
 msgstr "No se han podido importar los soportes."
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1150
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1454
+msgid "Support load"
+msgstr ""
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:232
+msgid "Support loads look OK; scan overhangs to check coverage."
+msgstr ""
+
+#: src/components/controls/SupportStudioModeSwitch.tsx:33
+msgid "Support mode"
+msgstr ""
+
 #: src/supports/PlacementLogic/SupportLimitations.tsx:16
 msgid "Support placement is outside the build volume."
 msgstr "La colocación del soporte queda fuera del volumen de impresión."
 
-#. Tool rail entry in Support mode. Selecting it shows the support parameter sidebar (tip, shaft, roots, bracing).
-#: src/components/controls/toolRailEntries.ts:174
-msgid "Support settings and presets"
-msgstr "Ajustes y preajustes de soportes"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:152
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
 msgid "Support Size"
 msgstr "Tamaño del soporte"
 
-#: src/supports/Settings/SupportSidebar.tsx:1185
+#. Tool rail label in Support mode. The one panel for both automatic generation and the manual support settings.
+#: src/components/controls/toolRailEntries.ts:170
+#: src/supports/Settings/SupportSidebar.tsx:1285
 msgid "Support Studio"
 msgstr "Estudio de soportes"
 
@@ -10109,20 +10518,21 @@ msgstr "Compatibles: {extensions}"
 msgid "Supporting labels, hints, and metadata."
 msgstr "Etiquetas de apoyo, pistas y metadatos."
 
-#: src/app/page.tsx:2876
+#: src/app/page.tsx:2889
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:96
 #: src/components/ui/EditorContextMenu.tsx:138
 msgid "Supports"
 msgstr "Soportes"
 
-#: src/app/page.tsx:7966
+#: src/app/page.tsx:8025
 msgid "Supports are generated against the mesh as it stands. Hole punches are only baked in later, so a support generated now can land inside a hole that does not exist yet."
 msgstr "Los soportes se generan sobre la malla tal como está. Los agujeros no se integran hasta más tarde, así que un soporte generado ahora puede acabar dentro de un agujero que todavía no existe."
 
-#: src/app/page.tsx:7969
+#: src/app/page.tsx:8028
 msgid "Supports are generated against the mesh as it stands. Holes and hollowing are only baked in later, so a support generated now can land inside a hole or a cavity that does not exist yet."
 msgstr "Los soportes se generan sobre la malla tal como está. Los agujeros y el vaciado no se integran hasta más tarde, así que un soporte generado ahora puede acabar dentro de un agujero o de una cavidad que todavía no existe."
 
-#: src/app/page.tsx:7968
+#: src/app/page.tsx:8027
 msgid "Supports are generated against the mesh as it stands. Hollowing is only baked in later, so a support generated now can land inside a cavity that does not exist yet."
 msgstr "Los soportes se generan sobre la malla tal como está. El vaciado no se integra hasta más tarde, así que un soporte generado ahora puede acabar dentro de una cavidad que todavía no existe."
 
@@ -10133,6 +10543,10 @@ msgstr "Soportes detectados"
 #: src/components/modals/DestructiveTransformModal.tsx:32
 msgid "Supports will be deleted before continuing"
 msgstr "Los soportes se eliminarán antes de continuar"
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:209
+msgid "Suppress Trivial Overhang Ledges"
+msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:34
 msgid "Surface 0"
@@ -10154,7 +10568,7 @@ msgstr "La superficie mira hacia arriba. Aquí no se pueden colocar soportes."
 msgid "Surface Priority Mode"
 msgstr "Modo de prioridad de superficie"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
 msgid "Surfaces flatter than this angle get supports (resin standard: 45°). Higher = fewer, mostly on the steepest parts."
 msgstr "Las superficies más planas que este ángulo llevan soportes (el estándar en resina es 45°). Cuanto más alto, menos soportes y sobre todo en las zonas más inclinadas."
 
@@ -10166,7 +10580,7 @@ msgstr "Sospechosamente vacío aquí dentro."
 msgid "Swap which cut half receives the tenon and which receives the mortise."
 msgstr "Intercambia qué mitad del corte lleva la espiga y cuál la mortaja."
 
-#: src/app/page.tsx:11423
+#: src/app/page.tsx:11506
 msgid "Sweeping orientations…"
 msgstr "Probando orientaciones…"
 
@@ -10190,7 +10604,7 @@ msgstr "Cambiar a {recordedLabel}"
 msgid "Switch to <0>{recordedLabel}</0> before importing?"
 msgstr "¿Cambiar a <0>{recordedLabel}</0> antes de importar?"
 
-#: src/app/page.tsx:11480
+#: src/app/page.tsx:11563
 msgid "Switch to a multi-material printer later and the assignments come back."
 msgstr "Si más adelante cambias a una impresora multimaterial, las asignaciones vuelven."
 
@@ -10341,16 +10755,16 @@ msgstr "Texto e iconos sobre rellenos del acento principal."
 msgid "The \"{pluginName}\" plugin is missing."
 msgstr "Falta el complemento «{pluginName}»."
 
-#: src/app/page.tsx:4432
+#: src/app/page.tsx:4445
 msgid "The autosave recovery file could not be found."
 msgstr "No se encuentra el archivo de recuperación."
 
-#: src/app/page.tsx:4418
-#: src/app/page.tsx:4433
+#: src/app/page.tsx:4431
+#: src/app/page.tsx:4446
 msgid "The autosaved recovery file is corrupted or unreadable."
 msgstr "El archivo de recuperación está dañado o no se puede leer."
 
-#: src/app/page.tsx:1551
+#: src/app/page.tsx:1560
 msgid "The background recovery save failed repeatedly."
 msgstr "El guardado de recuperación en segundo plano ha fallado varias veces seguidas."
 
@@ -10378,7 +10792,7 @@ msgstr "La línea de corte que dibujas."
 msgid "The dot you drag to slide the tenon."
 msgstr "El punto que arrastras para deslizar la espiga."
 
-#: src/components/controls/AutoSupportPanel.tsx:521
+#: src/components/controls/AutoSupportPanel.tsx:641
 msgid "The edits made in this dialog have not been saved."
 msgstr "Los cambios hechos en esta ventana no se han guardado."
 
@@ -10390,7 +10804,7 @@ msgstr "El hueco tallado en la otra mitad."
 msgid "The inputs and factors the last run sized the supports with"
 msgstr "Los datos y factores con que la última ejecución dimensionó los soportes"
 
-#: src/app/page.tsx:11539
+#: src/app/page.tsx:11622
 msgid "The models on this plate are deleted with it."
 msgstr "Los modelos de esta placa se eliminan con ella."
 
@@ -10430,10 +10844,6 @@ msgstr "El paquete está sellado. Introduce la clave que te dio el proveedor; se
 #: src/components/settings/PluginsSettingsTab.tsx:1344
 msgid "The package, its extracted payload and its stored key are deleted. Re-importing needs the passphrase again."
 msgstr "Se eliminan el paquete, su contenido extraído y la clave guardada. Para volver a importarlo hará falta otra vez la frase de contraseña."
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:80
-msgid "The passes after placement"
-msgstr "Las pasadas posteriores a la colocación"
 
 #: src/components/settings/PluginsSettingsTab.tsx:1516
 msgid "The plugin list has changed, DragonFruit has to reload."
@@ -10501,7 +10911,7 @@ msgstr "La resina está lista. ¿Y tú?"
 msgid "The saved run policy the settings below are. Selecting one applies it immediately; the rest of the dialog stays staged until you save."
 msgstr "La política de ejecución guardada que corresponde a los ajustes de abajo. Al elegir uno se aplica en el acto; el resto de la ventana queda pendiente hasta que guardes."
 
-#: src/app/page.tsx:4419
+#: src/app/page.tsx:4432
 msgid "The scene importer rejected or could not parse the autosave data."
 msgstr "El importador de escenas rechazó los datos del guardado automático o no pudo interpretarlos."
 
@@ -10529,7 +10939,7 @@ msgstr "A la impresora seleccionada le faltan los materiales de la escena"
 msgid "The settings no longer match this preset. Save overwrites it; Reset reloads it."
 msgstr "Los ajustes ya no coinciden con este preajuste. «Guardar» lo sobrescribe; «Restablecer» lo recarga."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:93
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:85
 msgid "The sizing constants the engine ships with. They are stored per preset."
 msgstr "Las constantes de dimensionado que trae el motor. Se guardan por preajuste."
 
@@ -10538,7 +10948,7 @@ msgstr "Las constantes de dimensionado que trae el motor. Se guardan por preajus
 msgid "The spice must flow. The resin must cure."
 msgstr "La especia debe fluir. La resina debe curar."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:254
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:424
 msgid "The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run."
 msgstr "El preajuste del Estudio de soportes cuyas cifras de punta, vástago y raíz dimensionan esta ejecución. Editarlo cambia lo que imprimen los autosoportes; duplícalo antes si solo quieres cambiar esta ejecución."
 
@@ -10573,6 +10983,10 @@ msgstr "Nombre del tema"
 #: src/components/settings/UISettingsTab.tsx:293
 msgid "Theme preset"
 msgstr "Preajuste de tema"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1372
+msgid "Thicken overloaded trunks, branches, leaves, and braces"
+msgstr ""
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:137
 msgid "Thickness"
@@ -10619,7 +11033,7 @@ msgstr "Este archivo es un contenedor binario VOXL V1."
 msgid "This file is a VOXL V1 JSON scene."
 msgstr "Este archivo es una escena JSON VOXL V1."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:266
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:442
 msgid "This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile."
 msgstr "Es un perfil integrado, así que sus campos son fijos. Duplícalo y edita la copia: los ajustes propios van en un perfil personalizado."
 
@@ -10648,7 +11062,7 @@ msgstr "Esta malla tiene demasiados triángulos que se autointersecan y aristas 
 msgid "This mesh isn't a valid solid"
 msgstr "Esta malla no es un sólido válido"
 
-#: src/components/controls/AutoSupportPanel.tsx:564
+#: src/components/controls/AutoSupportPanel.tsx:684
 msgid "This model already has supports. How would you like to proceed?"
 msgstr "Este modelo ya tiene soportes. ¿Cómo quieres continuar?"
 
@@ -10702,7 +11116,7 @@ msgstr "Esta escena está agresivamente desocupada."
 msgid "This scene is already saved."
 msgstr "Esta escena ya está guardada."
 
-#: src/app/page.tsx:11442
+#: src/app/page.tsx:11525
 #: src/components/modals/ScenePrinterMismatchModal.tsx:93
 msgid "This scene is made for a multi-material printer"
 msgstr "Esta escena está hecha para una impresora multimaterial"
@@ -10791,9 +11205,13 @@ msgstr "Intensidad del tinte"
 msgid "Tip"
 msgstr "Punta"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:174
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:186
 msgid "Tip Fit Margin"
 msgstr "Margen de ajuste de la punta"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1262
+msgid "Tip max"
+msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:75
 msgid "Tip Ø range"
@@ -10803,7 +11221,7 @@ msgstr "Rango de Ø de la punta"
 msgid "To recover it, open the scene in an older version of DragonFruit and save it again — the re-saved scene will open here."
 msgstr "Para recuperarla, abre la escena con una versión anterior de DragonFruit y vuelve a guardarla: la escena guardada de nuevo se abrirá aquí."
 
-#: src/app/page.tsx:2865
+#: src/app/page.tsx:2878
 msgid "Toggle curve"
 msgstr "Alternar curva"
 
@@ -10835,8 +11253,8 @@ msgstr "Alterna entre la lógica de centroide interno (OFF) y la de vecino en su
 msgid "Too close to an existing support."
 msgstr "Demasiado cerca de un soporte existente."
 
-#: src/components/controls/ToolRail.tsx:582
-#: src/components/controls/ToolRail.tsx:583
+#: src/components/controls/ToolRail.tsx:589
+#: src/components/controls/ToolRail.tsx:590
 msgid "Tool layout"
 msgstr "Disposición de herramientas"
 
@@ -10851,7 +11269,7 @@ msgid "Toolbar position"
 msgstr "Posición de la barra de herramientas"
 
 #. View cube face (seen from above), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1997
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2020
 #: src/components/settings/GeneralSettingsTab.tsx:284
 msgid "Top"
 msgstr "Arriba"
@@ -10868,7 +11286,6 @@ msgstr "Parada superior del degradado lineal de la escena."
 msgid "Top-level body text fallback color."
 msgstr "Color de texto por defecto del cuerpo de la aplicación."
 
-#: src/components/controls/AutoSupportPanel.tsx:353
 #: src/components/modals/ModelSupportsModal.tsx:172
 msgid "Total"
 msgstr "Total"
@@ -10893,7 +11310,7 @@ msgstr "Progreso de la transferencia"
 msgid "Transferred"
 msgstr "Transferido"
 
-#: src/components/controls/toolRailEntries.ts:50
+#: src/components/controls/toolRailEntries.ts:52
 #: src/components/controls/TransformControls.tsx:208
 msgid "Transform"
 msgstr "Transformar"
@@ -10918,11 +11335,15 @@ msgstr "Triángulos"
 msgid "Triangles:"
 msgstr "Triángulos:"
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:146
+msgid "Trunk"
+msgstr ""
+
 #: src/supports/Settings/components/PresetCard.tsx:149
-#: src/supports/Settings/SupportSidebar.tsx:943
-#: src/supports/Settings/SupportSidebar.tsx:943
-#: src/supports/Settings/SupportSidebar.tsx:1105
-#: src/supports/Settings/SupportSidebar.tsx:1105
+#: src/supports/Settings/SupportSidebar.tsx:1038
+#: src/supports/Settings/SupportSidebar.tsx:1038
+#: src/supports/Settings/SupportSidebar.tsx:1205
+#: src/supports/Settings/SupportSidebar.tsx:1205
 msgid "Trunk Diameter"
 msgstr "Diámetro del tronco"
 
@@ -10933,6 +11354,10 @@ msgstr "Orígenes de confianza"
 #: src/features/updater/GlobalUpdateIndicator.tsx:239
 msgid "Try again"
 msgstr "Reintentar"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:152
+msgid "Twig"
+msgstr ""
 
 #: src/components/settings/UISettingsTab.tsx:42
 msgid "Typography, borders, and neutral UI signals."
@@ -10946,11 +11371,11 @@ msgstr "Interfaz y tema"
 msgid "UI Scale"
 msgstr "Escala de la interfaz"
 
-#: src/app/page.tsx:7971
+#: src/app/page.tsx:8030
 msgid "Unapplied Changes"
 msgstr "Cambios sin aplicar"
 
-#: src/app/page.tsx:7983
+#: src/app/page.tsx:8042
 msgid "Unapplied Holes"
 msgstr "Agujeros sin aplicar"
 
@@ -10959,11 +11384,15 @@ msgstr "Agujeros sin aplicar"
 msgid "Unavailable"
 msgstr "No disponible"
 
-#: src/app/page.tsx:11495
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1283
+msgid "Uncovered area"
+msgstr ""
+
+#: src/app/page.tsx:11578
 msgid "Undo brings the models back"
 msgstr "Deshacer devuelve los modelos"
 
-#: src/app/page.tsx:2920
+#: src/app/page.tsx:2933
 msgid "Undo Repairs"
 msgstr "Deshacer reparaciones"
 
@@ -10999,8 +11428,8 @@ msgstr "Desconocida"
 msgid "Unknown brand"
 msgstr "Marca desconocida"
 
-#: src/app/page.tsx:5201
-#: src/app/page.tsx:5333
+#: src/app/page.tsx:5214
+#: src/app/page.tsx:5346
 msgid "Unknown error"
 msgstr "Error desconocido"
 
@@ -11037,21 +11466,21 @@ msgid "Unlink X and Y"
 msgstr "Desvincular X e Y"
 
 #. Tooltip on the lock button beside the build plate while it is locked.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1984
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2007
 msgid "Unlock build plate"
 msgstr "Desbloquear la placa de impresión"
 
-#: src/app/page.tsx:11562
+#: src/app/page.tsx:11645
 msgid "Unlock it to add or move models."
 msgstr "Desbloquéala para añadir o mover modelos."
 
 #. Tooltip on the arrange button beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1989
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2012
 msgid "Unlock the plate to arrange it"
 msgstr "Desbloquea la placa para ordenarla"
 
 #. Tooltip on the bin beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1987
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2010
 msgid "Unlock the plate to clear it"
 msgstr "Desbloquea la placa para vaciarla"
 
@@ -11079,7 +11508,7 @@ msgstr "Hay una escena sin guardar"
 msgid "Unseal and install"
 msgstr "Desellar e instalar"
 
-#: src/app/page.tsx:10793
+#: src/app/page.tsx:10873
 msgid "Unsupported file format"
 msgstr "Formato de fichero no compatible"
 
@@ -11157,42 +11586,42 @@ msgstr "Actualizaciones"
 msgid "Updating"
 msgstr "Actualizando"
 
-#: src/app/page.tsx:2182
+#: src/app/page.tsx:2200
 msgid "Updating model geometry."
 msgstr "Actualizando la geometría del modelo."
 
-#: src/app/page.tsx:2141
+#: src/app/page.tsx:2159
 msgid "Updating the hollowed mesh and preserving your hole punches afterward."
 msgstr "Actualizando la malla vaciada y conservando después tus agujeros."
 
-#: src/app/page.tsx:2173
+#: src/app/page.tsx:2191
 msgid "Updating the hollowing preview with your solid areas."
 msgstr "Actualizando la vista previa del vaciado con tus zonas macizas."
 
-#: src/app/page.tsx:5205
+#: src/app/page.tsx:5218
 msgid "Upload canceled"
 msgstr "Subida cancelada"
 
-#: src/app/page.tsx:5204
+#: src/app/page.tsx:5217
 msgid "Upload canceled. You can retry when ready."
 msgstr "Subida cancelada. Puedes reintentarlo cuando quieras."
 
 #. Plate here is the file slot on the printer.
-#: src/app/page.tsx:561
+#: src/app/page.tsx:571
 msgid "Upload complete • Plate #{plateId}. Device is still processing metadata after waiting."
 msgstr "Subida completa • Placa n.º {plateId}. La impresora sigue procesando los metadatos después de esperar."
 
-#: src/app/page.tsx:546
+#: src/app/page.tsx:556
 msgid "Upload complete. {printer} is processing file metadata…"
 msgstr "Subida completa. {printer} está procesando los metadatos del archivo…"
 
-#: src/app/page.tsx:562
+#: src/app/page.tsx:572
 msgid "Upload complete. Device is still processing metadata after waiting."
 msgstr "Subida completa. La impresora sigue procesando los metadatos después de esperar."
 
-#: src/app/page.tsx:3985
-#: src/app/page.tsx:5091
-#: src/app/page.tsx:5208
+#: src/app/page.tsx:3998
+#: src/app/page.tsx:5104
+#: src/app/page.tsx:5221
 msgid "Upload failed"
 msgstr "Falló la subida"
 
@@ -11202,7 +11631,7 @@ msgid "Upload to {0}"
 msgstr "Subir a {0}"
 
 #. Send button label; {printer} is the target printer name, shortened when long.
-#: src/app/page.tsx:538
+#: src/app/page.tsx:548
 msgid "Upload to {printer}"
 msgstr "Subir a {printer}"
 
@@ -11210,15 +11639,15 @@ msgstr "Subir a {printer}"
 msgid "Upload to Selected Printer"
 msgstr "Subir a la impresora seleccionada"
 
-#: src/app/page.tsx:5013
+#: src/app/page.tsx:5026
 msgid "Uploading Print Job to Printer…"
 msgstr "Subiendo el trabajo de impresión a la impresora…"
 
-#: src/app/page.tsx:5012
+#: src/app/page.tsx:5025
 msgid "Uploading Print Job…"
 msgstr "Subiendo el trabajo de impresión…"
 
-#: src/app/page.tsx:3980
+#: src/app/page.tsx:3993
 msgid "Uploading to printer"
 msgstr "Subiendo a la impresora"
 
@@ -11339,7 +11768,7 @@ msgstr "Versión y detalles del proyecto"
 msgid "Vertex Colors"
 msgstr "Colores por vértice"
 
-#: src/components/controls/ToolRail.tsx:499
+#: src/components/controls/ToolRail.tsx:506
 msgid "Vertical"
 msgstr "Vertical"
 
@@ -11366,7 +11795,7 @@ msgid "View mode"
 msgstr "Modo de vista"
 
 #. Tool rail label in Support mode. Toggles the support display between everything drawn solid and contact discs with line members.
-#: src/components/controls/toolRailEntries.ts:235
+#: src/components/controls/toolRailEntries.ts:211
 msgid "View Mode"
 msgstr "Modo de vista"
 
@@ -11412,17 +11841,13 @@ msgstr "Visuales activados"
 msgid "Volume"
 msgstr "Volumen"
 
-#: src/components/controls/AutoSupportPanel.tsx:351
-msgid "Voxel"
-msgstr "Vóxel"
-
 #: src/features/hollowing/HollowingPanel.tsx:174
 #: src/features/hollowing/HollowingPanel.tsx:182
 msgid "Voxel Size"
 msgstr "Tamaño de vóxel"
 
-#: src/components/controls/IslandsPanel.tsx:195
-#: src/components/controls/IslandsPanel.tsx:257
+#: src/components/controls/IslandsPanel.tsx:207
+#: src/components/controls/IslandsPanel.tsx:274
 msgid "Voxels"
 msgstr "Vóxeles"
 
@@ -11556,7 +11981,7 @@ msgstr "¡Te damos la bienvenida!"
 msgid "What are we printing today?"
 msgstr "¿Qué imprimimos hoy?"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:57
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:53
 msgid "What counts as a support-needing surface, and how tightly neighbouring detections merge"
 msgstr "Qué cuenta como superficie que necesita soporte y cuánto se fusionan las detecciones vecinas"
 
@@ -11564,13 +11989,9 @@ msgstr "Qué cuenta como superficie que necesita soporte y cuánto se fusionan l
 msgid "What DragonFruit repaired"
 msgstr "Qué ha reparado DragonFruit"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:56
-msgid "What needs support, and how close is too close"
-msgstr "Qué necesita soporte y cuánta cercanía es demasiada"
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:62
-msgid "Where contacts land, and how far members fan"
-msgstr "Dónde caen los contactos y cuánto se abren los elementos"
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:392
+msgid "What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held"
+msgstr ""
 
 #. Paraphrase of the Joker's line from The Dark Knight (2008): "Why so serious?"
 #: src/components/layout/EmptySceneState.tsx:94
@@ -11583,12 +12004,12 @@ msgid "winding {windingBefore} → {windingAfter}"
 msgstr "orientación {windingBefore} → {windingAfter}"
 
 #. Heading of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1071
+#: src/components/layout/FloatingPanelStack.tsx:1073
 msgid "Window"
 msgstr "Ventana"
 
 #. Accessible name of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1072
+#: src/components/layout/FloatingPanelStack.tsx:1074
 msgid "Window context menu"
 msgstr "Menú contextual de ventana"
 
@@ -11610,6 +12031,10 @@ msgstr "Malla de alambre"
 msgid "With great resin comes great responsibility."
 msgstr "Una gran resina conlleva una gran responsabilidad."
 
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:327
+msgid "Within limit"
+msgstr ""
+
 #: src/components/settings/SettingsModal.tsx:1259
 msgid "Workspace"
 msgstr "Espacio de trabajo"
@@ -11617,6 +12042,10 @@ msgstr "Espacio de trabajo"
 #: src/components/settings/SettingsModal.tsx:1236
 msgid "Workspace behavior and panel layout"
 msgstr "Comportamiento del espacio de trabajo y disposición de los paneles"
+
+#: src/components/controls/autoSupport/SupportStressPanel.tsx:1302
+msgid "Worst region"
+msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:644
 msgid "Write these settings to the auto-support settings"
@@ -11626,7 +12055,7 @@ msgstr "Escribe estos ajustes en los ajustes de autosoportes"
 msgid "Write these settings, and overwrite the selected preset with them"
 msgstr "Escribe estos ajustes y sobrescribe con ellos el preajuste seleccionado"
 
-#: src/app/page.tsx:11433
+#: src/app/page.tsx:11516
 msgid "Writing mesh geometry and support data to file…"
 msgstr "Escribiendo la geometría de la malla y los datos de soportes en el archivo…"
 
@@ -11680,7 +12109,7 @@ msgstr "Puedes desconectar GitHub cuando quieras. El acceso OAuth solo se usa pa
 msgid "You can dismiss this and keep working, or repair the mesh now."
 msgstr "Puedes descartar este aviso y seguir trabajando, o reparar la malla ahora."
 
-#: src/components/controls/AutoSupportPanel.tsx:600
+#: src/components/controls/AutoSupportPanel.tsx:720
 msgid "You can replace all existing supports with auto-placed ones, or incorporate your existing supports and fill in the gaps."
 msgstr "Puedes sustituir todos los soportes existentes por otros colocados automáticamente, o conservar los tuyos y rellenar los huecos."
 
@@ -11754,10 +12183,6 @@ msgstr "Z mín."
 msgid "Zero polygons. Infinite potential."
 msgstr "Cero polígonos. Potencial infinito."
 
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:101
+#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:72
 msgid "Zig Zag"
 msgstr "Zigzag"
-
-#: src/supports/autoBracing/AutoBracingSettingsCard.tsx:163
-msgid "Zigzag chains step by their own rise — interval has no effect"
-msgstr "Las cadenas en zigzag avanzan según su propia subida; el intervalo no tiene efecto"

@@ -1,4 +1,7 @@
 import { MIN_LEAF_FAN_RADIUS_MM } from './constants';
+import type { PlacementNormalSynthesisMode } from './types';
+import type { DetectedIsland, PlacementSuppressionReason } from '@/volumeAnalysis/Islands/types';
+
 
 /**
  * The seven numbers a run sizes every shaft, tip and root from — a Support
@@ -72,7 +75,6 @@ export const SIZING_BANDS: Record<SizingPreset, SizingBand> = {
 };
 
 export interface AutoSupportSettings {
-    enabled: boolean;
     minIslandAreaMm2: number;
     tipInfluenceRadiusMm: number;
     prioritizeIntersection: boolean;
@@ -123,6 +125,10 @@ export interface AutoSupportSettings {
      *  standalone) in the scene instead of the model color. */
     debugSupportOriginColors: boolean;
     debugSkipAutoBracing: boolean;
+    /** Debug: tint consolidated island clusters teal in the 3D island overlay
+     *  instead of the voxel blue. Off by default: a merged cluster reads as an
+     *  ordinary island unless the clustering itself is being inspected. */
+    debugConsolidatedIslandTint: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -159,6 +165,24 @@ export interface AutoSupportSettings {
      *  load falls with L², so the cap bounds how much a tall support thickens.
      *  **Calibration, not a preference.** Read by `sizeParameters`. */
     heightFactorCap: number;
+    /** Wave D knot-weighted leaf cap orbit. */
+    knotWeightedLeafNormals: boolean;
+    /** Stage B island coverage slider s ∈ [0, 1] (0 = conservative, 1 = support all). */
+    islandCoverageSlider: number;
+    /** Stage B hard override: support all detected islands (equivalent to s = 1.0 + keep covered voxel duplicates). */
+    supportAllIslands: boolean;
+    /** Stage B override: force s_minima = 1.0 while keeping trivial overhang suppression active. */
+    supportAllMinimaIslands: boolean;
+    /** Stage B toggle: suppress self-supporting core-backed overhang ledges within w_ledge(θ, s). */
+    suppressTrivialOverhangLedges: boolean;
+    /** Optional A/B placement normal synthesis mode (never in defaults). */
+    normalSynthesisMode?: PlacementNormalSynthesisMode;
+    /** Optional A/B leaf cap orbit toggle (never in defaults). */
+    leafCapOrbit?: boolean;
+    /** Optional CLI/diagnostic leaf cap rim slack in degrees [0, 35] (never in defaults). */
+    leafRimSlackDeg?: number;
+    /** Optional CLI/A-B edge safeguards toggle (Pen-A1/A2, Safe-B1/B2; never in defaults). */
+    edgeSafeguards?: boolean;
 }
 
 /**
@@ -181,6 +205,7 @@ export interface AutoSupportSettings {
 export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSupportOriginColors',
     'debugSkipAutoBracing',
+    'debugConsolidatedIslandTint',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -212,19 +237,20 @@ export type NumericAutoSupportSettingKey =
     | 'memberHostShaftRatio'
     | 'modelSizeFactorCap'
     | 'modelLoadFactorCap'
-    | 'heightFactorCap';
+    | 'heightFactorCap'
+    | 'islandCoverageSlider';
 
 export const AUTO_SUPPORT_CONSTRAINTS = {
     minIslandAreaMm2: { min: 0.01, max: 10, step: 0.01, defaultValue: 0.02 },
     tipInfluenceRadiusMm: { min: 0.1, max: 10, step: 0.1, defaultValue: 0.5 },
     maxAttachmentsPerTrunk: { min: 2, max: 50, step: 1, defaultValue: 12, integer: true },
     areaPerSupportMm2: { min: 1, max: 30, step: 0.5, defaultValue: 10 },
-    gridAreaThresholdMm2: { min: 5, max: 200, step: 5, defaultValue: 25 },
+    gridAreaThresholdMm2: { min: 2, max: 200, step: 1, defaultValue: 6 },
     overhangSelfSupportAngleDeg: { min: 20, max: 75, step: 5, defaultValue: 45 },
     sizeScale: { min: 0.5, max: 2, step: 0.05, defaultValue: 1 },
-    flatDensityBoost: { min: 0.5, max: 1, step: 0.05, defaultValue: 0.7 },
+    flatDensityBoost: { min: 0.5, max: 1, step: 0.05, defaultValue: 0.85 },
     slopeRelaxFactor: { min: 1, max: 2, step: 0.1, defaultValue: 1.3 },
-    suctionAreaExponent: { min: 0, max: 0.4, step: 0.05, defaultValue: 0.15 },
+    suctionAreaExponent: { min: 0, max: 0.4, step: 0.05, defaultValue: 0 },
     coverageTargetPercent: { min: 75, max: 100, step: 5, defaultValue: 95, integer: true },
     leafFanRadiusMm: { min: MIN_LEAF_FAN_RADIUS_MM, max: 15, step: 0.5, defaultValue: MIN_LEAF_FAN_RADIUS_MM },
     leafFanMaxAngleDeg: { min: 20, max: 80, step: 5, defaultValue: 45, integer: true },
@@ -233,6 +259,7 @@ export const AUTO_SUPPORT_CONSTRAINTS = {
     modelSizeFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.45 },
     modelLoadFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.3 },
     heightFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.35 },
+    islandCoverageSlider: { min: 0, max: 1, step: 0.05, defaultValue: 0.30 },
 } satisfies Record<NumericAutoSupportSettingKey, NumericConstraint>;
 
 function precisionFromStep(step: number): number {
@@ -264,9 +291,12 @@ function normalizeBoolean(value: unknown, fallback: boolean): boolean {
     return typeof value === 'boolean' ? value : fallback;
 }
 
+function isPlacementNormalSynthesisMode(value: unknown): value is PlacementNormalSynthesisMode {
+    return value === 'raw' || value === 'bisector' || value === 'crease-lock' || value === 'macro-smooth';
+}
+
 export function createDefaultAutoSupportSettings(): AutoSupportSettings {
     return {
-        enabled: true,
         minIslandAreaMm2: AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2.defaultValue,
         tipInfluenceRadiusMm: AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue,
         prioritizeIntersection: false,
@@ -290,8 +320,14 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         heightFactorCap: AUTO_SUPPORT_CONSTRAINTS.heightFactorCap.defaultValue,
         debugSupportOriginColors: false,
         debugSkipAutoBracing: false,
+        debugConsolidatedIslandTint: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
+        knotWeightedLeafNormals: true,
+        islandCoverageSlider: AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.defaultValue,
+        supportAllIslands: false,
+        supportAllMinimaIslands: false,
+        suppressTrivialOverhangLedges: true,
     };
 }
 
@@ -301,9 +337,20 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
     // the preset id: migrating here means every read path (the settings store's own
     // load, a preset payload applied through it, a direct patch) lands on the id.
     const source = migrateLegacySizingPreset(input ?? defaults);
+    const cliMode = input?.normalSynthesisMode !== undefined && isPlacementNormalSynthesisMode(source.normalSynthesisMode)
+        ? source.normalSynthesisMode
+        : undefined;
+    const cliLeafCapOrbit = input?.leafCapOrbit !== undefined && typeof source.leafCapOrbit === 'boolean'
+        ? source.leafCapOrbit
+        : undefined;
+    const cliRimSlack = typeof source.leafRimSlackDeg === 'number' && Number.isFinite(source.leafRimSlackDeg)
+        ? Math.min(35, Math.max(0, source.leafRimSlackDeg))
+        : undefined;
+    const cliEdgeSafeguards = input?.edgeSafeguards !== undefined && typeof source.edgeSafeguards === 'boolean'
+        ? source.edgeSafeguards
+        : undefined;
 
     return {
-        enabled: normalizeBoolean(source.enabled, defaults.enabled),
         minIslandAreaMm2: clampNumeric(source.minIslandAreaMm2, AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2),
         tipInfluenceRadiusMm: clampNumeric(source.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm),
         prioritizeIntersection: normalizeBoolean(source.prioritizeIntersection, defaults.prioritizeIntersection),
@@ -327,12 +374,73 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         heightFactorCap: clampNumeric(source.heightFactorCap, AUTO_SUPPORT_CONSTRAINTS.heightFactorCap),
         debugSupportOriginColors: normalizeBoolean(source.debugSupportOriginColors, defaults.debugSupportOriginColors),
         debugSkipAutoBracing: normalizeBoolean(source.debugSkipAutoBracing, defaults.debugSkipAutoBracing),
+        debugConsolidatedIslandTint: normalizeBoolean(
+            source.debugConsolidatedIslandTint,
+            defaults.debugConsolidatedIslandTint,
+        ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(
             source.minimaReinforcementEnabled,
             defaults.minimaReinforcementEnabled,
         ),
+        knotWeightedLeafNormals: normalizeBoolean(
+            source.knotWeightedLeafNormals,
+            defaults.knotWeightedLeafNormals,
+        ),
+        islandCoverageSlider: clampNumeric(
+            source.islandCoverageSlider,
+            AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider,
+        ),
+        supportAllIslands: normalizeBoolean(
+            source.supportAllIslands,
+            defaults.supportAllIslands,
+        ),
+        supportAllMinimaIslands: normalizeBoolean(
+            source.supportAllMinimaIslands,
+            defaults.supportAllMinimaIslands,
+        ),
+        suppressTrivialOverhangLedges: normalizeBoolean(
+            source.suppressTrivialOverhangLedges,
+            defaults.suppressTrivialOverhangLedges,
+        ),
+        ...(cliMode !== undefined ? { normalSynthesisMode: cliMode } : {}),
+        ...(cliLeafCapOrbit !== undefined ? { leafCapOrbit: cliLeafCapOrbit } : {}),
+        ...(cliRimSlack !== undefined ? { leafRimSlackDeg: cliRimSlack } : {}),
+        ...(cliEdgeSafeguards !== undefined ? { edgeSafeguards: cliEdgeSafeguards } : {}),
     };
+}
+
+/**
+ * Resolve effective placement normal synthesis mode, leaf cap orbit, rim slack,
+ * and edge safeguards.
+ *
+ * Synthesis is not optional any more: contact normals are always synthesized,
+ * and bisector is the mode — it is the one that averages across a crease without
+ * smoothing it away. `normalSynthesisMode` survives only as the internal A/B
+ * override the bench and tests drive; no UI writes it.
+ */
+export function resolveEffectiveAutoNormalSynthesis(
+    settings?: Partial<AutoSupportSettings> | null,
+    devTools?: { enabled?: boolean; leafRimSlackDeg?: number } | null,
+): { mode: PlacementNormalSynthesisMode; leafCapOrbit: boolean; leafRimSlackDeg: number; edgeSafeguards: boolean } {
+    const mode: PlacementNormalSynthesisMode = isPlacementNormalSynthesisMode(settings?.normalSynthesisMode)
+        ? settings.normalSynthesisMode
+        : 'bisector';
+    const leafCapOrbit = typeof settings?.leafCapOrbit === 'boolean'
+        ? settings.leafCapOrbit
+        : Boolean(settings?.knotWeightedLeafNormals ?? true);
+    let leafRimSlackDeg = 0;
+    if (typeof settings?.leafRimSlackDeg === 'number' && Number.isFinite(settings.leafRimSlackDeg)) {
+        leafRimSlackDeg = Math.min(35, Math.max(0, settings.leafRimSlackDeg));
+    } else if (
+        devTools?.enabled === true
+        && typeof devTools.leafRimSlackDeg === 'number'
+        && Number.isFinite(devTools.leafRimSlackDeg)
+    ) {
+        leafRimSlackDeg = Math.min(35, Math.max(0, devTools.leafRimSlackDeg));
+    }
+    const edgeSafeguards = mode !== 'raw' && (typeof settings?.edgeSafeguards === 'boolean' ? settings.edgeSafeguards : true);
+    return { mode, leafCapOrbit, leafRimSlackDeg, edgeSafeguards };
 }
 
 export function applyAutoSupportSettingsPatch(
@@ -391,4 +499,275 @@ export function migrateLegacySizingPreset<T extends object>(payload: T): T {
  */
 function normalizeSizingPreset(value: unknown, fallback: string): string {
     return typeof value === 'string' && value.trim().length > 0 ? value : fallback;
+}
+
+// ---------------------------------------------------------------------------
+// Stage B Island Placement Policy & Anisotropic s-Slider Schedule
+// ---------------------------------------------------------------------------
+
+export interface IslandPlacementPolicySettings {
+    islandCoverageSlider: number;
+    supportAllIslands: boolean;
+    supportAllMinimaIslands: boolean;
+    suppressTrivialOverhangLedges: boolean;
+    tipContactDiameterMm?: number;
+    layerHeightMm?: number;
+    resinModulusMpa?: number;
+}
+
+export interface ResolvedIslandPlacementPolicy {
+    s: number;
+    sMinima: number;
+    sOverhang: number;
+    supportAllIslands: boolean;
+    supportAllMinimaIslands: boolean;
+    suppressTrivialOverhangLedges: boolean;
+    minProminenceMm: number;
+    lateralWallRadiusMm: number;
+    dMinMm: number;
+    crowdRadiusXyMm: number;
+    crowdRadiusZMm: number;
+    tipContactDiameterMm: number;
+    layerHeightMm: number;
+    resinModulusMpa: number;
+    maxSelfSupportingLedgeMm: (angleDeg: number) => number;
+}
+
+export interface IslandPlacementSelectionResult {
+    selected: DetectedIsland[];
+    suppressed: Array<{ island: DetectedIsland; reason: PlacementSuppressionReason }>;
+    policy: ResolvedIslandPlacementPolicy;
+}
+
+const DEFAULT_POLICY_TIP_DIAMETER_MM = MIN_CONTACT_TIP_DIAMETER_MM;
+const DEFAULT_POLICY_LAYER_HEIGHT_MM = 0.05;
+const DEFAULT_POLICY_RESIN_MODULUS_MPA = 850;
+const CORE_BACKED_LEDGE_FRACTION_MIN = 0.85;
+
+function clampUnit(value: number | undefined, fallback: number): number {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback;
+    return Math.min(1, Math.max(0, value));
+}
+
+export function maxSelfSupportingLedgeMm(
+    angleDeg: number,
+    settings?: Partial<IslandPlacementPolicySettings> | null,
+): number {
+    const suppressTrivialOverhangLedges = settings?.suppressTrivialOverhangLedges ?? true;
+    const supportAllIslands = settings?.supportAllIslands ?? false;
+    if (!suppressTrivialOverhangLedges || supportAllIslands) return 0;
+
+    const sEff = clampUnit(
+        settings?.islandCoverageSlider,
+        AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.defaultValue,
+    );
+    const h =
+        typeof settings?.layerHeightMm === 'number' && Number.isFinite(settings.layerHeightMm) && settings.layerHeightMm > 0
+            ? settings.layerHeightMm
+            : DEFAULT_POLICY_LAYER_HEIGHT_MM;
+    const E =
+        typeof settings?.resinModulusMpa === 'number' && Number.isFinite(settings.resinModulusMpa) && settings.resinModulusMpa > 0
+            ? settings.resinModulusMpa
+            : DEFAULT_POLICY_RESIN_MODULUS_MPA;
+    const clampedAngle = Number.isFinite(angleDeg) ? Math.min(89, Math.max(0, angleDeg)) : 0;
+    const baseCap = Math.min(
+        1.20,
+        0.58 * Math.pow(h / 0.05, 0.75) * Math.pow(E / 850, 0.25) + 1.05 * Math.tan((clampedAngle * Math.PI) / 180),
+    );
+    return Math.pow(1 - sEff, 1.15) * baseCap;
+}
+
+export function resolveIslandPlacementPolicy(
+    input?: Partial<IslandPlacementPolicySettings> | ResolvedIslandPlacementPolicy | null,
+): ResolvedIslandPlacementPolicy {
+    if (input && 'maxSelfSupportingLedgeMm' in input && typeof input.maxSelfSupportingLedgeMm === 'function') {
+        return input;
+    }
+    const raw = input as Partial<IslandPlacementPolicySettings> | null | undefined;
+    const supportAllIslands = raw?.supportAllIslands ?? false;
+    const supportAllMinimaIslands = raw?.supportAllMinimaIslands ?? false;
+    const suppressTrivialOverhangLedges = raw?.suppressTrivialOverhangLedges ?? true;
+    const s = supportAllIslands
+        ? 1.0
+        : clampUnit(raw?.islandCoverageSlider, AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.defaultValue);
+    const sMinima = supportAllIslands || supportAllMinimaIslands ? 1.0 : s;
+    const sOverhang = supportAllIslands ? 1.0 : s;
+
+    const tipContactDiameterMm =
+        typeof raw?.tipContactDiameterMm === 'number' && Number.isFinite(raw.tipContactDiameterMm) && raw.tipContactDiameterMm > 0
+            ? raw.tipContactDiameterMm
+            : DEFAULT_POLICY_TIP_DIAMETER_MM;
+    const layerHeightMm =
+        typeof raw?.layerHeightMm === 'number' && Number.isFinite(raw.layerHeightMm) && raw.layerHeightMm > 0
+            ? raw.layerHeightMm
+            : DEFAULT_POLICY_LAYER_HEIGHT_MM;
+    const resinModulusMpa =
+        typeof raw?.resinModulusMpa === 'number' && Number.isFinite(raw.resinModulusMpa) && raw.resinModulusMpa > 0
+            ? raw.resinModulusMpa
+            : DEFAULT_POLICY_RESIN_MODULUS_MPA;
+
+    const dMinMm = Math.max(0.25, 1.15 * tipContactDiameterMm);
+    const minProminenceMm = 0.35 * Math.pow(1 - sMinima, 1.8);
+    const lateralWallRadiusMm = 0.85 * Math.pow(1 - sMinima, 1.25);
+    const crowdRadiusXyMm = dMinMm + (1.60 - dMinMm) * Math.pow(1 - sMinima, 0.85);
+    const crowdRadiusZMm = 0.10 + 0.90 * Math.pow(1 - sMinima, 1.10);
+
+    const ledgeSettings: IslandPlacementPolicySettings = {
+        islandCoverageSlider: sOverhang,
+        supportAllIslands,
+        supportAllMinimaIslands,
+        suppressTrivialOverhangLedges,
+        tipContactDiameterMm,
+        layerHeightMm,
+        resinModulusMpa,
+    };
+
+    return {
+        s,
+        sMinima,
+        sOverhang,
+        supportAllIslands,
+        supportAllMinimaIslands,
+        suppressTrivialOverhangLedges,
+        minProminenceMm,
+        lateralWallRadiusMm,
+        dMinMm,
+        crowdRadiusXyMm,
+        crowdRadiusZMm,
+        tipContactDiameterMm,
+        layerHeightMm,
+        resinModulusMpa,
+        maxSelfSupportingLedgeMm: (angleDeg: number) => maxSelfSupportingLedgeMm(angleDeg, ledgeSettings),
+    };
+}
+
+function isDetachedStart(island: DetectedIsland): boolean {
+    return island.isDetached === true || island.startIsland === true;
+}
+
+export function isMinimaFamilyIsland(island: Pick<DetectedIsland, 'source' | 'class'>): boolean {
+    return island.source === 'minima' || island.class === 'intersection';
+}
+
+export function isPolicyProtectedIsland(
+    island: Pick<DetectedIsland, 'source' | 'class'>,
+    policy: Pick<ResolvedIslandPlacementPolicy, 'supportAllIslands' | 'supportAllMinimaIslands'>,
+): boolean {
+    return policy.supportAllIslands || (policy.supportAllMinimaIslands && isMinimaFamilyIsland(island));
+}
+
+function placementPriorityRank(island: DetectedIsland): number {
+    if (isDetachedStart(island)) return 0;
+    if (island.class === 'intersection') return 1;
+    if (island.source === 'voxel') return 2;
+    return 3;
+}
+
+export function selectIslandsForPlacement(
+    islands: readonly DetectedIsland[],
+    policyInput?: Partial<IslandPlacementPolicySettings> | ResolvedIslandPlacementPolicy | null,
+): IslandPlacementSelectionResult {
+    const policy = resolveIslandPlacementPolicy(policyInput);
+    const selected: DetectedIsland[] = [];
+    const suppressed: Array<{ island: DetectedIsland; reason: PlacementSuppressionReason }> = [];
+    const pointCandidates: DetectedIsland[] = [];
+
+    for (const island of islands) {
+        // Hard bypass: 100% of detached/start islands always survive Stage B.
+        if (isDetachedStart(island)) {
+            pointCandidates.push(island);
+            continue;
+        }
+
+        // Deduplicate covered non-detached voxelOnly pucks in Stage B unless supportAllIslands is true.
+        if (
+            !policy.supportAllIslands
+            && island.source === 'voxel'
+            && island.class !== 'intersection'
+            && island.coveredByOverhangId !== undefined
+        ) {
+            suppressed.push({ island, reason: 'covered_by_overhang' });
+            continue;
+        }
+
+        if (island.source === 'overhang') {
+            if (!island.steepFlat && !policy.supportAllIslands && policy.suppressTrivialOverhangLedges) {
+                const wLedge = policy.maxSelfSupportingLedgeMm(island.overhangAngleDeg ?? 0);
+                if (
+                    wLedge > 0
+                    && island.maxCantileverStandoffMm !== undefined
+                    && Number.isFinite(island.maxCantileverStandoffMm)
+                    && (island.coreBackedFraction ?? 0) >= CORE_BACKED_LEDGE_FRACTION_MIN
+                    && island.maxCantileverStandoffMm <= wLedge
+                ) {
+                    suppressed.push({ island, reason: 'trivial_backed_overhang_ledge' });
+                    continue;
+                }
+            }
+            selected.push(island);
+            continue;
+        }
+
+        // Micro-prominence / wall-relief suppression for non-detached point islands.
+        if (
+            policy.minProminenceMm > 0
+            && island.prominenceMm !== undefined
+            && Number.isFinite(island.prominenceMm)
+            && island.prominenceMm < policy.minProminenceMm
+        ) {
+            const wallDist = island.lateralWallDistMm;
+            const wallBacked =
+                wallDist === undefined
+                || !Number.isFinite(wallDist)
+                || wallDist <= policy.lateralWallRadiusMm;
+            if (wallBacked) {
+                suppressed.push({ island, reason: 'micro_prominence_relief' });
+                continue;
+            }
+        }
+
+        pointCandidates.push(island);
+    }
+
+    // Anisotropic crowding suppression on surviving point islands (detached starts always kept).
+    const orderedPoints = [...pointCandidates].sort((a, b) => {
+        const rankDiff = placementPriorityRank(a) - placementPriorityRank(b);
+        if (rankDiff !== 0) return rankDiff;
+        const promDiff = (b.prominenceMm ?? -1) - (a.prominenceMm ?? -1);
+        if (Math.abs(promDiff) > 1e-9) return promDiff;
+        const zDiff = a.baseZ - b.baseZ;
+        if (Math.abs(zDiff) > 1e-9) return zDiff;
+        return a.id.localeCompare(b.id);
+    });
+
+    const acceptedPoints: DetectedIsland[] = [];
+    const crowdXy2 = policy.crowdRadiusXyMm * policy.crowdRadiusXyMm;
+    const crowdZ = policy.crowdRadiusZMm;
+
+    for (const island of orderedPoints) {
+        if (isDetachedStart(island) || isPolicyProtectedIsland(island, policy)) {
+            acceptedPoints.push(island);
+            selected.push(island);
+            continue;
+        }
+        let shadowed = false;
+        for (const anchor of acceptedPoints) {
+            const dz = Math.abs(island.contact.z - anchor.contact.z);
+            if (dz > crowdZ) continue;
+            const dx = island.contact.x - anchor.contact.x;
+            const dy = island.contact.y - anchor.contact.y;
+            if (dx * dx + dy * dy <= crowdXy2) {
+                shadowed = true;
+                break;
+            }
+        }
+        if (shadowed) {
+            suppressed.push({ island, reason: 'crowd_shadowed_by_anchor' });
+        } else {
+            acceptedPoints.push(island);
+            selected.push(island);
+        }
+    }
+
+    return { selected, suppressed, policy };
 }

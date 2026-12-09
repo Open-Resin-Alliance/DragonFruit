@@ -152,8 +152,10 @@ export const SYNTHETIC_CORPUS: CorpusEntry[] = [
         },
         islands: () => {
             const tiltRad = THREE.MathUtils.degToRad(25);
-            // The underside plane after rotateX(-25): z = y * tan(25) + c, rebased by seatOnPlate.
-            const surface = (y: number) => y * Math.tan(tiltRad) + 18 - 1 / Math.cos(tiltRad);
+            // The underside plane after rotateX(-25): z = -y_slab * tan(25) + 18 - 1/cos(25),
+            // shifted in Y when seatOnPlate centres merged [slab, wall] bounds.
+            const yShift = (12 - (12 * Math.cos(tiltRad) + Math.sin(tiltRad))) / 2;
+            const surface = (y: number) => -(y - yShift) * Math.tan(tiltRad) + 18 - 1 / Math.cos(tiltRad);
             return [{
                 id: 'o-slope',
                 source: 'overhang',
@@ -177,21 +179,32 @@ export const SYNTHETIC_CORPUS: CorpusEntry[] = [
         },
         islands: () => {
             const tiltRad = THREE.MathUtils.degToRad(60);
-            const surface = (y: number) => y * Math.tan(tiltRad) + 16 - 1 / Math.cos(tiltRad);
+            // Underside plane after rotateX(-60) + translate(0, 0, 16) and seatOnPlate bounds centering.
+            const faceHalfY = 10 * Math.cos(tiltRad) + Math.sin(tiltRad);
+            const faceHalfZ = 10 * Math.sin(tiltRad) + Math.cos(tiltRad);
+            const minY = Math.min(-faceHalfY, -7);
+            const maxY = Math.max(faceHalfY, 1);
+            const minZ = Math.min(16 - faceHalfZ, 0);
+            const yShift = -(minY + maxY) / 2;
+            const zShift = -minZ;
+            const surface = (y: number) => -(y - yShift) * Math.tan(tiltRad) + 16 + zShift - 1 / Math.cos(tiltRad);
+            const yHigh = -10 * Math.cos(tiltRad) - Math.sin(tiltRad) + yShift;
+            const yLow = 10 * Math.cos(tiltRad) - Math.sin(tiltRad) + yShift;
+            const contactY = yLow - 0.5;
             return [{
                 id: 'o-steep',
                 source: 'overhang',
-                contact: new THREE.Vector3(0, -8, surface(-8)),
-                baseZ: surface(-8),
+                contact: new THREE.Vector3(0, contactY, surface(contactY)),
+                baseZ: surface(yLow),
                 areaMm2: 24 * 20 * Math.cos(tiltRad),
                 surfaceAreaMm2: 24 * 20,
-                maxZ: surface(10),
+                maxZ: surface(yHigh),
                 overhangAngleDeg: 60,
                 steepFlat: true,
                 dragMomentMm3: 24 * 20 * Math.sin(tiltRad) * 16,
                 dragDirDeg: 180,
                 surfaceNormal: { x: 0, y: -Math.sin(tiltRad), z: -Math.cos(tiltRad) },
-                contactVoxels: footprintFromPoints(patch(-11, 11, -8, 10, 0.5, (_x, y) => surface(y))),
+                contactVoxels: footprintFromPoints(patch(-11, 11, yHigh + 0.25, yLow - 0.25, 0.5, (_x, y) => surface(y))),
             }];
         },
     },

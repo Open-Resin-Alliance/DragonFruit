@@ -153,6 +153,8 @@ fn main() {
         min_overlap_px: params.min_overlap_px,
         overlap_neighborhood_px: params.overlap_neighborhood_px,
         candidate_only: false,
+        bbox_min_z: params.bbox_min_z,
+        plate_z: 0.0,
     };
 
     println!("Running island scan...");

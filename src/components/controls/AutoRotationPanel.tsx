@@ -24,6 +24,7 @@ import {
 } from '@/supports/autoSupport/supportBlockers';
 import { useSupportBlockerView } from '@/features/support-blockers/useSupportBlockerView';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { getRaftSettingsForModel } from '@/supports/Rafts/Crenelated/RaftState';
 import { withCleanup } from '@/utils/compilerControlFlow';
 
 /** Set while an orient sweep runs. Page-level overlay reads this to show the
@@ -153,9 +154,10 @@ export function AutoRotationPanel({ activeModelId, activeModelName, currentRotat
           }
           const index = (mesh.geometry.index?.array as ArrayLike<number> | undefined) ?? null;
           const blocked = getSupportBlockedTriangles(activeModelId);
+          const hasRaft = getRaftSettingsForModel(activeModelId).bottomMode !== 'off';
           const result = suggestOrientationForGeometry(
             { attributes: { position: { array: baked } }, index },
-            { objective, ...(blocked.size > 0 ? { blockedTriangleIndices: blocked } : {}) },
+            { objective, hasRaft, ...(blocked.size > 0 ? { blockedTriangleIndices: blocked } : {}) },
           );
           if (!result) {
             setError(_(NO_GEOMETRY));

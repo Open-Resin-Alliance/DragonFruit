@@ -24,6 +24,36 @@ export const SMALL_ISLAND_TIP_AREA_MM2 = 0.15;
  *  is a no-op, which is the correct answer for a feature wider than the tip. */
 export const CONTACT_WIDTH_PROBE_MM = 0.5;
 
+/** Minimum overhang footprint area (mm²) that enters perimeter + interior contact sampling. */
+export const OVERHANG_GRID_MIN_AREA_MM2 = 6.0;
+
+/** Minimum overhang footprint span (mm) that enters perimeter sampling even below the area threshold. */
+export const OVERHANG_GRID_MIN_SPAN_MM = 4.0;
+
+/** Minimum XY spacing (mm) between cluster-synthesized trunks in organic mode. */
+export const MIN_TRUNK_SPACING_MM = 2.5;
+/** Tree chunks stop at eight contacts (when the user cap is higher) so one
+ *  chunk is a hand-sized snap-off group rather than a twelve-finger bush. */
+export const MAX_CONSOLIDATION_CONTACTS_PER_CHUNK = 8;
+
+/** Lateral bridge radius (mm) a single support tip reliably covers on a flat (0–15°) overhang. */
+export const FLAT_OVERHANG_BRIDGE_RADIUS_MM = 2.3;
+
+/**
+ * Angle-dependent lateral coverage / bridge radius (mm) for an overhang region.
+ * Flat ceilings (0–15°) bridge ~2.3 mm laterally in green-state resin; moderate
+ * slopes (15–35°) ramp linearly to 3.0 mm; steep faces (≥35°) keep 3.0 mm.
+ */
+export function bridgeRadiusForAngleDeg(overhangAngleDeg?: number): number {
+    const angle = Number.isFinite(overhangAngleDeg) ? Math.max(0, overhangAngleDeg!) : 0;
+    if (angle <= 15) return FLAT_OVERHANG_BRIDGE_RADIUS_MM;
+    if (angle < 35) {
+        const t = (angle - 15) / 20;
+        return FLAT_OVERHANG_BRIDGE_RADIUS_MM + t * (3.0 - FLAT_OVERHANG_BRIDGE_RADIUS_MM);
+    }
+    return 3.0;
+}
+
 /** Islands with bbox extent at/below this (mm) get a single tip at the bbox
  *  center — robust for specks where centroid/medial math is noise. */
 export const ISLAND_SUB_HEAD_MM = 0.5;
@@ -36,10 +66,15 @@ export const ISLAND_TWO_POINT_MAX_MM = 6.0;
 export const ISLAND_TWO_POINT_MAX_WIDTH_MM = 2.5;
 
 /** Leaf spans above this (mm) route to branches with real shafts instead of
- *  long tapered leaf cones — an 8–11 mm leaf reads as a spindly spike next
- *  to its trunk. Applies to merge + fan paths (island origins; overhang
- *  fanning stays leaves by rule). */
-export const MAX_LEAF_SPAN_BEFORE_BRANCH_MM = 6.0;
+ *  long tapered leaf cones — 4.5 mm sits above tipLengthMm (2.5 mm) + a real
+ *  >= 2 mm branch shaft so promoted branches build cleanly without leaving
+ *  6 mm tapered spikes. */
+export const MAX_LEAF_SPAN_BEFORE_BRANCH_MM = 4.5;
+
+/** Hard upper span (mm) for a slim-leaf fallback when a 4.5–5.9 mm link has no
+ *  legal branch shaft (e.g. a low near-plate contact where tipLengthMm consumes
+ *  the available vertical drop). Strictly under 6 mm — never permits 6+ mm spikes. */
+export const MAX_LEAF_FALLBACK_SPAN_MM = 5.9;
 /** Support influence growth with height (mm): a tip's coverage disc widens
  *  the higher above it you go — Prusa's SLA support curve, adapted to our
  *  3.0 mm birth radius. Piecewise-linear through (diffZ, radius):
@@ -100,10 +135,8 @@ export const ALREADY_SUPPORTED_RADIUS_MM = 3.0;
  *  cone's own body, so the ring never collides with the tip support it rings. */
 export const MINIMA_RING_RADIUS_MM = 2.5;
 
-/** Minima reinforcement: contact directions sampled on the ring (mm apart at
- *  the default radius ≈ the default density-grid spacing). Directions whose
- *  ray finds no valid flank are dropped, so this is an upper bound. */
-export const MINIMA_RING_COUNT = 6;
+/** Minima reinforcement: contact directions sampled on the ring (tripod base plane). */
+export const MINIMA_RING_COUNT = 3;
 
 /** Minima reinforcement: least rise (mm) at the ring radius for a contact to
  *  count as the feature's flank. Below it the surface around the minima is flat
@@ -166,11 +199,9 @@ export const CONSOLIDATION_BRANCH_MIN_HEIGHT_MM = 10;
  *  (deg) are flagged as overhang. Density modulation is normalized to it. */
 export const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
 
-/** Grid density modulation by surface angle. A flat ceiling (0° — an anchor
- *  surface like a model's feet) is the densest: spacing × 0.7 (≈2× the
- *  supports). A slope at the self-support threshold (45°) is the sparsest:
- *  spacing × 1.3 (≈0.6×). */
-export const GRID_SPACING_MIN_FACTOR = 0.7;
+/** Grid density modulation by surface angle. A flat ceiling (0°) uses
+ *  spacing × 0.85; a slope at the self-support threshold (45°) uses 1.3. */
+export const GRID_SPACING_MIN_FACTOR = 0.85;
 
 /** Interior (cavity) ceilings are bridged, not pillared: the short strut carries
  *  less peel than a full-height shaft, and the cavity forest is hard to see and
@@ -179,18 +210,8 @@ export const INTERIOR_CAVITY_SPACING_SCALE = 3;
 export const GRID_SPACING_MAX_FACTOR = 1.3;
 
 /**
- * Where the relaxation toward the slope spacing *starts*, as a fraction of the
- * self-support angle (0.6 ⇒ 27° at the 45° default).
- *
- * Relaxation is for a surface that prints by itself, and only the end of the band
- * is that: a 25° underside peels and needs the density exactly as a flat ceiling
- * does. Blending linearly from 0° put that underside more than half way to the
- * slope spacing, which starves a part's shallow rims and ledges — the sections a
- * cauldron's lip is made of — and is what made dropping `slopeRelaxFactor` and
- * boosting `flatDensityBoost` by hand visibly help.
- *
- * Below the start the region keeps the flat spacing; from there to the threshold it
- * ramps, so the spacing stays continuous and the knob keeps its meaning at the end
- * of the band it describes.
+ * Where the relaxation toward the slope spacing starts, as a fraction of the
+ * self-support angle (0.33 ⇒ ~15° at the 45° default). Below the start the
+ * region keeps flat spacing; above it spacing ramps smoothly to slopeRelaxFactor.
  */
-export const SLOPE_RELAX_RAMP_START = 0.6;
+export const SLOPE_RELAX_RAMP_START = 0.33;

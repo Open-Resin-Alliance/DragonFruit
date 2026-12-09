@@ -17,8 +17,134 @@ import { selectPrimitiveById } from '../../interaction/shared/selection/selectio
 import { useHighlight } from '../../interaction/useHighlight';
 import { usePartDragUpdate } from '../../interaction/partDragPreview';
 import { getSnapshot, updateKnot } from '../../state';
+import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { twigDiskJointStandoff } from './twigJointStandoff';
 import { clearTwigDragPreview, computeTwigDragAttachmentUpdates, emitTwigDragPreview } from './twigDragPreview';
+
+export function recomputeTwigForMovedDisk(
+  sourceTwig: Twig,
+  diskKey: 'contactDiskA' | 'contactDiskB',
+  point: { x: number; y: number; z: number },
+  surfaceNormal: { x: number; y: number; z: number },
+  mesh?: THREE.Mesh,
+  edgeSafeguards?: boolean,
+): Twig {
+  // Rule: the dragged disk's face stays glued to the model surface. Its
+  // joint moves WITH the disk along the new surface normal. The other
+  // disk/joint stay put. The shaft naturally re-angles between the two
+  // joints. The disks' coneAxis points along the shaft.
+
+  const normal = new THREE.Vector3(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
+  if (normal.lengthSq() < 0.000001) {
+    // Fallback to existing normal if the drag hit didn't supply one.
+    const fallback = diskKey === 'contactDiskA'
+      ? sourceTwig.contactDiskA.surfaceNormal
+      : sourceTwig.contactDiskB.surfaceNormal;
+    normal.set(fallback.x, fallback.y, fallback.z);
+  }
+  if (normal.lengthSq() < 0.000001) normal.set(0, 0, 1);
+  normal.normalize();
+
+  const movedDisk = diskKey === 'contactDiskA' ? sourceTwig.contactDiskA : sourceTwig.contactDiskB;
+  const effectiveEdgeSafeguards = edgeSafeguards ?? true;
+  const cap = (mesh && effectiveEdgeSafeguards)
+    ? computeThinWallMaxSafePenetrationMm(mesh, point, { x: normal.x, y: normal.y, z: normal.z })
+    : undefined;
+  let nextMovedProfile = movedDisk.profile;
+  if (typeof cap === 'number') {
+    nextMovedProfile = { ...movedDisk.profile, maxSafePenetrationMm: cap };
+  } else if ((mesh || edgeSafeguards === false) && ('maxSafePenetrationMm' in movedDisk.profile)) {
+    const restProfile = { ...movedDisk.profile };
+    delete restProfile.maxSafePenetrationMm;
+    nextMovedProfile = restProfile;
+  }
+
+  // Stand-off scales with joint diameter so a large disk-end joint stays
+  // off the model. coneAxis temporarily approximated by the normal; we'll
+  // set the real coneAxis below once both joint positions are known.
+  const firstSegInput = sourceTwig.segments[0];
+  const lastSegInput = sourceTwig.segments[sourceTwig.segments.length - 1];
+  const movedJointDiameter = (diskKey === 'contactDiskA'
+    ? firstSegInput?.bottomJoint?.diameter
+    : lastSegInput?.topJoint?.diameter
+  ) ?? movedDisk.contactDiameterMm;
+  const thickness = twigDiskJointStandoff({
+    surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
+    coneAxis: { x: normal.x, y: normal.y, z: normal.z },
+    profile: nextMovedProfile,
+    jointDiameterMm: movedJointDiameter,
+  });
+
+  const newJointPos = {
+    x: point.x + normal.x * thickness,
+    y: point.y + normal.y * thickness,
+    z: point.z + normal.z * thickness,
+  };
+
+  // Build updated segments: move the disk-end joint to newJointPos; leave
+  // mid-shaft joints and the other disk's joint untouched.
+  const firstSegmentIndex = 0;
+  const lastSegmentIndex = sourceTwig.segments.length - 1;
+  const nextSegments = sourceTwig.segments.map((seg, idx) => {
+    if (diskKey === 'contactDiskA' && idx === firstSegmentIndex && seg.bottomJoint) {
+      return { ...seg, bottomJoint: { ...seg.bottomJoint, pos: newJointPos } };
+    }
+    if (diskKey === 'contactDiskB' && idx === lastSegmentIndex && seg.topJoint) {
+      return { ...seg, topJoint: { ...seg.topJoint, pos: newJointPos } };
+    }
+    return seg;
+  });
+
+  // Resolve the two end-joint positions after the move so we can set
+  // coneAxis on both disks (shaft direction).
+  const firstSeg = nextSegments[firstSegmentIndex];
+  const lastSeg = nextSegments[lastSegmentIndex];
+  const jointAPos = firstSeg?.bottomJoint?.pos ?? newJointPos;
+  const jointBPos = lastSeg?.topJoint?.pos ?? newJointPos;
+
+  const shaftAxis = new THREE.Vector3(
+    jointBPos.x - jointAPos.x,
+    jointBPos.y - jointAPos.y,
+    jointBPos.z - jointAPos.z,
+  );
+  if (shaftAxis.lengthSq() < 0.000001) shaftAxis.copy(normal);
+  shaftAxis.normalize();
+
+  const nextDiskA: ContactDisk = diskKey === 'contactDiskA'
+    ? {
+        ...sourceTwig.contactDiskA,
+        pos: { x: point.x, y: point.y, z: point.z },
+        surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
+        coneAxis: { x: shaftAxis.x, y: shaftAxis.y, z: shaftAxis.z },
+        profile: nextMovedProfile,
+        diskLengthOverride: thickness,
+      }
+    : {
+        ...sourceTwig.contactDiskA,
+        coneAxis: { x: shaftAxis.x, y: shaftAxis.y, z: shaftAxis.z },
+      };
+
+  const nextDiskB: ContactDisk = diskKey === 'contactDiskB'
+    ? {
+        ...sourceTwig.contactDiskB,
+        pos: { x: point.x, y: point.y, z: point.z },
+        surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
+        coneAxis: { x: -shaftAxis.x, y: -shaftAxis.y, z: -shaftAxis.z },
+        profile: nextMovedProfile,
+        diskLengthOverride: thickness,
+      }
+    : {
+        ...sourceTwig.contactDiskB,
+        coneAxis: { x: -shaftAxis.x, y: -shaftAxis.y, z: -shaftAxis.z },
+      };
+
+  return {
+    ...sourceTwig,
+    contactDiskA: nextDiskA,
+    contactDiskB: nextDiskB,
+    segments: nextSegments,
+  };
+}
 
 interface TwigRendererProps {
   twig: Twig;
@@ -84,114 +210,6 @@ export const TwigRenderer = React.memo(function TwigRenderer({
     handleSupportClick(e, twig.id, !!isInteractable);
   };
 
-  const recomputeTwigForMovedDisk = React.useCallback((
-    sourceTwig: Twig,
-    diskKey: 'contactDiskA' | 'contactDiskB',
-    point: { x: number; y: number; z: number },
-    surfaceNormal: { x: number; y: number; z: number },
-  ) => {
-    // Rule: the dragged disk's face stays glued to the model surface. Its
-    // joint moves WITH the disk along the new surface normal. The other
-    // disk/joint stay put. The shaft naturally re-angles between the two
-    // joints. The disks' coneAxis points along the shaft.
-
-    const normal = new THREE.Vector3(surfaceNormal.x, surfaceNormal.y, surfaceNormal.z);
-    if (normal.lengthSq() < 0.000001) {
-      // Fallback to existing normal if the drag hit didn't supply one.
-      const fallback = diskKey === 'contactDiskA'
-        ? sourceTwig.contactDiskA.surfaceNormal
-        : sourceTwig.contactDiskB.surfaceNormal;
-      normal.set(fallback.x, fallback.y, fallback.z);
-    }
-    if (normal.lengthSq() < 0.000001) normal.set(0, 0, 1);
-    normal.normalize();
-
-    const movedDisk = diskKey === 'contactDiskA' ? sourceTwig.contactDiskA : sourceTwig.contactDiskB;
-    // Stand-off scales with joint diameter so a large disk-end joint stays
-    // off the model. coneAxis temporarily approximated by the normal; we'll
-    // set the real coneAxis below once both joint positions are known.
-    const firstSegInput = sourceTwig.segments[0];
-    const lastSegInput = sourceTwig.segments[sourceTwig.segments.length - 1];
-    const movedJointDiameter = (diskKey === 'contactDiskA'
-      ? firstSegInput?.bottomJoint?.diameter
-      : lastSegInput?.topJoint?.diameter
-    ) ?? movedDisk.contactDiameterMm;
-    const thickness = twigDiskJointStandoff({
-      surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
-      coneAxis: { x: normal.x, y: normal.y, z: normal.z },
-      profile: movedDisk.profile,
-      jointDiameterMm: movedJointDiameter,
-    });
-
-    const newJointPos = {
-      x: point.x + normal.x * thickness,
-      y: point.y + normal.y * thickness,
-      z: point.z + normal.z * thickness,
-    };
-
-    // Build updated segments: move the disk-end joint to newJointPos; leave
-    // mid-shaft joints and the other disk's joint untouched.
-    const firstSegmentIndex = 0;
-    const lastSegmentIndex = sourceTwig.segments.length - 1;
-    const nextSegments = sourceTwig.segments.map((seg, idx) => {
-      if (diskKey === 'contactDiskA' && idx === firstSegmentIndex && seg.bottomJoint) {
-        return { ...seg, bottomJoint: { ...seg.bottomJoint, pos: newJointPos } };
-      }
-      if (diskKey === 'contactDiskB' && idx === lastSegmentIndex && seg.topJoint) {
-        return { ...seg, topJoint: { ...seg.topJoint, pos: newJointPos } };
-      }
-      return seg;
-    });
-
-    // Resolve the two end-joint positions after the move so we can set
-    // coneAxis on both disks (shaft direction).
-    const firstSeg = nextSegments[firstSegmentIndex];
-    const lastSeg = nextSegments[lastSegmentIndex];
-    const jointAPos = firstSeg?.bottomJoint?.pos ?? newJointPos;
-    const jointBPos = lastSeg?.topJoint?.pos ?? newJointPos;
-
-    const shaftAxis = new THREE.Vector3(
-      jointBPos.x - jointAPos.x,
-      jointBPos.y - jointAPos.y,
-      jointBPos.z - jointAPos.z,
-    );
-    if (shaftAxis.lengthSq() < 0.000001) shaftAxis.copy(normal);
-    shaftAxis.normalize();
-
-    const nextDiskA: ContactDisk = diskKey === 'contactDiskA'
-      ? {
-          ...sourceTwig.contactDiskA,
-          pos: { x: point.x, y: point.y, z: point.z },
-          surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
-          coneAxis: { x: shaftAxis.x, y: shaftAxis.y, z: shaftAxis.z },
-          diskLengthOverride: thickness,
-        }
-      : {
-          ...sourceTwig.contactDiskA,
-          coneAxis: { x: shaftAxis.x, y: shaftAxis.y, z: shaftAxis.z },
-        };
-
-    const nextDiskB: ContactDisk = diskKey === 'contactDiskB'
-      ? {
-          ...sourceTwig.contactDiskB,
-          pos: { x: point.x, y: point.y, z: point.z },
-          surfaceNormal: { x: normal.x, y: normal.y, z: normal.z },
-          coneAxis: { x: -shaftAxis.x, y: -shaftAxis.y, z: -shaftAxis.z },
-          diskLengthOverride: thickness,
-        }
-      : {
-          ...sourceTwig.contactDiskB,
-          coneAxis: { x: -shaftAxis.x, y: -shaftAxis.y, z: -shaftAxis.z },
-        };
-
-    return {
-      ...sourceTwig,
-      contactDiskA: nextDiskA,
-      contactDiskB: nextDiskB,
-      segments: nextSegments,
-    };
-  }, []);
-
   const activeDiskRef = React.useRef<'contactDiskA' | 'contactDiskB' | null>(null);
 
   /** Attached knots and the leaves on them, for a twig's new geometry. */
@@ -209,12 +227,12 @@ export const TwigRenderer = React.memo(function TwigRenderer({
   }, []);
 
   const tipDrag = useContactDiskDragSession<Twig>(typeId, {
-    onHit: ({ point, surfaceNormal }: ContactDiskDragHit) => {
+    onHit: ({ point, surfaceNormal, mesh }: ContactDiskDragHit) => {
       const diskKey = activeDiskRef.current;
       const latestTwig = diskKey ? getSnapshot().twigs[twig.id] : null;
       if (!diskKey || !latestTwig) return null;
 
-      const nextTwig = recomputeTwigForMovedDisk(latestTwig, diskKey, point, surfaceNormal);
+      const nextTwig = recomputeTwigForMovedDisk(latestTwig, diskKey, point, surfaceNormal, mesh);
       const { knotsById, leavesById } = attachmentUpdatesFor(nextTwig);
       // Broadcast so SupportRenderer moves the attached knots and leaves too.
       emitTwigDragPreview({ twigId: nextTwig.id, twig: nextTwig, knotsById, leavesById });
@@ -233,13 +251,15 @@ export const TwigRenderer = React.memo(function TwigRenderer({
   const startDiskDrag = React.useCallback((diskKey: 'contactDiskA' | 'contactDiskB', initialEvent?: any) => {
     if (!isSelected) return;
 
+    const disk = diskKey === 'contactDiskA' ? twig.contactDiskA : twig.contactDiskB;
     activeDiskRef.current = diskKey;
     startTipDrag({
       event: initialEvent, camera, domElement: gl.domElement, scene,
       modelId: twig.modelId,
-      placementSurface: (diskKey === 'contactDiskA' ? twig.contactDiskA : twig.contactDiskB).placementSurface,
+      placementSurface: disk.placementSurface,
+      contactRadiusMm: (disk.profile.contactDiameterMm ?? disk.contactDiameterMm) * 0.5,
     });
-  }, [camera, gl.domElement, isSelected, recomputeTwigForMovedDisk, scene, startTipDrag, twig.contactDiskA, twig.contactDiskB, twig.id, twig.modelId]);
+  }, [camera, gl.domElement, isSelected, scene, startTipDrag, twig.contactDiskA, twig.contactDiskB, twig.id, twig.modelId]);
 
   const handleContactDiskHudPointerDownA = React.useCallback((e: any) => {
     if (!isSelected) return;

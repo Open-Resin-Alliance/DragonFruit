@@ -32,6 +32,8 @@ export interface FootprintMask {
 
 export interface OverhangRegion {
   triangleIds: number[];
+  /** World-space centroid per triangle id, in the same order. */
+  triangleCentroids?: Array<[number, number, number]>;
   areaMm2: number;
   projectedAreaMm2: number;
   angleDeg: number;
@@ -56,6 +58,10 @@ export interface OverhangRegion {
   steepFlat?: boolean;
   /** Triangle-accurate perimeter loops, inset by 0.25 mm (world mm, each loop closed). */
   perimeterLoops?: Vec3Loop[];
+  /** Maximum 2D horizontal cantilever standoff (mm) to eroded backing core. */
+  maxCantileverStandoffMm?: number;
+  /** Fraction [0, 1] of overhang footprint pixels within <= 1.25 mm of eroded backing core. */
+  coreBackedFraction?: number;
 }
 
 export type Vec3Loop = Array<[number, number, number]>;
@@ -80,10 +86,38 @@ export interface PoseStabilityWire {
   pushDirDeg: number;
   dragTopMm: number;
   bearingIsRaft: boolean;
+  /** Worst bearing edge line, world XY (mm): a point on it and its outward unit
+   *  normal. The solved topple-risk evaluation measures peel moments about it. */
+  worstEdgePointMm?: [number, number];
+  worstEdgeNormal?: [number, number];
 }
 
 /** Classification once the voxel and minima sets are intersected (Part C). */
 export type IslandClass = 'intersection' | 'voxelOnly' | 'minimaOnly';
+
+/** Non-destructive Stage A structural tier classification. */
+export type IslandStructuralTier =
+  | 'detached_start'
+  | 'structural_island'
+  | 'cosmetic_relief'
+  | 'covered_duplicate';
+
+/** Reason an island is suppressed by Stage B placement policy. */
+export type PlacementSuppressionReason =
+  | 'covered_by_overhang'
+  | 'below_min_area'
+  | 'micro_prominence_relief'
+  | 'crowd_shadowed_by_anchor'
+  | 'trivial_backed_overhang_ledge'
+  | 'steep_flat_stabilization_only';
+
+/** Non-destructive Stage A structural metadata attached to a DetectedIsland. */
+export interface DetectedIslandStructuralMeta {
+  structuralTier?: IslandStructuralTier;
+  prominenceCapped?: boolean;
+  defaultPlacementSuppressed?: boolean;
+  suppressionReason?: PlacementSuppressionReason;
+}
 
 export interface DetectedIsland {
   /** Stable unique id across sources, e.g. "v12" (voxel) or "m7" (minima). */
@@ -96,13 +130,23 @@ export interface DetectedIsland {
   contact: THREE.Vector3;
   /** Z-ordering sort key, equal to `contact.z` (world mm). */
   baseZ: number;
+  /** Unsnapped layer base Z (world mm) before surface snap, from native scan. */
+  rawBaseZ?: number;
   /** Contact lies on a cavity (internal) surface. Filled by the auto-support
    *  run from the cavity mesh; absent on scan output. */
   interior?: boolean;
+  /** Lowest connected cross-section of a detached island, i.e. a start with
+   *  nothing below it. Stamped by the auto-support run from `isDetached`; the
+   *  start recipe and the forest report read this one field. */
+  startIsland?: boolean;
 
   // --- voxel-detector extras (undefined for minima) ---
   /** Contact footprint area at the island's base layer (mm^2). */
   areaMm2?: number;
+  /** Peak pre-merge layer area across the island's span (mm^2). */
+  peakAreaMm2?: number;
+  /** True when the enclosing solid component is mid-air detached (0-bridge to layer L-1, or L=0). */
+  isDetached?: boolean;
   // --- overhang-detector extras (undefined for others) ---
   /** Mean surface angle from horizontal (degrees) — set by the overhang detector. */
   overhangAngleDeg?: number;
@@ -135,12 +179,32 @@ export interface DetectedIsland {
    *  overhang regions when `scan_overhangs` supplied them; used by the Poisson
    *  anchor ring and grid boundary fill instead of voxel erosion for organic shapes. */
   perimeterLoops?: Vec3Loop[];
+  /** Maximum 2D horizontal cantilever standoff (mm) to eroded backing core (overhang). */
+  maxCantileverStandoffMm?: number;
+  /** Fraction [0, 1] of overhang footprint pixels within <= 1.25 mm of eroded backing core. */
+  coreBackedFraction?: number;
 
   // --- minima-detector extras (undefined for voxel) ---
   /** Source mesh vertex index. */
   vertexIndex?: number;
   /** Seed triangle id. */
   seedTriangleId?: number;
+  /** Vertical saddle-to-minimum persistence (mm). */
+  persistenceMm?: number;
+  /** Accumulated sub-saddle surface area (mm²). */
+  basinAreaMm2?: number;
+  /** Vertical Z prominence above minimum to nearest escaping saddle (mm). */
+  prominenceMm?: number;
+  /** Escape saddle height above minimum (mm) when distinct from prominenceMm. */
+  escapeHeightMm?: number;
+  /** Horizontal distance (mm) from minimum to nearest lateral solid wall. */
+  lateralWallDistMm?: number;
+
+  // --- Stage A non-destructive structural metadata ---
+  structuralTier?: IslandStructuralTier;
+  prominenceCapped?: boolean;
+  defaultPlacementSuppressed?: boolean;
+  suppressionReason?: PlacementSuppressionReason;
 
   // --- filtering flags (set by `filtering.ts`, default-ON filter) ---
   /** Contact is within `SUPPORTED_RADIUS_MM` of an existing support tip. */
@@ -148,10 +212,14 @@ export interface DetectedIsland {
   /** Contact sits on the build-plate plane. */
   grounded?: boolean;
 
-  // --- classification + grouping (set by `intersection.ts` / `ordering.ts`) ---
+  // --- classification + grouping (set by `intersection.ts` / `ordering.ts` / overhang merge) ---
   /** Id of the matched island from the other detector, or null if none. */
   matchedWith?: string | null;
   class?: IslandClass;
+  /** Additional coincident mesh minima grouped onto this `'intersection'` island (plain `{x,y,z}` points). */
+  subApexes?: Array<{ x: number; y: number; z: number }>;
+  /** Non-destructive annotation identifying a covering overhang region on `'voxel'` or `'minima'` islands. */
+  coveredByOverhangId?: string;
   /** Cluster-walk grouping index. */
   clusterId?: number;
 
@@ -166,9 +234,60 @@ export interface TipInfo {
   diameterMm: number;
 }
 
+/** Wire shape of a 2D slice envelope inside `SubVolumeBranch` (camelCase). */
+export interface SubVolumeSliceEnvelope {
+  zMm: number;
+  cXy: [number, number];
+  radiusMm: number;
+  halfMajorMm: number;
+  halfMinorMm: number;
+  areaMm2: number;
+  iMinMm4: number;
+  iMaxMm4: number;
+  hasHole: boolean;
+  weakAxisXy: [number, number];
+  contourXy?: number[];
+}
+
+/** Wire shape of a Reeb solid sub-volume branch emitted by Rust native scan (camelCase). */
+export interface SubVolumeBranch {
+  id: string;
+  zBirthMm: number;
+  zMergeMm: number;
+  hSpanMm: number;
+  arcLengthMm?: number;
+  parentBranchId?: string;
+  volMm3: number;
+  birthAreaMm2: number;
+  minAreaMm2: number;
+  areaP50Mm2: number;
+  iMinP10Mm4: number;
+  iMaxP50Mm4: number;
+  widthMajorMm: number;
+  thicknessMinorMm: number;
+  radiusP50Mm: number;
+  grounded: boolean;
+  bottomAnchored: boolean;
+  splitFromParent: boolean;
+  mergedIntoRoot: boolean;
+  hasInteriorHole: boolean;
+  cBirthXy: [number, number];
+  cMergeXy: [number, number];
+  axisUnit: [number, number, number];
+  weakAxisXy: [number, number];
+  slices: SubVolumeSliceEnvelope[];
+}
+
 /**
  * Default proximity (mm) for the "already supported" dedupe. Applies to both
  * detectors; mirrors the alt-branch Support Painter minima filter. Tunable in
  * the advanced modal.
  */
 export const SUPPORTED_RADIUS_MM = 0.3;
+
+/** Self-support angle for mesh-normal overhang detection (surfaces flatter
+ *  than this from horizontal get supports). Tunable per resin later. */
+export const OVERHANG_SELF_SUPPORT_ANGLE_DEG = 45;
+
+/** Resolution of the projected-footprint masks emitted by the classifier. */
+export const OVERHANG_FOOTPRINT_PX_MM = 0.25;

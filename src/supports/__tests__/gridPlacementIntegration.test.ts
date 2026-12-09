@@ -16,11 +16,20 @@ import {
     type TrunkBuildInput,
     type TrunkBuildResult,
 } from '../SupportTypes/Trunk/trunkBuilder';
-import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { isContactConeBlocked, isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { clearSDFCacheForMesh, getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { Branch } from '../types';
+import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
+import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
+import { runAutoPlace } from '../autoSupport/autoPlace';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { getSnapshot, resetKickstandsInState, resetStore } from '../state';
+import { clearHistory } from '../../history/historyStore';
+import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 
 const GRID_SPACING_MM = 4;
 const GRID_RING_RADIUS = 4;
@@ -1059,3 +1068,203 @@ for (const isPreview of [true, false]) {
         assert.equal(snapshot.trunks[host.trunk.id], host.trunk);
     });
 }
+
+test('4R-6: low-Z grid trunk escapes laterally around an obstacle using 0.25 mm minVerticalLegMm', () => {
+    const settings = makeSettings();
+    settings.grid.enabled = true;
+    settings.grid.spacingMm = 1.5;
+    settings.roots.diameterMm = 1.4;
+    settings.tip.lengthMm = 2.5;
+    setSettings(settings);
+
+    try {
+        initializeBVH();
+        // Slab bottom at Z=7.4 -> socketZ=4.9, rootTopZ=2.0. Rock at (0,0) up to Z=2.5 blocks straight drop.
+        // With minVerticalLegMm=0.25, bendZ=2.63 clears 2.25 (fails old 1.0mm floor at <=3.0).
+        const slab = new THREE.BoxGeometry(10, 10, 1.0).translate(0, 0, 7.9); // bottom Z = 7.4
+        const rock = new THREE.BoxGeometry(0.4, 0.4, 2.5).translate(0, 0, 1.25); // Z in [0, 2.5]
+        const merged = mergeGeometries([slab, rock], false);
+        assert.ok(merged);
+        accelerateGeometry(merged);
+        const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+        mesh.updateMatrixWorld(true);
+
+        const built = buildTrunkData({
+            tipPos: { x: 0, y: 0, z: 7.4 },
+            tipNormal: { x: 0, y: 0, z: -1 },
+            modelId: MODEL_ID,
+            mesh,
+        });
+        assert.equal(built.error, undefined, `0.25mm vertical leg floor allows low-Z grid escape (got ${built.error})`);
+        assert.ok(Math.hypot(built.root.transform.pos.x, built.root.transform.pos.y) >= 1.4, 'routed grid base escapes central obstacle');
+        assert.ok((built.trunk.segments[0]?.topJoint?.pos.z ?? 99) < 3.0, 'bend joint uses sub-1.0mm vertical leg clearance above rootTopZ=2.0');
+    } finally {
+        setSettings(createDefaultSettings());
+    }
+});
+
+test('4R-7: runAutoPlace preserves world-lattice columns on 2/4/8 mm grids with monotonic trunk counts', () => {
+    initializeBVH();
+    const geom = accelerateGeometry(new THREE.BoxGeometry(17, 17, 2).translate(0, 0, 21));
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    const voxelPts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -8.25; x <= 8.25 + 1e-6; x += 0.5) {
+        for (let y = -8.25; y <= 8.25 + 1e-6; y += 0.5) {
+            voxelPts.push({ x, y, z: 20 });
+        }
+    }
+    const island: DetectedIsland = {
+        id: 'slab-4r7',
+        source: 'overhang',
+        contact: new THREE.Vector3(0, 0, 20),
+        baseZ: 20,
+        maxZ: 22,
+        areaMm2: 17 * 17,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        isDetached: true,
+        startIsland: true,
+        layerSpan: [400, 440],
+        contactVoxels: footprintFromPoints(voxelPts),
+    };
+
+    const disposeHandlers = registerSupportHistoryHandlers();
+    try {
+        setModelMesh(MODEL_ID, mesh);
+        const spacings = [2.0, 4.0, 8.0];
+        const trunkCounts: number[] = [];
+
+        for (const spacingMm of spacings) {
+            resetStore();
+            resetKickstandsInState();
+            clearHistory();
+            const defaults = createDefaultSettings();
+            setSettings({
+                ...defaults,
+                grid: {
+                    ...defaults.grid,
+                    enabled: true,
+                    spacingMm,
+                },
+            });
+            runAutoPlace([island], MODEL_ID, {
+                areaPerSupportMm2: 10,
+                debugSkipAutoBracing: true,
+                stabilizationEnabled: false,
+            });
+            const snapshot = getSnapshot();
+            const trunks = Object.values(snapshot.trunks);
+            trunkCounts.push(trunks.length);
+
+            let alignedCount = 0;
+            for (const trunk of trunks) {
+                const rootPos = snapshot.roots[trunk.rootId]?.transform.pos;
+                if (!rootPos) continue;
+                const rx = rootPos.x;
+                const ry = rootPos.y;
+                const dx = Math.abs(rx - Math.round(rx / spacingMm) * spacingMm);
+                const dy = Math.abs(ry - Math.round(ry / spacingMm) * spacingMm);
+                if (dx <= 0.05 && dy <= 0.05) alignedCount++;
+            }
+            const alignedFrac = trunks.length > 0 ? alignedCount / trunks.length : 0;
+            assert.ok(
+                alignedFrac >= 0.9,
+                `spacing=${spacingMm}mm: expected >= 90% roots aligned to lattice, got ${alignedCount}/${trunks.length} (${(alignedFrac * 100).toFixed(1)}%)`,
+            );
+        }
+
+        assert.ok(
+            trunkCounts[0] > trunkCounts[1] && trunkCounts[1] > trunkCounts[2],
+            `expected strictly monotonic trunk counts for [2, 4, 8]mm, got ${JSON.stringify(trunkCounts)}`,
+        );
+    } finally {
+        setModelMesh(MODEL_ID, null);
+        setSettings(createDefaultSettings());
+        disposeHandlers();
+    }
+});
+
+test('decideGridPlacement never commits an auto-leaf whose contact cone frustum clips the model', () => {
+    initializeBVH();
+    // Underside at z=10 (x in [-6.55, 1.45]) plus a 0.3 mm block hanging midway
+    // between the tip and the host's top knot, clear of the knot->socket shaft probe.
+    const geometry = mergeGeometries([
+        new THREE.BoxGeometry(8, 8, 8).translate(-2.55, 0, 14),
+        new THREE.BoxGeometry(0.3, 0.3, 0.3).translate(0.7, 0, 9.3),
+    ], false)!;
+    accelerateGeometry(geometry);
+    const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const modelId = 'grid-leaf-frustum';
+
+    const snapshot = makeEmptySnapshot();
+    snapshot.roots['r-host'] = {
+        id: 'r-host',
+        modelId,
+        transform: { pos: { x: 0, y: 0, z: 0 }, rot: { x: 0, y: 0, z: 0, w: 1 } },
+        diameter: 2,
+        diskHeight: 0.5,
+        coneHeight: 1.0,
+    } as Roots;
+    snapshot.trunks['t-host'] = {
+        id: 't-host',
+        modelId,
+        rootId: 'r-host',
+        segments: [{
+            id: 'seg-host',
+            diameter: 1.0,
+            bottomJoint: { id: 'jb-host', pos: { x: 0, y: 0, z: 1.5 }, diameter: 1.1 },
+            topJoint: { id: 'jt-host', pos: { x: 0, y: 0, z: 8.6 }, diameter: 1.1 },
+        }],
+        contactCone: {
+            id: 'cc-host',
+            pos: { x: 0, y: 0, z: 9.2 },
+            normal: { x: 0, y: 0, z: -1 },
+            surfaceNormal: { x: 0, y: 0, z: -1 },
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.3,
+                bodyDiameterMm: 1.0,
+                lengthMm: 2.5,
+                penetrationMm: 0.1,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        },
+    } as Trunk;
+
+    const tipPos = { x: 1.4, y: 0, z: 10 };
+    const tipNormal = { x: 1 / Math.SQRT2, y: 0, z: -1 / Math.SQRT2 };
+    const settings = makeSettings();
+    setSettings(settings);
+    try {
+        const candidate = buildTrunkDataFromPlacement({ tipPos, tipNormal, modelId }, {
+            basePos: { x: 0, y: 0, z: 0 },
+            socketPos: { x: 1.4, y: 0, z: 9 },
+            unsnappedBottomPos: { x: 0, y: 0, z: 0 },
+            snappedNodeKey: '0,0',
+            joints: [],
+            constructionJoints: [],
+        });
+        const decision = decideGridPlacement({ settings, snapshot, candidate, tipPos, tipNormal, modelId, mesh });
+        if (decision.kind === 'place' && decision.placed.typeId === 'leaf') {
+            const cone = (decision.placed.entity as SupportState['leaves'][string]).contactCone;
+            const n = cone.surfaceNormal ?? cone.normal;
+            const thickness = cone.diskLengthOverride
+                ?? (cone.profile.type === 'disk' ? calculateDiskThickness(n, cone.normal, cone.profile) : 0);
+            const sdf = getOrCreateSDFCache(mesh);
+            sdf.refreshMatrix();
+            const blocked = isContactConeBlocked(sdf, {
+                start: { x: cone.pos.x + n.x * thickness, y: cone.pos.y + n.y * thickness, z: cone.pos.z + n.z * thickness },
+                end: getFinalSocketPosition(cone),
+                startRadius: cone.profile.contactDiameterMm / 2,
+                endRadius: cone.profile.bodyDiameterMm / 2,
+            });
+            assert.equal(blocked, false, 'grid auto-leaf cone must clear the model');
+        }
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        setSettings(createDefaultSettings());
+    }
+});

@@ -202,6 +202,52 @@ export function isAnySegmentPointInterior(
 }
 
 /**
+ * Sample a member's shaft path for a point strictly inside the cavity void.
+ * A member that never enters the void cannot have threaded a hole.
+ */
+export function pathEntersCavityVoid(
+    paths: ReadonlyArray<{ start: Vec3; end: Vec3 }>,
+    cavity: Pick<CavityTester, 'isInsideVoid'>,
+    modelId: string | undefined,
+    stepMm = 0.75,
+): boolean {
+    for (const { start, end } of paths) {
+        const span = Math.hypot(end.x - start.x, end.y - start.y, end.z - start.z);
+        const steps = Math.max(1, Math.ceil(span / stepMm));
+        for (let i = 0; i <= steps; i++) {
+            const t = i / steps;
+            if (cavity.isInsideVoid({
+                x: start.x + (end.x - start.x) * t,
+                y: start.y + (end.y - start.y) * t,
+                z: start.z + (end.z - start.z) * t,
+            }, modelId)) return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * True when a member enters the cavity void even though one of its terminals
+ * is outside the cavity side of the wall — a support routed through a drain
+ * hole or bore. A member wholly outside is normal; a member wholly inside (the
+ * cavity bridge a `cavity`/interior contact gets) is the intended shape, and
+ * its terminals sit ON the cavity wall, which `isOnInteriorSide` accepts.
+ */
+export function crossesCavityBoundary(
+    paths: ReadonlyArray<{ start: Vec3; end: Vec3 }>,
+    cavity: Pick<CavityTester, 'isOnInteriorSide' | 'isInsideVoid'>,
+    modelId: string | undefined,
+): boolean {
+    if (paths.length === 0) return false;
+    const first = paths[0].start;
+    const last = paths[paths.length - 1].end;
+    const endsOutside = !cavity.isOnInteriorSide(first, modelId)
+        || !cavity.isOnInteriorSide(last, modelId);
+    if (!endsOutside) return false;
+    return pathEntersCavityVoid(paths, cavity, modelId);
+}
+
+/**
  * Which supports the interior (cavity) view draws. A `plateRoot` type is
  * skipped; any interior contact qualifies; a shaft is tested along its length
  * only when it starts at a knot. Predicates are injected to keep this pure.

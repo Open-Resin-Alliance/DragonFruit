@@ -1386,7 +1386,7 @@ struct IslandScanParams {
 }
 
 fn default_connectivity() -> u8 {
-    4
+    8
 }
 fn default_min_island_area() -> f64 {
     0.01
@@ -1500,10 +1500,10 @@ async fn run_island_scan_native(
 
         // Phase B: Island scan pipeline (sequential tracking using streaming)
         let t_scan = std::time::Instant::now();
-        let connectivity = if params.connectivity == 8 {
-            dragonfruit_islands::model::Connectivity::Eight
-        } else {
+        let connectivity = if params.connectivity == 4 {
             dragonfruit_islands::model::Connectivity::Four
+        } else {
+            dragonfruit_islands::model::Connectivity::Eight
         };
 
         let job = dragonfruit_islands::model::IslandScanJob {
@@ -1523,6 +1523,8 @@ async fn run_island_scan_native(
             min_overlap_px: params.min_overlap_px,
             overlap_neighborhood_px: params.overlap_neighborhood_px,
             candidate_only: false,
+            bbox_min_z: params.bbox_min_z,
+            plate_z: 0.0,
         };
 
         let win_scan = win.clone();
@@ -4243,6 +4245,7 @@ fn main() {
             mesh_minima::scan_voxel_islands_from_path,
             mesh_minima::scan_islands_from_path,
             mesh_minima::scan_islands_staged,
+            mesh_minima::verify_supports_slice_islands,
             ao_vertex::bake_vertex_occlusion,
             ao_vertex::ao_available,
             overhang::scan_overhangs,

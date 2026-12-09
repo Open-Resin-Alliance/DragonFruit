@@ -1,11 +1,12 @@
 import * as THREE from 'three';
-import { ContactDisk, Joint, Segment, Twig, Vec3, LimitationCode } from '../../types';
+import { ContactDisk, Joint, Segment, SupportOrigin, Twig, Vec3, LimitationCode } from '../../types';
 import type { ContactDiskProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSettings } from '../../Settings/state';
 import { twigDiskJointStandoff } from './twigJointStandoff';
 import { twigJointDiameterForLocalDiameter } from './twigTaper';
 import { checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
 import { clampConeAxisDeviationFromSurfaceNormal } from '../../PlacementLogic/ConeAxisPolicy';
+import { computeThinWallMaxSafePenetrationMm } from '../../PlacementLogic/PlacementNormalSynthesis';
 import { v4 as uuidv4 } from 'uuid';
 
 // Twig-local sizing: a joint at a disk-end is 10% larger than that disk's
@@ -23,6 +24,10 @@ export interface TwigBuildInput {
     mesh?: THREE.Mesh;
     /** Auto-support tier tip contact — absent for manual placement. */
     tipContactDiameterMm?: number;
+    /** Enable Pen-A1 thin-wall penetration clamping on disk profiles. */
+    edgeSafeguards?: boolean;
+    /** Auto-support origin stamped onto the built Twig entity when present. */
+    origin?: SupportOrigin;
 }
 
 export interface TwigBuildResult {
@@ -88,18 +93,22 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
 
     // Joint stand-off scales with joint diameter so a large disk-end joint
     // never punches through the model.
-    const diskThicknessA = twigDiskJointStandoff({
+    const rawDiskThicknessA = twigDiskJointStandoff({
         surfaceNormal: aNormal,
         coneAxis: { x: _axisA.x, y: _axisA.y, z: _axisA.z },
         profile: diskProfile,
         jointDiameterMm: jointDiameterA,
     });
-    const diskThicknessB = twigDiskJointStandoff({
+    const rawDiskThicknessB = twigDiskJointStandoff({
         surfaceNormal: bNormal,
         coneAxis: { x: _axisB.x, y: _axisB.y, z: _axisB.z },
         profile: diskProfile,
         jointDiameterMm: jointDiameterB,
     });
+    const spanMm = _aVec.distanceTo(_bVec);
+    const maxShortStandoff = spanMm > 1e-4 ? spanMm * 0.4 : Infinity;
+    const diskThicknessA = Math.min(rawDiskThicknessA, maxShortStandoff);
+    const diskThicknessB = Math.min(rawDiskThicknessB, maxShortStandoff);
 
     // Shaft connects to the center of the disk tip sphere at each end.
     const jointPosA: Vec3 = {
@@ -126,18 +135,36 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         diameter: jointDiameterB,
     };
 
+    const swap = aPos.z > bPos.z
+        || (aPos.z === bPos.z && (aPos.y > bPos.y || (aPos.y === bPos.y && aPos.x > bPos.x)));
+
     const segment: Segment = {
         id: uuidv4(),
         diameter: shaftDiameter,
-        bottomJoint: socketJointA,
-        topJoint: socketJointB,
+        bottomJoint: swap ? socketJointB : socketJointA,
+        topJoint: swap ? socketJointA : socketJointB,
     };
+
+    const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
+    const capA = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, aNormal)
+        : undefined;
+    const capB = runEdgeSafeguards
+        ? computeThinWallMaxSafePenetrationMm(mesh!, bPos, bNormal)
+        : undefined;
+
+    const profileA: ContactDiskProfile = typeof capA === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capA }
+        : { ...diskProfile };
+    const profileB: ContactDiskProfile = typeof capB === 'number'
+        ? { ...diskProfile, maxSafePenetrationMm: capB }
+        : { ...diskProfile };
 
     const contactDiskA: ContactDisk = {
         id: uuidv4(),
         pos: aPos,
         surfaceNormal: aNormal,
-        profile: diskProfile,
+        profile: profileA,
         contactDiameterMm: diskAContactDiameter,
         diskLengthOverride: diskThicknessA,
         coneAxis: { x: _axisA.x, y: _axisA.y, z: _axisA.z },
@@ -147,19 +174,20 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         id: uuidv4(),
         pos: bPos,
         surfaceNormal: bNormal,
-        profile: diskProfile,
+        profile: profileB,
         contactDiameterMm: diskBContactDiameter,
         diskLengthOverride: diskThicknessB,
         coneAxis: { x: _axisB.x, y: _axisB.y, z: _axisB.z },
     };
 
-        const twigId = uuidv4();
+    const twigId = uuidv4();
     const twig: Twig = {
         id: twigId,
         modelId,
+        ...(input.origin ? { origin: input.origin } : {}),
         segments: [segment],
-        contactDiskA,
-        contactDiskB,
+        contactDiskA: swap ? contactDiskB : contactDiskA,
+        contactDiskB: swap ? contactDiskA : contactDiskB,
     };
 
     let error: LimitationCode | undefined = undefined;
@@ -178,7 +206,7 @@ export function buildTwig(input: TwigBuildInput): TwigBuildResult {
         // disks alike. Sticks and trunks keep the SDF: they are long, and
         // their clearance question is genuinely three-dimensional.
         const twigRadius = Math.max(shaftDiameter, diskAContactDiameter) / 2;
-        if (checkShortBridgeCollision(socketJointA.pos, socketJointB.pos, twigRadius, mesh).hit) {
+        if (checkShortBridgeCollision(segment.bottomJoint!.pos, segment.topJoint!.pos, twigRadius, mesh).hit) {
             error = 'COLLISION_WITH_MODEL';
         }
     }

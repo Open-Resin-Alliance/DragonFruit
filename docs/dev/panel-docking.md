@@ -12,7 +12,10 @@ order, and float position across tool switches and reloads.
 - `src/components/layout/floatingLayoutPreferences.ts` — the storage key, the
   legacy key read once for migration, and the persistence toggle.
 - Panel identity is the React `key` on the element passed as a child. Use a
-  stable, tool-prefixed key (`prepare-transform-controls`, `support-settings`).
+  stable, tool-prefixed key (`prepare-transform-controls`, `support-studio`).
+  A panel that gains an internal tab switch keeps its id: `support-studio`
+  hosts automatic generation and the manual editor behind a segmented control,
+  so switching halves never remounts a panel the dock anchors to.
 - A panel header marks itself with `data-panel-drag-handle="true"`. A control
   that must not start a panel drag sets `data-no-drag`.
 

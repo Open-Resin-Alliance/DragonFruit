@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import type { Leaf, Knot, Vec3 } from '../../types';
-import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
+import type { ContactCone, LeafCapAnchor, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
 // Direct, not through the barrel: the barrel re-exports renderers and their
 // React hooks, which a server route cannot import.
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
@@ -19,6 +19,7 @@ export interface LeafBuildInput {
     /** Auto-support tier tip contact — absent for manual placement. */
     tipContactDiameterMm?: number;
     mesh?: THREE.Mesh;
+    capAnchor?: LeafCapAnchor;
 }
 
 export interface LeafBuildResult {
@@ -40,6 +41,7 @@ function computeLeafConeAxisAndLength(
     knotPos: Vec3,
     baseProfile: SupportTipProfile,
     mesh?: THREE.Mesh,
+    edgeSafeguards = false,
 ): { axis: Vec3; lengthMm: number; diskThicknessMm: number } {
     const cone = recomputeContactConeForMovedDisk(
         {
@@ -53,6 +55,7 @@ function computeLeafConeAxisAndLength(
         surfaceNormal,
         knotPos,
         mesh,
+        { edgeSafeguards },
     );
 
     return {
@@ -83,12 +86,16 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
         standoffAngleThreshold: Math.PI / 4,
     };
 
+    // Manual placement (no auto tier contact) gets the Pen-A1 safeguards;
+    // auto placement applies its own per-run edgeSafeguards setting.
+    const edgeSafeguards = Boolean(mesh && input.tipContactDiameterMm === undefined);
     const { axis, lengthMm } = computeLeafConeAxisAndLength(
         tipPos,
         surfaceNormal,
         parentKnot.pos,
         baseProfile,
         mesh,
+        edgeSafeguards,
     );
 
     const profile: SupportTipProfile = {
@@ -105,13 +112,16 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
                 normal: axis,
                 surfaceNormal,
                 profile,
+                ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),
             },
             tipPos,
             surfaceNormal,
             parentKnot.pos,
             mesh,
+            { edgeSafeguards },
         ),
         id: uuidv4(),
+        ...(input.capAnchor ? { capAnchor: input.capAnchor } : {}),
     };
 
     const leafId = uuidv4();

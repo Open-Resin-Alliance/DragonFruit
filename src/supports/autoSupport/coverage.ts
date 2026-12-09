@@ -1,43 +1,89 @@
+import * as THREE from 'three';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { CandidatePoint } from './types';
-import type { AutoSupportSettings } from './settings';
+import { resolveIslandPlacementPolicy, type AutoSupportSettings } from './settings';
+import { measureCandidateCantileverStandoffMm } from './candidateGeneration';
 import type { SupportState } from '../types';
+import { SUPPORT_STATE_TYPES, contactEndpointsFor } from '../supportTypeRegistry';
 import { cellKey, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
-import { influenceRadiusMm } from './constants';
+import { bridgeRadiusForAngleDeg, influenceRadiusMm } from './constants';
+import { HIGH_LEVERAGE_SPAN_MM, HoldingTipIndex, longestFreeSpanCell } from './supportSpan';
+import { getOrCreateSDFCache } from '../PlacementLogic/Pathfinding/SDFCachePool';
 
 /** A tip covers surface within this radius (mm) — mirrors ALREADY_SUPPORTED_RADIUS_MM. */
 export const TIP_COVERAGE_RADIUS_MM = 3.0;
 /** Region coverage fraction at which no gap-filling is needed. */
 export const REGION_COVERAGE_TARGET = 0.95;
-/** Minimum uncovered cluster area (mm²) worth filling. */
-export const MIN_GAP_CLUSTER_MM2 = 2.0;
+/** Minimum uncovered cluster area (mm²) worth filling (catches bare toe pads & ledges). */
+export const MIN_GAP_CLUSTER_MM2 = 1.5;
 /** Max gap-fill passes per run. */
 export const MAX_GAP_FILL_PASSES = 3;
 
+type TipPos = { x: number; y: number; z: number };
+
 /**
  * Effective cover radius for a region of the given footprint area: large
- * flat regions peel harder (traction ∝ cross-section), so their discs
- * shrink sublinearly → denser packing. At/near the 8 mm² cell reference
- * the full radius applies; floored at half radius.
+ * flat regions peel harder, so their cover radius tightens gently above
+ * 50 mm² down to a 0.85× floor.
  */
 export function coverageRadiusForArea(areaMm2: number, baseRadiusMm: number = TIP_COVERAGE_RADIUS_MM): number {
     if (!(areaMm2 > 0)) return baseRadiusMm;
-    const scale = Math.sqrt(8 / Math.max(areaMm2, 8));
-    return baseRadiusMm * Math.max(0.5, scale);
+    const scale = Math.sqrt(50 / Math.max(areaMm2, 50));
+    return baseRadiusMm * Math.max(0.85, scale);
+}
+
+/**
+ * Angle- and area-aware effective bridge radius (mm) for an overhang region.
+ * Flat ceilings (< 15°) scale down gently with area; steeper slopes use the
+ * angle-based bridge radius directly.
+ */
+export function coverageRadiusForRegion(
+    region: Pick<DetectedIsland, 'areaMm2' | 'overhangAngleDeg'>,
+    baseRadiusMm: number = TIP_COVERAGE_RADIUS_MM,
+): number {
+    const angleDeg = region.overhangAngleDeg ?? 0;
+    const angleCap = Math.min(baseRadiusMm, bridgeRadiusForAngleDeg(angleDeg));
+    if (angleDeg >= 15) return angleCap;
+    const areaRadius = coverageRadiusForArea(region.areaMm2 ?? 0, baseRadiusMm);
+    return Math.min(angleCap, areaRadius);
 }
 
 /** Collect support-tip world positions from a support snapshot. */
-export function collectSupportTips(snapshot: SupportState): Array<{ x: number; y: number; z: number }> {
+export function collectSupportTips(
+    snapshot: SupportState,
+    modelId?: string,
+    options?: { excludeEntityIds?: ReadonlySet<string>; includeNonBridgingTwigs?: boolean },
+): Array<{ x: number; y: number; z: number }> {
     const tips: Array<{ x: number; y: number; z: number }> = [];
-    const push = (pos?: { x: number; y: number; z: number }) => {
-        if (pos) tips.push(pos);
-    };
+    const excludeIds = options?.excludeEntityIds;
+    const includeNonBridgingTwigs = options?.includeNonBridgingTwigs === true;
     // A collection may be absent on a partially built state (tests, drafts),
     // the same tolerance `collectContactPositions` keeps.
-    for (const t of Object.values(snapshot.trunks ?? {})) push(t.contactCone?.pos);
-    for (const b of Object.values(snapshot.branches ?? {})) push(b.contactCone?.pos);
-    for (const l of Object.values(snapshot.leaves ?? {})) push(l.contactCone?.pos);
-    for (const a of Object.values(snapshot.stumps ?? {})) push(a.contactCone?.pos);
+    for (const descriptor of SUPPORT_STATE_TYPES) {
+        const endpoints = contactEndpointsFor(descriptor.id);
+        if (endpoints.length === 0) continue;
+        const collection = snapshot[descriptor.location.key] as Record<string, { id?: string; modelId?: string; origin?: string }> | undefined;
+        if (!collection) continue;
+        for (const entity of Object.values(collection)) {
+            if (modelId !== undefined && entity.modelId !== modelId) continue;
+            if (excludeIds && typeof entity.id === 'string' && excludeIds.has(entity.id)) continue;
+            if (!includeNonBridgingTwigs && descriptor.id === 'twig' && (entity.origin === 'spike' || entity.origin === 'stabilizer')) {
+                continue;
+            }
+            const record = entity as Record<string, { pos?: TipPos } | undefined>;
+            if (endpoints.length === 1) {
+                const pos = record[endpoints[0].field]?.pos;
+                if (pos) tips.push(pos);
+            } else {
+                const upperEndpoint = endpoints.find((ep) => ep.end === 'upper') ?? endpoints[endpoints.length - 1];
+                const lowerEndpoint = endpoints.find((ep) => ep.end === 'lower');
+                const upperPos = record[upperEndpoint.field]?.pos;
+                const lowerPos = lowerEndpoint ? record[lowerEndpoint.field]?.pos : undefined;
+                const pos = upperPos && lowerPos && lowerPos.z > upperPos.z ? lowerPos : upperPos;
+                if (pos) tips.push(pos);
+            }
+        }
+    }
     return tips;
 }
 
@@ -48,14 +94,18 @@ const MAX_INFLUENCE_GROWTH_MM = Math.max(
     influenceRadiusMm(Number.POSITIVE_INFINITY) - TIP_COVERAGE_RADIUS_MM,
 );
 
-/** Square of the disc a tip covers at a voxel `vz` above `tipZ`. */
-function coverRadiusSq(vz: number, tipZ: number, radiusMm: number): number {
-    const growth = influenceRadiusMm(vz - tipZ) - TIP_COVERAGE_RADIUS_MM;
-    const r = radiusMm + Math.max(0, growth);
+/** Square of the disc a tip covers at a voxel `vz` above `tipZ` (-1 when `tipZ` lies
+ *  above causal tolerance `maxTipAboveVoxelMm`: 0.20 mm on shallow regions, 0.30 mm otherwise).
+ *  Flat/shallow ceilings (≤15°) do not get upward influence growth across the face,
+ *  so a heel tip cannot falsely claim a forefoot 4 mm away as covered. */
+function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, shallowRegion: boolean): number {
+    const maxTipAboveVoxelMm = shallowRegion ? 0.20 : 0.30;
+    if (tipZ - vz > maxTipAboveVoxelMm) return -1;
+    if (shallowRegion) return radiusMm * radiusMm;
+    const growth = Math.min(1.5, Math.max(0, influenceRadiusMm(vz - tipZ) - TIP_COVERAGE_RADIUS_MM));
+    const r = radiusMm + growth;
     return r * r;
 }
-
-type TipPos = { x: number; y: number; z: number };
 
 /**
  * Tips bucketed on a uniform plan grid. A tip's disc never reaches past
@@ -94,6 +144,513 @@ class TipIndex {
     }
 }
 
+const DOUBLE_SIDED_SURFACE_MATERIAL = new THREE.MeshBasicMaterial({ side: THREE.DoubleSide });
+const _coverageRaycaster = new THREE.Raycaster();
+const _rayOrigin = new THREE.Vector3();
+const _upDir = new THREE.Vector3(0, 0, 1);
+const _downDir = new THREE.Vector3(0, 0, -1);
+
+type BridgeBvh = {
+    closestPointToPoint: (
+        point: THREE.Vector3,
+        target: { point: THREE.Vector3; distance: number; faceIndex: number },
+        minThreshold?: number,
+        maxThreshold?: number,
+    ) => { point: THREE.Vector3; distance: number; faceIndex: number } | null;
+    raycastFirst: (
+        ray: THREE.Ray,
+        materialOrSide?: THREE.Side | THREE.Material | THREE.Material[],
+        near?: number,
+        far?: number,
+    ) => THREE.Intersection | null;
+};
+
+interface CachedBridgeMeshContext {
+    elements: Float64Array;
+    geom: THREE.BufferGeometry;
+    bvh: BridgeBvh | null;
+    posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null;
+    idxAttr: THREE.BufferAttribute | null;
+    invMat: THREE.Matrix4;
+    detSign: number;
+    invScaleBound: number;
+    valid: boolean;
+}
+
+const _bridgeMeshContextCache = new WeakMap<THREE.Mesh, CachedBridgeMeshContext>();
+
+/**
+ * Tight upper bound on the spectral norm ||A||_2 of the 3x3 linear part of `invMat`.
+ * When columns or rows are mutually orthogonal (rigid, uniform scale, or T*R*S
+ * non-uniform scale), returns the exact max column/row norm (with 1e-6 guard).
+ * Falls back to Frobenius norm on sheared transforms.
+ */
+function computeInvScaleBound(invMat: THREE.Matrix4): number {
+    const e = invMat.elements;
+    const c00 = e[0], c10 = e[1], c20 = e[2];
+    const c01 = e[4], c11 = e[5], c21 = e[6];
+    const c02 = e[8], c12 = e[9], c22 = e[10];
+
+    const cn0Sq = c00 * c00 + c10 * c10 + c20 * c20;
+    const cn1Sq = c01 * c01 + c11 * c11 + c21 * c21;
+    const cn2Sq = c02 * c02 + c12 * c12 + c22 * c22;
+
+    const cd01 = c00 * c01 + c10 * c11 + c20 * c21;
+    const cd02 = c00 * c02 + c10 * c12 + c20 * c22;
+    const cd12 = c01 * c02 + c11 * c12 + c21 * c22;
+    if (
+        cd01 * cd01 <= 1e-10 * cn0Sq * cn1Sq
+        && cd02 * cd02 <= 1e-10 * cn0Sq * cn2Sq
+        && cd12 * cd12 <= 1e-10 * cn1Sq * cn2Sq
+    ) {
+        return Math.sqrt(Math.max(cn0Sq, cn1Sq, cn2Sq)) * (1 + 1e-6);
+    }
+
+    const rn0Sq = c00 * c00 + c01 * c01 + c02 * c02;
+    const rn1Sq = c10 * c10 + c11 * c11 + c12 * c12;
+    const rn2Sq = c20 * c20 + c21 * c21 + c22 * c22;
+    const rd01 = c00 * c10 + c01 * c11 + c02 * c12;
+    const rd02 = c00 * c20 + c01 * c21 + c02 * c22;
+    const rd12 = c10 * c20 + c11 * c21 + c12 * c22;
+    if (
+        rd01 * rd01 <= 1e-10 * rn0Sq * rn1Sq
+        && rd02 * rd02 <= 1e-10 * rn0Sq * rn2Sq
+        && rd12 * rd12 <= 1e-10 * rn1Sq * rn2Sq
+    ) {
+        return Math.sqrt(Math.max(rn0Sq, rn1Sq, rn2Sq)) * (1 + 1e-6);
+    }
+
+    return Math.sqrt(cn0Sq + cn1Sq + cn2Sq);
+}
+
+function getBridgeMeshContext(mesh: THREE.Mesh): CachedBridgeMeshContext | null {
+    const rawGeom = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+    let geom = (rawGeom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
+        ? rawGeom
+        : mesh.geometry;
+    let bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
+    if (!bvh && (mesh.geometry?.getAttribute('position')?.count ?? 0) > 0) {
+        getOrCreateSDFCache(mesh);
+        const refreshedRaw = (mesh.userData?.modelGeometry as THREE.BufferGeometry | undefined) ?? mesh.geometry;
+        geom = (refreshedRaw as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree
+            ? refreshedRaw
+            : mesh.geometry;
+        bvh = (geom as THREE.BufferGeometry & { boundsTree?: BridgeBvh })?.boundsTree;
+    }
+    if (!bvh || typeof bvh.closestPointToPoint !== 'function' || typeof bvh.raycastFirst !== 'function') {
+        return null;
+    }
+
+    const posAttr = geom.getAttribute('position');
+    const idxAttr = geom.getIndex();
+    const me = mesh.matrixWorld.elements;
+    const existing = _bridgeMeshContextCache.get(mesh);
+    if (
+        existing
+        && existing.geom === geom
+        && existing.bvh === bvh
+        && existing.posAttr === posAttr
+        && existing.idxAttr === idxAttr
+    ) {
+        const ce = existing.elements;
+        let same = true;
+        for (let i = 0; i < 16; i++) {
+            if (ce[i] !== me[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same) {
+            return existing.valid ? existing : null;
+        }
+    }
+
+    const det = mesh.matrixWorld.determinant();
+    const validGeom = Boolean(posAttr && posAttr.count > 0 && Number.isFinite(det) && Math.abs(det) >= 1e-18);
+    const invMat = existing ? existing.invMat : new THREE.Matrix4();
+    let invScaleBound = 0;
+    let valid = false;
+    if (validGeom) {
+        invMat.copy(mesh.matrixWorld).invert();
+        invScaleBound = computeInvScaleBound(invMat);
+        valid = Number.isFinite(invScaleBound) && invScaleBound > 0;
+    }
+
+    const elements = existing ? existing.elements : new Float64Array(16);
+    for (let i = 0; i < 16; i++) elements[i] = me[i];
+
+    const ctx: CachedBridgeMeshContext = existing ?? {
+        elements,
+        geom,
+        bvh,
+        posAttr,
+        idxAttr,
+        invMat,
+        detSign: det < 0 ? -1 : 1,
+        invScaleBound,
+        valid,
+    };
+    ctx.geom = geom;
+    ctx.bvh = bvh;
+    ctx.posAttr = posAttr;
+    ctx.idxAttr = idxAttr;
+    ctx.detSign = det < 0 ? -1 : 1;
+    ctx.invScaleBound = invScaleBound;
+    ctx.valid = valid;
+    if (!existing) _bridgeMeshContextCache.set(mesh, ctx);
+    return valid ? ctx : null;
+}
+
+const _bridgeLocalP = new THREE.Vector3();
+const _bridgeWorldP = new THREE.Vector3();
+const _bridgeWorldQ = new THREE.Vector3();
+const _bridgeWorldEnd = new THREE.Vector3();
+const _bridgeLocalEnd = new THREE.Vector3();
+const _bridgeRay = new THREE.Ray();
+const _bridgeU = new THREE.Vector3();
+const _bridgeNA = new THREE.Vector3();
+const _bridgeNB = new THREE.Vector3();
+const _bridgeRefNormal = new THREE.Vector3();
+const _bridgeHitNormal = new THREE.Vector3();
+const _bridgeDelta = new THREE.Vector3();
+const _bridgeWA = new THREE.Vector3();
+const _bridgeWB = new THREE.Vector3();
+const _bridgeWC = new THREE.Vector3();
+const _bridgeEdgeAB = new THREE.Vector3();
+const _bridgeEdgeAC = new THREE.Vector3();
+const _bridgeCpTarget = { point: new THREE.Vector3(), distance: Infinity, faceIndex: -1 };
+
+function worldTriNormalFromIndices(
+    posAttr: THREE.BufferAttribute | THREE.InterleavedBufferAttribute,
+    i0: number,
+    i1: number,
+    i2: number,
+    matrixWorld: THREE.Matrix4,
+    detSign: number,
+    out: THREE.Vector3,
+): boolean {
+    _bridgeWA.fromBufferAttribute(posAttr, i0).applyMatrix4(matrixWorld);
+    _bridgeWB.fromBufferAttribute(posAttr, i1).applyMatrix4(matrixWorld);
+    _bridgeWC.fromBufferAttribute(posAttr, i2).applyMatrix4(matrixWorld);
+    _bridgeEdgeAB.subVectors(_bridgeWB, _bridgeWA);
+    _bridgeEdgeAC.subVectors(_bridgeWC, _bridgeWA);
+    out.crossVectors(_bridgeEdgeAB, _bridgeEdgeAC);
+    const lenSq = out.lengthSq();
+    if (!Number.isFinite(lenSq) || lenSq <= 1e-24) return false;
+    out.multiplyScalar(detSign / Math.sqrt(lenSq));
+    return true;
+}
+
+/**
+ * True when the chord between `a` and `b` stays connected across a continuous
+ * surface (including thin shells and smooth concave/convex arches) or inside
+ * a closed solid body, and false across air slots, opposing thin-fin faces, or
+ * air gaps hovering above upward-facing surfaces.
+ */
+export function hasSolidSurfaceBridge(
+    mesh: THREE.Mesh | undefined,
+    a: TipPos,
+    b: TipPos,
+    options?: { aNormal?: TipPos; bNormal?: TipPos },
+): boolean {
+    if (!mesh) return true;
+    const ctx = getBridgeMeshContext(mesh);
+    if (!ctx || !ctx.bvh || !ctx.posAttr) return true;
+    const { bvh, posAttr, idxAttr, invMat, detSign, invScaleBound } = ctx;
+
+    let hasA = false;
+    if (options?.aNormal) {
+        _bridgeNA.set(options.aNormal.x, options.aNormal.y, options.aNormal.z);
+        const lSq = _bridgeNA.lengthSq();
+        if (Number.isFinite(lSq) && lSq > 1e-12) {
+            _bridgeNA.multiplyScalar(1 / Math.sqrt(lSq));
+            hasA = true;
+        }
+    }
+    let hasB = false;
+    if (options?.bNormal) {
+        _bridgeNB.set(options.bNormal.x, options.bNormal.y, options.bNormal.z);
+        const lSq = _bridgeNB.lengthSq();
+        if (Number.isFinite(lSq) && lSq > 1e-12) {
+            _bridgeNB.multiplyScalar(1 / Math.sqrt(lSq));
+            hasB = true;
+        }
+    }
+    if (hasA && hasB && _bridgeNA.dot(_bridgeNB) < -0.20) {
+        return false;
+    }
+
+    let hasRefNormal = false;
+    if (hasA && hasB) {
+        _bridgeRefNormal.addVectors(_bridgeNA, _bridgeNB);
+        const rSq = _bridgeRefNormal.lengthSq();
+        if (rSq > 1e-12) {
+            _bridgeRefNormal.multiplyScalar(1 / Math.sqrt(rSq));
+            hasRefNormal = true;
+        }
+    } else if (hasA) {
+        _bridgeRefNormal.copy(_bridgeNA);
+        hasRefNormal = true;
+    } else if (hasB) {
+        _bridgeRefNormal.copy(_bridgeNB);
+        hasRefNormal = true;
+    }
+
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const dz = b.z - a.z;
+    const L = Math.hypot(dx, dy, dz);
+    if (!Number.isFinite(L) || L <= 0.25) return true;
+    _bridgeU.set(dx / L, dy / L, dz / L);
+
+    const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
+    const sagCap = Math.min(0.42, (L * L) / 22.4);
+
+    for (let k = 1; k <= K; k++) {
+        const t = k / (K + 1);
+        const px = a.x + dx * t;
+        const py = a.y + dy * t;
+        const pz = a.z + dz * t;
+        const tauSag = 0.035 + 4 * t * (1 - t) * sagCap;
+
+        _bridgeWorldP.set(px, py, pz);
+        _bridgeLocalP.copy(_bridgeWorldP).applyMatrix4(invMat);
+
+        let samplePassed = false;
+
+        // Check 1(a): continuous underside/arch surface proximity & orientation.
+        _bridgeCpTarget.distance = Infinity;
+        _bridgeCpTarget.faceIndex = -1;
+        const cpHit = bvh.closestPointToPoint(_bridgeLocalP, _bridgeCpTarget, 0, tauSag * invScaleBound);
+        if (cpHit && cpHit.faceIndex >= 0) {
+            const fi = cpHit.faceIndex;
+            const i0 = idxAttr ? idxAttr.getX(fi * 3) : fi * 3;
+            const i1 = idxAttr ? idxAttr.getX(fi * 3 + 1) : fi * 3 + 1;
+            const i2 = idxAttr ? idxAttr.getX(fi * 3 + 2) : fi * 3 + 2;
+            if (i2 < posAttr.count && worldTriNormalFromIndices(posAttr, i0, i1, i2, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                _bridgeWorldQ.copy(cpHit.point).applyMatrix4(mesh.matrixWorld);
+                _bridgeDelta.subVectors(_bridgeWorldQ, _bridgeWorldP);
+                const d = _bridgeDelta.length();
+                const refMatch = hasRefNormal && _bridgeHitNormal.dot(_bridgeRefNormal) >= 0.35;
+                if (d <= 0.035 && (_bridgeHitNormal.z < -0.05 || refMatch)) {
+                    samplePassed = true;
+                } else if (
+                    d <= tauSag
+                    && (_bridgeHitNormal.z < -0.15 || refMatch)
+                    && Math.abs(_bridgeDelta.dot(_bridgeU)) <= 0.45 * d + 0.02
+                    && Math.abs(_bridgeDelta.dot(_bridgeHitNormal)) >= 0.65 * d
+                ) {
+                    samplePassed = true;
+                }
+            }
+        }
+
+        // Check 1(b): short -Z ray stepping past top skin for thin convex arches.
+        if (!samplePassed) {
+            _bridgeWorldQ.set(px, py, pz + tauSag);
+            _bridgeWorldEnd.set(px, py, pz - tauSag);
+            _bridgeRay.origin.copy(_bridgeWorldQ).applyMatrix4(invMat);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
+            _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+            const farLocal = _bridgeRay.direction.length();
+            if (farLocal > 1e-12) {
+                _bridgeRay.direction.multiplyScalar(1 / farLocal);
+                const stepEps = Math.max(1e-9, farLocal * 1e-4);
+                let curNear = 0;
+                for (let iter = 0; iter < 3 && curNear < farLocal; iter++) {
+                    const hit = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, curNear, farLocal);
+                    if (!hit) break;
+                    if (hit.face
+                        && worldTriNormalFromIndices(posAttr, hit.face.a, hit.face.b, hit.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                        _bridgeWorldQ.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+                        if (Math.abs(_bridgeWorldQ.z - pz) <= tauSag
+                            && (_bridgeHitNormal.z < -0.15 || (hasRefNormal && _bridgeHitNormal.dot(_bridgeRefNormal) >= 0.35))) {
+                            samplePassed = true;
+                            break;
+                        }
+                    }
+                    curNear = hit.distance + stepEps;
+                }
+            }
+        }
+
+        // Check 2: deep interior solid body via perturbed -Z and +Z ray parity.
+        if (!samplePassed) {
+            const ppx = px + 1.13e-5;
+            const ppy = py + 2.47e-5;
+            _bridgeWorldP.set(ppx, ppy, pz);
+            _bridgeRay.origin.copy(_bridgeWorldP).applyMatrix4(invMat);
+
+            _bridgeWorldEnd.set(ppx, ppy, pz - 1);
+            _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
+            _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+            const downLen = _bridgeRay.direction.length();
+            let downOk = false;
+            if (downLen > 1e-12) {
+                _bridgeRay.direction.multiplyScalar(1 / downLen);
+                const hitDown = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, 0, Infinity);
+                if (hitDown?.face
+                    && worldTriNormalFromIndices(posAttr, hitDown.face.a, hitDown.face.b, hitDown.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                    downOk = _bridgeHitNormal.z < -1e-4;
+                }
+            }
+
+            if (downOk) {
+                _bridgeWorldEnd.set(ppx, ppy, pz + 1);
+                _bridgeLocalEnd.copy(_bridgeWorldEnd).applyMatrix4(invMat);
+                _bridgeRay.direction.subVectors(_bridgeLocalEnd, _bridgeRay.origin);
+                const upLen = _bridgeRay.direction.length();
+                if (upLen > 1e-12) {
+                    _bridgeRay.direction.multiplyScalar(1 / upLen);
+                    const hitUp = bvh.raycastFirst(_bridgeRay, THREE.DoubleSide, 0, Infinity);
+                    if (hitUp?.face
+                        && worldTriNormalFromIndices(posAttr, hitUp.face.a, hitUp.face.b, hitUp.face.c, mesh.matrixWorld, detSign, _bridgeHitNormal)) {
+                        if (_bridgeHitNormal.z > 1e-4) {
+                            samplePassed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!samplePassed) return false;
+    }
+
+    return true;
+}
+
+/**
+ * Evaluate each voxel in `region.contactVoxels` against `tips` while enforcing
+ * flat-step isolation and (when `mesh` is present) vertical occlusion across
+ * solid shelves so lower overhang supports cannot mark higher stacked shelves covered.
+ */
+function visitVoxelCoverage(
+    region: DetectedIsland,
+    tips: TipPos[],
+    radiusMm: number,
+    mesh: THREE.Mesh | undefined,
+    onVoxel: (vx: number, vy: number, vz: number | null, covered: boolean) => void,
+): void {
+    const voxels = region.contactVoxels;
+    if (!voxels || voxels.count === 0) return;
+
+    if (tips.length === 0) {
+        for (let i = 0; i < voxels.count; i++) {
+            onVoxel(footprintX(voxels, i), footprintY(voxels, i), footprintZ(voxels, i), false);
+        }
+        return;
+    }
+
+    const index = new TipIndex(tips, radiusMm);
+    const flatRegion = (region.overhangAngleDeg ?? 0) <= 5;
+    const shallowRegion = (region.overhangAngleDeg ?? 0) <= 15;
+    let minTipZ = Infinity;
+    let maxVoxelZ = -Infinity;
+    if (mesh) {
+        for (const t of tips) {
+            if (t.z < minTipZ) minTipZ = t.z;
+        }
+        for (let i = 0; i < voxels.count; i++) {
+            const z = footprintZ(voxels, i);
+            if (z !== null && z > maxVoxelZ) maxVoxelZ = z;
+        }
+    }
+    const checkMesh = Boolean(mesh && maxVoxelZ - minTipZ > 0.5);
+    const tipCeilingCache = checkMesh && flatRegion ? new Map<TipPos, number | null>() : null;
+
+    const getTipCeilingZ = (tip: TipPos): number | null => {
+        if (!tipCeilingCache || !mesh) return null;
+        if (tipCeilingCache.has(tip)) return tipCeilingCache.get(tip)!;
+        _rayOrigin.set(tip.x, tip.y, tip.z + 0.05);
+        _coverageRaycaster.near = 0;
+        _coverageRaycaster.far = Math.max(0.1, maxVoxelZ - tip.z + 0.05);
+        _coverageRaycaster.set(_rayOrigin, _upDir);
+        const ceilZ = _coverageRaycaster.intersectObject(mesh, false)[0]?.point.z ?? null;
+        tipCeilingCache.set(tip, ceilZ);
+        return ceilZ;
+    };
+
+    let originalMaterial: THREE.Material | THREE.Material[] | undefined;
+    if (checkMesh && mesh) {
+        originalMaterial = mesh.material;
+        mesh.material = DOUBLE_SIDED_SURFACE_MATERIAL;
+    }
+
+    try {
+        let vx = 0;
+        let vy = 0;
+        let vz: number | null = null;
+        let voxelFloorCached = false;
+        let voxelFloorZ = -Infinity;
+        let hit = false;
+        const bridgeThresholdSq = region.source === 'overhang' && (region.areaMm2 ?? 0) > 2.0
+            ? 0.35 * 0.35
+            : 0.25 * 0.25;
+
+        const probe = (tip: TipPos): boolean => {
+            const dx = vx - tip.x;
+            const dy = vy - tip.y;
+            const rSq = coverRadiusSq(vz ?? tip.z, tip.z, radiusMm, shallowRegion);
+            if (rSq < 0 || dx * dx + dy * dy > rSq) return false;
+
+            const vZ = vz ?? tip.z;
+            if (mesh) {
+                const xySq = dx * dx + dy * dy;
+                // A z_base support > 0.25 mm above a lower spike must not claim
+                // coverage across empty air, nor may sibling tips cover across air saddles.
+                if (tip.z - vZ > 0.25) {
+                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
+                        return false;
+                    }
+                } else if (xySq > bridgeThresholdSq) {
+                    if (!hasSolidSurfaceBridge(mesh, { x: vx, y: vy, z: vZ }, tip)) {
+                        return false;
+                    }
+                }
+            }
+
+            if (vz !== null && vz - tip.z > 0.5) {
+                if (flatRegion && vz - tip.z > 1.0) {
+                    if (tip.z >= region.baseZ - 0.25) return false;
+                    if (checkMesh) {
+                        const ceilZ = getTipCeilingZ(tip);
+                        if (ceilZ !== null && ceilZ < vz - 0.05) return false;
+                    }
+                }
+                if (checkMesh && mesh) {
+                    if (!voxelFloorCached) {
+                        _rayOrigin.set(vx, vy, vz - 0.05);
+                        _coverageRaycaster.near = 0;
+                        _coverageRaycaster.far = Math.max(0.1, vz - minTipZ + 0.05);
+                        _coverageRaycaster.set(_rayOrigin, _downDir);
+                        voxelFloorZ = _coverageRaycaster.intersectObject(mesh, false)[0]?.point.z ?? -Infinity;
+                        voxelFloorCached = true;
+                    }
+                    if (tip.z < voxelFloorZ + 0.05) return false;
+                }
+            }
+
+            hit = true;
+            return true;
+        };
+
+        for (let i = 0; i < voxels.count; i++) {
+            vx = footprintX(voxels, i);
+            vy = footprintY(voxels, i);
+            vz = footprintZ(voxels, i);
+            voxelFloorCached = false;
+            voxelFloorZ = -Infinity;
+            hit = false;
+            index.forEachNear(vx, vy, probe);
+            onVoxel(vx, vy, vz, hit);
+        }
+    } finally {
+        if (checkMesh && mesh && originalMaterial !== undefined) {
+            mesh.material = originalMaterial;
+        }
+    }
+}
+
 /**
  * Fraction of an overhang region's projected footprint covered by tips.
  * Each tip's disc grows with the voxel height above it (support influence
@@ -106,94 +663,73 @@ export function computeRegionCoverage(
     region: DetectedIsland,
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
+    mesh?: THREE.Mesh,
 ): number {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return 0;
     if (tips.length === 0) return 0;
 
-    const index = new TipIndex(tips, radiusMm);
-    // Hoisted probe: one closure per call, not one per voxel.
-    let vx = 0;
-    let vy = 0;
-    let vz = 0;
-    let hit = false;
-    const probe = (tip: TipPos): boolean => {
-        const dx = vx - tip.x;
-        const dy = vy - tip.y;
-        if (dx * dx + dy * dy > coverRadiusSq(vz, tip.z, radiusMm)) return false;
-        hit = true;
-        return true;
-    };
-
     let covered = 0;
-    for (let i = 0; i < voxels.count; i++) {
-        vx = footprintX(voxels, i);
-        vy = footprintY(voxels, i);
-        vz = footprintZ(voxels, i) ?? 0;
-        hit = false;
-        index.forEachNear(vx, vy, probe);
-        if (hit) covered++;
-    }
+    visitVoxelCoverage(region, tips, radiusMm, mesh, (_vx, _vy, _vz, isCovered) => {
+        if (isCovered) covered++;
+    });
     return covered / voxels.count;
 }
 
 /**
- * Uncovered clusters of an overhang region's footprint (BFS over footprint
- * voxels not covered by any tip). Returns cluster centroids with the surface
- * Z of the nearest voxel in the cluster.
+ * Single-pass voxel coverage evaluation returning both fractional coverage and
+ * the uncovered voxel list so callers do not traverse `visitVoxelCoverage` twice.
  */
-export function findUncoveredClusters(
+export function collectCoverageAndUncoveredCells(
     region: DetectedIsland,
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
-    minClusterMm2: number = MIN_GAP_CLUSTER_MM2,
-): Array<{ x: number; y: number; z: number }> {
+    mesh?: THREE.Mesh,
+): { coverage: number; uncoveredCells: Array<{ x: number; y: number; z?: number }> } {
     const voxels = region.contactVoxels;
-    if (!voxels || voxels.count === 0) return [];
-    if (tips.length === 0) {
-        // No tips at all — a single cluster covering everything is not useful;
-        // return [] so the caller's main grid handles the region instead.
-        return [];
+    if (!voxels || voxels.count === 0) {
+        return { coverage: 0, uncoveredCells: [] };
     }
 
-    const index = new TipIndex(tips, radiusMm);
-    // Hoisted probe: one closure per call, not one per voxel.
-    let pvx = 0;
-    let pvy = 0;
-    let pvz: number | undefined;
-    let covered = false;
-    const probe = (tip: TipPos): boolean => {
-        const dx = pvx - tip.x;
-        const dy = pvy - tip.y;
-        if (dx * dx + dy * dy > coverRadiusSq(pvz ?? tip.z, tip.z, radiusMm)) return false;
-        covered = true;
-        return true;
+    let covered = 0;
+    const uncoveredCells: Array<{ x: number; y: number; z?: number }> = [];
+    visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
+        if (isCovered) covered++;
+        else uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
+    });
+    return {
+        coverage: covered / voxels.count,
+        uncoveredCells,
     };
+}
 
-    const cells: Array<{ x: number; y: number; z?: number }> = [];
-    for (let i = 0; i < voxels.count; i++) {
-        pvx = footprintX(voxels, i);
-        pvy = footprintY(voxels, i);
-        pvz = footprintZ(voxels, i) ?? undefined;
-        covered = false;
-        index.forEachNear(pvx, pvy, probe);
-        if (covered) continue;
-        cells.push({ x: pvx, y: pvy, z: pvz });
-    }
+function clusterUncoveredCells(
+    region: DetectedIsland,
+    cells: Array<{ x: number; y: number; z?: number }>,
+    minClusterMm2: number,
+    layerHeightMm: number,
+    minClusterSpanMm: number,
+): Array<{ x: number; y: number; z: number }> {
+    if (cells.length === 0) return [];
 
     const visited = new Set<number>();
     const clusters: Array<{ x: number; y: number; z: number }> = [];
-    // Voxels sit on a 0.25mm grid; exact integer cell key → index for O(1)
-    // neighbor lookup (avoids indexOf-per-neighbor O(n²) on big regions).
-    const indexByKey = new Map<number, number>();
+    // Voxels sit on a 0.25mm grid; exact integer cell key → indices for O(1)
+    // neighbor lookup (avoids indexOf-per-neighbor O(n²) on big regions, and
+    // preserves stacked shelves at the same XY).
+    const indicesByKey = new Map<number, number[]>();
     cells.forEach((v, i) => {
-        indexByKey.set(cellKey(Math.round(v.x * 4), Math.round(v.y * 4)), i);
+        const key = cellKey(Math.round(v.x * 4), Math.round(v.y * 4));
+        const list = indicesByKey.get(key);
+        if (list) list.push(i);
+        else indicesByKey.set(key, [i]);
     });
+    const angleDeg = region.overhangAngleDeg ?? 0;
 
     for (let i = 0; i < cells.length; i++) {
         if (visited.has(i)) continue;
         // BFS over the voxel set (voxels are at 0.25mm spacing; neighbors are
-        // within 0.5mm).
+        // within 0.5mm and Z-continuous).
         const stack = [i];
         visited.add(i);
         const cluster: Array<{ x: number; y: number; z?: number }> = [];
@@ -206,16 +742,38 @@ export function findUncoveredClusters(
             for (let ddx = -1; ddx <= 1; ddx++) {
                 for (let ddy = -1; ddy <= 1; ddy++) {
                     if (ddx === 0 && ddy === 0) continue;
-                    const ni = indexByKey.get(cellKey(kx + ddx, ky + ddy));
-                    if (ni === undefined || visited.has(ni)) continue;
-                    visited.add(ni);
-                    stack.push(ni);
+                    const neighbors = indicesByKey.get(cellKey(kx + ddx, ky + ddy));
+                    if (!neighbors) continue;
+                    for (const ni of neighbors) {
+                        if (visited.has(ni)) continue;
+                        if (v.z !== undefined && cells[ni].z !== undefined) {
+                            const stepXY = Math.hypot(cells[ni].x - v.x, cells[ni].y - v.y);
+                            const maxStepDz = angleDeg <= 2
+                                ? 2 * layerHeightMm
+                                : 2 * layerHeightMm + stepXY * Math.tan((Math.min(75, angleDeg + 8) * Math.PI) / 180);
+                            if (Math.abs(cells[ni].z! - v.z) > maxStepDz) continue;
+                        }
+                        visited.add(ni);
+                        stack.push(ni);
+                    }
                 }
             }
         }
 
         const areaMm2 = cluster.length * 0.25 * 0.25;
-        if (areaMm2 < minClusterMm2) continue;
+        if (areaMm2 < minClusterMm2) {
+            // A long thin bare sliver has little area but a real unsupported
+            // span; the old area-only floor skipped it while the printability
+            // span check warned about it.
+            let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+            for (const v of cluster) {
+                if (v.x < minX) minX = v.x;
+                if (v.y < minY) minY = v.y;
+                if (v.x > maxX) maxX = v.x;
+                if (v.y > maxY) maxY = v.y;
+            }
+            if (Math.max(maxX - minX, maxY - minY) < minClusterSpanMm) continue;
+        }
 
         // Centroid + surface Z from the nearest voxel to the centroid.
         let sumX = 0;
@@ -235,10 +793,70 @@ export function findUncoveredClusters(
                 best = v;
             }
         }
-        clusters.push({ x: cx, y: cy, z: best?.z ?? 0 });
+        // If an annular/C-shaped uncovered component's arithmetic centroid falls inside
+        // an already-covered disc hole (> 0.25mm from every uncovered voxel), snap onto
+        // the nearest real uncovered voxel instead of duplicating the interior tip.
+        const useVoxel = best !== null && bestD2 > 0.25 * 0.25;
+        clusters.push({
+            x: useVoxel ? best!.x : cx,
+            y: useVoxel ? best!.y : cy,
+            z: best?.z ?? region.baseZ,
+        });
     }
 
     return clusters;
+}
+
+/**
+ * Uncovered clusters of an overhang region's footprint (BFS over footprint
+ * voxels not covered by any tip). Returns cluster centroids with the surface
+ * Z of the nearest voxel in the cluster.
+ */
+export function findUncoveredClusters(
+    region: DetectedIsland,
+    tips: Array<{ x: number; y: number; z: number }>,
+    radiusMm: number = TIP_COVERAGE_RADIUS_MM,
+    minClusterMm2: number = MIN_GAP_CLUSTER_MM2,
+    allowZeroTips: boolean = false,
+    layerHeightMm: number = 0.05,
+    mesh?: THREE.Mesh,
+    minClusterSpanMm: number = HIGH_LEVERAGE_SPAN_MM,
+): Array<{ x: number; y: number; z: number }> {
+    const voxels = region.contactVoxels;
+    if (!voxels || voxels.count === 0) return [];
+    if (tips.length === 0 && !allowZeroTips) {
+        // No tips at all — a single cluster covering everything is not useful;
+        // return [] so the caller's main grid handles the region instead.
+        return [];
+    }
+
+    const { uncoveredCells } = collectCoverageAndUncoveredCells(region, tips, radiusMm, mesh);
+    return clusterUncoveredCells(region, uncoveredCells, minClusterMm2, layerHeightMm, minClusterSpanMm);
+}
+
+function tipBelongsToLowerFlatRegion(
+    tip: TipPos,
+    targetRegion: DetectedIsland,
+    allRegions: DetectedIsland[],
+): boolean {
+    if (tip.z >= targetRegion.baseZ - 1.0) return false;
+    for (const other of allRegions) {
+        if (other.id === targetRegion.id) continue;
+        if ((other.overhangAngleDeg ?? 0) > 5) continue;
+        const otherMaxZ = other.maxZ ?? other.baseZ;
+        if (tip.z < other.baseZ - 0.5 || tip.z > otherMaxZ + 0.5) continue;
+        const ov = other.contactVoxels;
+        if (ov && ov.count > 0) {
+            for (let i = 0; i < ov.count; i++) {
+                const dx = footprintX(ov, i) - tip.x;
+                const dy = footprintY(ov, i) - tip.y;
+                if (dx * dx + dy * dy <= 0.5 * 0.5) return true;
+            }
+        } else if (Math.abs(tip.z - other.baseZ) <= 0.5) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -246,36 +864,279 @@ export function findUncoveredClusters(
  * trunk candidates (gridPoint) at uncovered footprint cluster centroids,
  * using the region's surface normal so placement skips the wrong-face raycast.
  */
+/** Most perimeter contacts one region may contribute per gap-fill pass. */
+const MAX_PERIMETER_CANDIDATES_PER_REGION = 12;
+
+/**
+ * Walk a closed plan loop and emit a point every `spacingMm` of arc length.
+ * Spacing is measured along the loop, not per edge: `perimeterLoops` are
+ * triangle-accurate polygons whose edges can be far shorter than a support
+ * disc, so one point per vertex would flood a flat foot with contacts.
+ */
+function sampleLoopByArc(
+    loop: readonly [number, number, number][],
+    spacingMm: number,
+): Array<{ x: number; y: number; z: number }> {
+    const points: Array<{ x: number; y: number; z: number }> = [];
+    if (loop.length < 2 || !(spacingMm > 0)) return points;
+    let carry = 0;
+    for (let i = 0; i < loop.length; i++) {
+        const a = loop[i];
+        const b = loop[(i + 1) % loop.length];
+        const len = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        if (len < 1e-6) continue;
+        for (let d = carry; d < len; d += spacingMm) {
+            const t = d / len;
+            points.push({ x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, z: a[2] + (b[2] - a[2]) * t });
+        }
+        carry = (carry - len) % spacingMm;
+        if (carry < 0) carry += spacingMm;
+    }
+    return points;
+}
+
+/** Whether a plan point is inside any placed tip's coverage disc, using the
+ *  same influence growth the footprint coverage applies. */
+function isPlanPointCovered(
+    point: { x: number; y: number; z: number },
+    tips: Array<{ x: number; y: number; z: number }>,
+    radiusMm: number,
+    shallowRegion: boolean,
+    mesh?: THREE.Mesh,
+): boolean {
+    for (const tip of tips) {
+        if (tip.z - point.z > 1.0) continue;
+        const growth = shallowRegion
+            ? 0
+            : Math.min(1.5, Math.max(0, influenceRadiusMm(point.z - tip.z) - TIP_COVERAGE_RADIUS_MM));
+        const reach = radiusMm + growth;
+        const dx = point.x - tip.x;
+        const dy = point.y - tip.y;
+        const xySq = dx * dx + dy * dy;
+        if (xySq > reach * reach) continue;
+        if (mesh && (xySq > 0.35 * 0.35 || Math.abs(point.z - tip.z) > 0.25)) {
+            if (!hasSolidSurfaceBridge(mesh, point, tip)) continue;
+        }
+        return true;
+    }
+    return false;
+}
+
+export interface GapFillOptions {
+    /** Fractional coverage target; defaults to the setting (95%). */
+    coverageTarget?: number;
+    /** Explicit coverage disc, overriding `coverageRadiusForRegion`. */
+    radiusMm?: number;
+    /** Uncovered-cluster floor; defaults to `MIN_GAP_CLUSTER_MM2`. */
+    minClusterMm2?: number;
+    /** Contact-count floor for recipe starts, enforced even when covered. */
+    minCandidatesPerRegion?: number;
+    /** Allow non-overhang sources (island starts). */
+    includeNonOverhang?: boolean;
+    /** Candidate source stamped on emitted points. */
+    source?: CandidatePoint['source'];
+    /** Id prefix; default `gap` (span/perim variants derive from it). */
+    idPrefix?: string;
+    /** Shallow micro-texture attractors eligible to snap uncovered cluster centers onto apices. */
+    microAttractors?: readonly DetectedIsland[];
+    /** Shared claimed micro-attractor ID set across gap-fill passes. */
+    claimedMicroIds?: Set<string>;
+}
+
 export function buildGapFillCandidates(
     overhangIslands: DetectedIsland[],
     settings: AutoSupportSettings,
     tips: Array<{ x: number; y: number; z: number }>,
+    layerHeightMm: number = 0.05,
+    mesh?: THREE.Mesh,
+    options: GapFillOptions = {},
 ): CandidatePoint[] {
     const out: CandidatePoint[] = [];
-    const coverageTarget = (settings.coverageTargetPercent ?? 95) / 100;
+    const placementPolicy = resolveIslandPlacementPolicy(settings);
+    const coverageTarget = options.coverageTarget ?? (settings.coverageTargetPercent ?? 95) / 100;
+    const minCandidatesPerRegion = options.minCandidatesPerRegion ?? 0;
+    const idPrefix = options.idPrefix;
+    const candidateSource = options.source ?? 'overhang';
+    const sortedMicros = options.microAttractors && options.microAttractors.length > 0
+        ? [...options.microAttractors].sort(
+            (a, b) =>
+                (a.contact.z - b.contact.z)
+                || (a.contact.x - b.contact.x)
+                || (a.contact.y - b.contact.y)
+                || a.id.localeCompare(b.id),
+        )
+        : [];
+    const claimedMicros = options.claimedMicroIds ?? new Set<string>();
     for (const region of overhangIslands) {
-        if (region.source !== 'overhang') continue;
+        if (region.source !== 'overhang' && !options.includeNonOverhang) continue;
         // Internal ceilings use the sparser interior grid; re-densifying them
         // through coverage convergence defeats that.
         if (region.interior) continue;
         if (!region.contactVoxels || region.contactVoxels.count === 0) continue;
-        const radius = coverageRadiusForArea(region.areaMm2 ?? 0);
-        if (computeRegionCoverage(region, tips, radius) >= coverageTarget) continue;
+        const regionTips = mesh
+            ? tips
+            : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
+        const radius = options.radiusMm ?? coverageRadiusForRegion(region);
+        const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
+        const emitted: Array<{ x: number; y: number; z: number }> = [];
+        const outStart = out.length;
+        const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
+        const checkPerPointStandoff = Boolean(
+            mesh
+            && minCandidatesPerRegion === 0
+            && !placementPolicy.supportAllIslands
+            && placementPolicy.suppressTrivialOverhangLedges
+            && !region.steepFlat
+            && !region.interior
+            && !region.isDetached
+            && !region.startIsland
+            && (
+                (region.coreBackedFraction ?? 0) >= 0.25
+                || (region.maxCantileverStandoffMm !== undefined && (region.areaMm2 ?? 0) <= 25)
+            ),
+        );
+        const regionStandoffLimit = checkPerPointStandoff
+            ? placementPolicy.maxSelfSupportingLedgeMm(region.overhangAngleDeg ?? 0)
+            : 0;
+        const isWallBackedPoint = (pt: { x: number; y: number; z: number }): boolean =>
+            checkPerPointStandoff
+            && regionStandoffLimit > 0
+            && measureCandidateCantileverStandoffMm(
+                pt,
+                region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                mesh!,
+                layerHeightMm,
+            ) <= regionStandoffLimit;
 
-        const clusters = findUncoveredClusters(region, tips, radius);
-        for (const c of clusters) {
+        if (coverage < coverageTarget) {
+            const clusters = clusterUncoveredCells(
+                region,
+                uncoveredCells,
+                options.minClusterMm2 ?? MIN_GAP_CLUSTER_MM2,
+                layerHeightMm,
+                HIGH_LEVERAGE_SPAN_MM,
+            );
+            for (const c of clusters) {
+                let emitPos = c;
+                let snappedMicroIslandId: string | undefined;
+                if (sortedMicros.length > 0) {
+                    const snapReach = Math.max(0.85, radius);
+                    for (const m of sortedMicros) {
+                        if (claimedMicros.has(m.id)) continue;
+                        if (m.coveredByOverhangId !== undefined && m.coveredByOverhangId !== region.id) continue;
+                        if (Math.hypot(m.contact.x - c.x, m.contact.y - c.y) > snapReach) continue;
+                        if (m.contact.z > c.z + 0.25) continue;
+                        if (isPlanPointCovered(m.contact, regionTips, radius, shallowForSnap, mesh)) continue;
+                        if (emitted.some((other) => Math.hypot(other.x - m.contact.x, other.y - m.contact.y) < 0.75)) continue;
+                        if (mesh && !hasSolidSurfaceBridge(mesh, c, m.contact)) continue;
+                        claimedMicros.add(m.id);
+                        emitPos = { x: m.contact.x, y: m.contact.y, z: m.contact.z };
+                        snappedMicroIslandId = m.id;
+                        break;
+                    }
+                }
+                if (!snappedMicroIslandId && isWallBackedPoint(emitPos)) continue;
+                emitted.push(emitPos);
+                out.push({
+                    id: idPrefix
+                        ? `${idPrefix}-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`
+                        : `gap-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`,
+                    tipPos: { x: emitPos.x, y: emitPos.y, z: emitPos.z },
+                    tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                    modelId: '',
+                    source: candidateSource,
+                    islandAreaMm2: settings.areaPerSupportMm2,
+                    zHeight: emitPos.z,
+                    priority: 0,
+                    gridPoint: true,
+                    interior: region.interior,
+                    ...(snappedMicroIslandId ? { snappedMicroIslandId } : {}),
+                });
+            }
+        }
+
+        // Coverage is a disc radius; it does not say how far a footprint cell
+        // is from the nearest holding tip. A covered region with a long free
+        // span is still a cantilever, so add one contact at its worst cell even
+        // when the coverage target is met.
+        const spanCell = longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh);
+        if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
+            const cell = spanCell.cell;
+            const near = emitted.some((other) => Math.hypot(other.x - cell.x, other.y - cell.y) < 0.75);
+            if (!near && !isWallBackedPoint(cell)) {
+                emitted.push(cell);
+                out.push({
+                    id: idPrefix
+                        ? `${idPrefix}-span-${region.id}-${cell.x.toFixed(2)}-${cell.y.toFixed(2)}`
+                        : `span-${region.id}-${cell.x.toFixed(2)}-${cell.y.toFixed(2)}`,
+                    tipPos: cell,
+                    tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
+                    modelId: '',
+                    source: candidateSource,
+                    islandAreaMm2: settings.areaPerSupportMm2,
+                    zHeight: cell.z,
+                    priority: 0,
+                    gridPoint: true,
+                    interior: region.interior,
+                });
+            }
+        }
+
+        // Perimeter-first fill. A cluster centroid covers the middle of a bare
+        // patch but leaves a long foot's sole and its toe/heel corners exposed —
+        // exactly where a flat overhang tears first. Walk the region's own
+        // triangle-accurate loops at disc spacing and add a contact at every
+        // uncovered point, corners included because the arc walk visits them.
+        const loops = region.perimeterLoops;
+        const spacingMm = Math.max(1.2, radius * 1.1);
+        const shallow = (region.overhangAngleDeg ?? 0) <= 15;
+        const addPoint = (point: { x: number; y: number; z: number }, suffix: string): void => {
+            emitted.push(point);
             out.push({
-                id: `gap-${region.id}-${c.x.toFixed(2)}-${c.y.toFixed(2)}`,
-                tipPos: { x: c.x, y: c.y, z: c.z },
+                id: idPrefix
+                    ? `${idPrefix}-${suffix}-${region.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`
+                    : `${suffix}-${region.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
+                tipPos: { x: point.x, y: point.y, z: point.z },
                 tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                 modelId: '',
-                source: 'overhang',
+                source: candidateSource,
                 islandAreaMm2: settings.areaPerSupportMm2,
-                zHeight: c.z,
+                zHeight: point.z,
                 priority: 0,
                 gridPoint: true,
                 interior: region.interior,
             });
+        };
+        let added = 0;
+        const needPerim = coverage < coverageTarget || coverageTarget <= 0 || out.length - outStart < minCandidatesPerRegion;
+        if (needPerim && loops && loops.length > 0) {
+            for (const loop of loops) {
+                if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
+                for (const point of sampleLoopByArc(loop, spacingMm)) {
+                    if (added >= MAX_PERIMETER_CANDIDATES_PER_REGION) break;
+                    const recipeCountMet = out.length - outStart >= minCandidatesPerRegion;
+                    if (recipeCountMet && isPlanPointCovered(point, regionTips, radius, shallow, mesh)) continue;
+                    if (emitted.some((other) => Math.hypot(other.x - point.x, other.y - point.y) < spacingMm * 0.5)) continue;
+                    if (isWallBackedPoint(point)) continue;
+                    addPoint(point, 'perim');
+                    added++;
+                }
+            }
+        }
+
+        // Recipe floor: a start needs N contacts even when the coverage disc
+        // already reaches 99% (one wide disc is still a single point of peel
+        // failure). Add spread-out footprint cells until the count is met.
+        if (out.length - outStart < minCandidatesPerRegion) {
+            const voxels = region.contactVoxels;
+            const stride = Math.max(1, Math.floor(voxels.count / 48));
+            for (let i = 0; i < voxels.count && out.length - outStart < minCandidatesPerRegion; i += stride) {
+                const x = footprintX(voxels, i);
+                const y = footprintY(voxels, i);
+                const z = footprintZ(voxels, i) ?? region.baseZ;
+                if (emitted.some((other) => Math.hypot(other.x - x, other.y - y) < Math.max(0.9, spacingMm * 0.5))) continue;
+                addPoint({ x, y, z }, 'recipe');
+            }
         }
     }
     return out;
