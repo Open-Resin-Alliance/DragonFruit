@@ -4,9 +4,19 @@ import * as THREE from 'three';
 
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
-import { computeForceBudget, computeForceBudgetFromGraph, collectForceBudgetSurfaces } from '../autoSupport/forceBudget';
+import {
+    buildForceBudgetMaxZBySurfaceId,
+    collectForceBudgetSurfaces,
+    computeForceBudget,
+    computeForceBudgetFromGraph,
+    computeForceBudgetRegionHeadroom,
+    computeSteepFlatForceBudgetMaxContacts,
+    forceBudgetSurfaceTier,
+} from '../autoSupport/forceBudget';
+import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { computeLayerPeelForceAndCop, type SupportGraph } from '../autoSupport/supportGraphStress';
 import type { RepresentativeLayer, RepresentativeLayerProfile, StefanPressureField } from '../autoSupport/tractionOptimization';
+import { computeRegionDensityBudget, type RegionDensityBudget } from '../autoSupport/zDensityBudget';
 
 function uniformField(): StefanPressureField {
     const nx = 4;
@@ -184,4 +194,167 @@ test('report is deterministic and ordered worst-first', () => {
 
     assert.deepEqual(first, second);
     assert.ok(first.rows[0].utilizationPct >= first.rows[1].utilizationPct);
+});
+
+test('P1-C7: Step 2b computeForceBudget clips steepFlat addPoints to maxZBySurfaceId (steepFlatAnchorBandTop)', () => {
+    // Tall tilted disk back face `o1` (`steepFlat = true`, Z = 5.6..186 mm, anchorBandTop = 68.9 mm).
+    // Critical peel layer sits at Z = 107 mm over Y = 0..4, X = 0..4; `o1` rises from Z = 20 mm (at Y = -10)
+    // to Z = 105 mm right under the Z = 107 mm layer (at Y = 2).
+    const pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 4; x += 1) {
+        for (let y = -10; y <= 4; y += 1) {
+            const z = 20 + ((y + 10) / 14) * 98; // y=-10 -> z=20, y=-3 -> z=69, y=2 -> z=104, y=4 -> z=118
+            pts.push({ x, y, z });
+        }
+    }
+    const o1: DetectedIsland = {
+        id: 'o1',
+        source: 'overhang',
+        steepFlat: true,
+        overhangAngleDeg: 60,
+        surfaceNormal: { x: 0, y: -Math.sin(Math.PI / 3), z: -Math.cos(Math.PI / 3) },
+        contact: new THREE.Vector3(2, -3, 68.9),
+        baseZ: 5.6,
+        maxZ: 186.0,
+        areaMm2: 56,
+        contactVoxels: footprintFromPoints(pts),
+    };
+    const anchorBandTop = 68.9;
+    const maxZBySurfaceId = buildForceBudgetMaxZBySurfaceId([o1], false);
+    assert.ok(Math.abs((maxZBySurfaceId.get('o1') ?? 0) - 68.74) < 0.2, 'buildForceBudgetMaxZBySurfaceId computes steepFlatAnchorBandTop');
+    maxZBySurfaceId.set('o1', anchorBandTop);
+
+    const lowerField: StefanPressureField = {
+        ...uniformField(),
+        minX: 0,
+        minY: -7,
+        nx: 4,
+        ny: 8,
+        pressure: new Float32Array(4 * 8).fill(1),
+        integratedForceMm4: 32,
+        maskAreaMm2: 32,
+    };
+    const tiltedProfile: RepresentativeLayerProfile = {
+        layers: [
+            { zMm: 55, areaMm2: 32, areaJumpRatio: 1, clusterSpanCount: 1, stefanField: lowerField },
+            { zMm: 107, areaMm2: 64, areaJumpRatio: 2, clusterSpanCount: 1, stefanField: { ...uniformField(), integratedForceMm4: 64, maskAreaMm2: 64 } },
+        ],
+        peakAreaMm2: 64,
+        sampledPlaneCount: 2,
+    };
+
+    const report = computeForceBudget({
+        tips: [{ entityId: 't-low', pos: { x: 2, y: -8, z: 34 }, contactDiameterMm: 0.28 }],
+        profile: tiltedProfile,
+        islands: [o1],
+        strengthMpa: 0.1,
+        maxZBySurfaceId,
+    });
+
+    assert.equal(report.overloadedTips, 1);
+    assert.ok(report.rows[0].addPoint, 'snap finds eligible voxel inside anchor band (z <= 68.9 mm)');
+    assert.ok(
+        report.rows[0].addPoint!.pos.z <= anchorBandTop + 1e-6,
+        `Step 2b addPoint Z=${report.rows[0].addPoint!.pos.z.toFixed(2)} mm must not exceed anchorBandTop=${anchorBandTop} mm`,
+    );
+
+    // Upper steepFlat sector entirely above anchorBandTop produces no illegal addPoint.
+    const oHighPts = [
+        { x: 1, y: 1, z: 85 },
+        { x: 2, y: 2, z: 95 },
+        { x: 3, y: 3, z: 105 },
+    ];
+    const oHigh: DetectedIsland = {
+        ...o1,
+        id: 'o-high',
+        baseZ: 85,
+        maxZ: 105,
+        contact: new THREE.Vector3(2, 2, 95),
+        contactVoxels: footprintFromPoints(oHighPts),
+    };
+    const highReport = computeForceBudget({
+        tips: [{ entityId: 't-low', pos: { x: 2, y: 1, z: 34 }, contactDiameterMm: 0.28 }],
+        profile: profileAt(107),
+        islands: [oHigh],
+        strengthMpa: 0.1,
+        maxZBySurfaceId: new Map([['o-high', anchorBandTop]]),
+    });
+    assert.equal(highReport.rows[0].addPoint, undefined, 'steepFlat entirely above maxZBySurfaceId cannot receive Step 2b addPoint');
+    assert.equal(highReport.skippedNoSurface, 1);
+});
+
+test('P1-C7: covered <45° formation overhangs outrank placedCnt===0 steepFlat (Tier 2), and unbudgeted steepFlat headroom scales with anchorBandArea / sSteep^2', () => {
+    const sphereBottomCap: DetectedIsland = { ...flatIsland(), id: 'o0', steepFlat: false, baseZ: 5, areaMm2: 180 };
+    const uncoveredFormation: DetectedIsland = { ...flatIsland(), id: 'o-uncov', steepFlat: false, baseZ: 12, areaMm2: 12 };
+    const uncoveredSideWall: DetectedIsland = { ...flatIsland(), id: 's-wall-0', steepFlat: true, overhangAngleDeg: 58, baseZ: 18, maxZ: 45, areaMm2: 120 };
+    const budgetedSteepBelowTarget: DetectedIsland = { ...flatIsland(), id: 's-wall-1', steepFlat: true, overhangAngleDeg: 60, baseZ: 8, maxZ: 60, areaMm2: 300 };
+
+    const budgets = new Map<string, RegionDensityBudget>([
+        ['o0', computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 8, zMin: 0, zMax: 100 })],
+        ['s-wall-1', computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 15, zMin: 0, zMax: 100 })],
+    ]);
+    // o0 already has 11 >= nZTarget (11) placed, with 1 remaining below nMax (12) -> Tier 1.
+    // s-wall-0 has placedCnt === 0 (unbudgeted steepFlat) -> MUST stay Tier 2 (never Tier 0!).
+    // s-wall-1 has placedCnt === 2 < nZTarget (budgeted steepFlat) -> MUST stay Tier 2!
+    const placed = new Map<string, number>([
+        ['o0', budgets.get('o0')!.nZTarget],
+        ['o-uncov', 0],
+        ['s-wall-0', 0],
+        ['s-wall-1', 2],
+    ]);
+
+    assert.equal(forceBudgetSurfaceTier(uncoveredFormation, placed, budgets), 0, 'uncovered <45° formation overhang is Tier 0');
+    assert.equal(forceBudgetSurfaceTier(sphereBottomCap, placed, budgets), 1, 'covered <45° formation overhang at nZTarget is Tier 1');
+    assert.equal(forceBudgetSurfaceTier(uncoveredSideWall, placed, budgets), 2, 'placedCnt===0 steepFlat side-wall stays strictly in Tier 2');
+    assert.equal(forceBudgetSurfaceTier(budgetedSteepBelowTarget, placed, budgets), 2, 'budgeted steepFlat below nZTarget stays strictly in Tier 2');
+    assert.ok(
+        forceBudgetSurfaceTier(sphereBottomCap, placed, budgets) < forceBudgetSurfaceTier(uncoveredSideWall, placed, budgets),
+        'covered sphere bottom cap (Tier 1) strictly outranks placedCnt===0 steepFlat side-wall (Tier 2)',
+    );
+
+    // Preset-density x anchor-band-area scaling (no unlimited `needed`, no flat constant cap):
+    const makeSteepSector = (id: string, surfaceAreaMm2: number, baseZ: number, maxZ: number): DetectedIsland => ({
+        id,
+        source: 'overhang',
+        steepFlat: true,
+        overhangAngleDeg: 60,
+        surfaceNormal: { x: 0, y: Math.sin(Math.PI / 3), z: -Math.cos(Math.PI / 3) },
+        contact: new THREE.Vector3(0, 0, baseZ),
+        baseZ,
+        maxZ,
+        areaMm2: surfaceAreaMm2 * 0.5,
+        surfaceAreaMm2,
+    });
+
+    const medSettings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10 };
+    const lightSettings = { ...medSettings, areaPerSupportMm2: 20 };
+    const heavySettings = { ...medSettings, areaPerSupportMm2: 5 };
+
+    const smallSector = makeSteepSector('s-small', 180, 10, 40);
+    const medSector = makeSteepSector('s-med', 900, 10, 40);
+    const largeSector = makeSteepSector('s-large', 2400, 10, 40);
+
+    const nSmall = computeSteepFlatForceBudgetMaxContacts(smallSector, medSettings, { slenderPart: false });
+    const nMed = computeSteepFlatForceBudgetMaxContacts(medSector, medSettings, { slenderPart: false });
+    const nLarge = computeSteepFlatForceBudgetMaxContacts(largeSector, medSettings, { slenderPart: false });
+    assert.ok(nSmall >= 1 && nSmall < nMed && nMed < nLarge, `area scaling monotonic without flat cap: ${nSmall} < ${nMed} < ${nLarge}`);
+
+    const nLight = computeSteepFlatForceBudgetMaxContacts(largeSector, lightSettings, { slenderPart: false });
+    const nHeavy = computeSteepFlatForceBudgetMaxContacts(largeSector, heavySettings, { slenderPart: false });
+    assert.ok(nLight < nLarge && nLarge < nHeavy, `preset density scaling monotonic: Light(${nLight}) < Med(${nLarge}) < Heavy(${nHeavy})`);
+
+    // Above anchorBandTop -> 0 contacts allowed and 0 headroom.
+    const nAbove = computeSteepFlatForceBudgetMaxContacts(medSector, medSettings, { slenderPart: false, maxZMm: 8.0 });
+    assert.equal(nAbove, 0, 'returns 0 when baseZ > anchorBandTop');
+
+    const headroomMed = computeForceBudgetRegionHeadroom(
+        medSector,
+        medSector.id,
+        32,
+        new Map([[medSector.id, 1]]),
+        new Map(),
+        medSettings,
+        { slenderPart: false },
+    );
+    assert.equal(headroomMed, Math.max(0, nMed - 1), 'unbudgeted steepFlat headroom equals nMaxSteep - curPlaced (not raw needed=32)');
 });

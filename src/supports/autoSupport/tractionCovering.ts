@@ -57,6 +57,8 @@ export interface ForceCoveringOptions {
     maxTipWeight?: number;
     /** Optional model Z bounds for linear-Z low-Z priority weighting. */
     zRange?: ZRange;
+    /** Optional upper Z ceiling (mm), e.g. steepFlatAnchorBandTop on steepFlat surfaces. */
+    maxZMm?: number;
 }
 
 /**
@@ -77,8 +79,13 @@ export function selectForceCoveragePoints(
     const maxWeight = Math.max(1, options.maxTipWeight ?? FORCE_COVERING_DEFAULTS.maxTipWeight);
     const twoSigmaSq = 2 * sigma * sigma;
 
+    const maxZMm = options.maxZMm !== undefined && Number.isFinite(options.maxZMm)
+        ? options.maxZMm
+        : undefined;
+
     const voxels = island.contactVoxels;
     if (!voxels || voxels.count === 0) {
+        if (maxZMm !== undefined && island.contact.z > maxZMm) return [];
         // No footprint: place at the strongest seed, or the island contact.
         const best = seeds[0];
         return best
@@ -123,8 +130,10 @@ export function selectForceCoveragePoints(
         let bestScore = -Infinity;
         for (let i = 0; i < countCells; i++) {
             if (used[i] || nearestMm[i] < minSpacing) continue;
+            const vz = footprintZ(voxels, i) ?? island.baseZ;
+            if (maxZMm !== undefined && vz > maxZMm) continue;
             const zWeight = zRange
-                ? linearZDensityWeight(footprintZ(voxels, i) ?? island.baseZ, zRange.zMin, zRange.zMax)
+                ? linearZDensityWeight(vz, zRange.zMin, zRange.zMax)
                 : 1.0;
             const score = density[i] * nearestMm[i] * zWeight;
             if (score > bestScore) {

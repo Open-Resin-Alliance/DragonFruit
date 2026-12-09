@@ -43,13 +43,18 @@ import type { Vec3 } from '../types';
 import { MAX_SIDE_WALL_CONTACT_LEAN_DEG } from '@/supports/PlacementLogic/ConeAxisPolicy';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
 import {
+    computeRegionSpacing,
+    steepFlatAnchorBandTop,
+    steepFlatSpacingMultiplier,
+} from './gridPlacement';
+import {
     computeCuredDeadWeightN,
     computeLayerPeelForceAndCop,
     LATERAL_PEEL_DRAG_RATIO,
     type SupportGraph,
 } from './supportGraphStress';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
-import { maxSelfSupportingLedgeMm } from './settings';
+import { maxSelfSupportingLedgeMm, type AutoSupportSettings } from './settings';
 import {
     labelStefanComponents,
     type RepresentativeLayer,
@@ -57,6 +62,7 @@ import {
     type StefanPressureField,
 } from './tractionOptimization';
 import type { ForceBudgetReport, ForceBudgetTipRow } from './types';
+import type { RegionDensityBudget } from './zDensityBudget';
 
 /** Critical layers evaluated per call, highest layer force first. */
 export const FORCE_BUDGET_MAX_LAYERS = 3;
@@ -72,6 +78,8 @@ const TIP_BUCKET_MM = 2.0;
 const MAX_BUCKET_RINGS = 512;
 /** Contact diameters below this are treated as the smallest printable tip. */
 const MIN_CONTACT_DIAMETER_MM = 0.1;
+/** +15% linear-Z density envelope buffer matching zDensityBudget. */
+const Z_DENSITY_BUFFER = 0.15;
 
 /** Reports carry rounded values: two runs of the same plan (main thread and
  *  worker, or two identical runs) must serialize identically, and the last
@@ -97,6 +105,8 @@ export interface ForceBudgetInput {
     /** Support break strength (MPa), already derated from the datasheet. */
     strengthMpa?: number;
     maxLayers?: number;
+    /** Optional per-surface upper Z ceilings (e.g. steepFlatAnchorBandTop on steepFlat faces). */
+    maxZBySurfaceId?: ReadonlyMap<string, number>;
 }
 
 function bucketCell(x: number, y: number): number {
@@ -247,6 +257,160 @@ export function collectForceBudgetSurfaces(
         byId.set(island.id, island);
     }
     return [...byId.values()];
+}
+
+/**
+ * 3-tier priority for force-budget surface selection (Option 4A):
+ * - Tier 0: Uncovered (`placedCnt === 0`) or under-target (`placedCnt < nZTarget`) `< 45°` formation overhangs (`!steepFlat`).
+ * - Tier 1: Covered `< 45°` formation overhangs (`!steepFlat`) with remaining `nMax` headroom.
+ * - Tier 2: Self-supporting `steepFlat` surfaces (last-resort backup even when `placedCnt === 0`).
+ */
+export function forceBudgetSurfaceTier(
+    surface: Pick<DetectedIsland, 'id' | 'steepFlat'>,
+    placedByRegion: ReadonlyMap<string, number>,
+    regionBudgets: ReadonlyMap<string, RegionDensityBudget>,
+): 0 | 1 | 2 {
+    if (surface.steepFlat) return 2;
+    const placedCnt = placedByRegion.get(surface.id) ?? 0;
+    const b = regionBudgets.get(surface.id);
+    if (placedCnt === 0 || (b !== undefined && placedCnt < b.nZTarget)) return 0;
+    return 1;
+}
+
+/** Build per-surface Z ceilings (`steepFlatAnchorBandTop`) for `steepFlat` surfaces when `!slenderPart`. */
+export function buildForceBudgetMaxZBySurfaceId(
+    surfaces: readonly DetectedIsland[],
+    slenderPart: boolean,
+): Map<string, number> {
+    const out = new Map<string, number>();
+    if (slenderPart) return out;
+    for (const s of surfaces) {
+        if (!s.steepFlat) continue;
+        const capZ = steepFlatAnchorBandTop(s, false);
+        if (Number.isFinite(capZ)) out.set(s.id, capZ);
+    }
+    return out;
+}
+
+export interface SteepFlatForceBudgetOptions {
+    slenderPart?: boolean;
+    partThicknessMm?: number;
+    /** Optional explicit Z ceiling override (defaults to `steepFlatAnchorBandTop(surface, slenderPart)`). */
+    maxZMm?: number;
+}
+
+/**
+ * Deterministic density-scaled contact ceiling `nMaxSteep` for an unbudgeted
+ * Tier-2 `steepFlat` surface: `(bandSurfaceAreaMm2 / sSteep²) * (1 + Z_DENSITY_BUFFER)`.
+ * Returns `0` when the surface lies entirely above `anchorBandTop`, and at least `1`
+ * whenever `bandSurfaceAreaMm2 > 0`.
+ */
+export function computeSteepFlatForceBudgetMaxContacts(
+    surface: DetectedIsland,
+    settings: AutoSupportSettings,
+    options?: SteepFlatForceBudgetOptions,
+): number {
+    const slenderPart = options?.slenderPart ?? false;
+    const anchorBandTop = options?.maxZMm !== undefined
+        ? options.maxZMm
+        : steepFlatAnchorBandTop(surface, slenderPart);
+    if (surface.baseZ > anchorBandTop) return 0;
+
+    const fp = surface.contactVoxels;
+    const pFp = fp?.pxMm ?? 0.25;
+    let cosTheta = 1.0;
+    if (surface.surfaceNormal) {
+        const nLen = Math.hypot(surface.surfaceNormal.x, surface.surfaceNormal.y, surface.surfaceNormal.z);
+        if (nLen > 1e-6) {
+            cosTheta = Math.min(1.0, Math.max(0.25, Math.abs(surface.surfaceNormal.z) / nLen));
+        }
+    } else if (Number.isFinite(surface.overhangAngleDeg)) {
+        cosTheta = Math.min(1.0, Math.max(0.25, Math.cos(((surface.overhangAngleDeg as number) * Math.PI) / 180)));
+    }
+
+    const projAreaMm2 = Math.max(surface.areaMm2 ?? 0, fp ? fp.count * pFp * pFp : 0);
+    const totalSurfaceAreaMm2 = surface.surfaceAreaMm2 !== undefined && surface.surfaceAreaMm2 > 0
+        ? surface.surfaceAreaMm2
+        : projAreaMm2 / cosTheta;
+    if (!(totalSurfaceAreaMm2 > 0)) return 0;
+
+    let bandFraction = 1.0;
+    if (fp && fp.count > 0) {
+        if (Number.isFinite(anchorBandTop)) {
+            let inBand = 0;
+            for (let i = 0; i < fp.count; i++) {
+                const vz = footprintZ(fp, i) ?? surface.baseZ;
+                if (vz <= anchorBandTop) inBand++;
+            }
+            if (inBand === 0) return 0;
+            bandFraction = inBand / fp.count;
+        }
+    } else if (Number.isFinite(anchorBandTop)) {
+        const maxZ = Number.isFinite(surface.maxZ) ? (surface.maxZ as number) : surface.baseZ;
+        bandFraction = maxZ <= anchorBandTop
+            ? 1.0
+            : Math.min(1.0, Math.max(0, (anchorBandTop - surface.baseZ) / Math.max(1e-3, maxZ - surface.baseZ)));
+    }
+
+    const bandSurfaceAreaMm2 = totalSurfaceAreaMm2 * bandFraction;
+    if (!(bandSurfaceAreaMm2 > 0)) return 0;
+
+    const baseSpacing = computeRegionSpacing(surface, settings);
+    const steepMult = steepFlatSpacingMultiplier(surface, baseSpacing, options?.partThicknessMm ?? 0);
+    const sSteep = Math.max(0.5, baseSpacing * steepMult);
+    const rawCells = bandSurfaceAreaMm2 / (sSteep * sSteep);
+    return Math.max(1, Math.round(rawCells * (1 + Z_DENSITY_BUFFER)));
+}
+
+/**
+ * Remaining contact headroom for `surface` in Force Budget Step 2a and Step 2b:
+ * - Enforces `regionBudgets.get(id).nMax - curPlaced` when `id` is in `regionBudgets` (`0` if `steepFlat` above `maxZMm`).
+ * - Enforces `computeSteepFlatForceBudgetMaxContacts - curPlaced` for unbudgeted Tier-2 `steepFlat` surfaces.
+ * - Allows up to `needed` for unbudgeted deferred `< 45°` formation islands.
+ */
+export function computeForceBudgetRegionHeadroom(
+    surface: DetectedIsland | undefined,
+    islandId: string,
+    needed: number,
+    placedByRegion: ReadonlyMap<string, number>,
+    regionBudgets: ReadonlyMap<string, RegionDensityBudget>,
+    settings: AutoSupportSettings,
+    options?: {
+        slenderPart?: boolean;
+        partThicknessMm?: number;
+        maxZBySurfaceId?: ReadonlyMap<string, number>;
+    },
+): number {
+    if (needed <= 0) return 0;
+    const curPlaced = placedByRegion.get(islandId) ?? 0;
+    const maxZMm = options?.maxZBySurfaceId?.get(islandId)
+        ?? (surface?.steepFlat ? steepFlatAnchorBandTop(surface, options?.slenderPart ?? false) : undefined);
+    if (surface && maxZMm !== undefined && surface.baseZ > maxZMm) {
+        return 0;
+    }
+    const rb = regionBudgets.get(islandId);
+    if (rb) {
+        if (surface?.steepFlat && maxZMm !== undefined && Number.isFinite(maxZMm) && surface.contactVoxels && surface.contactVoxels.count > 0) {
+            let anyInBand = false;
+            for (let i = 0; i < surface.contactVoxels.count; i++) {
+                if ((footprintZ(surface.contactVoxels, i) ?? surface.baseZ) <= maxZMm) {
+                    anyInBand = true;
+                    break;
+                }
+            }
+            if (!anyInBand) return 0;
+        }
+        return Math.max(0, rb.nMax - curPlaced);
+    }
+    if (surface?.steepFlat) {
+        const maxSteep = computeSteepFlatForceBudgetMaxContacts(surface, settings, {
+            slenderPart: options?.slenderPart,
+            partThicknessMm: options?.partThicknessMm,
+            maxZMm,
+        });
+        return Math.max(0, maxSteep - curPlaced);
+    }
+    return needed;
 }
 
 /** Check whether world `(x, y)` lies on or within `marginMm` of any active component in `field`. */
@@ -440,16 +604,20 @@ function surfaceBelongsToAncestry(
     ancestry: ReadonlyMap<number, Set<number>>,
     surface: IslandSurface,
     layerZMm: number,
+    maxZBySurfaceId?: ReadonlyMap<string, number>,
 ): boolean {
     const island = surface.island;
     if (island.baseZ > layerZMm + ISLAND_WINDOW_ABOVE_MM) return false;
+    const surfaceMaxZ = maxZBySurfaceId?.get(island.id);
+    if (surfaceMaxZ !== undefined && island.baseZ > surfaceMaxZ) return false;
+    const zCap = surfaceMaxZ !== undefined ? Math.min(layerZMm + 0.5, surfaceMaxZ) : layerZMm + 0.5;
     const fp = island.contactVoxels;
     if (fp && fp.count > 0) {
         // Sample up to 32 evenly-spaced footprint voxels for fast causal membership check.
         const step = Math.max(1, Math.floor(fp.count / 32));
         for (let idx = 0; idx < fp.count; idx += step) {
             const vz = footprintZ(fp, idx) ?? island.baseZ;
-            if (vz > layerZMm + 0.5) continue;
+            if (vz > zCap) continue;
             if (pointBelongsToAncestry(layers, ancestry, {
                 x: footprintX(fp, idx),
                 y: footprintY(fp, idx),
@@ -460,7 +628,7 @@ function surfaceBelongsToAncestry(
         }
         return false;
     }
-    if (island.contact.z > layerZMm + 0.5) return false;
+    if (island.contact.z > zCap) return false;
     return pointBelongsToAncestry(layers, ancestry, island.contact);
 }
 
@@ -472,14 +640,18 @@ function nearestCausalSurfacePoint(
     targetX: number,
     targetY: number,
     layerZMm: number,
+    maxZBySurfaceId?: ReadonlyMap<string, number>,
 ): { island: DetectedIsland; pos: Vec3; snapMm: number } | null {
     let bestD2 = Infinity;
     let best: { island: DetectedIsland; pos: Vec3 } | null = null;
     for (const surface of surfaces) {
         const island = surface.island;
         if (island.baseZ > layerZMm + ISLAND_WINDOW_ABOVE_MM) continue;
-        if (ancestry && !surfaceBelongsToAncestry(layers, ancestry, surface, layerZMm)) continue;
+        const surfaceMaxZ = maxZBySurfaceId?.get(island.id);
+        if (surfaceMaxZ !== undefined && island.baseZ > surfaceMaxZ) continue;
+        if (ancestry && !surfaceBelongsToAncestry(layers, ancestry, surface, layerZMm, maxZBySurfaceId)) continue;
         if (planDistanceToBox(targetX, targetY, surface) > Math.sqrt(bestD2)) continue;
+        const zCap = surfaceMaxZ !== undefined ? Math.min(layerZMm + 0.5, surfaceMaxZ) : layerZMm + 0.5;
         const footprint = island.contactVoxels;
         if (footprint && footprint.count > 0) {
             for (let index = 0; index < footprint.count; index++) {
@@ -488,11 +660,11 @@ function nearestCausalSurfacePoint(
                 const d2 = (vx - targetX) ** 2 + (vy - targetY) ** 2;
                 if (d2 >= bestD2) continue;
                 const vz = footprintZ(footprint, index) ?? island.baseZ;
-                if (vz > layerZMm + 0.5) continue;
+                if (vz > zCap) continue;
                 bestD2 = d2;
                 best = { island, pos: { x: vx, y: vy, z: vz } };
             }
-        } else if (island.contact.z <= layerZMm + 0.5) {
+        } else if (island.contact.z <= zCap) {
             const d2 = (island.contact.x - targetX) ** 2 + (island.contact.y - targetY) ** 2;
             if (d2 < bestD2) {
                 bestD2 = d2;
@@ -700,6 +872,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
                 peakCellX[index],
                 peakCellY[index],
                 tipPeakLayerZMm[index],
+                input.maxZBySurfaceId,
             );
             if (surface) {
                 addPoint = {
@@ -785,6 +958,9 @@ export function computeForceBudgetFromGraph(
     islands: readonly DetectedIsland[],
     strengthMpa: number = DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
     maxLayers?: number,
+    options?: {
+        maxZBySurfaceId?: ReadonlyMap<string, number>;
+    },
 ): ForceBudgetReport {
     const narrowestByEntity = new Map<string, number>();
     for (const member of graph.members) {
@@ -803,7 +979,14 @@ export function computeForceBudgetFromGraph(
             memberDiameterMm: narrowestByEntity.get(node.entityId),
         });
     }
-    return computeForceBudget({ tips, profile, islands, strengthMpa, maxLayers });
+    return computeForceBudget({
+        tips,
+        profile,
+        islands,
+        strengthMpa,
+        maxLayers,
+        maxZBySurfaceId: options?.maxZBySurfaceId,
+    });
 }
 
 export interface CausalComponentDeficit {
@@ -833,6 +1016,9 @@ export function computeCausalComponentDeficits(
     islands: readonly DetectedIsland[],
     strengthMpa: number = DEFAULT_SUPPORT_BREAK_STRENGTH_MPA,
     maxLayers: number = FORCE_BUDGET_MAX_LAYERS,
+    options?: {
+        maxZBySurfaceId?: ReadonlyMap<string, number>;
+    },
 ): CausalComponentDeficit[] {
     const layers = profile?.layers ?? [];
     if (layers.length === 0) return [];
@@ -928,7 +1114,9 @@ export function computeCausalComponentDeficits(
 
             const ancestorSurfaces: DetectedIsland[] = [];
             for (const surface of surfaces) {
-                if (layers.length <= 1 || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm)) {
+                const capZ = options?.maxZBySurfaceId?.get(surface.island.id);
+                if (capZ !== undefined && surface.island.baseZ > capZ) continue;
+                if (layers.length <= 1 || surfaceBelongsToAncestry(layers, ancestry, surface, layer.zMm, options?.maxZBySurfaceId)) {
                     ancestorSurfaces.push(surface.island);
                 }
             }

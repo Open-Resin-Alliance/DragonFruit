@@ -178,9 +178,13 @@ import {
     solveSupportFrameStress,
 } from './supportGraphStress';
 import {
+    buildForceBudgetMaxZBySurfaceId,
     computeCausalComponentDeficits,
     computeForceBudgetFromGraph,
+    computeForceBudgetRegionHeadroom,
     collectForceBudgetSurfaces,
+    FORCE_BUDGET_MAX_LAYERS,
+    forceBudgetSurfaceTier,
     VON_MISES_SHEAR_FACTOR,
 } from './forceBudget';
 import {
@@ -11208,6 +11212,15 @@ function computeAutoSupportPlanImpl(
             (isl) => !isl.interior && isl.source !== 'overhang',
         ),
     ];
+    const forceBudgetMaxZBySurfaceId = buildForceBudgetMaxZBySurfaceId(
+        [...causalForceBudgetSurfaces, ...deferredIslands],
+        slenderPart,
+    );
+    const forceBudgetHeadroomOpts = {
+        slenderPart,
+        partThicknessMm: poseStability?.thicknessMm ?? 0,
+        maxZBySurfaceId: forceBudgetMaxZBySurfaceId,
+    };
     let forceBudgetTipUpsizes = 0;
     if (tractionProfile && causalForceBudgetSurfaces.length > 0) {
         const stampForceBudgetGeneratedBy = (ledgerBeforeLen: number) => {
@@ -11228,6 +11241,8 @@ function computeAutoSupportPlanImpl(
                 tractionProfile,
                 causalForceBudgetSurfaces,
                 supportStrengthMpa,
+                FORCE_BUDGET_MAX_LAYERS,
+                { maxZBySurfaceId: forceBudgetMaxZBySurfaceId },
             );
 
             // Step 1: Upsize existing overhang tip diameters (up to min(localFreeWidthCap, 0.44 mm))
@@ -11273,6 +11288,8 @@ function computeAutoSupportPlanImpl(
                     tractionProfile,
                     causalForceBudgetSurfaces,
                     supportStrengthMpa,
+                    FORCE_BUDGET_MAX_LAYERS,
+                    { maxZBySurfaceId: forceBudgetMaxZBySurfaceId },
                 )
                 : initialDeficits;
 
@@ -11280,6 +11297,7 @@ function computeAutoSupportPlanImpl(
             const fbCandidates: CandidatePoint[] = [];
             const addTipDiaMm = Math.min(MAX_FORCE_BUDGET_TIP_DIA_MM, Math.max(activeBand.tipContactDiameterMm, 0.38));
             const perNewTipCapN = (supportStrengthMpa * Math.PI * 0.25 * addTipDiaMm * addTipDiaMm) / VON_MISES_SHEAR_FACTOR;
+            const placedByRegionFb = countPlacedByRegion();
 
             for (const def of remainingDeficits) {
                 if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
@@ -11291,24 +11309,19 @@ function computeAutoSupportPlanImpl(
                 if (needed <= 0) continue;
 
                 // 3-tier uncovered-first + low-Z priority across ancestor surfaces
-                // and any deferred islands below the slice, respecting region `nMax`.
-                const placedByRegionFb = countPlacedByRegion();
+                // and any deferred islands below the slice, keeping all steepFlat in Tier 2.
                 const ancestorIdSet = new Set(def.ancestorSurfaces.map((s) => s.id));
                 const candidateSurfaces: DetectedIsland[] = [...def.ancestorSurfaces];
                 for (const di of deferredIslands) {
+                    const diCapZ = forceBudgetMaxZBySurfaceId.get(di.id);
+                    if (diCapZ !== undefined && di.baseZ > diCapZ) continue;
                     if (!di.interior && di.baseZ <= def.layerZMm + 0.5 && !ancestorIdSet.has(di.id)) {
                         candidateSurfaces.push(di);
                     }
                 }
-                const tierFor = (s: DetectedIsland): number => {
-                    const placedCnt = placedByRegionFb.get(s.id) ?? 0;
-                    const b = regionBudgets.get(s.id);
-                    if (placedCnt === 0 || (b && placedCnt < b.nZTarget && !s.steepFlat)) return 0;
-                    if (!s.steepFlat) return 1;
-                    return 2;
-                };
                 const orderedSurfaces = candidateSurfaces.sort((a, b) =>
-                    (tierFor(a) - tierFor(b))
+                    (forceBudgetSurfaceTier(a, placedByRegionFb, regionBudgets)
+                        - forceBudgetSurfaceTier(b, placedByRegionFb, regionBudgets))
                     || (a.baseZ - b.baseZ)
                     || ((b.areaMm2 ?? 0) - (a.areaMm2 ?? 0))
                     || a.id.localeCompare(b.id),
@@ -11321,11 +11334,18 @@ function computeAutoSupportPlanImpl(
 
                 for (const island of orderedSurfaces) {
                     if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
-                    const rb = regionBudgets.get(island.id);
-                    const curPlaced = placedByRegionFb.get(island.id) ?? 0;
-                    const regionHeadroom = rb ? Math.max(0, rb.nMax - curPlaced) : needed;
+                    const regionHeadroom = computeForceBudgetRegionHeadroom(
+                        island,
+                        island.id,
+                        needed,
+                        placedByRegionFb,
+                        regionBudgets,
+                        autoSettings,
+                        forceBudgetHeadroomOpts,
+                    );
                     if (regionHeadroom <= 0) continue;
                     const take = Math.min(needed, regionHeadroom, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
+                    const surfaceMaxZ = forceBudgetMaxZBySurfaceId.get(island.id);
                     const points = island.contactVoxels && island.contactVoxels.count > 0
                         ? selectForceCoveragePoints(
                             island,
@@ -11336,6 +11356,7 @@ function computeAutoSupportPlanImpl(
                                 sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
                                 minSpacingMm: Math.min(MIN_FORCE_BUDGET_ADD_SPACING_MM, 1.4),
                                 zRange: modelZRange,
+                                maxZMm: surfaceMaxZ,
                             },
                         )
                         : [];
@@ -11375,6 +11396,8 @@ function computeAutoSupportPlanImpl(
                     tractionProfile,
                     forceBudgetSurfaces,
                     supportStrengthMpa,
+                    undefined,
+                    { maxZBySurfaceId: forceBudgetMaxZBySurfaceId },
                 );
                 const overBudget = budget.rows
                     .filter((row) => row.addPoint && row.deficitN > 0)
@@ -11400,18 +11423,41 @@ function computeAutoSupportPlanImpl(
                     group.capacityN = Math.max(group.capacityN, row.capacityN);
                 }
 
+                const orderedGroups = [...groups.entries()].sort(([idA, gA], [idB, gB]) => {
+                    const sA = gA.island ?? { id: idA, steepFlat: gA.rows[0].addPoint!.steepFlat, baseZ: gA.rows[0].addPoint!.pos.z, areaMm2: 0 };
+                    const sB = gB.island ?? { id: idB, steepFlat: gB.rows[0].addPoint!.steepFlat, baseZ: gB.rows[0].addPoint!.pos.z, areaMm2: 0 };
+                    return (forceBudgetSurfaceTier(sA, placedByRegionFb, regionBudgets)
+                        - forceBudgetSurfaceTier(sB, placedByRegionFb, regionBudgets))
+                        || (sA.baseZ - sB.baseZ)
+                        || ((sB.areaMm2 ?? 0) - (sA.areaMm2 ?? 0))
+                        || idA.localeCompare(idB);
+                });
+
                 const existingPlusAdded = [
                     ...existingTips,
                     ...fbCandidates.map((c) => c.tipPos),
                 ];
-                for (const [islandId, group] of groups) {
+                for (const [islandId, group] of orderedGroups) {
                     if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
                     const needed = forceDrivenContactCount(group.deficitN, group.capacityN);
                     if (needed <= 0) continue;
+                    const island = group.island;
+                    const regionHeadroom = computeForceBudgetRegionHeadroom(
+                        island,
+                        islandId,
+                        needed,
+                        placedByRegionFb,
+                        regionBudgets,
+                        autoSettings,
+                        forceBudgetHeadroomOpts,
+                    );
+                    if (regionHeadroom <= 0) continue;
                     const remaining = MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length;
+                    const take = Math.min(needed, regionHeadroom, remaining);
+                    if (take <= 0) continue;
                     const seedRows = group.rows;
                     const firstPoint = seedRows[0].addPoint!;
-                    const island = group.island;
+                    const surfaceMaxZ = forceBudgetMaxZBySurfaceId.get(islandId);
                     const seeds = seedRows.map((row) => ({
                         x: row.addPoint!.pos.x,
                         y: row.addPoint!.pos.y,
@@ -11423,17 +11469,20 @@ function computeAutoSupportPlanImpl(
                             island,
                             seeds,
                             existingPlusAdded,
-                            Math.min(needed, remaining),
+                            take,
                             {
                                 sigmaMm: Math.max(1.2, coverageRadiusForRegion(island)),
                                 minSpacingMm: MIN_FORCE_BUDGET_ADD_SPACING_MM,
+                                zRange: modelZRange,
+                                maxZMm: surfaceMaxZ,
                             },
                         )
                         : [];
                     if (points.length === 0) {
                         for (const row of seedRows) {
-                            if (points.length >= Math.min(needed, remaining)) break;
+                            if (points.length >= take) break;
                             const p = row.addPoint!.pos;
+                            if (surfaceMaxZ !== undefined && p.z > surfaceMaxZ) continue;
                             if (points.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < MIN_FORCE_BUDGET_ADD_SPACING_MM)) continue;
                             if (existingPlusAdded.some((other) => Math.hypot(other.x - p.x, other.y - p.y) < MIN_FORCE_BUDGET_ADD_SPACING_MM)) continue;
                             points.push({ x: p.x, y: p.y, z: p.z, score: 0 });
@@ -11442,6 +11491,7 @@ function computeAutoSupportPlanImpl(
 
                     for (const point of points) {
                         if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        placedByRegionFb.set(islandId, (placedByRegionFb.get(islandId) ?? 0) + 1);
                         const augmented = firstPoint.steepFlat;
                         const candidate: CandidatePoint = {
                             id: `force-${islandId}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
@@ -13611,6 +13661,8 @@ function computeAutoSupportPlanImpl(
                         tractionProfile,
                         forceBudgetSurfaces,
                         supportStrengthMpa,
+                        undefined,
+                        { maxZBySurfaceId: buildForceBudgetMaxZBySurfaceId(forceBudgetSurfaces, slenderPart) },
                     );
                     forestReport.forceBudget = forceBudget;
                     if (forceBudget.rows.length > 0) {
