@@ -311,17 +311,16 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
       ],
     },
   ],
+  // One run, not two: splitting the angle off left a row with a single field in
+  // it and three empty columns. A divider is for runs long enough to earn one.
   stability: [
     {
-      key: 'anchors',
+      key: 'contacts',
       fields: [
         { kind: 'toggle', key: 'stabilizationEnabled' },
         { kind: 'toggle', key: 'minimaReinforcementEnabled' },
+        { kind: 'knob', key: 'overhangSelfSupportAngleDeg' },
       ],
-    },
-    {
-      key: 'angle',
-      fields: [{ kind: 'knob', key: 'overhangSelfSupportAngleDeg' }],
     },
   ],
   postProcessing: [

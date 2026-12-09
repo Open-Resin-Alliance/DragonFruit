@@ -205,13 +205,13 @@ test('every section has a tab, and its card renders on that tab', () => {
   assert.ok(!strip.includes('Origin Colors'), 'the diagnostics card must not render on the detection tab');
   assert.ok(!strip.includes('<details'), 'no section is behind a disclosure');
 
-  // Each split card separates its subject runs: Detection (coverage | candidates),
-  // Density & Sizing (size | grid) and Stability (anchors | angle).
+  // Each split card separates its subject runs: Detection (coverage | candidates)
+  // and Density & Sizing (size | grid). Stability is one run, so it has none.
   const cardRegion = (from: string, to: string) => strip.slice(strip.indexOf(from), strip.indexOf(to));
   const dividersIn = (markup: string) => (markup.match(/col-span-full border-t/g) ?? []).length;
   assert.equal(dividersIn(cardRegion('Detection', 'Distribution')), 1, 'detection runs are divided');
   assert.equal(dividersIn(cardRegion('Density & Sizing', 'Stability')), 1, 'density runs are divided');
-  assert.equal(dividersIn(cardRegion('Stability', 'Post-processing')), 1, 'stability runs are divided');
+  assert.equal(dividersIn(cardRegion('Stability', 'Post-processing')), 0, 'stability is one run, so it needs no divider');
 
   // Every section's own fields render on its own tab, and only there.
   for (const section of policySections) {
