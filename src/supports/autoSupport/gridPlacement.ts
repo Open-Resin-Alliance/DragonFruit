@@ -404,6 +404,12 @@ const BOUNDARY_RIM_TIGHTEN_START_NZ = Math.cos((25 * Math.PI) / 180);
 const BOUNDARY_RIM_TIGHTEN_FULL_NZ = Math.cos((42 * Math.PI) / 180);
 const BOUNDARY_RIM_TIGHTEN_FACTOR = 0.87;
 const BOUNDARY_MAX_CHAIN_STEP_STRETCH = 1.15;
+const BOUNDARY_HEEL_FLANK_MIN_Z_SPAN_MM = 0.45;
+const LOW_Z_INTERIOR_TILT_LEAD_SCALE = 0.78;
+const LOW_Z_INTERIOR_TILT_TRAIL_SCALE = 1.08;
+const STEEP_FLAT_LOW_Z_TAPER_MIN_MM = 18.0;
+const STEEP_FLAT_LOW_Z_TAPER_MAX_MM = 45.0;
+const STEEP_FLAT_LOW_Z_TAPER_FRACTION = 0.22;
 
 export interface BoundarySampleOptions {
     /** Spacing multiplier on the low leading edge of tilted flat-ish loops (`0.72` default). */
@@ -425,6 +431,63 @@ type BoundarySampledVert = {
     faceIndex?: number;
     normal?: { x: number; y: number; z: number };
 };
+
+function emitSymmetricHeelFlanks(
+    loop: Array<[number, number, number]>,
+    sampledVerts: Array<BoundarySampledVert | null>,
+    minZIdx: number,
+    flankDist: number,
+    use3DArc: boolean,
+    isSlopedNormal: (n?: { x: number; y: number; z: number }) => boolean,
+    surfaceAt: SurfaceSampler,
+    tryPush: (
+        p: { x: number; y: number; z: number; faceIndex?: number },
+        distSq: number,
+        pIsSloped?: boolean,
+    ) => boolean,
+): void {
+    const n = loop.length;
+    if (n < 3 || flankDist <= 1e-6) return;
+    const flankMinDistSq = (flankDist * 0.45) ** 2;
+    for (const dir of [1, -1] as const) {
+        let acc = 0;
+        let curIdx = minZIdx;
+        for (let step = 0; step < n; step++) {
+            const nextIdx = dir === 1 ? (curIdx + 1) % n : (curIdx + n - 1) % n;
+            const a = loop[curIdx]!;
+            const b = loop[nextIdx]!;
+            const sa = sampledVerts[curIdx];
+            const sb = sampledVerts[nextIdx];
+            const za = sa?.z ?? a[2];
+            const zb = sb?.z ?? b[2];
+            const len2d = Math.hypot(b[0] - a[0], b[1] - a[1]);
+            const dzAbs = Number.isFinite(za) && Number.isFinite(zb) ? Math.abs(zb - za) : 0;
+            const segUse3D = use3DArc
+                || isSlopedNormal(sa?.normal)
+                || isSlopedNormal(sb?.normal)
+                || (len2d > 1e-4 && dzAbs / len2d > BOUNDARY_LOCAL_SLOPE_DZ_RATIO_MIN);
+            const segLen = segUse3D && Number.isFinite(za) && Number.isFinite(zb)
+                ? Math.min(len2d / 0.35, Math.hypot(b[0] - a[0], b[1] - a[1], zb - za))
+                : len2d;
+            if (acc + segLen >= flankDist - 1e-9 && segLen > 1e-9) {
+                const t = Math.min(1, Math.max(0, (flankDist - acc) / segLen));
+                const x = a[0] + (b[0] - a[0]) * t;
+                const y = a[1] + (b[1] - a[1]) * t;
+                const surf = surfaceAt(x, y);
+                if (surf) {
+                    tryPush(
+                        { x, y, z: surf.z, faceIndex: surf.faceIndex },
+                        flankMinDistSq,
+                        isSlopedNormal(surf.normal),
+                    );
+                }
+                break;
+            }
+            acc += segLen;
+            curIdx = nextIdx;
+        }
+    }
+}
 
 export function sampleBoundary2D(
     loops: Array<Array<[number, number, number]>> | undefined,
@@ -471,22 +534,74 @@ export function sampleBoundary2D(
         loopMinZ: number;
         loopZSpan: number;
         minZIdx: number;
+        isHole: boolean;
+        totalPerim2D: number;
     }> = [];
+
+    const localSpacingAt = (
+        z: number,
+        absNz: number | undefined,
+        loopMinZ: number,
+        loopZSpan: number,
+    ): number => {
+        let localSpacing = spacing;
+        let appliedTiltGrading = false;
+        if (tiltEnabled && loopZSpan >= 0.4 && Number.isFinite(z)) {
+            const leadThreshold = loopMinZ + Math.max(0.8, 0.22 * loopZSpan);
+            const trailThreshold = loopMinZ + 0.72 * loopZSpan;
+            const leadSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * leadFactor);
+            const trailSpacing = spacing * trailFactor;
+            if (z <= leadThreshold) {
+                localSpacing = leadSpacing;
+                appliedTiltGrading = true;
+            } else if (z >= trailThreshold) {
+                localSpacing = trailSpacing;
+                appliedTiltGrading = true;
+            } else if (trailThreshold > leadThreshold + 1e-6) {
+                const t = (z - leadThreshold) / (trailThreshold - leadThreshold);
+                localSpacing = leadSpacing + (trailSpacing - leadSpacing) * t;
+                appliedTiltGrading = true;
+            }
+        }
+        if (!appliedTiltGrading && absNz !== undefined && absNz < BOUNDARY_RIM_TIGHTEN_START_NZ) {
+            const tSlope = Math.min(
+                1,
+                Math.max(
+                    0,
+                    (BOUNDARY_RIM_TIGHTEN_START_NZ - absNz)
+                        / (BOUNDARY_RIM_TIGHTEN_START_NZ - BOUNDARY_RIM_TIGHTEN_FULL_NZ),
+                ),
+            );
+            const slopeScale = 1 - (1 - BOUNDARY_RIM_TIGHTEN_FACTOR) * tSlope;
+            localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, localSpacing * slopeScale);
+        }
+        if (options?.birthZoneBaseZ !== undefined && Number.isFinite(z)) {
+            const dz = z - options.birthZoneBaseZ;
+            if (dz <= 1.40) {
+                const t = Math.max(0, Math.min(1, (dz - 0.15) / 1.25));
+                const birthScale = 0.68 + 0.32 * t;
+                const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, spacing * birthScale);
+                if (birthSpacing < localSpacing) {
+                    localSpacing = birthSpacing;
+                }
+            }
+        }
+        return Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, localSpacing);
+    };
 
     // Pass 1: Pin sharp convex corners and local Z minima along each closed loop
     // first so scalloped leading edges (toe tips, heel crests, sharp cuffs) are
-    // anchored before subdividing every corner-to-corner edge chain evenly.
+    // anchored before subdividing every corner-to-corner edge chain.
     // On dense mesh-cutoff loops, filter high-frequency 45° triangle-boundary
-    // sawtooth teeth/notches via a ±W macro window so spherical/curved rims do
-    // not fragment into uneven greedy pin clusters.
-    const macroHalfW = Math.max(1.5, 0.65 * spacing);
-    const macroFullW = 2 * macroHalfW;
+    // sawtooth teeth/notches via a scale-bounded ±W macro window so spherical/curved
+    // rims do not fragment into uneven greedy pin clusters while small regions retain detail.
+    const baseMacroHalfW = Math.max(1.5, 0.65 * spacing);
 
     for (let li = 0; li < loops.length; li++) {
         const loop = loops[li];
         const n = loop.length;
         if (n < 3) {
-            perLoopMeta.push({ sampledVerts: [], pinnedIndices: [], loopMinZ: 0, loopZSpan: 0, minZIdx: 0 });
+            perLoopMeta.push({ sampledVerts: [], pinnedIndices: [], loopMinZ: 0, loopZSpan: 0, minZIdx: 0, isHole: false, totalPerim2D: 0 });
             continue;
         }
 
@@ -534,6 +649,8 @@ export function sampleBoundary2D(
             ? Math.max(0, loopMaxZ - loopMinZ)
             : 0;
 
+        const macroHalfW = Math.max(0.75, Math.min(baseMacroHalfW, totalPerim2D / 16, 3.5));
+        const macroFullW = 2 * macroHalfW;
         const useMacroFilter = n >= 8 && totalPerim2D >= 4 * macroFullW;
         const vertZ = (idx: number): number => sampledVerts[idx]?.z ?? loop[idx]![2];
         const integrateLoopWindow = (
@@ -710,6 +827,20 @@ export function sampleBoundary2D(
                 });
             }
         }
+        const minZVert = sampledVerts[minZIdx];
+        if (!isHole && loopZSpan >= 0.35 && minZVert) {
+            const existingMinZ = priorityCorners.find((c) => c.idx === minZIdx);
+            if (existingMinZ) {
+                existingMinZ.score = Math.max(existingMinZ.score, 3.5);
+            } else {
+                priorityCorners.push({
+                    idx: minZIdx,
+                    pt: { x: minZVert.x, y: minZVert.y, z: minZVert.z, faceIndex: minZVert.faceIndex },
+                    sloped: isSlopedNormal(minZVert.normal),
+                    score: 3.5,
+                });
+            }
+        }
         priorityCorners.sort((a, b) => b.score - a.score || a.pt.z - b.pt.z);
         const pinnedIndices: number[] = [];
         for (const item of priorityCorners) {
@@ -718,11 +849,37 @@ export function sampleBoundary2D(
             }
         }
         pinnedIndices.sort((a, b) => a - b);
-        perLoopMeta.push({ sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx });
+        perLoopMeta.push({ sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx, isHole, totalPerim2D });
     }
 
-    // Pass 2: Split each loop at its pinned vertices and subdivide every chain uniformly,
-    // tightening spacing on the peel-leading low edge of tilted flat-ish surfaces.
+    // Pass 1b: Emit symmetric flanking contacts around minZIdx on tilted heel loops
+    // (gated strictly on actualLoopZSpan >= 0.45 mm so flat loops like E2-10 stay untouched).
+    for (let li = 0; li < loops.length; li++) {
+        const loop = loops[li];
+        if (loop.length < 3) continue;
+        const { sampledVerts, loopMinZ, loopZSpan: actualLoopZSpan, minZIdx, isHole, totalPerim2D } = perLoopMeta[li]!;
+        if (!tiltEnabled || isHole || actualLoopZSpan < BOUNDARY_HEEL_FLANK_MIN_Z_SPAN_MM) continue;
+        const minZVert = sampledVerts[minZIdx];
+        if (!minZVert) continue;
+        const minZAbsNz = minZVert.normal ? Math.abs(minZVert.normal.z) : undefined;
+        const flankDist = localSpacingAt(minZVert.z, minZAbsNz, loopMinZ, actualLoopZSpan);
+        if (totalPerim2D >= 3 * flankDist) {
+            emitSymmetricHeelFlanks(
+                loop,
+                sampledVerts,
+                minZIdx,
+                flankDist,
+                use3DArc,
+                isSlopedNormal,
+                surfaceAt,
+                tryPush,
+            );
+        }
+    }
+
+    // Pass 2: Split each loop at its pinned vertices and subdivide every chain by
+    // integrating ∫ ds / localSpacingAt(p) so lower-Z segments of tilted perimeters
+    // receive proportionally denser samples.
     for (let li = 0; li < loops.length; li++) {
         const loop = loops[li];
         const n = loop.length;
@@ -755,12 +912,17 @@ export function sampleBoundary2D(
                 if (cur === endIdx) break;
             }
 
-            let chainLen = 0;
-            let zSum = 0;
-            let zWeight = 0;
-            let nzAbsSum = 0;
-            let nzWeight = 0;
-            const segLens: number[] = [];
+            const subSteps: Array<{
+                vi: number;
+                t0: number;
+                t1: number;
+                u0: number;
+                u1: number;
+                sp: number;
+            }> = [];
+            let totalU = 0;
+            const maxSubLen = Math.max(0.5, spacing * 0.25);
+
             for (const vi of segIndices) {
                 const nextVi = (vi + 1) % n;
                 const a = loop[vi];
@@ -778,91 +940,56 @@ export function sampleBoundary2D(
                 const len = segUse3D && Number.isFinite(za) && Number.isFinite(zb)
                     ? Math.min(len2d / 0.35, Math.hypot(b[0] - a[0], b[1] - a[1], zb - za))
                     : len2d;
-                segLens.push(len);
-                chainLen += len;
-                if (Number.isFinite(za) && Number.isFinite(zb) && len > 1e-6) {
-                    zSum += 0.5 * (za + zb) * len;
-                    zWeight += len;
-                }
-                if (len > 1e-6 && (sa?.normal !== undefined || sb?.normal !== undefined)) {
-                    const nza = sa?.normal ? Math.abs(sa.normal.z) : Math.abs(sb!.normal!.z);
-                    const nzb = sb?.normal ? Math.abs(sb.normal.z) : nza;
-                    nzAbsSum += 0.5 * (nza + nzb) * len;
-                    nzWeight += len;
-                }
-            }
-            if (chainLen < 1e-6) continue;
+                if (len <= 1e-9) continue;
 
-            let localSpacing = spacing;
-            let appliedTiltGrading = false;
-            if (tiltEnabled && loopZSpan >= 0.4 && zWeight > 0) {
-                const meanZ = zSum / zWeight;
-                const leadThreshold = loopMinZ + Math.max(0.8, 0.22 * loopZSpan);
-                const trailThreshold = loopMinZ + 0.72 * loopZSpan;
-                if (meanZ <= leadThreshold) {
-                    localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, spacing * leadFactor);
-                    appliedTiltGrading = true;
-                } else if (meanZ >= trailThreshold) {
-                    localSpacing = spacing * trailFactor;
-                    appliedTiltGrading = true;
+                const hasNormals = sa?.normal !== undefined || sb?.normal !== undefined;
+                const nza = sa?.normal ? Math.abs(sa.normal.z) : (sb?.normal ? Math.abs(sb.normal.z) : 1);
+                const nzb = sb?.normal ? Math.abs(sb.normal.z) : nza;
+                const subN = Math.max(1, Math.ceil(len / maxSubLen));
+                const subLen = len / subN;
+
+                for (let j = 0; j < subN; j++) {
+                    const t0 = j / subN;
+                    const t1 = (j + 1) / subN;
+                    const tm = 0.5 * (t0 + t1);
+                    const zMid = Number.isFinite(za) && Number.isFinite(zb)
+                        ? za + (zb - za) * tm
+                        : (Number.isFinite(za) ? za : zb);
+                    const absNzMid = hasNormals ? (nza + (nzb - nza) * tm) : undefined;
+                    const sp = localSpacingAt(zMid, absNzMid, loopMinZ, loopZSpan);
+                    const du = subLen / sp;
+                    subSteps.push({ vi, t0, t1, u0: totalU, u1: totalU + du, sp });
+                    totalU += du;
                 }
             }
-            if (!appliedTiltGrading && nzWeight > 0) {
-                const meanAbsNz = nzAbsSum / nzWeight;
-                if (meanAbsNz < BOUNDARY_RIM_TIGHTEN_START_NZ) {
-                    const tSlope = Math.min(
-                        1,
-                        Math.max(
-                            0,
-                            (BOUNDARY_RIM_TIGHTEN_START_NZ - meanAbsNz)
-                                / (BOUNDARY_RIM_TIGHTEN_START_NZ - BOUNDARY_RIM_TIGHTEN_FULL_NZ),
-                        ),
-                    );
-                    const slopeScale = 1 - (1 - BOUNDARY_RIM_TIGHTEN_FACTOR) * tSlope;
-                    localSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.85, localSpacing * slopeScale);
-                }
-            }
-            if (options?.birthZoneBaseZ !== undefined && zWeight > 0) {
-                const meanDz = (zSum / zWeight) - options.birthZoneBaseZ;
-                if (meanDz <= 1.40) {
-                    const t = Math.max(0, Math.min(1, (meanDz - 0.15) / 1.25));
-                    const birthScale = 0.68 + 0.32 * t;
-                    const birthSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM * 0.68, spacing * birthScale);
-                    if (birthSpacing < localSpacing) {
-                        localSpacing = birthSpacing;
-                    }
-                }
-            }
+            if (totalU <= 1e-9 || subSteps.length === 0) continue;
 
             const steps = Math.max(
                 1,
-                Math.round(chainLen / localSpacing),
-                Math.ceil(chainLen / (localSpacing * BOUNDARY_MAX_CHAIN_STEP_STRETCH)),
+                Math.round(totalU),
+                Math.ceil(totalU / BOUNDARY_MAX_CHAIN_STEP_STRETCH),
             );
-            const stepDist = chainLen / steps;
-            const localMinDistSq = (Math.min(localSpacing, stepDist) * 0.38) ** 2;
+            const stepU = totalU / steps;
 
             const firstStep = hasPins ? 1 : 0;
             let walkIdx = 0;
-            let walkStart = 0;
-            let walkEnd = segLens[0] ?? 0;
 
             for (let s = firstStep; s < steps; s++) {
-                const targetDist = s * stepDist;
-                while (targetDist > walkEnd + 1e-9 && walkIdx + 1 < segIndices.length) {
+                const targetU = s * stepU;
+                while (walkIdx + 1 < subSteps.length && targetU > subSteps[walkIdx]!.u1 + 1e-9) {
                     walkIdx++;
-                    walkStart = walkEnd;
-                    walkEnd += segLens[walkIdx];
                 }
-                const vi = segIndices[walkIdx];
-                const a = loop[vi];
-                const b = loop[(vi + 1) % n];
-                const segLen = segLens[walkIdx];
-                const t = segLen > 1e-9 ? Math.min(1, Math.max(0, (targetDist - walkStart) / segLen)) : 0;
+                const sub = subSteps[walkIdx]!;
+                const du = sub.u1 - sub.u0;
+                const frac = du > 1e-9 ? Math.min(1, Math.max(0, (targetU - sub.u0) / du)) : 0;
+                const t = sub.t0 + (sub.t1 - sub.t0) * frac;
+                const a = loop[sub.vi]!;
+                const b = loop[(sub.vi + 1) % n]!;
                 const x = a[0] + (b[0] - a[0]) * t;
                 const y = a[1] + (b[1] - a[1]) * t;
                 const surf = surfaceAt(x, y);
                 if (surf) {
+                    const localMinDistSq = (Math.min(sub.sp, sub.sp * stepU) * 0.38) ** 2;
                     tryPush({ x, y, z: surf.z, faceIndex: surf.faceIndex }, localMinDistSq, isSlopedNormal(surf.normal));
                 }
             }
@@ -944,14 +1071,16 @@ export function steepFlatLowZSpacingMultiplierAt(
     zMm: number,
     modelMinZ: number,
     nominalMultiplier: number,
+    taperSpanMm = STEEP_FLAT_LOW_Z_TAPER_SPAN_MM,
 ): number {
     if (!(nominalMultiplier > STEEP_FLAT_LOW_Z_MIN_MULTIPLIER)) {
         return nominalMultiplier;
     }
+    const span = Math.max(1e-3, taperSpanMm);
     const dz = zMm - (modelMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM);
     if (dz <= 0) return STEEP_FLAT_LOW_Z_MIN_MULTIPLIER;
-    if (dz >= STEEP_FLAT_LOW_Z_TAPER_SPAN_MM) return nominalMultiplier;
-    const t = dz / STEEP_FLAT_LOW_Z_TAPER_SPAN_MM;
+    if (dz >= span) return nominalMultiplier;
+    const t = dz / span;
     const smooth = t * t * (3 - 2 * t);
     return STEEP_FLAT_LOW_Z_MIN_MULTIPLIER + (nominalMultiplier - STEEP_FLAT_LOW_Z_MIN_MULTIPLIER) * smooth;
 }
@@ -1485,15 +1614,22 @@ export function generateGridCandidates(
         const sCap = Math.sqrt(aEff / ((Math.sqrt(3) * 0.5) * gridRegionBudget));
         const capRatio = spacing > 1e-9 ? sCap / spacing : 1;
         spacing = spacing * smoothGridBezierSpacingFactor(capRatio);
+        const regionZSpan = Math.max(0, regionMaxZForBand - minZ);
+        const steepTaperSpanMm = Math.min(
+            STEEP_FLAT_LOW_Z_TAPER_MAX_MM,
+            Math.max(STEEP_FLAT_LOW_Z_TAPER_MIN_MM, STEEP_FLAT_LOW_Z_TAPER_FRACTION * regionZSpan),
+        );
+        const steepTaperBaseZ = minZ;
         const lowZSteepTaperActive = Boolean(
-            island.steepFlat
+            poseOptions !== undefined
+            && island.steepFlat
             && !island.interior
-            && lowZSteepTaperPoseEligible
-            && nominalSteepMult > STEEP_FLAT_LOW_Z_MIN_MULTIPLIER,
+            && nominalSteepMult > STEEP_FLAT_LOW_Z_MIN_MULTIPLIER
+            && (lowZSteepTaperPoseEligible || regionZSpan >= 25.0),
         );
         const localSteepScaleAtZ = (zMm: number): number =>
             lowZSteepTaperActive
-                ? steepFlatLowZSpacingMultiplierAt(zMm, resolvedMinZ, nominalSteepMult) / nominalSteepMult
+                ? steepFlatLowZSpacingMultiplierAt(zMm, steepTaperBaseZ, nominalSteepMult, steepTaperSpanMm) / nominalSteepMult
                 : 1.0;
         const nx = Math.max(1, Math.round(spanX / spacing));
         const ny = Math.max(1, Math.round(spanY / spacing));
@@ -1906,13 +2042,14 @@ export function generateGridCandidates(
                     surfaceAt,
                     {
                         tiltEnabled: !island.interior && tiltSin >= 0.087,
+                        birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                         use3DArcLength: !isSliver && cosTheta < 0.90,
                     },
                 ) ?? [];
                 const keptWorldRing: Array<{ x: number; y: number; z: number }> = [];
                 for (const b of boundary) {
                     if (b.z > anchorBandTop) continue;
-                    if (lowZSteepTaperActive && b.z > resolvedMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
+                    if (lowZSteepTaperActive && b.z > steepTaperBaseZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
                         const minStepSq = (ringSpacing * localSteepScaleAtZ(b.z) * 0.80) ** 2;
                         if (keptWorldRing.some((rp) => (b.x - rp.x) ** 2 + (b.y - rp.y) ** 2 + (b.z - rp.z) ** 2 < minStepSq)) {
                             continue;
@@ -1967,7 +2104,7 @@ export function generateGridCandidates(
             ) ?? [];
             for (const b of boundary) {
                 if (b.z > anchorBandTop) continue;
-                if (lowZSteepTaperActive && b.z > resolvedMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
+                if (lowZSteepTaperActive && b.z > steepTaperBaseZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
                     const minStepSq = (ringSpacing * localSteepScaleAtZ(b.z) * 0.80) ** 2;
                     if (ringPoints.some((rp) => (b.x - rp.x) ** 2 + (b.y - rp.y) ** 2 + (b.z - rp.z) ** 2 < minStepSq)) {
                         continue;
@@ -1997,9 +2134,18 @@ export function generateGridCandidates(
                 return false;
             };
 
-            if (!useWorldLattice && cosTheta < 0.94) {
+            const lowZInteriorTiltActive = Boolean(
+                !island.steepFlat
+                && !island.interior
+                && !isSliver
+                && tiltSin >= 0.087
+                && regionZSpan >= 1.0,
+            );
+
+            if (!useWorldLattice && (cosTheta < 0.94 || lowZInteriorTiltActive)) {
                 // Rotated tangent/gradient (t_hat, g_hat) hex infill compensating for
-                // 1/cos(theta) XY foreshortening on steep tilted undersides.
+                // 1/cos(theta) XY foreshortening on steep tilted undersides and compacting
+                // gently tilted planar interiors toward the low-Z corner/edge (Expansion 1B).
                 let tMin = Infinity, tMax = -Infinity;
                 let gMin = Infinity, gMax = -Infinity;
                 let zAtGMin = Infinity, zAtGMax = -Infinity;
@@ -2027,19 +2173,31 @@ export function generateGridCandidates(
                 const spanG3d = Number.isFinite(gMax - gMin) ? ((gMax - gMin) / cosTheta) : 0;
                 const minRequiredSpan = lowZSteepTaperActive
                     ? spacing * (STEEP_FLAT_LOW_Z_MIN_MULTIPLIER / nominalSteepMult)
-                    : spacing;
+                    : (lowZInteriorTiltActive ? spacing * LOW_Z_INTERIOR_TILT_LEAD_SCALE : spacing);
                 if (!isSliver && Math.min(spanT3d, spanG3d) >= minRequiredSpan) {
                     const tCenter = 0.5 * (tMin + tMax);
                     const gCenter = 0.5 * (gMin + gMax);
                     let emittedInfill = 0;
-                    if (lowZSteepTaperActive) {
+                    if (lowZSteepTaperActive || lowZInteriorTiltActive) {
                         const zAscendsWithPlusG = gForMaxZ >= gForMinZ;
                         const gStart = zAscendsWithPlusG ? gMin : gMax;
                         const gEnd = zAscendsWithPlusG ? gMax : gMin;
                         const gSign = zAscendsWithPlusG ? 1 : -1;
                         const gSpan = Math.max(1e-6, gMax - gMin);
                         const zSpanEst = Math.max(0, (Number.isFinite(zAtGMax) ? zAtGMax : regionMaxZForBand) - minZ);
-                        const initialSp = spacing * localSteepScaleAtZ(minZ);
+                        const localRowScaleAtZ = (zMm: number): number => {
+                            if (lowZSteepTaperActive) return localSteepScaleAtZ(zMm);
+                            if (zSpanEst <= 1e-6) return 1.0;
+                            const zLo = minZ + Math.max(0.5, 0.15 * zSpanEst);
+                            const zHi = minZ + 0.72 * zSpanEst;
+                            if (zMm <= zLo) return LOW_Z_INTERIOR_TILT_LEAD_SCALE;
+                            if (zMm >= zHi || zHi <= zLo + 1e-6) return LOW_Z_INTERIOR_TILT_TRAIL_SCALE;
+                            const u = (zMm - zLo) / (zHi - zLo);
+                            const smooth = u * u * (3 - 2 * u);
+                            return LOW_Z_INTERIOR_TILT_LEAD_SCALE
+                                + (LOW_Z_INTERIOR_TILT_TRAIL_SCALE - LOW_Z_INTERIOR_TILT_LEAD_SCALE) * smooth;
+                        };
+                        const initialSp = spacing * localRowScaleAtZ(minZ);
                         const initialRowStepG = cosTheta * ((initialSp * Math.sqrt(3)) / 2);
                         let g = gStart + gSign * 0.55 * initialRowStepG;
                         let rowIdx = 0;
@@ -2048,7 +2206,7 @@ export function generateGridCandidates(
                             const midS = surfaceAt(centerX + tCenter * tx + g * gx, centerY + tCenter * ty + g * gy);
                             const rowZ = midS ? midS.z : (minZ + fracG * zSpanEst);
                             if (rowZ > anchorBandTop + 1.0) break;
-                            const localSp = spacing * localSteepScaleAtZ(rowZ);
+                            const localSp = spacing * localRowScaleAtZ(rowZ);
                             const localColStepT = localSp;
                             const localRowStepG = Math.max(0.5, cosTheta * ((localSp * Math.sqrt(3)) / 2));
                             const localExclSq = (Math.max(ringFloor, localSp * PERIMETER_RING_FACTOR) * 0.58) ** 2;
