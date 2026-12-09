@@ -52,6 +52,13 @@ const VERT_CAP = 3_000_000;
  *  to be continuous, a brace only needs to be there. Without this a 50mm face
  *  gets twenty teeth a side and reads as a carpet. */
 const BUTTRESS_SPACING_MM = 8.0;
+/** Minimum convex dihedral crease angle (deg) between adjacent faces for an
+ *  interior manifold edge to count as a structural feature ridge rather than a
+ *  0° flat-face triangulation diagonal or smooth curved-surface tessellation
+ *  edge (e.g. 11.25° on a 32×16 UV sphere). Open boundary edges (triCount === 1)
+ *  are always kept. */
+export const MIN_STABILIZATION_CREASE_DEG = 15.0;
+const COS_MIN_STABILIZATION_CREASE = Math.cos((MIN_STABILIZATION_CREASE_DEG * Math.PI) / 180);
 
 export interface StabilizationAnchor {
     x: number;
@@ -86,14 +93,35 @@ export function computeStabilizationAnchors(
     const toX = (x: number, y: number, z: number): number => e[0] * x + e[4] * y + e[8] * z + e[12];
     const toY = (x: number, y: number, z: number): number => e[1] * x + e[5] * y + e[9] * z + e[13];
     const toZ = (x: number, y: number, z: number): number => e[2] * x + e[6] * y + e[10] * z + e[14];
+    const det3 =
+        e[0] * (e[5] * e[10] - e[6] * e[9])
+        - e[4] * (e[1] * e[10] - e[2] * e[9])
+        + e[8] * (e[1] * e[6] - e[2] * e[5]);
+    const detSign = det3 < 0 ? -1 : 1;
 
-    // Welded graph: unique world vertices + unique edges, built in one pass
-    // over the triangles alongside the surface-centroid accumulation.
+    interface WeldedEdgeRecord {
+        a: number;
+        b: number;
+        triCount: number;
+        n0x: number;
+        n0y: number;
+        n0z: number;
+        opp0: number;
+        n1x: number;
+        n1y: number;
+        n1z: number;
+        opp1: number;
+        nonManifoldCrease: boolean;
+        extraNormals?: number[];
+    }
+
+    // Welded graph: unique world vertices + unique edges with incident triangle
+    // world normals, built in one pass alongside the surface-centroid accumulation.
     const weld = new Map<string, number>();
     const vx: number[] = [];
     const vy: number[] = [];
     const vz: number[] = [];
-    const edges = new Set<string>();
+    const edgeRecords = new Map<string, WeldedEdgeRecord>();
     const vertexAt = (li: number): number => {
         const x = positions[li];
         const y = positions[li + 1];
@@ -112,9 +140,67 @@ export function computeStabilizationAnchors(
         }
         return id;
     };
-    const link = (a: number, b: number): void => {
-        if (a === b) return;
-        edges.add(a < b ? `${a},${b}` : `${b},${a}`);
+    const recordEdge = (u: number, v: number, opp: number, fnx: number, fny: number, fnz: number): void => {
+        if (u === v) return;
+        const a = u < v ? u : v;
+        const b = u < v ? v : u;
+        const key = `${a},${b}`;
+        const rec = edgeRecords.get(key);
+        if (rec === undefined) {
+            edgeRecords.set(key, {
+                a,
+                b,
+                triCount: 1,
+                n0x: fnx,
+                n0y: fny,
+                n0z: fnz,
+                opp0: opp,
+                n1x: 0,
+                n1y: 0,
+                n1z: 0,
+                opp1: -1,
+                nonManifoldCrease: false,
+            });
+            return;
+        }
+        if (rec.triCount === 1) {
+            rec.triCount = 2;
+            rec.n1x = fnx;
+            rec.n1y = fny;
+            rec.n1z = fnz;
+            rec.opp1 = opp;
+            return;
+        }
+        if (rec.triCount === 2) {
+            const d01 = rec.n0x * rec.n1x + rec.n0y * rec.n1y + rec.n0z * rec.n1z;
+            if (d01 <= COS_MIN_STABILIZATION_CREASE) {
+                rec.nonManifoldCrease = true;
+            }
+        }
+        rec.triCount++;
+        if (!rec.nonManifoldCrease) {
+            const d0 = rec.n0x * fnx + rec.n0y * fny + rec.n0z * fnz;
+            const d1 = rec.n1x * fnx + rec.n1y * fny + rec.n1z * fnz;
+            if (d0 <= COS_MIN_STABILIZATION_CREASE || d1 <= COS_MIN_STABILIZATION_CREASE) {
+                rec.nonManifoldCrease = true;
+            } else {
+                const extras = rec.extraNormals;
+                if (extras) {
+                    for (let k = 0; k < extras.length; k += 3) {
+                        const dk = extras[k]! * fnx + extras[k + 1]! * fny + extras[k + 2]! * fnz;
+                        if (dk <= COS_MIN_STABILIZATION_CREASE) {
+                            rec.nonManifoldCrease = true;
+                            break;
+                        }
+                    }
+                    if (!rec.nonManifoldCrease) {
+                        extras.push(fnx, fny, fnz);
+                    }
+                } else {
+                    rec.extraNormals = [fnx, fny, fnz];
+                }
+            }
+        }
     };
 
     let comX = 0;
@@ -147,19 +233,40 @@ export function computeStabilizationAnchors(
         const a = vertexAt(ia);
         const b = vertexAt(ib);
         const c = vertexAt(ic);
-        link(a, b);
-        link(b, c);
-        link(c, a);
+        if (a === b || b === c || c === a) continue;
 
-        const ax = toX(positions[ia], positions[ia + 1], positions[ia + 2]);
-        const ay = toY(positions[ia], positions[ia + 1], positions[ia + 2]);
-        const bx = toX(positions[ib], positions[ib + 1], positions[ib + 2]);
-        const by = toY(positions[ib], positions[ib + 1], positions[ib + 2]);
-        const cx = toX(positions[ic], positions[ic + 1], positions[ic + 2]);
-        const cy = toY(positions[ic], positions[ic + 1], positions[ic + 2]);
+        const ax = vx[a];
+        const ay = vy[a];
+        const az = vz[a];
+        const bx = vx[b];
+        const by = vy[b];
+        const bz = vz[b];
+        const cx = vx[c];
+        const cy = vy[c];
+        const cz = vz[c];
+
+        const ux = bx - ax;
+        const uy = by - ay;
+        const uz = bz - az;
+        const wx = cx - ax;
+        const wy = cy - ay;
+        const wz = cz - az;
+        const wnx = (uy * wz - uz * wy) * detSign;
+        const wny = (uz * wx - ux * wz) * detSign;
+        const wnz = (ux * wy - uy * wx) * detSign;
+        const wnLen = Math.hypot(wnx, wny, wnz);
+        if (wnLen <= 1e-12) continue;
+        const fnx = wnx / wnLen;
+        const fny = wny / wnLen;
+        const fnz = wnz / wnLen;
+
+        recordEdge(a, b, c, fnx, fny, fnz);
+        recordEdge(b, c, a, fnx, fny, fnz);
+        recordEdge(c, a, b, fnx, fny, fnz);
+
         // A vertical face projects to zero XY area and is legitimate — it is
         // skipped for the footprint centroid only, not for the vertex set.
-        const area = Math.abs((bx - ax) * (cy - ay) - (by - ay) * (cx - ax)) / 2;
+        const area = Math.abs(ux * wy - uy * wx) / 2;
         if (area <= 0) continue;
         totalArea += area;
         comX += area * (ax + bx + cx) / 3;
@@ -249,17 +356,155 @@ export function computeStabilizationAnchors(
     // edge/face contact already gives a low line, so teeth go along it plus a
     // short flank up each face; a lone point has no line, so teeth climb the
     // radiating edges to the widest base points (a tripod).
+    const isFeatureEdge = (rec: WeldedEdgeRecord): boolean => {
+        if (rec.triCount === 1) return true;
+        if (rec.triCount > 2) return rec.nonManifoldCrease;
+        const dot = rec.n0x * rec.n1x + rec.n0y * rec.n1y + rec.n0z * rec.n1z;
+        if (dot > COS_MIN_STABILIZATION_CREASE) return false;
+        const mx = 0.5 * (vx[rec.a] + vx[rec.b]);
+        const my = 0.5 * (vy[rec.a] + vy[rec.b]);
+        const mz = 0.5 * (vz[rec.a] + vz[rec.b]);
+        const d01x = vx[rec.opp1] - mx;
+        const d01y = vy[rec.opp1] - my;
+        const d01z = vz[rec.opp1] - mz;
+        const d10x = vx[rec.opp0] - mx;
+        const d10y = vy[rec.opp0] - my;
+        const d10z = vz[rec.opp0] - mz;
+        const len01 = Math.hypot(d01x, d01y, d01z);
+        const len10 = Math.hypot(d10x, d10y, d10z);
+        if (len01 <= 1e-12 || len10 <= 1e-12) return false;
+        const s01 = (rec.n0x * d01x + rec.n0y * d01y + rec.n0z * d01z) / len01;
+        const s10 = (rec.n1x * d10x + rec.n1y * d10y + rec.n1z * d10z) / len10;
+        return s01 <= 1e-4 && s10 <= 1e-4 && (s01 < -1e-4 || s10 < -1e-4);
+    };
+
+    const rawFeatureEdges: Array<[number, number]> = [];
+    for (const rec of edgeRecords.values()) {
+        if (isFeatureEdge(rec)) {
+            rawFeatureEdges.push([rec.a, rec.b]);
+        }
+    }
+
+    // Chain subdivided collinear segments of the same straight feature ridge
+    // (within 3°) so mesh subdivision density never truncates a rising crease
+    // at its first interior vertex or resets buttress tooth spacing mid-edge.
+    const COS_COLLINEAR_FEATURE = Math.cos((3.0 * Math.PI) / 180);
+    rawFeatureEdges.sort((e1, e2) => e1[0] - e2[0] || e1[1] - e2[1]);
+    const featAdj = new Map<number, Array<{ edgeIdx: number; other: number }>>();
+    for (let ei = 0; ei < rawFeatureEdges.length; ei++) {
+        const [a, b] = rawFeatureEdges[ei]!;
+        let la = featAdj.get(a);
+        if (!la) {
+            la = [];
+            featAdj.set(a, la);
+        }
+        la.push({ edgeIdx: ei, other: b });
+        let lb = featAdj.get(b);
+        if (!lb) {
+            lb = [];
+            featAdj.set(b, lb);
+        }
+        lb.push({ edgeIdx: ei, other: a });
+    }
+    const usedFeat = new Uint8Array(rawFeatureEdges.length);
+    const featureEdges: Array<[number, number]> = [];
+    const unitDir = (from: number, to: number): [number, number, number] | null => {
+        const dx = vx[to] - vx[from];
+        const dy = vy[to] - vy[from];
+        const dz = vz[to] - vz[from];
+        const len = Math.hypot(dx, dy, dz);
+        return len > 1e-9 ? [dx / len, dy / len, dz / len] : null;
+    };
+    for (let ei = 0; ei < rawFeatureEdges.length; ei++) {
+        if (usedFeat[ei]) continue;
+        usedFeat[ei] = 1;
+        let [startV, endV] = rawFeatureEdges[ei]!;
+        const d0 = unitDir(startV, endV);
+        if (!d0) continue;
+
+        let fwdDir: [number, number, number] = d0;
+        for (let guard = 0; guard < rawFeatureEdges.length; guard++) {
+            const inc = featAdj.get(endV);
+            if (!inc) break;
+            let bestIdx = -1;
+            let bestNext = -1;
+            let bestDot = COS_COLLINEAR_FEATURE;
+            let bestDir: [number, number, number] | null = null;
+            for (const item of inc) {
+                if (usedFeat[item.edgeIdx] || item.other === startV) continue;
+                const candDir = unitDir(endV, item.other);
+                if (!candDir) continue;
+                const dot = fwdDir[0] * candDir[0] + fwdDir[1] * candDir[1] + fwdDir[2] * candDir[2];
+                if (dot >= bestDot) {
+                    bestDot = dot;
+                    bestIdx = item.edgeIdx;
+                    bestNext = item.other;
+                    bestDir = candDir;
+                }
+            }
+            if (bestIdx < 0 || !bestDir) break;
+            usedFeat[bestIdx] = 1;
+            endV = bestNext;
+            fwdDir = bestDir;
+        }
+
+        let backDir: [number, number, number] = [-d0[0], -d0[1], -d0[2]];
+        for (let guard = 0; guard < rawFeatureEdges.length; guard++) {
+            const inc = featAdj.get(startV);
+            if (!inc) break;
+            let bestIdx = -1;
+            let bestPrev = -1;
+            let bestDot = COS_COLLINEAR_FEATURE;
+            let bestDir: [number, number, number] | null = null;
+            for (const item of inc) {
+                if (usedFeat[item.edgeIdx] || item.other === endV) continue;
+                const candDir = unitDir(startV, item.other);
+                if (!candDir) continue;
+                const dot = backDir[0] * candDir[0] + backDir[1] * candDir[1] + backDir[2] * candDir[2];
+                if (dot >= bestDot) {
+                    bestDot = dot;
+                    bestIdx = item.edgeIdx;
+                    bestPrev = item.other;
+                    bestDir = candDir;
+                }
+            }
+            if (bestIdx < 0 || !bestDir) break;
+            usedFeat[bestIdx] = 1;
+            startV = bestPrev;
+            backDir = bestDir;
+        }
+        featureEdges.push(startV < endV ? [startV, endV] : [endV, startV]);
+    }
+
+    // The drag pushes the part over the edge on `pushDirDeg`; the material that
+    // lifts is on the far side of the bearing stance. Azimuth 0 = +X, 90 = +Y.
+    const tensionRad = ((poseStability.pushDirDeg + 180) * Math.PI) / 180;
+    const tensionX = Math.cos(tensionRad);
+    const tensionY = Math.sin(tensionRad);
+    const tensionSide = (id: number): boolean =>
+        (vx[id] - stanceX) * tensionX + (vy[id] - stanceY) * tensionY > 1e-3;
+
     const isBearing = (id: number): boolean => vz[id] - zMin <= BEARING_BAND_MM;
     const bearingEdges: Array<[number, number]> = [];
     const climbEdges: Array<[number, number]> = [];
-    for (const edgeKey of edges) {
-        const sep = edgeKey.indexOf(',');
-        const a = parseInt(edgeKey.slice(0, sep));
-        const b = parseInt(edgeKey.slice(sep + 1));
+    const deferredFeatureEdges: Array<[number, number]> = [];
+    for (const [a, b] of featureEdges) {
         const ba = isBearing(a);
         const bb = isBearing(b);
         if (ba && bb) bearingEdges.push([a, b]);
         else if (ba || bb) climbEdges.push([a, b]);
+        else deferredFeatureEdges.push([a, b]);
+    }
+    // When resting on a 1D bearing edge, include tension-flank convex ridges
+    // starting within FLANK_RISE_MM (e.g. the overhanging back heel ridge and
+    // back corners of an 8 mm tilted plank whose thickness step rises 4 mm).
+    if (bearingEdges.length > 0) {
+        for (const [a, b] of deferredFeatureEdges) {
+            const lo = vz[a] <= vz[b] ? a : b;
+            if (vz[lo] - zMin <= FLANK_RISE_MM + 1e-4 && tensionSide(lo)) {
+                climbEdges.push([a, b]);
+            }
+        }
     }
 
     // Climb the rising edges to where the moment actually acts. The report's
@@ -302,13 +547,6 @@ export function computeStabilizationAnchors(
         // leaning part braced only at its foot.
         if (!existing || betterThan(tooth, existing)) best.set(key, tooth);
     };
-    // The drag pushes the part over the edge on `pushDirDeg`; the material that
-    // lifts is on the far side of the bearing stance. Azimuth 0 = +X, 90 = +Y.
-    const tensionRad = ((poseStability.pushDirDeg + 180) * Math.PI) / 180;
-    const tensionX = Math.cos(tensionRad);
-    const tensionY = Math.sin(tensionRad);
-    const tensionSide = (id: number): boolean =>
-        (vx[id] - stanceX) * tensionX + (vy[id] - stanceY) * tensionY > 1e-3;
     const emitEdge = (a: number, b: number, cap: number, spacing: number, tier: number): void => {
         const lo = vz[a] <= vz[b] ? a : b;
         const hi = lo === a ? b : a;
