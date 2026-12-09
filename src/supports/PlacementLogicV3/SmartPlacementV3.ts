@@ -145,6 +145,8 @@ export interface SmartPlacementV3Input extends TrunkPlacementInput {
     modelId: string;
     /** Hover preview rather than a committed click. Reported to the debug overlay only. */
     isPreview?: boolean;
+    /** Steer near-plate auto-placed trunk cones toward -Z before surface-normal lean. */
+    preferNearPlateVerticalCone?: boolean;
 }
 
 export interface SmartPlacementV3Context {
@@ -691,7 +693,7 @@ export function calculateSmartPlacementV3(
         sdf.segmentBlocked(from.x, from.y, from.z, to.x, to.y, to.z, clearanceMm)
     );
     const coneBlockedAt = (socketPos: Vec3): boolean => (
-        sdf.distanceAt(socketPos.x, socketPos.y, socketPos.z) < clearanceMm
+        sdf.exactSignedDistanceAt(socketPos.x, socketPos.y, socketPos.z, clearanceMm + 0.5) < clearanceMm
     );
     /**
      * The cone body, not just the socket point: a cone can lean sideways into
@@ -830,7 +832,31 @@ export function calculateSmartPlacementV3(
         contactConeBlockedAt,
         segmentBlockedBetween,
     });
-    for (const candidate of [straightCone, ...getDeviationCones(straightCone.coneStartPos)]) {
+    let nearVerticalCone: { socketPos: Vec3; coneAxis: Vec3; coneStartPos: Vec3 } | null = null;
+    if (input.preferNearPlateVerticalCone && input.tipNormal.z <= -0.50) {
+        const downAxis = clampConeAxisDeviationFromSurfaceNormal(
+            input.tipNormal,
+            { x: 0, y: 0, z: -1 },
+            MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
+        );
+        const downDiskThickness = input.tipProfile.type === 'disk'
+            ? calculateDiskThickness(input.tipNormal, downAxis, input.tipProfile)
+            : 0;
+        const downConeStartPos: Vec3 = {
+            x: input.tipPos.x + input.tipNormal.x * downDiskThickness,
+            y: input.tipPos.y + input.tipNormal.y * downDiskThickness,
+            z: input.tipPos.z + input.tipNormal.z * downDiskThickness,
+        };
+        nearVerticalCone = {
+            socketPos: getSocketPosition(downConeStartPos, downAxis, input.tipProfile),
+            coneAxis: downAxis,
+            coneStartPos: downConeStartPos,
+        };
+    }
+    const straightCandidates = nearVerticalCone
+        ? [nearVerticalCone, straightCone, ...getDeviationCones(straightCone.coneStartPos)]
+        : [straightCone, ...getDeviationCones(straightCone.coneStartPos)];
+    for (const candidate of straightCandidates) {
         routerStats.conesTested++;
         if (contactConeBlockedAt(candidate.coneStartPos, candidate.socketPos)) continue;
         if (!coneKeepsContactOnTop(candidate)) continue;
@@ -928,6 +954,7 @@ export function calculateSmartPlacementV3(
      * sits in a pocket.
      */
     const socketCandidates = [
+        ...(nearVerticalCone ? [{ ...nearVerticalCone, deviated: true }] : []),
         { ...straightCone, deviated: false },
         ...getDeviationCones(straightCone.coneStartPos)
             .map((candidate) => ({ ...candidate, deviated: true })),

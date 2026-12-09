@@ -198,6 +198,8 @@ export interface TreeSynthesisOptions {
     minTrunkSpacingMm?: number;
     /** Active branch/trunk shaft diameter (mm) for Euler-Bernoulli bending & buckling limits. */
     shaftDiameterMm?: number;
+    /** Effective root/raft top Z (mm) for near-plate standalone trunk band and minimum knot height (default 1.5). */
+    rootsTopZMm?: number;
     /** Active grid settings; when enabled, cluster trunks occupy distinct grid nodes. */
     grid?: TreeSynthesisGridConfig;
     /** World-frame model mesh for fast vertical plate-reachability raycasts. */
@@ -330,6 +332,7 @@ function canAnchorCoverMember(
     maxReachSq: number,
     baseMaxAngleDeg: number,
     shaftDiameterMm: number = 1.0,
+    minKnotZ: number = 0.5,
 ): boolean {
     const dx = member.tipPos.x - anchor.tipPos.x;
     const dy = member.tipPos.y - anchor.tipPos.y;
@@ -340,10 +343,10 @@ function canAnchorCoverMember(
     const max1LevelSpan = Math.min(CLUSTER_1LEVEL_MAX_SPAN_MM, maxEulerBucklingSpanMm(shaftDiameterMm));
     const minRise = minStableRiseForLateralMm(hDist, baseMaxAngleDeg, max1LevelSpan, shaftDiameterMm);
     if (minRise === null) return false;
-    // Knot sits on anchor's vertical shaft [0.5, anchor.z - tipLengthMm] and at least
+    // Knot sits on anchor's vertical shaft [minKnotZ, anchor.z - tipLengthMm] and at least
     // `minRise` below the member's tip.
     const maxKnotZ = Math.min(anchor.tipPos.z - CLUSTER_TOP_KNOT_INSET_MM, member.tipPos.z - minRise);
-    if (maxKnotZ < 0.5) return false;
+    if (maxKnotZ < minKnotZ) return false;
     const actualRise = member.tipPos.z - maxKnotZ;
     if (actualRise > CLUSTER_MAX_BRANCH_RISE_MM) return false;
     const span = Math.hypot(hDist, actualRise);
@@ -367,13 +370,35 @@ export function synthesizeTreeClusters(
     options: TreeSynthesisOptions,
 ): TreeClusterPlan {
     const nearPlate: CandidatePoint[] = [];
-    const elevated: CandidatePoint[] = [];
+    const rawElevated: CandidatePoint[] = [];
+    const nearPlateTrunkBandTopZ = Math.max(
+        ANCHOR_HEIGHT_THRESHOLD_MM,
+        (options.rootsTopZMm ?? 1.5) + 5.0,
+    );
+    const minKnotZ = Math.max(0.5, (options.rootsTopZMm ?? 0.5) + 2.0);
 
     for (const c of candidates) {
         if (c.interior || c.tipPos.z < ANCHOR_HEIGHT_THRESHOLD_MM) {
             nearPlate.push(c);
         } else {
+            rawElevated.push(c);
+        }
+    }
+
+    if (rawElevated.length === 0) {
+        return { nearPlate, trunkAnchors: [], clusteredMembers: [], upperClusters: [], occludedQueue: [] };
+    }
+
+    const rawPlateClear = computePlateReachability(rawElevated, options.mesh);
+    const elevated: CandidatePoint[] = [];
+    const plateClear: boolean[] = [];
+    for (let i = 0; i < rawElevated.length; i++) {
+        const c = rawElevated[i];
+        if (rawPlateClear[i] && c.tipPos.z <= nearPlateTrunkBandTopZ) {
+            nearPlate.push(c);
+        } else {
             elevated.push(c);
+            plateClear.push(rawPlateClear[i]);
         }
     }
 
@@ -398,7 +423,6 @@ export function synthesizeTreeClusters(
         return deterministicCompare(a, b);
     };
 
-    const plateClear = computePlateReachability(elevated, options.mesh);
     const baseMaxAngleDeg = Math.max(5, Math.min(85, options.maxAngleFromVerticalDeg));
     const shaftDiaMm = Math.max(0.4, options.shaftDiameterMm ?? 1.0);
     const maxBranchSpanMm = maxEulerBucklingSpanMm(shaftDiaMm);
@@ -455,7 +479,7 @@ export function synthesizeTreeClusters(
                     if (gridOn && isOnWorldLattice(elevated[j].tipPos) && !sameWorldGridNode(a.tipPos, elevated[j].tipPos)) {
                         continue;
                     }
-                    if (canAnchorCoverMember(a, elevated[j], maxReachSq, baseMaxAngleDeg, shaftDiaMm)) {
+                    if (canAnchorCoverMember(a, elevated[j], maxReachSq, baseMaxAngleDeg, shaftDiaMm, minKnotZ)) {
                         neighbors.push(j);
                     }
                 }
@@ -500,9 +524,9 @@ export function synthesizeTreeClusters(
             const hDist = Math.sqrt(hDistSq);
             const minRise = minStableRiseForLateralMm(hDist, baseMaxAngleDeg, maxBranchSpanMm, shaftDiaMm);
             if (minRise === null) continue;
-            // Branch knot sits on host's shaft [1.0, host.z - tipLengthMm] and at least `minRise` below target.
+            // Branch knot sits on host's shaft [max(1.0, minKnotZ), host.z - tipLengthMm] and at least `minRise` below target.
             const maxKnotZ = Math.min(host.tipPos.z - CLUSTER_TOP_KNOT_INSET_MM, target.tipPos.z - minRise);
-            if (maxKnotZ < 1.0) continue;
+            if (maxKnotZ < Math.max(1.0, minKnotZ)) continue;
             const actualRise = target.tipPos.z - maxKnotZ;
             if (actualRise > Math.min(CLUSTER_MAX_BRANCH_RISE_MM, maxBranchSpanMm)) continue;
             const spanSq = hDistSq + actualRise * actualRise;

@@ -140,27 +140,50 @@ function stumpModelCollision(stump: Stump, mesh: THREE.Mesh | undefined): 'COLLI
     sdf.refreshMatrix();
 
     const contact = stump.contactCone.pos;
-    const socket = stump.joint.pos;
+    const coneSocket = stump.segments.length > 0
+        ? getFinalSocketPosition(stump.contactCone)
+        : stump.joint.pos;
 
     const coneReaches = bodyReachesModel(
         sdf,
         contact,
-        socket,
+        coneSocket,
         Math.max(0.001, (stump.contactCone.profile.contactDiameterMm ?? 0.4) / 2),
         Math.max(0.001, (stump.contactCone.profile.bodyDiameterMm ?? 1.4) / 2),
         STUMP_TIP_SKIP_MM,
     );
     if (coneReaches) return 'COLLISION_WITH_MODEL';
 
-    if (jointReachesModel(sdf, socket, Math.max(0.001, (stump.joint.diameter ?? 0) / 2))) {
+    if (stump.segments.length > 0) {
+        let segStart = stump.joint.pos;
+        for (const seg of stump.segments) {
+            if (seg.bottomJoint) {
+                if (jointReachesModel(sdf, seg.bottomJoint.pos, Math.max(0.001, (seg.bottomJoint.diameter ?? 0) / 2))) {
+                    return 'COLLISION_WITH_MODEL';
+                }
+                segStart = seg.bottomJoint.pos;
+            }
+            const segEnd = seg.topJoint?.pos ?? coneSocket;
+            const segRadius = Math.max(0.001, (seg.diameter ?? 0.8) / 2);
+            if (bodyReachesModel(sdf, segStart, segEnd, segRadius, segRadius, 0)) {
+                return 'COLLISION_WITH_MODEL';
+            }
+            if (seg.topJoint && jointReachesModel(sdf, seg.topJoint.pos, Math.max(0.001, (seg.topJoint.diameter ?? 0) / 2))) {
+                return 'COLLISION_WITH_MODEL';
+            }
+            segStart = segEnd;
+        }
+    }
+
+    if (jointReachesModel(sdf, stump.joint.pos, Math.max(0.001, (stump.joint.diameter ?? 0) / 2))) {
         return 'COLLISION_WITH_MODEL';
     }
 
-    const foot: Vec3 = { x: socket.x, y: socket.y, z: 0 };
+    const foot: Vec3 = { x: stump.rootPos.x, y: stump.rootPos.y, z: 0 };
     const rootReaches = bodyReachesModel(
         sdf,
         foot,
-        socket,
+        stump.joint.pos,
         Math.max(0.001, (stump.rootBaseDiameter ?? 0) / 2),
         Math.max(0.001, (stump.rootTopDiameter ?? 0) / 2),
         0,
@@ -182,9 +205,13 @@ registerContactOverride('stump', (request) => {
     const validateBuiltStump = (built: StumpBuildResult): 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null => {
         const { stump } = built;
         const jointZ = stump.joint.pos.z;
+        const segmentJointZs = stump.segments
+            .flatMap((s) => [s.bottomJoint?.pos.z, s.topJoint?.pos.z])
+            .filter((z): z is number => z !== undefined);
         const lowestShaftZ = Math.min(
             stump.contactCone.pos.z,
             getFinalSocketPosition(stump.contactCone).z,
+            ...segmentJointZs,
         );
         if (lowestShaftZ < jointZ - 1e-3) {
             return 'STUMP_BELOW_ROOT';
@@ -194,10 +221,17 @@ registerContactOverride('stump', (request) => {
             return collision;
         }
         if (request.cavity) {
-            const paths = [
+            const paths: Array<{ start: Vec3; end: Vec3 }> = [
                 { start: stump.rootPos, end: stump.joint.pos },
-                { start: stump.joint.pos, end: stump.contactCone.pos },
             ];
+            let prev = stump.joint.pos;
+            for (const seg of stump.segments) {
+                const start = seg.bottomJoint?.pos ?? prev;
+                const end = seg.topJoint?.pos ?? getFinalSocketPosition(stump.contactCone);
+                paths.push({ start, end });
+                prev = end;
+            }
+            paths.push({ start: prev, end: stump.contactCone.pos });
             if (crossesCavityBoundary(paths, request.cavity, request.modelId)) {
                 return 'COLLISION_WITH_MODEL';
             }
@@ -267,7 +301,7 @@ registerContactOverride('stump', (request) => {
         const targetSocketZ = 0.1 + effectiveRootHeight;
         const dz = request.tipPos.z - targetSocketZ;
         const maxSnapReach = overrides !== undefined
-            ? Math.min(s * Math.SQRT1_2, Math.max(0.75, dz) * Math.tan((28 * Math.PI) / 180))
+            ? Math.min(0.35, Math.max(0.20, Math.max(0, dz) * Math.tan((8 * Math.PI) / 180)))
             : dz;
         if (
             !request.occupiedGridNodes?.has(nodeKey)
@@ -302,11 +336,26 @@ registerContactOverride('stump', (request) => {
             adaptiveConeAngleOffsetDeg: tipSettings.adaptiveConeAngleOffsetDeg ?? 30,
         });
         const policyAxis = coneAxis ?? request.tipNormal;
-        let down25Axis = clampConeAxisDeviationFromSurfaceNormal(
+        const baseDownAxis = clampConeAxisDeviationFromSurfaceNormal(
             request.tipNormal,
             { x: 0, y: 0, z: -1 },
             30,
         );
+        let down15Axis = baseDownAxis;
+        if (request.tipNormal.z <= -0.75) {
+            const cap15Rad = (15 * Math.PI) / 180;
+            const cap15Nz = -Math.cos(cap15Rad);
+            if (down15Axis.z > cap15Nz) {
+                const hLen = Math.hypot(down15Axis.x, down15Axis.y);
+                const hScale = hLen > 1e-6 ? Math.sin(cap15Rad) / hLen : 0;
+                down15Axis = {
+                    x: down15Axis.x * hScale,
+                    y: down15Axis.y * hScale,
+                    z: cap15Nz,
+                };
+            }
+        }
+        let down25Axis = baseDownAxis;
         // Cap down25Axis to <= 25° from -Z whenever the underside normal is not nearly vertical.
         const maxLeanRad = (25 * Math.PI) / 180;
         const maxNz = -Math.cos(maxLeanRad);
@@ -319,13 +368,19 @@ registerContactOverride('stump', (request) => {
                 z: maxNz,
             };
         }
+        const candidateAxes: Vec3[] = [
+            down15Axis,
+            down25Axis,
+            ...[0.70, 0.35, 0.0].map((lambda) => ({
+                x: policyAxis.x * (1 - lambda) + down25Axis.x * lambda,
+                y: policyAxis.y * (1 - lambda) + down25Axis.y * lambda,
+                z: policyAxis.z * (1 - lambda) + down25Axis.z * lambda,
+            })),
+        ];
         let firstAttempt: StumpBuildResult | null = null;
         let firstRefusal: 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null = null;
-        for (const lambda of [1.0, 0.70, 0.35, 0.0]) {
-            const bx = policyAxis.x * (1 - lambda) + down25Axis.x * lambda;
-            const by = policyAxis.y * (1 - lambda) + down25Axis.y * lambda;
-            const bz = policyAxis.z * (1 - lambda) + down25Axis.z * lambda;
-            const blen = Math.hypot(bx, by, bz);
+        for (const rawAxis of candidateAxes) {
+            const blen = Math.hypot(rawAxis.x, rawAxis.y, rawAxis.z);
             if (blen <= 1e-6) continue;
             const attempt = buildStumpData({
                 tipPos: request.tipPos,
@@ -333,7 +388,7 @@ registerContactOverride('stump', (request) => {
                 modelId: request.modelId,
                 mesh,
                 overrides,
-                coneAxisOverride: lambda === 0 ? undefined : { x: bx / blen, y: by / blen, z: bz / blen },
+                coneAxisOverride: { x: rawAxis.x / blen, y: rawAxis.y / blen, z: rawAxis.z / blen },
             });
             const refusal = validateBuiltStump(attempt);
             if (refusal === null) {

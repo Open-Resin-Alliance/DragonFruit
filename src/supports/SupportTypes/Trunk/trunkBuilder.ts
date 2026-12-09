@@ -26,6 +26,7 @@ import type { SnappedTrunkRouteResult, TrunkRouteResult } from './trunkRouteType
 import { gridSnappedXYFromKey } from '../../PlacementLogic/Grid/gridMath';
 import { normalizeFirstConstructionJoint, withCentralStraightSupportJoint } from './trunkConstructionJoints';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
+import { getRaftSettingsForModel } from '../../Rafts/Crenelated/RaftState';
 import { perfMark, perfMeasureWithSpike } from '../../PlacementLogic/Pathfinding/pathfindingPerf';
 
 const JOINT_CHAIN_Z_EPSILON = 0.0001;
@@ -167,6 +168,41 @@ function buildTipProfile(
         standoffAngleThreshold: settings.tip.standoffAngleThreshold ?? (Math.PI / 4),
     };
 }
+
+function resolveEffectiveTrunkTipProfile(
+    input: TrunkBuildInput,
+    settings: ReturnType<typeof getSettings>,
+): { tipProfile: SupportTipProfile; effectiveRootsTopZ: number } {
+    const baseProfile = buildTipProfile(settings, input.overrides);
+    const diskHeight = input.overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
+    const coneHeight = input.overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
+    const rootsTopZ = diskHeight + coneHeight;
+    const raft = getRaftSettingsForModel(input.modelId);
+    const raftTopZ = raft.bottomMode !== 'off' && (raft.thickness ?? 0) > 0 ? raft.thickness : 0;
+    const effectiveRootsTopZ = Math.max(rootsTopZ, raftTopZ + 0.5);
+
+    if (!input.mesh || input.overrides === undefined || input.tipNormal.z > -0.26) {
+        return { tipProfile: baseProfile, effectiveRootsTopZ };
+    }
+
+    const rawTipLen = baseProfile.lengthMm;
+    const fullCompressTopZ = effectiveRootsTopZ + 4.2;
+    const rampTopZ = effectiveRootsTopZ + 7.5;
+    if (input.tipPos.z > rampTopZ) {
+        return { tipProfile: baseProfile, effectiveRootsTopZ };
+    }
+
+    const targetNearPlateTipLen = Math.min(rawTipLen, 0.95);
+    const compressedLen = input.tipPos.z <= fullCompressTopZ
+        ? targetNearPlateTipLen
+        : targetNearPlateTipLen
+            + ((input.tipPos.z - fullCompressTopZ) / (rampTopZ - fullCompressTopZ))
+            * (rawTipLen - targetNearPlateTipLen);
+    return {
+        tipProfile: { ...baseProfile, lengthMm: compressedLen },
+        effectiveRootsTopZ,
+    };
+}
 export interface TrunkBuildInput {
     tipPos: Vec3;
     tipNormal: Vec3;
@@ -225,7 +261,7 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
 
     // Read current settings
     const settings = getSettings();
-    const tipProfile = buildTipProfile(settings, overrides);
+    const { tipProfile, effectiveRootsTopZ } = resolveEffectiveTrunkTipProfile(input, settings);
     const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
     const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
 
@@ -256,9 +292,14 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
         // code on the same inputs, so a preview cannot promise a route the click
         // then refuses. V3 costs a few dozen SDF probes (measured ~0.04mm warm),
         // which is not worth a cache that can only make the two paths disagree.
+        const preferNearPlateVerticalCone = Boolean(
+            overrides !== undefined
+            && tipPos.z <= effectiveRootsTopZ + 5.5
+            && tipNormal.z <= -0.50,
+        );
         perfMark('trunk:v3-placement');
         placement = calculateSmartPlacementV3(
-            { ...placementInput, mesh, modelId, isPreview },
+            { ...placementInput, mesh, modelId, isPreview, preferNearPlateVerticalCone },
             (input.ignoreGrid || input.allowGridFallback)
                 ? {
                     ...(input.ignoreGrid ? { ignoreGrid: true } : {}),
@@ -280,11 +321,14 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
 export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: TrunkPlacementResult): TrunkBuildResult {
     const { tipPos, tipNormal, modelId, overrides, mesh } = input;
     const settings = getSettings();
+    const { tipProfile } = resolveEffectiveTrunkTipProfile(input, settings);
+    const effectiveOverrides = overrides && tipProfile.lengthMm !== (overrides.tipLengthMm ?? settings.tip.lengthMm)
+        ? { ...overrides, tipLengthMm: tipProfile.lengthMm }
+        : overrides;
     // Hex must describe the geometry actually built — tier overrides applied
     // (auto supports) — or Support Studio loads the global parameters instead
     // of the support's own.
-    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides));
-    const tipProfile = buildTipProfile(settings, overrides);
+    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, effectiveOverrides));
     const tipDiskLengthOverrideMm = overrides?.tipDiskLengthOverrideMm;
     const shaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
     const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;

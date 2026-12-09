@@ -1,4 +1,4 @@
-import type { Stump, Joint, Vec3 } from '../../types';
+import type { Stump, Joint, Segment, Vec3 } from '../../types';
 import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/ContactCone/types';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import type * as THREE from 'three';
@@ -47,6 +47,7 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
 
     //Tiered sizing when auto-support overrides are provided; preserve legacy manual defaults otherwise.
     let jointDiameter = STUMP_JOINT_DIAMETER_MM;
+    let shaftDiameter = STUMP_ROOT_TOP_DIAMETER_MM;
     let coneBodyDiameter = STUMP_JOINT_DIAMETER_MM - 0.1;
     let rootTopDiameter = STUMP_ROOT_TOP_DIAMETER_MM;
     let rootBaseDiameter = STUMP_ROOT_BASE_DIAMETER_MM;
@@ -55,6 +56,7 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         const dContact = overrides.tipContactDiameterMm ?? effectiveSettings.tip.contactDiameterMm;
         const dRoots = overrides.rootsDiameterMm ?? effectiveSettings.roots.diameterMm;
         jointDiameter = Math.min(1.5, Math.max(0.9, dShaft + 0.1));
+        shaftDiameter = Math.min(jointDiameter, Math.max(0.75, dShaft));
         coneBodyDiameter = Math.min(1.4, Math.max(dContact, jointDiameter - 0.1));
         rootTopDiameter = jointDiameter;
         rootBaseDiameter = Math.min(2.0, Math.max(1.4, Math.max(rootTopDiameter + 0.3, 0.85 * dRoots)));
@@ -119,6 +121,139 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         maxStandoffMm: 1.5,
         standoffAngleThreshold: Math.PI / 4,
     };
+
+    const headroomAboveRootMm = tipPos.z - targetSocketZ;
+    const useShortVerticalTrunk = overrides !== undefined && headroomAboveRootMm >= 1.15;
+
+    if (useShortVerticalTrunk) {
+        const compressedConeLen = Math.min(
+            tipProfile.lengthMm,
+            Math.max(0.65, Math.min(1.15, headroomAboveRootMm * 0.38)),
+        );
+        let shortConeAxis = effectiveConeAxis;
+        let shortConeLen = compressedConeLen;
+        if (targetSocketXY) {
+            const estTopZ = Math.max(targetSocketZ + 0.25, tipPos.z - compressedConeLen);
+            const dx = targetSocketXY.x - tipPos.x;
+            const dy = targetSocketXY.y - tipPos.y;
+            const dz = estTopZ - tipPos.z;
+            const len = Math.hypot(dx, dy, dz);
+            if (len > 1e-6) {
+                shortConeAxis = clampConeAxisDeviationFromSurfaceNormal(
+                    tipNormal,
+                    { x: dx / len, y: dy / len, z: dz / len },
+                    30,
+                );
+                shortConeLen = len;
+            }
+        } else if (coneAxisOverride) {
+            shortConeAxis = clampConeAxisDeviationFromSurfaceNormal(tipNormal, coneAxisOverride, 30);
+        } else {
+            let downAxis = clampConeAxisDeviationFromSurfaceNormal(
+                tipNormal,
+                { x: 0, y: 0, z: -1 },
+                30,
+            );
+            if (tipNormal.z <= -0.75) {
+                const capRad = (15 * Math.PI) / 180;
+                const capNz = -Math.cos(capRad);
+                if (downAxis.z > capNz) {
+                    const hLen = Math.hypot(downAxis.x, downAxis.y);
+                    const hScale = hLen > 1e-6 ? Math.sin(capRad) / hLen : 0;
+                    downAxis = { x: downAxis.x * hScale, y: downAxis.y * hScale, z: capNz };
+                }
+            }
+            shortConeAxis = downAxis;
+        }
+        if (shortConeAxis.z < -1e-6) {
+            const maxShortConeLen = (tipPos.z - (targetSocketZ + 0.20)) / -shortConeAxis.z;
+            if (maxShortConeLen > 0) {
+                shortConeLen = Math.min(shortConeLen, maxShortConeLen);
+            }
+        }
+
+        const guessedShortSocket: Vec3 = {
+            x: tipPos.x + shortConeAxis.x * shortConeLen,
+            y: tipPos.y + shortConeAxis.y * shortConeLen,
+            z: tipPos.z + shortConeAxis.z * shortConeLen,
+        };
+        const authoredShortCone = recomputeContactConeForMovedDisk(
+            {
+                id: 'preview-stump-cone',
+                pos: tipPos,
+                normal: shortConeAxis,
+                surfaceNormal: tipNormal,
+                profile: {
+                    ...tipProfile,
+                    lengthMm: shortConeLen,
+                    bodyDiameterMm: coneBodyDiameter,
+                },
+            },
+            tipPos,
+            tipNormal,
+            guessedShortSocket,
+            mesh,
+            { edgeSafeguards: false },
+        );
+        const shortSocketPos = getFinalSocketPosition(authoredShortCone);
+        if (shortSocketPos.z >= targetSocketZ + 0.15) {
+            const topJointPos: Vec3 = { x: shortSocketPos.x, y: shortSocketPos.y, z: shortSocketPos.z };
+            const rootPos: Vec3 = { x: topJointPos.x, y: topJointPos.y, z: 0 };
+            const joint: Joint = {
+                id: uuidv4(),
+                pos: { x: topJointPos.x, y: topJointPos.y, z: targetSocketZ },
+                diameter: jointDiameter,
+            };
+            const topJoint: Joint = {
+                id: uuidv4(),
+                pos: topJointPos,
+                diameter: jointDiameter,
+            };
+            const segment: Segment = {
+                id: uuidv4(),
+                diameter: shaftDiameter,
+                topJoint,
+            };
+            const contactCone: ContactCone = {
+                ...authoredShortCone,
+                id: uuidv4(),
+                socketJointId: topJoint.id,
+            };
+            const shortSettingsHex = encodeSupportSettingsHex(
+                applySizingOverridesToSettings(baseSettings, {
+                    ...overrides,
+                    tipLengthMm: contactCone.profile.lengthMm,
+                }),
+            );
+            const stumpId = uuidv4();
+            const stump: Stump = {
+                id: stumpId,
+                modelId,
+                settingsCodeHex: shortSettingsHex,
+                rootPos,
+                rootBaseDiameter,
+                rootTopDiameter: shaftDiameter,
+                rootHeight: effectiveRootHeight,
+                joint,
+                segments: [segment],
+                contactCone,
+            };
+            const supportData: SupportData = {
+                id: stumpId,
+                roots: {
+                    id: inlineRootId(stumpId),
+                    modelId,
+                    transform: { pos: rootPos, rot: { x: 0, y: 0, z: 0, w: 1 } },
+                    diameter: rootBaseDiameter,
+                    diskHeight: ANCHOR_DISK_HEIGHT_MM,
+                    coneHeight: effectiveRootHeight,
+                },
+                segments: [segment],
+                contactCone,
+            };
+            return { stump, supportData };
+        }
+    }
 
     const dzPerUnit = effectiveConeAxis.z;
     const coneLength = Math.abs(dzPerUnit) > 1e-6

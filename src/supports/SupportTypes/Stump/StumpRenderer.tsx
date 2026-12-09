@@ -1,14 +1,19 @@
 import { useContactDiskDragSession } from '../useContactDiskDragSession';
 import React, { useMemo } from 'react';
-import { useThree } from '@react-three/fiber';
+import { useThree, type ThreeEvent } from '@react-three/fiber';
+import type * as THREE from 'three';
 import type { Stump, Roots, Vec3 } from '../../types';
 import { registerSupportDetailRenderer } from '../../detailRenderer/seam';
 import type { ContactCone } from '../../SupportPrimitives/ContactCone/types';
 import { RootsRenderer } from '../../SupportPrimitives/Roots/RootsRenderer';
+import { JointRenderer } from '../../SupportPrimitives/Joint/JointRenderer';
+import { ShaftRenderer } from '../../SupportPrimitives/Shaft/ShaftRenderer';
+import { BezierRenderer } from '../../Renderers/BezierRenderer';
 import { ContactConeRenderer, getFinalSocketPosition } from '../../SupportPrimitives/ContactCone';
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk';
 import { isPrimaryPointerPress, type ContactDiskDragHit } from '../../SupportPrimitives/ContactDisk/contactDiskDragController';
 import { handleSupportClick } from '../../interaction/clickHandlers';
+import { selectPrimitiveById } from '../../interaction/shared/selection/selectionController';
 import { useHighlight } from '../../interaction/useHighlight';
 import { getSnapshot } from '../../state';
 import { inlineRootId, updateSupportEntity } from '../../supportTypeRegistry';
@@ -41,7 +46,7 @@ export const StumpRenderer = React.memo(function StumpRenderer({
     const { camera, scene, gl } = useThree();
 
 
-    const { pickRef, visuals, isPickingHovered } = useHighlight({
+    const { pickRef, visuals } = useHighlight({
         id: stump.id,
         category: 'support',
         enabled: !!isInteractable && !suppressHover && !isSelected,
@@ -61,7 +66,7 @@ export const StumpRenderer = React.memo(function StumpRenderer({
         coneHeight: stump.rootHeight,
     }), [stump.id, stump.modelId, stump.rootPos, stump.rootBaseDiameter, stump.rootHeight]);
 
-    const handleClick = (e: any) => {
+    const handleClick = (e: ThreeEvent<MouseEvent>) => {
         handleSupportClick(e, stump.id, !!isInteractable);
     };
 
@@ -87,7 +92,7 @@ export const StumpRenderer = React.memo(function StumpRenderer({
         coneFromPreview: (cone) => cone,
     });
 
-    const handleContactDiskHudPointerDown = React.useCallback((e: any) => {
+    const handleContactDiskHudPointerDown = React.useCallback((e: ThreeEvent<PointerEvent>) => {
         if (!isSelected || !stump.contactCone) return;
         if (!isPrimaryPointerPress(e)) return;
 
@@ -110,6 +115,111 @@ export const StumpRenderer = React.memo(function StumpRenderer({
 
     // Render contact cone
     const effectiveCone = tipDrag.preview ?? stump.contactCone;
+
+    const shafts: React.ReactNode[] = [];
+    const joints: React.ReactNode[] = [];
+    if (stump.segments.length > 0) {
+        if (isSelected && stump.joint) {
+            joints.push(
+                <JointRenderer
+                    key={`joint-${stump.joint.id}`}
+                    joint={stump.joint}
+                    color={visuals.color}
+                    emissive={visuals.emissive}
+                    emissiveIntensity={visuals.emissiveIntensity}
+                    selectedColor={visuals.selectedColor}
+                    isInteractable={isInteractable}
+                    isParentSelected={isSelected}
+                />,
+            );
+        }
+
+        let currentStart = stump.joint.pos;
+        stump.segments.forEach((seg) => {
+            if (seg.bottomJoint) {
+                currentStart = seg.bottomJoint.pos;
+                if (isSelected) {
+                    joints.push(
+                        <JointRenderer
+                            key={`joint-${seg.bottomJoint.id}`}
+                            joint={seg.bottomJoint}
+                            color={visuals.color}
+                            emissive={visuals.emissive}
+                            emissiveIntensity={visuals.emissiveIntensity}
+                            selectedColor={visuals.selectedColor}
+                            isInteractable={isInteractable}
+                            isParentSelected={isSelected}
+                        />,
+                    );
+                }
+            }
+
+            const endPos = seg.topJoint?.pos
+                ?? (effectiveCone ? getFinalSocketPosition(effectiveCone) : currentStart);
+            const isSegSelected = selectedId === seg.id;
+
+            if (seg.type === 'bezier') {
+                const bezierColor = isSelected ? '#ff00ff' : visuals.color;
+                shafts.push(
+                    <BezierRenderer
+                        key={`shaft-${seg.id}`}
+                        id={seg.id}
+                        start={currentStart}
+                        end={endPos}
+                        control1={seg.controlPoint1}
+                        control2={seg.controlPoint2}
+                        diameter={seg.diameter}
+                        resolution={seg.resolution}
+                        color={bezierColor}
+                        emissive={visuals.emissive}
+                        emissiveIntensity={visuals.emissiveIntensity}
+                        selectedColor={visuals.selectedColor}
+                        isParentSelected={isSelected}
+                        isInteractable={isInteractable}
+                        isSelected={isSegSelected}
+                        onClick={() => selectPrimitiveById(seg.id)}
+                    />,
+                );
+            } else {
+                shafts.push(
+                    <ShaftRenderer
+                        key={`shaft-${seg.id}`}
+                        id={seg.id}
+                        start={currentStart}
+                        end={endPos}
+                        diameter={seg.diameter}
+                        color={visuals.color}
+                        emissive={visuals.emissive}
+                        emissiveIntensity={visuals.emissiveIntensity}
+                        selectedColor={visuals.selectedColor}
+                        parentSupportId={stump.id}
+                        isParentSelected={isSelected}
+                        isInteractable={isInteractable}
+                        isSelected={isSegSelected}
+                        onClick={() => selectPrimitiveById(seg.id)}
+                    />,
+                );
+            }
+
+            if (isSelected && seg.topJoint) {
+                joints.push(
+                    <JointRenderer
+                        key={`joint-${seg.topJoint.id}`}
+                        joint={seg.topJoint}
+                        color={visuals.color}
+                        emissive={visuals.emissive}
+                        emissiveIntensity={visuals.emissiveIntensity}
+                        selectedColor={visuals.selectedColor}
+                        isInteractable={isInteractable}
+                        isParentSelected={isSelected}
+                    />,
+                );
+            }
+
+            currentStart = endPos;
+        });
+    }
+
     let coneRender = null;
     if (effectiveCone && !deferContactConesToSceneBatch) {
         const isConeSelected = !!effectiveCone.id && selectedId === effectiveCone.id;
@@ -136,15 +246,19 @@ export const StumpRenderer = React.memo(function StumpRenderer({
     }
 
     return (
-        <group onClick={handleClick} ref={pickRef as any}>
-            <RootsRenderer
-                root={syntheticRoot}
-                shaftDiameter={stump.rootTopDiameter}
-                color={visuals.color}
-                emissive={visuals.emissive}
-                emissiveIntensity={visuals.emissiveIntensity}
-            />
-            {coneRender}
+        <group onClick={handleClick}>
+            <group ref={pickRef as React.Ref<THREE.Group>}>
+                <RootsRenderer
+                    root={syntheticRoot}
+                    shaftDiameter={stump.segments[0]?.diameter ?? stump.rootTopDiameter}
+                    color={visuals.color}
+                    emissive={visuals.emissive}
+                    emissiveIntensity={visuals.emissiveIntensity}
+                />
+                {shafts}
+                {coneRender}
+            </group>
+            {joints}
         </group>
     );
 });

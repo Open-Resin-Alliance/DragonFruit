@@ -419,6 +419,20 @@ export function buildSupportGraph(snapshot: SupportState, modelId?: string): Sup
             addBeamMember(stump.id, 'stump', prev, endIdx, dia);
             prev = endIdx;
         }
+        if (stump.segments[stump.segments.length - 1]?.topJoint && stump.contactCone?.pos) {
+            const tipDia = clampDiameterMm(stump.contactCone.profile?.contactDiameterMm, 0.28);
+            const bodyDia = clampDiameterMm(stump.contactCone.profile?.bodyDiameterMm, dia);
+            const coneDia = Math.max(tipDia, bodyDia * 0.7);
+            const tipIdx = internNode(stump.contactCone.pos, 'tip', false, {
+                entityId: stump.id,
+                entityKind: 'stump',
+                tipContactDiameterMm: tipDia,
+            });
+            addBeamMember(stump.id, 'stump', prev, tipIdx, coneDia, 'cone', {
+                bodyMm: bodyDia,
+                tipMm: tipDia,
+            });
+        }
     }
 
     // 3. Kickstands (plate-rooted lateral stabilisers attached to a host knot)

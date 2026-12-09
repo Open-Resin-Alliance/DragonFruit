@@ -2479,6 +2479,21 @@ function isUnresolvedTipInsideMesh(
     return ray.intersectObject(mesh, false).length > 0;
 }
 
+function effectiveRootsTopZForModel(
+    modelId: string,
+    autoSettings?: Partial<AutoSupportSettings>,
+): number {
+    const supportSettings = getSettings();
+    const band = activeSizingBand(autoSettings);
+    const rootsTopZ = (band.rootDiskHeightMm ?? supportSettings.roots.diskHeightMm)
+        + (band.rootConeHeightMm ?? supportSettings.roots.coneHeightMm);
+    const raft = getRaftSettingsForModel(modelId);
+    const modelRaftTopZ = raft.bottomMode !== 'off' && (raft.thickness ?? 0) > 0
+        ? raft.thickness
+        : 0;
+    return Math.max(rootsTopZ, modelRaftTopZ + 0.5);
+}
+
 function placeOneCandidate(
     candidate: CandidatePoint,
     draft: SupportState,
@@ -2629,12 +2644,24 @@ function placeOneCandidate(
         fanPoolRadiusMm,
     ));
 
+    const effectiveRootsTopZ = effectiveRootsTopZForModel(candidate.modelId, auto);
+    const preserveNearPlateStandaloneVertical = Boolean(mesh)
+        && tipPos.z <= effectiveRootsTopZ + 5.2
+        && tipNormal.z <= -0.50
+        && !getOrCreateSDFCache(mesh!).columnBlocked(
+            tipPos.x,
+            tipPos.y,
+            Math.max(effectiveRootsTopZ + 0.15, tipPos.z - 0.65),
+            effectiveRootsTopZ,
+            0.25,
+        );
+
     // ── Gridless merge check ──────────────────────────────────────
     // Density-grid points force standalone trunks (a flat region needs
     // independent supports, not a bush of branches off one shaft).
     let mergeHostFound = false;
     let fanRefusal: FanLeafRefusal | undefined;
-    if (!gridEnabled) {
+    if (!gridEnabled && !preserveNearPlateStandaloneVertical) {
         // Grid/poisson points fan into ISLAND trunks only (hosts not placed
         // from gridPoint candidates). Only ORGANIC Poisson + coverage-fill
         // points — flat-lattice grid infill and the anchor band stay
@@ -2692,7 +2719,7 @@ function placeOneCandidate(
     // points, all within 5mm of each other.
     const anchorsMayAttach = candidate.source !== 'stabilization'
         || auto.debugSkipAutoBracing !== true;
-    if (!gridEnabled && !candidate.gridPoint && anchorsMayAttach) {
+    if (!gridEnabled && !candidate.gridPoint && anchorsMayAttach && !preserveNearPlateStandaloneVertical) {
         // Overhang-derived candidates (sub-threshold, non-anchor regions)
         // attach via the regular leaf-fanning path — a standalone straight
         // trunk next to fan leaves reads as a misplaced island support. No
@@ -5033,7 +5060,8 @@ function applyEdgeSafeguardsToDraftCones(
     const nextStumps: SupportState['stumps'] = { ...stumps };
     for (const [spid, sp] of Object.entries(stumps)) {
         if (sp.modelId !== modelId) continue;
-        const fixedSocket = sp.joint?.pos ?? getFinalSocketPosition(sp.contactCone);
+        const topSeg = sp.segments[sp.segments.length - 1];
+        const fixedSocket = topSeg?.topJoint?.pos ?? sp.joint?.pos ?? getFinalSocketPosition(sp.contactCone);
         const nextCone = safeguardCone(sp.contactCone, fixedSocket);
         if (nextCone !== sp.contactCone) {
             changed = true;
@@ -5876,9 +5904,21 @@ export function fanLeafToHost(
         preResolvedTip?: boolean;
         preResolvedNormal?: Vec3;
         skipSurfaceRaycast?: boolean;
+        minKnotZ?: number;
     },
 ): FanLeafResult {
     if (shaftPoints.length === 0) {
+        return { ok: false, reason: 'noHost' };
+    }
+
+    const minFanKnotZ = tipOptions?.minKnotZ
+        ?? (origin === 'overhang' && knotIdPrefix.startsWith('auto-con-')
+            ? effectiveRootsTopZForModel(modelId, autoSettings) + 1.5
+            : 0);
+    const eligibleShaftPoints = minFanKnotZ > 0
+        ? shaftPoints.filter((sp) => sp.pos.z >= minFanKnotZ)
+        : shaftPoints;
+    if (eligibleShaftPoints.length === 0) {
         return { ok: false, reason: 'noHost' };
     }
 
@@ -5961,7 +6001,7 @@ export function fanLeafToHost(
         const paddedReachSq = paddedReachMm * paddedReachMm;
         let scanHostId: string | null = null;
         let scanHostModelId: string | undefined;
-        for (const sp of shaftPoints) {
+        for (const sp of eligibleShaftPoints) {
             if (sp.hostId !== scanHostId) {
                 scanHostId = sp.hostId;
                 scanHostModelId = isExcludedFromCandidacy(sp.hostId)
@@ -5986,13 +6026,13 @@ export function fanLeafToHost(
     let nearestSteepMm = Infinity;
     let steepAngleDeg = Infinity;
 
-    const useContinuousNearest = hostOrder === 'nearest' && shaftPoints.some((s) => s.segmentId !== undefined);
+    const useContinuousNearest = hostOrder === 'nearest' && eligibleShaftPoints.some((s) => s.segmentId !== undefined);
     if (useContinuousNearest) {
         const combinedExcludedCandidates = excludeHostIds && excludeCandidateHosts
             ? new Set<string>([...excludeHostIds, ...excludeCandidateHosts])
             : (excludeHostIds ?? excludeCandidateHosts);
         const continuous = collectContinuousAndKnottedCandidates({
-            shaftPoints,
+            shaftPoints: eligibleShaftPoints,
             draft,
             modelId,
             target: effectiveTarget,
@@ -6008,8 +6048,13 @@ export function fanLeafToHost(
             excludedCandidateHostIds: combinedExcludedCandidates,
             excludeMemberId,
         });
-        candidates.push(...continuous.candidates);
-        rescue.push(...continuous.rescue);
+        const passesMinKnotZ = (c: { sp: FanShaftPoint; reuseKnotId?: string }) => {
+            if (!(minFanKnotZ > 0)) return true;
+            const knotZ = c.reuseKnotId ? (draft.knots?.[c.reuseKnotId]?.pos.z ?? c.sp.pos.z) : c.sp.pos.z;
+            return knotZ >= minFanKnotZ - 1e-4;
+        };
+        candidates.push(...continuous.candidates.filter(passesMinKnotZ));
+        rescue.push(...continuous.rescue.filter(passesMinKnotZ));
         refusal = continuous.refusal;
         nearestHostMm = continuous.nearestHostMm;
         nearestSteepMm = continuous.nearestSteepMm;
@@ -6019,7 +6064,7 @@ export function fanLeafToHost(
         let currentHostModelId: string | undefined;
         let currentHostIsGrid = false;
 
-        for (const sp of shaftPoints) {
+        for (const sp of eligibleShaftPoints) {
             if (sp.hostId !== currentHostId) {
                 currentHostId = sp.hostId;
                 currentHostIsGrid = gridHostIds.has(sp.hostId);
@@ -6047,6 +6092,7 @@ export function fanLeafToHost(
             const inRescue = dist2 <= rescueSpanMm * rescueSpanMm;
             if (!inReach && !inRescue) continue;
 
+            if (minFanKnotZ > 0 && sp.pos.z < minFanKnotZ) continue;
             const vDist = effectiveTarget.z - sp.pos.z;
             if (vDist < 0.4) {
                 if (refusal === 'noHost') refusal = 'sameZ';
@@ -6586,6 +6632,9 @@ export function mergeNearbyTrunkRoots(
     const spansByTrunkId = new Map<string, Array<{ start: { x: number; y: number; z: number }; end: { x: number; y: number; z: number } }>>();
     for (const t of current) spansByTrunkId.set(t.id, trunkSpans(t));
 
+    const effectiveRootsTopZ = effectiveRootsTopZForModel(modelId, options.autoSettings);
+    const nearPlateVerticalFloorZ = effectiveRootsTopZ + 5.2;
+
     for (let i = 0; i < current.length; i++) {
         const a = current[i];
         if (a.origin === NEAR_PLATE_ORIGIN) continue;
@@ -6600,13 +6649,21 @@ export function mergeNearbyTrunkRoots(
             const rb = rootPos(b);
             if (!ra || !rb) continue;
 
+            const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
+            const aNearPlateVertical = ta.z <= nearPlateVerticalFloorZ
+                && Math.hypot(ra.x - ta.x, ra.y - ta.y) <= 0.75;
+            const bNearPlateVertical = tb.z <= nearPlateVerticalFloorZ
+                && Math.hypot(rb.x - tb.x, rb.y - tb.y) <= 0.75;
+            if (aNearPlateVertical || bNearPlateVertical) {
+                continue;
+            }
+
             const aOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(ra, options.worldGridSpacingMm));
             const bOnLattice = Boolean(options.worldGridSpacingMm && isPosOnWorldLattice(rb, options.worldGridSpacingMm));
             const distinctWorldLatticePair = aOnLattice
                 && bOnLattice
                 && gridNodeKeyFromXY(ra.x, ra.y, options.worldGridSpacingMm!) !== gridNodeKeyFromXY(rb.x, rb.y, options.worldGridSpacingMm!);
 
-            const rootDist = Math.hypot(ra.x - rb.x, ra.y - rb.y);
             let minDist = rootDist;
             if (rootDist > maxRootDistanceMm || distinctWorldLatticePair) {
                 const spansB = spansByTrunkId.get(b.id) ?? [];
@@ -9460,6 +9517,7 @@ export function computeAutoSupportPlan(
         clusterCandidates.push(...candidates);
     }
 
+    const effectiveSynthesisRootsTopZ = effectiveRootsTopZForModel(modelId, autoSettings);
     const treePlan = synthesizeTreeClusters(clusterCandidates, {
         maxAngleFromVerticalDeg: synthesisMaxAngleDeg,
         maxReachMm: gridEnabled
@@ -9468,6 +9526,7 @@ export function computeAutoSupportPlan(
         maxAttachmentsPerTrunk: autoSettings.maxAttachmentsPerTrunk,
         minTrunkSpacingMm: MIN_TRUNK_SPACING_MM,
         shaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm,
+        rootsTopZMm: effectiveSynthesisRootsTopZ,
         grid: synthesisGridConfig,
         mesh: resolvedMesh ?? undefined,
     });
@@ -10112,6 +10171,9 @@ export function computeAutoSupportPlan(
     const conEffectiveRadiusMm = gridEnabled
         ? Math.min(conFanRadiusMm, Math.max(1.25, worldGridSpacingMm * 1.25))
         : conFanRadiusMm;
+    const effectiveConsolidationRootsTopZ = effectiveRootsTopZForModel(modelId, autoSettings);
+    const nearPlateConsolidationTopZ = effectiveConsolidationRootsTopZ + 5.2;
+    const minConsolidationKnotZ = effectiveConsolidationRootsTopZ + 1.5;
     // Reused per attempt: the pillar being converted is the host that must not
     // be offered or crossed. Hosts converted earlier are already gone from the
     // draft, so their samples are skipped by the model lookup.
@@ -10164,6 +10226,13 @@ export function computeAutoSupportPlan(
             if (countAttachmentsOnHost(hostTypeId, hostId, draft) > 0) continue;
             const tip = entity.contactCone?.pos;
             if (!tip) continue;
+            if (
+                tip.z <= nearPlateConsolidationTopZ
+                && hostRootPos
+                && Math.hypot(hostRootPos.x - tip.x, hostRootPos.y - tip.y) <= 0.75
+            ) {
+                continue;
+            }
             consolidationAttemptedHosts.add(hostId);
             const tipNormal = entity.contactCone?.normal ?? { x: 0, y: 0, z: -1 };
             // The pillar this attempt replaces still stands in the draft until
@@ -10194,7 +10263,13 @@ export function computeAutoSupportPlan(
                 autoSettings,
                 explicitTipCapMm,
                 undefined,
-                { tipIndex, excludeEntityIds: excludeHostId, deferTipIndexUpdate: true, allowSupersede: false },
+                {
+                    tipIndex,
+                    excludeEntityIds: excludeHostId,
+                    deferTipIndexUpdate: true,
+                    allowSupersede: false,
+                    ...(consolidatedOrigin === 'overhang' ? { minKnotZ: minConsolidationKnotZ } : {}),
+                },
             );
             if (!fan.ok) {
                 // Routed-branch fallback, HEIGHT-GATED: a straight leaf can be
