@@ -2,7 +2,7 @@
 /**
  * Reproduce island scan from IPC debug dump (TypeScript side).
  *
- * Reads the same positions.bin + params.json dumped by the Rust IPC,
+ * Reads the same mesh.dfim + params.json dumped by the Rust IPC,
  * runs the TS island scan pipeline, and outputs per-layer stats for comparison.
  *
  * Usage: npx tsx scripts/island-ipc-debug.ts /tmp/dragonfruit-island-debug/
@@ -10,6 +10,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { decodeDfim } from '../src/utils/dfim';
 
 // ── Reuse the full TS pipeline from island-stl-bench.ts ──
 // (importing via relative path to avoid bundler issues)
@@ -187,13 +188,13 @@ type Triangle = { ax:number;ay:number;az:number; bx:number;by:number;bz:number; 
 type Segment = { x1:number; y1:number; dxDy:number; yMin:number; yMax:number; wind:number };
 
 function parseTriangles(buf: Buffer): Triangle[] {
-  const count = buf.length / (9 * 4); // 9 f32 per triangle
+  const { positions, index } = decodeDfim(new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength));
   const tris: Triangle[] = [];
-  for (let i = 0; i < count; i++) {
-    const off = i * 36;
-    const ax=buf.readFloatLE(off),ay=buf.readFloatLE(off+4),az=buf.readFloatLE(off+8);
-    const bx=buf.readFloatLE(off+12),by=buf.readFloatLE(off+16),bz=buf.readFloatLE(off+20);
-    const cx=buf.readFloatLE(off+24),cy=buf.readFloatLE(off+28),cz=buf.readFloatLE(off+32);
+  for (let i = 0; i < index.length; i += 3) {
+    const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+    const ax=positions[a],ay=positions[a+1],az=positions[a+2];
+    const bx=positions[b],by=positions[b+1],bz=positions[b+2];
+    const cx=positions[c],cy=positions[c+1],cz=positions[c+2];
     const ux=bx-ax,uy=by-ay,uz=bz-az,vx=cx-ax,vy=cy-ay,vz=cz-az;
     const nx=uy*vz-uz*vy,ny=uz*vx-ux*vz;
     tris.push({ax,ay,az,bx,by,bz,cx,cy,cz,dirX:ny,dirY:-nx,zMin:Math.min(az,bz,cz),zMax:Math.max(az,bz,cz)});
@@ -253,7 +254,7 @@ console.log(`Dump dir: ${dumpDir}\n`);
 
 const paramsJson = fs.readFileSync(path.join(dumpDir, 'params.json'), 'utf8');
 const params = JSON.parse(paramsJson);
-const posBuf = fs.readFileSync(path.join(dumpDir, 'positions.bin'));
+const posBuf = fs.readFileSync(path.join(dumpDir, 'mesh.dfim'));
 const triangles = parseTriangles(posBuf);
 
 console.log('Params:');

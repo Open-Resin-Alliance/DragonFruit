@@ -52,6 +52,7 @@ export function buildLineRaftPreviewMeshes(args: {
         roughness: 0.9,
         metalness: 0.0,
         side: THREE.DoubleSide,
+        flatShading: true,
     });
 
     const unionMesh = generateUnionedLineRaftMesh(unionEdges, {
@@ -124,6 +125,7 @@ export function buildLineRaftPreviewMeshes(args: {
                 metalness: 0.0,
                 opacity: 1.0,
                 transparent: false,
+                flatShading: true,
             });
             wallMesh.castShadow = false;
             wallMesh.receiveShadow = true;

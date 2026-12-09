@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { takeResultPositions, withNativeMesh } from './nativeMeshStore';
+import { resultMeshId } from './nativeMeshStore';
+import { geometryFromResident, withResidentMesh } from './residentMesh';
 import {
   loadTauriCore,
   solidRemeshStoredMesh,
@@ -77,9 +78,9 @@ export interface SolidRemeshResult {
 export type SolidRemeshProgressSink = SurfacingProgressSink<SolidRemeshProgress>;
 
 /**
- * Runs one surfacing command on a geometry: puts it into the native store, runs the command on
- * its id, collects the result by the id the command returns, and drops the input. Returns `null`
- * in the browser, where there is no native side to ask.
+ * Runs one surfacing command on a geometry's resident mesh and returns a geometry viewing the
+ * result, which stays resident. Returns `null` in the browser, where there is no native side
+ * to ask.
  */
 async function surfaceGeometry<R extends object, P extends { token: string }>(
   geometry: THREE.BufferGeometry,
@@ -103,18 +104,13 @@ async function surfaceGeometry<R extends object, P extends { token: string }>(
   }
 
   try {
-    return await withNativeMesh(core, geometry, async (meshId) => {
-      const report: R & { meshId?: string } = await run(core, meshId, token);
-      const positions = await takeResultPositions(core, report, command);
-      delete report.meshId;
+    const report: R & { meshId?: string } = await withResidentMesh(core, geometry, (meshId) => run(core, meshId, token));
+    const resultId = resultMeshId(report, command);
+    delete report.meshId;
 
-      const next = new THREE.BufferGeometry();
-      next.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-      next.computeVertexNormals();
-      next.computeBoundingBox();
-      next.computeBoundingSphere();
-      return { report, geometry: next };
-    });
+    const next = await geometryFromResident(core, resultId);
+    next.computeBoundingSphere();
+    return { report, geometry: next };
   } finally {
     unlisten?.();
   }

@@ -5,6 +5,7 @@ import { parseVoxlAuto } from '../codec';
 import { parseVoxlBinaryV2, serializeVoxlDocumentV2 } from '../codec-v2';
 import { loadMeshGeometry } from '@/hooks/useStlGeometry';
 import type { MeshAnalysisJson, MeshHealthReport } from '@/utils/meshRepair';
+import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
 import { meshLike, readVoxlChunkText, testInput, testModel } from './voxlTestSupport';
 
 /**
@@ -126,14 +127,14 @@ test('the classification a VOXL writes is the one its loader consumes', async ()
   const geometry = await loadMeshGeometry(payload, 'm1.stl', {
     bakedClassification: baked,
     nativeProcessingMode: 'none',
-    _isTauriRuntime: () => true,
-    _classifyFromGeometry: async () => { classifyCalled = true; return null; },
+    _core: fakeMeshStoreCore().core,
+    _classifyResident: async () => { classifyCalled = true; return null; },
   });
 
   assert.equal(classifyCalled, false, 'loading the file it wrote must not re-classify');
   assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
   assert.equal(
-    geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count,
+    geometry.meshDefects?.sectionSplit,
     3,
     'the restored split must address the stored triangle order',
   );
@@ -168,8 +169,8 @@ async function loadStored(baked: MeshHealthReport) {
   const geometry = await loadMeshGeometry(payload, 'm1.stl', {
     bakedClassification: parsed.document.models[0].classification,
     nativeProcessingMode: 'none',
-    _isTauriRuntime: () => true,
-    _classifyFromGeometry: async () => { classifyCalled = true; return null; },
+    _core: fakeMeshStoreCore().core,
+    _classifyResident: async () => { classifyCalled = true; return null; },
   });
   return { geometry, classifyCalled };
 }
@@ -179,7 +180,7 @@ test('a repaired classification is honoured: its post count is the payload', asy
 
   assert.equal(classifyCalled, false, 'the boundary addresses these four triangles');
   assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-  assert.equal(geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count, 3);
+  assert.equal(geometry.meshDefects?.sectionSplit, 3);
 });
 
 test('a classification whose post count disagrees is dropped and the mesh reclassified', async () => {

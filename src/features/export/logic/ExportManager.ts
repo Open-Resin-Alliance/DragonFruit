@@ -12,7 +12,11 @@ import { type BakedChunk, meshChunkStore } from '@/features/scene/voxl/meshChunk
 import { buildScopedSupportExportDocument, buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { VOXL_PLATE_ORDERING_EXTENSION, VOXL_PLATE_ORIGIN_EXTENSION, type PlateOrdering } from '@/features/scene/plates/plateCascade';
 import type { PlateOriginMode } from '@/features/scene/plates/plateLayout';
-import { exportSoupToMeshFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath } from '@/features/slicing/tauri/nativeSlicerBridge';
+import { exportMeshToFile, pickSavePathWithNativeDialog, writeChunkedToNativePath, writeFileAtomicToNativePath, writeFileAtomicStreamedToNativePath, type NativeExportPart } from '@/features/slicing/tauri/nativeSlicerBridge';
+import { DFIM_HEADER_BYTES, dfimByteLength, writeDfimHeader } from '@/utils/dfim';
+import { dropNativeMeshes, putNativeDfim } from '@/utils/nativeMeshStore';
+import { withResidentMeshes } from '@/utils/residentMesh';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { info as logInfo } from '@tauri-apps/plugin-log';
 import { getSnapshot } from '@/supports/state';
 import { SUPPORT_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
@@ -35,6 +39,11 @@ export interface ExportOptions {
   includeModel: boolean;
   embedOriginalMesh?: boolean;
 }
+
+/** A part of the scene for the native exporter, before its upload. */
+export type NativeExportScenePart =
+  | { kind: 'resident'; geometry: THREE.BufferGeometry; matrix: number[] }
+  | { kind: 'inline'; dfim: Uint8Array };
 
 export interface ExportSceneContext {
   models: LoadedModel[];
@@ -104,27 +113,27 @@ function snapshotToken(obj: unknown): string {
 }
 
 /**
- * Identity of the position buffer a geometry is drawn from.
+ * Identity of a buffer a geometry is drawn from (its positions or its index).
  *
  * Weak, so a replaced array's token is forgotten with it; monotonic, so two arrays
  * alive at once never share one. `computeModelGeometrySignature` needs it because a
- * classify pass installs a whole new position attribute whose version starts at 0
- * again: every other field of the signature is identical before and after, yet the
+ * classify pass installs a whole new position attribute and index whose versions start
+ * at 0 again: every other field of the signature is identical before and after, yet the
  * triangle order — the thing a `classification` boundary indexes — is not.
  */
-const soupTokens = new WeakMap<ArrayBufferView, number>();
-let soupTokenCounter = 0;
-function soupToken(
-  position: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined,
+const arrayTokens = new WeakMap<ArrayBufferView, number>();
+let arrayTokenCounter = 0;
+function arrayToken(
+  attribute: THREE.BufferAttribute | THREE.InterleavedBufferAttribute | null | undefined,
 ): number {
-  if (!position) return 0;
-  const array = 'data' in position ? position.data.array : position.array;
+  if (!attribute) return 0;
+  const array = 'data' in attribute ? attribute.data.array : attribute.array;
   if (!array) return 0;
-  const known = soupTokens.get(array as ArrayBufferView);
+  const known = arrayTokens.get(array as ArrayBufferView);
   if (known !== undefined) return known;
-  soupTokenCounter += 1;
-  soupTokens.set(array as ArrayBufferView, soupTokenCounter);
-  return soupTokenCounter;
+  arrayTokenCounter += 1;
+  arrayTokens.set(array as ArrayBufferView, arrayTokenCounter);
+  return arrayTokenCounter;
 }
 
 export class ExportManager {
@@ -246,14 +255,14 @@ export class ExportManager {
    * writes stale geometry into the user's recovery file; a missed bake hook only
    * costs one lazy re-bake.
    *
-   * `soupToken` is the position ARRAY's identity, and the version numbers cannot
-   * stand in for it. A classify pass installs a *new* position attribute with the
-   * same corner count and version 0 over the same `BufferGeometry`, so every other
+   * `arrayToken` is the position and index ARRAYS' identity, and the version numbers
+   * cannot stand in for it. A classify pass installs a *new* position attribute and index
+   * with the same counts and version 0 over the same `BufferGeometry`, so every other
    * field here is unchanged while the triangle order is not — which is exactly the
    * pair a VOXL stores as geometry plus a `classification` boundary. Without it the
    * store could hand back bytes written before the classifier ran, the writer would
    * stamp the post-classification boundary beside them, and the reload would split
-   * the soup at an index that no longer means anything.
+   * the mesh at a triangle that no longer means anything.
    */
   static computeModelGeometrySignature(model: LoadedModel): string {
     const geometry = model.geometry.geometry;
@@ -264,7 +273,7 @@ export class ExportManager {
       ? 0
       : ('version' in position ? position.version : position.data.version);
     const indexVersion = index?.version ?? 0;
-    return `${geometry.uuid}:${positionVersion}:${indexVersion}:${vertexCount}:${soupToken(position)}`;
+    return `${geometry.uuid}:${positionVersion}:${indexVersion}:${vertexCount}:${arrayToken(position)}:${arrayToken(index)}`;
   }
 
   /**
@@ -384,68 +393,129 @@ export class ExportManager {
     return count;
   }
 
-  /**
-   * Extracts raw triangle vertex data from the scene as a triangle soup for the native
-   * exporter.
-   *
-   * Format: 9 × Float32 (LE) per triangle — v0xyz v1xyz v2xyz.
-   * This is the most compact representation (36 bytes/tri) and is trivially
-   * readable on the Rust side.
-   *
-   * The buffer is pre-allocated at `triCount × 36` bytes.  For ~2M
-   * triangles that's ~72 MB — well within JS heap limits (the old 3MF XML
-   * pre-allocation was 4–6× larger and was the OOM source).
-   */
-  private static rawGeometrySoup(objects: THREE.Object3D[]): Uint8Array {
-    const triCount = this.countExportTriangles(objects);
-    if (triCount === 0) throw new Error('Cannot export: no triangle geometry found.');
-
-    // 9 floats per triangle, 4 bytes each = 36 bytes/tri
-    const buf = new Float32Array(triCount * 9);
-    let off = 0;
-
-    const v = new THREE.Vector3();
+  /** The objects as one DFIM mesh for the native exporter, in traversal order; null without triangles. */
+  private static rawGeometryDfim(objects: THREE.Object3D[]): Uint8Array | null {
     const tmpMat = new THREE.Matrix4();
     const comMat = new THREE.Matrix4();
-
-    const processGeo = (geo: THREE.BufferGeometry, mat: THREE.Matrix4) => {
-      const pos = geo.getAttribute('position');
-      if (!pos) return;
-      const idx = geo.getIndex();
-      const emit = (a: number, b: number, c: number) => {
-        v.fromBufferAttribute(pos, a).applyMatrix4(mat);
-        buf[off++] = v.x; buf[off++] = v.y; buf[off++] = v.z;
-        v.fromBufferAttribute(pos, b).applyMatrix4(mat);
-        buf[off++] = v.x; buf[off++] = v.y; buf[off++] = v.z;
-        v.fromBufferAttribute(pos, c).applyMatrix4(mat);
-        buf[off++] = v.x; buf[off++] = v.y; buf[off++] = v.z;
-      };
-      if (idx) {
-        const arr = idx.array;
-        for (let i = 0; i + 2 < arr.length; i += 3) emit(arr[i], arr[i + 1], arr[i + 2]);
-      } else {
-        for (let i = 0; i + 2 < pos.count; i += 3) emit(i, i + 1, i + 2);
+    const visit = (fn: (geo: THREE.BufferGeometry, mat: THREE.Matrix4, node: THREE.Object3D) => void) => {
+      for (const obj of objects) {
+        obj.traverse((node) => {
+          if (node instanceof THREE.InstancedMesh) {
+            if (node.count === 0 || this.isMaterialHitbox(node.material)) return;
+            for (let i = 0; i < node.count; i++) {
+              node.getMatrixAt(i, tmpMat);
+              comMat.multiplyMatrices(node.matrixWorld, tmpMat);
+              fn(node.geometry, comMat, node);
+            }
+            return;
+          }
+          if (!(node instanceof THREE.Mesh) || !(node.geometry instanceof THREE.BufferGeometry)) return;
+          if (this.isMaterialHitbox(node.material)) return;
+          fn(node.geometry, node.matrixWorld, node);
+        });
       }
     };
 
+    let vertexCount = 0;
+    let triangleCount = 0;
+    visit((geo, _mat, node) => {
+      const pos = geo.getAttribute('position');
+      if (!pos) return;
+      const idx = geo.getIndex();
+      if (!idx) throw new Error(`rawGeometryDfim: ${node.name || node.uuid} has a non-indexed geometry`);
+      vertexCount += pos.count;
+      triangleCount += Math.floor(idx.array.length / 3);
+    });
+    if (triangleCount === 0) return null;
+
+    const bytes = new Uint8Array(dfimByteLength(vertexCount, triangleCount));
+    writeDfimHeader(new DataView(bytes.buffer), vertexCount, triangleCount);
+    const positions = new Float32Array(bytes.buffer, DFIM_HEADER_BYTES, vertexCount * 3);
+    const indices = new Uint32Array(bytes.buffer, DFIM_HEADER_BYTES + vertexCount * 12, triangleCount * 3);
+    const v = new THREE.Vector3();
+    let vertexBase = 0;
+    let p = 0;
+    let t = 0;
+    visit((geo, mat) => {
+      const pos = geo.getAttribute('position');
+      if (!pos) return;
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(mat);
+        positions[p++] = v.x; positions[p++] = v.y; positions[p++] = v.z;
+      }
+      const arr = geo.getIndex()!.array;
+      for (let i = 0; i + 2 < arr.length; i += 3) {
+        indices[t++] = arr[i] + vertexBase;
+        indices[t++] = arr[i + 1] + vertexBase;
+        indices[t++] = arr[i + 2] + vertexBase;
+      }
+      vertexBase += pos.count;
+    });
+    return bytes;
+  }
+
+  /**
+   * The scene as `export_mesh_file` parts, in traversal order: each mesh of
+   * `modelObject` as its geometry placed by its world matrix, and each run of
+   * other objects as one world-space DFIM mesh.
+   */
+  static nativeExportParts(objects: THREE.Object3D[], modelObject: THREE.Object3D | null): NativeExportScenePart[] {
+    const parts: NativeExportScenePart[] = [];
+    let run: THREE.Object3D[] = [];
+    const flush = () => {
+      const dfim = run.length > 0 ? this.rawGeometryDfim(run) : null;
+      if (dfim) parts.push({ kind: 'inline', dfim });
+      run = [];
+    };
     for (const obj of objects) {
+      if (obj !== modelObject) {
+        run.push(obj);
+        continue;
+      }
+      flush();
       obj.traverse((node) => {
-        if (node instanceof THREE.InstancedMesh) {
-          if (node.count === 0 || this.isMaterialHitbox(node.material)) return;
-          for (let i = 0; i < node.count; i++) {
-            node.getMatrixAt(i, tmpMat);
-            comMat.multiplyMatrices(node.matrixWorld, tmpMat);
-            processGeo(node.geometry, comMat);
-          }
-          return;
-        }
-        if (!(node instanceof THREE.Mesh) || !(node.geometry instanceof THREE.BufferGeometry)) return;
+        if (!(node instanceof THREE.Mesh) || node instanceof THREE.InstancedMesh) return;
+        if (!(node.geometry instanceof THREE.BufferGeometry) || !node.geometry.getAttribute('position')) return;
         if (this.isMaterialHitbox(node.material)) return;
-        processGeo(node.geometry, node.matrixWorld);
+        parts.push({ kind: 'resident', geometry: node.geometry, matrix: node.matrixWorld.toArray() });
       });
     }
+    flush();
+    if (parts.length === 0) throw new Error('Cannot export: no triangle geometry found.');
+    return parts;
+  }
 
-    return new Uint8Array(buf.buffer, 0, off * 4);
+  /** Writes the scene with the native exporter: models by their resident ids, the rest uploaded. */
+  private static async exportNativeMeshFile(
+    objects: THREE.Object3D[],
+    modelObject: THREE.Object3D | null,
+    destPath: string,
+    format: 'stl' | '3mf',
+  ): Promise<void> {
+    const core = await loadTauriCore();
+    if (!core) throw new Error('Native mesh export needs DragonFruit Desktop (Tauri runtime).');
+    const parts = this.nativeExportParts(objects, modelObject);
+    const models = parts.flatMap((part) => (part.kind === 'resident' ? [part.geometry] : []));
+    await withResidentMeshes(core, models, async (meshIds) => {
+      const inlineIds: string[] = [];
+      try {
+        const sent: NativeExportPart[] = [];
+        let model = 0;
+        for (const part of parts) {
+          if (part.kind === 'resident') {
+            sent.push({ kind: 'resident', meshId: meshIds[model++], matrix: part.matrix });
+          } else {
+            const meshId = await putNativeDfim(core, part.dfim);
+            inlineIds.push(meshId);
+            sent.push({ kind: 'inline', meshId });
+          }
+        }
+        await exportMeshToFile(sent, destPath, format);
+      } finally {
+        // The export drops the inline parts it read; this lets go of any a failure left.
+        await dropNativeMeshes(core, inlineIds).catch(() => undefined);
+      }
+    });
   }
 
   /**
@@ -1064,12 +1134,11 @@ export class ExportManager {
     }
 
     // 5. Serialize and write
-    // ── Tauri path: upload raw geometry → Rust writes STL / compressed 3MF ──
+    // ── Tauri path: models by resident id, the rest uploaded → Rust writes STL / compressed 3MF ──
     if (prePickedNativePath && useNativeWrite) {
       try {
-        const soup = this.rawGeometrySoup(exportObjects);
         const format = options.format === '3mf' ? '3mf' : 'stl';
-        await exportSoupToMeshFile(soup, prePickedNativePath, format);
+        await this.exportNativeMeshFile(exportObjects, modelObject, prePickedNativePath, format);
         return prePickedNativePath;
       } catch (err) {
         console.warn('[ExportManager] Rust export failed, falling back to JS serializer.', err);

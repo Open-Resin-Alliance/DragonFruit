@@ -6,173 +6,122 @@
 //! asks the same command: the loaders, the importers that build geometry in the
 //! renderer (LYS, via `plugins/lys-import/`), and the operations that replace a mesh.
 //!
-//! In: a non-indexed triangle soup in the request body, 9 floats per triangle. It is
-//! welded on the way in, which is what gives the refinement shared edges to split.
+//! In: the model's resident mesh id, left in the store. Its shared edges are what the
+//! refinement splits.
 //!
-//! Out: a `DFMX` payload (`mesh_repair::encode_mesh_bodies`). No bodies when the mesh
-//! has nothing to split, so the caller draws its own mesh. Otherwise one body, the
-//! display mesh, with its face normals. When the request carries the caller's native
-//! mesh store client (`x-mesh-client-id`, sent when it will bake the AO), the display
-//! mesh is also kept for the bake and the payload names it, so the AO is not sent the
-//! soup back.
+//! Out: the display mesh's id, kept resident for `clientId` so the AO bake names it, or
+//! `null` when the mesh has nothing to split and the caller draws its own mesh.
 
 use std::sync::Arc;
 
-use dragonfruit_mesh_core::mesh::IndexedMesh;
-use dragonfruit_mesh_repair::io::{refine_coarse_faces, DEFAULT_MERGE_EPSILON};
-use tauri::ipc::{InvokeBody, Request, Response};
+use dragonfruit_mesh_repair::io::refine_coarse_faces;
+use serde::Serialize;
+
+use crate::mesh_store::{self, Entry, MeshStore, Owner};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RefineResult {
+    mesh_id: Option<String>,
+}
 
 #[tauri::command]
-pub async fn refine_mesh_soup(request: Request<'_>) -> Result<Response, String> {
-    let bytes = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
-        InvokeBody::Json(_) => return Err("refine_mesh_soup expects a raw binary body".into()),
-    };
-    let bake_client = request
-        .headers()
-        .get(crate::mesh_store_ipc::CLIENT_ID_HEADER)
-        .and_then(|value| value.to_str().ok())
-        .map(str::trim)
-        .filter(|client| !client.is_empty())
-        .map(str::to_string);
-
+pub async fn refine_display_mesh(
+    mesh_id: String,
+    client_id: String,
+) -> Result<RefineResult, String> {
+    let owner = Owner::client(&client_id, "refine_display_mesh")?;
     tauri::async_runtime::spawn_blocking(move || {
-        refine_soup(&bytes, bake_client.as_deref()).map(Response::new)
+        let mesh_id = refine(mesh_store::global(), &mesh_id, owner)?;
+        Ok(RefineResult { mesh_id })
     })
     .await
     .map_err(|e| format!("refine task panicked: {e}"))?
 }
 
-/// The command's work, apart from the IPC: a soup in, a `DFMX` payload out, and the
-/// display mesh kept for `bake_client`'s AO bake when there is one.
-fn refine_soup(bytes: &[u8], bake_client: Option<&str>) -> Result<Vec<u8>, String> {
-    let soup: &[f32] =
-        bytemuck::try_cast_slice(bytes).map_err(|e| format!("positions cast: {e}"))?;
-    if !soup.len().is_multiple_of(9) {
-        return Err(format!(
-            "positions are not a multiple of 9 floats: {}",
-            soup.len()
-        ));
-    }
+/// The command's work, apart from the IPC: the display mesh of `mesh_id`, stored for `owner`,
+/// or `None` when refinement splits nothing.
+fn refine(store: &MeshStore, mesh_id: &str, owner: Owner) -> Result<Option<String>, String> {
     let started = std::time::Instant::now();
-    let mesh = IndexedMesh::from_triangle_soup(soup, DEFAULT_MERGE_EPSILON);
+    let mesh = store.get_indexed(mesh_id)?;
     if mesh.triangles.is_empty() {
-        return Err("refine_mesh_soup: no triangles".to_string());
+        return Err("refine_display_mesh: no triangles".to_string());
     }
     let source_triangles = mesh.triangles.len();
     // The same rule, threshold and budget the loaders used to apply to the model.
-    let refined = refine_coarse_faces(mesh);
+    let refined = refine_coarse_faces((*mesh).clone());
+    drop(mesh);
     let triangles = refined.triangles.len();
     if triangles == source_triangles {
-        // Nothing to split (refinement only ever adds triangles): the caller's own
-        // mesh is the one to draw, and the welded copy is not sent back.
-        return crate::mesh_repair::encode_mesh_bodies(&[], 0, false, None, None, None);
+        // Refinement only ever adds triangles: the caller's own mesh is the one to draw.
+        return Ok(None);
     }
     log::info!(
-        "[refine_mesh_soup] {source_triangles} triangles -> {triangles} for display in {}ms",
+        "[refine_display_mesh] {source_triangles} triangles -> {triangles} for display in {}ms",
         started.elapsed().as_millis(),
     );
-
-    let refined = Arc::new(refined);
-    let kept =
-        bake_client.map(|client| crate::ao_vertex::keep_mesh_for_bake(client, refined.clone()));
-    let encoded = crate::mesh_repair::encode_mesh_bodies(
-        std::slice::from_ref(&*refined),
-        triangles as u32,
-        false,
-        None,
-        None,
-        kept.as_deref(),
-    );
-    if encoded.is_err() {
-        // No payload names the kept mesh, so no bake will take it.
-        if let Some(id) = &kept {
-            crate::mesh_store::global().drop_ids(&[id]);
-        }
-    }
-    encoded
+    Ok(Some(store.put(owner, Entry::Indexed(Arc::new(refined)))))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
 
-    fn header_u32(bytes: &[u8], at: usize) -> u32 {
-        u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    fn client() -> Owner {
+        Owner::Frontend("refine-test".into())
     }
 
-    /// The kept mesh's id, which follows the body table.
-    fn kept_id(payload: &[u8]) -> String {
-        let bodies = header_u32(payload, 12) as usize;
-        let start = 32 + bodies * 8;
-        let len = header_u32(payload, 28) as usize;
-        String::from_utf8(payload[start..start + len].to_vec()).unwrap()
-    }
-
-    /// A flat unit square as a soup, split into `cells × cells` quads.
-    fn square_soup(cells: usize) -> Vec<f32> {
+    /// A flat unit square split into `cells × cells` quads, stored.
+    fn square(store: &MeshStore, cells: usize) -> String {
         let step = 1.0 / cells as f32;
-        let mut soup = Vec::new();
+        let mut corners = Vec::new();
         for row in 0..cells {
             for col in 0..cells {
                 let (x0, y0) = (col as f32 * step, row as f32 * step);
                 let (x1, y1) = (x0 + step, y0 + step);
-                soup.extend_from_slice(&[x0, y0, 0.0, x1, y0, 0.0, x1, y1, 0.0]);
-                soup.extend_from_slice(&[x0, y0, 0.0, x1, y1, 0.0, x0, y1, 0.0]);
+                corners.extend([(x0, y0), (x1, y0), (x1, y1), (x0, y0), (x1, y1), (x0, y1)]);
             }
         }
-        soup
+        let mesh = IndexedMesh::weld_corners_exact(corners.len(), |i| {
+            let (x, y) = corners[i];
+            Vec3::new(x, y, 0.0)
+        });
+        store.put(client(), Entry::Indexed(Arc::new(mesh)))
     }
 
     #[test]
     fn a_fine_mesh_has_no_display_mesh() {
+        let store = MeshStore::new(1 << 24);
         // Edges of 1/60 against a diagonal of √2: well under the 2% the AO needs.
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(60)), Some("c")).unwrap();
-        assert_eq!(&payload[0..4], b"DFMX");
-        assert_eq!(
-            header_u32(&payload, 12),
-            0,
-            "no bodies: the model draws its own mesh"
-        );
-        assert_eq!(header_u32(&payload, 28), 0, "nothing kept for the bake");
+        let id = square(&store, 60);
+        assert_eq!(refine(&store, &id, client()).unwrap(), None);
+        assert_eq!(store.stats().entries, 1);
     }
 
     #[test]
-    fn a_coarse_mesh_gets_a_finer_display_mesh_kept_for_the_bake() {
-        let payload =
-            refine_soup(bytemuck::cast_slice(&square_soup(1)), Some("refine-test")).unwrap();
-        assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
-        let triangles = header_u32(&payload, 32) as usize;
-        assert!(
-            triangles > 2,
-            "the two-triangle panel is split, got {triangles}"
-        );
-
-        let id = kept_id(&payload);
-        let store = crate::mesh_store::global();
+    fn a_coarse_mesh_gets_a_finer_display_mesh_kept_for_the_client() {
+        let store = MeshStore::new(1 << 24);
+        let id = square(&store, 1);
+        let display = refine(&store, &id, client())
+            .unwrap()
+            .expect("the two-triangle panel is split");
+        assert_eq!(store.owner_of(&display).unwrap(), client());
+        assert!(store.get_indexed(&display).unwrap().triangles.len() > 2);
         assert_eq!(
-            store.owner_of(&id).unwrap(),
-            crate::mesh_store::Owner::Frontend("refine-test".into())
-        );
-        let kept = store.take_indexed(&id).expect("the bake finds it");
-        assert_eq!(
-            kept.triangles.len(),
-            triangles,
-            "the bake gets the mesh that is drawn"
+            store.get_indexed(&id).unwrap().triangles.len(),
+            2,
+            "the model's mesh stays as it was"
         );
     }
 
     #[test]
-    fn a_caller_that_will_not_bake_gets_the_display_mesh_and_nothing_is_kept() {
-        let payload = refine_soup(bytemuck::cast_slice(&square_soup(1)), None).unwrap();
-        assert_eq!(header_u32(&payload, 12), 1, "one body: the display mesh");
-        assert_eq!(header_u32(&payload, 28), 0, "nothing kept for the bake");
-    }
-
-    #[test]
-    fn a_soup_that_is_not_whole_triangles_is_refused() {
-        let soup = [0.0f32; 10];
-        assert!(refine_soup(bytemuck::cast_slice(&soup), None).is_err());
-        assert!(refine_soup(&[], None).is_err());
+    fn a_mesh_with_no_triangles_or_another_kind_is_refused() {
+        let store = MeshStore::new(1 << 24);
+        let empty = store.put(client(), Entry::Indexed(Arc::new(IndexedMesh::default())));
+        assert!(refine(&store, &empty, client()).is_err());
+        let buffer = store.put(client(), Entry::Buffer(vec![0; 12]));
+        let err = refine(&store, &buffer, client()).unwrap_err();
+        assert!(err.starts_with("mesh-store/wrong_kind:"), "{err}");
     }
 }

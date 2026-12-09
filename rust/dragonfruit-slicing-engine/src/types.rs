@@ -207,14 +207,14 @@ pub struct SliceJobV3 {
     /// the tank it prints from; support geometry is always Tank 1.
     #[serde(default = "default_tank_count")]
     pub tank_count: u32,
-    /// Tank index per triangle, aligned with `triangles_xyz`.
+    /// Tank index per triangle, aligned with the job's triangles.
     ///
     /// Empty means "every triangle in tank 0", which is what a single-material
     /// job sends. Entries for support triangles are ignored: support geometry
     /// always prints from Tank 1 (index 0).
     #[serde(default)]
     pub triangle_tank_index: Vec<u32>,
-    /// Number of model triangles at the front of `triangles_xyz`.
+    /// Number of model triangles at the front of the job's triangles.
     ///
     /// Triangles after this index are treated as support/raft geometry.
     /// `0` means "unspecified" (no geometry split metadata).
@@ -281,8 +281,10 @@ pub struct SliceJobV3 {
     /// Device panel gamma used to translate grayscale values to physical energy space
     #[serde(default = "default_dither_device_gamma")]
     pub dither_device_gamma: f64,
-    /// Flat triangle buffer (`x,y,z` * 3 vertices per triangle).
-    pub triangles_xyz: Vec<f32>,
+    /// Vertex positions (`x,y,z` per vertex).
+    pub vertices_xyz: Vec<f32>,
+    /// Vertex indices into `vertices_xyz`, three per triangle.
+    pub triangle_indices: Vec<u32>,
     /// Opaque metadata JSON passed through from app layer.
     pub metadata_json: String,
 }
@@ -414,7 +416,7 @@ impl SliceJobV3 {
     /// Triangles in the job.
     #[inline]
     pub fn triangle_count(&self) -> usize {
-        self.triangles_xyz.len() / 9
+        self.triangle_indices.len() / 3
     }
 
     /// True when the job draws more than one tank's film.

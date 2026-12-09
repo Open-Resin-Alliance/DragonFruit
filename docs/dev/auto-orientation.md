@@ -104,7 +104,7 @@ showed up as a cube coming back oriented onto a corner:
 `σ·A_contact·d̄_e` — reported as geometry so the two constants stay in the
 report. The implementations are separate on purpose: the report is Rust, on the
 posed mesh the scan already holds, and the advisor is a synchronous pure
-function over triangle soup that must stay testable without IPC. They are
+function over positions and an optional index that must stay testable without IPC. They are
 pinned to the same closed-form fixtures — a flat 10 mm cube reads
 `bearing 100 mm² over 4 edges, depth 5` on both sides. `OrientationCost`
 carries the terms (`bearingAreaMm2`, `bearingEdges`, `centroidDepthMm`,

@@ -95,16 +95,12 @@ function completeEnvelope(): NativeSolidSliceJobEnvelope {
     zaaKernel: 'perturb',
     zaaPattern: 'base2',
     zaaDuplicateZ: false,
-    modelTriangleCount: 10_000_000,
     containerCompressionLevel: 2,
     buildWidthMm: 218.88,
     buildDepthMm: 122.88,
     layerHeightMm: 0.05,
     totalLayers: 1200,
     exportThumbnailPngBase64: 'iVBORw0KGgo=',
-    trianglesXYZ: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
-    meshEncoding: 'quantized_u16',
-    meshQuantization: { minX: 0, minY: 0, minZ: 0, maxX: 1, maxY: 1, maxZ: 1 },
     metadataJson: '{}',
     ditherEnabled: true,
     ditherBitDepth: 3,
@@ -164,12 +160,10 @@ test('multi-tank envelope emits tank and boundary preservation fields declared b
   const emitted = toNativeMetadataPayload({
     ...completeEnvelope(),
     tankCount: 2,
-    triangleTankIndex: [0],
     aaPreserveMaterialBoundaries: true,
   });
 
   assert.equal(emitted.tank_count, 2);
-  assert.deepEqual(emitted.triangle_tank_index, [0]);
   assert.equal(emitted.aa_preserve_material_boundaries, true);
 
   const orphans = Object.keys(emitted).filter((key) => !known.has(key));

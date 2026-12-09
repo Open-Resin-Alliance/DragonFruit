@@ -1,7 +1,5 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { clampSliceJobNumber } from '../sliceJobLimits';
-import { beginNativeUpload, dropNativeMeshes } from '@/utils/nativeMeshStore';
-import { loadTauriCore as loadMeshStoreCore } from '@/utils/tauriMeshBridge';
 
 type TauriCoreModule = {
   invoke: <T>(cmd: string, args?: Record<string, unknown> | ArrayBuffer | Uint8Array, options?: { headers: HeadersInit }) => Promise<T>;
@@ -45,27 +43,14 @@ export type NativeSolidSliceJobEnvelope = {
   zaaKernel?: 'perturb';
   zaaPattern?: 'uniform' | 'halton' | 'base2';
   zaaDuplicateZ?: boolean;
-  modelTriangleCount: number;
   /** Resin tanks this job prints; `1` on a single-material printer. */
   tankCount?: number;
-  /** Tank per triangle, aligned with `trianglesXYZ`. */
-  triangleTankIndex?: Uint32Array | number[];
   containerCompressionLevel?: number;
   buildWidthMm: number;
   buildDepthMm: number;
   layerHeightMm: number;
   totalLayers: number;
   exportThumbnailPngBase64?: string | null;
-  trianglesXYZ: Float32Array;
-  meshEncoding?: 'raw_f32' | 'quantized_u16';
-  meshQuantization?: {
-    minX: number;
-    minY: number;
-    minZ: number;
-    maxX: number;
-    maxY: number;
-    maxZ: number;
-  } | null;
   metadataJson: string;
   ditherEnabled?: boolean;
   ditherBitDepth?: number;
@@ -104,10 +89,8 @@ type NativeSolidSliceMetadataPayload = {
   zaa_kernel?: 'perturb';
   zaa_pattern?: 'uniform' | 'halton' | 'base2';
   zaa_duplicate_z?: boolean;
-  model_triangle_count: number;
   /** Present only for a multi-tank job; absent keeps a single-material payload byte-identical. */
   tank_count?: number;
-  triangle_tank_index?: number[];
   container_compression_level: number;
   build_width_mm: number;
   build_depth_mm: number;
@@ -209,11 +192,9 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
     zaa_kernel: job.zaaKernel,
     zaa_pattern: job.zaaPattern,
     zaa_duplicate_z: job.zaaDuplicateZ,
-    model_triangle_count: clampSliceJobNumber('modelTriangleCount', job.modelTriangleCount),
     ...((job.tankCount ?? 1) > 1
       ? {
         tank_count: job.tankCount,
-        triangle_tank_index: job.triangleTankIndex ? Array.from(job.triangleTankIndex) : [],
         aa_preserve_material_boundaries: job.aaPreserveMaterialBoundaries ?? true,
       }
       : {}),
@@ -223,17 +204,6 @@ export function toNativeMetadataPayload(job: NativeSolidSliceJobEnvelope): Nativ
     layer_height_mm: job.layerHeightMm,
     total_layers: job.totalLayers,
     export_thumbnail_png_base64: job.exportThumbnailPngBase64 ?? null,
-    mesh_encoding: job.meshEncoding ?? 'raw_f32',
-    mesh_quantization: job.meshQuantization
-      ? {
-          min_x: job.meshQuantization.minX,
-          min_y: job.meshQuantization.minY,
-          min_z: job.meshQuantization.minZ,
-          max_x: job.meshQuantization.maxX,
-          max_y: job.meshQuantization.maxY,
-          max_z: job.meshQuantization.maxZ,
-        }
-      : null,
     metadata_json: job.metadataJson,
     dither_enabled: job.ditherEnabled ?? false,
     dither_bit_depth: job.ditherBitDepth ?? null,
@@ -254,12 +224,11 @@ export async function getSlicerEngineVersion(): Promise<string | null> {
 
 export type SlicerProgressCallback = (done: number, total: number, phase: string) => void;
 
-/** How the slice took its mesh out of the native mesh store. */
+/** What the slice read from the native mesh store, and the triangles it assembled. */
 export type NativeSliceMeshInput = {
   bytes: number;
-  /** Another holder still shared the bytes, so the slice had to copy them. */
-  takeCopied: boolean;
-  takeNs: number;
+  modelTriangleCount: number;
+  triangleCount: number;
 };
 
 export type NativeSliceTempPathArtifact = {
@@ -296,9 +265,6 @@ export type NativeSlicerBridgeMetrics = {
   invokeRoundTripMs: number;
   bridgeTotalMs: number;
   payloadChars: number;
-  triangleFloatCount: number;
-  /** Raw binary mesh size in bytes (Float32Array.byteLength). */
-  meshBytesLen: number;
   /** Time to stage mesh binary via IPC (ms). */
   stageMeshMs: number;
 };
@@ -338,13 +304,14 @@ export type NativeSlicerRuntimeMetrics = {
  * Invoke the native slicer and keep the encoded artifact on disk,
  * returning temp file metadata instead of the full byte buffer.
  *
- * The mesh is already in the native mesh store under `meshId` (the orchestrator puts or
- * uploads it); the slice takes that entry, so the id is spent once this is called. Only the
- * job's metadata travels as JSON. An abort cancels this run alone, by its own token.
+ * `assemblyJson` names what to slice: resident model parts placed by their transforms, the
+ * support primitive buffer and the raft (`slice_solid_native_to_temp_path`). The parts stay
+ * resident; the slice drops the primitive and raft ids. Only the job's metadata and the
+ * assembly travel as JSON. An abort cancels this run alone, by its own token.
  */
 export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
   job: NativeSolidSliceJobEnvelope,
-  meshId: string,
+  assemblyJson: string,
   abortSignal?: AbortSignal,
   onProgress?: SlicerProgressCallback,
 ): Promise<NativeSliceTempPathArtifact> {
@@ -370,8 +337,6 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     );
   }
 
-  const triangleFloatCount = job.trianglesXYZ.length;
-
   const cleanup = () => {
     if (unlistenProgress) {
       unlistenProgress();
@@ -384,11 +349,7 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     const payloadBuildStart = performance.now();
     const metadataJson = JSON.stringify(toNativeMetadataPayload(job));
 
-    const meshBytesLen = job.trianglesXYZ.byteLength;
     const stageMeshMs = 0; // Handled concurrently by Orchestrator now!
-
-    // Release the JS-side empty array 
-    job.trianglesXYZ = new Float32Array(0);
 
     const payloadBuildMs = performance.now() - payloadBuildStart;
 
@@ -409,7 +370,7 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
     const invokeStart = performance.now();
     const resultPromise = core.invoke<NativeSliceTempPathResult>('slice_solid_native_to_temp_path', {
       jobJson: metadataJson,
-      meshId,
+      assemblyJson,
       cancelToken,
     });
 
@@ -424,8 +385,6 @@ export async function sliceSolidAndEncodeWithNativeSlicerToTempPath(
         invokeRoundTripMs: performance.now() - invokeStart,
         bridgeTotalMs: performance.now() - bridgeStart,
         payloadChars: metadataJson.length,
-        triangleFloatCount,
-        meshBytesLen,
         stageMeshMs,
       },
     });
@@ -571,68 +530,6 @@ export async function pickOpenFilesWithNativeDialog(
       ...(sceneExtensions !== undefined ? { sceneExtensions } : {}),
     },
   });
-}
-
-/**
- * The IPC layer hands back an `ArrayBuffer` over the custom protocol, but its
- * `postMessage` fallback — taken when that protocol fails — returns a view or a
- * plain number array. Normalise so a caller reads the payload one way.
- */
-function toPayloadBytes(payload: ArrayBuffer | ArrayBufferView | number[]): Uint8Array {
-  if (payload instanceof ArrayBuffer) return new Uint8Array(payload);
-  if (ArrayBuffer.isView(payload)) {
-    return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength);
-  }
-  return Uint8Array.from(payload);
-}
-
-/**
- * Parse a mesh file of any supported format on the native side and return the
- * `DFMX` payload: a 32-byte header, a body table, then positions and corner
- * normals as 9 `f32` per triangle for each body. The layout is specified in
- * `docs/dev/mesh-wire-formats.md`.
- *
- * The native loader reads the mesh as written and returns each triangle's own face
- * normal, so the geometry matches what every other import path sees. Desktop
- * only — throws outside the Tauri runtime.
- */
-export async function loadMeshFileFromNativePath(filePath: string, classify?: boolean): Promise<Uint8Array> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-
-  const payload = await core.invoke<ArrayBuffer | Uint8Array | number[]>('load_mesh_file', {
-    filePath,
-    ...(classify === undefined ? {} : { classify }),
-  });
-  return toPayloadBytes(payload);
-}
-
-/**
- * Parse a mesh's bytes with the native loader, for a source that has no on-disk
- * path: a VOXL's embedded mesh chunk, or a file expanded out of a zip. Returns
- * the same `DFMX` payload `loadMeshFileFromNativePath` does.
- *
- * The classify flag rides in a header, because a raw-body command cannot also
- * take JSON arguments.
- */
-export async function loadMeshBytes(
-  bytes: Uint8Array,
-  classify: boolean,
-): Promise<Uint8Array> {
-  const core = await loadTauriCore();
-  if (!core) {
-    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
-  }
-
-  const payload = await core.invoke<ArrayBuffer | Uint8Array | number[]>('load_mesh_bytes', bytes, {
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'x-mesh-classify': classify ? '1' : '0',
-    },
-  });
-  return toPayloadBytes(payload);
 }
 
 export async function writeBytesToNativePath(
@@ -892,46 +789,37 @@ export async function writeFileAtomicToNativePath(
   );
 }
 
-/** Chunk size for uploading an export's soup to the native mesh store. */
-const EXPORT_UPLOAD_CHUNK_BYTES = 64 * 1024 * 1024;
+/**
+ * A part of a native mesh export: a resident mesh placed by its world matrix (three.js
+ * `Matrix4.elements`), left in the store, or a world-space mesh uploaded for this export,
+ * which `export_mesh_file` drops once read.
+ */
+export type NativeExportPart =
+  | { kind: 'resident'; meshId: string; matrix: number[] }
+  | { kind: 'inline'; meshId: string };
 
 /**
- * Writes a triangle soup (9 × f32 LE per triangle: v0xyz, v1xyz, v2xyz) to a mesh file
- * (STL / 3MF) at `destPath`.
- *
- * The soup goes into the native mesh store as an upload, which costs the store's budget
- * nothing, and `export_mesh_file` takes it from there. For 3MF, Rust uses the `zip` crate
- * with DEFLATE compression: XML text compresses ~10–20×, so the output is compact (often
- * smaller than STL).
+ * Writes the parts, in order, to a mesh file (STL / 3MF) at `destPath`. Rust places each
+ * resident part as it writes it, so no world-space copy of the scene is built. For 3MF, Rust
+ * uses the `zip` crate with DEFLATE compression: XML text compresses ~10–20×, so the output
+ * is compact (often smaller than STL).
  *
  * @returns The destination path on success.
  */
-export async function exportSoupToMeshFile(
-  soup: Uint8Array,
+export async function exportMeshToFile(
+  parts: NativeExportPart[],
   destPath: string,
   format: 'stl' | '3mf',
 ): Promise<string> {
-  const core = await loadMeshStoreCore();
+  const core = await loadTauriCore();
   if (!core) {
-    throw new Error('exportSoupToMeshFile is only available in DragonFruit Desktop (Tauri runtime).');
+    throw new Error('exportMeshToFile is only available in DragonFruit Desktop (Tauri runtime).');
   }
-  const upload = await beginNativeUpload(core, soup.byteLength);
-  try {
-    for (let offset = 0; offset < soup.byteLength; offset += EXPORT_UPLOAD_CHUNK_BYTES) {
-      await upload.append(soup.subarray(offset, Math.min(offset + EXPORT_UPLOAD_CHUNK_BYTES, soup.byteLength)));
-    }
-    await upload.finish();
-    return await core.invoke<string>('export_mesh_file', {
-      meshId: upload.meshId,
-      destPath,
-      format,
-    });
-  } finally {
-    // The export takes the entry; this only lets go of one left by a failure before it.
-    await dropNativeMeshes(core, [upload.meshId]).catch((error: unknown) => {
-      console.warn('[nativeSlicerBridge] Failed dropping an export upload.', error);
-    });
-  }
+  return core.invoke<string>('export_mesh_file', {
+    partsJson: JSON.stringify(parts),
+    destPath,
+    format,
+  });
 }
 
 export async function readPrintArtifactBytesFromPath(sourcePath: string): Promise<Uint8Array> {

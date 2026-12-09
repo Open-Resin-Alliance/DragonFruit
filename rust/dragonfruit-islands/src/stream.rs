@@ -175,7 +175,7 @@ pub fn run_island_scan_streaming(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geometry::parse_triangles;
+    use crate::geometry::build_triangles;
     use crate::model::Connectivity;
 
     #[test]
@@ -227,30 +227,46 @@ mod tests {
         let bbox_min_z = 0.0_f64;
         let bbox_max_z = 0.35_f64; // = (num_layers - 1) * layer_height_mm
 
-        let mut flat: Vec<f32> = Vec::new();
+        let mut positions: Vec<[f32; 3]> = Vec::new();
+        let mut indices: Vec<[u32; 3]> = Vec::new();
         // Cube A + Cube B + sliver box: two quads per face
         for (x0, x1, y0, y1, z0, z1) in [
             (5.0_f32, 10.0_f32, 5.0_f32, 10.0_f32, 0.0_f32, 0.35_f32),
             (15.0_f32, 20.0_f32, 5.0_f32, 10.0_f32, 0.1_f32, 0.2_f32),
             (30.0_f32, 32.0_f32, 5.0_f32, 8.0_f32, 0.1500005, 0.1500205),
         ] {
-            // faces at constant x
-            flat.extend_from_slice(&[x0, y0, z0, x0, y1, z0, x0, y1, z1]);
-            flat.extend_from_slice(&[x0, y0, z0, x0, y1, z1, x0, y0, z1]);
-            flat.extend_from_slice(&[x1, y0, z0, x1, y1, z0, x1, y1, z1]);
-            flat.extend_from_slice(&[x1, y0, z0, x1, y1, z1, x1, y0, z1]);
-            // faces at constant y
-            flat.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y0, z1]);
-            flat.extend_from_slice(&[x0, y0, z0, x1, y0, z1, x0, y0, z1]);
-            flat.extend_from_slice(&[x0, y1, z0, x1, y1, z0, x1, y1, z1]);
-            flat.extend_from_slice(&[x0, y1, z0, x1, y1, z1, x0, y1, z1]);
-            // faces at constant z (top/bottom — never intersect a slice plane)
-            flat.extend_from_slice(&[x0, y0, z0, x1, y0, z0, x1, y1, z0]);
-            flat.extend_from_slice(&[x0, y0, z0, x1, y1, z0, x0, y1, z0]);
-            flat.extend_from_slice(&[x0, y0, z1, x1, y0, z1, x1, y1, z1]);
-            flat.extend_from_slice(&[x0, y0, z1, x1, y1, z1, x0, y1, z1]);
+            let base = positions.len() as u32;
+            positions.extend_from_slice(&[
+                [x0, y0, z0],
+                [x1, y0, z0],
+                [x1, y1, z0],
+                [x0, y1, z0],
+                [x0, y0, z1],
+                [x1, y0, z1],
+                [x1, y1, z1],
+                [x0, y1, z1],
+            ]);
+            for face in [
+                // faces at constant x
+                [0, 3, 7],
+                [0, 7, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                // faces at constant y
+                [0, 1, 5],
+                [0, 5, 4],
+                [3, 2, 6],
+                [3, 6, 7],
+                // faces at constant z (top/bottom — never intersect a slice plane)
+                [0, 1, 2],
+                [0, 2, 3],
+                [4, 5, 6],
+                [4, 6, 7],
+            ] {
+                indices.push(face.map(|index: u32| base + index));
+            }
         }
-        let triangles = parse_triangles(&flat);
+        let triangles = build_triangles(&positions, &indices);
 
         let make_job = || IslandScanJob {
             px_mm,

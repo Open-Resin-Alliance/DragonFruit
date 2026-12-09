@@ -15,6 +15,8 @@ import { useOrganicCutColorNumbers } from './useOrganicCutColors';
 import { TENON_WONT_FIT_COLORS } from './organicCutColors';
 import { CutLeakPins } from './CutLeakPins';
 import { attempt } from '@/utils/compilerControlFlow';
+import type { IndexedMeshArrays } from '@/utils/dfim';
+import { extractTriangleRange, geometryFromIndexedMesh } from '@/utils/indexedGeometry';
 
 interface OrganicCutToolProps {
   models: LoadedModel[];
@@ -100,19 +102,19 @@ interface OrganicCutToolProps {
    */
   cutMode?: OrganicCutMode;
   /**
-   * Contour-cut membrane preview as a flat triangle soup (model-local). When
+   * Contour-cut membrane preview as an indexed mesh (model-local). When
    * present (contour mode), it's rendered translucent so the user sees the exact
    * curved cutter surface the cut will use.
    */
-  membranePreview?: Float32Array | null;
+  membranePreview?: IndexedMeshArrays | null;
   /**
-   * Registration-tenon preview as a flat triangle soup (model-local): the tenon AND
+   * Registration-tenon preview as an indexed mesh (model-local): the tenon AND
    * mortise the cut will place. Rendered translucent in a distinct color so the
    * user sees the tenon straddling the cut before committing.
    */
-  tenonPreview?: Float32Array | null;
+  tenonPreview?: IndexedMeshArrays | null;
   /**
-   * How many of `tenonPreview`'s triangles are the TENON. The soup is the tenon
+   * How many of `tenonPreview`'s triangles are the TENON. The mesh is the tenon
    * followed by the mortise, and they are drawn in different colours — without
    * that the Fit Tolerance knob looks dead, since it only grows the mortise.
    */
@@ -510,7 +512,7 @@ export function OrganicCutTool({
   }, [activeModel, loop, cutMode]);
 
   // Translucent membrane (curved cutter surface) for contour mode. Built from the
-  // flat triangle soup Rust returns, so it's EXACTLY the surface the cut uses.
+  // mesh Rust returns, so it's EXACTLY the surface the cut uses.
   // Everything above is rebuilt on every seam edit; hand the old buffers back to
   // the GPU once the new ones are on screen.
   useDisposeTreeWhenReplaced(loopLine);
@@ -520,42 +522,40 @@ export function OrganicCutTool({
   useDisposeWhenReplaced(seamTubes?.hit ?? null);
 
   const membraneGeometry = useMemo(() => {
-    if (cutMode !== 'contour' || !membranePreview || membranePreview.length < 9) return null;
-    const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position', new THREE.BufferAttribute(membranePreview, 3));
-    geom.computeVertexNormals();
+    if (cutMode !== 'contour' || !membranePreview || membranePreview.index.length === 0) return null;
+    const geom = geometryFromIndexedMesh(membranePreview);
     // Without a bounding sphere three.js frustum-culls the mesh (treats it as
     // off-screen) → it never draws. Compute it so the membrane is visible.
-    geom.computeBoundingBox();
     geom.computeBoundingSphere();
     return geom;
   }, [cutMode, membranePreview]);
 
-  // Registration-tenon preview, in BOTH cut modes. Built from the flat soup Rust
+  // Registration-tenon preview, in BOTH cut modes. Built from the mesh Rust
   // returns, so it's EXACTLY the tenon the cut will place — the flat cut's tenon is
   // framed on the plane, the contour's on the membrane, but both arrive here the
   // same way.
   //
-  // The soup holds the tenon first and the mortise after it, and they are drawn as
+  // The mesh holds the tenon first and the mortise after it, and they are drawn as
   // two geometries in two colours. Together they sit almost on top of each other
   // (the mortise IS the tenon plus the fit tolerance), so in one colour the Fit
   // Tolerance field read as dead: the thing it grows is the mortise, and the tenon
   // never budges.
   const [tenonGeometry, mortiseGeometry] = useMemo(() => {
-    if (!tenonPreview || tenonPreview.length < 9) return [null, null];
-    const build = (data: Float32Array) => {
-      const geom = new THREE.BufferGeometry();
-      geom.setAttribute('position', new THREE.BufferAttribute(data, 3));
-      geom.computeVertexNormals();
-      geom.computeBoundingBox();
-      geom.computeBoundingSphere();
-      return geom;
-    };
-    // No split reported (an older backend, or a soup that is tenon-only) → draw it
+    if (!tenonPreview || tenonPreview.index.length === 0) return [null, null];
+    const whole = geometryFromIndexedMesh(tenonPreview);
+    const triangles = tenonPreview.index.length / 3;
+    // No split reported (an older backend, or a mesh that is tenon-only) → draw it
     // all as the tenon rather than dropping half the tenon on the floor.
-    const split = Math.min(Math.max(tenonTriangleCount, 0) * 9, tenonPreview.length);
-    if (split === 0 || split === tenonPreview.length) return [build(tenonPreview), null];
-    return [build(tenonPreview.subarray(0, split)), build(tenonPreview.subarray(split))];
+    const split = Math.min(Math.max(tenonTriangleCount, 0), triangles);
+    if (split === 0 || split === triangles) {
+      whole.computeBoundingSphere();
+      return [whole, null];
+    }
+    const tenon = extractTriangleRange(whole, 0, split);
+    const mortise = extractTriangleRange(whole, split, triangles);
+    tenon.computeBoundingSphere();
+    mortise.computeBoundingSphere();
+    return [tenon, mortise];
   }, [tenonPreview, tenonTriangleCount]);
 
   // Edge outlines so each 3D form (the tapered box / dome) reads even as a flat

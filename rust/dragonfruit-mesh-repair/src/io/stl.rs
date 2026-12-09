@@ -5,7 +5,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-use crate::core::mesh::IndexedMesh;
+use crate::core::mesh::{IndexedMesh, Vec3};
 use crate::MeshRepairError;
 
 pub fn load(path: &Path) -> Result<IndexedMesh, MeshRepairError> {
@@ -45,22 +45,16 @@ fn parse_binary(bytes: &[u8]) -> Result<IndexedMesh, MeshRepairError> {
         return Err(MeshRepairError::Parse("binary STL too short".into()));
     }
     let tri_count = binary_tri_count(bytes)?;
-    let mut positions: Vec<f32> = Vec::with_capacity(tri_count * 9);
-    let mut cursor = 84usize;
-    for _ in 0..tri_count {
-        // Skip 12-byte normal, read 3 × 12-byte vertices, skip 2-byte attr.
-        cursor += 12;
-        for _ in 0..3 {
-            for _ in 0..3 {
-                let b = &bytes[cursor..cursor + 4];
-                positions.push(f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
-                cursor += 4;
-            }
-        }
-        cursor += 2;
-    }
-    Ok(IndexedMesh::from_triangle_soup(
-        &positions,
+    // Each 50-byte record: 12-byte normal, 3 × 12-byte vertices, 2-byte attr.
+    let float =
+        |at: usize| f32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
+    let corner = |i: usize| {
+        let at = 84 + (i / 3) * 50 + 12 + (i % 3) * 12;
+        Vec3::new(float(at), float(at + 4), float(at + 8))
+    };
+    Ok(IndexedMesh::weld_corners(
+        tri_count * 3,
+        corner,
         crate::io::DEFAULT_MERGE_EPSILON,
     ))
 }
@@ -100,32 +94,33 @@ fn binary_tri_count(bytes: &[u8]) -> Result<usize, MeshRepairError> {
 fn parse_ascii(bytes: &[u8]) -> Result<IndexedMesh, MeshRepairError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|e| MeshRepairError::Parse(format!("ASCII STL not UTF-8: {e}")))?;
-    let mut positions: Vec<f32> = Vec::new();
-    let mut tri_pts: Vec<f32> = Vec::with_capacity(9);
+    let mut corners: Vec<Vec3> = Vec::new();
+    let mut tri_pts: Vec<Vec3> = Vec::with_capacity(3);
     for line in text.lines() {
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("vertex ") {
             let mut parts = rest.split_ascii_whitespace();
-            for _ in 0..3 {
+            let mut coords = [0.0f32; 3];
+            for coord in &mut coords {
                 let s = parts
                     .next()
                     .ok_or_else(|| MeshRepairError::Parse("ASCII STL: missing coord".into()))?;
-                let v: f32 = s.parse().map_err(|e| {
+                *coord = s.parse().map_err(|e| {
                     MeshRepairError::Parse(format!("ASCII STL: bad coord {s}: {e}"))
                 })?;
-                tri_pts.push(v);
             }
-            if tri_pts.len() == 9 {
-                positions.extend_from_slice(&tri_pts);
-                tri_pts.clear();
+            tri_pts.push(Vec3::new(coords[0], coords[1], coords[2]));
+            if tri_pts.len() == 3 {
+                corners.append(&mut tri_pts);
             }
         }
     }
-    if positions.is_empty() {
+    if corners.is_empty() {
         return Err(MeshRepairError::Parse("ASCII STL: no vertices".into()));
     }
-    Ok(IndexedMesh::from_triangle_soup(
-        &positions,
+    Ok(IndexedMesh::weld_corners(
+        corners.len(),
+        |i| corners[i],
         crate::io::DEFAULT_MERGE_EPSILON,
     ))
 }

@@ -5,10 +5,14 @@
  * rectangle encloses completely ("window"), dragging right-to-left selects
  * anything the rectangle touches ("crossing").
  *
- * Everything here works on points already projected to container pixels. A
+ * Supports and rafts are tested on points already projected to container pixels. A
  * `null` point means the projection failed (behind the camera, outside clip
  * space): a window drag rejects the whole shape, a crossing drag ignores it.
+ * Models are tested on their own mesh, projected box by box through its BVH.
  */
+
+import type * as THREE from 'three';
+import { CONTAINED, INTERSECTED, NOT_INTERSECTED, type MeshBVH } from 'three-mesh-bvh';
 
 export type MarqueeMode = 'window' | 'crossing';
 
@@ -154,17 +158,55 @@ export function ringHitsMarquee(
   return ringContainsPoint(projected, { x: rect.minX, y: rect.minY });
 }
 
-/**
- * A model's mesh as projected pixels: one entry per vertex, plus the bounds
- * they span. `dropped` marks vertices that fell outside clip space.
- */
-export type ProjectedMesh = {
-  xs: Float32Array;
-  ys: Float32Array;
-  count: number;
-  bounds: MarqueeRect | null;
-  dropped: boolean;
+/** A model's mesh as the camera sees it: `clip` maps mesh coordinates to clip space. */
+export type MarqueeMeshView = {
+  bvh: MeshBVH;
+  clip: THREE.Matrix4;
+  width: number;
+  height: number;
 };
+
+const scratchPoint: MarqueePoint = { x: 0, y: 0 };
+
+/** Container pixels of a mesh point into `out`; false when it is behind the camera. */
+function projectMeshPoint(view: MarqueeMeshView, x: number, y: number, z: number, out: MarqueePoint): boolean {
+  const m = view.clip.elements;
+  const w = (m[3] * x) + (m[7] * y) + (m[11] * z) + m[15];
+  if (w <= 0) return false;
+  out.x = ((((m[0] * x) + (m[4] * y) + (m[8] * z) + m[12]) / w + 1) * 0.5) * view.width;
+  out.y = ((1 - ((m[1] * x) + (m[5] * y) + (m[9] * z) + m[13]) / w) * 0.5) * view.height;
+  return true;
+}
+
+function meshPointInside(rect: MarqueeRect, view: MarqueeMeshView, point: THREE.Vector3): boolean {
+  return projectMeshPoint(view, point.x, point.y, point.z, scratchPoint) && isPointInsideMarquee(rect, scratchPoint);
+}
+
+type BoxPlacement = 'inside' | 'outside' | 'partial';
+
+/**
+ * Where a box lands against the rectangle. A box in front of the camera projects inside the
+ * hull of its corners, so its corners decide; one reaching behind the camera is partial.
+ */
+function boxPlacement(rect: MarqueeRect, view: MarqueeMeshView, box: THREE.Box3): BoxPlacement {
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (let corner = 0; corner < 8; corner += 1) {
+    const x = corner & 1 ? box.max.x : box.min.x;
+    const y = corner & 2 ? box.max.y : box.min.y;
+    const z = corner & 4 ? box.max.z : box.min.z;
+    if (!projectMeshPoint(view, x, y, z, scratchPoint)) return 'partial';
+    minX = Math.min(minX, scratchPoint.x);
+    maxX = Math.max(maxX, scratchPoint.x);
+    minY = Math.min(minY, scratchPoint.y);
+    maxY = Math.max(maxY, scratchPoint.y);
+  }
+  if (maxX < rect.minX || minX > rect.maxX || maxY < rect.minY || minY > rect.maxY) return 'outside';
+  if (minX >= rect.minX && maxX <= rect.maxX && minY >= rect.minY && maxY <= rect.maxY) return 'inside';
+  return 'partial';
+}
 
 /**
  * Hit test for a model against its own mesh.
@@ -172,41 +214,33 @@ export type ProjectedMesh = {
  * A window drag encloses the mesh when every vertex is inside, which is exact.
  * A crossing drag looks for a vertex inside the rectangle: on a dense mesh that
  * is the surface, but a rectangle smaller than a single projected triangle can
- * slip between vertices and miss.
+ * slip between vertices and miss. A BVH box wholly inside or outside the
+ * rectangle settles every vertex in it at once.
  */
 export function meshHitsMarquee(
   rect: MarqueeRect,
-  mesh: ProjectedMesh,
+  view: MarqueeMeshView,
   mode: MarqueeMode,
 ): boolean {
-  if (mesh.count === 0 || !mesh.bounds) return false;
-
   if (mode === 'window') {
-    if (mesh.dropped) return false;
-    return mesh.bounds.minX >= rect.minX
-      && mesh.bounds.maxX <= rect.maxX
-      && mesh.bounds.minY >= rect.minY
-      && mesh.bounds.maxY <= rect.maxY;
+    const vertexOutside = view.bvh.shapecast({
+      intersectsBounds: (box) => (boxPlacement(rect, view, box) === 'inside' ? NOT_INTERSECTED : INTERSECTED),
+      intersectsTriangle: (triangle) => !meshPointInside(rect, view, triangle.a)
+        || !meshPointInside(rect, view, triangle.b)
+        || !meshPointInside(rect, view, triangle.c),
+    });
+    return !vertexOutside;
   }
 
-  // Cheap rejection before walking the vertices.
-  if (
-    mesh.bounds.minX > rect.maxX
-    || mesh.bounds.maxX < rect.minX
-    || mesh.bounds.minY > rect.maxY
-    || mesh.bounds.maxY < rect.minY
-  ) {
-    return false;
-  }
-
-  const { xs, ys, count } = mesh;
-  for (let i = 0; i < count; i += 1) {
-    const x = xs[i];
-    if (x < rect.minX || x > rect.maxX) continue;
-    const y = ys[i];
-    if (y < rect.minY || y > rect.maxY) continue;
-    return true;
-  }
-
-  return false;
+  return view.bvh.shapecast({
+    intersectsBounds: (box) => {
+      const placement = boxPlacement(rect, view, box);
+      if (placement === 'outside') return NOT_INTERSECTED;
+      return placement === 'inside' ? CONTAINED : INTERSECTED;
+    },
+    intersectsTriangle: (triangle, _index, contained) => contained
+      || meshPointInside(rect, view, triangle.a)
+      || meshPointInside(rect, view, triangle.b)
+      || meshPointInside(rect, view, triangle.c),
+  });
 }

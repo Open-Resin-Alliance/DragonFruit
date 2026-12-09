@@ -36,6 +36,7 @@ import { useOptimisticSelectedModelId } from './optimisticModelSelection';
 import { BAKED_OCCLUSION_ATTRIBUTE, bakedOcclusionStrength, subscribeToBakedOcclusionVersions } from '@/features/scene/bakedOcclusion';
 import { prewarmSupportPlacementAsync } from '@/supports/PlacementLogicV3/supportPlacementPrewarm';
 import { modelGeometryOf, setModelNodeGeometries } from '@/supports/autoSupport/meshStore';
+import { releaseTriangleRangeView, triangleRangeView } from '@/utils/indexedGeometry';
 
 // Scratch raycaster reused for clip-zone fallback raycasts.
 /** three-mesh-bvh reads `firstHitOnly` off the raycaster; three's own type lacks it. */
@@ -100,18 +101,15 @@ function createPlacementGuideMaterial(planes: THREE.Plane[]): THREE.ShaderMateri
     },
     vertexShader: `
       varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
 
       void main() {
         vec4 worldPos = modelMatrix * vec4(position, 1.0);
         vWorldPos = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
         gl_Position = projectionMatrix * viewMatrix * worldPos;
       }
     `,
     fragmentShader: `
       varying vec3 vWorldPos;
-      varying vec3 vWorldNormal;
       uniform float uPlaneZ;
       uniform float uLineWidthMm;
       uniform vec3 uLineColor;
@@ -120,7 +118,7 @@ function createPlacementGuideMaterial(planes: THREE.Plane[]): THREE.ShaderMateri
       void main() {
         // How steeply the surface crosses the guide plane: 1 on a vertical
         // wall, 0 on a face lying in the plane.
-        vec3 worldNormal = normalize(vWorldNormal);
+        vec3 worldNormal = normalize(cross(dFdx(vWorldPos), dFdy(vWorldPos)));
         float slope = sqrt(max(0.0, 1.0 - worldNormal.z * worldNormal.z));
 
         // Distance from the plane's contour measured *along the surface*, so
@@ -226,6 +224,7 @@ function createSupportDimMaterial(color: THREE.ColorRepresentation, opacity: num
     roughness: 0.55,
     metalness: 0.02,
     side: THREE.FrontSide,
+    flatShading: true,
     depthWrite: true,
   });
   // Custom cache key ensures this program is never shared with other MeshStandardMaterials.
@@ -650,8 +649,7 @@ function StlMeshComponent({
   suppressModelInteraction,
   isExternallyHovered,
   deferExternalTransformUpdates,
-  supportSectionGeometry,
-  modelSectionGeometry,
+  sectionSplit,
   nonManifold = false,
   higherContrastModelEdges = false,
   edgeGeometry,
@@ -751,13 +749,9 @@ function StlMeshComponent({
   isExternallyHovered?: boolean;
   /** While true, do not overwrite group transform from props (used during active gizmo drag). */
   deferExternalTransformUpdates?: boolean;
-  /** When present (model+support mixed import), this geometry contains only the support-section
-   *  triangles and is rendered as an orange overlay on top of the main mesh. */
-  supportSectionGeometry?: THREE.BufferGeometry | null;
-  /** When present (model+support mixed import), this geometry contains only the model-section
-   *  (part) triangles. The non-manifold red overlay is scoped to this so it never stripes the
-   *  supports. Falls back to the full geometry when there is no split (whole mesh is the part). */
-  modelSectionGeometry?: THREE.BufferGeometry | null;
+  /** Model-section triangles of a mesh ordered model first; the rest are its supports, drawn
+   *  in an orange tint. The non-manifold red overlay covers only the model section. */
+  sectionSplit?: number | null;
   /** When true, the model failed the manifold_csg status check (any non-manifold
    *  status). A red/clear checkerboard pattern is overlaid on the part to flag it. */
   nonManifold?: boolean;
@@ -878,6 +872,15 @@ function StlMeshComponent({
   const renderGeometry = displayGeometry && shaderType !== 'wireframe' && !isSmoothingThisModel
     ? displayGeometry
     : geometry;
+
+  const sectionViews = React.useMemo(() => (sectionSplit
+    ? { model: triangleRangeView(geometry, 0, sectionSplit), support: triangleRangeView(geometry, sectionSplit) }
+    : null), [geometry, sectionSplit]);
+  React.useEffect(() => () => {
+    if (!sectionViews) return;
+    releaseTriangleRangeView(sectionViews.model);
+    releaseTriangleRangeView(sectionViews.support);
+  }, [sectionViews]);
 
   // Baked per-vertex occlusion (see docs/dev/backlog.md). The bake attaches the
   // attribute in the background, so a model can gain it while mounted, and the
@@ -1252,6 +1255,12 @@ function StlMeshComponent({
     return 1;
   }, [revealGhostOpacity, supportNonSelectedOpacity]);
 
+  // An opaque support tint hides the support section, so the model mesh draws only its own.
+  const meshGeometry = sectionViews && renderGeometry === geometry && supportSectionOpacity >= 0.999
+    && baseShaderType !== 'xray' && !interiorView && !bodyRenderInfos
+    ? sectionViews.model
+    : renderGeometry;
+
   const outOfBoundsMaterial = React.useMemo(() => {
     if (!showOutOfBoundsOverlay || !outOfBoundsMin || !outOfBoundsMax) return null;
 
@@ -1426,7 +1435,7 @@ function StlMeshComponent({
           if (node) applyRaycastDisabledState();
         }}
         userData={{ modelId, thumbnailTintTarget: 'modelMesh' }}
-        geometry={renderGeometry}
+        geometry={meshGeometry}
         position={meshLocalOffset}
         renderOrder={baseShaderType === 'xray' ? 10010 : isSupportDimmed ? 2 : 0}
         onClick={(e) => {
@@ -1914,6 +1923,7 @@ function StlMeshComponent({
             metalness={0.02}
             clippingPlanes={planes}
             side={THREE.FrontSide}
+            flatShading
             depthWrite={false}
             depthTest={true}
           />
@@ -1925,6 +1935,7 @@ function StlMeshComponent({
             roughness={0.55}
             metalness={0.02}
             clippingPlanes={planes}
+            flatShading
             side={THREE.FrontSide}
             depthWrite={false}
           />
@@ -2078,7 +2089,7 @@ function StlMeshComponent({
         // striped. Falls back to the full geometry when there is no model/support
         // split, in which case the whole mesh is the part.
         <mesh
-          geometry={modelSectionGeometry ?? renderGeometry}
+          geometry={sectionViews?.model ?? renderGeometry}
           position={meshLocalOffset}
           renderOrder={5}
           raycast={() => null}
@@ -2087,8 +2098,8 @@ function StlMeshComponent({
         </mesh>
       )}
 
-      {supportSectionGeometry && (
-        <mesh geometry={supportSectionGeometry} position={meshLocalOffset} renderOrder={2} raycast={() => null}>
+      {sectionViews && (
+        <mesh geometry={sectionViews.support} position={meshLocalOffset} renderOrder={2} raycast={() => null}>
           <meshStandardMaterial
             color={supportSectionTintColor}
             transparent={supportSectionOpacity < 0.999}
@@ -2096,6 +2107,7 @@ function StlMeshComponent({
             roughness={materialRoughness ?? 0.9}
             metalness={0.02}
             clippingPlanes={planes}
+            flatShading
             side={THREE.FrontSide}
             polygonOffset
             polygonOffsetFactor={-1}

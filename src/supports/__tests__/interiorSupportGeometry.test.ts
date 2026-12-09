@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import * as THREE from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import { buildMeshBVH } from '@/utils/bvh';
 
 import { createCavityTester, isInteriorContact } from '../interiorSupportGeometry';
 
@@ -15,7 +15,7 @@ function planeGeometry(): THREE.BufferGeometry {
         0, 10, 0,
     ], 3));
     geometry.computeVertexNormals();
-    (geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree = new MeshBVH(geometry);
+    (geometry as THREE.BufferGeometry & { boundsTree?: unknown }).boundsTree = buildMeshBVH(geometry);
     return geometry;
 }
 

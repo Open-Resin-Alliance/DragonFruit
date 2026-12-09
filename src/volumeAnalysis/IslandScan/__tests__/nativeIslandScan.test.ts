@@ -2,47 +2,13 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
+import { fakeMeshStoreCore } from '@/utils/__tests__/helpers/fakeMeshStoreCore';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { decodeDfim } from '@/utils/dfim';
+import type { ResidentWorldTransform } from '@/utils/residentMesh';
 import { runIslandScanNative } from '../nativeIslandScan';
 
-/**
- * A stand-in for the Rust store with the native island scan: the scan takes its soup out of
- * the store by id, as the real one does, and answers after a delay so two scans overlap.
- */
-function fakeScanStore(options: { failBeforeTaking?: boolean } = {}) {
-  const entries = new Map<string, Float32Array>();
-  const scanned: Float32Array[] = [];
-  let nextId = 1;
-  const invoke = async (cmd: string, args?: unknown) => {
-    const named = (args ?? {}) as Record<string, unknown>;
-    switch (cmd) {
-      case 'mesh_store_open_client':
-        return 0;
-      case 'mesh_store_put': {
-        const id = `m${nextId++}`;
-        entries.set(id, new Float32Array((args as Uint8Array).slice().buffer));
-        return id;
-      }
-      case 'mesh_store_drop':
-        return (named.meshIds as string[]).filter((id) => entries.delete(id)).length;
-      case 'run_island_scan_native': {
-        if (options.failBeforeTaking) throw 'Invalid island scan params JSON';
-        const id = String(named.meshId);
-        const soup = entries.get(id);
-        if (!soup) throw `mesh-store/unknown: no mesh '${id}' (never stored, or already dropped)`;
-        entries.delete(id);
-        await new Promise((resolve) => setTimeout(resolve, 5));
-        scanned.push(soup);
-        return emptyScan(soup[0]);
-      }
-      default:
-        throw new Error(`unexpected command: ${cmd}`);
-    }
-  };
-  return { entries, scanned, invoke };
-}
-
-/** A scan with nothing in it; `originX` echoes the soup's first float so a test can tell scans apart. */
+/** A scan with nothing in it; `originX` echoes the mesh's first float so a test can tell scans apart. */
 function emptyScan(originX: number) {
   return {
     grid: { originX, originZ: 0, width: 1, height: 1, pxMm: 0.05 },
@@ -60,36 +26,45 @@ function emptyScan(originX: number) {
   };
 }
 
+const world: ResidentWorldTransform = {
+  center: [0.5, 0.5, 0],
+  matrix: new THREE.Matrix4().makeRotationZ(0.5).elements,
+  mode: 'translateThenMatrix',
+};
+
 function triangleAt(x: number) {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute([x, 0, 0, x + 1, 0, 0, x, 1, 0], 3));
-  return { geometry, bbox: new THREE.Box3(new THREE.Vector3(x, 0, 0), new THREE.Vector3(x + 1, 1, 1)) };
+  geometry.setIndex([0, 1, 2]);
+  return { geometry, world, bbox: new THREE.Box3(new THREE.Vector3(x, 0, 0), new THREE.Vector3(x + 1, 1, 1)) };
 }
 
 const params = { px_mm: 0.05, support_buffer_mm: 0.2 };
 
-test('a native island scan sends its positions by id and leaves nothing in the store', async () => {
-  const store = fakeScanStore();
-  const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
+test('a native island scan names the resident mesh and its placement, and leaves the mesh resident', async () => {
+  const scanned: Array<{ meshId: string; world: unknown }> = [];
+  const store = fakeMeshStoreCore((cmd, args) => {
+    if (cmd !== 'run_island_scan_native') return undefined;
+    const meshId = String(args.meshId);
+    const bytes = store.entries.get(meshId);
+    if (!bytes) throw `mesh-store/unknown: no mesh '${meshId}'`;
+    scanned.push({ meshId, world: args.world });
+    return emptyScan(decodeDfim(bytes).positions[0]);
+  });
+  const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.core.invoke } });
   try {
+    const first = triangleAt(3);
     const results = await Promise.all([
-      runIslandScanNative(triangleAt(3), 0.05, params),
+      runIslandScanNative(first, 0.05, params),
       runIslandScanNative(triangleAt(7), 0.05, params),
     ]);
     assert.deepEqual(results.map((result) => result.grid.originX), [3, 7], 'each scan sees its own mesh');
-    assert.deepEqual(store.scanned.map((soup) => soup[3]), [4, 8]);
-    assert.equal(store.entries.size, 0);
-  } finally {
-    restore();
-  }
-});
+    assert.deepEqual(scanned.map((scan) => scan.world), [world, world]);
+    assert.equal(store.entries.size, 2, 'the scanned meshes stay resident');
 
-test('a native island scan that fails before taking its soup still drops it', async () => {
-  const store = fakeScanStore({ failBeforeTaking: true });
-  const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
-  try {
-    await assert.rejects(runIslandScanNative(triangleAt(0), 0.05, params), /Invalid island scan params/);
-    assert.equal(store.entries.size, 0);
+    await runIslandScanNative(first, 0.05, params);
+    assert.equal(store.calls.filter((call) => call.cmd === 'mesh_store_put').length, 2, 'a rescan uploads nothing');
+    assert.equal(scanned[2].meshId, scanned[0].meshId);
   } finally {
     restore();
   }

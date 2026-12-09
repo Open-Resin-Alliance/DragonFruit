@@ -28,7 +28,6 @@ import {
   computePlaneTenonPreview,
   cutFromSource,
   openCutSource,
-  partToGeometry,
 } from './meshOrganicCut';
 import type { CutSource, TenonPreviewKind, MembranePreviewResult } from './meshOrganicCut';
 import { IDENTITY_CUT_SCALE, type CutScale } from './cutSpace';
@@ -45,6 +44,7 @@ import {
 import { CUT_EDIT_LABELS, ORGANIC_CUT_HISTORY_LABELS } from './history/organicCutHistoryLabels';
 import type * as THREE from 'three';
 import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 
 const organicCutHistory = createTypedHistory<OrganicCutHistoryPayloadMap>(ORGANIC_CUT_HISTORY_LABELS);
 
@@ -380,19 +380,19 @@ export interface OrganicCutSession extends OrganicCutInteraction {
    */
   planeCurves: PlaneMeshCurve[] | null;
   /**
-   * Contour-cut membrane preview (flat triangle soup, model-local). The exact
+   * Contour-cut membrane preview (indexed mesh, model-local). The exact
    * curved cutter surface the contour cut will use. Null unless in contour mode
    * with ≥3 points / outside Tauri.
    */
-  membranePreview: Float32Array | null;
+  membranePreview: IndexedMeshArrays | null;
   /**
-   * Registration-tenon preview (tenon triangle soup, model-local) — the
+   * Registration-tenon preview (indexed mesh, model-local) — the
    * exact tenon the cut will place. Null unless generateTenon is on with a fitting
    * tenon. Render alongside the membrane.
    */
-  tenonPreview: Float32Array | null;
+  tenonPreview: IndexedMeshArrays | null;
   /**
-   * How many of `tenonPreview`'s triangles are the tenon — the soup is the tenon
+   * How many of `tenonPreview`'s triangles are the tenon — the mesh is the tenon
    * followed by the mortise, and the tool splits it here to colour them apart.
    */
   tenonTriangleCount: number;
@@ -518,13 +518,13 @@ export function useOrganicCutSession({
   // Plane-mode seam: every curve where the cutting plane meets the mesh — the
   // exact seam a flat cut produces. Null in contour mode.
   const [planeCurves, setPlaneCurves] = React.useState<PlaneMeshCurve[] | null>(null);
-  // Contour-cut membrane preview (flat triangle soup, model-local). Shows the
+  // Contour-cut membrane preview (indexed mesh, model-local). Shows the
   // exact cutter surface so the user sees where the curved cut will land.
-  const [membranePreview, setMembranePreview] = React.useState<Float32Array | null>(null);
-  // Registration-tenon preview (tenon soup) + the chosen rung and reason, so
+  const [membranePreview, setMembranePreview] = React.useState<IndexedMeshArrays | null>(null);
+  // Registration-tenon preview (tenon mesh) + the chosen rung and reason, so
   // the scene can render the tenon and the panel can alert on a fallback. Built in
   // the same preview round-trip as the membrane, only when generateTenon is on.
-  const [tenonPreview, setTenonPreview] = React.useState<Float32Array | null>(null);
+  const [tenonPreview, setTenonPreview] = React.useState<IndexedMeshArrays | null>(null);
   const [tenonTriangleCount, setTenonTriangleCount] = React.useState(0);
   const [tenonKind, setTenonKind] = React.useState<TenonPreviewKind>('none');
   const [tenonFits, setTenonFits] = React.useState<boolean>(true);
@@ -1584,7 +1584,7 @@ export function useOrganicCutSession({
         // mesh) there are no parts, so don't mutate the scene.
         const committed =
           result.report.engine !== 'noop' && result.parts.length > 0 && commitPartsRef.current
-            ? commitPartsRef.current(result.parts.map((p) => partToGeometry(p)))
+            ? commitPartsRef.current(result.parts)
             : false;
 
         // Flat string (not an object) so the Tauri log forwarder shows every

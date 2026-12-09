@@ -136,8 +136,8 @@ impl Aabb {
 }
 
 /// Indexed triangle mesh. `positions` are unique vertices; `triangles` are
-/// triples of indices into `positions`. For unindexed input (raw STL), use
-/// [`IndexedMesh::from_triangle_soup`] which auto-welds coincident vertices.
+/// triples of indices into `positions`. Triangle corners from a file are
+/// welded with [`IndexedMesh::weld_corners`] or [`IndexedMesh::weld_corners_exact`].
 #[derive(Clone, Debug, Default)]
 pub struct IndexedMesh {
     pub positions: Vec<Vec3>,
@@ -149,92 +149,69 @@ impl IndexedMesh {
         Self::default()
     }
 
-    /// Build from a flat `f32` position buffer (9 floats per triangle, raw
-    /// soup as used by the existing staging buffers). Auto-welds by quantizing
-    /// to `merge_epsilon` relative to the bbox diagonal.
-    pub fn from_triangle_soup(positions: &[f32], merge_epsilon: f32) -> Self {
-        Self::from_triangle_soup_with_corner_map(positions, merge_epsilon).0
-    }
-
-    /// As [`Self::from_triangle_soup`], and also the vertex each corner of the
-    /// input welded into, in the soup's own corner order.
-    ///
-    /// A caller that has per-*corner* results to attach to vertices — the
-    /// occlusion bake does — otherwise has to rediscover this mapping by replaying
-    /// the traversal and the quantisation, which is a second hash pass over every
-    /// corner of the soup and, worse, two independent chances to disagree about
-    /// which corners are the same vertex. That disagreement is what put occlusion
-    /// from one mesh onto another and rendered it as misaligned triangles.
-    pub fn from_triangle_soup_with_corner_map(
-        positions: &[f32],
+    /// Weld `corner_count` triangle corners (three per triangle) into a mesh.
+    /// Corners in the same `merge_epsilon` × bbox-diagonal cell share a vertex;
+    /// vertices keep first-occurrence order and triangles keep corner order.
+    pub fn weld_corners(
+        corner_count: usize,
+        corner: impl Fn(usize) -> Vec3,
         merge_epsilon: f32,
-    ) -> (Self, Vec<u32>) {
-        let tri_count = positions.len() / 9;
-        let mut out = IndexedMesh {
-            positions: Vec::with_capacity(tri_count * 3 / 2),
-            triangles: Vec::with_capacity(tri_count),
-        };
-        let mut corner_map: Vec<u32> = Vec::with_capacity(tri_count * 3);
-
-        // First pass: bbox to derive quantization scale.
+    ) -> IndexedMesh {
+        // Quantization scale from the bbox of every corner.
         let mut bbox = Aabb::empty();
-        for chunk in positions.chunks_exact(3) {
-            bbox.expand(Vec3::new(chunk[0], chunk[1], chunk[2]));
+        for i in 0..corner_count {
+            bbox.expand(corner(i));
         }
         let diag = bbox.diag().max(1e-6);
         let step = (merge_epsilon * diag).max(1e-7);
         let inv_step = 1.0 / step;
-
-        let mut map: ahash::AHashMap<(i32, i32, i32), u32> =
-            ahash::AHashMap::with_capacity(tri_count * 2);
-
-        let mut intern = |p: Vec3, out: &mut IndexedMesh| -> u32 {
-            let key = (
+        let key = |p: Vec3| {
+            (
                 (p.x * inv_step).round() as i32,
                 (p.y * inv_step).round() as i32,
                 (p.z * inv_step).round() as i32,
-            );
-            *map.entry(key).or_insert_with(|| {
-                let idx = out.positions.len() as u32;
-                out.positions.push(p);
-                idx
-            })
+            )
         };
-
-        for tri in 0..tri_count {
-            let base = tri * 9;
-            let v0 = Vec3::new(positions[base], positions[base + 1], positions[base + 2]);
-            let v1 = Vec3::new(
-                positions[base + 3],
-                positions[base + 4],
-                positions[base + 5],
-            );
-            let v2 = Vec3::new(
-                positions[base + 6],
-                positions[base + 7],
-                positions[base + 8],
-            );
-            let i0 = intern(v0, &mut out);
-            let i1 = intern(v1, &mut out);
-            let i2 = intern(v2, &mut out);
-            out.triangles.push([i0, i1, i2]);
-            corner_map.push(i0);
-            corner_map.push(i1);
-            corner_map.push(i2);
-        }
-        (out, corner_map)
+        Self::weld_by_key(corner_count, corner, key)
     }
 
-    /// Unindex into a flat soup (9 floats per triangle). Used for exporting.
-    pub fn to_triangle_soup(&self) -> Vec<f32> {
-        let mut out = Vec::with_capacity(self.triangles.len() * 9);
-        for tri in &self.triangles {
-            for &idx in tri {
-                let p = self.positions[idx as usize];
-                out.push(p.x);
-                out.push(p.y);
-                out.push(p.z);
+    /// As [`Self::weld_corners`], merging only corners at bit-identical
+    /// positions (`-0.0` equals `0.0`), so no coordinate moves.
+    pub fn weld_corners_exact(corner_count: usize, corner: impl Fn(usize) -> Vec3) -> IndexedMesh {
+        Self::weld_by_key(corner_count, corner, exact_position_key)
+    }
+
+    /// The mesh welding this mesh's triangle corners at `merge_epsilon` builds.
+    pub fn rewelded(&self, merge_epsilon: f32) -> IndexedMesh {
+        Self::weld_corners(
+            self.triangles.len() * 3,
+            |i| self.positions[self.triangles[i / 3][i % 3] as usize],
+            merge_epsilon,
+        )
+    }
+
+    fn weld_by_key<K: Eq + std::hash::Hash>(
+        corner_count: usize,
+        corner: impl Fn(usize) -> Vec3,
+        key: impl Fn(Vec3) -> K,
+    ) -> IndexedMesh {
+        debug_assert!(corner_count.is_multiple_of(3));
+        let tri_count = corner_count / 3;
+        let mut out = IndexedMesh {
+            positions: Vec::with_capacity(tri_count * 3 / 2),
+            triangles: Vec::with_capacity(tri_count),
+        };
+        let mut map: ahash::AHashMap<K, u32> = ahash::AHashMap::with_capacity(tri_count * 2);
+        for tri in 0..tri_count {
+            let mut ids = [0u32; 3];
+            for (c, id) in ids.iter_mut().enumerate() {
+                let p = corner(tri * 3 + c);
+                *id = *map.entry(key(p)).or_insert_with(|| {
+                    out.positions.push(p);
+                    out.positions.len() as u32 - 1
+                });
             }
+            out.triangles.push(ids);
         }
         out
     }
@@ -276,18 +253,12 @@ impl IndexedMesh {
     /// stores no vertex identity, so any re-read of the same bytes welds these
     /// together; this makes in-memory checks agree with that re-read.
     pub fn position_weld_ids(&self) -> Vec<u32> {
-        // -0.0 and 0.0 are one position to a value comparison, so normalise the
-        // key rather than hashing the raw bits.
-        let key = |p: Vec3| {
-            let n = |v: f32| if v == 0.0 { 0.0f32 } else { v };
-            [n(p.x).to_bits(), n(p.y).to_bits(), n(p.z).to_bits()]
-        };
         let mut map: ahash::AHashMap<[u32; 3], u32> =
             ahash::AHashMap::with_capacity(self.positions.len());
         let mut ids = Vec::with_capacity(self.positions.len());
         for p in &self.positions {
             let next = map.len() as u32;
-            ids.push(*map.entry(key(*p)).or_insert(next));
+            ids.push(*map.entry(exact_position_key(*p)).or_insert(next));
         }
         ids
     }
@@ -340,5 +311,77 @@ impl IndexedMesh {
     }
     pub fn triangle_count(&self) -> usize {
         self.triangles.len()
+    }
+}
+
+/// Bit-pattern key of a position. -0.0 and 0.0 are one position to a value
+/// comparison, so the key is normalised rather than the raw bits.
+fn exact_position_key(p: Vec3) -> [u32; 3] {
+    let n = |v: f32| if v == 0.0 { 0.0f32 } else { v };
+    [n(p.x).to_bits(), n(p.y).to_bits(), n(p.z).to_bits()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn corners(points: &[Vec3]) -> impl Fn(usize) -> Vec3 + '_ {
+        |i| points[i]
+    }
+
+    #[test]
+    fn weld_corners_shares_an_edge_in_first_occurrence_order() {
+        let a = Vec3::new(0.0, 0.0, 0.0);
+        let b = Vec3::new(1.0, 0.0, 0.0);
+        let c = Vec3::new(1.0, 1.0, 0.0);
+        let d = Vec3::new(0.0, 1.0, 0.0);
+        let points = [a, b, c, a, c, d];
+        let mesh = IndexedMesh::weld_corners(points.len(), corners(&points), 1e-5);
+        assert_eq!(mesh.positions, vec![a, b, c, d]);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2], [0, 2, 3]]);
+    }
+
+    #[test]
+    fn rewelded_merges_a_duplicated_vertex() {
+        let mesh = IndexedMesh {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(1.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ],
+            triangles: vec![[0, 1, 2], [3, 2, 4]],
+        };
+        let welded = mesh.rewelded(1e-5);
+        assert_eq!(welded.positions.len(), 4);
+        assert_eq!(welded.triangles, vec![[0, 1, 2], [0, 2, 3]]);
+    }
+
+    #[test]
+    fn weld_corners_exact_keeps_nearly_coincident_corners_apart() {
+        let a = Vec3::new(0.0, 0.0, 0.0);
+        let a_near = Vec3::new(1e-9, 0.0, 0.0);
+        let b = Vec3::new(1.0, 0.0, 0.0);
+        let c = Vec3::new(0.0, 1.0, 0.0);
+        let points = [a, b, c, a_near, c, b];
+        let mesh = IndexedMesh::weld_corners_exact(points.len(), corners(&points));
+        assert_eq!(mesh.positions, vec![a, b, c, a_near]);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2], [3, 2, 1]]);
+    }
+
+    #[test]
+    fn weld_corners_exact_treats_negative_zero_as_zero() {
+        let points = [
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(-0.0, 0.0, -0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(1.0, 0.0, 0.0),
+        ];
+        let mesh = IndexedMesh::weld_corners_exact(points.len(), corners(&points));
+        assert_eq!(mesh.positions.len(), 3);
+        assert_eq!(mesh.triangles, vec![[0, 1, 2], [0, 2, 1]]);
     }
 }

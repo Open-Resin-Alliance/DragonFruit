@@ -12,22 +12,20 @@
  * client, which drops whatever an earlier load left behind.
  */
 import * as THREE from 'three';
+import { decodeDfim, encodeDfim, type IndexedMeshArrays } from './dfim';
+import { encodeGeometryDfim } from './indexedGeometry';
 import { logToNativeFile } from './nativeLog';
-import {
-  decodeF32,
-  expandGeometryToTriangleSoup,
-  type TauriCoreModule,
-} from './tauriMeshBridge';
+import type { TauriCoreModule } from './tauriMeshBridge';
 
 /** Why an id did not resolve, as the store's error strings name it. */
-export type NativeMeshStoreErrorCode = 'expired' | 'unknown' | 'wrong_kind';
+export type NativeMeshStoreErrorCode = 'expired' | 'unknown' | 'missing' | 'wrong_kind';
 
 /**
  * A store id that did not resolve. `expired` means the store released the entry to stay
- * inside its budget; `unknown` means it was never stored or was already dropped;
- * `wrong_kind` means it holds another kind of entry than the command needs (a session where
- * a mesh was expected, say). None is retried here: a silent re-upload would hide the caller
- * that held an id too long.
+ * inside its budget; `unknown` means it was never stored or was already dropped; `missing`
+ * lists the ids a multi-id command found expired or unknown; `wrong_kind` means it holds
+ * another kind of entry than the command needs (a session where a mesh was expected, say).
+ * Only `residentMesh.ts` retries, by uploading the geometry it has a record for.
  */
 export class NativeMeshStoreError extends Error {
   readonly code: NativeMeshStoreErrorCode;
@@ -39,7 +37,7 @@ export class NativeMeshStoreError extends Error {
   }
 }
 
-const STORE_ERROR_PATTERN = /^mesh-store\/(expired|unknown|wrong_kind):/;
+const STORE_ERROR_PATTERN = /^mesh-store\/(expired|unknown|missing|wrong_kind):/;
 
 /** The store error a rejected command carries, or null when it is some other failure. */
 export function asNativeMeshStoreError(error: unknown): NativeMeshStoreError | null {
@@ -50,7 +48,7 @@ export function asNativeMeshStoreError(error: unknown): NativeMeshStoreError | n
 }
 
 /** Rethrows a store error as a {@link NativeMeshStoreError}, logged; anything else unchanged. */
-function rethrowNativeMeshStoreError(error: unknown): never {
+export function rethrowNativeMeshStoreError(error: unknown): never {
   const storeError = asNativeMeshStoreError(error);
   if (storeError) {
     void logToNativeFile('warn', `[nativeMeshStore] ${storeError.message}`);
@@ -81,21 +79,21 @@ export function openNativeMeshClient(core: TauriCoreModule): Promise<string> {
   return clientOpened;
 }
 
-/** Puts a geometry into the store as a triangle soup and returns its id. */
-export function putNativeMesh(
+export async function putNativeMesh(
   core: TauriCoreModule,
   geometry: THREE.BufferGeometry,
 ): Promise<string> {
-  return putNativeSoup(core, expandGeometryToTriangleSoup(geometry));
+  return putNativeDfim(core, encodeGeometryDfim(geometry));
 }
 
-/**
- * Puts a triangle soup (nine floats per triangle) into the store and returns its id, for a
- * caller that has to change the positions first, such as scaling them to printed size.
- */
-export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): Promise<string> {
+/** For a caller that changes the positions first, such as scaling them to printed size. */
+export async function putNativeIndexedMesh(core: TauriCoreModule, mesh: IndexedMeshArrays): Promise<string> {
+  return putNativeDfim(core, encodeDfim(mesh));
+}
+
+/** Stores DFIM bytes already encoded as an indexed mesh. */
+export async function putNativeDfim(core: TauriCoreModule, bytes: Uint8Array): Promise<string> {
   const client = await openNativeMeshClient(core);
-  const bytes = new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength);
   return core.invoke<string>('mesh_store_put', bytes, {
     headers: {
       'Content-Type': 'application/octet-stream',
@@ -104,67 +102,41 @@ export async function putNativeSoup(core: TauriCoreModule, soup: Float32Array): 
   });
 }
 
-/** A finished upload, as `mesh_store_finish` reports it. */
-export interface FinishedNativeUpload {
-  meshId: string;
-  bytes: number;
+/** Stores raw bytes as a buffer entry, for a command that reads its own format from them. */
+export async function putNativeBuffer(core: TauriCoreModule, bytes: Uint8Array): Promise<string> {
+  const client = await openNativeMeshClient(core);
+  return core.invoke<string>('mesh_store_put', bytes, {
+    headers: {
+      'Content-Type': 'application/octet-stream',
+      'x-mesh-client-id': client,
+      'x-mesh-kind': 'buffer',
+    },
+  });
 }
 
 /**
- * A triangle soup going into the store in chunks, for one command to take straight away (the
- * slice mesh). Its entry costs the store's budget nothing, so it never pushes kept meshes out;
- * anything kept goes through `putNativeSoup`. Nothing can read it before `finish`; dropping
- * `meshId` before then abandons it.
- */
-export interface NativeMeshUpload {
-  readonly meshId: string;
-  /** Appends a chunk and resolves to the bytes received so far. */
-  append(chunk: Uint8Array): Promise<number>;
-  finish(): Promise<FinishedNativeUpload>;
-}
-
-/** Starts an upload of about `totalBytes`, which Rust reserves up front when it can. */
-export async function beginNativeUpload(
-  core: TauriCoreModule,
-  totalBytes: number,
-): Promise<NativeMeshUpload> {
-  const clientId = await openNativeMeshClient(core);
-  const meshId = await core.invoke<string>('mesh_store_begin', { clientId, totalBytes });
-  return {
-    meshId,
-    append: (chunk) => core.invoke<number>('mesh_store_append', chunk, {
-      headers: {
-        'Content-Type': 'application/octet-stream',
-        'x-mesh-upload-id': meshId,
-      },
-    }),
-    finish: () => core.invoke<FinishedNativeUpload>('mesh_store_finish', { meshId }),
-  };
-}
-
-/**
- * Reads a stored mesh's positions. With `release`, the entry is dropped as it is read, and
- * the bytes leave Rust without a copy; that is how a result is collected.
+ * Reads a stored mesh. With `release`, the entry is dropped as it is read, and the bytes
+ * leave Rust without a copy; that is how a result is collected.
  */
 export async function readNativeMesh(
   core: TauriCoreModule,
   meshId: string,
   { release = false }: { release?: boolean } = {},
-): Promise<Float32Array> {
+): Promise<IndexedMeshArrays> {
   try {
     const bytes = await core.invoke<ArrayBuffer | Uint8Array | number[]>('mesh_store_read', {
       meshId,
       release,
     });
-    return decodeF32(bytes, 'mesh_store_read');
+    return decodeDfim(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
   } catch (error) {
     return rethrowNativeMeshStoreError(error);
   }
 }
 
 /**
- * Reads a stored buffer (or a soup) as raw bytes, copied into a buffer of its own so a typed
- * view of any element size lines up. With `release`, the entry is dropped as it is read.
+ * Reads a stored buffer (or a mesh as DFIM) as raw bytes, copied into a buffer of its own so a
+ * typed view of any element size lines up. With `release`, the entry is dropped as it is read.
  */
 export async function readNativeBuffer(
   core: TauriCoreModule,
@@ -207,54 +179,6 @@ export function resultMeshId(commandResult: unknown, command: string): string {
     throw new Error(`${command} returned no meshId: it did not run on the native mesh store`);
   }
   return meshId;
-}
-
-/** Collects a command's result: reads its positions and drops the entry. */
-export function takeResultPositions(
-  core: TauriCoreModule,
-  commandResult: unknown,
-  command: string,
-): Promise<Float32Array> {
-  return readNativeMesh(core, resultMeshId(commandResult, command), { release: true });
-}
-
-/**
- * Puts a geometry into the store for the length of `pass`, and drops it afterwards whether
- * the pass succeeds or not. Results the pass collects are its own to drop.
- */
-export async function withNativeMesh<T>(
-  core: TauriCoreModule,
-  geometry: THREE.BufferGeometry,
-  pass: (meshId: string) => Promise<T>,
-): Promise<T> {
-  const meshId = await putNativeMesh(core, geometry);
-  try {
-    return await pass(meshId);
-  } catch (error) {
-    return rethrowNativeMeshStoreError(error);
-  } finally {
-    await dropNativeMeshes(core, [meshId]).catch(() => undefined);
-  }
-}
-
-/**
- * Puts a triangle soup into the store for the length of `pass`, as `withNativeMesh` does for a
- * geometry. A pass that consumes its input (the island and overhang scans) leaves nothing to
- * drop; one that fails before it does still has its soup dropped.
- */
-export async function withNativeSoup<T>(
-  core: TauriCoreModule,
-  soup: Float32Array,
-  pass: (meshId: string) => Promise<T>,
-): Promise<T> {
-  const meshId = await putNativeSoup(core, soup);
-  try {
-    return await pass(meshId);
-  } catch (error) {
-    return rethrowNativeMeshStoreError(error);
-  } finally {
-    await dropNativeMeshes(core, [meshId]).catch(() => undefined);
-  }
 }
 
 /** The store's counters: entries, bytes, peak, evictions and expired reads. */

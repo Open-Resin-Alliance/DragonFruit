@@ -1,10 +1,11 @@
 import type { MaterialProfile, PrinterProfile } from '@/features/profiles/profileStore';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
+import type { BufferGeometry } from 'three';
 import { Box3, Vector3 } from 'three';
 import { computeApproxModelWorldBounds, computePreciseModelWorldBounds, isBoundsDisjointFromVolume } from '@/utils/modelBounds';
-import { buildSolidSliceMeshForWasm } from './rasterLayerZipExport';
+import { dfspSink, multiTankMaterials, sliceMeshParts, walkSupportPrimitives } from './rasterLayerZipExport';
 import { attachJobMetadataPayloads, getJobMetadataPayloadDeclarations } from './jobMetadataPayloads';
-import { prepareLoadedModelsForOutput } from '@/features/mesh-modifiers/prepareModelGeometry';
+import { prepareResidentModelsForOutput, type PreparedResidentModelsForOutput } from '@/features/mesh-modifiers/prepareModelGeometry';
 import { resolveOutputFileExtension, resolveSlicingFormatDefinition } from './formats/registry';
 import { asciiFileBaseName } from './plateSliceNaming';
 import { getSavedSlicingPerformanceSettings } from '@/components/settings/performancePreferences';
@@ -17,59 +18,31 @@ import {
     type NativeSlicerRuntimeMetrics,
 } from './tauri/nativeSlicerBridge';
 import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { dfimByteLength } from '@/utils/dfim';
 import {
-    beginNativeUpload,
     dropNativeMeshes,
     nativeMeshStoreStats,
+    NativeMeshStoreError,
+    openNativeMeshClient,
+    putNativeBuffer,
+    putNativeIndexedMesh,
     type NativeMeshStoreStats,
-    type NativeMeshUpload,
 } from '@/utils/nativeMeshStore';
-import { assembleSliceJob, buildNativeSliceJob, resolveSliceRasterSettings } from './sliceJobAssembly';
+import { withResidentMeshes } from '@/utils/residentMesh';
+import {
+    assembleSliceJob,
+    buildNativeSliceJob,
+    describeSliceJobModel,
+    resolveSliceLayerCount,
+    resolveSliceRasterSettings,
+} from './sliceJobAssembly';
 import { resolveSliceJobAntiAliasing, type SliceJobAntiAliasingRequest } from './sliceAntiAliasing';
 
 const DEBUG_PREFIX = '[SlicingDebug]';
-const BYTES_PER_TRIANGLE_XYZ = Float32Array.BYTES_PER_ELEMENT * 9;
-const STAGING_PREALLOC_MIN_BYTES = 16 * 1024 * 1024;
-const STAGING_PREALLOC_HEADROOM = 1.35;
-const STAGING_CHUNK_TARGET_MIN_BYTES = 16 * 1024 * 1024;
-const STAGING_CHUNK_TARGET_MAX_BYTES = 128 * 1024 * 1024;
-const STAGING_CHUNK_TARGET_DIVISOR = 6;
-const STAGE_MESH_SINGLE_SHOT_MAX_BYTES = 256 * 1024 * 1024;
-const MESH_TRANSPORT_ENCODING = 'raw_f32' as const;
-const STAGE_PROGRESS_UPDATE_MIN_INTERVAL_MS = 250;
-const STAGE_PROGRESS_UPDATE_MIN_BYTES = 64 * 1024 * 1024;
 
 function logDebug(...args: unknown[]): void {
     if (typeof console === 'undefined' || typeof console.debug !== 'function') return;
     console.debug(DEBUG_PREFIX, ...args);
-}
-
-function estimateInitialMeshStagingBytes(models: LoadedModel[]): number {
-    const visibleModelTriangles = models.reduce((sum, model) => {
-        if (!model.visible) return sum;
-        const triangleCount = Number.isFinite(model.polygonCount)
-            ? Math.max(0, Math.floor(model.polygonCount))
-            : 0;
-        return sum + triangleCount;
-    }, 0);
-
-    if (visibleModelTriangles <= 0) {
-        return STAGING_PREALLOC_MIN_BYTES;
-    }
-
-    const estimatedBytes = Math.ceil(
-        visibleModelTriangles * BYTES_PER_TRIANGLE_XYZ * STAGING_PREALLOC_HEADROOM,
-    );
-
-    return Math.max(STAGING_PREALLOC_MIN_BYTES, estimatedBytes);
-}
-
-function resolveMeshChunkTargetBytes(initialMeshStagingBytes: number): number {
-    const dynamicTarget = Math.ceil(initialMeshStagingBytes / STAGING_CHUNK_TARGET_DIVISOR);
-    return Math.max(
-        STAGING_CHUNK_TARGET_MIN_BYTES,
-        Math.min(STAGING_CHUNK_TARGET_MAX_BYTES, dynamicTarget),
-    );
 }
 
 export type SliceExportOrchestratorOptions = {
@@ -174,7 +147,7 @@ export type SliceExportResult = {
             zaaPattern?: 'uniform' | 'halton' | 'base2';
             zaaDuplicateZ?: boolean;
             modelTriangleCount: number;
-            triangleFloatCount: number;
+            triangleCount: number;
             buildWidthMm: number;
             buildDepthMm: number;
             layerHeightMm: number;
@@ -182,18 +155,8 @@ export type SliceExportResult = {
             metadataJsonBytes: number;
             exportThumbnailProvided: boolean;
             exportThumbnailBytes: number;
-            initialMeshStagingBytes: number;
-            meshChunkTargetBytes: number;
-            meshEncoding: 'raw_f32' | 'quantized_u16';
-            meshQuantization: {
-                minX: number;
-                minY: number;
-                minZ: number;
-                maxX: number;
-                maxY: number;
-                maxZ: number;
-            } | null;
-            meshTransferMode: 'single-shot' | 'streamed';
+            /** What this slice uploaded: the support primitives and the raft. */
+            meshBytes: number;
         };
         nativePerf: {
             perf: NativeSlicerPerfMetrics | null;
@@ -202,14 +165,12 @@ export type SliceExportResult = {
             bridgeInvokeRoundTripMs: number | null;
             bridgeTotalMs: number | null;
             bridgePayloadChars: number | null;
-            triangleFloatCount: number | null;
-            meshBytesLen: number | null;
             stageMeshMs: number | null;
             stageMeshBytes: number | null;
             stageMeshChunkCount: number | null;
             stageMeshAvgChunkBytes: number | null;
             stageMeshThroughputMiBPerSec: number | null;
-            /** The native mesh store before the mesh went in and after the slice took it. */
+            /** The native mesh store before the slice's uploads and after the slice read them. */
             meshStore: {
                 before: NativeMeshStoreStats | null;
                 after: NativeMeshStoreStats | null;
@@ -230,29 +191,39 @@ export type SliceExportResult = {
     };
 };
 
-/** The slice mesh's id in the native mesh store, while it is there for the slice to take. */
-type SliceMeshHandle = { core: TauriCoreModule | null; meshId: string | null };
+/** The native mesh store entries one slice holds, for the run to let go of. */
+type SliceRun = {
+    core: TauriCoreModule | null;
+    leaseId: string;
+    prepared: PreparedResidentModelsForOutput | null;
+    /** The support primitive and raft ids; the slice drops them once read. */
+    uploads: string[];
+};
 
 /**
  * Orchestrates export via DragonFruit Desktop native slicer.
  *
- * The slice takes its mesh out of the native mesh store. A run that fails or is aborted
- * before then drops the mesh here, so nothing is left behind for the budget to evict.
+ * The slice reads the models' resident meshes, leased for the run so the store's budget
+ * cannot evict them, and the support primitives and raft uploaded for it. Every run releases
+ * its lease and drops what it uploaded, whether the slice read it or not.
  */
 export async function runSliceExportOrchestrator(options: SliceExportOrchestratorOptions): Promise<SliceExportResult> {
-    const sliceMesh: SliceMeshHandle = { core: null, meshId: null };
+    const run: SliceRun = { core: null, leaseId: crypto.randomUUID(), prepared: null, uploads: [] };
     try {
-        return await sliceAndExport(options, sliceMesh);
+        return await sliceAndExport(options, run);
     } finally {
-        if (sliceMesh.core && sliceMesh.meshId) {
-            await dropNativeMeshes(sliceMesh.core, [sliceMesh.meshId]).catch(() => undefined);
+        const { core } = run;
+        if (core) {
+            await dropNativeMeshes(core, run.uploads).catch(() => undefined);
+            await core.invoke('mesh_store_release_lease', { leaseId: run.leaseId }).catch(() => undefined);
+            run.prepared?.dispose();
         }
     }
 }
 
 async function sliceAndExport(
     options: SliceExportOrchestratorOptions,
-    sliceMesh: SliceMeshHandle,
+    run: SliceRun,
 ): Promise<SliceExportResult> {
     throwIfAborted(options.abortSignal);
     const orchestratorStartMs = performance.now();
@@ -325,7 +296,7 @@ async function sliceAndExport(
     if (!core) {
         throw new Error('Native slicer requires DragonFruit Desktop (Tauri). JS/WebGPU slicing has been removed.');
     }
-    sliceMesh.core = core;
+    run.core = core;
 
     options.onProgress?.(0, 1, 'Preparing');
     emitDiagnosticProgress('Preparing mesh', 0, 1, {
@@ -333,226 +304,83 @@ async function sliceAndExport(
         modelCount: visibleModels.length,
     });
 
-    const initialMeshStagingBytes = estimateInitialMeshStagingBytes(visibleModels);
-    // Keep outside crossings and closed surfaces intact. Plate-box quantization
-    // clamps those coordinates; surface clipping removes the closing crossings.
-    // The rasterizer alone crops the filled spans to the printable dimensions.
-    const meshTransportBytesEstimate = initialMeshStagingBytes;
-    const meshTransportEncoding = MESH_TRANSPORT_ENCODING;
-    const meshTransportQuantization = null;
-    const meshChunkTargetBytes = resolveMeshChunkTargetBytes(meshTransportBytesEstimate);
-    // The slice mesh always goes in as an upload, so it never pushes kept meshes out of the
-    // store's budget. A small one is sent whole once built; a larger one in chunks while it is
-    // built, so the whole soup is never held twice.
-    const meshTransferChunked = meshTransportBytesEstimate > STAGE_MESH_SINGLE_SHOT_MAX_BYTES;
-    const meshTransferMode: 'single-shot' | 'streamed' = meshTransferChunked
-        ? 'streamed'
-        : 'single-shot';
-    let meshUpload: NativeMeshUpload | null = null;
     const meshStoreBefore = await nativeMeshStoreStats(core).catch(() => null);
-
-    let cumulativeBytesStage = 0;
-    let stageMeshIpcMs = 0;
-    let stageMeshChunkCount = 0;
-    let lastStageProgressUpdateMs = 0;
-    let lastStageProgressUpdateBytes = 0;
-
-    const maybeEmitStageProgress = () => {
-        const nowMs = performance.now();
-        const shouldEmitProgress = stageMeshChunkCount === 1
-            || (nowMs - lastStageProgressUpdateMs) >= STAGE_PROGRESS_UPDATE_MIN_INTERVAL_MS
-            || (cumulativeBytesStage - lastStageProgressUpdateBytes) >= STAGE_PROGRESS_UPDATE_MIN_BYTES;
-        if (!shouldEmitProgress) return;
-
-        const mb = Math.round(cumulativeBytesStage / (1024 * 1024));
-        options.onProgress?.(0, 1, `Transferring Mesh (${mb} MB)`);
-        lastStageProgressUpdateMs = nowMs;
-        lastStageProgressUpdateBytes = cumulativeBytesStage;
-    };
-
-    const handleMeshChunk = async (chunk: Uint8Array) => {
-        throwIfAborted(options.abortSignal);
-        if (!meshUpload) {
-            throw new Error('The slice mesh upload was not started before its first chunk.');
-        }
-
-        cumulativeBytesStage += chunk.byteLength;
-        stageMeshChunkCount += 1;
-        maybeEmitStageProgress();
-
-        const appendStart = performance.now();
-        const received = await meshUpload.append(chunk);
-        stageMeshIpcMs += performance.now() - appendStart;
-        if (received > 0) {
-            cumulativeBytesStage = received;
-        }
-    };
 
     const modifierBakeStartMs = performance.now();
     options.onProgress?.(0, 1, 'Baking Modifiers');
-    const preparedModelsForOutput = await prepareLoadedModelsForOutput(visibleModels);
+    const prepared = await prepareResidentModelsForOutput(core, visibleModels, run.leaseId);
+    run.prepared = prepared;
     const modifierBakeMs = performance.now() - modifierBakeStartMs;
 
-    const survivingCombinedModels = preparedModelsForOutput.models.filter((model) => {
+    const survivingCombinedModels = prepared.parts.filter(({ model, triangleCount }) => {
         const modelTriangleCount = model.geometry.meshDefects?.nativeRepairReport?.model_triangle_count;
         if (!modelTriangleCount || modelTriangleCount <= 0) return false;
-        const position = model.geometry.geometry.getAttribute('position');
-        const totalTriangleCount = Math.floor(
-            (model.geometry.geometry.getIndex()?.count ?? position?.count ?? 0) / 3,
-        );
-        return modelTriangleCount < totalTriangleCount;
+        return modelTriangleCount < triangleCount;
     });
     if (survivingCombinedModels.length > 0) {
-        preparedModelsForOutput.dispose();
         throw new Error(
             `Classified support geometry was not separated before slicing: ${survivingCombinedModels
-                .map((model) => model.name)
+                .map((part) => part.model.name)
                 .join(', ')}`,
         );
     }
 
     logDebug('Prepared models for slice/export handoff', {
         visibleModelCount: visibleModels.length,
-        preparedModelCount: preparedModelsForOutput.models.length,
-        modifiedModelCount: preparedModelsForOutput.modifiedModelCount,
+        preparedModelCount: prepared.parts.length,
+        modifiedModelCount: prepared.modifiedModelCount,
         modifierBakeMs,
     });
-    // Support tips shrink while the mesh is prepared, before the job is
+    // Support tips shrink while the supports are walked, before the job is
     // assembled, so the anti-aliasing is resolved here first; assembleSliceJob
     // resolves the same request again below.
+    const rasterSettings = resolveSliceRasterSettings({
+        printerProfile: options.printerProfile,
+        materialProfile: options.materialProfile,
+    });
     const { supportTipShrinkPercent } = resolveSliceJobAntiAliasing({
         printerProfile: options.printerProfile,
         materialProfile: options.materialProfile,
-        layerHeightMm: resolveSliceRasterSettings({
-            printerProfile: options.printerProfile,
-            materialProfile: options.materialProfile,
-        }).layerHeightMm,
+        layerHeightMm: rasterSettings.layerHeightMm,
         request: options.antiAliasing,
     });
     const meshPrepStartMs = performance.now();
-    let solidMesh: Awaited<ReturnType<typeof buildSolidSliceMeshForWasm>>;
-    try {
-        if (meshTransferChunked) {
-            meshUpload = await beginNativeUpload(core, meshTransportBytesEstimate);
-            sliceMesh.meshId = meshUpload.meshId;
-        }
-
-        logDebug('Initialized mesh staging buffer', {
-            initialMeshStagingBytes,
-            initialMeshStagingMiB: Number((initialMeshStagingBytes / (1024 * 1024)).toFixed(2)),
-            meshChunkTargetBytes,
-            meshChunkTargetMiB: Number((meshChunkTargetBytes / (1024 * 1024)).toFixed(2)),
-            meshTransportBytesEstimate,
-            meshTransportEncoding,
-            meshTransferMode,
-        });
-
-        solidMesh = await buildSolidSliceMeshForWasm({
-            models: preparedModelsForOutput.models,
-            printerProfile: options.printerProfile,
-            materialProfile: options.materialProfile,
-            filenameBase: options.filenameBase,
-            plateOffsetMm: options.plateOffsetMm,
-            supportTipShrinkPercent,
-            flushBinaryMeshChunk: meshTransferChunked ? handleMeshChunk : undefined,
-            meshChunkTargetBytes,
-        });
-    } finally {
-        preparedModelsForOutput.dispose();
-    }
+    const supportSink = dfspSink();
+    walkSupportPrimitives(
+        new Set(visibleModels.map((model) => model.id)),
+        supportTipShrinkPercent,
+        visibleModels,
+        supportSink,
+    );
+    const supports = supportSink.finish();
+    // Model sections first (the native side takes them as the prefix), then support.
+    const sliceParts = sliceMeshParts(prepared.parts, options.printerProfile);
+    const bodies: BufferGeometry[] = sliceParts.flatMap((part) => (part.body === undefined ? [] : [part.geometry]));
     const meshPrepMs = performance.now() - meshPrepStartMs;
 
-    if (!meshUpload) {
-        const soup = solidMesh.trianglesXYZ;
-        const mb = Math.round(soup.byteLength / (1024 * 1024));
-        options.onProgress?.(0, 1, `Transferring Mesh (${mb} MB)`);
-
-        const sendStart = performance.now();
-        meshUpload = await beginNativeUpload(core, soup.byteLength);
-        sliceMesh.meshId = meshUpload.meshId;
-        await meshUpload.append(new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength));
-        stageMeshIpcMs += performance.now() - sendStart;
-        stageMeshChunkCount = 1;
+    throwIfAborted(options.abortSignal);
+    const uploadStartMs = performance.now();
+    const supportPrimitivesId = await putNativeBuffer(core, supports.dfsp);
+    run.uploads.push(supportPrimitivesId);
+    const raftMeshId = supports.raft ? await putNativeIndexedMesh(core, supports.raft) : null;
+    if (raftMeshId) run.uploads.push(raftMeshId);
+    const { missing } = await core.invoke<{ missing: string[] }>('mesh_store_lease', {
+        leaseId: run.leaseId,
+        meshIds: run.uploads,
+        clientId: await openNativeMeshClient(core),
+    });
+    if (missing.length > 0) {
+        throw new NativeMeshStoreError('missing', `mesh-store/missing: ${missing.join(',')}`);
     }
-    const finishStart = performance.now();
-    const finished = await meshUpload.finish();
-    stageMeshIpcMs += performance.now() - finishStart;
-    cumulativeBytesStage = finished.bytes;
+    const uploadMs = performance.now() - uploadStartMs;
+    const uploadBytes = supports.dfsp.byteLength
+        + (supports.raft ? dfimByteLength(supports.raft.positions.length / 3, supports.raft.index.length / 3) : 0);
 
-    logDebug('Solid mesh prepared for native backend', {
-        source: `${solidMesh.sourceWidthPx}x${solidMesh.sourceHeightPx}`,
-        output: `${solidMesh.widthPx}x${solidMesh.heightPx}`,
-        packingMode: solidMesh.xPackingMode,
-        totalLayers: solidMesh.totalLayers,
-        meshPrepMs,
-        stagedMeshBytes: cumulativeBytesStage,
-        stagedMeshChunkCount: stageMeshChunkCount,
-        stageMeshIpcMs,
-        meshTransportEncoding,
-        meshTransferMode,
-        modifiedModelCount: preparedModelsForOutput.modifiedModelCount,
-    });
-    emitDiagnosticProgress('Preparing mesh complete', 1, 1, {
-        meshPrepMs,
-        triangleFloatCount: solidMesh.trianglesXYZ.length,
-        totalLayers: solidMesh.totalLayers,
-    });
-
-    options.onProgress?.(0, solidMesh.totalLayers, 'Staging');
-
+    const tankMaterials = multiTankMaterials(options.printerProfile);
     const perfSettings = getSavedSlicingPerformanceSettings();
 
-    const assembled = assembleSliceJob({
-        printerProfile: options.printerProfile,
-        materialProfile: options.materialProfile,
-        scene: {
-            totalLayers: solidMesh.totalLayers,
-            tallestObjectHeightMm: solidMesh.tallestObjectHeightMm,
-            models: solidMesh.models,
-        },
-        dither: options,
-        antiAliasing: options.antiAliasing,
-    });
-
-    const nativeJob = {
-        ...buildNativeSliceJob(assembled, {
-            pngCompressionMode: solidMesh.pngCompressionStrategy,
-            aaOnSupportsFallback: perfSettings.aaOnSupportsExperimental === true,
-            modelTriangleCount: solidMesh.modelTriangleCount,
-        }),
-        exportThumbnailPngBase64: options.exportThumbnailPng && options.exportThumbnailPng.length > 0
-            ? encodeBytesToBase64(options.exportThumbnailPng)
-            : null,
-        trianglesXYZ: solidMesh.trianglesXYZ,
-        tankCount: solidMesh.tankCount,
-        triangleTankIndex: solidMesh.triangleTankIndex,
-        meshEncoding: meshTransportEncoding,
-        meshQuantization: meshTransportQuantization,
-        outputPath: options.outputPath?.trim() || null,
-        metadataJson: await attachJobMetadataPayloads(
-            assembled.metadataJson,
-            { models: visibleModels },
-            getJobMetadataPayloadDeclarations(),
-        ),
-    };
-
-    const coreStartMs = performance.now();
-    logDebug('Native slicing starting…');
-    logDebug('Native slicing AA settings', {
-        antiAliasingLevel: nativeJob.antiAliasingLevel,
-        antiAliasingMode: nativeJob.antiAliasingMode,
-        blurBrushRadiusPx: nativeJob.blurBrushRadiusPx,
-        zBlurRadiusLayers: nativeJob.zBlurRadiusLayers,
-        zaaKernel: nativeJob.zaaKernel,
-        zaaPattern: nativeJob.zaaPattern,
-        zaaDuplicateZ: nativeJob.zaaDuplicateZ,
-    });
-
-    let progressTotal = solidMesh.totalLayers;
+    let progressTotal = 1;
     let progressDone = 0;
-
-    options.onProgress?.(0, solidMesh.totalLayers, 'Slicing');
-
     const slicerProgressCallback = (done: number, total: number, phase: string) => {
         progressTotal = Math.max(1, total);
         progressDone = Math.max(0, Math.min(done, progressTotal));
@@ -563,20 +391,104 @@ async function sliceAndExport(
         );
     };
 
-    const sliceMeshId = sliceMesh.meshId;
-    if (!sliceMeshId) {
-        throw new Error('The slice mesh never reached the native mesh store.');
-    }
-    const encodedArtifact = await sliceSolidAndEncodeWithNativeSlicerToTempPath(
-        nativeJob,
-        sliceMeshId,
-        options.abortSignal,
-        slicerProgressCallback,
-    );
-    // The slice took the mesh: nothing is left to drop.
-    sliceMesh.meshId = null;
+    const { encodedArtifact, nativeJob, totalLayers, coreSlicingMs } = await withResidentMeshes(core, bodies, async (bodyIds) => {
+        let body = 0;
+        const assemblyJson = JSON.stringify({
+            plateOffsetMm: [options.plateOffsetMm?.dxMm ?? 0, options.plateOffsetMm?.dyMm ?? 0],
+            parts: sliceParts.map((part) => ({
+                meshId: part.body === undefined ? prepared.parts[part.item].meshId : bodyIds[body++],
+                center: part.center.toArray(),
+                matrix: part.matrix.elements,
+                ranges: part.ranges,
+            })),
+            supportPrimitivesId,
+            raftMeshId,
+        });
+        // The layer count comes from the assembled mesh's height, which only the native slicer builds.
+        const maxZ = await core.invoke<number | null>('mesh_slice_assembly_max_z', { assemblyJson });
+        if (maxZ === null) {
+            throw new Error('Unable to prepare world-space triangles from visible models.');
+        }
+        const layers = resolveSliceLayerCount({
+            maxZMm: maxZ,
+            printerProfile: options.printerProfile,
+            layerHeightMm: rasterSettings.layerHeightMm,
+        });
+
+        logDebug('Slice assembly prepared for native backend', {
+            source: `${rasterSettings.sourceResolutionX}x${rasterSettings.sourceResolutionY}`,
+            output: `${rasterSettings.widthPx}x${rasterSettings.heightPx}`,
+            packingMode: rasterSettings.xPackingMode,
+            totalLayers: layers.totalLayers,
+            meshPrepMs,
+            parts: sliceParts.length,
+            uploadBytes,
+            uploadMs,
+            modifiedModelCount: prepared.modifiedModelCount,
+        });
+        emitDiagnosticProgress('Preparing mesh complete', 1, 1, {
+            meshPrepMs,
+            totalLayers: layers.totalLayers,
+        });
+
+        options.onProgress?.(0, layers.totalLayers, 'Staging');
+
+        const assembled = assembleSliceJob({
+            printerProfile: options.printerProfile,
+            materialProfile: options.materialProfile,
+            scene: {
+                ...layers,
+                models: prepared.parts.map((part) => describeSliceJobModel(part.model)),
+            },
+            dither: options,
+            antiAliasing: options.antiAliasing,
+        });
+
+        const job = {
+            ...buildNativeSliceJob(assembled, {
+                pngCompressionMode: perfSettings.pngCompressionStrategy,
+                aaOnSupportsFallback: perfSettings.aaOnSupportsExperimental === true,
+            }),
+            exportThumbnailPngBase64: options.exportThumbnailPng && options.exportThumbnailPng.length > 0
+                ? encodeBytesToBase64(options.exportThumbnailPng)
+                : null,
+            tankCount: tankMaterials.length > 0 ? tankMaterials.length : 1,
+            outputPath: options.outputPath?.trim() || null,
+            metadataJson: await attachJobMetadataPayloads(
+                assembled.metadataJson,
+                { models: visibleModels },
+                getJobMetadataPayloadDeclarations(),
+            ),
+        };
+
+        const coreStartMs = performance.now();
+        logDebug('Native slicing starting…');
+        logDebug('Native slicing AA settings', {
+            antiAliasingLevel: job.antiAliasingLevel,
+            antiAliasingMode: job.antiAliasingMode,
+            blurBrushRadiusPx: job.blurBrushRadiusPx,
+            zBlurRadiusLayers: job.zBlurRadiusLayers,
+            zaaKernel: job.zaaKernel,
+            zaaPattern: job.zaaPattern,
+            zaaDuplicateZ: job.zaaDuplicateZ,
+        });
+
+        progressTotal = layers.totalLayers;
+        options.onProgress?.(0, layers.totalLayers, 'Slicing');
+        const artifact = await sliceSolidAndEncodeWithNativeSlicerToTempPath(
+            job,
+            assemblyJson,
+            options.abortSignal,
+            slicerProgressCallback,
+        );
+        return {
+            encodedArtifact: artifact,
+            nativeJob: job,
+            totalLayers: layers.totalLayers,
+            coreSlicingMs: performance.now() - coreStartMs,
+        };
+    });
     const meshStoreAfter = await nativeMeshStoreStats(core).catch(() => null);
-    const coreSlicingMs = performance.now() - coreStartMs;
     logDebug('Native slicing completed', { coreSlicingMs });
 
     throwIfAborted(options.abortSignal);
@@ -591,13 +503,11 @@ async function sliceAndExport(
     const totalElapsedMs = performance.now() - orchestratorStartMs;
     options.onProgress?.(progressTotal, progressTotal, 'Handoff');
     const layersPerSecond = totalElapsedMs > 0
-        ? (solidMesh.totalLayers * 1000) / totalElapsedMs
+        ? (totalLayers * 1000) / totalElapsedMs
         : null;
-    const stageMeshAvgChunkBytes = stageMeshChunkCount > 0
-        ? (cumulativeBytesStage / stageMeshChunkCount)
-        : null;
-    const stageMeshThroughputMiBPerSec = stageMeshIpcMs > 0
-        ? ((cumulativeBytesStage / (1024 * 1024)) / (stageMeshIpcMs / 1000))
+    const uploadCount = run.uploads.length;
+    const stageMeshThroughputMiBPerSec = uploadMs > 0
+        ? ((uploadBytes / (1024 * 1024)) / (uploadMs / 1000))
         : null;
 
     return {
@@ -617,7 +527,7 @@ async function sliceAndExport(
             totalElapsedMs,
             meshPrepMs,
             coreSlicingMs,
-            totalLayers: solidMesh.totalLayers,
+            totalLayers,
             layersPerSecond,
             jobConfig: {
                 outputFormat: format.outputFormat,
@@ -645,8 +555,8 @@ async function sliceAndExport(
                 zaaKernel: nativeJob.zaaKernel,
                 zaaPattern: nativeJob.zaaPattern,
                 zaaDuplicateZ: nativeJob.zaaDuplicateZ,
-                modelTriangleCount: nativeJob.modelTriangleCount,
-                triangleFloatCount: nativeJob.trianglesXYZ.length,
+                modelTriangleCount: encodedArtifact.meshInput?.modelTriangleCount ?? 0,
+                triangleCount: encodedArtifact.meshInput?.triangleCount ?? 0,
                 buildWidthMm: nativeJob.buildWidthMm,
                 buildDepthMm: nativeJob.buildDepthMm,
                 layerHeightMm: nativeJob.layerHeightMm,
@@ -654,11 +564,7 @@ async function sliceAndExport(
                 metadataJsonBytes: nativeJob.metadataJson.length,
                 exportThumbnailProvided: Boolean(options.exportThumbnailPng && options.exportThumbnailPng.length > 0),
                 exportThumbnailBytes: options.exportThumbnailPng?.length ?? 0,
-                initialMeshStagingBytes: meshTransportBytesEstimate,
-                meshChunkTargetBytes,
-                meshEncoding: meshTransportEncoding,
-                meshQuantization: meshTransportQuantization,
-                meshTransferMode,
+                meshBytes: uploadBytes,
             },
             nativePerf: {
                 perf: encodedArtifact.perf,
@@ -667,14 +573,10 @@ async function sliceAndExport(
                 bridgeInvokeRoundTripMs: encodedArtifact.bridge?.invokeRoundTripMs ?? null,
                 bridgeTotalMs: encodedArtifact.bridge?.bridgeTotalMs ?? null,
                 bridgePayloadChars: encodedArtifact.bridge?.payloadChars ?? null,
-                triangleFloatCount: encodedArtifact.bridge?.triangleFloatCount ?? null,
-                meshBytesLen: encodedArtifact.bridge?.meshBytesLen ?? null,
-                stageMeshMs: stageMeshIpcMs > 0
-                    ? stageMeshIpcMs
-                    : (encodedArtifact.bridge?.stageMeshMs ?? null),
-                stageMeshBytes: cumulativeBytesStage > 0 ? cumulativeBytesStage : null,
-                stageMeshChunkCount: stageMeshChunkCount > 0 ? stageMeshChunkCount : null,
-                stageMeshAvgChunkBytes,
+                stageMeshMs: uploadMs,
+                stageMeshBytes: uploadBytes,
+                stageMeshChunkCount: uploadCount,
+                stageMeshAvgChunkBytes: uploadBytes / uploadCount,
                 stageMeshThroughputMiBPerSec,
                 meshStore: {
                     before: meshStoreBefore,

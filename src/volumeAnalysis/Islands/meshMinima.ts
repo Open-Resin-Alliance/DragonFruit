@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { withResidentMesh, type ResidentWorldTransform } from '@/utils/residentMesh';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import type { DetectedIsland } from './types';
 
 /** Raw shape returned by the `scan_mesh_minima` Tauri command (camelCase). */
@@ -9,18 +11,20 @@ interface RawLocalMinimum {
 }
 
 /**
- * Invoke the stateless Rust mesh-minima scanner on world-space (build-plate)
- * positions and map the result to unified {@link DetectedIsland}s (source
- * 'minima'). The Tauri import is dynamic so this module is inert in a non-Tauri
- * (plain browser) context — it simply rejects, and the caller treats that as a
- * non-fatal "no minima". No ROIs, no brushes — just coordinates.
+ * Runs the Rust mesh-minima scanner on the geometry's resident mesh placed in world space
+ * (build plate) by `world`, mapped to {@link DetectedIsland}s (source 'minima'). Rejects
+ * outside Tauri; callers treat that as "no minima".
  */
-export async function scanMeshMinima(positions: Float32Array, k?: number): Promise<DetectedIsland[]> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  const raw = await invoke<RawLocalMinimum[]>('scan_mesh_minima', {
-    positions: Array.from(positions),
-    k,
-  });
+export async function scanMeshMinima(
+  geometry: THREE.BufferGeometry,
+  world: ResidentWorldTransform,
+  k?: number,
+): Promise<DetectedIsland[]> {
+  const core = await loadTauriCore();
+  if (!core) throw new Error('scanMeshMinima: the Tauri runtime is not available');
+  const raw = await withResidentMesh(core, geometry, (meshId) => (
+    core.invoke<RawLocalMinimum[]>('scan_mesh_minima', { meshId, world, k })
+  ));
   return raw.map((m, i) => ({
     id: `m${i}`,
     source: 'minima' as const,

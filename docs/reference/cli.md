@@ -16,7 +16,7 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 │  print ─── save, read-bytes, read-layer, cleanup            │
 │  info                                                       │
 └─────────────────────────────────────────────────────────────┘
-        ▲ positions.bin / .nanodlp
+        ▲ mesh.dfim / .nanodlp
         │
 ┌─────────────────────────────────────────────────────────────┐
 │  dragonfruit-ts-cli (TypeScript / tsx)                       │
@@ -31,7 +31,7 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 
 **Shared file formats** — both CLIs and the GUI operate on the same data:
 - `.voxl` — scene + support state (VOXL V2 binary container)
-- `positions.bin` — flat `f32` triangle vertices `[x,y,z,...]`
+- `mesh.dfim` — indexed mesh (DFIM: `f32` vertex positions + `u32` triangle indices; see `docs/dev/mesh-wire-formats.md`)
 - `.nanodlp` — sliced layer archive (ZIP of PNGs)
 
 ---
@@ -71,9 +71,9 @@ Every command prints `[command] Xms` timing to stderr.
 
 | Command | Description | Wraps |
 |---------|-------------|-------|
-| `mesh read-stl <input.stl> -o <dir>` | Parse binary STL → `positions.bin` + `mesh-info.json` | `cli::load_binary_stl` |
-| `mesh info <dir-or-stl> [--json]` | Print triangles, bbox, volume | `geometry::parse_triangles` + `cli::compute_bbox` |
-| `mesh export-stl -i <dir> -o <out.stl>` | Write `positions.bin` back to binary STL | `cli::read_positions_bin` |
+| `mesh read-stl <input.stl> -o <dir>` | Parse binary STL → `mesh.dfim` + `mesh-info.json` | `cli::load_binary_stl` |
+| `mesh info <dir-or-stl> [--json]` | Print triangles, bbox, volume | `islands::geometry::mesh_triangles` + `cli::compute_bbox` |
+| `mesh export-stl -i <dir> -o <out.stl>` | Write `mesh.dfim` back to binary STL | `cli::read_mesh_dfim` |
 
 **Example:**
 ```bash
@@ -119,16 +119,27 @@ dragonfruit-cli island full model.stl -o /tmp/islands --json
 | Command | Description | Wraps |
 |---------|-------------|-------|
 | `slice run <input> -o <out.nanodlp> [--job <job.json>] [--json]` | Full slice → archive | `engine::slice_with_progress_v3_to_path` |
+| `slice run --assembly <dir> -o <out> --job <job.json> [--json]` | Slice a slice assembly instead of one mesh | `assembly::assemble_triangles` → the prebuilt-triangle entrypoints |
+| `slice assembly-max-z <dir>` | Print `{ "max_z": … }`, the height the assembly's layer count comes from (`null` without vertices) | `assembly::assembly_max_z` |
 | `slice preview-layer <archive> --layer N -o <out.png>` | Extract layer PNG | Same as Tauri `read_print_layer_png` |
 | `slice info` | List formats + defaults | `encoders::registry::supported_output_formats` |
 
-**Input:** STL file or `positions.bin` (from `mesh read-stl` or `scene slice` merge).
+**Input:** STL file, `.voxl`, or `mesh.dfim` (from `mesh read-stl` or `scene slice` merge).
 
 **`--job <job.json>`** takes the whole job instead of the flags below: the
 payload the app hands the native slicer (`toNativeMetadataPayload`), without the
 mesh, which still comes from the input file. Every field comes from the file,
 the layer count included; a zero `model_triangle_count` means the input's
 count. It cannot be combined with the job flags. `scene slice` uses it.
+
+**`--assembly <dir>`** slices the scene as the desktop app hands it to the native
+slicer, from files instead of the native mesh store: `assembly.json` is the app's
+`assemblyJson` (`dev/native-mesh-store.md`) with each `meshId` replaced by a
+`meshFile` (`part-<i>.dfim`), `supportPrimitivesId` by `supportPrimitivesFile`
+(DFSP, `dev/mesh-wire-formats.md`) and `raftMeshId` by `raftMeshFile`, all beside
+it. It needs `--job`; the model triangle count and per-triangle tanks come from
+the assembly. **`--dump-mesh <mesh.dfim>`** also writes the mesh being sliced,
+assembled or read, as DFIM, so two runs can be compared vertex by vertex.
 
 **Key flags for `slice run`** (without `--job`):
 - `--layer-height 0.05` — layer step (mm)
@@ -192,7 +203,7 @@ and prints `[command] Xms` to stderr.
 | `scene transform-model <voxl> --id <id> [--position x,y,z] [--rotate x,y,z] [--scale x,y,z]` | Set transform | VOXL mutation |
 | `scene duplicate <voxl> --id <id> [--count N] [--offset x,y,z]` | Duplicate model | VOXL mutation |
 | `scene arrange <voxl> --mesh-dir <dir> [--spacing 2] [--build-width-mm 218] [--build-depth-mm 122] [--anchor center]` | Auto-arrange on plate | `highPrecisionArrange` (SAT nesting) |
-| `scene slice <voxl> -o <out> --mesh-dir <dir> [--plate <id or n>] [--printer <profile.json>] [--material <material.json>] [--aa-preset P] [--aa-settings <aa.json>] [--lut-curves <curves.json>]` | Merge + slice via Rust, with the job the app would build | Loads STLs → applies transforms → `assembleSliceJob` → `dragonfruit-cli slice run` |
+| `scene slice <voxl> -o <out> --mesh-dir <dir> [--plate <id or n>] [--printer <profile.json>] [--material <material.json>] [--aa-preset P] [--aa-settings <aa.json>] [--lut-curves <curves.json>] [--legacy-mesh] [--dump-mesh <mesh.dfim>]` | Assemble + slice via Rust, with the job the app would build | Loads STLs → applies transforms → `assembleSliceJob` → `dragonfruit-cli slice run` |
 | `scene load <voxl> [--json]` | Dump full scene | `voxl/codec::parseVoxlAuto` |
 
 **`scene slice` builds the same job as the app.** With `--printer` (an official
@@ -248,12 +259,18 @@ anti-aliasing and compression included. What the app takes from its
 performance settings gets the defaults: `auto` PNG compression and no AA on
 supports.
 
-The slice mesh is assembled by the app's own orchestrator
-(`buildSolidSliceMeshForWasm`): it merges the models, the scene's parametric
-supports and an optional raft, orders model triangles before support triangles,
-passes the model count as the split point so support-only anti-aliasing and tip
-penetration land where the GUI puts them, and derives the layer count — the same
-code the GUI slice runs, so `scene slice` stays in parity with it. Support tip
+With a printer, the slice is assembled by the app's own code: `sliceMeshParts`
+orders each model's triangles model section first and assigns tanks,
+`walkSupportPrimitives` resolves the scene's parametric supports into DFSP
+records and an optional raft, and `scene slice` writes them as a slice assembly
+(`part-<i>.dfim`, `supports.dfsp`, `raft.dfim`, `assembly.json`) for
+`slice run --assembly`, which builds the mesh the way the desktop slice does. The
+layer count comes from `slice assembly-max-z`, as the app's comes from
+`mesh_slice_assembly_max_z`, so `scene slice` stays in parity with the GUI slice.
+`--legacy-mesh` instead has `buildSolidSliceMeshForWasm` merge the whole mesh in
+TypeScript into `mesh.dfim`, with the model count as the split point, for parity
+runs against the assembly; `--dump-mesh <mesh.dfim>` passes through to
+`slice run`. Support tip
 penetration resolves against the printer/material the job already activated in
 the profile store, so it matches the GUI. `--raft off|solid|line` adds a raft
 under rooted supports (default `off`): the VOXL does not record a raft choice,
@@ -424,7 +441,7 @@ Non-JSON mode prints `[command] Xms` to stderr.
 |---|---|
 | `slice_solid_native` | `slice run` (to stdout via `--json`) |
 | `slice_solid_native_to_temp_path` | `slice run -o <path>` |
-| `mesh_store_put` / `mesh_store_begin` | implicit (CLI reads STL/positions.bin directly) |
+| `mesh_store_put` | implicit (CLI reads STL/mesh.dfim directly) |
 | `cancel_slicing` | N/A (CLI runs to completion) |
 | `run_island_scan_native` | `island full` |
 | `save_print_file` / `save_print_file_from_path` | `print save` |
@@ -452,7 +469,7 @@ Comprehensive audit of every data-producing operation across Rust, Tauri IPC, an
 | # | Command | Status | CLI Equivalent | Notes |
 |---|---------|--------|----------------|-------|
 | 1 | `slice_solid_native` | COVERED | `slice run --json` | Returns archive bytes |
-| 2 | `mesh_store_put` / `mesh_store_begin` | IMPLICIT | CLI reads files directly | Mesh upload to the native store |
+| 2 | `mesh_store_put` | IMPLICIT | CLI reads files directly | Mesh upload to the native store |
 | 3 | `slice_solid_native_to_temp_path` | COVERED | `slice run -o <path>` | Two-phase slice |
 | 4 | `cancel_slicing` | N/A | — | CLI runs to completion |
 | 5 | `run_island_scan_native` | COVERED | `island full` | Full pipeline |
@@ -477,9 +494,9 @@ Comprehensive audit of every data-producing operation across Rust, Tauri IPC, an
 
 | Module | Public Functions | Used in CLI | Not in CLI |
 |--------|-----------------|-------------|------------|
-| `engine` | `slice_with_progress_v3`, `slice_with_progress_v3_to_path`, `slice_and_rasterize_v3`, `dispatch_encode_by_format`, `dispatch_encode_by_format_to_path` | `slice_with_progress_v3_to_path` | `slice_and_rasterize_v3` (internal), `dispatch_encode_*` (internal) |
-| `cli` | `load_binary_stl`, `write_positions_bin`, `read_positions_bin`, `compute_bbox`, `write_json`, `read_json`, `write_rle_mask_json`, `read_rle_mask_json`, `write_rle_labels_json`, `read_rle_labels_json`, `ensure_dir` | All 11 | — |
-| `geometry` | `parse_triangles` | Yes | — |
+| `engine` | `slice_with_progress_v3`, `slice_with_progress_v3_to_path`, `slice_with_progress_v3_to_path_from_triangles`, `slice_and_rasterize_v3`, `dispatch_encode_by_format`, `dispatch_encode_by_format_to_path` | `slice_with_progress_v3_to_path_from_triangles` | `slice_and_rasterize_v3` (internal), `dispatch_encode_*` (internal) |
+| `cli` | `load_binary_stl`, `write_mesh_dfim`, `read_mesh_dfim`, `compute_bbox`, `write_json`, `read_json`, `write_rle_mask_json`, `read_rle_mask_json`, `write_rle_labels_json`, `read_rle_labels_json`, `ensure_dir` | All 11 | — |
+| `geometry` | `build_triangles` | Yes | — |
 | `islands::rasterize` | `rasterize_for_island_scan` | Yes | — |
 | `islands::scan` | `scan_layer` | Yes | — |
 | `islands::tracker` | `IslandTracker::new`, `process_layer`, `get_islands`, `finalize_islands` | All 4 | — |

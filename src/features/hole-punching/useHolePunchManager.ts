@@ -13,7 +13,8 @@ import type { HolePunchPanelState } from '@/features/hole-punching/HolePunchPane
 import type { HollowingPanelState } from '@/features/hollowing';
 import type { ModelMeshModifiers, ModelMeshModifiersHistoryOptions } from '@/features/mesh-modifiers/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
-import { snapshotGeometryPositions, geometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { snapshotGeometryPositions, restoreGeometryFromSnapshot } from '@/utils/geometrySnapshot';
+import { cloneResidentGeometry } from '@/utils/residentMesh';
 import {
   getDirectionScaleFactor,
   getRadialScaleFactor,
@@ -31,9 +32,9 @@ import {
   serializeHolePunchPlacements,
   serializeSingleHolePunchPlacement,
 } from '@/features/hole-punching/holePunchPersistence';
-import { buildGeometryVersionKey, disposeHollowPreviewCacheEntry } from '@/features/hollowing/hollowingPreviewCache';
+import { disposeHollowPreviewCacheEntry } from '@/features/hollowing/hollowingPreviewCache';
 import type { HollowPreviewCacheEntry, HollowingSourceEntry } from '@/features/hollowing/hollowingPreviewTypes';
-import { openPunchSource, punchStoredSource, type PunchOptions } from '@/utils/meshPunching';
+import { punchFromGeometry, type PunchOptions } from '@/utils/meshPunching';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
 import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import {
@@ -828,7 +829,7 @@ export function useHolePunchManager({
     }
   }, [persistHolePunchPlacementsForModel, sceneActiveModel]);
 
-  const handleDeleteSelectedHolePunchPlacement = React.useCallback(() => {
+  const handleDeleteSelectedHolePunchPlacement = React.useCallback(async () => {
     const activeModel = sceneActiveModel;
     if (!activeModel || selectedHolePunchPlacementIds.length === 0) return;
 
@@ -857,14 +858,14 @@ export function useHolePunchManager({
         holePunchSourcePositionsBase64: undefined,
         holePunchSourcePositionCount: undefined,
       };
-      const restored = geometryFromSnapshot({
+      const restored = await restoreGeometryFromSnapshot({
         sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
         sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
       });
       // The geometry and the modifiers go back as one undo step.
       let replaced = false;
       if (restored) {
-        const restoredGeometry = restored.clone();
+        const restoredGeometry = cloneResidentGeometry(restored);
         replaced = replaceModelGeometry(activeModel.id, restoredGeometry, REMOVE_HOLE_PUNCHING_LABEL, {
           meshModifiersAfter: clearedModifiers,
         });
@@ -949,7 +950,7 @@ export function useHolePunchManager({
     selectedHolePunchPlacementIds.length,
   ]);
 
-  const handleResetHolePunch = React.useCallback(() => {
+  const handleResetHolePunch = React.useCallback(async () => {
     const activeModel = sceneActiveModel;
     const activeModelId = activeModel?.id ?? null;
     if (!activeModelId || !activeModel) return;
@@ -963,14 +964,14 @@ export function useHolePunchManager({
       holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
       holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     };
-    const restored = geometryFromSnapshot({
+    const restored = await restoreGeometryFromSnapshot({
       sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
       sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
     });
     // The geometry and the modifiers go back as one undo step.
     let replaced = false;
     if (restored) {
-      const restoredGeometry = restored.clone();
+      const restoredGeometry = cloneResidentGeometry(restored);
       replaced = replaceModelGeometry(activeModel.id, restoredGeometry, RESET_HOLE_PUNCHING_LABEL, {
         meshModifiersAfter: resetModifiers,
       });
@@ -1070,7 +1071,7 @@ export function useHolePunchManager({
           holePunchSourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
           holePunchSourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
         };
-        const restored = geometryFromSnapshot({
+        const restored = await restoreGeometryFromSnapshot({
           sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
           sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
         });
@@ -1078,7 +1079,7 @@ export function useHolePunchManager({
         // The geometry and the modifiers go back as one undo step.
         let replaced = false;
         if (restored) {
-          const restoredGeometry = restored.clone();
+          const restoredGeometry = cloneResidentGeometry(restored);
           replaced = replaceModelGeometry(activeModel.id, restoredGeometry, REMOVE_HOLE_PUNCHING_LABEL, {
             meshModifiersAfter: removedModifiers,
           });
@@ -1109,14 +1110,14 @@ export function useHolePunchManager({
           };
 
           if (useAppendOnlyFastPath) {
-            sourceGeometry = activeModel.geometry.geometry.clone();
+            sourceGeometry = cloneResidentGeometry(activeModel.geometry.geometry);
             ownsSourceGeometry = true;
             sourceSnapshot = {
               sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64 ?? '',
               sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount ?? 0,
             };
           } else if (hasStoredPunchSource) {
-            const restoredFromSnapshot = geometryFromSnapshot({
+            const restoredFromSnapshot = await restoreGeometryFromSnapshot({
               sourcePositionsBase64: activeModel.meshModifiers?.holePunchSourcePositionsBase64,
               sourcePositionCount: activeModel.meshModifiers?.holePunchSourcePositionCount,
             });
@@ -1130,7 +1131,7 @@ export function useHolePunchManager({
             ownsSourceGeometry = true;
             sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
           } else {
-            sourceGeometry = activeModel.geometry.geometry.clone();
+            sourceGeometry = cloneResidentGeometry(activeModel.geometry.geometry);
             ownsSourceGeometry = true;
             sourceSnapshot = snapshotGeometryPositions(sourceGeometry);
           }
@@ -1212,22 +1213,7 @@ export function useHolePunchManager({
             }),
           };
 
-          const punchSourceKey = useAppendOnlyFastPath
-            ? `${activeModel.id}::append:${buildGeometryVersionKey(activeModel.geometry.geometry)}::${appendOnlyNewPlacements.length}`
-            : hasStoredPunchSource
-            ? `${activeModel.id}::hole-source:${activeModel.meshModifiers?.holePunchSourcePositionCount ?? 0}:${activeModel.meshModifiers?.holePunchSourcePositionsBase64?.length ?? 0}`
-            : `${activeModel.id}::geom:${buildGeometryVersionKey(activeModel.geometry.geometry)}`;
-
-          const sourceId = await openPunchSource(sourceGeometry, punchSourceKey);
-          if (!sourceId) {
-            if (ownsSourceGeometry) {
-              sourceGeometry.dispose();
-            }
-            showOperationError(holePunchDesktopOnlyMessage(_));
-            return;
-          }
-
-          const result = await punchStoredSource(sourceId, punchOptions);
+          const result = await punchFromGeometry(sourceGeometry, punchOptions);
           if (!result) {
             if (ownsSourceGeometry) {
               sourceGeometry.dispose();
@@ -1257,10 +1243,7 @@ export function useHolePunchManager({
           beginFinalizing('holePunch');
           await nextPaint();
 
-          const nextGeometry = new THREE.BufferGeometry();
-          nextGeometry.setAttribute('position', new THREE.BufferAttribute(result.positions, 3));
-          nextGeometry.computeVertexNormals();
-          nextGeometry.computeBoundingBox();
+          const nextGeometry = result.geometry;
           nextGeometry.computeBoundingSphere();
 
           // The punched geometry and the modifiers that record it land as one undo step.

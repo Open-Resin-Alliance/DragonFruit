@@ -15,6 +15,7 @@ import { majorityVote, encodePickId } from './pickingUtils';
 import { reportPickingRenderSample } from './pickingDiagnostics';
 import { getClipBounds } from '@/components/scene/SceneCanvas/clipBoundsStore';
 import { clonePickSubtree, shouldExcludeFromPickClone } from './pickClone';
+import { modelGeometryOf } from '@/supports/autoSupport/meshStore';
 import type { PickableRegistration, PickingConfig } from './types';
 import { attempt } from '@/utils/compilerControlFlow';
 
@@ -226,6 +227,8 @@ export function PickingRenderer({
         return;
       }
       if (child instanceof THREE.Mesh) {
+        // A model node may draw only a range or a display mesh of its own mesh.
+        child.geometry = modelGeometryOf(source as THREE.Mesh);
         child.material = pickMaterial;
       }
     });

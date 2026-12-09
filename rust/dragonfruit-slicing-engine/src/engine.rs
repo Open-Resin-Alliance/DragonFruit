@@ -7,7 +7,7 @@ use crate::encode::encode_grayscale_png;
 use crate::encoders::registry::{
     find_encoder, find_encoder_by_hint_or_source, supported_output_formats,
 };
-use crate::geometry::{parse_triangles, project_triangles_inplace};
+use crate::geometry::{build_triangles, project_triangles_inplace, PixelProjection, Triangle};
 use crate::index::build_layer_index;
 use crate::metrics::{add_elapsed, EncodeStageCounters, SlicingPerfV3};
 use crate::pipeline::{render_layers_bounded, render_layers_rle, render_layers_rle_encoded};
@@ -52,8 +52,18 @@ pub enum SlicerV3Error {
         build_width_mm: f32,
         build_depth_mm: f32,
     },
-    #[error("invalid triangle buffer length: expected multiple of 9, got {0}")]
+    #[error("invalid vertex buffer length: expected multiple of 3, got {0}")]
+    InvalidVertexBuffer(usize),
+    #[error("invalid triangle index buffer length: expected multiple of 3, got {0}")]
     InvalidTriangleBuffer(usize),
+    #[error("triangle index out of range: triangle {triangle} index {index} >= {vertex_count} vertices")]
+    TriangleIndexOutOfRange {
+        triangle: usize,
+        index: u32,
+        vertex_count: usize,
+    },
+    #[error("invalid model triangle count: {model} model triangles for {triangles} triangles")]
+    InvalidModelTriangleCount { model: u32, triangles: usize },
     #[error("invalid tank assignment: {indices} entries for {triangles} triangles")]
     InvalidTankAssignment { indices: usize, triangles: usize },
     #[error("png encode failed: {0}")]
@@ -95,12 +105,18 @@ fn validate_job(job: &SliceJobV3) -> Result<(), SlicerV3Error> {
             build_depth_mm: job.build_depth_mm,
         });
     }
-    if job.triangles_xyz.len() % 9 != 0 {
-        return Err(SlicerV3Error::InvalidTriangleBuffer(
-            job.triangles_xyz.len(),
-        ));
+    Ok(())
+}
+
+/// Checks the job's per-triangle fields against the triangles it is sliced with.
+fn validate_job_triangles(job: &SliceJobV3, triangle_count: usize) -> Result<(), SlicerV3Error> {
+    validate_job(job)?;
+    if job.model_triangle_count as usize > triangle_count {
+        return Err(SlicerV3Error::InvalidModelTriangleCount {
+            model: job.model_triangle_count,
+            triangles: triangle_count,
+        });
     }
-    let triangle_count = job.triangles_xyz.len() / 9;
     if !job.triangle_tank_index.is_empty() && job.triangle_tank_index.len() != triangle_count {
         return Err(SlicerV3Error::InvalidTankAssignment {
             indices: job.triangle_tank_index.len(),
@@ -108,6 +124,86 @@ fn validate_job(job: &SliceJobV3) -> Result<(), SlicerV3Error> {
         });
     }
     Ok(())
+}
+
+/// Validates `vertices_xyz`/`triangle_indices` and builds the job's triangles from them.
+fn job_triangles(job: &SliceJobV3) -> Result<Vec<Triangle>, SlicerV3Error> {
+    if job.vertices_xyz.len() % 3 != 0 {
+        return Err(SlicerV3Error::InvalidVertexBuffer(job.vertices_xyz.len()));
+    }
+    if job.triangle_indices.len() % 3 != 0 {
+        return Err(SlicerV3Error::InvalidTriangleBuffer(
+            job.triangle_indices.len(),
+        ));
+    }
+    let vertex_count = job.vertices_xyz.len() / 3;
+    if let Some(position) = job
+        .triangle_indices
+        .iter()
+        .position(|&index| index as usize >= vertex_count)
+    {
+        return Err(SlicerV3Error::TriangleIndexOutOfRange {
+            triangle: position / 3,
+            index: job.triangle_indices[position],
+            vertex_count,
+        });
+    }
+    validate_job_triangles(job, job.triangle_indices.len() / 3)?;
+    Ok(build_triangles(
+        job.vertices_xyz.as_chunks::<3>().0,
+        job.triangle_indices.as_chunks::<3>().0,
+    ))
+}
+
+/// Projects `triangles` for `raster_job` unless `projected` says they already are.
+fn project_triangles_if_needed(
+    triangles: &mut [Triangle],
+    raster_job: &SliceJobV3,
+    projected: Option<PixelProjection>,
+) {
+    if projected != Some(PixelProjection::from_job(raster_job)) {
+        project_triangles_inplace(triangles, raster_job);
+    }
+}
+
+/// Raster-width multiplier the RLE raster stages apply for SSAA.
+fn rle_ssaa_factor(job: &SliceJobV3) -> usize {
+    // Vertical AA and Blur AA both own antialiasing in post-process, so keep
+    // rasterization at native resolution and skip SSAA upscaling.
+    if is_vertical_aa_mode(&job.anti_aliasing_mode) || job.anti_aliasing_mode_is_blur() {
+        1
+    } else {
+        (job.configured_xy_aa_steps() as usize).max(1)
+    }
+}
+
+/// Job the top-level slice drivers rasterize 3DAA with; `None` rasterizes `job` itself.
+fn raster_job_for(job: &SliceJobV3) -> Option<SliceJobV3> {
+    if !is_vertical_aa_mode(&job.anti_aliasing_mode) {
+        return None;
+    }
+    let mut j = job.clone();
+    // 3DAA owns the antialiasing in the post-process (EDT + ROI blur).  Keep
+    // the internal raster pass binary; otherwise a 4x/8x Coverage pre-pass pays
+    // supersampling cost on every layer and then gets processed again by 3DAA.
+    if !zaa::use_raster_perturbation(job) {
+        j.anti_aliasing_level = "Off".to_string();
+        j.anti_aliasing_mode = "Coverage".to_string();
+        j.blur_brush_radius_px = 0;
+        j.minimum_aa_alpha_percent = 0.0;
+    }
+    j.vertices_xyz = Vec::new();
+    j.triangle_indices = Vec::new();
+    Some(j)
+}
+
+/// Whether triangles projected with `PixelProjection::from_job(job)` reach the
+/// rasterizer without being re-projected.
+pub fn can_preproject_triangles_for_job(job: &SliceJobV3) -> bool {
+    let raster_job = raster_job_for(job);
+    let raster_job = raster_job.as_ref().unwrap_or(job);
+    rle_ssaa_factor(raster_job) == 1
+        && PixelProjection::from_job(raster_job) == PixelProjection::from_job(job)
 }
 
 #[inline]
@@ -831,7 +927,7 @@ struct SupportMaskLayer {
 }
 
 impl SupportMaskContext {
-    fn from_job(job: &SliceJobV3, triangles_xyz: &[f32]) -> Option<Self> {
+    fn from_triangles(job: &SliceJobV3, triangles: &[Triangle]) -> Option<Self> {
         if job.aa_on_supports {
             eprintln!(
                 "[SupportAA] full-mask support context disabled: aa_on_supports=true"
@@ -839,7 +935,7 @@ impl SupportMaskContext {
             return None;
         }
 
-        let total_triangles = triangles_xyz.len() / 9;
+        let total_triangles = triangles.len();
         let model_triangle_count = (job.model_triangle_count as usize).min(total_triangles);
         if model_triangle_count == 0 || model_triangle_count >= total_triangles {
             eprintln!(
@@ -866,7 +962,7 @@ impl SupportMaskContext {
         support_job.aa_on_supports = true;
         support_job.model_triangle_count = 0;
 
-        let mut triangles = parse_triangles(triangles_xyz);
+        let mut triangles = triangles.to_vec();
         project_triangles_inplace(&mut triangles, &support_job);
         let layer_index = build_layer_index(
             &triangles,
@@ -1079,52 +1175,6 @@ fn apply_topology_gated_post_blur_floors(
                 *px = 0;
             }
         }
-    }
-}
-
-/// Returns an inclusive `(first_layer, last_layer)` window where model geometry
-/// can exist, based on model-triangle Z extents.
-///
-/// When model/support split metadata is unavailable, returns `None` and callers
-/// should keep 3DAA enabled for all layers.
-fn resolve_model_active_layer_window(job: &SliceJobV3) -> Option<(u32, u32)> {
-    let total_triangles = job.triangles_xyz.len() / 9;
-    let model_triangles = (job.model_triangle_count as usize).min(total_triangles);
-
-    // No split metadata (or model-only mesh): fall back to full-range processing.
-    if model_triangles == 0 || model_triangles >= total_triangles {
-        return None;
-    }
-
-    let mut min_z = f32::INFINITY;
-    let mut max_z = f32::NEG_INFINITY;
-
-    for tri in 0..model_triangles {
-        let base = tri * 9;
-        let z0 = job.triangles_xyz[base + 2];
-        let z1 = job.triangles_xyz[base + 5];
-        let z2 = job.triangles_xyz[base + 8];
-        for z in [z0, z1, z2] {
-            if z.is_finite() {
-                min_z = min_z.min(z);
-                max_z = max_z.max(z);
-            }
-        }
-    }
-
-    if !min_z.is_finite() || !max_z.is_finite() || max_z < 0.0 {
-        return None;
-    }
-
-    let layer_h = job.layer_height_mm.max(f32::EPSILON);
-    let max_layer = job.total_layers.saturating_sub(1) as i64;
-    let first = ((min_z / layer_h).floor() as i64).clamp(0, max_layer) as u32;
-    let last = ((max_z / layer_h).ceil() as i64).clamp(0, max_layer) as u32;
-
-    if first > last {
-        None
-    } else {
-        Some((first, last))
     }
 }
 
@@ -2139,11 +2189,10 @@ fn forward_to_encode(
 fn rasterize_vertical_aa_streaming_v3(
     job: &SliceJobV3,
     raster_job: &SliceJobV3,
-    // Raw triangle float data for the raster job, taken by value so it can be
-    // freed immediately after `parse_triangles` completes — before the long
-    // render loop begins.  The caller should pass job.triangles_xyz.clone()
-    // here; the clone is short-lived (freed after parse_triangles returns).
-    raster_triangles_xyz: Vec<f32>,
+    // Triangles for the raster job, taken by value so they are owned by the
+    // rasterizer; `projected` says which projection their pixel fields hold.
+    raster_triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
     requires_area_stats: bool,
     collect_png_layers: bool,
     collect_raw_mask_layers: bool,
@@ -2435,12 +2484,10 @@ fn rasterize_vertical_aa_streaming_v3(
     // They are recovered at the end via `encode_handle_guard.finish()`.
     // ──────────────────────────────────────────────────────────────────────────
 
-    // `raster_job.triangles_xyz` is intentionally cleared above to avoid a
-    // multi-GB duplicate. Build support masking from the real external mesh
-    // buffer or classified model/support boundaries silently disappear.
+    // Build support masking from the real triangles or classified
+    // model/support boundaries silently disappear.
     let mut support_mask_context =
-        SupportMaskContext::from_job(raster_job, &raster_triangles_xyz);
-    let model_active_layer_window = resolve_model_active_layer_window(raster_job);
+        SupportMaskContext::from_triangles(raster_job, &raster_triangles);
 
     // Pending queue for symmetric forward-compensation blending.
     //
@@ -2717,9 +2764,7 @@ fn rasterize_vertical_aa_streaming_v3(
                     }
 
                     // Topology mask: binary occupancy for z-blending and forward compensation.
-                    let apply_model_aa = model_active_layer_window
-                        .map(|(first, last)| layer_index >= first && layer_index <= last)
-                        .unwrap_or(true);
+                    let apply_model_aa = true;
 
                     let mut model_non_empty = false;
                     let mut topology_non_empty = false;
@@ -3397,9 +3442,10 @@ fn rasterize_vertical_aa_streaming_v3(
                     SlicerV3Error::LayerPreview("3DAA pump channel closed unexpectedly".to_string())
                 })
         };
-        slice_and_rasterize_v3_owned(
+        slice_and_rasterize_v3_from_triangles(
             raster_job,
-            raster_triangles_xyz,
+            raster_triangles,
+            projected,
             requires_area_stats,
             false,
             false,
@@ -3536,31 +3582,10 @@ pub fn slice_with_progress_v3(
     let requires_raw_mask_layers = encoder.requires_raw_mask_layers();
 
     let is_3daa = is_vertical_aa_mode(&job.anti_aliasing_mode);
-    let use_raster_perturbation = is_3daa && zaa::use_raster_perturbation(job);
 
     // Pre-compute Coverage raster job for Vertical2. Doing this before the RLE
     // guard means the streaming path can reuse it without duplication.
-    //
-    // 3DAA owns the antialiasing in the post-process (EDT + ROI blur).  Keep
-    // the internal raster pass binary; otherwise a 4x/8x Coverage pre-pass pays
-    // supersampling cost on every layer and then gets processed again by 3DAA.
-    let raster_job_owned: Option<SliceJobV3> = if is_3daa {
-        let mut j = job.clone();
-        if !use_raster_perturbation {
-            j.anti_aliasing_level = "Off".to_string();
-            j.anti_aliasing_mode = "Coverage".to_string();
-            j.blur_brush_radius_px = 0;
-            j.minimum_aa_alpha_percent = 0.0;
-        }
-        // Don't keep a redundant copy of triangles_xyz in the clone — it can be
-        // several GB for dense 12K jobs.  We pass job.triangles_xyz separately
-        // to rasterize_vertical_aa_streaming_v3, which frees it right after
-        // parse_triangles (i.e., before the multi-minute render loop).
-        j.triangles_xyz = Vec::new();
-        Some(j)
-    } else {
-        None
-    };
+    let raster_job_owned = raster_job_for(job);
     let raster_job: &SliceJobV3 = raster_job_owned.as_ref().unwrap_or(job);
 
     // RLE streaming path — no full-image pixel buffer.
@@ -3820,7 +3845,8 @@ pub fn slice_with_progress_v3(
         rasterize_vertical_aa_streaming_v3(
             job,
             raster_job,
-            job.triangles_xyz.clone(),
+            job_triangles(job)?,
+            None,
             requires_area_stats,
             requires_png_layers,
             requires_raw_mask_layers,
@@ -3887,20 +3913,33 @@ pub fn slice_with_progress_v3(
 pub fn slice_and_rasterize_rle_v3(
     job: &SliceJobV3,
     compute_area_stats: bool,
+    on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    slice_and_rasterize_rle_v3_from_triangles(
+        job,
+        job_triangles(job)?,
+        None,
+        compute_area_stats,
+        on_rle_layer,
+        on_progress,
+        cancel_flag,
+    )
+}
+
+fn slice_and_rasterize_rle_v3_from_triangles(
+    job: &SliceJobV3,
+    mut triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    compute_area_stats: bool,
     mut on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
+    validate_job_triangles(job, triangles.len())?;
 
-    // Vertical AA and Blur AA both own antialiasing in post-process, so keep
-    // rasterization at native resolution and skip SSAA upscaling.
-    let ssaa_factor =
-        if is_vertical_aa_mode(&job.anti_aliasing_mode) || job.anti_aliasing_mode_is_blur() {
-            1usize
-        } else {
-            (job.configured_xy_aa_steps() as usize).max(1)
-        };
+    let ssaa_factor = rle_ssaa_factor(job);
     let use_raster_perturbation = is_vertical_aa_mode(&job.anti_aliasing_mode)
         && zaa::use_raster_perturbation(job)
         && job.effective_xy_aa_steps() > 1;
@@ -3920,13 +3959,13 @@ pub fn slice_and_rasterize_rle_v3(
     // Build the job that drives the rasterizer.  When SSAA is active we scale
     // the pixel dimensions up by `ssaa_factor` and force the rasterizer into
     // binary mode (AA settings cleared), so the ultra-fast streaming binary RLE
-    // engine is used unchanged.  Triangles are NOT copied here — they're parsed
-    // from the original `job` below and then projected at the (potentially
-    // super-resolved) raster dimensions.
+    // engine is used unchanged.  Triangles are NOT copied here — they're
+    // projected below at the (potentially super-resolved) raster dimensions.
     let raster_job_owned: Option<SliceJobV3> =
         if ssaa_factor > 1 || (blur_radius > 0 && !use_raster_perturbation) {
             let mut j = job.clone();
-            j.triangles_xyz = Vec::new(); // avoid copying potentially-GB mesh data
+            j.vertices_xyz = Vec::new(); // avoid copying potentially-GB mesh data
+            j.triangle_indices = Vec::new();
             j.anti_aliasing_level = "Off".to_string();
             j.anti_aliasing_mode = "Coverage".to_string();
             j.blur_brush_radius_px = 0;
@@ -3943,8 +3982,7 @@ pub fn slice_and_rasterize_rle_v3(
         };
     let raster_job = raster_job_owned.as_ref().unwrap_or(job);
 
-    let mut triangles = parse_triangles(&job.triangles_xyz);
-    project_triangles_inplace(&mut triangles, raster_job);
+    project_triangles_if_needed(&mut triangles, raster_job, projected);
     let support_split_model_triangle_count =
         if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
             let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
@@ -4048,16 +4086,6 @@ pub fn slice_and_rasterize_rle_v3(
     Ok((rendered_layers, layer_area_stats, perf))
 }
 
-fn triangles_to_flat_xyz(triangles: &[crate::geometry::Triangle]) -> Vec<f32> {
-    let mut xyz = Vec::with_capacity(triangles.len() * 9);
-    for triangle in triangles {
-        for vertex in [triangle.a, triangle.b, triangle.c] {
-            xyz.extend_from_slice(&[vertex.x, vertex.y, vertex.z]);
-        }
-    }
-    xyz
-}
-
 fn accumulate_perf(total: &mut SlicingPerfV3, part: &SlicingPerfV3) {
     total.index_build_ns = total.index_build_ns.saturating_add(part.index_build_ns);
     total.render_wall_ns = total.render_wall_ns.saturating_add(part.render_wall_ns);
@@ -4078,14 +4106,18 @@ fn accumulate_perf(total: &mut SlicingPerfV3, part: &SlicingPerfV3) {
 
 fn slice_single_tank_rle_layers(
     job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
     compute_area_stats: bool,
     on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
     if is_vertical_aa_mode(&job.anti_aliasing_mode) {
-        let (_, stats, perf) = slice_and_rasterize_perturb_3daa_rle_v3(
+        let (_, stats, perf) = slice_and_rasterize_perturb_3daa_rle_from_triangles(
             job,
+            triangles,
+            projected,
             compute_area_stats,
             on_rle_layer,
             None,
@@ -4095,8 +4127,10 @@ fn slice_single_tank_rle_layers(
         )?;
         Ok((stats, perf))
     } else {
-        let (_, stats, perf) = slice_and_rasterize_rle_v3(
+        let (_, stats, perf) = slice_and_rasterize_rle_v3_from_triangles(
             job,
+            triangles,
+            projected,
             compute_area_stats,
             on_rle_layer,
             on_progress,
@@ -4108,6 +4142,8 @@ fn slice_single_tank_rle_layers(
 
 fn collect_single_tank_rle_layers(
     job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
     compute_area_stats: bool,
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
@@ -4115,6 +4151,8 @@ fn collect_single_tank_rle_layers(
     let mut layers = vec![Vec::new(); job.total_layers as usize];
     let (stats, perf) = slice_single_tank_rle_layers(
         job,
+        triangles,
+        projected,
         compute_area_stats,
         |layer_idx, runs| {
             if let Some(slot) = layers.get_mut(layer_idx as usize) {
@@ -4137,6 +4175,26 @@ fn collect_single_tank_rle_layers(
 pub fn slice_and_rasterize_rle_multi_tank_v3(
     job: &SliceJobV3,
     compute_area_stats: bool,
+    on_rle_tank_layer: impl FnMut(u32, u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    slice_and_rasterize_rle_multi_tank_from_triangles(
+        job,
+        job_triangles(job)?,
+        None,
+        compute_area_stats,
+        on_rle_tank_layer,
+        on_progress,
+        cancel_flag,
+    )
+}
+
+fn slice_and_rasterize_rle_multi_tank_from_triangles(
+    job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    compute_area_stats: bool,
     mut on_rle_tank_layer: impl FnMut(
         u32,
         u32,
@@ -4145,14 +4203,13 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
+    validate_job_triangles(job, triangles.len())?;
     if !job.is_multi_tank() {
         return Err(SlicerV3Error::UnsupportedOutput(
             "multi-tank slicing needs tank_count > 1".to_string(),
         ));
     }
 
-    let triangles = parse_triangles(&job.triangles_xyz);
     let tanks = crate::tanks::partition_triangles_by_tank(job, &triangles);
     let total_layers = job.total_layers;
     let mut layer_area_stats = vec![LayerAreaStatsV3::default(); total_layers as usize];
@@ -4176,7 +4233,8 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
             let mut tank_job = job.clone();
             tank_job.tank_count = 1;
             tank_job.triangle_tank_index = Vec::new();
-            tank_job.triangles_xyz = triangles_to_flat_xyz(&tank.triangles);
+            tank_job.vertices_xyz = Vec::new();
+            tank_job.triangle_indices = Vec::new();
             // The partition keeps the job's order and supports only ever trail the
             // model triangles, so the per-tank split is a plain count.
             tank_job.model_triangle_count =
@@ -4197,6 +4255,8 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
 
             let (tank_stats, tank_perf) = slice_single_tank_rle_layers(
                 &tank_job,
+                tank.triangles.clone(),
+                projected,
                 compute_area_stats,
                 |layer, runs| on_rle_tank_layer(layer, tank_index, runs),
                 tank_progress,
@@ -4222,7 +4282,8 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
     let mut pre_aa_job = job.clone();
     pre_aa_job.tank_count = 1;
     pre_aa_job.triangle_tank_index = Vec::new();
-    pre_aa_job.triangles_xyz = Vec::new();
+    pre_aa_job.vertices_xyz = Vec::new();
+    pre_aa_job.triangle_indices = Vec::new();
     pre_aa_job.model_triangle_count = 0;
     pre_aa_job.aa_on_supports = true;
     pre_aa_job.minimum_aa_alpha_percent = 0.0;
@@ -4270,10 +4331,10 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
     } else {
         &triangles[..]
     };
-    let mut union_job = pre_aa_job.clone();
-    union_job.triangles_xyz = triangles_to_flat_xyz(union_model_tris);
     let (union_aa, _, union_perf) = collect_single_tank_rle_layers(
-        &union_job,
+        &pre_aa_job,
+        union_model_tris.to_vec(),
+        projected,
         false,
         make_pass_progress(0),
         cancel_flag,
@@ -4289,12 +4350,10 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
         } else {
             &tank.triangles[..]
         };
-        let flat_xyz = triangles_to_flat_xyz(model_tris);
-
-        let mut bin_pass_job = binary_job.clone();
-        bin_pass_job.triangles_xyz = flat_xyz.clone();
         let (bin_layers, _, bin_perf) = collect_single_tank_rle_layers(
-            &bin_pass_job,
+            &binary_job,
+            model_tris.to_vec(),
+            projected,
             false,
             make_pass_progress(1 + tank_pos * 2),
             cancel_flag,
@@ -4303,10 +4362,10 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
         tank_binary.push(bin_layers);
 
         check_cancel()?;
-        let mut aa_pass_job = pre_aa_job.clone();
-        aa_pass_job.triangles_xyz = flat_xyz;
         let (aa_layers, tank_stats, aa_perf) = collect_single_tank_rle_layers(
-            &aa_pass_job,
+            &pre_aa_job,
+            model_tris.to_vec(),
+            projected,
             compute_area_stats,
             make_pass_progress(2 + tank_pos * 2),
             cancel_flag,
@@ -4322,10 +4381,10 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
 
     let support_binary = if has_raw_supports {
         check_cancel()?;
-        let mut support_job = binary_job;
-        support_job.triangles_xyz = triangles_to_flat_xyz(&triangles[model_triangle_count..]);
         let (support_layers, _, support_perf) = collect_single_tank_rle_layers(
-            &support_job,
+            &binary_job,
+            triangles[model_triangle_count..].to_vec(),
+            projected,
             false,
             make_pass_progress(1 + 2 * tanks.len()),
             cancel_flag,
@@ -4457,14 +4516,40 @@ pub fn slice_and_rasterize_rle_blocks_v3(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
+    slice_and_rasterize_rle_blocks_from_triangles(
+        job,
+        job_triangles(job)?,
+        None,
+        blocks,
+        compute_area_stats,
+        encode_block_fn,
+        on_block,
+        on_progress,
+        cancel_flag,
+    )
+}
 
-    let ssaa_factor =
-        if is_vertical_aa_mode(&job.anti_aliasing_mode) || job.anti_aliasing_mode_is_blur() {
-            1usize
-        } else {
-            (job.configured_xy_aa_steps() as usize).max(1)
-        };
+#[allow(clippy::too_many_arguments)]
+fn slice_and_rasterize_rle_blocks_from_triangles(
+    job: &SliceJobV3,
+    mut triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    blocks: &[crate::rle::RleBlockSpec],
+    compute_area_stats: bool,
+    encode_block_fn: Option<
+        Arc<
+            dyn Fn(u32, u32, &[crate::rle::RleRun]) -> Result<Vec<u8>, SlicerV3Error>
+                + Send
+                + Sync,
+        >,
+    >,
+    on_block: impl FnMut(u32, u32, crate::pipeline::RleBlockPayload) -> Result<(), SlicerV3Error>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    validate_job_triangles(job, triangles.len())?;
+
+    let ssaa_factor = rle_ssaa_factor(job);
     let use_raster_perturbation = is_vertical_aa_mode(&job.anti_aliasing_mode)
         && zaa::use_raster_perturbation(job)
         && job.effective_xy_aa_steps() > 1;
@@ -4484,7 +4569,8 @@ pub fn slice_and_rasterize_rle_blocks_v3(
     let raster_job_owned: Option<SliceJobV3> =
         if ssaa_factor > 1 || (blur_radius > 0 && !use_raster_perturbation) {
             let mut j = job.clone();
-            j.triangles_xyz = Vec::new();
+            j.vertices_xyz = Vec::new();
+            j.triangle_indices = Vec::new();
             j.anti_aliasing_level = "Off".to_string();
             j.anti_aliasing_mode = "Coverage".to_string();
             j.blur_brush_radius_px = 0;
@@ -4501,8 +4587,7 @@ pub fn slice_and_rasterize_rle_blocks_v3(
         };
     let raster_job = raster_job_owned.as_ref().unwrap_or(job);
 
-    let mut triangles = parse_triangles(&job.triangles_xyz);
-    project_triangles_inplace(&mut triangles, raster_job);
+    project_triangles_if_needed(&mut triangles, raster_job, projected);
     let support_split_model_triangle_count =
         if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
             let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
@@ -4528,7 +4613,8 @@ pub fn slice_and_rasterize_rle_blocks_v3(
     // active (mirrors `rasterize_layer_rle_with_support_split`).
     let support_job: Option<SliceJobV3> = support_split_model_triangle_count.map(|_| {
         let mut sj = raster_job.clone();
-        sj.triangles_xyz = Vec::new();
+        sj.vertices_xyz = Vec::new();
+        sj.triangle_indices = Vec::new();
         sj.anti_aliasing_level = "Off".to_string();
         sj.anti_aliasing_mode = "Coverage".to_string();
         sj.blur_brush_radius_px = 0;
@@ -4987,8 +5073,35 @@ pub fn slice_and_rasterize_perturb_3daa_rle_v3(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    slice_and_rasterize_perturb_3daa_rle_from_triangles(
+        job,
+        job_triangles(job)?,
+        None,
+        compute_area_stats,
+        on_rle_layer,
+        parallel_encode_fn,
+        on_encoded_layer,
+        on_progress,
+        cancel_flag,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn slice_and_rasterize_perturb_3daa_rle_from_triangles(
+    job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    compute_area_stats: bool,
+    on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
+    parallel_encode_fn: Option<
+        Arc<dyn Fn(u32, &[crate::rle::RleRun]) -> Result<Vec<u8>, SlicerV3Error> + Send + Sync>,
+    >,
+    on_encoded_layer: Option<&mut dyn FnMut(u32, Vec<u8>) -> Result<(), SlicerV3Error>>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
     slice_and_rasterize_perturb_3daa_rle_impl(
-        job, compute_area_stats, on_rle_layer, parallel_encode_fn, on_encoded_layer, on_progress, cancel_flag,
+        job, triangles, projected, compute_area_stats, on_rle_layer, parallel_encode_fn, on_encoded_layer, on_progress, cancel_flag,
         #[cfg(test)] None,
     )
 }
@@ -5000,8 +5113,11 @@ struct PerturbPostTestOptions {
     backend: Backend,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn slice_and_rasterize_perturb_3daa_rle_impl(
     job: &SliceJobV3,
+    mut triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
     compute_area_stats: bool,
     mut on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
     parallel_encode_fn: Option<Arc<dyn Fn(u32, &[crate::rle::RleRun]) -> Result<Vec<u8>, SlicerV3Error> + Send + Sync>>,
@@ -5010,18 +5126,18 @@ fn slice_and_rasterize_perturb_3daa_rle_impl(
     cancel_flag: Option<&AtomicBool>,
     #[cfg(test)] test_options: Option<PerturbPostTestOptions>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
+    validate_job_triangles(job, triangles.len())?;
 
     let mut raster_job = job.clone();
-    raster_job.triangles_xyz = Vec::new();
+    raster_job.vertices_xyz = Vec::new();
+    raster_job.triangle_indices = Vec::new();
     // Keep Vertical2 + zaa_kernel=perturb + AA level intact: those settings are
     // what make rasterize_layer_rle emit the sub-layer grayscale coverage.
     // Only post blur/remap is handled here.
     raster_job.blur_brush_radius_px = 0;
     raster_job.minimum_aa_alpha_percent = 0.0;
 
-    let mut triangles = parse_triangles(&job.triangles_xyz);
-    project_triangles_inplace(&mut triangles, &raster_job);
+    project_triangles_if_needed(&mut triangles, &raster_job, projected);
 
     let support_split_model_triangle_count = if !job.aa_on_supports {
         let model_count = (job.model_triangle_count as usize).min(triangles.len());
@@ -5512,16 +5628,34 @@ pub fn slice_and_rasterize_rle_encoded_v3(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
+    slice_and_rasterize_rle_encoded_from_triangles(
+        job,
+        job_triangles(job)?,
+        None,
+        compute_area_stats,
+        encode_fn,
+        on_encoded_layer,
+        on_progress,
+        cancel_flag,
+    )
+}
 
-    // Vertical AA and Blur AA both own antialiasing in post-process, so keep
-    // rasterization at native resolution and skip SSAA upscaling.
-    let ssaa_factor =
-        if is_vertical_aa_mode(&job.anti_aliasing_mode) || job.anti_aliasing_mode_is_blur() {
-            1usize
-        } else {
-            (job.configured_xy_aa_steps() as usize).max(1)
-        };
+#[allow(clippy::too_many_arguments)]
+fn slice_and_rasterize_rle_encoded_from_triangles(
+    job: &SliceJobV3,
+    mut triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    compute_area_stats: bool,
+    encode_fn: Arc<
+        dyn Fn(u32, &[crate::rle::RleRun]) -> Result<Vec<u8>, SlicerV3Error> + Send + Sync,
+    >,
+    on_encoded_layer: impl FnMut(u32, Vec<u8>) -> Result<(), SlicerV3Error>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    validate_job_triangles(job, triangles.len())?;
+
+    let ssaa_factor = rle_ssaa_factor(job);
     let use_raster_perturbation = is_vertical_aa_mode(&job.anti_aliasing_mode)
         && zaa::use_raster_perturbation(job)
         && job.effective_xy_aa_steps() > 1;
@@ -5542,7 +5676,8 @@ pub fn slice_and_rasterize_rle_encoded_v3(
     let raster_job_owned: Option<SliceJobV3> =
         if ssaa_factor > 1 || (blur_radius > 0 && !use_raster_perturbation) {
             let mut j = job.clone();
-            j.triangles_xyz = Vec::new();
+            j.vertices_xyz = Vec::new();
+            j.triangle_indices = Vec::new();
             j.anti_aliasing_level = "Off".to_string();
             j.anti_aliasing_mode = "Coverage".to_string();
             j.blur_brush_radius_px = 0;
@@ -5559,8 +5694,7 @@ pub fn slice_and_rasterize_rle_encoded_v3(
         };
     let raster_job = raster_job_owned.as_ref().unwrap_or(job);
 
-    let mut triangles = parse_triangles(&job.triangles_xyz);
-    project_triangles_inplace(&mut triangles, raster_job);
+    project_triangles_if_needed(&mut triangles, raster_job, projected);
     let support_split_model_triangle_count =
         if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
             let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
@@ -5747,14 +5881,11 @@ pub fn slice_and_rasterize_rle_encoded_v3(
 }
 
 /// Format-agnostic geometry/index/raster stage that outputs layer PNG bytes.
-/// Internal variant that takes `triangles_xyz` by value so the raw float data
-/// can be freed as soon as `parse_triangles` finishes — before the potentially
-/// multi-minute `render_layers_bounded` call.  This avoids keeping a full clone
-/// of the raw mesh data alive for the entire slicing run (which can be several
-/// GB for complex 12K jobs with dense support structures).
-fn slice_and_rasterize_v3_owned(
+#[allow(clippy::too_many_arguments)]
+fn slice_and_rasterize_v3_from_triangles(
     job: &SliceJobV3,
-    triangles_xyz: Vec<f32>,
+    mut triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
     requires_area_stats: bool,
     emit_png_layers: bool,
     emit_raw_mask_layers: bool,
@@ -5764,10 +5895,9 @@ fn slice_and_rasterize_v3_owned(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    let mut triangles = parse_triangles(&triangles_xyz);
+    validate_job_triangles(job, triangles.len())?;
     let tri_count = triangles.len();
-    let xyz_mb = (triangles_xyz.len() * std::mem::size_of::<f32>()) as f64 / 1_048_576.0;
-    project_triangles_inplace(&mut triangles, job);
+    project_triangles_if_needed(&mut triangles, job, projected);
     let index_start = std::time::Instant::now();
     let layer_index = build_layer_index(
         &triangles,
@@ -5779,12 +5909,9 @@ fn slice_and_rasterize_v3_owned(
     let tri_mb =
         (tri_count * std::mem::size_of::<crate::geometry::Triangle>()) as f64 / 1_048_576.0;
     eprintln!(
-        "[slicer] {} triangles | xyz freed={:.0}MB | tri-store={:.0}MB (held for render)",
-        tri_count, xyz_mb, tri_mb,
+        "[slicer] {} triangles | tri-store={:.0}MB (held for render)",
+        tri_count, tri_mb,
     );
-    // Drop the raw float data now — `triangles` (Vec<Triangle>) carries all the
-    // geometry needed by the rasterizer.  This can free several GB for large jobs.
-    drop(triangles_xyz);
 
     let (rendered_layers, layer_area_stats, mut perf) = render_layers_bounded(
         job,
@@ -5813,10 +5940,10 @@ pub fn slice_and_rasterize_v3(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<(RenderedLayersV3, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
-    validate_job(job)?;
-    slice_and_rasterize_v3_owned(
+    slice_and_rasterize_v3_from_triangles(
         job,
-        job.triangles_xyz.clone(),
+        job_triangles(job)?,
+        None,
         requires_area_stats,
         emit_png_layers,
         emit_raw_mask_layers,
@@ -5939,6 +6066,44 @@ pub fn slice_with_progress_v3_to_path(
     on_progress: Option<ProgressCallbackV3>,
     cancel_flag: Option<&AtomicBool>,
 ) -> Result<SlicingPerfV3, SlicerV3Error> {
+    let triangles = job_triangles(job)?;
+    slice_to_path(job, triangles, None, output_path, on_progress, cancel_flag)
+}
+
+/// [`slice_with_progress_v3_to_path`] for unprojected `triangles`; the job's
+/// `vertices_xyz`/`triangle_indices` are ignored.
+pub fn slice_with_progress_v3_to_path_from_triangles(
+    job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    output_path: &Path,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<SlicingPerfV3, SlicerV3Error> {
+    slice_to_path(job, triangles, None, output_path, on_progress, cancel_flag)
+}
+
+/// [`slice_with_progress_v3_to_path_from_triangles`] for triangles already
+/// projected with `PixelProjection::from_job(job)`.
+pub fn slice_with_progress_v3_to_path_from_projected_triangles(
+    job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    output_path: &Path,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<SlicingPerfV3, SlicerV3Error> {
+    let projected = Some(PixelProjection::from_job(job));
+    slice_to_path(job, triangles, projected, output_path, on_progress, cancel_flag)
+}
+
+fn slice_to_path(
+    job: &SliceJobV3,
+    triangles: Vec<Triangle>,
+    projected: Option<PixelProjection>,
+    output_path: &Path,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<SlicingPerfV3, SlicerV3Error> {
+    validate_job_triangles(job, triangles.len())?;
     let Some(encoder) = find_encoder(&job.output_format) else {
         return Err(SlicerV3Error::UnsupportedOutput(format!(
             "{} (supported: {})",
@@ -5953,31 +6118,10 @@ pub fn slice_with_progress_v3_to_path(
     // 3DAA mode needs full raw masks for all layers so the EDT inter-layer
     // blend pass can run before final container encoding.
     let is_3daa = is_vertical_aa_mode(&job.anti_aliasing_mode);
-    let use_raster_perturbation = is_3daa && zaa::use_raster_perturbation(job);
 
     // Pre-compute Coverage raster job for Vertical2 (needed by both the
     // streaming RLE path and the full-buffer fallback path below).
-    //
-    // 3DAA owns the antialiasing in the post-process (EDT + ROI blur).  Keep
-    // the internal raster pass binary; otherwise a 4x/8x Coverage pre-pass pays
-    // supersampling cost on every layer and then gets processed again by 3DAA.
-    let raster_job_owned: Option<SliceJobV3> = if is_3daa {
-        let mut j = job.clone();
-        if !use_raster_perturbation {
-            j.anti_aliasing_level = "Off".to_string();
-            j.anti_aliasing_mode = "Coverage".to_string();
-            j.blur_brush_radius_px = 0;
-            j.minimum_aa_alpha_percent = 0.0;
-        }
-        // Don't keep a redundant copy of triangles_xyz in the clone — it can be
-        // several GB for dense 12K jobs.  We pass job.triangles_xyz separately
-        // to rasterize_vertical_aa_streaming_v3, which frees it right after
-        // parse_triangles (i.e., before the multi-minute render loop).
-        j.triangles_xyz = Vec::new();
-        Some(j)
-    } else {
-        None
-    };
+    let raster_job_owned = raster_job_for(job);
     let raster_job: &SliceJobV3 = raster_job_owned.as_ref().unwrap_or(job);
 
     // RLE path: no full-image pixel buffer — fastest for formats like CTBv5.
@@ -6029,8 +6173,10 @@ pub fn slice_with_progress_v3_to_path(
                             }
                         }
                     };
-                    let (layer_area_stats, mut perf) = slice_and_rasterize_rle_blocks_v3(
+                    let (layer_area_stats, mut perf) = slice_and_rasterize_rle_blocks_from_triangles(
                         job,
+                        triangles,
+                        projected,
                         &blocks,
                         requires_area_stats,
                         encode_block_fn,
@@ -6074,8 +6220,10 @@ pub fn slice_with_progress_v3_to_path(
                  -> Result<(), SlicerV3Error> {
                     rle_enc.consume_rle_tank_layer(layer, tank, runs)
                 };
-                let (stats, tank_perf) = slice_and_rasterize_rle_multi_tank_v3(
+                let (stats, tank_perf) = slice_and_rasterize_rle_multi_tank_from_triangles(
                     job,
+                    triangles,
+                    projected,
                     requires_area_stats,
                     &mut tank_sink,
                     slicing_progress,
@@ -6095,8 +6243,10 @@ pub fn slice_with_progress_v3_to_path(
                     rle_enc_cell.borrow_mut().store_encoded_layer(idx, bytes);
                     Ok(())
                 };
-                let res = slice_and_rasterize_perturb_3daa_rle_v3(
+                let res = slice_and_rasterize_perturb_3daa_rle_from_triangles(
                     job,
+                    triangles,
+                    projected,
                     requires_area_stats,
                     &mut rle_sink,
                     parallel_encode_fn,
@@ -6111,8 +6261,10 @@ pub fn slice_with_progress_v3_to_path(
                     rle_enc.store_encoded_layer(idx, bytes);
                     Ok(())
                 };
-                slice_and_rasterize_rle_encoded_v3(
+                slice_and_rasterize_rle_encoded_from_triangles(
                     job,
+                    triangles,
+                    projected,
                     requires_area_stats,
                     encode_fn,
                     &mut store_sink,
@@ -6122,8 +6274,10 @@ pub fn slice_with_progress_v3_to_path(
             } else {
                 let mut rle_sink =
                     |idx: u32, runs: Vec<crate::rle::RleRun>| rle_enc.consume_rle_layer(idx, runs);
-                slice_and_rasterize_rle_v3(
+                slice_and_rasterize_rle_v3_from_triangles(
                     job,
+                    triangles,
+                    projected,
                     requires_area_stats,
                     &mut rle_sink,
                     slicing_progress,
@@ -6181,8 +6335,10 @@ pub fn slice_with_progress_v3_to_path(
                 }) as ProgressCallbackV3
             });
 
-            let (_rendered_layers, _layer_area_stats, mut perf) = slice_and_rasterize_v3(
+            let (_rendered_layers, _layer_area_stats, mut perf) = slice_and_rasterize_v3_from_triangles(
                 job,
+                triangles,
+                projected,
                 false,
                 requires_png_layers,
                 false,
@@ -6234,7 +6390,8 @@ pub fn slice_with_progress_v3_to_path(
         rasterize_vertical_aa_streaming_v3(
             job,
             raster_job,
-            job.triangles_xyz.clone(),
+            triangles,
+            projected,
             requires_area_stats,
             requires_png_layers,
             requires_raw_mask_layers,
@@ -6243,8 +6400,10 @@ pub fn slice_with_progress_v3_to_path(
             cancel_flag,
         )?
     } else {
-        slice_and_rasterize_v3(
+        slice_and_rasterize_v3_from_triangles(
             raster_job,
+            triangles,
+            projected,
             requires_area_stats,
             requires_png_layers,
             requires_raw_mask_layers,
@@ -6347,8 +6506,8 @@ mod tests {
         job.dither_enabled = true;
         job.dither_bit_depth = Some(3);
         job.model_triangle_count = 12;
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 0.25, 8.25, 12.3, 7.7);
-        push_box_triangles(&mut job.triangles_xyz, 20.0, 0.0, 0.0, 9.0, 3.0, 3.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.25, 8.25, 12.3, 7.7);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 20.0, 0.0, 0.0, 9.0, 3.0, 3.0);
         job
     }
 
@@ -6367,13 +6526,13 @@ mod tests {
                 Ok(())
             };
             super::slice_and_rasterize_perturb_3daa_rle_impl(
-                job, false, |_, _| panic!("encoded routing must not call the RLE sink"),
+                job, super::job_triangles(job).unwrap(), None, false, |_, _| panic!("encoded routing must not call the RLE sink"),
                 Some(encoder), Some(&mut sink), Some(on_progress), None,
                 Some(super::PerturbPostTestOptions { cap, backend }),
             ).unwrap();
         } else {
             super::slice_and_rasterize_perturb_3daa_rle_impl(
-                job, false, |index, runs| {
+                job, super::job_triangles(job).unwrap(), None, false, |index, runs| {
                     assert!(masks[index as usize].replace(expand_rle_to_mask(&runs, pixels)).is_none());
                     Ok(())
                 }, None, None, Some(on_progress), None,
@@ -6401,9 +6560,10 @@ mod tests {
     fn layer_simd_pipeline_slow_sink_preserves_progress_past_channel_capacity() {
         let mut job = layer_simd_test_job();
         job.total_layers = 257; // exceeds even the existing maximum channel depth (128)
-        job.triangles_xyz.clear();
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 0.25, 257.0, 12.3, 7.7);
-        push_box_triangles(&mut job.triangles_xyz, 20.0, 0.0, 0.0, 257.0, 3.0, 3.0);
+        job.vertices_xyz.clear();
+        job.triangle_indices.clear();
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.25, 257.0, 12.3, 7.7);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 20.0, 0.0, 0.0, 257.0, 3.0, 3.0);
         let expected = layer_simd_consumer_masks(&job, 1, Backend::Scalar, false);
         for cap in 1..=4 {
             let progress = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -6414,7 +6574,7 @@ mod tests {
             let mut masks = vec![None; job.total_layers as usize];
             let pixels = job.width_px as usize * job.height_px as usize;
             super::slice_and_rasterize_perturb_3daa_rle_impl(
-                &job, false, |index, runs| {
+                &job, super::job_triangles(&job).unwrap(), None, false, |index, runs| {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                     assert!(masks[index as usize].replace(expand_rle_to_mask(&runs, pixels)).is_none());
                     Ok(())
@@ -6433,7 +6593,7 @@ mod tests {
             let cancel = std::sync::atomic::AtomicBool::new(false);
             let mut arrivals = 0;
             let result = super::slice_and_rasterize_perturb_3daa_rle_impl(
-                &job, false, |_, _| {
+                &job, super::job_triangles(&job).unwrap(), None, false, |_, _| {
                     arrivals += 1;
                     cancel.store(true, std::sync::atomic::Ordering::Relaxed);
                     Err(super::SlicerV3Error::Cancelled)
@@ -6445,7 +6605,7 @@ mod tests {
             let encoder = Arc::new(|_, _runs: &[crate::rle::RleRun]| Ok(vec![1u8]));
             let mut sink = |_, _| Err(super::SlicerV3Error::LayerPreview("consumer rejected layer".into()));
             let result = super::slice_and_rasterize_perturb_3daa_rle_impl(
-                &job, false, |_, _| panic!("encoded routing must not call the RLE sink"),
+                &job, super::job_triangles(&job).unwrap(), None, false, |_, _| panic!("encoded routing must not call the RLE sink"),
                 Some(encoder), Some(&mut sink), None, None,
                 Some(super::PerturbPostTestOptions { cap, backend: Backend::detected() }),
             );
@@ -6719,8 +6879,10 @@ mod tests {
         }
     }
 
-    /// Appends the 12 triangles of an axis-aligned box to a flat triangle buffer.
-    fn push_box_xyz(xyz: &mut Vec<f32>, min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32) {
+    /// Appends the 8 vertices and 12 triangles of an axis-aligned box.
+    #[allow(clippy::too_many_arguments)]
+    fn push_box_bounds(vertices: &mut Vec<f32>, indices: &mut Vec<u32>, min_x: f32, min_y: f32, min_z: f32, max_x: f32, max_y: f32, max_z: f32) {
+        let base = (vertices.len() / 3) as u32;
         let corners = [
             [min_x, min_y, min_z], [max_x, min_y, min_z], [max_x, max_y, min_z], [min_x, max_y, min_z],
             [min_x, min_y, max_z], [max_x, min_y, max_z], [max_x, max_y, max_z], [min_x, max_y, max_z],
@@ -6733,10 +6895,9 @@ mod tests {
             [2, 3, 7], [2, 7, 6],
             [3, 0, 4], [3, 4, 7],
         ];
+        vertices.extend(corners.iter().flatten());
         for face in faces {
-            for index in face {
-                xyz.extend_from_slice(&corners[index]);
-            }
+            indices.extend(face.map(|index: u32| base + index));
         }
     }
 
@@ -7169,8 +7330,10 @@ mod tests {
     }
 
 
-    fn push_box_triangles(
-        out: &mut Vec<f32>,
+    #[allow(clippy::too_many_arguments)]
+    fn push_box(
+        vertices: &mut Vec<f32>,
+        indices: &mut Vec<u32>,
         cx: f32,
         cy: f32,
         z0: f32,
@@ -7178,6 +7341,7 @@ mod tests {
         sx: f32,
         sy: f32,
     ) {
+        let base = (vertices.len() / 3) as u32;
         let x0 = cx - sx * 0.5;
         let x1 = cx + sx * 0.5;
         let y0 = cy - sy * 0.5;
@@ -7195,7 +7359,7 @@ mod tests {
         ];
 
         let faces = [
-            [0usize, 1usize, 2usize],
+            [0u32, 1, 2],
             [0, 2, 3],
             [4, 6, 5],
             [4, 7, 6],
@@ -7209,10 +7373,9 @@ mod tests {
             [3, 0, 4],
         ];
 
-        for [a, b, c] in faces {
-            out.extend_from_slice(&verts[a]);
-            out.extend_from_slice(&verts[b]);
-            out.extend_from_slice(&verts[c]);
+        vertices.extend(verts.iter().flatten());
+        for face in faces {
+            indices.extend(face.map(|index| base + index));
         }
     }
 
@@ -7289,7 +7452,6 @@ mod tests {
             dither_enabled: false,
             dither_bit_depth: None,
             dither_device_gamma: 3.0,
-            triangles_xyz: Vec::new(),
             metadata_json: "{}".to_string(),
             ..Default::default()
         }
@@ -7336,8 +7498,8 @@ mod tests {
 
         // Keep model geometry above layer 0 so that layer contains only the
         // classified support half of the combined triangle stream.
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 2.0, 3.0, 20.0, 20.0);
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 2.0, 3.0, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
 
         let support_layer = render_perturb_3daa_rle_test_layer(&job, 0);
         assert!(
@@ -7350,8 +7512,9 @@ mod tests {
     fn perturb_3daa_rle_path_applies_xy_blur_without_full_mask_pump() {
         let mut unblurred = base_perturb_3daa_rle_test_job();
         unblurred.blur_brush_radius_px = 0;
-        push_box_triangles(
-            &mut unblurred.triangles_xyz,
+        push_box(
+            &mut unblurred.vertices_xyz,
+            &mut unblurred.triangle_indices,
             0.0,
             0.0,
             0.0,
@@ -7405,7 +7568,7 @@ mod tests {
         // A sub-layer-thick slab near layer 8 produces low, localized coverage;
         // the RLE Z blur should spread to adjacent layers, but the Aaron-style
         // radius clamp/tight Gaussian should not smear all the way to radius 8.
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 8.0, 8.25, 16.0, 16.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 8.0, 8.25, 16.0, 16.0);
 
         let masks = render_perturb_3daa_rle_masks(&job);
         let center_max = masks[8].iter().copied().max().unwrap_or(0);
@@ -7434,7 +7597,7 @@ mod tests {
         job.z_blur_radius_layers = 0;
         job.z_blend_minimum_alpha_percent = 35.0;
 
-        push_box_triangles(&mut job.triangles_xyz, 0.0, 0.0, 8.0, 8.25, 16.0, 16.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 8.0, 8.25, 16.0, 16.0);
 
         let mask = render_perturb_3daa_rle_test_layer(&job, 8);
         let nonzero: Vec<u8> = mask.into_iter().filter(|&px| px > 0).collect();
@@ -7493,20 +7656,18 @@ mod tests {
             dither_enabled: false,
             dither_bit_depth: None,
             dither_device_gamma: 3.0,
-            triangles_xyz: Vec::new(),
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
 
-        let mut flat = Vec::<f32>::new();
         // Model triangles live above the test layer; support triangles are on it.
-        push_box_triangles(&mut flat, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
 
-        job.triangles_xyz = flat;
         let mut context_job = job.clone();
-        context_job.triangles_xyz.clear();
-        let mut ctx = super::SupportMaskContext::from_job(&context_job, &job.triangles_xyz).expect(
+        context_job.vertices_xyz.clear();
+        context_job.triangle_indices.clear();
+        let mut ctx = super::SupportMaskContext::from_triangles(&context_job, &super::job_triangles(&job).unwrap()).expect(
             "split support metadata should enable support masking when support AA is disabled",
         );
         let support_layer = ctx
@@ -7569,16 +7730,13 @@ mod tests {
             dither_enabled: false,
             dither_bit_depth: None,
             dither_device_gamma: 3.0,
-            triangles_xyz: Vec::new(),
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
 
-        let mut flat = Vec::<f32>::new();
         // Model triangles live above the first layer; support triangles occupy it.
-        push_box_triangles(&mut flat, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
-        job.triangles_xyz = flat;
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
 
         let mut support_layer_runs = None;
         super::slice_and_rasterize_rle_v3(
@@ -7645,15 +7803,12 @@ mod tests {
             dither_enabled: false,
             dither_bit_depth: None,
             dither_device_gamma: 3.0,
-            triangles_xyz: Vec::new(),
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
 
-        let mut flat = Vec::<f32>::new();
-        push_box_triangles(&mut flat, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
-        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
-        job.triangles_xyz = flat;
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 1.2, 1.8, 20.0, 20.0);
+        push_box(&mut job.vertices_xyz, &mut job.triangle_indices, 0.0, 0.0, 0.0, 0.8, 20.0, 20.0);
 
         let mut support_layer_runs = None;
         super::slice_and_rasterize_rle_v3(
@@ -7710,10 +7865,10 @@ mod tests {
     }
     #[test]
     fn multi_tank_rle_delivers_one_stream_per_tank() {
-        let mut xyz = Vec::new();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         // Box A prints from Tank 1, box B from Tank 2, at opposite sides of the bed.
-        push_box_xyz(&mut xyz, -30.0, 10.0, 0.0, -10.0, 30.0, 1.0);
-        push_box_xyz(&mut xyz, 10.0, 10.0, 0.0, 30.0, 30.0, 1.0);
+        push_box_bounds(&mut vertices, &mut indices, -30.0, 10.0, 0.0, -10.0, 30.0, 1.0);
+        push_box_bounds(&mut vertices, &mut indices, 10.0, 10.0, 0.0, 30.0, 30.0, 1.0);
         let mut tank_index = vec![1u32; 12];
         tank_index.extend(vec![0u32; 12]);
 
@@ -7732,7 +7887,8 @@ mod tests {
             tank_count: 2,
             triangle_tank_index: tank_index,
             model_triangle_count: 24,
-            triangles_xyz: xyz,
+            vertices_xyz: vertices,
+            triangle_indices: indices,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -7833,9 +7989,9 @@ mod tests {
         // 64x64 plate (origin at center, 1 mm/px -> px = x + 32, py = y + 32).
         // Tank 0: [-20, 0] x [-12, 12] (with a T-junction along y = +-12 at x = 0).
         // Tank 1: [0, 20] x [-12, 12].
-        let mut xyz = Vec::new();
-        push_box_xyz(&mut xyz, -20.0, -12.0, 0.0, 0.0, 12.0, 2.0);
-        push_box_xyz(&mut xyz, 0.0, -12.0, 0.0, 20.0, 12.0, 2.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box_bounds(&mut vertices, &mut indices, -20.0, -12.0, 0.0, 0.0, 12.0, 2.0);
+        push_box_bounds(&mut vertices, &mut indices, 0.0, -12.0, 0.0, 20.0, 12.0, 2.0);
         let mut tank_index = vec![0u32; 12];
         tank_index.extend(vec![1u32; 12]);
 
@@ -7857,7 +8013,8 @@ mod tests {
             triangle_tank_index: tank_index,
             model_triangle_count: 24,
             aa_preserve_material_boundaries: true,
-            triangles_xyz: xyz,
+            vertices_xyz: vertices,
+            triangle_indices: indices,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -7898,9 +8055,9 @@ mod tests {
     #[test]
     fn multi_tank_coverage_ssaa_preserves_angled_seam() {
         // Two touching boxes with fractional seam at x=0.3 and outer fractional edges at x=-8.3, x=8.5.
-        let mut xyz = Vec::new();
-        push_box_xyz(&mut xyz, -8.3, -8.0, 0.0, 0.3, 8.0, 1.0);
-        push_box_xyz(&mut xyz, 0.3, -8.0, 0.0, 8.5, 8.0, 1.0);
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box_bounds(&mut vertices, &mut indices, -8.3, -8.0, 0.0, 0.3, 8.0, 1.0);
+        push_box_bounds(&mut vertices, &mut indices, 0.3, -8.0, 0.0, 8.5, 8.0, 1.0);
         let mut tank_index = vec![0u32; 12];
         tank_index.extend(vec![1u32; 12]);
 
@@ -7922,7 +8079,8 @@ mod tests {
             triangle_tank_index: tank_index,
             model_triangle_count: 24,
             aa_preserve_material_boundaries: true,
-            triangles_xyz: xyz,
+            vertices_xyz: vertices,
+            triangle_indices: indices,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -7952,9 +8110,9 @@ mod tests {
     #[test]
     fn multi_tank_3daa_preserves_xy_and_z_boundaries() {
         // Test A: Side-by-side touching boxes with 3DAA (XY seam).
-        let mut xyz_xy = Vec::new();
-        push_box_xyz(&mut xyz_xy, -12.0, -8.0, 0.0, 0.0, 8.0, 4.0);
-        push_box_xyz(&mut xyz_xy, 0.0, -8.0, 0.0, 12.0, 8.0, 4.0);
+        let (mut vertices_xy, mut indices_xy) = (Vec::new(), Vec::new());
+        push_box_bounds(&mut vertices_xy, &mut indices_xy, -12.0, -8.0, 0.0, 0.0, 8.0, 4.0);
+        push_box_bounds(&mut vertices_xy, &mut indices_xy, 0.0, -8.0, 0.0, 12.0, 8.0, 4.0);
         let mut tank_xy = vec![0u32; 12];
         tank_xy.extend(vec![1u32; 12]);
 
@@ -7977,7 +8135,8 @@ mod tests {
             triangle_tank_index: tank_xy,
             model_triangle_count: 24,
             aa_preserve_material_boundaries: true,
-            triangles_xyz: xyz_xy,
+            vertices_xyz: vertices_xy,
+            triangle_indices: indices_xy,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -7995,9 +8154,9 @@ mod tests {
         // Tank 0 occupies layers 0..3 (z in [0, 3]), Tank 1 occupies layers 3..6 (z in [3, 6]).
         // Even with z_blur_radius_layers=1 and perturbation, the horizontal Z interface at layers 2 & 3
         // must have zero Z-blur erosion and zero cross-tank bleed!
-        let mut xyz_z = Vec::new();
-        push_box_xyz(&mut xyz_z, -8.0, -8.0, 0.0, 8.0, 8.0, 3.0);
-        push_box_xyz(&mut xyz_z, -8.0, -8.0, 3.0, 8.0, 8.0, 6.0);
+        let (mut vertices_z, mut indices_z) = (Vec::new(), Vec::new());
+        push_box_bounds(&mut vertices_z, &mut indices_z, -8.0, -8.0, 0.0, 8.0, 8.0, 3.0);
+        push_box_bounds(&mut vertices_z, &mut indices_z, -8.0, -8.0, 3.0, 8.0, 8.0, 6.0);
         let mut tank_z = vec![0u32; 12];
         tank_z.extend(vec![1u32; 12]);
 
@@ -8020,7 +8179,8 @@ mod tests {
             triangle_tank_index: tank_z,
             model_triangle_count: 24,
             aa_preserve_material_boundaries: true,
-            triangles_xyz: xyz_z,
+            vertices_xyz: vertices_z,
+            triangle_indices: indices_z,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -8047,10 +8207,10 @@ mod tests {
     #[test]
     fn multi_tank_boundary_aa_applies_lut_and_keeps_supports_crisp_on_tank_one() {
         // Two touching model boxes + 1 support box (assigned tank 1 in metadata, forced to Tank 0).
-        let mut xyz = Vec::new();
-        push_box_xyz(&mut xyz, -12.0, -8.0, 0.0, 0.0, 8.0, 1.0); // Tank 0 model
-        push_box_xyz(&mut xyz, 0.0, -8.0, 0.0, 12.0, 8.0, 1.0);  // Tank 1 model
-        push_box_xyz(&mut xyz, 16.0, -4.0, 0.0, 20.0, 4.0, 1.0); // Support (disjoint at x=[16,20])
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box_bounds(&mut vertices, &mut indices, -12.0, -8.0, 0.0, 0.0, 8.0, 1.0); // Tank 0 model
+        push_box_bounds(&mut vertices, &mut indices, 0.0, -8.0, 0.0, 12.0, 8.0, 1.0);  // Tank 1 model
+        push_box_bounds(&mut vertices, &mut indices, 16.0, -4.0, 0.0, 20.0, 4.0, 1.0); // Support (disjoint at x=[16,20])
         let mut tank_index = vec![0u32; 12];
         tank_index.extend(vec![1u32; 12]);
         tank_index.extend(vec![1u32; 12]); // Support claims tank 1, must land on Tank 0
@@ -8078,7 +8238,8 @@ mod tests {
             triangle_tank_index: tank_index,
             model_triangle_count: 24,
             aa_preserve_material_boundaries: true,
-            triangles_xyz: xyz,
+            vertices_xyz: vertices,
+            triangle_indices: indices,
             metadata_json: "{}".to_string(),
             ..Default::default()
         };
@@ -8103,5 +8264,67 @@ mod tests {
         assert_eq!(m0[idx(49, 32)], 255);
         assert_eq!(m0[idx(53, 32)], 0);
         assert_eq!(m1[idx(49, 32)], 0);
+    }
+
+    #[test]
+    fn projected_triangles_slice_like_unprojected_ones_with_and_without_ssaa() {
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        push_box(&mut vertices, &mut indices, -6.3, 4.1, 0.0, 2.6, 17.7, 9.35);
+        push_box(&mut vertices, &mut indices, 11.2, -8.6, 0.0, 1.4, 5.15, 12.9);
+        let positions = vertices.as_chunks::<3>().0;
+        let triangles = indices.as_chunks::<3>().0;
+
+        for (level, preprojectable) in [("Off", true), ("4x", false)] {
+            let job = SliceJobV3 {
+                output_format: ".nanodlp".to_string(),
+                source_width_px: 64,
+                source_height_px: 48,
+                width_px: 64,
+                height_px: 48,
+                build_width_mm: 64.0,
+                build_depth_mm: 48.0,
+                layer_height_mm: 0.5,
+                total_layers: 6,
+                png_compression_strategy: "fastest".to_string(),
+                container_compression_level: 2,
+                anti_aliasing_level: level.to_string(),
+                anti_aliasing_mode: "Coverage".to_string(),
+                metadata_json: "{}".to_string(),
+                x_packing_mode: "none".to_string(),
+                ..Default::default()
+            };
+            assert_eq!(super::can_preproject_triangles_for_job(&job), preprojectable, "{level}");
+
+            let dir = std::env::temp_dir();
+            let pid = std::process::id();
+            let plain_path = dir.join(format!("df-preproject-{pid}-{level}-plain.nanodlp"));
+            let projected_path = dir.join(format!("df-preproject-{pid}-{level}-projected.nanodlp"));
+            super::slice_with_progress_v3_to_path_from_triangles(
+                &job,
+                crate::geometry::build_triangles(positions, triangles),
+                &plain_path,
+                None,
+                None,
+            )
+            .unwrap();
+            super::slice_with_progress_v3_to_path_from_projected_triangles(
+                &job,
+                crate::geometry::build_triangles_projected(
+                    positions,
+                    triangles,
+                    &crate::geometry::PixelProjection::from_job(&job),
+                ),
+                &projected_path,
+                None,
+                None,
+            )
+            .unwrap();
+            let plain = std::fs::read(&plain_path).unwrap();
+            let projected = std::fs::read(&projected_path).unwrap();
+            let _ = std::fs::remove_file(&plain_path);
+            let _ = std::fs::remove_file(&projected_path);
+            assert!(!plain.is_empty());
+            assert!(plain == projected, "{level}: projected input changed the slice output");
+        }
     }
 }

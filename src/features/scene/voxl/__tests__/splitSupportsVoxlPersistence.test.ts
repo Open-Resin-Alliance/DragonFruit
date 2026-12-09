@@ -29,6 +29,7 @@ function createDummyGeometry(): THREE.BufferGeometry {
     0, 0, 0,  20, 0, 0,  0, 20, 0, // Triangle 2 (Support)
   ]);
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geom.setIndex([0, 1, 2, 3, 4, 5]);
   geom.computeBoundingBox();
   return geom;
 }
@@ -75,7 +76,7 @@ test('splitSupports assigns isSupportGeometry: false to model and isSupportGeome
     polygonCount: 2,
   };
 
-  const split = splitClassifiedSupportGeometry(source, { interactive: false });
+  const split = await splitClassifiedSupportGeometry(source, { interactive: false });
   assert.ok(split);
 
   const modelModel: LoadedModel = {
