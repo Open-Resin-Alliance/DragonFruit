@@ -2194,6 +2194,7 @@ const MAX_REINFORCE_STEP_SCALE = 1.6;
 const MAX_REINFORCED_BRANCH_DIA_MM = 1.4;
 const MAX_REINFORCED_LEAF_BODY_DIA_MM = 1.3;
 const MAX_REINFORCED_BRACE_DIA_MM = 1.4;
+const MAX_REINFORCED_STUMP_DIA_MM = 1.4;
 const REINFORCE_JOINT_OFFSET_MM = 0.125;
 
 /** The reinforcement ceiling for a shaft kind; 0 when the kind has no shaft. */
@@ -2203,6 +2204,7 @@ export function reinforcementDiameterCapMm(kind: SupportTypeId): number {
         case 'branch': return MAX_REINFORCED_BRANCH_DIA_MM;
         case 'leaf': return MAX_REINFORCED_LEAF_BODY_DIA_MM;
         case 'brace': return MAX_REINFORCED_BRACE_DIA_MM;
+        case 'stump': return MAX_REINFORCED_STUMP_DIA_MM;
         default: return 0;
     }
 }
@@ -2242,6 +2244,7 @@ export interface ReinforceFrameMembersResult {
     reinforcedBranches: number;
     reinforcedLeaves: number;
     reinforcedBraces: number;
+    reinforcedStumps: number;
     totalReinforced: number;
     skippedCount: number;
     changed: boolean;
@@ -2273,6 +2276,7 @@ export function reinforceOverloadedFrameMembers(
     const peakUtilByBranchId = new Map<string, number>();
     const peakUtilByLeafId = new Map<string, number>();
     const peakUtilByBraceId = new Map<string, number>();
+    const peakUtilByStumpId = new Map<string, number>();
     const threshold = Math.max(1, targetUtilPct);
 
     for (const seg of report.memberSegments) {
@@ -2289,6 +2293,9 @@ export function reinforceOverloadedFrameMembers(
         } else if (seg.entityKind === 'brace') {
             const prev = peakUtilByBraceId.get(seg.entityId) ?? 0;
             if (seg.utilizationPct > prev) peakUtilByBraceId.set(seg.entityId, seg.utilizationPct);
+        } else if (seg.entityKind === 'stump') {
+            const prev = peakUtilByStumpId.get(seg.entityId) ?? 0;
+            if (seg.utilizationPct > prev) peakUtilByStumpId.set(seg.entityId, seg.utilizationPct);
         }
     }
 
@@ -2297,6 +2304,7 @@ export function reinforceOverloadedFrameMembers(
         && peakUtilByBranchId.size === 0
         && peakUtilByLeafId.size === 0
         && peakUtilByBraceId.size === 0
+        && peakUtilByStumpId.size === 0
     ) {
         return {
             snapshot,
@@ -2304,6 +2312,7 @@ export function reinforceOverloadedFrameMembers(
             reinforcedBranches: 0,
             reinforcedLeaves: 0,
             reinforcedBraces: 0,
+            reinforcedStumps: 0,
             totalReinforced: 0,
             skippedCount: 0,
             changed: false,
@@ -2314,6 +2323,7 @@ export function reinforceOverloadedFrameMembers(
     let nextBranches: SupportState['branches'] | null = null;
     let nextLeaves: SupportState['leaves'] | null = null;
     let nextBraces: SupportState['braces'] | null = null;
+    let nextStumps: SupportState['stumps'] | null = null;
     let nextKnots: SupportState['knots'] | null = null;
     const upgradedSegmentDia = new Map<string, number>();
     const minKnotDia = new Map<string, number>();
@@ -2321,6 +2331,7 @@ export function reinforceOverloadedFrameMembers(
     let reinforcedBranches = 0;
     let reinforcedLeaves = 0;
     let reinforcedBraces = 0;
+    let reinforcedStumps = 0;
     let skippedCount = 0;
 
     const bumpKnotMinDia = (knotId: string | undefined, targetDia: number) => {
@@ -2602,6 +2613,87 @@ export function reinforceOverloadedFrameMembers(
         reinforcedBraces++;
     }
 
+    for (const [stumpId, utilPct] of peakUtilByStumpId.entries()) {
+        if (skipEntityIds?.has(stumpId)) continue;
+        const stump = snapshot.stumps?.[stumpId];
+        if (!stump || stump.segments.length === 0) continue;
+        if (modelId && stump.modelId !== modelId) continue;
+
+        const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
+        const typedStump = stump.typeId ? stump : { ...stump, typeId: 'stump' as const };
+        const stumpCap = capOverrides?.get(stumpId) ?? MAX_REINFORCED_STUMP_DIA_MM;
+        const computeTargetDias = (scale: number) => stump.segments.map((seg) =>
+            Math.min(stumpCap, Math.max(seg.diameter, Number((seg.diameter * scale).toFixed(2)))));
+
+        const acceptedScale = tryClearedScale(idealScale, (scale) => {
+            const targetDias = computeTargetDias(scale);
+            if (targetDias.every((d, i) => d <= stump.segments[i].diameter + 1e-4)) return false;
+            if (!mesh) return true;
+            for (let i = 0; i < stump.segments.length; i++) {
+                const seg = stump.segments[i];
+                const ep = resolveSegmentEndpoints(typedStump, seg, i);
+                if (!ep) continue;
+                const endsAtTip = !seg.topJoint && Boolean(stump.contactCone?.pos);
+                const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                if (isShaftBlocked(ep.start, checkEnd, Math.max(0.2, targetDias[i] * 0.5), mesh)) {
+                    return false;
+                }
+            }
+            return true;
+        });
+
+        if (acceptedScale === null) {
+            skippedCount++;
+            continue;
+        }
+        const targetDias = computeTargetDias(acceptedScale);
+        if (!nextStumps) nextStumps = { ...snapshot.stumps };
+        const updatedSegments = stump.segments.map((seg, i) => {
+            const newDia = targetDias[i];
+            upgradedSegmentDia.set(seg.id, newDia);
+            return {
+                ...seg,
+                diameter: newDia,
+                ...(seg.bottomJoint ? { bottomJoint: { ...seg.bottomJoint, diameter: Math.max(seg.bottomJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+                ...(seg.topJoint ? { topJoint: { ...seg.topJoint, diameter: Math.max(seg.topJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+            };
+        });
+        const firstSegDia = updatedSegments[0]!.diameter;
+        const topSegDia = updatedSegments[updatedSegments.length - 1]!.diameter;
+        const nextRootTopDiameter = Math.max(stump.rootTopDiameter, firstSegDia);
+        const nextCone = stump.contactCone?.profile
+            ? {
+                ...stump.contactCone,
+                profile: {
+                    ...stump.contactCone.profile,
+                    bodyDiameterMm: Math.min(
+                        topSegDia,
+                        Math.max(
+                            stump.contactCone.profile.contactDiameterMm ?? 0,
+                            Math.min(
+                                topSegDia,
+                                MAX_REINFORCED_STUMP_DIA_MM,
+                                stump.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_STUMP_DIA_MM,
+                            ),
+                        ),
+                    ),
+                },
+            }
+            : stump.contactCone;
+        nextStumps[stumpId] = {
+            ...stump,
+            rootTopDiameter: nextRootTopDiameter,
+            rootBaseDiameter: Math.max(stump.rootBaseDiameter, nextRootTopDiameter),
+            joint: {
+                ...stump.joint,
+                diameter: Math.max(stump.joint.diameter, firstSegDia + REINFORCE_JOINT_OFFSET_MM),
+            },
+            segments: updatedSegments,
+            contactCone: nextCone,
+        };
+        reinforcedStumps++;
+    }
+
     if (upgradedSegmentDia.size > 0 || minKnotDia.size > 0) {
         for (const [knotId, knot] of Object.entries(snapshot.knots ?? {})) {
             const hostDia = upgradedSegmentDia.get(knot.parentShaftId);
@@ -2614,7 +2706,7 @@ export function reinforceOverloadedFrameMembers(
         }
     }
 
-    const totalReinforced = reinforcedTrunks + reinforcedBranches + reinforcedLeaves + reinforcedBraces;
+    const totalReinforced = reinforcedTrunks + reinforcedBranches + reinforcedLeaves + reinforcedBraces + reinforcedStumps;
     if (totalReinforced === 0) {
         return {
             snapshot,
@@ -2622,6 +2714,7 @@ export function reinforceOverloadedFrameMembers(
             reinforcedBranches: 0,
             reinforcedLeaves: 0,
             reinforcedBraces: 0,
+            reinforcedStumps: 0,
             totalReinforced: 0,
             skippedCount,
             changed: false,
@@ -2635,12 +2728,14 @@ export function reinforceOverloadedFrameMembers(
             ...(nextBranches ? { branches: nextBranches } : {}),
             ...(nextLeaves ? { leaves: nextLeaves } : {}),
             ...(nextBraces ? { braces: nextBraces } : {}),
+            ...(nextStumps ? { stumps: nextStumps } : {}),
             ...(nextKnots ? { knots: nextKnots } : {}),
         },
         reinforcedTrunks,
         reinforcedBranches,
         reinforcedLeaves,
         reinforcedBraces,
+        reinforcedStumps,
         totalReinforced,
         skippedCount,
         changed: true,

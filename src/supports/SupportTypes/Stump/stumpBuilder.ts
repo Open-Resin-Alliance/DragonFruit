@@ -7,6 +7,7 @@ import type * as THREE from 'three';
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getSettings } from '../../Settings/state';
+import { JOINT_DIAMETER_OFFSET_MM } from '../../constants';
 import { inlineRootId } from '../../supportTypeRegistry';
 import { clampConeAxisDeviationFromSurfaceNormal, resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
@@ -55,11 +56,23 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         const dShaft = overrides.shaftDiameterMm ?? effectiveSettings.shaft.diameterMm;
         const dContact = overrides.tipContactDiameterMm ?? effectiveSettings.tip.contactDiameterMm;
         const dRoots = overrides.rootsDiameterMm ?? effectiveSettings.roots.diameterMm;
-        jointDiameter = Math.min(1.5, Math.max(0.9, dShaft + 0.1));
-        shaftDiameter = Math.min(jointDiameter, Math.max(0.75, dShaft));
-        coneBodyDiameter = Math.min(1.4, Math.max(dContact, jointDiameter - 0.1));
+        shaftDiameter = Math.min(1.4, Math.max(0.75, dShaft));
+        jointDiameter = Math.min(1.5, Math.max(0.9, shaftDiameter + JOINT_DIAMETER_OFFSET_MM));
+        coneBodyDiameter = Math.max(
+            dContact,
+            Math.min(1.4, shaftDiameter, jointDiameter - JOINT_DIAMETER_OFFSET_MM),
+        );
+        if (coneBodyDiameter > shaftDiameter) {
+            shaftDiameter = coneBodyDiameter;
+        }
+        if (jointDiameter < shaftDiameter + JOINT_DIAMETER_OFFSET_MM) {
+            jointDiameter = shaftDiameter + JOINT_DIAMETER_OFFSET_MM;
+        }
         rootTopDiameter = jointDiameter;
-        rootBaseDiameter = Math.min(2.0, Math.max(1.4, Math.max(rootTopDiameter + 0.3, 0.85 * dRoots)));
+        rootBaseDiameter = Math.max(
+            rootTopDiameter,
+            Math.min(2.0, Math.max(1.4, Math.max(rootTopDiameter + 0.3, 0.85 * dRoots))),
+        );
     }
 
     const raft = getRaftSettingsForModel(modelId);

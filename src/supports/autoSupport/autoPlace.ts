@@ -16,7 +16,8 @@ import {
 import type { SupportCollectionKey, ShaftHostedMemberType, ShaftHostedMemberTypeId } from '../supportTypeRegistry';
 import type { SupportTypeId } from '../supportTypeRegistry';
 import { footprintBounds, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
-import { memberShaftDiameterMm } from '../constants';
+import { JOINT_DIAMETER_OFFSET_MM, memberShaftDiameterMm } from '../constants';
+import { resolveSegmentEndpoints } from '../SupportPrimitives/Knot/segmentEndpoints';
 import * as THREE from 'three';
 import { quantizeToScale } from '@/utils/math';
 
@@ -29,7 +30,7 @@ import type { ContactCone, LeafCapAnchor } from '../SupportPrimitives/ContactCon
 import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalRegime, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
 import { isLedgerKind } from './types';
 import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
-import type { Branch, ContactDisk, Leaf, Roots, Segment, Stick, SupportEntity, SupportOrigin, SupportState, Trunk, Twig, Vec3 } from '../types';
+import type { Branch, ContactDisk, Leaf, Roots, Segment, Stick, Stump, SupportEntity, SupportOrigin, SupportState, Trunk, Twig, Vec3 } from '../types';
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import {
@@ -4659,6 +4660,74 @@ function reencodeConeSettingsHex(
 }
 
 /**
+ * Reconcile a stump's desired cone body diameter against its host shaft/joint:
+ * co-widens shaft + joints when clear of `collisionMesh`, otherwise clamps cone
+ * body to `<= hostShaftDiameter`. Never modifies `contactDiameterMm`.
+ */
+export function reconcileStumpConeBodyWithHost(
+    stump: Stump,
+    desiredBodyDia: number,
+    collisionMesh?: THREE.Mesh,
+): number {
+    if (stump.segments.length > 0) {
+        const typedStump = stump.typeId ? stump : { ...stump, typeId: 'stump' as const };
+        const topSeg = stump.segments[stump.segments.length - 1]!;
+        const curHostDia = topSeg.diameter;
+        let resolvedBody = desiredBodyDia;
+
+        if (desiredBodyDia > curHostDia + 1e-6) {
+            let canWiden = true;
+            if (collisionMesh) {
+                for (let i = 0; i < stump.segments.length; i++) {
+                    const seg = stump.segments[i]!;
+                    const targetDia = Math.max(seg.diameter, desiredBodyDia);
+                    const ep = resolveSegmentEndpoints(typedStump, seg, i);
+                    if (!ep) continue;
+                    if (isShaftBlocked(ep.start, ep.end, Math.max(0.2, targetDia * 0.5), collisionMesh)) {
+                        canWiden = false;
+                        break;
+                    }
+                }
+            }
+            if (canWiden) {
+                for (const seg of stump.segments) {
+                    seg.diameter = Math.max(seg.diameter, desiredBodyDia);
+                    if (seg.bottomJoint) {
+                        seg.bottomJoint.diameter = Math.max(seg.bottomJoint.diameter, seg.diameter + JOINT_DIAMETER_OFFSET_MM);
+                    }
+                    if (seg.topJoint) {
+                        seg.topJoint.diameter = Math.max(seg.topJoint.diameter, seg.diameter + JOINT_DIAMETER_OFFSET_MM);
+                    }
+                }
+                const firstDia = stump.segments[0]!.diameter;
+                stump.rootTopDiameter = Math.max(stump.rootTopDiameter, firstDia);
+                stump.rootBaseDiameter = Math.max(stump.rootBaseDiameter, stump.rootTopDiameter);
+            } else {
+                resolvedBody = Math.min(desiredBodyDia, curHostDia);
+            }
+        }
+
+        const firstDia = stump.segments[0]!.diameter;
+        stump.joint.diameter = Math.max(stump.joint.diameter, firstDia + JOINT_DIAMETER_OFFSET_MM);
+        for (const seg of stump.segments) {
+            if (seg.bottomJoint) {
+                seg.bottomJoint.diameter = Math.max(seg.bottomJoint.diameter, seg.diameter + JOINT_DIAMETER_OFFSET_MM);
+            }
+            if (seg.topJoint) {
+                seg.topJoint.diameter = Math.max(seg.topJoint.diameter, seg.diameter + JOINT_DIAMETER_OFFSET_MM);
+            }
+        }
+        return Math.min(resolvedBody, topSeg.diameter);
+    }
+
+    const nextRootTop = Math.max(stump.rootTopDiameter, desiredBodyDia);
+    stump.rootTopDiameter = nextRootTop;
+    stump.rootBaseDiameter = Math.max(stump.rootBaseDiameter, nextRootTop);
+    stump.joint.diameter = Math.max(stump.joint.diameter, nextRootTop + JOINT_DIAMETER_OFFSET_MM);
+    return Math.min(desiredBodyDia, stump.rootTopDiameter);
+}
+
+/**
  * Enforce "contact cone body == the shaft it sits on" across the whole draft —
  * the same geometry a settings-driven rebuild from the shaft produces. The
  * resize pass thickens shafts AFTER cones are built, so a cone body lags its
@@ -4840,8 +4909,63 @@ export function syncContactConeDiameters(
         }
     }
 
+    const nextStumps: SupportState['stumps'] = { ...(draft.stumps ?? {}) };
+    for (const [sid, s] of Object.entries(draft.stumps ?? {})) {
+        if (modelId !== undefined && s.modelId !== modelId) continue;
+        const cone = s.contactCone;
+        if (!cone?.profile) continue;
+        const hasSegs = s.segments.length > 0;
+        const topSeg = hasSegs ? s.segments[s.segments.length - 1]! : undefined;
+        const hostDia = topSeg ? topSeg.diameter : s.rootTopDiameter;
+        const curBody = cone.profile.bodyDiameterMm;
+        const curContact = cone.profile.contactDiameterMm ?? 0;
+        const clampedBody = Math.min(curBody, Math.max(curContact, hostDia));
+        const requiredHostDia = Math.max(hostDia, clampedBody);
+        const minBaseJointDia = (hasSegs ? Math.max(s.segments[0]!.diameter, s.segments.length === 1 ? requiredHostDia : s.segments[0]!.diameter) : requiredHostDia) + JOINT_DIAMETER_OFFSET_MM;
+        const needBodyClamp = Math.abs(clampedBody - curBody) > 1e-6;
+        const needHostWiden = requiredHostDia > hostDia + 1e-6;
+        const needBaseJointWiden = Boolean(s.joint && s.joint.diameter < minBaseJointDia - 1e-6);
+        const needSegJointWiden = hasSegs && s.segments.some((seg, idx) => {
+            const segDia = idx === s.segments.length - 1 ? Math.max(seg.diameter, requiredHostDia) : seg.diameter;
+            const minJointDia = segDia + JOINT_DIAMETER_OFFSET_MM;
+            return (seg.topJoint && seg.topJoint.diameter < minJointDia - 1e-6)
+                || (seg.bottomJoint && seg.bottomJoint.diameter < minJointDia - 1e-6);
+        });
+        if (!needBodyClamp && !needHostWiden && !needBaseJointWiden && !needSegJointWiden) continue;
+        changed = true;
+        const nextSegments = hasSegs
+            ? s.segments.map((seg, idx) => {
+                const segDia = idx === s.segments.length - 1 ? Math.max(seg.diameter, requiredHostDia) : seg.diameter;
+                const minJointDia = segDia + JOINT_DIAMETER_OFFSET_MM;
+                return {
+                    ...seg,
+                    diameter: segDia,
+                    ...(seg.bottomJoint ? { bottomJoint: { ...seg.bottomJoint, diameter: Math.max(seg.bottomJoint.diameter, minJointDia) } } : {}),
+                    ...(seg.topJoint ? { topJoint: { ...seg.topJoint, diameter: Math.max(seg.topJoint.diameter, minJointDia) } } : {}),
+                };
+            })
+            : s.segments;
+        const firstSegDia = nextSegments[0]?.diameter ?? requiredHostDia;
+        const nextRootTopDiameter = Math.max(s.rootTopDiameter, firstSegDia);
+        const nextJoint = s.joint
+            ? { ...s.joint, diameter: Math.max(s.joint.diameter, firstSegDia + JOINT_DIAMETER_OFFSET_MM) }
+            : s.joint;
+        const nextCone: ContactCone = needBodyClamp
+            ? { ...cone, profile: { ...cone.profile, bodyDiameterMm: clampedBody } }
+            : cone;
+        nextStumps[sid] = {
+            ...s,
+            rootTopDiameter: nextRootTopDiameter,
+            rootBaseDiameter: Math.max(s.rootBaseDiameter, nextRootTopDiameter),
+            joint: nextJoint,
+            segments: nextSegments,
+            contactCone: nextCone,
+            settingsCodeHex: reencodeConeSettingsHex(s.settingsCodeHex, nextCone, firstSegDia),
+        };
+    }
+
     if (!changed) return draft;
-    return { ...draft, trunks: nextTrunks, leaves: nextLeaves, branches: nextBranches };
+    return { ...draft, trunks: nextTrunks, leaves: nextLeaves, branches: nextBranches, stumps: nextStumps };
 }
 
 const EDGE_SAFEGUARD_MIN_CONCAVE_RAD = THREE.MathUtils.degToRad(15);
@@ -14100,16 +14224,27 @@ function computeAutoSupportPlanImpl(
                                 )
                                 : curBodyDia;
 
-                            if (desiredTipDia > curTipDia + 0.005 || desiredBodyDia > curBodyDia + 0.005) {
+                            const stumpTarget = draft.stumps?.[eid];
+                            const hostShaftDia = !stumpTarget
+                                ? (draft.trunks[eid]?.segments[draft.trunks[eid]!.segments.length - 1]?.diameter
+                                    ?? draft.branches[eid]?.segments[0]?.diameter)
+                                : undefined;
+                            const effectiveBodyDia = stumpTarget
+                                ? reconcileStumpConeBodyWithHost(stumpTarget, desiredBodyDia, resolvedMesh ?? undefined)
+                                : (hostShaftDia !== undefined
+                                    ? Math.min(desiredBodyDia, Math.max(desiredTipDia, hostShaftDia))
+                                    : desiredBodyDia);
+
+                            if (desiredTipDia > curTipDia + 0.005 || Math.abs(effectiveBodyDia - curBodyDia) > 0.005) {
                                 cone.profile.contactDiameterMm = desiredTipDia;
-                                cone.profile.bodyDiameterMm = desiredBodyDia;
+                                cone.profile.bodyDiameterMm = effectiveBodyDia;
                                 stressTipUpsizes++;
                                 changedThisPass = true;
                             }
 
                             const areaGain = (desiredTipDia / Math.max(0.1, curTipDia)) ** 2;
                             const estTipU = tipU / areaGain;
-                            const estConeU = coneU / Math.max(areaGain, (desiredBodyDia / Math.max(0.2, curBodyDia)) ** 3);
+                            const estConeU = coneU / Math.max(areaGain, (effectiveBodyDia / Math.max(0.2, curBodyDia)) ** 3);
                             if (estTipU > STRESS_TARGET_UTIL_PCT || estConeU > STRESS_TARGET_UTIL_PCT) {
                                 flankSpawnTargets.push({
                                     entityId: eid,
@@ -14589,6 +14724,13 @@ function computeAutoSupportPlanImpl(
                 }
                 if (reinforcedTotal > 0) {
                     frameStress = { ...frameStress, reinforcedCount: reinforcedTotal };
+                }
+                if (stressTipUpsizes > 0 || reinforcedTotal > 0 || stressLeafPromotions > 0 || stressFlankSpawns > 0) {
+                    const postStressSynced = syncContactConeDiameters(draft, modelId, autoSettings, resolvedMesh);
+                    if (postStressSynced !== draft) {
+                        bumpDraftVersion(postStressSynced);
+                        draft = postStressSynced;
+                    }
                 }
                 // Leaf promotions, flank spawns, and stress struts build cones after the
                 // resize pass safeguarded them: re-run the edge safeguards.

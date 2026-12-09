@@ -245,6 +245,37 @@ const SCENE_JOINT_DIAMETER_BLEND_MM = JOINT_DIAMETER_OFFSET_MM * 0.75;
  *  subtracts only SCENE_JOINT_DIAMETER_BLEND_MM (×0.75), so batched entries
  *  pre-compensate to keep the exact KnotRenderer sphere size. */
 const KNOT_BATCH_DIAMETER_PRECOMPENSATION_MM = SCENE_JOINT_DIAMETER_BLEND_MM - JOINT_DIAMETER_OFFSET_MM;
+
+export function resolveBatchedInlineRootInstance(
+    endpoint: SupportEndpoint,
+    entity: { id: string; modelId?: string; segments?: Segment[] } & Record<string, unknown>,
+): InstancedRoot | null {
+    const inline = inlineRootBatchInstance(endpoint, entity);
+    if (!inline) return null;
+    const firstSegDia = entity.segments?.[0]?.diameter;
+    if (typeof firstSegDia === 'number' && Number.isFinite(firstSegDia) && firstSegDia > 0) {
+        return {
+            ...inline,
+            topRadius: Math.max(0.001, firstSegDia / 2),
+        };
+    }
+    return inline;
+}
+
+export function resolveBatchedInlineRootJointDiameter(
+    jointDiameter: number,
+    hostShaftDiameter?: number,
+    coneBottomDiameter?: number,
+): number {
+    const blended = jointDiameter - SCENE_JOINT_DIAMETER_BLEND_MM;
+    const shaftFloor = typeof hostShaftDiameter === 'number' && Number.isFinite(hostShaftDiameter) && hostShaftDiameter > 0
+        ? hostShaftDiameter
+        : 0;
+    const coneFloor = typeof coneBottomDiameter === 'number' && Number.isFinite(coneBottomDiameter) && coneBottomDiameter > 0
+        ? coneBottomDiameter
+        : 0;
+    return Math.max(0.001, blended, shaftFloor, coneFloor);
+}
 const EMPTY_SUPPORT_ID_LIST: readonly string[] = Object.freeze([]);
 /** A tip drag hides cones only; no joint id of the support is suppressed. */
 const EMPTY_DRAGGED_PRIMITIVE_IDS: ReadonlySet<string> = new Set<string>();
@@ -2277,12 +2308,18 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     const sceneBatchedJointGroups = useMemo(() => {
         const grouped = new Map<string, { color: string; joints: InstancedJoint[] }>();
 
-        const pushJoints = (color: string, joints: InstancedJoint[]) => {
+        const pushJoints = (
+            color: string,
+            joints: InstancedJoint[],
+            resolveDiameter?: (joint: InstancedJoint) => number,
+        ) => {
             const existing = grouped.get(color);
             const adjusted = joints.map((joint) => ({
                 ...joint,
                 pos: applyDropToVec3Like(joint.pos, joint.modelId),
-                diameter: Math.max(0.001, joint.diameter - SCENE_JOINT_DIAMETER_BLEND_MM),
+                diameter: resolveDiameter
+                    ? resolveDiameter(joint)
+                    : Math.max(0.001, joint.diameter - SCENE_JOINT_DIAMETER_BLEND_MM),
             }));
             if (existing) {
                 existing.joints.push(...adjusted);
@@ -2298,12 +2335,34 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             const jointsBySupport = shaftJointsByType[descriptor.id];
             if (!jointsBySupport) continue;
 
+            const isInlineRoot = descriptor.lower.kind === 'inlineRoot';
+            const inlineMetaBySupport = isInlineRoot
+                ? new Map(
+                    (renderListByType[descriptor.id] as readonly {
+                        id: string;
+                        segments?: Segment[];
+                        contactCone?: { profile?: { bodyDiameterMm?: number } };
+                    }[]).map((ent) => {
+                        const segs = ent.segments ?? [];
+                        const maxSegDia = segs.reduce((m, s) => Math.max(m, s.diameter), 0);
+                        const coneBody = ent.contactCone?.profile?.bodyDiameterMm ?? 0;
+                        return [ent.id, { maxSegDia, coneBody }] as const;
+                    }),
+                )
+                : null;
+            const pushTypeJoints = inlineMetaBySupport
+                ? (color: string, joints: InstancedJoint[]) => pushJoints(color, joints, (joint) => {
+                    const meta = joint.supportId ? inlineMetaBySupport.get(joint.supportId) : undefined;
+                    return resolveBatchedInlineRootJointDiameter(joint.diameter, meta?.maxSegDia, meta?.coneBody);
+                })
+                : pushJoints;
+
             collectSceneBatchedTypeJoints(
                 descriptor.id,
                 renderListByType[descriptor.id],
                 jointsBySupport,
                 selectedOf(descriptor.id),
-                pushJoints,
+                pushTypeJoints,
                 {
                     isModelVisible,
                     ghostedSupportIds: ghostedDependentSupportIdSet,
@@ -2553,7 +2612,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             // A type whose plate geometry is on the entity has no `Roots` row to
             // look up; its dimensions come off the fields its endpoint declares.
             const inline = inlineRoot
-                ? inlineRootBatchInstance(inlineRoot, entity as unknown as { id: string; modelId?: string } & Record<string, unknown>)
+                ? resolveBatchedInlineRootInstance(inlineRoot, entity as unknown as { id: string; modelId?: string; segments?: Segment[] } & Record<string, unknown>)
                 : null;
             const root = roots[entity.rootId ?? ''];
             if (!inline && !root) continue;
@@ -2910,7 +2969,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             const entity = (state[descriptor.location.key] as Record<string, SupportEntityAny | undefined>)[supportId];
             if (!entity) continue;
 
-            const root = inlineRootBatchInstance(descriptor.lower, entity as never);
+            const root = resolveBatchedInlineRootInstance(descriptor.lower, entity as never);
             if (!root) return null;
             return { ...root, basePos: applyDropToVec3Like(root.basePos, entity.modelId) };
         }

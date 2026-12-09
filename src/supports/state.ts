@@ -4176,6 +4176,38 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
                 }
             }
         }
+
+        const nextSegments = next.segments as Segment[] | undefined;
+        const hostShaftDiameter = (nextSegments && nextSegments.length > 0)
+            ? nextSegments[nextSegments.length - 1]!.diameter
+            : (topRadiusField && typeof next[topRadiusField] === 'number'
+                ? (next[topRadiusField] as number)
+                : settings.shaft.diameterMm);
+
+        const activeCone = (next.contactCone ?? nextContactCone) as ContactCone | undefined;
+        if (activeCone?.profile && hostShaftDiameter > 0) {
+            const clampedBody = Math.min(activeCone.profile.bodyDiameterMm, hostShaftDiameter);
+            if (clampedBody !== activeCone.profile.bodyDiameterMm) {
+                next.contactCone = {
+                    ...activeCone,
+                    profile: {
+                        ...activeCone.profile,
+                        bodyDiameterMm: clampedBody,
+                    },
+                };
+            }
+        }
+
+        const activeJoint = (next.joint ?? entity.joint) as Joint | undefined;
+        const baseHostDiameter = (nextSegments && nextSegments.length > 0)
+            ? nextSegments[0]!.diameter
+            : hostShaftDiameter;
+        if (activeJoint && baseHostDiameter > 0) {
+            const minJointDiameter = baseHostDiameter + JOINT_DIAMETER_OFFSET_MM;
+            if (activeJoint.diameter < minJointDiameter) {
+                next.joint = { ...activeJoint, diameter: minJointDiameter };
+            }
+        }
     }
 
     setCachedSupportSettingsHex(descriptor.id, entity.id, nextHex);
