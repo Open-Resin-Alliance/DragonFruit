@@ -10,7 +10,7 @@ import { detectIsIOS } from '@/hooks/usePlatform';
 import { useUiScale } from '@/hooks/useUiScale';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
-import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, Gamepad2, LayoutGrid, Loader2, Lock, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, LayoutGrid, Loader2, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { SceneCanvas } from '@/components/scene/SceneCanvas';
 import { SceneOverlays } from '@/components/organisms/scene/SceneOverlays';
 import { FloatingPanelStack } from '@/components/layout/FloatingPanelStack';
@@ -70,7 +70,10 @@ import { LayerSlider } from '@/components/controls/LayerSlider';
 import { PrintingLayerGpuPreview } from '@/components/controls/PrintingLayerGpuPreview';
 import { SupportSidebar } from '@/supports/Settings/SupportSidebar';
 import { getSettings as getSupportDisplaySettings, subscribeToSettings as subscribeToSupportSettings, updateNavigationDiscsOnly } from '@/supports/Settings/state';
-import { useLeafPlacementState } from '@/supports/SupportTypes/Leaf/leafPlacementState';
+import { LeafFanningNotice } from '@/features/notifications/components/LeafFanningNotice';
+import { NewInputDeviceNotice } from '@/features/notifications/components/NewInputDeviceNotice';
+import { PlateLockedNotice } from '@/features/notifications/components/PlateLockedNotice';
+import { publishPlateLockRefusal } from '@/features/notifications/plateLockRefusalStore';
 import { ExportPanel } from '@/features/export/components/ExportPanel';
 import { ExportManager } from '@/features/export/logic/ExportManager';
 import { buildSceneSaveContext } from '@/features/export/logic/sceneSaveContext';
@@ -79,8 +82,7 @@ import { SlicingPanel, type SliceIntent } from '@/features/slicing/components/Sl
 import { joinSliceOutputPath, sliceFileBaseName } from '@/features/slicing/plateSliceNaming';
 import { PrintingPanel } from '@/features/printing/components/PrintingPanel';
 import { usePrintingPreviewManager } from '@/features/printing/usePrintingPreviewManager';
-import { useEditorToasts, useTrailingMount } from '@/features/notifications/useEditorToasts';
-import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
+import { useEditorToasts } from '@/features/notifications/useEditorToasts';
 import { ScanProgressBar } from '@/components/scene/ScanProgressBar';
 import { SliceMetricsDebugModal } from '@/features/slicing/components/SliceMetricsDebugModal';
 import { MeshSmoothingSettingsPanel } from '@/features/mesh-smoothing/MeshSmoothingSettingsPanel';
@@ -119,7 +121,7 @@ import { buildMirrorSupportTransforms, reflectTransformAcrossWorldAxis } from '@
 import type { MirrorAxis } from '@/features/mirror/types';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { RtspRelayCanvasPlayer } from '@/components/monitoring/RtspRelayCanvasPlayer';
-import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/components/atoms';
+import { BlockingOverlay, Button, IconButton } from '@/components/atoms';
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { eulerFromGlobalEuler } from '@/utils/rotation';
@@ -733,19 +735,6 @@ function formatLastSuccessfulAutosave(
   }), { timestamp });
 }
 
-// Static ICU pattern in a module-level formatter (see AGENTS.md): written inside the
-// component, the React Compiler renames the interpolated local and the message id stops
-// matching the compiled catalogue.
-function formatPlateLockedNotice(
-  translate: (descriptor: MessageDescriptor, values?: Record<string, unknown>) => string,
-  plateName: string,
-): string {
-  return translate(msg({
-    message: '{plateName} is locked.',
-    comment: '{plateName} is the locked build plate, named as the Models panel names it: its own name, or "Plate 1".',
-  }), { plateName });
-}
-
 /** Where Home polls one printer's reachability: its plugin, status operation and address. */
 type PrinterReachabilityTarget = {
   id: string;
@@ -816,7 +805,6 @@ export default function Home() {
   'use no memo';
   const { _, i18n } = useLingui();
   const fmt = useLocaleFormat();
-  const { stage, sproutParentingLockHeld } = useLeafPlacementState();
   // Supports undo/redo handlers register for the lifetime of the app root, not
   // for the lifetime of a scene renderer. Otherwise Ctrl+Z depends on which
   // render branch happens to be mounted.
@@ -827,16 +815,10 @@ export default function Home() {
   // Applies the user's saved UI scale via native webview zoom (no-op in browser).
   useUiScale();
   // 1. Scene & Geometry (Multi-Model)
-  const [plateLockedNoticeVisible, setPlateLockedNoticeVisible] = React.useState(false);
-  // Which bed refused, so the notice can name it. A refusal is not always about the
-  // one being worked on: a row for another bed, or a drag landing on a locked bed.
-  const [plateLockedNoticePlateId, setPlateLockedNoticePlateId] = React.useState<string | null>(null);
   // What the plate bin is about to do: take the bed you are standing at, or — when
   // it is the only one left, which has to stay — only empty it.
   const [plateTrashIntent, setPlateTrashIntent] = React.useState<'delete' | 'clear' | null>(null);
-  const plateLockedNoticeTimerRef = React.useRef<number | null>(null);
-  const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
-  const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
+  const scene = useSceneCollectionManager();
   // Methods read off the manager once: a call written `scene.x()` inside a hook makes the
   // React Compiler depend on the whole `scene` object, which is new on every render.
   const {
@@ -894,28 +876,6 @@ export default function Home() {
   const [showManifoldWarning, setShowManifoldWarning] = React.useState(false);
   // The model the warning's Repair Now button repairs: the first flagged one.
   const [manifoldWarningModelId, setManifoldWarningModelId] = React.useState<string | null>(null);
-  // Restarting the timer on every refusal means holding the lock and clicking about
-  // keeps one toast on screen rather than stacking them.
-  React.useLayoutEffect(() => {
-    notifyPlateLockedRef.current = (plateId) => {
-      setPlateLockedNoticePlateId(plateId ?? null);
-      setPlateLockedNoticeVisible(true);
-      if (plateLockedNoticeTimerRef.current !== null) window.clearTimeout(plateLockedNoticeTimerRef.current);
-      plateLockedNoticeTimerRef.current = window.setTimeout(() => setPlateLockedNoticeVisible(false), 2600);
-    };
-  }, []);
-  // The flag hides the toast; this holds the element one transition longer, so the
-  // fade-out has something to run on. See `useTrailingMount`.
-  const plateLockedNoticeMounted = useTrailingMount(plateLockedNoticeVisible);
-  // Named the way the Models panel names a plate: its own name, else its number. The
-  // refusal usually comes from the bed being worked on, but not always, so the id the
-  // manager reports wins over the active one.
-  const plateLockedNoticeLabel = React.useMemo(() => {
-    const plateId = plateLockedNoticePlateId ?? scene.activePlateId;
-    const index = scene.plates.findIndex((plate) => plate.id === plateId);
-    const plate = index >= 0 ? scene.plates[index] : undefined;
-    return plate?.name.trim() || plateNumberPlaceholder((index >= 0 ? index : 0) + 1, _);
-  }, [_, plateLockedNoticePlateId, scene.activePlateId, scene.plates]);
   React.useEffect(() => {
     const flagged = scene.models.filter(
       (model) => model.geometry?.meshDefects?.nativeRepairReport?.model_is_manifold === false,
@@ -1318,9 +1278,6 @@ export default function Home() {
     lastPushApplied: null,
     lastAt: null,
   });
-  const [newDeviceToast, setNewDeviceToast] = React.useState<string | null>(null);
-  const [isNewDeviceToastVisible, setIsNewDeviceToastVisible] = React.useState(false);
-  const newDeviceToastTimeoutRef = React.useRef<number | null>(null);
   const [isSceneSaveInProgress, setIsSceneSaveInProgress] = React.useState(false);
   const [isPreSliceSceneSaveInProgress, setIsPreSliceSceneSaveInProgress] = React.useState(false);
   const [showPluginImportWarningModal, setShowPluginImportWarningModal] = React.useState(false);
@@ -5765,26 +5722,6 @@ export default function Home() {
   }, [invalidatePendingTransformHistory]);
 
 
-  const handleNewDeviceDetected = React.useCallback((deviceId: string) => {
-    setNewDeviceToast(deviceId);
-    setIsNewDeviceToastVisible(true);
-    if (newDeviceToastTimeoutRef.current !== null) {
-      window.clearTimeout(newDeviceToastTimeoutRef.current);
-    }
-    newDeviceToastTimeoutRef.current = window.setTimeout(() => {
-      setIsNewDeviceToastVisible(false);
-      newDeviceToastTimeoutRef.current = null;
-    }, 9000);
-  }, []);
-
-  React.useEffect(() => {
-    return () => {
-      if (newDeviceToastTimeoutRef.current !== null) {
-        window.clearTimeout(newDeviceToastTimeoutRef.current);
-      }
-    };
-  }, []);
-
   const cancelPendingHistoryTransformResyncFrames = React.useCallback(() => {
     if (historyTransformResyncRafRef.current !== null) {
       window.cancelAnimationFrame(historyTransformResyncRafRef.current);
@@ -9126,10 +9063,6 @@ export default function Home() {
     return model ? isSceneModelPlateLocked(model) : false;
   }, [isSceneModelPlateLocked, scene.models]);
 
-  const notifyPlateLocked = React.useCallback(() => {
-    notifyPlateLockedRef.current();
-  }, []);
-
   const handleTransformStart = React.useCallback((
     operation: 'move' | 'rotate' | 'scale',
     details?: { axis?: 'x' | 'y' | 'z' | 'uniform'; isUniform?: boolean },
@@ -9144,7 +9077,7 @@ export default function Home() {
       ...scene.selectedModelIds,
     ];
     if (modelsBeingTransformed.some((modelId) => isModelPlateLocked(modelId))) {
-      notifyPlateLockedRef.current();
+      publishPlateLockRefusal();
       return false;
     }
 
@@ -10741,7 +10674,6 @@ export default function Home() {
             selectionRotationMode={selectionRotationMode}
             liftDistance={transformMgr.liftDistance}
             isModelPlateLocked={isModelPlateLocked}
-            onBlockedByPlateLock={notifyPlateLocked}
             onTransformStart={handleTransformStart}
             onGizmoTransformCommit={handleGizmoTransformCommit}
             onGizmoTransformGroupCommit={handleGizmoTransformGroupCommit}
@@ -10878,7 +10810,6 @@ export default function Home() {
             freezeViewportActive={isSlicingBusy && scene.mode === 'export'}
             indicatorPlaneZ={scene.mode === 'printing' ? printingCurrentHeightMm : null}
             indicatorPlaneColor={themeMeshHighlightColors.selection || '#ec2a77'}
-            onNewDeviceDetected={handleNewDeviceDetected}
           >
             {scene.mode === 'prepare' && transformMgr.transformMode === 'smoothing' && (
               <MeshSmoothingBrushCursor />
@@ -11377,64 +11308,11 @@ export default function Home() {
         </div>
       </StructuredDialogModal>
 
-      {plateLockedNoticeMounted && (
-        <ToastViewport zIndex={127} offset="1.25rem">
-          <Toast
-            tone="warning"
-            shape="rounded"
-            animated
-            visible={plateLockedNoticeVisible}
-            className="flex items-center max-w-sm pointer-events-auto"
-          >
-            {/* The padlock leads the first line rather than standing beside the block:
-                centred on two lines of text it read as belonging to neither. */}
-            <span className="flex-1 text-center leading-snug">
-              <span className="inline-flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 flex-shrink-0" />
-                {formatPlateLockedNotice(_, plateLockedNoticeLabel)}
-              </span>
-              <br />
-              <span style={{ fontWeight: 400, opacity: 0.8 }}>{_(msg`Unlock it to add or move models.`)}</span>
-            </span>
-          </Toast>
-        </ToastViewport>
-      )}
+      <PlateLockedNotice plates={scene.plates} activePlateId={scene.activePlateId} />
 
-      {newDeviceToast && (
-        <ToastViewport zIndex={127} offset="1.25rem">
-          <Toast
-            tone="warning"
-            shape="rounded"
-            animated
-            visible={isNewDeviceToastVisible}
-            className="flex items-center gap-3 max-w-sm pointer-events-auto"
-          >
-            <Gamepad2 className="h-4 w-4 flex-shrink-0" />
-            <span className="flex-1 leading-snug">
-              {_(msg`New input device detected.`)}<br />
-              <span style={{ fontWeight: 400, opacity: 0.8 }}>{_(msg`Go to Settings → 3D Mouse to configure or block it.`)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsNewDeviceToastVisible(false)}
-              className="flex-shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold"
-              style={{ background: 'color-mix(in srgb, #f59e0b, transparent 80%)', color: 'var(--text-strong)' }}
-            >
-              {_(msg`Dismiss`)}
-            </button>
-          </Toast>
-        </ToastViewport>
-      )}
+      <NewInputDeviceNotice />
 
-      {sproutParentingLockHeld && (
-        <ToastViewport zIndex={125} offset="1.25rem">
-          <Toast tone="info" visible={true} className="flex items-center gap-2">
-            {stage === 'awaitingSproutTip'
-              ? _(msg`Leaf Fanning Active: Click model to sprout leaf`)
-              : _(msg`Leaf Fanning: Click a support shaft to lock anchor knot`)}
-          </Toast>
-        </ToastViewport>
-      )}
+      <LeafFanningNotice />
 
       <FirstRunOnboardingGate
         onOpenChange={setIsOnboardingWizardOpen}

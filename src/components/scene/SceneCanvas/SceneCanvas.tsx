@@ -151,6 +151,7 @@ import { recordReactCommit } from '@/utils/debug/renderProfiler';
 import { PickingProviderWrapper, useInteractionWarning } from './SceneSelectionAndPicking';
 import { CameraClipPlaneStabilizer, CameraProvider, EnableLocalClipping, Helpers, Lights, SceneMoodOverlay } from './SceneEnvironment';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
+import { publishPlateLockRefusal } from '@/features/notifications/plateLockRefusalStore';
 import type { PlateOrdering } from '@/features/scene/plates/plateCascade';
 import { appendedPlateSlots, plateFrameFor, plateLocalRect } from '@/features/scene/plates/plateLayout';
 import { modelAnswersPointer, modelPlateScope, sceneryModelIds, SCENERY_DIM, type PlateScope } from '@/features/scene/plates/plateInteractivity';
@@ -634,7 +635,6 @@ export function SceneCanvas({
   onTransformChange,
   onTransformStart,
   isModelPlateLocked,
-  onBlockedByPlateLock,
   onGizmoTransformCommit,
   onGizmoTransformGroupCommit,
   onTransformEnd,
@@ -694,7 +694,6 @@ export function SceneCanvas({
   freezeViewportActive = false,
   cavityGeometryByModelId,
   onClearSelection,
-  onNewDeviceDetected,
 }: {
   models?: LoadedModel[];
   cavityGeometryByModelId?: Map<string, THREE.BufferGeometry>;
@@ -800,8 +799,6 @@ export function SceneCanvas({
   onTransformChange?: (position: THREE.Vector3, rotation: THREE.Euler, scale: THREE.Vector3) => void;
   /** Whether a model's bed refuses edits, so a drag never starts on one. */
   isModelPlateLocked?: (modelId: string) => boolean;
-  /** Told when a gesture is refused by a plate lock, so the app can say so. */
-  onBlockedByPlateLock?: () => void;
   onTransformStart?: (
     operation: 'move' | 'rotate' | 'scale',
     details?: { axis?: 'x' | 'y' | 'z' | 'uniform'; isUniform?: boolean },
@@ -958,7 +955,6 @@ export function SceneCanvas({
   indicatorPlaneColor?: string;
   deferCameraIntro?: boolean;
   freezeViewportActive?: boolean;
-  onNewDeviceDetected?: (deviceId: string) => void;
 }) {
   const { _ } = useLingui();
   // Preferences read here; the props that remain are view overrides, which win.
@@ -6620,7 +6616,7 @@ export function SceneCanvas({
     // A bed that refuses edits refuses them at the start of the gesture: a drag that moved the
     // model and snapped it back on release reads as a bug, not as a lock.
     if (isModelPlateLocked?.(modelId)) {
-      onBlockedByPlateLock?.();
+      publishPlateLockRefusal();
       return;
     }
     selectDragCandidateRef.current = { modelId, clientX, clientY };
@@ -6631,7 +6627,7 @@ export function SceneCanvas({
     // start primes again with the committed transform, which is idempotent.
     const model = modelById.get(modelId);
     if (model) scheduleDragCornerCagePrime([modelId], model.transform);
-  }, [isModelPlateLocked, modelById, onBlockedByPlateLock, scheduleDragCornerCagePrime]);
+  }, [isModelPlateLocked, modelById, scheduleDragCornerCagePrime]);
 
   // Support/raft presses in Select mode also grab the model: select its model
   // (so the drag targets it) then start the same XY drag as a model-mesh press.
@@ -8371,7 +8367,6 @@ export function SceneCanvas({
             fovDeg={perspectiveFov}
             onNavigationActiveChange={setSpaceMouseNavigationActive}
             onNavigationFrame={handleSpaceMouseNavigationFrame}
-            onNewDeviceDetected={onNewDeviceDetected}
           />
         )}
         {cameraInteractionCycleEnabled && (

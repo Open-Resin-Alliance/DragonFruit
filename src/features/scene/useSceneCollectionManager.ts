@@ -47,6 +47,7 @@ import { decodeVoxlBodyChunk, detectObsoleteVoxlVersion, isVoxlBinaryV2, meshChu
 import { clearPaintToBase } from '@/components/analysis/MeshPainter';
 import { countSupportEntities, getSnapshot, loadFromImportFormat, mergeFromImportFormat, reassignAllSupportModelIds, removeSupportEntitiesForModels, resetStore, setSnapshot as setSupportSnapshot, transformAllSupportsForSingleModel, transformSupportsForModel } from '@/supports/state';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
+import { publishPlateLockRefusal } from '@/features/notifications/plateLockRefusalStore';
 import { peekUndo } from '@/history/historyStore';
 import { createTypedHistory } from '@/history/typedHistory';
 import type { ModelTransform } from '@/hooks/useModelTransform';
@@ -1697,15 +1698,7 @@ function scheduleChunkStoreSweep(getModels: () => LoadedModel[]): void {
 }
 
 
-export function useSceneCollectionManager(options?: {
-  /**
-   * Called when the plate's lock refuses a gesture, so the caller can say so. The
-   * plate that refused arrives with it: a refusal can be about a plate that is not
-   * the active one (a row for another bed, a drag landing on a locked bed), and
-   * saying "the plate" about the wrong bed is worse than saying nothing.
-   */
-  onBlockedByLock?: (plateId?: string) => void;
-}) {
+export function useSceneCollectionManager() {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
 
@@ -1909,10 +1902,6 @@ export function useSceneCollectionManager(options?: {
     (plateId: string) => lockedPlateIdsRef.current.includes(plateId),
     [],
   );
-  // Told, not shown: the manager has no UI, so a refused gesture reports through this
-  // callback and the page decides what that looks like.
-  const onBlockedByLockRef = useRef<((plateId?: string) => void) | undefined>(undefined);
-
   /**
    * The plate whose lock refused a gesture about `model`: the bed it would land on
    * when that one is locked, the one it stands on otherwise. Only called once a
@@ -1937,7 +1926,6 @@ export function useSceneCollectionManager(options?: {
 
   useInsertionEffect(() => {
     modelsRef.current = models;
-    onBlockedByLockRef.current = options?.onBlockedByLock;
     activeModelIdRef.current = activeModelId;
     selectedModelIdsRef.current = selectedModelIds;
   });
@@ -3196,7 +3184,7 @@ export function useSceneCollectionManager(options?: {
     // duplicate, split) call the setter directly and must keep working.
     const lockedTarget = modelsRef.current.find((model) => model.id === id);
     if (lockedTarget && isModelPlateLocked(lockedTarget)) {
-      onBlockedByLockRef.current?.(lockedPlateIdFor(lockedTarget));
+      publishPlateLockRefusal(lockedPlateIdFor(lockedTarget));
       return;
     }
     setActiveModelId(id);
@@ -3236,7 +3224,7 @@ export function useSceneCollectionManager(options?: {
     // lock is enforced here rather than at each of them. New meshes land on the
     // active plate, so that is the plate whose lock matters.
     if (isActivePlateLocked()) {
-      onBlockedByLockRef.current?.(activePlateIdRef.current);
+      publishPlateLockRefusal(activePlateIdRef.current);
       return;
     }
     const files = Array.from(filesInput).filter((file) => getMeshExtension(file.name) !== null);
@@ -3655,7 +3643,7 @@ export function useSceneCollectionManager(options?: {
       isModelPlateLocked(currentModel)
       || isModelPlateLocked({ ...currentModel, transform })
     )) {
-      onBlockedByLockRef.current?.(lockedPlateIdFor(currentModel, transform));
+      publishPlateLockRefusal(lockedPlateIdFor(currentModel, transform));
       return {
         updated: false,
         supportsChanged: false,
@@ -3969,7 +3957,7 @@ export function useSceneCollectionManager(options?: {
     if (lockedMove) {
       // Say so: a transform that silently does nothing reads as a broken tool.
       const refused = modelsRef.current.find((candidate) => candidate.id === lockedMove.id);
-      onBlockedByLockRef.current?.(refused ? lockedPlateIdFor(refused, lockedMove.transform) : undefined);
+      publishPlateLockRefusal(refused ? lockedPlateIdFor(refused, lockedMove.transform) : undefined);
       return {
         updated: false,
         supportsChanged: false,
