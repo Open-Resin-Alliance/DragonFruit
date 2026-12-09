@@ -3,7 +3,6 @@ import test from 'node:test';
 
 import {
   getProfileLocalMaterialSettingsAdapter,
-  getRuntimeMaterialPresets,
 } from '@/features/plugins/pluginRegistry';
 import {
   addPrinterProfileFromPreset,
@@ -68,24 +67,6 @@ test('Creality plugin registers .cxdlpv4 format definition and both twostage/sim
   const simpleKeys = new Set(simpleAdapter.fields.map((f) => f.key));
   assert.ok(simpleKeys.has('liftDistanceMm'));
   assert.ok(!simpleKeys.has('liftDistance2Mm'));
-});
-
-test('Creality Halot Mage 8K ships tuned resin presets bound to the printer preset', () => {
-  const presets = getRuntimeMaterialPresets().filter(
-    (m) => m.validForPresets?.includes(HALOT_MAGE_PRESET_ID),
-  );
-  assert.ok(presets.length >= 6, 'expected curated starting resin presets for Halot Mage 8K');
-
-  const standard = presets.find((m) => m.templateId === 'creality-standard-8k-050-halot-mage-8k');
-  assert.ok(standard, 'Standard 0.05mm preset should exist');
-  assert.equal(standard.layerHeightMm, 0.05);
-  assert.equal(standard.normalExposureSec, 2.8);
-  assert.equal(standard.bottomExposureSec, 40);
-
-  const miniature = presets.find((m) => m.templateId === 'creality-8k-miniature-030-halot-mage-8k');
-  assert.ok(miniature, 'High-detail 0.03mm miniature preset should exist');
-  assert.equal(miniature.layerHeightMm, 0.03);
-  assert.equal(miniature.normalExposureSec, 2.2);
 });
 
 test('assembleSliceJob builds an optimized .cxdlpv4 slice job for Creality Halot Mage 8K', () => {

@@ -1,6 +1,6 @@
 # Creality Plugin
 
-Built-in DragonFruit complex plugin providing Creality Halot printer profiles, curated resin presets, and native `.cxdlpv4` container encoding.
+Built-in DragonFruit complex plugin providing Creality Halot printer profiles and native `.cxdlpv4` container encoding.
 
 ## Supported Printers
 
@@ -18,17 +18,15 @@ Built-in DragonFruit complex plugin providing Creality Halot printer profiles, c
 | Native Output Format | `.cxdlpv4` (CXDLP v4, `CXSW3DV2` header, unencrypted, CRC-32 footer) |
 | Connectivity | USB drive |
 
-## Optimized Printing Parameters
+## Default `.cxdlpv4` Print Settings
 
-Because the Halot Mage 8K pairs a large 10.3-inch FEP vat (`228 × 128 mm`) with a `5000 µW/cm²` UV light source (lower intensity than the `8000 µW/cm²` Halot Mage Pro) and a standard dual-rail Z-axis:
+The local material settings schema (`twostage` default, `simple` also available) uses safe defaults suited to the 10.3-inch FEP vat (`228 × 128 mm`), `5000 µW/cm²` UV light source, and dual-rail Z-axis:
 
-- **Two-Stage Motion Control (TSMC)** is enabled by default (`settingsMode: "twostage"`):
-  - Slow peel (`3 mm` at `60 mm/min`, `45 mm/min` on burn-in) minimizes suction tearing across the 10.3-inch FEP sheet.
-  - Fast clearance lift (`4 mm` at `180 mm/min`, `7 mm` total) guarantees full center-of-vat release.
-  - Fast approach retract (`180 mm/min`) transitioning to slow settle (`60 mm/min` over the last `2 mm`) reduces hydraulic resin pressure.
-- **Wait Before Cure (`2.0 s` default)** gives displaced resin time to finish squeezing out across the wide build plate before UV exposure starts, reducing blooming and elephant's foot.
-- **Transition Layers (`8` default)** smoothly ramp exposure and motion parameters from burn-in layers down to normal layers.
-- **High-Detail `0.03 mm` Preset** produces near-cubic `29.7 × 29.7 × 30 µm` voxels for miniatures.
+- **Two-Stage Motion Control (TSMC)** enabled by default (`settingsMode: "twostage"`):
+  - Slow peel (`3 mm` at `60 mm/min`, `45 mm/min` on burn-in) followed by fast clearance lift (`4 mm` at `180 mm/min`, `7 mm` total).
+  - Fast retract (`180 mm/min`) tapering to slow settle (`60 mm/min` over the final `2 mm`).
+- **Wait Before Cure (`2.0 s` default)** gives displaced resin time to settle before UV exposure starts.
+- **Transition Layers (`8` default)** linearly interpolate exposure and motion parameters from burn-in layers down to normal layers.
 
 ## `.cxdlpv4` Encoder Notes
 
