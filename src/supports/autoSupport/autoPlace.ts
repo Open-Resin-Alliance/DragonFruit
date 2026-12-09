@@ -56,7 +56,7 @@ import {
 } from './candidateGeneration';
 import { generateDiskCoveringPerturbations } from './contactPerturbation';
 import { applyContactTipCaps } from './contactTipCap';
-import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid, steepFlatAnchorBandTop } from './gridPlacement';
+import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, computeRegionSpacing, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid, steepFlatAnchorBandTop } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
 import { computeMinimaReinforcementPoints } from './minimaReinforcement';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
@@ -1144,6 +1144,287 @@ function islandIdFromSupportDisplayId(displayId: string): string | null {
     if (prefixed) return prefixed[1];
     const bare = /^([ovm]\d+)/.exec(displayId);
     return bare ? bare[1] : null;
+}
+
+/** Phase-5 stress-reinforce per-pass spawn cap bounds `[6, 24]`. */
+export const PHASE5_STRESS_REINFORCE_PASS_CAP_MIN = 6;
+export const PHASE5_STRESS_REINFORCE_PASS_CAP_MAX = 24;
+
+/**
+ * Scale the Phase-5 stress-reinforce per-pass spawn cap smoothly by peak layer
+ * area and preset support area within `[6, 24]`.
+ */
+export function computeStressReinforcePassCap(
+    peakAreaMm2: number,
+    areaPerSupportMm2: number = 10,
+): number {
+    if (!Number.isFinite(peakAreaMm2) || peakAreaMm2 <= 0) {
+        return PHASE5_STRESS_REINFORCE_PASS_CAP_MIN;
+    }
+    const safeAreaPerSupport = Number.isFinite(areaPerSupportMm2) && areaPerSupportMm2 > 0
+        ? areaPerSupportMm2
+        : 10;
+    const raw = Math.round((peakAreaMm2 / safeAreaPerSupport) * 0.135);
+    return Math.min(
+        PHASE5_STRESS_REINFORCE_PASS_CAP_MAX,
+        Math.max(PHASE5_STRESS_REINFORCE_PASS_CAP_MIN, raw),
+    );
+}
+
+export interface Phase5StressReinforcePlanInput {
+    targetPos: Vec3;
+    targetUtilizationPct: number;
+    targetRegion?: DetectedIsland;
+    targetRegionBudget?: RegionDensityBudget;
+    targetRegionPlacedCount: number;
+    existingTips: readonly Vec3[];
+    baseMinSpacingMm: number;
+    areaPerSupportMm2: number;
+    passRemaining: number;
+    zRange: ZRange;
+    maxZMm?: number;
+    coverageRadiusMm?: number;
+}
+
+export interface Phase5StressReinforcePlanResult {
+    mode: 'voronoi2d' | 'flankRing';
+    effectiveMinSpacingMm: number;
+    maxSpawnsForTarget: number;
+    voronoiPoints: Array<{ x: number; y: number; z: number; score: number }>;
+}
+
+/**
+ * Route Phase-5 `stressReinforce` spawns:
+ * - For `has2DFootprint` overhang regions (`source === 'overhang'`, non-interior,
+ *   `contactVoxels.count >= 4`), select Voronoi-gap points via Z-weighted
+ *   `selectForceCoveragePoints` with `minSpacing >= 0.85 * sPresetFlat` and
+ *   `nMaxStructural` headroom.
+ * - For `!has2DFootprint` point-only discrete islands, preserve the `[1.2, 1.8, 2.3]`
+ *   flank ring fallback (`O9.4` contract).
+ */
+export function planPhase5StressReinforceCandidates(
+    input: Phase5StressReinforcePlanInput,
+): Phase5StressReinforcePlanResult {
+    const has2DFootprint = Boolean(
+        input.targetRegion
+        && input.targetRegion.source === 'overhang'
+        && !input.targetRegion.interior
+        && input.targetRegion.contactVoxels
+        && input.targetRegion.contactVoxels.count >= 4,
+    );
+
+    if (input.passRemaining <= 0) {
+        return {
+            mode: has2DFootprint ? 'voronoi2d' : 'flankRing',
+            effectiveMinSpacingMm: input.baseMinSpacingMm,
+            maxSpawnsForTarget: 0,
+            voronoiPoints: [],
+        };
+    }
+
+    if (has2DFootprint) {
+        const regionHeadroom = input.targetRegionBudget
+            ? Math.max(0, input.targetRegionBudget.nMaxStructural - input.targetRegionPlacedCount)
+            : input.passRemaining;
+        if (regionHeadroom <= 0) {
+            return {
+                mode: 'voronoi2d',
+                effectiveMinSpacingMm: input.baseMinSpacingMm,
+                maxSpawnsForTarget: 0,
+                voronoiPoints: [],
+            };
+        }
+        const sPresetFlat = Math.sqrt(Math.max(input.areaPerSupportMm2, 0.5));
+        const effectiveMinSpacingMm = Math.max(input.baseMinSpacingMm, 0.85 * sPresetFlat);
+        const maxSpawnsForTarget = Math.min(input.passRemaining, regionHeadroom);
+        const voronoiPoints = selectForceCoveragePoints(
+            input.targetRegion!,
+            [{
+                x: input.targetPos.x,
+                y: input.targetPos.y,
+                demandN: Math.max(1, input.targetUtilizationPct),
+                capacityN: 85,
+            }],
+            input.existingTips,
+            maxSpawnsForTarget,
+            {
+                sigmaMm: Math.max(1.2, input.coverageRadiusMm ?? sPresetFlat),
+                minSpacingMm: effectiveMinSpacingMm,
+                zRange: input.zRange,
+                maxZMm: input.maxZMm,
+            },
+        );
+        return {
+            mode: 'voronoi2d',
+            effectiveMinSpacingMm,
+            maxSpawnsForTarget,
+            voronoiPoints,
+        };
+    }
+
+    return {
+        mode: 'flankRing',
+        effectiveMinSpacingMm: input.baseMinSpacingMm,
+        maxSpawnsForTarget: Math.min(2, input.passRemaining),
+        voronoiPoints: [],
+    };
+}
+
+export interface DeDensifyRegionCandidate {
+    entityId: string;
+    kind: 'trunk' | 'leaf' | 'branch';
+    regionId: string;
+    tipPos: Vec3;
+    uPeak: number;
+    uTip: number;
+    rootId?: string;
+}
+
+export interface DeDensifyActiveTip {
+    entityId: string;
+    pos: Vec3;
+    uTip: number;
+}
+
+export interface DeDensifyVerifyResult {
+    ok: boolean;
+    maxTipUtilizationPct?: number;
+    maxMemberUtilizationPct?: number;
+}
+
+export interface DeDensifyTopDownInput {
+    draft: SupportState;
+    candidates: readonly DeDensifyRegionCandidate[];
+    activeTipsByRegion: ReadonlyMap<string, readonly DeDensifyActiveTip[]>;
+    placedByRegion: ReadonlyMap<string, number>;
+    regionBudgets: ReadonlyMap<string, RegionDensityBudget>;
+    regionSpacingById: ReadonlyMap<string, number>;
+    /** Verify post-removal stress for a single region; `{ ok: false }` rolls back only that region. */
+    verifyStress: (nextDraft: SupportState, regionId: string) => DeDensifyVerifyResult;
+}
+
+export interface DeDensifyTopDownResult {
+    draft: SupportState;
+    removedIds: Set<string>;
+    removedByRegion: Map<string, number>;
+    rolledBackRegions: string[];
+    lastVerified?: DeDensifyVerifyResult;
+}
+
+/**
+ * Post-FEA top-down de-densification scoped per overhang region/component:
+ * prunes low-utilization interior grid supports descending by `tipPos.z` down
+ * to `max(nMin, nZTarget)` (capped at 15% per region), enforces the
+ * `1.15 * sRegion` anti-sag neighbor-gap guard and local FEA load-redistribution
+ * check, and runs `verifyStress` per region so any stress regression rolls back
+ * only that region.
+ */
+export function deDensifyLowUtilSupportsTopDown(
+    input: DeDensifyTopDownInput,
+): DeDensifyTopDownResult {
+    const candidatesByRegion = new Map<string, DeDensifyRegionCandidate[]>();
+    for (const cand of input.candidates) {
+        let list = candidatesByRegion.get(cand.regionId);
+        if (!list) {
+            list = [];
+            candidatesByRegion.set(cand.regionId, list);
+        }
+        list.push(cand);
+    }
+
+    let currentDraft = input.draft;
+    const removedIds = new Set<string>();
+    const removedByRegion = new Map<string, number>();
+    const rolledBackRegions: string[] = [];
+    let lastVerified: DeDensifyVerifyResult | undefined;
+
+    for (const [regionId, regionCandidates] of candidatesByRegion) {
+        const rb = input.regionBudgets.get(regionId);
+        if (!rb) continue;
+        const initialCount = input.placedByRegion.get(regionId) ?? 0;
+        const floorCount = Math.max(rb.nMin, rb.nZTarget);
+        const maxRegionRemovals = Math.ceil(0.15 * initialCount);
+        if (initialCount <= floorCount || maxRegionRemovals <= 0) continue;
+
+        const sorted = [...regionCandidates].sort(
+            (a, b) => (b.tipPos.z - a.tipPos.z) || (a.uPeak - b.uPeak),
+        );
+        const sRegion = Math.max(0.5, input.regionSpacingById.get(regionId) ?? 3.5);
+        const maxNeighborGapMm = 1.15 * sRegion;
+        const absorbRadiusMm = 2.2 * sRegion;
+
+        const preRegionDraft = currentDraft;
+        let candidateDraft = currentDraft;
+        const regionRemovedIds = new Set<string>();
+        let curCount = initialCount;
+        const allRegionTips = input.activeTipsByRegion.get(regionId) ?? [];
+
+        for (const cand of sorted) {
+            if (regionRemovedIds.size >= maxRegionRemovals) break;
+            if (curCount - 1 < floorCount) continue;
+
+            const remainingTips = allRegionTips.filter(
+                (t) => t.entityId !== cand.entityId && !regionRemovedIds.has(t.entityId),
+            );
+            if (remainingTips.length === 0) continue;
+
+            const neighbors = remainingTips
+                .map((t) => ({
+                    ...t,
+                    dist: Math.hypot(
+                        t.pos.x - cand.tipPos.x,
+                        t.pos.y - cand.tipPos.y,
+                        t.pos.z - cand.tipPos.z,
+                    ),
+                }))
+                .sort((a, b) => a.dist - b.dist);
+
+            // Anti-sag neighbor-gap guard: never leave a gap > 1.15 * sRegion.
+            if (neighbors[0].dist > maxNeighborGapMm) continue;
+
+            // Local FEA load redistribution check across up to 3 nearest neighbors within 2.2 * sRegion.
+            const absorbNeighbors = neighbors.filter((n) => n.dist <= absorbRadiusMm).slice(0, 3);
+            if (absorbNeighbors.length === 0) continue;
+            const invSum = absorbNeighbors.reduce((s, n) => s + 1 / Math.max(0.25, n.dist), 0);
+            let neighborSafe = true;
+            for (const n of absorbNeighbors) {
+                const share = (1 / Math.max(0.25, n.dist)) / invSum;
+                if (n.uTip + cand.uTip * share > 75.0) {
+                    neighborSafe = false;
+                    break;
+                }
+            }
+            if (!neighborSafe) continue;
+
+            candidateDraft = draftRemoveEntity(candidateDraft, cand.kind, cand.entityId);
+            if (cand.rootId && !Object.values(candidateDraft.trunks ?? {}).some((t) => t.rootId === cand.rootId)) {
+                candidateDraft = draftRemovePrimitive(candidateDraft, 'roots', cand.rootId);
+            }
+            regionRemovedIds.add(cand.entityId);
+            curCount--;
+        }
+
+        if (regionRemovedIds.size === 0) continue;
+
+        const verified = input.verifyStress(candidateDraft, regionId);
+        if (!verified.ok) {
+            currentDraft = preRegionDraft;
+            rolledBackRegions.push(regionId);
+        } else {
+            currentDraft = candidateDraft;
+            for (const eid of regionRemovedIds) removedIds.add(eid);
+            removedByRegion.set(regionId, regionRemovedIds.size);
+            lastVerified = verified;
+        }
+    }
+
+    return {
+        draft: currentDraft,
+        removedIds,
+        removedByRegion,
+        rolledBackRegions,
+        lastVerified,
+    };
 }
 
 /** The same contact set the Forest Report hands to `computeLoadBudget`; the
@@ -14320,14 +14601,16 @@ function computeAutoSupportPlanImpl(
                         }
                     }
 
-                    // Step B: spawn 1-2 nearby flank load-sharing supports (<= 6 per pass)
-                    // strictly ordered: 1) straight Trunk -> 2) buildSilhouetteDoglegCore ->
+                    // Step B: spawn Voronoi-gap (2D overhangs) or nearby flank ring (discrete point-only)
+                    // load-sharing supports strictly ordered: 1) straight Trunk -> 2) buildSilhouetteDoglegCore ->
                     // 3) fanLeafToHost / Branch (allowing hotspotOwnerTrunkId when shaft util <= 80%) ->
                     // 4) buildCavityBridge (guarded by MAX_CAVITY_BRIDGE_MM, cavityTester, leafConeCrossesSupports).
                     let flankTrunksSpawnedThisPass = 0;
                     if (autoSettings.debugSkipAutoBracing !== true && resolvedMesh && flankSpawnTargets.length > 0) {
-                        const MAX_FLANK_SPAWNS_PER_PASS = 6;
-                        const MAX_FLANK_SPAWNS_PER_HOTSPOT = 2;
+                        const maxSpawnsPerPass = computeStressReinforcePassCap(
+                            tractionProfile?.peakAreaMm2 ?? 0,
+                            autoSettings.areaPerSupportMm2,
+                        );
                         let spawnedThisPass = 0;
                         const existingTips: Vec3[] = collectSupportTips(draft, modelId, { includeNonBridgingTwigs: true });
                         let fanPool: FanShaftPoint[] | null = null;
@@ -14339,6 +14622,7 @@ function computeAutoSupportPlanImpl(
                         }
 
                         const placedByRegionFlank = countPlacedByRegion();
+                        const overhangByIdFlank = new Map(overhangIslands.map((o) => [o.id, o]));
                         const ledgerByEntityId = new Map(forestLedger.map((e) => [e.entityId, e]));
                         const resolveRegionIdForEntity = (eid: string): string | undefined => {
                             const entry = ledgerByEntityId.get(eid);
@@ -14352,13 +14636,13 @@ function computeAutoSupportPlanImpl(
                             return undefined;
                         };
                         for (const target of flankSpawnTargets) {
-                            if (spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
+                            if (spawnedThisPass >= maxSpawnsPerPass) break;
                             const spawnTipDia = Math.min(target.targetCapMm, Math.max(activeBand.tipContactDiameterMm, 0.42));
                             const spawnBodyDia = Math.min(1.35, Math.max(activeBand.shaftDiameterMm, Number((spawnTipDia * 2.0).toFixed(2))));
                             const minSpacing = Math.max(0.85, 1.35 * spawnTipDia);
                             const minSpacingSq = minSpacing * minSpacing;
 
-                            const ringCandidates: Array<{ pos: Vec3; normal: Vec3; minDistSq: number; regionId?: string }> = [];
+                            const ringCandidates: Array<{ pos: Vec3; normal: Vec3; minDistSq: number; regionId?: string; minSpacingMm?: number }> = [];
                             // 1. Prioritize nearby uncovered deferred islands or under-Z-target overhangs first (ascending Z).
                             const nearbyUncovered = [...deferredIslands, ...overhangIslands]
                                 .filter((isl) => {
@@ -14391,51 +14675,100 @@ function computeAutoSupportPlanImpl(
                                 });
                             }
 
-                            // 2. Gate tight ring flanks on target's own region by `placedCount < budget.nMaxStructural`.
+                            // 2. Route 2D overhangs into Voronoi gaps via Z-weighted `selectForceCoveragePoints`
+                            // (`minSpacing >= 0.85 * sPresetFlat`), while preserving the `[1.2, 1.8, 2.3]` flank
+                            // ring fallback for `!has2DFootprint` discrete islands (`O9.4`).
                             const targetRegionId = resolveRegionIdForEntity(target.entityId);
+                            const targetRegion = targetRegionId ? overhangByIdFlank.get(targetRegionId) : undefined;
                             const targetBudget = targetRegionId ? regionBudgets.get(targetRegionId) : undefined;
                             const targetPlaced = targetRegionId ? (placedByRegionFlank.get(targetRegionId) ?? 0) : 0;
-                            const allowOwnRingFlank = !targetBudget || targetPlaced < targetBudget.nMaxStructural;
+                            const reinforcePlan = planPhase5StressReinforceCandidates({
+                                targetPos: target.pos,
+                                targetUtilizationPct: target.peakUtilPct,
+                                targetRegion,
+                                targetRegionBudget: targetBudget,
+                                targetRegionPlacedCount: targetPlaced,
+                                existingTips,
+                                baseMinSpacingMm: minSpacing,
+                                areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                                passRemaining: maxSpawnsPerPass - spawnedThisPass,
+                                zRange: modelZRange,
+                                maxZMm: targetRegion?.steepFlat ? steepFlatAnchorBandTop(targetRegion, slenderPart) : undefined,
+                                coverageRadiusMm: targetRegion ? coverageRadiusForRegion(targetRegion) : undefined,
+                            });
 
-                            if (allowOwnRingFlank) {
-                                for (const radius of [1.2, 1.8, 2.3]) {
-                                    for (let k = 0; k < 12; k++) {
-                                        const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
-                                        const probe: Vec3 = {
-                                            x: target.pos.x + Math.cos(theta) * radius,
-                                            y: target.pos.y + Math.sin(theta) * radius,
-                                            z: target.pos.z,
-                                        };
-                                        const res = resolveSurfaceNormal(probe, resolvedMesh, synthesisOpts);
-                                        if (!res.hit) continue;
-                                        const rawNz = res.rawNormal?.z ?? res.normal.z;
+                            if (reinforcePlan.maxSpawnsForTarget > 0) {
+                                if (reinforcePlan.mode === 'voronoi2d') {
+                                    const voronoiSpacingSq = reinforcePlan.effectiveMinSpacingMm * reinforcePlan.effectiveMinSpacingMm;
+                                    for (const vp of reinforcePlan.voronoiPoints) {
+                                        if (vp.z < 0.4) continue;
+                                        const res = resolveSurfaceNormal({ x: vp.x, y: vp.y, z: vp.z }, resolvedMesh, synthesisOpts);
+                                        const pt = res.hit && Math.abs(res.point.z - vp.z) <= 2.5
+                                            ? res.point
+                                            : { x: vp.x, y: vp.y, z: vp.z };
+                                        if (pt.z < 0.4) continue;
+                                        const rawNz = res.hit ? (res.rawNormal?.z ?? res.normal.z) : (targetRegion?.surfaceNormal?.z ?? -1);
                                         if (rawNz > -0.15) continue;
-                                        if (Math.abs(res.point.z - target.pos.z) > 2.5 || res.point.z < 0.4) continue;
-                                        if (cavityTester && cavityTester.distanceToSurface(res.point, modelId) <= 0.15) continue;
+                                        if (cavityTester && cavityTester.distanceToSurface(pt, modelId) <= 0.15) continue;
                                         let minD2 = Infinity;
                                         for (const et of existingTips) {
-                                            const d2 = (et.x - res.point.x) ** 2 + (et.y - res.point.y) ** 2 + (et.z - res.point.z) ** 2;
+                                            const d2 = (et.x - pt.x) ** 2 + (et.y - pt.y) ** 2 + (et.z - pt.z) ** 2;
                                             if (d2 < minD2) minD2 = d2;
                                         }
-                                        if (minD2 < minSpacingSq) continue;
+                                        if (minD2 < voronoiSpacingSq) continue;
                                         ringCandidates.push({
-                                            pos: res.point,
-                                            normal: res.normal,
+                                            pos: pt,
+                                            normal: res.hit ? res.normal : (targetRegion?.surfaceNormal ?? { x: 0, y: 0, z: -1 }),
                                             minDistSq: minD2,
                                             regionId: targetRegionId,
+                                            minSpacingMm: reinforcePlan.effectiveMinSpacingMm,
                                         });
+                                    }
+                                } else {
+                                    for (const radius of [1.2, 1.8, 2.3]) {
+                                        for (let k = 0; k < 12; k++) {
+                                            const theta = (k * Math.PI * 2) / 12 + (pass * 0.25);
+                                            const probe: Vec3 = {
+                                                x: target.pos.x + Math.cos(theta) * radius,
+                                                y: target.pos.y + Math.sin(theta) * radius,
+                                                z: target.pos.z,
+                                            };
+                                            const res = resolveSurfaceNormal(probe, resolvedMesh, synthesisOpts);
+                                            if (!res.hit) continue;
+                                            const rawNz = res.rawNormal?.z ?? res.normal.z;
+                                            if (rawNz > -0.15) continue;
+                                            if (Math.abs(res.point.z - target.pos.z) > 2.5 || res.point.z < 0.4) continue;
+                                            if (cavityTester && cavityTester.distanceToSurface(res.point, modelId) <= 0.15) continue;
+                                            let minD2 = Infinity;
+                                            for (const et of existingTips) {
+                                                const d2 = (et.x - res.point.x) ** 2 + (et.y - res.point.y) ** 2 + (et.z - res.point.z) ** 2;
+                                                if (d2 < minD2) minD2 = d2;
+                                            }
+                                            if (minD2 < minSpacingSq) continue;
+                                            ringCandidates.push({
+                                                pos: res.point,
+                                                normal: res.normal,
+                                                minDistSq: minD2,
+                                                regionId: targetRegionId,
+                                            });
+                                        }
                                     }
                                 }
                             }
                             ringCandidates.sort((a, b) => b.minDistSq - a.minDistSq);
 
+                            const maxSpawnsForTarget = reinforcePlan.maxSpawnsForTarget > 0
+                                ? reinforcePlan.maxSpawnsForTarget
+                                : 2;
                             let spawnedForTarget = 0;
                             const hotspotOwnerTrunkId = owningTrunkId(draft, target.entityId);
                             const ownerShaftUtil = hotspotOwnerTrunkId ? (maxShaftUtilByEntity.get(hotspotOwnerTrunkId) ?? 0) : Infinity;
                             for (const rc of ringCandidates) {
-                                if (spawnedForTarget >= MAX_FLANK_SPAWNS_PER_HOTSPOT || spawnedThisPass >= MAX_FLANK_SPAWNS_PER_PASS) break;
+                                if (spawnedForTarget >= maxSpawnsForTarget || spawnedThisPass >= maxSpawnsPerPass) break;
+                                const rcMinSpacing = rc.minSpacingMm ?? minSpacing;
+                                const rcMinSpacingSq = rcMinSpacing * rcMinSpacing;
                                 if (existingTips.some((et) =>
-                                    (et.x - rc.pos.x) ** 2 + (et.y - rc.pos.y) ** 2 + (et.z - rc.pos.z) ** 2 < minSpacingSq,
+                                    (et.x - rc.pos.x) ** 2 + (et.y - rc.pos.y) ** 2 + (et.z - rc.pos.z) ** 2 < rcMinSpacingSq,
                                 )) {
                                     continue;
                                 }
@@ -14633,6 +14966,9 @@ function computeAutoSupportPlanImpl(
                                     spawnedThisPass++;
                                     stressFlankSpawns++;
                                     changedThisPass = true;
+                                    if (rc.regionId) {
+                                        placedByRegionFlank.set(rc.regionId, (placedByRegionFlank.get(rc.regionId) ?? 0) + 1);
+                                    }
                                 }
                             }
                         }
@@ -14787,9 +15123,8 @@ function computeAutoSupportPlanImpl(
                         + `${stressFlankSpawns} flank spawn(s) applied`);
                 }
                 // Post-FEA top-to-bottom de-densification of low-utilization interior
-                // `grid-*` overhang supports: prunes unbraced, non-hosting, non-world-grid
-                // supports descending by tip.z down to `max(nMin, nZTarget)`, with a
-                // 1-pass FEA verification rolling back if any remaining member exceeds 85%.
+                // `grid-*` overhang supports scoped per region with `1.15 * sRegion`
+                // anti-sag neighbor-gap guard and per-region `verifyStress` rollback.
                 if (frameStress.overloadedTips === 0 && frameStress.overloadedMembers === 0) {
                     const bracedEntityIds = new Set<string>();
                     const segOwnerById = new Map<string, string>();
@@ -14823,21 +15158,14 @@ function computeAutoSupportPlanImpl(
                         if (seg.utilizationPct > prev) memberUtilByEntity.set(seg.entityId, seg.utilizationPct);
                     }
 
-                    const overhangById = new Map(overhangIslands.map((o) => [o.id, o]));
                     const placedByRegionDeDens = countPlacedByRegion();
-                    const totalOverhangTips = Array.from(placedByRegionDeDens.values()).reduce((s, c) => s + c, 0);
-                    const maxDeDensRemovals = Math.ceil(0.15 * totalOverhangTips);
-
-                    interface DeDensCandidate {
-                        entry: ForestLedgerEntry;
-                        regionId: string;
-                        tipPos: Vec3;
-                        uPeak: number;
-                        uTip: number;
-                        rootId?: string;
+                    const regionSpacingById = new Map<string, number>();
+                    for (const oh of overhangIslands) {
+                        regionSpacingById.set(oh.id, computeRegionSpacing(oh, autoSettings));
                     }
+
                     const { countsByHostKey: deDensAttachmentCounts } = buildAttachmentCountsByHostKey(draft);
-                    const deDensCandidates: DeDensCandidate[] = [];
+                    const deDensCandidates: DeDensifyRegionCandidate[] = [];
                     for (const entry of forestLedger) {
                         if (!entry.displayId.startsWith('grid-')) continue;
                         if (entry.kind !== 'trunk' && entry.kind !== 'leaf' && entry.kind !== 'branch') continue;
@@ -14880,7 +15208,8 @@ function computeAutoSupportPlanImpl(
                         if (uPeak > uPruneMax) continue;
 
                         deDensCandidates.push({
-                            entry,
+                            entityId: entry.entityId,
+                            kind: entry.kind,
                             regionId,
                             tipPos,
                             uPeak,
@@ -14889,13 +15218,7 @@ function computeAutoSupportPlanImpl(
                         });
                     }
 
-                    // Top-to-bottom order: highest tip.z first, tie-break lowest utilization.
-                    deDensCandidates.sort((a, b) => (b.tipPos.z - a.tipPos.z) || (a.uPeak - b.uPeak));
-
-                    const preDeDensDraft = draft;
-                    const preDeDensLedger = forestLedger;
-                    const removedIds = new Set<string>();
-                    const activeTipsByRegion = new Map<string, Array<{ entityId: string; pos: Vec3; uTip: number }>>();
+                    const activeTipsByRegion = new Map<string, DeDensifyActiveTip[]>();
                     for (const entry of forestLedger) {
                         const ent = entry.kind === 'trunk'
                             ? draft.trunks?.[entry.entityId]
@@ -14929,52 +15252,19 @@ function computeAutoSupportPlanImpl(
                         });
                     }
 
-                    for (const cand of deDensCandidates) {
-                        if (removedIds.size >= maxDeDensRemovals) break;
-                        const rb = regionBudgets.get(cand.regionId);
-                        if (!rb) continue;
-                        const curCount = placedByRegionDeDens.get(cand.regionId) ?? 0;
-                        if (curCount - 1 < Math.max(rb.nMin, rb.nZTarget)) continue;
-
-                        const regionTips = (activeTipsByRegion.get(cand.regionId) ?? [])
-                            .filter((t) => t.entityId !== cand.entry.entityId && !removedIds.has(t.entityId));
-                        if (regionTips.length === 0) continue;
-
-                        const oh = overhangById.get(cand.regionId);
-                        const bridgeR = oh ? coverageRadiusForRegion(oh) : 3.5;
-                        const neighbors = regionTips
-                            .map((t) => ({
-                                ...t,
-                                dist: Math.hypot(t.pos.x - cand.tipPos.x, t.pos.y - cand.tipPos.y, t.pos.z - cand.tipPos.z),
-                            }))
-                            .sort((a, b) => a.dist - b.dist);
-                        if (neighbors[0].dist > 1.35 * bridgeR) continue;
-
-                        // Local FEA load redistribution check across up to 3 nearest neighbors within 2.2 * bridgeR.
-                        const absorbNeighbors = neighbors.filter((n) => n.dist <= 2.2 * bridgeR).slice(0, 3);
-                        if (absorbNeighbors.length === 0) continue;
-                        const invSum = absorbNeighbors.reduce((s, n) => s + 1 / Math.max(0.25, n.dist), 0);
-                        let neighborSafe = true;
-                        for (const n of absorbNeighbors) {
-                            const share = (1 / Math.max(0.25, n.dist)) / invSum;
-                            if (n.uTip + cand.uTip * share > 75.0) {
-                                neighborSafe = false;
-                                break;
+                    let latestVerifiedStress: typeof frameStress | undefined;
+                    const deDensResult = deDensifyLowUtilSupportsTopDown({
+                        draft,
+                        candidates: deDensCandidates,
+                        activeTipsByRegion,
+                        placedByRegion: placedByRegionDeDens,
+                        regionBudgets,
+                        regionSpacingById,
+                        verifyStress: (nextDraft) => {
+                            const verifyGraph = buildSupportGraph(nextDraft, modelId);
+                            if (verifyGraph.rootCount <= 0 || verifyGraph.tipCount <= 0) {
+                                return { ok: false };
                             }
-                        }
-                        if (!neighborSafe) continue;
-
-                        draft = draftRemoveEntity(draft, cand.entry.kind, cand.entry.entityId);
-                        if (cand.rootId && !Object.values(draft.trunks ?? {}).some((t) => t.rootId === cand.rootId)) {
-                            draft = draftRemovePrimitive(draft, 'roots', cand.rootId);
-                        }
-                        removedIds.add(cand.entry.entityId);
-                        placedByRegionDeDens.set(cand.regionId, curCount - 1);
-                    }
-
-                    if (removedIds.size > 0) {
-                        const verifyGraph = buildSupportGraph(draft, modelId);
-                        if (verifyGraph.rootCount > 0 && verifyGraph.tipCount > 0) {
                             const verifyStress = solveSupportFrameStress(verifyGraph, tractionProfile, {
                                 areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                                 supportStrengthMpa,
@@ -14982,26 +15272,33 @@ function computeAutoSupportPlanImpl(
                                 ...(plateContacts ? { plateContacts } : {}),
                                 taperedConeStress: true,
                             });
-                            if (
-                                verifyStress.overloadedTips > 0
-                                || verifyStress.overloadedMembers > 0
-                                || verifyStress.maxTipUtilizationPct > 85
-                                || verifyStress.maxMemberUtilizationPct > 85
-                            ) {
-                                // Rollback to pre-de-densification snapshot if any member exceeded 85%.
-                                draft = preDeDensDraft;
-                                forestLedger = preDeDensLedger;
-                            } else {
-                                bumpDraftVersion(draft);
-                                forestLedger = forestLedger.filter((e) => !removedIds.has(e.entityId));
-                                frameStress = {
-                                    ...verifyStress,
-                                    ...(frameStress.reinforcedCount !== undefined ? { reinforcedCount: frameStress.reinforcedCount } : {}),
-                                };
-                                console.log(LOG_PREFIX,
-                                    `Post-FEA top-down de-densification: pruned ${removedIds.size} low-utilization upper-Z grid support(s) ` +
-                                    `(max tip ${verifyStress.maxTipUtilizationPct.toFixed(0)}%, member ${verifyStress.maxMemberUtilizationPct.toFixed(0)}%)`);
-                            }
+                            const ok =
+                                verifyStress.overloadedTips === 0
+                                && verifyStress.overloadedMembers === 0
+                                && verifyStress.maxTipUtilizationPct <= 85
+                                && verifyStress.maxMemberUtilizationPct <= 85;
+                            if (ok) latestVerifiedStress = verifyStress;
+                            return {
+                                ok,
+                                maxTipUtilizationPct: verifyStress.maxTipUtilizationPct,
+                                maxMemberUtilizationPct: verifyStress.maxMemberUtilizationPct,
+                            };
+                        },
+                    });
+
+                    if (deDensResult.removedIds.size > 0) {
+                        draft = deDensResult.draft;
+                        bumpDraftVersion(draft);
+                        forestLedger = forestLedger.filter((e) => !deDensResult.removedIds.has(e.entityId));
+                        if (latestVerifiedStress) {
+                            frameStress = {
+                                ...latestVerifiedStress,
+                                ...(frameStress.reinforcedCount !== undefined ? { reinforcedCount: frameStress.reinforcedCount } : {}),
+                            };
+                            console.log(LOG_PREFIX,
+                                `Post-FEA top-down de-densification: pruned ${deDensResult.removedIds.size} low-utilization upper-Z grid support(s) ` +
+                                `across ${deDensResult.removedByRegion.size} region(s) ` +
+                                `(max tip ${latestVerifiedStress.maxTipUtilizationPct.toFixed(0)}%, member ${latestVerifiedStress.maxMemberUtilizationPct.toFixed(0)}%)`);
                         }
                     }
                 }
