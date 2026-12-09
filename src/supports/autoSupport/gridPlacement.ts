@@ -23,6 +23,7 @@ import {
     smoothGridRegionBudget,
 } from './smoothScale';
 import { getSettings } from '../Settings/state';
+import { intraRegionZSpacingScale } from './zDensityBudget';
 import {
     synthesizePlacementNormal,
     type PlacementNormalSynthesisOptions,
@@ -351,9 +352,10 @@ export const MAX_GRID_CANDIDATES_PER_REGION = 800;
  *  perimeter sampling without triggering large-slab suction compaction. */
 const SUCTION_REFERENCE_AREA_MM2 = 25;
 
-export function computeRegionSpacing(
+export function computeAngleSpacingForIsland(
     island: DetectedIsland,
     settings: AutoSupportSettings,
+    localAngleDeg: number,
 ): number {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
     const selfSupportAngleDeg = settings.overhangSelfSupportAngleDeg
@@ -363,8 +365,7 @@ export function computeRegionSpacing(
     // because a shallow underside is a formation overhang like any other ceiling.
     const relaxStartDeg = selfSupportAngleDeg * SLOPE_RELAX_RAMP_START;
     const rampDeg = Math.max(1e-6, selfSupportAngleDeg - relaxStartDeg);
-    const angleT = Math.min(1, Math.max(0,
-        ((island.overhangAngleDeg ?? 0) - relaxStartDeg) / rampDeg));
+    const angleT = Math.min(1, Math.max(0, (localAngleDeg - relaxStartDeg) / rampDeg));
     const minFactor = settings.flatDensityBoost ?? GRID_SPACING_MIN_FACTOR;
     const maxFactor = settings.slopeRelaxFactor ?? GRID_SPACING_MAX_FACTOR;
 
@@ -379,6 +380,13 @@ export function computeRegionSpacing(
     const spacing = baseSpacing
         * (flatFactor + angleT * (maxFactor - flatFactor));
     return Math.max(GRID_SPACING_FLOOR_MM, spacing);
+}
+
+export function computeRegionSpacing(
+    island: DetectedIsland,
+    settings: AutoSupportSettings,
+): number {
+    return computeAngleSpacingForIsland(island, settings, island.overhangAngleDeg ?? 0);
 }
 
 /**
@@ -1478,6 +1486,7 @@ export function generateGridCandidates(
     poseOptions?: {
         toppleCoverageNeeded?: boolean;
         bearingAreaMm2?: number;
+        modelHeightMm?: number;
     },
 ): CandidatePoint[] {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
@@ -1490,11 +1499,12 @@ export function generateGridCandidates(
     const effective = resolveEffectiveAutoNormalSynthesis(settings);
     const synthesisOpts = buildPlacementNormalSynthesisOptions(effective.mode, bandTipDia);
 
-    const meshZ = (modelMinZ === undefined || baseWindowMm === undefined)
+    const meshZ = (modelMinZ === undefined || baseWindowMm === undefined || poseOptions?.modelHeightMm === undefined)
         ? meshWorldZBounds(mesh)
         : null;
     const resolvedMinZ = modelMinZ ?? meshZ!.minZ;
     const resolvedWindowMm = baseWindowMm ?? baseOverhangWindowMm(meshZ!.heightMm);
+    const resolvedModelHeightMm = poseOptions?.modelHeightMm ?? meshZ?.heightMm ?? 0;
 
     let modelDChar = 0;
     if (mesh) {
@@ -2160,15 +2170,184 @@ export function generateGridCandidates(
                 return false;
             };
 
+            // Detect 3D curved domes/spheres with significant local normal angle variation across
+            // the interior (>= 12° spread), so planar tilted faces keep C4's (t_hat, g_hat) march
+            // while curved domes use oversampled pole-outward 3D thinning.
+            let useVariableLocalSpacing = false;
+            if (
+                !useWorldLattice
+                && !island.steepFlat
+                && !island.interior
+                && !isSliver
+                && regionZSpan >= 1.0
+                && Math.min(width, height) >= spacing
+            ) {
+                let minAngleDeg = Infinity;
+                let maxAngleDeg = -Infinity;
+                let normalSamples = 0;
+                const probeN = 5;
+                for (let px = 0; px < probeN; px++) {
+                    const ux = (px + 0.5) / probeN;
+                    const x = minX + inset + ux * spanX;
+                    for (let py = 0; py < probeN; py++) {
+                        const uy = (py + 0.5) / probeN;
+                        const y = minY + inset + uy * spanY;
+                        const s = surfaceAt(x, y);
+                        if (!s?.normal) continue;
+                        const nLen = Math.hypot(s.normal.x, s.normal.y, s.normal.z);
+                        if (nLen < 1e-6) continue;
+                        const deg = (Math.acos(Math.min(1, Math.abs(s.normal.z) / nLen)) * 180) / Math.PI;
+                        if (deg < minAngleDeg) minAngleDeg = deg;
+                        if (deg > maxAngleDeg) maxAngleDeg = deg;
+                        normalSamples++;
+                    }
+                }
+                if (normalSamples >= 5 && (maxAngleDeg - minAngleDeg) >= 12.0) {
+                    useVariableLocalSpacing = true;
+                }
+            }
+
             const lowZInteriorTiltActive = Boolean(
                 !island.steepFlat
                 && !island.interior
                 && !isSliver
+                && !useVariableLocalSpacing
                 && tiltSin >= 0.087
                 && regionZSpan >= 1.0,
             );
 
-            if (!useWorldLattice && (cosTheta < 0.94 || lowZInteriorTiltActive)) {
+            if (useVariableLocalSpacing) {
+                const MAX_VARIABLE_SPACING_PROBES = 4000;
+                const capScale = baseSpacing > 1e-6 ? (spacing / baseSpacing) : 1.0;
+                const minLocalSp = Math.max(
+                    GRID_SPACING_FLOOR_MM,
+                    computeAngleSpacingForIsland(island, settings, 0) * capScale * 0.84,
+                );
+                const sProbeTarget = Math.max(0.55, minLocalSp * 0.45);
+                const boxArea = Math.max(1e-6, spanX * spanY);
+                const minProbeStepForCap = Math.sqrt(boxArea / (MAX_VARIABLE_SPACING_PROBES * (2 / Math.sqrt(3))));
+                const probeStepX = Math.max(sProbeTarget, minProbeStepForCap);
+                const probeStepY = probeStepX * Math.sqrt(3) * 0.5;
+                const xLo = minX + inset - 1e-6;
+                const xHi = maxX - inset + 1e-6;
+                const yLo = minY + inset - 1e-6;
+                const yHi = maxY - inset + 1e-6;
+                const maxRj = probeStepY > 1e-6 ? Math.floor((0.5 * spanY + 1e-6) / probeStepY) : 0;
+                const maxRi = probeStepX > 1e-6 ? Math.floor((0.5 * spanX + 1e-6) / probeStepX) : 0;
+
+                const probes: Array<{
+                    x: number;
+                    y: number;
+                    z: number;
+                    faceIndex?: number;
+                    localSp: number;
+                    localAngleDeg: number;
+                    r2: number;
+                    az: number;
+                }> = [];
+                let maxLocalSp = minLocalSp;
+
+                outerProbe:
+                for (let rj = -maxRj; rj <= maxRj; rj++) {
+                    const y = centerY + rj * probeStepY;
+                    if (y < yLo || y > yHi) continue;
+                    const oddRow = (Math.abs(rj) % 2) === 1;
+                    const iStart = oddRow ? -maxRi - 1 : -maxRi;
+                    for (let ri = iStart; ri <= maxRi; ri++) {
+                        const x = centerX + (oddRow ? (ri + 0.5) * probeStepX : ri * probeStepX);
+                        if (x < xLo || x > xHi) continue;
+                        const s = surfaceAt(x, y);
+                        if (!s || s.z > anchorBandTop) continue;
+                        const nLen = s.normal ? Math.hypot(s.normal.x, s.normal.y, s.normal.z) : 0;
+                        const localAngleDeg = s.normal && nLen > 1e-6
+                            ? (Math.acos(Math.min(1, Math.abs(s.normal.z) / nLen)) * 180) / Math.PI
+                            : (island.overhangAngleDeg ?? 0);
+                        const zScale = intraRegionZSpacingScale(
+                            s.z,
+                            minZ,
+                            regionMaxZForBand,
+                            resolvedMinZ,
+                            resolvedModelHeightMm,
+                        );
+                        const localSp = Math.max(
+                            GRID_SPACING_FLOOR_MM,
+                            computeAngleSpacingForIsland(island, settings, localAngleDeg) * capScale * zScale,
+                        );
+                        const localRingExclSq = (Math.min(ringSpacing, localSp * PERIMETER_RING_FACTOR) * 0.58) ** 2;
+                        if (isNearRing3D(x, y, s.z, localRingExclSq) || isNearPinnedAnchor(x, y, s.z)) continue;
+                        if (localSp > maxLocalSp) maxLocalSp = localSp;
+                        const dx = x - centerX;
+                        const dy = y - centerY;
+                        probes.push({
+                            x,
+                            y,
+                            z: s.z,
+                            faceIndex: s.faceIndex,
+                            localSp,
+                            localAngleDeg,
+                            r2: dx * dx + dy * dy,
+                            az: Math.atan2(dy, dx),
+                        });
+                        if (probes.length >= MAX_VARIABLE_SPACING_PROBES) break outerProbe;
+                    }
+                }
+
+                // Pole-outward sort: lowest Z first, then flatter overhang, then radial/azimuth tie-break.
+                probes.sort((a, b) =>
+                    (a.z - b.z)
+                    || (a.localAngleDeg - b.localAngleDeg)
+                    || (a.r2 - b.r2)
+                    || (a.az - b.az),
+                );
+
+                const hashCell = Math.max(1.0, maxLocalSp);
+                const acceptedGrid = new Map<string, Array<{ x: number; y: number; z: number; sp: number }>>();
+                const cellId = (cx: number, cy: number, cz: number): string => `${cx},${cy},${cz}`;
+                let emittedInfill = 0;
+
+                for (const p of probes) {
+                    const cx = Math.floor(p.x / hashCell);
+                    const cy = Math.floor(p.y / hashCell);
+                    const cz = Math.floor(p.z / hashCell);
+                    let blocked = false;
+                    for (let dx = -1; dx <= 1 && !blocked; dx++) {
+                        for (let dy = -1; dy <= 1 && !blocked; dy++) {
+                            for (let dz = -1; dz <= 1 && !blocked; dz++) {
+                                const bucket = acceptedGrid.get(cellId(cx + dx, cy + dy, cz + dz));
+                                if (!bucket) continue;
+                                for (const q of bucket) {
+                                    const minDist = 0.5 * (p.localSp + q.sp) * 0.88;
+                                    const ddx = p.x - q.x;
+                                    const ddy = p.y - q.y;
+                                    const ddz = p.z - q.z;
+                                    if (ddx * ddx + ddy * ddy + ddz * ddz < minDist * minDist) {
+                                        blocked = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (blocked) continue;
+                    const key = cellId(cx, cy, cz);
+                    const list = acceptedGrid.get(key);
+                    const entry = { x: p.x, y: p.y, z: p.z, sp: p.localSp };
+                    if (list) list.push(entry);
+                    else acceptedGrid.set(key, [entry]);
+                    emitPoint(p.x, p.y, p.z, 'grid', p.faceIndex);
+                    emittedInfill++;
+                }
+
+                if (emittedInfill === 0) {
+                    const centerExclusionSq = (ringSpacing * 0.55) ** 2;
+                    if (!isNearRing2D(centerX, centerY, centerExclusionSq)) {
+                        const s = surfaceAt(centerX, centerY);
+                        if (s && !isNearRing3D(centerX, centerY, s.z, centerExclusionSq) && !isNearPinnedAnchor(centerX, centerY, s.z)) {
+                            emitPoint(centerX, centerY, s.z, 'grid', s.faceIndex);
+                        }
+                    }
+                }
+            } else if (!useWorldLattice && (cosTheta < 0.94 || lowZInteriorTiltActive)) {
                 // Rotated tangent/gradient (t_hat, g_hat) hex infill compensating for
                 // 1/cos(theta) XY foreshortening on steep tilted undersides and compacting
                 // gently tilted planar interiors toward the low-Z corner/edge (Expansion 1B).

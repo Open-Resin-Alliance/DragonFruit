@@ -47,6 +47,41 @@ export function linearZDensityWeight(z: number, zMin: number, zMax: number): num
 }
 
 /**
+ * Calibrated intra-region Z spacing multiplier for curved overhangs:
+ * denser (smaller spacing multiplier) near the lowest Z of the region / model,
+ * smoothly relaxing toward upper Z via Hermite smoothstep without abrupt jumps.
+ *
+ * Returns a spacing multiplier in `[0.84, 1.16]` (neutral `1.0` when the
+ * region has negligible Z span `< 0.5 mm`).
+ */
+export function intraRegionZSpacingScale(
+    zMm: number,
+    regionMinZ: number,
+    regionMaxZ: number,
+    modelMinZ = regionMinZ,
+    modelHeightMm = 0,
+): number {
+    const regionZSpan = Math.max(0, regionMaxZ - regionMinZ);
+    if (!Number.isFinite(zMm) || regionZSpan < 0.5) return 1.0;
+
+    const u = Math.min(1, Math.max(0, (zMm - regionMinZ) / regionZSpan));
+    const smoothU = u * u * (3 - 2 * u);
+
+    const spanT = Math.min(1, Math.max(0, (regionZSpan - 0.5) / 5.5));
+    const spanSmooth = spanT * spanT * (3 - 2 * spanT);
+    const baseAmp = 0.16 * spanSmooth;
+
+    let scale = (1 - baseAmp) + (2 * baseAmp) * smoothU;
+
+    if (modelHeightMm > 1e-3 && Number.isFinite(modelMinZ)) {
+        const zGlobalNorm = computeZNorm(zMm, modelMinZ, modelMinZ + modelHeightMm);
+        scale += (zGlobalNorm - 0.5) * 0.08;
+    }
+
+    return Math.min(1.16, Math.max(0.84, scale));
+}
+
+/**
  * Bounded per-region integer contact envelope `[nMin, nMax]` and linear-Z
  * target `nZTarget` from the initial Option 2B base count `nBase` and
  * topological floor `nTopo`.

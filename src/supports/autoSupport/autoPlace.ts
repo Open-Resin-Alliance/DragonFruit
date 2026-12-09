@@ -9428,6 +9428,7 @@ function computeAutoSupportPlanImpl(
                 {
                     toppleCoverageNeeded,
                     bearingAreaMm2: poseStability?.bearingAreaMm2 ?? 0,
+                    modelHeightMm,
                 },
             )
                 .map((c): CandidatePoint => ({ ...c, modelId }));
