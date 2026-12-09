@@ -101,10 +101,14 @@ import {
   getSelectionPositionOrigin,
 } from '@/features/scene/selectionPosition';
 import {
-  resetSelectionTransforms,
+  gateDestructiveTransformSupportDeletion,
+  hasDestructiveRotationChange,
+  hasMeaningfulTransformDiff,
   rotateSelectionFromActive,
+  runSelectionReset,
   scaleSelectionFromActive,
   type SelectionRotationMode,
+  type SelectionTransformEntry,
 } from '@/features/scene/selectionTransform';
 import { HollowingPanel, type HollowingPanelState } from '../features/hollowing';
 import { HolePunchPanel, type HolePunchPanelState } from '../features/hole-punching/HolePunchPanel';
@@ -124,7 +128,7 @@ import { RtspRelayCanvasPlayer } from '@/components/monitoring/RtspRelayCanvasPl
 import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/components/atoms';
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
-import { eulerFromGlobalEuler } from '@/utils/rotation';
+import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
 import { attemptAsync, raise, recomputeOn, withCleanup, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { clearList, keepIfShallowEqual, replaceList } from '@/utils/stateUpdaters';
 import { DiagnosticsModal } from '@/components/modals/DiagnosticsModal';
@@ -459,7 +463,6 @@ import {
   HOLLOWING_SETTINGS_LABEL,
   modelTransformLabel,
   ORGANIC_CUT_LABEL,
-  rotateModelLabel,
   selectionEditLabel,
   type SelectionEditKind,
 } from '@/features/scene/sceneHistoryLabels';
@@ -1390,6 +1393,7 @@ export default function Home() {
     targetCount: number;
     kind: SelectionEditKind;
     beforeTransforms: Array<{ id: string; transform: ModelTransform }>;
+    latestEntries?: SelectionTransformEntry[];
     supportBefore: ReturnType<typeof getSupportSnapshot>;
   } | null>(null);
   const transformHistoryCommitRequestedRef = React.useRef(false);
@@ -2709,41 +2713,35 @@ export default function Home() {
   const requestDestructiveTransformSupportDeletion = React.useCallback((
     operationLabel: string,
     modelIds?: readonly string[],
+    onContinue?: () => void,
   ) => {
-    if (scene.mode !== 'prepare') return true;
     const targetIds = modelIds ?? (scene.activeModelId ? [scene.activeModelId] : []);
-    if (targetIds.length === 0) return true;
-    if (pendingDestructiveTransform) return false;
-
-    const supportedIds = targetIds.filter((modelId) => getSupportPrimitiveCountForModel(modelId) > 0);
-    if (supportedIds.length === 0) return true;
-    const supportCount = supportedIds.reduce((total, modelId) => total + getSupportPrimitiveCountForModel(modelId), 0);
-
-    const firstModel = scene.models.find((model) => model.id === supportedIds[0]);
-    setPendingDestructiveTransform({
-      modelIds: supportedIds,
-      modelName: supportedIds.length === 1
-        ? (firstModel?.name ?? supportedIds[0]).trim()
-        : formatSelectedModelCount(_, supportedIds.length),
-      supportCount,
+    return gateDestructiveTransformSupportDeletion({
+      isPrepareMode: scene.mode === 'prepare',
+      targetIds,
+      hasPendingPrompt: Boolean(pendingDestructiveTransform),
+      getSupportCountForModel: getSupportPrimitiveCountForModel,
       operationLabel,
+      onContinue,
+      continueRef: pendingDestructiveTransformContinueRef,
+      onOpenPrompt: ({ supportedModelIds, supportCount, operationLabel: nextLabel }) => {
+        const firstModel = scene.models.find((model) => model.id === supportedModelIds[0]);
+        setPendingDestructiveTransform({
+          modelIds: supportedModelIds,
+          modelName: supportedModelIds.length === 1
+            ? (firstModel?.name ?? supportedModelIds[0]).trim()
+            : formatSelectedModelCount(_, supportedModelIds.length),
+          supportCount,
+          operationLabel: nextLabel,
+        });
+      },
     });
-    return false;
   }, [_, getSupportPrimitiveCountForModel, pendingDestructiveTransform, scene.activeModelId, scene.mode, scene.models]);
 
   const requestDestructiveTransformSupportDeletionWithContinuation = React.useCallback((
     operationLabel: string,
     onContinue: () => void,
-  ) => {
-    const proceedImmediately = requestDestructiveTransformSupportDeletion(operationLabel);
-    if (proceedImmediately) {
-      pendingDestructiveTransformContinueRef.current = null;
-      return true;
-    }
-
-    pendingDestructiveTransformContinueRef.current = onContinue;
-    return false;
-  }, [requestDestructiveTransformSupportDeletion]);
+  ) => requestDestructiveTransformSupportDeletion(operationLabel, undefined, onContinue), [requestDestructiveTransformSupportDeletion]);
 
   const requestOrientSupportDeletionWithContinuation = React.useCallback((onContinue: () => void) => {
     // Unlike the prepare-mode destructive transforms, orient always forces the
@@ -5566,14 +5564,9 @@ export default function Home() {
     && isFiniteNumber(t.scale.z)
   ), [isFiniteNumber]);
 
-  const transformsApproximatelyEqual = React.useCallback((a: ModelTransform, b: ModelTransform) => {
-    const EPSILON = 1e-5;
-    return a.position.distanceToSquared(b.position) <= EPSILON
-      && Math.abs(a.rotation.x - b.rotation.x) <= EPSILON
-      && Math.abs(a.rotation.y - b.rotation.y) <= EPSILON
-      && Math.abs(a.rotation.z - b.rotation.z) <= EPSILON
-      && a.scale.distanceToSquared(b.scale) <= EPSILON;
-  }, []);
+  const transformsApproximatelyEqual = React.useCallback((a: ModelTransform, b: ModelTransform) => (
+    !hasMeaningfulTransformDiff(a, b)
+  ), []);
 
   const captureTransformSupportSnapshot = React.useCallback(() => {
     const supportSnapshot = clonePlainData(getSupportSnapshot());
@@ -6451,7 +6444,7 @@ export default function Home() {
           }
           : {
             position: new THREE.Vector3(0, 0, 0),
-            rotation: new THREE.Euler(0, 0, 0),
+            rotation: eulerFromGlobalEuler({ x: 0, y: 0, z: 0 }),
             scale: new THREE.Vector3(1, 1, 1),
           };
 
@@ -6471,16 +6464,7 @@ export default function Home() {
       // 1. Update transform manager to match model ONLY if different
       // This prevents infinite loop when model object reference changes but values are same
       const currentT = transformMgr.transform;
-      const EPSILON = 0.0001;
-
-      const posChanged = currentT.position.distanceToSquared(t.position) > EPSILON;
-      const rotChanged =
-        Math.abs(currentT.rotation.x - t.rotation.x) > EPSILON ||
-        Math.abs(currentT.rotation.y - t.rotation.y) > EPSILON ||
-        Math.abs(currentT.rotation.z - t.rotation.z) > EPSILON;
-      const scaleChanged = currentT.scale.distanceToSquared(t.scale) > EPSILON;
-
-      if (posChanged || rotChanged || scaleChanged) {
+      if (hasMeaningfulTransformDiff(currentT, t)) {
         suppressNextTransformPersistenceRef.current = true;
         transformMgr.transformHook.setPosition(t.position.x, t.position.y, t.position.z);
         transformMgr.transformHook.setRotation(t.rotation.x, t.rotation.y, t.rotation.z);
@@ -6497,7 +6481,7 @@ export default function Home() {
       transformMgr.transformHook.setRotation(0, 0, 0);
       transformMgr.transformHook.setScale(1, 1, 1);
     }
-  }, [displayActiveModelId, invalidatePendingTransformHistory, isFiniteTransform, scene.activeModel, scene.activeModelId, scene.updateModelTransform]);
+  }, [displayActiveModelId, invalidatePendingTransformHistory, isFiniteTransform, scene.activeModel, scene.activeModelId, scene.mode, scene.updateModelTransform]);
 
   // Sync transform changes from manager back to model store (persistence)
   // This ensures that any change (gizmo, auto-lift, inputs) is saved to the model
@@ -7261,11 +7245,34 @@ export default function Home() {
       return;
     }
     if (scene.mode === 'prepare' && nextMode !== 'prepare') {
-      suppressTransformPersistenceCycles(10);
-      finalizeMirrorSessionRef.current();
+      if (transformMgr.transformMode === 'mirror' || Boolean(mirrorSessionRef.current)) {
+        suppressTransformPersistenceCycles(10);
+        finalizeMirrorSessionRef.current();
+      } else if (
+        scene.activeModelId
+        && scene.activeModel
+        && isFiniteTransform(transformMgr.transform)
+        && hasMeaningfulTransformDiff(scene.activeModel.transform, transformMgr.transform)
+      ) {
+        suppressNextTransformPersistenceRef.current = true;
+        scene.updateModelTransform(scene.activeModelId, {
+          position: transformMgr.transform.position.clone(),
+          rotation: eulerFromGlobalEuler(transformMgr.transform.rotation),
+          scale: transformMgr.transform.scale.clone(),
+        });
+      }
     }
     setMode(nextMode);
-  }, [hasSlicedPlate, isActiveSliceStale, scene, setMode, suppressTransformPersistenceCycles]);
+  }, [
+    hasSlicedPlate,
+    isActiveSliceStale,
+    isFiniteTransform,
+    scene,
+    setMode,
+    suppressTransformPersistenceCycles,
+    transformMgr.transform,
+    transformMgr.transformMode,
+  ]);
 
   const handleAddPrinterFromOnboarding = React.useCallback(() => {
     openProfileSettingsModal('printer', { openPrinterLibrary: true });
@@ -7604,12 +7611,12 @@ export default function Home() {
     if (supportBoundsBase && !supportBoundsBase.isEmpty()) {
       const sourceMatrix = new THREE.Matrix4().compose(
         model.transform.position,
-        new THREE.Quaternion().setFromEuler(model.transform.rotation),
+        quaternionFromGlobalEuler(model.transform.rotation),
         model.transform.scale,
       );
       const targetMatrix = new THREE.Matrix4().compose(
         effectiveTransform.position,
-        new THREE.Quaternion().setFromEuler(effectiveTransform.rotation),
+        quaternionFromGlobalEuler(effectiveTransform.rotation),
         effectiveTransform.scale,
       );
       const delta = new THREE.Matrix4().multiplyMatrices(targetMatrix, sourceMatrix.clone().invert());
@@ -7660,12 +7667,12 @@ export default function Home() {
     if (supportBoundsBase && !supportBoundsBase.isEmpty()) {
       const sourceMatrix = new THREE.Matrix4().compose(
         model.transform.position,
-        new THREE.Quaternion().setFromEuler(model.transform.rotation),
+        quaternionFromGlobalEuler(model.transform.rotation),
         model.transform.scale,
       );
       const targetMatrix = new THREE.Matrix4().compose(
         effectiveTransform.position,
-        new THREE.Quaternion().setFromEuler(effectiveTransform.rotation),
+        quaternionFromGlobalEuler(effectiveTransform.rotation),
         effectiveTransform.scale,
       );
       const delta = new THREE.Matrix4().multiplyMatrices(targetMatrix, sourceMatrix.clone().invert());
@@ -7882,8 +7889,10 @@ export default function Home() {
         // The workspace switch must not put back the workspace's remembered tool over this one.
         historyOriginToolPendingRef.current = isTransformMode(origin.transformMode);
         if (scene.mode === 'prepare' && origin.appMode !== 'prepare') {
-          suppressTransformPersistenceCycles(10);
-          finalizeMirrorSessionRef.current();
+          if (transformMgr.transformMode === 'mirror' || Boolean(mirrorSessionRef.current)) {
+            suppressTransformPersistenceCycles(10);
+            finalizeMirrorSessionRef.current();
+          }
         }
         setMode(origin.appMode);
       }
@@ -9069,21 +9078,48 @@ export default function Home() {
 
     const current = activeModel.transform.rotation;
     const EPS = 1e-6;
-    const hasDestructiveRotate = Math.abs(x - current.x) > EPS || Math.abs(y - current.y) > EPS;
-    if (hasDestructiveRotate && !requestDestructiveTransformSupportDeletion('Rotate X/Y', targetIds)) return;
+    const hasDestructiveRotate = hasDestructiveRotationChange(current, { x, y, z });
+    const hasAnyRotate = hasDestructiveRotate || Math.abs(z - current.z) > EPS;
+    if (!hasAnyRotate) return;
+
+    if (
+      hasDestructiveRotate
+      && !requestDestructiveTransformSupportDeletion('Rotate X/Y', targetIds, () => {
+        commitPendingSelectionPositionHistory();
+        const beforeEntries = getSelectionTransformEntries(targetIds);
+        const rotatedEntries = rotateSelectionFromActive(
+          beforeEntries,
+          activeModel.id,
+          eulerFromGlobalEuler({ x, y, z }),
+          selectionRotationMode,
+        );
+        islands.clearScanData();
+        applySelectionPositionUpdates(holdSelectionBottoms(rotatedEntries, beforeEntries));
+      })
+    ) {
+      return;
+    }
 
     ensurePendingSelectionHistory(targetIds, 'rotate');
-    applySelectionPositionUpdates(rotateSelectionFromActive(
+    const updates = rotateSelectionFromActive(
       getPendingSelectionStartEntries(targetIds),
       activeModel.id,
       eulerFromGlobalEuler({ x, y, z }),
       selectionRotationMode,
-    ), { pushHistory: false });
+    );
+    if (pendingSelectionPositionHistoryRef.current) {
+      pendingSelectionPositionHistoryRef.current.latestEntries = updates;
+    }
+    applySelectionPositionUpdates(updates, { pushHistory: false });
   }, [
     applySelectionPositionUpdates,
+    commitPendingSelectionPositionHistory,
     ensurePendingSelectionHistory,
     getPendingSelectionStartEntries,
     getSelectionTargetIds,
+    getSelectionTransformEntries,
+    holdSelectionBottoms,
+    islands,
     requestDestructiveTransformSupportDeletion,
     scene.activeModel,
     selectionRotationMode,
@@ -9091,16 +9127,17 @@ export default function Home() {
 
   /** Closes the panel's open undo step, seating the models first only after a rotation. */
   const handleSelectionTransformCommit = React.useCallback(() => {
-    const kind = pendingSelectionPositionHistoryRef.current?.kind;
-    if (kind !== 'rotate') {
+    const pending = pendingSelectionPositionHistoryRef.current;
+    if (pending?.kind !== 'rotate') {
       commitPendingSelectionPositionHistory();
       return;
     }
     islands.clearScanData();
     const targetIds = getSelectionTargetIds();
+    const currentEntries = pending.latestEntries ?? getSelectionTransformEntries(targetIds);
     applySelectionPositionUpdates(
       holdSelectionBottoms(
-        getSelectionTransformEntries(targetIds),
+        currentEntries,
         getPendingSelectionStartEntries(targetIds),
       ),
       { pushHistory: false },
@@ -9127,7 +9164,20 @@ export default function Home() {
       || Math.abs(y - current.y) > EPS
       || Math.abs(z - current.z) > EPS;
     if (!hasScaleChange || x <= 0 || y <= 0 || z <= 0) return;
-    if (!requestDestructiveTransformSupportDeletion('Scale XYZ', targetIds)) return;
+    if (
+      !requestDestructiveTransformSupportDeletion('Scale XYZ', targetIds, () => {
+        commitPendingSelectionPositionHistory();
+        const beforeEntries = getSelectionTransformEntries(targetIds);
+        const scaledEntries = scaleSelectionFromActive(
+          beforeEntries,
+          activeModel.id,
+          new THREE.Vector3(x, y, z),
+        );
+        applySelectionPositionUpdates(holdSelectionBottoms(scaledEntries, beforeEntries));
+      })
+    ) {
+      return;
+    }
 
     ensurePendingSelectionHistory(targetIds, 'scale');
     const beforeEntries = getPendingSelectionStartEntries(targetIds);
@@ -9138,9 +9188,11 @@ export default function Home() {
     ), beforeEntries), { pushHistory: false });
   }, [
     applySelectionPositionUpdates,
+    commitPendingSelectionPositionHistory,
     ensurePendingSelectionHistory,
     getPendingSelectionStartEntries,
     getSelectionTargetIds,
+    getSelectionTransformEntries,
     holdSelectionBottoms,
     requestDestructiveTransformSupportDeletion,
     scene.activeModel,
@@ -9148,15 +9200,18 @@ export default function Home() {
 
   const handleResetSelectedModels = React.useCallback((reset: 'rotation' | 'scale') => {
     const targetIds = getSelectionTargetIds();
-    if (targetIds.length === 0) return;
     const operationLabel = reset === 'rotation' ? _(msg`Reset Rotation`) : _(msg`Reset Scale`);
-    if (!requestDestructiveTransformSupportDeletion(operationLabel, targetIds)) return;
-
-    commitPendingSelectionPositionHistory();
-    const beforeEntries = getSelectionTransformEntries(targetIds);
-    const resetEntries = resetSelectionTransforms(beforeEntries, { [reset]: true });
-    if (reset === 'rotation') islands.clearScanData();
-    applySelectionPositionUpdates(holdSelectionBottoms(resetEntries, beforeEntries));
+    runSelectionReset({
+      reset,
+      targetIds,
+      operationLabel,
+      getEntries: getSelectionTransformEntries,
+      holdBottoms: holdSelectionBottoms,
+      applyUpdates: applySelectionPositionUpdates,
+      commitPendingHistory: commitPendingSelectionPositionHistory,
+      clearIslandScanData: () => islands.clearScanData(),
+      requestDestructiveSupportDeletion: requestDestructiveTransformSupportDeletion,
+    });
   }, [
     _,
     applySelectionPositionUpdates,
@@ -9426,35 +9481,6 @@ export default function Home() {
       }
     };
   }, []);
-
-  const handleRotationComplete = () => {
-    const targetModelId = scene.activeModelId;
-    const targetModelName = (scene.activeModel?.name ?? targetModelId ?? 'Model').trim();
-    if (pendingTransformHistoryRef.current && targetModelId && pendingTransformHistoryRef.current.modelId === targetModelId) {
-      pendingTransformHistoryRef.current.description = rotateModelLabel(targetModelName);
-      if (isFiniteTransform(transformMgr.transform)) {
-        pendingTransformHistoryRef.current.after = {
-          position: transformMgr.transform.position.clone(),
-          rotation: transformMgr.transform.rotation.clone(),
-          scale: transformMgr.transform.scale.clone(),
-        };
-      }
-    } else {
-      // No pending entry means no meaningful rotation delta was staged.
-      return;
-    }
-
-    islands.clearScanData();
-    const snapped = applyPostRotateLift();
-    if (snapped && pendingTransformHistoryRef.current) {
-      pendingTransformHistoryRef.current.after = {
-        position: snapped.position.clone(),
-        rotation: snapped.rotation.clone(),
-        scale: snapped.scale.clone(),
-      };
-    }
-    commitPendingTransformHistory();
-  };
 
   const handleCameraChange = React.useCallback(() => {
     if (cameraResumeTimeoutRef.current !== null) {
@@ -10568,9 +10594,6 @@ export default function Home() {
               showEmptySceneDialog={showEmptySceneDialog}
               importOverlayState={importOverlayState}
               modelStatsBottomClearancePx={modelStatsBottomClearancePx}
-              ensurePendingTransformHistoryForActiveModel={ensurePendingTransformHistoryForActiveModel}
-              requestDestructiveTransformSupportDeletion={requestDestructiveTransformSupportDeletion}
-              handleRotationComplete={handleRotationComplete}
               autoLift={selectionLifted}
               handleAutoLiftChange={handleAutoLiftChange}
               selectionPositionOrigin={selectionPositionOrigin}

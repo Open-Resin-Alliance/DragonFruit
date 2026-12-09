@@ -51,9 +51,6 @@ export type PreparePanelStackProps = {
    */
   orientationPanel: Omit<React.ComponentProps<typeof AutoRotationPanel>, 'blockersActive' | 'onToggleBlockers'> | null;
 
-  ensurePendingTransformHistoryForActiveModel: (operation: 'move' | 'rotate' | 'scale') => void;
-  requestDestructiveTransformSupportDeletion: (operationLabel: string) => boolean;
-  handleRotationComplete: () => void;
   /** Whether every selected model stands clear of the plate. */
   autoLift: boolean;
   handleAutoLiftChange: (enabled: boolean) => void;
@@ -108,9 +105,6 @@ export function PreparePanelStack({
   modelsPanelVisible,
   modelsPanelCollapsible,
   orientationPanel,
-  ensurePendingTransformHistoryForActiveModel,
-  requestDestructiveTransformSupportDeletion,
-  handleRotationComplete,
   autoLift,
   handleAutoLiftChange,
   selectionPositionOrigin,
@@ -235,28 +229,9 @@ export function PreparePanelStack({
           rotation={transformMgr.transform.rotation}
           selectionRotationMode={isMultiSelection ? selectionRotationMode : undefined}
           onSelectionRotationModeChange={setSelectionRotationMode}
-          onRotationChange={isMultiSelection ? handleRotateSelectedModels : (x, y, z) => {
-            const current = transformMgr.transform.rotation;
-            const EPS = 1e-6;
-            const hasDestructiveRotate = Math.abs(x - current.x) > EPS
-              || Math.abs(y - current.y) > EPS;
-
-            const hasAnyRotateDelta = hasDestructiveRotate || Math.abs(z - current.z) > EPS;
-            if (hasAnyRotateDelta) {
-              ensurePendingTransformHistoryForActiveModel('rotate');
-            }
-
-            if (hasDestructiveRotate) {
-              const proceed = requestDestructiveTransformSupportDeletion('Rotate X/Y');
-              if (!proceed) return;
-            }
-
-            transformMgr.transformHook.setRotation(x, y, z);
-          }}
-          onResetRotation={isMultiSelection
-            ? () => handleResetSelectedModels('rotation')
-            : transformMgr.transformHook.resetRotation}
-          onRotationComplete={isMultiSelection ? handleSelectionTransformCommit : handleRotationComplete}
+          onRotationChange={handleRotateSelectedModels}
+          onResetRotation={() => handleResetSelectedModels('rotation')}
+          onRotationComplete={handleSelectionTransformCommit}
           scale={transformMgr.transform.scale}
           onScaleChange={handleScaleSelectedModels}
           onResetScale={() => handleResetSelectedModels('scale')}

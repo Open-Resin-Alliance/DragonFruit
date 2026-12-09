@@ -109,3 +109,139 @@ export function resetSelectionTransforms(
     return { id, transform: next };
   });
 }
+
+const TRANSFORM_DIFF_EPSILON = 1e-5;
+const PANEL_EDIT_EPSILON = 1e-6;
+
+export function hasMeaningfulTransformDiff(a: ModelTransform, b: ModelTransform): boolean {
+  return a.position.distanceToSquared(b.position) > TRANSFORM_DIFF_EPSILON
+    || Math.abs(a.rotation.x - b.rotation.x) > TRANSFORM_DIFF_EPSILON
+    || Math.abs(a.rotation.y - b.rotation.y) > TRANSFORM_DIFF_EPSILON
+    || Math.abs(a.rotation.z - b.rotation.z) > TRANSFORM_DIFF_EPSILON
+    || a.scale.distanceToSquared(b.scale) > TRANSFORM_DIFF_EPSILON;
+}
+
+export function hasDestructiveRotationChange(
+  current: THREE.Euler,
+  next: { x: number; y: number; z: number },
+): boolean {
+  return Math.abs(next.x - current.x) > PANEL_EDIT_EPSILON
+    || Math.abs(next.y - current.y) > PANEL_EDIT_EPSILON;
+}
+
+export function requiresDestructiveResetConfirmation(
+  entries: readonly SelectionTransformEntry[],
+  reset: 'rotation' | 'scale',
+): boolean {
+  if (reset === 'rotation') {
+    return entries.some(({ transform }) => (
+      Math.abs(transform.rotation.x) > PANEL_EDIT_EPSILON
+      || Math.abs(transform.rotation.y) > PANEL_EDIT_EPSILON
+    ));
+  }
+  return entries.some(({ transform }) => (
+    Math.abs(transform.scale.x - 1) > PANEL_EDIT_EPSILON
+    || Math.abs(transform.scale.y - 1) > PANEL_EDIT_EPSILON
+    || Math.abs(transform.scale.z - 1) > PANEL_EDIT_EPSILON
+  ));
+}
+
+export type PendingDestructiveTransformRequest = {
+  supportedModelIds: string[];
+  supportCount: number;
+  operationLabel: string;
+};
+
+/**
+ * Gates a transform that would invalidate placed supports.
+ * When supports exist and a prompt opens, stores `onContinue` in `continueRef` and returns `false`.
+ * When no supports block, returns `true` without storing or invoking `onContinue`.
+ */
+export function gateDestructiveTransformSupportDeletion({
+  isPrepareMode,
+  targetIds,
+  hasPendingPrompt,
+  getSupportCountForModel,
+  operationLabel,
+  onContinue,
+  continueRef,
+  onOpenPrompt,
+}: {
+  isPrepareMode: boolean;
+  targetIds: readonly string[];
+  hasPendingPrompt: boolean;
+  getSupportCountForModel: (modelId: string) => number;
+  operationLabel: string;
+  onContinue?: () => void;
+  continueRef: { current: (() => void) | null };
+  onOpenPrompt: (request: PendingDestructiveTransformRequest) => void;
+}): boolean {
+  if (!isPrepareMode || targetIds.length === 0) return true;
+  if (hasPendingPrompt) return false;
+
+  let supportCount = 0;
+  const supportedModelIds: string[] = [];
+  for (const modelId of targetIds) {
+    const count = getSupportCountForModel(modelId);
+    if (count > 0) {
+      supportedModelIds.push(modelId);
+      supportCount += count;
+    }
+  }
+  if (supportedModelIds.length === 0) return true;
+
+  continueRef.current = onContinue ?? null;
+  onOpenPrompt({ supportedModelIds, supportCount, operationLabel });
+  return false;
+}
+
+export function runSelectionReset({
+  reset,
+  targetIds,
+  operationLabel,
+  getEntries,
+  holdBottoms,
+  applyUpdates,
+  commitPendingHistory,
+  clearIslandScanData,
+  requestDestructiveSupportDeletion,
+}: {
+  reset: 'rotation' | 'scale';
+  targetIds: readonly string[];
+  operationLabel: string;
+  getEntries: (targetIds: readonly string[]) => SelectionTransformEntry[];
+  holdBottoms: (
+    entries: SelectionTransformEntry[],
+    beforeEntries: SelectionTransformEntry[],
+  ) => SelectionTransformEntry[];
+  applyUpdates: (updates: SelectionTransformEntry[]) => void;
+  commitPendingHistory: () => void;
+  clearIslandScanData: () => void;
+  requestDestructiveSupportDeletion: (
+    operationLabel: string,
+    targetIds: readonly string[],
+    onContinue: () => void,
+  ) => boolean;
+}): boolean {
+  if (targetIds.length === 0) return false;
+  const initialEntries = getEntries(targetIds);
+  if (initialEntries.length === 0) return false;
+
+  const executeReset = () => {
+    commitPendingHistory();
+    const beforeEntries = getEntries(targetIds);
+    const resetEntries = resetSelectionTransforms(beforeEntries, { [reset]: true });
+    if (reset === 'rotation') clearIslandScanData();
+    applyUpdates(holdBottoms(resetEntries, beforeEntries));
+  };
+
+  if (
+    requiresDestructiveResetConfirmation(initialEntries, reset)
+    && !requestDestructiveSupportDeletion(operationLabel, targetIds, executeReset)
+  ) {
+    return false;
+  }
+
+  executeReset();
+  return true;
+}

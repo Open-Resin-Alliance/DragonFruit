@@ -215,7 +215,7 @@ import {
   shouldUsePreciseBoundsForTransform,
 } from '@/utils/modelBounds';
 import { countTriangles } from '@/utils/geometry';
-import { quaternionFromGlobalEuler } from '@/utils/rotation';
+import { eulerFromGlobalEuler, quaternionFromGlobalEuler } from '@/utils/rotation';
 import { Toast } from '@/components/atoms';
 import { getCenteredPositionSource, type CenteredPositionSource } from '@/utils/modelBounds';
 import { emitImmediateModelHover } from '@/supports/interaction/pointerOcclusion';
@@ -427,6 +427,7 @@ function GhostPreviewInstances({
 }) {
   const instancedRef = React.useRef<THREE.InstancedMesh>(null);
   const workMatrixRef = React.useRef(new THREE.Matrix4());
+  const workEulerRef = React.useRef(eulerFromGlobalEuler({ x: 0, y: 0, z: 0 }));
   const workQuaternionRef = React.useRef(new THREE.Quaternion());
   const workOffsetMatrixRef = React.useRef(new THREE.Matrix4());
 
@@ -435,12 +436,17 @@ function GhostPreviewInstances({
     if (!instanced) return;
 
     const workMatrix = workMatrixRef.current;
+    const workEuler = workEulerRef.current;
     const workQuaternion = workQuaternionRef.current;
     const offsetMatrix = workOffsetMatrixRef.current.makeTranslation(-center.x, -center.y, -center.z);
 
     for (let i = 0; i < transforms.length; i += 1) {
       const transform = transforms[i];
-      workQuaternion.setFromEuler(transform.rotation);
+      const rx = Number.isFinite(transform.rotation.x) ? transform.rotation.x : 0;
+      const ry = Number.isFinite(transform.rotation.y) ? transform.rotation.y : 0;
+      const rz = Number.isFinite(transform.rotation.z) ? transform.rotation.z : 0;
+      workEuler.set(rx, ry, rz, 'ZYX');
+      workQuaternion.setFromEuler(workEuler);
       workMatrix.compose(transform.position, workQuaternion, transform.scale);
       workMatrix.multiply(offsetMatrix);
       instanced.setMatrixAt(i, workMatrix);
@@ -1166,7 +1172,7 @@ export function SceneCanvas({
           geometry: geom,
           transform: {
             position: new THREE.Vector3(0, 0, 0),
-            rotation: new THREE.Euler(0, 0, 0),
+            rotation: eulerFromGlobalEuler({ x: 0, y: 0, z: 0 }),
             scale: new THREE.Vector3(1, 1, 1),
           },
           visible,
