@@ -5,6 +5,10 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { useHoveredIslandId } from '@/volumeAnalysis/Islands/hoverStore';
 import { type IslandInstances } from '@/volumeAnalysis/Islands/islandInstances';
 import { assignFields } from '@/utils/compilerControlFlow';
+import {
+  syncIslandInstanceBuffers,
+  type IslandInstanceBuffers,
+} from '@/components/scene/islandInstanceBuffers';
 
 /**
  * Renders island contact footprints as instanced discs.
@@ -205,38 +209,6 @@ export function computeInstanceDepthBiasMm(layerHeightMm = 0.05): number {
   return Math.max(0.08, 1.6 * h);
 }
 
-/** World bounds of the whole instance set, so frustum culling can drop it. */
-function instanceBounds(instances: IslandInstances): THREE.Sphere {
-  const data = instances.centerRadius;
-  if (instances.count === 0) return new THREE.Sphere();
-
-  let minX = Infinity, minY = Infinity, minZ = Infinity;
-  let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  let maxRadius = 0;
-
-  for (let i = 0; i < instances.count; i++) {
-    const x = data[i * 4];
-    const y = data[i * 4 + 1];
-    const z = data[i * 4 + 2];
-    const r = data[i * 4 + 3];
-    if (x < minX) minX = x;
-    if (y < minY) minY = y;
-    if (z < minZ) minZ = z;
-    if (x > maxX) maxX = x;
-    if (y > maxY) maxY = y;
-    if (z > maxZ) maxZ = z;
-    if (r > maxRadius) maxRadius = r;
-  }
-
-  const cx = (minX + maxX) / 2;
-  const cy = (minY + maxY) / 2;
-  const cz = (minZ + maxZ) / 2;
-  const dx = maxX - cx;
-  const dy = maxY - cy;
-  const dz = maxZ - cz;
-  return new THREE.Sphere(new THREE.Vector3(cx, cy, cz), Math.sqrt(dx * dx + dy * dy + dz * dz) + maxRadius);
-}
-
 export function IslandInstancesOverlay({
   instances,
   selectedIslandId,
@@ -252,20 +224,31 @@ export function IslandInstancesOverlay({
   // their constants without recompiling these materials.
   const clippingPlanes = getSceneClipPlanes();
 
+  // One geometry for the overlay's life: only the instance attributes change.
+  // Rebuilding the geometry per `instances` identity allocated and uploaded a
+  // fresh multi-megabyte pair of buffers on every scan/settings change.
   const geometry = useMemo(() => {
     const g = new THREE.InstancedBufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
     g.setIndex([0, 1, 2, 0, 2, 3]);
-    g.setAttribute('aCenterRadius', new THREE.InstancedBufferAttribute(instances.centerRadius, 4));
-    g.setAttribute('aMeta', new THREE.InstancedBufferAttribute(instances.meta, 2));
-    g.instanceCount = instances.count;
-    // Without this the bounds come from the unit quad and the overlay is culled
-    // as soon as the origin leaves the frustum.
-    g.boundingSphere = instanceBounds(instances);
+    // Empty until the first sync below; the renderer culls on this sphere, and
+    // the unit quad's own bounds would cull the overlay whenever the origin
+    // leaves the frustum.
+    g.boundingSphere = new THREE.Sphere();
     return g;
-  }, [instances]);
+  }, []);
 
   useEffect(() => () => geometry.dispose(), [geometry]);
+
+  // Instance storage, retained for the overlay's life and grown in place. A new
+  // `instances` object rewrites these arrays and flags the attributes, so the
+  // GPU keeps its buffers instead of allocating new ones per island change.
+  const buffersRef = useRef<IslandInstanceBuffers | null>(null);
+
+  useLayoutEffect(() => {
+    buffersRef.current = syncIslandInstanceBuffers(geometry, buffersRef.current, instances);
+  }, [geometry, instances]);
+
 
   // Written in place below; one identity for the overlay's life keeps the materials compiled.
   const [uniforms] = useState(() => ({

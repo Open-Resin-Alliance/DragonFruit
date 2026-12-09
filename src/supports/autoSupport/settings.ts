@@ -75,7 +75,6 @@ export const SIZING_BANDS: Record<SizingPreset, SizingBand> = {
 };
 
 export interface AutoSupportSettings {
-    enabled: boolean;
     minIslandAreaMm2: number;
     tipInfluenceRadiusMm: number;
     prioritizeIntersection: boolean;
@@ -126,6 +125,10 @@ export interface AutoSupportSettings {
      *  standalone) in the scene instead of the model color. */
     debugSupportOriginColors: boolean;
     debugSkipAutoBracing: boolean;
+    /** Debug: tint consolidated island clusters teal in the 3D island overlay
+     *  instead of the voxel blue. Off by default: a merged cluster reads as an
+     *  ordinary island unless the clustering itself is being inspected. */
+    debugConsolidatedIslandTint: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -206,6 +209,7 @@ export interface AutoSupportSettings {
 export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSupportOriginColors',
     'debugSkipAutoBracing',
+    'debugConsolidatedIslandTint',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -299,7 +303,6 @@ function isPlacementNormalSynthesisMode(value: unknown): value is PlacementNorma
 
 export function createDefaultAutoSupportSettings(): AutoSupportSettings {
     return {
-        enabled: true,
         minIslandAreaMm2: AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2.defaultValue,
         tipInfluenceRadiusMm: AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue,
         prioritizeIntersection: false,
@@ -323,6 +326,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         heightFactorCap: AUTO_SUPPORT_CONSTRAINTS.heightFactorCap.defaultValue,
         debugSupportOriginColors: false,
         debugSkipAutoBracing: false,
+        debugConsolidatedIslandTint: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
@@ -355,7 +359,6 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         : undefined;
 
     return {
-        enabled: normalizeBoolean(source.enabled, defaults.enabled),
         minIslandAreaMm2: clampNumeric(source.minIslandAreaMm2, AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2),
         tipInfluenceRadiusMm: clampNumeric(source.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm),
         prioritizeIntersection: normalizeBoolean(source.prioritizeIntersection, defaults.prioritizeIntersection),
@@ -379,6 +382,10 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         heightFactorCap: clampNumeric(source.heightFactorCap, AUTO_SUPPORT_CONSTRAINTS.heightFactorCap),
         debugSupportOriginColors: normalizeBoolean(source.debugSupportOriginColors, defaults.debugSupportOriginColors),
         debugSkipAutoBracing: normalizeBoolean(source.debugSkipAutoBracing, defaults.debugSkipAutoBracing),
+        debugConsolidatedIslandTint: normalizeBoolean(
+            source.debugConsolidatedIslandTint,
+            defaults.debugConsolidatedIslandTint,
+        ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(
             source.minimaReinforcementEnabled,

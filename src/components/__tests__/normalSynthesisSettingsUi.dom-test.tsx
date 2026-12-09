@@ -17,10 +17,13 @@ import { renderWithProviders, settle } from '@/utils/__tests__/helpers/renderDom
 function AutoSupportHarness({
     initial,
     presetLocked = false,
+    initialTab = 'general',
     onDraftChange,
 }: {
     initial?: AutoSupportSettings;
     presetLocked?: boolean;
+    /** A tab is named explicitly so these tests do not depend on the default. */
+    initialTab?: 'general' | 'advanced';
     onDraftChange: (draft: AutoSupportSettings) => void;
 }) {
     const [draft, setDraft] = useState<AutoSupportSettings>(() => initial ?? createDefaultAutoSupportSettings());
@@ -39,11 +42,12 @@ function AutoSupportHarness({
             setDraft={handleSetDraft}
             debugSimpleRender={false}
             onToggleDebugSimpleRender={() => {}}
-            diagnostics={{ debugSupportOriginColors: false, debugSkipAutoBracing: false }}
+            diagnostics={{ debugSupportOriginColors: false, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false }}
             onToggleDiagnostic={() => {}}
             debugMode={false}
             onToggleDebugMode={() => {}}
             presetLocked={presetLocked}
+            initialTab={initialTab}
         />
     );
 }
@@ -108,6 +112,7 @@ test('AutoSupportSettingsBody toggles Leaf Cap Orbiting and renders no normal-sy
     let latestDraft = createDefaultAutoSupportSettings();
     const tree = await renderWithProviders(
         <AutoSupportHarness
+            initialTab="general"
             onDraftChange={(next) => {
                 latestDraft = next;
             }}
@@ -140,6 +145,7 @@ test('AutoSupportSettingsBody toggles Leaf Cap Orbiting and renders no normal-sy
 test('AutoSupportSettingsBody locks Leaf Cap Orbiting when presetLocked is true', async () => {
     const tree = await renderWithProviders(
         <AutoSupportHarness
+            initialTab="general"
             presetLocked
             onDraftChange={() => {}}
         />,

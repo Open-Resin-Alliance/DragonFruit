@@ -19,7 +19,6 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 test('defaults match constraints', () => {
     const defaults = createDefaultAutoSupportSettings();
 
-    assert.equal(defaults.enabled, true);
     assert.equal(defaults.minIslandAreaMm2, AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2.defaultValue);
     assert.equal(defaults.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue);
     assert.equal(defaults.prioritizeIntersection, false);
@@ -101,7 +100,6 @@ test('normalize fills missing fields', () => {
     const normalized = normalizeAutoSupportSettings({});
     const defaults = createDefaultAutoSupportSettings();
 
-    assert.equal(normalized.enabled, defaults.enabled);
     assert.equal(normalized.minIslandAreaMm2, defaults.minIslandAreaMm2);
     assert.equal(normalized.tipInfluenceRadiusMm, defaults.tipInfluenceRadiusMm);
     assert.equal(normalized.prioritizeIntersection, defaults.prioritizeIntersection);
@@ -141,6 +139,7 @@ test('defaults include distribution mode and perimeter factor', () => {
     const defaults = createDefaultAutoSupportSettings();
 
     assert.equal(defaults.debugSupportOriginColors, false);
+    assert.equal(defaults.debugConsolidatedIslandTint, false, 'the teal consolidated tint is a diagnostic and ships off');
 });
 
 test('the tier is an open preset id, and only the default repairs it', () => {
@@ -209,15 +208,15 @@ test("migrateLegacySizingPreset keeps a preset payload's unknown keys", () => {
 test('patch merges partially', () => {
     const base = createDefaultAutoSupportSettings();
     const patched = applyAutoSupportSettingsPatch(base, {
-        enabled: false,
+        prioritizeIntersection: true,
         maxAttachmentsPerTrunk: 30,
     });
 
-    assert.equal(patched.enabled, false);
+    assert.equal(patched.prioritizeIntersection, true);
     assert.equal(patched.maxAttachmentsPerTrunk, 30);
     assert.equal(patched.minIslandAreaMm2, base.minIslandAreaMm2);
     assert.equal(patched.tipInfluenceRadiusMm, base.tipInfluenceRadiusMm);
-    assert.equal(patched.prioritizeIntersection, base.prioritizeIntersection);
+    assert.equal(patched.supportAllIslands, base.supportAllIslands);
     assert.equal(patched.debugSkipAutoBracing, base.debugSkipAutoBracing);
 });
 

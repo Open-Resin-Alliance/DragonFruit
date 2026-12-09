@@ -41,10 +41,7 @@ export type AutoSupportSectionKey =
 export type AutoSupportSectionDef = {
   key: AutoSupportSectionKey;
   label: MessageDescriptor;
-  /** The card's one-line description, under the uppercase header. Optional: the
-   *  calibration card carries none. */
-  subtitle?: MessageDescriptor;
-  /** The long form of the subtitle, kept as the header's `title`. */
+  /** The long form, kept as the header's `title`. */
   hint: MessageDescriptor;
 };
 
@@ -53,31 +50,26 @@ const POLICY_SECTIONS: ReadonlyArray<AutoSupportSectionDef> = [
   {
     key: 'detection',
     label: msg`Detection`,
-    subtitle: msg`What needs support, and how close is too close`,
     hint: msg`What counts as a support-needing surface, and how tightly neighbouring detections merge`,
   },
   {
     key: 'distribution',
     label: msg`Distribution`,
-    subtitle: msg`Where contacts land, and how far members fan`,
     hint: msg`How a region's contacts scatter across it, and how far leaves fan out from a trunk`,
   },
   {
     key: 'density',
     label: msg`Density & Sizing`,
-    subtitle: msg`How many supports, and how thick`,
     hint: msg`How dense and how thick the supports are`,
   },
   {
     key: 'stability',
     label: msg`Stability`,
-    subtitle: msg`Held against toppling and peel`,
     hint: msg`How the part is held against toppling and peel — self-support angle, stabilization anchors and minima reinforcement`,
   },
   {
     key: 'postProcessing',
     label: msg`Post-processing`,
-    subtitle: msg`The passes after placement`,
     hint: msg`Passes that run after placement — how much one trunk may carry, and the coverage the gap-filler must reach`,
   },
 ];
@@ -123,7 +115,6 @@ export type ToggleDef = {
 
 /** The `autoSupport` block's boolean keys the dialog exposes. */
 export type BooleanAutoSupportSettingKey =
-  | 'enabled'
   | 'prioritizeIntersection'
   | 'supportAllIslands'
   | 'supportAllMinimaIslands'
@@ -134,6 +125,7 @@ export type BooleanAutoSupportSettingKey =
   | 'minimaReinforcementEnabled'
   | 'debugSupportOriginColors'
   | 'debugSkipAutoBracing'
+  | 'debugConsolidatedIslandTint'
   | 'modelScaleEnabled';
 
 /** The numeric half of the six Advanced calibration keys. */
@@ -213,7 +205,6 @@ export const ADVANCED_CALIBRATION_KNOBS: readonly KnobDef[] = CALIBRATION_KNOB_S
 });
 
 const TOGGLES: readonly ToggleDef[] = [
-  { key: 'enabled', section: 'detection', label: msg`Enabled`, hint: msg`Enable automatic support generation on explicit run` },
   { key: 'prioritizeIntersection', section: 'detection', label: msg`Prioritize Dual`, hint: msg`Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)` },
   { key: 'supportAllIslands', section: 'detection', label: msg`Support All Islands`, hint: msg`Override the coverage slider to 100% and place supports on every detected island, including shallow ledges and surface micro-texture.` },
   { key: 'supportAllMinimaIslands', section: 'detection', label: msg`Support All Minima Islands`, hint: msg`Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression.` },
@@ -224,6 +215,7 @@ const TOGGLES: readonly ToggleDef[] = [
   { key: 'minimaReinforcementEnabled', section: 'stability', label: msg`Minima Reinforcement`, hint: msg`Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)` },
   { key: 'debugSupportOriginColors', section: 'debug', label: msg`Origin Colors`, hint: msg`Debug: color supports by origin — stump (red), overhang (orange), island (blue), standalone (purple), reinforcement (teal)` },
   { key: 'debugSkipAutoBracing', section: 'debug', label: msg`No Brace`, hint: msg`Debug: skip automatic bracing for this run` },
+  { key: 'debugConsolidatedIslandTint', section: 'debug', label: msg`Cluster Tint`, hint: msg`Debug: tint consolidated island clusters teal in the island overlay instead of the voxel blue` },
 ];
 
 /**
@@ -250,6 +242,121 @@ function groupBySection<T extends { section: AutoSupportSectionKey }>(items: rea
 export const KNOBS_BY_SECTION = groupBySection(KNOBS);
 export const TOGGLES_BY_SECTION = groupBySection(TOGGLES);
 
+/** Lookup for the field groups below, so the body never re-derives a field. */
+export const KNOB_BY_KEY: ReadonlyMap<string, KnobDef> = new Map(KNOBS.map((knob) => [knob.key, knob]));
+export const TOGGLE_BY_KEY: ReadonlyMap<string, ToggleDef> = new Map(TOGGLES.map((toggle) => [toggle.key, toggle]));
+
+/** One field of a card: a catalogue knob or toggle, or a control of its own. */
+export type AutoSupportFieldRef =
+  | { kind: 'toggle'; key: BooleanAutoSupportSettingKey }
+  | { kind: 'knob'; key: NumericAutoSupportSettingKey }
+  | { kind: 'islandCoverage' }
+  | { kind: 'sizingTier' };
+
+/** A run of related fields, drawn as one grid with a divider between runs. */
+export type AutoSupportFieldGroupDef = {
+  key: string;
+  fields: ReadonlyArray<AutoSupportFieldRef>;
+};
+
+/**
+ * How each section's card is arranged: related settings sit together, and a
+ * divider separates the runs. This replaces the old "every toggle, then every
+ * knob" order, which scattered a card's subject across two unrelated blocks.
+ */
+export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyArray<AutoSupportFieldGroupDef>> = {
+  detection: [
+    {
+      key: 'coverage',
+      fields: [
+        // The slider is one cell now, so the size floor sits beside it.
+        { kind: 'islandCoverage' },
+        { kind: 'knob', key: 'minIslandAreaMm2' },
+        { kind: 'toggle', key: 'supportAllIslands' },
+        { kind: 'toggle', key: 'supportAllMinimaIslands' },
+      ],
+    },
+    {
+      key: 'candidates',
+      fields: [
+        { kind: 'toggle', key: 'prioritizeIntersection' },
+        { kind: 'toggle', key: 'suppressTrivialOverhangLedges' },
+        { kind: 'knob', key: 'tipInfluenceRadiusMm' },
+      ],
+    },
+  ],
+  distribution: [
+    {
+      key: 'fan',
+      fields: [
+        { kind: 'knob', key: 'leafFanRadiusMm' },
+        { kind: 'knob', key: 'leafFanMaxAngleDeg' },
+        { kind: 'toggle', key: 'knotWeightedLeafNormals' },
+      ],
+    },
+    {
+      key: 'grid',
+      fields: [
+        { kind: 'toggle', key: 'gridSupportRoots' },
+        { kind: 'knob', key: 'gridSpacingMm' },
+      ],
+    },
+  ],
+  density: [
+    {
+      key: 'size',
+      fields: [
+        { kind: 'sizingTier' },
+        { kind: 'knob', key: 'sizeScale' },
+        { kind: 'knob', key: 'areaPerSupportMm2' },
+      ],
+    },
+    {
+      key: 'grid',
+      fields: [
+        { kind: 'knob', key: 'gridAreaThresholdMm2' },
+        { kind: 'knob', key: 'flatDensityBoost' },
+        { kind: 'knob', key: 'slopeRelaxFactor' },
+        { kind: 'knob', key: 'suctionAreaExponent' },
+      ],
+    },
+  ],
+  // One run, not two: splitting the angle off left a row with a single field in
+  // it and three empty columns. A divider is for runs long enough to earn one.
+  stability: [
+    {
+      key: 'contacts',
+      fields: [
+        { kind: 'toggle', key: 'stabilizationEnabled' },
+        { kind: 'toggle', key: 'minimaReinforcementEnabled' },
+        { kind: 'knob', key: 'overhangSelfSupportAngleDeg' },
+      ],
+    },
+  ],
+  postProcessing: [
+    {
+      key: 'caps',
+      fields: [
+        { kind: 'knob', key: 'maxAttachmentsPerTrunk' },
+        { kind: 'knob', key: 'coverageTargetPercent' },
+      ],
+    },
+  ],
+  debug: [
+    {
+      key: 'calibration',
+      fields: [
+        { kind: 'toggle', key: 'modelScaleEnabled' },
+        { kind: 'knob', key: 'tipContactMarginScale' },
+        { kind: 'knob', key: 'memberHostShaftRatio' },
+        { kind: 'knob', key: 'modelSizeFactorCap' },
+        { kind: 'knob', key: 'modelLoadFactorCap' },
+        { kind: 'knob', key: 'heightFactorCap' },
+      ],
+    },
+  ],
+};
+
 /**
  * The debug section's toggles, typed as the block's diagnostics.
  *
@@ -267,6 +374,52 @@ export const DIAGNOSTIC_TOGGLES: ReadonlyArray<ToggleDef & { key: AutoSupportDia
 
 /** The diagnostics card's header — the debug switches and the last run's report. */
 export const DEBUG_DIAGNOSTICS_HEADING = msg`Diagnostics`;
+
+/**
+ * The dialog's tab strip: the whole run policy on `General`, and the read-at-a-run
+ * surfaces on `Advanced` — the debug switches plus the calibration constants.
+ * Both are question-shaped somewhere else (a card per section, in reading order);
+ * the split exists only so the diagnostics never sit in the path of a run.
+ */
+export type AutoSupportTabKey = 'general' | 'advanced';
+
+export type AutoSupportTabDef = {
+  key: AutoSupportTabKey;
+  label: MessageDescriptor;
+  /** The one-line scope, shown under the label on the tab button. */
+  description: MessageDescriptor;
+  /** The long form, used as the tab's own `title`. */
+  title: MessageDescriptor;
+  /** The section cards this tab renders, in reading order. */
+  sections: ReadonlyArray<AutoSupportSectionKey>;
+};
+
+export const AUTO_SUPPORT_TABS: ReadonlyArray<AutoSupportTabDef> = [
+  {
+    key: 'general',
+    label: msg`General`,
+    description: msg`Detection, placement, density and stability`,
+    title: msg`What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held`,
+    sections: ['detection', 'distribution', 'density', 'stability', 'postProcessing'],
+  },
+  {
+    key: 'advanced',
+    label: msg`Advanced`,
+    description: msg`Debug switches and calibration`,
+    title: msg`Debug switches, and the calibration constants the engine ships with`,
+    sections: [AUTO_SUPPORT_ADVANCED_SECTION.key],
+  },
+];
+
+/** Which tab a section's card renders on. */
+export const AUTO_SUPPORT_TAB_FOR_SECTION: Record<AutoSupportSectionKey, AutoSupportTabKey> = {
+  detection: 'general',
+  distribution: 'general',
+  density: 'general',
+  stability: 'general',
+  postProcessing: 'general',
+  debug: 'advanced',
+};
 
 /** Tooltips for the tier row, by built-in preset id (the built-ins the store ships). */
 export const TIER_HINTS: Record<string, MessageDescriptor> = {

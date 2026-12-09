@@ -8907,10 +8907,6 @@ function computeAutoSupportPlanImpl(
         activeSizingBand(autoSettings).tipContactDiameterMm,
     );
 
-    if (!autoSettings.enabled) {
-        return null;
-    }
-
     // Islands below the configured footprint floor are noise: a few voxels
     // paid for by a full support tree. The density pass already filtered them;
     // the final closure and the start report must use the same floor.

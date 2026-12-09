@@ -17,7 +17,11 @@ import { clusterWalkOrder } from './ordering';
 import { buildIslandPucks, markerIdFor } from './islandPuckMarkers';
 import {
   buildIslandInstances,
+  createIdSetIdentityCache,
+  createVisualIdentityCache,
   encodeIslandVisualType,
+  stabilizeIslandIdSet,
+  stabilizeIslandVisuals,
   SUPPRESSED_ISLAND_VISUAL_TYPE_OFFSET,
   VOXEL_DISC_RADIUS_FACTOR,
   type IslandVisual,
@@ -1433,6 +1437,13 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   // the 3D overlay. Detached starts and effectively supported islands are never
   // dimmed; byMarkerId, orderedIslands, tableStats, and B/N navigation remain
   // 100% untouched.
+  //
+  // Identity-stabilised: `filteredIslands` is a fresh array (and fresh island
+  // objects) on every support placement, so the policy below re-runs, but the
+  // *set* it produces usually does not change. Handing back the previous Set in
+  // that case keeps `islandVisuals` — and with it the multi-megabyte instance
+  // buffer and its GPU upload — from rebuilding while a support is dragged.
+  const [suppressedIdsCache] = useState(createIdSetIdentityCache);
   const stageBSuppressedIds = useMemo(() => {
     const { suppressed } = selectIslandsForPlacement(filteredIslands, autoSupportSettings);
     const ids = new Set<string>();
@@ -1441,12 +1452,17 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       if (isl.isDetached || isl.startIsland || isIslandEffectivelySupported(isl)) continue;
       ids.add(isl.id);
     }
-    return ids;
-  }, [filteredIslands, autoSupportSettings]);
+    return stabilizeIslandIdSet(suppressedIdsCache, ids);
+  }, [filteredIslands, autoSupportSettings, suppressedIdsCache]);
+
+  // The teal consolidated tint is a diagnostic view switch, not run policy, and
+  // it is off by default: a merged cluster reads as an ordinary voxel island
+  // (blue) unless the Diagnostics card asks for the hue.
+  const consolidatedTint = consolidateVoxel && Boolean(autoSupportSettings.debugConsolidatedIslandTint);
 
   // One entry per visible island, shared by the marker list (selection, camera
   // focus) and the instance buffer (rendering) so the two cannot drift apart.
-  const islandVisuals = useMemo(() => timed('islandVisuals', () => {
+  const computedIslandVisuals = useMemo(() => timed('islandVisuals', () => {
     const footprintVisuals: IslandVisual[] = [];
     const pinVisuals: IslandVisual[] = [];
 
@@ -1458,7 +1474,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
 
       footprintVisuals.push({
         markerId: m.id,
-        type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidateVoxel, contouredIds), isPolicySuppressed),
+        type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidatedTint, contouredIds), isPolicySuppressed),
         centerX: m.centerX,
         centerY: m.centerY,
         baseZ: m.baseZ,
@@ -1492,7 +1508,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       if (showVoxelOnly) {
         footprintVisuals.push({
           markerId: m.id,
-          type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidateVoxel, contouredIds), isPolicySuppressed),
+          type: encodeIslandVisualType(resolveVoxelVisualType(island, consolidatedTint, contouredIds), isPolicySuppressed),
           centerX: m.centerX,
           centerY: m.centerY,
           baseZ: m.baseZ,
@@ -1539,11 +1555,23 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     minimaOnlyPucks,
     intersectionPucks,
     consolidateVoxel,
+    consolidatedTint,
     contouredIds,
     scaleMarkersWithArea,
     showVoxelOnly,
     stageBSuppressedIds,
   ]);
+
+  // Content-stable identity for the visual list. The pucks above are rebuilt
+  // from freshly annotated islands on every support placement, so the array
+  // recomputes even when nothing visible moved; keeping the previous identity
+  // in that case saves `buildIslandInstances` O(contact voxels) plus a full
+  // instance-buffer upload.
+  const [visualIdentityCache] = useState(createVisualIdentityCache);
+  const islandVisuals = useMemo<readonly IslandVisual[]>(
+    () => stabilizeIslandVisuals(visualIdentityCache, computedIslandVisuals),
+    [computedIslandVisuals, visualIdentityCache],
+  );
 
   const islandMarkers = useMemo<IslandMarker[]>(() => timed('islandMarkers', () => {
     const seen = new Set<number>();

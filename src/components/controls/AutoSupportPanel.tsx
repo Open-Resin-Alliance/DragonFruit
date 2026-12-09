@@ -344,7 +344,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       list.length > 0 ||
       (islands.subVolumeBranches?.length ?? 0) > 0 ||
       islands.subVolumeBranches === undefined;
-    if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+    if (canRunAutoSupports) {
       void runAutoSupports(list).finally(() => {
         setAutoSupportBusy(false);
         setBusy(false);
@@ -384,7 +384,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               list.length > 0 ||
               (cur.subVolumeBranches?.length ?? 0) > 0 ||
               cur.subVolumeBranches === undefined;
-            if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+            if (canRunAutoSupports) {
               void runAutoSupports(list).finally(() => {
                 if (!pendingRef.current) {
                   setAutoSupportBusy(false);
@@ -434,7 +434,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
           list.length > 0 ||
           (islands.subVolumeBranches?.length ?? 0) > 0 ||
           islands.subVolumeBranches === undefined;
-        if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+        if (canRunAutoSupports) {
           void runAutoSupports(list).finally(() => {
             setAutoSupportBusy(false);
             setBusy(false);
@@ -472,7 +472,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
             left={(
               <>
                 <PanelCollapseToggle expanded={expanded} onToggle={() => setExpanded(!expanded)} />
-                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports (Beta)`)}</h3>
+                <h3 className="text-sm font-semibold" style={{ color: 'var(--text-strong)' }}>{_(msg`Auto Supports`)}</h3>
               </>
             )}
             right={(
@@ -612,7 +612,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
                 </span>
                 <div className="min-w-0">
                   <h2 className="text-base font-semibold" style={{ color: 'var(--text-strong)' }}>
-                    {_(msg`Auto Supports (Beta) Settings`)}
+                    {_(msg`Auto Supports Settings`)}
                   </h2>
                   <p className="mt-0.5 text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>
                     {_(msg`Detected surfaces, density and sizing, stability, and the saved presets a run follows`)}
@@ -639,6 +639,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               diagnostics={{
                 debugSupportOriginColors: supportSettings.autoSupport.debugSupportOriginColors,
                 debugSkipAutoBracing: supportSettings.autoSupport.debugSkipAutoBracing,
+                debugConsolidatedIslandTint: supportSettings.autoSupport.debugConsolidatedIslandTint,
               }}
               onToggleDiagnostic={(key, enabled) => {
                 // Applied at once, so closing the dialog does not ask whether to
