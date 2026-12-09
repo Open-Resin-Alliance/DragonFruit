@@ -2735,11 +2735,17 @@ pub(crate) fn is_unreachable_thin_air_gap(
     layer_height_mm: f32,
 ) -> bool {
     const THIN_GAP_ENCLOSED_Z_MM: f32 = 0.35;
-    const SIDE_ESCAPE_MM: f32 = 0.80;
-    const SIN_35_DEG: f32 = 0.573_576_44;
-    const COS_35_DEG: f32 = 0.819_152_04;
+    const SIDE_ESCAPE_MM: f32 = 1.50;
+    const INV_SQRT_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    // Shallow +/-7 deg elevation bracket around horizontal (within Option 5A 0..10 deg band)
+    // so gently sloped or curved cape-over-shoulder channels can escape laterally without
+    // falsely escaping flat-floored or flat-ceilinged enclosed wells.
+    const SIN_7_DEG: f32 = 0.121_869_34;
+    const COS_7_DEG: f32 = 0.992_546_15;
 
-    let bleed_z = (layer_height_mm * 3.0).clamp(0.12, 0.16);
+    // Sub-layer cure-bleed floor only: any gap >= 1 physical slice layer is a real
+    // detached structure in the slicer and must be tested for lateral reachability.
+    let bleed_z = (layer_height_mm * 0.9).clamp(0.03, 0.05);
     let Some(clear_z) = bvh.ray_nearest_within(
         mesh,
         origin,
@@ -2753,15 +2759,29 @@ pub(crate) fn is_unreachable_thin_air_gap(
         return true;
     }
 
-    let side_dirs = [
-        Vec3::new(SIN_35_DEG, 0.0, -COS_35_DEG),
-        Vec3::new(-SIN_35_DEG, 0.0, -COS_35_DEG),
-        Vec3::new(0.0, SIN_35_DEG, -COS_35_DEG),
-        Vec3::new(0.0, -SIN_35_DEG, -COS_35_DEG),
+    let mid_origin = Vec3::new(origin.x, origin.y, origin.z - 0.45 * clear_z);
+    let azimuths: [(f32, f32); 8] = [
+        (1.0, 0.0),
+        (INV_SQRT_2, INV_SQRT_2),
+        (0.0, 1.0),
+        (-INV_SQRT_2, INV_SQRT_2),
+        (-1.0, 0.0),
+        (-INV_SQRT_2, -INV_SQRT_2),
+        (0.0, -1.0),
+        (INV_SQRT_2, -INV_SQRT_2),
     ];
-    side_dirs
-        .iter()
-        .all(|&dir| bvh.ray_occluded_within(mesh, origin, dir, SIDE_ESCAPE_MM))
+    azimuths.iter().all(|&(ux, uy)| {
+        let horiz = Vec3::new(ux, uy, 0.0);
+        if !bvh.ray_occluded_within(mesh, mid_origin, horiz, SIDE_ESCAPE_MM) {
+            return false;
+        }
+        let up_shallow = Vec3::new(ux * COS_7_DEG, uy * COS_7_DEG, SIN_7_DEG);
+        if !bvh.ray_occluded_within(mesh, mid_origin, up_shallow, SIDE_ESCAPE_MM) {
+            return false;
+        }
+        let down_shallow = Vec3::new(ux * COS_7_DEG, uy * COS_7_DEG, -SIN_7_DEG);
+        bvh.ray_occluded_within(mesh, mid_origin, down_shallow, SIDE_ESCAPE_MM)
+    })
 }
 
 #[cfg(test)]
@@ -3948,27 +3968,46 @@ mod tests {
             }
             out
         };
-        // 0.08 mm thin air slit between lower top (Z=2.0) and upper bottom (Z=2.08)
-        let mut soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
-        soup.extend(box_soup(0.0, 0.0, 2.08, 4.0, 4.0, 4.0));
-        let (regions, _) = overhang_and_stability_from_soup(&soup, 45.0, 0.25, false);
-        assert_eq!(
-            regions.len(),
-            1,
-            "0.08 mm thin air-gap ceiling at Z=2.08 must be filtered, leaving only Z=0 bottom: {regions:?}"
-        );
-        assert!((regions[0].min_z - 0.0).abs() < 1e-4);
-
-        // 0.13 mm cure-bleed air slit between lower top (Z=2.0) and upper bottom (Z=2.13)
+        // Wave B2-Fix6 (Option 5A):
+        // 1) Sub-layer (< 1 slice layer, <= 0.045 mm @ 0.05 mm layers) cure-bleed slit
+        //    is filtered even when sides are open because resin UV bleed fuses it solid.
         let mut bleed_soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
-        bleed_soup.extend(box_soup(0.0, 0.0, 2.13, 4.0, 4.0, 4.0));
+        bleed_soup.extend(box_soup(0.0, 0.0, 2.035, 4.0, 4.0, 4.0));
         let (bleed_regions, _) = overhang_and_stability_from_soup(&bleed_soup, 45.0, 0.25, false);
         assert_eq!(
             bleed_regions.len(),
             1,
-            "0.13 mm cure-bleed air-gap ceiling at Z=2.13 must be filtered, leaving only Z=0 bottom: {bleed_regions:?}"
+            "0.035 mm sub-layer cure-bleed ceiling at Z=2.035 must be filtered, leaving only Z=0 bottom: {bleed_regions:?}"
         );
         assert!((bleed_regions[0].min_z - 0.0).abs() < 1e-4);
+
+        // 2) Truly enclosed 0.13 mm thin air pocket surrounded on all 8 lateral azimuths
+        //    within 1.5 mm by enclosing walls must still be filtered as unreachable.
+        let mut enclosed_soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
+        enclosed_soup.extend(box_soup(1.35, 1.35, 2.13, 2.65, 2.65, 4.0));
+        // Four perimeter rim walls enclosing [1.35..2.65] x [1.35..2.65] within <= 1.39 mm of both triangle centroids.
+        enclosed_soup.extend(box_soup(0.0, 0.0, 2.0, 1.30, 4.0, 4.0));
+        enclosed_soup.extend(box_soup(2.70, 0.0, 2.0, 4.0, 4.0, 4.0));
+        enclosed_soup.extend(box_soup(1.30, 0.0, 2.0, 2.70, 1.30, 4.0));
+        enclosed_soup.extend(box_soup(1.30, 2.70, 2.0, 2.70, 4.0, 4.0));
+        let (enclosed_regions, _) = overhang_and_stability_from_soup(&enclosed_soup, 45.0, 0.25, false);
+        assert!(
+            enclosed_regions.iter().all(|r| (r.min_z - 2.13).abs() > 1e-3),
+            "0.13 mm thin air-gap ceiling enclosed by 4 perimeter walls must be filtered: {enclosed_regions:?}"
+        );
+
+        // 3) Open-sided 0.098 mm (2-layer) and 0.24 mm (5-layer) cape-over-shoulder gaps
+        //    with lateral air escape within 1.5 mm must be KEPT so side branches/tips can support them.
+        for &gap_z in &[2.098_f32, 2.24_f32] {
+            let mut cape_soup = box_soup(0.0, 0.0, 0.0, 4.0, 4.0, 2.0);
+            cape_soup.extend(box_soup(1.0, 1.0, gap_z, 3.0, 3.0, 4.0));
+            let (cape_regions, _) = overhang_and_stability_from_soup(&cape_soup, 45.0, 0.25, false);
+            assert!(
+                cape_regions.iter().any(|r| (r.min_z - gap_z).abs() < 1e-3),
+                "open-sided {:.3} mm cape-over-shoulder overhang at Z={gap_z} must be kept: {cape_regions:?}",
+                gap_z - 2.0
+            );
+        }
     }
 
     #[test]

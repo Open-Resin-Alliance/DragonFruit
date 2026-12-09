@@ -2372,54 +2372,83 @@ endsolid tet
 
     #[test]
     fn thin_air_gap_minimum_is_filtered() {
-        let mut soup = Vec::new();
-        let mut push_tri = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| {
-            soup.extend_from_slice(&a);
-            soup.extend_from_slice(&b);
-            soup.extend_from_slice(&c);
+        let build_scene = |apex_z: f32, enclose_cup_walls: bool| -> IndexedMesh {
+            let mut soup = Vec::new();
+            let mut push_box = |x0: f32, y0: f32, z0: f32, x1: f32, y1: f32, z1: f32| {
+                let v = [
+                    [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+                    [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+                ];
+                for t in [
+                    [0, 3, 2], [0, 2, 1],
+                    [4, 5, 6], [4, 6, 7],
+                    [0, 5, 4], [0, 1, 5],
+                    [3, 7, 6], [3, 6, 2],
+                    [0, 4, 7], [0, 7, 3],
+                    [1, 6, 5], [1, 2, 6],
+                ] {
+                    soup.extend_from_slice(&v[t[0]]);
+                    soup.extend_from_slice(&v[t[1]]);
+                    soup.extend_from_slice(&v[t[2]]);
+                }
+            };
+            // Solid floor box [-3..3] × [-3..3] × [0..2.0]
+            push_box(-3.0, -3.0, 0.0, 3.0, 3.0, 2.0);
+            if enclose_cup_walls {
+                // Cup walls at radius 0.95 mm (corner diagonal 1.34 mm <= 1.50 mm) enclosing all 8 azimuths up to Z=4.0.
+                push_box(-3.0, -3.0, 2.0, -0.95, 3.0, 4.0);
+                push_box(0.95, -3.0, 2.0, 3.0, 3.0, 4.0);
+                push_box(-0.95, -3.0, 2.0, 0.95, -0.95, 4.0);
+                push_box(-0.95, 0.95, 2.0, 0.95, 3.0, 4.0);
+            }
+            let apex = [0.0_f32, 0.0, apex_z];
+            let r0 = [-0.8_f32, -0.8, 5.0];
+            let r1 = [0.8_f32, -0.8, 5.0];
+            let r2 = [0.8_f32, 0.8, 5.0];
+            let r3 = [-0.8_f32, 0.8, 5.0];
+            for tri in [
+                [apex, r1, r0],
+                [apex, r2, r1],
+                [apex, r3, r2],
+                [apex, r0, r3],
+                [r0, r1, r2],
+                [r0, r2, r3],
+            ] {
+                for p in tri {
+                    soup.extend_from_slice(&p);
+                }
+            }
+            IndexedMesh::from_triangle_soup(&soup, 1e-5)
         };
 
-        // Solid floor box [-3..3] × [-3..3] × [0..2.0]
-        let ov: [[f32; 3]; 8] = [
-            [-3.0, -3.0, 0.0],
-            [3.0, -3.0, 0.0],
-            [3.0, 3.0, 0.0],
-            [-3.0, 3.0, 0.0],
-            [-3.0, -3.0, 2.0],
-            [3.0, -3.0, 2.0],
-            [3.0, 3.0, 2.0],
-            [-3.0, 3.0, 2.0],
-        ];
-        for t in [
-            [0, 3, 2], [0, 2, 1],
-            [4, 5, 6], [4, 6, 7],
-            [0, 5, 4], [0, 1, 5],
-            [3, 7, 6], [3, 6, 2],
-            [0, 4, 7], [0, 7, 3],
-            [1, 6, 5], [1, 2, 6],
-        ] {
-            push_tri(ov[t[0]], ov[t[1]], ov[t[2]]);
-        }
-
-        // Downward pyramid apex at Z=2.06 (0.06 mm air gap above floor top)
-        let apex = [0.0_f32, 0.0, 2.06];
-        let r0 = [-1.0_f32, -1.0, 5.0];
-        let r1 = [1.0_f32, -1.0, 5.0];
-        let r2 = [1.0_f32, 1.0, 5.0];
-        let r3 = [-1.0_f32, 1.0, 5.0];
-        push_tri(apex, r1, r0);
-        push_tri(apex, r2, r1);
-        push_tri(apex, r3, r2);
-        push_tri(apex, r0, r3);
-        push_tri(r0, r1, r2);
-        push_tri(r0, r2, r3);
-
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
-        let minima = scan_minima_internal(&mesh, Some(2), Some(0.05));
+        // Wave B2-Fix6 (Option 5A):
+        // 1) Sub-layer (< 1 slice layer, 0.035 mm @ 0.05 mm layers) cure-bleed minimum is filtered.
+        let bleed_mesh = build_scene(2.035, false);
+        let bleed_minima = scan_minima_internal(&bleed_mesh, Some(2), Some(0.05));
         assert!(
-            minima.iter().all(|m| (m.position.z - 2.06).abs() > 1e-2),
-            "thin 0.06 mm air-gap minimum above solid floor must be filtered: {minima:?}"
+            bleed_minima.iter().all(|m| (m.position.z - 2.035).abs() > 1e-2),
+            "sub-layer 0.035 mm cure-bleed minimum must be filtered: {bleed_minima:?}"
         );
+
+        // 2) Truly enclosed 0.12 mm thin-gap minimum inside an 8-direction cup well is filtered.
+        let enclosed_mesh = build_scene(2.12, true);
+        let enclosed_minima = scan_minima_internal(&enclosed_mesh, Some(2), Some(0.05));
+        assert!(
+            enclosed_minima.iter().all(|m| (m.position.z - 2.12).abs() > 1e-2),
+            "enclosed 0.12 mm cup-well minimum must be filtered: {enclosed_minima:?}"
+        );
+
+        // 3) Open-sided 0.098 mm (2-layer) and 0.24 mm (5-layer) cape-over-shoulder minima
+        //    with open lateral air escape must be KEPT (restores caex.voxl cape minima).
+        for &apex_z in &[2.098_f32, 2.24_f32] {
+            let cape_mesh = build_scene(apex_z, false);
+            let cape_minima = scan_minima_internal(&cape_mesh, Some(2), Some(0.05));
+            assert!(
+                cape_minima.iter().any(|m| (m.position.z - apex_z).abs() < 1e-3),
+                "open-sided {:.3} mm cape-over-shoulder minimum at Z={apex_z} must be kept: {cape_minima:?}",
+                apex_z - 2.0
+            );
+        }
     }
 
     fn build_bottom_heightfield_slab_soup(
