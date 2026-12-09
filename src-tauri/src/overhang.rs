@@ -66,6 +66,22 @@ const STEEP_FLAT_NORMAL_TOL_DEG: f32 = 20.0;
 const STEEP_FLAT_SMOOTH_DIHEDRAL_DEG: f32 = 8.0;
 /// Running-mean normal ceiling (deg) when growing via smooth dihedral continuity.
 const STEEP_FLAT_SMOOTH_MAX_MEAN_DEG: f32 = 35.0;
+/// Maximum neighbor-to-neighbor dihedral angle (deg) used to pre-group smooth
+/// `[self_support, 85°]` steep-band triangles into closed curved belts (e.g.
+/// 32×16 Blender UV spheres have 11.25° lat/lon steps, well below sharp
+/// 45°/60°/90° CAD feature creases).
+const STEEP_FLAT_BELT_DIHEDRAL_DEG: f32 = 24.0;
+/// Maximum horizontal peel-drag vector cancellation ratio `||M_xy|| / M_scalar`
+/// below which a smooth curved steep belt is radially self-canceling (sphere,
+/// dome, vertical axisymmetric goblet) rather than a unilateral leaning wall.
+const STEEP_FLAT_RADIAL_CANCEL_MAX_RHO: f64 = 0.18;
+/// Normal-cone tolerance (deg) defining a genuinely planar facet inside a
+/// radially balanced component so large flat faces joined by smooth fillets are
+/// never suppressed.
+const STEEP_FLAT_PLANAR_CONE_DEG: f32 = 5.0;
+/// Minimum 3D area (mm²) for a 5° normal-cone planar facet to be exempted from
+/// radial-belt suppression.
+const STEEP_FLAT_PLANAR_EXEMPT_AREA_MM2: f32 = 80.0;
 
 /// Binary raster of a region's XY-projected footprint — the containment test
 /// the density grid stage uses to place supports only inside the region.
@@ -780,18 +796,224 @@ fn classify_steep_flats(
     let cos_smooth_dihedral = STEEP_FLAT_SMOOTH_DIHEDRAL_DEG.to_radians().cos();
     let cos_smooth_mean = STEEP_FLAT_SMOOTH_MAX_MEAN_DEG.to_radians().cos();
     let cos_min_curvature = 1.0_f32.to_radians().cos();
-    let in_band = |fi: usize| {
+    let cos_belt_dihedral = STEEP_FLAT_BELT_DIHEDRAL_DEG.to_radians().cos();
+    let cos_planar_cone = STEEP_FLAT_PLANAR_CONE_DEG.to_radians().cos();
+
+    let mut eligible = vec![false; tri_count];
+    let mut tri_areas = vec![0.0_f32; tri_count];
+    let mut any_in_band = false;
+    for fi in 0..tri_count {
         let nz = normal[fi].z;
-        nz >= self_support_threshold && nz <= steep_ceiling
-    };
+        if nz >= self_support_threshold && nz <= steep_ceiling {
+            let area = mesh.tri_area(fi as u32);
+            if area > 0.0 {
+                eligible[fi] = true;
+                tri_areas[fi] = area;
+                any_in_band = true;
+            }
+        }
+    }
+    if !any_in_band {
+        return Vec::new();
+    }
+
+    // Pre-group smooth in-band triangles across <= 24° dihedral seams into belt
+    // components and suppress radially self-canceling curved belts (||M_xy|| /
+    // M_scalar < 0.18, such as 360° spheres/domes) while exempting genuinely
+    // planar >= 80 mm² 5°-cone facets.
+    fn belt_find(parent: &mut [u32], x: u32) -> u32 {
+        let mut root = x;
+        while parent[root as usize] != root {
+            root = parent[root as usize];
+        }
+        let mut cur = x;
+        while parent[cur as usize] != root {
+            let next = parent[cur as usize];
+            parent[cur as usize] = root;
+            cur = next;
+        }
+        root
+    }
+    fn belt_union(parent: &mut [u32], a: u32, b: u32) {
+        let ra = belt_find(parent, a);
+        let rb = belt_find(parent, b);
+        if ra != rb {
+            let (keep, drop) = if ra < rb { (ra, rb) } else { (rb, ra) };
+            parent[drop as usize] = keep;
+        }
+    }
+
+    let mut belt_parent: Vec<u32> = (0..tri_count as u32).collect();
+    let mut band_adj: Vec<Vec<u32>> = vec![Vec::new(); tri_count];
+    let mut band_run: Vec<u32> = Vec::with_capacity(4);
+    let mut run_start = 0;
+    while run_start < edges.len() {
+        let key = edges[run_start].key;
+        let mut run_end = run_start + 1;
+        while run_end < edges.len() && edges[run_end].key == key {
+            run_end += 1;
+        }
+        band_run.clear();
+        for edge in &edges[run_start..run_end] {
+            if eligible[edge.tri as usize] {
+                band_run.push(edge.tri);
+            }
+        }
+        if band_run.len() >= 2 {
+            band_run.sort_unstable();
+            band_run.dedup();
+            for i in 0..band_run.len() {
+                for j in (i + 1)..band_run.len() {
+                    let ta = band_run[i];
+                    let tb = band_run[j];
+                    let na = normal[ta as usize];
+                    let nb = normal[tb as usize];
+                    let dot = na.x * nb.x + na.y * nb.y + na.z * nb.z;
+                    if dot >= cos_belt_dihedral {
+                        belt_union(&mut belt_parent, ta, tb);
+                        band_adj[ta as usize].push(tb);
+                        band_adj[tb as usize].push(ta);
+                    }
+                }
+            }
+        }
+        run_start = run_end;
+    }
+
+    let mut belt_by_root: HashMap<u32, Vec<u32>> = HashMap::new();
+    for fi in 0..tri_count as u32 {
+        if !eligible[fi as usize] {
+            continue;
+        }
+        let root = belt_find(&mut belt_parent, fi);
+        belt_by_root.entry(root).or_default().push(fi);
+    }
+    let mut belt_groups: Vec<(u32, Vec<u32>)> = belt_by_root.into_iter().collect();
+    belt_groups.sort_by_key(|(root, _)| *root);
+
+    let mut comp_state = vec![0_u8; tri_count];
+    let mut queue: VecDeque<u32> = VecDeque::new();
+    let mut sub_members: Vec<u32> = Vec::new();
+    let mut ordered_seeds: Vec<(f32, u32)> = Vec::new();
+
+    for (_root, comp) in belt_groups {
+        if comp.len() < 2 {
+            continue;
+        }
+        let mut m_xy_x = 0.0_f64;
+        let mut m_xy_y = 0.0_f64;
+        let mut m_scalar = 0.0_f64;
+        for &fi in &comp {
+            let area = tri_areas[fi as usize] as f64;
+            let [a, b, c] = mesh.tri_positions(fi);
+            let zc = ((a.z as f64) + (b.z as f64) + (c.z as f64)) / 3.0;
+            let h_t = (zc - (base_z as f64)).max(1.0);
+            let n = normal[fi as usize];
+            let nx = n.x as f64;
+            let ny = n.y as f64;
+            let w = area * h_t;
+            m_xy_x += w * nx;
+            m_xy_y += w * ny;
+            m_scalar += w * nx.hypot(ny);
+        }
+        let rho_vec = m_xy_x.hypot(m_xy_y) / m_scalar.max(1e-6);
+        if rho_vec >= STEEP_FLAT_RADIAL_CANCEL_MAX_RHO {
+            continue;
+        }
+
+        // Radially self-canceling component: exempt >= 80 mm² 5° normal-cone
+        // planar facets before suppressing the curved triangles. Seed flat-core
+        // triangles (largest 1°-coplanar neighborhood) first so adjacent fillets
+        // cannot split a planar face near the 5° cone boundary.
+        for &fi in &comp {
+            comp_state[fi as usize] = 1;
+            let nbs = &mut band_adj[fi as usize];
+            nbs.sort_unstable();
+            nbs.dedup();
+        }
+        ordered_seeds.clear();
+        for &fi in &comp {
+            let n_fi = normal[fi as usize];
+            let mut coplanar_area = tri_areas[fi as usize];
+            for &nb in &band_adj[fi as usize] {
+                if comp_state[nb as usize] == 0 {
+                    continue;
+                }
+                let n_nb = normal[nb as usize];
+                let dot = n_fi.x * n_nb.x + n_fi.y * n_nb.y + n_fi.z * n_nb.z;
+                if dot >= cos_min_curvature {
+                    coplanar_area += tri_areas[nb as usize];
+                }
+            }
+            ordered_seeds.push((coplanar_area, fi));
+        }
+        ordered_seeds.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+
+        for &(_score, seed) in &ordered_seeds {
+            if comp_state[seed as usize] != 1 {
+                continue;
+            }
+            comp_state[seed as usize] = 2;
+            sub_members.clear();
+            sub_members.push(seed);
+            queue.clear();
+            queue.push_back(seed);
+            let seed_n = normal[seed as usize];
+            let mut sub_area = tri_areas[seed as usize];
+            let mut sub_acc = [0.0_f32; 3];
+            accumulate_normal(&mut sub_acc, seed_n, sub_area);
+
+            while let Some(fi) = queue.pop_front() {
+                let len = (sub_acc[0] * sub_acc[0]
+                    + sub_acc[1] * sub_acc[1]
+                    + sub_acc[2] * sub_acc[2])
+                    .sqrt();
+                let (mx, my, mz) = if len > 1e-9 {
+                    (sub_acc[0] / len, sub_acc[1] / len, sub_acc[2] / len)
+                } else {
+                    (seed_n.x, seed_n.y, seed_n.z)
+                };
+                let cur_n = normal[fi as usize];
+                for &nb in &band_adj[fi as usize] {
+                    if comp_state[nb as usize] != 1 {
+                        continue;
+                    }
+                    let n = normal[nb as usize];
+                    let dot_cur = cur_n.x * n.x + cur_n.y * n.y + cur_n.z * n.z;
+                    let dot_mean = mx * n.x + my * n.y + mz * n.z;
+                    let dot_seed = seed_n.x * n.x + seed_n.y * n.y + seed_n.z * n.z;
+                    if dot_cur < cos_planar_cone
+                        || dot_mean < cos_planar_cone
+                        || dot_seed < cos_planar_cone
+                    {
+                        continue;
+                    }
+                    comp_state[nb as usize] = 2;
+                    sub_members.push(nb);
+                    let tri_area = tri_areas[nb as usize];
+                    sub_area += tri_area;
+                    accumulate_normal(&mut sub_acc, n, tri_area);
+                    queue.push_back(nb);
+                }
+            }
+
+            if sub_area < STEEP_FLAT_PLANAR_EXEMPT_AREA_MM2 {
+                for &fi in &sub_members {
+                    eligible[fi as usize] = false;
+                }
+            }
+        }
+        for &fi in &comp {
+            comp_state[fi as usize] = 0;
+        }
+    }
 
     let mut claimed = vec![false; tri_count];
     let mut out: Vec<OverhangRegion> = Vec::new();
     let mut neighbors: Vec<u32> = Vec::with_capacity(8);
-    let mut queue: VecDeque<u32> = VecDeque::new();
 
     for seed in 0..tri_count as u32 {
-        if claimed[seed as usize] || !in_band(seed as usize) {
+        if claimed[seed as usize] || !eligible[seed as usize] {
             continue;
         }
         claimed[seed as usize] = true;
@@ -805,7 +1027,7 @@ fn classify_steep_flats(
         let mut members: Vec<u32> = vec![seed];
         queue.clear();
         queue.push_back(seed);
-        let seed_area = mesh.tri_area(seed);
+        let seed_area = tri_areas[seed as usize];
         accumulate_normal(&mut acc, normal[seed as usize], seed_area);
         area += seed_area;
 
@@ -834,7 +1056,7 @@ fn classify_steep_flats(
             neighbors.dedup();
 
             for &nb in neighbors.iter() {
-                if nb == fi || claimed[nb as usize] || !in_band(nb as usize) {
+                if nb == fi || claimed[nb as usize] || !eligible[nb as usize] {
                     continue;
                 }
                 let n = normal[nb as usize];
@@ -4890,5 +5112,304 @@ mod tests {
             creased_regions.iter().all(|r| !r.steep_flat),
             "sharp 25° crease between two 27.5 mm² faces must split and stay below 40 mm² gate: {creased_regions:?}"
         );
+    }
+
+    fn uv_sphere_soup(radius: f32, lon_segs: usize, lat_segs: usize, y_pole: bool) -> Vec<f32> {
+        let mut soup = Vec::with_capacity(lat_segs * lon_segs * 18);
+        for i in 0..lat_segs {
+            let phi0 = std::f32::consts::PI * (i as f32 / lat_segs as f32);
+            let phi1 = std::f32::consts::PI * ((i + 1) as f32 / lat_segs as f32);
+            for j in 0..lon_segs {
+                let th0 = 2.0 * std::f32::consts::PI * (j as f32 / lon_segs as f32);
+                let th1 = 2.0 * std::f32::consts::PI * ((j + 1) as f32 / lon_segs as f32);
+                let pt = |phi: f32, th: f32| -> [f32; 3] {
+                    [
+                        radius * phi.sin() * th.cos(),
+                        radius * phi.sin() * th.sin(),
+                        -radius * phi.cos(),
+                    ]
+                };
+                let p00 = pt(phi0, th0);
+                let p10 = pt(phi1, th0);
+                let p11 = pt(phi1, th1);
+                let p01 = pt(phi0, th1);
+                if i > 0 {
+                    for v in [p00, p01, p11] {
+                        soup.extend_from_slice(&v);
+                    }
+                }
+                if i + 1 < lat_segs {
+                    for v in [p00, p11, p10] {
+                        soup.extend_from_slice(&v);
+                    }
+                }
+            }
+        }
+        if y_pole {
+            soup = rotate_x(&soup, 90.0);
+        }
+        for chunk in soup.chunks_exact_mut(3) {
+            chunk[2] += radius;
+        }
+        soup
+    }
+
+    fn icosphere_soup(radius: f32, subdivisions: usize) -> Vec<f32> {
+        let t = (1.0 + 5.0_f32.sqrt()) * 0.5;
+        let norm_v = |x: f32, y: f32, z: f32| -> [f32; 3] {
+            let l = (x * x + y * y + z * z).sqrt();
+            [x / l, y / l, z / l]
+        };
+        let mut verts = vec![
+            norm_v(-1.0, t, 0.0),
+            norm_v(1.0, t, 0.0),
+            norm_v(-1.0, -t, 0.0),
+            norm_v(1.0, -t, 0.0),
+            norm_v(0.0, -1.0, t),
+            norm_v(0.0, 1.0, t),
+            norm_v(0.0, -1.0, -t),
+            norm_v(0.0, 1.0, -t),
+            norm_v(t, 0.0, -1.0),
+            norm_v(t, 0.0, 1.0),
+            norm_v(-t, 0.0, -1.0),
+            norm_v(-t, 0.0, 1.0),
+        ];
+        let mut faces: Vec<[usize; 3]> = vec![
+            [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+            [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+            [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+            [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+        ];
+        for _ in 0..subdivisions {
+            let mut mid_cache: HashMap<(usize, usize), usize> = HashMap::new();
+            let mut next_faces = Vec::with_capacity(faces.len() * 4);
+            for [a, b, c] in faces {
+                let mut midpoint = |u: usize, v: usize| -> usize {
+                    let key = if u < v { (u, v) } else { (v, u) };
+                    if let Some(&idx) = mid_cache.get(&key) {
+                        return idx;
+                    }
+                    let pu = verts[u];
+                    let pv = verts[v];
+                    let m = norm_v(pu[0] + pv[0], pu[1] + pv[1], pu[2] + pv[2]);
+                    let idx = verts.len();
+                    verts.push(m);
+                    mid_cache.insert(key, idx);
+                    idx
+                };
+                let ab = midpoint(a, b);
+                let bc = midpoint(b, c);
+                let ca = midpoint(c, a);
+                next_faces.push([a, ab, ca]);
+                next_faces.push([b, bc, ab]);
+                next_faces.push([c, ca, bc]);
+                next_faces.push([ab, bc, ca]);
+            }
+            faces = next_faces;
+        }
+
+        let mut soup = Vec::with_capacity(faces.len() * 9);
+        for [i0, i1, i2] in faces {
+            let v0 = verts[i0];
+            let v1 = verts[i1];
+            let v2 = verts[i2];
+            let e1 = [v1[0] - v0[0], v1[1] - v0[1], v1[2] - v0[2]];
+            let e2 = [v2[0] - v0[0], v2[1] - v0[1], v2[2] - v0[2]];
+            let cross = [
+                e1[1] * e2[2] - e1[2] * e2[1],
+                e1[2] * e2[0] - e1[0] * e2[2],
+                e1[0] * e2[1] - e1[1] * e2[0],
+            ];
+            let dot = cross[0] * v0[0] + cross[1] * v0[1] + cross[2] * v0[2];
+            let ordered = if dot >= 0.0 { [v0, v1, v2] } else { [v0, v2, v1] };
+            for p in ordered {
+                soup.extend_from_slice(&[p[0] * radius, p[1] * radius, p[2] * radius + radius]);
+            }
+        }
+        soup
+    }
+
+    fn tilted_cylinder_disk_soup(radius: f32, height: f32, segs: usize, tilt_x_deg: f32) -> Vec<f32> {
+        let mut soup = Vec::with_capacity(segs * 12 * 3);
+        for i in 0..segs {
+            let a0 = 2.0 * std::f32::consts::PI * (i as f32 / segs as f32);
+            let a1 = 2.0 * std::f32::consts::PI * ((i + 1) as f32 / segs as f32);
+            let (x0, y0) = (radius * a0.cos(), radius * a0.sin());
+            let (x1, y1) = (radius * a1.cos(), radius * a1.sin());
+            // Bottom cap at z = 0 (outward normal -Z)
+            soup.extend_from_slice(&[0.0, 0.0, 0.0, x1, y1, 0.0, x0, y0, 0.0]);
+            // Top cap at z = height (outward normal +Z)
+            soup.extend_from_slice(&[0.0, 0.0, height, x0, y0, height, x1, y1, height]);
+            // Outer rim wall (outward radial normal)
+            soup.extend_from_slice(&[
+                x0, y0, 0.0, x1, y1, 0.0, x1, y1, height,
+                x0, y0, 0.0, x1, y1, height, x0, y0, height,
+            ]);
+        }
+        let mut rotated = rotate_x(&soup, tilt_x_deg);
+        let min_z = rotated
+            .chunks_exact(3)
+            .map(|c| c[2])
+            .fold(f32::INFINITY, f32::min);
+        for chunk in rotated.chunks_exact_mut(3) {
+            chunk[2] -= min_z;
+        }
+        rotated
+    }
+
+    fn apex_down_cube_soup(side: f32) -> Vec<f32> {
+        let scale = side / 10.0;
+        let ex = [1.0 / 2.0_f32.sqrt(), -1.0 / 2.0_f32.sqrt(), 0.0];
+        let ey = [1.0 / 6.0_f32.sqrt(), 1.0 / 6.0_f32.sqrt(), -2.0 / 6.0_f32.sqrt()];
+        let ez = [1.0 / 3.0_f32.sqrt(), 1.0 / 3.0_f32.sqrt(), 1.0 / 3.0_f32.sqrt()];
+        unit_cube_soup()
+            .chunks_exact(3)
+            .flat_map(|v| {
+                let (px, py, pz) = (v[0] * scale, v[1] * scale, v[2] * scale);
+                [
+                    px * ex[0] + py * ex[1] + pz * ex[2],
+                    px * ey[0] + py * ey[1] + pz * ey[2],
+                    px * ez[0] + py * ez[1] + pz * ez[2],
+                ]
+            })
+            .collect()
+    }
+
+    fn filleted_flared_cup_soup() -> Vec<f32> {
+        // 4-sided 60°-flared rounded-square frustum (z = 0..12 mm):
+        // - 4 flat 60° walls (~221.7 mm² each, >= 80 mm² planar-exempt & >= 150 mm²)
+        // - 4 smooth 90° quarter-frustum corner fillets (9 segments of 10°, <= 8.7° dihedral)
+        // Because every seam dihedral is <= 8.7° < 24°, the entire 360° belt forms ONE
+        // balanced component (rho_vec == 0.0 < 0.18), exercising the >= 80 mm² 5° planar
+        // facet safeguard inside a radially self-canceling belt.
+        let z0 = 0.0_f32;
+        let z1 = 12.0_f32;
+        let half_flat = 8.0_f32;
+        let r0 = 1.0_f32;
+        let r1 = r0 + (z1 - z0) / 3.0_f32.sqrt(); // dr = dz / tan(60°) -> 60° overhang wall
+        let corner_segs = 9_usize;
+        let ring = |r: f32, z: f32| -> Vec<[f32; 3]> {
+            let mut pts = Vec::with_capacity(4 * (corner_segs + 1));
+            let corners = [
+                (half_flat, half_flat, 0.0_f32),
+                (-half_flat, half_flat, std::f32::consts::FRAC_PI_2),
+                (-half_flat, -half_flat, std::f32::consts::PI),
+                (half_flat, -half_flat, 3.0 * std::f32::consts::FRAC_PI_2),
+            ];
+            for (cx, cy, a_start) in corners {
+                for k in 0..=corner_segs {
+                    let a = a_start + std::f32::consts::FRAC_PI_2 * (k as f32 / corner_segs as f32);
+                    pts.push([cx + r * a.cos(), cy + r * a.sin(), z]);
+                }
+            }
+            pts
+        };
+        let b_ring = ring(r0, z0);
+        let t_ring = ring(r1, z1);
+        let n = b_ring.len();
+        let mut soup = Vec::with_capacity(n * 4 * 9);
+        for i in 0..n {
+            let next = (i + 1) % n;
+            let b0 = b_ring[i];
+            let b1 = b_ring[next];
+            let t0 = t_ring[i];
+            let t1 = t_ring[next];
+            // Bottom cap (outward -Z)
+            soup.extend_from_slice(&[0.0, 0.0, z0, b1[0], b1[1], b1[2], b0[0], b0[1], b0[2]]);
+            // Top cap (outward +Z)
+            soup.extend_from_slice(&[0.0, 0.0, z1, t0[0], t0[1], t0[2], t1[0], t1[1], t1[2]]);
+            // Outward+downward 60° flared wall
+            soup.extend_from_slice(&[
+                b0[0], b0[1], b0[2], b1[0], b1[1], b1[2], t1[0], t1[1], t1[2],
+                b0[0], b0[1], b0[2], t1[0], t1[1], t1[2], t0[0], t0[1], t0[2],
+            ]);
+        }
+        soup
+    }
+
+    #[test]
+    fn p1_c8_suppresses_spherical_curved_steep_belts_while_preserving_tilted_disks_and_apex_cube() {
+        // (a1) 36 mm Y-pole 32x16 Blender UV sphere (11.25° dihedral steps > 8°):
+        //      must emit 0 steep_flat regions and keep only the <45° bottom cap.
+        let y_pole_36 = uv_sphere_soup(18.0, 32, 16, true);
+        let (y_regions, y_rep) = overhang_and_stability_from_soup(&y_pole_36, 45.0, 0.25, false);
+        assert!(y_rep.expect("y-pole sphere report").signed_volume_mm3 > 0.0);
+        assert_eq!(
+            y_regions.iter().filter(|r| r.steep_flat).count(),
+            0,
+            "36 mm Y-pole 32x16 Blender UV sphere must emit 0 steep_flat regions: {y_regions:?}"
+        );
+        assert_eq!(
+            y_regions.iter().filter(|r| !r.steep_flat).count(),
+            1,
+            "36 mm Y-pole sphere retains its single <45° bottom cap"
+        );
+
+        // (a2) 60 mm 64x32 Z-pole UV sphere: must emit 0 steep_flat regions.
+        let z_pole_60 = uv_sphere_soup(30.0, 64, 32, false);
+        let (z_regions, z_rep) = overhang_and_stability_from_soup(&z_pole_60, 45.0, 0.25, false);
+        assert!(z_rep.expect("60mm UV sphere report").signed_volume_mm3 > 0.0);
+        assert_eq!(
+            z_regions.iter().filter(|r| r.steep_flat).count(),
+            0,
+            "60 mm 64x32 UV sphere must emit 0 steep_flat regions: {z_regions:?}"
+        );
+        assert_eq!(z_regions.iter().filter(|r| !r.steep_flat).count(), 1);
+
+        // (a3) 80 mm subdivided icosphere (Ico4, 5120 triangles): must emit 0 steep_flat regions.
+        let ico_80 = icosphere_soup(40.0, 4);
+        let (ico_regions, ico_rep) = overhang_and_stability_from_soup(&ico_80, 45.0, 0.25, false);
+        assert!(ico_rep.expect("80mm Ico4 report").signed_volume_mm3 > 0.0);
+        assert_eq!(
+            ico_regions.iter().filter(|r| r.steep_flat).count(),
+            0,
+            "80 mm Ico4 icosphere must emit 0 steep_flat regions: {ico_regions:?}"
+        );
+        assert_eq!(ico_regions.iter().filter(|r| !r.steep_flat).count(), 1);
+
+        // (b1) 60°-tilted Ø80x20 mm cylinder/disk: flat 60° back face (~5026 mm²) + unilateral
+        //      side transition arcs retain their steep_flat classification.
+        let disk_60 = tilted_cylinder_disk_soup(40.0, 20.0, 64, 60.0);
+        let (disk_regions, disk_rep) = overhang_and_stability_from_soup(&disk_60, 45.0, 0.25, false);
+        assert!(disk_rep.expect("tilted disk report").signed_volume_mm3 > 0.0);
+        let disk_steep: Vec<_> = disk_regions.iter().filter(|r| r.steep_flat).collect();
+        assert!(
+            disk_steep.iter().any(|r| (r.angle_deg - 60.0).abs() < 1.5 && r.area_mm2 > 4800.0),
+            "60°-tilted Ø80x20 mm disk must preserve its ~5026 mm² 60° steep_flat back face: {disk_steep:?}"
+        );
+
+        // (b2) Exact C_3 apex-down 20 mm cube (3 planar 54.74° faces, 400 mm² each):
+        //      all 3 planar faces must be preserved as steep_flat regions.
+        let apex_cube = apex_down_cube_soup(20.0);
+        let (cube_regions, cube_rep) = overhang_and_stability_from_soup(&apex_cube, 45.0, 0.25, false);
+        assert!(cube_rep.expect("apex cube report").signed_volume_mm3 > 0.0);
+        let cube_steep: Vec<_> = cube_regions.iter().filter(|r| r.steep_flat).collect();
+        assert_eq!(
+            cube_steep.len(),
+            3,
+            "C_3 apex-down 20 mm cube must preserve all 3 planar 54.74° steep_flat faces: {cube_regions:?}"
+        );
+        for r in &cube_steep {
+            assert!((r.angle_deg - 54.7356).abs() < 1.0, "angle {}", r.angle_deg);
+            assert!((r.area_mm2 - 400.0).abs() < 2.0, "area {}", r.area_mm2);
+        }
+
+        // (b3) 4-sided 60°-flared rounded-square cup: smooth <=8.7° corner fillets join all
+        //      4 planar ~221.7 mm² faces into ONE radially balanced 360° belt (rho_vec == 0),
+        //      yet the >=80 mm² 5° planar-facet safeguard preserves all 4 flat faces while
+        //      suppressing the curved corner fillets.
+        let flared_cup = filleted_flared_cup_soup();
+        let (cup_regions, cup_rep) = overhang_and_stability_from_soup(&flared_cup, 45.0, 0.25, false);
+        assert!(cup_rep.expect("flared cup report").signed_volume_mm3 > 0.0);
+        let cup_steep: Vec<_> = cup_regions.iter().filter(|r| r.steep_flat).collect();
+        assert_eq!(
+            cup_steep.len(),
+            4,
+            "planar-facet safeguard must preserve all 4 flat 60° sides inside a balanced 360° filleted belt: {cup_regions:?}"
+        );
+        for r in &cup_steep {
+            assert!((r.angle_deg - 60.0).abs() < 1.0, "cup flat angle {}", r.angle_deg);
+            assert!(r.area_mm2 >= 215.0 && r.area_mm2 <= 260.0, "cup flat area {}", r.area_mm2);
+        }
     }
 }
