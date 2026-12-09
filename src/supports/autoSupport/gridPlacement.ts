@@ -402,8 +402,16 @@ const BOUNDARY_LOCAL_SLOPE_ABS_NZ_MAX = 0.90;
 const BOUNDARY_LOCAL_SLOPE_DZ_RATIO_MIN = 0.35;
 const BOUNDARY_RIM_TIGHTEN_START_NZ = Math.cos((25 * Math.PI) / 180);
 const BOUNDARY_RIM_TIGHTEN_FULL_NZ = Math.cos((42 * Math.PI) / 180);
-const BOUNDARY_RIM_TIGHTEN_FACTOR = 0.87;
+const BOUNDARY_RIM_TIGHTEN_FACTOR = 0.78;
 const BOUNDARY_MAX_CHAIN_STEP_STRETCH = 1.15;
+const COLLAR_ANGLE_MIN_DEG = 48;
+const COLLAR_ANGLE_MAX_DEG = 63;
+const COLLAR_NEG_NZ_MAX = Math.cos((COLLAR_ANGLE_MIN_DEG * Math.PI) / 180);
+const COLLAR_NEG_NZ_MIN = Math.cos((COLLAR_ANGLE_MAX_DEG * Math.PI) / 180);
+const COLLAR_TARGET_NEG_NZ = Math.cos((((COLLAR_ANGLE_MIN_DEG + COLLAR_ANGLE_MAX_DEG) * 0.5) * Math.PI) / 180);
+const _collarRaycaster = new THREE.Raycaster();
+const _collarRayOrigin = new THREE.Vector3();
+const _collarUpDir = new THREE.Vector3(0, 0, 1);
 const BOUNDARY_HEEL_FLANK_MIN_Z_SPAN_MM = 0.45;
 const LOW_Z_INTERIOR_TILT_LEAD_SCALE = 0.78;
 const LOW_Z_INTERIOR_TILT_TRAIL_SCALE = 1.08;
@@ -1540,6 +1548,7 @@ export function generateGridCandidates(
     };
 
     const candidates: CandidatePoint[] = [];
+    let collarSeq = 0;
     const lowZSteepTaperPoseEligible = Boolean(poseOptions?.toppleCoverageNeeded)
         && (poseOptions?.bearingAreaMm2 ?? 0) <= 1e-3;
 
@@ -1869,6 +1878,7 @@ export function generateGridCandidates(
         }
 
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
+        let emittedRingPoints: Array<{ x: number; y: number; z: number }> = [];
         if (!centerlineUsed && useWorldLattice) {
             const rawSurf = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
             const nSurfLen = Math.hypot(rawSurf.x, rawSurf.y, rawSurf.z);
@@ -2073,6 +2083,7 @@ export function generateGridCandidates(
                     keptWorldRing.push({ x: b.x, y: b.y, z: b.z });
                     emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null, 0);
                 }
+                emittedRingPoints = keptWorldRing;
             } else {
                 const boundary: Array<{ x: number; y: number; z: number; faceIndex?: number }> = buildBoundaryPoints(
                     eroded.count > 0 ? eroded : voxels,
@@ -2128,6 +2139,7 @@ export function generateGridCandidates(
                 ringPoints.push({ x: b.x, y: b.y, z: b.z });
                 emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null);
             }
+            emittedRingPoints = ringPoints;
 
             const centerX = (minX + maxX) * 0.5;
             const centerY = (minY + maxY) * 0.5;
@@ -2503,6 +2515,221 @@ export function generateGridCandidates(
                     const s = surfaceAt(bx, by);
                     if (!s || s.z > anchorBandTop || isNearPinnedAnchor(bx, by, s.z)) continue;
                     emitPoint(bx, by, s.z, 'fill-bumper', s.faceIndex, 0);
+                }
+            }
+        }
+
+        // Symmetric half-phase-staggered [48°, 63°] outward curved-overhang stabilizing collar:
+        // marches outward along smoothed-chord normals from outer rim midpoints to locate
+        // curved downward-facing wall contacts (`collar-*`, source='reinforcement', priority=-1).
+        if (
+            mesh
+            && !island.steepFlat
+            && !island.interior
+            && !isSliver
+            && hasPolygonLoops
+            && island.perimeterLoops
+            && emittedRingPoints.length >= 4
+        ) {
+            const collarLoops = insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm) ?? island.perimeterLoops;
+            const maxMarchR = Math.max(2.5, Math.min(8.0, 0.35 * Math.min(width, height)));
+            const dStep = Math.max(0.35, Math.min(0.65, 0.22 * spacing));
+            const maxMarchZ = Math.max(4.0, Math.min(12.0, 2.5 * spacing));
+            const assocTolSq = Math.max(1.2, 0.55 * ringSpacing) ** 2;
+            const collarDedupSq = Math.max(1.0, ringSpacing * BOUNDARY_RIM_TIGHTEN_FACTOR * 0.55) ** 2;
+            const rimDedupSq = Math.max(0.75, ringSpacing * 0.45) ** 2;
+            const emittedCollar: Array<{ x: number; y: number; z: number }> = [];
+            (_collarRaycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = true;
+
+            for (let li = 0; li < collarLoops.length; li++) {
+                const loop = collarLoops[li]!;
+                const n = loop.length;
+                if (n < 3) continue;
+
+                let depth = 0;
+                const sx0 = loop[0]![0];
+                const sy0 = loop[0]![1];
+                for (let lj = 0; lj < collarLoops.length; lj++) {
+                    if (lj === li || collarLoops[lj]!.length < 3) continue;
+                    if (pointInPolygon2D(sx0, sy0, collarLoops[lj]!)) depth++;
+                }
+                if (depth % 2 === 1) continue;
+
+                let area2 = 0;
+                const cumS = new Float64Array(n + 1);
+                for (let i = 0; i < n; i++) {
+                    const a = loop[i]!;
+                    const b = loop[(i + 1) % n]!;
+                    area2 += a[0] * b[1] - b[0] * a[1];
+                    cumS[i + 1] = cumS[i]! + Math.hypot(b[0] - a[0], b[1] - a[1]);
+                }
+                const windingSign = area2 >= 0 ? 1 : -1;
+
+                const orderedRim: Array<{ x: number; y: number; z: number; s: number }> = [];
+                for (const rp of emittedRingPoints) {
+                    let bestDistSq = Infinity;
+                    let bestS = 0;
+                    for (let i = 0; i < n; i++) {
+                        const a = loop[i]!;
+                        const b = loop[(i + 1) % n]!;
+                        const dx = b[0] - a[0];
+                        const dy = b[1] - a[1];
+                        const lenSq = dx * dx + dy * dy;
+                        const t = lenSq > 1e-9
+                            ? Math.min(1, Math.max(0, ((rp.x - a[0]) * dx + (rp.y - a[1]) * dy) / lenSq))
+                            : 0;
+                        const px = a[0] + dx * t;
+                        const py = a[1] + dy * t;
+                        const dSq = (rp.x - px) ** 2 + (rp.y - py) ** 2;
+                        if (dSq < bestDistSq) {
+                            bestDistSq = dSq;
+                            bestS = cumS[i]! + Math.sqrt(lenSq) * t;
+                        }
+                    }
+                    if (bestDistSq <= assocTolSq) {
+                        orderedRim.push({ x: rp.x, y: rp.y, z: rp.z, s: bestS });
+                    }
+                }
+                if (orderedRim.length < 4) continue;
+                orderedRim.sort((a, b) => a.s - b.s);
+
+                const m = orderedRim.length;
+                for (let k = 0; k < m; k++) {
+                    const pPrev = orderedRim[(k + m - 1) % m]!;
+                    const p0 = orderedRim[k]!;
+                    const p1 = orderedRim[(k + 1) % m]!;
+                    const pNext = orderedRim[(k + 2) % m]!;
+
+                    const mx = 0.5 * (p0.x + p1.x);
+                    const my = 0.5 * (p0.y + p1.y);
+                    const mz = 0.5 * (p0.z + p1.z);
+
+                    let tx = (p1.x - p0.x) + 0.5 * (pNext.x - pPrev.x);
+                    let ty = (p1.y - p0.y) + 0.5 * (pNext.y - pPrev.y);
+                    let tLen = Math.hypot(tx, ty);
+                    if (tLen < 1e-6) {
+                        tx = p1.x - p0.x;
+                        ty = p1.y - p0.y;
+                        tLen = Math.hypot(tx, ty);
+                    }
+                    if (tLen < 1e-6) continue;
+                    const ox = windingSign * (ty / tLen);
+                    const oy = -windingSign * (tx / tLen);
+
+                    let bestHit: {
+                        x: number;
+                        y: number;
+                        z: number;
+                        faceIndex: number;
+                        rawNormal: { x: number; y: number; z: number };
+                        score: number;
+                    } | null = null;
+
+                    const origCollarMat = mesh.material;
+                    mesh.material = DOUBLE_SIDED_SURFACE_MATERIAL;
+                    try {
+                        for (let d = dStep; d <= maxMarchR + 1e-6; d += dStep) {
+                            const qx = mx + d * ox;
+                            const qy = my + d * oy;
+                            _collarRayOrigin.set(qx, qy, mz - 0.5);
+                            _collarRaycaster.near = 0;
+                            _collarRaycaster.far = maxMarchZ + 0.5;
+                            _collarRaycaster.set(_collarRayOrigin, _collarUpDir);
+                            const hits = _collarRaycaster.intersectObject(mesh, false);
+                            if (hits.length === 0) {
+                                if (bestHit) break;
+                                continue;
+                            }
+                            const hit = hits[0]!;
+                            if (hit.faceIndex == null) continue;
+                            const rawN = faceNormalAt(mesh, hit.faceIndex);
+                            if (!rawN) continue;
+                            const nLen = Math.hypot(rawN.x, rawN.y, rawN.z);
+                            if (nLen < 1e-6) continue;
+                            const nx = rawN.x / nLen;
+                            const ny = rawN.y / nLen;
+                            const nz = rawN.z / nLen;
+                            if (nz >= 0) continue;
+                            const negNz = -nz;
+                            if (negNz < COLLAR_NEG_NZ_MIN) {
+                                break;
+                            }
+                            if (negNz <= COLLAR_NEG_NZ_MAX && (nx * ox + ny * oy) > 0.25) {
+                                const hitZ = hit.point.z;
+                                if (hitZ >= mz - 0.25 && hitZ <= mz + maxMarchZ && hitZ <= anchorBandTop) {
+                                    const score = Math.abs(negNz - COLLAR_TARGET_NEG_NZ);
+                                    if (!bestHit || score < bestHit.score) {
+                                        bestHit = {
+                                            x: hit.point.x,
+                                            y: hit.point.y,
+                                            z: hitZ,
+                                            faceIndex: hit.faceIndex,
+                                            rawNormal: { x: nx, y: ny, z: nz },
+                                            score,
+                                        };
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        mesh.material = origCollarMat;
+                    }
+
+                    if (!bestHit) continue;
+                    if (modelId && isSupportBlockedContact(modelId, mesh, bestHit.x, bestHit.y, bestHit.z, bestHit.faceIndex)) {
+                        continue;
+                    }
+                    let tooClose = false;
+                    for (const ec of emittedCollar) {
+                        const dx = bestHit.x - ec.x;
+                        const dy = bestHit.y - ec.y;
+                        const dz = bestHit.z - ec.z;
+                        if (dx * dx + dy * dy + dz * dz < collarDedupSq) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (tooClose) continue;
+                    for (const rp of emittedRingPoints) {
+                        const dx = bestHit.x - rp.x;
+                        const dy = bestHit.y - rp.y;
+                        const dz = bestHit.z - rp.z;
+                        if (dx * dx + dy * dy + dz * dz < rimDedupSq) {
+                            tooClose = true;
+                            break;
+                        }
+                    }
+                    if (tooClose) continue;
+
+                    let tipNormal = bestHit.rawNormal;
+                    let synthesisRegime: PlacementNormalRegime | undefined;
+                    if (synthesisOpts) {
+                        const synth = synthesizePlacementNormal(
+                            mesh,
+                            { x: bestHit.x, y: bestHit.y, z: bestHit.z },
+                            bestHit.rawNormal,
+                            synthesisOpts,
+                            _gridSynthResult,
+                        );
+                        tipNormal = { x: synth.normal.x, y: synth.normal.y, z: synth.normal.z };
+                        synthesisRegime = synth.regime;
+                    }
+
+                    emittedCollar.push({ x: bestHit.x, y: bestHit.y, z: bestHit.z });
+                    candidates.push({
+                        id: `collar-${collarSeq++}-${bestHit.x.toFixed(2)}-${bestHit.y.toFixed(2)}`,
+                        tipPos: { x: bestHit.x, y: bestHit.y, z: bestHit.z },
+                        tipNormal,
+                        surfaceNormal: { x: bestHit.rawNormal.x, y: bestHit.rawNormal.y, z: bestHit.rawNormal.z },
+                        ...(synthesisRegime ? { synthesisRegime } : {}),
+                        preResolved: true,
+                        modelId: '',
+                        source: 'reinforcement',
+                        islandAreaMm2: settings.areaPerSupportMm2,
+                        zHeight: bestHit.z,
+                        priority: -1,
+                        interior: false,
+                    });
                 }
             }
         }
