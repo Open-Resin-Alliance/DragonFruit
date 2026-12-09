@@ -302,7 +302,7 @@ type LabeledNumberInputProps = {
 export function LabeledNumberInput({ label, helpText, tag, color, disabled = false, value, step: propStep, precision, min: propMin, max: propMax, title, unit, onChange }: LabeledNumberInputProps) {
     const min = propMin ?? 0;
     const max = propMax ?? Number.POSITIVE_INFINITY;
-    const clampToRange = (input: number) => Math.min(max, Math.max(min, input));
+    const clampToRange = React.useCallback((input: number) => Math.min(max, Math.max(min, input)), [min, max]);
     const safeValue = clampToRange(Number.isFinite(value) ? value : 0);
     const formatVal = React.useCallback((val: number) => {
         if (precision !== undefined) return val.toFixed(precision);
@@ -342,7 +342,7 @@ export function LabeledNumberInput({ label, helpText, tag, color, disabled = fal
         const sanitized = clampToRange(next);
         onChange(sanitized);
         setLocalValue(formatVal(sanitized));
-    }, [formatVal, localValue, onChange, value]);
+    }, [clampToRange, formatVal, localValue, onChange, value]);
 
     const nudge = React.useCallback((direction: 1 | -1) => {
         const fallback = safeValue;
@@ -353,7 +353,7 @@ export function LabeledNumberInput({ label, helpText, tag, color, disabled = fal
         const next = clampToRange(Number((current + direction * activeStep).toFixed(decimals)));
         onChange(next);
         setLocalValue(formatVal(next));
-    }, [formatVal, localValue, onChange, precision, propStep, safeValue]);
+    }, [clampToRange, formatVal, localValue, onChange, precision, propStep, safeValue]);
 
     return (
         <label className="space-y-1 block">
@@ -1093,6 +1093,7 @@ type MaterialAntiAliasingSectionProps = {
     printerDitherBitDepth?: number | null;
     /** Raw bit depth declared by the printer profile, before the 2..7 dither clamp. */
     printerPanelBitDepth?: number | null;
+    isMultiTankPrinter?: boolean;
 };
 
 const AA_STRENGTH_PRESETS = [4, 8, 16, 32] as const;
@@ -1250,7 +1251,7 @@ function AaInlineHelp({ children }: { children: React.ReactNode }) {
     return <p className="text-xs leading-snug" style={{ color: 'var(--text-muted)' }}>{children}</p>;
 }
 
-export function MaterialAntiAliasingSection({ draft, onChange, lockActivationToggles = false, printerDitherBitDepth = null, printerPanelBitDepth = null }: MaterialAntiAliasingSectionProps) {
+export function MaterialAntiAliasingSection({ draft, onChange, lockActivationToggles = false, printerDitherBitDepth = null, printerPanelBitDepth = null, isMultiTankPrinter = false }: MaterialAntiAliasingSectionProps) {
     const settings = {
         ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
         ...(draft.antiAliasingSettings ?? {}),
@@ -1840,6 +1841,22 @@ export function MaterialAntiAliasingSection({ draft, onChange, lockActivationTog
                     )}
                 </div>
             </AaCard>
+            {isMultiTankPrinter && (
+                <AaCard
+                    className="md:col-span-2"
+                    title="Multi-Material Boundaries"
+                    description="Controls how anti-aliasing behaves where different materials touch."
+                >
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-2 items-end">
+                        <LabeledToggleInput
+                            label="Preserve Material Boundaries"
+                            helpText="Enabled applies anti-aliasing only on outside edges while keeping boundaries between touching materials crisp. Disabled anti-aliases each material independently."
+                            checked={settings.aaPreserveMaterialBoundaries}
+                            onChange={(value) => updateAaSettings({ aaPreserveMaterialBoundaries: value })}
+                        />
+                    </div>
+                </AaCard>
+            )}
         </div>
     );
 }
@@ -2475,7 +2492,15 @@ type PluginLocalMaterialSettingsSectionsProps = {
     showTabBar?: boolean;
 };
 
-export function PluginLocalMaterialSettingsSections({
+export function PluginLocalMaterialSettingsSections(props: PluginLocalMaterialSettingsSectionsProps) {
+    const { adapter } = props;
+    // The early return lives here so the body's hooks run in the same order on every render:
+    // the adapter follows the selected printer and settings mode, and can appear while mounted.
+    if (!adapter || adapter.fields.length === 0) return null;
+    return <PluginLocalMaterialSettingsSectionsBody {...props} adapter={adapter} />;
+}
+
+function PluginLocalMaterialSettingsSectionsBody({
     outputFormat,
     settingsMode,
     adapter,
@@ -2485,9 +2510,9 @@ export function PluginLocalMaterialSettingsSections({
     activeTabId: controlledActiveTabId,
     onActiveTabChange,
     showTabBar = true,
-}: PluginLocalMaterialSettingsSectionsProps) {
-    if (!adapter || adapter.fields.length === 0) return null;
-
+}: PluginLocalMaterialSettingsSectionsProps & {
+    adapter: NonNullable<PluginLocalMaterialSettingsSectionsProps['adapter']>;
+}) {
     const normalizedOutput = outputFormat.trim().toLowerCase();
     const tabs = React.useMemo(() => {
         const declared = [...(adapter.tabs ?? [])]
@@ -2899,6 +2924,7 @@ type ReplacementMaterialEditorShellProps = {
     onDraftChange: React.Dispatch<React.SetStateAction<MaterialDraft>>;
     printerDitherBitDepth?: number | null;
     printerPanelBitDepth?: number | null;
+    isMultiTankPrinter?: boolean;
     activeTabStyle?: React.CSSProperties;
     outputFormat: string;
     settingsMode?: string;
@@ -2918,6 +2944,7 @@ export function ReplacementMaterialEditorShell({
     onDraftChange,
     printerDitherBitDepth = null,
     printerPanelBitDepth = null,
+    isMultiTankPrinter = false,
     outputFormat,
     activeTabStyle,
     settingsMode,
@@ -2960,6 +2987,7 @@ export function ReplacementMaterialEditorShell({
                     onChange={onDraftChange}
                     printerDitherBitDepth={printerDitherBitDepth}
                     printerPanelBitDepth={printerPanelBitDepth}
+                    isMultiTankPrinter={isMultiTankPrinter}
                 />
             );
         }
@@ -2976,7 +3004,7 @@ export function ReplacementMaterialEditorShell({
                 showTabBar={false}
             />
         );
-    }, [adapter, draft, localSettingsByOutput, onDraftChange, onLocalSettingsByOutputChange, outputFormat, printerDitherBitDepth, printerPanelBitDepth, settingsMode]);
+    }, [adapter, draft, isMultiTankPrinter, localSettingsByOutput, onDraftChange, onLocalSettingsByOutputChange, outputFormat, ownerPrinterId, printerDitherBitDepth, printerPanelBitDepth, printerProfiles, settingsMode, shareablePrinterIds]);
 
     React.useLayoutEffect(() => {
         const root = measureRootRef.current;

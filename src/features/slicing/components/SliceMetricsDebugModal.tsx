@@ -2,6 +2,8 @@ import React from 'react';
 import { Activity, Cpu, Layers3, Timer, X } from 'lucide-react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import type { SliceExportResult } from '@/features/slicing/sliceExportOrchestrator';
+import type { NativeMeshStoreStats } from '@/utils/nativeMeshStore';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 
 type SliceMetricsDebugModalProps = {
   isOpen: boolean;
@@ -87,14 +89,15 @@ export function SliceMetricsDebugModal({
   const handleCopyMetrics = React.useCallback(async () => {
     if (!copyPayload) return;
 
-    try {
+    const attempted = await attemptAsync(async () => {
       if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
         throw new Error('Clipboard API unavailable');
       }
 
       await navigator.clipboard.writeText(copyPayload);
       setCopyState('copied');
-    } catch {
+    });
+    if (!attempted.ok) {
       setCopyState('error');
     }
   }, [copyPayload]);
@@ -121,7 +124,8 @@ export function SliceMetricsDebugModal({
 
   const wallVsNativePct = ratioPercent(benchmark.totalElapsedMs, benchmark.nativePerf.totalMs);
   const coreVsNativePct = ratioPercent(benchmark.coreSlicingMs, benchmark.nativePerf.totalMs);
-  const workerCpuAggregateMs = ((benchmark.nativePerf.renderCpuMs ?? 0) + (benchmark.nativePerf.pngEncodeCpuMs ?? 0)) || null;
+  const workerCpuTotalMs = (benchmark.nativePerf.renderCpuMs ?? 0) + (benchmark.nativePerf.pngEncodeCpuMs ?? 0);
+  const workerCpuAggregateMs = workerCpuTotalMs || null;
   const workerCpuVsRenderWallPct = ratioPercent(workerCpuAggregateMs, benchmark.nativePerf.renderWallMs);
   const meshPrepVsWallPct = ratioPercent(benchmark.meshPrepMs, benchmark.totalElapsedMs);
   const coreVsWallPct = ratioPercent(benchmark.coreSlicingMs, benchmark.totalElapsedMs);
@@ -294,17 +298,12 @@ export function SliceMetricsDebugModal({
                   Raw Counters
                 </div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-x-3 gap-y-0.5 text-xs max-h-[28vh] overflow-auto custom-scrollbar pr-1">
-                  <RuntimeStat label="Stage file path" value={benchmark.jobConfig.meshStageFilePath ?? '—'} />
                   <RuntimeStat label="artifactDir" value={runtime?.artifactDir ?? '—'} />
-                  <RuntimeStat label="meshStageDir" value={runtime?.meshStageDir ?? '—'} />
                   <RuntimeStat label="bridgePayloadChars" value={benchmark.nativePerf.bridgePayloadChars != null ? benchmark.nativePerf.bridgePayloadChars.toLocaleString() : '—'} />
                   <RuntimeStat label="triangleFloatCount" value={benchmark.nativePerf.triangleFloatCount != null ? benchmark.nativePerf.triangleFloatCount.toLocaleString() : '—'} />
                   <RuntimeStat label="meshBytesLen" value={benchmark.nativePerf.meshBytesLen != null ? benchmark.nativePerf.meshBytesLen.toLocaleString() : '—'} />
                   <RuntimeStat label="stageMeshChunkCount" value={benchmark.nativePerf.stageMeshChunkCount != null ? benchmark.nativePerf.stageMeshChunkCount.toLocaleString() : '—'} />
                   <RuntimeStat label="stageMeshAvgChunkBytes" value={benchmark.nativePerf.stageMeshAvgChunkBytes != null ? Math.round(benchmark.nativePerf.stageMeshAvgChunkBytes).toLocaleString() : '—'} />
-                  <RuntimeStat label="stageMeshAckAppendMs" value={benchmark.nativePerf.stageMeshAckAppendMs != null ? benchmark.nativePerf.stageMeshAckAppendMs.toFixed(3) : '—'} />
-                  <RuntimeStat label="stageMeshCapacityMaxBytes" value={benchmark.nativePerf.stageMeshCapacityMaxBytes != null ? benchmark.nativePerf.stageMeshCapacityMaxBytes.toLocaleString() : '—'} />
-                  <RuntimeStat label="stageMeshReserveGrowthEvents" value={benchmark.nativePerf.stageMeshReserveGrowthEvents != null ? benchmark.nativePerf.stageMeshReserveGrowthEvents.toLocaleString() : '—'} />
                   <RuntimeStat label="totalNs" value={formatNs(perf?.totalNs)} />
                   <RuntimeStat label="indexBuildNs" value={formatNs(perf?.indexBuildNs)} />
                   <RuntimeStat label="renderWallNs" value={formatNs(perf?.renderWallNs)} />
@@ -379,14 +378,47 @@ export function SliceMetricsDebugModal({
               <RuntimeStat label="Bridge payload chars" value={benchmark.nativePerf.bridgePayloadChars != null ? benchmark.nativePerf.bridgePayloadChars.toLocaleString() : '—'} />
               <RuntimeStat label="Staged chunk count" value={benchmark.nativePerf.stageMeshChunkCount != null ? benchmark.nativePerf.stageMeshChunkCount.toLocaleString() : '—'} />
               <RuntimeStat label="Average chunk bytes" value={formatBytes(benchmark.nativePerf.stageMeshAvgChunkBytes)} />
-              <RuntimeStat label="Staging max capacity" value={formatBytes(benchmark.nativePerf.stageMeshCapacityMaxBytes)} />
-              <RuntimeStat label="Reserve growth events" value={(benchmark.nativePerf.stageMeshReserveGrowthEvents ?? 0).toLocaleString()} />
               <RuntimeStat label="Metadata JSON" value={formatBytes(benchmark.jobConfig.metadataJsonBytes)} />
               <RuntimeStat label="Thumbnail" value={benchmark.jobConfig.exportThumbnailProvided ? formatBytes(benchmark.jobConfig.exportThumbnailBytes) : 'none'} />
             </div>
           </div>
 
+          <MeshStorePanel meshStore={benchmark.nativePerf.meshStore} />
+
         </div>
+      </div>
+    </div>
+  );
+}
+
+type MeshStoreMetrics = SliceExportResult['benchmark']['nativePerf']['meshStore'];
+
+function formatStoreUse(stats: NativeMeshStoreStats | null): string {
+  if (!stats) return '—';
+  return `${stats.entries.toLocaleString()} · ${formatBytes(stats.bytes)} / ${formatBytes(stats.budgetBytes)}`;
+}
+
+function formatCounterDelta(before: number | undefined, after: number | undefined): string {
+  if (before == null || after == null) return '—';
+  return `+${Math.max(0, after - before).toLocaleString()}`;
+}
+
+/** The native mesh store around this slice: what it held, what the run cost it, and how the
+ * slice took its mesh. */
+function MeshStorePanel({ meshStore }: { meshStore: MeshStoreMetrics }) {
+  const { before, after, input } = meshStore;
+  return (
+    <div className="rounded-lg border p-3" style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}>
+      <div className="text-sm font-semibold mb-2" style={{ color: 'var(--text-strong)' }}>Native Mesh Store</div>
+      <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-x-3 gap-y-0.5 text-xs">
+        <RuntimeStat label="Before upload" value={formatStoreUse(before)} />
+        <RuntimeStat label="After slice" value={formatStoreUse(after)} />
+        <RuntimeStat label="Peak" value={formatBytes(after?.peakBytes ?? before?.peakBytes)} />
+        <RuntimeStat label="Evictions" value={formatCounterDelta(before?.evictions, after?.evictions)} />
+        <RuntimeStat label="Expired reads" value={formatCounterDelta(before?.expiredReads, after?.expiredReads)} />
+        <RuntimeStat label="Slice input bytes" value={formatBytes(input?.bytes)} />
+        <RuntimeStat label="Take copied" value={input ? (input.takeCopied ? 'yes' : 'no') : '—'} />
+        <RuntimeStat label="Take" value={input ? formatMs(input.takeNs / 1_000_000, 3) : '—'} />
       </div>
     </div>
   );

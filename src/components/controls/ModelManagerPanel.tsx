@@ -31,11 +31,12 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
 import type { ScenePlate } from '@/features/scene/useSceneCollectionManager';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
-import { useFloatingPanelCollapse, useFloatingPanelDockResize } from '@/components/layout/FloatingPanelStack';
+import { useFloatingPanelCollapse, useFloatingPanelResize } from '@/components/layout/FloatingPanelStack';
 import { Tooltip } from '@/components/ui/Tooltip';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { UnitFormat } from '@/utils/unitFormatting';
 import { ContextMenu, type ContextMenuEntry } from '@/components/ui/ContextMenu';
+import { plateCanBeRemoved } from '@/features/scene/plates/plateLayout';
 
 type SelectMode = 'single' | 'toggle' | 'add';
 
@@ -255,19 +256,16 @@ export function ModelManagerPanel({
   const [renamingModelSuffix, setRenamingModelSuffix] = useState('');
   const [contextMenu, setContextMenu] = useState<PanelContextMenuState | null>(null);
 
-  const beginDockResize = useFloatingPanelDockResize();
+  const beginPanelResize = useFloatingPanelResize();
 
-  // The panel's edge handle resizes the dock it sits in; the dock owns the
-  // width, so writing the panel's own style here would be undone by the next
-  // render.
+  // The panel owns its width: dragging the edge widens it, docked or floating,
+  // and it may grow past the dock it sits in.
   const handleResizePointerDown = React.useCallback((e: React.PointerEvent) => {
-    const dock = (e.currentTarget as HTMLElement).closest('[data-dock]');
-    const side = dock?.getAttribute('data-dock');
-    if (!beginDockResize || (side !== 'left' && side !== 'right')) return;
+    if (!beginPanelResize) return;
     e.preventDefault();
     e.stopPropagation();
-    beginDockResize(side, e.clientX);
-  }, [beginDockResize]);
+    beginPanelResize(e.clientX);
+  }, [beginPanelResize]);
 
   const selectedSet = useMemo(() => new Set(selectedModelIds), [selectedModelIds]);
   const selectedBodySet = useMemo(() => new Set(selectedBodyKeys), [selectedBodyKeys]);
@@ -381,7 +379,8 @@ export function ModelManagerPanel({
 
   // Flips what the row shows. A plate the user has not touched has no entry yet and is shown
   // folded unless it is the active one, so flipping the bare entry folded it again.
-  const toggleGroupCollapsed = (groupId: string, collapsedNow = !!collapsedGroupIds[groupId]) => {
+  const toggleGroupCollapsed = (groupId: string, shownCollapsed?: boolean) => {
+    const collapsedNow = shownCollapsed ?? !!collapsedGroupIds[groupId];
     setCollapsedGroupIds((prev) => ({
       ...prev,
       [groupId]: !collapsedNow,
@@ -487,8 +486,8 @@ export function ModelManagerPanel({
         id: 'delete-plate',
         label: <Trans>Delete plate</Trans>,
         icon: Trash2,
-        // The first plate is the scene's floor; the last one has nowhere to go.
-        disabled: (plates?.length ?? 0) <= 1 || plates?.[0]?.id === contextMenu.plateId,
+        // Any plate can go but the last: a scene needs a bed to build on.
+        disabled: !plateCanBeRemoved({ plates: plates ?? [], plateId: contextMenu.plateId }),
       },
     );
   }
@@ -1119,21 +1118,20 @@ export function ModelManagerPanel({
         title={<Trans comment="Section heading of the models context menu. Rendered uppercase.">Models</Trans>}
         ariaLabel={_(msg`Models context menu`)}
       />
-      {/* Horizontal resize handle on the right edge */}
-      <div
-        className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize hover:opacity-100 opacity-0 transition-opacity"
-        style={{
-          background: 'transparent',
-        }}
-        onPointerDown={handleResizePointerDown}
-      >
+
+      {/* Width handle on the panel's own edge. Hidden until hovered so it does
+          not read as a permanent pink line beside the list. */}
+      {beginPanelResize && (
         <div
-          className="absolute right-0 top-0 bottom-0 w-[3px] rounded-full transition-colors"
-          style={{
-            background: 'color-mix(in srgb, var(--accent), transparent 60%)',
-          }}
-        />
-      </div>
+          className="absolute right-0 top-0 bottom-0 w-1.5 cursor-col-resize opacity-0 hover:opacity-100 transition-opacity"
+          onPointerDown={handleResizePointerDown}
+        >
+          <div
+            className="absolute right-0 top-0 bottom-0 w-[3px] rounded-full"
+            style={{ background: 'color-mix(in srgb, var(--accent), transparent 60%)' }}
+          />
+        </div>
+      )}
     </Card>
   );
 }

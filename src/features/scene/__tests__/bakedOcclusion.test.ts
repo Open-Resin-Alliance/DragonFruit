@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test, { describe, it } from 'node:test';
 import * as THREE from 'three';
-import { mapCornerValuesToVertices, meshTokenForGeometry, rememberLoadedMeshMesh } from '../bakedOcclusion';
+import { keptMeshForGeometry, mapCornerValuesToVertices, rememberKeptMesh } from '../bakedOcclusion';
 
 /**
  * An indexed geometry's index buffer is the *corner* order, not a vertex lookup.
@@ -92,24 +92,24 @@ test('a count mismatch is refused rather than attached', () => {
   );
 });
 
-describe('loaded mesh tokens', () => {
-  it('drops the token when the geometry is no longer the mesh the loader produced', () => {
+describe('kept loader meshes', () => {
+  it('drops the kept mesh when the geometry is no longer the mesh the loader produced', () => {
     const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    rememberLoadedMeshMesh(geometry, 7);
-    assert.deepEqual(meshTokenForGeometry(geometry), { token: 7, positions });
+    rememberKeptMesh(geometry, 'm7');
+    assert.deepEqual(keptMeshForGeometry(geometry), { meshId: 'm7', positions });
 
     // A repair installs a new position attribute: same geometry, different mesh.
     geometry.setAttribute('position', new THREE.BufferAttribute(positions.slice(), 3));
-    assert.equal(meshTokenForGeometry(geometry), null, 'a replaced position array invalidates it');
+    assert.equal(keptMeshForGeometry(geometry), null, 'a replaced position array invalidates it');
 
     // A clone is another geometry, with arrays of its own.
     const clone = geometry.clone();
-    assert.equal(meshTokenForGeometry(clone), null, 'a clone is not the loaded mesh');
+    assert.equal(keptMeshForGeometry(clone), null, 'a clone is not the loaded mesh');
 
-    // And a geometry the loader never touched has no token to use.
-    assert.equal(meshTokenForGeometry(new THREE.BufferGeometry()), null);
+    // And a geometry the loader never touched has no kept mesh to use.
+    assert.equal(keptMeshForGeometry(new THREE.BufferGeometry()), null);
   });
 
   it('goes stale when a prep pass reorders the soup after the loader recorded it', () => {
@@ -120,8 +120,8 @@ describe('loaded mesh tokens', () => {
     ]);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    rememberLoadedMeshMesh(geometry, 11);
-    assert.equal(meshTokenForGeometry(geometry)?.token, 11);
+    rememberKeptMesh(geometry, 'm11');
+    assert.equal(keptMeshForGeometry(geometry)?.meshId, 'm11');
 
     // What a classify pass does (`applyRepairedPositions`): same corner count, the
     // triangles in a different order. The count alone cannot tell them apart, so the
@@ -131,20 +131,21 @@ describe('loaded mesh tokens', () => {
     reordered.set(positions.subarray(0, 9), 9);
     geometry.setAttribute('position', new THREE.BufferAttribute(reordered, 3));
     assert.equal(
-      meshTokenForGeometry(geometry),
+      keptMeshForGeometry(geometry),
       null,
       'a reordered soup must fall back to sending the soup, not bake the loader\'s order into it',
     );
   });
 
-  it('keeps the token through an in-place translate', () => {
+  it('keeps the kept mesh through an in-place translate', () => {
     const positions = new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]);
     const geometry = new THREE.BufferGeometry();
     geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-    rememberLoadedMeshMesh(geometry, 5);
+    rememberKeptMesh(geometry, 'm5');
 
-    // Centering translates the same buffer; the mesh the registry holds moved with it.
+    // Centering translates the same buffer, and occlusion does not change when the
+    // whole mesh moves.
     geometry.translate(0, -1, 0);
-    assert.equal(meshTokenForGeometry(geometry)?.token, 5);
+    assert.equal(keptMeshForGeometry(geometry)?.meshId, 'm5');
   });
 });

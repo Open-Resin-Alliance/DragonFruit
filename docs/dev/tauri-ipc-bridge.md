@@ -69,39 +69,43 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
   the difference is invisible until it renders as misaligned triangles or
   disconnected speckles. The island scanner learned this first, overhang
   classification second, the ambient-occlusion bake third — see the gotcha entry
-  in `dev/backlog.md` for the whole history. Staging stays the right tool for
-  commands that *produce* or *transform* a mesh (`mesh_repair_staged`, hollowing):
-  there the output replaces the buffer, so there is nothing to index against.
+  in `dev/backlog.md` for the whole history. Commands that *produce* or
+  *transform* a mesh (`mesh_repair_staged`, hollowing) take their input from the
+  native mesh store (`native-mesh-store.md`) or, until their family moves, from
+  staging: there the output is a new mesh, so there is nothing to index against.
 - **A raw-body command cannot also take arguments.** A command declared with
   `request: tauri::ipc::Request` has no JSON body, so any sibling parameter is
   rejected at the call site — *"expected a value for key … but the IPC call used
   a bytes payload"*. Put options in request headers, or keep them as crate
-  constants; `stage_mesh_binary_set` takes nothing else for this reason.
-- **Header values are visible ASCII — percent-encode anything else.** An HTTP
+  constants; `mesh_store_put`, `mesh_store_append` and `file_write_append` carry their
+  client, upload and file handles in headers for this reason.
+- **Header values are visible ASCII: keep user text out of them.** An HTTP
   header value may only hold bytes `0x20`–`0x7E`; `HeaderValue::to_str` rejects
   the rest, so a header carrying a *path* breaks the moment the path has an
-  umlaut, accent or CJK character. This shipped: the destination rode in
-  `x-mesh-stage-path` verbatim, and every save into a folder such as
-  `Tatsächliche Dokumente` failed on its first chunk. Senders encode with
-  `encodeStagePathHeader` (`nativeSlicerBridge.ts`), Rust decodes with
-  `decode_stage_path_header` (`main.rs`). Any new header that can hold
-  user-supplied text needs the same treatment — and because the decoder always
-  runs, a sender that skips the encode corrupts paths containing `%`.
+  umlaut, accent or CJK character. This shipped: the destination of a chunked
+  write rode in a header, and every save into a folder such as
+  `Tatsächliche Dokumente` failed on its first chunk. Pass the text once as a
+  JSON argument and put an ASCII id in the header instead: `file_write_open { path }`
+  returns the handle each `file_write_append` names.
 - **camelCase in TS → snake_case in Rust.** `serde(rename_all = "camelCase")`
   on the args struct handles the field names; keep payloads flat.
-- **Binary vs JSON.** Large binary payloads (mesh geometry, slice output) use a
-  two-step staging protocol rather than a giant JSON argument. The bridge
-  stages bytes (e.g. `x-mesh-stage-*` headers / chunk append commands) and then
-  references them by path or id in the actual command.
+- **Binary vs JSON.** Large binary payloads use raw-body chunks rather than a
+  giant JSON argument. A mesh goes into the native mesh store
+  (`mesh_store_begin`/`append`/`finish`) and the command names its id; an output
+  file goes through the file writer (`file_write_open`/`append`/`close`).
 - **Atomic writes.** File writes go through `scene_file_begin/commit/discard_atomic`
   so an interrupted save can't corrupt an existing file. Use these for any
   new write path, not `write_bytes_to_path` straight to a user file.
-- **Single-flight write lock.** `runExclusiveNativeWrite` serializes process-wide
-  writes. Two chunk sequences to different paths evict each other and re-truncate
-  — writers must be single-flight.
+- **File writes have a handle each.** `file_write_open` returns a handle per file
+  (`src-tauri/src/file_writer.rs`), so overlapping writes to different files never
+  touch each other. Scene-file writes still go through `runExclusiveNativeWrite`
+  so two saves of one scene commit in the order they were asked for. A page
+  reload mid-write leaves that file open until the app exits.
 - **Cancellation.** Long-running commands (slicing, SDF, A* pathfinding) support
-  a cancel command (`cancel_slicing`, …). Always offer cancellation for anything
-  that runs longer than a second.
+  a cancel command. A run takes a token its caller mints, and the cancel names it
+  (`cancel_slicing { cancelToken }`, `mesh_repair_cancel { progressToken }`), so a
+  cancel stops that run and no other (`src-tauri/src/cancel_tokens.rs`). Always
+  offer cancellation for anything that runs longer than a second.
 
 ## Baked ambient occlusion (`bake_vertex_occlusion`)
 
@@ -113,8 +117,8 @@ geometry it sent — through the index buffer, when the geometry has one.
 
 **Why the body and not the staging buffer.** It is an instance of the
 geometry-indexed rule in *Conventions to respect* above: staging is process-wide
-mutable state shared with repair, hole punching and hollowing, so a bake that
-read it could compute occlusion for a different mesh than the one the values were
+mutable state shared with the mesh passes still on it (shrink-wrap, slicing), so a bake
+that read it could compute occlusion for a different mesh than the one the values were
 attached to. Raw bytes rather than a JSON `Vec<f32>` because a print-sized soup
 is millions of floats and the JS side already has a byte buffer.
 
@@ -260,40 +264,44 @@ span is long does not separate a coarse base from a genuine crevice, since both 
 on short edges, and smoothing does not help either: on a fan the mesh-graph
 neighbours are ten millimetres away in space.
 
-Import through `io::load_mesh_from_path`, never the format loaders (`io::stl::load`,
-`io::obj::load`, `io::three_mf::load`) directly. The refinement lives in the
-dispatcher, and the shell's STL path called `io::stl::load` for a while, so the
-model in the viewport was never refined while every probe that called the
-dispatcher said it was.
+**The fix is a second mesh, not a change to the model's.** `refine_coarse_faces`
+(`dragonfruit-mesh-repair::io`) splits faces longer than 2% of the model's
+diagonal, a quarter of the occlusion reach. It used to run inside the loaders, on
+the model itself, so that the triangle ids the overhang scan, support placement,
+masks and caches index would never move under them. That made the model the file
+was not: every load grew it, an export wrote the grown mesh (a re-exported Benchy
+went from 11 to 19 MB), a VOXL stored it and the next load grew it again, and
+every path that built a mesh outside the loaders — a VOXL chunk parsed in the
+renderer, a plugin import, an operation's result — escaped it.
 
-A plugin cannot call native code, so geometry an importer builds in the renderer
-(LYS, via `plugins/lys-import/`) never reaches that dispatcher either. The host
-calls `refine_mesh_soup` after a plugin import instead: soup in the request body,
-`[u32 triangle count][positions][normals]` out. It welds the mesh on the way in,
-which is what gives the refinement shared edges to split, and it returns the face
-normals for the same reason the loaders do, so the importer does not have to
-derive them in TypeScript.
+Now the loaders read every file as written, and the renderer refines a copy it
+only draws: the model's *display mesh* (`GeometryWithBounds.displayGeometry`).
+The scene asks for it in one place, a reconciler in `useSceneCollectionManager`
+that calls `requestDisplayGeometry` (`src/features/scene/displayMesh.ts`) for any
+model mesh without one — loaded, replaced by an operation, split by a cut,
+restored by undo — memoized per mesh, and attaches it when it lands. The AO bakes
+the display mesh; saving, exporting, slicing, scans and operations read the
+model's. A headless session never asks, so the CLIs and the scripting API see the
+same meshes the app saves.
 
-The fix is at the source. `io::load_mesh_from_path` refines faces longer than 2% of
-the model's diagonal, which is a quarter of the occlusion reach, before anything
-derives data from the mesh, because triangle ids are what the overhang scan,
-support placement, masks and caches index. Measured on that base: the longest edge
-went from 16.8mm to 1.1mm, its vertices from 1608 to 10261, the model from 150k to
-171k triangles (+14%), the bake from 63ms to 74ms, and the refinement itself costs
-10ms. Meshes that are already fine are returned untouched, so the common case pays
-one pass over the triangles and nothing else.
+The request is `refine_mesh_soup`: soup in the request body, a `DFMX` payload out
+(docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to split;
+otherwise one body, the refined mesh with its face normals. When the request
+carries the caller's store client in `x-mesh-client-id` (it does when the AO will
+be baked), the refined mesh is also kept in the native mesh store and the payload
+names it, so the AO names it instead of being sent the soup back. The command welds the mesh on the way in, which is what gives
+the refinement shared edges to split. It is asked only below
+`DISPLAY_REFINE_MAX_TRIANGLES` (400k) and only when an edge is longer than the
+limit: the command costs the mesh in traffic, and a mesh with faces too long for
+the field is a mesh with few of them, so the meshes that need it are the ones
+small enough to send. Above that limit a large mesh with a few huge faces draws
+its own mesh, which is a real gap and the rarer one.
 
-**Two paths escaped it, and one of them escaped the budget too.** A VOXL scene
-carries its models' original STL bytes in its MESH chunks, and the loader handed
-them to three's `STLLoader` in the renderer (`loadStlGeometryFromBuffer`), which
-is neither the native file dispatcher nor the plugin command, so a scene's models
-were never refined at all. The same call now asks `refine_mesh_soup`, which also
-gives them the face normals the native loaders produce, and it
-asks only below `REFINE_MAX_TRIANGLES` (400k): the command costs twice the mesh in
-traffic, and a mesh with faces too long for the field is a mesh with few of them,
-so the meshes that need it are the ones small enough to send. Above that limit a
-large mesh with a few huge faces still goes unrefined, which is a real gap and the
-rarer one.
+Measured on that base, when the refinement still ran on the model: the longest
+edge went from 16.8mm to 1.1mm, its vertices from 1608 to 10261, the mesh from
+150k to 171k triangles (+14%), the bake from 63ms to 74ms, and the refinement
+itself costs 10ms. Meshes that are already fine have nothing to split, so the
+common case pays one pass over the triangles and nothing else.
 
 The budget was the second half. It was `1.3x` the *current* triangle count, spent
 longest-edge-first, which is proportional to the mesh that most needs it: measured
@@ -374,16 +382,17 @@ magnitude is off by two orders of magnitude at the ends of its range.
 
 A raw body is the soup — the mesh in the request, as above — and is what a geometry the
 loader never had sends: a plugin's geometry, a repaired one, a file out of a zip. A
-**JSON** body is `{ meshToken, expectedCorners, rays? }`: the token the loader put in the
-`DFMX` header for that model, naming the refined mesh it kept in `mesh_repair`'s registry.
+**JSON** body is `{ meshId, expectedCorners, rays? }`: the native mesh store id the loader
+put in the `DFMX` payload for that model (or `refine_mesh_soup` put in a display mesh's),
+naming the `Indexed` entry it kept for this bake (`dev/native-mesh-store.md`).
 That path skips the upload (36 bytes a triangle, 430 MB across a scene) *and* the weld
-the native side would do, because the registered mesh is already welded and indexed; the
+the native side would do, because the kept mesh is already welded and indexed; the
 response is identical in shape (one `f32` per corner, in the mesh's triangle order, which
-is the caller's corner order). Both guards are the caller's protection: the token must
-still be registered, and its corner count must equal `expectedCorners` — otherwise the
-command refuses and the caller falls back to sending the soup. The registry holds the
-last eight meshes, and a mesh is registered by its load and taken by its bake moments
-later.
+is the caller's corner order). Both guards are the caller's protection: the id must still
+be in the store, and its corner count must equal `expectedCorners` — otherwise the command
+refuses and the caller falls back to sending the soup. The bake takes the entry either
+way. A loader keeps a mesh only when its caller will bake it, so the entry is taken
+moments after the load that kept it.
 
 ## Native mesh loading (`load_mesh_file`, `load_mesh_bytes`)
 
@@ -394,7 +403,7 @@ a body table, then one zlib-packed body per model (positions and normals).
 `load_mesh_file` takes `filePath` and an optional `classify` (default true). It
 dispatches through `io::load_mesh_bodies_from_path` — `stl`/`obj` give one body;
 `3mf` gives one per `<build><item>` expanded through its components, with
-transforms baked — refines coarse faces per body, and adds one STL-only step in
+transforms baked — reads each body as written, and adds one STL-only step in
 front: a mesh too large to render (its triangle count read from the binary-STL
 header) is decimated into a preview, and an oversized ASCII STL is refused.
 
@@ -425,7 +434,8 @@ one at the price of the whole classify pass (430 ms of a 550 ms load on a
 725k-triangle model; 11.9 s over the 13-model scene in `backlog.md`).
 `classificationForPayload` then checks the stored report against the payload that
 came back — its `pre.triangle_count` must match — and drops it when it does not, so
-a file written under another refinement rule still gets classified.
+a file whose stored mesh the loader no longer reproduces (one written while the
+loaders still refined) still gets classified.
 
 ### Deferred post-processing
 
@@ -447,19 +457,15 @@ punch, and a model restored from a project.
 
 ## The Rust side of the seam
 
-Where the TS side is a set of wrappers, the native side keeps its cross-command
-state in process-wide `OnceLock` statics in `main.rs`:
+Where the TS side is a set of wrappers, the native side keeps little state across
+commands, and none of it is a single slot that two calls could share by accident:
 
-- `SLICER_POOL: OnceLock<ThreadPool>` — the Rayon pool jobs run on.
-- `CANCEL_FLAG: OnceLock<Arc<AtomicBool>>` — shared with the worker, checked in
-  hot loops; the cancel command just flips it.
-- `STAGED_MESH`, `STAGED_MESH_STATS`, `STAGED_MESH_FILE_PATH`,
-  `STAGED_MESH_FILE_APPENDER` — the staging protocol's buffer, counters,
-  scratch path and appender.
+- `SLICER_POOL: OnceLock<ThreadPool>` in `main.rs` — the Rayon pool jobs run on.
+- Meshes that operations read and produce live in the native mesh store
+  (`native-mesh-store.md`, ADR-0048), under ids the caller passes back.
+- Open output files live in the file writer (`file_writer.rs`), one handle per file.
 
-That the staging state is a **process-wide singleton, not per-call**, is the
-reason writers must be single-flight: two overlapping stage sequences share
-these statics.
+Cancel flags are per run, keyed by the caller's token (`cancel_tokens.rs`).
 
 **The runtime backend is a compile-time choice.** `src-tauri/Cargo.toml` builds
 Tauri with `default-features = false` and selects the backend by feature —

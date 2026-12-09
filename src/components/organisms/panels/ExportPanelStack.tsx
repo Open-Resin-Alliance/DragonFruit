@@ -7,6 +7,7 @@ import type { SliceExportResult } from '@/features/slicing/sliceExportOrchestrat
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import { modelsOnPlate, plateSliceScope } from '@/features/scene/plates/plateLayout';
 import type { useSlicingManager } from '@/features/slicing/useSlicingManager';
+import { registerPanelStack } from '@/components/layout/FloatingPanelStack';
 
 export type ExportPanelStackProps = {
   scene: ReturnType<typeof useSceneCollectionManager>;
@@ -76,7 +77,7 @@ export function ExportPanelStack({
   handlePreSliceSceneSave,
   preSliceFileDestinationPathRef,
 }: ExportPanelStackProps) {
-  // Invoked inline by Home (not as <JSX/>) so FloatingPanelStack can flatten these keyed panels as direct children for its layout-profile positioning. 'use no memo' keeps React Compiler from injecting a useMemoCache hook (the conditional inline call must stay hook-free).
+  // Called by FloatingPanelStack while it flattens its children (see registerPanelStack), not rendered as a component. 'use no memo' keeps React Compiler from injecting a useMemoCache hook: the call must stay hook-free.
   'use no memo';
 
   // The plates a slice can cover. Computed inline because this component is
@@ -85,7 +86,7 @@ export function ExportPanelStack({
   // several plates can be sliced one file per plate.
   const plateSliceScopes = scene.plateFrames.length > 0
     ? scene.plateFrames.map((frame) => ({
-        ...plateSliceScope(frame, scene.models, scene.plateFrames),
+        ...plateSliceScope({ frame, models: scene.models, frames: scene.plateFrames }),
         plateName: scene.plates.find((plate) => plate.id === frame.id)?.name ?? '',
       }))
     : undefined;
@@ -105,7 +106,7 @@ export function ExportPanelStack({
     .map((plate) => ({
       id: plate.id,
       name: plate.name,
-      modelIds: modelsOnPlate(scene.models, plate.id, scene.plateFrames).map((model) => model.id),
+      modelIds: modelsOnPlate({ models: scene.models, plateId: plate.id, frames: scene.plateFrames }).map((model) => model.id),
     }))
     .filter((plate) => plate.modelIds.length > 0);
 
@@ -138,7 +139,7 @@ export function ExportPanelStack({
         activeModel={scene.activeModel}
         estimatedLayerCountOverride={estimatedSlicerLayerCount}
         estimatedLayerHeightMmOverride={crossSectionLayerHeightMm}
-        estimatedVolumeLabelOverride={estimatedVolumeMlLabel}
+        estimatedVolumeLabel={estimatedVolumeMlLabel}
         captureSceneThumbnailPng={captureExportThumbnailPng}
         onSliceRunStarted={handleSliceRunStartedForPrinting}
         onSlicingFinished={handleSlicingFinishedForPrinting}
@@ -147,7 +148,7 @@ export function ExportPanelStack({
         onBenchmarkComplete={handleSlicingBenchmarkComplete}
         onSliceTriggerRef={triggerSliceExportRef}
         shouldAutoSlice={shouldAutoSliceOnExportEntry}
-        skipThumbnailCapture={shouldReturnToPrintingAfterSliceRef.current}
+        skipThumbnailCaptureRef={shouldReturnToPrintingAfterSliceRef}
         onSlicingBusyChange={setIsSlicingBusy}
         canUpload={canSliceAndUpload}
         canPrint={canSliceAndPrint}
@@ -163,3 +164,5 @@ export function ExportPanelStack({
     </>
   );
 }
+
+registerPanelStack(ExportPanelStack);

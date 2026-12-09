@@ -4,6 +4,7 @@ import { act, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { setupI18n } from '@lingui/core';
 import { I18nProvider } from '@lingui/react';
+import { MiniStepperField } from '../miniStepperField';
 import { NumberInput } from '../NumberInput';
 import { ScrollableNumberField } from '../scrollableNumberField';
 
@@ -124,6 +125,20 @@ test('NumberInput precision supports locale editing, blur, stepping and wheel wi
     assert.equal(field.input.value, '0,075123');
     await type(field.input, '0.123456');
     assert.equal(field.changes.at(-1), 0.123456, 'dot remains accepted at extended precision');
+  } finally {
+    await field.unmount();
+  }
+});
+
+test('a wheel tick steps a mini stepper once and keeps the panel from scrolling', async () => {
+  const field = await mountInSpanish((onChange) => <MiniStepperField value={2} onChange={onChange} min={0} max={10} />);
+  try {
+    const wheel = new WheelEvent('wheel', { deltaY: -100, bubbles: true, cancelable: true });
+    await act(async () => {
+      field.input.dispatchEvent(wheel);
+    });
+    assert.deepEqual(field.changes, [3], 'the input and its row both stepped on one tick');
+    assert.equal(wheel.defaultPrevented, true, 'a passive listener cannot cancel the scroll');
   } finally {
     await field.unmount();
   }

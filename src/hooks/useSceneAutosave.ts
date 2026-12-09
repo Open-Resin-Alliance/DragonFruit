@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 import { subscribeHistory } from '@/history/historyStore';
 import { ExportManager } from '@/features/export/logic/ExportManager';
 import { buildSceneSaveContext } from '@/features/export/logic/sceneSaveContext';
@@ -8,6 +9,7 @@ import { parseLayerSettingsRanges, type LayerSettingsRange } from '@/features/sl
 import { VoxlChunkCache } from '@/features/scene/voxl';
 import type { VoxlPrinterBundle } from '@/features/scene/voxl';
 import type { PlateOrdering } from '@/features/scene/plates/plateCascade';
+import type { PlateOriginMode } from '@/features/scene/plates/plateLayout';
 import type { LoadedModel, ScenePlate } from '@/features/scene/useSceneCollectionManager';
 
 // ---------------------------------------------------------------------------
@@ -355,6 +357,8 @@ export type UseSceneAutosaveOptions = {
   printer?: VoxlPrinterBundle;
   /** The grid the beds are laid out on, saved with the file. */
   plateOrdering?: PlateOrdering;
+  /** The origin the beds are laid out with, saved with the file. */
+  plateOriginMode?: PlateOriginMode;
   enabled?: boolean;
   debounceMs?: number;
   cooldownMs?: number;
@@ -401,6 +405,7 @@ export function useSceneAutosave({
   plateName,
   printer,
   plateOrdering,
+  plateOriginMode,
   enabled = true,
   debounceMs = AUTOSAVE_DEBOUNCE_MS,
   cooldownMs = AUTOSAVE_COOLDOWN_MS,
@@ -416,37 +421,44 @@ export function useSceneAutosave({
 
   // Keep stable refs so the debounce callback always sees fresh values
   const modelsRef = React.useRef(models);
-  modelsRef.current = models;
   const activeModelIdRef = React.useRef(activeModelId);
-  activeModelIdRef.current = activeModelId;
   const selectedModelIdsRef = React.useRef(selectedModelIds);
-  selectedModelIdsRef.current = selectedModelIds;
   const layerSettingsRangesRef = React.useRef(layerSettingsRanges);
-  layerSettingsRangesRef.current = layerSettingsRanges;
   const platesRef = React.useRef(plates);
-  platesRef.current = plates;
   const activePlateIdRef = React.useRef(activePlateId);
-  activePlateIdRef.current = activePlateId;
   const plateNameRef = React.useRef(plateName);
-  plateNameRef.current = plateName;
   const printerRef = React.useRef(printer);
-  printerRef.current = printer;
   const plateOrderingRef = React.useRef(plateOrdering);
-  plateOrderingRef.current = plateOrdering;
+  const plateOriginModeRef = React.useRef(plateOriginMode);
   const enabledRef = React.useRef(enabled);
-  enabledRef.current = enabled;
   const debounceMsRef = React.useRef(debounceMs);
-  debounceMsRef.current = debounceMs;
   const cooldownMsRef = React.useRef(cooldownMs);
-  cooldownMsRef.current = cooldownMs;
   const capMsRef = React.useRef(capMs);
-  capMsRef.current = capMs;
   const preferredSavePathRef = React.useRef(preferredSavePath);
-  preferredSavePathRef.current = preferredSavePath;
   const sceneFormatChunkedRef = React.useRef(sceneFormatChunked);
-  sceneFormatChunkedRef.current = sceneFormatChunked;
   const onSceneFormatUpgradedRef = React.useRef(onSceneFormatUpgraded);
-  onSceneFormatUpgradedRef.current = onSceneFormatUpgraded;
+
+  // Refresh after every commit, not during render (React Compiler rule).
+  // Timers and event handlers only read these after a commit.
+  React.useLayoutEffect(() => {
+    modelsRef.current = models;
+    activeModelIdRef.current = activeModelId;
+    selectedModelIdsRef.current = selectedModelIds;
+    layerSettingsRangesRef.current = layerSettingsRanges;
+    platesRef.current = plates;
+    activePlateIdRef.current = activePlateId;
+    plateNameRef.current = plateName;
+    printerRef.current = printer;
+    plateOrderingRef.current = plateOrdering;
+    plateOriginModeRef.current = plateOriginMode;
+    enabledRef.current = enabled;
+    debounceMsRef.current = debounceMs;
+    cooldownMsRef.current = cooldownMs;
+    capMsRef.current = capMs;
+    preferredSavePathRef.current = preferredSavePath;
+    sceneFormatChunkedRef.current = sceneFormatChunked;
+    onSceneFormatUpgradedRef.current = onSceneFormatUpgraded;
+  });
 
   const debounceRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const capRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -504,6 +516,9 @@ export function useSceneAutosave({
     }, delay);
   }, [clearDeferredAutosave]);
 
+  // `performAutosave` re-arms itself from inside its own body; going through a
+  // ref avoids referencing the binding before it is declared.
+  const performAutosaveRef = React.useRef<((options?: { force?: boolean }) => Promise<void>) | null>(null);
   const performAutosave = React.useCallback(async (options?: { force?: boolean }) => {
     while (autosavePromiseRef.current) {
       await autosavePromiseRef.current;
@@ -541,7 +556,7 @@ export function useSceneAutosave({
           // Re-arm rather than drop. `scheduleDeferredAutosave` no-ops when the
           // scene is not dirty, so this cannot spin on a clean scene.
           scheduleDeferredAutosave(
-            () => { void performAutosave(); },
+            () => { void performAutosaveRef.current?.(); },
             Math.max(sceneAutosaveSuppressRef.current, cooldownUntilRef.current),
           );
         }
@@ -561,103 +576,109 @@ export function useSceneAutosave({
       dirtyRef.current = false;
       setIsAutosaving(true);
 
-      try {
-        // Resolved per tick, not per render: `preferredSavePathRef` now tracks
-        // `activeSceneFilePath` state, so a Save As moves the sidecar with the
-        // project instead of stranding it beside the old one (finding N3).
-        const paths = await getAutosavePaths(preferredSavePathRef.current);
-        const { voxlPath } = paths;
+      return withCleanupAsync(async () => {
+        const outcome3 = await attemptAsync(async () => {
+          // Resolved per tick, not per render: `preferredSavePathRef` now tracks
+          // `activeSceneFilePath` state, so a Save As moves the sidecar with the
+          // project instead of stranding it beside the old one (finding N3).
+          const paths = await getAutosavePaths(preferredSavePathRef.current);
+          const { voxlPath } = paths;
 
-        // Format preservation: keep a pre-3.1 file inline, but never downgrade a
-        // file that is already 3.1. If the inline write throws (typically the
-        // MODL string ceiling on snapshots too large to inline), escalate to the
-        // chunked 3.1 layout and latch the scene there so later ticks stop
-        // re-attempting inline.
-        // Incremental-write cache (Phase 1): reuse compressed chunks across
-        // ticks and skip the disk write entirely when the document fingerprint
-        // matches what is already on `voxlPath`. The fingerprint is trusted only
-        // for the SAME path — a Save As moves `voxlPath`, so a stale fingerprint
-        // must not authorize a skip.
-        if (chunkCacheRef.current === null) chunkCacheRef.current = new VoxlChunkCache();
-        const priorWrite = lastWriteFingerprintRef.current;
-        const previousFingerprint =
-          priorWrite !== null && priorWrite.path === voxlPath ? priorWrite.fingerprint : undefined;
+          // Format preservation: keep a pre-3.1 file inline, but never downgrade a
+          // file that is already 3.1. If the inline write throws (typically the
+          // MODL string ceiling on snapshots too large to inline), escalate to the
+          // chunked 3.1 layout and latch the scene there so later ticks stop
+          // re-attempting inline.
+          // Incremental-write cache (Phase 1): reuse compressed chunks across
+          // ticks and skip the disk write entirely when the document fingerprint
+          // matches what is already on `voxlPath`. The fingerprint is trusted only
+          // for the SAME path — a Save As moves `voxlPath`, so a stale fingerprint
+          // must not authorize a skip.
+          if (chunkCacheRef.current === null) chunkCacheRef.current = new VoxlChunkCache();
+          const priorWrite = lastWriteFingerprintRef.current;
+          const previousFingerprint =
+            priorWrite !== null && priorWrite.path === voxlPath ? priorWrite.fingerprint : undefined;
 
-        const runExport = (chunkModifierSnapshots: boolean): Promise<string | null> =>
-          ExportManager.exportScene(
-            null,
-            null,
-            {
-              filename: 'autosave',
-              format: 'voxl',
-              binary: true,
-              separateFiles: false,
-              includeRaft: false,
-              includeSupports: true,
-              includeModel: true,
-            },
-            buildSceneSaveContext({
-              models: currentModels,
-              layerSettingsRanges: currentLayerSettingsRanges,
-              activeModelId: activeModelIdRef.current,
-              selectedModelIds: selectedModelIdsRef.current,
-              plates: platesRef.current,
-              activePlateId: activePlateIdRef.current,
-              plateOrdering: plateOrderingRef.current,
-              plateName: plateNameRef.current,
-              printer: printerRef.current,
-            }),
-            {
-              nativePath: voxlPath,
-              chunkModifierSnapshots,
-              chunkCache: chunkCacheRef.current ?? undefined,
-              previousFingerprint,
-              onFingerprint: (fingerprint) => {
-                lastWriteFingerprintRef.current = fingerprint
-                  ? { path: voxlPath, fingerprint }
-                  : null;
+          const runExport = (chunkModifierSnapshots: boolean): Promise<string | null> =>
+            ExportManager.exportScene(
+              null,
+              null,
+              {
+                filename: 'autosave',
+                format: 'voxl',
+                binary: true,
+                separateFiles: false,
+                includeRaft: false,
+                includeSupports: true,
+                includeModel: true,
               },
-            },
-          );
+              buildSceneSaveContext({
+                models: currentModels,
+                layerSettingsRanges: currentLayerSettingsRanges,
+                activeModelId: activeModelIdRef.current,
+                selectedModelIds: selectedModelIdsRef.current,
+                plates: platesRef.current,
+                activePlateId: activePlateIdRef.current,
+                plateOrdering: plateOrderingRef.current,
+                plateOriginMode: plateOriginModeRef.current,
+                plateName: plateNameRef.current,
+                printer: printerRef.current,
+              }),
+              {
+                nativePath: voxlPath,
+                chunkModifierSnapshots,
+                chunkCache: chunkCacheRef.current ?? undefined,
+                previousFingerprint,
+                onFingerprint: (fingerprint) => {
+                  lastWriteFingerprintRef.current = fingerprint
+                    ? { path: voxlPath, fingerprint }
+                    : null;
+                },
+              },
+            );
 
-        if (sceneFormatChunkedRef.current) {
-          await runExport(true);
-        } else {
-          try {
-            await runExport(false);
-          } catch (error) {
-            console.warn('[autosave] Inline VOXL write failed; upgrading scene to the 3.1 chunked layout.', error);
-            onSceneFormatUpgradedRef.current?.();
-            sceneFormatChunkedRef.current = true;
+          if (sceneFormatChunkedRef.current) {
             await runExport(true);
+          } else {
+            const outcome = await attemptAsync(async () => {
+              await runExport(false);
+            });
+            if (!outcome.ok) {
+              const error = outcome.error;
+              console.warn('[autosave] Inline VOXL write failed; upgrading scene to the 3.1 chunked layout.', error);
+              onSceneFormatUpgradedRef.current?.();
+              sceneFormatChunkedRef.current = true;
+              await runExport(true);
+            }
           }
-        }
 
-        // Ordering is load-bearing and must stay this way: payload first, then
-        // manifest. `exportScene` above commits the VOXL through the atomic
-        // writer (temp → fsync → rename, ExportManager.downloadFile), so by the
-        // time the manifest is written the file it advertises is guaranteed to
-        // be complete. A manifest written first — or written on a failed
-        // export — would point recovery at a file that may not exist or may be
-        // half a scene. Sub-phase B relies on exactly this: `voxlPath` below is
-        // what makes the manifest authoritative for recovery, and it is only
-        // trustworthy because it is written after the commit.
-        const savedAt = new Date().toISOString();
-        await writeManifest(savedAt, false, {
-          voxlPath,
-          origin: paths.origin,
-          projectPath: paths.projectPath,
-          fallbackReason: paths.fallbackReason,
+          // Ordering is load-bearing and must stay this way: payload first, then
+          // manifest. `exportScene` above commits the VOXL through the atomic
+          // writer (temp → fsync → rename, ExportManager.downloadFile), so by the
+          // time the manifest is written the file it advertises is guaranteed to
+          // be complete. A manifest written first — or written on a failed
+          // export — would point recovery at a file that may not exist or may be
+          // half a scene. Sub-phase B relies on exactly this: `voxlPath` below is
+          // what makes the manifest authoritative for recovery, and it is only
+          // trustworthy because it is written after the commit.
+          const savedAt = new Date().toISOString();
+          await writeManifest(savedAt, false, {
+            voxlPath,
+            origin: paths.origin,
+            projectPath: paths.projectPath,
+            fallbackReason: paths.fallbackReason,
+          });
+          // Commit succeeded: the file on disk now reflects `revisionAtStart`.
+          // Advance the persisted marker so the gate skips ticks until the next
+          // real edit. Set to the snapshot, NOT the current revision — edits that
+          // arrived mid-write are not in this file and must remain outstanding.
+          lastPersistedRevisionRef.current = revisionAtStart;
+          failureTrackerRef.current.recordSuccess(savedAt);
+          setLastAutosaveAt(savedAt);
+          setLastAutosaveError(null);
         });
-        // Commit succeeded: the file on disk now reflects `revisionAtStart`.
-        // Advance the persisted marker so the gate skips ticks until the next
-        // real edit. Set to the snapshot, NOT the current revision — edits that
-        // arrived mid-write are not in this file and must remain outstanding.
-        lastPersistedRevisionRef.current = revisionAtStart;
-        failureTrackerRef.current.recordSuccess(savedAt);
-        setLastAutosaveAt(savedAt);
-        setLastAutosaveError(null);
-      } catch (err) {
+        if (outcome3.ok) return outcome3.value;
+        const err = outcome3.error;
         // Failure honesty (D3 / N4). The old code was a bare `console.warn`, and
         // because the manifest is written only after a successful payload, a
         // failing autosave was indistinguishable from a quiet one until the user
@@ -671,13 +692,15 @@ export function useSceneAutosave({
         setLastAutosaveError(outcome.message);
         console.warn('[SceneAutosave] Autosave failed:', err);
 
-        try {
+        const outcome2 = await attemptAsync(async () => {
           await writeManifest(
             failureTrackerRef.current.lastSuccessAt ?? new Date().toISOString(),
             false,
             { lastError: outcome.message },
           );
-        } catch (manifestError) {
+        });
+        if (!outcome2.ok) {
+          const manifestError = outcome2.error;
           console.warn('[SceneAutosave] Could not record the autosave failure either.', manifestError);
         }
 
@@ -690,7 +713,7 @@ export function useSceneAutosave({
             },
           }));
         }
-      } finally {
+      }, () => {
         cooldownUntilRef.current = Date.now() + cooldownMsRef.current;
         if (dirtyRef.current && enabledRef.current && mountedRef.current) {
           if (debounceRef.current !== null) {
@@ -701,23 +724,26 @@ export function useSceneAutosave({
             clearTimeout(capRef.current);
             capRef.current = null;
           }
-          scheduleDeferredAutosave(() => { void performAutosave(); }, cooldownUntilRef.current);
+          scheduleDeferredAutosave(() => { void performAutosaveRef.current?.(); }, cooldownUntilRef.current);
         }
         inFlightRef.current = false;
         setIsAutosaving(false);
-      }
+      });
     };
 
     const promise = run();
     autosavePromiseRef.current = promise;
-    try {
+    return withCleanupAsync(async () => {
       await promise;
-    } finally {
+    }, () => {
       if (autosavePromiseRef.current === promise) {
         autosavePromiseRef.current = null;
       }
-    }
+    });
   }, [clearDeferredAutosave, scheduleDeferredAutosave, shouldDeferAutosaveForNavigation]);
+  React.useLayoutEffect(() => {
+    performAutosaveRef.current = performAutosave;
+  }, [performAutosave]);
 
   const scheduleSave = React.useCallback(() => {
     if (!isDesktopRuntime()) return;

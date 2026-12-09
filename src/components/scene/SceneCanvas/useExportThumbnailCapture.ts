@@ -8,6 +8,7 @@ import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { blendTintColor } from '@/features/shaders/mesh/tint';
 
 import { getBoxCorners } from './SceneCanvasGeometry';
+import { withCleanup } from '@/utils/compilerControlFlow';
 
 const EXPORT_THUMBNAIL_WIDTH = 1600;
 const EXPORT_THUMBNAIL_HEIGHT = 960;
@@ -294,7 +295,7 @@ export function useExportThumbnailCapture({
 
     let captureRenderer: THREE.WebGLRenderer | null = null;
 
-    try {
+    return withCleanup(() => {
 
       const aspect = EXPORT_THUMBNAIL_WIDTH / EXPORT_THUMBNAIL_HEIGHT;
       let captureCamera: THREE.Camera;
@@ -829,13 +830,13 @@ export function useExportThumbnailCapture({
       }
 
       return bytes;
-    } finally {
+    }, () => {
       if (captureRenderer) {
         captureRenderer.dispose();
         captureRenderer.forceContextLoss();
       }
       restoreRendererState();
-    }
+    });
   }, [
     activeTransformOverrideModelId,
     buildVolumeBounds,

@@ -15,6 +15,7 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import type { LocalMaterialFieldSchema } from '@/features/plugins/complexPluginContracts';
 import { normalizeFormatVersion } from '@/features/profiles/outputFormatUtils';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { attempt } from '@/utils/compilerControlFlow';
 import { resolveLayerSettingsFields } from '../formats/layerSettingsFields';
 import { resolveLayerSettingsMaterialRows } from '../layerSettingsMaterialFields';
 import type { SlicingFormatDefinition } from '../formats/types';
@@ -284,14 +285,12 @@ export function LayerSettingsRangeEditor({
       if (incompatible) {
         error = formatUnsupportedLayerSetting(_, selectedFormat, bounds(draft), _(LAYER_SETTING_LABELS[incompatible.field]));
       } else {
-        try {
-          // Build against the current props, never the array captured when editing began.
-          validatedNext = parseLayerSettingsRanges(dialog.kind === 'add'
-            ? [...ranges, draft]
-            : ranges.map((range) => range.id === draft.id ? draft : range));
-        } catch {
-          error = _(msg`The range collection is invalid. Correct its layer bounds and overrides before applying.`);
-        }
+        // Build against the current props, never the array captured when editing began.
+        const parsed = attempt(() => parseLayerSettingsRanges(dialog.kind === 'add'
+          ? [...ranges, draft]
+          : ranges.map((range) => range.id === draft.id ? draft : range)));
+        if (parsed.ok) validatedNext = parsed.value;
+        else error = _(msg`The range collection is invalid. Correct its layer bounds and overrides before applying.`);
       }
     }
   }
@@ -369,6 +368,8 @@ export function LayerSettingsRangeEditor({
               const value = draft.unit === 'mm'
                 ? edge === 'start' ? draft.startMm : draft.endMm
                 : edge === 'start' ? draft.startLayer : draft.endLayer;
+              const mmKey = edge === 'start' ? 'startMm' : 'endMm';
+              const layerKey = edge === 'start' ? 'startLayer' : 'endLayer';
               return (
                 <SettingRow key={edge} label={label} bordered surface="raised">
                   <div className={CONTROL_GRID}>
@@ -384,8 +385,8 @@ export function LayerSettingsRangeEditor({
                       decimalPlaces={isMm ? 6 : undefined}
                       disabled={!canEditNumbers}
                       onChange={(next) => updateDraft((current) => current.unit === 'mm'
-                        ? { ...current, [edge === 'start' ? 'startMm' : 'endMm']: next }
-                        : { ...current, [edge === 'start' ? 'startLayer' : 'endLayer']: next })}
+                        ? { ...current, [mmKey]: next }
+                        : { ...current, [layerKey]: next })}
                       className="ui-input w-full pr-5"
                     />
                     <span className="text-xs" style={{ color: 'var(--text-muted)' }}>{isMm ? fmt.unit('mm', '') : null}</span>

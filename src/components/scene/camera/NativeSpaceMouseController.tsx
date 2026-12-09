@@ -22,7 +22,9 @@ import {
   orthoAspectOf,
   resolveOrthoNavRadius,
 } from './orthoDolly';
+import { clearCursorPivotAnchor } from './orbitControlsPivot';
 import { getWindowFocused, retainWindowFocus } from './windowFocus';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 type OrbitLikeControls = {
   target: THREE.Vector3;
@@ -308,7 +310,8 @@ export function NativeSpaceMouseController({
       controls.target
         .copy(camera.position)
         .addScaledVector(dir, focusDistRef.current);
-      controls.enabled = true;
+      clearCursorPivotAnchor(controls);
+      assignFields(controls, { enabled: true });
       controls.update();
       // The roll navlib left is corrected by HorizonLock once navigation ends.
     }
@@ -388,7 +391,7 @@ export function NativeSpaceMouseController({
       lastAppliedSeq: lastAppliedSeqRef.current,
       lastAppliedExtentsSeq: lastAppliedExtentsSeqRef.current,
     };
-  }, [camera, computeOrthoExtents, getTarget, refreshModelExtents]);
+  }, [camera, computeOrthoExtents, fovDeg, getTarget, refreshModelExtents]);
 
   useFrame(() => {
     if (!getNativeSpaceMouseActive() || !settings.enabled) return;
@@ -431,7 +434,7 @@ export function NativeSpaceMouseController({
         navHasAxialRef.current = false;
         focusDistRef.current = navRadiusRef.current;
         if (!weDisabledOrbitRef.current) {
-          controls.enabled = false;
+          assignFields(controls, { enabled: false });
           weDisabledOrbitRef.current = true;
         }
         onNavigationActiveChange?.(true);

@@ -7,6 +7,7 @@ import { usePicking } from '@/components/picking';
 import { subscribe, getSnapshot } from './state';
 import { getRaftSettings, subscribeToRaftStore } from './Rafts/Crenelated/RaftState';
 import type { RaftSettings } from './Rafts/Crenelated/RaftTypes';
+import type { SupportState } from './types';
 import { buildSolidRaftPreviewMeshes } from './Settings/AnatomyPreview/PreviewTypes/Raft/buildSolidRaftPreviewMeshes';
 import { buildLineRaftPreviewMeshes } from './Settings/AnatomyPreview/PreviewTypes/Raft/buildLineRaftPreviewMeshes';
 import { MARQUEE_CANDIDATE_TINT_FACTOR } from '@/utils/marqueeCandidateTint';
@@ -95,6 +96,100 @@ type RaftProxyCacheEntry = {
 };
 
 let raftProxyCache: RaftProxyCacheEntry | null = null;
+
+/**
+ * The raft proxy geometry of every model, rebuilt only when the footprint's collections,
+ * the raft settings or the clearance change. The last build is shared across mounts.
+ */
+function raftProxyGeometries(
+  supportState: SupportState,
+  raft: RaftSettings,
+  raftSignature: string,
+  clearance: readonly PolygonWithHoles[],
+  footprintSourceRefs: readonly unknown[],
+): Map<string, CachedRaftGeometry> {
+  if (
+    raftProxyCache
+    && sameRaftFootprintSource(raftProxyCache.footprintSourceRefs, footprintSourceRefs)
+    && raftProxyCache.raftSignature === raftSignature
+    && raftProxyCache.clearance === clearance
+  ) {
+    return raftProxyCache.geometriesByModel;
+  }
+
+  const rootCirclesByModel = collectRaftBaseCirclesByModel(supportState, {
+    fallbackModelKey: RAFT_UNASSIGNED_MODEL_KEY,
+  });
+  const next = new Map<string, CachedRaftGeometry>();
+
+  if (raft.bottomMode === 'solid') {
+    for (const [modelKey, circles] of rootCirclesByModel.entries()) {
+      const solid = buildSolidRaftPreviewMeshes({
+        circles,
+        raftSettings: raft,
+        baseColor: RAFT_BASE_COLOR,
+        wallColor: RAFT_BASE_COLOR,
+        clearance,
+      });
+      if (!solid) continue;
+
+      next.set(modelKey, {
+        kind: 'solid',
+        bottomGeometry: withBoundsTree((solid.baseMesh.geometry as THREE.BufferGeometry).clone()),
+        wallGeometry: solid.wallMesh
+          ? withBoundsTree((solid.wallMesh.geometry as THREE.BufferGeometry).clone())
+          : null,
+      });
+
+      disposeGeneratedMeshes([
+        solid.baseMesh,
+        ...(solid.wallMesh ? [solid.wallMesh] : []),
+      ]);
+    }
+  } else if (raft.bottomMode === 'line') {
+    for (const [modelKey, circles] of rootCirclesByModel.entries()) {
+      const line = buildLineRaftPreviewMeshes({
+        circles,
+        raftSettings: raft,
+        beamColor: RAFT_BASE_COLOR,
+        wallColor: RAFT_BASE_COLOR,
+        clearance,
+      });
+      if (!line) continue;
+
+      const mergedBottomGeometry = mergeGeometryParts([
+        ...line.beamMeshes.map((mesh) => mesh.geometry as THREE.BufferGeometry),
+        line.borderMesh ? (line.borderMesh.geometry as THREE.BufferGeometry) : null,
+      ]);
+      const bottomGeometry = mergedBottomGeometry ? withBoundsTree(mergedBottomGeometry) : null;
+
+      const wallGeometry = line.wallMesh
+        ? withBoundsTree((line.wallMesh.geometry as THREE.BufferGeometry).clone())
+        : null;
+
+      next.set(modelKey, {
+        kind: 'line',
+        bottomGeometry,
+        wallGeometry,
+      });
+
+      disposeGeneratedMeshes([
+        ...line.beamMeshes,
+        line.borderMesh,
+        line.wallMesh,
+      ]);
+    }
+  }
+
+  raftProxyCache = {
+    footprintSourceRefs,
+    raftSignature,
+    clearance,
+    geometriesByModel: next,
+  };
+
+  return next;
+}
 
 /**
  * The last clearance, and the model footprints it was built from.
@@ -307,89 +402,10 @@ export function RaftProxyMeshLayer({
     [plateClearanceTargets, raft],
   );
 
-  const geometriesByModel = React.useMemo(() => {
-    if (
-      raftProxyCache
-      && sameRaftFootprintSource(raftProxyCache.footprintSourceRefs, footprintSourceRefs)
-      && raftProxyCache.raftSignature === raftSignature
-      && raftProxyCache.clearance === clearance
-    ) {
-      return raftProxyCache.geometriesByModel;
-    }
-
-    const rootCirclesByModel = collectRaftBaseCirclesByModel(supportState, {
-      fallbackModelKey: RAFT_UNASSIGNED_MODEL_KEY,
-    });
-    const next = new Map<string, CachedRaftGeometry>();
-
-    if (raft.bottomMode === 'solid') {
-      for (const [modelKey, circles] of rootCirclesByModel.entries()) {
-        const solid = buildSolidRaftPreviewMeshes({
-          circles,
-          raftSettings: raft,
-          baseColor: RAFT_BASE_COLOR,
-          wallColor: RAFT_BASE_COLOR,
-          clearance,
-        });
-        if (!solid) continue;
-
-        next.set(modelKey, {
-          kind: 'solid',
-          bottomGeometry: withBoundsTree((solid.baseMesh.geometry as THREE.BufferGeometry).clone()),
-          wallGeometry: solid.wallMesh
-            ? withBoundsTree((solid.wallMesh.geometry as THREE.BufferGeometry).clone())
-            : null,
-        });
-
-        disposeGeneratedMeshes([
-          solid.baseMesh,
-          ...(solid.wallMesh ? [solid.wallMesh] : []),
-        ]);
-      }
-    } else if (raft.bottomMode === 'line') {
-      for (const [modelKey, circles] of rootCirclesByModel.entries()) {
-        const line = buildLineRaftPreviewMeshes({
-          circles,
-          raftSettings: raft,
-          beamColor: RAFT_BASE_COLOR,
-          wallColor: RAFT_BASE_COLOR,
-          clearance,
-        });
-        if (!line) continue;
-
-        const mergedBottomGeometry = mergeGeometryParts([
-          ...line.beamMeshes.map((mesh) => mesh.geometry as THREE.BufferGeometry),
-          line.borderMesh ? (line.borderMesh.geometry as THREE.BufferGeometry) : null,
-        ]);
-        const bottomGeometry = mergedBottomGeometry ? withBoundsTree(mergedBottomGeometry) : null;
-
-        const wallGeometry = line.wallMesh
-          ? withBoundsTree((line.wallMesh.geometry as THREE.BufferGeometry).clone())
-          : null;
-
-        next.set(modelKey, {
-          kind: 'line',
-          bottomGeometry,
-          wallGeometry,
-        });
-
-        disposeGeneratedMeshes([
-          ...line.beamMeshes,
-          line.borderMesh,
-          line.wallMesh,
-        ]);
-      }
-    }
-
-    raftProxyCache = {
-      footprintSourceRefs,
-      raftSignature,
-      clearance,
-      geometriesByModel: next,
-    };
-
-    return next;
-  }, [clearance, raft, raftSignature, supportState, footprintSourceRefs]);
+  const geometriesByModel = React.useMemo(
+    () => raftProxyGeometries(supportState, raft, raftSignature, clearance, footprintSourceRefs),
+    [clearance, raft, raftSignature, supportState, footprintSourceRefs],
+  );
 
   const visibleEntries = React.useMemo<VisibleRaftEntry[]>(() => {
     const entries: VisibleRaftEntry[] = [];

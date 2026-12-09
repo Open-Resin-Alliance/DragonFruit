@@ -14,6 +14,12 @@ import {
   trackpadPoseBlendFactor,
   type TrackpadGesturePose,
 } from '@/components/scene/camera/trackpadGesturePose';
+import {
+  WHEEL_ZOOM_POSE_RELEASE_MS,
+  type WheelZoomPose,
+} from '@/components/scene/camera/wheelZoomPose';
+import { clearCursorPivotAnchor } from '@/components/scene/camera/orbitControlsPivot';
+import { assignFields } from '@/utils/compilerControlFlow';
 
 /**
  * Teach R3F's pointer picking the orthographic depth range.
@@ -35,11 +41,13 @@ export function OrthoPickRayAlignment() {
 
   React.useEffect(() => {
     const original = raycaster.setFromCamera.bind(raycaster);
-    raycaster.setFromCamera = (coords, camera) => {
-      original(coords, camera);
-      extendPickRayToNearPlane(raycaster.ray, camera);
-      return raycaster;
-    };
+    assignFields(raycaster, {
+      setFromCamera: (coords, camera) => {
+        original(coords, camera);
+        extendPickRayToNearPlane(raycaster.ray, camera);
+        return raycaster;
+      },
+    });
     return () => {
       raycaster.setFromCamera = original;
     };
@@ -92,10 +100,7 @@ export function CameraProjectionController({
     }
 
     if (mode === 'perspective' && camera instanceof THREE.PerspectiveCamera) {
-      camera.aspect = aspect;
-      camera.near = PERSPECTIVE_NEAR;
-      camera.far = PERSPECTIVE_FAR;
-      camera.fov = perspectiveFov;
+      assignFields(camera, { aspect, near: PERSPECTIVE_NEAR, far: PERSPECTIVE_FAR, fov: perspectiveFov });
       camera.updateProjectionMatrix();
       return;
     }
@@ -139,7 +144,7 @@ export function CameraProjectionController({
       next.updateMatrixWorld();
       set({ camera: next });
       if (controls && typeof controls === 'object' && 'object' in controls) {
-        (controls as any).object = next;
+        assignFields(controls as any, { object: next });
         (controls as any).update?.();
         // Re-sync matrixWorld after OrbitControls corrects position/orientation.
         next.updateMatrixWorld();
@@ -180,7 +185,7 @@ export function CameraProjectionController({
     next.updateMatrixWorld();
     set({ camera: next });
     if (controls && typeof controls === 'object' && 'object' in controls) {
-      (controls as any).object = next;
+      assignFields(controls as any, { object: next });
       (controls as any).update?.();
       next.updateMatrixWorld();
     }
@@ -260,7 +265,9 @@ const WORLD_UP = new THREE.Vector3(0, 0, 1);
 export function HorizonLock({ enabled }: { enabled: boolean }) {
   const { camera, controls } = useThree();
   const enabledRef = React.useRef(enabled);
-  enabledRef.current = enabled;
+  React.useLayoutEffect(() => {
+    enabledRef.current = enabled;
+  });
 
   React.useEffect(() => {
     const level = () => {
@@ -436,23 +443,23 @@ export function CameraModeEntryFramingController({
 
     if (savedDampingRef.current === null && typeof orbit.enableDamping === 'boolean') {
       savedDampingRef.current = orbit.enableDamping;
-      orbit.enableDamping = false;
+      assignFields(orbit, { enableDamping: false });
     }
     if (savedEnabledRef.current === null && typeof orbit.enabled === 'boolean') {
       savedEnabledRef.current = orbit.enabled;
-      orbit.enabled = false;
+      assignFields(orbit, { enabled: false });
     }
     if (savedEnableRotateRef.current === null && typeof orbit.enableRotate === 'boolean') {
       savedEnableRotateRef.current = orbit.enableRotate;
-      orbit.enableRotate = false;
+      assignFields(orbit, { enableRotate: false });
     }
     if (savedEnablePanRef.current === null && typeof orbit.enablePan === 'boolean') {
       savedEnablePanRef.current = orbit.enablePan;
-      orbit.enablePan = false;
+      assignFields(orbit, { enablePan: false });
     }
     if (savedEnableZoomRef.current === null && typeof orbit.enableZoom === 'boolean') {
       savedEnableZoomRef.current = orbit.enableZoom;
-      orbit.enableZoom = false;
+      assignFields(orbit, { enableZoom: false });
     }
 
     const tick = (now: number) => {
@@ -465,6 +472,7 @@ export function CameraModeEntryFramingController({
       camera.position.lerpVectors(startPos, endPos, eased);
       orbit.target.lerpVectors(startTarget, endTarget, eased);
 
+      clearCursorPivotAnchor(orbit);
       orbit.update();
 
       if (t < 1) {
@@ -653,6 +661,16 @@ export function CameraModeEntryFramingController({
  * has called `controls.update()`, so the round-trip in `update()` has already
  * happened and this step is the last word on the pose for the frame.
  */
+/**
+ * The pose appliers write the camera *and* orient it at the orbit target, which
+ * is the stock OrbitControls aim. `PivotOrbitControls` runs at priority -1 and
+ * has the last word on the orientation, so these must come first — otherwise a
+ * cursor pivot would be aimed at the middle of the screen for the duration of
+ * every eased gesture, then snap back.
+ */
+const TRACKPAD_APPLIER_PRIORITY = -2;
+const WHEEL_ZOOM_APPLIER_PRIORITY = -2;
+
 export function TrackpadGesturePoseApplier({
   poseRef,
   lastEventAtRef,
@@ -691,7 +709,103 @@ export function TrackpadGesturePoseApplier({
     // orbit basis exactly, and an orbit has recomputed `pose.quaternion` from
     // its own basis.
     blendCameraTowardTrackpadPose(pose, camera, target, trackpadPoseBlendFactor(delta * 1000, tauMs), true);
-  });
+  }, TRACKPAD_APPLIER_PRIORITY);
 
+  return null;
+}
+
+/**
+ * Eases the camera onto the pose a wheel zoom is asking for.
+ *
+ * The wheel folds its dolly into a pose (`wheelZoomPose.ts`) instead of moving
+ * the camera, so this is the only writer on that path and zoom arrives at frame
+ * cadence rather than one step per wheel event. `tauMs` 0 applies the pose the
+ * frame it is read, which is the `raw` camera-feel preset.
+ *
+ * Same lifetime and the same "someone else owns the camera" guard as
+ * `TrackpadGesturePoseApplier`. For an orthographic camera the frustum is
+ * re-derived here rather than left to `OrthoFrustumSync`: the zoom *is* the
+ * radius, and a frame of frustum lag would make the view scale trail the eased
+ * position.
+ */
+export function WheelZoomPoseApplier({
+  poseRef,
+  lastEventAtRef,
+  tauMs,
+  fovDeg,
+  sceneRadius,
+}: {
+  poseRef: React.RefObject<WheelZoomPose | null>;
+  lastEventAtRef: React.RefObject<number>;
+  tauMs: number;
+  fovDeg: number;
+  sceneRadius?: number;
+}) {
+  const { camera, controls, size } = useThree();
+
+  useFrame((_state, delta) => {
+    const pose = poseRef.current;
+    if (!pose) return;
+
+    if (controlsAreDisabled(controls)) {
+      poseRef.current = null;
+      return;
+    }
+
+    const target = orbitTargetOf(controls);
+    if (!target) return;
+
+    const applyPose = (alpha: number) => {
+      camera.position.lerp(pose.position, alpha);
+      target.lerp(pose.target, alpha);
+      camera.lookAt(target);
+      camera.updateMatrixWorld();
+
+      if (camera instanceof THREE.OrthographicCamera) {
+        syncOrthoFrustum(camera, target, size.width / Math.max(1, size.height), { sceneRadius, fovDeg });
+      }
+    };
+
+    if (performance.now() - lastEventAtRef.current > WHEEL_ZOOM_POSE_RELEASE_MS) {
+      // Arrive exactly. Unlike the trackpad pose, whose residual after the
+      // release window is a sub-pixel translation, a zoom residual is a visible
+      // change of scale — the user asked for this step and should get all of it.
+      applyPose(1);
+      poseRef.current = null;
+      return;
+    }
+
+    applyPose(trackpadPoseBlendFactor(delta * 1000, tauMs));
+  }, WHEEL_ZOOM_APPLIER_PRIORITY);
+
+  return null;
+}
+
+/**
+ * Slides the camera and its orbit target together onto a new orbit pivot.
+ *
+ * Both move by the same vector every frame, so the view direction and the
+ * camera-to-target radius are untouched: the image translates onto the pivot
+ * rather than swinging or rescaling. That matters in orthographic, where the
+ * radius *is* the zoom — moving the target alone would silently zoom the scene.
+ *
+ * Used by the cursor orbit mode: `handleOrbitStart` resolves the point under the
+ * cursor and drops it here; the gesture itself stays OrbitControls' business.
+ */
+
+
+/** Temporary measurement hook: logs the camera pose each frame while enabled. */
+export function CameraPoseRecorder() {
+  const { camera } = useThree();
+  useFrame(() => {
+    const host = window as unknown as {
+      __recPose?: boolean;
+      __poseLog?: Array<{ t: number; q: number[]; p: number[] }>;
+    };
+    if (!host.__recPose) return;
+    if (!host.__poseLog) host.__poseLog = [];
+    if (host.__poseLog.length > 4000) return;
+    host.__poseLog.push({ t: performance.now(), q: camera.quaternion.toArray(), p: camera.position.toArray() });
+  });
   return null;
 }

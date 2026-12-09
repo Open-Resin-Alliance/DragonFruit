@@ -8,8 +8,12 @@ on:
         required: true
         type: string
         default: dev
+      # Ignored. Previews used to reuse the PR check's DMG; they now build and
+      # sign their own. Kept only because pr-build-followup.yml runs from main
+      # (workflow_run always does) and still passes it until main catches up:
+      # dispatching with an undeclared input fails.
       pr_run_id:
-        description: Workflow run ID of the PR check to download macOS artifacts from
+        description: Ignored (kept for older callers)
         required: false
         type: string
       release_name:
@@ -415,52 +419,15 @@ jobs:
           # the tag comes out as preview_preview_pr-N.
           release_tag="preview_${safe_branch#preview_}"
 
-          echo "branch=${branch_name}" >> "$GITHUB_OUTPUT"
-          echo "safe_branch=${safe_branch}" >> "$GITHUB_OUTPUT"
-          echo "release_tag=${release_tag}" >> "$GITHUB_OUTPUT"
-          echo "release_name=${human_name}" >> "$GITHUB_OUTPUT"
-          echo "version=${version}" >> "$GITHUB_OUTPUT"
-          echo "commit_hash=${commit_hash}" >> "$GITHUB_OUTPUT"
-          echo "commit_sha=${commit_sha}" >> "$GITHUB_OUTPUT"
-
-  # ── Fetch macOS DMG from PR check run ──────────────────────────────────
-  fetch-macos-artifacts:
-    if: github.event_name == 'workflow_dispatch' && inputs.pr_run_id
-    needs:
-      - derive
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download macOS DMG from PR check
-        uses: actions/download-artifact@v8
-        with:
-          name: macos-dmg
-          path: macos-artifacts
-          run-id: ${{ inputs.pr_run_id }}
-          github-token: ${{ github.token }}
-
-      - name: Rename DMG to preview convention
-        shell: bash
-        env:
-          SAFE_BRANCH: ${{ needs.derive.outputs.safe_branch }}
-          COMMIT_HASH: ${{ needs.derive.outputs.commit_hash }}
-          VERSION: ${{ needs.derive.outputs.version }}
-        run: |
-          find macos-artifacts -name "*.dmg" -type f 2>/dev/null || echo "No .dmg files found"
-          preview_tag="${SAFE_BRANCH}_${COMMIT_HASH}_${VERSION}_DragonFruit_preview"
-          src="$(find macos-artifacts -name "*.dmg" -type f | head -1)"
-          if [ -n "$src" ]; then
-            cp -v "$src" "macos-artifacts/${preview_tag}.dmg"
-          else
-            echo "No DMG file found in downloaded artifacts"
-            exit 1
-          fi
-
-      - name: Upload renamed DMG
-        uses: actions/upload-artifact@v7
-        with:
-          name: dragonfruit-macos-universal
-          path: macos-artifacts/*_DragonFruit_preview.dmg
-          if-no-files-found: error
+          {
+            echo "branch=${branch_name}"
+            echo "safe_branch=${safe_branch}"
+            echo "release_tag=${release_tag}"
+            echo "release_name=${human_name}"
+            echo "version=${version}"
+            echo "commit_hash=${commit_hash}"
+            echo "commit_sha=${commit_sha}"
+          } >> "$GITHUB_OUTPUT"
 
   # ── Build matrix ────────────────────────────────────────────────────────
   build-tauri:
@@ -479,7 +446,11 @@ jobs:
         include:
           - platform: windows-latest
             build_kind: tauri
-            args: --target x86_64-pc-windows-msvc --bundles nsis
+            # The signing overlay is the same one release.yml uses: previews are
+            # signed (#980). `--features devtools`: previews ship the web
+            # inspector so a tester can read the console; release.yml never
+            # enables it.
+            args: --target x86_64-pc-windows-msvc --bundles nsis --config src-tauri/tauri.windows-signing.conf.json --features devtools
             artifact_name: dragonfruit-windows-x64
           - platform: ubuntu-22.04
             build_kind: flatpak
@@ -488,6 +459,10 @@ jobs:
     permissions:
       actions: write
       contents: write
+      # Windows code signing logs in to Azure with the workflow's OIDC token.
+      # The token's subject is the ref this run was dispatched on (the pull
+      # request's base branch), which the federated credential must trust.
+      id-token: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -572,6 +547,49 @@ jobs:
           git config --system core.longpaths true
           reg add "HKLM\SYSTEM\CurrentControlSet\Control\FileSystem" /v LongPathsEnabled /t REG_DWORD /d 1 /f
 
+      # This workflow comes from the base branch but builds the pull request's
+      # branch, so the signing overlay and script come from that branch. One
+      # that predates them (#966) would fail inside the bundler with no reason.
+      - name: Check the branch carries the Windows signing files
+        if: matrix.build_kind == 'tauri'
+        shell: bash
+        run: |
+          for f in src-tauri/tauri.windows-signing.conf.json scripts/sign-windows.cmd scripts/sign-windows.ps1; do
+            if [ ! -f "$f" ]; then
+              echo "::error::$f is missing: merge or rebase dev into this branch to get a signed preview."
+              exit 1
+            fi
+          done
+
+      # The actions come from this workflow's own commit, not from the branch
+      # being built: that branch may predate them, and a local action would then
+      # be missing before anything compiled. Only `.github/actions` is fetched.
+      - name: Check out the shared CI actions
+        if: matrix.build_kind == 'tauri'
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-actions
+          # Non-cone: cone mode also brings every file at the repository root
+          # (tsconfig.json, next.config.ts…), which the build would then see.
+          sparse-checkout: .github/actions/
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      # Azure login, the Artifact Signing module, the signing environment for
+      # the bundler, and a probe signature that fails fast with a reason. Shared
+      # with the other signing workflows; see the action for the details.
+      - name: Windows signing setup
+        if: matrix.build_kind == 'tauri'
+        uses: ./.ci-actions/.github/actions/windows-signing-setup
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          signing-endpoint: ${{ secrets.AZURE_SIGNING_ENDPOINT }}
+          signing-account: ${{ secrets.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile: ${{ secrets.AZURE_SIGNING_CERTIFICATE_PROFILE }}
+
       - name: Build Tauri bundle (Windows)
         if: matrix.build_kind == 'tauri'
         uses: tauri-apps/tauri-action@v0
@@ -582,10 +600,13 @@ jobs:
           tauriScript: npx tauri
           args: ${{ matrix.args }}
 
-      - name: Verify Windows installer runtime payload
+      - name: Show the signing log
+        if: always() && matrix.build_kind == 'tauri'
+        uses: ./.ci-actions/.github/actions/windows-signing-log
+
+      - name: Verify the signed Windows installers
         if: runner.os == 'Windows'
-        shell: pwsh
-        run: ./scripts/verify-windows-bundles.ps1 -Formats nsis
+        uses: ./.ci-actions/.github/actions/windows-signing-verify
 
       - name: Install Flatpak build tooling
         if: matrix.build_kind == 'flatpak'
@@ -613,7 +634,7 @@ jobs:
 
       - name: Build Tauri app for Flatpak
         if: matrix.build_kind == 'flatpak'
-        run: node scripts/tauri-build.mjs --target x86_64-unknown-linux-gnu --no-bundle
+        run: node scripts/tauri-build.mjs --target x86_64-unknown-linux-gnu --no-bundle --features devtools
 
       - name: Rename Windows installer
         if: matrix.build_kind == 'tauri'
@@ -659,9 +680,11 @@ jobs:
           path: src-tauri/target/release/bundle/flatpak/*_DragonFruit_preview.flatpak
           if-no-files-found: error
 
-  # ── Fallback: build macOS Universal natively (manual dispatch, no PR check) ─
-  build-macos-fallback:
-    name: Build macOS Universal (fallback)
+  # ── macOS Universal, signed with the Developer ID and notarized ─────────
+  # Built here rather than taken from the pull request check: that check runs
+  # without secrets and is ad-hoc signed, and a preview ships signed (#980).
+  build-macos:
+    name: Build macOS Universal
     # The shipped profile, stated here as well as in Cargo.toml so that the cache it
     # restores is the one the warmer wrote (see `env-vars` below); the compile check
     # links thin and keeps its artifacts under a different key.
@@ -678,11 +701,9 @@ jobs:
     if: >-
       !cancelled() &&
       needs.derive.result == 'success' &&
-      github.event_name == 'workflow_dispatch' &&
-      (!inputs.pr_run_id || needs.fetch-macos-artifacts.result != 'success')
+      github.event_name == 'workflow_dispatch'
     needs:
       - derive
-      - fetch-macos-artifacts
     runs-on: macos-latest
     permissions:
       # Deliberately no actions: write. This job compiles whatever ref it is
@@ -720,23 +741,11 @@ jobs:
           toolchain: ${{ steps.rust_toolchain.outputs.channel }}
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
-      - name: Use ad-hoc signing
-        # Inlined rather than kept in a script: this workflow checks out the pull
-        # request head, while the workflow itself comes from the base branch, so
-        # a branch that predates a helper file would fail on a missing module.
-        shell: bash
-        run: |
-          node - <<'JS'
-          const fs = require('node:fs');
-          const file = 'src-tauri/tauri.macos.conf.json';
-          const config = JSON.parse(fs.readFileSync(file, 'utf8'));
-          config.bundle ??= {};
-          config.bundle.macOS ??= {};
-          const previous = config.bundle.macOS.signingIdentity;
-          config.bundle.macOS.signingIdentity = '-';
-          fs.writeFileSync(file, JSON.stringify(config, null, 2) + '\n');
-          console.log(`macOS signing identity: ${previous ?? '(unset)'} -> "-" (ad-hoc; this build is not notarized)`);
-          JS
+      - name: Install Apple Certificate
+        uses: apple-actions/import-codesign-certs@v7
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASS }}
 
       # `swatinem/rust-cache` hashes every toolchain `rustup` lists, not only the
       # one the build uses, and the runner image ships its own `stable` (1.98.1
@@ -788,11 +797,18 @@ jobs:
           DF_BUILD_TARGET_TRIPLE: universal-apple-darwin
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: MHNF3GA2MM
         with:
           tauriScript: npx tauri
-          args: --target universal-apple-darwin --bundles app,dmg
+          args: --target universal-apple-darwin --bundles app,dmg --features devtools
 
       - name: Embed QuickLook extension + verify universal bundle
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: MHNF3GA2MM
         run: |
           node scripts/macos-embed-appex.mjs --target universal-apple-darwin
           node scripts/verify-universal-bundle.mjs
@@ -824,8 +840,7 @@ jobs:
     needs:
       - derive
       - build-tauri
-      - fetch-macos-artifacts
-      - build-macos-fallback
+      - build-macos
     runs-on: ubuntu-latest
     steps:
       - name: Download build artifacts
@@ -888,7 +903,7 @@ jobs:
           tag_name: ${{ needs.derive.outputs.release_tag }}
           name: ${{ needs.derive.outputs.release_name }}
           body: |
-            🌙 **Branch preview build** from branch \`${{ needs.derive.outputs.branch }}\`
+            👀 **Branch preview build** from branch \`${{ needs.derive.outputs.branch }}\`
 
             | Attribute | Value |
             |---|---|

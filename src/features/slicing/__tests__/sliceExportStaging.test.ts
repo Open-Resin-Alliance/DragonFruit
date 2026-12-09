@@ -7,6 +7,7 @@ import { storeModelMeshModifiers, getStoredMeshModifiers, deleteStoredMeshModifi
 import { clearPreparedGeometryCacheForModel } from '@/features/mesh-modifiers/prepareModelGeometry';
 import { runSliceExportOrchestrator } from '../sliceExportOrchestrator';
 import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
+import { fakeSliceMeshStore, NOT_A_STORE_COMMAND } from './helpers/fakeSliceMeshStore';
 import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
 
@@ -48,50 +49,35 @@ test('streamed slice input excludes raw hollowing output and preserves the model
   const supportModel = modelFromPositions('support', support);
   supportModel.isSupportGeometry = true;
 
-  let staged = new Uint8Array(0);
-  let streamedChunks = 0;
+  const store = fakeSliceMeshStore();
   let hollowCalls = 0;
   let captured: { bytes: Uint8Array; modelCount: number } | undefined;
   const reachedSlicer = new Error('captured native slice input');
-  const invoke = async (command: string, args?: unknown): Promise<unknown> => {
+  const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
     switch (command) {
-      case 'stage_mesh_binary_start':
-        staged = new Uint8Array(0);
-        return;
-      case 'stage_mesh_binary_set':
-        staged = new Uint8Array(args as Uint8Array);
-        return {};
       case 'mesh_hollow_staged':
         hollowCalls += 1;
-        // Native hollowing replaces the shared stage with raw f32 output.
-        staged = new Uint8Array(hollowed.buffer.slice(0));
-        return JSON.stringify({ removedVoxels: 1 });
-      case 'mesh_repair_read_positions':
-        // Reading positions copies, rather than consumes, that shared buffer.
-        return staged.slice();
-      case 'mesh_hollow_staged_read_cavity_positions':
-        return new Uint8Array(0);
-      case 'stage_mesh_binary_chunk': {
-        const chunk = args as Uint8Array;
-        const next = new Uint8Array(staged.length + chunk.length);
-        next.set(staged);
-        next.set(chunk, staged.length);
-        staged = next;
-        streamedChunks += 1;
-        return {};
-      }
+        // Native hollowing leaves its raw f32 output in the mesh store, by id.
+        return JSON.stringify({ removedVoxels: 1, meshId: 'hollow-result' });
+      case 'mesh_store_read':
+        assert.equal((args as { meshId: string }).meshId, 'hollow-result');
+        return new Uint8Array(hollowed.buffer.slice(0));
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
         return;
       case 'slice_solid_native_to_temp_path': {
-        const metadata = JSON.parse((args as { jobJson: string }).jobJson);
+        const input = store.takeSliceInput(args);
+        const metadata = JSON.parse(input.jobJson);
         assert.equal(metadata.mesh_encoding, 'raw_f32');
-        captured = { bytes: staged.slice(), modelCount: metadata.model_triangle_count };
+        captured = { bytes: input.bytes, modelCount: metadata.model_triangle_count };
         throw reachedSlicer;
       }
-      default:
-        throw new Error(`Unexpected native command: ${command}`);
+      default: {
+        const answered = store.answer(command, args, options);
+        if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+        return answered;
+      }
     }
   };
   const restoreWindow = installFakeWindow({
@@ -121,7 +107,7 @@ test('streamed slice input excludes raw hollowing output and preserves the model
   try {
     const first = await stage(model);
 
-    assert.ok(streamedChunks > 0, 'exercise the streamed transport, not single-shot replacement');
+    assert.ok(store.begins[0] > 256 * 1024 * 1024, 'exercise the upload begun before the build, not a whole send');
     assert.equal(hollowCalls, 1);
     assert.equal(first.modelCount, hollowed.length / 9);
     assert.equal(first.bytes.length / 36, (hollowed.length + support.length) / 9,
@@ -184,29 +170,30 @@ test('slice input excludes models marked outside the build volume', async () => 
     14, 2, 15,
   ]));
 
-  let staged = new Uint8Array(0);
+  const store = fakeSliceMeshStore();
   let captured: { bytes: Uint8Array; modelCount: number; totalLayers: number } | undefined;
   const reachedSlicer = new Error('captured filtered native slice input');
-  const invoke = async (command: string, args?: unknown): Promise<unknown> => {
+  const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
     switch (command) {
-      case 'stage_mesh_binary_set':
-        staged = new Uint8Array(args as Uint8Array);
-        return {};
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
         return;
       case 'slice_solid_native_to_temp_path': {
-        const metadata = JSON.parse((args as { jobJson: string }).jobJson);
+        const input = store.takeSliceInput(args);
+        const metadata = JSON.parse(input.jobJson);
         captured = {
-          bytes: staged.slice(),
+          bytes: input.bytes,
           modelCount: metadata.model_triangle_count,
           totalLayers: metadata.total_layers,
         };
         throw reachedSlicer;
       }
-      default:
-        throw new Error(`Unexpected native command: ${command}`);
+      default: {
+        const answered = store.answer(command, args, options);
+        if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+        return answered;
+      }
     }
   };
   const restoreWindow = installFakeWindow({
@@ -233,6 +220,9 @@ test('slice input excludes models marked outside the build volume', async () => 
     assert.equal(captured.modelCount, 1);
     assert.equal(captured.totalLayers, 20);
     assert.equal(captured.bytes.length, 36, 'only the selected model reaches the native slicer');
+    assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1, 'a small mesh goes in whole');
+    assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
+    assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
   } finally {
     restoreWindow();
     inside.geometry.geometry.dispose();
@@ -268,31 +258,30 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
     },
   };
   const previousSupportState = getSnapshot();
-  let staged = new Uint8Array(0);
+  const store = fakeSliceMeshStore();
   let captured: { bytes: Uint8Array; modelCount: number } | undefined;
   const getCaptured = () => captured;
   const reachedSlicer = new Error('captured staged tip geometry');
-  const invoke = async (command: string, args?: unknown): Promise<unknown> => {
+  const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
     switch (command) {
-      case 'stage_mesh_binary_set':
-        assert.ok(args instanceof Uint8Array);
-        staged = args.slice();
-        return {};
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
         return;
       case 'slice_solid_native_to_temp_path': {
-        assert.ok(args && typeof args === 'object' && 'jobJson' in args && typeof args.jobJson === 'string');
-        const job = JSON.parse(args.jobJson);
+        const input = store.takeSliceInput(args);
+        const job = JSON.parse(input.jobJson);
         assert.equal(job.mesh_encoding, 'raw_f32');
         assert.equal(Object.hasOwn(job, 'support_tip_shrink_percent'), false, 'tip shrink is geometry, not native metadata');
         assert.equal(Object.hasOwn(job, 'supportTipShrinkPercent'), false);
-        captured = { bytes: staged.slice(), modelCount: job.model_triangle_count };
+        captured = { bytes: input.bytes, modelCount: job.model_triangle_count };
         throw reachedSlicer;
       }
-      default:
-        throw new Error(`Unexpected native command: ${command}`);
+      default: {
+        const answered = store.answer(command, args, options);
+        if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+        return answered;
+      }
     }
   };
   const restoreWindow = installFakeWindow({
@@ -323,7 +312,6 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
     let baselineOtherSupport: number[] | undefined;
     let baselineContactZ: number | undefined;
     for (const { mode, level, percent, diameter } of cases) {
-      staged = new Uint8Array(0);
       captured = undefined;
       await assert.rejects(runSliceExportOrchestrator({
         models: [model], printerProfile, materialProfile,
@@ -374,6 +362,89 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
   } finally {
     setSnapshot(previousSupportState);
     restoreWindow();
+    model.geometry.geometry.dispose();
+  }
+});
+
+function sliceStoreHarness(onSlice: (args: unknown) => Promise<unknown>) {
+  const store = fakeSliceMeshStore();
+  const cancels: unknown[] = [];
+  const invoke = async (command: string, args?: unknown, options?: { headers?: Record<string, string> }): Promise<unknown> => {
+    switch (command) {
+      case 'plugin:event|listen':
+        return 1;
+      case 'plugin:event|unlisten':
+        return;
+      case 'slice_solid_native_to_temp_path':
+        return onSlice(args);
+      case 'cancel_slicing':
+        cancels.push(args);
+        return true;
+      default: {
+        const answered = store.answer(command, args, options);
+        if (answered === NOT_A_STORE_COMMAND) throw new Error(`Unexpected native command: ${command}`);
+        return answered;
+      }
+    }
+  };
+  const restoreWindow = installFakeWindow({
+    dispatchEvent: () => true,
+    __TAURI_INTERNALS__: { invoke, transformCallback: () => 1 },
+    __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+  });
+  const slice = (model: LoadedModel, abortSignal?: AbortSignal) => runSliceExportOrchestrator({
+    models: [model],
+    printerProfile: {
+      id: 'store-printer', name: 'Store printer',
+      buildVolumeMm: { width: 20, depth: 20, height: 20 },
+      display: { resolutionX: 64, resolutionY: 64, outputFormat: '.ctb' },
+    } as PrinterProfile,
+    materialProfile: { id: 'store-material', name: 'Store material', layerHeightMm: 0.05 } as MaterialProfile,
+    filenameBase: 'store-regression',
+    outputMode: 'return',
+    abortSignal,
+  });
+  return { store, cancels, restoreWindow, slice };
+}
+
+test('a slice that fails before taking its mesh leaves nothing in the native store', async () => {
+  const model = modelFromPositions('store-leak', new Float32Array([-2, -2, 0, 2, -2, 0, 0, 2, 1]));
+  const refused = new Error('the slice never started');
+  const { store, restoreWindow, slice } = sliceStoreHarness(async () => {
+    throw refused;
+  });
+  try {
+    await assert.rejects(slice(model), refused);
+    assert.ok(store.calls.includes('mesh_store_finish'));
+    assert.ok(store.calls.includes('mesh_store_drop'), 'the orchestrator dropped the mesh the slice never took');
+    assert.equal(store.entries.size, 0);
+  } finally {
+    restoreWindow();
+    model.geometry.geometry.dispose();
+  }
+});
+
+test('aborting a slice cancels that run by its own token', async () => {
+  const model = modelFromPositions('store-cancel', new Float32Array([-2, -2, 0, 2, -2, 0, 0, 2, 1]));
+  let sliceToken: string | undefined;
+  let markStarted!: () => void;
+  const started = new Promise<void>((resolve) => { markStarted = resolve; });
+  const harness = sliceStoreHarness(async (args) => {
+    sliceToken = harness.store.takeSliceInput(args).cancelToken;
+    markStarted();
+    return new Promise(() => {});
+  });
+  const controller = new AbortController();
+  try {
+    const run = harness.slice(model, controller.signal);
+    await started;
+    controller.abort();
+    await assert.rejects(run, (error: unknown) => (error as Error).name === 'AbortError');
+    assert.ok(sliceToken);
+    assert.deepEqual(harness.cancels, [{ cancelToken: sliceToken }]);
+    assert.equal(harness.store.entries.size, 0);
+  } finally {
+    harness.restoreWindow();
     model.geometry.geometry.dispose();
   }
 });

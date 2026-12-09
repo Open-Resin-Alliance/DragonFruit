@@ -2,6 +2,7 @@
 import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { Trans } from '@lingui/react/macro';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { useIsLinux } from '@/hooks/usePlatform';
@@ -22,6 +23,8 @@ import {
 } from '@/features/network/printerReachabilityStore';
 import { getProfileNetworkUiAdapter } from '@/features/plugins/pluginRegistry';
 import { openProfileSettingsModal } from '@/components/settings/profileModalEvents';
+import { sumScaledResinMl, useModelBaseResinMl } from '@/features/printing/useModelBaseResinMl';
+import { recomputeOn } from '@/utils/compilerControlFlow';
 
 interface ModelStatsCardProps {
   model: LoadedModel | null;
@@ -40,6 +43,20 @@ interface ModelStatsCardProps {
   estimatedLayerCountLabelOverride?: string | null;
   /** The same estimate for every plate. Absent when there is only one plate. */
   estimatedResinTotalLabel?: string | null;
+}
+
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatHoursMinutes(translate: (descriptor: MessageDescriptor) => string, hours: number, minutes: number): string {
+  return translate(msg`${hours} h ${minutes} min`);
+}
+
+function formatMinutesSeconds(translate: (descriptor: MessageDescriptor) => string, minutes: number, seconds: number): string {
+  return translate(msg`${minutes} min ${seconds} s`);
+}
+
+function formatSeconds(translate: (descriptor: MessageDescriptor) => string, seconds: number): string {
+  return translate(msg`${seconds} s`);
 }
 
 export function ModelStatsCard({
@@ -82,9 +99,6 @@ export function ModelStatsCard({
     }, 250);
     return () => window.clearTimeout(timer);
   }, [isFlipped, flatFlipShownFace, useFlatFlip]);
-  const baseResinMlCacheRef = React.useRef<Map<string, number | null>>(new Map());
-  const inFlightBaseResinMlRef = React.useRef<Map<string, Promise<number | null>>>(new Map());
-  const [estimatedResinMl, setEstimatedResinMl] = React.useState<number | null>(null);
   const profileState = React.useSyncExternalStore(subscribeToProfileStore, getProfileStoreSnapshot, getProfileStoreServerSnapshot);
   const printerReachabilityByDeviceId = React.useSyncExternalStore(
     subscribeToPrinterReachability,
@@ -93,7 +107,11 @@ export function ModelStatsCard({
   );
   const activePrinterProfile = React.useMemo(() => getActivePrinterProfile(profileState), [profileState]);
   const networkUiAdapter = React.useMemo(
-    () => getProfileNetworkUiAdapter(activePrinterProfile?.networkSupport),
+    () => {
+      // The profile snapshot moves with the plugin registry, where the adapters live.
+      const networkSupport = activePrinterProfile?.networkSupport;
+      return recomputeOn(profileState, () => getProfileNetworkUiAdapter(networkSupport));
+    },
     [profileState, activePrinterProfile?.networkSupport],
   );
   const activeMaterialProfile = React.useMemo(() => getActiveMaterialProfile(profileState), [profileState]);
@@ -211,9 +229,9 @@ export function ModelStatsCard({
     const minutes = Math.floor((safeSeconds % 3600) / 60);
     const seconds = safeSeconds % 60;
 
-    if (hours > 0) return _(msg`${hours} h ${minutes} min`);
-    if (minutes > 0) return _(msg`${minutes} min ${seconds} s`);
-    return _(msg`${seconds} s`);
+    if (hours > 0) return formatHoursMinutes(_, hours, minutes);
+    if (minutes > 0) return formatMinutesSeconds(_, minutes, seconds);
+    return formatSeconds(_, seconds);
   };
 
 
@@ -284,153 +302,12 @@ export function ModelStatsCard({
     return bottomTime + normalTime + movementOverheadSec;
   }, [effectiveBottomExposureSec, effectiveBottomLayerCount, effectiveNormalExposureSec, numLayers, resinTargetModels.length]);
 
-  const yieldToMainThread = React.useCallback(async () => {
-    await new Promise<void>((resolve) => {
-      if (typeof window !== 'undefined' && typeof (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback === 'function') {
-        (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => void }).requestIdleCallback?.(() => resolve(), { timeout: 16 });
-        return;
-      }
-      setTimeout(resolve, 0);
-    });
-  }, []);
-
-  const computeBaseResinMlChunked = React.useCallback(async (
-    position: { getX: (i: number) => number; getY: (i: number) => number; getZ: (i: number) => number; count: number },
-    index: { getX: (i: number) => number; count: number } | null,
-  ): Promise<number | null> => {
-    let signedVolume = 0;
-
-    const vax = { x: 0, y: 0, z: 0 };
-    const vbx = { x: 0, y: 0, z: 0 };
-    const vcx = { x: 0, y: 0, z: 0 };
-
-    const readVertex = (i: number, out: { x: number; y: number; z: number }) => {
-      out.x = position.getX(i);
-      out.y = position.getY(i);
-      out.z = position.getZ(i);
-    };
-
-    const addTriangle = (ia: number, ib: number, ic: number) => {
-      readVertex(ia, vax);
-      readVertex(ib, vbx);
-      readVertex(ic, vcx);
-
-      signedVolume += (
-        vax.x * (vbx.y * vcx.z - vbx.z * vcx.y)
-        - vax.y * (vbx.x * vcx.z - vbx.z * vcx.x)
-        + vax.z * (vbx.x * vcx.y - vbx.y * vcx.x)
-      ) / 6;
-    };
-
-    const yieldEveryTriangles = 4096;
-    let processedTriangles = 0;
-
-    if (index) {
-      for (let i = 0; i < index.count; i += 3) {
-        addTriangle(index.getX(i), index.getX(i + 1), index.getX(i + 2));
-        processedTriangles += 1;
-        if (processedTriangles % yieldEveryTriangles === 0) {
-          await yieldToMainThread();
-        }
-      }
-    } else {
-      for (let i = 0; i < position.count; i += 3) {
-        addTriangle(i, i + 1, i + 2);
-        processedTriangles += 1;
-        if (processedTriangles % yieldEveryTriangles === 0) {
-          await yieldToMainThread();
-        }
-      }
-    }
-
-    const baseVolumeMm3 = Math.abs(signedVolume);
-    return Number.isFinite(baseVolumeMm3) ? (baseVolumeMm3 / 1000) : null;
-  }, [yieldToMainThread]);
-
-  const getOrComputeBaseResinMl = React.useCallback(async (entry: LoadedModel): Promise<number | null> => {
-    const geometry = entry.geometry.geometry;
-    const positionAttr = geometry.getAttribute('position');
-    if (!positionAttr) return null;
-
-    const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
-    geometry.userData = {
-      ...geometry.userData,
-      resinVolumeSourceKey: sourceKey,
-    };
-
-    const position = positionAttr as {
-      getX: (i: number) => number;
-      getY: (i: number) => number;
-      getZ: (i: number) => number;
-      count: number;
-      version?: number;
-      data?: { version?: number };
-    };
-    const index = geometry.getIndex() as ({ getX: (i: number) => number; count: number; version?: number } | null);
-
-    const positionVersion = position.version ?? position.data?.version ?? 0;
-    const indexVersion = index?.version ?? 0;
-    const cacheKey = `${sourceKey}:${positionVersion}:${indexVersion}`;
-
-    const cached = baseResinMlCacheRef.current.get(cacheKey);
-    if (cached !== undefined) return cached;
-
-    const inFlight = inFlightBaseResinMlRef.current.get(cacheKey);
-    if (inFlight) return inFlight;
-
-    const promise = computeBaseResinMlChunked(position, index)
-      .then((result) => {
-        baseResinMlCacheRef.current.set(cacheKey, result);
-        inFlightBaseResinMlRef.current.delete(cacheKey);
-        return result;
-      })
-      .catch(() => {
-        inFlightBaseResinMlRef.current.delete(cacheKey);
-        return null;
-      });
-
-    inFlightBaseResinMlRef.current.set(cacheKey, promise);
-    return promise;
-  }, [computeBaseResinMlChunked]);
-
-  React.useEffect(() => {
-    let cancelled = false;
-
-    if (resinTargetModels.length === 0) {
-      setEstimatedResinMl(null);
-      return () => {
-        cancelled = true;
-      };
-    }
-
-    const run = async () => {
-      let totalMl = 0;
-      let found = false;
-
-      for (const entry of resinTargetModels) {
-        if (cancelled) return;
-
-        const baseMl = await getOrComputeBaseResinMl(entry);
-        if (cancelled) return;
-        if (baseMl == null) continue;
-
-        const sx = Math.abs(entry.transform.scale.x || 1);
-        const sy = Math.abs(entry.transform.scale.y || 1);
-        const sz = Math.abs(entry.transform.scale.z || 1);
-        totalMl += baseMl * sx * sy * sz;
-        found = true;
-      }
-
-      if (cancelled) return;
-      setEstimatedResinMl(found ? totalMl : null);
-    };
-
-    void run();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [getOrComputeBaseResinMl, resinTargetModels]);
+  // Derived from the shared base-volume cache: a scale step sets no state here.
+  const baseResinMl = useModelBaseResinMl(resinTargetModels);
+  const estimatedResinMl = React.useMemo(() => {
+    const resin = sumScaledResinMl(resinTargetModels, baseResinMl);
+    return resin.pending ? null : resin.ml;
+  }, [baseResinMl, resinTargetModels]);
 
   const estimatedResinCost = React.useMemo(() => {
     if (estimatedResinMl == null || !activeMaterialProfile) return null;

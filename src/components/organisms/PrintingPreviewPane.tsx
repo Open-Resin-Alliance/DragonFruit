@@ -28,7 +28,7 @@ export type PrintingPreviewPaneProps = {
 
   printingPreviewViewportRef: React.RefObject<HTMLDivElement | null>;
   printingPreviewCursor: React.CSSProperties['cursor'];
-  handlePrintingPreviewWheel: (event: React.WheelEvent<HTMLDivElement>) => void;
+  handlePrintingPreviewWheel: (event: WheelEvent) => void;
   handlePrintingPreviewPointerDown: (event: React.PointerEvent<HTMLDivElement>) => void;
   handlePrintingPreviewPointerMove: (event: React.PointerEvent<HTMLDivElement>) => void;
   handlePrintingPreviewPointerEnd: (event: React.PointerEvent<HTMLDivElement>) => void;
@@ -38,8 +38,10 @@ export type PrintingPreviewPaneProps = {
   printingPreviewVisualTransform: string | null | undefined;
 
   models: React.ComponentProps<typeof PrintingLayerGpuPreview>['models'];
-  supportDragGroupRef: React.RefObject<THREE.Group | null>;
-  supportRenderRefreshNonce: number;
+  /** The supports and rafts of the plate being previewed, moved with `models`. */
+  supportGroupRef: React.RefObject<THREE.Group | null>;
+  /** Changes whenever the preview should gather the supports under `supportGroupRef` again. */
+  supportVersion: string;
   printingPreviewScrubUpscaleTransform: string | null | undefined;
 
   printingPreviewPngUrlForDisplay: string | null;
@@ -84,8 +86,8 @@ export function PrintingPreviewPane({
   activePrinterProfile,
   printingPreviewVisualTransform,
   models,
-  supportDragGroupRef,
-  supportRenderRefreshNonce,
+  supportGroupRef,
+  supportVersion,
   printingPreviewScrubUpscaleTransform,
   printingPreviewPngUrlForDisplay,
   isPrintingPngLoaded,
@@ -95,6 +97,16 @@ export function PrintingPreviewPane({
   isPrintingSettledCanvasReady,
 }: PrintingPreviewPaneProps) {
   const { _ } = useLingui();
+
+  // A native, non-passive listener: React listens to wheel passively, so a
+  // preventDefault from onWheel is ignored and the zoom scrolls the page too.
+  React.useEffect(() => {
+    const viewport = printingPreviewViewportRef.current;
+    if (!viewport) return;
+    viewport.addEventListener('wheel', handlePrintingPreviewWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handlePrintingPreviewWheel);
+  }, [printingPreviewViewportRef, handlePrintingPreviewWheel]);
+
   return (
     <div
       className="absolute right-0 w-1/2 min-w-0 grid overflow-hidden"
@@ -146,7 +158,6 @@ export function PrintingPreviewPane({
             // The layer box below sizes itself from this one's content box.
             containerType: 'size',
           }}
-          onWheel={handlePrintingPreviewWheel}
           onPointerDown={handlePrintingPreviewPointerDown}
           onPointerMove={handlePrintingPreviewPointerMove}
           onPointerUp={handlePrintingPreviewPointerEnd}
@@ -192,8 +203,8 @@ export function PrintingPreviewPane({
                       buildPlateDepthMm={activePrinterProfile?.buildVolumeMm?.depth ?? 89}
                       viewportWidthMm={printingPreviewTargetResolution?.viewportWidth}
                       viewportHeightMm={printingPreviewTargetResolution?.viewportHeight}
-                      supportGroupRef={supportDragGroupRef as React.RefObject<THREE.Group>}
-                      supportVersion={supportRenderRefreshNonce}
+                      supportGroupRef={supportGroupRef}
+                      supportVersion={supportVersion}
                       mirrorX={activePrinterProfile?.display?.mirrorX === true}
                       mirrorY={activePrinterProfile?.display?.mirrorY === true}
                       multiMaterialMode={activePrinterProfile?.materialMode === 'multiTank'}

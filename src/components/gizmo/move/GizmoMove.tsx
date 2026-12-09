@@ -3,7 +3,7 @@
 import React, { useMemo, useRef, useState, useEffect, useCallback } from 'react';
 import * as THREE from 'three';
 import { ThreeEvent, useThree } from '@react-three/fiber';
-import { GIZMO_COLORS, GIZMO_SIZES, GIZMO_LIGHTING } from '../constants';
+import { GIZMO_COLORS, GIZMO_SIZES } from '../constants';
 import type { GizmoAxis as AxisType } from '../types';
 import { getCachedConeGeometry, getCachedMoveShaftGeometry, getCachedSphereGeometry } from '../gizmoGeometryCache';
 import { usePicking } from '@/components/picking';
@@ -19,7 +19,6 @@ interface GizmoMoveProps {
   suppressHover?: boolean;
   opacityScale?: number;
   interactionsEnabled?: boolean;
-  enableLighting?: boolean;
   gizmoPosition: THREE.Vector3;
   handleScale?: number;
   moveHandleBidirectional?: boolean;
@@ -53,7 +52,6 @@ export function GizmoMove({
   suppressHover = false,
   opacityScale = 1,
   interactionsEnabled = true,
-  enableLighting = true,
   gizmoPosition,
   handleScale = 1.0,
   moveHandleBidirectional = false,
@@ -79,7 +77,6 @@ export function GizmoMove({
   const axisDeltaRef = useRef(new THREE.Vector3());
   const scratchAxisDirRef = useRef(new THREE.Vector3());
   const scratchAxisToRayRef = useRef(new THREE.Vector3());
-  const scratchCameraOffsetRef = useRef(new THREE.Vector3());
   const { camera, gl } = useThree();
 
   // World-space axis direction. Falls back to hardcoded world axis when
@@ -127,9 +124,11 @@ export function GizmoMove({
   // hides behind the mesh. Which side that is has to be asked of the direction the
   // arrow really points: in the model's own frame, comparing world components
   // would answer for an axis this arrow does not follow.
-  const pointsTowardCamera = axisDirection.dot(
-    scratchCameraOffsetRef.current.subVectors(camera.position, gizmoPosition),
-  ) > 0;
+  // Read coordinate by coordinate: the camera and gizmo vectors change in place, so
+  // only their numbers tell the compiler that the side has changed.
+  const pointsTowardCamera = axisDirection.x * (camera.position.x - gizmoPosition.x)
+    + axisDirection.y * (camera.position.y - gizmoPosition.y)
+    + axisDirection.z * (camera.position.z - gizmoPosition.z) > 0;
 
   const shouldFlipX = axis === 'x' && !disableArrowFlip && pointsTowardCamera;
   const shouldFlipY = axis === 'y' && !disableArrowFlip && pointsTowardCamera;
@@ -268,11 +267,6 @@ export function GizmoMove({
   const opacity = baseOpacity * opacityScale;
   const hoverScale = isActive ? 1.18 : effectiveHovered ? 1.1 : 1.0;
   const dimmedColor = '#cccccc';
-  const lightIntensity = isActive
-    ? GIZMO_LIGHTING.pointLightIntensity.active
-    : effectiveHovered
-    ? GIZMO_LIGHTING.pointLightIntensity.hovered
-    : GIZMO_LIGHTING.pointLightIntensity.idle;
 
   const gradientGeometry = useMemo(
     () => getCachedMoveShaftGeometry(axis, shaftRadius, shaftLength),
@@ -393,26 +387,6 @@ export function GizmoMove({
             />
           </mesh>
         </group>
-      )}
-
-      {enableLighting && !isDimmed && (
-        <pointLight
-          position={arrowTipPosition}
-          color={isActive ? GIZMO_COLORS.active : effectiveHovered ? GIZMO_COLORS.hover : axisColors.end}
-          intensity={lightIntensity}
-          distance={GIZMO_LIGHTING.pointLightDistance}
-          decay={GIZMO_LIGHTING.pointLightDecay}
-        />
-      )}
-
-      {moveHandleBidirectional && enableLighting && !isDimmed && (
-        <pointLight
-          position={oppositeArrowTipPosition}
-          color={isActive ? GIZMO_COLORS.active : effectiveHovered ? GIZMO_COLORS.hover : axisColors.end}
-          intensity={lightIntensity}
-          distance={GIZMO_LIGHTING.pointLightDistance}
-          decay={GIZMO_LIGHTING.pointLightDecay}
-        />
       )}
     </group>
   );

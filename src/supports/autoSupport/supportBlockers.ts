@@ -42,25 +42,78 @@ interface BlockerEntry {
     tris: Set<number>;
     version: number;
     lastDab: THREE.Vector3 | null;
+    /** The mask as last handed to React; rebuilt once `version` moves past it. */
+    mask: SupportBlockerMask | null;
+}
+
+/** One model's mask as React sees it: a new object whenever the mask changes. */
+export interface SupportBlockerMask {
+    readonly version: number;
+    readonly count: number;
+    /** The live set, which keeps mutating; key work on the mask object, not on this. */
+    readonly triangles: ReadonlySet<number>;
+}
+
+/**
+ * Everything the blocker UI draws, replaced on every change. Read it through
+ * useSyncExternalStore: a getter called in a compiled render is cached once
+ * per mount and never sees the store move.
+ */
+export interface SupportBlockerView {
+    readonly version: number;
+    readonly brushSizeMm: number;
+    readonly strokeActive: boolean;
+    readonly hoverPoint: THREE.Vector3 | null;
+    readonly hoverNormal: THREE.Vector3 | null;
+    readonly masks: ReadonlyMap<string, SupportBlockerMask>;
 }
 
 const _entries = new Map<string, BlockerEntry>();
 const _listeners = new Set<SupportBlockerListener>();
 let _globalVersion = 0;
 let _strokeActive = false;
+let _hoverPoint: THREE.Vector3 | null = null;
+let _hoverNormal: THREE.Vector3 | null = null;
 
 function entryFor(modelId: string): BlockerEntry {
     let entry = _entries.get(modelId);
     if (!entry) {
-        entry = { tris: new Set(), version: 0, lastDab: null };
+        entry = { tris: new Set(), version: 0, lastDab: null, mask: null };
         _entries.set(modelId, entry);
     }
     return entry;
 }
 
+let _view: SupportBlockerView | null = null;
+
 function notify(): void {
     _globalVersion++;
+    _view = null;
     for (const listener of _listeners) listener();
+}
+
+function maskOf(entry: BlockerEntry): SupportBlockerMask {
+    if (entry.mask?.version !== entry.version) {
+        entry.mask = { version: entry.version, count: entry.tris.size, triangles: entry.tris };
+    }
+    return entry.mask;
+}
+
+/** The current view; the same object until the store next changes. */
+export function getSupportBlockerView(): SupportBlockerView {
+    if (_view === null) {
+        const masks = new Map<string, SupportBlockerMask>();
+        for (const [modelId, entry] of _entries) masks.set(modelId, maskOf(entry));
+        _view = {
+            version: _globalVersion,
+            brushSizeMm: _brushSizeMm,
+            strokeActive: _strokeActive,
+            hoverPoint: _hoverPoint,
+            hoverNormal: _hoverNormal,
+            masks,
+        };
+    }
+    return _view;
 }
 
 export function subscribeSupportBlockers(listener: SupportBlockerListener): () => void {
@@ -198,9 +251,6 @@ export function isSupportBlockedContact(
     }
     return false;
 }
-
-let _hoverPoint: THREE.Vector3 | null = null;
-let _hoverNormal: THREE.Vector3 | null = null;
 
 /** Model + snapshot captured at stroke start for the history entry. */
 let _strokeModelId: string | null = null;

@@ -14,6 +14,7 @@ import type { MessageDescriptor } from '@lingui/core';
 import { msg, plural } from '@lingui/core/macro';
 import { useLingui } from '@lingui/react';
 import { Trans } from '@lingui/react/macro';
+import { attempt } from '@/utils/compilerControlFlow';
 
 /**
  * A status glyph in a tinted square, drawn as one SVG.
@@ -219,10 +220,11 @@ export function MeshRepairReportModal({ reports, presentation = 'default', onDis
   }, [reports]);
 
   const copyAll = React.useCallback(() => {
-    try {
+    const attempted = attempt(() => {
       const json = JSON.stringify(reports.map((r) => ({ modelName: r.modelName, report: r.report })), null, 2);
       void navigator.clipboard?.writeText(json);
-    } catch {
+    });
+    if (!attempted.ok) {
       // ignore clipboard failures
     }
   }, [reports]);

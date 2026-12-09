@@ -65,6 +65,7 @@ export function NumberInput({ value, onChange, className, onBlur, showStepper = 
   // Current string in the input
   const [displayValue, setDisplayValue] = useState(formatValue(safeValue));
   const isEditing = useRef(false);
+  const inputRef = useRef<HTMLInputElement | null>(null);
 
   // Sync with external value changes when not editing
   useEffect(() => {
@@ -123,19 +124,27 @@ export function NumberInput({ value, onChange, className, onBlur, showStepper = 
     onChange?.(normalized);
   }, [displayValue, fmt, formatValue, maxBound, minBound, onChange, props.disabled, safeValue, stepPrecision, stepSize]);
 
-  const handleWheel = (e: React.WheelEvent<HTMLInputElement>) => {
-    if (props.onWheel) props.onWheel(e);
-    if (e.defaultPrevented) return;
-    if (props.disabled || props.readOnly) return;
-
-    // Dominant axis, not deltaY: Shift+wheel arrives as horizontal scroll, and
-    // Shift is what ScrollLockedInputs requires to step an unfocused field.
-    const direction = wheelStepDirection(e);
-    if (direction === 0) return;
-
-    e.preventDefault();
-    applyStepDelta(direction);
-  };
+  // React's wheel listener is passive, so preventDefault() in onWheel is ignored
+  // (and logged): the wheel stepped the value and scrolled the panel too. A
+  // native non-passive listener consumes the event. ScrollLockedInputs has
+  // already cancelled it, in the capture phase, unless the field is focused or
+  // Shift is held, so that is when it steps.
+  const isInert = Boolean(props.disabled || props.readOnly);
+  useEffect(() => {
+    const input = inputRef.current;
+    if (!input || isInert) return undefined;
+    const handleWheel = (event: WheelEvent) => {
+      if (event.defaultPrevented) return;
+      // Dominant axis, not deltaY: Shift+wheel arrives as horizontal scroll.
+      const direction = wheelStepDirection(event);
+      if (direction === 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      applyStepDelta(direction);
+    };
+    input.addEventListener('wheel', handleWheel, { passive: false });
+    return () => input.removeEventListener('wheel', handleWheel);
+  }, [applyStepDelta, isInert]);
 
   const parsedCurrent = fmt.parse(displayValue);
   const currentValue = Number.isFinite(parsedCurrent) ? parsedCurrent : safeValue;
@@ -152,7 +161,7 @@ export function NumberInput({ value, onChange, className, onBlur, showStepper = 
         onChange={handleChange}
         onBlur={handleBlur}
         onFocus={handleFocus}
-        onWheel={handleWheel}
+        ref={inputRef}
         className={className}
       />
     );
@@ -168,7 +177,7 @@ export function NumberInput({ value, onChange, className, onBlur, showStepper = 
         onChange={handleChange}
         onBlur={handleBlur}
         onFocus={handleFocus}
-        onWheel={handleWheel}
+        ref={inputRef}
         className={className}
       />
 

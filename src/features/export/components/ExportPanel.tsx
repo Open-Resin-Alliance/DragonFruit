@@ -23,6 +23,7 @@ import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { pickDirectoryWithNativeDialog } from '@/features/slicing/tauri/nativeSlicerBridge';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import { Tooltip } from '@/components/ui/Tooltip';
+import { attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 interface ExportPanelProps {
   models: LoadedModel[];
@@ -347,65 +348,69 @@ export function ExportPanel({
     onExportProgress?.(true);
 
     setTimeout(async () => {
-      try {
-        let exportThumbnailPng: Uint8Array | null = null;
-        if (effectiveOptions.format === 'voxl' && captureSceneThumbnailPng) {
-          try {
-            exportThumbnailPng = await captureSceneThumbnailPng();
-          } catch (thumbnailError) {
-            console.warn('[ExportPanel] Scene thumbnail capture failed for VOXL export; continuing without thumbnail.', thumbnailError);
+      await withCleanupAsync(async () => {
+        const attempted = await attemptAsync(async () => {
+          let exportThumbnailPng: Uint8Array | null = null;
+          if (effectiveOptions.format === 'voxl' && captureSceneThumbnailPng) {
+            try {
+              exportThumbnailPng = await captureSceneThumbnailPng();
+            } catch (thumbnailError) {
+              console.warn('[ExportPanel] Scene thumbnail capture failed for VOXL export; continuing without thumbnail.', thumbnailError);
+            }
           }
+
+          const exportRoot = new THREE.Group();
+          if (effectiveOptions.includeModel) {
+            scopeModels.forEach((model) => {
+              exportRoot.add(buildModelGroup(model));
+            });
+            exportRoot.updateMatrixWorld(true);
+          }
+
+          const scopedModelIds = scopeModels.map((model) => model.id);
+          const scopedActiveModelId = exportScope === 'active_model'
+            ? (activeModel?.id ?? null)
+            : (scopedModelIds.includes(activeModelId ?? '') ? activeModelId : scopedModelIds[0] ?? null);
+
+          const scopedSelectedModelIds = (selectedModelIds ?? [])
+            .filter((id) => scopedModelIds.includes(id));
+
+          const savedPath = await ExportManager.exportScene(
+            effectiveOptions.includeModel ? exportRoot : null,
+            supportsRef?.current || null,
+            {
+              ...effectiveOptions,
+              filename: suggestedFileName || 'export',
+            },
+            {
+              models: scopeModels,
+              layerSettingsRanges: capturedRanges,
+              activeModelId: scopedActiveModelId,
+              selectedModelIds: scopedSelectedModelIds.length > 0
+                ? scopedSelectedModelIds
+                : (scopedActiveModelId ? [scopedActiveModelId] : []),
+              exportThumbnailPng,
+              // A bundled scene carries its beds, so opening it back up finds the plates
+              // where they were rather than everything piled on the first one.
+              ...(plateGroups && plateGroups.length > 0
+                ? {
+                    plates: plateGroups.map((plate) => ({ id: plate.id, name: plate.name })),
+                    ...(activePlateId ? { activePlateId } : {}),
+                  }
+                : {}),
+            },
+          );
+          if (savedPath) onExportSuccess?.(savedPath);
+        });
+        if (!attempted.ok) {
+          const err = attempted.error;
+          console.error('Export failed:', err);
+          onExportError?.(_(msg`Export failed. Check console for details.`));
         }
-
-        const exportRoot = new THREE.Group();
-        if (effectiveOptions.includeModel) {
-          scopeModels.forEach((model) => {
-            exportRoot.add(buildModelGroup(model));
-          });
-          exportRoot.updateMatrixWorld(true);
-        }
-
-        const scopedModelIds = scopeModels.map((model) => model.id);
-        const scopedActiveModelId = exportScope === 'active_model'
-          ? (activeModel?.id ?? null)
-          : (scopedModelIds.includes(activeModelId ?? '') ? activeModelId : scopedModelIds[0] ?? null);
-
-        const scopedSelectedModelIds = (selectedModelIds ?? [])
-          .filter((id) => scopedModelIds.includes(id));
-
-        const savedPath = await ExportManager.exportScene(
-          effectiveOptions.includeModel ? exportRoot : null,
-          supportsRef?.current || null,
-          {
-            ...effectiveOptions,
-            filename: suggestedFileName || 'export',
-          },
-          {
-            models: scopeModels,
-            layerSettingsRanges: capturedRanges,
-            activeModelId: scopedActiveModelId,
-            selectedModelIds: scopedSelectedModelIds.length > 0
-              ? scopedSelectedModelIds
-              : (scopedActiveModelId ? [scopedActiveModelId] : []),
-            exportThumbnailPng,
-            // A bundled scene carries its beds, so opening it back up finds the plates
-            // where they were rather than everything piled on the first one.
-            ...(plateGroups && plateGroups.length > 0
-              ? {
-                  plates: plateGroups.map((plate) => ({ id: plate.id, name: plate.name })),
-                  ...(activePlateId ? { activePlateId } : {}),
-                }
-              : {}),
-          },
-        );
-        if (savedPath) onExportSuccess?.(savedPath);
-      } catch (err) {
-        console.error('Export failed:', err);
-        onExportError?.(_(msg`Export failed. Check console for details.`));
-      } finally {
+      }, () => {
         setIsExporting(false);
         onExportProgress?.(false);
-      }
+      });
     }, 100);
   };
 
@@ -423,66 +428,69 @@ export function ExportPanel({
     setIsExportingIndividually(true);
     onExportProgress?.(true);
 
-    try {
-      const targetDirectory = (await pickDirectoryWithNativeDialog()).trim();
-      if (!targetDirectory) return;
+    return await withCleanupAsync(async () => {
+      const attempted = await attemptAsync(async () => {
+        const targetDirectory = (await pickDirectoryWithNativeDialog()).trim();
+        if (!targetDirectory) return;
 
-      const extension = effectiveOptions.format === '3mf'
-        ? '3mf'
-        : effectiveOptions.format === 'voxl'
-          ? 'voxl'
-          : 'stl';
+        const extension = effectiveOptions.format === '3mf'
+          ? '3mf'
+          : effectiveOptions.format === 'voxl'
+            ? 'voxl'
+            : 'stl';
 
-      const nameCounts = new Map<string, number>();
-      const savedPaths: string[] = [];
+        const nameCounts = new Map<string, number>();
+        const savedPaths: string[] = [];
 
-      for (const group of exportableGroups) {
-        const normalizedBaseName = normalizeExportBaseName(group.name || 'model');
-        const seenCount = nameCounts.get(normalizedBaseName) ?? 0;
-        nameCounts.set(normalizedBaseName, seenCount + 1);
-        const dedupedBaseName = seenCount > 0 ? `${normalizedBaseName}_${seenCount + 1}` : normalizedBaseName;
+        for (const group of exportableGroups) {
+          const normalizedBaseName = normalizeExportBaseName(group.name || 'model');
+          const seenCount = nameCounts.get(normalizedBaseName) ?? 0;
+          nameCounts.set(normalizedBaseName, seenCount + 1);
+          const dedupedBaseName = seenCount > 0 ? `${normalizedBaseName}_${seenCount + 1}` : normalizedBaseName;
 
-        const nativePath = joinNativePath(targetDirectory, `${dedupedBaseName}.${extension}`);
+          const nativePath = joinNativePath(targetDirectory, `${dedupedBaseName}.${extension}`);
 
-        const exportRoot = new THREE.Group();
-        if (effectiveOptions.includeModel) {
-          group.models.forEach((model) => exportRoot.add(buildModelGroup(model)));
-          exportRoot.updateMatrixWorld(true);
+          const exportRoot = new THREE.Group();
+          if (effectiveOptions.includeModel) {
+            group.models.forEach((model) => exportRoot.add(buildModelGroup(model)));
+            exportRoot.updateMatrixWorld(true);
+          }
+
+          const scopedModelIds = group.models.map((model) => model.id);
+          const scopedActiveModelId = scopedModelIds.includes(activeModelId ?? '')
+            ? activeModelId
+            : (scopedModelIds[0] ?? null);
+
+          const savedPath = await ExportManager.exportScene(
+            effectiveOptions.includeModel ? exportRoot : null,
+            supportsRef?.current || null,
+            {
+              ...effectiveOptions,
+              filename: dedupedBaseName,
+            },
+            {
+              models: group.models,
+              layerSettingsRanges: capturedRanges,
+              activeModelId: scopedActiveModelId,
+              selectedModelIds: scopedModelIds,
+              exportThumbnailPng: null,
+            },
+            {
+              nativePath,
+            },
+          );
+
+          if (savedPath) {
+            savedPaths.push(savedPath);
+          }
         }
 
-        const scopedModelIds = group.models.map((model) => model.id);
-        const scopedActiveModelId = scopedModelIds.includes(activeModelId ?? '')
-          ? activeModelId
-          : (scopedModelIds[0] ?? null);
-
-        const savedPath = await ExportManager.exportScene(
-          effectiveOptions.includeModel ? exportRoot : null,
-          supportsRef?.current || null,
-          {
-            ...effectiveOptions,
-            filename: dedupedBaseName,
-          },
-          {
-            models: group.models,
-            layerSettingsRanges: capturedRanges,
-            activeModelId: scopedActiveModelId,
-            selectedModelIds: scopedModelIds,
-            exportThumbnailPng: null,
-          },
-          {
-            nativePath,
-          },
-        );
-
-        if (savedPath) {
-          savedPaths.push(savedPath);
+        if (savedPaths.length > 0) {
+          onExportSuccess?.(targetDirectory);
         }
-      }
-
-      if (savedPaths.length > 0) {
-        onExportSuccess?.(targetDirectory);
-      }
-    } catch (error) {
+      });
+      if (attempted.ok) return attempted.value;
+      const error = attempted.error;
       const message = error instanceof Error ? error.message : String(error ?? 'Unknown error');
       const normalized = message.toLowerCase();
       if (normalized.includes('cancelled by user') || normalized.includes('canceled by user')) {
@@ -490,10 +498,10 @@ export function ExportPanel({
       }
       console.error('Grouped export failed:', error);
       onExportError?.(_(msg`Export failed. Check console for details.`));
-    } finally {
+    }, () => {
       setIsExportingIndividually(false);
       onExportProgress?.(false);
-    }
+    });
   };
 
   /** One file per plate, each named for the plate and holding the models on it. */

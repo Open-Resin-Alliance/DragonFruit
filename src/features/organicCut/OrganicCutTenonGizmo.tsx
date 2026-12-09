@@ -13,6 +13,110 @@ import { useOrganicCutColorNumbers } from './useOrganicCutColors';
 /** The tenon has two rotations, not three: the lean (green ring) and the roll. */
 const LEAN_AND_ROLL_RINGS: GizmoAxis[] = ['y', 'z'];
 
+type Vec3Like = { x: number; y: number; z: number };
+
+/** The tenon gizmo's world placement, from its model-local frame and the model's transform. */
+function worldTenonGizmoFor(
+  tenonFrame: TenonPreviewFrame,
+  basisRoll: number,
+  meshLocalOffset: THREE.Vector3,
+  transform: { position: Vec3Like; rotation: Vec3Like; scale: Vec3Like },
+) {
+  // Local frame vectors.
+  const anchorL = new THREE.Vector3(...tenonFrame.anchor);
+  const uL = new THREE.Vector3(...tenonFrame.u).normalize();
+  const vL = new THREE.Vector3(...tenonFrame.v).normalize();
+  const axisL = new THREE.Vector3(...tenonFrame.axis).normalize();
+  // The model's local→world matrix = plate(position,quat,scale) ∘ meshLocalOffset.
+  const modelQuat = quaternionFromGlobalEuler(transform.rotation);
+  const outer = new THREE.Matrix4().compose(
+    new THREE.Vector3(transform.position.x, transform.position.y, transform.position.z),
+    modelQuat,
+    new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z),
+  );
+  const inner = new THREE.Matrix4().makeTranslation(
+    meshLocalOffset.x,
+    meshLocalOffset.y,
+    meshLocalOffset.z,
+  );
+  const localToWorld = outer.multiply(inner);
+  // World anchor.
+  const anchorW = anchorL.clone().applyMatrix4(localToWorld);
+  // World basis directions (rotation+scale only → transform as directions, then
+  // renormalize, so non-uniform plate scale doesn't skew the gizmo orientation).
+  const normalMat = new THREE.Matrix3().getNormalMatrix(localToWorld);
+  const uW = uL.clone().applyMatrix3(normalMat).normalize();
+  const vW = vL.clone().applyMatrix3(normalMat).normalize();
+  const axisW = axisL.clone().applyMatrix3(normalMat).normalize();
+  // The in-plane basis is ROLLED with the tenon: the lean plane turns with the roll
+  // (that is what the roll ring is FOR), so the lean ring has to turn with it or
+  // it would stop showing where the tenon is about to tip.
+  // Turned by −roll for the sign reason in `leanAzimuthFor`: this is the frame
+  // the body actually ends up in.
+  const cr = Math.cos(basisRoll);
+  const sr = Math.sin(basisRoll);
+  const uR = uW.clone().multiplyScalar(cr).sub(vW.clone().multiplyScalar(sr)).normalize();
+  const vR = uW.clone().multiplyScalar(sr).add(vW.clone().multiplyScalar(cr)).normalize();
+  // The gizmo's local Y is the tenon's rolled u — the axis the lean turns about —
+  // so the GREEN ring is the lean. Right-handed with z = axis means x = y × z =
+  // u × axis = −v.
+  const basis = new THREE.Matrix4().makeBasis(vR.clone().negate(), uR, axisW);
+  const quat = new THREE.Quaternion().setFromRotationMatrix(basis);
+  const euler = new THREE.Euler().setFromQuaternion(quat);
+  return {
+    position: [anchorW.x, anchorW.y, anchorW.z] as [number, number, number],
+    rotation: [euler.x, euler.y, euler.z] as [number, number, number],
+    anchorW,
+    axisW,
+    // Kept for the base handle's drag: the pointer lands in WORLD space and the
+    // offsets are LOCAL millimeters, so the hit has to come back through this.
+    worldToLocal: new THREE.Matrix4().copy(localToWorld).invert(),
+    uL,
+    vL,
+    anchorL,
+  };
+}
+
+/**
+ * Report this handle as the NEAREST hit, whatever its real depth.
+ *
+ * R3F sorts intersections by distance and runs the handlers nearest-first, and
+ * the tenon's anchor sits on the cut face — buried inside the body. The model
+ * surface in front therefore won every click and read it as "add a waypoint",
+ * both inside and outside the picking provider. Forcing the distance is the
+ * pointer-side twin of the `depthTest: false` this overlay already draws with:
+ * if the ray passes through the handle, the handle gets it.
+ */
+function raycastAlwaysNearest(this: THREE.Mesh, raycaster: THREE.Raycaster, intersects: THREE.Intersection[]) {
+  const own: THREE.Intersection[] = [];
+  THREE.Mesh.prototype.raycast.call(this, raycaster, own);
+  for (const hit of own) intersects.push({ ...hit, distance: 1e-6 });
+}
+
+type PointerCaptureTarget = {
+  setPointerCapture?: (id: number) => void;
+  hasPointerCapture?: (id: number) => boolean;
+  releasePointerCapture?: (id: number) => void;
+};
+
+/** Best-effort: an R3F target may have no capture, or refuse it. */
+function capturePointer(target: unknown, pointerId: number): void {
+  try {
+    (target as PointerCaptureTarget).setPointerCapture?.(pointerId);
+  } catch {
+    /* capture is best-effort */
+  }
+}
+
+function releasePointer(target: unknown, pointerId: number): void {
+  try {
+    const capture = target as PointerCaptureTarget;
+    if (capture.hasPointerCapture?.(pointerId)) capture.releasePointerCapture?.(pointerId);
+  } catch {
+    /* best-effort release */
+  }
+}
+
 export interface OrganicCutTenonGizmoProps {
   /** All loaded models (to find the active one for its geometry/offset). */
   models: LoadedModel[];
@@ -156,64 +260,17 @@ export function OrganicCutTenonGizmo({
   const tsz = transform?.scale.z ?? 1;
   const hasTransform = !!transform;
 
-  const worldTenonGizmo = useMemo(() => {
-    if (!tenonFrame || !transform) return null;
-    // Local frame vectors.
-    const anchorL = new THREE.Vector3(...tenonFrame.anchor);
-    const uL = new THREE.Vector3(...tenonFrame.u).normalize();
-    const vL = new THREE.Vector3(...tenonFrame.v).normalize();
-    const axisL = new THREE.Vector3(...tenonFrame.axis).normalize();
-    // The model's local→world matrix = plate(position,quat,scale) ∘ meshLocalOffset.
-    const modelQuat = quaternionFromGlobalEuler(transform.rotation);
-    const outer = new THREE.Matrix4().compose(
-      new THREE.Vector3(transform.position.x, transform.position.y, transform.position.z),
-      modelQuat,
-      new THREE.Vector3(transform.scale.x, transform.scale.y, transform.scale.z),
-    );
-    const inner = new THREE.Matrix4().makeTranslation(
-      meshLocalOffset.x,
-      meshLocalOffset.y,
-      meshLocalOffset.z,
-    );
-    const localToWorld = outer.multiply(inner);
-    // World anchor.
-    const anchorW = anchorL.clone().applyMatrix4(localToWorld);
-    // World basis directions (rotation+scale only → transform as directions, then
-    // renormalize, so non-uniform plate scale doesn't skew the gizmo orientation).
-    const normalMat = new THREE.Matrix3().getNormalMatrix(localToWorld);
-    const uW = uL.clone().applyMatrix3(normalMat).normalize();
-    const vW = vL.clone().applyMatrix3(normalMat).normalize();
-    const axisW = axisL.clone().applyMatrix3(normalMat).normalize();
-    // The in-plane basis is ROLLED with the tenon: the lean plane turns with the roll
-    // (that is what the roll ring is FOR), so the lean ring has to turn with it or
-    // it would stop showing where the tenon is about to tip.
-    // Turned by −roll for the sign reason in `leanAzimuthFor`: this is the frame
-    // the body actually ends up in.
-    const cr = Math.cos(basisRoll);
-    const sr = Math.sin(basisRoll);
-    const uR = uW.clone().multiplyScalar(cr).sub(vW.clone().multiplyScalar(sr)).normalize();
-    const vR = uW.clone().multiplyScalar(sr).add(vW.clone().multiplyScalar(cr)).normalize();
-    // The gizmo's local Y is the tenon's rolled u — the axis the lean turns about —
-    // so the GREEN ring is the lean. Right-handed with z = axis means x = y × z =
-    // u × axis = −v.
-    const basis = new THREE.Matrix4().makeBasis(vR.clone().negate(), uR, axisW);
-    const quat = new THREE.Quaternion().setFromRotationMatrix(basis);
-    const euler = new THREE.Euler().setFromQuaternion(quat);
-    return {
-      position: [anchorW.x, anchorW.y, anchorW.z] as [number, number, number],
-      rotation: [euler.x, euler.y, euler.z] as [number, number, number],
-      anchorW,
-      axisW,
-      // Kept for the base handle's drag: the pointer lands in WORLD space and the
-      // offsets are LOCAL millimeters, so the hit has to come back through this.
-      worldToLocal: new THREE.Matrix4().copy(localToWorld).invert(),
-      uL,
-      vL,
-      anchorL,
-    };
-    // Depend on primitive transform values (not the churning object) + tenonFrame.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tenonFrame, basisRoll, meshLocalOffset, hasTransform, tpx, tpy, tpz, trx, try_, trz, tsx, tsy, tsz]);
+  const worldTenonGizmo = useMemo(
+    () =>
+      tenonFrame && hasTransform
+        ? worldTenonGizmoFor(tenonFrame, basisRoll, meshLocalOffset, {
+            position: { x: tpx, y: tpy, z: tpz },
+            rotation: { x: trx, y: try_, z: trz },
+            scale: { x: tsx, y: tsy, z: tsz },
+          })
+        : null,
+    [tenonFrame, basisRoll, meshLocalOffset, hasTransform, tpx, tpy, tpz, trx, try_, trz, tsx, tsy, tsz],
+  );
 
   const handleGizmoRotate = useCallback(
     (axis: GizmoAxis, delta: number): number => {
@@ -343,12 +400,7 @@ export function OrganicCutTenonGizmo({
     (e: ThreeEvent<PointerEvent>) => {
       if (e.button !== 0 || !onTenonAnchorChange) return;
       e.stopPropagation();
-      try {
-        (e.currentTarget as unknown as { setPointerCapture?: (id: number) => void })
-          .setPointerCapture?.(e.pointerId);
-      } catch {
-        /* capture is best-effort */
-      }
+      capturePointer(e.currentTarget, e.pointerId);
       // No grab offset to remember: the tenon goes where the pointer is. It used to
       // be dragged grab-relative because the offset accumulated deltas and drift
       // would compound; an absolute point has nothing to accumulate.
@@ -375,15 +427,7 @@ export function OrganicCutTenonGizmo({
     (e: ThreeEvent<PointerEvent>) => {
       if (!draggingRef.current) return;
       e.stopPropagation();
-      try {
-        const target = e.currentTarget as unknown as {
-          hasPointerCapture?: (id: number) => boolean;
-          releasePointerCapture?: (id: number) => void;
-        };
-        if (target.hasPointerCapture?.(e.pointerId)) target.releasePointerCapture?.(e.pointerId);
-      } catch {
-        /* best-effort release */
-      }
+      releasePointer(e.currentTarget, e.pointerId);
       draggingRef.current = false;
       setDraggingHandle(false);
       onDragStateChange?.(false);
@@ -430,27 +474,6 @@ export function OrganicCutTenonGizmo({
     [handleRadius],
   );
 
-  /**
-   * Report this handle as the NEAREST hit, whatever its real depth.
-   *
-   * R3F sorts intersections by distance and runs the handlers nearest-first, and
-   * the tenon's anchor sits on the cut face — buried inside the body. The model
-   * surface in front therefore won every click and read it as "add a waypoint",
-   * both inside and outside the picking provider. Forcing the distance is the
-   * pointer-side twin of the `depthTest: false` this overlay already draws with:
-   * if the ray passes through the handle, the handle gets it.
-   */
-  const grabRaycast = useMemo(() => {
-    return function raycastAlwaysNearest(
-      this: THREE.Mesh,
-      raycaster: THREE.Raycaster,
-      intersects: THREE.Intersection[],
-    ) {
-      const own: THREE.Intersection[] = [];
-      THREE.Mesh.prototype.raycast.call(this, raycaster, own);
-      for (const hit of own) intersects.push({ ...hit, distance: 1e-6 });
-    };
-  }, []);
 
   /**
    * The crosshair's world position: the anchor, which during a drag is already
@@ -506,7 +529,7 @@ export function OrganicCutTenonGizmo({
         {/* Invisible grab volume. A sphere rather than a disc in the cut plane:
             seen edge-on a disc is a line and there is nothing left to grab. */}
         <mesh
-          raycast={grabRaycast}
+          raycast={raycastAlwaysNearest}
           renderOrder={1002}
           frustumCulled={false}
           onPointerDown={handlePointerDown}
