@@ -35,9 +35,11 @@ export const AUTO_PLACE_STEPS = [
   'Analysing supports',
   'Fanning leaves',
   'Checking coverage',
+  'Merging trunk roots',
   'Resizing supports',
   'Compiling report',
   'Bracing supports',
+  'Verifying slice islands',
 ] as const;
 
 export const AUTO_PLACE_STEP_COUNT = AUTO_PLACE_STEPS.length;

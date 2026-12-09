@@ -48,6 +48,11 @@ const STEEP_FLAT_MAX_ANGLE_DEG: f32 = 85.0;
 /// threshold, and tunable: too low and every chamfer on a sculpted model gets
 /// a patch.
 const STEEP_FLAT_MIN_AREA_MM2: f32 = 150.0;
+/// Height window (mm) above `base_z` where curved bottom-rim steep-back transition
+/// strips use the lowered [`STEEP_FLAT_LOW_Z_MIN_AREA_MM2`] area floor.
+const STEEP_FLAT_LOW_Z_BAND_MM: f32 = 30.0;
+/// 3D area floor (mm²) for steep-flat patches in the lowest 30 mm above `base_z`.
+const STEEP_FLAT_LOW_Z_MIN_AREA_MM2: f32 = 40.0;
 /// How far a triangle's normal may sit from the growing patch's running mean
 /// normal (deg). This is what keeps a patch to ONE face: a crease splits it,
 /// so a sculpted face contributes its own flat parts instead of dragging every
@@ -56,6 +61,11 @@ const STEEP_FLAT_MIN_AREA_MM2: f32 = 150.0;
 /// outruns the running mean (the accepted false positive in
 /// `docs/dev/auto-supports.md`).
 const STEEP_FLAT_NORMAL_TOL_DEG: f32 = 20.0;
+/// Maximum neighbor-to-current-triangle dihedral angle (deg) allowed to chain
+/// smoothly curved cylindrical/filleted transition bands past [`STEEP_FLAT_NORMAL_TOL_DEG`].
+const STEEP_FLAT_SMOOTH_DIHEDRAL_DEG: f32 = 8.0;
+/// Running-mean normal ceiling (deg) when growing via smooth dihedral continuity.
+const STEEP_FLAT_SMOOTH_MAX_MEAN_DEG: f32 = 35.0;
 
 /// Binary raster of a region's XY-projected footprint — the containment test
 /// the density grid stage uses to place supports only inside the region.
@@ -767,6 +777,9 @@ fn classify_steep_flats(
     // so θ ≥ self-support ⟺ nz ≥ threshold, and θ ≤ max ⟺ nz ≤ -cos(max).
     let steep_ceiling = -STEEP_FLAT_MAX_ANGLE_DEG.to_radians().cos();
     let cos_tol = STEEP_FLAT_NORMAL_TOL_DEG.to_radians().cos();
+    let cos_smooth_dihedral = STEEP_FLAT_SMOOTH_DIHEDRAL_DEG.to_radians().cos();
+    let cos_smooth_mean = STEEP_FLAT_SMOOTH_MAX_MEAN_DEG.to_radians().cos();
+    let cos_min_curvature = 1.0_f32.to_radians().cos();
     let in_band = |fi: usize| {
         let nz = normal[fi].z;
         nz >= self_support_threshold && nz <= steep_ceiling
@@ -784,6 +797,11 @@ fn classify_steep_flats(
         claimed[seed as usize] = true;
         let mut acc = [0f32; 3];
         let mut area = 0f32;
+        let mut patch_min_z = f32::INFINITY;
+        let mut has_smooth_curvature = false;
+        for v in mesh.tri_positions(seed) {
+            patch_min_z = patch_min_z.min(v.z);
+        }
         let mut members: Vec<u32> = vec![seed];
         queue.clear();
         queue.push_back(seed);
@@ -799,6 +817,7 @@ fn classify_steep_flats(
             } else {
                 (0.0, 0.0, -1.0)
             };
+            let cur_n = normal[fi as usize];
 
             neighbors.clear();
             let tri = mesh.triangles[fi as usize];
@@ -819,11 +838,22 @@ fn classify_steep_flats(
                     continue;
                 }
                 let n = normal[nb as usize];
-                if mx * n.x + my * n.y + mz * n.z < cos_tol {
+                let dot_mean = mx * n.x + my * n.y + mz * n.z;
+                let dot_cur = cur_n.x * n.x + cur_n.y * n.y + cur_n.z * n.z;
+                let within_planar_tol = dot_mean >= cos_tol;
+                let within_smooth_dihedral =
+                    dot_cur >= cos_smooth_dihedral && dot_mean >= cos_smooth_mean;
+                if !within_planar_tol && !within_smooth_dihedral {
                     continue;
+                }
+                if dot_cur <= cos_min_curvature && dot_cur >= cos_smooth_dihedral {
+                    has_smooth_curvature = true;
                 }
                 claimed[nb as usize] = true;
                 members.push(nb);
+                for v in mesh.tri_positions(nb) {
+                    patch_min_z = patch_min_z.min(v.z);
+                }
                 let tri_area = mesh.tri_area(nb);
                 area += tri_area;
                 accumulate_normal(&mut acc, n, tri_area);
@@ -831,7 +861,12 @@ fn classify_steep_flats(
             }
         }
 
-        if area < STEEP_FLAT_MIN_AREA_MM2 {
+        let min_area_mm2 = if has_smooth_curvature && patch_min_z <= base_z + STEEP_FLAT_LOW_Z_BAND_MM {
+            STEEP_FLAT_LOW_Z_MIN_AREA_MM2
+        } else {
+            STEEP_FLAT_MIN_AREA_MM2
+        };
+        if area < min_area_mm2 {
             continue;
         }
         // build_region's footprint raster keeps the first triangle per pixel,
@@ -4748,6 +4783,112 @@ mod tests {
         assert!(
             elapsed_ms < 500,
             "220 mm tilted ring standoff EDT took {elapsed_ms} ms, expected < 500 ms"
+        );
+    }
+
+    #[test]
+    fn curved_low_z_steep_back_patch_is_classified_with_dihedral_continuity() {
+        // Helper: upward-facing base marker triangle at z = 0 so `base_z == 0.0` without
+        // adding any downward-facing overhang area.
+        let base_marker = [
+            -5.0_f32, -30.0, 0.0,
+             5.0,     -30.0, 0.0,
+             0.0,     -25.0, 0.0,
+        ];
+
+        // 1) Gently curved 6-strip transition band (5 interior seams x 5°/strip = 25° arc,
+        //    slopes 50°..75° around ~62.5° mean, 55 mm² total 3D area, z = 2.0..18.0 mm above base_z = 0).
+        let strip_angles = [50.0_f32, 55.0, 60.0, 65.0, 70.0, 75.0];
+        let sin_sum: f32 = strip_angles.iter().map(|a| a.to_radians().sin()).sum();
+        let strip_len = 16.0 / sin_sum; // exact z span 2.0 -> 18.0 mm
+        let total_len = strip_len * strip_angles.len() as f32;
+        let width = 55.0 / total_len; // exact 55.0 mm² total 3D area
+
+        let mut curved_soup = Vec::from(base_marker);
+        let mut cur_y = 0.0_f32;
+        let mut cur_z = 2.0_f32;
+        for &deg in &strip_angles {
+            let rad = deg.to_radians();
+            let next_y = cur_y - strip_len * rad.cos();
+            let next_z = cur_z + strip_len * rad.sin();
+            // Winding gives downward normal (0, -sin deg, -cos deg)
+            curved_soup.extend_from_slice(&[
+                0.0,   cur_y,  cur_z,
+                width, cur_y,  cur_z,
+                width, next_y, next_z,
+                0.0,   cur_y,  cur_z,
+                width, next_y, next_z,
+                0.0,   next_y, next_z,
+            ]);
+            cur_y = next_y;
+            cur_z = next_z;
+        }
+
+        let regions = overhang_and_stability_from_soup(&curved_soup, 45.0, 0.25, false).0;
+        let steep_regions: Vec<_> = regions.iter().filter(|r| r.steep_flat).collect();
+        assert_eq!(
+            steep_regions.len(),
+            1,
+            "expected curved 55 mm² low-Z steep-back band to unify into 1 steep_flat region, got {regions:?}"
+        );
+        assert!(
+            (steep_regions[0].area_mm2 - 55.0).abs() < 1.0,
+            "expected unified area ~55 mm², got {}",
+            steep_regions[0].area_mm2
+        );
+        assert!(
+            steep_regions[0].min_z >= 1.9 && steep_regions[0].max_z <= 18.1,
+            "expected z in [2..18], got {}..{}",
+            steep_regions[0].min_z,
+            steep_regions[0].max_z
+        );
+
+        // 2) Tiny 15 mm² steep facet at low Z (z = 2..5.5 mm above base_z = 0) stays excluded.
+        let mut tiny_soup = Vec::from(base_marker);
+        let tiny_rad = 60.0_f32.to_radians();
+        let tiny_len = 4.0_f32;
+        let tiny_w = 15.0 / tiny_len;
+        let ty1 = -tiny_len * tiny_rad.cos();
+        let tz1 = 2.0 + tiny_len * tiny_rad.sin();
+        tiny_soup.extend_from_slice(&[
+            0.0,    0.0, 2.0,
+            tiny_w, 0.0, 2.0,
+            tiny_w, ty1, tz1,
+            0.0,    0.0, 2.0,
+            tiny_w, ty1, tz1,
+            0.0,    ty1, tz1,
+        ]);
+        let tiny_regions = overhang_and_stability_from_soup(&tiny_soup, 45.0, 0.25, false).0;
+        assert!(
+            tiny_regions.iter().all(|r| !r.steep_flat),
+            "15 mm² low-Z steep facet must stay excluded: {tiny_regions:?}"
+        );
+
+        // 3) Sharp 25° single-edge crease joining two 27.5 mm² faces (55 mm² combined) stays split/excluded.
+        let mut creased_soup = Vec::from(base_marker);
+        let crease_len = 5.0_f32;
+        let crease_w = 27.5 / crease_len;
+        let mut cy = 0.0_f32;
+        let mut cz = 2.0_f32;
+        for &deg in &[50.0_f32, 75.0_f32] {
+            let rad = deg.to_radians();
+            let ny = cy - crease_len * rad.cos();
+            let nz = cz + crease_len * rad.sin();
+            creased_soup.extend_from_slice(&[
+                0.0,      cy, cz,
+                crease_w, cy, cz,
+                crease_w, ny, nz,
+                0.0,      cy, cz,
+                crease_w, ny, nz,
+                0.0,      ny, nz,
+            ]);
+            cy = ny;
+            cz = nz;
+        }
+        let creased_regions = overhang_and_stability_from_soup(&creased_soup, 45.0, 0.25, false).0;
+        assert!(
+            creased_regions.iter().all(|r| !r.steep_flat),
+            "sharp 25° crease between two 27.5 mm² faces must split and stay below 40 mm² gate: {creased_regions:?}"
         );
     }
 }

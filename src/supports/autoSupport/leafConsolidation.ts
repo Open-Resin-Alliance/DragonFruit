@@ -827,6 +827,8 @@ type TaperPathRecord =
 interface TaperPathIndex {
     records: TaperPathRecord[];
     buckets: Map<string, number[]>;
+    deadRecordIndices: Set<number>;
+    recordIdxById: Map<string, number>;
 }
 
 const taperPathIndexCache = new WeakMap<SupportState, { version: number; index: TaperPathIndex }>();
@@ -1089,8 +1091,10 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
     }
 
     const buckets = new Map<string, number[]>();
+    const recordIdxById = new Map<string, number>();
     for (let i = 0; i < records.length; i++) {
         const r = records[i];
+        recordIdxById.set(r.id, i);
         const x0 = Math.floor(r.minX / TAPER_PATH_CELL_MM);
         const x1 = Math.floor(r.maxX / TAPER_PATH_CELL_MM);
         const y0 = Math.floor(r.minY / TAPER_PATH_CELL_MM);
@@ -1108,7 +1112,162 @@ function buildTaperPathIndex(draft: SupportState): TaperPathIndex {
             }
         }
     }
-    return { records, buckets };
+    return { records, buckets, deadRecordIndices: new Set<number>(), recordIdxById };
+}
+
+function buildSingleTaperPathRecord(
+    draft: SupportState,
+    kind: SupportTypeId,
+    entityId: string,
+): TaperPathRecord | null {
+    const knots = draft.knots ?? {};
+    if (kind === 'leaf') {
+        const leaf = draft.leaves?.[entityId];
+        const tip = leaf?.contactCone?.pos;
+        const parentKnot = leaf?.parentKnotId ? knots[leaf.parentKnotId] : undefined;
+        if (!tip || !parentKnot) return null;
+        const baseRadiusMm = (leaf.contactCone.profile?.bodyDiameterMm ?? 0.8) * 0.5;
+        const tipRadiusMm = (leaf.contactCone.profile?.contactDiameterMm ?? 0.28) * 0.5;
+        const maxR = Math.max(baseRadiusMm, tipRadiusMm);
+        return {
+            kind: 'leaf',
+            id: entityId,
+            parentShaftId: parentKnot.parentShaftId,
+            parentKnotPos: parentKnot.pos,
+            tip,
+            baseRadiusMm,
+            tipRadiusMm,
+            minX: Math.min(parentKnot.pos.x, tip.x) - maxR,
+            minY: Math.min(parentKnot.pos.y, tip.y) - maxR,
+            minZ: Math.min(parentKnot.pos.z, tip.z) - maxR,
+            maxX: Math.max(parentKnot.pos.x, tip.x) + maxR,
+            maxY: Math.max(parentKnot.pos.y, tip.y) + maxR,
+            maxZ: Math.max(parentKnot.pos.z, tip.z) + maxR,
+        };
+    }
+    if (kind === 'branch') {
+        const branch = draft.branches?.[entityId];
+        if (!branch) return null;
+        const parentShaftId = branch.parentKnotId ? knots[branch.parentKnotId]?.parentShaftId : undefined;
+        const segments: Array<{ start: Vec3; end: Vec3; startRadius: number; endRadius: number; isCone?: boolean }> = [];
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        let lastEnd: Vec3 | undefined;
+        let lastRadius = 0.45;
+        for (const seg of branch.segments ?? []) {
+            const span = resolveHostSegmentSpan(draft, branch, seg);
+            if (!span) continue;
+            const radius = (seg.diameter ?? 0.9) * 0.5;
+            segments.push({ start: span.start, end: span.end, startRadius: radius, endRadius: radius });
+            lastEnd = span.end;
+            lastRadius = radius;
+            minX = Math.min(minX, span.start.x - radius, span.end.x - radius);
+            minY = Math.min(minY, span.start.y - radius, span.end.y - radius);
+            minZ = Math.min(minZ, span.start.z - radius, span.end.z - radius);
+            maxX = Math.max(maxX, span.start.x + radius, span.end.x + radius);
+            maxY = Math.max(maxY, span.start.y + radius, span.end.y + radius);
+            maxZ = Math.max(maxZ, span.start.z + radius, span.end.z + radius);
+        }
+        const tipPos = branch.contactCone?.pos;
+        if (tipPos && lastEnd && Math.hypot(tipPos.x - lastEnd.x, tipPos.y - lastEnd.y, tipPos.z - lastEnd.z) > 1e-3) {
+            const coneProfile = branch.contactCone?.profile;
+            const coneBaseR = Math.max(0.18, (coneProfile?.bodyDiameterMm ?? lastRadius * 2) * 0.5);
+            const coneTipR = Math.max(0.1, (coneProfile?.contactDiameterMm ?? 0.28) * 0.5);
+            const coneMaxR = Math.max(coneBaseR, coneTipR);
+            segments.push({ start: lastEnd, end: tipPos, startRadius: coneBaseR, endRadius: coneTipR, isCone: true });
+            minX = Math.min(minX, lastEnd.x - coneMaxR, tipPos.x - coneMaxR);
+            minY = Math.min(minY, lastEnd.y - coneMaxR, tipPos.y - coneMaxR);
+            minZ = Math.min(minZ, lastEnd.z - coneMaxR, tipPos.z - coneMaxR);
+            maxX = Math.max(maxX, lastEnd.x + coneMaxR, tipPos.x + coneMaxR);
+            maxY = Math.max(maxY, lastEnd.y + coneMaxR, tipPos.y + coneMaxR);
+            maxZ = Math.max(maxZ, lastEnd.z + coneMaxR, tipPos.z + coneMaxR);
+        }
+        return segments.length > 0
+            ? { kind: 'branch', id: entityId, parentShaftId, segments, minX, minY, minZ, maxX, maxY, maxZ }
+            : null;
+    }
+    if (kind === 'trunk' || kind === 'stump') {
+        const coll = kind === 'trunk' ? draft.trunks : draft.stumps;
+        const entity = coll?.[entityId];
+        if (!entity) return null;
+        const segments: Array<{ start: Vec3; end: Vec3; radius: number }> = [];
+        let minX = Infinity, minY = Infinity, minZ = Infinity;
+        let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
+        for (const seg of entity.segments ?? []) {
+            const span = resolveHostSegmentSpan(draft, entity, seg);
+            if (!span) continue;
+            const radius = (seg.diameter ?? 1.0) * 0.5;
+            segments.push({ start: span.start, end: span.end, radius });
+            minX = Math.min(minX, span.start.x - radius, span.end.x - radius);
+            minY = Math.min(minY, span.start.y - radius, span.end.y - radius);
+            minZ = Math.min(minZ, span.start.z - radius, span.end.z - radius);
+            maxX = Math.max(maxX, span.start.x + radius, span.end.x + radius);
+            maxY = Math.max(maxY, span.start.y + radius, span.end.y + radius);
+            maxZ = Math.max(maxZ, span.start.z + radius, span.end.z + radius);
+        }
+        return segments.length > 0
+            ? { kind: 'host', id: entityId, segments, minX, minY, minZ, maxX, maxY, maxZ }
+            : null;
+    }
+    return null;
+}
+
+/**
+ * Incrementally update a warm `TaperPathIndex` across local entity additions/removals
+ * so large multi-thousand-support merge passes avoid `O(N)` full index rebuilds per merge.
+ */
+export function syncTaperPathIndexIncremental(
+    prevDraft: SupportState,
+    nextDraft: SupportState,
+    expectedPrevVersion: number,
+    mutations: {
+        removedIds?: Iterable<string>;
+        added?: ReadonlyArray<{ kind: SupportTypeId; id: string }>;
+    },
+): void {
+    const cached = taperPathIndexCache.get(prevDraft);
+    if (!cached || cached.version !== expectedPrevVersion) return;
+    const index = cached.index;
+    if (mutations.removedIds) {
+        for (const remId of mutations.removedIds) {
+            const prevIdx = index.recordIdxById.get(remId);
+            if (prevIdx !== undefined) {
+                index.deadRecordIndices.add(prevIdx);
+                index.recordIdxById.delete(remId);
+            }
+        }
+    }
+    if (mutations.added) {
+        for (const item of mutations.added) {
+            const prevIdx = index.recordIdxById.get(item.id);
+            if (prevIdx !== undefined) {
+                index.deadRecordIndices.add(prevIdx);
+                index.recordIdxById.delete(item.id);
+            }
+            const rec = buildSingleTaperPathRecord(nextDraft, item.kind, item.id);
+            if (!rec) continue;
+            const newIdx = index.records.length;
+            index.records.push(rec);
+            index.recordIdxById.set(item.id, newIdx);
+            const x0 = Math.floor(rec.minX / TAPER_PATH_CELL_MM);
+            const x1 = Math.floor(rec.maxX / TAPER_PATH_CELL_MM);
+            const y0 = Math.floor(rec.minY / TAPER_PATH_CELL_MM);
+            const y1 = Math.floor(rec.maxY / TAPER_PATH_CELL_MM);
+            const z0 = Math.floor(rec.minZ / TAPER_PATH_CELL_MM);
+            const z1 = Math.floor(rec.maxZ / TAPER_PATH_CELL_MM);
+            for (let ix = x0; ix <= x1; ix++) {
+                for (let iy = y0; iy <= y1; iy++) {
+                    for (let iz = z0; iz <= z1; iz++) {
+                        const key = taperCellKey(ix, iy, iz);
+                        const list = index.buckets.get(key);
+                        if (list) list.push(newIdx);
+                        else index.buckets.set(key, [newIdx]);
+                    }
+                }
+            }
+        }
+    }
+    taperPathIndexCache.set(nextDraft, { version: draftVersion(nextDraft), index });
 }
 
 function queryTaperPathIndex(
@@ -1134,7 +1293,7 @@ function queryTaperPathIndex(
                 const list = index.buckets.get(taperCellKey(ix, iy, iz));
                 if (!list) continue;
                 for (const idx of list) {
-                    if (seen.has(idx)) continue;
+                    if (index.deadRecordIndices.has(idx) || seen.has(idx)) continue;
                     seen.add(idx);
                     const r = index.records[idx];
                     if (r.maxX < minX || r.minX > maxX || r.maxY < minY || r.minY > maxY || r.maxZ < minZ || r.minZ > maxZ) continue;
@@ -1642,7 +1801,7 @@ export interface ResolveCrossOrphansOptions<TPoolSample extends FanShaftSampleLi
     ) => { draft: SupportState; entityId: string; kind?: SupportTypeId } | null;
     onBeforeMemberRemove?: (entityId: string) => void;
     onMemberAdded?: (kind: SupportTypeId, entityId: string, entity: unknown, contact: CrossRepairContact) => void;
-    onMemberCulled?: (kind: SupportTypeId, entityId: string) => void;
+    onMemberCulled?: (kind: SupportTypeId, entityId: string, contact?: CrossRepairContact) => void;
 }
 
 function liveHostedMemberById(
@@ -1791,7 +1950,7 @@ export function resolveCrossOrphansUncapped<TPoolSample extends FanShaftSampleLi
             }
         }
         options.onBeforeMemberRemove?.(contact.id);
-        options.onMemberCulled?.(contact.kind, contact.id);
+        options.onMemberCulled?.(contact.kind, contact.id, contact);
         return { draft: draftWithoutOld, outcome: 'culled' };
     };
 

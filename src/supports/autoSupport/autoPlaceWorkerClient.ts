@@ -383,7 +383,7 @@ const requestAnalysis = (
             startupTimer,
             onProgress,
         });
-        onProgress?.({ phase: 'Preparing model', done: 0, total: 1 });
+        onProgress?.(autoPlaceProgress('Preparing model', 0, 1));
         try {
             target.postMessage({ type: 'analyze', requestId, payload });
         } catch (err) {
@@ -506,6 +506,7 @@ export async function runAutoPlaceInWorker(
     if (plan) {
         const verifyMesh = getModelSourceMesh(modelId) ?? getModelMesh(modelId);
         if (verifyMesh) {
+            onProgress?.(autoPlaceProgress('Verifying slice islands', 0, 1));
             try {
                 const activeWorker = ensureWorker();
                 const buildSupportSoupInWorker = activeWorker
@@ -570,6 +571,8 @@ export async function runAutoPlaceInWorker(
                 plan = verified.plan;
             } catch (error) {
                 console.warn('[AutoSupport] Slice verification pass skipped (non-fatal):', error);
+            } finally {
+                onProgress?.(autoPlaceProgress('Verifying slice islands', 1, 1));
             }
         }
     }

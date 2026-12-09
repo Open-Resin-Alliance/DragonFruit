@@ -709,6 +709,31 @@ export const STEEP_FLAT_ANCHOR_BAND_MM = 6.0;
  * between two contacts goes as the span to the fourth power, so the spacing is
  * the whole knob. There the flat gets the formation density.
  */
+export const STEEP_FLAT_LOW_Z_MIN_MULTIPLIER = 1.5;
+export const STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM = 2.0;
+export const STEEP_FLAT_LOW_Z_TAPER_SPAN_MM = 25.0;
+
+/**
+ * Smooth low-Z steep-flat spacing multiplier taper for lifted / zero-bearing
+ * anti-topple poses: `1.50` at `z <= modelMinZ + 2.0 mm` ramping smoothly to
+ * `nominalMultiplier` at `z >= modelMinZ + 27.0 mm`.
+ */
+export function steepFlatLowZSpacingMultiplierAt(
+    zMm: number,
+    modelMinZ: number,
+    nominalMultiplier: number,
+): number {
+    if (!(nominalMultiplier > STEEP_FLAT_LOW_Z_MIN_MULTIPLIER)) {
+        return nominalMultiplier;
+    }
+    const dz = zMm - (modelMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM);
+    if (dz <= 0) return STEEP_FLAT_LOW_Z_MIN_MULTIPLIER;
+    if (dz >= STEEP_FLAT_LOW_Z_TAPER_SPAN_MM) return nominalMultiplier;
+    const t = dz / STEEP_FLAT_LOW_Z_TAPER_SPAN_MM;
+    const smooth = t * t * (3 - 2 * t);
+    return STEEP_FLAT_LOW_Z_MIN_MULTIPLIER + (nominalMultiplier - STEEP_FLAT_LOW_Z_MIN_MULTIPLIER) * smooth;
+}
+
 export function steepFlatSpacingMultiplier(
     island: { steepFlat?: boolean },
     baseSpacingMm: number,
@@ -1067,6 +1092,11 @@ export function generateGridCandidates(
     microAttractors?: readonly DetectedIsland[],
     /** Optional shared claimed micro-attractor id set to avoid double-claiming across generators. */
     claimedMicroIds?: Set<string>,
+    /** Optional pose stability context enabling low-Z steep-flat anti-topple row taper on zero-bearing poses. */
+    poseOptions?: {
+        toppleCoverageNeeded?: boolean;
+        bearingAreaMm2?: number;
+    },
 ): CandidatePoint[] {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
     if (baseSpacing <= 0) return [];
@@ -1136,15 +1166,18 @@ export function generateGridCandidates(
     };
 
     const candidates: CandidatePoint[] = [];
+    const lowZSteepTaperPoseEligible = Boolean(poseOptions?.toppleCoverageNeeded)
+        && (poseOptions?.bearingAreaMm2 ?? 0) <= 1e-3;
 
     for (const island of overhangIslands) {
         if (!shouldUseDensityGrid(island, settings, resolvedMinZ, resolvedWindowMm)) continue;
         const baseSpacing = computeRegionSpacing(island, settings);
+        const nominalSteepMult = steepFlatSpacingMultiplier(island, baseSpacing, partThicknessMm);
         // An internal ceiling is bridged to the cavity floor, not carried to
         // the plate; the short strut needs far fewer contacts, capped at 5.4 mm
         // so shallow hollow ceilings do not sag under coarse Light settings.
         let spacing = baseSpacing
-            * steepFlatSpacingMultiplier(island, baseSpacing, partThicknessMm)
+            * nominalSteepMult
             * (island.interior ? INTERIOR_CAVITY_SPACING_SCALE : 1);
         if (island.interior && !island.steepFlat && (island.overhangAngleDeg ?? 0) <= 20) {
             spacing = Math.min(spacing, 5.4);
@@ -1208,6 +1241,8 @@ export function generateGridCandidates(
         const isSliver = eroded.count === 0;
 
         // Smooth C1 candidate-budget floor over true projected area (no stride cliff).
+        // When a steepFlat region extends above anchorBandTop, clip aEff by the active
+        // Z-band fraction so sCap is sized for the active anchor band rather than the bare upper face.
         const width = maxX - minX;
         const height = maxY - minY;
         const minDim = Math.min(width, height);
@@ -1215,10 +1250,29 @@ export function generateGridCandidates(
         const spanX = Math.max(0.5, width - 2 * inset);
         const spanY = Math.max(0.5, height - 2 * inset);
         const pFp = voxels.pxMm ?? 0.25;
-        const aEff = Math.min(spanX * spanY, Math.max(island.areaMm2 ?? 0, voxels.count * pFp * pFp, 0.5));
+        const regionMaxZForBand = Number.isFinite(island.maxZ) ? (island.maxZ as number) : minZ;
+        const activeZBandFraction =
+            island.steepFlat
+            && Number.isFinite(anchorBandTop)
+            && regionMaxZForBand > anchorBandTop
+            && anchorBandTop > minZ
+                ? Math.min(1.0, Math.max(0.15, (anchorBandTop - minZ) / (regionMaxZForBand - minZ)))
+                : 1.0;
+        const aEff = Math.min(spanX * spanY, Math.max(island.areaMm2 ?? 0, voxels.count * pFp * pFp, 0.5))
+            * activeZBandFraction;
         const sCap = Math.sqrt(aEff / ((Math.sqrt(3) * 0.5) * gridRegionBudget));
         const capRatio = spacing > 1e-9 ? sCap / spacing : 1;
         spacing = spacing * smoothGridBezierSpacingFactor(capRatio);
+        const lowZSteepTaperActive = Boolean(
+            island.steepFlat
+            && !island.interior
+            && lowZSteepTaperPoseEligible
+            && nominalSteepMult > STEEP_FLAT_LOW_Z_MIN_MULTIPLIER,
+        );
+        const localSteepScaleAtZ = (zMm: number): number =>
+            lowZSteepTaperActive
+                ? steepFlatLowZSpacingMultiplierAt(zMm, resolvedMinZ, nominalSteepMult) / nominalSteepMult
+                : 1.0;
         const nx = Math.max(1, Math.round(spanX / spacing));
         const ny = Math.max(1, Math.round(spanY / spacing));
         const spacingX = spanX / nx;
@@ -1397,6 +1451,7 @@ export function generateGridCandidates(
             emittedForRegion++;
             candidates.push({
                 id: `${kind}-${island.id}-${emitX.toFixed(2)}-${emitY.toFixed(2)}`,
+                islandId: island.id,
                 tipPos: { x: emitX, y: emitY, z: emitZ },
                 tipNormal,
                 surfaceNormal: { x: rawSurfaceNormal.x, y: rawSurfaceNormal.y, z: rawSurfaceNormal.z },
@@ -1484,22 +1539,57 @@ export function generateGridCandidates(
                 sSub = sGrid * kStride;
             }
 
-            const emittedLattice: Array<{ x: number; y: number }> = [];
+            const emittedLattice: Array<{ x: number; y: number; z: number }> = [];
 
             if (!isSliver) {
-                const kxMin = Math.ceil((minX + inset - 1e-6) / sSub);
-                const kxMax = Math.floor((maxX - inset + 1e-6) / sSub);
-                const kyMin = Math.ceil((minY + inset - 1e-6) / sSub);
-                const kyMax = Math.floor((maxY - inset + 1e-6) / sSub);
-                for (let kx = kxMin; kx <= kxMax; kx++) {
-                    const x = kx * sSub;
-                    for (let ky = kyMin; ky <= kyMax; ky++) {
-                        if (checkerboard && ((kx + ky) & 1) !== 0) continue;
-                        const y = ky * sSub;
-                        const s = surfaceAt(x, y);
-                        if (s && !isNearPinnedAnchor(x, y, s.z)) {
-                            emittedLattice.push({ x, y });
-                            emitPoint(x, y, s.z, 'grid', s.faceIndex, isPrimaryWorldNode(x, y) ? 2 : 1);
+                if (lowZSteepTaperActive && sSub > sGrid) {
+                    const nominalStride = Math.max(1, Math.round(sSub / sGrid));
+                    const kxMin = Math.ceil((minX + inset - 1e-6) / sGrid);
+                    const kxMax = Math.floor((maxX - inset + 1e-6) / sGrid);
+                    const kyMin = Math.ceil((minY + inset - 1e-6) / sGrid);
+                    const kyMax = Math.floor((maxY - inset + 1e-6) / sGrid);
+                    for (let kx = kxMin; kx <= kxMax; kx++) {
+                        const x = kx * sGrid;
+                        for (let ky = kyMin; ky <= kyMax; ky++) {
+                            const y = ky * sGrid;
+                            const s = surfaceAt(x, y);
+                            if (!s || s.z > anchorBandTop) continue;
+                            const localSpacingZ = spacing * localSteepScaleAtZ(s.z);
+                            let keepNode = false;
+                            if (localSpacingZ <= 1.25 * sGrid) {
+                                keepNode = true;
+                            } else if (localSpacingZ <= 1.78 * sGrid) {
+                                keepNode = ((kx + ky) & 1) === 0;
+                            } else {
+                                const localStride = Math.max(
+                                    1,
+                                    Math.min(nominalStride, Math.round(localSpacingZ / sGrid)),
+                                );
+                                const mx = ((kx % localStride) + localStride) % localStride;
+                                const my = ((ky % localStride) + localStride) % localStride;
+                                keepNode = mx === 0 && my === 0 && (!checkerboard || localStride > 1 || ((kx + ky) & 1) === 0);
+                            }
+                            if (keepNode && !isNearPinnedAnchor(x, y, s.z)) {
+                                emittedLattice.push({ x, y, z: s.z });
+                                emitPoint(x, y, s.z, 'grid', s.faceIndex, isPrimaryWorldNode(x, y) ? 2 : 1);
+                            }
+                        }
+                    }
+                } else {
+                    const kxMin = Math.ceil((minX + inset - 1e-6) / sSub);
+                    const kxMax = Math.floor((maxX - inset + 1e-6) / sSub);
+                    const kyMin = Math.ceil((minY + inset - 1e-6) / sSub);
+                    const kyMax = Math.floor((maxY - inset + 1e-6) / sSub);
+                    for (let kx = kxMin; kx <= kxMax; kx++) {
+                        const x = kx * sSub;
+                        for (let ky = kyMin; ky <= kyMax; ky++) {
+                            if (checkerboard && ((kx + ky) & 1) !== 0) continue;
+                            const y = ky * sSub;
+                            const s = surfaceAt(x, y);
+                            if (s && !isNearPinnedAnchor(x, y, s.z)) {
+                                emittedLattice.push({ x, y, z: s.z });
+                                emitPoint(x, y, s.z, 'grid', s.faceIndex, isPrimaryWorldNode(x, y) ? 2 : 1);
+                            }
                         }
                     }
                 }
@@ -1510,12 +1600,12 @@ export function generateGridCandidates(
                     const ny0 = Math.round(cy / sGrid) * sGrid;
                     const s0 = surfaceAt(nx0, ny0);
                     if (s0 && !isNearPinnedAnchor(nx0, ny0, s0.z)) {
-                        emittedLattice.push({ x: nx0, y: ny0 });
+                        emittedLattice.push({ x: nx0, y: ny0, z: s0.z });
                         emitPoint(nx0, ny0, s0.z, 'grid', s0.faceIndex, 2);
                     } else if (Math.min(width, height) < 2.5 * sGrid) {
                         const sc = surfaceAt(cx, cy);
                         if (sc && !isNearPinnedAnchor(cx, cy, sc.z)) {
-                            emittedLattice.push({ x: cx, y: cy });
+                            emittedLattice.push({ x: cx, y: cy, z: sc.z });
                             emitPoint(cx, cy, sc.z, 'grid', sc.faceIndex, 1);
                         }
                     }
@@ -1532,40 +1622,58 @@ export function generateGridCandidates(
                 const gProj = dx * gx + dy * gy;
                 return dx * dx + dy * dy + surfGradFactor * gProj * gProj;
             };
-            const latticeExclusionSq = (0.45 * Math.min(ringSpacing, sSub)) ** 2;
-            const isNearEmittedLattice = (x: number, y: number): boolean => {
+            const latticeExclusionSqAtZ = (zMm: number): number => {
+                const localStep = lowZSteepTaperActive
+                    ? Math.min(ringSpacing * localSteepScaleAtZ(zMm), Math.max(sGrid, spacing * localSteepScaleAtZ(zMm)))
+                    : Math.min(ringSpacing, sSub);
+                return (0.45 * localStep) ** 2;
+            };
+            const isNearEmittedLattice = (x: number, y: number, zMm: number): boolean => {
+                const exclSq = latticeExclusionSqAtZ(zMm);
                 for (const lp of emittedLattice) {
                     const dx = x - lp.x;
                     const dy = y - lp.y;
-                    if (dSurfSqWorld(dx, dy) <= latticeExclusionSq) return true;
+                    if (dSurfSqWorld(dx, dy) <= exclSq) return true;
                 }
                 return false;
             };
 
+            const effectiveBoundarySpacing = lowZSteepTaperActive
+                ? Math.max(ringFloor, ringSpacing * (STEEP_FLAT_LOW_Z_MIN_MULTIPLIER / nominalSteepMult))
+                : ringSpacing;
             if (hasPolygonLoops) {
                 const boundary = sampleBoundary2D(
                     insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
-                    ringSpacing,
+                    effectiveBoundarySpacing,
                     surfaceAt,
                     {
                         tiltEnabled: !island.interior && tiltSin >= 0.087,
                         use3DArcLength: !isSliver && cosTheta < 0.90,
                     },
                 ) ?? [];
+                const keptWorldRing: Array<{ x: number; y: number; z: number }> = [];
                 for (const b of boundary) {
-                    if (isNearEmittedLattice(b.x, b.y) || isNearPinnedAnchor(b.x, b.y, b.z)) continue;
+                    if (b.z > anchorBandTop) continue;
+                    if (lowZSteepTaperActive && b.z > resolvedMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
+                        const minStepSq = (ringSpacing * localSteepScaleAtZ(b.z) * 0.80) ** 2;
+                        if (keptWorldRing.some((rp) => (b.x - rp.x) ** 2 + (b.y - rp.y) ** 2 + (b.z - rp.z) ** 2 < minStepSq)) {
+                            continue;
+                        }
+                    }
+                    if (isNearEmittedLattice(b.x, b.y, b.z) || isNearPinnedAnchor(b.x, b.y, b.z)) continue;
+                    keptWorldRing.push({ x: b.x, y: b.y, z: b.z });
                     emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null, 0);
                 }
             } else {
                 const boundary: Array<{ x: number; y: number; z: number; faceIndex?: number }> = buildBoundaryPoints(
                     eroded.count > 0 ? eroded : voxels,
-                    ringSpacing,
+                    effectiveBoundarySpacing,
                     minZ,
                 );
                 for (const b of boundary) {
-                    if (isNearEmittedLattice(b.x, b.y)) continue;
                     const sampled = surfaceAt(b.x, b.y);
-                    if (!sampled || isNearPinnedAnchor(b.x, b.y, sampled.z)) continue;
+                    if (!sampled || sampled.z > anchorBandTop) continue;
+                    if (isNearEmittedLattice(b.x, b.y, sampled.z) || isNearPinnedAnchor(b.x, b.y, sampled.z)) continue;
                     emitPoint(b.x, b.y, sampled.z, 'fill', sampled.faceIndex ?? b.faceIndex ?? null, 0);
                 }
             }
@@ -1586,9 +1694,12 @@ export function generateGridCandidates(
                 return dx * dx + dy * dy + surfGradFactor * gProj * gProj;
             };
             const ringPoints: Array<{ x: number; y: number; z: number }> = [];
+            const polygonRingSpacing = lowZSteepTaperActive
+                ? Math.max(ringFloor, ringSpacing * (STEEP_FLAT_LOW_Z_MIN_MULTIPLIER / nominalSteepMult))
+                : ringSpacing;
             const boundary = sampleBoundary2D(
                 insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm),
-                ringSpacing,
+                polygonRingSpacing,
                 surfaceAt,
                 {
                     tiltEnabled: !island.interior && tiltSin >= 0.087,
@@ -1597,6 +1708,13 @@ export function generateGridCandidates(
                 },
             ) ?? [];
             for (const b of boundary) {
+                if (b.z > anchorBandTop) continue;
+                if (lowZSteepTaperActive && b.z > resolvedMinZ + STEEP_FLAT_LOW_Z_FLOOR_OFFSET_MM) {
+                    const minStepSq = (ringSpacing * localSteepScaleAtZ(b.z) * 0.80) ** 2;
+                    if (ringPoints.some((rp) => (b.x - rp.x) ** 2 + (b.y - rp.y) ** 2 + (b.z - rp.z) ** 2 < minStepSq)) {
+                        continue;
+                    }
+                }
                 if (isNearPinnedAnchor(b.x, b.y, b.z)) continue;
                 ringPoints.push({ x: b.x, y: b.y, z: b.z });
                 emitPoint(b.x, b.y, b.z, 'fill', b.faceIndex ?? null);
@@ -1626,41 +1744,95 @@ export function generateGridCandidates(
                 // 1/cos(theta) XY foreshortening on steep tilted undersides.
                 let tMin = Infinity, tMax = -Infinity;
                 let gMin = Infinity, gMax = -Infinity;
+                let zAtGMin = Infinity, zAtGMax = -Infinity;
+                let gForMinZ = 0, gForMaxZ = 0;
                 for (let vi = 0; vi < voxels.count; vi++) {
                     const dx = footprintX(voxels, vi) - centerX;
                     const dy = footprintY(voxels, vi) - centerY;
+                    const vz = footprintZ(voxels, vi) ?? minZ;
                     const t = dx * tx + dy * ty;
                     const g = dx * gx + dy * gy;
                     if (t < tMin) tMin = t;
                     if (t > tMax) tMax = t;
                     if (g < gMin) gMin = g;
                     if (g > gMax) gMax = g;
+                    if (vz < zAtGMin) {
+                        zAtGMin = vz;
+                        gForMinZ = g;
+                    }
+                    if (vz > zAtGMax) {
+                        zAtGMax = vz;
+                        gForMaxZ = g;
+                    }
                 }
                 const spanT3d = Number.isFinite(tMax - tMin) ? (tMax - tMin) : 0;
                 const spanG3d = Number.isFinite(gMax - gMin) ? ((gMax - gMin) / cosTheta) : 0;
-                if (!isSliver && Math.min(spanT3d, spanG3d) >= spacing) {
-                    const colStepT = spacing;
-                    const rowStepG = cosTheta * ((spacing * Math.sqrt(3)) / 2);
+                const minRequiredSpan = lowZSteepTaperActive
+                    ? spacing * (STEEP_FLAT_LOW_Z_MIN_MULTIPLIER / nominalSteepMult)
+                    : spacing;
+                if (!isSliver && Math.min(spanT3d, spanG3d) >= minRequiredSpan) {
                     const tCenter = 0.5 * (tMin + tMax);
                     const gCenter = 0.5 * (gMin + gMax);
-                    const maxRg = rowStepG > 1e-6 ? Math.floor((0.5 * (gMax - gMin) + 1e-6) / rowStepG) : 0;
-                    const maxRt = colStepT > 1e-6 ? Math.floor((0.5 * (tMax - tMin) + 1e-6) / colStepT) : 0;
                     let emittedInfill = 0;
-                    for (let rg = -maxRg; rg <= maxRg; rg++) {
-                        const g = gCenter + rg * rowStepG;
-                        if (g < gMin - 1e-6 || g > gMax + 1e-6) continue;
-                        const oddRow = (Math.abs(rg) % 2) === 1;
-                        const tStart = oddRow ? -maxRt - 1 : -maxRt;
-                        for (let rt = tStart; rt <= maxRt; rt++) {
-                            const t = tCenter + (oddRow ? (rt + 0.5) * colStepT : rt * colStepT);
-                            if (t < tMin - 1e-6 || t > tMax + 1e-6) continue;
-                            const x = centerX + t * tx + g * gx;
-                            const y = centerY + t * ty + g * gy;
-                            if (isNearRing2D(x, y, ringExclusionSq)) continue;
-                            const s = surfaceAt(x, y);
-                            if (s && !isNearRing3D(x, y, s.z, ringExclusionSq) && !isNearPinnedAnchor(x, y, s.z)) {
-                                emitPoint(x, y, s.z, 'grid', s.faceIndex);
-                                emittedInfill++;
+                    if (lowZSteepTaperActive) {
+                        const zAscendsWithPlusG = gForMaxZ >= gForMinZ;
+                        const gStart = zAscendsWithPlusG ? gMin : gMax;
+                        const gEnd = zAscendsWithPlusG ? gMax : gMin;
+                        const gSign = zAscendsWithPlusG ? 1 : -1;
+                        const gSpan = Math.max(1e-6, gMax - gMin);
+                        const zSpanEst = Math.max(0, (Number.isFinite(zAtGMax) ? zAtGMax : regionMaxZForBand) - minZ);
+                        const initialSp = spacing * localSteepScaleAtZ(minZ);
+                        const initialRowStepG = cosTheta * ((initialSp * Math.sqrt(3)) / 2);
+                        let g = gStart + gSign * 0.55 * initialRowStepG;
+                        let rowIdx = 0;
+                        while (gSign * (gEnd - g) >= -1e-6) {
+                            const fracG = Math.min(1, Math.max(0, Math.abs(g - gStart) / gSpan));
+                            const midS = surfaceAt(centerX + tCenter * tx + g * gx, centerY + tCenter * ty + g * gy);
+                            const rowZ = midS ? midS.z : (minZ + fracG * zSpanEst);
+                            if (rowZ > anchorBandTop + 1.0) break;
+                            const localSp = spacing * localSteepScaleAtZ(rowZ);
+                            const localColStepT = localSp;
+                            const localRowStepG = Math.max(0.5, cosTheta * ((localSp * Math.sqrt(3)) / 2));
+                            const localExclSq = (Math.max(ringFloor, localSp * PERIMETER_RING_FACTOR) * 0.58) ** 2;
+                            const maxRt = localColStepT > 1e-6 ? Math.floor((0.5 * (tMax - tMin) + 1e-6) / localColStepT) : 0;
+                            const oddRow = (rowIdx & 1) === 1;
+                            const tStart = oddRow ? -maxRt - 1 : -maxRt;
+                            for (let rt = tStart; rt <= maxRt; rt++) {
+                                const t = tCenter + (oddRow ? (rt + 0.5) * localColStepT : rt * localColStepT);
+                                if (t < tMin - 1e-6 || t > tMax + 1e-6) continue;
+                                const x = centerX + t * tx + g * gx;
+                                const y = centerY + t * ty + g * gy;
+                                if (isNearRing2D(x, y, localExclSq)) continue;
+                                const s = surfaceAt(x, y);
+                                if (s && s.z <= anchorBandTop && !isNearRing3D(x, y, s.z, localExclSq) && !isNearPinnedAnchor(x, y, s.z)) {
+                                    emitPoint(x, y, s.z, 'grid', s.faceIndex);
+                                    emittedInfill++;
+                                }
+                            }
+                            g += gSign * localRowStepG;
+                            rowIdx++;
+                        }
+                    } else {
+                        const colStepT = spacing;
+                        const rowStepG = cosTheta * ((spacing * Math.sqrt(3)) / 2);
+                        const maxRg = rowStepG > 1e-6 ? Math.floor((0.5 * (gMax - gMin) + 1e-6) / rowStepG) : 0;
+                        const maxRt = colStepT > 1e-6 ? Math.floor((0.5 * (tMax - tMin) + 1e-6) / colStepT) : 0;
+                        for (let rg = -maxRg; rg <= maxRg; rg++) {
+                            const g = gCenter + rg * rowStepG;
+                            if (g < gMin - 1e-6 || g > gMax + 1e-6) continue;
+                            const oddRow = (Math.abs(rg) % 2) === 1;
+                            const tStart = oddRow ? -maxRt - 1 : -maxRt;
+                            for (let rt = tStart; rt <= maxRt; rt++) {
+                                const t = tCenter + (oddRow ? (rt + 0.5) * colStepT : rt * colStepT);
+                                if (t < tMin - 1e-6 || t > tMax + 1e-6) continue;
+                                const x = centerX + t * tx + g * gx;
+                                const y = centerY + t * ty + g * gy;
+                                if (isNearRing2D(x, y, ringExclusionSq)) continue;
+                                const s = surfaceAt(x, y);
+                                if (s && !isNearRing3D(x, y, s.z, ringExclusionSq) && !isNearPinnedAnchor(x, y, s.z)) {
+                                    emitPoint(x, y, s.z, 'grid', s.faceIndex);
+                                    emittedInfill++;
+                                }
                             }
                         }
                     }

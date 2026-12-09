@@ -7,7 +7,7 @@ import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
-import { erodeFootprint } from './gridPlacement';
+import { computeRegionSpacing, erodeFootprint, steepFlatAnchorBandTop } from './gridPlacement';
 import { resolveSizingBand } from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
@@ -2815,12 +2815,116 @@ export function optimizeContactsByTraction(
         }
         const pruneScoreC = new Float64Array(n);
         const regionRemainingCount = new Map<string, number>();
+
+        // Index steepFlat patches and their lower-half anchor band protection thresholds
+        // so Pass C never wipes out sparse interior low-Z anti-topple rows.
+        interface SteepPatchGuardInfo {
+            id: string;
+            lowerBandTopZ: number;
+            maxNearestSq: number;
+            maxPairRadiusSq: number;
+            minX: number;
+            maxX: number;
+            minY: number;
+            maxY: number;
+            minZ: number;
+            maxZ: number;
+            nx: number;
+            ny: number;
+            nz: number;
+        }
+        const steepPatchById = new Map<string, SteepPatchGuardInfo>();
+        for (const r of overhangRegions) {
+            if (!r.steepFlat || r.interior) continue;
+            const anchorTop = steepFlatAnchorBandTop(r, false);
+            const lowerBandTopZ = resolvedZMin + Math.max(26.0, 0.5 * (anchorTop - resolvedZMin));
+            const nominalSpacingMm = computeRegionSpacing(r, settings);
+            const rMaxZ = Number.isFinite(r.maxZ) ? (r.maxZ as number) : r.baseZ;
+            let rMinX = r.contact.x - 1;
+            let rMaxX = r.contact.x + 1;
+            let rMinY = r.contact.y - 1;
+            let rMaxY = r.contact.y + 1;
+            if (r.contactVoxels && r.contactVoxels.count > 0) {
+                rMinX = Infinity;
+                rMaxX = -Infinity;
+                rMinY = Infinity;
+                rMaxY = -Infinity;
+                for (let vi = 0; vi < r.contactVoxels.count; vi++) {
+                    const vx = footprintX(r.contactVoxels, vi);
+                    const vy = footprintY(r.contactVoxels, vi);
+                    if (vx < rMinX) rMinX = vx;
+                    if (vx > rMaxX) rMaxX = vx;
+                    if (vy < rMinY) rMinY = vy;
+                    if (vy > rMaxY) rMaxY = vy;
+                }
+            }
+            const sn = r.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+            const sLen = Math.hypot(sn.x, sn.y, sn.z) || 1;
+            steepPatchById.set(r.id, {
+                id: r.id,
+                lowerBandTopZ,
+                maxNearestSq: (1.35 * nominalSpacingMm) ** 2,
+                maxPairRadiusSq: (1.85 * nominalSpacingMm) ** 2,
+                minX: rMinX - 1.5,
+                maxX: rMaxX + 1.5,
+                minY: rMinY - 1.5,
+                maxY: rMaxY + 1.5,
+                minZ: r.baseZ - 1.5,
+                maxZ: rMaxZ + 1.5,
+                nx: sn.x / sLen,
+                ny: sn.y / sLen,
+                nz: sn.z / sLen,
+            });
+        }
+        const steepOwnerByIdx: Array<string | undefined> = new Array(n);
+        const patchIndicesBySteepId = new Map<string, number[]>();
+        if (steepPatchById.size > 0) {
+            for (let i = 0; i < n; i++) {
+                const c = working[i];
+                if (c.source !== 'overhang') continue;
+                let matchedId: string | undefined;
+                if (c.islandId && steepPatchById.has(c.islandId)) {
+                    matchedId = c.islandId;
+                } else {
+                    for (const info of steepPatchById.values()) {
+                        if (c.id.includes(`-${info.id}-`) || c.id.endsWith(`-${info.id}`) || c.id === info.id) {
+                            matchedId = info.id;
+                            break;
+                        }
+                    }
+                    if (!matchedId) {
+                        const p = c.tipPos;
+                        for (const info of steepPatchById.values()) {
+                            if (
+                                p.x >= info.minX && p.x <= info.maxX
+                                && p.y >= info.minY && p.y <= info.maxY
+                                && p.z >= info.minZ && p.z <= info.maxZ
+                                && (rawNormX[i] * info.nx + rawNormY[i] * info.ny + rawNormZ[i] * info.nz) >= 0.70
+                            ) {
+                                matchedId = info.id;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if (matchedId !== undefined) {
+                    steepOwnerByIdx[i] = matchedId;
+                    let list = patchIndicesBySteepId.get(matchedId);
+                    if (!list) {
+                        list = [];
+                        patchIndicesBySteepId.set(matchedId, list);
+                    }
+                    list.push(i);
+                }
+            }
+        }
+
         for (let i = 0; i < n; i++) {
             const c = working[i];
             const cap = Math.max(1e-6, capacityDemandFor(c));
             const zNorm = computeZNorm(c.tipPos.z, resolvedZMin, resolvedZMax);
             pruneScoreC[i] = accumDemand[i] / cap - 0.35 * zNorm;
-            const regId = largeRegionOwnerByCandidate.get(c) ?? c.islandId;
+            const regId = largeRegionOwnerByCandidate.get(c) ?? c.islandId ?? steepOwnerByIdx[i];
             if (regId !== undefined) {
                 regionRemainingCount.set(regId, (regionRemainingCount.get(regId) ?? 0) + 1);
             }
@@ -2839,7 +2943,7 @@ export function optimizeContactsByTraction(
         const tryPruneCandidateInPassC = (i: number): boolean => {
             if (!kept[i] || isAnchor[i]) return false;
             const c = working[i];
-            const regIdForBudget = largeRegionOwnerByCandidate.get(c) ?? c.islandId;
+            const regIdForBudget = largeRegionOwnerByCandidate.get(c) ?? c.islandId ?? steepOwnerByIdx[i];
             if (regIdForBudget !== undefined && options?.regionBudgets) {
                 const rb = options.regionBudgets.get(regIdForBudget);
                 if (rb && (regionRemainingCount.get(regIdForBudget) ?? 0) <= rb.nMin) {
@@ -2847,6 +2951,26 @@ export function optimizeContactsByTraction(
                 }
             }
             const p = c.tipPos;
+            const steepId = steepOwnerByIdx[i];
+            if (steepId !== undefined) {
+                const steepInfo = steepPatchById.get(steepId);
+                if (steepInfo && p.z <= steepInfo.lowerBandTopZ) {
+                    const patchMembers = patchIndicesBySteepId.get(steepId) ?? [];
+                    let minRetainedSq = Infinity;
+                    let retainedWithinPairRadius = 0;
+                    for (let pm = 0; pm < patchMembers.length; pm++) {
+                        const k = patchMembers[pm];
+                        if (k === i || !kept[k]) continue;
+                        const q = working[k].tipPos;
+                        const dSq = (p.x - q.x) ** 2 + (p.y - q.y) ** 2 + (p.z - q.z) ** 2;
+                        if (dSq < minRetainedSq) minRetainedSq = dSq;
+                        if (dSq <= steepInfo.maxPairRadiusSq) retainedWithinPairRadius++;
+                    }
+                    if (minRetainedSq > steepInfo.maxNearestSq || retainedWithinPairRadius < 2) {
+                        return false;
+                    }
+                }
+            }
             const absNz = c.synthesisRegime === 'edge-bisector'
                 ? Math.min(1, Math.abs(rawNormZ[i]))
                 : Math.min(1, Math.max(Math.abs(rawNormZ[i]), Math.abs(normZ[i])));

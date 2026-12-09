@@ -12,7 +12,7 @@ import { clearHistory } from '../../history/historyStore';
 import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { registerSupportHistoryHandlers } from '../history/useSupportHistoryHandlers';
 import { computeAutoSupportPlan, runAutoPlace } from '../autoSupport/autoPlace';
-import { AUTO_PLACE_STEP_COUNT } from '../autoSupport/autoPlaceProgress';
+import { AUTO_PLACE_STEP_COUNT, autoPlaceProgress, autoPlaceStepNumber } from '../autoSupport/autoPlaceProgress';
 import { collectSupportTips } from '../autoSupport/coverage';
 import { setModelMesh } from '../autoSupport/meshStore';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
@@ -235,7 +235,8 @@ test('every reported pass carries its position in the run', () => {
         assert.ok(numbers[i] >= numbers[i - 1], `step went backwards: ${numbers[i - 1]} -> ${numbers[i]}`);
     }
     assert.equal(new Set(numbers).size, numbers[numbers.length - 1], 'no pass is skipped');
-    assert.equal(numbers[numbers.length - 1], AUTO_PLACE_STEP_COUNT, 'the run ends on the last pass');
+    assert.equal(numbers[numbers.length - 1], autoPlaceStepNumber('Bracing supports'), 'the plan pass ends on Bracing supports');
+    assert.equal(autoPlaceProgress('Verifying slice islands', 1, 1).phaseNumber, AUTO_PLACE_STEP_COUNT, 'slice verification sits monotonically at the final pass');
 });
 
 test('the worker produces the same plan as an in-process run', () => {
@@ -256,7 +257,10 @@ test('the worker produces the same plan as an in-process run', () => {
 
     // Timings are wall-clock, so they never match between two runs: compare the
     // analytics without them, and the phase list separately.
-    const withoutTimings = ({ timings: _timings, ...rest }: typeof inProcess.analytics) => rest;
+    const withoutTimings = ({ timings, ...rest }: typeof inProcess.analytics) => {
+        void timings;
+        return rest;
+    };
     assertAnalyticsMatch(
         JSON.parse(shape(withoutTimings(inWorker.analytics))),
         JSON.parse(shape(withoutTimings(inProcess.analytics))),
@@ -382,7 +386,7 @@ test('a worker that never starts falls back to the in-process run', async (t) =>
     }
 });
 
-test('a worker error falls back and surfaces the worker stack', async (t) => {
+test('a worker error falls back and surfaces the worker stack', async () => {
     // The shape of a run that dies inside the worker: it acks, then reports an
     // error. The stack is what names the module, so it has to reach the log.
     const { mesh, island } = rotatedUnderside();

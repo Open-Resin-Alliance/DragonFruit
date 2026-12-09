@@ -114,11 +114,13 @@ function coverRadiusSq(vz: number, tipZ: number, radiusMm: number, shallowRegion
  * O(footprint voxels × tips), which on a large region is millions of distance
  * tests per call and the single hottest loop in a run.
  */
-class TipIndex {
+export class TipIndex {
     private readonly buckets = new Map<number, TipPos[]>();
     private readonly cell: number;
+    readonly maxRadiusMm: number;
 
     constructor(tips: TipPos[], radiusMm: number) {
+        this.maxRadiusMm = radiusMm;
         this.cell = Math.max(0.5, radiusMm + MAX_INFLUENCE_GROWTH_MM);
         for (const tip of tips) {
             const key = cellKey(Math.floor(tip.x / this.cell), Math.floor(tip.y / this.cell));
@@ -341,6 +343,38 @@ function worldTriNormalFromIndices(
     return true;
 }
 
+export type SolidSurfaceBridgeCache = Map<string, boolean>;
+
+const MAX_SOLID_SURFACE_BRIDGE_CACHE_ENTRIES = 250_000;
+let _activeRunBridgeCache: SolidSurfaceBridgeCache | null = null;
+
+/**
+ * Scope a per-run `hasSolidSurfaceBridge` memo cache around an auto-support
+ * execution so repeated gap-fill, span, and closure probes do not re-walk a
+ * large mesh BVH hundreds of thousands of times.
+ */
+export function withSolidSurfaceBridgeCache<T>(
+    fn: (cache: SolidSurfaceBridgeCache) => T,
+    cache?: SolidSurfaceBridgeCache,
+): T {
+    const prev = _activeRunBridgeCache;
+    const active = cache ?? prev ?? new Map<string, boolean>();
+    _activeRunBridgeCache = active;
+    try {
+        return fn(active);
+    } finally {
+        _activeRunBridgeCache = prev;
+    }
+}
+
+export interface SolidSurfaceBridgeOptions {
+    aNormal?: TipPos;
+    bNormal?: TipPos;
+    cache?: SolidSurfaceBridgeCache;
+    regionId?: string;
+    thresholdMm?: number;
+}
+
 /**
  * True when the chord between `a` and `b` stays connected across a continuous
  * surface (including thin shells and smooth concave/convex arches) or inside
@@ -351,7 +385,7 @@ export function hasSolidSurfaceBridge(
     mesh: THREE.Mesh | undefined,
     a: TipPos,
     b: TipPos,
-    options?: { aNormal?: TipPos; bNormal?: TipPos },
+    options?: SolidSurfaceBridgeOptions,
 ): boolean {
     if (!mesh) return true;
     const ctx = getBridgeMeshContext(mesh);
@@ -401,6 +435,26 @@ export function hasSolidSurfaceBridge(
     const dz = b.z - a.z;
     const L = Math.hypot(dx, dy, dz);
     if (!Number.isFinite(L) || L <= 0.25) return true;
+
+    const activeCache = options?.cache ?? _activeRunBridgeCache;
+    let memoKey: string | null = null;
+    if (activeCache) {
+        const qax = Math.round(a.x * 4);
+        const qay = Math.round(a.y * 4);
+        const qaz = Math.round(a.z * 4);
+        const qbx = Math.round(b.x * 4);
+        const qby = Math.round(b.y * 4);
+        const qbz = Math.round(b.z * 4);
+        const normTag = hasRefNormal
+            ? `|${Math.round(_bridgeRefNormal.x * 20)},${Math.round(_bridgeRefNormal.y * 20)},${Math.round(_bridgeRefNormal.z * 20)}`
+            : '';
+        const regTag = options?.regionId ?? '';
+        const thrTag = options?.thresholdMm !== undefined ? Math.round(options.thresholdMm * 100) : 0;
+        memoKey = `${mesh.uuid}|${regTag}|${thrTag}|${qax},${qay},${qaz}>${qbx},${qby},${qbz}${normTag}`;
+        const cached = activeCache.get(memoKey);
+        if (cached !== undefined) return cached;
+    }
+
     _bridgeU.set(dx / L, dy / L, dz / L);
 
     const K = Math.max(3, Math.min(12, Math.ceil(L / 0.28) - 1));
@@ -513,9 +567,19 @@ export function hasSolidSurfaceBridge(
             }
         }
 
-        if (!samplePassed) return false;
+        if (!samplePassed) {
+            if (activeCache && memoKey !== null) {
+                if (activeCache.size >= MAX_SOLID_SURFACE_BRIDGE_CACHE_ENTRIES) activeCache.clear();
+                activeCache.set(memoKey, false);
+            }
+            return false;
+        }
     }
 
+    if (activeCache && memoKey !== null) {
+        if (activeCache.size >= MAX_SOLID_SURFACE_BRIDGE_CACHE_ENTRIES) activeCache.clear();
+        activeCache.set(memoKey, true);
+    }
     return true;
 }
 
@@ -530,6 +594,7 @@ function visitVoxelCoverage(
     radiusMm: number,
     mesh: THREE.Mesh | undefined,
     onVoxel: (vx: number, vy: number, vz: number | null, covered: boolean) => void,
+    prebuiltIndex?: TipIndex,
 ): void {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return;
@@ -541,7 +606,9 @@ function visitVoxelCoverage(
         return;
     }
 
-    const index = new TipIndex(tips, radiusMm);
+    const index = prebuiltIndex && radiusMm <= prebuiltIndex.maxRadiusMm
+        ? prebuiltIndex
+        : new TipIndex(tips, radiusMm);
     const flatRegion = (region.overhangAngleDeg ?? 0) <= 5;
     const shallowRegion = (region.overhangAngleDeg ?? 0) <= 15;
     let minTipZ = Infinity;
@@ -664,6 +731,7 @@ export function computeRegionCoverage(
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
     mesh?: THREE.Mesh,
+    prebuiltIndex?: TipIndex,
 ): number {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) return 0;
@@ -672,7 +740,7 @@ export function computeRegionCoverage(
     let covered = 0;
     visitVoxelCoverage(region, tips, radiusMm, mesh, (_vx, _vy, _vz, isCovered) => {
         if (isCovered) covered++;
-    });
+    }, prebuiltIndex);
     return covered / voxels.count;
 }
 
@@ -685,6 +753,7 @@ export function collectCoverageAndUncoveredCells(
     tips: Array<{ x: number; y: number; z: number }>,
     radiusMm: number = TIP_COVERAGE_RADIUS_MM,
     mesh?: THREE.Mesh,
+    prebuiltIndex?: TipIndex,
 ): { coverage: number; uncoveredCells: Array<{ x: number; y: number; z?: number }> } {
     const voxels = region.contactVoxels;
     if (!voxels || voxels.count === 0) {
@@ -696,7 +765,7 @@ export function collectCoverageAndUncoveredCells(
     visitVoxelCoverage(region, tips, radiusMm, mesh, (vx, vy, vz, isCovered) => {
         if (isCovered) covered++;
         else uncoveredCells.push({ x: vx, y: vy, z: vz ?? undefined });
-    });
+    }, prebuiltIndex);
     return {
         coverage: covered / voxels.count,
         uncoveredCells,
@@ -947,6 +1016,8 @@ export interface GapFillOptions {
     placedCountByRegion?: ReadonlyMap<string, number>;
     /** Optional model Z bounds for linear-Z target scaling. */
     zRange?: import('./zDensityBudget').ZRange;
+    /** Optional per-run memo cache for `hasSolidSurfaceBridge`. */
+    bridgeCache?: SolidSurfaceBridgeCache;
 }
 
 export function buildGapFillCandidates(
@@ -957,6 +1028,12 @@ export function buildGapFillCandidates(
     mesh?: THREE.Mesh,
     options: GapFillOptions = {},
 ): CandidatePoint[] {
+    if (options.bridgeCache && _activeRunBridgeCache !== options.bridgeCache) {
+        return withSolidSurfaceBridgeCache(
+            () => buildGapFillCandidates(overhangIslands, settings, tips, layerHeightMm, mesh, options),
+            options.bridgeCache,
+        );
+    }
     const out: CandidatePoint[] = [];
     const placementPolicy = resolveIslandPlacementPolicy(settings);
     const coverageTarget = options.coverageTarget ?? (settings.coverageTargetPercent ?? 95) / 100;
@@ -973,11 +1050,19 @@ export function buildGapFillCandidates(
         )
         : [];
     const claimedMicros = options.claimedMicroIds ?? new Set<string>();
+    const sharedTipIndex = mesh && tips.length > 0
+        ? new TipIndex(tips, Math.max(TIP_COVERAGE_RADIUS_MM, options.radiusMm ?? 0))
+        : undefined;
+    const sharedHoldingTipIndex = mesh
+        ? new HoldingTipIndex(tips)
+        : undefined;
     for (const region of overhangIslands) {
         if (region.source !== 'overhang' && !options.includeNonOverhang) continue;
         // Internal ceilings use the sparser interior grid; re-densifying them
         // through coverage convergence defeats that.
         if (region.interior) continue;
+        // Steep-flat anchoring is banded to anchorBandTop; never fill its upper bare face.
+        if (region.steepFlat) continue;
         if (!region.contactVoxels || region.contactVoxels.count === 0) continue;
         const regionBudget = options.regionBudgets?.get(region.id);
         const currentPlaced = options.placedCountByRegion?.get(region.id) ?? 0;
@@ -996,7 +1081,13 @@ export function buildGapFillCandidates(
             ? tips
             : tips.filter((t) => !tipBelongsToLowerFlatRegion(t, region, overhangIslands));
         const radius = options.radiusMm ?? coverageRadiusForRegion(region);
-        const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(region, regionTips, radius, mesh);
+        const { coverage, uncoveredCells } = collectCoverageAndUncoveredCells(
+            region,
+            regionTips,
+            radius,
+            mesh,
+            mesh ? sharedTipIndex : undefined,
+        );
         const emitted: Array<{ x: number; y: number; z: number }> = [];
         const outStart = out.length;
         const shallowForSnap = (region.overhangAngleDeg ?? 0) <= 15;
@@ -1061,6 +1152,7 @@ export function buildGapFillCandidates(
                     id: idPrefix
                         ? `${idPrefix}-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`
                         : `gap-${region.id}-${emitPos.x.toFixed(2)}-${emitPos.y.toFixed(2)}`,
+                    islandId: region.id,
                     tipPos: { x: emitPos.x, y: emitPos.y, z: emitPos.z },
                     tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                     modelId: '',
@@ -1079,8 +1171,20 @@ export function buildGapFillCandidates(
         // is from the nearest holding tip. A covered region with a long free
         // span is still a cantilever, so add one contact at its worst cell even
         // when the coverage target is met.
-        const spanCell = out.length - outStart < maxAddsForRegion
-            ? longestFreeSpanCell(region, new HoldingTipIndex(regionTips), region.baseZ, mesh)
+        const addedSoFar = out.length - outStart;
+        const totalAfterClusters = currentPlaced + addedSoFar;
+        const metBudgetCap = Boolean(
+            regionBudget
+            && totalAfterClusters >= regionBudget.nMax
+            && !(region.startIsland && totalAfterClusters < regionBudget.nTopo),
+        );
+        const spanCell = !region.steepFlat && !metBudgetCap && addedSoFar < maxAddsForRegion
+            ? longestFreeSpanCell(
+                region,
+                sharedHoldingTipIndex ?? new HoldingTipIndex(regionTips),
+                region.baseZ,
+                mesh,
+            )
             : null;
         if (spanCell && spanCell.spanMm >= HIGH_LEVERAGE_SPAN_MM) {
             const cell = spanCell.cell;
@@ -1091,6 +1195,7 @@ export function buildGapFillCandidates(
                     id: idPrefix
                         ? `${idPrefix}-span-${region.id}-${cell.x.toFixed(2)}-${cell.y.toFixed(2)}`
                         : `span-${region.id}-${cell.x.toFixed(2)}-${cell.y.toFixed(2)}`,
+                    islandId: region.id,
                     tipPos: cell,
                     tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                     modelId: '',
@@ -1118,6 +1223,7 @@ export function buildGapFillCandidates(
                 id: idPrefix
                     ? `${idPrefix}-${suffix}-${region.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`
                     : `${suffix}-${region.id}-${point.x.toFixed(2)}-${point.y.toFixed(2)}`,
+                islandId: region.id,
                 tipPos: { x: point.x, y: point.y, z: point.z },
                 tipNormal: region.surfaceNormal ?? { x: 0, y: 0, z: -1 },
                 modelId: '',
