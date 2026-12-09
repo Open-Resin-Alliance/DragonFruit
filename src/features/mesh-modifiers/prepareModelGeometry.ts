@@ -175,13 +175,11 @@ function classifiedPartModels(
   const modelDefects = sourceDefects ? {
     ...sourceDefects,
     nativeRepairReport: undefined,
-    supportSectionGeometry: undefined,
-    modelSectionGeometry: undefined,
+    sectionSplit: undefined,
   } : undefined;
   const supportDefects = sourceDefects ? {
     ...sourceDefects,
-    supportSectionGeometry: undefined,
-    modelSectionGeometry: undefined,
+    sectionSplit: undefined,
     nativeRepairReport: report ? {
       ...report,
       model_triangle_count: null,

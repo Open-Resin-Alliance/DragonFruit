@@ -103,6 +103,35 @@ export function extractTriangleRange(
   return geometryFromIndexedMesh({ positions, index });
 }
 
+/**
+ * Draws triangles `[startTriangle, startTriangle + triangleCount)` of `geometry` from its
+ * attributes and index, so an attribute added to `geometry` later draws here too. Release it
+ * with `releaseTriangleRangeView`: `dispose` would free the buffers it shares.
+ */
+export function triangleRangeView(
+  geometry: THREE.BufferGeometry,
+  startTriangle: number,
+  triangleCount = Infinity,
+): THREE.BufferGeometry {
+  const view = new THREE.BufferGeometry();
+  view.attributes = geometry.attributes;
+  view.setIndex(geometry.getIndex());
+  view.setDrawRange(startTriangle * 3, triangleCount * 3);
+  view.boundingBox = geometry.boundingBox;
+  view.boundingSphere = geometry.boundingSphere;
+  return view;
+}
+
+/** Frees what the renderer holds for a view; the view stays drawable and its buffers alive. */
+export function releaseTriangleRangeView(view: THREE.BufferGeometry): void {
+  const { attributes, index } = view;
+  view.attributes = {};
+  view.index = null;
+  view.dispose();
+  view.attributes = attributes;
+  view.index = index;
+}
+
 /** Positions moved by `-center` then `matrix`; the index is shared, or copied with corners 1/2 swapped when mirrored. */
 export function transformedIndexedMesh(
   geometry: THREE.BufferGeometry,

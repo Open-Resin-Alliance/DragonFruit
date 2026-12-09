@@ -142,7 +142,6 @@ import {
   ringHitsMarquee,
   shapeHitsMarquee,
   type MarqueePoint,
-  type ProjectedMesh,
 } from './marqueeHitTest';
 import { PickingEmptySpaceHoverResetter, SceneRenderBindings } from './SceneCanvasInteractionBits';
 import { SceneRenderProfiler } from './SceneRenderProfiler';
@@ -215,7 +214,7 @@ import {
 import { countTriangles } from '@/utils/geometry';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { Toast } from '@/components/atoms';
-import { getCenteredPositionSource, type CenteredPositionSource } from '@/utils/modelBounds';
+import { accelerateGeometry } from '@/utils/bvh';
 import { emitImmediateModelHover } from '@/supports/interaction/pointerOcclusion';
 import { SupportPathfindingDebugHud, SupportPathfindingDebugOverlay } from '@/components/scene/SupportPathfindingDebugOverlay';
 import {
@@ -279,76 +278,6 @@ function formatOutOfBoundsLabel(
     message: '{count, plural, one {# model out of build volume} other {# models out of build volume}}',
     comment: 'Warning badge over the viewport when models stick out of the printer build volume.',
   }), { count });
-}
-
-/**
- * Projects a model's mesh to container pixels for the marquee hit test. Runs
- * once per drag — the camera cannot move while the marquee is up — and the
- * result is reused for every pointer move.
- */
-function projectModelMesh(
-  source: CenteredPositionSource,
-  modelMatrix: THREE.Matrix4,
-  camera: THREE.Camera,
-  rect: DOMRect,
-): ProjectedMesh {
-  const clip = new THREE.Matrix4()
-    .multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse)
-    .multiply(modelMatrix);
-  const m = clip.elements;
-
-  const count = source.count;
-  const positions = source.array;
-  const itemSize = source.itemSize;
-  const centerX = source.center.x;
-  const centerY = source.center.y;
-  const centerZ = source.center.z;
-  const xs = new Float32Array(count);
-  const ys = new Float32Array(count);
-
-  let minX = Infinity;
-  let minY = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let dropped = false;
-
-  for (let i = 0; i < count; i += 1) {
-    const offset = i * itemSize;
-    const px = positions[offset] - centerX;
-    const py = positions[offset + 1] - centerY;
-    const pz = positions[offset + 2] - centerZ;
-
-    const w = (m[3] * px) + (m[7] * py) + (m[11] * pz) + m[15];
-    if (w <= 0) {
-      // Behind the camera: no screen position to compare against.
-      xs[i] = NaN;
-      ys[i] = NaN;
-      dropped = true;
-      continue;
-    }
-
-    const ndcX = ((m[0] * px) + (m[4] * py) + (m[8] * pz) + m[12]) / w;
-    const ndcY = ((m[1] * px) + (m[5] * py) + (m[9] * pz) + m[13]) / w;
-
-    const x = ((ndcX + 1) * 0.5) * rect.width;
-    const y = ((1 - ndcY) * 0.5) * rect.height;
-
-    xs[i] = x;
-    ys[i] = y;
-
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-  }
-
-  return {
-    xs,
-    ys,
-    count,
-    bounds: minX > maxX ? null : { minX, minY, maxX, maxY },
-    dropped,
-  };
 }
 
 /**
@@ -3337,45 +3266,6 @@ export function SceneCanvas({
     return map;
   }, [activeTransformOverrideModelId, models, transform]);
 
-  // Projected meshes are heavy to build and identical for every pointer move of
-  // one drag, so they are cached until the camera, the viewport or a model
-  // transform makes them stale.
-  const projectedModelMeshesRef = React.useRef<{
-    matrices: Map<string, THREE.Matrix4>;
-    cameraKey: string;
-    viewportKey: string;
-    meshes: Map<string, ProjectedMesh>;
-  } | null>(null);
-
-  const getProjectedModelMeshes = React.useCallback((rect: DOMRect, camera: THREE.Camera) => {
-    const cameraKey = `${camera.projectionMatrix.elements.join(',')}|${camera.matrixWorldInverse.elements.join(',')}`;
-    const viewportKey = `${rect.width}x${rect.height}`;
-    const cached = projectedModelMeshesRef.current;
-
-    if (
-      cached
-      && cached.matrices === modelMarqueeMatrices
-      && cached.cameraKey === cameraKey
-      && cached.viewportKey === viewportKey
-    ) {
-      return cached.meshes;
-    }
-
-    const meshes = new Map<string, ProjectedMesh>();
-    for (const model of models) {
-      if (!model.visible) continue;
-
-      const matrix = modelMarqueeMatrices.get(model.id);
-      const source = getCenteredPositionSource(model.geometry);
-      if (!matrix || !source) continue;
-
-      meshes.set(model.id, projectModelMesh(source, matrix, camera, rect));
-    }
-
-    projectedModelMeshesRef.current = { matrices: modelMarqueeMatrices, cameraKey, viewportKey, meshes };
-    return meshes;
-  }, [modelMarqueeMatrices, models]);
-
   // The outline of each model's raft, at the plate and at its top, so a drag
   // can catch the raft the same way it catches the model and its supports.
   const raftMarqueeRingsByModelId = React.useMemo(() => {
@@ -3482,17 +3372,24 @@ export function SceneCanvas({
     const marqueeRect = marqueeRectForDrag(selection.start, selection.current);
     const marqueeMode = marqueeModeForDrag(selection.start, selection.current);
     const projectSupportPoints = makeSupportPointProjector(rect, camera);
-    const projectedMeshes = getProjectedModelMeshes(rect, camera);
+    const viewProjection = new THREE.Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
 
     const selectedIds: string[] = [];
 
     for (const model of models) {
       if (!model.visible) continue;
 
-      const mesh = projectedMeshes.get(model.id);
-      if (!mesh) continue;
+      const matrix = modelMarqueeMatrices.get(model.id);
+      const meshGeometry = model.geometry.geometry;
+      const bvh = meshGeometry.boundsTree ?? accelerateGeometry(meshGeometry).boundsTree;
+      if (!matrix || !bvh) continue;
 
-      const meshHit = meshHitsMarquee(marqueeRect, mesh, marqueeMode);
+      const { center } = model.geometry;
+      const clip = new THREE.Matrix4()
+        .makeTranslation(-center.x, -center.y, -center.z)
+        .premultiply(matrix)
+        .premultiply(viewProjection);
+      const meshHit = meshHitsMarquee(marqueeRect, { bvh, clip, width: rect.width, height: rect.height }, marqueeMode);
 
       // A model is selected together with its supports: they are on screen, so
       // a drag has to enclose them too, and touching one touches the model.
@@ -3527,7 +3424,7 @@ export function SceneCanvas({
     return selectedIds;
   }, [
     customPrepareMarqueeSelection,
-    getProjectedModelMeshes,
+    modelMarqueeMatrices,
     models,
     raftMarqueeRingsByModelId,
     supportMarqueeShapesByModelId,
@@ -3587,12 +3484,6 @@ export function SceneCanvas({
     resolveMarqueeSelectedSupportIds,
     suppressNextCanvasClickRef,
   });
-
-  // The projected meshes are worth a few MB per model, and only a live drag
-  // reads them.
-  React.useEffect(() => {
-    if (!marqueeSelection) projectedModelMeshesRef.current = null;
-  }, [marqueeSelection]);
 
   const marqueeMode = React.useMemo(
     () => (marqueeSelection ? marqueeModeForDrag(marqueeSelection.start, marqueeSelection.current) : null),
@@ -7049,8 +6940,7 @@ export function SceneCanvas({
                         && !!liveDragTransformRef.current
                         && (isGizmoDragging || isPostGizmoInteractionGuardActive)
                       }
-                      supportSectionGeometry={model.geometry.meshDefects?.supportSectionGeometry ?? null}
-                      modelSectionGeometry={model.geometry.meshDefects?.modelSectionGeometry ?? null}
+                      sectionSplit={model.geometry.meshDefects?.sectionSplit ?? null}
                       onHolePunchClick={onHolePunchClick}
                       onHolePunchHover={onHolePunchHover}
                       onOrganicCutClick={onOrganicCutClick}

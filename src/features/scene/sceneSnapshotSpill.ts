@@ -112,9 +112,6 @@ export function modelGeometries(model: Pick<LoadedModel, 'geometry'>): THREE.Buf
   const display = model.geometry.displayGeometry;
   if (display && display !== model.geometry.geometry) geometries.push(display);
   if (model.geometry.edgeGeometry) geometries.push(model.geometry.edgeGeometry);
-  const defects = model.geometry.meshDefects;
-  if (defects?.supportSectionGeometry) geometries.push(defects.supportSectionGeometry);
-  if (defects?.modelSectionGeometry) geometries.push(defects.modelSectionGeometry);
   return geometries;
 }
 

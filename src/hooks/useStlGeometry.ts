@@ -19,7 +19,6 @@ import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
 import {
-  extractTriangleRange,
   geometryFromIndexedMesh,
   weldExactGeometry,
   weldExactPositions,
@@ -49,13 +48,9 @@ export type MeshDefects = {
   totalVertices: number;
   /** Full health report from the native Rust repair engine (Tauri only) */
   nativeRepairReport?: MeshHealthReport;
-  /** When the repaired mesh has a model/support split (model_triangle_count in the report),
-   *  this geometry holds only the support-section triangles for separate orange rendering. */
-  supportSectionGeometry?: THREE.BufferGeometry;
-  /** When the repaired mesh has a model/support split, this geometry holds only the
-   *  model-section (part) triangles, so overlays such as the non-manifold red flag can
-   *  be scoped to the part alone and never stripe the supports. */
-  modelSectionGeometry?: THREE.BufferGeometry;
+  /** Model-section triangles of a mesh ordered model first (`model_triangle_count` in the
+   *  report); the triangles after them are its supports. Absent when there is no split. */
+  sectionSplit?: number;
 };
 
 export type GeometryWithBounds = {
@@ -322,28 +317,20 @@ function stripEmbeddedColorAttributes(geometry: THREE.BufferGeometry): void {
 }
 
 /**
- * Splits the geometry's triangles at `modelTriangleCount` into the two
- * section geometries the scene renders: the support section (orange overlay)
- * and the model section (scopes the non-manifold red flag to the part, so it
- * never stripes the supports). Both classifiers and baked classifications
- * produce the same model-first ordering, so this is their single consumer.
+ * Where the geometry's triangles split into the model section and the support
+ * section the scene tints. Both classifiers and baked classifications produce
+ * the same model-first ordering, so this is their single consumer.
  *
  * Returns null when the boundary does not address this geometry — out of
  * range, or the whole mesh is one section.
  */
-function buildSectionGeometries(
+function sectionSplitOf(
   geometry: THREE.BufferGeometry,
   modelTriangleCount: number,
-): Pick<MeshDefects, 'supportSectionGeometry' | 'modelSectionGeometry'> | null {
+): Pick<MeshDefects, 'sectionSplit'> | null {
   const index = geometry.getIndex();
-  if (!index) return null;
-  const triangleCount = index.count / 3;
-  if (modelTriangleCount >= triangleCount) return null;
-
-  return {
-    supportSectionGeometry: extractTriangleRange(geometry, modelTriangleCount, triangleCount),
-    modelSectionGeometry: extractTriangleRange(geometry, 0, modelTriangleCount),
-  };
+  if (!index || modelTriangleCount >= index.count / 3) return null;
+  return { sectionSplit: modelTriangleCount };
 }
 
 /** The geometry the viewport draws for a model: its display mesh, or the mesh itself. */
@@ -452,7 +439,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   if (bakedClassification) {
     const sections = bakedClassification.model_triangle_count != null
       && bakedClassification.model_triangle_count > 0
-      ? buildSectionGeometries(geometry, bakedClassification.model_triangle_count)
+      ? sectionSplitOf(geometry, bakedClassification.model_triangle_count)
       : null;
     meshDefects = {
       ...meshDefects,
@@ -817,7 +804,7 @@ async function finishGeometryPrep(
 ): Promise<GeometryWithBounds> {
   let { meshDefects } = prep;
   if (prep.modelTriangleCount) {
-    const sections = buildSectionGeometries(geometry, prep.modelTriangleCount);
+    const sections = sectionSplitOf(geometry, prep.modelTriangleCount);
     if (sections) meshDefects = { ...meshDefects, ...sections };
   }
   const { sourceVertexCount, nativeMs } = prep;

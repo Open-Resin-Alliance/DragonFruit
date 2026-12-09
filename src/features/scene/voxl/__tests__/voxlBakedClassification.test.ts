@@ -134,7 +134,7 @@ test('the classification a VOXL writes is the one its loader consumes', async ()
   assert.equal(classifyCalled, false, 'loading the file it wrote must not re-classify');
   assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
   assert.equal(
-    geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count,
+    geometry.meshDefects?.sectionSplit,
     3,
     'the restored split must address the stored triangle order',
   );
@@ -180,7 +180,7 @@ test('a repaired classification is honoured: its post count is the payload', asy
 
   assert.equal(classifyCalled, false, 'the boundary addresses these four triangles');
   assert.equal(geometry.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-  assert.equal(geometry.meshDefects?.supportSectionGeometry?.getAttribute('position').count, 3);
+  assert.equal(geometry.meshDefects?.sectionSplit, 3);
 });
 
 test('a classification whose post count disagrees is dropped and the mesh reclassified', async () => {

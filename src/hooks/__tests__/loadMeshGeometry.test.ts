@@ -315,16 +315,7 @@ describe('processGeometry classification bypass', () => {
     assert.equal(classifyCalled, false, 'baked classification must not be recomputed');
     assert.equal(repairCalled, false, 'should not run repair');
     assert.equal(result.meshDefects?.nativeRepairReport?.model_triangle_count, 3);
-    assert.equal(
-      result.meshDefects?.modelSectionGeometry?.getAttribute('position').count,
-      9,
-      'model section must hold the first 3 triangles',
-    );
-    assert.equal(
-      result.meshDefects?.supportSectionGeometry?.getAttribute('position').count,
-      3,
-      'support section must hold the trailing triangle',
-    );
+    assert.equal(result.meshDefects?.sectionSplit, 3, 'the first 3 triangles are the model section');
   });
 
   it('honours a baked classification that found no split', async () => {
@@ -342,8 +333,7 @@ describe('processGeometry classification bypass', () => {
 
     assert.equal(classifyCalled, false, 'a no-split classification is still an answer');
     assert.ok(result.meshDefects?.nativeRepairReport);
-    assert.equal(result.meshDefects?.supportSectionGeometry, undefined);
-    assert.equal(result.meshDefects?.modelSectionGeometry, undefined);
+    assert.equal(result.meshDefects?.sectionSplit, undefined);
   });
 });
 

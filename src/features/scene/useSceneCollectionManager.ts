@@ -5351,8 +5351,7 @@ export function useSceneCollectionManager(options?: {
           hasDefects: false,
           repairedFloats: 0,
           totalVertices: combinedVertexCount,
-          supportSectionGeometry: merged.supportSectionGeometry,
-          modelSectionGeometry: merged.modelSectionGeometry,
+          sectionSplit: modelTriangleCount,
           nativeRepairReport: {
             version: 1,
             source_path: null,
