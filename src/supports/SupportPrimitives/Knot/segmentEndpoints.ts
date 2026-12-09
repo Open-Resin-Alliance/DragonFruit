@@ -35,6 +35,8 @@ export interface ShaftEntity {
     id: string;
     typeId?: SupportTypeId;
     segments: Segment[];
+    /** Entity-level base socket joint carried by `inlineRoot` types. */
+    joint?: { pos: Vec3 } | null;
 }
 
 const vec = (p: Vec3) => new THREE.Vector3(p.x, p.y, p.z);
@@ -63,14 +65,18 @@ function startsAtKnot(descriptor: SupportTypeDescriptor): boolean {
 export function anchorPoint(
     descriptor: SupportTypeDescriptor,
     hosts: EndpointHosts,
+    entity?: ShaftEntity,
 ): THREE.Vector3 | null {
     switch (descriptor.lower.kind) {
         case 'plateRoot':
             return hosts.root ? rootTop(hosts.root) : null;
+        case 'inlineRoot':
+            if (hosts.root) return rootTop(hosts.root);
+            return entity?.joint?.pos ? vec(entity.joint.pos) : null;
         case 'knot':
             return hosts.hostKnot ? vec(hosts.hostKnot.pos) : null;
         default:
-            // A contact or inline root anchors the shaft on the entity itself,
+            // A contact anchors the shaft on the entity itself,
             // so the segment joints already carry it.
             return null;
     }
@@ -94,8 +100,9 @@ function contactAt(endpoint: SupportEndpoint, entity: ShaftEntity): THREE.Vector
 export function resolveShaftAnchor(
     typeId: SupportTypeId,
     hosts: EndpointHosts,
+    entity?: ShaftEntity,
 ): Vec3 | null {
-    const point = anchorPoint(getSupportTypeDescriptor(typeId), hosts);
+    const point = anchorPoint(getSupportTypeDescriptor(typeId), hosts, entity);
     return point ? out(point) : null;
 }
 
@@ -118,7 +125,7 @@ export function resolveSegmentEndpoints(
     const descriptor = getSupportTypeDescriptor(typeId);
     if (!descriptor.hasSegments) return null;
 
-    const anchor = anchorPoint(descriptor, hosts);
+    const anchor = anchorPoint(descriptor, hosts, entity);
     // A type that declares a host but was handed none cannot be placed.
     if (!descriptor.segmentsCarryBothJoints && anchor === null) return null;
 

@@ -220,8 +220,9 @@ const DEFAULT_KNOT_DIAMETER_MM = 1.2;
  *
  * 1. the type is shafted (`hasSegments`) — a leaf has no draggable joint, a
  *    brace has no segments of its own;
- * 2. the type batches its shafts (`batchesShaft`) — a stump's segments are its
- *    own renderer's, and the legacy instanced path never draws them;
+ * 2. the type batches its shafts (`batchesShaft`) and does not carry an inline
+ *    root (`lower.kind !== 'inlineRoot'`) — an inline-root support keeps its
+ *    synthetic root and base joint on its detail renderer when selected;
  * 3. every segment is straight — a bezier needs a tube rebuild, and suppressing
  *    only the straight parts would freeze the curve mid-drag;
  * 4. a drag that moves the support's contacts must not move a contact disk:
@@ -241,6 +242,7 @@ export function isInstanceableJointDrag(
 
   const descriptor = getSupportTypeDescriptor(typeId);
   if (!descriptor.hasSegments || !descriptor.batchesShaft) return false;
+  if (descriptor.lower.kind === 'inlineRoot') return false;
 
   for (const segment of entity.segments) {
     if (segment.type === 'bezier') return false;

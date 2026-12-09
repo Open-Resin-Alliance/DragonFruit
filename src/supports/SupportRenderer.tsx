@@ -43,7 +43,7 @@ import {
     type SupportTypeId,
 } from './supportTypeRegistry';
 import { buildKnotIndex, selectedIdsForType, type CollectionLookup, type SelectionInputs } from './interaction/shared/selection/selectedIdsByType';
-import { resolveSegmentEndpoints, type EndpointHosts } from './SupportPrimitives/Knot/segmentEndpoints';
+import type { EndpointHosts } from './SupportPrimitives/Knot/segmentEndpoints';
 import './detailRenderer/registerBuiltinDetailRenderers';
 import { detailRenderersFor, type DetailRendererContext } from './detailRenderer/seam';
 import { InstancedShaftGroup, type InstancedShaft } from './SupportPrimitives/Shaft/InstancedShaftGroup';
@@ -75,7 +75,17 @@ import { buildRootSlotIndex, type RootSlotGroup } from './instanced/rootSlots';
 import { buildShaftSlotIndex, type ShaftSlotGroup } from './instanced/shaftSlots';
 import { InstancedRootsGroup, type InstancedRoot } from './SupportPrimitives/Roots/InstancedRootsGroup';
 import { inlineRootBatchInstance } from './SupportPrimitives/Roots/inlineRootBatch';
-import { batchesInView, BATCHED_PASSES } from './rendering/batchCoverage';
+import {
+    batchesInView,
+    BATCHED_PASSES,
+    buildPlainShaftSet as buildPlainShaftSetForType,
+    collectSceneBatchedTypeJoints,
+    collectShaftJoints as collectShaftJointsForType,
+    groupPlainShaftsForSceneBatch,
+    readEntityNumberPath,
+    type SupportJointSet,
+    type SupportShaftSet,
+} from './rendering/batchCoverage';
 import { InstancedContactConeGroup, coneAxisSpan, type InstancedContactCone } from './SupportPrimitives/ContactCone/InstancedContactConeGroup';
 import { useBracePlacementState } from './SupportTypes/Brace/bracePlacementState';
 import { braceSpanDiameters } from './SupportTypes/Brace/braceSpanDiameters';
@@ -93,7 +103,7 @@ import { KnotGizmo } from './SupportPrimitives/Knot/KnotGizmo';
 import { BezierGizmoManager } from './Curves/BezierGizmo/BezierGizmoManager';
 import { ContactDisk, SupportMode, BezierSegment, type Stump, type Brace, type Knot, type Leaf, type Roots, type Segment, type SupportEntityAny, type Twig, type SupportOrigin, type Vec3 } from './types';
 import { resolveTwigDiameterAtSegmentT } from './SupportTypes/Twig/twigTaper';
-import { bezierSegmentToBatchedShaft, braceBezierToBatchedShaft } from './Curves/batchedBezierShaft';
+import { braceBezierToBatchedShaft } from './Curves/batchedBezierShaft';
 import { isCurvedBatchedShaft } from './Curves/batchedBezierTubeGeometry';
 import { EMPTY_PLACEMENT_PREVIEWS, type SupportData, type SupportPlacementPreviews } from './rendering';
 import { useJointCreationState } from './SupportPrimitives/Joint/jointCreationState';
@@ -160,18 +170,6 @@ interface SupportPlacementPreviewLayerProps {
 }
 
 
-
-interface SupportShaftSet {
-    supportId: string;
-    modelId?: string;
-    shafts: InstancedShaft[];
-}
-
-interface SupportJointSet {
-    supportId: string;
-    modelId?: string;
-    joints: InstancedJoint[];
-}
 
 /**
  * The fields the scene-batched pointer handlers read from a root.
@@ -1995,91 +1993,18 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     }, [previewKnotOverrides, state.knots]);
 
     /** Reads a dotted path off an entity, for declared diameter sources. */
-    const readNumberPath = useCallback((entity: unknown, path: string): number | null => {
-        let value: unknown = entity;
-        for (const key of path.split('.')) {
-            if (value == null || typeof value !== 'object') return null;
-            value = (value as Record<string, unknown>)[key];
-        }
-        return typeof value === 'number' ? value : null;
-    }, []);
+    const readNumberPath = useCallback((entity: unknown, path: string): number | null => (
+        readEntityNumberPath(entity, path)
+    ), []);
 
-    /**
-     * Batched shafts for a type whose segments need no taper: each one runs
-     * from the declared start to the declared end at its own diameter.
-     *
-     * Twig and kickstand keep their own builders -- they taper between contact
-     * diameters and decide batchability from it.
-     */
-    const buildPlainShaftSet = useCallback(<T extends { id: string; modelId?: string; segments: Segment[] }>(
+    const buildPlainShaftSet = useCallback(<T extends { id: string; typeId?: SupportTypeId; modelId?: string; segments: Segment[] }>(
         typeId: SupportTypeId,
         list: readonly T[],
         hostsFor: (entity: T) => EndpointHosts,
-    ) => {
-        const result = new Map<string, SupportShaftSet>();
-
-        for (const entity of list) {
-            if (!isModelVisible(entity.modelId, entity.id)) continue;
-
-            const hosts = hostsFor(entity);
-            const shafts: InstancedShaft[] = [];
-
-            const taper = getSupportTypeDescriptor(typeId).shaftTaper;
-            let fullyBatchable = true;
-
-            entity.segments.forEach((segment, index) => {
-                const endpoints = resolveSegmentEndpoints(entity, segment, index, hosts);
-                if (!endpoints) return;
-
-                const start = new THREE.Vector3(endpoints.start.x, endpoints.start.y, endpoints.start.z);
-                const end = new THREE.Vector3(endpoints.end.x, endpoints.end.y, endpoints.end.z);
-
-                // A declared taper on this segment: the legacy instanced batch
-                // has one diameter, so a shaft whose ends differ leaves it. Where
-                // the instanced shaft batch draws the type, a taper is a cone
-                // instance instead, so the segment keeps both ends and stays in
-                // the batch -- except a curved one: a merged bezier tube has one
-                // radius, so a tapered curve still goes to its detail renderer.
-                // The simple views have no batch, so there the drop still holds.
-                let diameter = segment.diameter;
-                let diameterEnd: number | undefined;
-                const tapersHere = taper
-                    && (taper.segments === 'all' || index === entity.segments.length - 1);
-                if (tapersHere) {
-                    const [a, b] = taper.from.map((path) => readNumberPath(entity, path));
-                    if (a != null && b != null && Math.abs(a - b) >= 1e-6) {
-                        if (!shaftBatchActive || segment.type === 'bezier') {
-                            fullyBatchable = false;
-                            return;
-                        }
-                        diameter = a;
-                        diameterEnd = b;
-                    }
-                }
-
-                if (segment.type === 'bezier') {
-                    shafts.push(bezierSegmentToBatchedShaft(segment, start, end, entity.id, entity.modelId));
-                    return;
-                }
-
-                shafts.push({
-                    id: segment.id,
-                    start: { x: start.x, y: start.y, z: start.z },
-                    end: { x: end.x, y: end.y, z: end.z },
-                    diameter,
-                    ...(diameterEnd !== undefined ? { diameterEnd } : {}),
-                    supportId: entity.id,
-                    modelId: entity.modelId,
-                });
-            });
-
-            if (fullyBatchable && shafts.length > 0) {
-                result.set(entity.id, { supportId: entity.id, modelId: entity.modelId, shafts });
-            }
-        }
-
-        return result;
-    }, [isModelVisible, shaftBatchActive]);
+    ) => buildPlainShaftSetForType(typeId, list, hostsFor, {
+        isModelVisible,
+        shaftBatchActive,
+    }), [isModelVisible, shaftBatchActive]);
 
 
     const braceShaftsBySupport = useMemo(() => {
@@ -2285,48 +2210,10 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         return result;
     }, [renderListByType, modelIdByKnotId, isModelVisible, simpleRender]);
 
-    /**
-     * A type's shaft joints, keyed by support. `segmentsCarryBothJoints`
-     * decides whether the bottom joint counts: on a hosted shaft it is a
-     * render artefact, and the real lower end is the root or host knot.
-     */
     const collectShaftJoints = useCallback(<T extends { id: string; modelId?: string; segments: Segment[] }>(
         typeId: SupportTypeId,
         list: readonly T[],
-    ) => {
-        const includeBottom = getSupportTypeDescriptor(typeId).segmentsCarryBothJoints;
-        const result = new Map<string, SupportJointSet>();
-
-        for (const entity of list) {
-            if (!isModelVisible(entity.modelId, entity.id)) continue;
-
-            const seen = new Set<string>();
-            const joints: InstancedJoint[] = [];
-
-            const take = (joint?: { id: string; pos: Vec3; diameter: number }) => {
-                if (!joint || seen.has(joint.id)) return;
-                seen.add(joint.id);
-                joints.push({
-                    id: joint.id,
-                    pos: joint.pos,
-                    diameter: joint.diameter,
-                    supportId: entity.id,
-                    modelId: entity.modelId,
-                });
-            };
-
-            for (const segment of entity.segments) {
-                if (includeBottom) take(segment.bottomJoint);
-                take(segment.topJoint);
-            }
-
-            if (joints.length > 0) {
-                result.set(entity.id, { supportId: entity.id, modelId: entity.modelId, joints });
-            }
-        }
-
-        return result;
-    }, [isModelVisible]);
+    ) => collectShaftJointsForType(typeId, list, { isModelVisible }), [isModelVisible]);
 
     /** Shaft joints per batching type, keyed by type id then by support. */
     const shaftJointsByType = useMemo(() => {
@@ -2411,17 +2298,18 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
             const jointsBySupport = shaftJointsByType[descriptor.id];
             if (!jointsBySupport) continue;
 
-            const selectedIds = selectedOf(descriptor.id);
-            for (const entity of renderListByType[descriptor.id]) {
-                if (!isModelVisible(entity.modelId, entity.id)) continue;
-                if (selectedIds.has(entity.id)) continue;
-                if (ghostedDependentSupportIdSet.has(entity.id)) continue;
-                const jointSet = jointsBySupport.get(entity.id);
-                if (!jointSet) continue;
-
-                const color = resolveSceneSupportColor(entity.modelId, entity.id, descriptor.id);
-                pushJoints(color, jointSet.joints);
-            }
+            collectSceneBatchedTypeJoints(
+                descriptor.id,
+                renderListByType[descriptor.id],
+                jointsBySupport,
+                selectedOf(descriptor.id),
+                pushJoints,
+                {
+                    isModelVisible,
+                    ghostedSupportIds: ghostedDependentSupportIdSet,
+                    resolveColor: resolveSceneSupportColor,
+                },
+            );
         }
 
         for (const leaf of renderLeafList) {
@@ -2515,29 +2403,13 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
         shaftsBySupport: Map<string, { modelId?: string; shafts: InstancedShaft[] }>,
         selectedIds: ReadonlySet<string>,
         skip?: (entity: T) => boolean,
-    ) => {
-        const grouped = new Map<string, { color: string; shafts: InstancedShaft[] }>();
-
-        for (const entity of list) {
-            if (!isModelVisible(entity.modelId, entity.id)) continue;
-            if (selectedIds.has(entity.id)) continue;
-            if (skip?.(entity)) continue;
-            // A dependent support is drawn by its detail renderer in ghost form
-            // during a drag; leaving its shafts in the batch would draw the same
-            // geometry opaque beside it.
-            if (ghostedDependentSupportIdSet.has(entity.id)) continue;
-
-            const shaftSet = shaftsBySupport.get(entity.id);
-            if (!shaftSet) continue;
-
-            const color = resolveSceneSupportColor(shaftSet.modelId, entity.id, typeId);
-            const existing = grouped.get(color) ?? { color, shafts: [] };
-            existing.shafts.push(...shaftSet.shafts.map(applyDropToInstancedShaft));
-            if (existing.shafts.length > 0) grouped.set(color, existing);
-        }
-
-        return Array.from(grouped.values());
-    }, [isModelVisible, resolveSceneSupportColor, applyDropToInstancedShaft, ghostedDependentSupportIdSet]);
+    ) => groupPlainShaftsForSceneBatch(typeId, list, shaftsBySupport, selectedIds, {
+        isModelVisible,
+        ghostedSupportIds: ghostedDependentSupportIdSet,
+        resolveColor: resolveSceneSupportColor,
+        mapShaft: applyDropToInstancedShaft,
+        skip,
+    }), [isModelVisible, resolveSceneSupportColor, applyDropToInstancedShaft, ghostedDependentSupportIdSet]);
 
 
     const sceneBatchedBraceShaftGroups = useMemo(() => {

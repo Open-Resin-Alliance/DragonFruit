@@ -920,7 +920,7 @@ const SUPPORT_TYPE_DECLARATIONS: readonly Omit<SupportTypeDescriptor, 'historyAd
         ownsEditHistoryEntry: false,
         jointDragUsesLivePreview: true,
         batchesContactCones: true,
-        batchesShaft: false,
+        batchesShaft: true,
         bezierContextIdPrefix: 'stump-',
         broadcastsAttachmentsWhileDragging: false,
         knotTakesJointDiameter: false,
