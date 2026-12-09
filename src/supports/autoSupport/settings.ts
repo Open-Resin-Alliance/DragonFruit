@@ -126,6 +126,10 @@ export interface AutoSupportSettings {
      *  standalone) in the scene instead of the model color. */
     debugSupportOriginColors: boolean;
     debugSkipAutoBracing: boolean;
+    /** Debug: tint consolidated island clusters teal in the 3D island overlay
+     *  instead of the voxel blue. Off by default: a merged cluster reads as an
+     *  ordinary island unless the clustering itself is being inspected. */
+    debugConsolidatedIslandTint: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -202,6 +206,7 @@ export interface AutoSupportSettings {
 export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSupportOriginColors',
     'debugSkipAutoBracing',
+    'debugConsolidatedIslandTint',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -317,6 +322,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         heightFactorCap: AUTO_SUPPORT_CONSTRAINTS.heightFactorCap.defaultValue,
         debugSupportOriginColors: false,
         debugSkipAutoBracing: false,
+        debugConsolidatedIslandTint: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
@@ -371,6 +377,10 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         heightFactorCap: clampNumeric(source.heightFactorCap, AUTO_SUPPORT_CONSTRAINTS.heightFactorCap),
         debugSupportOriginColors: normalizeBoolean(source.debugSupportOriginColors, defaults.debugSupportOriginColors),
         debugSkipAutoBracing: normalizeBoolean(source.debugSkipAutoBracing, defaults.debugSkipAutoBracing),
+        debugConsolidatedIslandTint: normalizeBoolean(
+            source.debugConsolidatedIslandTint,
+            defaults.debugConsolidatedIslandTint,
+        ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(
             source.minimaReinforcementEnabled,

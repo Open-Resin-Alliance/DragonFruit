@@ -39,7 +39,7 @@ function AutoSupportHarness({
             setDraft={handleSetDraft}
             debugSimpleRender={false}
             onToggleDebugSimpleRender={() => {}}
-            diagnostics={{ debugSupportOriginColors: false, debugSkipAutoBracing: false }}
+            diagnostics={{ debugSupportOriginColors: false, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false }}
             onToggleDiagnostic={() => {}}
             debugMode={false}
             onToggleDebugMode={() => {}}

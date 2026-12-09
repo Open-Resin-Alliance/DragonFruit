@@ -1351,10 +1351,10 @@ Every control is a field of the same shape, the one the material editor's cards 
 | Density & Sizing | how many, how thick, and which Support Studio preset sizes them | `sizingPreset` (the tier dropdown, a Support Studio preset id), `areaPerSupportMm2`, `sizeScale`, `gridAreaThresholdMm2`, `flatDensityBoost`, `slopeRelaxFactor`, `suctionAreaExponent` |
 | Stability | will the part stay put and stay straight | `overhangSelfSupportAngleDeg`, `stabilizationEnabled`, `minimaReinforcementEnabled` |
 | Post-processing | the passes after placement | `maxAttachmentsPerTrunk` (which also caps chunk consolidation), `coverageTargetPercent` |
-| Diagnostics | the debug switches, and the switch that shows the run's report on the panel | `debugSupportOriginColors`, `debugSkipAutoBracing` (the **diagnostics**: applied the moment they are flipped, never dirty — see below), `debugSimpleSupportRender` (a top-level `SupportSettings` key, not under `autoSupport`, toggled through `updateDebugSimpleSupportRender`), plus `Debug Mode`, which is **panel state, not a setting** (see below) |
+| Diagnostics | the debug switches, and the switch that shows the run's report on the panel | `debugSupportOriginColors`, `debugSkipAutoBracing`, `debugConsolidatedIslandTint` (the **diagnostics**: applied the moment they are flipped, never dirty — see below), `debugSimpleSupportRender` (a top-level `SupportSettings` key, not under `autoSupport`, toggled through `updateDebugSimpleSupportRender`), plus `Debug Mode`, which is **panel state, not a setting** (see below) |
 | Advanced (calibration) | the sizing constants the engine ships with, in the warning tone | the six calibration keys |
 
-`Diagnostics` is a card like any other — its debug switches (`Origin Colors`, `No Brace`, `Simplified`) are on screen without opening anything, and `Debug Mode` is a cell of the switches' own grid, the one beside `Simplified` (a `LabeledToggleInput` pill, the same shape as its neighbours, so the row stays even).
+`Diagnostics` is a card like any other — its debug switches (`Origin Colors`, `No Brace`, `Teal Clusters`, `Simplified`) are on screen without opening anything, and `Debug Mode` is a cell of the switches' own grid, the one beside `Simplified` (a `LabeledToggleInput` pill, the same shape as its neighbours, so the row stays even).
 
 **The diagnostics are not edits.** `DIAGNOSTIC_AUTO_SUPPORT_KEYS` (`src/supports/autoSupport/settings.ts`) is the list, and it is a three-way decision about how the key behaves:
 

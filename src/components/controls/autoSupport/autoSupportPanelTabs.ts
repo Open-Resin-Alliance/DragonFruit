@@ -133,6 +133,7 @@ export type BooleanAutoSupportSettingKey =
   | 'minimaReinforcementEnabled'
   | 'debugSupportOriginColors'
   | 'debugSkipAutoBracing'
+  | 'debugConsolidatedIslandTint'
   | 'modelScaleEnabled';
 
 /** The numeric half of the six Advanced calibration keys. */
@@ -221,6 +222,7 @@ const TOGGLES: readonly ToggleDef[] = [
   { key: 'minimaReinforcementEnabled', section: 'stability', label: msg`Minima Reinforcement`, hint: msg`Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)` },
   { key: 'debugSupportOriginColors', section: 'debug', label: msg`Origin Colors`, hint: msg`Debug: color supports by origin — stump (red), overhang (orange), island (blue), standalone (purple), reinforcement (teal)` },
   { key: 'debugSkipAutoBracing', section: 'debug', label: msg`No Brace`, hint: msg`Debug: skip automatic bracing for this run` },
+  { key: 'debugConsolidatedIslandTint', section: 'debug', label: msg`Teal Clusters`, hint: msg`Debug: tint consolidated island clusters teal in the island overlay instead of the voxel blue` },
 ];
 
 /**

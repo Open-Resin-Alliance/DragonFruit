@@ -141,6 +141,7 @@ test('defaults include distribution mode and perimeter factor', () => {
     const defaults = createDefaultAutoSupportSettings();
 
     assert.equal(defaults.debugSupportOriginColors, false);
+    assert.equal(defaults.debugConsolidatedIslandTint, false, 'the teal consolidated tint is a diagnostic and ships off');
 });
 
 test('the tier is an open preset id, and only the default repairs it', () => {

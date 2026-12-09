@@ -126,7 +126,7 @@ const BODY_PROPS = {
   setDraft: () => {},
   debugSimpleRender: false,
   onToggleDebugSimpleRender: () => {},
-  diagnostics: { debugSupportOriginColors: false, debugSkipAutoBracing: false },
+  diagnostics: { debugSupportOriginColors: false, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false },
   onToggleDiagnostic: () => {},
   debugMode: false,
   onToggleDebugMode: () => {},
@@ -269,8 +269,13 @@ test('the diagnostic switches read the store, not the dialog’s draft', () => {
       { i18n },
       React.createElement(AutoSupportSettingsBody, {
         ...BODY_PROPS,
-        draft: { ...getSettings().autoSupport, debugSupportOriginColors: false, debugSkipAutoBracing: false },
-        diagnostics: { debugSupportOriginColors: true, debugSkipAutoBracing: false },
+        draft: {
+          ...getSettings().autoSupport,
+          debugSupportOriginColors: false,
+          debugSkipAutoBracing: false,
+          debugConsolidatedIslandTint: false,
+        },
+        diagnostics: { debugSupportOriginColors: true, debugSkipAutoBracing: false, debugConsolidatedIslandTint: false },
       }),
     ),
   );

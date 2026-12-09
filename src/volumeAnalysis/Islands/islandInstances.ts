@@ -47,6 +47,95 @@ export const EMPTY_ISLAND_INSTANCES: IslandInstances = {
 };
 
 /**
+ * Per-hook identity cache for the visual list.
+ *
+ * `useIslands` re-derives the visuals on every support placement (the annotated
+ * islands are new objects each time), while the consumer of this list allocates
+ * and uploads an instance buffer sized to the total contact-voxel count.
+ * Handing back the previous list when nothing visible actually moved keeps that
+ * buffer — and its GPU upload — intact.
+ *
+ * The comparison is a signature string over the per-island scalars plus a token
+ * for each footprint's identity (footprint buffers are shared by reference
+ * across annotation passes), so it is O(islands), never O(contact voxels). The
+ * cache lives in a `useState` value and is mutated by these helpers, which is
+ * why the mutation is not visible to the React Compiler inside the hook.
+ */
+export interface VisualIdentityCache {
+  signature: string | null;
+  visuals: readonly IslandVisual[] | null;
+}
+
+export function createVisualIdentityCache(): VisualIdentityCache {
+  return { signature: null, visuals: null };
+}
+
+const footprintTokens = new WeakMap<object, number>();
+let nextFootprintToken = 1;
+
+function footprintToken(footprint: VoxelFootprint | null): number {
+  if (!footprint) return 0;
+  let token = footprintTokens.get(footprint);
+  if (token === undefined) {
+    token = nextFootprintToken++;
+    footprintTokens.set(footprint, token);
+  }
+  return token;
+}
+
+/** Identity of everything {@link buildIslandInstances} reads off the visuals. */
+export function islandVisualsSignature(visuals: readonly IslandVisual[]): string {
+  let signature = `${visuals.length}`;
+  for (const visual of visuals) {
+    signature += `|${visual.markerId},${visual.type},${visual.centerX},${visual.centerY},${visual.baseZ},${visual.radius},${footprintToken(visual.footprint)}`;
+  }
+  return signature;
+}
+
+export function stabilizeIslandVisuals(
+  cache: VisualIdentityCache,
+  visuals: readonly IslandVisual[],
+): readonly IslandVisual[] {
+  const signature = islandVisualsSignature(visuals);
+  if (cache.visuals && cache.signature === signature) return cache.visuals;
+  cache.signature = signature;
+  cache.visuals = visuals;
+  return visuals;
+}
+
+/** Per-hook identity cache for the Stage-B-suppressed id set. */
+export interface IdSetIdentityCache {
+  ids: ReadonlySet<string> | null;
+}
+
+export function createIdSetIdentityCache(): IdSetIdentityCache {
+  return { ids: null };
+}
+
+/**
+ * Hand back the previous set when `ids` holds exactly the same members.
+ * `filteredIslands` is a fresh array on every support placement, so the policy
+ * that derives this set re-runs constantly while its result rarely changes.
+ */
+export function stabilizeIslandIdSet(cache: IdSetIdentityCache, ids: ReadonlySet<string>): ReadonlySet<string> {
+  const previous = cache.ids;
+  if (previous) {
+    if (previous.size === ids.size) {
+      let same = true;
+      for (const id of ids) {
+        if (!previous.has(id)) {
+          same = false;
+          break;
+        }
+      }
+      if (same) return previous;
+    }
+  }
+  cache.ids = ids;
+  return ids;
+}
+
+/**
  * Fraction of the scan pixel size a footprint disc is drawn at. A disc of half
  * the cell diagonal (1/√2 ≈ 0.707) would just touch its neighbours; 0.75
  * overlaps them slightly so a filled footprint has no seam between discs.
