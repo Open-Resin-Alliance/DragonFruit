@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { baseOverhangWindowMm, generateGridCandidates, computeRegionSpacing, GRID_SPACING_FLOOR_MM, MAX_GRID_CANDIDATES_PER_REGION, sampleBoundary2D, steepFlatAnchorBandTop, steepFlatSpacingMultiplier, STEEP_FLAT_SPACING_MULTIPLIER, shouldUseDensityGrid } from '../autoSupport/gridPlacement';
+import { initializeBVH } from '../../utils/bvh';
+import { baseOverhangWindowMm, createTriangleSurfaceAt, generateGridCandidates, computeRegionSpacing, GRID_SPACING_FLOOR_MM, MAX_GRID_CANDIDATES_PER_REGION, sampleBoundary2D, steepFlatAnchorBandTop, steepFlatSpacingMultiplier, STEEP_FLAT_SPACING_MULTIPLIER, shouldUseDensityGrid } from '../autoSupport/gridPlacement';
 import { deduplicateCandidates } from '../autoSupport/candidateGeneration';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { SLOPE_RELAX_RAMP_START } from '../autoSupport/constants';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
+
+initializeBVH();
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -943,4 +946,342 @@ test('P1-C5: worldGrid foreshortens directional lattice strides on 65° Y-tilted
     assert.equal(flatGridOut.length, 49, '0° flat ceiling emits exact 7x7 = 49 sub-harmonic + primary lattice nodes');
     assert.equal(flatGridOut.filter((c) => c.priority === 2).length, 9, 'exact 3x3 = 9 primary 4mm nodes with priority === 2');
     assert.equal(flatGridOut.filter((c) => c.priority === 1).length, 40, 'exact 40 half-grid sub-harmonic nodes with priority === 1');
+});
+
+function buildIcosphereSawtoothCapFixture(diameterMm: number, subdivisions: number): {
+    mesh: THREE.Mesh;
+    capIsland: DetectedIsland;
+} {
+    const radius = diameterMm * 0.5;
+    const centerZ = radius + 5.0;
+    const tGold = (1 + Math.sqrt(5)) * 0.5;
+    const normV = (x: number, y: number, z: number): [number, number, number] => {
+        const l = Math.hypot(x, y, z);
+        return [x / l, y / l, z / l];
+    };
+    const verts: Array<[number, number, number]> = [
+        normV(-1, tGold, 0), normV(1, tGold, 0), normV(-1, -tGold, 0), normV(1, -tGold, 0),
+        normV(0, -1, tGold), normV(0, 1, tGold), normV(0, -1, -tGold), normV(0, 1, -tGold),
+        normV(tGold, 0, -1), normV(tGold, 0, 1), normV(-tGold, 0, -1), normV(-tGold, 0, 1),
+    ];
+    let faces: Array<[number, number, number]> = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11],
+        [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8],
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9],
+        [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1],
+    ];
+    for (let s = 0; s < subdivisions; s++) {
+        const midCache = new Map<string, number>();
+        const midpoint = (u: number, v: number): number => {
+            const key = u < v ? `${u},${v}` : `${v},${u}`;
+            const hit = midCache.get(key);
+            if (hit !== undefined) return hit;
+            const pu = verts[u]!;
+            const pv = verts[v]!;
+            const idx = verts.length;
+            verts.push(normV(pu[0] + pv[0], pu[1] + pv[1], pu[2] + pv[2]));
+            midCache.set(key, idx);
+            return idx;
+        };
+        const next: Array<[number, number, number]> = [];
+        for (const [a, b, c] of faces) {
+            const ab = midpoint(a, b);
+            const bc = midpoint(b, c);
+            const ca = midpoint(c, a);
+            next.push([a, ab, ca], [b, bc, ab], [c, ca, bc], [ab, bc, ca]);
+        }
+        faces = next;
+    }
+
+    // Rotate by an arbitrary non-axis-aligned pose (17° X, 29° Y) so the 45° plane slices
+    // asymmetrically across icosahedron faces just like a real posed sculpt / CAD mesh.
+    const rot = new THREE.Euler((17 * Math.PI) / 180, (29 * Math.PI) / 180, 0, 'XYZ');
+    const rotMat = new THREE.Matrix4().makeRotationFromEuler(rot);
+    const tmpV = new THREE.Vector3();
+    const posArr = new Float32Array(verts.length * 3);
+    for (let i = 0; i < verts.length; i++) {
+        tmpV.set(verts[i]![0] * radius, verts[i]![1] * radius, verts[i]![2] * radius).applyMatrix4(rotMat);
+        posArr[i * 3] = tmpV.x;
+        posArr[i * 3 + 1] = tmpV.y;
+        posArr[i * 3 + 2] = tmpV.z + centerZ;
+    }
+    const rawIdx = new Uint32Array(faces.length * 3);
+    for (let fi = 0; fi < faces.length; fi++) {
+        const [i0, i1, i2] = faces[fi]!;
+        const v0 = verts[i0]!;
+        const v1 = verts[i1]!;
+        const v2 = verts[i2]!;
+        const e1x = v1[0] - v0[0], e1y = v1[1] - v0[1], e1z = v1[2] - v0[2];
+        const e2x = v2[0] - v0[0], e2y = v2[1] - v0[1], e2z = v2[2] - v0[2];
+        const cx = e1y * e2z - e1z * e2y;
+        const cy = e1z * e2x - e1x * e2z;
+        const cz = e1x * e2y - e1y * e2x;
+        const outward = cx * v0[0] + cy * v0[1] + cz * v0[2] >= 0;
+        rawIdx[fi * 3] = i0;
+        rawIdx[fi * 3 + 1] = outward ? i1 : i2;
+        rawIdx[fi * 3 + 2] = outward ? i2 : i1;
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    geom.setIndex(new THREE.BufferAttribute(rawIdx, 1));
+    geom.computeVertexNormals();
+    (geom as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    // Collect triangleIds AFTER computeBoundsTree (which reorders geometry.index into BVH leaf order).
+    const idxArr = geom.getIndex()!.array as Uint32Array;
+    const triangleIds: number[] = [];
+    let areaMm2 = 0;
+    let angleWeighted = 0;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let fi = 0; fi < faces.length; fi++) {
+        const a = idxArr[fi * 3]!;
+        const b = idxArr[fi * 3 + 1]!;
+        const c = idxArr[fi * 3 + 2]!;
+        const ax = posArr[a * 3]!, ay = posArr[a * 3 + 1]!, az = posArr[a * 3 + 2]!;
+        const bx = posArr[b * 3]!, by = posArr[b * 3 + 1]!, bz = posArr[b * 3 + 2]!;
+        const cxp = posArr[c * 3]!, cyp = posArr[c * 3 + 1]!, czp = posArr[c * 3 + 2]!;
+        const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
+        const e2x = cxp - ax, e2y = cyp - ay, e2z = czp - az;
+        const nxRaw = e1y * e2z - e1z * e2y;
+        const nyRaw = e1z * e2x - e1x * e2z;
+        const nzRaw = e1x * e2y - e1y * e2x;
+        const cLen = Math.hypot(nxRaw, nyRaw, nzRaw);
+        const nz = cLen > 1e-12 ? nzRaw / cLen : 0;
+        if (nz < -Math.SQRT1_2) {
+            triangleIds.push(fi);
+            const triArea = 0.5 * cLen;
+            areaMm2 += triArea;
+            angleWeighted += triArea * ((Math.acos(Math.min(1, -nz)) * 180) / Math.PI);
+            for (const wz of [az, bz, czp]) {
+                if (wz < minZ) minZ = wz;
+                if (wz > maxZ) maxZ = wz;
+            }
+        }
+    }
+
+    // Extract exact triangle-boundary sawtooth loop inset by 0.10 mm (matches Rust build_perimeter_loops).
+    const edgeMap = new Map<string, Array<{ tri: number; opp: number; a: number; b: number }>>();
+    for (const fi of triangleIds) {
+        const a = idxArr[fi * 3]!;
+        const b = idxArr[fi * 3 + 1]!;
+        const c = idxArr[fi * 3 + 2]!;
+        for (const [u, v, opp] of [[a, b, c], [b, c, a], [c, a, b]] as const) {
+            const key = u < v ? `${u},${v}` : `${v},${u}`;
+            const list = edgeMap.get(key) ?? [];
+            list.push({ tri: fi, opp, a: u, b: v });
+            edgeMap.set(key, list);
+        }
+    }
+    const adj = new Map<number, number[]>();
+    const edgeOpp = new Map<string, number>();
+    let firstEdge: [number, number] | null = null;
+    for (const [key, list] of edgeMap.entries()) {
+        if (list.length === 1) {
+            const { a, b, opp } = list[0]!;
+            if (!firstEdge) firstEdge = [a, b];
+            edgeOpp.set(key, opp);
+            adj.set(a, [...(adj.get(a) ?? []), b]);
+            adj.set(b, [...(adj.get(b) ?? []), a]);
+        }
+    }
+    assert.ok(firstEdge, 'sawtooth cap has boundary edges');
+    const loopVerts: number[] = [firstEdge[0], firstEdge[1]];
+    const usedEdges = new Set<string>([
+        firstEdge[0] < firstEdge[1] ? `${firstEdge[0]},${firstEdge[1]}` : `${firstEdge[1]},${firstEdge[0]}`,
+    ]);
+    while (loopVerts.length <= edgeOpp.size + 1) {
+        const cur = loopVerts[loopVerts.length - 1]!;
+        const prev = loopVerts[loopVerts.length - 2]!;
+        const nbs = adj.get(cur) ?? [];
+        const next = nbs.find((nb) => {
+            if (nb === prev) return false;
+            const k = cur < nb ? `${cur},${nb}` : `${nb},${cur}`;
+            return !usedEdges.has(k);
+        });
+        if (next === undefined || next === loopVerts[0]) break;
+        usedEdges.add(cur < next ? `${cur},${next}` : `${next},${cur}`);
+        loopVerts.push(next);
+    }
+
+    const insetMm = 0.10;
+    const nLoop = loopVerts.length;
+    const edgeDirs: Array<[number, number]> = [];
+    for (let i = 0; i < nLoop; i++) {
+        const u = loopVerts[i]!;
+        const v = loopVerts[(i + 1) % nLoop]!;
+        const key = u < v ? `${u},${v}` : `${v},${u}`;
+        const opp = edgeOpp.get(key)!;
+        const ux = posArr[u * 3]!, uy = posArr[u * 3 + 1]!;
+        const vx = posArr[v * 3]!, vy = posArr[v * 3 + 1]!;
+        const ox = posArr[opp * 3]!, oy = posArr[opp * 3 + 1]!;
+        const ex = vx - ux, ey = vy - uy;
+        const elen = Math.hypot(ex, ey);
+        let nx = -ey / elen;
+        let ny = ex / elen;
+        if (nx * (ox - ux) + ny * (oy - uy) < 0) {
+            nx = -nx;
+            ny = -ny;
+        }
+        edgeDirs.push([nx, ny]);
+    }
+    const sawtoothLoop: Array<[number, number, number]> = [];
+    for (let i = 0; i < nLoop; i++) {
+        const u = loopVerts[i]!;
+        const dPrev = edgeDirs[(i + nLoop - 1) % nLoop]!;
+        const dNext = edgeDirs[i]!;
+        const ax = dPrev[0] + dNext[0];
+        const ay = dPrev[1] + dNext[1];
+        const alen = Math.hypot(ax, ay);
+        const ox = alen > 1e-6 ? (ax / alen) * insetMm : 0;
+        const oy = alen > 1e-6 ? (ay / alen) * insetMm : 0;
+        const px = posArr[u * 3]! + ox;
+        const py = posArr[u * 3 + 1]! + oy;
+        const r2 = px * px + py * py;
+        const pz = centerZ - Math.sqrt(Math.max(0, radius * radius - r2));
+        sawtoothLoop.push([px, py, pz]);
+    }
+
+    const rCap = radius * Math.SQRT1_2;
+    const voxels: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -rCap; x <= rCap; x += 0.25) {
+        for (let y = -rCap; y <= rCap; y += 0.25) {
+            const r2 = x * x + y * y;
+            if (r2 <= rCap * rCap) {
+                voxels.push({ x, y, z: centerZ - Math.sqrt(Math.max(0, radius * radius - r2)) });
+            }
+        }
+    }
+
+    const capIsland: DetectedIsland = {
+        id: `ico-${diameterMm}-cap`,
+        source: 'overhang',
+        triangleIds,
+        contact: new THREE.Vector3(0, 0, centerZ - radius),
+        baseZ: minZ,
+        maxZ,
+        areaMm2,
+        overhangAngleDeg: angleWeighted / Math.max(1e-6, areaMm2),
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        perimeterLoops: [sawtoothLoop],
+        contactVoxels: footprintFromPoints(voxels),
+    };
+    return { mesh, capIsland };
+}
+
+function maxAzimuthGapDeg(points: ReadonlyArray<{ x: number; y: number }>): number {
+    assert.ok(points.length >= 3, `expected >= 3 rim points, got ${points.length}`);
+    const angles = points
+        .map((p) => Math.atan2(p.y, p.x))
+        .sort((a, b) => a - b);
+    let maxGap = 0;
+    for (let i = 0; i < angles.length; i++) {
+        const next = i + 1 < angles.length ? angles[i + 1]! : angles[0]! + Math.PI * 2;
+        const gapDeg = ((next - angles[i]!) * 180) / Math.PI;
+        if (gapDeg > maxGap) maxGap = gapDeg;
+    }
+    return maxGap;
+}
+
+test('P1-C9: sampleBoundary2D filters 45-deg icosphere sawtooth pins and uses local-normal 3D metric while preserving tilted rectangle corner pins', () => {
+    const settings = createDefaultAutoSupportSettings();
+
+    // (a) 30 mm Ico3 (<45° sawtooth cap, region.surfaceNormal = (0,0,-1)):
+    //     createTriangleSurfaceAt reports local face normal without extra raycasts;
+    //     rim ring has >= 24 fill-* tips and max angular gap <= 18°.
+    // (a) 30 mm Ico3 & 30 mm Ico4 (<45° sawtooth caps, region.surfaceNormal = (0,0,-1)):
+    //     filter outer perimeter ring (r >= 0.82 * R_cap, excluding inner pole birth-zone points);
+    //     post-fix both emit >= 24 outer rim fill-* tips with max angular gap <= 18°.
+    const rOuterMin30 = 15 * Math.SQRT1_2 * 0.82;
+    for (const [subdiv, label] of [
+        [3, '30 mm Ico3'],
+        [4, '30 mm Ico4'],
+    ] as const) {
+        const ico30 = buildIcosphereSawtoothCapFixture(30, subdiv);
+        try {
+            const cands30 = generateGridCandidates([ico30.capIsland], settings, ico30.mesh);
+            const ring30 = cands30
+                .filter((c) => c.id.startsWith('fill-') && Math.hypot(c.tipPos.x, c.tipPos.y) >= rOuterMin30)
+                .map((c) => c.tipPos);
+            const maxGap30 = maxAzimuthGapDeg(ring30);
+            assert.ok(
+                ring30.length >= 24,
+                `${label} outer rim must emit >= 24 fill-* tips (got ${ring30.length}, maxGap=${maxGap30.toFixed(2)}°)`,
+            );
+            assert.ok(
+                maxGap30 <= 18.0,
+                `${label} max angular outer rim gap must stay <= 18° (got ${maxGap30.toFixed(2)}° across ${ring30.length} tips)`,
+            );
+        } finally {
+            ico30.mesh.geometry.dispose();
+        }
+    }
+
+    // (b) 60 mm Ico3 & Ico4 (<45° sawtooth caps, region.surfaceNormal = (0,0,-1)):
+    //     max angular outer rim gap stays <= 12°–13.5° (down from 24°–33° sawtooth gaps).
+    const rOuterMin60 = 30 * Math.SQRT1_2 * 0.82;
+    for (const [subdiv, label, maxAllowedGapDeg] of [
+        [3, '60 mm Ico3', 13.5],
+        [4, '60 mm Ico4', 12.0],
+    ] as const) {
+        const ico60 = buildIcosphereSawtoothCapFixture(60, subdiv);
+        try {
+            const cands60 = generateGridCandidates([ico60.capIsland], settings, ico60.mesh);
+            const ring60 = cands60
+                .filter((c) => c.id.startsWith('fill-') && Math.hypot(c.tipPos.x, c.tipPos.y) >= rOuterMin60)
+                .map((c) => c.tipPos);
+            const maxGap60 = maxAzimuthGapDeg(ring60);
+            assert.ok(
+                ring60.length >= 48,
+                `${label} rim must emit >= 48 fill-* tips (got ${ring60.length}, maxGap=${maxGap60.toFixed(2)}°)`,
+            );
+            assert.ok(
+                maxGap60 <= maxAllowedGapDeg,
+                `${label} max angular rim gap must stay <= ${maxAllowedGapDeg}° (got ${maxGap60.toFixed(2)}° across ${ring60.length} tips)`,
+            );
+            const sampler60 = createTriangleSurfaceAt(ico60.capIsland, ico60.mesh);
+            assert.ok(sampler60, `createTriangleSurfaceAt created for ${label}`);
+            const rimHit = sampler60(15.0, 0);
+            assert.ok(rimHit && rimHit.normal && Math.abs(rimHit.normal.z) < 0.90, 'createTriangleSurfaceAt attaches local sloped face normal');
+        } finally {
+            ico60.mesh.geometry.dispose();
+        }
+    }
+
+    // (c) Dense-subdivided 4-corner tilted rectangular plate (n = 40 vertices along 4 straight sides):
+    //     still pins all 4 geometric 90° corners and densifies low-Z leading edge over high-Z trailing edge.
+    const zLow = 10.0;
+    const zHigh = 14.0;
+    const rectCorners: Array<[number, number]> = [[-8, -6], [8, -6], [8, 6], [-8, 6]];
+    const denseTiltedLoop: Array<[number, number, number]> = [];
+    for (let ci = 0; ci < 4; ci++) {
+        const a = rectCorners[ci]!;
+        const b = rectCorners[(ci + 1) % 4]!;
+        for (let s = 0; s < 10; s++) {
+            const t = s / 10;
+            const x = a[0] + (b[0] - a[0]) * t;
+            const y = a[1] + (b[1] - a[1]) * t;
+            const z = zLow + ((x + 8) / 16) * (zHigh - zLow);
+            denseTiltedLoop.push([x, y, z]);
+        }
+    }
+    const rectSamples = sampleBoundary2D(
+        [denseTiltedLoop],
+        2.2,
+        (x) => ({ z: zLow + ((x + 8) / 16) * (zHigh - zLow) }),
+        { tiltEnabled: true },
+    );
+    assert.ok(rectSamples && rectSamples.length > 0, 'dense tilted rectangle sampled');
+    for (const [cx, cy] of rectCorners) {
+        assert.ok(
+            rectSamples.some((p) => Math.hypot(p.x - cx, p.y - cy) < 1e-4),
+            `geometric corner (${cx}, ${cy}) remains pinned on dense-subdivided tilted plate`,
+        );
+    }
+    const leadCnt = rectSamples.filter((p) => p.x < -7.5).length;
+    const trailCnt = rectSamples.filter((p) => p.x > 7.5).length;
+    assert.ok(leadCnt > trailCnt, `tilted plate leading edge (${leadCnt}) stays denser than trailing edge (${trailCnt})`);
 });
