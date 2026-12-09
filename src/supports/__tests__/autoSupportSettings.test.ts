@@ -140,6 +140,7 @@ test('defaults include distribution mode and perimeter factor', () => {
 
     assert.equal(defaults.debugSupportOriginColors, false);
     assert.equal(defaults.debugConsolidatedIslandTint, false, 'the teal consolidated tint is a diagnostic and ships off');
+    assert.equal(defaults.debugSlenderProtrusions, false, 'the slender highlight is a diagnostic and ships off');
 });
 
 test('the tier is an open preset id, and only the default repairs it', () => {

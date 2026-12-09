@@ -129,6 +129,10 @@ export interface AutoSupportSettings {
      *  instead of the voxel blue. Off by default: a merged cluster reads as an
      *  ordinary island unless the clustering itself is being inspected. */
     debugConsolidatedIslandTint: boolean;
+    /** Debug: paint the FEA-eligible slender protrusion triangles on the model.
+     *  Off by default: the highlight is a support-eligibility overlay, not an
+     *  overhang, and it used to ride the Islands panel's Overhangs toggle. */
+    debugSlenderProtrusions: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -210,6 +214,7 @@ export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSupportOriginColors',
     'debugSkipAutoBracing',
     'debugConsolidatedIslandTint',
+    'debugSlenderProtrusions',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -327,6 +332,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         debugSupportOriginColors: false,
         debugSkipAutoBracing: false,
         debugConsolidatedIslandTint: false,
+        debugSlenderProtrusions: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
@@ -385,6 +391,10 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         debugConsolidatedIslandTint: normalizeBoolean(
             source.debugConsolidatedIslandTint,
             defaults.debugConsolidatedIslandTint,
+        ),
+        debugSlenderProtrusions: normalizeBoolean(
+            source.debugSlenderProtrusions,
+            defaults.debugSlenderProtrusions,
         ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(

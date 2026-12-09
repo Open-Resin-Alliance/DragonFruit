@@ -1129,6 +1129,14 @@ export function SceneCanvas({
     () => getSettings().tip.contactDiameterMm,
     () => getSettings().tip.contactDiameterMm,
   );
+  // Same rule as the tip diameter: subscribe to the flag itself, not the settings
+  // object. The slender-protrusion highlight is its own diagnostic now, instead
+  // of riding the Islands panel's Overhangs toggle.
+  const debugSlenderProtrusions = React.useSyncExternalStore(
+    subscribeToSettings,
+    () => !!getSettings().autoSupport?.debugSlenderProtrusions,
+    () => !!getSettings().autoSupport?.debugSlenderProtrusions,
+  );
   const isLinux = useIsLinux();
   const sceneHoveredSupportId = useSceneHoveredSupportId();
   const [contactDiskHudInteractionActive, setContactDiskHudInteractionActive] = React.useState(() => isContactDiskHudInteractionActive());
@@ -7226,7 +7234,7 @@ export function SceneCanvas({
                           dragTotalMm3={dragTotalMm3}
                         />
                       )}
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && debugSlenderProtrusions && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
                         <SlenderProtrusionOverlay
                           geometry={model.geometry.geometry}
                           triangleIds={slenderPaintTriangleIds}
