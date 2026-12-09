@@ -410,6 +410,29 @@ const LOW_Z_INTERIOR_TILT_TRAIL_SCALE = 1.08;
 const STEEP_FLAT_LOW_Z_TAPER_MIN_MM = 18.0;
 const STEEP_FLAT_LOW_Z_TAPER_MAX_MM = 45.0;
 const STEEP_FLAT_LOW_Z_TAPER_FRACTION = 0.22;
+const BUMPER_LEAD_SMALL_MM = 4.0;
+const BUMPER_LEAD_MEDIUM_MM = 16.0;
+const BUMPER_LEAD_LARGE_MM = 40.0;
+
+/**
+ * 3-regime smooth C1 leading-edge anti-curl backing bumper density scale:
+ *  - Regime 1 (L_lead <= 4 mm):  0 (tiny/narrow features need no backing row)
+ *  - Regime 2 (4 < L_lead < 16): smoothstep 0 -> 0.5
+ *  - Regime 3 (16 <= L_lead < 40): smoothstep 0.5 -> 1.0
+ *  - Broad (L_lead >= 40 mm):   1.0 (full backing row proportional to L_lead, no 8-tip cliff)
+ */
+export function leadingEdgeBumperScale(lLeadMm: number): number {
+    if (!(lLeadMm > BUMPER_LEAD_SMALL_MM)) return 0;
+    if (lLeadMm < BUMPER_LEAD_MEDIUM_MM) {
+        const u = (lLeadMm - BUMPER_LEAD_SMALL_MM) / (BUMPER_LEAD_MEDIUM_MM - BUMPER_LEAD_SMALL_MM);
+        return 0.5 * u * u * (3 - 2 * u);
+    }
+    if (lLeadMm < BUMPER_LEAD_LARGE_MM) {
+        const u = (lLeadMm - BUMPER_LEAD_MEDIUM_MM) / (BUMPER_LEAD_LARGE_MM - BUMPER_LEAD_MEDIUM_MM);
+        return 0.5 + 0.5 * u * u * (3 - 2 * u);
+    }
+    return 1.0;
+}
 
 export interface BoundarySampleOptions {
     /** Spacing multiplier on the low leading edge of tilted flat-ish loops (`0.72` default). */
@@ -1687,8 +1710,6 @@ export function generateGridCandidates(
 
         // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm²).
         let birthZoneActive = false;
-        const birthContourPixels: Array<{ x: number; y: number; z: number }> = [];
-        const birthContourFallback: Array<{ x: number; y: number; z: number }> = [];
         if ((island.areaMm2 ?? 0) >= 16.0 && !island.steepFlat && voxels.count > 0) {
             let bMinX = Infinity;
             let bMaxX = -Infinity;
@@ -1698,21 +1719,14 @@ export function generateGridCandidates(
             for (let i = 0; i < voxels.count; i++) {
                 const vz = footprintZ(voxels, i) ?? island.baseZ;
                 const dz = vz - island.baseZ;
-                if (dz <= 0.08 || dz > 1.25) continue;
+                if (dz <= 0.08 || dz > 0.60) continue;
                 const vx = footprintX(voxels, i);
                 const vy = footprintY(voxels, i);
-                if (dz <= 0.60) {
-                    birthCount++;
-                    if (vx < bMinX) bMinX = vx;
-                    if (vx > bMaxX) bMaxX = vx;
-                    if (vy < bMinY) bMinY = vy;
-                    if (vy > bMaxY) bMaxY = vy;
-                }
-                if (dz >= 0.22 && dz <= 0.48) {
-                    birthContourPixels.push({ x: vx, y: vy, z: vz });
-                } else if (dz >= 0.18 && dz <= 0.55) {
-                    birthContourFallback.push({ x: vx, y: vy, z: vz });
-                }
+                birthCount++;
+                if (vx < bMinX) bMinX = vx;
+                if (vx > bMaxX) bMaxX = vx;
+                if (vy < bMinY) bMinY = vy;
+                if (vy > bMaxY) bMaxY = vy;
             }
             const cellAreaMm2 = (island.areaMm2 ?? 0) / Math.max(1, voxels.count);
             const birthAreaMm2 = birthCount * cellAreaMm2;
@@ -1725,7 +1739,7 @@ export function generateGridCandidates(
             x: number,
             y: number,
             z: number,
-            kind: 'grid' | 'fill',
+            kind: 'grid' | 'fill' | 'fill-bumper',
             faceIndex?: number | null,
             priority = 0,
         ) => {
@@ -1736,7 +1750,7 @@ export function generateGridCandidates(
             let snappedMicroIslandId: string | undefined;
 
             const lockedPrimary = useWorldLattice && (priority === 2 || isPrimaryWorldNode(x, y));
-            if (!lockedPrimary && sortedMicroAttractors.length > 0 && z <= anchorBandTop) {
+            if (!lockedPrimary && kind !== 'fill-bumper' && sortedMicroAttractors.length > 0 && z <= anchorBandTop) {
                 const snapReach = Math.min(0.45 * spacing, 0.85);
                 const snapReachSq = snapReach * snapReach;
                 const minInterSnap = Math.max(0.75 * spacing, 2.5 * bandTipDia);
@@ -2347,39 +2361,148 @@ export function generateGridCandidates(
             }
         }
 
-        if (birthZoneActive) {
-            const contourPool = birthContourPixels.length > 0 ? birthContourPixels : birthContourFallback;
-            if (contourPool.length > 0) {
-                let cMinX = Infinity;
-                let cMaxX = -Infinity;
-                let cMinY = Infinity;
-                let cMaxY = -Infinity;
-                for (const p of contourPool) {
-                    if (p.x < cMinX) cMinX = p.x;
-                    if (p.x > cMaxX) cMaxX = p.x;
-                    if (p.y < cMinY) cMinY = p.y;
-                    if (p.y > cMaxY) cMaxY = p.y;
+        // 3-regime smooth C1 leading-edge anti-curl backing bumper (`fill-bumper-*`):
+        // replaces the legacy hard 8-tip birthZone cap with an inward-offset outer-loop
+        // backing row scaled smoothly across small/medium/large leading-edge lengths L_lead.
+        if (!island.steepFlat && !island.interior && !isSliver && hasPolygonLoops && island.perimeterLoops) {
+            const bumperLoops = insetPolygonLoops2D(island.perimeterLoops, extraLoopInsetMm) ?? island.perimeterLoops;
+            const holeLoops: Array<Array<[number, number, number]>> = [];
+            const outerLoopIndices: number[] = [];
+            for (let li = 0; li < bumperLoops.length; li++) {
+                const lp = bumperLoops[li]!;
+                if (lp.length < 3) continue;
+                let depth = 0;
+                const sx = lp[0]![0];
+                const sy = lp[0]![1];
+                for (let lj = 0; lj < bumperLoops.length; lj++) {
+                    if (lj === li || bumperLoops[lj]!.length < 3) continue;
+                    if (pointInPolygon2D(sx, sy, bumperLoops[lj]!)) depth++;
                 }
-                const sortByY = (cMaxY - cMinY) >= (cMaxX - cMinX);
-                contourPool.sort((a, b) => (sortByY ? a.y - b.y || a.x - b.x : a.x - b.x || a.y - b.y));
-                const minDistSq = (0.65 * spacing) ** 2;
-                let contourEmitted = 0;
-                for (const p of contourPool) {
-                    if (contourEmitted >= 8) break;
+                if (depth % 2 === 1) {
+                    holeLoops.push(lp);
+                } else {
+                    outerLoopIndices.push(li);
+                }
+            }
+
+            const baseBumperSpacing = Math.max(PERIMETER_SPACING_FLOOR_MM, spacing * 0.85);
+            const bumperInsetMm = Math.max(0.85, Math.min(0.55 * spacing, 1.8));
+            const bumperDedupDistSq = Math.max(0.65, 0.42 * baseBumperSpacing) ** 2;
+            const maxBumpersPerLoop = Math.max(48, Math.floor(gridRegionBudget * 0.35));
+            const baseLeadCeilingZ = island.baseZ + Math.max(1.4, 0.25 * regionZSpan);
+
+            for (const li of outerLoopIndices) {
+                const loop = bumperLoops[li]!;
+                const n = loop.length;
+                let area2 = 0;
+                const vertZ = new Float64Array(n);
+                let loopMinZ = Infinity;
+                let loopMaxZ = -Infinity;
+                for (let i = 0; i < n; i++) {
+                    const a = loop[i]!;
+                    const b = loop[(i + 1) % n]!;
+                    area2 += a[0] * b[1] - b[0] * a[1];
+                    const s = surfaceAt(a[0], a[1]);
+                    const z = s ? s.z : a[2];
+                    vertZ[i] = z;
+                    if (Number.isFinite(z)) {
+                        if (z < loopMinZ) loopMinZ = z;
+                        if (z > loopMaxZ) loopMaxZ = z;
+                    }
+                }
+                if (!Number.isFinite(loopMinZ) || !Number.isFinite(loopMaxZ)) continue;
+                const loopZSpan = Math.max(0, loopMaxZ - loopMinZ);
+                if (loopZSpan < 0.4 && !birthZoneActive) continue;
+
+                const windingSign = area2 >= 0 ? 1 : -1;
+                const leadZMax = loopZSpan >= 0.4
+                    ? (loopMinZ + Math.max(0.8, 0.22 * loopZSpan))
+                    : (island.baseZ + 1.25);
+
+                const leadSegments: Array<{
+                    ax: number;
+                    ay: number;
+                    bx: number;
+                    by: number;
+                    nxIn: number;
+                    nyIn: number;
+                    s0: number;
+                    s1: number;
+                }> = [];
+                let lLead = 0;
+                for (let i = 0; i < n; i++) {
+                    const nextIdx = (i + 1) % n;
+                    const za = vertZ[i]!;
+                    const zb = vertZ[nextIdx]!;
+                    if (!Number.isFinite(za) || !Number.isFinite(zb)) continue;
+                    const meanZ = 0.5 * (za + zb);
+                    if (meanZ > leadZMax || Math.min(za, zb) > baseLeadCeilingZ) continue;
+                    const a = loop[i]!;
+                    const b = loop[nextIdx]!;
+                    const dx = b[0] - a[0];
+                    const dy = b[1] - a[1];
+                    const len2d = Math.hypot(dx, dy);
+                    if (len2d <= 1e-6) continue;
+                    const nxIn = -windingSign * (dy / len2d);
+                    const nyIn = windingSign * (dx / len2d);
+                    leadSegments.push({
+                        ax: a[0],
+                        ay: a[1],
+                        bx: b[0],
+                        by: b[1],
+                        nxIn,
+                        nyIn,
+                        s0: lLead,
+                        s1: lLead + len2d,
+                    });
+                    lLead += len2d;
+                }
+
+                const scale = leadingEdgeBumperScale(lLead);
+                if (!(scale > 1e-6) || leadSegments.length === 0) continue;
+
+                const count = Math.min(
+                    maxBumpersPerLoop,
+                    Math.max(1, Math.round((lLead / baseBumperSpacing) * scale)),
+                );
+                let segIdx = 0;
+                for (let k = 0; k < count; k++) {
+                    const targetS = ((k + 0.5) / count) * lLead;
+                    while (segIdx + 1 < leadSegments.length && targetS > leadSegments[segIdx]!.s1 + 1e-9) {
+                        segIdx++;
+                    }
+                    const seg = leadSegments[segIdx]!;
+                    const segLen = seg.s1 - seg.s0;
+                    const t = segLen > 1e-9 ? Math.min(1, Math.max(0, (targetS - seg.s0) / segLen)) : 0;
+                    const ex = seg.ax + (seg.bx - seg.ax) * t;
+                    const ey = seg.ay + (seg.by - seg.ay) * t;
+                    const bx = ex + seg.nxIn * bumperInsetMm;
+                    const by = ey + seg.nyIn * bumperInsetMm;
+
+                    if (!pointInPolygon2D(bx, by, loop)) continue;
+                    let inHole = false;
+                    for (const h of holeLoops) {
+                        if (pointInPolygon2D(bx, by, h)) {
+                            inHole = true;
+                            break;
+                        }
+                    }
+                    if (inHole) continue;
+
                     let covered = false;
                     for (const existing of regionEmittedXY) {
-                        const dx = p.x - existing.x;
-                        const dy = p.y - existing.y;
-                        if (dx * dx + dy * dy < minDistSq) {
+                        const dx = bx - existing.x;
+                        const dy = by - existing.y;
+                        if (dx * dx + dy * dy < bumperDedupDistSq) {
                             covered = true;
                             break;
                         }
                     }
                     if (covered) continue;
-                    const s = surfaceAt(p.x, p.y);
-                    if (!s || isNearPinnedAnchor(p.x, p.y, s.z)) continue;
-                    emitPoint(p.x, p.y, s.z, 'fill', s.faceIndex);
-                    contourEmitted++;
+
+                    const s = surfaceAt(bx, by);
+                    if (!s || s.z > anchorBandTop || isNearPinnedAnchor(bx, by, s.z)) continue;
+                    emitPoint(bx, by, s.z, 'fill-bumper', s.faceIndex, 0);
                 }
             }
         }

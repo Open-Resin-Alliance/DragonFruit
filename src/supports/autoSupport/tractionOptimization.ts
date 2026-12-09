@@ -2486,7 +2486,7 @@ export function optimizeContactsByTraction(
         // The lattice (`grid-*`) stays on its nodes. Organic coverage and
         // fill points (`fill-`, `perim-`, `gap-`, `start-`, `island-`, `span-`)
         // are the paper's free support points and are the ones CVT moves.
-        const organicId = (id: string): boolean => id.startsWith('fill-')
+        const organicId = (id: string): boolean => (id.startsWith('fill-') && !id.startsWith('fill-bumper-'))
             || id.startsWith('perim-')
             || id.startsWith('gap-')
             || id.startsWith('start-')
@@ -2501,6 +2501,7 @@ export function optimizeContactsByTraction(
             ? seeds.map((seed) =>
                 seed.owned
                 && organicId(seed.candidate.id)
+                && !seed.candidate.id.startsWith('fill-bumper-')
                 && !seed.candidate.nearBase
                 && !seed.candidate.snappedMicroIslandId
                 && !growthProtected.has(seed.candidate)
@@ -2853,6 +2854,7 @@ export function optimizeContactsByTraction(
         for (let i = 0; i < n; i++) {
             const c = working[i];
             const hardProtected = c.source !== 'overhang'
+                || c.id.startsWith('fill-bumper-')
                 || Boolean(c.nearBase)
                 || Boolean(c.isStart)
                 || Boolean(c.interior)
