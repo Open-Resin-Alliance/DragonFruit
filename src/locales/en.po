@@ -955,7 +955,7 @@ msgstr "Adjust curve tension"
 msgid "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
 msgstr "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:398
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:397
 msgid "Advanced"
 msgstr "Advanced"
 
@@ -1337,12 +1337,12 @@ msgid "Auto supports"
 msgstr "Auto supports"
 
 #: src/components/controls/AutoSupportPanel.tsx:452
-msgid "Auto Supports (Beta)"
-msgstr "Auto Supports (Beta)"
+msgid "Auto Supports"
+msgstr "Auto Supports"
 
 #: src/components/controls/AutoSupportPanel.tsx:592
-msgid "Auto Supports (Beta) Settings"
-msgstr "Auto Supports (Beta) Settings"
+msgid "Auto Supports Settings"
+msgstr "Auto Supports Settings"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:329
 msgid "Auto-Arrange"
@@ -1603,7 +1603,7 @@ msgstr "Backups are stored in your own private GitHub repository. DragonFruit do
 msgid "Balanced"
 msgstr "Balanced"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:418
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:417
 msgid "Balanced supports — the structure sizing band"
 msgstr "Balanced supports — the structure sizing band"
 
@@ -2799,7 +2799,7 @@ msgstr "Continue"
 msgid "Continue to Slicing"
 msgstr "Continue to Slicing"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:431
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
 msgid "Continuous placement aggressiveness from Necessary (0%, critical detached starts and structural overhangs only) to All Islands (100%, unbundling close minima and shallow ledges). Default: 30%."
 msgstr "Continuous placement aggressiveness from Necessary (0%, critical detached starts and structural overhangs only) to All Islands (100%, unbundling close minima and shallow ledges). Default: 30%."
 
@@ -3151,11 +3151,11 @@ msgstr "Dashboard View"
 msgid "Debug Mode"
 msgstr "Debug Mode"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:399
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:398
 msgid "Debug switches and calibration"
 msgstr "Debug switches and calibration"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:400
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:399
 msgid "Debug switches, and the calibration constants the engine ships with"
 msgstr "Debug switches, and the calibration constants the engine ships with"
 
@@ -3411,7 +3411,7 @@ msgstr "Deleted files cannot be restored from this monitor."
 msgid "Dense Micro"
 msgstr "Dense Micro"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:419
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:418
 msgid "Dense supports — the anchor sizing band"
 msgstr "Dense supports — the anchor sizing band"
 
@@ -3479,7 +3479,7 @@ msgstr "Detecting model…"
 msgid "Detection"
 msgstr "Detection"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:392
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:391
 msgid "Detection, placement, density and stability"
 msgstr "Detection, placement, density and stability"
 
@@ -3491,7 +3491,7 @@ msgstr "Development Previews"
 msgid "Device still processing"
 msgstr "Device still processing"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:367
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:366
 msgid "Diagnostics"
 msgstr "Diagnostics"
 
@@ -4504,7 +4504,7 @@ msgid "Gap Width"
 msgstr "Gap Width"
 
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:391
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:390
 #: src/components/settings/SettingsModal.tsx:1235
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:20
 msgid "General"
@@ -5278,7 +5278,7 @@ msgstr "Interior View"
 msgid "Interior View Mode"
 msgstr "Interior View Mode"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:429
 msgid "Island Coverage"
 msgstr "Island Coverage"
 
@@ -9997,7 +9997,7 @@ msgstr "Sizing Debug"
 msgid "Sizing factors"
 msgstr "Sizing factors"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:424
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:423
 msgid "Sizing Tier"
 msgstr "Sizing Tier"
 
@@ -10185,7 +10185,7 @@ msgstr "Source"
 msgid "Span {span}"
 msgstr "Span {span}"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:417
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:416
 msgid "Sparse supports — the detail sizing band"
 msgstr "Sparse supports — the detail sizing band"
 
@@ -10948,7 +10948,7 @@ msgstr "The sizing constants the engine ships with. They are stored per preset."
 msgid "The spice must flow. The resin must cure."
 msgstr "The spice must flow. The resin must cure."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:425
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:424
 msgid "The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run."
 msgstr "The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run."
 
@@ -11033,7 +11033,7 @@ msgstr "This file is a VOXL V1 binary container."
 msgid "This file is a VOXL V1 JSON scene."
 msgstr "This file is a VOXL V1 JSON scene."
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:443
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:442
 msgid "This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile."
 msgstr "This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile."
 
@@ -11989,7 +11989,7 @@ msgstr "What counts as a support-needing surface, and how tightly neighbouring d
 msgid "What DragonFruit repaired"
 msgstr "What DragonFruit repaired"
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:393
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:392
 msgid "What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held"
 msgstr "What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held"
 
