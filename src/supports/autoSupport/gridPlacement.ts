@@ -1498,52 +1498,80 @@ export function generateGridCandidates(
 
         const hasPolygonLoops = Boolean(island.perimeterLoops && island.perimeterLoops.some((l) => l.length >= 2));
         if (!centerlineUsed && useWorldLattice) {
-            let sSub: number;
-            let checkerboard = false;
-            if (spacing <= sGrid) {
-                let nSub = Math.max(1, Math.ceil(sGrid / spacing));
-                while (
-                    nSub > 1
-                    && aEff / ((sGrid / nSub) * (sGrid / nSub)) > gridRegionBudget
-                ) {
-                    nSub -= 1;
-                }
-                if (nSub === 1 && aEff / (sGrid * sGrid) > gridRegionBudget) {
-                    if (aEff / (2 * sGrid * sGrid) <= gridRegionBudget) {
-                        sSub = sGrid;
-                        checkerboard = true;
-                    } else {
-                        let kStride = 2;
-                        while (aEff / ((sGrid * kStride) * (sGrid * kStride)) > gridRegionBudget) {
-                            kStride += 1;
-                        }
-                        sSub = sGrid * kStride;
-                    }
+            const rawSurf = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
+            const nSurfLen = Math.hypot(rawSurf.x, rawSurf.y, rawSurf.z);
+            const nSurf = nSurfLen > 1e-6
+                ? { x: rawSurf.x / nSurfLen, y: rawSurf.y / nSurfLen, z: rawSurf.z / nSurfLen }
+                : { x: 0, y: 0, z: -1 };
+            const cosTheta = Math.min(1.0, Math.max(0.25, Math.abs(nSurf.z)));
+            const tiltSin = Math.hypot(nSurf.x, nSurf.y);
+            const gx = tiltSin > 1e-4 ? nSurf.x / tiltSin : 0;
+            const gy = tiltSin > 1e-4 ? nSurf.y / tiltSin : 0;
+            const surfGradFactor = cosTheta < 0.9999 ? (1 / (cosTheta * cosTheta) - 1) : 0;
+            const stretchX = Math.sqrt(1 + surfGradFactor * gx * gx);
+            const stretchY = Math.sqrt(1 + surfGradFactor * gy * gy);
+
+            const sProjX = spacing / stretchX;
+            const sProjY = spacing / stretchY;
+            const useSubHarmonicX = !island.steepFlat && (cosTheta >= 0.9999 ? sProjX <= sGrid : sProjX < sGrid * 0.85);
+            const useSubHarmonicY = !island.steepFlat && (cosTheta >= 0.9999 ? sProjY <= sGrid : sProjY < sGrid * 0.85);
+            let subDivX = useSubHarmonicX ? Math.max(1, Math.ceil(sGrid / sProjX)) : 1;
+            let subDivY = useSubHarmonicY ? Math.max(1, Math.ceil(sGrid / sProjY)) : 1;
+            let kStrideX = useSubHarmonicX ? 1 : Math.max(1, Math.round(sProjX / sGrid));
+            let kStrideY = useSubHarmonicY ? 1 : Math.max(1, Math.round(sProjY / sGrid));
+
+            const curStepX = (): number => (sGrid * kStrideX) / subDivX;
+            const curStepY = (): number => (sGrid * kStrideY) / subDivY;
+
+            while (
+                (subDivX > 1 || subDivY > 1)
+                && aEff / (curStepX() * curStepY()) > gridRegionBudget
+            ) {
+                if (subDivX === subDivY) {
+                    subDivX -= 1;
+                    subDivY -= 1;
+                } else if (subDivX > 1 && (subDivY <= 1 || curStepX() * stretchX <= curStepY() * stretchY)) {
+                    subDivX -= 1;
                 } else {
-                    sSub = sGrid / nSub;
+                    subDivY -= 1;
                 }
-            } else {
-                let kStride = Math.max(1, Math.round(spacing / sGrid));
-                if (kStride === 1 && aEff / (sGrid * sGrid) > gridRegionBudget) {
-                    if (aEff / (2 * sGrid * sGrid) <= gridRegionBudget) {
-                        checkerboard = true;
-                    } else {
-                        kStride = 2;
-                    }
-                }
-                if (!checkerboard) {
-                    while (aEff / ((sGrid * kStride) * (sGrid * kStride)) > gridRegionBudget) {
-                        kStride += 1;
-                    }
-                }
-                sSub = sGrid * kStride;
             }
 
+            let checkerboard = false;
+            if (
+                subDivX === 1
+                && subDivY === 1
+                && aEff / (curStepX() * curStepY()) > gridRegionBudget
+            ) {
+                if (
+                    (kStrideX === 1 || kStrideY === 1)
+                    && aEff / (2 * curStepX() * curStepY()) <= gridRegionBudget
+                ) {
+                    checkerboard = true;
+                } else {
+                    while (aEff / (curStepX() * curStepY()) > gridRegionBudget) {
+                        const pitch3DX = curStepX() * stretchX;
+                        const pitch3DY = curStepY() * stretchY;
+                        if (Math.abs(pitch3DX - pitch3DY) <= 1e-6) {
+                            kStrideX += 1;
+                            kStrideY += 1;
+                        } else if (pitch3DX <= pitch3DY) {
+                            kStrideX += 1;
+                        } else {
+                            kStrideY += 1;
+                        }
+                    }
+                }
+            }
+
+            const sSubX = curStepX();
+            const sSubY = curStepY();
             const emittedLattice: Array<{ x: number; y: number; z: number }> = [];
 
             if (!isSliver) {
-                if (lowZSteepTaperActive && sSub > sGrid) {
-                    const nominalStride = Math.max(1, Math.round(sSub / sGrid));
+                if (lowZSteepTaperActive && (sSubX > sGrid || sSubY > sGrid)) {
+                    const nominalStrideX = Math.max(1, Math.round(sSubX / sGrid));
+                    const nominalStrideY = Math.max(1, Math.round(sSubY / sGrid));
                     const kxMin = Math.ceil((minX + inset - 1e-6) / sGrid);
                     const kxMax = Math.floor((maxX - inset + 1e-6) / sGrid);
                     const kyMin = Math.ceil((minY + inset - 1e-6) / sGrid);
@@ -1555,19 +1583,30 @@ export function generateGridCandidates(
                             const s = surfaceAt(x, y);
                             if (!s || s.z > anchorBandTop) continue;
                             const localSpacingZ = spacing * localSteepScaleAtZ(s.z);
+                            const localProjX = localSpacingZ / stretchX;
+                            const localProjY = localSpacingZ / stretchY;
+                            const strideX = Math.max(
+                                1,
+                                Math.min(nominalStrideX, Math.round(localProjX / sGrid)),
+                            );
+                            const strideY = Math.max(
+                                1,
+                                Math.min(nominalStrideY, Math.round(localProjY / sGrid)),
+                            );
                             let keepNode = false;
-                            if (localSpacingZ <= 1.25 * sGrid) {
+                            if (localProjX <= 1.25 * sGrid && localProjY <= 1.25 * sGrid) {
                                 keepNode = true;
-                            } else if (localSpacingZ <= 1.78 * sGrid) {
+                            } else if (
+                                Math.max(localProjX, localProjY) <= 1.78 * sGrid
+                                && Math.min(localProjX, localProjY) > 1.25 * sGrid
+                            ) {
                                 keepNode = ((kx + ky) & 1) === 0;
                             } else {
-                                const localStride = Math.max(
-                                    1,
-                                    Math.min(nominalStride, Math.round(localSpacingZ / sGrid)),
-                                );
-                                const mx = ((kx % localStride) + localStride) % localStride;
-                                const my = ((ky % localStride) + localStride) % localStride;
-                                keepNode = mx === 0 && my === 0 && (!checkerboard || localStride > 1 || ((kx + ky) & 1) === 0);
+                                const mx = ((kx % strideX) + strideX) % strideX;
+                                const my = ((ky % strideY) + strideY) % strideY;
+                                const qx = Math.trunc(kx / strideX);
+                                const qy = Math.trunc(ky / strideY);
+                                keepNode = mx === 0 && my === 0 && (!checkerboard || ((qx + qy) & 1) === 0);
                             }
                             if (keepNode && !isNearPinnedAnchor(x, y, s.z)) {
                                 emittedLattice.push({ x, y, z: s.z });
@@ -1576,15 +1615,15 @@ export function generateGridCandidates(
                         }
                     }
                 } else {
-                    const kxMin = Math.ceil((minX + inset - 1e-6) / sSub);
-                    const kxMax = Math.floor((maxX - inset + 1e-6) / sSub);
-                    const kyMin = Math.ceil((minY + inset - 1e-6) / sSub);
-                    const kyMax = Math.floor((maxY - inset + 1e-6) / sSub);
+                    const kxMin = Math.ceil((minX + inset - 1e-6) / sSubX);
+                    const kxMax = Math.floor((maxX - inset + 1e-6) / sSubX);
+                    const kyMin = Math.ceil((minY + inset - 1e-6) / sSubY);
+                    const kyMax = Math.floor((maxY - inset + 1e-6) / sSubY);
                     for (let kx = kxMin; kx <= kxMax; kx++) {
-                        const x = kx * sSub;
+                        const x = kx * sSubX;
                         for (let ky = kyMin; ky <= kyMax; ky++) {
                             if (checkerboard && ((kx + ky) & 1) !== 0) continue;
-                            const y = ky * sSub;
+                            const y = ky * sSubY;
                             const s = surfaceAt(x, y);
                             if (s && !isNearPinnedAnchor(x, y, s.z)) {
                                 emittedLattice.push({ x, y, z: s.z });
@@ -1612,20 +1651,17 @@ export function generateGridCandidates(
                 }
             }
 
-            const nSurf = island.surfaceNormal ?? { x: 0, y: 0, z: -1 };
-            const cosTheta = Math.min(1.0, Math.max(0.25, Math.abs(nSurf.z)));
-            const tiltSin = Math.hypot(nSurf.x, nSurf.y);
-            const gx = tiltSin > 1e-3 ? nSurf.x / tiltSin : 1;
-            const gy = tiltSin > 1e-3 ? nSurf.y / tiltSin : 0;
-            const surfGradFactor = cosTheta < 0.999 ? (1 / (cosTheta * cosTheta) - 1) : 0;
             const dSurfSqWorld = (dx: number, dy: number): number => {
                 const gProj = dx * gx + dy * gy;
                 return dx * dx + dy * dy + surfGradFactor * gProj * gProj;
             };
+            const sSub3DMin = Math.min(sSubX * stretchX, sSubY * stretchY);
+            const minGridStretch = Math.min(stretchX, stretchY);
             const latticeExclusionSqAtZ = (zMm: number): number => {
+                const scaleZ = localSteepScaleAtZ(zMm);
                 const localStep = lowZSteepTaperActive
-                    ? Math.min(ringSpacing * localSteepScaleAtZ(zMm), Math.max(sGrid, spacing * localSteepScaleAtZ(zMm)))
-                    : Math.min(ringSpacing, sSub);
+                    ? Math.min(ringSpacing * scaleZ, Math.max(sGrid * minGridStretch, spacing * scaleZ))
+                    : Math.min(ringSpacing, sSub3DMin);
                 return (0.45 * localStep) ** 2;
             };
             const isNearEmittedLattice = (x: number, y: number, zMm: number): boolean => {

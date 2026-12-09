@@ -757,7 +757,7 @@ test('4I3-3: generateGridCandidates snaps non-primary seeds onto lowest unclaime
         coveredByOverhangId: 'micro-snap-plate',
     };
 
-    const out = (generateGridCandidates as Function)(
+    const out = generateGridCandidates(
         [plate],
         med,
         undefined,
@@ -769,7 +769,7 @@ test('4I3-3: generateGridCandidates snaps non-primary seeds onto lowest unclaime
         undefined,
         { enabled: true, spacingMm: 4 },
         [microNearPrimary, microNearSubHigh, microNearSubLow],
-    ) as ReturnType<typeof generateGridCandidates>;
+    );
 
     const primaryZero = out.find((c) => c.priority === 2 && Math.hypot(c.tipPos.x, c.tipPos.y) < 1e-4);
     assert.ok(primaryZero, 'primary world-lattice (0, 0) node exists');
@@ -785,4 +785,162 @@ test('4I3-3: generateGridCandidates snaps non-primary seeds onto lowest unclaime
     assert.equal(snappedLow.gridPoint, true);
     assert.ok(Math.hypot(snappedLow.tipPos.x - 2.35, snappedLow.tipPos.y - -0.1) < 1e-6);
     assert.ok(!out.some((c) => c.snappedMicroIslandId === 'm-sub-high'), 'higher/too-close m-sub-high is not double-snapped');
+});
+
+test('P1-C5: worldGrid foreshortens directional lattice strides on 65° Y-tilted and XY-diagonal slopes while keeping 100% integer sGrid alignment and flat parity', () => {
+    const sGrid = 3.0;
+    const worldGrid = { enabled: true, spacingMm: sGrid };
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        areaPerSupportMm2: 8,
+        gridAreaThresholdMm2: 4,
+        suctionAreaExponent: 0,
+    };
+    const isOnWorldGrid = (x: number, y: number, stepMm: number): boolean =>
+        Math.hypot(
+            x - Math.round(x / stepMm) * stepMm,
+            y - Math.round(y / stepMm) * stepMm,
+        ) <= 1e-3;
+
+    const rad65 = (65 * Math.PI) / 180;
+    const sin65 = Math.sin(rad65);
+    const cos65 = Math.cos(rad65);
+    const tan65 = Math.tan(rad65);
+
+    // (a) 65° Y-tilted steepFlat slab: normal = (0, -sin 65°, -cos 65°), plane z(y) = 5 + (24 - y) * tan 65°.
+    const yTiltedVoxels: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -18.5; x <= 18.5 + 1e-9; x += 0.25) {
+        for (let y = -0.5; y <= 24.5 + 1e-9; y += 0.25) {
+            yTiltedVoxels.push({ x, y, z: 5.0 + (24.0 - y) * tan65 });
+        }
+    }
+    const yTiltedSlab: DetectedIsland = {
+        id: 'steep-y-65',
+        source: 'overhang',
+        steepFlat: true,
+        overhangAngleDeg: 65,
+        surfaceNormal: { x: 0, y: -sin65, z: -cos65 },
+        contact: new THREE.Vector3(0, 12, 5.0 + 12.0 * tan65),
+        baseZ: 5.0,
+        maxZ: 5.0 + 25.0 * tan65,
+        areaMm2: 37 * 25,
+        contactVoxels: footprintFromPoints(yTiltedVoxels),
+    };
+    const yOut = generateGridCandidates(
+        [yTiltedSlab],
+        settings,
+        undefined,
+        undefined,
+        true,
+        0,
+        5.0,
+        3.0,
+        undefined,
+        worldGrid,
+    );
+    const yGrid = yOut.filter((c) => c.id.startsWith('grid-'));
+    assert.ok(yGrid.length >= 25, `expected foreshortened interior grid rows on 65° Y-tilted slab (got ${yGrid.length})`);
+    for (const c of yGrid) {
+        assert.ok(
+            isOnWorldGrid(c.tipPos.x, c.tipPos.y, sGrid),
+            `65° Y-tilted grid point (${c.tipPos.x}, ${c.tipPos.y}) must lie on exact integer multiple of 3.0 mm`,
+        );
+        assert.equal(c.priority, 2, 'world-lattice steepFlat grid points retain priority === 2 primary lock');
+    }
+
+    const uniqueXs = [...new Set(yGrid.map((c) => Number(c.tipPos.x.toFixed(4))))].sort((a, b) => a - b);
+    const uniqueYs = [...new Set(yGrid.map((c) => Number(c.tipPos.y.toFixed(4))))].sort((a, b) => a - b);
+    assert.ok(uniqueXs.length >= 3 && uniqueYs.length >= 6, `expected >= 3 columns and >= 6 rows (got ${uniqueXs.length}x${uniqueYs.length})`);
+    const crossSlopePitch3D = uniqueXs[1] - uniqueXs[0];
+    const downSlopePitchXY = uniqueYs[1] - uniqueYs[0];
+    const downSlopePitch3D = downSlopePitchXY / cos65;
+    const downSlopeStepZ = downSlopePitchXY * tan65;
+    assert.ok(
+        downSlopePitchXY < crossSlopePitch3D,
+        `down-slope XY stride (${downSlopePitchXY} mm) must foreshorten below cross-slope stride (${crossSlopePitch3D} mm)`,
+    );
+    assert.ok(
+        downSlopePitch3D <= 9.5,
+        `down-slope 3D row pitch must stay <= 9.5 mm (got ${downSlopePitch3D.toFixed(2)} mm, dz=${downSlopeStepZ.toFixed(2)} mm)`,
+    );
+    assert.ok(
+        Math.abs(downSlopePitch3D - crossSlopePitch3D) <= sGrid / cos65,
+        `down-slope 3D pitch (${downSlopePitch3D.toFixed(2)} mm) matches cross-slope pitch (${crossSlopePitch3D.toFixed(2)} mm) within 1 sGrid quantum`,
+    );
+
+    // (b) 65° XY-diagonal tilted steepFlat slab: normal = (-sin 65° / sqrt(2), -sin 65° / sqrt(2), -cos 65°).
+    const invSqrt2 = Math.SQRT1_2;
+    const diagGradZ = tan65 * invSqrt2;
+    const diagVoxels: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -18.5; x <= 18.5 + 1e-9; x += 0.25) {
+        for (let y = -18.5; y <= 18.5 + 1e-9; y += 0.25) {
+            diagVoxels.push({ x, y, z: 5.0 + (37.0 - (x + 18.5) - (y + 18.5)) * diagGradZ });
+        }
+    }
+    const diagSlab: DetectedIsland = {
+        id: 'steep-diag-65',
+        source: 'overhang',
+        steepFlat: true,
+        overhangAngleDeg: 65,
+        surfaceNormal: { x: -sin65 * invSqrt2, y: -sin65 * invSqrt2, z: -cos65 },
+        contact: new THREE.Vector3(0, 0, 5.0 + 37.0 * diagGradZ),
+        baseZ: 5.0,
+        maxZ: 5.0 + 74.0 * diagGradZ,
+        areaMm2: 37 * 37,
+        contactVoxels: footprintFromPoints(diagVoxels),
+    };
+    const diagOut = generateGridCandidates(
+        [diagSlab],
+        settings,
+        undefined,
+        undefined,
+        true,
+        0,
+        5.0,
+        3.0,
+        undefined,
+        worldGrid,
+    );
+    const diagGrid = diagOut.filter((c) => c.id.startsWith('grid-'));
+    assert.ok(diagGrid.length >= 25, `expected foreshortened grid on 65° XY-diagonal slab (got ${diagGrid.length})`);
+    for (const c of diagGrid) {
+        assert.ok(
+            isOnWorldGrid(c.tipPos.x, c.tipPos.y, sGrid),
+            `65° XY-diagonal grid point (${c.tipPos.x}, ${c.tipPos.y}) must lie on exact integer multiple of 3.0 mm`,
+        );
+        assert.equal(c.priority, 2);
+    }
+    const diagXs = [...new Set(diagGrid.map((c) => Number(c.tipPos.x.toFixed(4))))].sort((a, b) => a - b);
+    const diagYs = [...new Set(diagGrid.map((c) => Number(c.tipPos.y.toFixed(4))))].sort((a, b) => a - b);
+    const diagStrideX = diagXs[1] - diagXs[0];
+    const diagStrideY = diagYs[1] - diagYs[0];
+    assert.equal(diagStrideX, diagStrideY, 'symmetric XY-diagonal tilt foreshortens X and Y strides equally');
+    assert.ok(
+        diagStrideX < crossSlopePitch3D && diagStrideX <= 6.0,
+        `XY-diagonal stride (${diagStrideX} mm) foreshortens below unstretched 9.0 mm stride`,
+    );
+
+    // (c) 0° flat ceiling (cosTheta = 1.0) keeps sub-harmonic & primary priority === 2 worldGrid behavior bit-identical.
+    const flatMed = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 6, gridAreaThresholdMm2: 4, suctionAreaExponent: 0 };
+    const flatCeiling: DetectedIsland = {
+        ...rectRegion('flat-ceiling-0deg', -6.5, 6.5, -6.5, 6.5, 169, 12, 0),
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+    };
+    const flatGridOut = generateGridCandidates(
+        [flatCeiling],
+        flatMed,
+        undefined,
+        undefined,
+        false,
+        0,
+        0,
+        3.0,
+        undefined,
+        { enabled: true, spacingMm: 4.0 },
+    ).filter((c) => c.id.startsWith('grid-'));
+    // sGrid = 4.0, spacing = sqrt(6) * 0.85 = 2.082 -> nSub = 2 -> sSub = 2.0 across [-6..6] -> 7 x 7 = 49 lattice nodes
+    // with 16 primary (4*kx, 4*ky) nodes (kx, ky in {-1, 0, 1} => 3x3 = 9 primary nodes; rest 40 sub-harmonic priority=1).
+    assert.equal(flatGridOut.length, 49, '0° flat ceiling emits exact 7x7 = 49 sub-harmonic + primary lattice nodes');
+    assert.equal(flatGridOut.filter((c) => c.priority === 2).length, 9, 'exact 3x3 = 9 primary 4mm nodes with priority === 2');
+    assert.equal(flatGridOut.filter((c) => c.priority === 1).length, 40, 'exact 40 half-grid sub-harmonic nodes with priority === 1');
 });
