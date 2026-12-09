@@ -155,6 +155,7 @@ import {
   isBoundsDisjointFromVolume,
   isBoundsOutsideVolume,
   modelsWorldMaxZ,
+  modelsWorldMinZ,
   shouldUsePreciseBoundsForTransform,
 } from '@/utils/modelBounds';
 import { computeProjectedFootprintHull, computeProjectedFootprintSize } from '@/utils/modelFootprint';
@@ -265,7 +266,12 @@ import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
 import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
-import { useSlicingManager } from '@/features/slicing/useSlicingManager';
+import {
+  computePlateFallbackZRange,
+  resolveEffectiveSlicingPlateId,
+  useSlicingManager,
+} from '@/features/slicing/useSlicingManager';
+import { getSupportModelIndex, SUPPORT_MODEL_NONE_KEY } from '@/supports/supportModelIndex';
 import { setSceneClipGate } from '@/features/slicing/sceneClipStore';
 import { useTransformManager } from '@/features/transform/useTransformManager';
 import { useIslandManager } from '@/volumeAnalysis/IslandScan/useIslandManager';
@@ -901,14 +907,29 @@ export default function Home() {
   }, [plateVolumeBounds, resolveModelPlateId]);
 
   /**
+   * The plate driving layer counts, layer scroll controls, cross-section caps, and
+   * per-bed stats: follows the active model across beds, or falls back to `activePlateId`
+   * when no model is selected (e.g. after activating an empty plate).
+   */
+  const effectiveSlicingPlateId = React.useMemo(
+    () => resolveEffectiveSlicingPlateId({
+      models: scene.models,
+      activeModelId: scene.activeModelId,
+      activePlateId: scene.activePlateId,
+      resolveModelPlateId,
+    }),
+    [resolveModelPlateId, scene.activeModelId, scene.activePlateId, scene.models],
+  );
+
+  /**
    * The models on the plate being worked on. Layer count, print time and resin
    * are about the bed you are looking at, not about every bed in the scene.
    */
   const activePlateModelIds = React.useMemo(
     () => new Set(
-      modelsOnPlate({ models: scene.models, plateId: scene.activePlateId, frames: scene.plateFrames }).map((model) => model.id),
+      modelsOnPlate({ models: scene.models, plateId: effectiveSlicingPlateId, frames: scene.plateFrames }).map((model) => model.id),
     ),
-    [scene.activePlateId, scene.models, scene.plateFrames],
+    [effectiveSlicingPlateId, scene.models, scene.plateFrames],
   );
 
   // Warn when an imported mesh fails the manifold_csg validity check — the same
@@ -6648,20 +6669,7 @@ export default function Home() {
     onTransformChange(pos, rot, scl);
   }, [onTransformChange, pendingTransformRef, setIsTransforming, transformMgr.transformHook]);
 
-  // 3. Slicing (Global context - operates on scene bounds, not just active model)
-  const hasAnyEntries = React.useCallback((record: Record<string, unknown>) => {
-    for (const _key in record) {
-      return true;
-    }
-    return false;
-  }, []);
-
-  // Every collection, so a scene holding only one type is not reported empty.
-  const hasSupportOrRaftGeometry = React.useMemo(() => {
-    if (raftSettingsSnapshot.bottomMode !== 'off') return true;
-    return SUPPORT_COLLECTION_KEYS.some((key) => hasAnyEntries(supportStateSnapshot[key]));
-  }, [hasAnyEntries, raftSettingsSnapshot.bottomMode, supportStateSnapshot]);
-
+  // 3. Slicing (Scoped to effectiveSlicingPlateId so layer counts and scroll controls follow the active model's plate)
   const slicingModels = React.useMemo(
     () => scene.models.filter(
       (model) => model.visible && sliceableModelIdSet.has(model.id) && activePlateModelIds.has(model.id),
@@ -6675,18 +6683,36 @@ export default function Home() {
     [activePlateModelIds, scene.models, sliceableModelIdSet],
   );
 
-  // For non-printing workflows, avoid expensive world-triangle projection work by default.
-  // Keep layer floor at 0 when support/raft geometry exists so layer-1 alignment is correct.
-  //
-  // Compute an accurate max Z from actual geometry vertices to match the slicing
-  // engine's own max-Z computation.  The legacy sceneBounds path uses
-  // Box3.applyMatrix4 which overestimates the envelope for rotated models.
-  const accurateMaxZ = React.useMemo(() => modelsWorldMaxZ(slicingModels), [slicingModels]);
+  const hasSupportOrRaftGeometry = React.useMemo(() => {
+    if (slicingModels.length === 0) return false;
+    const supportIndex = getSupportModelIndex(supportStateSnapshot as unknown as Record<string, unknown>);
+    for (const model of slicingModels) {
+      if (getRaftSettingsForModel(model.id).bottomMode !== 'off') return true;
+      if ((supportIndex.byModel.get(model.id)?.length ?? 0) > 0) return true;
+    }
+    if (scene.plates.length <= 1 && (supportIndex.byModel.get(SUPPORT_MODEL_NONE_KEY)?.length ?? 0) > 0) {
+      return true;
+    }
+    return false;
+  }, [raftSettingsSnapshot.bottomMode, scene.plates.length, slicingModels, supportStateSnapshot]);
 
-  const fallbackZRange = React.useMemo(() => ({
-    min: hasSupportOrRaftGeometry ? 0 : (scene.sceneBounds?.min.z ?? 0),
-    max: slicingModels.length > 0 ? accurateMaxZ : 0,
-  }), [hasSupportOrRaftGeometry, slicingModels.length, scene.sceneBounds, accurateMaxZ]);
+  // For non-printing workflows, avoid expensive world-triangle projection work by default.
+  // Keep layer floor at 0 when support/raft geometry exists on this plate so layer-1 alignment is correct.
+  //
+  // Compute accurate min/max Z from actual geometry vertices on the scoped plate so another
+  // plate's `sceneBounds.min.z` never leaks into this plate's layer slider.
+  const accurateMaxZ = React.useMemo(() => modelsWorldMaxZ(slicingModels), [slicingModels]);
+  const accurateMinZ = React.useMemo(() => modelsWorldMinZ(slicingModels), [slicingModels]);
+
+  const fallbackZRange = React.useMemo(
+    () => computePlateFallbackZRange({
+      modelCount: slicingModels.length,
+      hasPlateSupportOrRaftGeometry: hasSupportOrRaftGeometry,
+      modelsMinZ: accurateMinZ,
+      modelsMaxZ: accurateMaxZ,
+    }),
+    [accurateMaxZ, accurateMinZ, hasSupportOrRaftGeometry, slicingModels.length],
+  );
 
   const normalizeToSlicerZRange = React.useCallback((range: { min: number; max: number }) => {
     const maxZMm = Math.max(0, Number(range.max) || 0);
@@ -6821,10 +6847,21 @@ export default function Home() {
     setSceneZRangeIfChanged,
   ]);
 
+  const immediateSlicingZRange = React.useMemo(
+    () => ((scene.mode === 'printing' || scene.mode === 'export')
+      ? normalizeToSlicerZRange(fallbackZRange)
+      : fallbackZRange),
+    [fallbackZRange, normalizeToSlicerZRange, scene.mode],
+  );
+  const effectiveSceneZRange = (scene.mode === 'printing' && !printingArtifact)
+    ? sceneZRange
+    : immediateSlicingZRange;
+
   const slicing = useSlicingManager({
     hasGeometry: slicingModels.length > 0,
-    zRange: sceneZRange,
+    zRange: effectiveSceneZRange,
     layerHeightMm: crossSectionLayerHeightMm,
+    scopePlateId: effectiveSlicingPlateId,
   });
 
   // Scan an imported model while its blocking dialog is up, so the scene does
@@ -6855,14 +6892,14 @@ export default function Home() {
     if (slicingModels.length === 0) return 0;
 
     const layerHeightMm = Math.max(0.001, crossSectionLayerHeightMm || 0.05);
-    const printableMaxZMm = Math.max(0, Number(sceneZRange.max) || 0);
+    const printableMaxZMm = Math.max(0, Number(effectiveSceneZRange.max) || 0);
     const buildHeightLimitMm = Math.max(0, Number(activePrinterProfile?.buildVolumeMm.height) || 0);
     const slicerHeightMm = buildHeightLimitMm > 0
       ? Math.min(printableMaxZMm, buildHeightLimitMm)
       : printableMaxZMm;
 
     return Math.max(0, Math.ceil(slicerHeightMm / layerHeightMm));
-  }, [activePrinterProfile?.buildVolumeMm.height, crossSectionLayerHeightMm, sceneZRange.max, slicingModels.length]);
+  }, [activePrinterProfile?.buildVolumeMm.height, crossSectionLayerHeightMm, effectiveSceneZRange.max, slicingModels.length]);
 
   const modelStatsEstimatedPrintTimeLabel = React.useMemo(() => {
     if (!activeMaterialProfile) return '—';
@@ -10906,6 +10943,7 @@ export default function Home() {
             plateFrames={scene.plateFrames}
             resolveModelPlateId={resolveModelPlateId}
             activePlateId={scene.activePlateId}
+            crossSectionPlateId={effectiveSlicingPlateId}
             plateViewRunId={scene.plateViewRunId}
             onActivatePlate={scene.activatePlate}
             onAddPlate={() => { scene.addPlate(); }}

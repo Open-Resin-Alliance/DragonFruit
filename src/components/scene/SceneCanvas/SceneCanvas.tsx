@@ -581,6 +581,7 @@ export function SceneCanvas({
   plateFrames,
   plateOrdering,
   activePlateId,
+  crossSectionPlateId,
   onActivatePlate,
   plateViewRunId,
   onAddPlate,
@@ -723,6 +724,8 @@ export function SceneCanvas({
   plateOrdering: PlateOrdering;
   /** Which plate is being worked on. */
   activePlateId?: string;
+  /** Which plate owns the active cross-section cap and empty-space orbit pivot (defaults to `activePlateId`). */
+  crossSectionPlateId?: string;
   onActivatePlate?: (plateId: string) => void;
   /**
    * Bumped by the scene when the plate being worked on is switched deliberately. The view
@@ -1566,17 +1569,29 @@ export function SceneCanvas({
     originMode: activeBuildVolumeSettings.originMode,
   }), [activeBuildVolumeSettings.depthMm, activeBuildVolumeSettings.originMode, activeBuildVolumeSettings.widthMm]);
 
-  // The plate's footprint, for cursor-orbit pivots that land on empty space.
-  const platePivotBounds = React.useMemo<PlatePivotBounds>(() => {
-    const { minX, maxX, minY, maxY } = plateLocal;
-    return { minX, maxX, minY, maxY };
-  }, [plateLocal]);
-
   /** Where the active plate is in the world. No frames means one plate at the origin. */
   const activePlateFrame = React.useMemo(
     () => plateFrameFor({ frames: plateFrames ?? [], plateId: activePlateId }),
     [plateFrames, activePlateId],
   );
+
+  /** Where the plate driving cross-section scrubbing sits (follows selected model across beds). */
+  const crossSectionPlateFrame = React.useMemo(
+    () => plateFrameFor({ frames: plateFrames ?? [], plateId: crossSectionPlateId ?? activePlateId }),
+    [plateFrames, crossSectionPlateId, activePlateId],
+  );
+
+  // The plate's footprint, for cursor-orbit pivots that land on empty space.
+  const platePivotBounds = React.useMemo<PlatePivotBounds>(() => {
+    const dx = crossSectionPlateFrame?.dxMm ?? 0;
+    const dy = crossSectionPlateFrame?.dyMm ?? 0;
+    return {
+      minX: plateLocal.minX + dx,
+      maxX: plateLocal.maxX + dx,
+      minY: plateLocal.minY + dy,
+      maxY: plateLocal.maxY + dy,
+    };
+  }, [plateLocal, crossSectionPlateFrame?.dxMm, crossSectionPlateFrame?.dyMm]);
 
   const buildVolumeCenterTarget = React.useMemo(() => {
     const centerZ = activeBuildVolumeSettings.maxZMm * 0.5;
@@ -4721,8 +4736,8 @@ export function SceneCanvas({
    * pink scrubbing stencil appeared on plate 1 while another bed was being sliced.
    */
   const crossSectionPlaneOffsetMm = React.useMemo(
-    () => ({ dxMm: activePlateFrame?.dxMm ?? 0, dyMm: activePlateFrame?.dyMm ?? 0 }),
-    [activePlateFrame?.dxMm, activePlateFrame?.dyMm],
+    () => ({ dxMm: crossSectionPlateFrame?.dxMm ?? 0, dyMm: crossSectionPlateFrame?.dyMm ?? 0 }),
+    [crossSectionPlateFrame?.dxMm, crossSectionPlateFrame?.dyMm],
   );
 
   const introControllerBounds = introBoundsSnapshot;

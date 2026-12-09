@@ -217,6 +217,33 @@ export function modelsWorldMaxZ(
   return maxZ;
 }
 
+/**
+ * Lowest world Z across `models` (0 when `models` has no vertex geometry).
+ * Used for per-plate fallback Z ranges so another plate's `sceneBounds.min.z`
+ * never leaks into the active plate's layer slider.
+ */
+export function modelsWorldMinZ(
+  models: ReadonlyArray<{ geometry: GeometryLike; transform: TransformLike }>,
+): number {
+  let minZ = Number.POSITIVE_INFINITY;
+  const box = new THREE.Box3();
+  for (const model of models) {
+    if (!model.geometry.geometry.getAttribute('position')) continue;
+    const worldMinZ = computePreciseModelWorldBounds(model.geometry, model.transform, box).min.z;
+    if (worldMinZ < minZ) minZ = worldMinZ;
+  }
+  return Number.isFinite(minZ) ? minZ : 0;
+}
+
+/** World Z-span (`max.z - min.z`) of a single model for per-model height display. */
+export function modelWorldHeightMm(
+  model: { geometry: GeometryLike; transform: TransformLike } | null | undefined,
+): number {
+  if (!model || !model.geometry?.geometry?.getAttribute?.('position')) return 0;
+  const bounds = computePreciseModelWorldBounds(model.geometry, model.transform);
+  return Math.max(0, bounds.max.z - bounds.min.z);
+}
+
 export function isBoundsOutsideVolume(bounds: THREE.Box3, volume: THREE.Box3, epsilonMm: number): boolean {
   return (
     bounds.min.x < (volume.min.x - epsilonMm)

@@ -25,6 +25,7 @@ import { getProfileNetworkUiAdapter } from '@/features/plugins/pluginRegistry';
 import { openProfileSettingsModal } from '@/components/settings/profileModalEvents';
 import { sumScaledResinMl, useModelBaseResinMl } from '@/features/printing/useModelBaseResinMl';
 import { recomputeOn } from '@/utils/compilerControlFlow';
+import { modelWorldHeightMm } from '@/utils/modelBounds';
 
 interface ModelStatsCardProps {
   model: LoadedModel | null;
@@ -33,6 +34,8 @@ interface ModelStatsCardProps {
   inBoundsModelIds: string[];
   numLayers: number;
   heightMm: number;
+  /** Optional explicit Z-span of `model` for the back-face details view. */
+  modelHeightMm?: number | null;
   estimatedPrintTimeLabelOverride?: string | null;
   estimatedResinLabelOverride?: string | null;
   /**
@@ -66,11 +69,19 @@ export function ModelStatsCard({
   inBoundsModelIds,
   numLayers,
   heightMm,
+  modelHeightMm,
   estimatedPrintTimeLabelOverride,
   estimatedResinLabelOverride,
   estimatedLayerCountLabelOverride,
   estimatedResinTotalLabel,
 }: ModelStatsCardProps) {
+  const resolvedSelectedModelHeightMm = React.useMemo(() => {
+    if (modelHeightMm != null && Number.isFinite(modelHeightMm)) return modelHeightMm;
+    if (model?.geometry?.geometry?.getAttribute?.('position')) {
+      return modelWorldHeightMm(model);
+    }
+    return heightMm;
+  }, [heightMm, model, modelHeightMm]);
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const [isFlipped, setIsFlipped] = React.useState(false);
@@ -476,7 +487,7 @@ export function ModelStatsCard({
               <span className="min-w-0 truncate" style={{ color: 'var(--text-strong)' }}>{model?.geometry.meshDefects?.nativeRepairReport?.post.component_count ?? '-'}</span>
 
               <span><Trans>Height:</Trans></span>
-              <span className="min-w-0 truncate" style={{ color: 'var(--text-strong)' }}>{model ? fmt.quantity(heightMm, 2, 'mm') : '-'}</span>
+              <span className="min-w-0 truncate" style={{ color: 'var(--text-strong)' }}>{model ? fmt.quantity(resolvedSelectedModelHeightMm, 2, 'mm') : '-'}</span>
             </div>
 
             {model?.geometry.meshDefects?.hasDefects && (

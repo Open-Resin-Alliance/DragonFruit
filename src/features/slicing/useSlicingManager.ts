@@ -5,6 +5,56 @@ interface SlicingStateProps {
   hasGeometry: boolean;
   zRange: { min: number; max: number };
   layerHeightMm?: number | null;
+  scopePlateId?: string | null;
+}
+
+/**
+ * Resolves the plate that drives layer counts, layer scroll controls, and cross-section
+ * caps: when an active model is selected on any plate, follow that model's plate; when
+ * no model is selected (e.g. after activating an empty plate), use `activePlateId`.
+ */
+export function resolveEffectiveSlicingPlateId<TModel extends { id: string }>({
+  models,
+  activeModelId,
+  activePlateId,
+  resolveModelPlateId,
+}: {
+  models: readonly TModel[];
+  activeModelId: string | null | undefined;
+  activePlateId: string;
+  resolveModelPlateId: (model: TModel) => string;
+}): string {
+  if (activeModelId) {
+    const activeModel = models.find((m) => m.id === activeModelId);
+    if (activeModel) {
+      const modelPlateId = resolveModelPlateId(activeModel);
+      if (modelPlateId) return modelPlateId;
+    }
+  }
+  return activePlateId;
+}
+
+/**
+ * Computes a plate-scoped fallback Z range without leaking global `sceneBounds.min.z`
+ * or another plate's support/raft floor onto the active plate.
+ */
+export function computePlateFallbackZRange({
+  modelCount,
+  hasPlateSupportOrRaftGeometry,
+  modelsMinZ,
+  modelsMaxZ,
+}: {
+  modelCount: number;
+  hasPlateSupportOrRaftGeometry: boolean;
+  modelsMinZ: number;
+  modelsMaxZ: number;
+}): { min: number; max: number } {
+  if (modelCount <= 0) return { min: 0, max: 0 };
+  const max = Number.isFinite(modelsMaxZ) ? Math.max(0, modelsMaxZ) : 0;
+  const min = hasPlateSupportOrRaftGeometry
+    ? 0
+    : (Number.isFinite(modelsMinZ) ? Math.min(modelsMinZ, max) : 0);
+  return { min, max };
 }
 
 function resolveLayerHeightMicron(layerHeightMm: number | null | undefined): number | null {
@@ -13,7 +63,12 @@ function resolveLayerHeightMicron(layerHeightMm: number | null | undefined): num
   return Math.max(1, Math.round(parsed * 1000));
 }
 
-export function useSlicingManager({ hasGeometry, zRange, layerHeightMm: controlledLayerHeightMm }: SlicingStateProps) {
+export function useSlicingManager({
+  hasGeometry,
+  zRange,
+  layerHeightMm: controlledLayerHeightMm,
+  scopePlateId,
+}: SlicingStateProps) {
   const controlledLayerHeightMicron = useMemo(
     () => resolveLayerHeightMicron(controlledLayerHeightMm),
     [controlledLayerHeightMm],
@@ -23,6 +78,7 @@ export function useSlicingManager({ hasGeometry, zRange, layerHeightMm: controll
   const [lowerLayerIndex, setLowerLayerIndexState] = useState<number>(0);
   const topSliderInitializedRef = useRef(false);
   const prevNumLayersRef = useRef<number>(0);
+  const prevScopePlateIdRef = useRef<string | null | undefined>(scopePlateId);
 
   const layerHeightMicron = controlledLayerHeightMicron ?? uncontrolledLayerHeightMicron;
   const layerHeightMm = useMemo(() => layerHeightMicron / 1000, [layerHeightMicron]);
@@ -129,6 +185,25 @@ export function useSlicingManager({ hasGeometry, zRange, layerHeightMm: controll
     }
     setLowerLayerIndexState(clamped);
   }, [clampLayerIndex, publishClip]);
+
+  // When the scoped plate changes (selecting a model on another plate or activating
+  // another bed), reset the lower clip to 0 and pin the top slider to the new plate's
+  // full layer height so the previous plate's scrub window does not clip the new bed.
+  useEffect(() => {
+    if (Object.is(prevScopePlateIdRef.current, scopePlateId)) return;
+    prevScopePlateIdRef.current = scopePlateId;
+    pendingLayerIndexRef.current = null;
+    pendingLowerLayerIndexRef.current = null;
+    lowerLayerIndexRef.current = 0;
+    setLowerLayerIndexState(0);
+    const nextUpper = hasGeometry && numLayers > 0 ? numLayers : 0;
+    layerIndexRef.current = nextUpper;
+    setLayerIndexState(nextUpper);
+    topSliderInitializedRef.current = nextUpper > 0;
+    prevNumLayersRef.current = nextUpper;
+    clipParamsRef.current = { hasGeometry, zRange, layerHeightMm, numLayers };
+    publishClip(nextUpper, 0);
+  }, [scopePlateId, hasGeometry, numLayers, zRange, layerHeightMm, publishClip]);
 
   // Keep the published clip in step with the committed state and with a new
   // model's height or layer height. The refs the setters read are synced here
