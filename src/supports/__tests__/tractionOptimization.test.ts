@@ -19,6 +19,7 @@ import {
     tractionMultiplierAtZ,
 } from '../autoSupport/tractionOptimization';
 import type { CandidatePoint } from '../autoSupport/types';
+import { computeRegionDensityBudget, type RegionDensityBudget } from '../autoSupport/zDensityBudget';
 
 function makeSteppedTBlockMesh(): THREE.Mesh {
     // Narrow lower stem (4 × 4 × 10 mm, area 16 mm²) at Z = 0..10
@@ -540,4 +541,230 @@ test('4I3-3: Pass B & Pass C prefer retaining snappedMicroIslandId seeds over ne
     const pruneTinyOut = optimizeContactsByTraction([cTinySnapped, cAnchor], [], settings, undefined, 'm');
     assert.equal(pruneTinyOut.candidates.some((c) => c.id === 'grid-passc-tiny-snapped'), false,
         'genuinely low-demand snapped seed still prunes under areaPerSupportMm2');
+});
+
+test('P1-C4: stacked steepFlat o949 inside wrap-around o0 3D AABB keeps 100% of grid-o949-* and neither starves Pass A, corrupts Pass B/C, nor moves under CVT', () => {
+    const settings = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 10, gridAreaThresholdMm2: 4 };
+
+    // Build wrap-around rim `o0` (`steepFlat = false`, 3D AABB X=[-40..40], Y=[15..40], Z=[9..34]):
+    // - Bare/under-supported left shelf X=[-16..-10], Y=[20..24], Z=9 (24 mm², only 1 seed at x=-15.75)
+    // - Right shelf X=[6.5..13.5], Y=[20.5..25.5], Z=9 (35 mm², 8 perimeter anchors + indispensable grid-o0-center at (10,23,9))
+    // - Rising left/right side wings X=[-40..-39.5] and X=[39.5..40], Y=[15..40], Z=9..(34) enclosing Z=14..30 in 3D AABB.
+    const o0Pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -16; x <= -10 + 1e-9; x += 0.25) {
+        for (let y = 20; y <= 24 + 1e-9; y += 0.25) {
+            o0Pts.push({ x, y, z: 9 });
+        }
+    }
+    for (let x = 6.5; x <= 13.5 + 1e-9; x += 0.25) {
+        for (let y = 20.5; y <= 25.5 + 1e-9; y += 0.25) {
+            o0Pts.push({ x, y, z: 9 });
+        }
+    }
+    for (const wingX0 of [-40, 39.5]) {
+        for (let x = wingX0; x <= wingX0 + 0.5 + 1e-9; x += 0.25) {
+            for (let y = 15; y <= 40 + 1e-9; y += 0.25) {
+                o0Pts.push({ x, y, z: 9 + (y - 15) });
+            }
+        }
+    }
+    const o0: DetectedIsland = {
+        id: 'o0',
+        source: 'overhang',
+        steepFlat: false,
+        contact: new THREE.Vector3(0, 23, 9),
+        baseZ: 9,
+        maxZ: 34,
+        areaMm2: 84,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(o0Pts),
+    };
+
+    // Tilted back face `o949` (`steepFlat = true`, 60.19° overhang) inside `o0`'s 3D AABB,
+    // reaching Z = 28.0 mm at Y = 23.0 directly above `o0`'s Z = 9.0 mm shelves.
+    const backRad = (60.19 * Math.PI) / 180;
+    const o949Normal = { x: 0, y: Math.sin(backRad), z: -Math.cos(backRad) };
+    const zBackAtY = (y: number): number => 28.0 + (y - 23.0) * Math.tan(backRad);
+    const o949Pts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = -16; x <= 15 + 1e-9; x += 0.5) {
+        for (let y = 16.5; y <= 23.5 + 1e-9; y += 0.5) {
+            o949Pts.push({ x, y, z: zBackAtY(y) });
+        }
+    }
+    const o949: DetectedIsland = {
+        id: 'o949',
+        source: 'overhang',
+        steepFlat: true,
+        contact: new THREE.Vector3(0, 20, zBackAtY(20)),
+        baseZ: zBackAtY(16.5),
+        maxZ: zBackAtY(23.5),
+        areaMm2: 220,
+        overhangAngleDeg: 60.19,
+        surfaceNormal: o949Normal,
+        contactVoxels: footprintFromPoints(o949Pts),
+    };
+
+    const candidates: CandidatePoint[] = [];
+
+    // o0 owned candidates:
+    // 1. Single movable seed on left shelf -> leaves [-14..-10] x [20..24] at Z=9 overloaded for Pass A.
+    candidates.push(makeCandidate('fill-o0-left-0', -15.75, 22.0, 9.0, { islandId: 'o0' }));
+
+    // 2. Right shelf perimeter (2.5 mm from center > 2.185 mm Pass-B reach) + indispensable center grid seed.
+    const rightPerim: Array<[number, number]> = [
+        [6.5, 20.5], [10.0, 20.5], [13.5, 20.5],
+        [13.5, 23.0], [13.5, 25.5], [10.0, 25.5],
+        [6.5, 25.5], [6.5, 23.0],
+    ];
+    rightPerim.forEach(([x, y], idx) => {
+        candidates.push(makeCandidate(`fill-o0-R-${idx}`, x, y, 9.0, { islandId: 'o0', nearBase: true }));
+    });
+    candidates.push(makeCandidate('grid-o0-center', 10.0, 23.0, 9.0, { islandId: 'o0' }));
+
+    // 3. Wing contacts keeping both side wings well-supported.
+    for (let wi = 0; wi <= 10; wi++) {
+        const y = 15 + wi * 2.5;
+        const z = 9 + (y - 15);
+        candidates.push(makeCandidate(`fill-o0-wingL-${wi}`, -39.75, y, z, { islandId: 'o0', nearBase: true }));
+        candidates.push(makeCandidate(`fill-o0-wingR-${wi}`, 39.75, y, z, { islandId: 'o0', nearBase: true }));
+    }
+    const o0InitialCount = candidates.length; // 32 owned o0 seeds
+
+    // Foreign o949 candidates inside o0's 3D AABB, including Y=21..23 (Z=24.5..28.0 mm) directly
+    // above o0's Z=9 mm left shelf and flanking (10.0, 23.0) in 2D XY at (8.6, 23.0, 28.0) & (11.4, 23.0, 28.0).
+    const o949Xs = [-15.6, -12.6, -9.8, -5.8, -2.8, 0.2, 3.2, 5.8, 8.6, 11.4, 14.4];
+    const o949Ys = [17.0, 19.0, 21.0, 23.0];
+    const o949InitialPositions = new Map<string, { x: number; y: number; z: number }>();
+    const o949GridIds: string[] = [];
+    for (let yi = 0; yi < o949Ys.length; yi++) {
+        const y = o949Ys[yi];
+        const z = zBackAtY(y);
+        for (let xi = 0; xi < o949Xs.length; xi++) {
+            const x = o949Xs[xi];
+            const isUpperFill = yi === 3 && (xi === 1 || xi === 2);
+            const id = isUpperFill ? `fill-o949-${yi}-${xi}` : `grid-o949-${yi}-${xi}`;
+            if (!isUpperFill) o949GridIds.push(id);
+            o949InitialPositions.set(id, { x, y, z });
+            candidates.push(
+                makeCandidate(id, x, y, z, {
+                    islandId: 'o949',
+                    tipNormal: o949Normal,
+                    surfaceNormal: o949Normal,
+                    islandAreaMm2: 10,
+                }),
+            );
+        }
+    }
+
+    // Co-surface adjacent micro-region `oAdj` (2 contacts, nMin = 2):
+    // `fill-oAdj-0` sits within 0.8 mm XY and 0.0 mm Z of o0's left wing at (-39.5, 20.0, 14.0),
+    // entering o0's Voronoi as a co-surface non-owned blocker. Must neither move under o0's CVT
+    // nor have its `largeRegionOwnerByCandidate` overwritten to `o0` (which would let Pass C drop it below oAdj's nMin=2).
+    const adj0Pos = { x: -38.7, y: 20.0, z: 14.0 };
+    const adj1Pos = { x: -37.8, y: 20.0, z: 14.0 };
+    candidates.push(
+        makeCandidate('fill-oAdj-0', adj0Pos.x, adj0Pos.y, adj0Pos.z, {
+            islandId: 'oAdj',
+            islandAreaMm2: 0.5,
+        }),
+        makeCandidate('fill-oAdj-1', adj1Pos.x, adj1Pos.y, adj1Pos.z, {
+            islandId: 'oAdj',
+            islandAreaMm2: 0.5,
+        }),
+    );
+
+    const zRange = { zMin: 5, zMax: 40 };
+    const regionBudgets = new Map<string, RegionDensityBudget>([
+        ['o0', computeRegionDensityBudget({ nBase: o0InitialCount, nTopo: 1, regionMeanZ: 21.5, ...zRange })],
+        ['o949', computeRegionDensityBudget({ nBase: o949InitialPositions.size, nTopo: 1, regionMeanZ: 22.0, ...zRange })],
+        ['oAdj', computeRegionDensityBudget({ nBase: 2, nTopo: 2, regionMeanZ: 14.0, ...zRange })],
+    ]);
+
+    const out = optimizeContactsByTraction(candidates, [o0, o949], settings, undefined, 'm', {
+        regionBudgets,
+        zRange,
+    });
+    const survivingById = new Map(out.candidates.map((c) => [c.id, c]));
+
+    // (a) Zero grid-o949-* (and zero fill-o949-*) candidates pruned.
+    const survivingO949Grid = o949GridIds.filter((id) => survivingById.has(id));
+    assert.equal(
+        survivingO949Grid.length,
+        o949GridIds.length,
+        `expected 0/${o949GridIds.length} grid-o949-* pruned by enclosing o0 3D AABB, kept ${survivingO949Grid.length}`,
+    );
+    for (const [id, orig] of o949InitialPositions) {
+        const kept = survivingById.get(id);
+        assert.ok(kept, `expected ${id} to survive`);
+        assert.ok(
+            Math.hypot(kept.tipPos.x - orig.x, kept.tipPos.y - orig.y, kept.tipPos.z - orig.z) < 1e-9,
+            `foreign ${id} must not be repositioned by o0 CVT`,
+        );
+    }
+
+    // (b1) Foreign Z=28 mm o949 seeds above o0's Z=9 mm left shelf must not starve o0 Pass-A deficit additions.
+    const o0Adds = out.candidates.filter((c) => c.id.startsWith('traction-o0-'));
+    assert.ok(
+        o0Adds.length >= 2 && o0Adds.every((c) => Math.abs(c.tipPos.z - 9.0) < 1e-6),
+        `expected >= 2 traction-o0-* deficit additions at Z=9 mm under Z=28 mm o949 overhang (got ${o0Adds.length})`,
+    );
+
+    // (b2) Foreign Z=28 mm o949 seeds flanking (10, 23) in XY must not let o0 Pass-B prune grid-o0-center at Z=9 mm.
+    assert.ok(
+        survivingById.has('grid-o0-center'),
+        'grid-o0-center at Z=9 mm must not be pruned via 2D Voronoi false absorption by Z=28 mm o949 seeds',
+    );
+
+    // (b3 & b4) Co-surface non-owned blocker fill-oAdj-0 must neither move under o0 CVT nor lose its oAdj budget identity.
+    const movedIds = new Set((out.cvtMovedCandidates ?? []).map((c) => c.id));
+    assert.ok(!movedIds.has('fill-oAdj-0'), 'co-surface non-owned fill-oAdj-0 must not be marked CVT-moved by o0');
+    const keptAdj0 = survivingById.get('fill-oAdj-0');
+    assert.ok(keptAdj0, 'fill-oAdj-0 must survive Pass C under oAdj nMin=2 (largeRegionOwnerByCandidate not overwritten to o0)');
+    assert.ok(survivingById.has('fill-oAdj-1'), 'fill-oAdj-1 must survive Pass C under oAdj nMin=2');
+    assert.ok(
+        Math.hypot(keptAdj0.tipPos.x - adj0Pos.x, keptAdj0.tipPos.y - adj0Pos.y, keptAdj0.tipPos.z - adj0Pos.z) < 1e-9,
+        'co-surface non-owned fill-oAdj-0 tipPos must stay untouched by o0 CVT',
+    );
+
+    // Intra-region stepped Z-shelf guard inside isSafeToPruneSeed:
+    // Owned seed on upper Z=13.5 mm shelf within 0.9 mm XY must not absorb Z=10.0 mm lower-shelf pixels.
+    const steppedPts: Array<{ x: number; y: number; z: number }> = [];
+    for (let x = 0; x <= 2.0 + 1e-9; x += 0.25) {
+        for (let y = -0.75; y <= 0.75 + 1e-9; y += 0.25) {
+            steppedPts.push({ x, y, z: 10.0 });
+        }
+    }
+    for (let x = 2.25; x <= 4.0 + 1e-9; x += 0.25) {
+        for (let y = -0.75; y <= 0.75 + 1e-9; y += 0.25) {
+            steppedPts.push({ x, y, z: 13.5 });
+        }
+    }
+    const steppedRegion: DetectedIsland = {
+        id: 'stepped',
+        source: 'overhang',
+        contact: new THREE.Vector3(2, 0, 10),
+        baseZ: 10.0,
+        maxZ: 13.5,
+        areaMm2: 6.0,
+        overhangAngleDeg: 0,
+        surfaceNormal: { x: 0, y: 0, z: -1 },
+        contactVoxels: footprintFromPoints(steppedPts),
+    };
+    const steppedOut = optimizeContactsByTraction(
+        [
+            makeCandidate('fill-stepped-L', -0.4, 0, 10.0, { islandId: 'stepped', nearBase: true }),
+            makeCandidate('grid-stepped-low', 1.5, 0, 10.0, { islandId: 'stepped' }),
+            makeCandidate('fill-stepped-high', 2.4, 0, 13.5, { islandId: 'stepped', nearBase: true }),
+            makeCandidate('fill-stepped-R', 4.0, 0, 13.5, { islandId: 'stepped', nearBase: true }),
+        ],
+        [steppedRegion],
+        settings,
+        undefined,
+        'm',
+    );
+    assert.ok(
+        steppedOut.candidates.some((c) => c.id === 'grid-stepped-low'),
+        'isSafeToPruneSeed must reject Z-shelf jump |sz - altPos.z| = 3.5 mm > max(1.5, pruneReach)',
+    );
 });

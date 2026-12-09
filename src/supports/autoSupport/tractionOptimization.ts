@@ -12,7 +12,6 @@ import { resolveSizingBand } from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import {
-    computeRegionDensityBudget,
     computeZNorm,
     linearZDensityWeight,
     type RegionDensityBudget,
@@ -1500,6 +1499,7 @@ export function cvtRepositionPoints(
 interface VoronoiSeed {
     candidate: CandidatePoint;
     prunable: boolean;
+    owned: boolean;
 }
 
 interface VoronoiCellStats {
@@ -2333,13 +2333,97 @@ export function optimizeContactsByTraction(
         const regionMinZ = Math.min(region.baseZ, Number.isFinite(fpMinZ) ? fpMinZ : region.baseZ) - 1.5;
         const regionMaxZ = Math.max(region.maxZ ?? region.baseZ, Number.isFinite(fpMaxZ) ? fpMaxZ : region.baseZ) + 1.5;
 
+        const agg = aggregateFootprintForTraction(
+            fp,
+            region.baseZ,
+            (vx, vy, vz) => stefanTractionFactorAt(profile, vx, vy, vz, settings.areaPerSupportMm2),
+        );
+        if (agg.count === 0) continue;
+        const si = agg.count;
+        const sx = agg.sx;
+        const sy = agg.sy;
+        const sz = agg.sz;
+        const sWeight = agg.sWeight;
+        const sTraction = agg.sTraction;
+        const baseVoxelAreaMm2 = agg.baseVoxelAreaMm2;
+
+        // O(N_agg) 2D spatial hash over aggregated 3D surface samples so checking
+        // whether a candidate sits on/near this region's 3D surface (dXY <= 1.15 mm
+        // and |dz| <= 1.25 mm) takes O(1) per candidate without 2D Z-projection bleed.
+        const SURFACE_HASH_CELL_MM = 1.25;
+        const invSurfaceHashCell = 1 / SURFACE_HASH_CELL_MM;
+        const NEAR_SURFACE_XY_SQ = 1.15 * 1.15;
+        const NEAR_SURFACE_DZ_MM = 1.25;
+        const surfaceCellHead = new Map<number, number>();
+        const surfaceCellNext = new Int32Array(si);
+        for (let i = 0; i < si; i++) {
+            const key = cellKey(
+                Math.floor(sx[i] * invSurfaceHashCell),
+                Math.floor(sy[i] * invSurfaceHashCell),
+            );
+            const prevHead = surfaceCellHead.get(key);
+            surfaceCellNext[i] = prevHead === undefined ? -1 : prevHead;
+            surfaceCellHead.set(key, i);
+        }
+        const isNearRegionSurface3D = (p: { x: number; y: number; z: number }): boolean => {
+            const cx = Math.floor(p.x * invSurfaceHashCell);
+            const cy = Math.floor(p.y * invSurfaceHashCell);
+            for (let dyCell = -1; dyCell <= 1; dyCell++) {
+                for (let dxCell = -1; dxCell <= 1; dxCell++) {
+                    let idx = surfaceCellHead.get(cellKey(cx + dxCell, cy + dyCell));
+                    if (idx === undefined) continue;
+                    while (idx >= 0) {
+                        if (Math.abs(p.z - sz[idx]) <= NEAR_SURFACE_DZ_MM) {
+                            const dx = p.x - sx[idx];
+                            const dy = p.y - sy[idx];
+                            if (dx * dx + dy * dy <= NEAR_SURFACE_XY_SQ) {
+                                return true;
+                            }
+                        }
+                        idx = surfaceCellNext[idx];
+                    }
+                }
+            }
+            return false;
+        };
+
+        let hasRegNormal = false;
+        let regNx = 0;
+        let regNy = 0;
+        let regNz = -1;
+        if (region.surfaceNormal) {
+            const rLen = Math.hypot(region.surfaceNormal.x, region.surfaceNormal.y, region.surfaceNormal.z);
+            if (rLen > 1e-6) {
+                hasRegNormal = true;
+                regNx = region.surfaceNormal.x / rLen;
+                regNy = region.surfaceNormal.y / rLen;
+                regNz = region.surfaceNormal.z / rLen;
+            }
+        }
+
         const seeds: VoronoiSeed[] = [];
+        let ownedSeedCount = 0;
         for (const c of candidates) {
             if (prunedSet.has(c)) continue;
             const p = c.tipPos;
-            if (p.z < regionMinZ || p.z > regionMaxZ) continue;
-            if (p.x < minX - 1.0 || p.x > maxX + 1.0 || p.y < minY - 1.0 || p.y > maxY + 1.0) continue;
-            // Only interior lattice points (`grid-*`, not near-base, not perimeter `fill-*`,
+            const explicitlyOwned = c.islandId === region.id;
+            if (!explicitlyOwned) {
+                if (p.z < regionMinZ || p.z > regionMaxZ) continue;
+                if (p.x < minX - 1.0 || p.x > maxX + 1.0 || p.y < minY - 1.0 || p.y > maxY + 1.0) continue;
+                if (!isNearRegionSurface3D(p)) continue;
+            }
+            const isOwned = explicitlyOwned || (c.islandId === undefined && c.source === 'overhang');
+            if (!isOwned && c.source === 'overhang' && hasRegNormal) {
+                const rawCn = c.surfaceNormal ?? c.tipNormal;
+                if (rawCn) {
+                    const cLen = Math.hypot(rawCn.x, rawCn.y, rawCn.z);
+                    if (cLen > 1e-6) {
+                        const dot = (rawCn.x * regNx + rawCn.y * regNy + rawCn.z * regNz) / cLen;
+                        if (dot < 0.25) continue;
+                    }
+                }
+            }
+            // Only owned interior lattice points (`grid-*`, not near-base, not perimeter `fill-*`,
             // not primary discrete islands) are eligible for conservative surplus pruning.
             const onWorldGrid = Boolean(
                 options?.gridConfig?.enabled
@@ -2350,7 +2434,8 @@ export function optimizeContactsByTraction(
                 ) <= 1e-3,
             );
             const prunable = Boolean(
-                c.gridPoint
+                isOwned
+                && c.gridPoint
                 && !onWorldGrid
                 && !c.nearBase
                 && !c.isStart
@@ -2358,22 +2443,10 @@ export function optimizeContactsByTraction(
                 && c.source === 'overhang'
                 && c.id.startsWith('grid-'),
             );
-            seeds.push({ candidate: c, prunable });
+            seeds.push({ candidate: c, prunable, owned: isOwned });
+            if (isOwned) ownedSeedCount++;
         }
         if (seeds.length === 0) continue;
-
-        const agg = aggregateFootprintForTraction(
-            fp,
-            region.baseZ,
-            (vx, vy, vz) => stefanTractionFactorAt(profile, vx, vy, vz, settings.areaPerSupportMm2),
-        );
-        const si = agg.count;
-        const sx = agg.sx;
-        const sy = agg.sy;
-        const sz = agg.sz;
-        const sWeight = agg.sWeight;
-        const sTraction = agg.sTraction;
-        const baseVoxelAreaMm2 = agg.baseVoxelAreaMm2;
 
         const angleBridgeRadiusMm = bridgeRadiusForAngleDeg(region.overhangAngleDeg);
         // Capacity follows each seed's own tip area (`capacityDemandFor`), not the
@@ -2406,7 +2479,8 @@ export function optimizeContactsByTraction(
         const cvTRegion = (region.areaMm2 ?? 0) >= 50 && (region.overhangAngleDeg ?? 0) <= 15;
         const cvtMovable = cvTRegion
             ? seeds.map((seed) =>
-                organicId(seed.candidate.id)
+                seed.owned
+                && organicId(seed.candidate.id)
                 && !seed.candidate.nearBase
                 && !seed.candidate.snappedMicroIslandId
                 && !(growthProtected.has(seed.candidate) && seed.candidate.id.startsWith('fill-')),
@@ -2449,17 +2523,10 @@ export function optimizeContactsByTraction(
         // Pass A: Deficit addition — insert a contact at the furthest eligible
         // point of the most overloaded Voronoi cell; blocked/colliding cells
         // exhaust that cell rather than aborting other overloaded cells.
-        const regionMeanZ = Number.isFinite(fpMinZ) && Number.isFinite(fpMaxZ)
-            ? 0.5 * (fpMinZ + fpMaxZ)
-            : region.baseZ;
-        const regionBudget = options?.regionBudgets?.get(region.id) ?? computeRegionDensityBudget({
-            nBase: Math.max(1, seeds.length),
-            nTopo: 1,
-            regionMeanZ,
-            zMin: resolvedZMin,
-            zMax: resolvedZMax,
-        });
-        const maxPassAAdds = Math.max(0, Math.min(MAX_TRACTION_ADDS_PER_REGION, regionBudget.nMax - seeds.length));
+        const regionBudget = options?.regionBudgets?.get(region.id);
+        const maxPassAAdds = regionBudget
+            ? Math.max(0, Math.min(MAX_TRACTION_ADDS_PER_REGION, regionBudget.nMax - ownedSeedCount))
+            : MAX_TRACTION_ADDS_PER_REGION;
         let addsHere = 0;
         let passAAttempts = 0;
         const exhaustedSeeds = new Set<number>();
@@ -2567,6 +2634,7 @@ export function optimizeContactsByTraction(
             const n = region.surfaceNormal ?? { x: 0, y: 0, z: -1 };
             const added: CandidatePoint = {
                 id: `traction-${region.id}-${addsHere}`,
+                islandId: region.id,
                 tipPos: { x: addX, y: addY, z: addZ },
                 tipNormal: { x: n.x, y: n.y, z: n.z },
                 modelId: modelId || seeds[0].candidate.modelId,
@@ -2576,7 +2644,8 @@ export function optimizeContactsByTraction(
                 priority: 0.45,
                 gridPoint: true,
             };
-            seeds.push({ candidate: added, prunable: false });
+            seeds.push({ candidate: added, prunable: false, owned: true });
+            ownedSeedCount++;
             addedCandidates.push(added);
             addsHere++;
             voronoi = buildVoronoi();
@@ -2587,12 +2656,17 @@ export function optimizeContactsByTraction(
         // headroom (<= min(80% break load, 85% user areaPerSupportMm2) and <= 95%
         // of bridge reach), keeping on-lattice world grid nodes immune.
         // Uses O(k) incremental local Voronoi reassignment (bit-identical to full re-solve).
-        const passBFloor = Math.max(2, regionBudget.nMin, regionBudget.nZTarget);
-        if (voronoi.activeSeedCount > passBFloor) {
-            const pruneReachSqCap = (angleBridgeRadiusMm * 0.95) ** 2;
+        const passBFloor = regionBudget
+            ? Math.max(2, regionBudget.nMin, regionBudget.nZTarget)
+            : 2;
+        let ownedAliveCount = ownedSeedCount;
+        if (ownedAliveCount > passBFloor && voronoi.activeSeedCount > 1) {
+            const pruneReachMm = angleBridgeRadiusMm * 0.95;
+            const pruneReachSqCap = pruneReachMm * pruneReachMm;
+            const maxAbsorbDzMm = Math.max(1.5, pruneReachMm);
 
             let removedAny = true;
-            while (removedAny && voronoi.activeSeedCount > passBFloor) {
+            while (removedAny && ownedAliveCount > passBFloor && voronoi.activeSeedCount > 1) {
                 removedAny = false;
                 const regionCx = voronoi.aliveSumX / voronoi.activeSeedCount;
                 const regionCy = voronoi.aliveSumY / voronoi.activeSeedCount;
@@ -2628,6 +2702,7 @@ export function optimizeContactsByTraction(
                 );
 
                 const isSafeToPruneSeed = (idx: number): boolean => {
+                    if (voronoi.ownerHead[idx] < 0) return false;
                     const seedCand = seeds[idx].candidate;
                     const seedPos = seedCand.tipPos;
                     const isGrowthProtected = growthProtected.has(seedCand);
@@ -2636,6 +2711,9 @@ export function optimizeContactsByTraction(
                         const alt = voronoi.secondIdx[i];
                         if (alt < 0 || !voronoi.alive[alt]) return false;
                         const altPos = seeds[alt].candidate.tipPos;
+                        if (Math.abs(sz[i] - altPos.z) > maxAbsorbDzMm) {
+                            return false;
+                        }
                         if (
                             isGrowthProtected
                             && altPos.z < seedPos.z - 0.05
@@ -2691,6 +2769,7 @@ export function optimizeContactsByTraction(
                     }
 
                     prunedSet.add(seeds[pruneTargetIdx].candidate);
+                    if (seeds[pruneTargetIdx].owned) ownedAliveCount--;
                     voronoi.pruneSeed(pruneTargetIdx);
                     removedAny = true;
                     break;
@@ -2701,18 +2780,23 @@ export function optimizeContactsByTraction(
         // Record each surviving seed's exact Voronoi cell area so Pass C knows
         // the true per-contact peel load (rather than the nominal 10 mm² grid stamp).
         // For gridded 2D cantilevered sheets (>= max(4, min(6, gridAreaThresholdMm2)),
-        // width >= 0.85 mm, >= 3 seeds), Pass B already solved voxel Voronoi coverage,
+        // width >= 0.85 mm, >= 3 owned seeds), Pass B already solved voxel Voronoi coverage,
         // so Pass C must not re-prune same-sheet perimeter pairs.
-        const isProtected2DSheet = voronoi.activeSeedCount >= 3
+        const isProtected2DSheet = ownedAliveCount >= 3
             && (region.areaMm2 ?? 0) >= Math.max(4.0, Math.min(6.0, settings.gridAreaThresholdMm2))
             && erodeFootprint(fp).count > 0
             && computeFootprintMinorWidthMm(fp) >= 0.85;
         for (let j = 0; j < seeds.length; j++) {
             if (!voronoi.alive[j]) continue;
-            const c = seeds[j].candidate;
-            const prev = effectiveAreaByCandidate.get(c) ?? 0;
-            effectiveAreaByCandidate.set(c, Math.max(prev, voronoi.cellStats[j].areaMm2));
-            if (isProtected2DSheet) largeRegionOwnerByCandidate.set(c, region.id);
+            const seed = seeds[j];
+            const c = seed.candidate;
+            if (seed.owned || c.source !== 'overhang') {
+                const prev = effectiveAreaByCandidate.get(c) ?? 0;
+                effectiveAreaByCandidate.set(c, Math.max(prev, voronoi.cellStats[j].areaMm2));
+            }
+            if (isProtected2DSheet && seed.owned) {
+                largeRegionOwnerByCandidate.set(c, region.id);
+            }
         }
     }
 
