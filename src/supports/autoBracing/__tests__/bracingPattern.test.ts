@@ -156,6 +156,61 @@ function makeEmptySnapshot(): SupportState {
     };
 }
 
+test('crossDiagonal keeps both legs of a pair through the dedupe pass', () => {
+    const build = (pattern: 'singleDiagonal' | 'crossDiagonal') => {
+        const snapshot = makeEmptySnapshot();
+        const modelId = `model-${pattern}`;
+        const coords: Array<[string, number, number]> = [
+            ['a', 0, 0],
+            ['b', 4, 0],
+        ];
+        for (const [id, x, y] of coords) {
+            snapshot.roots[`r-${id}`] = makeRoot(`r-${id}`, modelId, x, y);
+            snapshot.trunks[`t-${id}`] = makeTrunk(`t-${id}`, modelId, `r-${id}`, x, y, 30);
+        }
+        return buildAutoBracedSnapshot(snapshot, {
+            ...createDefaultAutoBracingSettings(),
+            initialPattern: pattern,
+            repeatingPattern: pattern,
+            initialDistanceMm: 2,
+            patternIntervalMm: 7,
+        });
+    };
+
+    const single = build('singleDiagonal');
+    const cross = build('crossDiagonal');
+    assert.ok(single.generatedBraceCount > 0, 'the pair braces at all');
+    assert.equal(
+        cross.generatedBraceCount,
+        single.generatedBraceCount * 2,
+        `a cross is both legs (single ${single.generatedBraceCount}, cross ${cross.generatedBraceCount})`,
+    );
+
+    // Direction survives: every braced pair carries both legs on every rung.
+    const legs = new Map<string, number>();
+    for (const brace of Object.values(cross.snapshot.braces)) {
+        if (brace.generatedBy !== 'autoBracing') continue;
+        const start = cross.snapshot.knots[brace.startKnotId]!;
+        const end = cross.snapshot.knots[brace.endKnotId]!;
+        const [first, second] = [start.parentShaftId, end.parentShaftId].sort();
+        const lowRung = Math.round(Math.min(start.pos.z, end.pos.z) * 2);
+        const highRung = Math.round(Math.max(start.pos.z, end.pos.z) * 2);
+        const key = `${first}|${second}|${lowRung}|${highRung}`;
+        legs.set(key, (legs.get(key) ?? 0) + 1);
+    }
+    for (const [key, count] of legs) {
+        const [first, second] = key.split('|');
+        // Trunk↔trunk pairs always fit both legs. A kickstand host may only have
+        // the height for one of them, which is geometry, not dedupe.
+        const trunkPair = first.startsWith('seg-t-') && second.startsWith('seg-t-');
+        if (trunkPair) {
+            assert.equal(count, 2, `trunk pair ${key} must carry both legs (got ${count})`);
+        } else {
+            assert.ok(count >= 1 && count <= 2, `kickstand pair ${key} legs (got ${count})`);
+        }
+    }
+});
+
 test('buildAutoBracedSnapshot with initialPattern zigZag does not superimpose repeatingPattern crossDiagonal ladder tiers', () => {
     const snapshot = makeEmptySnapshot();
     const modelId = 'model-zz';

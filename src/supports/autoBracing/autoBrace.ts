@@ -42,6 +42,23 @@ const EPS = 0.000001;
 /** The types auto-bracing samples. Derived, so a ninth type joins by declaring it. */
 type SidebarPanel = SupportTypeId;
 
+/**
+ * Identity of a brace between two shafts at two heights, **with direction**.
+ *
+ * The low end is written first, so `a→b` and `b→a` are different keys: a cross
+ * is two braces. The order-insensitive version collapsed that pair into one, and
+ * `existingBraceKeys` then dropped every second leg — so `crossDiagonal` drew a
+ * single diagonal wherever a pair got a brace.
+ */
+export function braceDedupeKey(segA: string, segB: string, z1: number, z2: number): string {
+    const aIsLow = z1 <= z2;
+    const lowSeg = aIsLow ? segA : segB;
+    const highSeg = aIsLow ? segB : segA;
+    const lowRung = Math.round(Math.min(z1, z2) * 2);
+    const highRung = Math.round(Math.max(z1, z2) * 2);
+    return `${lowSeg}|${highSeg}|${lowRung}|${highRung}`;
+}
+
 function maxHorizontalRunFromBraceLen(maxBraceLenMm: number): number {
     return maxBraceLenMm;
 }
@@ -1065,12 +1082,6 @@ export function buildAutoBracedSnapshot(
     // Keep braces this tool did not generate (or belonging to sibling models); `generatedBy` distinguishes them.
     const keptBraces: SupportState['braces'] = {};
     const existingBraceKeys = new Set<string>();
-    const braceDedupeKey = (segA: string, segB: string, z1: number, z2: number): string => {
-        const [s1, s2] = segA <= segB ? [segA, segB] : [segB, segA];
-        const lowRung = Math.round(Math.min(z1, z2) * 2);
-        const highRung = Math.round(Math.max(z1, z2) * 2);
-        return `${s1}|${s2}|${lowRung}|${highRung}`;
-    };
     let removedBraceCountForPass = 0;
     const candidateDropKnotIds = new Set<string>(removedStabiliserKnotIds);
     for (const [id, brace] of Object.entries(snapshot.braces)) {
