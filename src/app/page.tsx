@@ -93,23 +93,13 @@ import {
   dispatchDeleteModelAction,
   resolveModelActionTargetIds,
 } from '@/features/scene/modelActionTargets';
-import { alignModelToLift, buildLiftDropUpdates, buildLiftModeUpdates, getModelLowestWorldZ, isModelAutoLifted, PLATE_CLEARANCE_MM } from '@/features/scene/selectionLiftDrop';
+import { getModelLowestWorldZ } from '@/features/scene/selectionLiftDrop';
 import { dropOverlaySupportedFormats, dropOverlayUnsupportedFormats } from '@/features/scene/sceneImportMessages';
 import {
-  buildCenterSelectionUpdates,
-  buildSelectionPositionUpdates,
-  getSelectionPositionOrigin,
-} from '@/features/scene/selectionPosition';
-import {
   gateDestructiveTransformSupportDeletion,
-  hasDestructiveRotationChange,
   hasMeaningfulTransformDiff,
-  rotateSelectionFromActive,
-  runSelectionReset,
-  scaleSelectionFromActive,
-  type SelectionRotationMode,
-  type SelectionTransformEntry,
 } from '@/features/scene/selectionTransform';
+import { useSelectionTransformActions } from '@/features/scene/useSelectionTransformActions';
 import { HollowingPanel, type HollowingPanelState } from '../features/hollowing';
 import { HolePunchPanel, type HolePunchPanelState } from '../features/hole-punching/HolePunchPanel';
 import { PlaceOnFaceTool } from '@/features/placeOnFace/PlaceOnFaceTool';
@@ -261,7 +251,7 @@ import {
   type ArrangeModel as HighPrecisionArrangeModel,
 } from '@/features/scene/arrange/highPrecisionArrange';
 import { computeHighPrecisionArrangeResultWorker } from '@/features/scene/arrange/highPrecisionArrangeWorkerClient';
-import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, plateCenterFor, plateLocalRect } from '@/features/scene/plates/plateLayout';
+import { appendedPlateSlots, modelsOnPlate, plateBuildArea, plateCanBeRemoved, plateLocalRect } from '@/features/scene/plates/plateLayout';
 import { scrubPreviewScope } from '@/features/printing/scrubPreviewScope';
 
 // Domain Features
@@ -463,8 +453,6 @@ import {
   HOLLOWING_SETTINGS_LABEL,
   modelTransformLabel,
   ORGANIC_CUT_LABEL,
-  selectionEditLabel,
-  type SelectionEditKind,
 } from '@/features/scene/sceneHistoryLabels';
 
 interface ShaftHoverDebugDetail {
@@ -1234,7 +1222,6 @@ export default function Home() {
   const [uniformScaling, setUniformScaling] = React.useState(true);
   // Gizmo frame: world axes, or the active model's own (issue #504).
   const [localTransformSpace, setLocalTransformSpace] = React.useState(false);
-  const [selectionRotationMode, setSelectionRotationMode] = React.useState<SelectionRotationMode>('group');
 
   // Above the hollowing manager, which takes it as an input.
   const [interiorView, setInteriorView] = React.useState(false);
@@ -1387,14 +1374,6 @@ export default function Home() {
      * the move are one undo step instead of two.
      */
     plateSpawn?: { platesBefore: { id: string; name: string }[]; activePlateIdBefore: string };
-  } | null>(null);
-  const pendingSelectionPositionHistoryRef = React.useRef<{
-    targetIdsKey: string;
-    targetCount: number;
-    kind: SelectionEditKind;
-    beforeTransforms: Array<{ id: string; transform: ModelTransform }>;
-    latestEntries?: SelectionTransformEntry[];
-    supportBefore: ReturnType<typeof getSupportSnapshot>;
   } | null>(null);
   const transformHistoryCommitRequestedRef = React.useRef(false);
   const transformHistoryCommitNonceRef = React.useRef(0);
@@ -8841,25 +8820,33 @@ export default function Home() {
     skipNextTransformEndCommitRef.current = null;
   }, [captureTransformSupportSnapshot, scene]);
 
-  /**
-   * Holds each model's own bottom through a rotation or scale. `beforeEntries` is the state the
-   * edit started from, so a run of live edits cannot drift: a model lifted for supports keeps its
-   * gap, one on the plate stays on the plate, and a project's stored height is left alone.
-   */
-  const holdSelectionBottoms = React.useCallback((
-    entries: Array<{ id: string; transform: ModelTransform }>,
-    beforeEntries: Array<{ id: string; transform: ModelTransform }>,
-  ) => {
-    const modelById = new Map(scene.models.map((model) => [model.id, model]));
-    const beforeById = new Map(beforeEntries.map((entry) => [entry.id, entry.transform]));
-    return entries.map((entry) => {
-      const model = modelById.get(entry.id);
-      const before = beforeById.get(entry.id);
-      return model && before
-        ? { ...entry, transform: alignModelToLift({ ...model, transform: before }, entry.transform, transformMgr.liftDistance) }
-        : entry;
-    });
-  }, [scene.models, transformMgr.liftDistance]);
+  const {
+    selectionRotationMode,
+    setSelectionRotationMode,
+    selectionPositionOrigin,
+    selectionLifted,
+    getSelectionTargetIds,
+    holdSelectionBottoms,
+    commitPendingSelectionPositionHistory,
+    handlePositionSelectedModels,
+    handleRotateSelectedModels,
+    handleSelectionTransformCommit,
+    handleScaleSelectedModels,
+    handleResetSelectedModels,
+    handleCenterSelectedModels,
+    handleLiftSelectedModels,
+    handleDropSelectedModels,
+    handleAutoLiftChange,
+  } = useSelectionTransformActions({
+    scene,
+    transformMgr,
+    clearIslandScanData: islands.clearScanData,
+    captureTransformSupportSnapshot,
+    invalidatePendingTransformHistory,
+    suppressTransformPersistenceCycles,
+    requestDestructiveTransformSupportDeletion,
+    setSupportRenderRefreshNonce,
+  });
 
   const handleGizmoTransformGroupCommit = React.useCallback((payload: {
     operation: 'move' | 'rotate' | 'scale';
@@ -8945,375 +8932,6 @@ export default function Home() {
     skipNextTransformEndCommitRef.current = null;
   }, [beginSupportDragSyncTransaction, isFiniteTransform, islands, scene, holdSelectionBottoms, transformMgr.transformHook]);
 
-  const commitPendingSelectionPositionHistory = React.useCallback(() => {
-    const pending = pendingSelectionPositionHistoryRef.current;
-    if (!pending) return;
-
-    pendingSelectionPositionHistoryRef.current = null;
-    const afterSupportSnapshot = captureTransformSupportSnapshot();
-    scene.commitModelTransformsHistory(
-      pending.beforeTransforms,
-      selectionEditLabel(pending.kind, pending.targetCount),
-      {
-        includeSupportState: true,
-        supportBefore: pending.supportBefore,
-        supportAfter: afterSupportSnapshot.support,
-      },
-    );
-  }, [captureTransformSupportSnapshot, scene]);
-
-  const applySelectionPositionUpdates = React.useCallback((
-    updates: Array<{ id: string; transform: ModelTransform }>,
-    options?: { pushHistory?: boolean },
-  ) => {
-    if (updates.length === 0) return;
-
-    if (options?.pushHistory !== false) invalidatePendingTransformHistory();
-    const result = scene.updateModelTransforms(updates, options);
-    if (!result.updated) {
-      // Refused, a locked bed being the reason it can be: the hook keeps the values that were
-      // asked for, so put it back on the model's own transform rather than leaving the panel
-      // showing a move that did not happen.
-      const activeModelForRevert = scene.activeModel;
-      if (activeModelForRevert) {
-        const { position, rotation, scale } = activeModelForRevert.transform;
-        transformMgr.transformHook.setPosition(position.x, position.y, position.z);
-        transformMgr.transformHook.setRotation(rotation.x, rotation.y, rotation.z);
-        transformMgr.transformHook.setScale(scale.x, scale.y, scale.z);
-      }
-      return;
-    }
-
-    const activeUpdate = scene.activeModelId
-      ? updates.find((update) => update.id === scene.activeModelId)
-      : undefined;
-    if (activeUpdate) {
-      suppressTransformPersistenceCycles();
-      const { position, rotation, scale } = activeUpdate.transform;
-      transformMgr.transformHook.setPosition(position.x, position.y, position.z);
-      transformMgr.transformHook.setRotation(rotation.x, rotation.y, rotation.z);
-      transformMgr.transformHook.setScale(scale.x, scale.y, scale.z);
-    }
-
-    setSupportRenderRefreshNonce((value) => value + 1);
-  }, [invalidatePendingTransformHistory, scene, suppressTransformPersistenceCycles, transformMgr.transformHook]);
-
-  /**
-   * Opens one undo step for a run of panel edits on the selection: every keystroke updates the
-   * models without history, and the step closes on blur. A different selection or a different
-   * kind of edit closes the open step first.
-   */
-  const ensurePendingSelectionHistory = React.useCallback((targetIds: readonly string[], kind: SelectionEditKind) => {
-    const targetIdsKey = targetIds.join('\0');
-    const pending = pendingSelectionPositionHistoryRef.current;
-    if (pending && (pending.targetIdsKey !== targetIdsKey || pending.kind !== kind)) {
-      commitPendingSelectionPositionHistory();
-    }
-    if (pendingSelectionPositionHistoryRef.current) return;
-
-    invalidatePendingTransformHistory();
-    const beforeSupportSnapshot = captureTransformSupportSnapshot();
-    pendingSelectionPositionHistoryRef.current = {
-      targetIdsKey,
-      targetCount: targetIds.length,
-      kind,
-      beforeTransforms: scene.models.map((model) => ({
-        id: model.id,
-        transform: {
-          position: model.transform.position.clone(),
-          rotation: model.transform.rotation.clone(),
-          scale: model.transform.scale.clone(),
-        },
-      })),
-      supportBefore: beforeSupportSnapshot.support,
-    };
-  }, [captureTransformSupportSnapshot, commitPendingSelectionPositionHistory, invalidatePendingTransformHistory, scene.models]);
-
-  const getSelectionTargetIds = React.useCallback(() => resolveModelActionTargetIds({
-    modelIds: scene.models.map((model) => model.id),
-    selectedModelIds: scene.selectedModelIds,
-    activeModelId: scene.activeModelId,
-  }), [scene.activeModelId, scene.models, scene.selectedModelIds]);
-
-  const getSelectionTransformEntries = React.useCallback((targetIds: readonly string[]) => {
-    const targetIdSet = new Set(targetIds);
-    return scene.models
-      .filter((model) => targetIdSet.has(model.id))
-      .map((model) => ({ id: model.id, transform: model.transform }));
-  }, [scene.models]);
-
-  /**
-   * The selection as it stood when the open panel edit began. Each keystroke is applied from
-   * here rather than on top of the previous one, so typing "0.5" through a transient "0" cannot
-   * leave a scale of zero that no later factor can recover from.
-   */
-  const getPendingSelectionStartEntries = React.useCallback((targetIds: readonly string[]) => {
-    const targetIdSet = new Set(targetIds);
-    return (pendingSelectionPositionHistoryRef.current?.beforeTransforms ?? [])
-      .filter((entry) => targetIdSet.has(entry.id));
-  }, []);
-
-  const handlePositionSelectedModels = React.useCallback((x: number, y: number, z: number) => {
-    const targetIds = getSelectionTargetIds();
-    if (targetIds.length === 0) return;
-
-    ensurePendingSelectionHistory(targetIds, 'move');
-    // A typed Z is a manual placement: the model keeps that height instead of
-    // tracking the lift distance.
-    const currentOrigin = getSelectionPositionOrigin(scene.models, targetIds);
-    if (!currentOrigin || Math.abs(z - currentOrigin.z) > 1e-6) {
-      setModelsAutoLift(targetIds, false);
-    }
-    applySelectionPositionUpdates(buildSelectionPositionUpdates(
-      scene.models,
-      targetIds,
-      new THREE.Vector3(x, y, z),
-    ), { pushHistory: false });
-  }, [applySelectionPositionUpdates, ensurePendingSelectionHistory, getSelectionTargetIds, scene.models, setModelsAutoLift]);
-
-  const handleRotateSelectedModels = React.useCallback((x: number, y: number, z: number) => {
-    const activeModel = scene.activeModel;
-    const targetIds = getSelectionTargetIds();
-    if (!activeModel || !targetIds.includes(activeModel.id)) return;
-
-    const current = activeModel.transform.rotation;
-    const EPS = 1e-6;
-    const hasDestructiveRotate = hasDestructiveRotationChange(current, { x, y, z });
-    const hasAnyRotate = hasDestructiveRotate || Math.abs(z - current.z) > EPS;
-    if (!hasAnyRotate) return;
-
-    if (
-      hasDestructiveRotate
-      && !requestDestructiveTransformSupportDeletion('Rotate X/Y', targetIds, () => {
-        commitPendingSelectionPositionHistory();
-        const beforeEntries = getSelectionTransformEntries(targetIds);
-        const rotatedEntries = rotateSelectionFromActive(
-          beforeEntries,
-          activeModel.id,
-          eulerFromGlobalEuler({ x, y, z }),
-          selectionRotationMode,
-        );
-        islands.clearScanData();
-        applySelectionPositionUpdates(holdSelectionBottoms(rotatedEntries, beforeEntries));
-      })
-    ) {
-      return;
-    }
-
-    ensurePendingSelectionHistory(targetIds, 'rotate');
-    const updates = rotateSelectionFromActive(
-      getPendingSelectionStartEntries(targetIds),
-      activeModel.id,
-      eulerFromGlobalEuler({ x, y, z }),
-      selectionRotationMode,
-    );
-    if (pendingSelectionPositionHistoryRef.current) {
-      pendingSelectionPositionHistoryRef.current.latestEntries = updates;
-    }
-    applySelectionPositionUpdates(updates, { pushHistory: false });
-  }, [
-    applySelectionPositionUpdates,
-    commitPendingSelectionPositionHistory,
-    ensurePendingSelectionHistory,
-    getPendingSelectionStartEntries,
-    getSelectionTargetIds,
-    getSelectionTransformEntries,
-    holdSelectionBottoms,
-    islands,
-    requestDestructiveTransformSupportDeletion,
-    scene.activeModel,
-    selectionRotationMode,
-  ]);
-
-  /** Closes the panel's open undo step, seating the models first only after a rotation. */
-  const handleSelectionTransformCommit = React.useCallback(() => {
-    const pending = pendingSelectionPositionHistoryRef.current;
-    if (pending?.kind !== 'rotate') {
-      commitPendingSelectionPositionHistory();
-      return;
-    }
-    islands.clearScanData();
-    const targetIds = getSelectionTargetIds();
-    const currentEntries = pending.latestEntries ?? getSelectionTransformEntries(targetIds);
-    applySelectionPositionUpdates(
-      holdSelectionBottoms(
-        currentEntries,
-        getPendingSelectionStartEntries(targetIds),
-      ),
-      { pushHistory: false },
-    );
-    commitPendingSelectionPositionHistory();
-  }, [
-    applySelectionPositionUpdates,
-    commitPendingSelectionPositionHistory,
-    getPendingSelectionStartEntries,
-    getSelectionTargetIds,
-    getSelectionTransformEntries,
-    islands,
-    holdSelectionBottoms,
-  ]);
-
-  const handleScaleSelectedModels = React.useCallback((x: number, y: number, z: number) => {
-    const activeModel = scene.activeModel;
-    const targetIds = getSelectionTargetIds();
-    if (!activeModel || !targetIds.includes(activeModel.id)) return;
-
-    const current = activeModel.transform.scale;
-    const EPS = 1e-6;
-    const hasScaleChange = Math.abs(x - current.x) > EPS
-      || Math.abs(y - current.y) > EPS
-      || Math.abs(z - current.z) > EPS;
-    if (!hasScaleChange || x <= 0 || y <= 0 || z <= 0) return;
-    if (
-      !requestDestructiveTransformSupportDeletion('Scale XYZ', targetIds, () => {
-        commitPendingSelectionPositionHistory();
-        const beforeEntries = getSelectionTransformEntries(targetIds);
-        const scaledEntries = scaleSelectionFromActive(
-          beforeEntries,
-          activeModel.id,
-          new THREE.Vector3(x, y, z),
-        );
-        applySelectionPositionUpdates(holdSelectionBottoms(scaledEntries, beforeEntries));
-      })
-    ) {
-      return;
-    }
-
-    ensurePendingSelectionHistory(targetIds, 'scale');
-    const beforeEntries = getPendingSelectionStartEntries(targetIds);
-    applySelectionPositionUpdates(holdSelectionBottoms(scaleSelectionFromActive(
-      beforeEntries,
-      activeModel.id,
-      new THREE.Vector3(x, y, z),
-    ), beforeEntries), { pushHistory: false });
-  }, [
-    applySelectionPositionUpdates,
-    commitPendingSelectionPositionHistory,
-    ensurePendingSelectionHistory,
-    getPendingSelectionStartEntries,
-    getSelectionTargetIds,
-    getSelectionTransformEntries,
-    holdSelectionBottoms,
-    requestDestructiveTransformSupportDeletion,
-    scene.activeModel,
-  ]);
-
-  const handleResetSelectedModels = React.useCallback((reset: 'rotation' | 'scale') => {
-    const targetIds = getSelectionTargetIds();
-    const operationLabel = reset === 'rotation' ? _(msg`Reset Rotation`) : _(msg`Reset Scale`);
-    runSelectionReset({
-      reset,
-      targetIds,
-      operationLabel,
-      getEntries: getSelectionTransformEntries,
-      holdBottoms: holdSelectionBottoms,
-      applyUpdates: applySelectionPositionUpdates,
-      commitPendingHistory: commitPendingSelectionPositionHistory,
-      clearIslandScanData: () => islands.clearScanData(),
-      requestDestructiveSupportDeletion: requestDestructiveTransformSupportDeletion,
-    });
-  }, [
-    _,
-    applySelectionPositionUpdates,
-    commitPendingSelectionPositionHistory,
-    getSelectionTargetIds,
-    getSelectionTransformEntries,
-    islands,
-    requestDestructiveTransformSupportDeletion,
-    holdSelectionBottoms,
-  ]);
-
-  const selectionPositionOrigin = React.useMemo(() => {
-    const targetIds = resolveModelActionTargetIds({
-      modelIds: scene.models.map((model) => model.id),
-      selectedModelIds: scene.selectedModelIds,
-      activeModelId: scene.activeModelId,
-    });
-    return getSelectionPositionOrigin(scene.models, targetIds)
-      ?? transformMgr.transform.position;
-  }, [scene.activeModelId, scene.models, scene.selectedModelIds, transformMgr.transform.position]);
-
-  const handleCenterSelectedModels = React.useCallback(() => {
-    const targetIds = resolveModelActionTargetIds({
-      modelIds: scene.models.map((model) => model.id),
-      selectedModelIds: scene.selectedModelIds,
-      activeModelId: scene.activeModelId,
-    });
-    // The middle of the plate being worked on: on plate 3, centring the selection
-    // used to send it to the middle of plate 1.
-    const { x, y } = plateCenterFor({
-      frames: scene.plateFrames,
-      plateId: scene.activePlateId,
-      footprint: {
-        widthMm: scene.view3dSettings.widthMm,
-        depthMm: scene.view3dSettings.depthMm,
-        originMode: scene.view3dSettings.originMode,
-      },
-    });
-    const targetCenter = new THREE.Vector2(x, y);
-    applySelectionPositionUpdates(buildCenterSelectionUpdates(scene.models, targetIds, targetCenter));
-  }, [
-    applySelectionPositionUpdates,
-    scene.activeModelId,
-    scene.activePlateId,
-    scene.models,
-    scene.plateFrames,
-    scene.selectedModelIds,
-    scene.view3dSettings.depthMm,
-    scene.view3dSettings.originMode,
-    scene.view3dSettings.widthMm,
-  ]);
-
-  const placeSelectedModelsAtWorldZ = React.useCallback((
-    targetLowestWorldZ: number,
-    autoLift: boolean,
-    liftRestoreMm?: number | null,
-  ) => {
-    const targetIds = resolveModelActionTargetIds({
-      modelIds: scene.models.map((model) => model.id),
-      selectedModelIds: scene.selectedModelIds,
-      activeModelId: scene.activeModelId,
-    });
-    const updates = buildLiftDropUpdates(scene.models, targetIds, targetLowestWorldZ)
-      .map((update) => ({
-        ...update,
-        autoLift,
-        ...(liftRestoreMm !== undefined ? { liftRestoreMm } : {}),
-      }));
-    if (updates.length === 0) return;
-
-    invalidatePendingTransformHistory();
-    const result = scene.updateModelTransforms(updates);
-    if (!result.updated) return;
-
-    const activeUpdate = scene.activeModelId
-      ? updates.find((update) => update.id === scene.activeModelId)
-      : undefined;
-    if (activeUpdate) {
-      suppressTransformPersistenceCycles();
-      const { position, rotation, scale } = activeUpdate.transform;
-      transformMgr.transformHook.setPosition(position.x, position.y, position.z);
-      transformMgr.transformHook.setRotation(rotation.x, rotation.y, rotation.z);
-      transformMgr.transformHook.setScale(scale.x, scale.y, scale.z);
-    }
-
-    setSupportRenderRefreshNonce((value) => value + 1);
-  }, [invalidatePendingTransformHistory, scene, suppressTransformPersistenceCycles, transformMgr.transformHook]);
-
-  const handleLiftSelectedModels = React.useCallback(() => {
-    // Remember where each model was, so turning auto-lift off returns it there.
-    applySelectionPositionUpdates(buildLiftModeUpdates(
-      scene.models,
-      getSelectionTargetIds(),
-      true,
-      transformMgr.liftDistance,
-    ));
-  }, [applySelectionPositionUpdates, getSelectionTargetIds, scene.models, transformMgr.liftDistance]);
-
-  const handleDropSelectedModels = React.useCallback(() => {
-    placeSelectedModelsAtWorldZ(PLATE_CLEARANCE_MM, false, null);
-  }, [placeSelectedModelsAtWorldZ]);
-
   /** A manual Z drag sets the height itself; the live snap stands down for that gesture. */
   const disableSnapForManualZMove = React.useCallback(() => {
     transformMgr.setSnapEnabled(false);
@@ -9323,26 +8941,6 @@ export default function Home() {
     (modelId: string) => cavityGeometryByModelIdRef.current.get(modelId)?.geometry ?? null,
     [cavityGeometryByModelIdRef],
   );
-
-  /** Whether every model in the selection follows the lift distance. */
-  const selectionLifted = React.useMemo(() => {
-    const targetIds = getSelectionTargetIds();
-    if (targetIds.length === 0) return false;
-    const modelById = new Map(scene.models.map((model) => [model.id, model]));
-    return targetIds.every((id) => {
-      const model = modelById.get(id);
-      return model ? isModelAutoLifted(model) : false;
-    });
-  }, [getSelectionTargetIds, scene.models]);
-
-  const handleAutoLiftChange = React.useCallback((enabled: boolean) => {
-    applySelectionPositionUpdates(buildLiftModeUpdates(
-      scene.models,
-      getSelectionTargetIds(),
-      enabled,
-      transformMgr.liftDistance,
-    ));
-  }, [applySelectionPositionUpdates, getSelectionTargetIds, scene.models, transformMgr.liftDistance]);
 
   /** Whether the bed a model stands on refuses edits. */
   const isModelPlateLocked = React.useCallback((modelId: string) => {
