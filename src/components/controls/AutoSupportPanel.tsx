@@ -307,7 +307,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
       list.length > 0 ||
       (islands.subVolumeBranches?.length ?? 0) > 0 ||
       islands.subVolumeBranches === undefined;
-    if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+    if (canRunAutoSupports) {
       void runAutoSupports(list).finally(() => {
         setAutoSupportBusy(false);
         setBusy(false);
@@ -361,7 +361,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
               list.length > 0 ||
               (cur.subVolumeBranches?.length ?? 0) > 0 ||
               cur.subVolumeBranches === undefined;
-            if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+            if (canRunAutoSupports) {
               void runAutoSupports(list).finally(() => {
                 if (!pendingRef.current) {
                   setAutoSupportBusy(false);
@@ -411,7 +411,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
           list.length > 0 ||
           (islands.subVolumeBranches?.length ?? 0) > 0 ||
           islands.subVolumeBranches === undefined;
-        if (canRunAutoSupports && getSettings().autoSupport.enabled) {
+        if (canRunAutoSupports) {
           void runAutoSupports(list).finally(() => {
             setAutoSupportBusy(false);
             setBusy(false);

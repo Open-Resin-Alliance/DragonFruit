@@ -51,7 +51,10 @@ export function AutoSupportIslandCoverageField({
   const regime = _(islandCoverageRegimeLabel(effectiveValue));
 
   const field = (
-    <div className="col-span-2 space-y-1 min-w-0">
+    <div className="min-w-0 space-y-1">
+      {/* Same two-step rhythm as `LabeledNumberInput` (outer gap + the label's
+          own gap), so this box lines up with the number fields beside it. */}
+      <label className="block space-y-1">
       <div className="flex items-center justify-between gap-2">
         <span className="ui-label font-medium inline-flex items-center gap-1.5">
           {label}
@@ -61,12 +64,12 @@ export function AutoSupportIslandCoverageField({
           {`${pct}% · ${regime}`}
         </span>
       </div>
+      {/* The field box every other control uses (`ui-input`, 36 px), with the
+          track inside it instead of a second bordered container and its own
+          end labels — the regime label above already names both ends. */}
       <div
-        className="rounded-lg border px-2.5 py-2 space-y-1"
-        style={{
-          borderColor: 'var(--border-subtle)',
-          background: 'var(--surface-1)',
-        }}
+        className="ui-input flex h-[36px] w-full items-center px-2.5"
+        style={disabled ? { opacity: 0.55 } : undefined}
       >
         <input
           type="range"
@@ -77,27 +80,20 @@ export function AutoSupportIslandCoverageField({
           disabled={disabled}
           aria-label={label}
           title={presetLocked ? undefined : help}
-          style={{ accentColor: 'var(--accent)' }}
-          className="w-full h-1.5 cursor-pointer disabled:cursor-not-allowed disabled:opacity-50"
+          className="ui-range h-1.5 w-full cursor-pointer disabled:cursor-not-allowed"
           onChange={(e) => {
             const next = clampSliderStep(Number(e.target.value));
             setDraft((current) => ({ ...current, islandCoverageSlider: next }));
           }}
         />
-        <div
-          className="flex items-center justify-between text-[10px] leading-none"
-          style={{ color: 'var(--text-muted)' }}
-        >
-          <span>{_(msg`Necessary`)}</span>
-          <span>{_(msg`All Islands`)}</span>
-        </div>
       </div>
+      </label>
     </div>
   );
 
   if (!presetLocked) return field;
   return (
-    <Tooltip content={help} fullWidth wrapperClassName="w-full [&>*]:w-full col-span-2">
+    <Tooltip content={help} fullWidth wrapperClassName="w-full [&>*]:w-full">
       {field}
     </Tooltip>
   );

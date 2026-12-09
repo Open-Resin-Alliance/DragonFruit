@@ -836,7 +836,7 @@ msgctxt "Undo history entry"
 msgid "Add branch"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:221
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:211
 msgid "Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)"
 msgstr ""
 
@@ -955,7 +955,11 @@ msgstr ""
 msgid "Adjusts the size of the entire interface. 100% adapts to your screen automatically."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:92
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:398
+msgid "Advanced"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:84
 msgid "Advanced (calibration)"
 msgstr ""
 
@@ -982,7 +986,6 @@ msgid "All covered"
 msgstr ""
 
 #: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:25
-#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:92
 msgid "All Islands"
 msgstr ""
 
@@ -1402,6 +1405,10 @@ msgstr ""
 msgid "Auto-support settings"
 msgstr ""
 
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:358
+msgid "Auto-support settings sections"
+msgstr ""
+
 #. Support Studio switch. Automatic generation: scan for islands and place supports for you.
 #: src/components/controls/SupportStudioModeSwitch.tsx:42
 msgid "Automatic"
@@ -1596,7 +1603,7 @@ msgstr ""
 msgid "Balanced"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:273
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:418
 msgid "Balanced supports — the structure sizing band"
 msgstr ""
 
@@ -1726,7 +1733,7 @@ msgstr ""
 msgid "Branch"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:171
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Branches per Column"
 msgstr ""
 
@@ -1940,7 +1947,7 @@ msgstr ""
 msgid "Cancelling"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
 msgid "Candidate dedup radius — nearby support candidate points within this distance are merged, keeping the highest-priority point"
 msgstr ""
 
@@ -1970,15 +1977,15 @@ msgctxt "Undo history entry"
 msgid "Cavity hollowing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:199
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:190
 msgid "Ceiling of the height factor for a tall column, whose buckling load falls with height. The default, 1.35, bounds how much a tall support thickens."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:198
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:189
 msgid "Ceiling of the load factor derived from resin mass per support. The default, 1.3, bounds how much a heavy part's shafts thicken."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:197
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:188
 msgid "Ceiling of the size factor derived from the model's bounding-box diagonal. The default, 1.45, bounds how much a large part's shafts thicken."
 msgstr ""
 
@@ -2493,6 +2500,10 @@ msgstr ""
 msgid "Cluster Spacing"
 msgstr ""
 
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
+msgid "Cluster Tint"
+msgstr ""
+
 #: src/components/controls/IslandsPanel.tsx:403
 msgid "Clustering"
 msgstr ""
@@ -2788,7 +2799,7 @@ msgstr ""
 msgid "Continue to Slicing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:286
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:431
 msgid "Continuous placement aggressiveness from Necessary (0%, critical detached starts and structural overhangs only) to All Islands (100%, unbundling close minima and shallow ledges). Default: 30%."
 msgstr ""
 
@@ -2912,7 +2923,7 @@ msgstr ""
 msgid "Coverage"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:172
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
 msgid "Coverage Target"
 msgstr ""
 
@@ -3136,27 +3147,35 @@ msgstr ""
 msgid "Dashboard View"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:221
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:225
 msgid "Debug Mode"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:223
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:399
+msgid "Debug switches and calibration"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:400
+msgid "Debug switches, and the calibration constants the engine ships with"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:213
 msgid "Debug: color supports by origin — stump (red), overhang (orange), island (blue), standalone (purple), reinforcement (teal)"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:191
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:195
 msgid "Debug: show the last run's sizing factors and forest report in the panel"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:190
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:194
 msgid "Debug: simplified support render — contact disks/cones plus line vectors instead of full shafts"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:224
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:214
 msgid "Debug: skip automatic bracing for this run"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:225
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
 msgid "Debug: tint consolidated island clusters teal in the island overlay instead of the voxel blue"
 msgstr ""
 
@@ -3392,11 +3411,11 @@ msgstr ""
 msgid "Dense Micro"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:274
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:419
 msgid "Dense supports — the anchor sizing band"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:67
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:62
 msgid "Density & Sizing"
 msgstr ""
 
@@ -3456,8 +3475,12 @@ msgstr ""
 msgid "Detecting model…"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:55
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:52
 msgid "Detection"
+msgstr ""
+
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:392
+msgid "Detection, placement, density and stability"
 msgstr ""
 
 #: src/features/updater/UpdatesSettingsTab.tsx:160
@@ -3468,7 +3491,7 @@ msgstr ""
 msgid "Device still processing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:268
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:367
 msgid "Diagnostics"
 msgstr ""
 
@@ -3561,7 +3584,7 @@ msgstr ""
 msgid "Display: {0} × {1}{2}"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:61
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:57
 msgid "Distribution"
 msgstr ""
 
@@ -3879,10 +3902,6 @@ msgstr ""
 msgid "Enable automatic backups"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
-msgid "Enable automatic support generation on explicit run"
-msgstr ""
-
 #: src/features/experiments/experimentMessages.ts:23
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr ""
@@ -3907,10 +3926,6 @@ msgstr ""
 
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:65
 msgid "Enable Visuals"
-msgstr ""
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:215
-msgid "Enabled"
 msgstr ""
 
 #: src/features/slicing/components/SlicingPanel.tsx:1242
@@ -4241,11 +4256,11 @@ msgstr ""
 msgid "Failed to start OAuth."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
 msgid "Fan Angle"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:159
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:150
 msgid "Fan Reach"
 msgstr ""
 
@@ -4361,11 +4376,11 @@ msgstr ""
 msgid "Flat"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:165
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
 msgid "Flat Boost"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:164
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
 msgid "Flat regions at/above this area get a full grid; smaller regions get a single support"
 msgstr ""
 
@@ -4489,6 +4504,7 @@ msgid "Gap Width"
 msgstr ""
 
 #. Support kind tab. One of four tabs on a narrow row, so keep it to one short word.
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:391
 #: src/components/settings/SettingsModal.tsx:1235
 #: src/supports/Settings/components/SidebarPanelTabs.tsx:20
 msgid "General"
@@ -4589,15 +4605,15 @@ msgstr ""
 msgid "Grid infill trunks"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:165
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
 msgid "Grid spacing on flat ceilings — lower = denser supports on anchor surfaces (0.7 = ~2× the supports)"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:166
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
 msgid "Grid spacing on slopes at the self-support angle — higher = sparser"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:164
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:155
 msgid "Grid Threshold"
 msgstr ""
 
@@ -4650,7 +4666,7 @@ msgstr ""
 msgid "Height"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:199
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:190
 msgid "Height Factor Cap"
 msgstr ""
 
@@ -4665,10 +4681,6 @@ msgstr ""
 
 #: src/components/controls/ModelStatsCard.tsx:478
 msgid "Height:"
-msgstr ""
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:74
-msgid "Held against toppling and peel"
 msgstr ""
 
 #: src/components/controls/ModelManagerPanel.tsx:740
@@ -4840,23 +4852,19 @@ msgctxt "Preview state"
 msgid "hovered"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:63
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:58
 msgid "How a region's contacts scatter across it, and how far leaves fan out from a trunk"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:69
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:63
 msgid "How dense and how thick the supports are"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:68
-msgid "How many supports, and how thick"
-msgstr ""
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:172
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
 msgid "How much of each region's footprint the grid must cover before gap-filling stops"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:195
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:186
 msgid "How much of the free width a contact tip may occupy. The default, 0.9, keeps the disc just inside the feature it lands on; lower values shrink every tip on a feature narrower than the band tip."
 msgstr ""
 
@@ -4868,11 +4876,11 @@ msgstr ""
 msgid "How smooth/taut the curved cutter surface is — contour cut only."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:167
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
 msgid "How strongly flat density grows with region area — large shallow ceilings carry more peel. 0 = off"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:75
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:68
 msgid "How the part is held against toppling and peel — self-support angle, stabilization anchors and minima reinforcement"
 msgstr ""
 
@@ -5270,7 +5278,7 @@ msgstr ""
 msgid "Interior View Mode"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:285
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:430
 msgid "Island Coverage"
 msgstr ""
 
@@ -5309,7 +5317,7 @@ msgstr ""
 msgid "Islands"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:216
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:206
 msgid "Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)"
 msgstr ""
 
@@ -5615,7 +5623,7 @@ msgstr ""
 msgid "Leaf"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:220
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
 msgid "Leaf Cap Orbiting"
 msgstr ""
 
@@ -5627,7 +5635,7 @@ msgstr ""
 msgid "Leaf Fanning: Click a support shaft to lock anchor knot"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:196
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:187
 msgid "Least diameter a branch or leaf takes as a fraction of the trunk it grows from. The default, 0.7, keeps a hosted member a step below its host instead of a needle beside it."
 msgstr ""
 
@@ -6049,11 +6057,11 @@ msgstr ""
 msgid "Mark Recovery Clean"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
 msgid "Master multiplier over the preset sizing bands — thicker or thinner everywhere"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:237
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:227
 msgid "Master switch for the run-level size, load and height factors. Off pins all three to ×1, so sizing is the active band plus the local terms alone (default: on)."
 msgstr ""
 
@@ -6098,7 +6106,7 @@ msgstr ""
 msgid "Max Angle"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:151
 msgid "Max angle from vertical for fan-out leaves"
 msgstr ""
 
@@ -6111,7 +6119,7 @@ msgstr ""
 msgid "Max Brace Distance"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:171
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
 msgid "Max branches + leaves one trunk may carry before new trunks are started — the cap on chunk consolidation"
 msgstr ""
 
@@ -6119,7 +6127,7 @@ msgstr ""
 msgid "Max deflection"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:159
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:150
 msgid "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 msgstr ""
 
@@ -6153,11 +6161,11 @@ msgctxt "auto-support preset"
 msgid "Medium"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:196
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:187
 msgid "Member / Host Ratio"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:148
 msgid "Merge Radius"
 msgstr ""
 
@@ -6256,7 +6264,7 @@ msgstr ""
 msgid "Min Area: 0"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:147
 msgid "Min Island Size"
 msgstr ""
 
@@ -6277,7 +6285,7 @@ msgstr ""
 msgid "Minima"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:222
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:212
 msgid "Minima Reinforcement"
 msgstr ""
 
@@ -6356,7 +6364,7 @@ msgstr ""
 msgid "Model floats above the build plate with no supports."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:198
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:189
 msgid "Model Load Cap"
 msgstr ""
 
@@ -6364,7 +6372,7 @@ msgstr ""
 msgid "Model size"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:197
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:188
 msgid "Model Size Cap"
 msgstr ""
 
@@ -6381,7 +6389,7 @@ msgstr ""
 msgid "Model volume"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:236
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:226
 msgid "Model-Scale Sizing"
 msgstr ""
 
@@ -6522,10 +6530,6 @@ msgstr ""
 msgid "Native"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:91
-msgid "Necessary"
-msgstr ""
-
 #: src/components/controls/autoSupport/AutoSupportIslandCoverageField.tsx:21
 msgid "Necessary Only"
 msgstr ""
@@ -6664,7 +6668,7 @@ msgstr ""
 msgid "No autosave manifest found"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:224
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:214
 msgid "No Brace"
 msgstr ""
 
@@ -7279,7 +7283,7 @@ msgstr ""
 msgid "Optional details if you want them."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:220
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
 msgid "Orbit leaf contact disks inside the local downward surface cap toward their host knot to reduce standoff cylinders on edges and corners."
 msgstr ""
 
@@ -7304,7 +7308,7 @@ msgstr ""
 msgid "Origin"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:223
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:213
 msgid "Origin Colors"
 msgstr ""
 
@@ -7369,7 +7373,7 @@ msgstr ""
 msgid "Override On"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:217
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:207
 msgid "Override the coverage slider to 100% and place supports on every detected island, including shallow ledges and surface micro-texture."
 msgstr ""
 
@@ -7456,7 +7460,7 @@ msgstr ""
 msgid "Parts of this mesh are not closed — edges are left open, faces cross through each other, or surfaces do not quite meet. Slicing and support placement expect a sealed solid, so defects can reach the print without showing up here first."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:81
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:73
 msgid "Passes that run after placement — how much one trunk may carry, and the coverage the gap-filler must reach"
 msgstr ""
 
@@ -7734,7 +7738,7 @@ msgstr ""
 msgid "Positioning models and validating placement."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:79
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:72
 msgid "Post-processing"
 msgstr ""
 
@@ -8015,7 +8019,7 @@ msgctxt "Title of the panel with the sliced file and its print actions"
 msgid "Printing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:216
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:206
 msgid "Prioritize Dual"
 msgstr ""
 
@@ -8086,7 +8090,7 @@ msgstr ""
 msgid "Progress"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
 msgid "Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)"
 msgstr ""
 
@@ -8956,7 +8960,7 @@ msgstr ""
 msgid "Right-click to add · Drag to move · Use inspector to remove"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:222
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:212
 msgid "Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)"
 msgstr ""
 
@@ -9636,7 +9640,7 @@ msgctxt "Mesh analysis row"
 msgid "Self-intersections"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:169
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
 msgid "Self-Support Angle"
 msgstr ""
 
@@ -9975,7 +9979,7 @@ msgstr ""
 msgid "Signing key"
 msgstr ""
 
-#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:210
+#: src/components/controls/autoSupport/AutoSupportSettingsBody.tsx:214
 msgid "Simplified"
 msgstr ""
 
@@ -9991,15 +9995,15 @@ msgstr ""
 msgid "Sizing factors"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:279
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:424
 msgid "Sizing Tier"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:156
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:147
 msgid "Skip detected areas smaller than this — tiny specks rarely need supports"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:219
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:209
 msgid "Skip shallow wall-backed ledges (such as brows, eyelids, and armor trim) that are self-supported by the cured solid core below (default on)."
 msgstr ""
 
@@ -10090,7 +10094,7 @@ msgstr ""
 msgid "Slicing…"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:166
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:157
 msgid "Slope Relax"
 msgstr ""
 
@@ -10179,7 +10183,7 @@ msgstr ""
 msgid "Span {span}"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:272
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:417
 msgid "Sparse supports — the detail sizing band"
 msgstr ""
 
@@ -10244,7 +10248,7 @@ msgstr ""
 msgid "Sponsors"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:73
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:67
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:98
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1182
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1471
@@ -10255,7 +10259,7 @@ msgstr ""
 msgid "Stability Warning"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:221
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:211
 msgid "Stabilization Anchors"
 msgstr ""
 
@@ -10413,7 +10417,7 @@ msgstr ""
 msgid "Successfully oriented {modelName}"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:167
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:158
 msgid "Suction Scale"
 msgstr ""
 
@@ -10425,7 +10429,7 @@ msgstr ""
 msgid "Support"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:217
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:207
 msgid "Support All Islands"
 msgstr ""
 
@@ -10433,7 +10437,7 @@ msgstr ""
 msgid "Support All Islands is enabled — uncheck it to adjust the coverage slider."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:218
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:208
 msgid "Support All Minima Islands"
 msgstr ""
 
@@ -10449,11 +10453,11 @@ msgstr ""
 msgid "Support buffer"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:162
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:153
 msgid "Support Density"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:218
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:208
 msgid "Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression."
 msgstr ""
 
@@ -10486,7 +10490,7 @@ msgstr ""
 msgid "Support placement is outside the build volume."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:163
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
 msgid "Support Size"
 msgstr ""
 
@@ -10538,7 +10542,7 @@ msgstr ""
 msgid "Supports will be deleted before continuing"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:219
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:209
 msgid "Suppress Trivial Overhang Ledges"
 msgstr ""
 
@@ -10562,7 +10566,7 @@ msgstr ""
 msgid "Surface Priority Mode"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:169
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:160
 msgid "Surfaces flatter than this angle get supports (resin standard: 45°). Higher = fewer, mostly on the steepest parts."
 msgstr ""
 
@@ -10667,10 +10671,6 @@ msgstr ""
 #: src/components/organisms/modals/PrintingModals.tsx:614
 #: src/components/organisms/modals/PrintingModals.tsx:872
 msgid "Target printer"
-msgstr ""
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:225
-msgid "Teal Clusters"
 msgstr ""
 
 #: src/components/settings/SettingsModal.tsx:1676
@@ -10843,10 +10843,6 @@ msgstr ""
 msgid "The package, its extracted payload and its stored key are deleted. Re-importing needs the passphrase again."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:80
-msgid "The passes after placement"
-msgstr ""
-
 #: src/components/settings/PluginsSettingsTab.tsx:1516
 msgid "The plugin list has changed, DragonFruit has to reload."
 msgstr ""
@@ -10941,7 +10937,7 @@ msgstr ""
 msgid "The settings no longer match this preset. Save overwrites it; Reset reloads it."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:93
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:85
 msgid "The sizing constants the engine ships with. They are stored per preset."
 msgstr ""
 
@@ -10950,7 +10946,7 @@ msgstr ""
 msgid "The spice must flow. The resin must cure."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:280
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:425
 msgid "The Support Studio preset whose tip, shaft and root numbers size this run. Editing that preset changes what auto-support prints — Duplicate it first if you only want to change the run."
 msgstr ""
 
@@ -11035,7 +11031,7 @@ msgstr ""
 msgid "This file is a VOXL V1 JSON scene."
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:298
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:443
 msgid "This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile."
 msgstr ""
 
@@ -11207,7 +11203,7 @@ msgstr ""
 msgid "Tip"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:195
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:186
 msgid "Tip Fit Margin"
 msgstr ""
 
@@ -11983,7 +11979,7 @@ msgstr ""
 msgid "What are we printing today?"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:57
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:53
 msgid "What counts as a support-needing surface, and how tightly neighbouring detections merge"
 msgstr ""
 
@@ -11991,12 +11987,8 @@ msgstr ""
 msgid "What DragonFruit repaired"
 msgstr ""
 
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:56
-msgid "What needs support, and how close is too close"
-msgstr ""
-
-#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:62
-msgid "Where contacts land, and how far members fan"
+#: src/components/controls/autoSupport/autoSupportPanelTabs.ts:393
+msgid "What is detected, where contacts land, how many supports there are, how thick they are, and how the part is held"
 msgstr ""
 
 #. Paraphrase of the Joker's line from The Dark Knight (2008): "Why so serious?"

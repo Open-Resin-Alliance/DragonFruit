@@ -75,7 +75,6 @@ export const SIZING_BANDS: Record<SizingPreset, SizingBand> = {
 };
 
 export interface AutoSupportSettings {
-    enabled: boolean;
     minIslandAreaMm2: number;
     tipInfluenceRadiusMm: number;
     prioritizeIntersection: boolean;
@@ -298,7 +297,6 @@ function isPlacementNormalSynthesisMode(value: unknown): value is PlacementNorma
 
 export function createDefaultAutoSupportSettings(): AutoSupportSettings {
     return {
-        enabled: true,
         minIslandAreaMm2: AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2.defaultValue,
         tipInfluenceRadiusMm: AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm.defaultValue,
         prioritizeIntersection: false,
@@ -353,7 +351,6 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         : undefined;
 
     return {
-        enabled: normalizeBoolean(source.enabled, defaults.enabled),
         minIslandAreaMm2: clampNumeric(source.minIslandAreaMm2, AUTO_SUPPORT_CONSTRAINTS.minIslandAreaMm2),
         tipInfluenceRadiusMm: clampNumeric(source.tipInfluenceRadiusMm, AUTO_SUPPORT_CONSTRAINTS.tipInfluenceRadiusMm),
         prioritizeIntersection: normalizeBoolean(source.prioritizeIntersection, defaults.prioritizeIntersection),
