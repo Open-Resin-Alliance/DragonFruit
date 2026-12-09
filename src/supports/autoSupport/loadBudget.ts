@@ -66,6 +66,8 @@ export interface PlacedContact {
     preset: SizingPreset;
     /** Actual placed shaft diameter (mm), when known; overrides tier-preset diameter for capacity scaling. */
     shaftDiameterMm?: number;
+    /** Optional nominal band shaft diameter (mm); clamps `shaftDiameterMm` from above so anti-buckling thickening does not inflate surface capacity. */
+    bandShaftDiameterMm?: number;
 }
 
 export interface LoadBudgetInput {
@@ -73,6 +75,8 @@ export interface LoadBudgetInput {
     contacts: PlacedContact[];
     /** From the settings the run used: the area one support is expected to cover. */
     areaPerSupportMm2: number;
+    /** Optional nominal band shaft diameter (mm) applied when a contact omits `bandShaftDiameterMm`; clamps `shaftDiameterMm` from above. */
+    bandShaftDiameterMm?: number;
     /** The pose's total drag moment (mm³), when the scan reported one. */
     poseDragMomentMm3?: number;
     /** The pose's unprojected total drag moment (mm³), matching island.dragMomentMm3's unprojected sum. */
@@ -121,15 +125,26 @@ function cellOf(x: number, y: number): number {
 }
 
 /** A support's capacity: the area one support is expected to cover, credited by
- *  the cross-section of its actual placed shaft (when known) or the tier its
- *  island falls in relative to the structure band. */
-function capacityFor(tier: SizingPreset, areaPerSupportMm2: number, shaftDiameterMm?: number): number {
+ *  the cross-section of its actual placed shaft (when known, clamped from above
+ *  by `bandShaftDiameterMm` so anti-buckling shaft thickening does not inflate
+ *  tip/surface capacity) or the tier its island falls in relative to the
+ *  structure band. */
+export function capacityFor(
+    tier: SizingPreset,
+    areaPerSupportMm2: number,
+    shaftDiameterMm?: number,
+    bandShaftDiameterMm?: number,
+): number {
     const baseline = resolveSizingBand('structure').shaftDiameterMm;
-    const band =
+    const rawDiameter =
         shaftDiameterMm !== undefined && shaftDiameterMm > 0
             ? shaftDiameterMm
             : resolveSizingBand(tier).shaftDiameterMm;
-    return areaPerSupportMm2 * (band / baseline) ** 2;
+    const effectiveDiameter =
+        bandShaftDiameterMm !== undefined && bandShaftDiameterMm > 0
+            ? Math.min(rawDiameter, bandShaftDiameterMm)
+            : rawDiameter;
+    return areaPerSupportMm2 * (effectiveDiameter / baseline) ** 2;
 }
 
 /**
@@ -354,7 +369,12 @@ export function computeLoadBudget(input: LoadBudgetInput): LoadBudgetReport {
             const contact = contacts[ci];
             capacityById.set(
                 owner.id,
-                (capacityById.get(owner.id) ?? 0) + capacityFor(contact.preset, areaPerSupportMm2, contact.shaftDiameterMm),
+                (capacityById.get(owner.id) ?? 0) + capacityFor(
+                    contact.preset,
+                    areaPerSupportMm2,
+                    contact.shaftDiameterMm,
+                    contact.bandShaftDiameterMm ?? input.bandShaftDiameterMm,
+                ),
             );
         }
     }

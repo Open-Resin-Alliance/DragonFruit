@@ -80,6 +80,28 @@ const MAX_BUCKET_RINGS = 512;
 const MIN_CONTACT_DIAMETER_MM = 0.1;
 /** +15% linear-Z density envelope buffer matching zDensityBudget. */
 const Z_DENSITY_BUFFER = 0.15;
+/** Per-pass force-budget contact addition cap bounds `[32, 180]`. */
+export const FORCE_BUDGET_PASS_CAP_MIN = 32;
+export const FORCE_BUDGET_PASS_CAP_MAX = 180;
+
+/**
+ * Scale the per-pass force-budget contact addition cap smoothly by peak layer
+ * area and preset support area within `[32, 180]`, keeping small models bounded
+ * while giving large/chunky models enough per-pass structural headroom.
+ */
+export function computeForceBudgetPassCap(
+    peakAreaMm2: number,
+    areaPerSupportMm2: number = 10,
+): number {
+    if (!Number.isFinite(peakAreaMm2) || peakAreaMm2 <= 0) {
+        return FORCE_BUDGET_PASS_CAP_MIN;
+    }
+    const safeAreaPerSupport = Number.isFinite(areaPerSupportMm2) && areaPerSupportMm2 > 0
+        ? areaPerSupportMm2
+        : 10;
+    const raw = Math.round(peakAreaMm2 / safeAreaPerSupport);
+    return Math.min(FORCE_BUDGET_PASS_CAP_MAX, Math.max(FORCE_BUDGET_PASS_CAP_MIN, raw));
+}
 
 /** Reports carry rounded values: two runs of the same plan (main thread and
  *  worker, or two identical runs) must serialize identically, and the last
@@ -364,7 +386,7 @@ export function computeSteepFlatForceBudgetMaxContacts(
 
 /**
  * Remaining contact headroom for `surface` in Force Budget Step 2a and Step 2b:
- * - Enforces `regionBudgets.get(id).nMax - curPlaced` when `id` is in `regionBudgets` (`0` if `steepFlat` above `maxZMm`).
+ * - Enforces `regionBudgets.get(id).nMaxStructural - curPlaced` when `id` is in `regionBudgets` (`0` if `steepFlat` above `maxZMm`).
  * - Enforces `computeSteepFlatForceBudgetMaxContacts - curPlaced` for unbudgeted Tier-2 `steepFlat` surfaces.
  * - Allows up to `needed` for unbudgeted deferred `< 45°` formation islands.
  */
@@ -400,7 +422,7 @@ export function computeForceBudgetRegionHeadroom(
             }
             if (!anyInBand) return 0;
         }
-        return Math.max(0, rb.nMax - curPlaced);
+        return Math.max(0, rb.nMaxStructural - curPlaced);
     }
     if (surface?.steepFlat) {
         const maxSteep = computeSteepFlatForceBudgetMaxContacts(surface, settings, {

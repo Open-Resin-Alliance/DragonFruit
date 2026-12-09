@@ -18,6 +18,8 @@ export interface RegionDensityBudget {
     nTopo: number;
     nMin: number;
     nMax: number;
+    /** Structural upper headroom for FEA/force-budget & stress-reinforce densification, decoupled from diluted `nBase`. */
+    nMaxStructural: number;
     nZTarget: number;
     regionMeanZ: number;
     zNorm: number;
@@ -29,7 +31,14 @@ export interface ComputeRegionDensityBudgetInput {
     regionMeanZ: number;
     zMin: number;
     zMax: number;
+    /** Optional region surface/projected area (mm²) for preset-scaled structural headroom decoupled from diluted `nBase`. */
+    regionAreaMm2?: number;
+    /** Optional preset area per support (mm²) for preset-level structural density scaling. */
+    areaPerSupportMm2?: number;
 }
+
+/** Structural headroom multiplier over preset-level area density (`area / areaPerSupportMm2`). */
+const STRUCTURAL_HEADROOM_AREA_MULTIPLIER = 1.5;
 
 /** Normalized vertical height `z_norm in [0, 1]` with `max(H, 10 mm)` guard. */
 export function computeZNorm(z: number, zMin: number, zMax: number): number {
@@ -97,12 +106,23 @@ export function computeRegionDensityBudget(
     const zNorm = computeZNorm(input.regionMeanZ, input.zMin, input.zMax);
     const wZ = 1.15 - 0.30 * zNorm;
 
+    const structuralFromArea =
+        input.regionAreaMm2 !== undefined
+        && Number.isFinite(input.regionAreaMm2)
+        && input.regionAreaMm2 > 0
+        && input.areaPerSupportMm2 !== undefined
+        && Number.isFinite(input.areaPerSupportMm2)
+        && input.areaPerSupportMm2 > 0
+            ? Math.ceil((input.regionAreaMm2 / input.areaPerSupportMm2) * STRUCTURAL_HEADROOM_AREA_MULTIPLIER * wZ)
+            : 0;
+
     if (nBase <= 4) {
         return {
             nBase,
             nTopo,
             nMin: nBase,
             nMax: nBase,
+            nMaxStructural: Math.max(nBase, structuralFromArea),
             nZTarget: nBase,
             regionMeanZ: input.regionMeanZ,
             zNorm,
@@ -113,6 +133,7 @@ export function computeRegionDensityBudget(
     const rawMax = Math.min(Math.floor(1.20 * nBase), Math.round(1.15 * nBase));
     const nMin = Math.max(nTopo, rawMin);
     const nMax = Math.max(nMin, rawMax);
+    const nMaxStructural = Math.max(nMax, structuralFromArea);
     const nZTarget = Math.min(nMax, Math.max(nMin, Math.round(nBase * wZ)));
 
     return {
@@ -120,6 +141,7 @@ export function computeRegionDensityBudget(
         nTopo,
         nMin,
         nMax,
+        nMaxStructural,
         nZTarget,
         regionMeanZ: input.regionMeanZ,
         zNorm,

@@ -9,6 +9,7 @@ import {
     collectForceBudgetSurfaces,
     computeForceBudget,
     computeForceBudgetFromGraph,
+    computeForceBudgetPassCap,
     computeForceBudgetRegionHeadroom,
     computeSteepFlatForceBudgetMaxContacts,
     forceBudgetSurfaceTier,
@@ -357,4 +358,48 @@ test('P1-C7: covered <45° formation overhangs outrank placedCnt===0 steepFlat (
         { slenderPart: false },
     );
     assert.equal(headroomMed, Math.max(0, nMed - 1), 'unbudgeted steepFlat headroom equals nMaxSteep - curPlaced (not raw needed=32)');
+});
+
+test('P2R-C8: computeForceBudgetPassCap scales smoothly within [32, 180] and region headroom uses nMaxStructural', () => {
+    // Lower bound for small/degenerate areas.
+    assert.equal(computeForceBudgetPassCap(0, 10), 32);
+    assert.equal(computeForceBudgetPassCap(120, 10), 32);
+    assert.equal(computeForceBudgetPassCap(320, 10), 32);
+
+    // Smooth monotonic scaling across medium to large areas.
+    const capSmall = computeForceBudgetPassCap(200, 10);
+    const capMed = computeForceBudgetPassCap(750, 10);
+    const capLarge = computeForceBudgetPassCap(1400, 10);
+    const capHuge = computeForceBudgetPassCap(4000, 10);
+    assert.ok(capSmall === 32 && capSmall < capMed && capMed < capLarge && capLarge < capHuge && capHuge === 180,
+        `Expected 32 < ${capMed} < ${capLarge} < 180`);
+
+    // Preset density scaling: Light (20) < Med (10) < Heavy (5) for a 1000 mm² peak layer.
+    const capLight = computeForceBudgetPassCap(1000, 20);
+    const capPresetMed = computeForceBudgetPassCap(1000, 10);
+    const capHeavy = computeForceBudgetPassCap(1000, 5);
+    assert.ok(capLight < capPresetMed && capPresetMed < capHeavy,
+        `Expected Light(${capLight}) < Med(${capPresetMed}) < Heavy(${capHeavy})`);
+
+    // Region headroom uses nMaxStructural instead of diluted nMax.
+    const capSurface: DetectedIsland = { ...flatIsland(), id: 'sphere-cap', steepFlat: false, baseZ: 5, areaMm2: 200 };
+    const budget = computeRegionDensityBudget({
+        nBase: 8,
+        nTopo: 1,
+        regionMeanZ: 10,
+        zMin: 0,
+        zMax: 100,
+        regionAreaMm2: 200,
+        areaPerSupportMm2: 10,
+    });
+    assert.ok(budget.nMaxStructural > budget.nMax);
+    const headroom = computeForceBudgetRegionHeadroom(
+        capSurface,
+        capSurface.id,
+        50,
+        new Map([[capSurface.id, budget.nMax]]),
+        new Map([[capSurface.id, budget]]),
+        createDefaultAutoSupportSettings(),
+    );
+    assert.equal(headroom, budget.nMaxStructural - budget.nMax, 'headroom uses nMaxStructural even when curPlaced === nMax');
 });

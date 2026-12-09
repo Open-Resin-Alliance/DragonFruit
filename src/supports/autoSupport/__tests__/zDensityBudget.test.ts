@@ -157,3 +157,67 @@ test('buildGapFillCandidates: respects regionBudgets nMax cap (0 extra tips on N
     );
     assert.equal(added.length, 0, `Expected 0 extra gap-fill candidates when at nMax=2, got ${added.length}`);
 });
+
+test('P2R-C8: nMaxStructural decouples structural headroom from diluted nBase while keeping nMin/nZTarget/nMax intact', () => {
+    // Sloped/chunky sphere bottom cap: area = 200 mm², preset = 10 mm²/support, but slope dilution yields nBase = 8.
+    const diluted = computeRegionDensityBudget({
+        nBase: 8,
+        nTopo: 1,
+        regionMeanZ: 10,
+        zMin: 0,
+        zMax: 100,
+        regionAreaMm2: 200,
+        areaPerSupportMm2: 10,
+    });
+    // Existing [nMin, nZTarget, nMax] contracts remain strictly unchanged (nBase = 8).
+    assert.equal(diluted.nMin, 7);
+    assert.equal(diluted.nMax, 9);
+    assert.equal(diluted.nZTarget, 9);
+    assert.ok(
+        diluted.nMaxStructural > diluted.nMax,
+        `Expected nMaxStructural (${diluted.nMaxStructural}) > nMax (${diluted.nMax}) on diluted chunky region`,
+    );
+
+    // Preset density scaling: Light (20) < Medium (10) < Heavy (5).
+    const light = computeRegionDensityBudget({
+        nBase: 8,
+        nTopo: 1,
+        regionMeanZ: 10,
+        zMin: 0,
+        zMax: 100,
+        regionAreaMm2: 200,
+        areaPerSupportMm2: 20,
+    });
+    const heavy = computeRegionDensityBudget({
+        nBase: 8,
+        nTopo: 1,
+        regionMeanZ: 10,
+        zMin: 0,
+        zMax: 100,
+        regionAreaMm2: 200,
+        areaPerSupportMm2: 5,
+    });
+    assert.ok(
+        light.nMaxStructural < diluted.nMaxStructural && diluted.nMaxStructural < heavy.nMaxStructural,
+        `Expected preset density scaling Light(${light.nMaxStructural}) < Med(${diluted.nMaxStructural}) < Heavy(${heavy.nMaxStructural})`,
+    );
+
+    // Genuine small tendril (nBase = 2, tiny area = 4 mm²) stays locked at [2, 2] even for nMaxStructural.
+    const tendril = computeRegionDensityBudget({
+        nBase: 2,
+        nTopo: 1,
+        regionMeanZ: 20,
+        zMin: 0,
+        zMax: 100,
+        regionAreaMm2: 4,
+        areaPerSupportMm2: 10,
+    });
+    assert.equal(tendril.nMin, 2);
+    assert.equal(tendril.nMax, 2);
+    assert.equal(tendril.nZTarget, 2);
+    assert.equal(tendril.nMaxStructural, 2);
+
+    // Omitting area falls back to nMax without inflating existing callers.
+    const noArea = computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 50, zMin: 0, zMax: 100 });
+    assert.equal(noArea.nMaxStructural, noArea.nMax);
+});

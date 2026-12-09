@@ -13,7 +13,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { computeLoadBudget } from '../autoSupport/loadBudget';
+import { capacityFor, computeLoadBudget } from '../autoSupport/loadBudget';
 import { footprintFromPoints, type VoxelFootprint } from '../../volumeAnalysis/Islands/voxelFootprint';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 
@@ -254,4 +254,39 @@ test('sloped overhang credits contacts across [baseZ, maxZ] over co-located micr
     assert.equal(ovRow.capacityMm2, AREA_PER_SUPPORT_MM2);
     assert.ok(ovRow.deficitMm2 <= 0.05, `expected near-zero deficit, got ${ovRow.deficitMm2}`);
     assert.equal(budget.islandsInDeficit, 0);
+});
+
+test('P2R-C8: capacityFor preserves BUG-LB-01 down-scaling and clamps anti-buckling shaftDiameterMm via bandShaftDiameterMm', () => {
+    // BUG-LB-01 down-scaling: thin 0.8 mm shaft -> 6.4 mm² even with bandShaftDiameterMm = 1.0 or 1.4.
+    assert.ok(Math.abs(capacityFor('anchor', AREA_PER_SUPPORT_MM2, 0.8) - 6.4) < 1e-9);
+    assert.ok(Math.abs(capacityFor('anchor', AREA_PER_SUPPORT_MM2, 0.8, 1.0) - 6.4) < 1e-9);
+
+    // Anti-buckling thickening (2.0 mm shaft) clamped from above by bandShaftDiameterMm (1.0 mm -> 10 mm², not 40 mm²).
+    assert.ok(Math.abs(capacityFor('structure', AREA_PER_SUPPORT_MM2, 2.0, 1.0) - 10.0) < 1e-9);
+    assert.ok(Math.abs(capacityFor('structure', AREA_PER_SUPPORT_MM2, 2.0, 1.2) - 14.4) < 1e-9);
+
+    // computeLoadBudget honours both per-contact and input-level bandShaftDiameterMm clamping.
+    const patch = island({
+        id: 'tall-patch',
+        baseZ: 60,
+        areaMm2: 40,
+        contactVoxels: square(0, 0, 6, 60),
+    });
+    const budget = computeLoadBudget({
+        islands: [patch],
+        contacts: [
+            // Tall anti-buckling shaft thickened to 2.0 mm on a 1.0 mm structure band -> capped at 10 mm².
+            { tip: { x: -1, y: 0, z: 60 }, preset: 'structure', shaftDiameterMm: 2.0 },
+            // Thin 0.8 mm detail shaft -> still down-scaled to 6.4 mm².
+            { tip: { x: 1, y: 0, z: 60 }, preset: 'anchor', shaftDiameterMm: 0.8 },
+        ],
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+        bandShaftDiameterMm: 1.0,
+        toppleCoverageNeeded: false,
+    });
+    assert.ok(
+        Math.abs(budget.totalCapacityMm2 - 16.4) < 1e-9,
+        `expected 10.0 (clamped) + 6.4 (down-scaled) = 16.4 mm², got ${budget.totalCapacityMm2}`,
+    );
+    assert.equal(budget.islandsInDeficit, 1, 'clamped capacity reveals true deficit on tall patch');
 });

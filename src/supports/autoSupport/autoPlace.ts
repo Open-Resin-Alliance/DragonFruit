@@ -182,6 +182,7 @@ import {
     buildForceBudgetMaxZBySurfaceId,
     computeCausalComponentDeficits,
     computeForceBudgetFromGraph,
+    computeForceBudgetPassCap,
     computeForceBudgetRegionHeadroom,
     collectForceBudgetSurfaces,
     FORCE_BUDGET_MAX_LAYERS,
@@ -281,9 +282,6 @@ const MAX_STRESS_LEAF_PROMOTIONS_PER_PASS = 3;
  *  a rescue, not a second placement pass; a run with dozens of blocked pillars
  *  should not spend its budget here. */
 const MAX_TRUNK_ERROR_RETRIES = 48;
-/** Add→re-evaluate rounds for the per-support force budget after gap-fill. */
-/** Contacts a single force-budget round may add, worst-utilization first. */
-const MAX_FORCE_BUDGET_ADDS_PER_PASS = 32;
 /** Minimum plan distance between a budget addition and an existing contact. */
 const MIN_FORCE_BUDGET_ADD_SPACING_MM = 1.2;
 
@@ -1240,6 +1238,7 @@ export interface LoadCullOptions {
     tipIndex?: PlacedTipSpatialIndex;
     tractionProfile?: RepresentativeLayerProfile;
     supportStrengthMpa?: number;
+    bandShaftDiameterMm?: number;
 }
 
 export function cullLoadSurplusStandaloneOverhangs(
@@ -1259,6 +1258,7 @@ export function cullLoadSurplusStandaloneOverhangs(
         islands,
         contacts,
         areaPerSupportMm2,
+        bandShaftDiameterMm: options?.bandShaftDiameterMm,
         poseDragMomentMm3,
         poseTotalDragMomentMm3,
         toppleCoverageNeeded: toppleCoverageNeeded ?? false,
@@ -9596,6 +9596,11 @@ function computeAutoSupportPlanImpl(
                     ? Math.min(maxZ, islAnchorBandTop)
                     : maxZ;
             const regionMeanZ = 0.5 * (isl.baseZ + effectiveMaxZ);
+            const rawAreaMm2 = Math.max(isl.areaMm2 ?? 0, isl.surfaceAreaMm2 ?? 0);
+            const bandFrac =
+                isl.steepFlat && effectiveMaxZ < maxZ && maxZ > isl.baseZ
+                    ? Math.min(1, Math.max(0, (effectiveMaxZ - isl.baseZ) / (maxZ - isl.baseZ)))
+                    : 1;
             regionBudgets.set(
                 isl.id,
                 computeRegionDensityBudget({
@@ -9604,6 +9609,8 @@ function computeAutoSupportPlanImpl(
                     regionMeanZ,
                     zMin: modelZRange.zMin,
                     zMax: modelZRange.zMax,
+                    regionAreaMm2: rawAreaMm2 > 0 ? rawAreaMm2 * bandFrac : undefined,
+                    areaPerSupportMm2: autoSettings.areaPerSupportMm2,
                 }),
             );
         }
@@ -11416,15 +11423,19 @@ function computeAutoSupportPlanImpl(
 
             const existingTips = collectSupportTips(draft, modelId, spikeTwigExclude);
             const fbCandidates: CandidatePoint[] = [];
+            const forceBudgetPassCap = computeForceBudgetPassCap(
+                tractionProfile.peakAreaMm2,
+                autoSettings.areaPerSupportMm2,
+            );
             const addTipDiaMm = Math.min(MAX_FORCE_BUDGET_TIP_DIA_MM, Math.max(activeBand.tipContactDiameterMm, 0.38));
             const perNewTipCapN = (supportStrengthMpa * Math.PI * 0.25 * addTipDiaMm * addTipDiaMm) / VON_MISES_SHEAR_FACTOR;
             const placedByRegionFb = countPlacedByRegion();
 
             for (const def of remainingDeficits) {
-                if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                if (fbCandidates.length >= forceBudgetPassCap) break;
                 if (!(def.deficitN > 1e-4) || def.ancestorSurfaces.length === 0) continue;
                 let needed = Math.min(
-                    MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length,
+                    forceBudgetPassCap - fbCandidates.length,
                     Math.ceil(def.deficitN / Math.max(1e-4, perNewTipCapN)),
                 );
                 if (needed <= 0) continue;
@@ -11454,7 +11465,7 @@ function computeAutoSupportPlanImpl(
                 ];
 
                 for (const island of orderedSurfaces) {
-                    if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                    if (needed <= 0 || fbCandidates.length >= forceBudgetPassCap) break;
                     const regionHeadroom = computeForceBudgetRegionHeadroom(
                         island,
                         island.id,
@@ -11465,7 +11476,7 @@ function computeAutoSupportPlanImpl(
                         forceBudgetHeadroomOpts,
                     );
                     if (regionHeadroom <= 0) continue;
-                    const take = Math.min(needed, regionHeadroom, MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length);
+                    const take = Math.min(needed, regionHeadroom, forceBudgetPassCap - fbCandidates.length);
                     const surfaceMaxZ = forceBudgetMaxZBySurfaceId.get(island.id);
                     const points = island.contactVoxels && island.contactVoxels.count > 0
                         ? selectForceCoveragePoints(
@@ -11482,7 +11493,7 @@ function computeAutoSupportPlanImpl(
                         )
                         : [];
                     for (const point of points) {
-                        if (needed <= 0 || fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        if (needed <= 0 || fbCandidates.length >= forceBudgetPassCap) break;
                         placedByRegionFb.set(island.id, (placedByRegionFb.get(island.id) ?? 0) + 1);
                         const augmented = Boolean(island.steepFlat);
                         const candidate: CandidatePoint = {
@@ -11511,7 +11522,7 @@ function computeAutoSupportPlanImpl(
             }
 
             // Also honor any local over-budget Voronoi rows if capacity budget still has headroom.
-            if (fbCandidates.length < MAX_FORCE_BUDGET_ADDS_PER_PASS) {
+            if (fbCandidates.length < forceBudgetPassCap) {
                 const budget = computeForceBudgetFromGraph(
                     budgetGraph,
                     tractionProfile,
@@ -11559,7 +11570,7 @@ function computeAutoSupportPlanImpl(
                     ...fbCandidates.map((c) => c.tipPos),
                 ];
                 for (const [islandId, group] of orderedGroups) {
-                    if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                    if (fbCandidates.length >= forceBudgetPassCap) break;
                     const needed = forceDrivenContactCount(group.deficitN, group.capacityN);
                     if (needed <= 0) continue;
                     const island = group.island;
@@ -11573,7 +11584,7 @@ function computeAutoSupportPlanImpl(
                         forceBudgetHeadroomOpts,
                     );
                     if (regionHeadroom <= 0) continue;
-                    const remaining = MAX_FORCE_BUDGET_ADDS_PER_PASS - fbCandidates.length;
+                    const remaining = forceBudgetPassCap - fbCandidates.length;
                     const take = Math.min(needed, regionHeadroom, remaining);
                     if (take <= 0) continue;
                     const seedRows = group.rows;
@@ -11611,7 +11622,7 @@ function computeAutoSupportPlanImpl(
                     }
 
                     for (const point of points) {
-                        if (fbCandidates.length >= MAX_FORCE_BUDGET_ADDS_PER_PASS) break;
+                        if (fbCandidates.length >= forceBudgetPassCap) break;
                         placedByRegionFb.set(islandId, (placedByRegionFb.get(islandId) ?? 0) + 1);
                         const augmented = firstPoint.steepFlat;
                         const candidate: CandidatePoint = {
@@ -11861,6 +11872,7 @@ function computeAutoSupportPlanImpl(
                 tipIndex,
                 tractionProfile,
                 supportStrengthMpa,
+                bandShaftDiameterMm: activeBand.shaftDiameterMm * autoSettings.sizeScale,
             },
         );
         if (cull.removed.length > 0) {
@@ -13763,6 +13775,7 @@ function computeAutoSupportPlanImpl(
                 islands,
                 contacts: postCullContacts,
                 areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                bandShaftDiameterMm: activeBand.shaftDiameterMm * autoSettings.sizeScale,
                 poseDragMomentMm3: poseStability?.dragMomentMm3,
                 poseTotalDragMomentMm3: poseStability?.totalDragMomentMm3,
                 toppleCoverageNeeded,
@@ -14354,7 +14367,7 @@ function computeAutoSupportPlanImpl(
                                     const rb = regionBudgets.get(isl.id);
                                     const underTarget = placedCnt === 0 || (rb !== undefined && placedCnt < rb.nZTarget);
                                     if (!underTarget) return false;
-                                    if (rb && placedCnt >= rb.nMax) return false;
+                                    if (rb && placedCnt >= rb.nMaxStructural) return false;
                                     if (isl.baseZ > target.pos.z + 1.0) return false;
                                     const dxy = Math.hypot(isl.contact.x - target.pos.x, isl.contact.y - target.pos.y);
                                     return dxy <= CAVITY_FAN_RADIUS_MM;
@@ -14378,11 +14391,11 @@ function computeAutoSupportPlanImpl(
                                 });
                             }
 
-                            // 2. Gate tight ring flanks on target's own region by `placedCount < budget.nMax`.
+                            // 2. Gate tight ring flanks on target's own region by `placedCount < budget.nMaxStructural`.
                             const targetRegionId = resolveRegionIdForEntity(target.entityId);
                             const targetBudget = targetRegionId ? regionBudgets.get(targetRegionId) : undefined;
                             const targetPlaced = targetRegionId ? (placedByRegionFlank.get(targetRegionId) ?? 0) : 0;
-                            const allowOwnRingFlank = !targetBudget || targetPlaced < targetBudget.nMax;
+                            const allowOwnRingFlank = !targetBudget || targetPlaced < targetBudget.nMaxStructural;
 
                             if (allowOwnRingFlank) {
                                 for (const radius of [1.2, 1.8, 2.3]) {
@@ -15411,6 +15424,7 @@ export function closeResidualSliceIslands(
                 islands: residualIslands,
                 contacts: postClosureContacts,
                 areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                bandShaftDiameterMm: activeSizingBand(autoSettings).shaftDiameterMm * autoSettings.sizeScale,
                 toppleCoverageNeeded: false,
             });
         }
