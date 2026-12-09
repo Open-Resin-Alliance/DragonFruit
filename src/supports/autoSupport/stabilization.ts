@@ -356,11 +356,7 @@ export function computeStabilizationAnchors(
     // edge/face contact already gives a low line, so teeth go along it plus a
     // short flank up each face; a lone point has no line, so teeth climb the
     // radiating edges to the widest base points (a tripod).
-    const isFeatureEdge = (rec: WeldedEdgeRecord): boolean => {
-        if (rec.triCount === 1) return true;
-        if (rec.triCount > 2) return rec.nonManifoldCrease;
-        const dot = rec.n0x * rec.n1x + rec.n0y * rec.n1y + rec.n0z * rec.n1z;
-        if (dot > COS_MIN_STABILIZATION_CREASE) return false;
+    const isConvexManifoldEdge = (rec: WeldedEdgeRecord): boolean => {
         const mx = 0.5 * (vx[rec.a] + vx[rec.b]);
         const my = 0.5 * (vy[rec.a] + vy[rec.b]);
         const mz = 0.5 * (vz[rec.a] + vz[rec.b]);
@@ -378,17 +374,189 @@ export function computeStabilizationAnchors(
         return s01 <= 1e-4 && s10 <= 1e-4 && (s01 < -1e-4 || s10 < -1e-4);
     };
 
+    const isFeatureEdge = (rec: WeldedEdgeRecord): boolean => {
+        if (rec.triCount === 1) return true;
+        if (rec.triCount > 2) return rec.nonManifoldCrease;
+        const dot = rec.n0x * rec.n1x + rec.n0y * rec.n1y + rec.n0z * rec.n1z;
+        if (dot > COS_MIN_STABILIZATION_CREASE) return false;
+        return isConvexManifoldEdge(rec);
+    };
+
+    // Low-Z (<= 3 mm above zMin) micro-bevel crest detector: recovers tightly
+    // filleted rims whose per-edge dihedral is in [3°, 15°) (below the 15° hard
+    // crease threshold) when a multi-hop strip (<= 4 convex hops per side,
+    // perpendicular width <= 0.75 mm) accumulates >= 35° of convex turn.
+    // Smooth spheres (36/60 mm) and 0° subdivided cube diagonals produce 0 hits.
+    const MICRO_BEVEL_MAX_Z_MM = 3.0;
+    const COS_MICRO_BEVEL_MIN_EDGE = Math.cos((3.0 * Math.PI) / 180);
+    const MICRO_BEVEL_MAX_WIDTH_MM = 0.75;
+    const MICRO_BEVEL_MIN_TURN_RAD = (35.0 * Math.PI) / 180;
+    const MICRO_BEVEL_MAX_HOPS = 4;
+
+    const edgeKeyOf = (u: number, v: number): string => (u < v ? `${u},${v}` : `${v},${u}`);
+
+    const isLowZMicroBevelCrest = (rec: WeldedEdgeRecord): boolean => {
+        if (rec.triCount !== 2) return false;
+        if (Math.min(vz[rec.a], vz[rec.b]) - zMin > MICRO_BEVEL_MAX_Z_MM) return false;
+        const seedDot = rec.n0x * rec.n1x + rec.n0y * rec.n1y + rec.n0z * rec.n1z;
+        if (seedDot <= COS_MIN_STABILIZATION_CREASE || seedDot > COS_MICRO_BEVEL_MIN_EDGE) return false;
+        if (!isConvexManifoldEdge(rec)) return false;
+
+        const eax = vx[rec.b] - vx[rec.a];
+        const eay = vy[rec.b] - vy[rec.a];
+        const eaz = vz[rec.b] - vz[rec.a];
+        const eLen = Math.hypot(eax, eay, eaz);
+        if (eLen <= 1e-9) return false;
+        const ex = eax / eLen;
+        const ey = eay / eLen;
+        const ez = eaz / eLen;
+        const ax0 = vx[rec.a];
+        const ay0 = vy[rec.a];
+        const az0 = vz[rec.a];
+
+        const perpDist = (vid: number): number => {
+            const dx = vx[vid] - ax0;
+            const dy = vy[vid] - ay0;
+            const dz = vz[vid] - az0;
+            const proj = dx * ex + dy * ey + dz * ez;
+            return Math.hypot(dx - proj * ex, dy - proj * ey, dz - proj * ez);
+        };
+
+        const marchSide = (
+            startOpp: number,
+            startNx: number,
+            startNy: number,
+            startNz: number,
+        ): { nx: number; ny: number; nz: number; width: number; turnRad: number } => {
+            const ox = vx[startOpp] - ax0;
+            const oy = vy[startOpp] - ay0;
+            const oz = vz[startOpp] - az0;
+            const oProj = ox * ex + oy * ey + oz * ez;
+            const rtx = ox - oProj * ex;
+            const rty = oy - oProj * ey;
+            const rtz = oz - oProj * ez;
+            const rtLen = Math.hypot(rtx, rty, rtz);
+            if (rtLen <= 1e-9) {
+                return { nx: startNx, ny: startNy, nz: startNz, width: 0, turnRad: 0 };
+            }
+            const tx = rtx / rtLen;
+            const ty = rty / rtLen;
+            const tz = rtz / rtLen;
+
+            let curA = rec.a;
+            let curB = rec.b;
+            let curOpp = startOpp;
+            let curNx = startNx;
+            let curNy = startNy;
+            let curNz = startNz;
+            let maxW = 0;
+            let turnRad = 0;
+            let hops = 0;
+            const visited = new Set<string>([edgeKeyOf(rec.a, rec.b)]);
+
+            for (let triStep = 0; triStep < MICRO_BEVEL_MAX_HOPS * 2 + 2 && hops < MICRO_BEVEL_MAX_HOPS; triStep++) {
+                const oppW = perpDist(curOpp);
+                if (oppW > MICRO_BEVEL_MAX_WIDTH_MM + 1e-6) break;
+                if (oppW > maxW) maxW = oppW;
+
+                const candidates: Array<[number, number, number]> = [
+                    [curA, curOpp, curB],
+                    [curB, curOpp, curA],
+                ];
+                let bestScore = -Infinity;
+                let bestRec: WeldedEdgeRecord | null = null;
+                let bestKey = '';
+                let bestOpp = -1;
+                let bestNx = 0;
+                let bestNy = 0;
+                let bestNz = 0;
+                let bestDot = 1;
+                let bestEdgeW = 0;
+
+                for (const [u, v, third] of candidates) {
+                    const key = edgeKeyOf(u, v);
+                    if (visited.has(key)) continue;
+                    const nextRec = edgeRecords.get(key);
+                    if (!nextRec || nextRec.triCount !== 2) continue;
+                    const edgeW = Math.max(perpDist(u), perpDist(v));
+                    if (edgeW > MICRO_BEVEL_MAX_WIDTH_MM + 1e-6) continue;
+
+                    const useSide1 = nextRec.opp0 === third;
+                    const nextOpp = useSide1 ? nextRec.opp1 : nextRec.opp0;
+                    if (nextOpp < 0 || nextOpp === third) continue;
+                    const prog = (vx[nextOpp] - ax0) * tx + (vy[nextOpp] - ay0) * ty + (vz[nextOpp] - az0) * tz;
+                    if (prog <= 1e-6) continue;
+
+                    const nnx = useSide1 ? nextRec.n1x : nextRec.n0x;
+                    const nny = useSide1 ? nextRec.n1y : nextRec.n0y;
+                    const nnz = useSide1 ? nextRec.n1z : nextRec.n0z;
+                    const ndot = Math.max(-1, Math.min(1, curNx * nnx + curNy * nny + curNz * nnz));
+                    if (ndot <= COS_MICRO_BEVEL_MIN_EDGE && !isConvexManifoldEdge(nextRec)) continue;
+
+                    const dux = vx[v] - vx[u];
+                    const duy = vy[v] - vy[u];
+                    const duz = vz[v] - vz[u];
+                    const duLen = Math.hypot(dux, duy, duz);
+                    if (duLen <= 1e-9) continue;
+                    const align = Math.abs((dux * ex + duy * ey + duz * ez) / duLen);
+                    const score = align * 2 + edgeW * 0.1;
+                    if (score > bestScore) {
+                        bestScore = score;
+                        bestRec = nextRec;
+                        bestKey = key;
+                        bestOpp = nextOpp;
+                        bestNx = nnx;
+                        bestNy = nny;
+                        bestNz = nnz;
+                        bestDot = ndot;
+                        bestEdgeW = edgeW;
+                    }
+                }
+
+                if (!bestRec || bestOpp < 0) break;
+                visited.add(bestKey);
+                if (bestEdgeW > maxW) maxW = bestEdgeW;
+                if (bestDot <= COS_MICRO_BEVEL_MIN_EDGE) {
+                    turnRad += Math.acos(bestDot);
+                    hops++;
+                }
+                curNx = bestNx;
+                curNy = bestNy;
+                curNz = bestNz;
+                if (perpDist(bestOpp) > MICRO_BEVEL_MAX_WIDTH_MM + 1e-6) break;
+                curA = bestRec.a;
+                curB = bestRec.b;
+                curOpp = bestOpp;
+            }
+
+            return { nx: curNx, ny: curNy, nz: curNz, width: maxW, turnRad };
+        };
+
+        const side0 = marchSide(rec.opp0, rec.n0x, rec.n0y, rec.n0z);
+        const side1 = marchSide(rec.opp1, rec.n1x, rec.n1y, rec.n1z);
+        if (side0.width + side1.width > MICRO_BEVEL_MAX_WIDTH_MM + 1e-6) return false;
+
+        const seedTurnRad = Math.acos(Math.max(-1, Math.min(1, seedDot)));
+        const cumulativeTurn = seedTurnRad + side0.turnRad + side1.turnRad;
+        if (cumulativeTurn < MICRO_BEVEL_MIN_TURN_RAD) return false;
+
+        const endDot = Math.max(-1, Math.min(1, side0.nx * side1.nx + side0.ny * side1.ny + side0.nz * side1.nz));
+        return Math.acos(endDot) >= MICRO_BEVEL_MIN_TURN_RAD;
+    };
+
     const rawFeatureEdges: Array<[number, number]> = [];
     for (const rec of edgeRecords.values()) {
-        if (isFeatureEdge(rec)) {
+        if (isFeatureEdge(rec) || isLowZMicroBevelCrest(rec)) {
             rawFeatureEdges.push([rec.a, rec.b]);
         }
     }
 
     // Chain subdivided collinear segments of the same straight feature ridge
-    // (within 3°) so mesh subdivision density never truncates a rising crease
-    // at its first interior vertex or resets buttress tooth spacing mid-edge.
+    // (within 3° per step AND <= 5° cumulative drift from initial chord `d0`)
+    // so straight subdivided edges chain end-to-end while smooth circular rims
+    // never collapse into a single chord.
     const COS_COLLINEAR_FEATURE = Math.cos((3.0 * Math.PI) / 180);
+    const COS_CHAIN_INITIAL_CAP = Math.cos((5.0 * Math.PI) / 180);
     rawFeatureEdges.sort((e1, e2) => e1[0] - e2[0] || e1[1] - e2[1]);
     const featAdj = new Map<number, Array<{ edgeIdx: number; other: number }>>();
     for (let ei = 0; ei < rawFeatureEdges.length; ei++) {
@@ -434,6 +602,8 @@ export function computeStabilizationAnchors(
                 if (usedFeat[item.edgeIdx] || item.other === startV) continue;
                 const candDir = unitDir(endV, item.other);
                 if (!candDir) continue;
+                const initDot = d0[0] * candDir[0] + d0[1] * candDir[1] + d0[2] * candDir[2];
+                if (initDot < COS_CHAIN_INITIAL_CAP) continue;
                 const dot = fwdDir[0] * candDir[0] + fwdDir[1] * candDir[1] + fwdDir[2] * candDir[2];
                 if (dot >= bestDot) {
                     bestDot = dot;
@@ -448,7 +618,8 @@ export function computeStabilizationAnchors(
             fwdDir = bestDir;
         }
 
-        let backDir: [number, number, number] = [-d0[0], -d0[1], -d0[2]];
+        const backInit: [number, number, number] = [-d0[0], -d0[1], -d0[2]];
+        let backDir: [number, number, number] = backInit;
         for (let guard = 0; guard < rawFeatureEdges.length; guard++) {
             const inc = featAdj.get(startV);
             if (!inc) break;
@@ -460,6 +631,8 @@ export function computeStabilizationAnchors(
                 if (usedFeat[item.edgeIdx] || item.other === endV) continue;
                 const candDir = unitDir(startV, item.other);
                 if (!candDir) continue;
+                const initDot = backInit[0] * candDir[0] + backInit[1] * candDir[1] + backInit[2] * candDir[2];
+                if (initDot < COS_CHAIN_INITIAL_CAP) continue;
                 const dot = backDir[0] * candDir[0] + backDir[1] * candDir[1] + backDir[2] * candDir[2];
                 if (dot >= bestDot) {
                     bestDot = dot;
@@ -484,16 +657,45 @@ export function computeStabilizationAnchors(
     const tensionSide = (id: number): boolean =>
         (vx[id] - stanceX) * tensionX + (vy[id] - stanceY) * tensionY > 1e-3;
 
+    // Split zMin + BEARING_BAND_MM crossing edges into low-Z bearing + upper
+    // climb ONLY when the low-band horizontal reach >= 4.0 mm so steep 35.26°
+    // corner-down (~2.83 mm) and 45° edge-down (~2.00 mm) poses stay unsplit.
+    const BEARING_CROSS_MIN_HORIZ_SPAN_MM = 4.0;
     const isBearing = (id: number): boolean => vz[id] - zMin <= BEARING_BAND_MM;
     const bearingEdges: Array<[number, number]> = [];
     const climbEdges: Array<[number, number]> = [];
     const deferredFeatureEdges: Array<[number, number]> = [];
+    const zBearingSplit = zMin + BEARING_BAND_MM;
     for (const [a, b] of featureEdges) {
         const ba = isBearing(a);
         const bb = isBearing(b);
-        if (ba && bb) bearingEdges.push([a, b]);
-        else if (ba || bb) climbEdges.push([a, b]);
-        else deferredFeatureEdges.push([a, b]);
+        if (ba && bb) {
+            bearingEdges.push([a, b]);
+        } else if (ba || bb) {
+            const lo = ba ? a : b;
+            const hi = ba ? b : a;
+            const dz = vz[hi] - vz[lo];
+            if (dz > 1e-9) {
+                const t = (zBearingSplit - vz[lo]) / dz;
+                if (t > 1e-6 && t < 1 - 1e-6) {
+                    const sx = vx[lo] + (vx[hi] - vx[lo]) * t;
+                    const sy = vy[lo] + (vy[hi] - vy[lo]) * t;
+                    const horizSpanMm = Math.hypot(sx - vx[lo], sy - vy[lo]);
+                    if (horizSpanMm >= BEARING_CROSS_MIN_HORIZ_SPAN_MM) {
+                        const splitIdx = vx.length;
+                        vx.push(sx);
+                        vy.push(sy);
+                        vz.push(zBearingSplit);
+                        bearingEdges.push([lo, splitIdx]);
+                        climbEdges.push([splitIdx, hi]);
+                        continue;
+                    }
+                }
+            }
+            climbEdges.push([a, b]);
+        } else {
+            deferredFeatureEdges.push([a, b]);
+        }
     }
     // When resting on a 1D bearing edge, include tension-flank convex ridges
     // starting within FLANK_RISE_MM (e.g. the overhanging back heel ridge and
