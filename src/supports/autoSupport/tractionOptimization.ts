@@ -1577,7 +1577,7 @@ function computeFootprintMinorWidthMm(
  * early-layer slice expansion fronts (`addedAreaMm2 >= 3.0 mm²`, `growthRatio >= 0.25`,
  * within the lowest 1.5 mm above component/region birth Z) as growth-protected.
  */
-function computeGrowthProtected(
+export function computeGrowthProtected(
     profile: RepresentativeLayerProfile,
     candidates: readonly CandidatePoint[],
     overhangRegions: readonly DetectedIsland[],
@@ -1599,13 +1599,32 @@ function computeGrowthProtected(
     }
     if (birthZs.length === 0) return protectedSet;
 
+    let sliceStepMm = 0;
+    for (let i = 1; i < growth.length; i++) {
+        const step = growth[i].zMm - growth[i - 1].zMm;
+        if (step > 1e-4 && (sliceStepMm === 0 || step < sliceStepMm)) {
+            sliceStepMm = step;
+        }
+    }
+    if (sliceStepMm === 0) {
+        for (let i = 1; i < profile.layers.length; i++) {
+            const step = profile.layers[i].zMm - profile.layers[i - 1].zMm;
+            if (step > 1e-4 && (sliceStepMm === 0 || step < sliceStepMm)) {
+                sliceStepMm = step;
+            }
+        }
+    }
+    const birthWindowMaxMm = Math.max(1.50, sliceStepMm * 2.5);
+    const zBelowTolMm = Math.max(0.25, sliceStepMm * 0.75);
+    const zAboveTolMm = Math.max(0.60, sliceStepMm * 1.10);
+
     const rapidFronts: LayerGrowth[] = [];
     for (const g of growth) {
         if (g.addedAreaMm2 < 3.0 || g.growthRatio < 0.25 || g.addedCells.length === 0) continue;
         let inBirthWindow = false;
         for (let b = 0; b < birthZs.length; b++) {
             const dz = g.zMm - birthZs[b];
-            if (dz >= -0.10 && dz <= 1.50) {
+            if (dz >= -0.10 && dz <= birthWindowMaxMm) {
                 inBirthWindow = true;
                 break;
             }
@@ -1621,7 +1640,7 @@ function computeGrowthProtected(
         const pz = c.tipPos.z;
         for (let fi = 0; fi < rapidFronts.length; fi++) {
             const g = rapidFronts[fi];
-            if (pz < g.zMm - 0.25 || pz > g.zMm + 0.60) continue;
+            if (pz < g.zMm - zBelowTolMm || pz > g.zMm + zAboveTolMm) continue;
             const cells = g.addedCells;
             let hit = false;
             for (let ci = 0; ci < cells.length; ci++) {
@@ -2440,6 +2459,7 @@ export function optimizeContactsByTraction(
                 && !c.nearBase
                 && !c.isStart
                 && !downwardLoadProtected.has(c)
+                && !growthProtected.has(c)
                 && c.source === 'overhang'
                 && c.id.startsWith('grid-'),
             );
@@ -2483,7 +2503,8 @@ export function optimizeContactsByTraction(
                 && organicId(seed.candidate.id)
                 && !seed.candidate.nearBase
                 && !seed.candidate.snappedMicroIslandId
-                && !(growthProtected.has(seed.candidate) && seed.candidate.id.startsWith('fill-')),
+                && !growthProtected.has(seed.candidate)
+                && (seed.candidate.tipPos.z - resolvedZMin > 1.50),
             )
             : [];
         if (cvtMovable.some(Boolean)) {
@@ -3104,6 +3125,11 @@ export function optimizeContactsByTraction(
                             if (hDistSq > reachSq) continue;
                             const dist3Sq = hDistSq + zDiff * zDiff;
                             if (dist3Sq > reachSq) continue;
+                            if (ownerI !== undefined && hk.source !== 'overhang') {
+                                const tipInfluenceRadius = settings.tipInfluenceRadiusMm ?? 0.5;
+                                const maxDiscretePruneDist = Math.max(0.75, 1.5 * tipInfluenceRadius);
+                                if (dist3Sq > maxDiscretePruneDist * maxDiscretePruneDist) continue;
+                            }
 
                             if (
                                 mesh
