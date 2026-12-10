@@ -19,17 +19,27 @@ registerSupportExportGroup<Stump>('stump', (stump) => {
     const group = new THREE.Group();
     addModelMetadata(group, stump.modelId);
 
+    const diskHeight = 0.1;
+    const baseRadius = Math.max(0.001, stump.rootBaseDiameter / 2);
+    const topRadius = Math.max(0.001, (stump.segments[0]?.diameter ?? stump.rootTopDiameter) / 2);
+    const rootQuat = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1));
+
+    const diskMesh = new THREE.Mesh(new THREE.CylinderGeometry(baseRadius, baseRadius, diskHeight, 20));
+    diskMesh.position.set(stump.rootPos.x, stump.rootPos.y, stump.rootPos.z + (diskHeight / 2));
+    diskMesh.quaternion.copy(rootQuat);
+    group.add(diskMesh);
+
     const rootHeight = Math.max(0.001, stump.rootHeight);
     const rootMesh = new THREE.Mesh(
         new THREE.CylinderGeometry(
-            Math.max(0.001, stump.rootTopDiameter / 2),
-            Math.max(0.001, stump.rootBaseDiameter / 2),
+            topRadius,
+            baseRadius,
             rootHeight,
             20,
         ),
     );
-    rootMesh.position.set(stump.rootPos.x, stump.rootPos.y, stump.rootPos.z + (rootHeight / 2));
-    rootMesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), new THREE.Vector3(0, 0, 1));
+    rootMesh.position.set(stump.rootPos.x, stump.rootPos.y, stump.rootPos.z + diskHeight + (rootHeight / 2));
+    rootMesh.quaternion.copy(rootQuat);
     group.add(rootMesh);
 
     group.add(SupportGeometryGenerator.generateJointMesh(stump.joint));

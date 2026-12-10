@@ -326,17 +326,39 @@ export function recomputeContactConeForMovedDisk(
         fixedSocketPos !== undefined,
     );
 
-    // Cone body starts after the disk offset along surface normal
-    const coneStartX = nextContactPos.x + nx * thickness;
-    const coneStartY = nextContactPos.y + ny * thickness;
-    const coneStartZ = nextContactPos.z + nz * thickness;
-
     const socketShift = shiftTargetRigidly && thickness > uncollidedThickness + 1e-6
         ? thickness - uncollidedThickness
         : 0;
     const effectiveSocketX = socketX + nx * socketShift;
     const effectiveSocketY = socketY + ny * socketShift;
     const effectiveSocketZ = socketZ + nz * socketShift;
+
+    // Cone body starts after the disk offset along surface normal.
+    // Guard against strict backward cone inversion (dot < -1e-9): when the disk
+    // standoff overshoots effectiveSocket along surfaceNormal, clamp the disk
+    // length to the socket's normal projection (>= 0) so the cone never flips
+    // backward into the model while keeping getFinalSocketPosition exact.
+    let finalThickness = thickness;
+    let coneStartX = nextContactPos.x + nx * finalThickness;
+    let coneStartY = nextContactPos.y + ny * finalThickness;
+    let coneStartZ = nextContactPos.z + nz * finalThickness;
+    let clampedForInversion = false;
+
+    const coneStartToSocketDot =
+        (effectiveSocketX - coneStartX) * nx
+        + (effectiveSocketY - coneStartY) * ny
+        + (effectiveSocketZ - coneStartZ) * nz;
+    if (coneStartToSocketDot < -1e-9) {
+        const normalProj =
+            (effectiveSocketX - nextContactPos.x) * nx
+            + (effectiveSocketY - nextContactPos.y) * ny
+            + (effectiveSocketZ - nextContactPos.z) * nz;
+        finalThickness = Math.max(0, normalProj);
+        coneStartX = nextContactPos.x + nx * finalThickness;
+        coneStartY = nextContactPos.y + ny * finalThickness;
+        coneStartZ = nextContactPos.z + nz * finalThickness;
+        clampedForInversion = true;
+    }
 
     // Pass 2: final axis from coneStart to socket (matches how the renderer applies it)
     let fx = effectiveSocketX - coneStartX;
@@ -373,7 +395,9 @@ export function recomputeContactConeForMovedDisk(
         capAnchor: keepCapAnchor ? cone.capAnchor : undefined,
         normal: { x: fx, y: fy, z: fz },
         profile: nextProfile,
-        diskLengthOverride: thickness > uncollidedThickness + 1e-6 ? thickness : undefined,
+        diskLengthOverride: clampedForInversion
+            ? finalThickness
+            : (finalThickness > uncollidedThickness + 1e-6 ? finalThickness : undefined),
     };
 }
 

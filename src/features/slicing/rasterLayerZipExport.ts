@@ -21,8 +21,9 @@ import {
   fromRaftModelKey,
   RAFT_UNASSIGNED_MODEL_KEY,
 } from '@/supports/Rafts/Crenelated/raftFootprintCircles';
-import type { Brace, ContactDisk, Segment, SupportState, Vec3 } from '@/supports/types';
+import type { Brace, ContactDisk, Segment, SupportState, Twig, Vec3 } from '@/supports/types';
 import { braceSpanDiameters } from '@/supports/SupportTypes/Brace/braceSpanDiameters';
+import { resolveTwigSegmentDiameters } from '@/supports/SupportTypes/Twig/twigTaper';
 import { taperWidthAlong } from '@/supports/SupportPrimitives/Shaft/shaftTaperGeometry';
 import { getFinalSocketPosition } from '@/supports/SupportPrimitives/ContactCone/contactConeUtils';
 import { clampContactPenetration } from '@/supports/SupportPrimitives/ContactCone/types';
@@ -995,12 +996,28 @@ export function buildSupportAndRaftWorldTriangles(
           (entity.rootPos as Vec3).y,
           (entity.rootPos as Vec3).z,
         );
-        const top = base.clone().add(new THREE.Vector3(0, 0, Math.max(0.01, entity.rootHeight as number)));
-        const rootGeom = createFrustumGeometryBetween(
+        const diskHeight = 0.1;
+        const baseRadius = Math.max(0.05, (entity.rootBaseDiameter as number) * 0.5);
+        const firstSegDia = (entity.segments as Segment[] | undefined)?.[0]?.diameter;
+        const topRadius = Math.max(0.05, (firstSegDia ?? (entity.rootTopDiameter as number)) * 0.5);
+        const diskTop = base.clone().add(new THREE.Vector3(0, 0, diskHeight));
+        const diskGeom = createFrustumGeometryBetween(
           base,
+          diskTop,
+          baseRadius,
+          baseRadius,
+          tessellation.rootRadialSegments,
+        );
+        if (diskGeom) {
+          appendGeometryTriangles(sink, diskGeom);
+          diskGeom.dispose();
+        }
+        const top = diskTop.clone().add(new THREE.Vector3(0, 0, Math.max(0.01, entity.rootHeight as number)));
+        const rootGeom = createFrustumGeometryBetween(
+          diskTop,
           top,
-          Math.max(0.05, (entity.rootBaseDiameter as number) * 0.5),
-          Math.max(0.05, (entity.rootTopDiameter as number) * 0.5),
+          baseRadius,
+          topRadius,
           tessellation.rootRadialSegments,
         );
         if (rootGeom) {
@@ -1012,21 +1029,35 @@ export function buildSupportAndRaftWorldTriangles(
 
       const segments = (entity.segments as Segment[] | undefined) ?? [];
       const shaft = entity as unknown as ShaftEntity;
+      const twigTaperBySegId = descriptor.shaftTaper?.segments === 'all'
+        ? resolveTwigSegmentDiameters(entity as unknown as Twig)
+        : null;
       segments.forEach((seg, index) => {
         const endpoints = resolveSegmentEndpoints(shaft, seg, index, { root, hostKnot });
         if (!endpoints) return;
+
+        let startDiameter = seg.diameter;
+        let endDiameter = seg.diameter;
+        if (twigTaperBySegId) {
+          const taper = twigTaperBySegId.get(seg.id);
+          startDiameter = taper?.diameterStart ?? seg.diameter;
+          endDiameter = taper?.diameterEnd ?? seg.diameter;
+        } else if (descriptor.shaftTaper?.segments === 'last' && !seg.topJoint) {
+          endDiameter = (entity.profile as { terminalEndDiameterMm?: number } | undefined)?.terminalEndDiameterMm ?? seg.diameter;
+        }
 
         appendSegmentPrimitive(
           sink,
           new THREE.Vector3(endpoints.start.x, endpoints.start.y, endpoints.start.z),
           new THREE.Vector3(endpoints.end.x, endpoints.end.y, endpoints.end.z),
-          Math.max(0.05, seg.diameter),
+          Math.max(0.05, startDiameter),
           seg as any,
           segmentTessellation,
+          Math.max(0.05, endDiameter),
         );
 
-        emitJoint(seg.bottomJoint, seg.diameter);
-        emitJoint(seg.topJoint, seg.diameter);
+        emitJoint(seg.bottomJoint, startDiameter);
+        emitJoint(seg.topJoint, endDiameter);
       });
 
       // A brace spans its two knots instead of carrying a shaft. Its diameter

@@ -8,6 +8,8 @@ import { calculateDiskThickness, getDiskCenter, getDiskRotation } from '@/suppor
 import { RaftSettings } from '@/supports/Rafts/Crenelated/RaftTypes';
 import { JOINT_DIAMETER_OFFSET_MM } from '@/supports/constants';
 import { taperWidthAlong } from '@/supports/SupportPrimitives/Shaft/shaftTaperGeometry';
+import { clampContactPenetration } from '@/supports/SupportPrimitives/ContactCone/types';
+import { globalPenetrationMm } from './helpers';
 
 /**
  * SupportGeometryGenerator
@@ -57,7 +59,7 @@ export class SupportGeometryGenerator {
 
     // Determine shaft diameter for roots connection
     const firstSegment = data.segments[0];
-    const shaftDiameter = firstSegment ? firstSegment.diameter : 1.0;
+    const shaftDiameter = firstSegment ? firstSegment.diameter : (data.rootTopDiameter ?? 1.0);
 
     // 1. Roots
     if (data.roots) {
@@ -123,11 +125,15 @@ export class SupportGeometryGenerator {
 
     // 3. Contact Cone
     if (data.contactCone) {
-      const coneMesh = this.generateConeMesh(data.contactCone);
+      const penetrationMm = clampContactPenetration(
+        globalPenetrationMm(),
+        data.contactCone.profile?.maxSafePenetrationMm,
+      );
+      const coneMesh = this.generateConeMesh(data.contactCone, penetrationMm);
       if (coneMesh) group.add(coneMesh);
       
       // 3b. Contact Disk (if using disk profile)
-      const diskMesh = this.generateContactDiskMesh(data.contactCone);
+      const diskMesh = this.generateContactDiskMesh(data.contactCone, penetrationMm);
       if (diskMesh && diskMesh.children.length > 0) {
         group.add(diskMesh);
       }

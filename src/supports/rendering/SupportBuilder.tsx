@@ -21,6 +21,7 @@ export interface SupportData {
     id: string;
     // Optional components - render what's present
     roots?: Roots;
+    rootTopDiameter?: number;
     segments: Segment[];
     contactCone?: ContactCone;
     contactCones?: ContactCone[];
@@ -265,7 +266,7 @@ export function SupportBuilder({
     }
 
     // --- Render Segments ---
-    const shaftDiameter = data.segments[0]?.diameter ?? 1.0;
+    const shaftDiameter = data.segments[0]?.diameter ?? data.rootTopDiameter ?? 1.0;
 
     const spans = segmentSpans(data);
     const renderedSegments = data.segments.map((seg, index) => {

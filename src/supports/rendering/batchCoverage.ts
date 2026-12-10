@@ -1,4 +1,5 @@
 import { bezierSegmentToBatchedShaft } from '../Curves/batchedBezierShaft';
+import type { InstancedContactCone } from '../SupportPrimitives/ContactCone/InstancedContactConeGroup';
 import type { InstancedJoint } from '../SupportPrimitives/Joint/InstancedJointGroup';
 import { resolveSegmentEndpoints, type EndpointHosts } from '../SupportPrimitives/Knot/segmentEndpoints';
 import type { InstancedShaft } from '../SupportPrimitives/Shaft/InstancedShaftGroup';
@@ -7,7 +8,7 @@ import {
     type SupportTypeDescriptor,
     type SupportTypeId,
 } from '../supportTypeRegistry';
-import type { Segment, Vec3 } from '../types';
+import type { ContactDisk, Segment, Vec3 } from '../types';
 
 /** The batched passes a type can contribute to. */
 export type BatchedPass = 'shaft' | 'cone' | 'root';
@@ -52,10 +53,43 @@ export function batchesInView(
         case 'shaft':
             return descriptor.hasSegments && (descriptor.batchesShaft || simpleRender);
         case 'cone':
-            return descriptor.batchesContactCones || (simpleRender && descriptor.upper.kind === 'cone');
+            return descriptor.batchesContactCones
+                || (simpleRender && (
+                    descriptor.upper.kind === 'cone'
+                    || descriptor.lower.kind === 'disk'
+                    || descriptor.upper.kind === 'disk'
+                ));
         case 'root':
             return descriptor.ownsRoot || descriptor.lower.kind === 'inlineRoot';
     }
+}
+
+/** Adapts a standalone contact disk into a zero-length disk-profiled batched contact instance for simple views. */
+export function contactDiskToBatchedCone(
+    disk: ContactDisk,
+    supportId: string,
+    modelId?: string,
+): InstancedContactCone {
+    return {
+        id: disk.id,
+        supportId,
+        modelId,
+        pos: disk.pos,
+        normal: disk.coneAxis,
+        surfaceNormal: disk.surfaceNormal,
+        diskLengthOverride: disk.diskLengthOverride,
+        profile: {
+            type: 'disk',
+            contactDiameterMm: disk.contactDiameterMm,
+            bodyDiameterMm: disk.contactDiameterMm,
+            lengthMm: 0,
+            penetrationMm: 0,
+            diskThicknessMm: disk.profile.diskThicknessMm,
+            maxStandoffMm: disk.profile.maxStandoffMm,
+            standoffAngleThreshold: disk.profile.standoffAngleThreshold,
+            maxSafePenetrationMm: disk.profile.maxSafePenetrationMm,
+        },
+    };
 }
 
 /** Reads a dotted numeric path off an entity, for declared diameter sources. */

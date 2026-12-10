@@ -311,19 +311,42 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
     );
     const socketPos = getFinalSocketPosition(authoredCone);
 
-    // Root and joint are positioned at the computed cone socket (clamped above root top)
+    // Root and joint are positioned at the computed cone socket (clamped above root top).
+    // When socketPos.z sits above targetSocketZ (e.g. manual canted/short-cone low-Z tip),
+    // emit a vertical bridging segment so there is no mid-air gap between root top and socket.
     const rootPos: Vec3 = { x: socketPos.x, y: socketPos.y, z: 0 };
-    const jointPos: Vec3 = { x: socketPos.x, y: socketPos.y, z: Math.max(targetSocketZ, socketPos.z) };
+    const needsBridgingSegment = socketPos.z > targetSocketZ + 1e-3;
+    const jointPos: Vec3 = {
+        x: socketPos.x,
+        y: socketPos.y,
+        z: needsBridgingSegment ? targetSocketZ : Math.max(targetSocketZ, socketPos.z),
+    };
     const joint: Joint = {
         id: uuidv4(),
         pos: jointPos,
         diameter: jointDiameter,
     };
 
+    let segments: Segment[] = [];
+    let socketJointId = joint.id;
+    if (needsBridgingSegment) {
+        const topJoint: Joint = {
+            id: uuidv4(),
+            pos: { x: socketPos.x, y: socketPos.y, z: socketPos.z },
+            diameter: jointDiameter,
+        };
+        segments = [{
+            id: uuidv4(),
+            diameter: shaftDiameter,
+            topJoint,
+        }];
+        socketJointId = topJoint.id;
+    }
+
     const contactCone: ContactCone = {
         ...authoredCone,
         id: uuidv4(),
-        socketJointId: joint.id,
+        socketJointId,
     };
 
     const stumpId = uuidv4();
@@ -336,7 +359,7 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         rootTopDiameter,
         rootHeight: effectiveRootHeight,
         joint,
-        segments: [],
+        segments,
         contactCone,
     };
 
@@ -352,7 +375,8 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
             diskHeight: ANCHOR_DISK_HEIGHT_MM,
             coneHeight: effectiveRootHeight,
         },
-        segments: [],
+        rootTopDiameter,
+        segments,
         contactCone,
     };
 

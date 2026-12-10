@@ -81,6 +81,7 @@ import {
     buildPlainShaftSet as buildPlainShaftSetForType,
     collectSceneBatchedTypeJoints,
     collectShaftJoints as collectShaftJointsForType,
+    contactDiskToBatchedCone,
     groupPlainShaftsForSceneBatch,
     readEntityNumberPath,
     type SupportJointSet,
@@ -2218,22 +2219,27 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                 const modelId = resolveModelId(entity);
                 if (!isModelVisible(modelId)) continue;
 
-                const record = entity as unknown as Record<string, InstancedContactCone | undefined>;
+                const record = entity as unknown as Record<string, InstancedContactCone | ContactDisk | undefined>;
                 const cones: InstancedContactCone[] = [];
                 for (const { kind, field } of contactEndpointsFor(typeId)) {
-                    if (kind !== 'cone') continue;
-                    const cone = record[field];
-                    if (!cone) continue;
-                    cones.push({
-                        id: cone.id,
-                        supportId: entity.id,
-                        modelId,
-                        pos: cone.pos,
-                        normal: cone.normal,
-                        surfaceNormal: cone.surfaceNormal,
-                        diskLengthOverride: cone.diskLengthOverride,
-                        profile: cone.profile,
-                    });
+                    if (kind === 'cone') {
+                        const cone = record[field] as InstancedContactCone | undefined;
+                        if (!cone) continue;
+                        cones.push({
+                            id: cone.id,
+                            supportId: entity.id,
+                            modelId,
+                            pos: cone.pos,
+                            normal: cone.normal,
+                            surfaceNormal: cone.surfaceNormal,
+                            diskLengthOverride: cone.diskLengthOverride,
+                            profile: cone.profile,
+                        });
+                    } else if (simpleRender && kind === 'disk') {
+                        const disk = record[field] as ContactDisk | undefined;
+                        if (!disk) continue;
+                        cones.push(contactDiskToBatchedCone(disk, entity.id, modelId));
+                    }
                 }
 
                 if (cones.length > 0) result.set(entity.id, { supportId: entity.id, modelId, cones });

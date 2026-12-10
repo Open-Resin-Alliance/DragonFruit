@@ -81,7 +81,7 @@ registerSupportExportGroup<Twig>('twig', (twig) => {
         const isLast = index === twig.segments.length - 1;
         const end = segment.topJoint ? segment.topJoint.pos : isLast ? endPos : currentStart;
 
-        appendShafts(group, segment, segment.bottomJoint?.pos ?? currentStart, end);
+        appendShafts(group, { ...segment, diameter: startDia }, segment.bottomJoint?.pos ?? currentStart, end, endDia);
 
         if (segment.topJoint && !seenJointIds.has(segment.topJoint.id)) {
             seenJointIds.add(segment.topJoint.id);
