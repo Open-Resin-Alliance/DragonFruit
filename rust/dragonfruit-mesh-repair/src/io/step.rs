@@ -10,9 +10,9 @@
 //!    out. This is the reader that draws whatever the file contains rather
 //!    than refusing it.
 //!
-//! The deflection is the slicer's, not a CAD viewer's: 0.05 mm is below what
-//! the printer can resolve and keeps a 150 mm part around twenty thousand
-//! triangles.
+//! The quality is the caller's choice (Import Defaults → STEP quality): the
+//! defaults are a 0.01 mm chord and a 0.1 rad angle between neighbouring edges,
+//! fine enough that a curved face reads as curved rather than as facets.
 
 use std::path::Path;
 use std::sync::{LazyLock, Mutex};
@@ -22,10 +22,43 @@ use occt_wasm::OcctKernel;
 use crate::core::mesh::{IndexedMesh, Vec3};
 use crate::MeshRepairError;
 
-/// Chord tolerance for the tessellation, in millimetres.
-const LINEAR_DEFLECTION_MM: f64 = 0.05;
-/// Angle between neighbouring mesh edges along a curve, in radians.
-const ANGULAR_DEFLECTION_RAD: f64 = 0.5;
+/// Tessellation quality for STEP import.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StepTolerance {
+    /// Largest distance between the mesh and the exact surface, in millimetres.
+    pub linear_mm: f64,
+    /// Largest angle between neighbouring mesh edges along a curve, in radians.
+    pub angular_rad: f64,
+}
+
+impl StepTolerance {
+    /// Values a caller supplied, clamped to a range a tessellator can honour; a
+    /// non-positive or non-finite value takes the default on its own axis.
+    pub fn new(linear_mm: f64, angular_rad: f64) -> Self {
+        let default = Self::default();
+        Self {
+            linear_mm: if linear_mm.is_finite() && linear_mm > 0.0 {
+                linear_mm.clamp(0.001, 1.0)
+            } else {
+                default.linear_mm
+            },
+            angular_rad: if angular_rad.is_finite() && angular_rad > 0.0 {
+                angular_rad.clamp(0.01, 1.0)
+            } else {
+                default.angular_rad
+            },
+        }
+    }
+}
+
+impl Default for StepTolerance {
+    fn default() -> Self {
+        Self {
+            linear_mm: 0.01,
+            angular_rad: 0.1,
+        }
+    }
+}
 
 /// The OpenCASCADE kernel is expensive to instantiate (the WebAssembly module
 /// is compiled on first use), so it is created once per process and reused.
@@ -35,9 +68,10 @@ static OCCT_KERNEL: LazyLock<Result<Mutex<OcctKernel>, String>> = LazyLock::new(
         .map_err(|error| error.to_string())
 });
 
-fn options() -> stepmesh::Options {
+fn options(tolerance: StepTolerance) -> stepmesh::Options {
     stepmesh::Options {
-        linear_deflection: LINEAR_DEFLECTION_MM,
+        linear_deflection: tolerance.linear_mm,
+        angular_deflection: tolerance.angular_rad,
         ..stepmesh::Options::default()
     }
 }
@@ -68,11 +102,26 @@ pub fn load_bodies(path: &Path) -> Result<Vec<IndexedMesh>, MeshRepairError> {
     parse_bytes(&std::fs::read(path)?)
 }
 
+pub fn load_bodies_with(
+    path: &Path,
+    tolerance: StepTolerance,
+) -> Result<Vec<IndexedMesh>, MeshRepairError> {
+    parse_bytes_with(&std::fs::read(path)?, tolerance)
+}
+
 /// One body per placed solid when `stepmesh` reads the file, one body of every
 /// face OpenCASCADE can mesh when it does not. A file neither reader can mesh
 /// is refused with both reasons rather than imported with missing faces.
 pub fn parse_bytes(bytes: &[u8]) -> Result<Vec<IndexedMesh>, MeshRepairError> {
-    let stepmesh_error = match stepmesh::read_step(bytes, &options()) {
+    parse_bytes_with(bytes, StepTolerance::default())
+}
+
+pub fn parse_bytes_with(
+    bytes: &[u8],
+    tolerance: StepTolerance,
+) -> Result<Vec<IndexedMesh>, MeshRepairError> {
+    let tolerance = StepTolerance::new(tolerance.linear_mm, tolerance.angular_rad);
+    let stepmesh_error = match stepmesh::read_step(bytes, &options(tolerance)) {
         Ok(mesh) => {
             let bodies: Vec<IndexedMesh> = mesh
                 .solids
@@ -96,7 +145,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Vec<IndexedMesh>, MeshRepairError> {
     };
 
     log::info!("[step] stepmesh refused the file ({stepmesh_error}); retrying with OpenCASCADE");
-    match occt_bodies(bytes) {
+    match occt_bodies(bytes, tolerance) {
         Ok(bodies) => Ok(bodies),
         Err(occt_error) => Err(MeshRepairError::Parse(format!(
             "STEP: {stepmesh_error}; {occt_error}"
@@ -105,7 +154,7 @@ pub fn parse_bytes(bytes: &[u8]) -> Result<Vec<IndexedMesh>, MeshRepairError> {
 }
 
 /// Mesh the file with the OpenCASCADE kernel, keeping no shape between calls.
-fn occt_bodies(bytes: &[u8]) -> Result<Vec<IndexedMesh>, String> {
+fn occt_bodies(bytes: &[u8], tolerance: StepTolerance) -> Result<Vec<IndexedMesh>, String> {
     let text = String::from_utf8_lossy(bytes);
     let kernel = OCCT_KERNEL
         .as_ref()
@@ -119,7 +168,7 @@ fn occt_bodies(bytes: &[u8]) -> Result<Vec<IndexedMesh>, String> {
             .import_step(&text)
             .map_err(|error| format!("OpenCASCADE: {error}"))?;
         kernel
-            .tessellate(shape, LINEAR_DEFLECTION_MM, ANGULAR_DEFLECTION_RAD)
+            .tessellate(shape, tolerance.linear_mm, tolerance.angular_rad)
             .map_err(|error| format!("OpenCASCADE: {error}"))
     })();
     let _ = kernel.release_all();
@@ -196,6 +245,16 @@ mod tests {
     }
 
     #[test]
+    fn the_tolerance_falls_back_and_clamps() {
+        let default = StepTolerance::default();
+        assert_eq!(StepTolerance::new(0.0, 0.0), default);
+        assert_eq!(StepTolerance::new(f64::NAN, f64::INFINITY), default);
+        assert_eq!(StepTolerance::new(0.0001, 0.001), StepTolerance::new(0.001, 0.01));
+        assert_eq!(StepTolerance::new(10.0, 10.0), StepTolerance::new(1.0, 1.0));
+        assert_eq!(StepTolerance::new(0.02, 0.2), StepTolerance { linear_mm: 0.02, angular_rad: 0.2 });
+    }
+
+    #[test]
     fn the_header_is_recognised_through_a_bom() {
         let mut bytes = "\u{feff}\n  ".as_bytes().to_vec();
         bytes.extend_from_slice(BOX_STEP);
@@ -208,7 +267,7 @@ mod tests {
     #[test]
     #[ignore = "compiles the OpenCASCADE WebAssembly module; run with --release"]
     fn the_fallback_meshes_a_box() {
-        let bodies = occt_bodies(BOX_STEP).unwrap();
+        let bodies = occt_bodies(BOX_STEP, StepTolerance::default()).unwrap();
         assert_eq!(bodies.len(), 1);
         assert!(bodies[0].triangles.len() > 0);
     }

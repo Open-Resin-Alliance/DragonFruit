@@ -1364,15 +1364,25 @@ fn stl_special_case_response(
 /// `classify` (default true) runs the model/support classifier on a single-body
 /// load and returns its report in the payload's metadata tail. Pass `false` when
 /// the caller will repair instead: that pass classifies too.
+///
+/// `step_linear_mm` and `step_angular_rad` are the STEP tessellation quality; a
+/// STEP is never classified, since a CAD file carries no support section.
 #[tauri::command]
-pub async fn load_mesh_file(file_path: String, classify: Option<bool>) -> Result<Response, String> {
+pub async fn load_mesh_file(
+    file_path: String,
+    classify: Option<bool>,
+    step_linear_mm: Option<f64>,
+    step_angular_rad: Option<f64>,
+) -> Result<Response, String> {
     let path = std::path::Path::new(&file_path);
     log::info!("[load_mesh_file] Starting native mesh load: {file_path}");
 
-    let is_stl = path
+    let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("stl"));
+        .map(|extension| extension.to_ascii_lowercase());
+    let is_step = matches!(extension.as_deref(), Some("step" | "stp"));
+    let is_stl = extension.as_deref() == Some("stl");
     if is_stl {
         if let Some(bytes) = stl_special_case_response(path, &file_path, None)? {
             return Ok(Response::new(bytes));
@@ -1380,16 +1390,26 @@ pub async fn load_mesh_file(file_path: String, classify: Option<bool>) -> Result
     }
 
     // Through the dispatcher, not a format loader: `load_mesh_bodies_from_path`
-    // resolves a 3MF's build items into one body each.
-    let bodies = io::load_mesh_bodies_from_path(path)
-        .map_err(|e| format!("Failed to load mesh '{file_path}': {e}"))?;
+    // resolves a 3MF's build items into one body each. STEP takes the caller's
+    // tessellation quality, which only this command knows.
+    let bodies = if is_step {
+        let default = io::step::StepTolerance::default();
+        let tolerance = io::step::StepTolerance::new(
+            step_linear_mm.unwrap_or(default.linear_mm),
+            step_angular_rad.unwrap_or(default.angular_rad),
+        );
+        io::step::load_bodies_with(path, tolerance)
+    } else {
+        io::load_mesh_bodies_from_path(path)
+    }
+    .map_err(|e| format!("Failed to load mesh '{file_path}': {e}"))?;
 
     // Classify a single-body load here, when the caller asks, and ship the report
     // in the payload: the frontend then has nothing to stage or round-trip, the
     // geometry arrives section-ordered, and the report it would have produced is
     // already in hand. A caller that will repair passes `classify: false` — the
     // repair pass classifies too, and that report is the one that matters.
-    let want_classify = classify.unwrap_or(true) && bodies.len() == 1;
+    let want_classify = classify.unwrap_or(true) && !is_step && bodies.len() == 1;
     let (bodies, metadata_json) = if want_classify {
         classify_single_body(bodies.into_iter().next().expect("length checked above"))
     } else {
@@ -1409,7 +1429,9 @@ pub async fn load_mesh_file(file_path: String, classify: Option<bool>) -> Result
 ///
 /// A raw-body command cannot also take JSON arguments, so its one option rides in
 /// a header: `x-mesh-classify: 0` skips the classifier for a caller that will
-/// repair, because that pass classifies too. Absent means classify.
+/// repair, because that pass classifies too. Absent means classify. STEP quality
+/// rides in `x-mesh-step-linear` (millimetres) and `x-mesh-step-angular`
+/// (radians); absent or unparsable takes the default.
 #[tauri::command]
 pub async fn load_mesh_bytes(request: tauri::ipc::Request<'_>) -> Result<Response, String> {
     let classify = request
@@ -1417,6 +1439,18 @@ pub async fn load_mesh_bytes(request: tauri::ipc::Request<'_>) -> Result<Respons
         .get("x-mesh-classify")
         .and_then(|value| value.to_str().ok())
         .is_none_or(|value| value.trim() != "0");
+    let read_number = |name: &str| {
+        request
+            .headers()
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<f64>().ok())
+    };
+    let default = io::step::StepTolerance::default();
+    let step_tolerance = io::step::StepTolerance::new(
+        read_number("x-mesh-step-linear").unwrap_or(default.linear_mm),
+        read_number("x-mesh-step-angular").unwrap_or(default.angular_rad),
+    );
     let bytes = match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => bytes.clone(),
         tauri::ipc::InvokeBody::Json(_) => {
@@ -1427,7 +1461,7 @@ pub async fn load_mesh_bytes(request: tauri::ipc::Request<'_>) -> Result<Respons
         "[load_mesh_bytes] Starting native mesh load from {} bytes",
         bytes.len()
     );
-    load_mesh_bytes_response(&bytes, classify).map(Response::new)
+    load_mesh_bytes_response(&bytes, classify, step_tolerance).map(Response::new)
 }
 
 /// Parse a mesh that sits at a known offset inside a file on disk.
@@ -1492,7 +1526,13 @@ pub async fn load_mesh_range(
     .map_err(|e| format!("mesh range task panicked: {e}"))??;
 
     let started_parse = std::time::Instant::now();
-    let (mut bodies, metadata_json) = mesh_bodies(&bytes, classify.unwrap_or(true))?;
+    // A VOXL chunk is a packed STL; its bytes never reach the STEP reader, so the
+    // STEP tolerance here is the default and unused.
+    let (mut bodies, metadata_json) = mesh_bodies(
+        &bytes,
+        classify.unwrap_or(true),
+        io::step::StepTolerance::default(),
+    )?;
     let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
 
     // Keep the mesh for its AO bake when the caller will bake. The bake needs exactly
@@ -1557,17 +1597,20 @@ pub async fn load_mesh_range(
 fn mesh_bodies(
     bytes: &[u8],
     classify: bool,
+    step_tolerance: io::step::StepTolerance,
 ) -> Result<(Vec<IndexedMesh>, Option<String>), String> {
     // The bytes route carries no file name, so STEP is recognised by its
     // exchange-structure header. A STEP has one body per placed solid and is
-    // never classified: a multi-body import skips classification elsewhere too.
-    let bodies = if io::step::is_step_bytes(bytes) {
-        io::step::parse_bytes(bytes).map_err(|e| format!("Failed to parse mesh bytes: {e}"))?
+    // never classified: a CAD file carries no support section.
+    let is_step = io::step::is_step_bytes(bytes);
+    let bodies = if is_step {
+        io::step::parse_bytes_with(bytes, step_tolerance)
+            .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?
     } else {
         vec![io::stl::parse_bytes(bytes)
             .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?]
     };
-    Ok(if classify && bodies.len() == 1 {
+    Ok(if classify && !is_step && bodies.len() == 1 {
         classify_single_body(bodies.into_iter().next().expect("length checked above"))
     } else {
         (bodies, None)
@@ -1576,9 +1619,13 @@ fn mesh_bodies(
 
 /// The pipeline behind `load_mesh_bytes`: parse the file's bytes, classify when
 /// asked, and encode the same `DFMX` payload the path loader writes.
-fn load_mesh_bytes_response(bytes: &[u8], classify: bool) -> Result<Vec<u8>, String> {
+fn load_mesh_bytes_response(
+    bytes: &[u8],
+    classify: bool,
+    step_tolerance: io::step::StepTolerance,
+) -> Result<Vec<u8>, String> {
     let started = std::time::Instant::now();
-    let (bodies, metadata_json) = mesh_bodies(bytes, classify)?;
+    let (bodies, metadata_json) = mesh_bodies(bytes, classify, step_tolerance)?;
 
     let tri_count: usize = bodies.iter().map(|body| body.triangles.len()).sum();
     let encoded = encode_mesh_bodies(&bodies, tri_count as u32, false, None, metadata_json.as_deref(), None)?;
@@ -2649,7 +2696,7 @@ mod tests {
 
         // The model is the file: refining it here would move the triangle ids a
         // stored classification addresses, and grow the mesh on every reload.
-        let as_stored = load_mesh_bytes_response(&stl, false).unwrap();
+        let as_stored = load_mesh_bytes_response(&stl, false, io::step::StepTolerance::default()).unwrap();
         assert_eq!(triangle_count(&as_stored), 1);
     }
 
@@ -2658,7 +2705,7 @@ mod tests {
         // The byte route has no file name; the exchange-structure header is what
         // sends these bytes to the STEP reader instead of the STL one.
         let step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1 = PRODUCT('p','p','',());\nENDSEC;\nEND-ISO-10303-21;\n";
-        let error = load_mesh_bytes_response(step, false).unwrap_err();
+        let error = load_mesh_bytes_response(step, false, io::step::StepTolerance::default()).unwrap_err();
         assert!(error.contains("STEP"), "routed to the STEP reader: {error}");
     }
 
@@ -2668,7 +2715,7 @@ mod tests {
         stl[80..84].copy_from_slice(&3u32.to_le_bytes());
         stl.extend(std::iter::repeat_n(0u8, 3 * 50));
 
-        let classified = load_mesh_bytes_response(&stl, true).unwrap();
+        let classified = load_mesh_bytes_response(&stl, true, io::step::StepTolerance::default()).unwrap();
         assert_eq!(&classified[0..4], b"DFMX");
         assert_eq!(u32::from_le_bytes(classified[12..16].try_into().unwrap()), 1);
         let metadata_len = u32::from_le_bytes(classified[24..28].try_into().unwrap()) as usize;
@@ -2677,7 +2724,7 @@ mod tests {
         assert!(json.starts_with("{\"version\""));
 
         // A caller that will repair asks for no report and gets no tail.
-        let plain = load_mesh_bytes_response(&stl, false).unwrap();
+        let plain = load_mesh_bytes_response(&stl, false, io::step::StepTolerance::default()).unwrap();
         assert_eq!(&plain[0..4], b"DFMX");
         assert_eq!(u32::from_le_bytes(plain[24..28].try_into().unwrap()), 0);
         let packed = u32::from_le_bytes(plain[36..40].try_into().unwrap()) as usize;
