@@ -1282,14 +1282,14 @@ msgid "Auto-Lift ON"
 msgstr "Autoelevar: SÍ"
 
 #: src/app/page.tsx:2917
-#: src/components/settings/GeneralSettingsTab.tsx:503
-#: src/components/settings/GeneralSettingsTab.tsx:507
+#: src/components/settings/GeneralSettingsTab.tsx:524
+#: src/components/settings/GeneralSettingsTab.tsx:528
 #: src/components/ui/EditorContextMenu.tsx:129
 msgid "Auto-Repair"
 msgstr "Reparación automática"
 
-#: src/components/settings/GeneralSettingsTab.tsx:520
-#: src/components/settings/GeneralSettingsTab.tsx:524
+#: src/components/settings/GeneralSettingsTab.tsx:541
+#: src/components/settings/GeneralSettingsTab.tsx:545
 msgid "Auto-Repair Scenes"
 msgstr "Reparación automática de escenas"
 
@@ -1356,11 +1356,11 @@ msgstr "Abre automáticamente los archivos laminados en UVTools para revisarlos 
 msgid "Automatically recalculates territory when toggled."
 msgstr "Recalcula el territorio automáticamente al activarlo o desactivarlo."
 
-#: src/components/settings/GeneralSettingsTab.tsx:521
+#: src/components/settings/GeneralSettingsTab.tsx:542
 msgid "Automatically runs native mesh auto-repair for scene-file imports."
 msgstr "Ejecuta la reparación automática nativa de mallas en las escenas importadas."
 
-#: src/components/settings/GeneralSettingsTab.tsx:504
+#: src/components/settings/GeneralSettingsTab.tsx:525
 msgid "Automatically runs native mesh auto-repair for standard mesh imports."
 msgstr "Ejecuta la reparación automática nativa de mallas en las mallas importadas."
 
@@ -2038,7 +2038,7 @@ msgstr "Elige qué canal de actualizaciones consultar para buscar versiones nuev
 msgid "Choose your theme"
 msgstr "Elige tu tema"
 
-#: src/components/settings/GeneralSettingsTab.tsx:441
+#: src/components/settings/GeneralSettingsTab.tsx:462
 msgid "Chooses raft bottom mode for imported supports."
 msgstr "Elige el modo inferior de la balsa para los soportes importados."
 
@@ -2398,6 +2398,10 @@ msgstr "Separación entre grupos"
 msgid "Clustering"
 msgstr "Agrupación"
 
+#: src/components/settings/GeneralSettingsTab.tsx:448
+msgid "Coarse"
+msgstr ""
+
 #: src/components/controls/IslandsPanel.tsx:197
 #: src/components/controls/IslandsPanel.tsx:259
 msgid "Coincident"
@@ -2701,6 +2705,10 @@ msgstr "Regiones contorneadas"
 msgid "Contrast"
 msgstr "Contraste"
 
+#: src/components/settings/GeneralSettingsTab.tsx:441
+msgid "Controls how finely STEP surfaces are tessellated. Finer is smoother and produces more triangles."
+msgstr ""
+
 #: src/app/page.tsx:8257
 msgid "Converting support data and model metadata"
 msgstr "Convirtiendo los datos de soportes y los metadatos del modelo"
@@ -2778,7 +2786,7 @@ msgstr "No se han podido leer los datos de la impresora."
 msgid "Could not reopen this file from cache."
 msgstr "No se pudo reabrir este archivo desde la caché."
 
-#: src/features/scene/useSceneCollectionManager.ts:8362
+#: src/features/scene/useSceneCollectionManager.ts:8364
 msgid "Could not restore the model."
 msgstr "No se pudo restaurar el modelo."
 
@@ -3080,14 +3088,14 @@ msgstr "Reducir el valor"
 msgid "Default directory"
 msgstr "Carpeta por defecto"
 
-#: src/components/settings/GeneralSettingsTab.tsx:440
-#: src/components/settings/GeneralSettingsTab.tsx:455
-#: src/components/settings/GeneralSettingsTab.tsx:456
+#: src/components/settings/GeneralSettingsTab.tsx:461
+#: src/components/settings/GeneralSettingsTab.tsx:476
+#: src/components/settings/GeneralSettingsTab.tsx:477
 msgid "Default Raft Base"
 msgstr "Base de balsa predeterminada"
 
-#: src/components/settings/GeneralSettingsTab.tsx:466
-#: src/components/settings/GeneralSettingsTab.tsx:470
+#: src/components/settings/GeneralSettingsTab.tsx:487
+#: src/components/settings/GeneralSettingsTab.tsx:491
 msgid "Default Raft Wall"
 msgstr "Pared de balsa predeterminada"
 
@@ -3741,7 +3749,7 @@ msgstr "Activar las copias automáticas"
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr "Permite importar ficheros de proyecto .chitubox. No está probado a fondo y puede que no funcione con todos los ficheros."
 
-#: src/components/settings/GeneralSettingsTab.tsx:467
+#: src/components/settings/GeneralSettingsTab.tsx:488
 msgid "Enable perimeter wall for imported solid rafts."
 msgstr "Activa la pared perimetral en las balsas sólidas importadas."
 
@@ -4177,6 +4185,10 @@ msgstr "Encuentra tu impresora en la red"
 #: src/components/scene/scanProgressMessages.ts:28
 msgid "Finding candidates"
 msgstr "Buscando candidatos"
+
+#: src/components/settings/GeneralSettingsTab.tsx:446
+msgid "Fine"
+msgstr ""
 
 #: src/supports/Settings/presetMessages.ts:28
 msgid "Fine supports for delicate features"
@@ -5503,7 +5515,7 @@ msgid "Lightness"
 msgstr "Luminosidad"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:447
+#: src/components/settings/GeneralSettingsTab.tsx:468
 #: src/supports/Settings/components/RaftSettingsCard.tsx:120
 msgid "Line"
 msgstr "Línea"
@@ -6584,7 +6596,7 @@ msgstr "Ninguna resina seleccionada"
 msgid "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 msgstr "Todavía no hay instantáneas. Usa «Copiar ahora» para crear la primera copia local."
 
-#: src/features/scene/useSceneCollectionManager.ts:8333
+#: src/features/scene/useSceneCollectionManager.ts:8335
 msgid "No source file to restore this model from."
 msgstr "No hay un archivo de origen desde el que restaurar este modelo."
 
@@ -6699,7 +6711,7 @@ msgstr "no"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #. Toggle state shown uppercase on the grid switch in the support settings.
-#: src/components/settings/GeneralSettingsTab.tsx:446
+#: src/components/settings/GeneralSettingsTab.tsx:467
 #: src/components/settings/PerformanceSettingsTab.tsx:226
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 #: src/supports/Settings/components/RaftSettingsCard.tsx:118
@@ -6718,10 +6730,10 @@ msgstr "No"
 #: src/components/settings/ExperimentsSettingsTab.tsx:200
 #: src/components/settings/GeneralSettingsTab.tsx:335
 #: src/components/settings/GeneralSettingsTab.tsx:397
-#: src/components/settings/GeneralSettingsTab.tsx:472
-#: src/components/settings/GeneralSettingsTab.tsx:491
-#: src/components/settings/GeneralSettingsTab.tsx:509
-#: src/components/settings/GeneralSettingsTab.tsx:526
+#: src/components/settings/GeneralSettingsTab.tsx:493
+#: src/components/settings/GeneralSettingsTab.tsx:512
+#: src/components/settings/GeneralSettingsTab.tsx:530
+#: src/components/settings/GeneralSettingsTab.tsx:547
 #: src/components/settings/LocalBackupsSettingsTab.tsx:887
 #: src/components/settings/MeshSettingsTab.tsx:368
 #: src/components/settings/MultiPlateSettingsTab.tsx:67
@@ -6736,7 +6748,7 @@ msgstr "No"
 msgid "OFF"
 msgstr "NO"
 
-#: src/components/settings/GeneralSettingsTab.tsx:486
+#: src/components/settings/GeneralSettingsTab.tsx:507
 msgid "OFF makes imported root diameter match trunk diameter."
 msgstr "Desactivado iguala el diámetro de las raíces importadas al del tronco."
 
@@ -6798,10 +6810,10 @@ msgstr "Sí"
 #: src/components/settings/ExperimentsSettingsTab.tsx:204
 #: src/components/settings/GeneralSettingsTab.tsx:336
 #: src/components/settings/GeneralSettingsTab.tsx:398
-#: src/components/settings/GeneralSettingsTab.tsx:473
-#: src/components/settings/GeneralSettingsTab.tsx:492
-#: src/components/settings/GeneralSettingsTab.tsx:510
-#: src/components/settings/GeneralSettingsTab.tsx:527
+#: src/components/settings/GeneralSettingsTab.tsx:494
+#: src/components/settings/GeneralSettingsTab.tsx:513
+#: src/components/settings/GeneralSettingsTab.tsx:531
+#: src/components/settings/GeneralSettingsTab.tsx:548
 #: src/components/settings/LocalBackupsSettingsTab.tsx:888
 #: src/components/settings/MeshSettingsTab.tsx:369
 #: src/components/settings/MultiPlateSettingsTab.tsx:66
@@ -8067,7 +8079,7 @@ msgstr "Remallar {modelName}"
 msgid "Remesh failed: {message}"
 msgstr "Falló el remallado: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8504
+#: src/features/scene/useSceneCollectionManager.ts:8506
 msgid "Remesh needs the desktop app."
 msgstr "El remallado necesita la aplicación de escritorio."
 
@@ -8660,8 +8672,8 @@ msgstr "Raíces"
 msgid "Roots Diameter"
 msgstr "Diámetro de las raíces"
 
-#: src/components/settings/GeneralSettingsTab.tsx:485
-#: src/components/settings/GeneralSettingsTab.tsx:489
+#: src/components/settings/GeneralSettingsTab.tsx:506
+#: src/components/settings/GeneralSettingsTab.tsx:510
 msgid "Roots Enabled on Import"
 msgstr "Raíces activadas al importar"
 
@@ -9591,7 +9603,7 @@ msgstr "Envolver {modelName}"
 msgid "Shrink-Wrap failed: {message}"
 msgstr "Falló la envoltura: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8559
+#: src/features/scene/useSceneCollectionManager.ts:8561
 msgid "Shrink-Wrap needs the desktop app."
 msgstr "Envolver necesita la aplicación de escritorio."
 
@@ -9798,7 +9810,7 @@ msgid "Soft organic curves."
 msgstr "Curvas orgánicas suaves."
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:448
+#: src/components/settings/GeneralSettingsTab.tsx:469
 #: src/supports/Settings/components/RaftSettingsCard.tsx:119
 msgid "Solid"
 msgstr "Sólida"
@@ -9916,6 +9928,7 @@ msgstr "Troncos sueltos"
 
 #. View mode: matte surface lit by the scene lights. The default view.
 #: src/components/controls/ArrangePanel.tsx:224
+#: src/components/settings/GeneralSettingsTab.tsx:447
 #: src/features/shaders/mesh/types.ts:43
 msgid "Standard"
 msgstr "Estándar"
@@ -9988,6 +10001,12 @@ msgstr "Paso 1: ejecutar el escaneo por líneas"
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:55
 msgid "Step 2: Enable Debug Visuals (IDs + Voxels)"
 msgstr "Paso 2: activar los visuales de depuración (ID + vóxeles)"
+
+#: src/components/settings/GeneralSettingsTab.tsx:440
+#: src/components/settings/GeneralSettingsTab.tsx:451
+#: src/components/settings/GeneralSettingsTab.tsx:452
+msgid "STEP Import Quality"
+msgstr ""
 
 #: src/features/export/components/ExportPanel.tsx:119
 msgid "STL"

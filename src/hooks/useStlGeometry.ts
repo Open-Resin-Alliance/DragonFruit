@@ -183,6 +183,11 @@ export interface ProcessGeometryOptions {
   /** Skip classification/repair in Tauri when loading a pre-repaired mesh */
   skipClassification?: boolean;
   /**
+   * Tessellation tolerance for a STEP import (Import Defaults → STEP quality).
+   * Only the native STEP readers consume it; other formats ignore it.
+   */
+  stepTolerance?: { linearMm: number; angularRad: number };
+  /**
    * Classification the source container already carries for this exact
    * geometry (VOXL V3.3 model entries). When present the native classify pass
    * is skipped — the report describes the triangles as they are, so re-running
@@ -1659,8 +1664,12 @@ export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometr
   }
   const filePath = options?.filePath;
   const decoded = filePath
-    ? await decodeDfmx(await loadMeshFileFromNativePath(filePath, false))
-    : await decodeDfmx(await loadMeshBytes(new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()), false));
+    ? await decodeDfmx(await loadMeshFileFromNativePath(filePath, false, options?.stepTolerance))
+    : await decodeDfmx(await loadMeshBytes(
+      new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()),
+      false,
+      options?.stepTolerance,
+    ));
   if (decoded.bodies.length === 0) {
     throw new Error('STEP: the file has no solid bodies.');
   }
@@ -1668,13 +1677,16 @@ export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometr
 }
 
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const opts = options?.skipClassification ? { ...options, nativeProcessingMode: 'none' as const } : options;
   const lowerName = (fileName ?? '').trim().toLowerCase();
   const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
+  // A STEP is CAD geometry: nothing in it is a support section, so neither the
+  // classifier nor the repair it gates runs on it.
+  const stepOptions = isStep ? { ...options, skipClassification: true } : options;
+  const opts = stepOptions?.skipClassification ? { ...stepOptions, nativeProcessingMode: 'none' as const } : stepOptions;
 
   if (fileUrlOrBuffer instanceof Uint8Array) {
     if (isStep) {
-      const decoded = await decodeDfmx(await loadMeshBytes(fileUrlOrBuffer, false));
+      const decoded = await decodeDfmx(await loadMeshBytes(fileUrlOrBuffer, false, opts?.stepTolerance));
       if (decoded.bodies.length === 0) {
         throw new Error('STEP: the file has no solid bodies.');
       }

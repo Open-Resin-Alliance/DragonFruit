@@ -1282,14 +1282,14 @@ msgid "Auto-Lift ON"
 msgstr "Auto-Lift ON"
 
 #: src/app/page.tsx:2917
-#: src/components/settings/GeneralSettingsTab.tsx:503
-#: src/components/settings/GeneralSettingsTab.tsx:507
+#: src/components/settings/GeneralSettingsTab.tsx:524
+#: src/components/settings/GeneralSettingsTab.tsx:528
 #: src/components/ui/EditorContextMenu.tsx:129
 msgid "Auto-Repair"
 msgstr "Auto-Repair"
 
-#: src/components/settings/GeneralSettingsTab.tsx:520
-#: src/components/settings/GeneralSettingsTab.tsx:524
+#: src/components/settings/GeneralSettingsTab.tsx:541
+#: src/components/settings/GeneralSettingsTab.tsx:545
 msgid "Auto-Repair Scenes"
 msgstr "Auto-Repair Scenes"
 
@@ -1356,11 +1356,11 @@ msgstr "Automatically open sliced print files in UVTools for further inspection 
 msgid "Automatically recalculates territory when toggled."
 msgstr "Automatically recalculates territory when toggled."
 
-#: src/components/settings/GeneralSettingsTab.tsx:521
+#: src/components/settings/GeneralSettingsTab.tsx:542
 msgid "Automatically runs native mesh auto-repair for scene-file imports."
 msgstr "Automatically runs native mesh auto-repair for scene-file imports."
 
-#: src/components/settings/GeneralSettingsTab.tsx:504
+#: src/components/settings/GeneralSettingsTab.tsx:525
 msgid "Automatically runs native mesh auto-repair for standard mesh imports."
 msgstr "Automatically runs native mesh auto-repair for standard mesh imports."
 
@@ -2038,7 +2038,7 @@ msgstr "Choose which update feed to check for new versions."
 msgid "Choose your theme"
 msgstr "Choose your theme"
 
-#: src/components/settings/GeneralSettingsTab.tsx:441
+#: src/components/settings/GeneralSettingsTab.tsx:462
 msgid "Chooses raft bottom mode for imported supports."
 msgstr "Chooses raft bottom mode for imported supports."
 
@@ -2398,6 +2398,10 @@ msgstr "Cluster Spacing"
 msgid "Clustering"
 msgstr "Clustering"
 
+#: src/components/settings/GeneralSettingsTab.tsx:448
+msgid "Coarse"
+msgstr "Coarse"
+
 #: src/components/controls/IslandsPanel.tsx:197
 #: src/components/controls/IslandsPanel.tsx:259
 msgid "Coincident"
@@ -2701,6 +2705,10 @@ msgstr "Contoured regions"
 msgid "Contrast"
 msgstr "Contrast"
 
+#: src/components/settings/GeneralSettingsTab.tsx:441
+msgid "Controls how finely STEP surfaces are tessellated. Finer is smoother and produces more triangles."
+msgstr "Controls how finely STEP surfaces are tessellated. Finer is smoother and produces more triangles."
+
 #: src/app/page.tsx:8257
 msgid "Converting support data and model metadata"
 msgstr "Converting support data and model metadata"
@@ -2778,7 +2786,7 @@ msgstr "Could not read printer data."
 msgid "Could not reopen this file from cache."
 msgstr "Could not reopen this file from cache."
 
-#: src/features/scene/useSceneCollectionManager.ts:8362
+#: src/features/scene/useSceneCollectionManager.ts:8364
 msgid "Could not restore the model."
 msgstr "Could not restore the model."
 
@@ -3080,14 +3088,14 @@ msgstr "Decrease value"
 msgid "Default directory"
 msgstr "Default directory"
 
-#: src/components/settings/GeneralSettingsTab.tsx:440
-#: src/components/settings/GeneralSettingsTab.tsx:455
-#: src/components/settings/GeneralSettingsTab.tsx:456
+#: src/components/settings/GeneralSettingsTab.tsx:461
+#: src/components/settings/GeneralSettingsTab.tsx:476
+#: src/components/settings/GeneralSettingsTab.tsx:477
 msgid "Default Raft Base"
 msgstr "Default Raft Base"
 
-#: src/components/settings/GeneralSettingsTab.tsx:466
-#: src/components/settings/GeneralSettingsTab.tsx:470
+#: src/components/settings/GeneralSettingsTab.tsx:487
+#: src/components/settings/GeneralSettingsTab.tsx:491
 msgid "Default Raft Wall"
 msgstr "Default Raft Wall"
 
@@ -3741,7 +3749,7 @@ msgstr "Enable automatic backups"
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 
-#: src/components/settings/GeneralSettingsTab.tsx:467
+#: src/components/settings/GeneralSettingsTab.tsx:488
 msgid "Enable perimeter wall for imported solid rafts."
 msgstr "Enable perimeter wall for imported solid rafts."
 
@@ -4177,6 +4185,10 @@ msgstr "Find your printer on the network"
 #: src/components/scene/scanProgressMessages.ts:28
 msgid "Finding candidates"
 msgstr "Finding candidates"
+
+#: src/components/settings/GeneralSettingsTab.tsx:446
+msgid "Fine"
+msgstr "Fine"
 
 #: src/supports/Settings/presetMessages.ts:28
 msgid "Fine supports for delicate features"
@@ -5503,7 +5515,7 @@ msgid "Lightness"
 msgstr "Lightness"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:447
+#: src/components/settings/GeneralSettingsTab.tsx:468
 #: src/supports/Settings/components/RaftSettingsCard.tsx:120
 msgid "Line"
 msgstr "Line"
@@ -6584,7 +6596,7 @@ msgstr "No resin selected"
 msgid "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 msgstr "No snapshots yet. Run \"Backup Now\" to create your first local snapshot."
 
-#: src/features/scene/useSceneCollectionManager.ts:8333
+#: src/features/scene/useSceneCollectionManager.ts:8335
 msgid "No source file to restore this model from."
 msgstr "No source file to restore this model from."
 
@@ -6699,7 +6711,7 @@ msgstr "off"
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
 #. Toggle state shown uppercase on the grid switch in the support settings.
-#: src/components/settings/GeneralSettingsTab.tsx:446
+#: src/components/settings/GeneralSettingsTab.tsx:467
 #: src/components/settings/PerformanceSettingsTab.tsx:226
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 #: src/supports/Settings/components/RaftSettingsCard.tsx:118
@@ -6718,10 +6730,10 @@ msgstr "Off"
 #: src/components/settings/ExperimentsSettingsTab.tsx:200
 #: src/components/settings/GeneralSettingsTab.tsx:335
 #: src/components/settings/GeneralSettingsTab.tsx:397
-#: src/components/settings/GeneralSettingsTab.tsx:472
-#: src/components/settings/GeneralSettingsTab.tsx:491
-#: src/components/settings/GeneralSettingsTab.tsx:509
-#: src/components/settings/GeneralSettingsTab.tsx:526
+#: src/components/settings/GeneralSettingsTab.tsx:493
+#: src/components/settings/GeneralSettingsTab.tsx:512
+#: src/components/settings/GeneralSettingsTab.tsx:530
+#: src/components/settings/GeneralSettingsTab.tsx:547
 #: src/components/settings/LocalBackupsSettingsTab.tsx:887
 #: src/components/settings/MeshSettingsTab.tsx:368
 #: src/components/settings/MultiPlateSettingsTab.tsx:67
@@ -6736,7 +6748,7 @@ msgstr "Off"
 msgid "OFF"
 msgstr "OFF"
 
-#: src/components/settings/GeneralSettingsTab.tsx:486
+#: src/components/settings/GeneralSettingsTab.tsx:507
 msgid "OFF makes imported root diameter match trunk diameter."
 msgstr "OFF makes imported root diameter match trunk diameter."
 
@@ -6798,10 +6810,10 @@ msgstr "On"
 #: src/components/settings/ExperimentsSettingsTab.tsx:204
 #: src/components/settings/GeneralSettingsTab.tsx:336
 #: src/components/settings/GeneralSettingsTab.tsx:398
-#: src/components/settings/GeneralSettingsTab.tsx:473
-#: src/components/settings/GeneralSettingsTab.tsx:492
-#: src/components/settings/GeneralSettingsTab.tsx:510
-#: src/components/settings/GeneralSettingsTab.tsx:527
+#: src/components/settings/GeneralSettingsTab.tsx:494
+#: src/components/settings/GeneralSettingsTab.tsx:513
+#: src/components/settings/GeneralSettingsTab.tsx:531
+#: src/components/settings/GeneralSettingsTab.tsx:548
 #: src/components/settings/LocalBackupsSettingsTab.tsx:888
 #: src/components/settings/MeshSettingsTab.tsx:369
 #: src/components/settings/MultiPlateSettingsTab.tsx:66
@@ -8067,7 +8079,7 @@ msgstr "Remesh {modelName}"
 msgid "Remesh failed: {message}"
 msgstr "Remesh failed: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8504
+#: src/features/scene/useSceneCollectionManager.ts:8506
 msgid "Remesh needs the desktop app."
 msgstr "Remesh needs the desktop app."
 
@@ -8660,8 +8672,8 @@ msgstr "Roots"
 msgid "Roots Diameter"
 msgstr "Roots Diameter"
 
-#: src/components/settings/GeneralSettingsTab.tsx:485
-#: src/components/settings/GeneralSettingsTab.tsx:489
+#: src/components/settings/GeneralSettingsTab.tsx:506
+#: src/components/settings/GeneralSettingsTab.tsx:510
 msgid "Roots Enabled on Import"
 msgstr "Roots Enabled on Import"
 
@@ -9591,7 +9603,7 @@ msgstr "Shrink-Wrap {modelName}"
 msgid "Shrink-Wrap failed: {message}"
 msgstr "Shrink-Wrap failed: {message}"
 
-#: src/features/scene/useSceneCollectionManager.ts:8559
+#: src/features/scene/useSceneCollectionManager.ts:8561
 msgid "Shrink-Wrap needs the desktop app."
 msgstr "Shrink-Wrap needs the desktop app."
 
@@ -9798,7 +9810,7 @@ msgid "Soft organic curves."
 msgstr "Soft organic curves."
 
 #. Raft bottom mode. One of three narrow buttons: Off / Solid / Line.
-#: src/components/settings/GeneralSettingsTab.tsx:448
+#: src/components/settings/GeneralSettingsTab.tsx:469
 #: src/supports/Settings/components/RaftSettingsCard.tsx:119
 msgid "Solid"
 msgstr "Solid"
@@ -9916,6 +9928,7 @@ msgstr "Standalone trunks"
 
 #. View mode: matte surface lit by the scene lights. The default view.
 #: src/components/controls/ArrangePanel.tsx:224
+#: src/components/settings/GeneralSettingsTab.tsx:447
 #: src/features/shaders/mesh/types.ts:43
 msgid "Standard"
 msgstr "Standard"
@@ -9988,6 +10001,12 @@ msgstr "Step 1: Run Scanline Scan"
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:55
 msgid "Step 2: Enable Debug Visuals (IDs + Voxels)"
 msgstr "Step 2: Enable Debug Visuals (IDs + Voxels)"
+
+#: src/components/settings/GeneralSettingsTab.tsx:440
+#: src/components/settings/GeneralSettingsTab.tsx:451
+#: src/components/settings/GeneralSettingsTab.tsx:452
+msgid "STEP Import Quality"
+msgstr "STEP Import Quality"
 
 #: src/features/export/components/ExportPanel.tsx:119
 msgid "STL"

@@ -1492,7 +1492,7 @@ import { getRaftSettings, updateRaftSettings, applyImportDefaultRaftSettings, re
 import { computeFootprint } from '@/supports/Rafts/Crenelated/geometry/computeFootprint';
 import { computeRaftOuterBoundary } from '@/supports/Rafts/Crenelated/geometry/computeRaftOuterBoundary';
 import type { SupportBaseCircle } from '@/supports/Rafts/Crenelated/RaftTypes';
-import { getImportDefaultsRaftPatch, getSavedImportDefaultsSettings } from '@/features/scene/importDefaultsPreferences';
+import { getImportDefaultsRaftPatch, getSavedImportDefaultsSettings, STEP_QUALITY_TOLERANCE } from '@/features/scene/importDefaultsPreferences';
 import { readNativeFileSize } from '@/utils/pluginNetworkBridge';
 import { perfMark, perfMeasure } from '@/utils/perfProbe';
 import { clonePlainData } from '@/utils/plainDataClone';
@@ -3506,9 +3506,11 @@ export function useSceneCollectionManager(options?: {
           console.log(`[SceneCollection] Loading ${file.name}...`);
 
           // Shared loading options for all mesh types
+          const importDefaults = getSavedImportDefaultsSettings();
           const loadOptions = {
-            nativeProcessingMode: getSavedImportDefaultsSettings().autoRepair ? 'auto' : 'none',
+            nativeProcessingMode: importDefaults.autoRepair ? 'auto' : 'none',
             filePath: (file as File & { filePath?: string }).filePath,
+            stepTolerance: STEP_QUALITY_TOLERANCE[importDefaults.stepQuality],
             onNativeProcessingStage: (stage: string) => {
               if (stage === 'repairing') {
                 setImportProgress({
