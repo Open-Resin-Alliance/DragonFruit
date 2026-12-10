@@ -47,8 +47,13 @@ tessellates it before the mesh pipeline sees it. Two readers run in order in
   compiles on the first fallback, several seconds) and its shape arena is
   released after each import.
 
-Both tessellate at `LINEAR_DEFLECTION_MM` (0.05 mm). A file neither reader can
-mesh is an error naming both reasons. macOS needs the JIT entitlement in
+Both readers take the quality the caller passes (Import Defaults → **STEP
+Import Quality**): `fine` is a 0.01 mm chord and 0.1 rad between neighbouring
+edges, `standard` 0.02 mm / 0.2 rad, `coarse` (the old fixed value) 0.05 mm /
+0.5 rad. Fine is the default. The angle is what decides whether a curved face
+reads as round, so it moves with the level. A STEP is never classified: a CAD
+file carries no support section. A file neither reader can mesh is an error
+naming both reasons. macOS needs the JIT entitlement in
 `src-tauri/entitlements.plist`, since Cranelift compiles the module at run time.
 The web build has no native side, so `loadStepGeometry` throws there.
 

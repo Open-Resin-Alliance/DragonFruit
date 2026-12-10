@@ -21,9 +21,11 @@ Primary mesh import/export format for geometry workflows.
 
 CAD B-rep import. A STEP stores surfaces, not triangles, so the desktop app
 tessellates it on import: one model per placed solid, converted to millimetres
-from the file's own unit. Import is refused with a reason (for example, a face
-whose boundary does not lie on its surface) rather than importing a model with
-missing faces.
+from the file's own unit. **Import Defaults → STEP Import Quality** chooses
+Fine, Standard or Coarse (Fine by default). A STEP has no support section, so
+it is imported as model geometry as-is. Import is refused with a reason (for
+example, a face whose boundary does not lie on its surface) rather than
+importing a model with missing faces.
 
 - Not available in the browser build, which has no native tessellator.
 - Assemblies inside the file keep their placements; a component whose shape
