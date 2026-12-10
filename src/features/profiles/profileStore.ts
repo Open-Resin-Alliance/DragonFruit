@@ -20,6 +20,7 @@ import {
     DEFAULT_WEBCAM_ROTATION_DEG,
 } from '@/features/profiles/outputFormatUtils';
 import { hasWindow } from '@/utils/dom';
+import { compactImageDataUrl, PROFILE_IMAGE_DATA_URL_BUDGET } from '@/utils/imageScale';
 
 export type PrinterOutputFormat = string;
 export type PrinterNetworkSupport = string;
@@ -1482,20 +1483,78 @@ function sanitizeState(input: Partial<ProfileStoreState> | null | undefined): Pr
     };
 }
 
+function writeStorageEntry(key: string, value: string): boolean {
+    try {
+        window.localStorage.setItem(key, value);
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * The fallback copy is the same bytes as the state, so together they take twice
+ * the quota. The state is therefore written first and always, and a fallback
+ * that no longer fits is removed: left in place it is both stale and the exact
+ * space the next state needs, which is how a full quota starts rejecting every
+ * profile change.
+ */
 function persist(next: ProfileStoreState): void {
     if (!hasWindow()) return;
-    try {
-        const payload: PersistedProfileStoreEnvelope = {
-            version: PROFILE_STORE_SCHEMA_VERSION,
-            state: next,
-        };
 
-        const serialized = JSON.stringify(payload);
-        window.localStorage.setItem(STORAGE_KEY, serialized);
-        window.localStorage.setItem(STORAGE_BACKUP_KEY, serialized);
-    } catch (error) {
-        console.error('[ProfileStore] Failed to persist profile state', error);
+    const payload: PersistedProfileStoreEnvelope = {
+        version: PROFILE_STORE_SCHEMA_VERSION,
+        state: next,
+    };
+    const serialized = JSON.stringify(payload);
+
+    if (!writeStorageEntry(STORAGE_KEY, serialized)) {
+        window.localStorage.removeItem(STORAGE_BACKUP_KEY);
+        if (!writeStorageEntry(STORAGE_KEY, serialized)) {
+            console.error('[ProfileStore] Profile state exceeds the storage quota; it will not persist', STORAGE_KEY);
+            return;
+        }
     }
+
+    if (!writeStorageEntry(STORAGE_BACKUP_KEY, serialized)) {
+        window.localStorage.removeItem(STORAGE_BACKUP_KEY);
+    }
+}
+
+/**
+ * Shrinks the printer images an older build stored at full resolution. Runs once
+ * after hydration, so an install that is already near the quota recovers without
+ * the user re-uploading anything.
+ */
+async function compactStoredPrinterImages(): Promise<void> {
+    const compacted = new Map<string, string>();
+    const compact = async (src: string | undefined): Promise<void> => {
+        if (typeof src !== 'string' || src.length <= PROFILE_IMAGE_DATA_URL_BUDGET) return;
+        if (compacted.has(src)) return;
+        const next = await compactImageDataUrl(src).catch(() => src);
+        if (next !== src) compacted.set(src, next);
+    };
+
+    for (const profile of state.printerProfiles) {
+        await compact(profile.imageDataUrl);
+        for (const device of profile.networkFleet ?? []) await compact(device.imageDataUrl);
+    }
+    if (compacted.size === 0) return;
+
+    const printerProfiles = state.printerProfiles.map((profile) => ({
+        ...profile,
+        imageDataUrl: typeof profile.imageDataUrl === 'string'
+            ? compacted.get(profile.imageDataUrl) ?? profile.imageDataUrl
+            : profile.imageDataUrl,
+        networkFleet: profile.networkFleet?.map((device) => ({
+            ...device,
+            imageDataUrl: typeof device.imageDataUrl === 'string'
+                ? compacted.get(device.imageDataUrl) ?? device.imageDataUrl
+                : device.imageDataUrl,
+        })),
+    }));
+
+    setState({ ...state, printerProfiles });
 }
 
 function parsePersistedState(raw: string | null): Partial<ProfileStoreState> | null {
@@ -1554,6 +1613,8 @@ export function hydrateProfilesFromStorage(): void {
         persist(state);
         notify();
     }
+
+    void compactStoredPrinterImages();
 }
 
 export function subscribeToProfileStore(listener: Listener): () => void {
