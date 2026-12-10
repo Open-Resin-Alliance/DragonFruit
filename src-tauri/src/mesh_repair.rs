@@ -1558,12 +1558,19 @@ fn mesh_bodies(
     bytes: &[u8],
     classify: bool,
 ) -> Result<(Vec<IndexedMesh>, Option<String>), String> {
-    let mesh = io::stl::parse_bytes(bytes)
-        .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?;
-    Ok(if classify {
-        classify_single_body(mesh)
+    // The bytes route carries no file name, so STEP is recognised by its
+    // exchange-structure header. A STEP has one body per placed solid and is
+    // never classified: a multi-body import skips classification elsewhere too.
+    let bodies = if io::step::is_step_bytes(bytes) {
+        io::step::parse_bytes(bytes).map_err(|e| format!("Failed to parse mesh bytes: {e}"))?
     } else {
-        (vec![mesh], None)
+        vec![io::stl::parse_bytes(bytes)
+            .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?]
+    };
+    Ok(if classify && bodies.len() == 1 {
+        classify_single_body(bodies.into_iter().next().expect("length checked above"))
+    } else {
+        (bodies, None)
     })
 }
 
@@ -2644,6 +2651,15 @@ mod tests {
         // stored classification addresses, and grow the mesh on every reload.
         let as_stored = load_mesh_bytes_response(&stl, false).unwrap();
         assert_eq!(triangle_count(&as_stored), 1);
+    }
+
+    #[test]
+    fn test_load_mesh_bytes_routes_step_by_header() {
+        // The byte route has no file name; the exchange-structure header is what
+        // sends these bytes to the STEP reader instead of the STL one.
+        let step = b"ISO-10303-21;\nHEADER;\nENDSEC;\nDATA;\n#1 = PRODUCT('p','p','',());\nENDSEC;\nEND-ISO-10303-21;\n";
+        let error = load_mesh_bytes_response(step, false).unwrap_err();
+        assert!(error.contains("STEP"), "routed to the STEP reader: {error}");
     }
 
     #[test]
