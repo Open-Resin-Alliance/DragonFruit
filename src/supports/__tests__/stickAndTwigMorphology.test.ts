@@ -15,9 +15,15 @@ import { SupportGeometryGenerator } from '../exportGeometry/SupportGeometryGener
 import { buildSupportExportGroup } from '../exportGeometry/seam';
 import { resolveBatchedShaftJointDiameter } from '../SupportRenderer';
 import { buildSupportAndRaftWorldTriangles } from '../../features/slicing/rasterLayerZipExport';
-import { getSnapshot, setSnapshot } from '../state';
+import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
 import { getRaftStateSnapshot, seedRaftStateSnapshot } from '../Rafts/Crenelated/RaftState';
+import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
+import { resetAutoPlaceWorkerCache } from '../autoSupport/autoPlace.worker.shared';
+import { setModelMesh } from '../autoSupport/meshStore';
+import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
+import { detectSlenderSubVolumes } from '../autoSupport/slenderSubVolume';
+import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 import type { SupportState, Twig } from '../types';
 import '../SupportTypes/Stick/stickRegistration';
 import '../SupportTypes/Twig/twigRegistration';
@@ -328,5 +334,83 @@ test('H3: Twig end joints stay >= 1.02 * shaftDiameter in export & slicer while 
         }
     } finally {
         setSettings(createDefaultSettings());
+    }
+});
+
+test('M-C1a.2: stabilizer scenic Stick preserves lower cone bodyDiameterMm and cone-shaft parity', () => {
+    const savedSupport = getSnapshot();
+    resetStore();
+    resetKickstandsInState();
+    resetAutoPlaceWorkerCache();
+
+    const defaults = createDefaultSettings();
+    setSettings({
+        ...defaults,
+        grid: { ...defaults.grid, enabled: true, spacingMm: 3.0 },
+    });
+
+    try {
+        const lowerBase = new THREE.CylinderGeometry(12.0, 12.0, 2.0, 24)
+            .rotateX(Math.PI / 2)
+            .translate(0, 0, 6.0);
+        const slenderRod = new THREE.CylinderGeometry(0.25, 0.25, 6.5, 12)
+            .rotateX(Math.PI / 2)
+            .rotateX(THREE.MathUtils.degToRad(9))
+            .translate(1.3, 0.7, 13.75);
+        const mesh = makeMesh([lowerBase, slenderRod]);
+        setModelMesh('synthetic-scenic-stick', mesh);
+
+        const branches = detectSlenderSubVolumes(mesh, { layerHeightMm: 0.05 });
+        const islands: DetectedIsland[] = [];
+        const autoSettings = {
+            ...createDefaultAutoSupportSettings(),
+            areaPerSupportMm2: 16,
+            sizingPreset: 'detail' as const,
+            supportAllMinimaIslands: true,
+            stabilizationEnabled: false,
+            minimaReinforcementEnabled: false,
+            debugSkipAutoBracing: true,
+        };
+
+        const plan = computeAutoSupportPlan(
+            islands,
+            'synthetic-scenic-stick',
+            autoSettings,
+            getSnapshot(),
+            mesh,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            branches,
+        );
+        assert.ok(plan, 'computeAutoSupportPlan succeeded');
+
+        const sticks = Object.values(plan.support.sticks);
+        assert.ok(sticks.length >= 1, `expected >= 1 stabilizer scenic Stick, got ${sticks.length}`);
+        for (const st of sticks) {
+            const seg = st.segments[0];
+            assert.ok(seg && seg.bottomJoint && seg.topJoint, `stick ${st.id} missing segment or end joints`);
+            assert.ok(
+                seg.bottomJoint.pos.z < seg.topJoint.pos.z,
+                `stick ${st.id} inverted shaft: bottomJoint.z=${seg.bottomJoint.pos.z} >= topJoint.z=${seg.topJoint.pos.z}`,
+            );
+            assert.ok(
+                Math.abs(st.contactConeA.profile.bodyDiameterMm - seg.diameter) <= 1e-6,
+                `stick ${st.id} contactConeA.bodyDiameterMm (${st.contactConeA.profile.bodyDiameterMm}) != shaft diameter (${seg.diameter})`,
+            );
+            assert.ok(
+                Math.abs(st.contactConeB.profile.bodyDiameterMm - seg.diameter) <= 1e-6,
+                `stick ${st.id} contactConeB.bodyDiameterMm (${st.contactConeB.profile.bodyDiameterMm}) != shaft diameter (${seg.diameter})`,
+            );
+            assert.ok(
+                st.contactConeA.profile.bodyDiameterMm > st.contactConeA.profile.contactDiameterMm + 0.1,
+                `stick ${st.id} lower coneA crushed to contactDiameterMm (${st.contactConeA.profile.bodyDiameterMm} vs ${st.contactConeA.profile.contactDiameterMm})`,
+            );
+        }
+    } finally {
+        setSettings(createDefaultSettings());
+        setSnapshot(savedSupport);
+        resetAutoPlaceWorkerCache();
     }
 });

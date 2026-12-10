@@ -8622,9 +8622,13 @@ function placeSlenderStabilizerRungs(params: {
     };
 
     const clampSteepConeBody = (cone: ContactCone): ContactCone => {
+        const socketPos = getFinalSocketPosition(cone);
+        // maxConeBodyDiameterForContact is an upper-hanging-cone formula (tipPos.z > socketPos.z);
+        // lower upward-pointing cones sit below or level with their socket and must not be clamped.
+        if (socketPos.z >= cone.pos.z - 1e-6) return cone;
         const maxBody = maxConeBodyDiameterForContact({
             coneAxis: cone.normal,
-            socketPos: getFinalSocketPosition(cone),
+            socketPos,
             tipPos: cone.pos,
         });
         if (!Number.isFinite(maxBody)) return cone;
@@ -8639,6 +8643,63 @@ function placeSlenderStabilizerRungs(params: {
             };
         }
         return cone;
+    };
+
+    const finalizeStabilizerStickCones = (rawStick: Stick): Stick | null => {
+        const seg0 = rawStick.segments[0];
+        if (!seg0) return null;
+        const bIsUpper = rawStick.contactConeB.pos.z >= rawStick.contactConeA.pos.z;
+        const rawUpper = bIsUpper ? rawStick.contactConeB : rawStick.contactConeA;
+        const rawLower = bIsUpper ? rawStick.contactConeA : rawStick.contactConeB;
+        const upperCone = stampThinWallCapCone(clampSteepConeBody(rawUpper));
+        let lowerCone = stampThinWallCapCone(rawLower);
+        let nextSegments = rawStick.segments;
+        const upperBodyDia = upperCone.profile.bodyDiameterMm;
+        if (upperBodyDia < seg0.diameter - 1e-6) {
+            if (upperBodyDia >= Math.max(upperCone.profile.contactDiameterMm * 1.4, 0.45)) {
+                const nextJointDia = upperBodyDia + JOINT_DIAMETER_OFFSET_MM;
+                nextSegments = [
+                    {
+                        ...seg0,
+                        diameter: upperBodyDia,
+                        ...(seg0.bottomJoint ? { bottomJoint: { ...seg0.bottomJoint, diameter: nextJointDia } } : {}),
+                        ...(seg0.topJoint ? { topJoint: { ...seg0.topJoint, diameter: nextJointDia } } : {}),
+                    },
+                    ...rawStick.segments.slice(1),
+                ];
+                const nextLowerBodyDia = Math.max(
+                    lowerCone.profile.contactDiameterMm,
+                    Math.min(lowerCone.profile.bodyDiameterMm, upperBodyDia),
+                );
+                if (Math.abs(nextLowerBodyDia - lowerCone.profile.bodyDiameterMm) > 1e-6) {
+                    lowerCone = {
+                        ...lowerCone,
+                        profile: {
+                            ...lowerCone.profile,
+                            bodyDiameterMm: nextLowerBodyDia,
+                        },
+                    };
+                }
+            } else {
+                return null;
+            }
+        }
+        if (
+            !coneKeepsContactHighest({
+                coneAxis: upperCone.normal,
+                socketPos: getFinalSocketPosition(upperCone),
+                tipPos: upperCone.pos,
+                bodyDiameterMm: upperCone.profile.bodyDiameterMm,
+            })
+        ) {
+            return null;
+        }
+        return {
+            ...rawStick,
+            segments: nextSegments,
+            contactConeA: bIsUpper ? lowerCone : upperCone,
+            contactConeB: bIsUpper ? upperCone : lowerCone,
+        };
     };
 
     const refreshPool = (): FanShaftPoint[] => {
@@ -8956,6 +9017,24 @@ function placeSlenderStabilizerRungs(params: {
                                 origin: 'stabilizer',
                             });
                             if (builtStick.error) continue;
+                            const scenicSeg = builtStick.stick.segments[0];
+                            const scenicSpanMm = Math.hypot(
+                                cand.tipPos.x - bPos.x,
+                                cand.tipPos.y - bPos.y,
+                                cand.tipPos.z - bPos.z,
+                            );
+                            if (
+                                !scenicSeg ||
+                                !scenicSeg.bottomJoint ||
+                                !scenicSeg.topJoint ||
+                                (scenicSpanMm >= 3.0 && (
+                                    builtStick.stick.contactConeA.profile.lengthMm < 0.80 ||
+                                    builtStick.stick.contactConeB.profile.lengthMm < 0.80 ||
+                                    scenicSeg.topJoint.pos.z <= scenicSeg.bottomJoint.pos.z
+                                ))
+                            ) {
+                                continue;
+                            }
                             if (
                                 cavityTester &&
                                 crossesCavityBoundary(memberCavityPaths(draft, 'stick', builtStick.stick), cavityTester, modelId)
@@ -8975,26 +9054,10 @@ function placeSlenderStabilizerRungs(params: {
                             ) {
                                 continue;
                             }
-                            const stick: Stick = {
-                                ...builtStick.stick,
-                                contactConeA: stampThinWallCapCone(clampSteepConeBody(builtStick.stick.contactConeA)),
-                                contactConeB: stampThinWallCapCone(clampSteepConeBody(builtStick.stick.contactConeB)),
-                            };
+                            const stick = finalizeStabilizerStickCones(builtStick.stick);
+                            if (!stick) continue;
                             if (!isRenderedBridgeShaftSteepEnough(stick.segments[0], 1.0, 45.0)) continue;
                             if (!canAcceptCone(stick.contactConeA) || !canAcceptCone(stick.contactConeB)) continue;
-                            const upperCone = stick.contactConeB.pos.z >= stick.contactConeA.pos.z
-                                ? stick.contactConeB
-                                : stick.contactConeA;
-                            if (
-                                !coneKeepsContactHighest({
-                                    coneAxis: upperCone.normal,
-                                    socketPos: getFinalSocketPosition(upperCone),
-                                    tipPos: upperCone.pos,
-                                    bodyDiameterMm: upperCone.profile.bodyDiameterMm,
-                                })
-                            ) {
-                                continue;
-                            }
                             draft = draftAddEntity(draft, 'stick', stick);
                             bumpDraftVersion(draft);
                             registerEntityTips(tipIndex, 'stick', stick, tipDiaMm);
@@ -9156,19 +9219,22 @@ function placeSlenderStabilizerRungs(params: {
                     ) {
                         return false;
                     }
-                    const cappedEntity = kind === 'stick'
-                        ? {
+                    let cappedEntity: Stick | Twig;
+                    if (kind === 'stick') {
+                        const finalized = finalizeStabilizerStickCones({
                             ...(entity as Stick),
                             origin: 'stabilizer' as const,
-                            contactConeA: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeA)),
-                            contactConeB: stampThinWallCapCone(clampSteepConeBody((entity as Stick).contactConeB)),
-                        }
-                        : {
+                        });
+                        if (!finalized) return false;
+                        cappedEntity = finalized;
+                    } else {
+                        cappedEntity = {
                             ...(entity as Twig),
                             origin: 'stabilizer' as const,
                             contactDiskA: stampThinWallCapDisk((entity as Twig).contactDiskA),
                             contactDiskB: stampThinWallCapDisk((entity as Twig).contactDiskB),
                         };
+                    }
                     const cavGeometryOk = kind === 'stick'
                         ? (
                             cavSpanMm <= 12.0 &&
