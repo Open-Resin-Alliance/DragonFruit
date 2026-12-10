@@ -3367,7 +3367,7 @@ export function optimizeContactsByTraction(
         // of bridge reach), keeping on-lattice world grid nodes immune.
         // Uses O(k) incremental local Voronoi reassignment (bit-identical to full re-solve).
         const passBFloor = regionBudget
-            ? Math.max(2, regionBudget.nMin, regionBudget.nZTarget)
+            ? Math.max(2, regionBudget.nDeDensifyFloor ?? Math.max(regionBudget.nMin, regionBudget.nZTarget))
             : 2;
         let ownedAliveCount = ownedSeedCount;
         if (ownedAliveCount > passBFloor && voronoi.activeSeedCount > 1) {
@@ -3748,8 +3748,11 @@ export function optimizeContactsByTraction(
             const regIdForBudget = largeRegionOwnerByCandidate.get(c) ?? c.islandId ?? steepOwnerByIdx[i];
             if (regIdForBudget !== undefined && options?.regionBudgets) {
                 const rb = options.regionBudgets.get(regIdForBudget);
-                if (rb && (regionRemainingCount.get(regIdForBudget) ?? 0) <= rb.nMin) {
-                    return false;
+                if (rb) {
+                    const passCFloor = rb.nDeDensifyFloor < rb.nMin ? rb.nDeDensifyFloor : rb.nMin;
+                    if ((regionRemainingCount.get(regIdForBudget) ?? 0) <= passCFloor) {
+                        return false;
+                    }
                 }
             }
             const p = c.tipPos;

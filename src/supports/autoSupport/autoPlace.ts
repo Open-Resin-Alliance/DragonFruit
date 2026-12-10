@@ -15,11 +15,218 @@ import {
 } from '../supportTypeRegistry';
 import type { SupportCollectionKey, ShaftHostedMemberType, ShaftHostedMemberTypeId } from '../supportTypeRegistry';
 import type { SupportTypeId } from '../supportTypeRegistry';
-import { footprintBounds, footprintX, footprintY, footprintZ } from '@/volumeAnalysis/Islands/voxelFootprint';
+import { cellKey, footprintBounds, footprintX, footprintY, footprintZ, type VoxelFootprint } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { JOINT_DIAMETER_OFFSET_MM, memberShaftDiameterMm } from '../constants';
 import { resolveSegmentEndpoints } from '../SupportPrimitives/Knot/segmentEndpoints';
 import * as THREE from 'three';
 import { quantizeToScale } from '@/utils/math';
+
+/**
+ * Extract closed 2D pixel-boundary contour loops from a VoxelFootprint's XY mask.
+ * Outer boundaries have CCW winding (`area2 > 0`); internal holes have CW winding (`area2 < 0`).
+ */
+function extractBoundaryLoops(voxels: VoxelFootprint): Array<Array<[number, number]>> {
+    if (voxels.count === 0) return [];
+    const px = voxels.pxMm ?? 0.25;
+    const invPx = 1 / px;
+    const occupied = new Set<number>();
+    const cellCoords: Array<[number, number]> = [];
+    for (let i = 0; i < voxels.count; i++) {
+        const cx = Math.round(footprintX(voxels, i) * invPx);
+        const cy = Math.round(footprintY(voxels, i) * invPx);
+        const key = cellKey(cx, cy);
+        if (!occupied.has(key)) {
+            occupied.add(key);
+            cellCoords.push([cx, cy]);
+        }
+    }
+
+    const outEdges = new Map<number, number[]>();
+    const addEdge = (x0: number, y0: number, x1: number, y1: number): void => {
+        const k0 = cellKey(x0, y0);
+        const k1 = cellKey(x1, y1);
+        let list = outEdges.get(k0);
+        if (!list) {
+            list = [];
+            outEdges.set(k0, list);
+        }
+        list.push(k1);
+    };
+
+    for (let i = 0; i < cellCoords.length; i++) {
+        const [cx, cy] = cellCoords[i]!;
+        if (!occupied.has(cellKey(cx, cy - 1))) addEdge(cx, cy, cx + 1, cy);
+        if (!occupied.has(cellKey(cx + 1, cy))) addEdge(cx + 1, cy, cx + 1, cy + 1);
+        if (!occupied.has(cellKey(cx, cy + 1))) addEdge(cx + 1, cy + 1, cx, cy + 1);
+        if (!occupied.has(cellKey(cx - 1, cy))) addEdge(cx, cy + 1, cx, cy);
+    }
+
+    const decodeKey = (k: number): [number, number] => {
+        const gx = Math.floor(k / 65536) - 32768;
+        const gy = (k % 65536) - 32768;
+        return [gx * px, gy * px];
+    };
+
+    const loops: Array<Array<[number, number]>> = [];
+    for (const [startKey, startTargets] of outEdges) {
+        while (startTargets.length > 0) {
+            const loop: Array<[number, number]> = [decodeKey(startKey)];
+            let cur = startTargets.pop()!;
+            let guard = 0;
+            const maxSteps = cellCoords.length * 4 + 4;
+            while (cur !== startKey && guard < maxSteps) {
+                loop.push(decodeKey(cur));
+                const nextList = outEdges.get(cur);
+                if (!nextList || nextList.length === 0) break;
+                cur = nextList.pop()!;
+                guard++;
+            }
+            if (cur === startKey && loop.length >= 3) {
+                loops.push(loop);
+            }
+        }
+    }
+    return loops;
+}
+
+function macroSmoothedLoopPerimeter2D(loop: Array<[number, number]>, sRing: number): number {
+    const n = loop.length;
+    if (n < 3) return 0;
+    const cum = new Float64Array(n + 1);
+    for (let i = 0; i < n; i++) {
+        const a = loop[i]!;
+        const b = loop[(i + 1) % n]!;
+        cum[i + 1] = cum[i]! + Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    const totalPerim = cum[n]!;
+    if (totalPerim <= 1e-6) return 0;
+
+    const baseHalfW = Math.max(1.5, 0.65 * sRing);
+    const halfW = Math.max(0.75, Math.min(baseHalfW, totalPerim / 16, 3.5));
+    if (n < 4 || totalPerim < 2 * halfW) return totalPerim;
+
+    const interpAt = (sTarget: number): [number, number] => {
+        let lo = 0;
+        let hi = n - 1;
+        while (lo < hi) {
+            const mid = (lo + hi) >>> 1;
+            if (cum[mid + 1]! < sTarget) lo = mid + 1;
+            else hi = mid;
+        }
+        const s0 = cum[lo]!;
+        const span = cum[lo + 1]! - s0;
+        const frac = span > 1e-12 ? Math.min(1, Math.max(0, (sTarget - s0) / span)) : 0;
+        const a = loop[lo]!;
+        const b = loop[(lo + 1) % n]!;
+        return [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+    };
+
+    let smoothPerim = 0;
+    for (let i = 0; i < n; i++) {
+        const a = loop[i]!;
+        const b = loop[(i + 1) % n]!;
+        const dx = b[0] - a[0];
+        const dy = b[1] - a[1];
+        const edgeLen = cum[i + 1]! - cum[i]!;
+        if (edgeLen <= 1e-9) continue;
+        const sMid = 0.5 * (cum[i]! + cum[i + 1]!);
+        const sMinus = ((sMid - halfW) % totalPerim + totalPerim) % totalPerim;
+        const sPlus = ((sMid + halfW) % totalPerim + totalPerim) % totalPerim;
+        const pMinus = interpAt(sMinus);
+        const pPlus = interpAt(sPlus);
+        const cx = pPlus[0] - pMinus[0];
+        const cy = pPlus[1] - pMinus[1];
+        const chordLen = Math.hypot(cx, cy);
+        if (chordLen > 1e-6) {
+            smoothPerim += Math.max(0, (dx * cx + dy * cy) / chordLen);
+        } else {
+            smoothPerim += edgeLen;
+        }
+    }
+    return smoothPerim;
+}
+
+/**
+ * Slope-safe XY-shadow base contact count for shallow overhang regions (`<= 35°`).
+ * Decouples Pass-B/C de-densification floors from corrugated/noisy `nBase` inflation
+ * while returning `undefined` for steep flats, interiors, and `> 35°` slopes.
+ */
+export function computeSlopeSafeShadowBaseCount(
+    isl: DetectedIsland,
+    autoSettings: AutoSupportSettings,
+    resolvedMinZ: number,
+    resolvedWindowMm: number,
+): number | undefined {
+    const absNz = Math.min(1, Math.abs(isl.surfaceNormal?.z ?? -1));
+    const thetaMacroDeg = (Math.acos(absNz) * 180) / Math.PI;
+    if (
+        isl.source !== 'overhang'
+        || isl.steepFlat
+        || isl.interior
+        || thetaMacroDeg > 35
+        || (isl.overhangAngleDeg ?? 0) > 35
+        || !isl.contactVoxels
+        || isl.contactVoxels.count < 16
+    ) {
+        return undefined;
+    }
+
+    let sEff = computeRegionSpacing(isl, autoSettings);
+    const nearPlateFlat = (isl.contact.z - resolvedMinZ) <= resolvedWindowMm
+        && ((isl.maxZ ?? isl.contact.z) - resolvedMinZ) <= resolvedWindowMm * 1.5;
+    const isCompactNearPlate = nearPlateFlat && (isl.areaMm2 ?? 0) <= 64;
+    if (isCompactNearPlate) {
+        sEff = Math.max(1.8, Math.min(sEff * 0.9, 2.4));
+    }
+    const sRing = Math.max(1.5, sEff * 0.85);
+    const cosThetaEff = Math.max(
+        0.50,
+        Math.min(absNz, Math.cos(((isl.overhangAngleDeg ?? 0) * Math.PI) / 180)),
+    );
+
+    const voxels = isl.contactVoxels;
+    const pxMm = voxels.pxMm ?? 0.25;
+    const loops = extractBoundaryLoops(voxels);
+    let pOuterSmooth = 0;
+    for (const loop of loops) {
+        let area2 = 0;
+        for (let i = 0; i < loop.length; i++) {
+            const a = loop[i]!;
+            const b = loop[(i + 1) % loop.length]!;
+            area2 += a[0] * b[1] - b[0] * a[1];
+        }
+        if (area2 <= 0) continue;
+        pOuterSmooth += macroSmoothedLoopPerimeter2D(loop, sRing);
+    }
+    if (pOuterSmooth <= 1e-6) {
+        const invPx = 1 / pxMm;
+        const occ = new Set<number>();
+        for (let i = 0; i < voxels.count; i++) {
+            occ.add(cellKey(Math.round(footprintX(voxels, i) * invPx), Math.round(footprintY(voxels, i) * invPx)));
+        }
+        let boundaryVoxels = 0;
+        for (let i = 0; i < voxels.count; i++) {
+            const cx = Math.round(footprintX(voxels, i) * invPx);
+            const cy = Math.round(footprintY(voxels, i) * invPx);
+            if (
+                !occ.has(cellKey(cx + 1, cy))
+                || !occ.has(cellKey(cx - 1, cy))
+                || !occ.has(cellKey(cx, cy + 1))
+                || !occ.has(cellKey(cx, cy - 1))
+            ) {
+                boundaryVoxels++;
+            }
+        }
+        pOuterSmooth = boundaryVoxels * pxMm;
+    }
+
+    const eroded = erodeFootprint(voxels);
+    const aErodedXy = eroded.count * pxMm * pxMm;
+    const nShadow = Math.ceil(
+        pOuterSmooth / sRing + (aErodedXy / cosThetaEff) / (0.8660254 * sEff * sEff),
+    );
+    return Number.isFinite(nShadow) && nShadow > 0 ? nShadow : undefined;
+}
 
 /**
  * Diagnostics to 2dp. NOT interchangeable with `round(v, 2)`: that rounds the
@@ -56,7 +263,7 @@ import {
 } from './candidateGeneration';
 import { generateDiskCoveringPerturbations } from './contactPerturbation';
 import { applyContactTipCaps } from './contactTipCap';
-import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, computeRegionSpacing, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid, steepFlatAnchorBandTop } from './gridPlacement';
+import { baseOverhangWindowMm, buildPlacementNormalSynthesisOptions, computeRegionSpacing, erodeFootprint, generateGridCandidates, meshWorldZBounds, shouldUseDensityGrid, steepFlatAnchorBandTop } from './gridPlacement';
 import { computeStabilizationAnchors } from './stabilization';
 import { computeMinimaReinforcementPoints } from './minimaReinforcement';
 import { autoPlaceProgress, type AutoPlaceProgress } from './autoPlaceProgress';
@@ -10051,6 +10258,9 @@ function computeAutoSupportPlanImpl(
                     ? Math.min(1, Math.max(0, (effectiveMaxZ - isl.baseZ) / (maxZ - isl.baseZ)))
                     : 1;
             const colPad = columnBaseByIslandId.get(isl.id);
+            const nShadowBase = colPad
+                ? undefined
+                : computeSlopeSafeShadowBaseCount(isl, autoSettings, modelMinZ, baseWindowMm);
             regionBudgets.set(
                 isl.id,
                 computeRegionDensityBudget({
@@ -10061,6 +10271,7 @@ function computeAutoSupportPlanImpl(
                     zMax: modelZRange.zMax,
                     regionAreaMm2: rawAreaMm2 > 0 ? rawAreaMm2 * bandFrac : undefined,
                     areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                    nShadowBase,
                     ...(colPad
                         ? {
                             columnBase: {

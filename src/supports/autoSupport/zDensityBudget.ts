@@ -21,6 +21,8 @@ export interface RegionDensityBudget {
     /** Structural upper headroom for FEA/force-budget & stress-reinforce densification, decoupled from diluted `nBase`. */
     nMaxStructural: number;
     nZTarget: number;
+    /** De-densification floor for Pass-B/C pruning, decoupled from inflated `nBase` when XY shadow count is smaller. */
+    nDeDensifyFloor: number;
     regionMeanZ: number;
     zNorm: number;
 }
@@ -41,6 +43,8 @@ export interface ComputeRegionDensityBudgetInput {
         padAreaShare: number;
         minPackingSpacingMm?: number;
     };
+    /** Optional slope-safe XY shadow base contact estimate for decoupling de-densification floors from inflated `nBase`. */
+    nShadowBase?: number;
 }
 
 /** Structural headroom multiplier over preset-level area density (`area / areaPerSupportMm2`). */
@@ -158,6 +162,7 @@ export function computeRegionDensityBudget(
             nMax,
             nMaxStructural,
             nZTarget,
+            nDeDensifyFloor: nZTarget,
             regionMeanZ: input.regionMeanZ,
             zNorm,
         };
@@ -183,6 +188,7 @@ export function computeRegionDensityBudget(
             nMax: nBase,
             nMaxStructural: Math.max(nBase, structuralFromArea),
             nZTarget: nBase,
+            nDeDensifyFloor: nBase,
             regionMeanZ: input.regionMeanZ,
             zNorm,
         };
@@ -194,6 +200,17 @@ export function computeRegionDensityBudget(
     const nMax = Math.max(nMin, rawMax);
     const nMaxStructural = Math.max(nMax, structuralFromArea);
     const nZTarget = Math.min(nMax, Math.max(nMin, Math.round(nBase * wZ)));
+    let nDeDensifyFloor = nZTarget;
+    if (
+        input.nShadowBase !== undefined
+        && Number.isFinite(input.nShadowBase)
+        && nBase > 1.12 * input.nShadowBase
+    ) {
+        const shadowBase = Math.max(1, input.nShadowBase);
+        const shadowTarget = Math.round(shadowBase * wZ);
+        const shadowMin = Math.ceil(0.85 * shadowBase);
+        nDeDensifyFloor = Math.max(nTopo, Math.min(nZTarget, Math.max(shadowMin, shadowTarget)));
+    }
 
     return {
         nBase,
@@ -202,6 +219,7 @@ export function computeRegionDensityBudget(
         nMax,
         nMaxStructural,
         nZTarget,
+        nDeDensifyFloor,
         regionMeanZ: input.regionMeanZ,
         zNorm,
     };

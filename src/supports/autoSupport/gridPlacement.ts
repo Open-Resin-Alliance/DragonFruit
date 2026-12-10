@@ -413,6 +413,9 @@ const BOUNDARY_RIM_TIGHTEN_START_NZ = Math.cos((25 * Math.PI) / 180);
 const BOUNDARY_RIM_TIGHTEN_FULL_NZ = Math.cos((42 * Math.PI) / 180);
 const BOUNDARY_RIM_TIGHTEN_FACTOR = 0.78;
 const BOUNDARY_MAX_CHAIN_STEP_STRETCH = 1.15;
+export const BOUNDARY_MIN_INTERNAL_HOLE_AREA_MM2 = 3.0;
+export const BOUNDARY_TORTUOSITY_NOOP_MAX = 1.06;
+export const BOUNDARY_TORTUOSITY_FULL_MIN = 1.12;
 const COLLAR_ANGLE_MIN_DEG = 48;
 const COLLAR_ANGLE_MAX_DEG = 63;
 const COLLAR_NEG_NZ_MAX = Math.cos((COLLAR_ANGLE_MIN_DEG * Math.PI) / 180);
@@ -464,6 +467,8 @@ export interface BoundarySampleOptions {
     use3DArcLength?: boolean;
     /** When true, tighten corner dedup floor so compact elevated column-base soles pin all corners. */
     columnBasePad?: boolean;
+    /** Minimum 2D area (mm²) for internal hole loops to emit boundary rings (0 = keep all holes). */
+    minHoleAreaMm2?: number;
 }
 
 type BoundarySampledVert = {
@@ -578,6 +583,8 @@ export function sampleBoundary2D(
         minZIdx: number;
         isHole: boolean;
         totalPerim2D: number;
+        macroHalfW: number;
+        skipLoop: boolean;
     }> = [];
 
     const localSpacingAt = (
@@ -643,7 +650,7 @@ export function sampleBoundary2D(
         const loop = loops[li];
         const n = loop.length;
         if (n < 3) {
-            perLoopMeta.push({ sampledVerts: [], pinnedIndices: [], loopMinZ: 0, loopZSpan: 0, minZIdx: 0, isHole: false, totalPerim2D: 0 });
+            perLoopMeta.push({ sampledVerts: [], pinnedIndices: [], loopMinZ: 0, loopZSpan: 0, minZIdx: 0, isHole: false, totalPerim2D: 0, macroHalfW: 0, skipLoop: false });
             continue;
         }
 
@@ -668,6 +675,26 @@ export function sampleBoundary2D(
             totalPerim2D += d2;
         }
         const windingSign = area2 >= 0 ? 1 : -1;
+        const absLoopArea2D = 0.5 * Math.abs(area2);
+        const minHoleArea = options?.minHoleAreaMm2 ?? 0;
+        const skipMicroHole = isHole
+            && minHoleArea > 0
+            && absLoopArea2D < minHoleArea
+            && totalPerim2D < Math.max(6.0, 2.25 * spacing);
+        if (skipMicroHole) {
+            perLoopMeta.push({
+                sampledVerts: [],
+                pinnedIndices: [],
+                loopMinZ: 0,
+                loopZSpan: 0,
+                minZIdx: 0,
+                isHole,
+                totalPerim2D,
+                macroHalfW: 0,
+                skipLoop: true,
+            });
+            continue;
+        }
 
         const sampledVerts: Array<BoundarySampledVert | null> = new Array(n);
         let loopMinZ = Infinity;
@@ -891,7 +918,7 @@ export function sampleBoundary2D(
             }
         }
         pinnedIndices.sort((a, b) => a - b);
-        perLoopMeta.push({ sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx, isHole, totalPerim2D });
+        perLoopMeta.push({ sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx, isHole, totalPerim2D, macroHalfW, skipLoop: false });
     }
 
     // Pass 1b: Emit symmetric flanking contacts around minZIdx on tilted heel loops
@@ -899,8 +926,8 @@ export function sampleBoundary2D(
     for (let li = 0; li < loops.length; li++) {
         const loop = loops[li];
         if (loop.length < 3) continue;
-        const { sampledVerts, loopMinZ, loopZSpan: actualLoopZSpan, minZIdx, isHole, totalPerim2D } = perLoopMeta[li]!;
-        if (!tiltEnabled || isHole || actualLoopZSpan < BOUNDARY_HEEL_FLANK_MIN_Z_SPAN_MM) continue;
+        const { sampledVerts, loopMinZ, loopZSpan: actualLoopZSpan, minZIdx, isHole, totalPerim2D, skipLoop } = perLoopMeta[li]!;
+        if (skipLoop || !tiltEnabled || isHole || actualLoopZSpan < BOUNDARY_HEEL_FLANK_MIN_Z_SPAN_MM) continue;
         const minZVert = sampledVerts[minZIdx];
         if (!minZVert) continue;
         const minZAbsNz = minZVert.normal ? Math.abs(minZVert.normal.z) : undefined;
@@ -937,7 +964,8 @@ export function sampleBoundary2D(
             continue;
         }
 
-        const { sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx } = perLoopMeta[li];
+        const { sampledVerts, pinnedIndices, loopMinZ, loopZSpan, minZIdx, macroHalfW, skipLoop } = perLoopMeta[li];
+        if (skipLoop) continue;
         const hasPins = pinnedIndices.length > 0;
         const chainStarts = hasPins ? pinnedIndices : [minZIdx];
         const numChains = chainStarts.length;
@@ -954,6 +982,108 @@ export function sampleBoundary2D(
                 if (cur === endIdx) break;
             }
 
+            const m = segIndices.length;
+            const vx = new Float64Array(m + 1);
+            const vy = new Float64Array(m + 1);
+            const vz = new Float64Array(m + 1);
+            const cum2d = new Float64Array(m + 1);
+            const cum3d = new Float64Array(m + 1);
+            const intX = new Float64Array(m + 1);
+            const intY = new Float64Array(m + 1);
+            const intZ = new Float64Array(m + 1);
+            const edgeLenRaw = new Float64Array(m);
+            const edgeUse3D = new Uint8Array(m);
+
+            for (let k = 0; k <= m; k++) {
+                const vIdx = k < m ? segIndices[k]! : (segIndices[m - 1]! + 1) % n;
+                const p = loop[vIdx]!;
+                const sv = sampledVerts[vIdx];
+                vx[k] = p[0];
+                vy[k] = p[1];
+                const zv = sv?.z ?? p[2];
+                vz[k] = Number.isFinite(zv) ? zv : 0;
+            }
+            for (let k = 0; k < m; k++) {
+                const vi = segIndices[k]!;
+                const nextVi = (vi + 1) % n;
+                const sa = sampledVerts[vi];
+                const sb = sampledVerts[nextVi];
+                const za = sa?.z ?? loop[vi]![2];
+                const zb = sb?.z ?? loop[nextVi]![2];
+                const dx = vx[k + 1]! - vx[k]!;
+                const dy = vy[k + 1]! - vy[k]!;
+                const len2d = Math.hypot(dx, dy);
+                const finiteZ = Number.isFinite(za) && Number.isFinite(zb);
+                const dz = finiteZ ? (zb - za) : 0;
+                const dzAbs = Math.abs(dz);
+                const segUse3D = use3DArc
+                    || isSlopedNormal(sa?.normal)
+                    || isSlopedNormal(sb?.normal)
+                    || (len2d > 1e-4 && dzAbs / len2d > BOUNDARY_LOCAL_SLOPE_DZ_RATIO_MIN);
+                edgeUse3D[k] = segUse3D && finiteZ ? 1 : 0;
+                const len3d = finiteZ ? Math.hypot(dx, dy, dz) : len2d;
+                edgeLenRaw[k] = segUse3D && finiteZ ? Math.min(len2d / 0.35, len3d) : len2d;
+                cum2d[k + 1] = cum2d[k]! + len2d;
+                cum3d[k + 1] = cum3d[k]! + len3d;
+                intX[k + 1] = intX[k]! + 0.5 * (vx[k]! + vx[k + 1]!) * len2d;
+                intY[k + 1] = intY[k]! + 0.5 * (vy[k]! + vy[k + 1]!) * len2d;
+                intZ[k + 1] = intZ[k]! + 0.5 * (vz[k]! + vz[k + 1]!) * len2d;
+            }
+            const chainLen2d = cum2d[m]!;
+            const canMacroProject = m >= 4 && macroHalfW > 0 && chainLen2d >= 2 * macroHalfW;
+
+            const interpChainAt = (sTarget: number): {
+                x: number;
+                y: number;
+                z: number;
+                arc3d: number;
+                ix: number;
+                iy: number;
+                iz: number;
+            } => {
+                if (sTarget <= 0) {
+                    return { x: vx[0]!, y: vy[0]!, z: vz[0]!, arc3d: 0, ix: 0, iy: 0, iz: 0 };
+                }
+                if (sTarget >= chainLen2d) {
+                    return {
+                        x: vx[m]!,
+                        y: vy[m]!,
+                        z: vz[m]!,
+                        arc3d: cum3d[m]!,
+                        ix: intX[m]!,
+                        iy: intY[m]!,
+                        iz: intZ[m]!,
+                    };
+                }
+                let lo = 0;
+                let hi = m - 1;
+                while (lo < hi) {
+                    const mid = (lo + hi) >>> 1;
+                    if (cum2d[mid + 1]! < sTarget) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                const segStart = cum2d[lo]!;
+                const segEnd = cum2d[lo + 1]!;
+                const segSpan = segEnd - segStart;
+                const frac = segSpan > 1e-12 ? Math.min(1, Math.max(0, (sTarget - segStart) / segSpan)) : 0;
+                const x = vx[lo]! + (vx[lo + 1]! - vx[lo]!) * frac;
+                const y = vy[lo]! + (vy[lo + 1]! - vy[lo]!) * frac;
+                const z = vz[lo]! + (vz[lo + 1]! - vz[lo]!) * frac;
+                const ds = sTarget - segStart;
+                return {
+                    x,
+                    y,
+                    z,
+                    arc3d: cum3d[lo]! + (cum3d[lo + 1]! - cum3d[lo]!) * frac,
+                    ix: intX[lo]! + 0.5 * (vx[lo]! + x) * ds,
+                    iy: intY[lo]! + 0.5 * (vy[lo]! + y) * ds,
+                    iz: intZ[lo]! + 0.5 * (vz[lo]! + z) * ds,
+                };
+            };
+
             const subSteps: Array<{
                 vi: number;
                 t0: number;
@@ -965,7 +1095,8 @@ export function sampleBoundary2D(
             let totalU = 0;
             const maxSubLen = Math.max(0.5, spacing * 0.25);
 
-            for (const vi of segIndices) {
+            for (let k = 0; k < m; k++) {
+                const vi = segIndices[k]!;
                 const nextVi = (vi + 1) % n;
                 const a = loop[vi];
                 const b = loop[nextVi];
@@ -973,15 +1104,80 @@ export function sampleBoundary2D(
                 const sb = sampledVerts[nextVi];
                 const za = sa?.z ?? a[2];
                 const zb = sb?.z ?? b[2];
-                const len2d = Math.hypot(b[0] - a[0], b[1] - a[1]);
-                const dzAbs = Number.isFinite(za) && Number.isFinite(zb) ? Math.abs(zb - za) : 0;
-                const segUse3D = use3DArc
-                    || isSlopedNormal(sa?.normal)
-                    || isSlopedNormal(sb?.normal)
-                    || (len2d > 1e-4 && dzAbs / len2d > BOUNDARY_LOCAL_SLOPE_DZ_RATIO_MIN);
-                const len = segUse3D && Number.isFinite(za) && Number.isFinite(zb)
-                    ? Math.min(len2d / 0.35, Math.hypot(b[0] - a[0], b[1] - a[1], zb - za))
-                    : len2d;
+                const lenRaw = edgeLenRaw[k]!;
+                if (lenRaw <= 1e-9) continue;
+
+                let len = lenRaw;
+                if (canMacroProject) {
+                    const sMid = 0.5 * (cum2d[k]! + cum2d[k + 1]!);
+                    let sMinus: number;
+                    let sPlus: number;
+                    let wrapped = false;
+                    if (hasPins) {
+                        sMinus = Math.max(0, sMid - macroHalfW);
+                        sPlus = Math.min(chainLen2d, sMid + macroHalfW);
+                    } else {
+                        wrapped = (sMid - macroHalfW < 0) || (sMid + macroHalfW > chainLen2d);
+                        sMinus = ((sMid - macroHalfW) % chainLen2d + chainLen2d) % chainLen2d;
+                        sPlus = ((sMid + macroHalfW) % chainLen2d + chainLen2d) % chainLen2d;
+                    }
+                    const pMinus = interpChainAt(sMinus);
+                    const pPlus = interpChainAt(sPlus);
+                    const cx = pPlus.x - pMinus.x;
+                    const cy = pPlus.y - pMinus.y;
+                    const cz = pPlus.z - pMinus.z;
+                    const use3DWin = edgeUse3D[k] === 1;
+                    const chordLen = use3DWin ? Math.hypot(cx, cy, cz) : Math.hypot(cx, cy);
+                    const lRawWin = use3DWin
+                        ? (wrapped ? (cum3d[m]! - pMinus.arc3d) + pPlus.arc3d : pPlus.arc3d - pMinus.arc3d)
+                        : (hasPins ? (sPlus - sMinus) : 2 * macroHalfW);
+                    const tauWin = lRawWin / Math.max(1e-6, chordLen);
+                    const blend = Math.max(
+                        0,
+                        Math.min(
+                            1,
+                            (tauWin - BOUNDARY_TORTUOSITY_NOOP_MAX)
+                                / (BOUNDARY_TORTUOSITY_FULL_MIN - BOUNDARY_TORTUOSITY_NOOP_MAX),
+                        ),
+                    );
+                    if (blend > 0 && chordLen > 1e-6) {
+                        // Use window-averaged half-chord means (Bartlett filter) for phase-unbiased
+                        // macro tangent direction on periodic sawtooth boundaries.
+                        const pMid = interpChainAt(sMid);
+                        const lenBack = hasPins ? (sMid - sMinus) : macroHalfW;
+                        const lenFwd = hasPins ? (sPlus - sMid) : macroHalfW;
+                        let tanX = cx;
+                        let tanY = cy;
+                        let tanZ = cz;
+                        if (lenBack > 1e-6 && lenFwd > 1e-6) {
+                            const backWrap = !hasPins && sMid - macroHalfW < 0;
+                            const fwdWrap = !hasPins && sMid + macroHalfW > chainLen2d;
+                            const backIx = backWrap ? (intX[m]! - pMinus.ix) + pMid.ix : pMid.ix - pMinus.ix;
+                            const backIy = backWrap ? (intY[m]! - pMinus.iy) + pMid.iy : pMid.iy - pMinus.iy;
+                            const backIz = backWrap ? (intZ[m]! - pMinus.iz) + pMid.iz : pMid.iz - pMinus.iz;
+                            const fwdIx = fwdWrap ? (intX[m]! - pMid.ix) + pPlus.ix : pPlus.ix - pMid.ix;
+                            const fwdIy = fwdWrap ? (intY[m]! - pMid.iy) + pPlus.iy : pPlus.iy - pMid.iy;
+                            const fwdIz = fwdWrap ? (intZ[m]! - pMid.iz) + pPlus.iz : pPlus.iz - pMid.iz;
+                            tanX = fwdIx / lenFwd - backIx / lenBack;
+                            tanY = fwdIy / lenFwd - backIy / lenBack;
+                            tanZ = fwdIz / lenFwd - backIz / lenBack;
+                        }
+                        const tanLen = use3DWin ? Math.hypot(tanX, tanY, tanZ) : Math.hypot(tanX, tanY);
+                        const useLen = tanLen > 1e-6 ? tanLen : chordLen;
+                        const invTan = 1 / useLen;
+                        const tx = (tanLen > 1e-6 ? tanX : cx) * invTan;
+                        const ty = (tanLen > 1e-6 ? tanY : cy) * invTan;
+                        const tz = (tanLen > 1e-6 ? tanZ : cz) * invTan;
+                        const dx = vx[k + 1]! - vx[k]!;
+                        const dy = vy[k + 1]! - vy[k]!;
+                        const dz = vz[k + 1]! - vz[k]!;
+                        const dsProj = Math.max(
+                            0,
+                            use3DWin ? (dx * tx + dy * ty + dz * tz) : (dx * tx + dy * ty),
+                        );
+                        len = (1 - blend) * lenRaw + blend * dsProj;
+                    }
+                }
                 if (len <= 1e-9) continue;
 
                 const hasNormals = sa?.normal !== undefined || sb?.normal !== undefined;
@@ -2145,6 +2341,7 @@ export function generateGridCandidates(
                         birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                         use3DArcLength: !isSliver && cosTheta < 0.90,
                         columnBasePad: isCompactColumnBase,
+                        minHoleAreaMm2: Math.min(4.5, Math.max(BOUNDARY_MIN_INTERNAL_HOLE_AREA_MM2, 0.30 * spacing * spacing)),
                     },
                 ) ?? [];
                 const keptWorldRing: Array<{ x: number; y: number; z: number }> = [];
@@ -2203,6 +2400,7 @@ export function generateGridCandidates(
                     birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                     use3DArcLength: !isSliver && cosTheta < 0.90,
                     columnBasePad: isCompactColumnBase,
+                    minHoleAreaMm2: Math.min(4.5, Math.max(BOUNDARY_MIN_INTERNAL_HOLE_AREA_MM2, 0.30 * spacing * spacing)),
                 },
             ) ?? [];
             for (const b of boundary) {
