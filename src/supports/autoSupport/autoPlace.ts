@@ -174,8 +174,10 @@ import {
     buildSupportGraph,
     computeCuredDeadWeightN,
     computeLayerPeelForceAndCop,
+    REINFORCE_JOINT_OFFSET_MM,
     reinforceOverloadedFrameMembers,
     reinforcementDiameterCapMm,
+    resolveLeafHostShaftDiameter,
     solveSupportFrameStress,
 } from './supportGraphStress';
 import {
@@ -5026,6 +5028,7 @@ export function syncContactConeDiameters(
     modelId?: string,
     autoSettings?: Partial<AutoSupportSettings>,
     collisionMesh?: THREE.Mesh,
+    options?: { preserveWidenedLeafBodies?: boolean },
 ): SupportState {
     // Which types contribute their segment diameters, from each type's declared
     // `coneBodyFollows`. A type whose cone body is left alone (stick, stump)
@@ -5144,6 +5147,8 @@ export function syncContactConeDiameters(
     const memberRatio = autoSettings?.memberHostShaftRatio
         ?? getSettings().autoSupport?.memberHostShaftRatio
         ?? AUTO_SUPPORT_CONSTRAINTS.memberHostShaftRatio.defaultValue;
+    const preserveWidenedLeafBodies = options?.preserveWidenedLeafBodies === true;
+    const clampedLeafKnotIds = new Set<string>();
     const nextLeaves: SupportState['leaves'] = { ...draft.leaves };
     for (const [lid, l] of Object.entries(draft.leaves)) {
         if (modelId !== undefined && l.modelId !== modelId) continue;
@@ -5154,10 +5159,14 @@ export function syncContactConeDiameters(
         // Cap leaf cone body diameter to member proportions (matching hosted
         // branches via memberHostShaftRatio) so detail leaves never bloat into
         // full thickened trunk diameter clubs (e.g. Ø1.35–1.60 mm).
-        const leafBodyDia = Math.min(
+        const targetBodyDia = Math.min(
             hostDia,
             Math.max(bandShaftDia, Math.round(hostDia * memberRatio * 1000) / 1000),
         );
+        const currentBodyDia = l.contactCone?.profile?.bodyDiameterMm;
+        const leafBodyDia = preserveWidenedLeafBodies && currentBodyDia !== undefined
+            ? Math.min(hostDia, Math.max(currentBodyDia, targetBodyDia))
+            : targetBodyDia;
         const cone = syncCone(l.contactCone, leafBodyDia);
         if (cone && cone !== l.contactCone) {
             nextLeaves[lid] = {
@@ -5169,14 +5178,65 @@ export function syncContactConeDiameters(
                     cone.profile.bodyDiameterMm,
                 ),
             };
+            if (preserveWidenedLeafBodies && currentBodyDia !== undefined && cone.profile.bodyDiameterMm < currentBodyDia - 1e-6) {
+                clampedLeafKnotIds.add(l.parentKnotId);
+            }
+        }
+    }
+
+    let nextKnots: SupportState['knots'] | null = null;
+    if (clampedLeafKnotIds.size > 0) {
+        for (const knotId of clampedLeafKnotIds) {
+            const knot = draft.knots[knotId];
+            if (!knot) continue;
+            const hostDia = diameterBySegmentId.get(knot.parentShaftId);
+            if (hostDia === undefined) continue;
+            let maxDemand = hostDia + REINFORCE_JOINT_OFFSET_MM;
+            for (const otherLeaf of Object.values(nextLeaves)) {
+                if (otherLeaf.parentKnotId === knotId) {
+                    maxDemand = Math.max(
+                        maxDemand,
+                        (otherLeaf.contactCone?.profile?.bodyDiameterMm ?? 0) + REINFORCE_JOINT_OFFSET_MM,
+                    );
+                }
+            }
+            for (const branch of Object.values(draft.branches)) {
+                if (branch.parentKnotId === knotId) {
+                    maxDemand = Math.max(
+                        maxDemand,
+                        (branch.segments[0]?.diameter ?? 0) + REINFORCE_JOINT_OFFSET_MM,
+                    );
+                }
+            }
+            for (const brace of Object.values(draft.braces ?? {})) {
+                if (brace.startKnotId === knotId || brace.endKnotId === knotId) {
+                    maxDemand = Math.max(
+                        maxDemand,
+                        (brace.profile?.diameter ?? 0) + REINFORCE_JOINT_OFFSET_MM,
+                    );
+                }
+            }
+            for (const kickstand of Object.values(draft.kickstands ?? {})) {
+                if (kickstand.hostKnotId === knotId) {
+                    maxDemand = Math.max(
+                        maxDemand,
+                        (kickstand.segments?.[kickstand.segments.length - 1]?.diameter ?? 0) + REINFORCE_JOINT_OFFSET_MM,
+                    );
+                }
+            }
+            if ((knot.diameter ?? 0) > maxDemand + 1e-6) {
+                nextKnots ??= { ...draft.knots };
+                nextKnots[knotId] = { ...knot, diameter: maxDemand };
+                changed = true;
+            }
         }
     }
 
     const nextBranches: SupportState['branches'] = { ...draft.branches };
     for (const [bid, b] of Object.entries(draft.branches)) {
         if (modelId !== undefined && b.modelId !== modelId) continue;
-        const firstSeg = b.segments[0];
-        const cone = syncCone(b.contactCone, firstSeg?.diameter);
+        const lastSeg = b.segments[b.segments.length - 1];
+        const cone = syncCone(b.contactCone, lastSeg?.diameter);
         if (cone && cone !== b.contactCone) {
             nextBranches[bid] = {
                 ...b,
@@ -5184,7 +5244,7 @@ export function syncContactConeDiameters(
                 settingsCodeHex: reencodeConeSettingsHex(
                     b.settingsCodeHex,
                     cone,
-                    firstSeg?.diameter,
+                    lastSeg?.diameter,
                 ),
             };
         }
@@ -5246,7 +5306,14 @@ export function syncContactConeDiameters(
     }
 
     if (!changed) return draft;
-    return { ...draft, trunks: nextTrunks, leaves: nextLeaves, branches: nextBranches, stumps: nextStumps };
+    return {
+        ...draft,
+        trunks: nextTrunks,
+        leaves: nextLeaves,
+        branches: nextBranches,
+        stumps: nextStumps,
+        ...(nextKnots ? { knots: nextKnots } : {}),
+    };
 }
 
 const EDGE_SAFEGUARD_MIN_CONCAVE_RAD = THREE.MathUtils.degToRad(15);
@@ -14470,7 +14537,7 @@ function computeAutoSupportPlanImpl(
                         }
                         const coneUtilByEntity = new Map<string, number>();
                         for (const seg of frameStress.memberSegments) {
-                            if (seg.role === 'cone' && seg.utilizationPct > STRESS_TARGET_UTIL_PCT) {
+                            if ((seg.role === 'cone' || seg.entityKind === 'leaf') && seg.utilizationPct > STRESS_TARGET_UTIL_PCT) {
                                 const prev = coneUtilByEntity.get(seg.entityId) ?? 0;
                                 if (seg.utilizationPct > prev) coneUtilByEntity.set(seg.entityId, seg.utilizationPct);
                             }
@@ -14520,9 +14587,11 @@ function computeAutoSupportPlanImpl(
                                 : curBodyDia;
 
                             const stumpTarget = draft.stumps?.[eid];
+                            const leafTarget = !stumpTarget ? draft.leaves[eid] : undefined;
                             const hostShaftDia = !stumpTarget
                                 ? (draft.trunks[eid]?.segments[draft.trunks[eid]!.segments.length - 1]?.diameter
-                                    ?? draft.branches[eid]?.segments[0]?.diameter)
+                                    ?? draft.branches[eid]?.segments[draft.branches[eid]!.segments.length - 1]?.diameter
+                                    ?? (leafTarget ? resolveLeafHostShaftDiameter(draft, leafTarget) : undefined))
                                 : undefined;
                             const effectiveBodyDia = stumpTarget
                                 ? reconcileStumpConeBodyWithHost(stumpTarget, desiredBodyDia, resolvedMesh ?? undefined)
@@ -14533,6 +14602,15 @@ function computeAutoSupportPlanImpl(
                             if (desiredTipDia > curTipDia + 0.005 || Math.abs(effectiveBodyDia - curBodyDia) > 0.005) {
                                 cone.profile.contactDiameterMm = desiredTipDia;
                                 cone.profile.bodyDiameterMm = effectiveBodyDia;
+                                if (leafTarget) {
+                                    const parentKnot = draft.knots[leafTarget.parentKnotId];
+                                    if (parentKnot) {
+                                        const minKnotDia = effectiveBodyDia + REINFORCE_JOINT_OFFSET_MM;
+                                        if ((parentKnot.diameter ?? 0) < minKnotDia - 1e-6) {
+                                            parentKnot.diameter = minKnotDia;
+                                        }
+                                    }
+                                }
                                 stressTipUpsizes++;
                                 changedThisPass = true;
                             }
@@ -15076,10 +15154,30 @@ function computeAutoSupportPlanImpl(
                     frameStress = { ...frameStress, reinforcedCount: reinforcedTotal };
                 }
                 if (stressTipUpsizes > 0 || reinforcedTotal > 0 || stressLeafPromotions > 0 || stressFlankSpawns > 0) {
-                    const postStressSynced = syncContactConeDiameters(draft, modelId, autoSettings, resolvedMesh);
+                    const postStressSynced = syncContactConeDiameters(
+                        draft,
+                        modelId,
+                        autoSettings,
+                        resolvedMesh,
+                        { preserveWidenedLeafBodies: true },
+                    );
                     if (postStressSynced !== draft) {
                         bumpDraftVersion(postStressSynced);
                         draft = postStressSynced;
+                        const reinforcedCount = frameStress.reinforcedCount;
+                        supportGraph = buildSupportGraph(draft, modelId);
+                        if (supportGraph.rootCount > 0 && supportGraph.tipCount > 0) {
+                            frameStress = solveSupportFrameStress(supportGraph, tractionProfile, {
+                                areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                                supportStrengthMpa,
+                                memberStrengthMpa,
+                                ...(plateContacts ? { plateContacts } : {}),
+                                taperedConeStress: true,
+                            });
+                            if (reinforcedCount !== undefined) {
+                                frameStress = { ...frameStress, reinforcedCount };
+                            }
+                        }
                     }
                 }
                 // Leaf promotions, flank spawns, and stress struts build cones after the

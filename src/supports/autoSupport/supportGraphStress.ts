@@ -2,7 +2,8 @@ import type * as THREE from 'three';
 import { contactEndpointsFor, type SupportTypeId } from '../supportTypeRegistry';
 import { isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import { resolveSegmentEndpoints } from '../SupportPrimitives/Knot/segmentEndpoints';
-import type { Knot, Roots, Segment, SupportState, Vec3 } from '../types';
+import { resolveTwigDiameterAtSegmentT } from '../SupportTypes/Twig/twigTaper';
+import type { Knot, Leaf, Roots, Segment, SupportState, Vec3 } from '../types';
 import { referenceStefanMeanPressureMm2, type RepresentativeLayer, type RepresentativeLayerProfile, type StefanPressureField } from './tractionOptimization';
 import { GREEN_RESIN_MODULUS_MPA, NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
@@ -2195,7 +2196,35 @@ const MAX_REINFORCED_BRANCH_DIA_MM = 1.4;
 const MAX_REINFORCED_LEAF_BODY_DIA_MM = 1.3;
 const MAX_REINFORCED_BRACE_DIA_MM = 1.4;
 const MAX_REINFORCED_STUMP_DIA_MM = 1.4;
-const REINFORCE_JOINT_OFFSET_MM = 0.125;
+export const REINFORCE_JOINT_OFFSET_MM = 0.125;
+
+/** Resolve the host shaft diameter for a leaf across trunks, branches, sticks, and twigs. */
+export function resolveLeafHostShaftDiameter(snapshot: SupportState, leaf: Leaf): number | undefined {
+    const knot = snapshot.knots?.[leaf.parentKnotId];
+    if (!knot) return undefined;
+    const shaftId = knot.parentShaftId;
+    for (const trunk of Object.values(snapshot.trunks ?? {})) {
+        const seg = trunk.segments?.find((s) => s.id === shaftId);
+        if (seg && seg.diameter > 0) return seg.diameter;
+    }
+    for (const branch of Object.values(snapshot.branches ?? {})) {
+        const seg = branch.segments?.find((s) => s.id === shaftId);
+        if (seg && seg.diameter > 0) return seg.diameter;
+    }
+    for (const stick of Object.values(snapshot.sticks ?? {})) {
+        const seg = stick.segments?.find((s) => s.id === shaftId);
+        if (seg && seg.diameter > 0) return seg.diameter;
+    }
+    for (const twig of Object.values(snapshot.twigs ?? {})) {
+        if (twig.segments?.some((s) => s.id === shaftId)) {
+            const localDia = resolveTwigDiameterAtSegmentT(twig, shaftId, knot.t ?? 0.5);
+            if (localDia !== null && localDia > 0) return localDia;
+            const seg = twig.segments.find((s) => s.id === shaftId);
+            if (seg && seg.diameter > 0) return seg.diameter;
+        }
+    }
+    return undefined;
+}
 
 /** The reinforcement ceiling for a shaft kind; 0 when the kind has no shaft. */
 export function reinforcementDiameterCapMm(kind: SupportTypeId): number {
@@ -2506,14 +2535,21 @@ export function reinforceOverloadedFrameMembers(
             };
         });
         const firstSegDia = updatedSegments[0]?.diameter;
-        const nextCone = branch.contactCone && firstSegDia !== undefined && branch.contactCone.profile
+        const lastSegDia = updatedSegments[updatedSegments.length - 1]?.diameter;
+        const nextCone = branch.contactCone && lastSegDia !== undefined && branch.contactCone.profile
             ? {
                 ...branch.contactCone,
                 profile: {
                     ...branch.contactCone.profile,
                     bodyDiameterMm: Math.min(
-                        Math.max(branch.contactCone.profile.bodyDiameterMm, firstSegDia),
-                        MAX_REINFORCED_BRANCH_DIA_MM,
+                        lastSegDia,
+                        Math.max(
+                            branch.contactCone.profile.contactDiameterMm ?? 0,
+                            Math.min(
+                                Math.max(branch.contactCone.profile.bodyDiameterMm, lastSegDia),
+                                MAX_REINFORCED_BRANCH_DIA_MM,
+                            ),
+                        ),
                     ),
                 },
             }
@@ -2539,11 +2575,122 @@ export function reinforceOverloadedFrameMembers(
         const curBodyDia = leaf.contactCone.profile.bodyDiameterMm ?? 0.9;
         const idealScale = Math.min(MAX_REINFORCE_STEP_SCALE, Math.max(1.12, Math.cbrt(utilPct / Math.min(90, threshold * 0.85))));
 
-        const leafCap = capOverrides?.get(leafId)
+        let hostShaftDia = hostKnot
+            ? (upgradedSegmentDia.get(hostKnot.parentShaftId) ?? resolveLeafHostShaftDiameter(snapshot, leaf))
+            : undefined;
+        const contactDia = leaf.contactCone.profile.contactDiameterMm ?? 0;
+        const baseLeafCap = capOverrides?.get(leafId)
             ?? Math.min(
                 MAX_REINFORCED_LEAF_BODY_DIA_MM,
                 leaf.contactCone.profile.maxBodyDiameterMm ?? MAX_REINFORCED_LEAF_BODY_DIA_MM,
             );
+
+        // If an overloaded leaf is capped by its Trunk or Branch host segment
+        // (and not a Stick/Twig), co-widen the host segment(s) 0..segIndex when
+        // clear so leafBody <= hostShaftDia holds without deadlocking FEA.
+        const desiredUncappedDia = Math.min(
+            baseLeafCap,
+            Math.max(curBodyDia, Number((curBodyDia * idealScale).toFixed(2))),
+        );
+        if (hostKnot && hostShaftDia !== undefined && desiredUncappedDia > hostShaftDia + 1e-4) {
+            const hostShaftId = hostKnot.parentShaftId;
+            const currentTrunks = nextTrunks ?? snapshot.trunks;
+            const currentBranches = nextBranches ?? snapshot.branches;
+            const hostBranch = Object.values(currentBranches ?? {}).find((b) =>
+                b.segments.some((s) => s.id === hostShaftId),
+            );
+            const hostTrunk = !hostBranch
+                ? Object.values(currentTrunks ?? {}).find((t) =>
+                    t.segments.some((s) => s.id === hostShaftId),
+                )
+                : undefined;
+
+            if (hostBranch) {
+                const segIdx = hostBranch.segments.findIndex((s) => s.id === hostShaftId);
+                const coTarget = Math.min(desiredUncappedDia, MAX_REINFORCED_BRANCH_DIA_MM);
+                if (segIdx >= 0 && coTarget > hostShaftDia + 1e-4) {
+                    const bHostKnot = snapshot.knots?.[hostBranch.parentKnotId];
+                    const typedB = hostBranch.typeId ? hostBranch : { ...hostBranch, typeId: 'branch' as const };
+                    let clear = true;
+                    if (mesh && bHostKnot) {
+                        for (let i = 0; i <= segIdx; i++) {
+                            const seg = hostBranch.segments[i]!;
+                            const candDia = Math.max(seg.diameter, coTarget);
+                            if (candDia <= seg.diameter + 1e-4) continue;
+                            const ep = resolveSegmentEndpoints(typedB, seg, i, { hostKnot: bHostKnot });
+                            if (!ep) continue;
+                            const endsAtTip = !seg.topJoint && Boolean(hostBranch.contactCone?.pos);
+                            const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                            if (isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh)) {
+                                clear = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (clear) {
+                        if (!nextBranches) nextBranches = { ...snapshot.branches };
+                        const updatedSegs = hostBranch.segments.map((seg, i) => {
+                            if (i > segIdx) return seg;
+                            const newDia = Math.max(seg.diameter, coTarget);
+                            upgradedSegmentDia.set(seg.id, newDia);
+                            return {
+                                ...seg,
+                                diameter: newDia,
+                                ...(seg.bottomJoint ? { bottomJoint: { ...seg.bottomJoint, diameter: Math.max(seg.bottomJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+                                ...(seg.topJoint ? { topJoint: { ...seg.topJoint, diameter: Math.max(seg.topJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+                            };
+                        });
+                        nextBranches[hostBranch.id] = { ...hostBranch, segments: updatedSegs };
+                        if (updatedSegs[0]) {
+                            bumpKnotMinDia(hostBranch.parentKnotId, updatedSegs[0].diameter + REINFORCE_JOINT_OFFSET_MM);
+                        }
+                        hostShaftDia = updatedSegs[segIdx]!.diameter;
+                    }
+                }
+            } else if (hostTrunk) {
+                const segIdx = hostTrunk.segments.findIndex((s) => s.id === hostShaftId);
+                const coTarget = Math.min(desiredUncappedDia, MAX_REINFORCED_TRUNK_DIA_MM);
+                if (segIdx >= 0 && coTarget > hostShaftDia + 1e-4) {
+                    const root = snapshot.roots?.[hostTrunk.rootId];
+                    const typedT = hostTrunk.typeId ? hostTrunk : { ...hostTrunk, typeId: 'trunk' as const };
+                    let clear = true;
+                    if (mesh && root) {
+                        for (let i = 0; i <= segIdx; i++) {
+                            const seg = hostTrunk.segments[i]!;
+                            const candDia = Math.max(seg.diameter, coTarget);
+                            if (candDia <= seg.diameter + 1e-4) continue;
+                            const ep = resolveSegmentEndpoints(typedT, seg, i, { root });
+                            if (!ep) continue;
+                            const endsAtTip = !seg.topJoint && Boolean(hostTrunk.contactCone?.pos);
+                            const checkEnd = endsAtTip ? insetSegmentEnd(ep.start, ep.end) : ep.end;
+                            if (isShaftBlocked(ep.start, checkEnd, Math.max(0.2, candDia * 0.5), mesh)) {
+                                clear = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (clear) {
+                        if (!nextTrunks) nextTrunks = { ...snapshot.trunks };
+                        const updatedSegs = hostTrunk.segments.map((seg, i) => {
+                            if (i > segIdx) return seg;
+                            const newDia = Math.max(seg.diameter, coTarget);
+                            upgradedSegmentDia.set(seg.id, newDia);
+                            return {
+                                ...seg,
+                                diameter: newDia,
+                                ...(seg.bottomJoint ? { bottomJoint: { ...seg.bottomJoint, diameter: Math.max(seg.bottomJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+                                ...(seg.topJoint ? { topJoint: { ...seg.topJoint, diameter: Math.max(seg.topJoint.diameter, newDia + REINFORCE_JOINT_OFFSET_MM) } } : {}),
+                            };
+                        });
+                        nextTrunks[hostTrunk.id] = { ...hostTrunk, segments: updatedSegs };
+                        hostShaftDia = updatedSegs[segIdx]!.diameter;
+                    }
+                }
+            }
+        }
+
+        const hostCap = hostShaftDia !== undefined ? Math.max(contactDia, hostShaftDia) : Infinity;
+        const leafCap = Math.min(hostCap, baseLeafCap);
         const computeTargetBodyDia = (scale: number) =>
             Math.min(
                 leafCap,

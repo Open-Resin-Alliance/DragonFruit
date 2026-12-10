@@ -157,10 +157,15 @@ function buildTipProfile(
     settings: ReturnType<typeof getSettings>,
     overrides: TrunkBuildInput['overrides'],
 ): SupportTipProfile {
+    const contactDiameterMm = overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const rawShaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(contactDiameterMm, rawShaftDiameter);
+    const rawBodyDiameterMm = overrides?.tipBodyDiameterMm ?? settings.tip.bodyDiameterMm;
+    const bodyDiameterMm = Math.max(contactDiameterMm, Math.min(rawBodyDiameterMm, shaftDiameter));
     return {
         type: 'disk',
-        contactDiameterMm: overrides?.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
-        bodyDiameterMm: overrides?.tipBodyDiameterMm ?? settings.tip.bodyDiameterMm,
+        contactDiameterMm,
+        bodyDiameterMm,
         lengthMm: overrides?.tipLengthMm ?? settings.tip.lengthMm,
         penetrationMm: settings.tip.penetrationMm,
         diskThicknessMm: settings.tip.diskThicknessMm ?? 0.1,
@@ -330,7 +335,8 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
     // of the support's own.
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, effectiveOverrides));
     const tipDiskLengthOverrideMm = overrides?.tipDiskLengthOverrideMm;
-    const shaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const rawShaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(tipProfile.contactDiameterMm, rawShaftDiameter);
     const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
     const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
     const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;

@@ -523,8 +523,12 @@ export function computeAndApplySupportDiameterProfile(
         }
     }
 
+    const widenedSegDiaById = new Map<string, number>();
     const nextSegments = nextTrunk.segments.map((seg, idx) => {
         const segDia = segDiameters[idx] ?? seg.diameter;
+        if (segDia > seg.diameter + 1e-6) {
+            widenedSegDiaById.set(seg.id, segDia);
+        }
         const topJoint = seg.topJoint
             ? {
                 ...seg.topJoint,
@@ -546,6 +550,17 @@ export function computeAndApplySupportDiameterProfile(
             bottomJoint,
         };
     });
+
+    if (widenedSegDiaById.size > 0) {
+        for (const k of nextKnotById.values()) {
+            const segDia = widenedSegDiaById.get(k.parentShaftId);
+            if (segDia === undefined) continue;
+            const minKnotDia = segDia + 0.125;
+            if ((k.diameter ?? 0) < minKnotDia - 1e-6) {
+                recordUpdate({ ...k, diameter: minKnotDia });
+            }
+        }
+    }
 
     const knotUpdates: TrunkKnotUpdate[] = [];
     for (const [id, before] of beforeByKnotId.entries()) {

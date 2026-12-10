@@ -88,12 +88,15 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     // band sizes the stick; the active Support Studio preset must not, or an
     // auto run inherits whatever profile the user last selected by hand.
     const tipContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
-    const shaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const rawShaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(tipContactDiameterMm, rawShaftDiameter);
+    const rawBodyDiameterMm = input.shaftDiameterMm !== undefined ? shaftDiameter : settings.tip.bodyDiameterMm;
+    const bodyDiameterMm = Math.max(tipContactDiameterMm, Math.min(rawBodyDiameterMm, shaftDiameter));
 
     const tipProfile: SupportTipProfile = {
         type: 'disk',
         contactDiameterMm: tipContactDiameterMm,
-        bodyDiameterMm: input.shaftDiameterMm !== undefined ? shaftDiameter : settings.tip.bodyDiameterMm,
+        bodyDiameterMm,
         lengthMm: settings.tip.lengthMm,
         penetrationMm: settings.tip.penetrationMm,
         diskThicknessMm: settings.tip.diskThicknessMm ?? 0.1,

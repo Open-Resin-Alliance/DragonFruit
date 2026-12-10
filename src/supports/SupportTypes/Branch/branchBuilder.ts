@@ -388,7 +388,7 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
     });
 
     const effectiveConeAxis = coneAxis ?? tipNormal;
-    const tipProfile: SupportTipProfile = input.tipProfile ?? {
+    const rawTipProfile: SupportTipProfile = input.tipProfile ?? {
         type: 'disk',
         contactDiameterMm: input.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
         bodyDiameterMm: settings.tip.bodyDiameterMm,
@@ -399,7 +399,15 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         standoffAngleThreshold: Math.PI / 4,
     };
 
-    const shaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const rawShaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
+    const shaftDiameter = Math.max(rawTipProfile.contactDiameterMm, rawShaftDiameter);
+    const tipProfile: SupportTipProfile = {
+        ...rawTipProfile,
+        bodyDiameterMm: Math.max(
+            rawTipProfile.contactDiameterMm,
+            Math.min(rawTipProfile.bodyDiameterMm, shaftDiameter),
+        ),
+    };
     const jointDiameter = getJointDiameter(shaftDiameter);
     perfMark('branch:cone-search');
     const { cone: authoredCone, socketPos, rerouted, blocked } = findBestBranchConePlacement({

@@ -689,9 +689,8 @@ const SUPPORT_TYPE_DECLARATIONS: readonly Omit<SupportTypeDescriptor, 'historyAd
             limitationFeedback: { rank: 1, onlyWhileActive: true },
         },
         isAutoBraceable: true,
-        // The shaft leaves the cone and hangs DOWN, so the first segment is
-        // the one under it.
-        coneBodyFollows: 'ownFirstSegment',
+        // segments[0] is at parentKnot and segments[last] meets contactCone.
+        coneBodyFollows: 'ownLastSegment',
         lower: { kind: 'knot' },
         upper: { kind: 'cone', field: 'contactCone' },
         recomputesDiameterFromAttachments: false,

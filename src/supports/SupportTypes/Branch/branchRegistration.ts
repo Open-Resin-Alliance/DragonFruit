@@ -11,7 +11,9 @@ function inferSettingsFromBranch(branch: Branch, base?: SupportSettings): Suppor
     const merged = mergeSettingsWithDefaults(base);
     const coneProfile = branch.contactCone?.profile;
     const diskConeProfile = coneProfile?.type === 'disk' ? coneProfile : undefined;
-    const shaftDiameter = branch.segments[0]?.diameter ?? merged.shaft.diameterMm;
+    const shaftDiameter = branch.segments[branch.segments.length - 1]?.diameter
+        ?? branch.segments[0]?.diameter
+        ?? merged.shaft.diameterMm;
 
     return {
         ...merged,

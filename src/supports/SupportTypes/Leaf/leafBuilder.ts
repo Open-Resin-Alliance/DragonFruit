@@ -69,16 +69,22 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const { tipPos, surfaceNormal, modelId, parentKnot, hostDiameterMm, mesh } = input;
     const settings = getSettings();
     // Auto-support tier override — absent for manual placement (global band).
-    const tipContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const rawContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const bodyDiameterMm = hostDiameterMm > 0
+        ? Math.min(hostDiameterMm, hostDiameterMm)
+        : hostDiameterMm;
+    const tipContactDiameterMm = hostDiameterMm > 0
+        ? Math.min(rawContactDiameterMm, bodyDiameterMm)
+        : rawContactDiameterMm;
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {
-        tipContactDiameterMm: input.tipContactDiameterMm,
-        tipBodyDiameterMm: input.hostDiameterMm,
+        tipContactDiameterMm: input.tipContactDiameterMm !== undefined ? tipContactDiameterMm : undefined,
+        tipBodyDiameterMm: bodyDiameterMm,
     }));
 
     const baseProfile: SupportTipProfile = {
         type: 'disk',
         contactDiameterMm: tipContactDiameterMm,
-        bodyDiameterMm: hostDiameterMm,
+        bodyDiameterMm,
         lengthMm: settings.tip.lengthMm,
         penetrationMm: settings.tip.penetrationMm,
         diskThicknessMm: 0.1,
@@ -101,7 +107,7 @@ export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const profile: SupportTipProfile = {
         ...baseProfile,
         lengthMm,
-        bodyDiameterMm: hostDiameterMm,
+        bodyDiameterMm,
     };
 
     const contactCone: ContactCone = {

@@ -4177,16 +4177,33 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
             }
         }
 
+        const activeJoint = (next.joint ?? entity.joint) as Joint | undefined;
+        const inlineSegments = next.segments as Segment[] | undefined;
+        const baseHostDiameter = (inlineSegments && inlineSegments.length > 0)
+            ? inlineSegments[0]!.diameter
+            : (topRadiusField && typeof next[topRadiusField] === 'number'
+                ? (next[topRadiusField] as number)
+                : settings.shaft.diameterMm);
+        if (activeJoint && baseHostDiameter > 0) {
+            const minJointDiameter = baseHostDiameter + JOINT_DIAMETER_OFFSET_MM;
+            if (activeJoint.diameter < minJointDiameter) {
+                next.joint = { ...activeJoint, diameter: minJointDiameter };
+            }
+        }
+    }
+
+    if (descriptor.hasSegments) {
         const nextSegments = next.segments as Segment[] | undefined;
-        const hostShaftDiameter = (nextSegments && nextSegments.length > 0)
+        const topRadiusField = descriptor.lower.kind === 'inlineRoot' ? descriptor.lower.topRadiusField : undefined;
+        const terminalShaftDiameter = (nextSegments && nextSegments.length > 0)
             ? nextSegments[nextSegments.length - 1]!.diameter
             : (topRadiusField && typeof next[topRadiusField] === 'number'
                 ? (next[topRadiusField] as number)
                 : settings.shaft.diameterMm);
 
         const activeCone = (next.contactCone ?? nextContactCone) as ContactCone | undefined;
-        if (activeCone?.profile && hostShaftDiameter > 0) {
-            const clampedBody = Math.min(activeCone.profile.bodyDiameterMm, hostShaftDiameter);
+        if (activeCone?.profile && terminalShaftDiameter > 0) {
+            const clampedBody = Math.min(activeCone.profile.bodyDiameterMm, terminalShaftDiameter);
             if (clampedBody !== activeCone.profile.bodyDiameterMm) {
                 next.contactCone = {
                     ...activeCone,
@@ -4198,14 +4215,28 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
             }
         }
 
-        const activeJoint = (next.joint ?? entity.joint) as Joint | undefined;
-        const baseHostDiameter = (nextSegments && nextSegments.length > 0)
-            ? nextSegments[0]!.diameter
-            : hostShaftDiameter;
-        if (activeJoint && baseHostDiameter > 0) {
-            const minJointDiameter = baseHostDiameter + JOINT_DIAMETER_OFFSET_MM;
-            if (activeJoint.diameter < minJointDiameter) {
-                next.joint = { ...activeJoint, diameter: minJointDiameter };
+        if (nextSegments && nextSegments.length > 0 && terminalShaftDiameter > 0) {
+            const minTerminalJointDiameter = terminalShaftDiameter + JOINT_DIAMETER_OFFSET_MM;
+            const lastIndex = nextSegments.length - 1;
+            const lastSeg = nextSegments[lastIndex]!;
+            const needTopJointBump = Boolean(lastSeg.topJoint && lastSeg.topJoint.diameter < minTerminalJointDiameter - 1e-6);
+            const needBottomSocketBump = Boolean(
+                activeCone?.socketJointId
+                && lastSeg.bottomJoint?.id === activeCone.socketJointId
+                && lastSeg.bottomJoint.diameter < minTerminalJointDiameter - 1e-6,
+            );
+            if (needTopJointBump || needBottomSocketBump) {
+                next.segments = nextSegments.map((seg, idx) => (idx !== lastIndex
+                    ? seg
+                    : {
+                        ...seg,
+                        ...(needTopJointBump && seg.topJoint
+                            ? { topJoint: { ...seg.topJoint, diameter: minTerminalJointDiameter } }
+                            : {}),
+                        ...(needBottomSocketBump && seg.bottomJoint
+                            ? { bottomJoint: { ...seg.bottomJoint, diameter: minTerminalJointDiameter } }
+                            : {}),
+                    }));
             }
         }
     }
