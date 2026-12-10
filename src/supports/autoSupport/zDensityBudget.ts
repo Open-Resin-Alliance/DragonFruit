@@ -35,6 +35,12 @@ export interface ComputeRegionDensityBudgetInput {
     regionAreaMm2?: number;
     /** Optional preset area per support (mm²) for preset-level structural density scaling. */
     areaPerSupportMm2?: number;
+    /** Optional elevated ungrounded column-base pad context (e.g. raised limb sole). */
+    columnBase?: {
+        peakPreMergeAreaMm2: number;
+        padAreaShare: number;
+        minPackingSpacingMm?: number;
+    };
 }
 
 /** Structural headroom multiplier over preset-level area density (`area / areaPerSupportMm2`). */
@@ -104,6 +110,59 @@ export function computeRegionDensityBudget(
     const nBase = Math.max(1, Math.round(input.nBase));
     const nTopo = Math.max(1, Math.min(nBase, Math.round(input.nTopo)));
     const zNorm = computeZNorm(input.regionMeanZ, input.zMin, input.zMax);
+
+    if (input.columnBase !== undefined) {
+        const wZ = 1.15;
+        const sMin = Math.max(1.20, input.columnBase.minPackingSpacingMm ?? 1.25);
+        const packingCap = input.regionAreaMm2 !== undefined && Number.isFinite(input.regionAreaMm2) && input.regionAreaMm2 > 0
+            ? Math.max(nBase, Math.floor(input.regionAreaMm2 / (0.65 * sMin * sMin)))
+            : nBase;
+        const structuralFromArea =
+            input.regionAreaMm2 !== undefined
+            && Number.isFinite(input.regionAreaMm2)
+            && input.regionAreaMm2 > 0
+            && input.areaPerSupportMm2 !== undefined
+            && Number.isFinite(input.areaPerSupportMm2)
+            && input.areaPerSupportMm2 > 0
+                ? Math.ceil((input.regionAreaMm2 / input.areaPerSupportMm2) * STRUCTURAL_HEADROOM_AREA_MULTIPLIER * wZ)
+                : 0;
+        const attribAreaMm2 = Math.max(
+            input.regionAreaMm2 ?? 0,
+            input.columnBase.peakPreMergeAreaMm2 * Math.min(1, Math.max(0, input.columnBase.padAreaShare)),
+        );
+        const structuralFromColumn =
+            input.areaPerSupportMm2 !== undefined
+            && Number.isFinite(input.areaPerSupportMm2)
+            && input.areaPerSupportMm2 > 0
+                ? Math.min(
+                    packingCap,
+                    Math.ceil((attribAreaMm2 / input.areaPerSupportMm2) * STRUCTURAL_HEADROOM_AREA_MULTIPLIER * 1.15),
+                )
+                : nBase;
+        const nMin = nBase <= 4
+            ? nBase
+            : Math.max(nTopo, Math.max(Math.ceil(0.80 * nBase), Math.round(0.85 * nBase)));
+        const rawColMax = nBase <= 4
+            ? Math.min(packingCap, nBase + 2)
+            : Math.min(packingCap, Math.max(Math.floor(1.20 * nBase), Math.round(1.15 * nBase)));
+        const nMax = Math.max(nMin, rawColMax);
+        const nZTarget = Math.min(nMax, Math.max(nMin, Math.round(nBase * 1.15)));
+        const nMaxStructural = Math.max(
+            nMax,
+            Math.min(packingCap, Math.max(structuralFromArea, structuralFromColumn)),
+        );
+        return {
+            nBase,
+            nTopo,
+            nMin,
+            nMax,
+            nMaxStructural,
+            nZTarget,
+            regionMeanZ: input.regionMeanZ,
+            zNorm,
+        };
+    }
+
     const wZ = 1.15 - 0.30 * zNorm;
 
     const structuralFromArea =

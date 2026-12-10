@@ -2948,6 +2948,8 @@ export function optimizeContactsByTraction(
         regionBudgets?: ReadonlyMap<string, RegionDensityBudget>;
         /** Optional model Z bounds for linear-Z retention and top-down pruning. */
         zRange?: ZRange;
+        /** Optional elevated ungrounded column-base pad lookup (keyed by island id). */
+        columnBaseByIslandId?: ReadonlyMap<string, ColumnBasePadInfo>;
     },
 ): TractionOptimizationResult {
     const profile = options?.profile ?? extractRepresentativeLayers(mesh, undefined, {
@@ -3141,6 +3143,7 @@ export function optimizeContactsByTraction(
                 && c.gridPoint
                 && !onWorldGrid
                 && !c.nearBase
+                && !c.columnBaseProtected
                 && !c.isStart
                 && !downwardLoadProtected.has(c)
                 && !growthProtected.has(c)
@@ -3187,6 +3190,7 @@ export function optimizeContactsByTraction(
                 && organicId(seed.candidate.id)
                 && !seed.candidate.id.startsWith('fill-bumper-')
                 && !seed.candidate.nearBase
+                && !seed.candidate.columnBaseProtected
                 && !seed.candidate.snappedMicroIslandId
                 && !growthProtected.has(seed.candidate)
                 && (seed.candidate.tipPos.z - resolvedZMin > 1.50),
@@ -3488,10 +3492,16 @@ export function optimizeContactsByTraction(
         // For gridded 2D cantilevered sheets (>= max(4, min(6, gridAreaThresholdMm2)),
         // width >= 0.85 mm, >= 3 owned seeds), Pass B already solved voxel Voronoi coverage,
         // so Pass C must not re-prune same-sheet perimeter pairs.
-        const isProtected2DSheet = ownedAliveCount >= 3
-            && (region.areaMm2 ?? 0) >= Math.max(4.0, Math.min(6.0, settings.gridAreaThresholdMm2))
-            && erodeFootprint(fp).count > 0
-            && computeFootprintMinorWidthMm(fp) >= 0.85;
+        const isColumnBaseRegion = Boolean(options?.columnBaseByIslandId?.has(region.id));
+        const isProtected2DSheet = isColumnBaseRegion
+            ? (ownedAliveCount >= 3
+                && (region.areaMm2 ?? 0) >= 2.5
+                && erodeFootprint(fp).count >= 0
+                && computeFootprintMinorWidthMm(fp) >= 0.75)
+            : (ownedAliveCount >= 3
+                && (region.areaMm2 ?? 0) >= Math.max(4.0, Math.min(6.0, settings.gridAreaThresholdMm2))
+                && erodeFootprint(fp).count > 0
+                && computeFootprintMinorWidthMm(fp) >= 0.85);
         for (let j = 0; j < seeds.length; j++) {
             if (!voronoi.alive[j]) continue;
             const seed = seeds[j];
@@ -3540,6 +3550,7 @@ export function optimizeContactsByTraction(
             const hardProtected = c.source !== 'overhang'
                 || c.id.startsWith('fill-bumper-')
                 || Boolean(c.nearBase)
+                || Boolean(c.columnBaseProtected)
                 || Boolean(c.isStart)
                 || Boolean(c.interior)
                 || downwardLoadProtected.has(c)

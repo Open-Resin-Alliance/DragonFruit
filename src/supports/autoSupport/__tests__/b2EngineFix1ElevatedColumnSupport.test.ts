@@ -12,8 +12,14 @@ import {
     type RepresentativeLayerProfile,
     type StefanPressureField,
 } from '../tractionOptimization';
-import { baseOverhangWindowMm } from '../gridPlacement';
+import {
+    baseOverhangWindowMm,
+    generateGridCandidates,
+    shouldUseDensityGrid,
+} from '../gridPlacement';
 import { replaceConsolidatedLedgerHost } from '../autoPlace';
+import { createDefaultAutoSupportSettings } from '../settings';
+import { computeRegionDensityBudget } from '../zDensityBudget';
 import type { CandidatePoint, ForestLedgerEntry } from '../types';
 
 function makeBox(
@@ -410,4 +416,217 @@ test('EF-C1: analyzeUngroundedComponentColumns fallback works on synthetic hand-
     assert.equal(columns[0].zBirthMm, 18.0);
     assert.equal(columns[0].zMergeMm, 45.0);
     assert.ok(padByIslandId.has('o-synth-sole'));
+});
+
+function makeRectPadIsland(
+    id: string,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number,
+    baseZ: number,
+    maxZ = baseZ,
+    angleDeg = 0,
+): DetectedIsland {
+    const base = makeRectIsland(id, minX, maxX, minY, maxY, baseZ, maxZ, angleDeg);
+    return {
+        ...base,
+        perimeterLoops: [[
+            [minX, minY, baseZ],
+            [maxX, minY, baseZ],
+            [maxX, maxY, baseZ],
+            [minX, maxY, baseZ],
+        ]],
+    };
+}
+
+for (const presetCase of [
+    { name: 'Old_Light_All_Minima', gridAreaThresholdMm2: 25, areaPerSupportMm2: 16 },
+    { name: 'Light', gridAreaThresholdMm2: 6, areaPerSupportMm2: 16 },
+]) {
+    test(`EF-C2 (${presetCase.name}): 75mm stepped heel + forefoot get 2D anti-curl perimeter rings with columnBaseProtected`, () => {
+        const mesh = makeFixtureAMesh(0);
+        const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm: 0.05 });
+        const heel = makeRectIsland('o-heel', 8, 13.5, -5.5, -2.7, 18, 18, 0);
+        const forefoot = makeRectIsland('o-forefoot', 8, 14.5, 1.5, 4.5, 19.8, 21.1, 12);
+        const baseWindowMm = baseOverhangWindowMm(75);
+        const { padByIslandId } = analyzeUngroundedComponentColumns(profile, [heel, forefoot], {
+            modelMinZ: 0,
+            baseWindowMm,
+            modelHeightMm: 75,
+        });
+
+        const settings = {
+            ...createDefaultAutoSupportSettings(),
+            sizingPreset: 'light' as const,
+            gridAreaThresholdMm2: presetCase.gridAreaThresholdMm2,
+            areaPerSupportMm2: presetCase.areaPerSupportMm2,
+        };
+
+        assert.equal(
+            shouldUseDensityGrid(heel, settings, 0, baseWindowMm, padByIslandId.get('o-heel')),
+            true,
+            'heel pad must be rescued into density grid',
+        );
+        assert.equal(
+            shouldUseDensityGrid(forefoot, settings, 0, baseWindowMm, padByIslandId.get('o-forefoot')),
+            true,
+            'forefoot pad must be rescued into density grid',
+        );
+
+        const cands = generateGridCandidates(
+            [heel, forefoot],
+            settings,
+            undefined,
+            'm',
+            false,
+            0,
+            0,
+            baseWindowMm,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { modelHeightMm: 75 },
+            padByIslandId,
+        );
+
+        const heelCands = cands.filter((c) => c.islandId === 'o-heel');
+        const forefootCands = cands.filter((c) => c.islandId === 'o-forefoot');
+        assert.ok(
+            heelCands.length >= 4 && heelCands.length <= 9,
+            `heel expected 4..9 supports, got ${heelCands.length}`,
+        );
+        assert.ok(
+            forefootCands.length >= 4 && forefootCands.length <= 9,
+            `forefoot expected 4..9 supports, got ${forefootCands.length}`,
+        );
+        assert.ok(
+            cands.length >= 8 && cands.length <= 16,
+            `total expected 8..16 supports, got ${cands.length}`,
+        );
+
+        for (const [label, list] of [['heel', heelCands], ['forefoot', forefootCands]] as const) {
+            const ys = list.map((c) => c.tipPos.y);
+            const ySpan = Math.max(...ys) - Math.min(...ys);
+            assert.ok(ySpan >= 1.8, `${label} 2D Y-span=${ySpan.toFixed(2)}mm must be >= 1.8mm (not 1D centerline)`);
+            for (const c of list) {
+                assert.equal(c.columnBaseProtected, true, `${label} candidate ${c.id} must have columnBaseProtected=true`);
+                assert.notEqual(c.nearBase, true, `${label} candidate ${c.id} must NOT pollute nearBase on elevated Z`);
+            }
+        }
+    });
+}
+
+test('EF-C2: 28mm mini stepped boot pins >= 4 corners per pad, while 3.0mm² toe tip is capped to <= 3 by packingCap', () => {
+    const parts = [
+        // Grounded left leg: z = [0, 17]
+        makeBox(-6, -2.5, -2, 2, 0, 17),
+        // Raised right heel: 2.4 x 1.75 mm @ z = [6.5, 8.0]
+        makeBox(2.5, 4.9, -2.2, -0.45, 6.5, 8.0),
+        // Arch: z = [7.4, 8.5]
+        makeBox(2.7, 4.9, -0.6, 0.7, 7.4, 8.5),
+        // Forefoot: 2.8 x 1.9 mm @ z = [7.2, 8.5]
+        makeBox(2.5, 5.3, 0.5, 2.4, 7.2, 8.5),
+        // Calf/thigh climbing to torso: z = [7.5, 17]
+        makeFrustumBox(3.8, 0.0, 1.1, 1.3, 7.5, 3.6, 0.0, 1.8, 1.8, 17),
+        // Torso: z = [17, 28]
+        makeBox(-6, 6, -3, 3, 17, 28),
+    ];
+    const merged = mergeGeometries(parts);
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm: 0.05 });
+    const heel = makeRectPadIsland('o-mini-heel', 2.5, 4.9, -2.2, -0.45, 6.5, 6.5, 0);
+    const forefoot = makeRectPadIsland('o-mini-forefoot', 2.5, 5.3, 0.5, 2.4, 7.2, 7.2, 0);
+    const baseWindowMm = baseOverhangWindowMm(28);
+    const { padByIslandId } = analyzeUngroundedComponentColumns(profile, [heel, forefoot], {
+        modelMinZ: 0,
+        baseWindowMm,
+        modelHeightMm: 28,
+    });
+
+    const settings = {
+        ...createDefaultAutoSupportSettings(),
+        sizingPreset: 'light' as const,
+        gridAreaThresholdMm2: 25,
+        areaPerSupportMm2: 16,
+    };
+
+    const cands = generateGridCandidates(
+        [heel, forefoot],
+        settings,
+        undefined,
+        'm',
+        false,
+        0,
+        0,
+        baseWindowMm,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        { modelHeightMm: 28 },
+        padByIslandId,
+    );
+    const heelCands = cands.filter((c) => c.islandId === 'o-mini-heel');
+    const forefootCands = cands.filter((c) => c.islandId === 'o-mini-forefoot');
+    assert.ok(heelCands.length >= 4, `28mm heel expected >= 4 corners, got ${heelCands.length}`);
+    assert.ok(forefootCands.length >= 4, `28mm forefoot expected >= 4 corners, got ${forefootCands.length}`);
+    assert.ok(cands.length >= 8 && cands.length <= 10, `28mm boot expected 8..10 total corners, got ${cands.length}`);
+
+    const toeBudget = computeRegionDensityBudget({
+        nBase: 2,
+        nTopo: 1,
+        regionMeanZ: 7.2,
+        zMin: 0,
+        zMax: 28,
+        regionAreaMm2: 3.0,
+        areaPerSupportMm2: 16,
+        columnBase: {
+            peakPreMergeAreaMm2: 40,
+            padAreaShare: 0.5,
+            minPackingSpacingMm: 1.25,
+        },
+    });
+    assert.ok(
+        toeBudget.nMax <= 3 && toeBudget.nMaxStructural <= 3,
+        `3.0mm² toe tip must be capped to <= 3 pins by packingCap (got nMax=${toeBudget.nMax}, nMaxStructural=${toeBudget.nMaxStructural})`,
+    );
+});
+
+test('EF-C2 (negative control): drooping 14mm² horizontal elbow (dZ=2.5mm < 5.0mm) stays shouldUseDensityGrid=false under Old_Light_All_Minima', () => {
+    const parts = [
+        makeBox(-12, 12, -8, 8, 0, 70),
+        makeBox(12, 34, -3, 3, 45, 52),
+        makeBox(24, 31, -1, 1, 42.5, 45.0),
+    ];
+    const merged = mergeGeometries(parts);
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm: 0.05 });
+    const elbowIsland = makeRectPadIsland('o-elbow', 24, 31, -1, 1, 42.5, 42.5, 0);
+    const baseWindowMm = baseOverhangWindowMm(70);
+    const { padByIslandId } = analyzeUngroundedComponentColumns(profile, [elbowIsland], {
+        modelMinZ: 0,
+        baseWindowMm,
+        modelHeightMm: 70,
+    });
+
+    const oldLightSettings = {
+        ...createDefaultAutoSupportSettings(),
+        sizingPreset: 'light' as const,
+        gridAreaThresholdMm2: 25,
+        areaPerSupportMm2: 16,
+    };
+    assert.equal(padByIslandId.get('o-elbow'), undefined);
+    assert.equal(
+        shouldUseDensityGrid(elbowIsland, oldLightSettings, 0, baseWindowMm, padByIslandId.get('o-elbow')),
+        false,
+        'drooping elbow must NOT be rescued into density grid under Old_Light_All_Minima',
+    );
 });

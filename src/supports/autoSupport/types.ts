@@ -56,6 +56,8 @@ export interface CandidatePoint {
     /** Base overhang within ANCHOR_HEIGHT_THRESHOLD_MM of the model's lowest Z.
      *  Preserves generated density on slightly sloped soles during dedup. */
     nearBase?: boolean;
+    /** Compact elevated ungrounded column-base sole contact; protected like nearBase without implying near-plate Z. */
+    columnBaseProtected?: boolean;
     /** Detached slice start island (`isDetached`): never dropped by 0.5 mm dedup
      *  or Voronoi pruning; only merged onto a contact covering the same slice layer. */
     isStart?: boolean;

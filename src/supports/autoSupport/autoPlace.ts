@@ -159,8 +159,10 @@ import {
     type TreeSynthesisGridConfig,
 } from './treeSynthesis';
 import {
+    analyzeUngroundedComponentColumns,
     isCavityBakedInMesh,
     optimizeContactsByTraction,
+    type ColumnBasePadInfo,
     type RepresentativeLayerProfile,
     type TractionOptimizationStats,
 } from './tractionOptimization';
@@ -1522,6 +1524,7 @@ export interface LoadCullOptions {
     tractionProfile?: RepresentativeLayerProfile;
     supportStrengthMpa?: number;
     bandShaftDiameterMm?: number;
+    columnBaseIslandIds?: ReadonlySet<string>;
 }
 
 export function cullLoadSurplusStandaloneOverhangs(
@@ -1755,6 +1758,7 @@ export function cullLoadSurplusStandaloneOverhangs(
             : 0;
         const promLimit = Math.max(0.35, policy.minProminenceMm);
         if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached
+            || Boolean(options?.columnBaseIslandIds?.has(island.id))
             || isPolicyProtectedIsland(island, policy)
             || (policy.supportAllMinimaIslands && nearCoveredMinima)
             || effectiveProminenceMm >= promLimit) {
@@ -9618,10 +9622,15 @@ function computeAutoSupportPlanImpl(
               liveCavityInput,
           )
         : null;
-    let toppleProfile: RepresentativeLayerProfile | undefined;
+    // Shared with the analysis panel: an in-process run seeds the cache the
+    // panel reads, so the same mesh is not sliced twice at the same height.
+    const toppleProfile: RepresentativeLayerProfile | undefined = resolvedMesh
+        ? getCachedRepresentativeLayers(resolvedMesh, layerHeightMm, !cavityBaked ? cavityMesh : undefined)
+        : undefined;
     let prePlacementTopple: ToppleRiskReport | undefined;
     if (
         resolvedMesh
+        && toppleProfile
         && poseStability
         && poseStability.bearingEdges > 0
         && poseStability.bearingAreaMm2 > 0
@@ -9630,9 +9639,6 @@ function computeAutoSupportPlanImpl(
         && poseStability.worstEdgeNormal
         && Math.hypot(poseStability.worstEdgeNormal.x, poseStability.worstEdgeNormal.y) > 1e-6
     ) {
-        // Shared with the analysis panel: an in-process run seeds the cache the
-        // panel reads, so the same mesh is not sliced twice at the same height.
-        toppleProfile = getCachedRepresentativeLayers(resolvedMesh, layerHeightMm, !cavityBaked ? cavityMesh : undefined);
         let centroidForTopple: { x: number; y: number; z?: number } | null = poseStability.worldCentroid ?? null;
         if (!centroidForTopple) {
             const localCentroid = geometryCentroidMm(resolvedMesh.geometry);
@@ -9706,6 +9712,15 @@ function computeAutoSupportPlanImpl(
             !i.steepFlat ||
             steepFlatNeedsCoverage(i.surfaceAreaMm2, toppleCoverageNeeded),
     );
+    const { minZ: modelMinZ, heightMm: modelHeightMm } = meshWorldZBounds(resolvedMesh);
+    const baseWindowMm = baseOverhangWindowMm(modelHeightMm);
+    const columnBaseByIslandId: ReadonlyMap<string, ColumnBasePadInfo> = toppleProfile
+        ? analyzeUngroundedComponentColumns(toppleProfile, baseIslandsToCover, {
+            modelMinZ,
+            baseWindowMm,
+            modelHeightMm,
+        }).padByIslandId
+        : new Map<string, ColumnBasePadInfo>();
     const policySelection = selectIslandsForPlacement(baseIslandsToCover, placementPolicy);
     const policySuppressedIds = new Set<string>();
     for (const sup of policySelection.suppressed) {
@@ -9728,7 +9743,10 @@ function computeAutoSupportPlanImpl(
     }
     if (resolvedMesh) {
         for (const isl of policySelection.selected) {
-            if (isTrivialWallBackedOverhangLedge(isl, placementPolicy, resolvedMesh, effectiveLayerHeightMm)) {
+            if (
+                !columnBaseByIslandId.has(isl.id)
+                && isTrivialWallBackedOverhangLedge(isl, placementPolicy, resolvedMesh, effectiveLayerHeightMm)
+            ) {
                 policySuppressedIds.add(isl.id);
             }
         }
@@ -9836,9 +9854,9 @@ function computeAutoSupportPlanImpl(
     // formation targets, but an over-budget cell may have no closer down-facing
     // surface. They are eligible for force-budget additions only.
     const forceBudgetSurfaces = collectForceBudgetSurfaces(islands, overhangIslands);
-    const { minZ: modelMinZ, heightMm: modelHeightMm } = meshWorldZBounds(resolvedMesh);
-    const baseWindowMm = baseOverhangWindowMm(modelHeightMm);
-    const eligible = overhangIslands.filter((i) => shouldUseDensityGrid(i, autoSettings, modelMinZ, baseWindowMm));
+    const eligible = overhangIslands.filter((i) =>
+        shouldUseDensityGrid(i, autoSettings, modelMinZ, baseWindowMm, columnBaseByIslandId.get(i.id)),
+    );
     if (eligible.length > 0) {
         let generated: CandidatePoint[] = [];
         try {
@@ -9860,6 +9878,7 @@ function computeAutoSupportPlanImpl(
                     bearingAreaMm2: poseStability?.bearingAreaMm2 ?? 0,
                     modelHeightMm,
                 },
+                columnBaseByIslandId,
             )
                 .map((c): CandidatePoint => ({ ...c, modelId }));
         } catch (e) {
@@ -10031,6 +10050,7 @@ function computeAutoSupportPlanImpl(
                 isl.steepFlat && effectiveMaxZ < maxZ && maxZ > isl.baseZ
                     ? Math.min(1, Math.max(0, (effectiveMaxZ - isl.baseZ) / (maxZ - isl.baseZ)))
                     : 1;
+            const colPad = columnBaseByIslandId.get(isl.id);
             regionBudgets.set(
                 isl.id,
                 computeRegionDensityBudget({
@@ -10041,6 +10061,15 @@ function computeAutoSupportPlanImpl(
                     zMax: modelZRange.zMax,
                     regionAreaMm2: rawAreaMm2 > 0 ? rawAreaMm2 * bandFrac : undefined,
                     areaPerSupportMm2: autoSettings.areaPerSupportMm2,
+                    ...(colPad
+                        ? {
+                            columnBase: {
+                                peakPreMergeAreaMm2: colPad.peakPreMergeAreaMm2,
+                                padAreaShare: colPad.padAreaShare,
+                                minPackingSpacingMm: Math.max(1.25, 2.2 * activeBand.tipContactDiameterMm),
+                            },
+                        }
+                        : {}),
                 }),
             );
         }
@@ -10063,6 +10092,7 @@ function computeAutoSupportPlanImpl(
                 gridConfig: liveGrid?.enabled ? { enabled: true, spacingMm: liveGrid.spacingMm } : undefined,
                 regionBudgets,
                 zRange: modelZRange,
+                columnBaseByIslandId,
             },
         );
         candidates = tractionResult.candidates;
@@ -10121,7 +10151,8 @@ function computeAutoSupportPlanImpl(
             if (!placementPolicy.supportAllIslands && placementPolicy.suppressTrivialOverhangLedges) {
                 const backedOverhangs = overhangIslands.filter(
                     (oh) =>
-                        !oh.steepFlat
+                        !columnBaseByIslandId.has(oh.id)
+                        && !oh.steepFlat
                         && !oh.interior
                         && !oh.isDetached
                         && !oh.startIsland
@@ -12297,6 +12328,7 @@ function computeAutoSupportPlanImpl(
                 tractionProfile,
                 supportStrengthMpa,
                 bandShaftDiameterMm: activeBand.shaftDiameterMm * autoSettings.sizeScale,
+                columnBaseIslandIds: columnBaseByIslandId.size > 0 ? new Set(columnBaseByIslandId.keys()) : undefined,
             },
         );
         if (cull.removed.length > 0) {
@@ -15377,6 +15409,10 @@ function computeAutoSupportPlanImpl(
                             }
                         }
                         if (!regionId) continue;
+                        if (columnBaseByIslandId.has(regionId)) {
+                            const colRegion = overhangIslands.find((r) => r.id === regionId);
+                            if (!colRegion || (colRegion.areaMm2 ?? 0) <= 64) continue;
+                        }
                         const rb = regionBudgets.get(regionId);
                         if (!rb) continue;
 

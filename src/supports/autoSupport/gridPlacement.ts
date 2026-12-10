@@ -24,6 +24,7 @@ import {
 } from './smoothScale';
 import { getSettings } from '../Settings/state';
 import { intraRegionZSpacingScale } from './zDensityBudget';
+import type { ColumnBasePadInfo } from './tractionOptimization';
 import {
     synthesizePlacementNormal,
     type PlacementNormalSynthesisOptions,
@@ -461,6 +462,8 @@ export interface BoundarySampleOptions {
     birthZoneBaseZ?: number;
     /** When true, measure chain arc length and dedup spacing in 3D surface metric (for steep tilted flats). */
     use3DArcLength?: boolean;
+    /** When true, tighten corner dedup floor so compact elevated column-base soles pin all corners. */
+    columnBasePad?: boolean;
 }
 
 type BoundarySampledVert = {
@@ -539,7 +542,7 @@ export function sampleBoundary2D(
 
     const deduped: Array<{ x: number; y: number; z: number; faceIndex?: number }> = [];
     const dedupedSloped: boolean[] = [];
-    const cornerMinDist = Math.max(1.4, spacing * 0.6);
+    const cornerMinDist = options?.columnBasePad ? Math.max(1.10, spacing * 0.55) : Math.max(1.4, spacing * 0.6);
     const cornerMinDistSq = cornerMinDist * cornerMinDist;
     const tiltEnabled = options?.tiltEnabled !== false;
     const leadFactor = options?.leadingEdgeFactor ?? 0.85;
@@ -1192,6 +1195,7 @@ export function shouldUseDensityGrid(
     settings: AutoSupportSettings,
     modelMinZ = 0,
     baseWindowMm = BASE_OVERHANG_WINDOW_DEFAULT_MM,
+    columnBaseInfo?: ColumnBasePadInfo,
 ): boolean {
     if (island.source !== 'overhang') return false;
     if ((island.areaMm2 ?? 0) >= settings.gridAreaThresholdMm2) return true;
@@ -1201,13 +1205,26 @@ export function shouldUseDensityGrid(
     if (!bounds) return false;
     const { minX, minY, maxX, maxY } = bounds;
     const major = Math.max(maxX - minX, maxY - minY);
+    const angle = island.overhangAngleDeg ?? 0;
+    const area = island.areaMm2 ?? 0;
+    if (
+        !island.interior
+        && !island.steepFlat
+        && columnBaseInfo !== undefined
+        && angle <= 38
+        && area >= 2.5
+        && ((island.maxZ ?? island.contact.z) - columnBaseInfo.zBirthMm) <= columnBaseInfo.windowMm * 1.65
+        && voxels !== undefined && voxels.count > 1
+    ) {
+        return true;
+    }
     if (!island.interior
         && !island.steepFlat
         && settings.gridAreaThresholdMm2 <= 25
         && (island.contact.z - modelMinZ) <= baseWindowMm
         && ((island.maxZ ?? island.contact.z) - modelMinZ) <= baseWindowMm * 1.5
         && voxels !== undefined && voxels.count > 1
-        && ((island.areaMm2 ?? 0) >= 2.0 || major >= 2.0)) {
+        && (area >= 2.0 || major >= 2.0)) {
         return true;
     }
     // Any overhang spanning at least the scaled threshold span (3mm at default
@@ -1488,6 +1505,8 @@ export function generateGridCandidates(
         bearingAreaMm2?: number;
         modelHeightMm?: number;
     },
+    /** Optional elevated ungrounded column-base pad lookup (keyed by island id). */
+    columnBaseByIslandId?: ReadonlyMap<string, ColumnBasePadInfo>,
 ): CandidatePoint[] {
     const baseSpacing = Math.sqrt(Math.max(settings.areaPerSupportMm2, 0.5));
     if (baseSpacing <= 0) return [];
@@ -1563,7 +1582,8 @@ export function generateGridCandidates(
         && (poseOptions?.bearingAreaMm2 ?? 0) <= 1e-3;
 
     for (const island of overhangIslands) {
-        if (!shouldUseDensityGrid(island, settings, resolvedMinZ, resolvedWindowMm)) continue;
+        const columnInfo = columnBaseByIslandId?.get(island.id);
+        if (!shouldUseDensityGrid(island, settings, resolvedMinZ, resolvedWindowMm, columnInfo)) continue;
         const baseSpacing = computeRegionSpacing(island, settings);
         const nominalSteepMult = steepFlatSpacingMultiplier(island, baseSpacing, partThicknessMm);
         // An internal ceiling is bridged to the cavity floor, not carried to
@@ -1580,7 +1600,14 @@ export function generateGridCandidates(
             && (island.contact.z - resolvedMinZ) <= resolvedWindowMm
             && ((island.maxZ ?? island.contact.z) - resolvedMinZ) <= resolvedWindowMm * 1.5;
         const isCompactNearPlate = nearPlateFlat && (island.areaMm2 ?? 0) <= 64;
-        if (isCompactNearPlate) {
+        const isColumnBasePad = !island.interior
+            && !island.steepFlat
+            && columnInfo !== undefined
+            && (island.overhangAngleDeg ?? 0) <= 38
+            && (island.areaMm2 ?? 0) >= 2.5
+            && ((island.maxZ ?? island.contact.z) - columnInfo.zBirthMm) <= columnInfo.windowMm * 1.65;
+        const isCompactColumnBase = isColumnBasePad && (island.areaMm2 ?? 0) <= 64;
+        if (isCompactNearPlate || isCompactColumnBase) {
             spacing = Math.max(1.8, Math.min(spacing * 0.9, 2.4));
         }
 
@@ -1617,6 +1644,7 @@ export function generateGridCandidates(
             mesh
             && !placementPolicy.supportAllIslands
             && placementPolicy.suppressTrivialOverhangLedges
+            && !isColumnBasePad
             && !island.steepFlat
             && !island.interior
             && !island.isDetached
@@ -1727,9 +1755,10 @@ export function generateGridCandidates(
             return false;
         };
 
-        // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm²).
+        // Birth-zone rapid early-layer XY expansion detector (regions >= 16 mm², or >= 6 mm² for column-base pads).
         let birthZoneActive = false;
-        if ((island.areaMm2 ?? 0) >= 16.0 && !island.steepFlat && voxels.count > 0) {
+        const birthAreaGate = isColumnBasePad ? 6.0 : 16.0;
+        if ((island.areaMm2 ?? 0) >= birthAreaGate && !island.steepFlat && voxels.count > 0) {
             let bMinX = Infinity;
             let bMaxX = -Infinity;
             let bMinY = Infinity;
@@ -1857,12 +1886,49 @@ export function generateGridCandidates(
                 gridPoint: true,
                 interior: island.interior,
                 nearBase: (isCompactNearPlate && (emitZ - resolvedMinZ) <= resolvedWindowMm) || undefined,
+                columnBaseProtected: (isCompactColumnBase && columnInfo !== undefined && (emitZ - columnInfo.zBirthMm) <= columnInfo.windowMm * 1.5) || undefined,
             });
             regionEmittedXY.push({ x: emitX, y: emitY });
         };
 
         const majorDim = Math.max(width, height);
+        let obbMinorMm = minDim;
+        if (isColumnBasePad && voxels.count >= 2) {
+            let sumX = 0;
+            let sumY = 0;
+            for (let i = 0; i < voxels.count; i++) {
+                sumX += footprintX(voxels, i);
+                sumY += footprintY(voxels, i);
+            }
+            const cx = sumX / voxels.count;
+            const cy = sumY / voxels.count;
+            let sxx = 0;
+            let syy = 0;
+            let sxy = 0;
+            for (let i = 0; i < voxels.count; i++) {
+                const dx = footprintX(voxels, i) - cx;
+                const dy = footprintY(voxels, i) - cy;
+                sxx += dx * dx;
+                syy += dy * dy;
+                sxy += dx * dy;
+            }
+            if (sxx + syy >= 1e-12) {
+                const theta = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+                const ux = -Math.sin(theta);
+                const uy = Math.cos(theta);
+                let lo = Infinity;
+                let hi = -Infinity;
+                for (let i = 0; i < voxels.count; i++) {
+                    const proj = footprintX(voxels, i) * ux + footprintY(voxels, i) * uy;
+                    if (proj < lo) lo = proj;
+                    if (proj > hi) hi = proj;
+                }
+                obbMinorMm = Math.max(0, hi - lo);
+            }
+        }
+        const suppressNarrowRib = isColumnBasePad && Math.max(minDim, obbMinorMm) >= 1.6 && obbMinorMm >= 1.55;
         const narrowRibMode = !useWorldLattice
+            && !suppressNarrowRib
             && minDim >= 0.6
             && minDim < Math.max(2.0, ringSpacing * 1.1)
             && majorDim >= Math.max(3.0, minDim * 2.2);
@@ -2078,6 +2144,7 @@ export function generateGridCandidates(
                         tiltEnabled: !island.interior && tiltSin >= 0.087,
                         birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                         use3DArcLength: !isSliver && cosTheta < 0.90,
+                        columnBasePad: isCompactColumnBase,
                     },
                 ) ?? [];
                 const keptWorldRing: Array<{ x: number; y: number; z: number }> = [];
@@ -2135,6 +2202,7 @@ export function generateGridCandidates(
                     tiltEnabled: !island.interior && tiltSin >= 0.087,
                     birthZoneBaseZ: birthZoneActive ? island.baseZ : undefined,
                     use3DArcLength: !isSliver && cosTheta < 0.90,
+                    columnBasePad: isCompactColumnBase,
                 },
             ) ?? [];
             for (const b of boundary) {

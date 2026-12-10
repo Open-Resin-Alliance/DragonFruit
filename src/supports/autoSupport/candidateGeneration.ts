@@ -1177,7 +1177,13 @@ export function deduplicateCandidates(
                         const effBaseRadiusSq = cProtected
                             ? (0.42 * (c.tipDiameterMm ?? smallIslandTipDiameterMm())) ** 2
                             : baseRadiusSq;
-                        if (c.source !== 'overhang' || r.source !== 'overhang' || (c.nearBase && r.nearBase) || bothShallowOverhang) {
+                        if (
+                            c.source !== 'overhang'
+                            || r.source !== 'overhang'
+                            || (c.nearBase && r.nearBase)
+                            || (c.columnBaseProtected && r.columnBaseProtected)
+                            || bothShallowOverhang
+                        ) {
                             if (r.tipPos.z > c.tipPos.z + 0.25) continue;
                             const ddz = c.tipPos.z - r.tipPos.z;
                             if (cProtected && r.source === 'overhang' && xySq + ddz * ddz > effBaseRadiusSq) {
