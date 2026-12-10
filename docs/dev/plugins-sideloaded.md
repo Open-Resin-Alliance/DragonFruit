@@ -162,7 +162,17 @@ Rules the host enforces, in this order:
 looks encoders up by exact output extension, so the package has to declare
 extensions before anything starts. `formats[].multiTank: true` says the format can
 carry more than one material; the printer profile shows its Material Mode control
-only for such a format.
+only for such a format. `formats[].fileExportable: false` marks a device-only
+format: the artifact exists only for delivery, so the slicer omits slice-to-file
+and UVTools, and the printer preset is routed through network setup instead of
+being added as a local file printer.
+
+Large geometry does not ride in the control frame. When a job's
+`triangles_xyz` exceeds 4 MiB, the host writes the buffer to a temporary file as
+little-endian `f32`, sends `triangles_xyz: []`, and adds a `trianglesPath` field
+to the job JSON. A process that needs the mesh reads that path and fills its own
+triangle buffer; the host removes the file when the encode session ends. This
+keeps an 833k-triangle job (about 141 MiB as JSON) under the 64 MiB frame cap.
 
 ### Profile content
 

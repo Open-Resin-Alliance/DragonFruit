@@ -151,6 +151,11 @@ pub struct FormatDecl {
     /// `exf` / `exm` for one container with two layouts).
     #[serde(default)]
     pub file_extension_from_version: bool,
+    /// When false the artifact exists only to be delivered to the device; the
+    /// renderer must not offer it as a downloadable file and the printer becomes
+    /// network-required. Absent means true.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_exportable: Option<bool>,
 }
 
 impl FormatDecl {
@@ -1152,6 +1157,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
+                file_exportable: None,
             }],
             network: None,
             file_types: Vec::new(),

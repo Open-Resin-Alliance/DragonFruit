@@ -21,6 +21,8 @@ export type SideloadedFormat = {
   formatVersions?: Array<{ id: string; label: string; isDefault?: boolean }>;
   /** The selected version doubles as the output file extension (`exf` / `exm`). */
   fileExtensionFromVersion?: boolean;
+  /** False when the artifact only ships to the device; absent means exportable. */
+  fileExportable?: boolean;
 };
 
 export type SideloadedManifest = {

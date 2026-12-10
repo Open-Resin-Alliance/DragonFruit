@@ -627,7 +627,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             network: None,
             file_types: Vec::new(),
             printer_presets: Vec::new(),

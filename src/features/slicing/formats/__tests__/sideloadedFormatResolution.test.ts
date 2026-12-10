@@ -7,6 +7,8 @@ import {
 } from '@/features/plugins/sideloadedFileTypeRegistry';
 import {
   getAvailableOutputFormatOptions,
+  outputFormatIsFileExportable,
+  printerPresetRequiresNetworkConnection,
   resolveOutputFileExtension,
   resolveOutputFormatVersion,
   resolveSlicingFormatDefinitionByOutput,
@@ -68,6 +70,29 @@ test('a sideloaded format can offer versions that are the output extension', () 
 
   const option = getAvailableOutputFormatOptions().find((entry) => entry.value === '.exf');
   assert.equal(option?.label, 'Echo container', 'the picker names the format only');
+  applySideloadedOutputFormats([]);
+});
+
+// A format that only ships to a machine has no file to keep: the definition has
+// to carry that through so the printer is routed through network setup and the
+// slice-to-file action disappears.
+test('a device-only sideloaded format requires the network and hides the file', () => {
+  applySideloadedOutputFormats([
+    {
+      pluginId: 'example.device',
+      pluginName: 'Device Only',
+      extension: '.dev',
+      displayName: 'Device job',
+      fileExportable: false,
+    },
+  ]);
+
+  assert.equal(outputFormatIsFileExportable('.dev'), false);
+  assert.equal(
+    printerPresetRequiresNetworkConnection({ display: { outputFormat: '.dev' } } as never),
+    true,
+  );
+  assert.equal(resolveSlicingFormatDefinitionByOutput('.dev')?.fileExportable, false);
   applySideloadedOutputFormats([]);
 });
 

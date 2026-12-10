@@ -8,7 +8,10 @@
 //! for PNG layers (the trait's default) because that is the contract the protocol
 //! ships today; a format that needs masks is a protocol addition, not a flag.
 
+use std::fs::File;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use dragonfruit_plugin_package as package;
 use dragonfruit_plugin_sdk as sdk;
@@ -27,6 +30,82 @@ const RLE_SLOT_BYTES: u32 = 1024 * 1024;
 /// One raw mask byte per source pixel; a 12K layer is ~86 MB, so the cap is the
 /// largest layer the ring will map rather than a policy.
 const RAW_MASK_SLOT_CAP_BYTES: u64 = 256 * 1024 * 1024;
+/// Keep the control-frame job small. Larger geometry travels as raw `f32`
+/// little-endian in a temp file, with its path in `trianglesPath`; the SDK's
+/// control frame cap is 64 MiB, and an 833k-triangle job is ~141 MiB of JSON.
+const GEOMETRY_JSON_LIMIT_BYTES: usize = 4 * 1024 * 1024;
+static NEXT_GEOMETRY: AtomicU64 = AtomicU64::new(1);
+
+fn write_geometry_file(triangles: &[f32]) -> Result<PathBuf, SlicerV3Error> {
+    let path = std::env::temp_dir().join(format!(
+        "dragonfruit-encoder-geometry-{}-{}.f32",
+        std::process::id(),
+        NEXT_GEOMETRY.fetch_add(1, Ordering::Relaxed),
+    ));
+    let mut file = File::create(&path).map_err(|error: std::io::Error| {
+        SlicerV3Error::ExternalEncoder(format!("geometry file: {error}"))
+    })?;
+    let mut buffer = Vec::with_capacity(64 * 1024);
+    for value in triangles {
+        buffer.extend_from_slice(&value.to_le_bytes());
+        if buffer.len() >= 64 * 1024 {
+            file.write_all(&buffer).map_err(|error: std::io::Error| {
+                SlicerV3Error::ExternalEncoder(format!("geometry file: {error}"))
+            })?;
+            buffer.clear();
+        }
+    }
+    if !buffer.is_empty() {
+        file.write_all(&buffer).map_err(|error: std::io::Error| {
+            SlicerV3Error::ExternalEncoder(format!("geometry file: {error}"))
+        })?;
+    }
+    file.flush().map_err(|error: std::io::Error| {
+        SlicerV3Error::ExternalEncoder(format!("geometry file: {error}"))
+    })?;
+    Ok(path)
+}
+
+/// The job value a sideloaded encoder receives. Small geometry stays inline;
+/// large geometry is written beside it and referenced by `trianglesPath`.
+fn plugin_job_json(
+    job: &SliceJobV3,
+) -> Result<(serde_json::Value, Option<PathBuf>), SlicerV3Error> {
+    let geometry_bytes = job
+        .triangles_xyz
+        .len()
+        .saturating_mul(std::mem::size_of::<f32>());
+    if geometry_bytes <= GEOMETRY_JSON_LIMIT_BYTES {
+        return Ok((
+            serde_json::to_value(job).map_err(|error| SlicerV3Error::Json(error.to_string()))?,
+            None,
+        ));
+    }
+
+    let geometry_path = write_geometry_file(&job.triangles_xyz)?;
+    let mut inline = job.clone();
+    inline.triangles_xyz.clear();
+    let mut value = match serde_json::to_value(&inline) {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = std::fs::remove_file(&geometry_path);
+            return Err(SlicerV3Error::Json(error.to_string()));
+        }
+    };
+    if let Some(object) = value.as_object_mut() {
+        object.insert(
+            "trianglesPath".to_string(),
+            serde_json::Value::String(geometry_path.to_string_lossy().into_owned()),
+        );
+    }
+    Ok((value, Some(geometry_path)))
+}
+
+fn cleanup_geometry(path: &Option<PathBuf>) {
+    if let Some(path) = path {
+        let _ = std::fs::remove_file(path);
+    }
+}
 
 pub struct SideloadedEncoder {
     root: PathBuf,
@@ -75,6 +154,15 @@ struct SideloadedRleSink {
     wire: Vec<u8>,
     /// The package declared that it can store one stream per tank.
     multi_tank: bool,
+    /// Large job geometry written beside the control channel; removed with the
+    /// sink so an aborted slice does not leave a multi-megabyte temp file.
+    geometry_path: Option<PathBuf>,
+}
+
+impl Drop for SideloadedRleSink {
+    fn drop(&mut self) {
+        cleanup_geometry(&self.geometry_path);
+    }
 }
 
 impl SideloadedRleSink {
@@ -144,6 +232,13 @@ impl RleStreamEncoder for SideloadedRleSink {
 /// `SlotKind::RawMask` slot describes.
 struct SideloadedMaskSink {
     session: Option<plugin_sideload_runtime::EncodeSession>,
+    geometry_path: Option<PathBuf>,
+}
+
+impl Drop for SideloadedMaskSink {
+    fn drop(&mut self) {
+        cleanup_geometry(&self.geometry_path);
+    }
 }
 
 impl RawMaskStreamEncoder for SideloadedMaskSink {
@@ -236,9 +331,8 @@ impl FormatEncoder for SideloadedEncoder {
         if self.layer_kind != package::LayerKind::Rle {
             return Ok(None);
         }
-        let job_json =
-            serde_json::to_value(job).map_err(|error| SlicerV3Error::Json(error.to_string()))?;
-        let session = plugin_sideload_runtime::EncodeSession::start(
+        let (job_json, geometry_path) = plugin_job_json(job)?;
+        let session = match plugin_sideload_runtime::EncodeSession::start(
             &self.root,
             &self.manifest.id,
             &self.manifest,
@@ -246,12 +340,18 @@ impl FormatEncoder for SideloadedEncoder {
             job_json,
             job.total_layers,
             RLE_SLOT_BYTES,
-        )
-        .map_err(SlicerV3Error::ExternalEncoder)?;
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                cleanup_geometry(&geometry_path);
+                return Err(SlicerV3Error::ExternalEncoder(error));
+            }
+        };
         Ok(Some(Box::new(SideloadedRleSink {
             session: Some(session),
             wire: Vec::with_capacity(RLE_SLOT_BYTES as usize),
             multi_tank: self.multi_tank,
+            geometry_path,
         })))
     }
 
@@ -269,8 +369,8 @@ impl FormatEncoder for SideloadedEncoder {
                 "a {mask_bytes}-byte raw mask layer does not fit the ring (cap {RAW_MASK_SLOT_CAP_BYTES})"
             )));
         }
-        let job_json = serde_json::to_value(job).map_err(|error| SlicerV3Error::Json(error.to_string()))?;
-        let session = plugin_sideload_runtime::EncodeSession::start(
+        let (job_json, geometry_path) = plugin_job_json(job)?;
+        let session = match plugin_sideload_runtime::EncodeSession::start(
             &self.root,
             &self.manifest.id,
             &self.manifest,
@@ -278,9 +378,17 @@ impl FormatEncoder for SideloadedEncoder {
             job_json,
             job.total_layers,
             mask_bytes as u32,
-        )
-        .map_err(SlicerV3Error::ExternalEncoder)?;
-        Ok(Some(Box::new(SideloadedMaskSink { session: Some(session) })))
+        ) {
+            Ok(session) => session,
+            Err(error) => {
+                cleanup_geometry(&geometry_path);
+                return Err(SlicerV3Error::ExternalEncoder(error));
+            }
+        };
+        Ok(Some(Box::new(SideloadedMaskSink {
+            session: Some(session),
+            geometry_path,
+        })))
     }
 
     fn encode_container_to_path_with_progress(
@@ -296,16 +404,19 @@ impl FormatEncoder for SideloadedEncoder {
                 "a sideloaded encoder is fed PNG layers".to_string(),
             ));
         };
-        let mut job_json = serde_json::to_value(job).map_err(|error| SlicerV3Error::Json(error.to_string()))?;
+        let (mut job_json, geometry_path) = plugin_job_json(job)?;
         // The engine computes these only when `requires_area_stats` says so; hand
         // them over in the job, which is the only channel the batch path has.
         if self.requires_area_stats && !_layer_area_stats.is_empty() {
             if let Some(object) = job_json.as_object_mut() {
-                object.insert(
-                    "layerAreaStats".to_string(),
-                    serde_json::to_value(_layer_area_stats)
-                        .map_err(|error| SlicerV3Error::Json(error.to_string()))?,
-                );
+                let stats = match serde_json::to_value(_layer_area_stats) {
+                    Ok(stats) => stats,
+                    Err(error) => {
+                        cleanup_geometry(&geometry_path);
+                        return Err(SlicerV3Error::Json(error.to_string()));
+                    }
+                };
+                object.insert("layerAreaStats".to_string(), stats);
             }
         }
 
@@ -315,7 +426,7 @@ impl FormatEncoder for SideloadedEncoder {
             }
         };
 
-        plugin_sideload_runtime::encode_with_plugin(
+        let result = plugin_sideload_runtime::encode_with_plugin(
             &self.root,
             &self.manifest.id,
             &self.manifest,
@@ -324,8 +435,9 @@ impl FormatEncoder for SideloadedEncoder {
             layers,
             output_path,
             &mut progress,
-        )
-        .map_err(SlicerV3Error::ExternalEncoder)
+        );
+        cleanup_geometry(&geometry_path);
+        result.map_err(SlicerV3Error::ExternalEncoder)
     }
 }
 
@@ -397,7 +509,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],
@@ -454,7 +566,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],
@@ -495,7 +607,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             file_types: vec![package::FileTypeDecl {
                 extension: ".echo".to_string(),
                 display_name: "Echo project".to_string(),
@@ -576,7 +688,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             job_metadata_payloads: vec![package::JobMetadataPayloadDecl {
                 setting_path: "echo.embedScene".to_string(),
                 payload_path: "echo.sceneBase64".to_string(),
@@ -643,7 +755,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],
@@ -695,7 +807,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],
@@ -751,7 +863,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],

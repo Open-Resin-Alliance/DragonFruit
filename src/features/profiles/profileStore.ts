@@ -3333,6 +3333,7 @@ export function installPluginFromManifest(
         manifestSha256?: string;
         installTrust?: 'allowlisted' | 'unverified-user-approved';
         liabilityAcceptedAt?: string;
+        transient?: boolean;
     },
 ): InstalledProfilePlugin {
     ensureHydrated();

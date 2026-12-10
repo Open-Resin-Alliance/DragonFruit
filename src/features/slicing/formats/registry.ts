@@ -40,6 +40,7 @@ function resolveSideloadedSlicingFormat(
         isDefault: version.isDefault === true,
       })),
     fileExtensionFromVersion: match.fileExtensionFromVersion === true,
+    fileExportable: match.fileExportable !== false,
     notes: 'Sideloaded plugin format: encoded by the package process.',
   };
 }

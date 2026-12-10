@@ -101,6 +101,9 @@ fn main() {
         })
         .collect();
     let file_extension_from_version = arg("--file-extension-from-version").is_some();
+    // A format that only ships to a device has no file to keep; the renderer
+    // hides every save affordance and forces the printer through network setup.
+    let file_exportable = arg("--no-file-export").map(|_| false);
     let transport = match arg("--transport").as_deref() {
         None | Some("shm") => package::Transport::Shm,
         Some("pipe") => package::Transport::Pipe,
@@ -210,7 +213,8 @@ fn main() {
             multi_tank,
             format_versions: format_versions.clone(),
             file_extension_from_version,
-            })
+            file_exportable,
+        })
             .collect(),
         printer_presets: presets_path
             .map(|path| read_json_array(&path))

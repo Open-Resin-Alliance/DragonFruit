@@ -1045,7 +1045,7 @@ mod tests {
             multi_tank: false,
             format_versions: Vec::new(),
             file_extension_from_version: false,
-        }];
+            file_exportable: None,}];
         demo.file_types = vec![package::FileTypeDecl {
             extension: ".echo".to_string(),
             display_name: "Echo project".to_string(),
@@ -1169,7 +1169,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..crate::plugin_test_support::manifest(
                 "example.encoder",
                 vec![package::Capability::SlicerEncoder],
@@ -1286,7 +1286,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..manifest(vec![package::Capability::SlicerEncoder])
         };
         install_reference_plugin(&root, "echo_encoder", &manifest);
@@ -1324,7 +1324,7 @@ mod tests {
                 multi_tank: true,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             file_types: vec![package::FileTypeDecl {
                 extension: ".echo".to_string(),
                 display_name: "Echo project".to_string(),
@@ -1371,7 +1371,7 @@ mod tests {
                 multi_tank: false,
                 format_versions: Vec::new(),
                 file_extension_from_version: false,
-            }],
+                file_exportable: None,}],
             ..manifest(vec![package::Capability::SlicerEncoder])
         };
         install_reference_plugin(&root, "echo_encoder", &manifest);

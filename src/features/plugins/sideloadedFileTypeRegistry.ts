@@ -25,6 +25,8 @@ export type SideloadedOutputFormat = {
   formatVersions?: Array<{ id: string; label: string; isDefault?: boolean }>;
   /** The chosen version is the output file extension, not just a tag. */
   fileExtensionFromVersion?: boolean;
+  /** False when the artifact only ships to the device; absent means exportable. */
+  fileExportable?: boolean;
 };
 
 const EMPTY: SideloadedFileType[] = [];
@@ -84,6 +86,7 @@ function sameOutputFormat(left: SideloadedOutputFormat | undefined, right: Sidel
     || left.displayName !== right.displayName
     || (left.multiTank === true) !== (right.multiTank === true)
     || (left.fileExtensionFromVersion === true) !== (right.fileExtensionFromVersion === true)
+    || (left.fileExportable !== false) !== (right.fileExportable !== false)
   ) {
     return false;
   }

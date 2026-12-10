@@ -73,6 +73,9 @@ async function syncProfileContributions(plugins: InstalledSideloadedPlugin[]) {
 
     const registered = getInstalledProfilePlugins().find((entry) => entry.manifest.id === source.id);
     const unchanged = Boolean(registered)
+      // A restored entry predates transient persistence; force one re-install so
+      // its large manifest leaves localStorage.
+      && registered!.transient === true
       && registered!.manifest.version === source.version
       && sameList(registered!.manifest.printerPresets, printerPresets)
       && sameList(registered!.manifest.materialTemplates, materialTemplates)
@@ -100,7 +103,7 @@ async function syncProfileContributions(plugins: InstalledSideloadedPlugin[]) {
       printerPresets: printerPresets as PluginManifest['printerPresets'],
       materialTemplates: materialTemplates as PluginManifest['materialTemplates'],
     };
-    installPluginFromManifest(manifest, source.vendor.homepage ?? undefined);
+    installPluginFromManifest(manifest, source.vendor.homepage ?? undefined, { transient: true });
   }
 
   for (const entry of getInstalledProfilePlugins()) {
@@ -137,6 +140,7 @@ export function refreshSideloadedContributions(): Promise<void> {
                 isDefault: version.isDefault === true,
               })),
               fileExtensionFromVersion: format.fileExtensionFromVersion === true,
+              fileExportable: format.fileExportable !== false,
             });
           }
         }

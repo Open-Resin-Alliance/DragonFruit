@@ -513,6 +513,13 @@ export type InstalledProfilePlugin = {
   installTrust?: PluginInstallTrust;
   liabilityAcceptedAt?: string;
   installedAt: string;
+  /**
+   * A contribution re-derived from the host's installed-package list on every
+   * load. It is kept in memory only: persisting it duplicates the large package
+   * manifest (including inlined preset images) into localStorage, which is a
+   * 5 MB budget shared with the profile store.
+   */
+  transient?: boolean;
 };
 
 type PersistedPluginEnvelope = {
@@ -1085,6 +1092,7 @@ function sanitizeInstalledPlugin(input: unknown): InstalledProfilePlugin | null 
     installTrust,
     liabilityAcceptedAt,
     installedAt: typeof value.installedAt === 'string' ? value.installedAt : new Date().toISOString(),
+    transient: value.transient === true,
   };
 }
 
@@ -1093,7 +1101,10 @@ function save() {
   try {
     const envelope: PersistedPluginEnvelope = {
       version: STORAGE_VERSION,
-      plugins: externalPlugins,
+      // Sideloaded contributions are rebuilt from the host's installed-package
+      // list; writing their manifests (with inlined preset images) into this
+      // shared 5 MB budget is what exceeded the quota.
+      plugins: externalPlugins.filter((plugin) => plugin.transient !== true),
     };
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(envelope));
   } catch (error) {
@@ -1133,7 +1144,12 @@ export function getInstalledProfilePlugins(): InstalledProfilePlugin[] {
 export function installExternalProfilePlugin(
   manifestInput: PluginManifest,
   sourceUrl?: string,
-  options?: { manifestSha256?: string; installTrust?: PluginInstallTrust; liabilityAcceptedAt?: string },
+  options?: {
+    manifestSha256?: string;
+    installTrust?: PluginInstallTrust;
+    liabilityAcceptedAt?: string;
+    transient?: boolean;
+  },
 ): InstalledProfilePlugin {
   hydratePluginRegistry();
   const manifest = sanitizeManifest(manifestInput);
@@ -1159,6 +1175,7 @@ export function installExternalProfilePlugin(
     installTrust,
     liabilityAcceptedAt,
     installedAt: new Date().toISOString(),
+    transient: options?.transient === true,
   };
 
   externalPlugins = [
