@@ -1648,20 +1648,51 @@ export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometry
   });
 }
 
+/**
+ * Load a STEP file through the native tessellator. There is no renderer
+ * fallback: a B-rep cannot be drawn without a CAD kernel, so a refusal (or the
+ * web build, which has no native side) surfaces as an error naming the reason.
+ */
+export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
+  if (!isTauriRuntime()) {
+    throw new Error('STEP import needs the desktop app. Export STL or 3MF to import it here.');
+  }
+  const filePath = options?.filePath;
+  const decoded = filePath
+    ? await decodeDfmx(await loadMeshFileFromNativePath(filePath, false))
+    : await decodeDfmx(await loadMeshBytes(new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()), false));
+  if (decoded.bodies.length === 0) {
+    throw new Error('STEP: the file has no solid bodies.');
+  }
+  return processGeometry(mergeBodyGeometries(decoded.bodies), options);
+}
+
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
   const opts = options?.skipClassification ? { ...options, nativeProcessingMode: 'none' as const } : options;
-  
+  const lowerName = (fileName ?? '').trim().toLowerCase();
+  const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
+
   if (fileUrlOrBuffer instanceof Uint8Array) {
+    if (isStep) {
+      const decoded = await decodeDfmx(await loadMeshBytes(fileUrlOrBuffer, false));
+      if (decoded.bodies.length === 0) {
+        throw new Error('STEP: the file has no solid bodies.');
+      }
+      return processGeometry(mergeBodyGeometries(decoded.bodies), opts);
+    }
     return loadStlGeometryFromBuffer(fileUrlOrBuffer, opts);
   }
 
   const fileUrl = fileUrlOrBuffer;
-  const ext = (fileName ?? '').trim().toLowerCase();
+  const ext = lowerName;
   if (ext.endsWith('.3mf')) {
     return load3mfGeometry(fileUrl, opts);
   }
   if (ext.endsWith('.obj')) {
     return loadObjGeometry(fileUrl, opts);
+  }
+  if (isStep) {
+    return loadStepGeometry(fileUrl, opts);
   }
   return loadStlGeometry(fileUrl, opts);
 }
