@@ -7065,6 +7065,22 @@ export function fanLeafToHost(
 // placement log spam is off by default (see setAutoSupportVerboseLogging).
 
 /** The sizing reasoning for one placed support: island area + active band + height factor. */
+/**
+ * Replace a consolidated host's entry in `forestLedger` in place so
+ * `countPlacedByRegion()` does not double-count converted trunks.
+ */
+export function replaceConsolidatedLedgerHost(
+    ledger: ForestLedgerEntry[],
+    hostId: string,
+    newKind: ForestLedgerEntry['kind'],
+    newEntityId: string,
+): boolean {
+    const hostEntryIdx = ledger.findIndex((e) => e.entityId === hostId);
+    if (hostEntryIdx < 0) return false;
+    ledger[hostEntryIdx] = { ...ledger[hostEntryIdx], kind: newKind, entityId: newEntityId };
+    return true;
+}
+
 export function forestSizingNote(entry: ForestLedgerEntry, actualShaftMm: number): string {
     const areaInput = Math.max(entry.areaMm2, 0.01);
     // The placed/sized ratio, including the height and model terms. The old
@@ -11360,12 +11376,9 @@ function computeAutoSupportPlanImpl(
                     placed[branchResult.kind]++;
                     consolidated++;
                     convertedThisPass++;
-                    const hostEntry = forestLedger.find((e) => e.entityId === hostId);
-                    if (hostEntry) {
-                        // The type comes off the built result, so a renamed type
-                        // reaches here through the builder rather than a literal.
-                        forestLedger.push({ ...hostEntry, kind: branchResult.kind, entityId: branchResult.branchId });
-                    }
+                    // The type comes off the built result, so a renamed type
+                    // reaches here through the builder rather than a literal.
+                    replaceConsolidatedLedgerHost(forestLedger, hostId, branchResult.kind, branchResult.branchId);
                     continue;
                 }
                 consolidationBlockedHosts.add(hostId);
@@ -11392,10 +11405,7 @@ function computeAutoSupportPlanImpl(
             placed[fan.kind]++;
             consolidated++;
             convertedThisPass++;
-            const hostEntry = forestLedger.find((e) => e.entityId === hostId);
-            if (hostEntry) {
-                forestLedger.push({ ...hostEntry, kind: fan.kind, entityId: fan.entityId });
-            }
+            replaceConsolidatedLedgerHost(forestLedger, hostId, fan.kind, fan.entityId);
         }
         if (convertedThisPass === 0) break;
     }
@@ -13127,8 +13137,10 @@ function computeAutoSupportPlanImpl(
                     if (requeueItems.length > 0) {
                         let replaced = 0;
                         for (const item of requeueItems) {
+                            const prevEntry = forestLedger.find((e) => e.entityId === item.id);
                             const recandidate: CandidatePoint = {
                                 id: `${item.id}-requeue`,
+                                ...(prevEntry?.islandId ? { islandId: prevEntry.islandId } : {}),
                                 tipPos: item.cone.pos,
                                 tipNormal: item.cone.surfaceNormal ?? item.cone.normal,
                                 modelId,
@@ -13138,7 +13150,7 @@ function computeAutoSupportPlanImpl(
                                 priority: 0,
                                 tipDiameterMm: item.cone.profile?.maxContactDiameterMm ?? item.cone.profile?.contactDiameterMm,
                             };
-                            if (slimSpikeCandidateIds.has(item.id) || forestLedger.some((e) => e.entityId === item.id && slimSpikeCandidateIds.has(e.displayId))) {
+                            if (slimSpikeCandidateIds.has(item.id) || (prevEntry !== undefined && slimSpikeCandidateIds.has(prevEntry.displayId))) {
                                 slimSpikeCandidateIds.add(recandidate.id);
                             }
                             preResolvedCandidates.add(recandidate);
@@ -13159,6 +13171,7 @@ function computeAutoSupportPlanImpl(
                                         displayId: recandidate.id,
                                         kind: result.kind,
                                         entityId: result.entityId,
+                                        ...(prevEntry?.islandId ? { islandId: prevEntry.islandId } : {}),
                                         areaMm2: recandidate.islandAreaMm2,
                                         zHeight: recandidate.zHeight,
                                         preset: result.preset ?? presetForArea(recandidate.islandAreaMm2),
@@ -13233,13 +13246,15 @@ function computeAutoSupportPlanImpl(
                                         presets[wPreset]++;
                                         if (fan.entityId && isLedgerKind(fan.kind)) {
                                             const wave2DisplayId = `${item.id}-wave2`;
-                                            if (slimSpikeCandidateIds.has(item.id) || forestLedger.some((e) => e.entityId === item.id && slimSpikeCandidateIds.has(e.displayId))) {
+                                            const prevEntry = forestLedger.find((e) => e.entityId === item.id);
+                                            if (slimSpikeCandidateIds.has(item.id) || (prevEntry !== undefined && slimSpikeCandidateIds.has(prevEntry.displayId))) {
                                                 slimSpikeCandidateIds.add(wave2DisplayId);
                                             }
                                             forestLedger.push({
                                                 displayId: wave2DisplayId,
                                                 kind: fan.kind,
                                                 entityId: fan.entityId,
+                                                ...(prevEntry?.islandId ? { islandId: prevEntry.islandId } : {}),
                                                 areaMm2: 0.05,
                                                 zHeight: item.cone.pos.z,
                                                 preset: wPreset,

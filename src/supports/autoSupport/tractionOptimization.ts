@@ -7,7 +7,7 @@ import type { CandidatePoint } from './types';
 import type { AutoSupportSettings } from './settings';
 import { bridgeRadiusForAngleDeg } from './constants';
 import { DEFAULT_SUPPORT_BREAK_STRENGTH_MPA } from './greenMaterialCalibration';
-import { computeRegionSpacing, erodeFootprint, steepFlatAnchorBandTop } from './gridPlacement';
+import { baseOverhangWindowMm, computeRegionSpacing, erodeFootprint, steepFlatAnchorBandTop } from './gridPlacement';
 import { resolveSizingBand } from './parameterSizing';
 import { isSupportBlockedContact } from './supportBlockers';
 import { NOMINAL_PEEL_PRESSURE_MPA } from './treeSynthesis';
@@ -97,6 +97,37 @@ export interface RepresentativeLayer {
     stefanField?: StefanPressureField;
 }
 
+export interface UngroundedComponentColumn {
+    id: string;
+    zBirthMm: number;
+    zMergeMm: number;
+    unmergedSpanMm: number;
+    mergedIntoBase: boolean;
+    steppedSoleWindowMm: number;
+    earlyAreaP50Mm2: number;
+    peakPreMergeAreaMm2: number;
+    peakPreMergeZMm: number;
+    preMergeVolMm3: number;
+    birthFootprint: {
+        minX: number;
+        minY: number;
+        cellMm: number;
+        nx: number;
+        ny: number;
+        mask: Uint8Array;
+    };
+}
+
+export interface ColumnBasePadInfo {
+    columnId: string;
+    zBirthMm: number;
+    zMergeMm: number;
+    unmergedSpanMm: number;
+    windowMm: number;
+    peakPreMergeAreaMm2: number;
+    padAreaShare: number;
+}
+
 export interface RepresentativeLayerProfile {
     layers: RepresentativeLayer[];
     /**
@@ -115,6 +146,8 @@ export interface RepresentativeLayerProfile {
     peakAreaMm2: number;
     /** Total raw Z planes sampled before clustering. */
     sampledPlaneCount: number;
+    /** Elevated ungrounded 2D-slice component columns (e.g. raised limbs). */
+    ungroundedColumns?: UngroundedComponentColumn[];
 }
 
 /** One sampled plane: the peel curve's own resolution. */
@@ -537,6 +570,427 @@ function fillPlaneMask(segments: readonly number[], grid: LayerGrowthGrid): Uint
     return mask;
 }
 
+function fillPlaneMaskInto(
+    segments: readonly number[],
+    grid: LayerGrowthGrid,
+    mask: Uint8Array,
+    crossings: number[][],
+): void {
+    mask.fill(0);
+    for (let j = 0; j < grid.ny; j++) crossings[j].length = 0;
+    for (let s = 0; s + 3 < segments.length; s += 4) {
+        const px = segments[s];
+        const py = segments[s + 1];
+        const qx = segments[s + 2];
+        const qy = segments[s + 3];
+        if (py === qy) continue;
+        const yLo = Math.min(py, qy);
+        const yHi = Math.max(py, qy);
+        const jStart = Math.max(0, Math.ceil((yLo - grid.minY) / grid.cellMm - 0.5));
+        const jEnd = Math.min(grid.ny - 1, Math.floor((yHi - grid.minY) / grid.cellMm - 0.5));
+        for (let j = jStart; j <= jEnd; j++) {
+            const y = grid.minY + (j + 0.5) * grid.cellMm;
+            crossings[j].push(px + ((qx - px) * (y - py)) / (qy - py));
+        }
+    }
+    for (let j = 0; j < grid.ny; j++) {
+        const xs = crossings[j];
+        if (xs.length < 2) continue;
+        xs.sort((a, b) => a - b);
+        for (let i = 0; i + 1 < xs.length; i += 2) {
+            const iStart = Math.max(0, Math.ceil((xs[i] - grid.minX) / grid.cellMm - 0.5));
+            const iEnd = Math.min(grid.nx - 1, Math.floor((xs[i + 1] - grid.minX) / grid.cellMm - 0.5));
+            const row = j * grid.nx;
+            for (let ix = iStart; ix <= iEnd; ix++) mask[row + ix] = 1;
+        }
+    }
+}
+
+function medianOf(values: readonly number[]): number {
+    if (values.length === 0) return 0;
+    const sorted = [...values].sort((a, b) => a - b);
+    const mid = sorted.length >> 1;
+    return sorted.length % 2 === 1 ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid]);
+}
+
+function labelMaskComponents8(
+    mask: Uint8Array,
+    nx: number,
+    ny: number,
+    labels: Int32Array,
+    queue: Int32Array,
+): { compCount: number; cellCounts: number[] } {
+    labels.fill(0);
+    const cellCounts: number[] = [0];
+    let compCount = 0;
+    for (let j = 0; j < ny; j++) {
+        const row = j * nx;
+        for (let i = 0; i < nx; i++) {
+            const start = row + i;
+            if (mask[start] === 0 || labels[start] !== 0) continue;
+            compCount++;
+            labels[start] = compCount;
+            let head = 0;
+            let tail = 0;
+            queue[tail++] = start;
+            let count = 0;
+            while (head < tail) {
+                const cur = queue[head++];
+                count++;
+                const cj = Math.floor(cur / nx);
+                const ci = cur - cj * nx;
+                const j0 = cj > 0 ? cj - 1 : 0;
+                const j1 = cj + 1 < ny ? cj + 1 : ny - 1;
+                const i0 = ci > 0 ? ci - 1 : 0;
+                const i1 = ci + 1 < nx ? ci + 1 : nx - 1;
+                for (let nj = j0; nj <= j1; nj++) {
+                    const nRow = nj * nx;
+                    for (let ni = i0; ni <= i1; ni++) {
+                        const nIdx = nRow + ni;
+                        if (mask[nIdx] === 1 && labels[nIdx] === 0) {
+                            labels[nIdx] = compCount;
+                            queue[tail++] = nIdx;
+                        }
+                    }
+                }
+            }
+            cellCounts.push(count);
+        }
+    }
+    return { compCount, cellCounts };
+}
+
+interface ActiveReebLineage {
+    seq: number;
+    zBirthMm: number;
+    earlyAreas: number[];
+    peakPreMergeAreaMm2: number;
+    peakPreMergeZMm: number;
+    peakPreMergePlaneIdx: number;
+    preMergeVolMm3: number;
+    birthMask: Uint8Array;
+    lastSeenSliceT: number;
+    closed: boolean;
+}
+
+interface SliceComponentState {
+    anchoredToBase: boolean;
+    lineage: ActiveReebLineage | null;
+}
+
+interface UngroundedColumnExtractionResult {
+    columns: UngroundedComponentColumn[];
+    peakPreMergePlaneIdxById: Map<string, number>;
+    perComponentPosGrowth: Map<number, { prevIdx: number; posDeltaMm2: number }>;
+}
+
+function runReebColumnTracker(
+    sliceCount: number,
+    zAt: (t: number) => number,
+    planeIdxAt: (t: number) => number,
+    fillMaskAt: (t: number, mask: Uint8Array) => void,
+    grid: LayerGrowthGrid,
+    primaryBaseTopZ: number,
+    steppedSoleWindowMm: number,
+    zTopModelMm: number,
+): UngroundedColumnExtractionResult {
+    const columns: UngroundedComponentColumn[] = [];
+    const peakPreMergePlaneIdxById = new Map<string, number>();
+    const perComponentPosGrowth = new Map<number, { prevIdx: number; posDeltaMm2: number }>();
+    if (sliceCount <= 0 || grid.nx <= 0 || grid.ny <= 0) {
+        return { columns, peakPreMergePlaneIdxById, perComponentPosGrowth };
+    }
+
+    const gridLen = grid.nx * grid.ny;
+    const cellArea = grid.cellMm * grid.cellMm;
+    const currMask = new Uint8Array(gridLen);
+    let currLabels = new Int32Array(gridLen);
+    let prevLabels = new Int32Array(gridLen);
+    const bfsQueue = new Int32Array(gridLen);
+
+    const activeLineages: ActiveReebLineage[] = [];
+    let nextSeq = 0;
+
+    const finalizeLineage = (L: ActiveReebLineage, zMergeMm: number, mergedIntoBase: boolean) => {
+        if (L.closed) return;
+        L.closed = true;
+        const earlyAreaP50Mm2 = medianOf(L.earlyAreas);
+        const unmergedSpanMm = zMergeMm - L.zBirthMm;
+        const minClimb = Math.max(5.0, 1.25 * Math.sqrt(Math.max(0, earlyAreaP50Mm2)));
+        if (unmergedSpanMm >= minClimb && L.peakPreMergeAreaMm2 >= 2.0 && L.preMergeVolMm3 >= 8.0) {
+            const id = `col-${columns.length}`;
+            columns.push({
+                id,
+                zBirthMm: L.zBirthMm,
+                zMergeMm,
+                unmergedSpanMm,
+                mergedIntoBase,
+                steppedSoleWindowMm,
+                earlyAreaP50Mm2,
+                peakPreMergeAreaMm2: L.peakPreMergeAreaMm2,
+                peakPreMergeZMm: L.peakPreMergeZMm,
+                preMergeVolMm3: L.preMergeVolMm3,
+                birthFootprint: {
+                    minX: grid.minX,
+                    minY: grid.minY,
+                    cellMm: grid.cellMm,
+                    nx: grid.nx,
+                    ny: grid.ny,
+                    mask: L.birthMask,
+                },
+            });
+            peakPreMergePlaneIdxById.set(id, L.peakPreMergePlaneIdx);
+        }
+    };
+
+    let prevCompCount = 0;
+    let prevCellCounts: number[] = [0];
+    let prevCompState: SliceComponentState[] = [];
+    let zPrev = zAt(0);
+    let prevPlaneIdx = planeIdxAt(0);
+
+    for (let t = 0; t < sliceCount; t++) {
+        const zCurr = zAt(t);
+        const planeIdx = planeIdxAt(t);
+        fillMaskAt(t, currMask);
+        const { compCount, cellCounts } = labelMaskComponents8(currMask, grid.nx, grid.ny, currLabels, bfsQueue);
+
+        const parents: Array<Set<number>> = Array.from({ length: compCount + 1 }, () => new Set<number>());
+        if (t > 0 && compCount > 0 && prevCompCount > 0) {
+            const dz = Math.max(0, zCurr - zPrev);
+            const rCells = Math.min(3, Math.max(1, Math.ceil((dz * 1.4 + 0.25) / grid.cellMm)));
+            for (let j = 0; j < grid.ny; j++) {
+                const row = j * grid.nx;
+                const j0 = Math.max(0, j - rCells);
+                const j1 = Math.min(grid.ny - 1, j + rCells);
+                for (let i = 0; i < grid.nx; i++) {
+                    const c = currLabels[row + i];
+                    if (c === 0) continue;
+                    const pSet = parents[c];
+                    const i0 = Math.max(0, i - rCells);
+                    const i1 = Math.min(grid.nx - 1, i + rCells);
+                    for (let pj = j0; pj <= j1; pj++) {
+                        const pRow = pj * grid.nx;
+                        for (let pi = i0; pi <= i1; pi++) {
+                            const p = prevLabels[pRow + pi];
+                            if (p > 0) pSet.add(p);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Per-component positive area gain on multi-component slices so a tapering
+        // grounded cloak does not mask a newly born elevated sole.
+        if (t > 0 && compCount > 1) {
+            const prevChildCount = new Int32Array(prevCompCount + 1);
+            for (let c = 1; c <= compCount; c++) {
+                for (const p of parents[c]) prevChildCount[p]++;
+            }
+            let posDeltaMm2 = 0;
+            for (let c = 1; c <= compCount; c++) {
+                const areaC = cellCounts[c] * cellArea;
+                let parentShare = 0;
+                for (const p of parents[c]) {
+                    parentShare += (prevCellCounts[p] * cellArea) / Math.max(1, prevChildCount[p]);
+                }
+                const deltaC = areaC - parentShare;
+                if (deltaC > 0) posDeltaMm2 += deltaC;
+            }
+            if (posDeltaMm2 >= GROWTH_MIN_ADDED_MM2) {
+                perComponentPosGrowth.set(planeIdx, { prevIdx: prevPlaneIdx, posDeltaMm2 });
+            }
+        }
+
+        const compState: SliceComponentState[] = new Array(compCount + 1);
+        for (let c = 1; c <= compCount; c++) {
+            const pSet = parents[c];
+            if (t === 0 || pSet.size === 0) {
+                if (zCurr <= primaryBaseTopZ) {
+                    compState[c] = { anchoredToBase: true, lineage: null };
+                } else {
+                    const L: ActiveReebLineage = {
+                        seq: nextSeq++,
+                        zBirthMm: zCurr,
+                        earlyAreas: [],
+                        peakPreMergeAreaMm2: 0,
+                        peakPreMergeZMm: zCurr,
+                        peakPreMergePlaneIdx: planeIdx,
+                        preMergeVolMm3: 0,
+                        birthMask: new Uint8Array(gridLen),
+                        lastSeenSliceT: t,
+                        closed: false,
+                    };
+                    activeLineages.push(L);
+                    compState[c] = { anchoredToBase: false, lineage: L };
+                }
+            } else if (pSet.size === 1) {
+                const p = pSet.values().next().value as number;
+                const ps = prevCompState[p];
+                if (!ps || ps.anchoredToBase || !ps.lineage || ps.lineage.closed) {
+                    compState[c] = { anchoredToBase: true, lineage: null };
+                } else {
+                    compState[c] = { anchoredToBase: false, lineage: ps.lineage };
+                }
+            } else {
+                let anyAnchored = false;
+                const incomingSet = new Set<ActiveReebLineage>();
+                for (const p of pSet) {
+                    const ps = prevCompState[p];
+                    if (!ps || ps.anchoredToBase) {
+                        anyAnchored = true;
+                    } else if (ps.lineage && !ps.lineage.closed) {
+                        incomingSet.add(ps.lineage);
+                    }
+                }
+                if (anyAnchored) {
+                    compState[c] = { anchoredToBase: true, lineage: null };
+                    for (const L of incomingSet) finalizeLineage(L, zCurr, true);
+                } else if (incomingSet.size === 0) {
+                    compState[c] = { anchoredToBase: true, lineage: null };
+                } else if (incomingSet.size === 1) {
+                    const sole = incomingSet.values().next().value as ActiveReebLineage;
+                    compState[c] = { anchoredToBase: false, lineage: sole };
+                } else {
+                    const incoming = [...incomingSet].sort((a, b) => a.zBirthMm - b.zBirthMm || a.seq - b.seq);
+                    const oldest = incoming[0];
+                    compState[c] = { anchoredToBase: false, lineage: oldest };
+                    for (let idx = 1; idx < incoming.length; idx++) {
+                        const ly = incoming[idx];
+                        const earlyP50 = medianOf(ly.earlyAreas);
+                        const minClimbY = Math.max(5.0, 1.25 * Math.sqrt(Math.max(0, earlyP50)));
+                        if (zCurr - ly.zBirthMm >= minClimbY) {
+                            finalizeLineage(ly, zCurr, false);
+                        } else if (ly.zBirthMm - oldest.zBirthMm <= steppedSoleWindowMm) {
+                            for (let m = 0; m < gridLen; m++) {
+                                if (ly.birthMask[m] === 1) oldest.birthMask[m] = 1;
+                            }
+                            oldest.preMergeVolMm3 += ly.preMergeVolMm3;
+                            ly.closed = true;
+                        } else {
+                            ly.closed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        // Accumulate stats for active ungrounded lineages on this slice.
+        const areaByLineage = new Map<ActiveReebLineage, number>();
+        let anyInBirthWindow = false;
+        const compBirthMaskTarget: Array<Uint8Array | null> = new Array(compCount + 1).fill(null);
+        for (let c = 1; c <= compCount; c++) {
+            const L = compState[c].lineage;
+            if (!L || L.closed) continue;
+            areaByLineage.set(L, (areaByLineage.get(L) ?? 0) + cellCounts[c] * cellArea);
+            if (zCurr <= L.zBirthMm + 1.5) {
+                compBirthMaskTarget[c] = L.birthMask;
+                anyInBirthWindow = true;
+            }
+        }
+        if (anyInBirthWindow) {
+            for (let m = 0; m < gridLen; m++) {
+                const c = currLabels[m];
+                if (c > 0) {
+                    const bm = compBirthMaskTarget[c];
+                    if (bm) bm[m] = 1;
+                }
+            }
+        }
+        const dzStep = t > 0
+            ? Math.max(0, zCurr - zPrev)
+            : (sliceCount > 1 ? Math.max(0, zAt(1) - zCurr) : 0.40);
+        for (const [L, areaL] of areaByLineage) {
+            L.lastSeenSliceT = t;
+            L.preMergeVolMm3 += areaL * dzStep;
+            if (zCurr <= L.zBirthMm + 1.5) {
+                L.earlyAreas.push(areaL);
+            }
+            if (areaL > L.peakPreMergeAreaMm2) {
+                L.peakPreMergeAreaMm2 = areaL;
+                L.peakPreMergeZMm = zCurr;
+                L.peakPreMergePlaneIdx = planeIdx;
+            }
+        }
+
+        // Finalize any open lineage that vanished before this slice.
+        if (t > 0) {
+            for (const L of activeLineages) {
+                if (!L.closed && L.lastSeenSliceT < t) {
+                    finalizeLineage(L, zPrev, false);
+                }
+            }
+        }
+
+        const tmp = prevLabels;
+        prevLabels = currLabels;
+        currLabels = tmp;
+        prevCompCount = compCount;
+        prevCellCounts = cellCounts;
+        prevCompState = compState;
+        zPrev = zCurr;
+        prevPlaneIdx = planeIdx;
+    }
+
+    for (const L of activeLineages) {
+        if (!L.closed) {
+            finalizeLineage(L, zTopModelMm, false);
+        }
+    }
+
+    return { columns, peakPreMergePlaneIdxById, perComponentPosGrowth };
+}
+
+function extractUngroundedColumnsFromSlices(
+    planeZ: Float64Array,
+    sliceSegments: readonly number[][],
+    bounds: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number },
+): UngroundedColumnExtractionResult {
+    const planeCount = planeZ.length;
+    if (planeCount < 2) {
+        return {
+            columns: [],
+            peakPreMergePlaneIdxById: new Map(),
+            perComponentPosGrowth: new Map(),
+        };
+    }
+    const dzSlice = (planeZ[planeCount - 1] - planeZ[0]) / (planeCount - 1);
+    const stride = Math.max(1, Math.round(0.40 / Math.max(1e-3, dzSlice)));
+    const trackedIndices: number[] = [];
+    for (let k = 0; k < planeCount; k += stride) trackedIndices.push(k);
+    if (trackedIndices[trackedIndices.length - 1] !== planeCount - 1) {
+        trackedIndices.push(planeCount - 1);
+    }
+
+    const spanX = Math.max(1e-3, bounds.maxX - bounds.minX);
+    const spanY = Math.max(1e-3, bounds.maxY - bounds.minY);
+    const spanZ = Math.max(1e-3, bounds.maxZ - bounds.minZ);
+    const cellMm = Math.max(0.45, Math.max(spanX, spanY) / 140);
+    const grid: LayerGrowthGrid = {
+        minX: bounds.minX,
+        minY: bounds.minY,
+        cellMm,
+        nx: Math.min(141, Math.floor(spanX / cellMm) + 1),
+        ny: Math.min(141, Math.floor(spanY / cellMm) + 1),
+    };
+    const crossings: number[][] = Array.from({ length: grid.ny }, () => []);
+    const primaryBaseTopZ = bounds.minZ <= 0.15
+        ? bounds.minZ + 0.35
+        : bounds.minZ + baseOverhangWindowMm(spanZ);
+    const steppedSoleWindowMm = Math.min(5.0, Math.max(2.5, 0.045 * spanZ));
+
+    return runReebColumnTracker(
+        trackedIndices.length,
+        (t) => planeZ[trackedIndices[t]],
+        (t) => trackedIndices[t],
+        (t, mask) => fillPlaneMaskInto(sliceSegments[trackedIndices[t]], grid, mask, crossings),
+        grid,
+        primaryBaseTopZ,
+        steppedSoleWindowMm,
+        planeZ[planeCount - 1],
+    );
+}
+
 /**
  * Consecutive-layer growth: every plane that added area over the one below,
  * with the added cells retained. Capped by count and total cells, largest
@@ -547,6 +1001,7 @@ function buildLayerGrowth(
     areas: Float64Array,
     sliceSegments: readonly number[][],
     bounds: { minX: number; minY: number; maxX: number; maxY: number },
+    perComponentPosGrowth?: ReadonlyMap<number, { prevIdx: number; posDeltaMm2: number }>,
 ): { growth: LayerGrowth[]; grid: LayerGrowthGrid } {
     const spanX = Math.max(1e-3, bounds.maxX - bounds.minX);
     const spanY = Math.max(1e-3, bounds.maxY - bounds.minY);
@@ -567,12 +1022,27 @@ function buildLayerGrowth(
         let previousIndex = k - 1;
         while (previousIndex >= 0 && areas[previousIndex] <= 0.05) previousIndex--;
         if (previousIndex < 0) continue;
-        const addedMm2 = areas[k] - areas[previousIndex];
-        if (addedMm2 < GROWTH_MIN_ADDED_MM2) continue;
+        const netAddedMm2 = areas[k] - areas[previousIndex];
+        const compGrowth = perComponentPosGrowth?.get(k);
+        if (compGrowth && compGrowth.posDeltaMm2 > netAddedMm2 && compGrowth.posDeltaMm2 >= GROWTH_MIN_ADDED_MM2) {
+            const refPrevIdx = compGrowth.prevIdx;
+            const prevA = areas[refPrevIdx] > 0.5 ? areas[refPrevIdx] : areas[previousIndex];
+            const ratio = prevA > 0.5
+                ? Math.max(areas[k] / prevA, (prevA + compGrowth.posDeltaMm2) / prevA)
+                : 1;
+            candidates.push({
+                index: k,
+                previousIndex: refPrevIdx,
+                addedMm2: compGrowth.posDeltaMm2,
+                ratio,
+            });
+            continue;
+        }
+        if (netAddedMm2 < GROWTH_MIN_ADDED_MM2) continue;
         candidates.push({
             index: k,
             previousIndex,
-            addedMm2,
+            addedMm2: netAddedMm2,
             ratio: areas[previousIndex] > 0.5 ? areas[k] / areas[previousIndex] : 1,
         });
     }
@@ -1083,6 +1553,46 @@ export function extractRepresentativeLayers(
     }
     flushCluster(planeCount - 1);
 
+    const columnExtraction = extractUngroundedColumnsFromSlices(
+        planeZ,
+        sliceSegments,
+        { minX, maxX, minY, maxY, minZ, maxZ },
+    );
+    const ungroundedColumns = columnExtraction.columns;
+
+    // Guarantee a pre-merge peak RepresentativeLayer for each qualifying elevated
+    // ungrounded column. When no ungrounded columns exist, `layers` stays bit-identical.
+    if (ungroundedColumns.length > 0) {
+        let insertedAny = false;
+        for (const col of ungroundedColumns) {
+            const peakIdx = columnExtraction.peakPreMergePlaneIdxById.get(col.id);
+            if (peakIdx === undefined) continue;
+            const zUpper = col.mergedIntoBase ? col.zMergeMm - 0.05 : col.zMergeMm + 0.1;
+            const minRequiredArea = 0.85 * Math.max(areas[peakIdx], col.peakPreMergeAreaMm2);
+            const hasPreMergeLayer = layers.some(
+                (l) => l.zMm >= col.zBirthMm && l.zMm <= zUpper && l.areaMm2 >= minRequiredArea,
+            );
+            if (hasPreMergeLayer) continue;
+            const field = solveStefanFieldFromSegments(sliceSegments[peakIdx]);
+            if (!field) continue;
+            layers.push({
+                zMm: planeZ[peakIdx],
+                areaMm2: areas[peakIdx],
+                areaJumpRatio: 1.0,
+                clusterSpanCount: 1,
+                stefanField: field,
+            });
+            insertedAny = true;
+        }
+        if (insertedAny) {
+            layers.sort((a, b) => a.zMm - b.zMm);
+            for (let li = 1; li < layers.length; li++) {
+                const prevA = layers[li - 1].areaMm2;
+                layers[li].areaJumpRatio = prevA > 0.5 ? layers[li].areaMm2 / prevA : 1.0;
+            }
+        }
+    }
+
     // Partition representative layers into plate-grounded solid core vs floating/fringe.
     // When the model sits on the build plate (minZ <= 0.15 mm), propagate the grounded
     // core mask upward via overlap with Dilate(prevMask, 0.45 mm).
@@ -1134,7 +1644,13 @@ export function extractRepresentativeLayers(
         }
     }
 
-    const growthResult = buildLayerGrowth(planeZ, areas, sliceSegments, { minX, minY, maxX, maxY });
+    const growthResult = buildLayerGrowth(
+        planeZ,
+        areas,
+        sliceSegments,
+        { minX, minY, maxX, maxY },
+        columnExtraction.perComponentPosGrowth,
+    );
     return growthResult.growth.length > 0
         ? {
             layers,
@@ -1143,8 +1659,173 @@ export function extractRepresentativeLayers(
             growthGrid: growthResult.grid,
             peakAreaMm2,
             sampledPlaneCount: planeCount,
+            ungroundedColumns,
         }
-        : { layers, samples, peakAreaMm2, sampledPlaneCount: planeCount };
+        : { layers, samples, peakAreaMm2, sampledPlaneCount: planeCount, ungroundedColumns };
+}
+
+export function analyzeUngroundedComponentColumns(
+    profile: RepresentativeLayerProfile,
+    islands: readonly DetectedIsland[],
+    options: { modelMinZ: number; baseWindowMm: number; modelHeightMm?: number },
+): { columns: UngroundedComponentColumn[]; padByIslandId: Map<string, ColumnBasePadInfo> } {
+    let columns: UngroundedComponentColumn[];
+    if (profile.ungroundedColumns !== undefined) {
+        columns = profile.ungroundedColumns;
+    } else {
+        // Fallback tracker over representative layer Stefan fields for synthetic hand-built profiles.
+        const fieldLayers = profile.layers.filter((l): l is RepresentativeLayer & { stefanField: StefanPressureField } =>
+            l.stefanField !== undefined,
+        );
+        if (fieldLayers.length < 2) {
+            columns = [];
+        } else {
+            let minX = Infinity;
+            let minY = Infinity;
+            let maxX = -Infinity;
+            let maxY = -Infinity;
+            for (const fl of fieldLayers) {
+                const f = fl.stefanField;
+                if (f.minX < minX) minX = f.minX;
+                if (f.minY < minY) minY = f.minY;
+                const fxMax = f.minX + f.nx * f.cellMm;
+                const fyMax = f.minY + f.ny * f.cellMm;
+                if (fxMax > maxX) maxX = fxMax;
+                if (fyMax > maxY) maxY = fyMax;
+            }
+            const spanX = Math.max(1e-3, maxX - minX);
+            const spanY = Math.max(1e-3, maxY - minY);
+            const cellMm = Math.max(0.45, Math.max(spanX, spanY) / 140);
+            const grid: LayerGrowthGrid = {
+                minX,
+                minY,
+                cellMm,
+                nx: Math.min(141, Math.floor(spanX / cellMm) + 1),
+                ny: Math.min(141, Math.floor(spanY / cellMm) + 1),
+            };
+            const topZ = fieldLayers[fieldLayers.length - 1].zMm;
+            const spanZ = Math.max(1e-3, options.modelHeightMm ?? (topZ - options.modelMinZ));
+            const primaryBaseTopZ = options.modelMinZ <= 0.15
+                ? options.modelMinZ + 0.35
+                : options.modelMinZ + options.baseWindowMm;
+            const steppedSoleWindowMm = Math.min(5.0, Math.max(2.5, 0.045 * spanZ));
+            columns = runReebColumnTracker(
+                fieldLayers.length,
+                (t) => fieldLayers[t].zMm,
+                (t) => t,
+                (t, mask) => {
+                    mask.fill(0);
+                    const f = fieldLayers[t].stefanField;
+                    for (let j = 0; j < grid.ny; j++) {
+                        const y = grid.minY + (j + 0.5) * grid.cellMm;
+                        const fj = Math.floor((y - f.minY) / f.cellMm);
+                        if (fj < 0 || fj >= f.ny) continue;
+                        const row = j * grid.nx;
+                        const fRow = fj * f.nx;
+                        for (let i = 0; i < grid.nx; i++) {
+                            const x = grid.minX + (i + 0.5) * grid.cellMm;
+                            const fi = Math.floor((x - f.minX) / f.cellMm);
+                            if (fi >= 0 && fi < f.nx && f.pressure[fRow + fi] > 0) {
+                                mask[row + i] = 1;
+                            }
+                        }
+                    }
+                },
+                grid,
+                primaryBaseTopZ,
+                steppedSoleWindowMm,
+                topZ,
+            ).columns;
+        }
+    }
+
+    const padByIslandId = new Map<string, ColumnBasePadInfo>();
+    if (columns.length === 0 || islands.length === 0) {
+        return { columns, padByIslandId };
+    }
+
+    const matchedByCol = new Map<string, DetectedIsland[]>();
+    for (const island of islands) {
+        if (island.interior || island.steepFlat) continue;
+        if (island.source !== 'overhang') continue;
+        if ((island.areaMm2 ?? 0) < 2.5) continue;
+        if ((island.overhangAngleDeg ?? 0) > 38) continue;
+        const voxels = island.contactVoxels;
+        if (!voxels || voxels.count <= 1) continue;
+
+        let bestCol: UngroundedComponentColumn | null = null;
+        let bestOverlap = 0;
+        let bestZDiff = Infinity;
+
+        for (const col of columns) {
+            const zLo = col.zBirthMm - 0.60;
+            const zHi = Math.min(col.zMergeMm - 0.50, col.zBirthMm + col.steppedSoleWindowMm);
+            if (island.baseZ < zLo || island.baseZ > zHi) continue;
+            const islandTopZ = island.maxZ ?? island.contact.z;
+            if (islandTopZ - col.zBirthMm > col.steppedSoleWindowMm * 1.65) continue;
+
+            const fp = col.birthFootprint;
+            let hits = 0;
+            for (let vi = 0; vi < voxels.count; vi++) {
+                const vx = footprintX(voxels, vi);
+                const vy = footprintY(voxels, vi);
+                const ci = Math.floor((vx - fp.minX) / fp.cellMm);
+                const cj = Math.floor((vy - fp.minY) / fp.cellMm);
+                let hit = false;
+                for (let dj = -1; dj <= 1 && !hit; dj++) {
+                    const nj = cj + dj;
+                    if (nj < 0 || nj >= fp.ny) continue;
+                    const row = nj * fp.nx;
+                    for (let di = -1; di <= 1; di++) {
+                        const ni = ci + di;
+                        if (ni >= 0 && ni < fp.nx && fp.mask[row + ni] === 1) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit) hits++;
+            }
+            const overlap = hits / voxels.count;
+            if (overlap < 0.35) continue;
+            const zDiff = Math.abs(island.baseZ - col.zBirthMm);
+            if (!bestCol || overlap > bestOverlap + 1e-6 || (Math.abs(overlap - bestOverlap) <= 1e-6 && zDiff < bestZDiff)) {
+                bestCol = col;
+                bestOverlap = overlap;
+                bestZDiff = zDiff;
+            }
+        }
+
+        if (bestCol) {
+            let list = matchedByCol.get(bestCol.id);
+            if (!list) {
+                list = [];
+                matchedByCol.set(bestCol.id, list);
+            }
+            list.push(island);
+        }
+    }
+
+    for (const col of columns) {
+        const matched = matchedByCol.get(col.id);
+        if (!matched || matched.length === 0) continue;
+        let totalArea = 0;
+        for (const p of matched) totalArea += Math.max(0, p.areaMm2 ?? 0);
+        for (const p of matched) {
+            const padAreaShare = totalArea > 0 ? Math.max(0, p.areaMm2 ?? 0) / totalArea : 1 / matched.length;
+            padByIslandId.set(p.id, {
+                columnId: col.id,
+                zBirthMm: col.zBirthMm,
+                zMergeMm: col.zMergeMm,
+                unmergedSpanMm: col.unmergedSpanMm,
+                windowMm: col.steppedSoleWindowMm,
+                peakPreMergeAreaMm2: col.peakPreMergeAreaMm2,
+                padAreaShare,
+            });
+        }
+    }
+
+    return { columns, padByIslandId };
 }
 
 /**
@@ -1596,6 +2277,9 @@ export function computeGrowthProtected(
     for (const r of overhangRegions) {
         if (r.interior || r.steepFlat || !Number.isFinite(r.baseZ)) continue;
         birthZs.push(r.baseZ);
+    }
+    for (const col of profile.ungroundedColumns ?? []) {
+        if (Number.isFinite(col.zBirthMm)) birthZs.push(col.zBirthMm);
     }
     if (birthZs.length === 0) return protectedSet;
 
