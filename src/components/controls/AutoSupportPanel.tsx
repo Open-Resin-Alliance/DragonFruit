@@ -261,10 +261,6 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   const debugSimpleRender = supportSettings.debugSimpleSupportRender;
 
   const [draft, setDraft] = React.useState(supportSettings.autoSupport);
-  // While the settings dialog is closed, keep the effective draft synced with live
-  // `supportSettings.autoSupport` so external edits (e.g. Manual Studio GridSettingsCard)
-  // never leave stale draft/dirty state.
-  const activeDraft = showSettings ? draft : supportSettings.autoSupport;
 
   const openSettings = React.useCallback(() => {
     setDraft(getSettings().autoSupport);
@@ -276,7 +272,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
   // through here: it does not close at all (the preset list behind the dialog is
   // where a save shows), so Escape, the backdrop and the ✕ are the whole of the
   // ask-first path.
-  const settingsHaveChanges = useAutoSupportDialogChanges(activeDraft);
+  const settingsHaveChanges = useAutoSupportDialogChanges(draft);
   const closeSettings = React.useCallback(() => {
     if (settingsHaveChanges) {
       setShowDiscardSettingsDialog(true);
@@ -632,7 +628,7 @@ export function AutoSupportPanel({ islands, hasGeometry, activeModelId, autoLift
             </div>
 
             <AutoSupportSettingsBody
-              draft={activeDraft}
+              draft={draft}
               setDraft={setDraft}
               debugSimpleRender={debugSimpleRender}
               onToggleDebugSimpleRender={() => updateDebugSimpleSupportRender(!debugSimpleRender)}

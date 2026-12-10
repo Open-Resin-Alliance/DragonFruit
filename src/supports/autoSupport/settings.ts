@@ -171,10 +171,6 @@ export interface AutoSupportSettings {
     heightFactorCap: number;
     /** Wave D knot-weighted leaf cap orbit. */
     knotWeightedLeafNormals: boolean;
-    /** Snap support roots onto a regular world-aligned build-plate grid (mirrored with `grid.enabled`). */
-    gridSupportRoots: boolean;
-    /** World-aligned grid spacing in mm when `gridSupportRoots` is enabled (mirrored with `grid.spacingMm`). */
-    gridSpacingMm: number;
     /** Stage B island coverage slider s ∈ [0, 1] (0 = conservative, 1 = support all). */
     islandCoverageSlider: number;
     /** Stage B hard override: support all detected islands (equivalent to s = 1.0 + keep covered voxel duplicates). */
@@ -247,7 +243,6 @@ export type NumericAutoSupportSettingKey =
     | 'modelSizeFactorCap'
     | 'modelLoadFactorCap'
     | 'heightFactorCap'
-    | 'gridSpacingMm'
     | 'islandCoverageSlider';
 
 export const AUTO_SUPPORT_CONSTRAINTS = {
@@ -269,7 +264,6 @@ export const AUTO_SUPPORT_CONSTRAINTS = {
     modelSizeFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.45 },
     modelLoadFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.3 },
     heightFactorCap: { min: 1, max: 2, step: 0.05, defaultValue: 1.35 },
-    gridSpacingMm: { min: 1, max: 10, step: 0.1, defaultValue: 3.0 },
     islandCoverageSlider: { min: 0, max: 1, step: 0.05, defaultValue: 0.30 },
 } satisfies Record<NumericAutoSupportSettingKey, NumericConstraint>;
 
@@ -336,8 +330,6 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
-        gridSupportRoots: false,
-        gridSpacingMm: AUTO_SUPPORT_CONSTRAINTS.gridSpacingMm.defaultValue,
         islandCoverageSlider: AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.defaultValue,
         supportAllIslands: false,
         supportAllMinimaIslands: false,
@@ -404,14 +396,6 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         knotWeightedLeafNormals: normalizeBoolean(
             source.knotWeightedLeafNormals,
             defaults.knotWeightedLeafNormals,
-        ),
-        gridSupportRoots: normalizeBoolean(
-            source.gridSupportRoots,
-            defaults.gridSupportRoots,
-        ),
-        gridSpacingMm: clampNumeric(
-            source.gridSpacingMm,
-            AUTO_SUPPORT_CONSTRAINTS.gridSpacingMm,
         ),
         islandCoverageSlider: clampNumeric(
             source.islandCoverageSlider,

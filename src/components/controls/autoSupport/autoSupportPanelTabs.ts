@@ -120,7 +120,6 @@ export type BooleanAutoSupportSettingKey =
   | 'supportAllMinimaIslands'
   | 'suppressTrivialOverhangLedges'
   | 'knotWeightedLeafNormals'
-  | 'gridSupportRoots'
   | 'stabilizationEnabled'
   | 'minimaReinforcementEnabled'
   | 'debugSupportOriginColors'
@@ -151,7 +150,6 @@ const KNOB_SOURCE: ReadonlyArray<{
   // Distribution — where contacts land and how members fan out.
   { key: 'leafFanRadiusMm', section: 'distribution', label: msg`Fan Reach`, unit: 'mm', hint: msg`Max horizontal distance a fan-out leaf may span from a trunk shaft` },
   { key: 'leafFanMaxAngleDeg', section: 'distribution', label: msg`Fan Angle`, unit: '°', hint: msg`Max angle from vertical for fan-out leaves` },
-  { key: 'gridSpacingMm', section: 'distribution', label: msg`Grid Spacing`, unit: 'mm', hint: msg`World-aligned spacing between grid support roots on the build plate (1–10 mm, default 3.0 mm)` },
   // Density & Sizing — how many and how thick.
   { key: 'areaPerSupportMm2', section: 'density', label: msg`Support Density`, unit: 'mm²', hint: msg`Projected area each support carries — smaller = more, tighter supports (grid spacing ≈ √value)` },
   { key: 'sizeScale', section: 'density', label: msg`Support Size`, unit: '×', hint: msg`Master multiplier over the preset sizing bands — thicker or thinner everywhere` },
@@ -211,7 +209,6 @@ const TOGGLES: readonly ToggleDef[] = [
   { key: 'supportAllMinimaIslands', section: 'detection', label: msg`Support All Minima Islands`, hint: msg`Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression.` },
   { key: 'suppressTrivialOverhangLedges', section: 'detection', label: msg`Suppress Trivial Overhang Ledges`, hint: msg`Skip shallow wall-backed ledges (such as brows, eyelids, and armor trim) that are self-supported by the cured solid core below (default on).` },
   { key: 'knotWeightedLeafNormals', section: 'distribution', label: msg`Leaf Cap Orbiting`, hint: msg`Orbit leaf contact disks inside the local downward surface cap toward their host knot to reduce standoff cylinders on edges and corners.` },
-  { key: 'gridSupportRoots', section: 'distribution', label: msg`Grid Support Roots`, hint: msg`Snap support roots onto a regular world-aligned build-plate grid (synced with Support Studio Grid settings).` },
   { key: 'stabilizationEnabled', section: 'stability', label: msg`Stabilization Anchors`, hint: msg`Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)` },
   { key: 'minimaReinforcementEnabled', section: 'stability', label: msg`Minima Reinforcement`, hint: msg`Ring each mesh minima with contacts on its own flank, so a section starts on a base instead of a needle (default on)` },
   { key: 'debugSupportOriginColors', section: 'debug', label: msg`Origin Colors`, hint: msg`Debug: color supports by origin — stump (red), overhang (orange), island (blue), standalone (purple), reinforcement (teal)` },
@@ -291,16 +288,9 @@ export const AUTO_SUPPORT_FIELD_GROUPS: Record<AutoSupportSectionKey, ReadonlyAr
     {
       key: 'fan',
       fields: [
+        { kind: 'toggle', key: 'knotWeightedLeafNormals' },
         { kind: 'knob', key: 'leafFanRadiusMm' },
         { kind: 'knob', key: 'leafFanMaxAngleDeg' },
-        { kind: 'toggle', key: 'knotWeightedLeafNormals' },
-      ],
-    },
-    {
-      key: 'grid',
-      fields: [
-        { kind: 'toggle', key: 'gridSupportRoots' },
-        { kind: 'knob', key: 'gridSpacingMm' },
       ],
     },
   ],
@@ -452,6 +442,3 @@ export const ISLAND_COVERAGE_FIELD = {
  * input receives no pointer events, so its own tooltip never appears.
  */
 export const LOCKED_PROFILE_HINT = msg`This is a built-in profile, so its fields are fixed. Duplicate it and edit the copy — custom settings belong in a custom profile.`;
-
-/** Shown on Grid Spacing when the profile is editable but Grid Support Roots is off. */
-export const GRID_SPACING_DISABLED_HINT = msg`Enable Grid Support Roots to adjust grid spacing.`;

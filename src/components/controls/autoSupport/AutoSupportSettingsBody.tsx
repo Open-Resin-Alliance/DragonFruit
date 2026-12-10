@@ -46,7 +46,6 @@ import {
   TOGGLE_BY_KEY,
   DEBUG_DIAGNOSTICS_HEADING,
   DIAGNOSTIC_TOGGLES,
-  GRID_SPACING_DISABLED_HINT,
   LOCKED_PROFILE_HINT,
   type AutoSupportFieldRef,
   type AutoSupportSectionDef,
@@ -81,24 +80,20 @@ function NumberField({
   draft,
   setDraft,
   locked,
-  disabledHint,
 }: {
   knob: KnobDef;
   draft: AutoSupportSettings;
   setDraft: React.Dispatch<React.SetStateAction<AutoSupportSettings>>;
   /** The active preset is a built-in, so this field cannot be edited. */
   locked?: boolean;
-  /** Optional non-lock disabled reason (e.g. Grid Spacing while Grid Support Roots is off). */
-  disabledHint?: string;
 }) {
   const { _ } = useLingui();
   const hint = _(knob.hint);
   const label = _(knob.label);
-  const isDisabled = Boolean(locked || disabledHint);
   // Locked, the field's help *is* the lock's: the ⓘ carries it for assistive tech,
   // the hover popover carries it for the pointer, and the browser's own `title` is
   // left off so there is one tooltip rather than two.
-  const help = locked ? _(LOCKED_PROFILE_HINT) : (disabledHint ?? hint);
+  const help = locked ? _(LOCKED_PROFILE_HINT) : hint;
 
   const field = (
     <LabeledNumberInput
@@ -107,8 +102,8 @@ function NumberField({
       // is the name alone. A knob with no unit passes none, rather than an empty box.
       unit={knob.unit || undefined}
       helpText={help}
-      title={isDisabled ? undefined : hint}
-      disabled={isDisabled}
+      title={locked ? undefined : hint}
+      disabled={locked}
       value={draft[knob.key]}
       step={knob.step}
       onChange={(value) => setDraft((current) => ({
@@ -118,7 +113,7 @@ function NumberField({
     />
   );
 
-  if (!isDisabled) return <div className="space-y-1">{field}</div>;
+  if (!locked) return <div className="space-y-1">{field}</div>;
   // The app's own tooltip, on the whole field: a locked control is dead to the
   // pointer (hence `disabled:pointer-events-none` on it), so the wrapper is what
   // receives the hover. `[&>*]:w-full` is load-bearing: the wrapper is a flex
@@ -335,19 +330,8 @@ export function AutoSupportSettingsBody({
       }
       case 'knob': {
         const knob = KNOB_BY_KEY.get(field.key);
-        // Grid Spacing is editable only while Grid Support Roots is on.
-        const disabledHint = field.key === 'gridSpacingMm' && !presetLocked && !draft.gridSupportRoots
-          ? _(GRID_SPACING_DISABLED_HINT)
-          : undefined;
         return knob ? (
-          <NumberField
-            key={field.key}
-            knob={knob}
-            draft={draft}
-            setDraft={setDraft}
-            locked={presetLocked}
-            disabledHint={disabledHint}
-          />
+          <NumberField key={field.key} knob={knob} draft={draft} setDraft={setDraft} locked={presetLocked} />
         ) : null;
       }
     }

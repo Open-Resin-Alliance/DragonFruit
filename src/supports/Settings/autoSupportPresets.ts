@@ -413,8 +413,6 @@ function applyPresetSettings(preset: AutoSupportPreset): void {
     for (const key of DIAGNOSTIC_AUTO_SUPPORT_KEYS) {
         next[key] = live[key];
     }
-    // `updateAutoSupportSettings` mirrors `gridSupportRoots`/`gridSpacingMm` into
-    // `currentSettings.grid` and persists `support-settings`.
     updateAutoSupportSettings(next);
     // Keep the persisted settings and the active id in step: without this, a
     // restart would show one preset as active over the settings of another and
@@ -423,8 +421,8 @@ function applyPresetSettings(preset: AutoSupportPreset): void {
 }
 
 /**
- * Hydrate live `autoSupport` (and mirrored `grid.{enabled, spacingMm}`) from the
- * active stored preset, preserving diagnostic switches and syncing `support-settings`.
+ * Hydrate live `autoSupport` from the active stored preset, preserving
+ * diagnostic switches and syncing `support-settings`.
  */
 export function hydrateActiveAutoSupportPreset(): boolean {
     if (!state.activeId) return false;

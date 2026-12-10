@@ -5,9 +5,8 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 
 import { DEFAULT_GRID_ENABLED, DEFAULT_GRID_SPACING_MM } from '../defaults';
-import { ANCHOR_PRESET, DETAIL_PRESET, STRUCTURE_PRESET } from '../presets';
+import { ANCHOR_PRESET, DETAIL_PRESET, STRUCTURE_PRESET, applyPresetToSettings } from '../presets';
 import {
-    AUTO_SUPPORT_CONSTRAINTS,
     createDefaultAutoSupportSettings,
     normalizeAutoSupportSettings,
 } from '../../autoSupport/settings';
@@ -17,6 +16,7 @@ import {
     getGridSettings,
     getSettings,
     loadSettingsFromLocalStorage,
+    restorePreEditGeometrySettings,
     setSettings,
     updateAutoBracingSettings,
     updateAutoSupportDiagnostic,
@@ -76,30 +76,33 @@ function reloadRaftStateModule(): RaftModule {
     return require(RAFT_STATE_PATH) as RaftModule;
 }
 
-test('B2-Fix5a: grid default spacing is 3.0 mm across defaults, built-in manual presets, and autoSupport settings', () => {
+test('Manual Support Studio grid defaults remain 4.0 mm and AutoSupportSettings omits grid controls', () => {
     assert.equal(DEFAULT_GRID_ENABLED, false);
-    assert.equal(DEFAULT_GRID_SPACING_MM, 3.0);
-    assert.equal(DETAIL_PRESET.settings.grid.spacingMm, 3.0);
-    assert.equal(STRUCTURE_PRESET.settings.grid.spacingMm, 3.0);
-    assert.equal(ANCHOR_PRESET.settings.grid.spacingMm, 3.0);
+    assert.equal(DEFAULT_GRID_SPACING_MM, 4.0);
+    assert.equal(DETAIL_PRESET.settings.grid.spacingMm, 4.0);
+    assert.equal(STRUCTURE_PRESET.settings.grid.spacingMm, 4.0);
+    assert.equal(ANCHOR_PRESET.settings.grid.spacingMm, 4.0);
 
-    const defaults = createDefaultAutoSupportSettings();
-    assert.equal(defaults.gridSupportRoots, false);
-    assert.equal(defaults.gridSpacingMm, 3.0);
-    assert.deepEqual(
-        AUTO_SUPPORT_CONSTRAINTS.gridSpacingMm,
-        { min: 1, max: 10, step: 0.1, defaultValue: 3.0 },
-    );
+    const defaults = createDefaultAutoSupportSettings() as unknown as Record<string, unknown>;
+    assert.equal('gridSupportRoots' in defaults, false);
+    assert.equal('gridSpacingMm' in defaults, false);
 
+    // Unknown legacy grid keys on autoSupport payloads are ignored by normalization.
     const normalized = normalizeAutoSupportSettings({
-        gridSupportRoots: true,
-        gridSpacingMm: 15,
-    });
-    assert.equal(normalized.gridSupportRoots, true);
-    assert.equal(normalized.gridSpacingMm, 10);
+        areaPerSupportMm2: 12,
+        ...({ gridSupportRoots: true, gridSpacingMm: 2.5 } as Record<string, unknown>),
+    }) as unknown as Record<string, unknown>;
+    assert.equal(normalized.areaPerSupportMm2, 12);
+    assert.equal('gridSupportRoots' in normalized, false);
+    assert.equal('gridSpacingMm' in normalized, false);
+
+    const distToggles = TOGGLES_BY_SECTION.distribution.map((t) => t.key as string);
+    const distKnobs = KNOBS_BY_SECTION.distribution.map((k) => k.key as string);
+    assert.equal(distToggles.includes('gridSupportRoots'), false);
+    assert.equal(distKnobs.includes('gridSpacingMm'), false);
 });
 
-test('B2-Fix5a: legacy untouched support-settings {enabled:false, spacingMm:4} migrates to 3.0 while user overrides survive', () => {
+test('loadSettingsFromLocalStorage preserves saved grid settings verbatim without migration overwrite', () => {
     const storage = installMemoryLocalStorage({
         [SUPPORT_SETTINGS_KEY]: JSON.stringify({
             grid: { enabled: false, spacingMm: 4 },
@@ -109,73 +112,74 @@ test('B2-Fix5a: legacy untouched support-settings {enabled:false, spacingMm:4} m
 
     assert.equal(loadSettingsFromLocalStorage(), true);
     assert.equal(getGridSettings().enabled, false);
-    assert.equal(getGridSettings().spacingMm, 3.0);
-    assert.equal(getAutoSupportSettings().gridSupportRoots, false);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 3.0);
+    assert.equal(getGridSettings().spacingMm, 4);
 
-    // User had grid enabled at 4.0 mm in legacy storage: must NOT be clobbered to 3.0.
     storage.set(SUPPORT_SETTINGS_KEY, JSON.stringify({
-        grid: { enabled: true, spacingMm: 4 },
+        grid: { enabled: true, spacingMm: 2.7 },
         autoSupport: { areaPerSupportMm2: 10 },
     }));
     assert.equal(loadSettingsFromLocalStorage(), true);
     assert.equal(getGridSettings().enabled, true);
-    assert.equal(getGridSettings().spacingMm, 4);
-    assert.equal(getAutoSupportSettings().gridSupportRoots, true);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 4);
-
-    // New build explicitly saved gridSpacingMm: 4 with grid off: must NOT be migrated.
-    storage.set(SUPPORT_SETTINGS_KEY, JSON.stringify({
-        grid: { enabled: false, spacingMm: 4 },
-        autoSupport: { areaPerSupportMm2: 10, gridSupportRoots: false, gridSpacingMm: 4 },
-    }));
-    assert.equal(loadSettingsFromLocalStorage(), true);
-    assert.equal(getGridSettings().enabled, false);
-    assert.equal(getGridSettings().spacingMm, 4);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 4);
+    assert.equal(getGridSettings().spacingMm, 2.7);
 });
 
-test('B2-Fix5a: two-way live mirror between updateGridSettings, updateAutoSupportSettings, setSettings + auto-persist', () => {
+test('Support Studio grid persists in-session without clobber across auto-support presets, manual presets, and selection restore', () => {
     const storage = installMemoryLocalStorage();
+    updateAutoSupportSettings(createDefaultAutoSupportSettings());
+    const store = reloadAutoPresetStore();
 
-    updateGridSettings({ enabled: true, spacingMm: 2.5 });
-    assert.equal(getGridSettings().enabled, true);
-    assert.equal(getGridSettings().spacingMm, 2.5);
-    assert.equal(getAutoSupportSettings().gridSupportRoots, true);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 2.5);
+    // User enables grid in Manual Support Studio and adjusts spacing.
+    updateGridSettings({ enabled: true, spacingMm: 2.7 });
+    assert.equal(getSettings().grid.enabled, true);
+    assert.equal(getSettings().grid.spacingMm, 2.7);
     assert.ok(storage.get(SUPPORT_SETTINGS_KEY), 'updateGridSettings persists support-settings');
 
-    updateAutoSupportSettings({
-        gridSupportRoots: false,
-        gridSpacingMm: 5.5,
+    // Switching built-in auto-support presets, committing settings, resetting, and hydrating must NOT clobber Studio grid.
+    store.setActiveAutoSupportPreset('light');
+    assert.equal(getGridSettings().enabled, true);
+    assert.equal(getGridSettings().spacingMm, 2.7);
+
+    store.setActiveAutoSupportPreset('heavy');
+    assert.equal(getGridSettings().enabled, true);
+    assert.equal(getGridSettings().spacingMm, 2.7);
+
+    const custom = store.createAutoSupportPreset('Grid Non-Clobber Custom');
+    store.commitAutoSupportSettings({
+        ...getAutoSupportSettings(),
+        areaPerSupportMm2: 8.5,
+        supportAllIslands: true,
     });
-    assert.equal(getGridSettings().enabled, false);
-    assert.equal(getGridSettings().spacingMm, 5.5);
-    assert.equal(getAutoSupportSettings().gridSupportRoots, false);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 5.5);
+    assert.equal(getGridSettings().enabled, true);
+    assert.equal(getGridSettings().spacingMm, 2.7);
 
-    const persistedAfterAuto = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
-    assert.equal(persistedAfterAuto.grid.enabled, false);
-    assert.equal(persistedAfterAuto.grid.spacingMm, 5.5);
-    assert.equal(persistedAfterAuto.autoSupport.gridSupportRoots, false);
-    assert.equal(persistedAfterAuto.autoSupport.gridSpacingMm, 5.5);
+    store.resetToActivePreset();
+    assert.equal(getGridSettings().enabled, true);
+    assert.equal(getGridSettings().spacingMm, 2.7);
 
-    // setSettings mirrors changes cleanly
-    setSettings({
-        ...getSettings(),
-        grid: { ...getGridSettings(), enabled: true, spacingMm: 3.5 },
-    });
-    assert.equal(getAutoSupportSettings().gridSupportRoots, true);
-    assert.equal(getAutoSupportSettings().gridSpacingMm, 3.5);
+    store.hydrateActiveAutoSupportPreset();
+    assert.equal(getGridSettings().enabled, true);
+    assert.equal(getGridSettings().spacingMm, 2.7);
 
-    // updateAutoBracingSettings auto-persists
+    // Switching Manual Support presets and restoring pre-edit geometry must also preserve in-session grid.
+    const savedBeforeEdit = getSettings();
+    for (const preset of [DETAIL_PRESET, STRUCTURE_PRESET, ANCHOR_PRESET]) {
+        const applied = applyPresetToSettings(preset.settings, getSettings());
+        setSettings(applied);
+        assert.equal(getGridSettings().enabled, true);
+        assert.equal(getGridSettings().spacingMm, 2.7);
+    }
+    const restored = restorePreEditGeometrySettings(savedBeforeEdit, getSettings());
+    assert.equal(restored.grid.enabled, true);
+    assert.equal(restored.grid.spacingMm, 2.7);
+    assert.equal(store.getActiveAutoSupportPresetId(), custom.id);
+
+    // updateAutoBracingSettings and updateRaftSettings auto-persist as before.
     storage.delete(SUPPORT_SETTINGS_KEY);
     const nextPatternInterval = getAutoBracingSettings().patternIntervalMm + 1;
     updateAutoBracingSettings({ patternIntervalMm: nextPatternInterval });
     const persistedAfterBracing = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
     assert.equal(persistedAfterBracing.autoBracing.patternIntervalMm, nextPatternInterval);
 
-    // updateRaftSettings auto-persists and RaftState init hydrates it
     seedRaftStateSnapshot({ global: DEFAULT_RAFT_SETTINGS, perModel: {} });
     updateRaftSettings({ thickness: 1.75 });
     assert.ok(storage.get(RAFT_SETTINGS_KEY), 'updateRaftSettings persists raft-settings');
@@ -185,7 +189,7 @@ test('B2-Fix5a: two-way live mirror between updateGridSettings, updateAutoSuppor
     assert.equal(reloadedRaft.getRaftSettings().thickness, 1.75);
 });
 
-test('B2-Fix5a: custom auto-support profile persists all detection, grid, and policy knobs across reopen without losing diagnostics', () => {
+test('B2-Fix5a: custom auto-support profile persists all detection and policy knobs across reopen without losing diagnostics or clobbering grid', () => {
     const storage = installMemoryLocalStorage();
     updateAutoSupportSettings(createDefaultAutoSupportSettings());
     const store = reloadAutoPresetStore();
@@ -199,8 +203,6 @@ test('B2-Fix5a: custom auto-support profile persists all detection, grid, and po
         supportAllMinimaIslands: true,
         suppressTrivialOverhangLedges: false,
         islandCoverageSlider: 0.85,
-        gridSupportRoots: true,
-        gridSpacingMm: 2.2,
         areaPerSupportMm2: 7.5,
         sizeScale: 1.25,
         overhangSelfSupportAngleDeg: 55,
@@ -208,24 +210,20 @@ test('B2-Fix5a: custom auto-support profile persists all detection, grid, and po
     store.commitAutoSupportSettings(edited);
 
     assert.equal(store.isAutoSupportPresetDirty(), false);
-    assert.equal(getGridSettings().enabled, true);
-    assert.equal(getGridSettings().spacingMm, 2.2);
     const savedBlob = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
     assert.equal(savedBlob.autoSupport.supportAllIslands, true);
     assert.equal(savedBlob.autoSupport.islandCoverageSlider, 0.85);
-    assert.equal(savedBlob.autoSupport.gridSupportRoots, true);
-    assert.equal(savedBlob.autoSupport.gridSpacingMm, 2.2);
 
-    // Simulate stale support-settings + active diagnostic before app reopen
+    // Simulate stale autoSupport + user-configured grid + active diagnostic before app reopen
     storage.set(SUPPORT_SETTINGS_KEY, JSON.stringify({
-        grid: { enabled: false, spacingMm: 3.0 },
+        grid: { enabled: true, spacingMm: 3.2 },
         autoSupport: createDefaultAutoSupportSettings(),
     }));
     loadSettingsFromLocalStorage();
     updateAutoSupportDiagnostic('debugSupportOriginColors', true);
     assert.equal(getAutoSupportSettings().supportAllIslands, false, 'stale support-settings loaded before preset hydration');
 
-    // Reopen: reloading autoSupportPresets hydrates active custom profile into live autoSupport + grid
+    // Reopen: reloading autoSupportPresets hydrates active custom profile into live autoSupport without touching grid
     const reopened = reloadAutoPresetStore();
     assert.equal(reopened.getActiveAutoSupportPresetId(), custom.id);
     assert.equal(reopened.isAutoSupportPresetDirty(), false);
@@ -235,32 +233,25 @@ test('B2-Fix5a: custom auto-support profile persists all detection, grid, and po
     assert.equal(live.supportAllMinimaIslands, true);
     assert.equal(live.suppressTrivialOverhangLedges, false);
     assert.equal(live.islandCoverageSlider, 0.85);
-    assert.equal(live.gridSupportRoots, true);
-    assert.equal(live.gridSpacingMm, 2.2);
     assert.equal(live.areaPerSupportMm2, 7.5);
     assert.equal(live.sizeScale, 1.25);
     assert.equal(live.overhangSelfSupportAngleDeg, 55);
     assert.equal(live.debugSupportOriginColors, true, 'diagnostic toggle preserved across hydration');
-    assert.equal(getGridSettings().enabled, true);
-    assert.equal(getGridSettings().spacingMm, 2.2);
+    assert.equal(getGridSettings().enabled, true, 'Support Studio grid enabled preserved across auto-support hydration');
+    assert.equal(getGridSettings().spacingMm, 3.2, 'Support Studio grid spacing preserved across auto-support hydration');
 
-    // Stored support-settings was also synced on reopen
+    // Stored support-settings was also synced on reopen while preserving grid
     const syncedBlob = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
     assert.equal(syncedBlob.autoSupport.supportAllIslands, true);
     assert.equal(syncedBlob.grid.enabled, true);
-    assert.equal(syncedBlob.grid.spacingMm, 2.2);
+    assert.equal(syncedBlob.grid.spacingMm, 3.2);
 
     // Preset storage keys exist
     assert.ok(storage.get(AUTO_PRESETS_KEY));
     assert.equal(storage.get(AUTO_ACTIVE_KEY), custom.id);
 });
 
-test('B2-Fix5a: DISTRIBUTION catalogue includes gridSupportRoots and gridSpacingMm, SupportSidebar has no mount clobber, Backups include preset & raft keys', () => {
-    const distToggles = TOGGLES_BY_SECTION.distribution.map((t) => t.key as string);
-    const distKnobs = KNOBS_BY_SECTION.distribution.map((k) => k.key as string);
-    assert.ok(distToggles.includes('gridSupportRoots'), 'DISTRIBUTION toggles include gridSupportRoots');
-    assert.ok(distKnobs.includes('gridSpacingMm'), 'DISTRIBUTION knobs include gridSpacingMm');
-
+test('B2-Fix5a: SupportSidebar has no mount clobber and Backups include preset & raft keys', () => {
     const root = path.resolve(path.dirname(AUTO_PRESETS_PATH), '../../..');
     const sidebarSource = fs.readFileSync(path.join(root, 'src/supports/Settings/SupportSidebar.tsx'), 'utf8');
     assert.equal(
