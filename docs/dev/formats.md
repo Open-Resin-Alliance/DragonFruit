@@ -30,3 +30,26 @@ See: `dev/lys-mesh-extraction-spec.md`
 STL remains core for mesh input/output and offline export composition.
 
 When exporting with supports/raft enabled, generated geometry should remain aligned with viewport semantics.
+
+## STEP
+
+STEP (ISO 10303-21, AP203/AP214/AP242) is a B-rep format, so the native loader
+tessellates it before the mesh pipeline sees it. Two readers run in order in
+`io::step` (`rust/dragonfruit-mesh-repair`):
+
+- `stepmesh` first: watertight or an error, one body per placed solid, in
+  millimetres whatever the file's units. Most parts exported by a CAD tool take
+  this path.
+- OpenCASCADE (`occt-wasm`, compiled to WebAssembly and loaded through
+  `wasmtime`) when `stepmesh` refuses: assemblies, surface models, and faces
+  `stepmesh` cannot lay out. It meshes every face the file has and applies
+  assembly placements. The kernel is created once per process (the module
+  compiles on the first fallback, several seconds) and its shape arena is
+  released after each import.
+
+Both tessellate at `LINEAR_DEFLECTION_MM` (0.05 mm). A file neither reader can
+mesh is an error naming both reasons. macOS needs the JIT entitlement in
+`src-tauri/entitlements.plist`, since Cranelift compiles the module at run time.
+The web build has no native side, so `loadStepGeometry` throws there.
+
+See: `reference/file-formats.md`

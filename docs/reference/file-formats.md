@@ -17,6 +17,18 @@ Primary mesh import/export format for geometry workflows.
 - Used for model ingestion and print-ready mesh exchange.
 - Export path includes support/raft geometry when configured.
 
+## STEP (`.step`, `.stp`)
+
+CAD B-rep import. A STEP stores surfaces, not triangles, so the desktop app
+tessellates it on import: one model per placed solid, converted to millimetres
+from the file's own unit. Import is refused with a reason (for example, a face
+whose boundary does not lie on its surface) rather than importing a model with
+missing faces.
+
+- Not available in the browser build, which has no native tessellator.
+- Assemblies inside the file keep their placements; a component whose shape
+  lives in another document is refused.
+
 ## 3MF (`.3mf`)
 
 Supported export format for model + support workflows.
