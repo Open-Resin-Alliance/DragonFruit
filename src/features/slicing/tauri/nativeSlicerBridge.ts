@@ -596,7 +596,11 @@ function toPayloadBytes(payload: ArrayBuffer | ArrayBufferView | number[]): Uint
  * normal, so the geometry matches what every other import path sees. Desktop
  * only — throws outside the Tauri runtime.
  */
-export async function loadMeshFileFromNativePath(filePath: string, classify?: boolean): Promise<Uint8Array> {
+export async function loadMeshFileFromNativePath(
+  filePath: string,
+  classify?: boolean,
+  stepTolerance?: { linearMm: number; angularRad: number },
+): Promise<Uint8Array> {
   const core = await loadTauriCore();
   if (!core) {
     throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
@@ -605,6 +609,9 @@ export async function loadMeshFileFromNativePath(filePath: string, classify?: bo
   const payload = await core.invoke<ArrayBuffer | Uint8Array | number[]>('load_mesh_file', {
     filePath,
     ...(classify === undefined ? {} : { classify }),
+    ...(stepTolerance
+      ? { stepLinearMm: stepTolerance.linearMm, stepAngularRad: stepTolerance.angularRad }
+      : {}),
   });
   return toPayloadBytes(payload);
 }
@@ -614,12 +621,13 @@ export async function loadMeshFileFromNativePath(filePath: string, classify?: bo
  * path: a VOXL's embedded mesh chunk, or a file expanded out of a zip. Returns
  * the same `DFMX` payload `loadMeshFileFromNativePath` does.
  *
- * The classify flag rides in a header, because a raw-body command cannot also
- * take JSON arguments.
+ * The classify flag and the STEP quality ride in headers, because a raw-body
+ * command cannot also take JSON arguments.
  */
 export async function loadMeshBytes(
   bytes: Uint8Array,
   classify: boolean,
+  stepTolerance?: { linearMm: number; angularRad: number },
 ): Promise<Uint8Array> {
   const core = await loadTauriCore();
   if (!core) {
@@ -630,6 +638,12 @@ export async function loadMeshBytes(
     headers: {
       'Content-Type': 'application/octet-stream',
       'x-mesh-classify': classify ? '1' : '0',
+      ...(stepTolerance
+        ? {
+          'x-mesh-step-linear': String(stepTolerance.linearMm),
+          'x-mesh-step-angular': String(stepTolerance.angularRad),
+        }
+        : {}),
     },
   });
   return toPayloadBytes(payload);

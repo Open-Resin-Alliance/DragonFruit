@@ -2931,11 +2931,11 @@ fn build_open_dialog_with_filters(
 
     let normalized = category.trim().to_ascii_lowercase();
     dialog = match normalized.as_str() {
-        "mesh" => dialog.add_filter("Mesh Files", &["stl", "obj", "3mf", "zip"]),
+        "mesh" => dialog.add_filter("Mesh Files", &["stl", "obj", "3mf", "step", "stp", "zip"]),
         "scene" => dialog.add_filter("Scene Files", &scene_exts),
         "bundle" => dialog.add_filter("JSON Files", &["json"]),
         _ => dialog
-            .add_filter("Mesh Files", &["stl", "obj", "3mf", "zip"])
+            .add_filter("Mesh Files", &["stl", "obj", "3mf", "step", "stp", "zip"])
             .add_filter("Scene Files", &scene_exts),
     };
 
