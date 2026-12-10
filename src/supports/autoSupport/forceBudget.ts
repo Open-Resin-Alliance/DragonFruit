@@ -66,6 +66,8 @@ import type { RegionDensityBudget } from './zDensityBudget';
 
 /** Critical layers evaluated per call, highest layer force first. */
 export const FORCE_BUDGET_MAX_LAYERS = 3;
+/** Maximum extra pre-merge column peak layers appended by `selectForceBudgetLayers`. */
+export const MAX_COLUMN_FORCE_BUDGET_LAYERS = 4;
 /** Target tip utilization ceiling (accounts for 3-DOF COP eccentricity + lateral shear). */
 export const FORCE_BUDGET_UTILIZATION_TARGET = 0.85;
 /** Von Mises amplification from 8% lateral peel drag: sqrt(1 + 3 * 0.08²). */
@@ -709,6 +711,82 @@ function tipCapacityN(tip: ForceBudgetTipInput, strengthMpa: number): number {
 }
 
 /**
+ * Select the critical representative layers for force-budget evaluation:
+ * global top `maxLayers` by total peel force, plus up to
+ * `MAX_COLUMN_FORCE_BUDGET_LAYERS` pre-merge peak layers for elevated
+ * ungrounded columns (sorted by descending `peakPreMergeAreaMm2`).
+ */
+export function selectForceBudgetLayers(
+    profile: RepresentativeLayerProfile | undefined,
+    layers: readonly RepresentativeLayer[],
+    maxLayers: number = FORCE_BUDGET_MAX_LAYERS,
+): Array<{ layer: RepresentativeLayer; layerIdx: number; forceN: number }> {
+    const cap = Math.max(1, maxLayers);
+    const allEntries = layers.map((layer, layerIdx) => {
+        const field = layer.stefanField;
+        if (!field || field.maskAreaMm2 <= 0) {
+            return { layer, layerIdx, forceN: 0, ungroundedForceN: 0 };
+        }
+        const forceN = computeLayerPeelForceAndCop(
+            layer,
+            layer.areaMm2,
+            computeCuredDeadWeightN(profile, layer.zMm),
+        ).forceN;
+        const groundedMask = field.coreGroundedMask;
+        let totalW = 0;
+        let ungroundedW = 0;
+        for (let i = 0; i < field.pressure.length; i++) {
+            const p = field.pressure[i];
+            if (p > 0) {
+                totalW += p;
+                if (!groundedMask || groundedMask[i] !== 1) {
+                    ungroundedW += p;
+                }
+            }
+        }
+        const ungroundedForceN = totalW > 0 ? forceN * (ungroundedW / totalW) : 0;
+        return { layer, layerIdx, forceN, ungroundedForceN };
+    });
+
+    const selected = allEntries
+        .filter((entry) => entry.forceN > 0)
+        .sort((a, b) => b.forceN - a.forceN || a.layer.zMm - b.layer.zMm)
+        .slice(0, cap)
+        .map(({ layer, layerIdx, forceN }) => ({ layer, layerIdx, forceN }));
+
+    const columns = profile?.ungroundedColumns;
+    if (!columns || columns.length === 0) return selected;
+
+    const selectedIdx = new Set(selected.map((e) => e.layerIdx));
+    const sortedCols = [...columns].sort((a, b) => b.peakPreMergeAreaMm2 - a.peakPreMergeAreaMm2);
+    let addedColumnLayers = 0;
+    for (const col of sortedCols) {
+        if (addedColumnLayers >= MAX_COLUMN_FORCE_BUDGET_LAYERS) break;
+        const zLo = col.zBirthMm - 0.25;
+        const zHi = col.mergedIntoBase ? col.zMergeMm - 0.05 : col.zMergeMm + 0.25;
+        let best: (typeof allEntries)[number] | null = null;
+        for (const entry of allEntries) {
+            if (entry.forceN <= 0 || entry.ungroundedForceN <= 0) continue;
+            if (entry.layer.zMm < zLo || entry.layer.zMm > zHi) continue;
+            if (
+                !best
+                || entry.ungroundedForceN > best.ungroundedForceN
+                || (entry.ungroundedForceN === best.ungroundedForceN && entry.forceN > best.forceN)
+            ) {
+                best = entry;
+            }
+        }
+        if (best && !selectedIdx.has(best.layerIdx)) {
+            selected.push({ layer: best.layer, layerIdx: best.layerIdx, forceN: best.forceN });
+            selectedIdx.add(best.layerIdx);
+            addedColumnLayers++;
+        }
+    }
+
+    return selected;
+}
+
+/**
  * Evaluate the placed forest against the representative-layer peel field.
  * Rows are ordered worst-utilization first; every over-budget row carries an
  * `addPoint` when a down-facing surface is in reach.
@@ -718,6 +796,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
     const strengthMpa = Math.max(0.01, input.strengthMpa ?? DEFAULT_SUPPORT_BREAK_STRENGTH_MPA);
     const maxLayers = Math.max(1, input.maxLayers ?? FORCE_BUDGET_MAX_LAYERS);
     const layers = input.profile?.layers ?? [];
+    const ungroundedColumns = input.profile?.ungroundedColumns ?? [];
 
     const peakDemandN = new Float64Array(tips.length);
     const tipPeakLayerZMm = new Float64Array(tips.length);
@@ -726,17 +805,27 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
     const peakCellY = new Float64Array(tips.length);
     const peakDistanceMm = new Float64Array(tips.length);
 
-    const layerOrder = layers
-        .map((layer, layerIdx) => ({
-            layer,
-            layerIdx,
-            forceN: layer.stefanField && layer.stefanField.maskAreaMm2 > 0
-                ? computeLayerPeelForceAndCop(layer, layer.areaMm2, computeCuredDeadWeightN(input.profile, layer.zMm)).forceN
-                : 0,
-        }))
-        .filter((entry) => entry.forceN > 0)
-        .sort((a, b) => b.forceN - a.forceN || a.layer.zMm - b.layer.zMm)
-        .slice(0, maxLayers);
+    const layerOrder = selectForceBudgetLayers(input.profile, layers, maxLayers);
+
+    const ancestryCache = new Map<string, Map<number, Set<number>>>();
+    const getAncestry = (lIdx: number, compLbl: number): Map<number, Set<number>> => {
+        const key = `${lIdx}:${compLbl}`;
+        let cached = ancestryCache.get(key);
+        if (!cached) {
+            cached = traceComponentAncestry(layers, lIdx, compLbl);
+            ancestryCache.set(key, cached);
+        }
+        return cached;
+    };
+
+    const isElevatedColumnBaseTip = (z: number): boolean => {
+        for (const col of ungroundedColumns) {
+            if (z >= col.zBirthMm - 0.5 && z <= col.zBirthMm + col.steppedSoleWindowMm + 0.5) {
+                return true;
+            }
+        }
+        return false;
+    };
 
     let unattributedN = 0;
     let layersEvaluated = 0;
@@ -779,8 +868,8 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
         const shareN = forceN / totalWeightSum;
         const nearest = new TipPlanIndex(tips, active);
 
-        // Route interior floating core cells only to base-bearing / vertically-underneath
-        // tips (pos.z <= birthZ + 3.0 or inside the layer's solid XY projection).
+        // Route interior floating core cells only to base-bearing / elevated
+        // column-base / vertically-underneath tips.
         let birthZ = Infinity;
         for (const idx of active) {
             if (tips[idx].pos.z < birthZ) birthZ = tips[idx].pos.z;
@@ -788,7 +877,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
         const coreActive: number[] = [];
         for (const idx of active) {
             const tp = tips[idx].pos;
-            if (tp.z <= birthZ + 3.0) {
+            if (tp.z <= birthZ + 3.0 || isElevatedColumnBaseTip(tp.z)) {
                 coreActive.push(idx);
                 continue;
             }
@@ -801,6 +890,41 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
         const coreNearest = coreActive.length > 0 && coreActive.length < active.length
             ? new TipPlanIndex(tips, coreActive)
             : nearest;
+
+        // When a multi-layer slice has >= 2 disconnected components, scope
+        // cell-to-tip attribution by 3D component ancestry so disconnected
+        // floating-leg cells never charge grounded-foot tips across empty air.
+        let sliceCompLabels: Int32Array | null = null;
+        let compNearest: Array<TipPlanIndex | null> | null = null;
+        let compCoreNearest: Array<TipPlanIndex | null> | null = null;
+        if (layers.length > 1) {
+            const labeled = labelStefanComponents(field);
+            if (labeled.count >= 2) {
+                sliceCompLabels = labeled.labels;
+                const compHasUngrounded = new Uint8Array(labeled.count + 1);
+                for (let idx = 0; idx < field.pressure.length; idx++) {
+                    if (field.pressure[idx] <= 0) continue;
+                    if (groundedMask && groundedMask[idx] === 1) continue;
+                    const c = sliceCompLabels[idx];
+                    if (c > 0) compHasUngrounded[c] = 1;
+                }
+                const coreActiveSet = new Set(coreActive);
+                compNearest = new Array<TipPlanIndex | null>(labeled.count + 1).fill(null);
+                compCoreNearest = new Array<TipPlanIndex | null>(labeled.count + 1).fill(null);
+                for (let comp = 1; comp <= labeled.count; comp++) {
+                    if (!compHasUngrounded[comp]) continue;
+                    const ancestry = getAncestry(layerIdx, comp);
+                    const compActive = active.filter((idx) => pointBelongsToAncestry(layers, ancestry, tips[idx].pos));
+                    if (compActive.length === 0) continue;
+                    const cNearest = new TipPlanIndex(tips, compActive);
+                    const compCoreActive = compActive.filter((idx) => coreActiveSet.has(idx));
+                    compNearest[comp] = cNearest;
+                    compCoreNearest[comp] = compCoreActive.length > 0 && compCoreActive.length < compActive.length
+                        ? new TipPlanIndex(tips, compCoreActive)
+                        : cNearest;
+                }
+            }
+        }
 
         const layerDemandN = new Float64Array(tips.length);
         const layerDistanceMm = new Float64Array(tips.length);
@@ -822,7 +946,14 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
                     && field.pressure[cellIdx + 1] > 0
                     && field.pressure[cellIdx - field.nx] > 0
                     && field.pressure[cellIdx + field.nx] > 0;
-                const tipIndex = isInteriorCore ? coreNearest.nearest(x, y) : nearest.nearest(x, y);
+                let tipIndex: number;
+                if (sliceCompLabels && compNearest && compCoreNearest) {
+                    const comp = sliceCompLabels[cellIdx];
+                    const idxer = comp > 0 ? (isInteriorCore ? compCoreNearest[comp] : compNearest[comp]) : null;
+                    tipIndex = idxer ? idxer.nearest(x, y) : -1;
+                } else {
+                    tipIndex = isInteriorCore ? coreNearest.nearest(x, y) : nearest.nearest(x, y);
+                }
                 const demandN = pressure * shareN;
                 if (tipIndex < 0) {
                     cellAreaUnattributedN += demandN;
@@ -851,16 +982,6 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
     }
 
     const surfaces = downFacingSurfaces(input.islands);
-    const ancestryCache = new Map<string, Map<number, Set<number>>>();
-    const getAncestry = (lIdx: number, compLbl: number): Map<number, Set<number>> => {
-        const key = `${lIdx}:${compLbl}`;
-        let cached = ancestryCache.get(key);
-        if (!cached) {
-            cached = traceComponentAncestry(layers, lIdx, compLbl);
-            ancestryCache.set(key, cached);
-        }
-        return cached;
-    };
 
     const rows: ForceBudgetTipRow[] = [];
     let skippedNoSurface = 0;
@@ -1066,20 +1187,7 @@ export function computeCausalComponentDeficits(
     if (tips.length === 0) return [];
 
     const surfaces = downFacingSurfaces(islands);
-    const layerOrder = layers
-        .map((layer, layerIdx) => {
-            const field = layer.stefanField;
-            if (!field || field.maskAreaMm2 <= 0) return { layer, layerIdx, forceN: 0 };
-            const deadWeightN = computeCuredDeadWeightN(profile, layer.zMm);
-            return {
-                layer,
-                layerIdx,
-                forceN: computeLayerPeelForceAndCop(layer, layer.areaMm2, deadWeightN).forceN,
-            };
-        })
-        .filter((entry) => entry.forceN > 0)
-        .sort((a, b) => b.forceN - a.forceN || a.layer.zMm - b.layer.zMm)
-        .slice(0, Math.max(1, maxLayers));
+    const layerOrder = selectForceBudgetLayers(profile, layers, maxLayers);
 
     const deficits: CausalComponentDeficit[] = [];
 

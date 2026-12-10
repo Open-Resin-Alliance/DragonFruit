@@ -20,6 +20,8 @@ const GREEN_RESIN_POISSON = 0.35;
 const MAX_FRAME_SOLVE_FREE_NODES = 4500;
 /** Extra stages the per-component pass may add beyond the global critical layers. */
 const MAX_COMPONENT_STAGE_LAYERS = 8;
+/** Extra pre-merge column peak stages added for elevated ungrounded columns. */
+const MAX_COLUMN_STAGE_LAYERS = 3;
 /** Lateral peel drag fraction during release from flexible FEP film. */
 export const LATERAL_PEEL_DRAG_RATIO = 0.08;
 /** Minimum spatial merge tolerance (mm) when connecting shared endpoints & knots. */
@@ -770,6 +772,184 @@ function maskComponentLabels(
     return labels;
 }
 
+const stefanComponents8BridgedCache = new WeakMap<
+    StefanPressureField,
+    { labels: Int32Array; count: number }
+>();
+
+/**
+ * Label solid components (`pressure > 0`) on a Stefan pressure field using
+ * 8-connected, 1-cell-bridged BFS (`max(|dx|, |dy|) <= 2`). Bridging 1-cell
+ * raster gaps keeps thin (`t = 1.5 mm`) hollow annular rings as a single
+ * component (`count === 1`) while separating physically disconnected columns.
+ */
+function labelStefanComponents8Bridged(
+    field: StefanPressureField,
+): { labels: Int32Array; count: number } {
+    const cached = stefanComponents8BridgedCache.get(field);
+    if (cached) return cached;
+    const { nx, ny, pressure } = field;
+    const total = nx * ny;
+    const labels = new Int32Array(total);
+    const queue = new Int32Array(total);
+    let count = 0;
+
+    for (let start = 0; start < total; start++) {
+        if (pressure[start] <= 0 || labels[start] !== 0) continue;
+        count++;
+        labels[start] = count;
+        let head = 0;
+        let tail = 0;
+        queue[tail++] = start;
+        while (head < tail) {
+            const cur = queue[head++];
+            const ci = cur % nx;
+            const cj = (cur - ci) / nx;
+            const i0 = Math.max(0, ci - 2);
+            const i1 = Math.min(nx - 1, ci + 2);
+            const j0 = Math.max(0, cj - 2);
+            const j1 = Math.min(ny - 1, cj + 2);
+            for (let nj = j0; nj <= j1; nj++) {
+                const row = nj * nx;
+                for (let ni = i0; ni <= i1; ni++) {
+                    const nIdx = row + ni;
+                    if (pressure[nIdx] > 0 && labels[nIdx] === 0) {
+                        labels[nIdx] = count;
+                        queue[tail++] = nIdx;
+                    }
+                }
+            }
+        }
+    }
+
+    const result = { labels, count };
+    stefanComponents8BridgedCache.set(field, result);
+    return result;
+}
+
+/**
+ * Trace 3D downward slice-overlap ancestry from `(targetLayerIdx, targetCompLabel)`
+ * through lower representative layers using 8-connected 1-cell-bridged components.
+ */
+function traceComponentAncestry8(
+    layers: readonly RepresentativeLayer[],
+    targetLayerIdx: number,
+    targetCompLabel: number,
+): Map<number, Set<number>> {
+    const ancestry = new Map<number, Set<number>>();
+    if (targetLayerIdx < 0 || targetLayerIdx >= layers.length || targetCompLabel <= 0) {
+        return ancestry;
+    }
+    ancestry.set(targetLayerIdx, new Set([targetCompLabel]));
+
+    for (let l = targetLayerIdx - 1; l >= 0; l--) {
+        const upperField = layers[l + 1]?.stefanField;
+        const lowerField = layers[l]?.stefanField;
+        const upperComps = ancestry.get(l + 1);
+        if (!upperField || !lowerField || !upperComps || upperComps.size === 0) break;
+
+        const { labels: lowerLabels } = labelStefanComponents8Bridged(lowerField);
+        const { labels: upperLabels } = labelStefanComponents8Bridged(upperField);
+        const dilateMm = Math.max(0.75, 0.5 * (upperField.cellMm + lowerField.cellMm));
+        const dilateSq = dilateMm * dilateMm;
+        const matched = new Set<number>();
+
+        for (let j = 0; j < lowerField.ny; j++) {
+            const y = lowerField.minY + (j + 0.5) * lowerField.cellMm;
+            const uj0 = Math.max(0, Math.floor((y - dilateMm - upperField.minY) / upperField.cellMm));
+            const uj1 = Math.min(upperField.ny - 1, Math.floor((y + dilateMm - upperField.minY) / upperField.cellMm));
+            if (uj0 > uj1) continue;
+            const lRow = j * lowerField.nx;
+            for (let i = 0; i < lowerField.nx; i++) {
+                const lComp = lowerLabels[lRow + i];
+                if (lComp <= 0 || matched.has(lComp)) continue;
+                const x = lowerField.minX + (i + 0.5) * lowerField.cellMm;
+                const ui0 = Math.max(0, Math.floor((x - dilateMm - upperField.minX) / upperField.cellMm));
+                const ui1 = Math.min(upperField.nx - 1, Math.floor((x + dilateMm - upperField.minX) / upperField.cellMm));
+                if (ui0 > ui1) continue;
+                let hit = false;
+                for (let uj = uj0; uj <= uj1 && !hit; uj++) {
+                    const uy = upperField.minY + (uj + 0.5) * upperField.cellMm;
+                    const dy = y - uy;
+                    const dySq = dy * dy;
+                    if (dySq > dilateSq) continue;
+                    const uRow = uj * upperField.nx;
+                    for (let ui = ui0; ui <= ui1; ui++) {
+                        const uComp = upperLabels[uRow + ui];
+                        if (uComp <= 0 || !upperComps.has(uComp)) continue;
+                        const ux = upperField.minX + (ui + 0.5) * upperField.cellMm;
+                        const dx = x - ux;
+                        if (dx * dx + dySq <= dilateSq) {
+                            hit = true;
+                            break;
+                        }
+                    }
+                }
+                if (hit) matched.add(lComp);
+            }
+        }
+        if (matched.size === 0) break;
+        ancestry.set(l, matched);
+    }
+    return ancestry;
+}
+
+/**
+ * Squared plan distance from `(x, y)` to the nearest cell of `activeComps`
+ * within `marginMm`, or `Infinity` if outside `marginMm`.
+ */
+function pointAncestryDistanceSq(
+    layers: readonly RepresentativeLayer[],
+    ancestry: ReadonlyMap<number, Set<number>>,
+    pos: Vec3,
+): number {
+    let bestLayerIdx = -1;
+    let bestDz = Infinity;
+    for (const l of ancestry.keys()) {
+        const dz = Math.abs(layers[l].zMm - pos.z);
+        if (dz < bestDz) {
+            bestDz = dz;
+            bestLayerIdx = l;
+        }
+    }
+    if (bestLayerIdx < 0) return Infinity;
+    const field = layers[bestLayerIdx]?.stefanField;
+    const comps = ancestry.get(bestLayerIdx);
+    if (!field || !comps || comps.size === 0) return Infinity;
+
+    const { labels } = labelStefanComponents8Bridged(field);
+    const marginMm = Math.max(1.5, 2.0 * field.cellMm);
+    const marginSq = marginMm * marginMm;
+    const fi = (pos.x - field.minX) / field.cellMm - 0.5;
+    const fj = (pos.y - field.minY) / field.cellMm - 0.5;
+    const ci = Math.round(fi);
+    const cj = Math.round(fj);
+    if (ci >= 0 && ci < field.nx && cj >= 0 && cj < field.ny) {
+        const direct = labels[cj * field.nx + ci];
+        if (direct > 0 && comps.has(direct)) return 0;
+    }
+    const rCells = Math.max(1, Math.ceil(marginMm / field.cellMm));
+    const i0 = Math.max(0, ci - rCells);
+    const i1 = Math.min(field.nx - 1, ci + rCells);
+    const j0 = Math.max(0, cj - rCells);
+    const j1 = Math.min(field.ny - 1, cj + rCells);
+    let bestD2 = Infinity;
+    for (let jj = j0; jj <= j1; jj++) {
+        const dy = (fj - jj) * field.cellMm;
+        const dySq = dy * dy;
+        if (dySq > marginSq || dySq >= bestD2) continue;
+        const row = jj * field.nx;
+        for (let ii = i0; ii <= i1; ii++) {
+            const lbl = labels[row + ii];
+            if (lbl <= 0 || !comps.has(lbl)) continue;
+            const dx = (fi - ii) * field.cellMm;
+            const d2 = dx * dx + dySq;
+            if (d2 <= marginSq && d2 < bestD2) bestD2 = d2;
+        }
+    }
+    return bestD2;
+}
+
 /**
  * Rigid-diaphragm lateral drag: the cured layer above the tips is one body, so
  * the peel's lateral component is distributed by the same 3-DOF rigid-body
@@ -1437,6 +1617,54 @@ function selectCriticalLayers(
         chosenIndices.add(pos);
     }
 
+    // 5. Elevated ungrounded columns (e.g. raised limbs below a massive torso)
+    // get up to +3 pre-merge peak stages maximizing ungrounded Stefan force.
+    const ungroundedColumns = profile.ungroundedColumns;
+    if (ungroundedColumns && ungroundedColumns.length > 0) {
+        const sortedCols = [...ungroundedColumns].sort((a, b) => b.peakPreMergeAreaMm2 - a.peakPreMergeAreaMm2);
+        let addedColStages = 0;
+        for (const col of sortedCols) {
+            if (addedColStages >= MAX_COLUMN_STAGE_LAYERS) break;
+            let hasTipForCol = false;
+            for (const node of graph.nodes) {
+                if (node.kind === 'tip' && node.pos.z <= col.zMergeMm + 0.5) {
+                    hasTipForCol = true;
+                    break;
+                }
+            }
+            if (!hasTipForCol) continue;
+            const zLo = col.zBirthMm - 0.25;
+            const zHi = col.mergedIntoBase ? col.zMergeMm - 0.05 : col.zMergeMm + 0.25;
+            let bestPos = -1;
+            let bestUngroundedScore = -1;
+            for (let pos = 0; pos < eligibleIndices.length; pos++) {
+                const layer = profile.layers[eligibleIndices[pos]];
+                if (layer.zMm < zLo || layer.zMm > zHi) continue;
+                let score = 0;
+                const field = layer.stefanField;
+                if (field && field.maskAreaMm2 > 0) {
+                    const gMask = field.coreGroundedMask;
+                    let ungroundedP = 0;
+                    for (let i = 0; i < field.pressure.length; i++) {
+                        const p = field.pressure[i];
+                        if (p > 0 && (!gMask || gMask[i] !== 1)) ungroundedP += p;
+                    }
+                    score = ungroundedP * field.cellMm * field.cellMm;
+                } else {
+                    score = layer.areaMm2;
+                }
+                if (score > bestUngroundedScore) {
+                    bestUngroundedScore = score;
+                    bestPos = pos;
+                }
+            }
+            if (bestPos >= 0 && bestUngroundedScore > 0 && !chosenIndices.has(bestPos)) {
+                chosenIndices.add(bestPos);
+                addedColStages++;
+            }
+        }
+    }
+
     return [...chosenIndices]
         .sort((a, b) => a - b)
         .map((pos) => {
@@ -1797,46 +2025,249 @@ export function solveSupportFrameStress(
                 y: contact.y,
                 contactDiameterMm: 2 * Math.sqrt(contact.areaMm2 / Math.PI),
             }));
-            const allContacts = [...rigidInput, ...plateInput];
-            const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
-            const tipForces = allForces.slice(0, rigidInput.length);
-            // Plate adhesion is the same Stefan film: its capacity is the mean
-            // layer pressure over the plate footprint. If the stiffness solve
-            // gives the plate more than that, the excess is a real support
-            // load, not a free anchor.
-            if (plateAreaMm2 > 0) {
-                const plateLoadN = allForces.reduce((sum, force, index) => sum + (index >= rigidInput.length ? Math.max(0, force) : 0), 0);
-                const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
-                const plateCapacityN = plateAreaMm2 * meanPressureNPerMm2;
-                if (plateLoadN > plateCapacityN + 1e-9) {
-                    const excessN = plateLoadN - plateCapacityN;
-                    const supportTotalN = tipForces.reduce((sum, force) => sum + Math.max(0, force), 0);
-                    if (supportTotalN > 1e-12) {
-                        for (let ti = 0; ti < tipForces.length; ti++) {
-                            if (tipForces[ti] > 0) tipForces[ti] += excessN * (tipForces[ti] / supportTotalN);
+            const layerField = layer.repIndex >= 0 ? profile?.layers[layer.repIndex]?.stefanField : undefined;
+            const labeledField = layerField ? labelStefanComponents8Bridged(layerField) : null;
+
+            let tipForces: Float64Array;
+            let dragLoads: { fx: Float64Array; fy: Float64Array };
+
+            if (!layerField || !labeledField || labeledField.count < 2) {
+                const allContacts = [...rigidInput, ...plateInput];
+                const allForces = distributeRigidBodyPeelLoads(allContacts, layer.peelForceN, layer.copX, layer.copY);
+                tipForces = allForces.slice(0, rigidInput.length);
+                // Plate adhesion is the same Stefan film: its capacity is the mean
+                // layer pressure over the plate footprint. If the stiffness solve
+                // gives the plate more than that, the excess is a real support
+                // load, not a free anchor.
+                if (plateAreaMm2 > 0) {
+                    const plateLoadN = allForces.reduce((sum, force, index) => sum + (index >= rigidInput.length ? Math.max(0, force) : 0), 0);
+                    const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
+                    const plateCapacityN = plateAreaMm2 * meanPressureNPerMm2;
+                    if (plateLoadN > plateCapacityN + 1e-9) {
+                        const excessN = plateLoadN - plateCapacityN;
+                        const supportTotalN = tipForces.reduce((sum, force) => sum + Math.max(0, force), 0);
+                        if (supportTotalN > 1e-12) {
+                            for (let ti = 0; ti < tipForces.length; ti++) {
+                                if (tipForces[ti] > 0) tipForces[ti] += excessN * (tipForces[ti] / supportTotalN);
+                            }
+                        } else if (tipForces.length > 0) {
+                            const share = excessN / tipForces.length;
+                            for (let ti = 0; ti < tipForces.length; ti++) tipForces[ti] += share;
                         }
-                    } else if (tipForces.length > 0) {
-                        const share = excessN / tipForces.length;
-                        for (let ti = 0; ti < tipForces.length; ti++) tipForces[ti] += share;
+                    }
+                }
+                // Plate adhesion is the same Stefan film, so its contacts join the
+                // same rigid body for lateral drag. A model on the plate is one
+                // connected body; the field's component split only makes sense
+                // without that plate anchor.
+                const dragTips = plateInput.length > 0 ? allContacts : rigidInput;
+                const dragVertical = plateInput.length > 0 ? allForces : tipForces;
+                const componentLabels = layerField && plateInput.length === 0 ? maskComponentLabels(layerField, rigidInput) : null;
+                dragLoads = distributeRigidBodyDragLoads(
+                    dragTips,
+                    dragVertical,
+                    componentLabels,
+                    LATERAL_PEEL_DRAG_RATIO,
+                    Math.SQRT1_2,
+                    Math.SQRT1_2,
+                );
+            } else {
+                // 3D-causal per-component partitioning for disconnected multi-component slices:
+                // split peel force by Stefan pressure weight, map active tips via downward
+                // 3D slice-overlap ancestry, attach plateContacts ONLY to grounded components,
+                // and solve rigid-body peel + drag equilibrium independently per component.
+                const compCount = labeledField.count;
+                const fLabels = labeledField.labels;
+                const gMask = layerField.coreGroundedMask;
+                const compWeight = new Float64Array(compCount + 1);
+                const compSumX = new Float64Array(compCount + 1);
+                const compSumY = new Float64Array(compCount + 1);
+                const compHasGrounded = new Uint8Array(compCount + 1);
+                let totalWeight = 0;
+
+                for (let j = 0; j < layerField.ny; j++) {
+                    const y = layerField.minY + (j + 0.5) * layerField.cellMm;
+                    const row = j * layerField.nx;
+                    for (let i = 0; i < layerField.nx; i++) {
+                        const idx = row + i;
+                        const p = layerField.pressure[idx];
+                        if (p <= 0) continue;
+                        const c = fLabels[idx];
+                        if (c <= 0) continue;
+                        const x = layerField.minX + (i + 0.5) * layerField.cellMm;
+                        totalWeight += p;
+                        compWeight[c] += p;
+                        compSumX[c] += x * p;
+                        compSumY[c] += y * p;
+                        if (gMask && gMask[idx] === 1) compHasGrounded[c] = 1;
+                    }
+                }
+
+                const compForce = new Float64Array(compCount + 1);
+                const compCopX = new Float64Array(compCount + 1);
+                const compCopY = new Float64Array(compCount + 1);
+                const compAncestry: Array<Map<number, Set<number>> | null> = new Array(compCount + 1).fill(null);
+                for (let c = 1; c <= compCount; c++) {
+                    if (!(compWeight[c] > 0) || !(totalWeight > 0)) continue;
+                    compForce[c] = layer.peelForceN * (compWeight[c] / totalWeight);
+                    compCopX[c] = compSumX[c] / compWeight[c];
+                    compCopY[c] = compSumY[c] / compWeight[c];
+                    if (profile && layer.repIndex >= 0) {
+                        compAncestry[c] = traceComponentAncestry8(profile.layers, layer.repIndex, c);
+                    }
+                }
+
+                const compTips: number[][] = Array.from({ length: compCount + 1 }, () => []);
+                const compPlates: number[][] = Array.from({ length: compCount + 1 }, () => []);
+
+                // Map each active tip to its causal component via 3D downward ancestry.
+                for (let ti = 0; ti < activeTips.length; ti++) {
+                    const pos = graph.nodes[activeTips[ti]].pos;
+                    let bestC = -1;
+                    let bestD2 = Infinity;
+                    if (profile) {
+                        for (let c = 1; c <= compCount; c++) {
+                            const anc = compAncestry[c];
+                            if (!anc) continue;
+                            const d2 = pointAncestryDistanceSq(profile.layers, anc, pos);
+                            if (d2 < bestD2) {
+                                bestD2 = d2;
+                                bestC = c;
+                            }
+                        }
+                    }
+                    if (bestC < 0) {
+                        for (let c = 1; c <= compCount; c++) {
+                            if (!(compWeight[c] > 0)) continue;
+                            const d2 = (pos.x - compCopX[c]) ** 2 + (pos.y - compCopY[c]) ** 2;
+                            if (d2 < bestD2) {
+                                bestD2 = d2;
+                                bestC = c;
+                            }
+                        }
+                    }
+                    if (bestC > 0) compTips[bestC].push(ti);
+                }
+
+                // Attach plate contacts ONLY to components containing coreGroundedMask === 1 cells.
+                for (let pi = 0; pi < plateInput.length; pi++) {
+                    const pc = plateContacts[pi];
+                    let bestC = -1;
+                    let bestD2 = Infinity;
+                    if (profile) {
+                        for (let c = 1; c <= compCount; c++) {
+                            if (!compHasGrounded[c]) continue;
+                            const anc = compAncestry[c];
+                            if (!anc) continue;
+                            const d2 = pointAncestryDistanceSq(profile.layers, anc, { x: pc.x, y: pc.y, z: 0 });
+                            if (d2 < bestD2) {
+                                bestD2 = d2;
+                                bestC = c;
+                            }
+                        }
+                    }
+                    if (bestC < 0) {
+                        for (let c = 1; c <= compCount; c++) {
+                            if (!compHasGrounded[c] || !(compWeight[c] > 0)) continue;
+                            const d2 = (pc.x - compCopX[c]) ** 2 + (pc.y - compCopY[c]) ** 2;
+                            if (d2 < bestD2) {
+                                bestD2 = d2;
+                                bestC = c;
+                            }
+                        }
+                    }
+                    if (bestC > 0) compPlates[bestC].push(pi);
+                }
+
+                // Any component with 0 matched contacts falls back to the nearest active-tip
+                // component so total layer peel force is strictly conserved.
+                for (let c = 1; c <= compCount; c++) {
+                    if (!(compForce[c] > 0)) continue;
+                    if (compTips[c].length > 0 || compPlates[c].length > 0) continue;
+                    let targetC = -1;
+                    let bestD2 = Infinity;
+                    for (let oc = 1; oc <= compCount; oc++) {
+                        if (oc === c || compTips[oc].length === 0) continue;
+                        const d2 = (compCopX[c] - compCopX[oc]) ** 2 + (compCopY[c] - compCopY[oc]) ** 2;
+                        if (d2 < bestD2) {
+                            bestD2 = d2;
+                            targetC = oc;
+                        }
+                    }
+                    if (targetC > 0) {
+                        const fMerged = compForce[targetC] + compForce[c];
+                        compCopX[targetC] = (compForce[targetC] * compCopX[targetC] + compForce[c] * compCopX[c]) / fMerged;
+                        compCopY[targetC] = (compForce[targetC] * compCopY[targetC] + compForce[c] * compCopY[c]) / fMerged;
+                        compForce[targetC] = fMerged;
+                        compForce[c] = 0;
+                    }
+                }
+
+                tipForces = new Float64Array(activeTips.length);
+                dragLoads = {
+                    fx: new Float64Array(activeTips.length),
+                    fy: new Float64Array(activeTips.length),
+                };
+                const meanPressureNPerMm2 = layer.areaMm2 > 0 ? layer.peelForceN / layer.areaMm2 : 0;
+
+                for (let c = 1; c <= compCount; c++) {
+                    if (!(compForce[c] > 0)) continue;
+                    const tipIndices = compTips[c];
+                    const plateIndices = compPlates[c];
+                    if (tipIndices.length === 0 && plateIndices.length === 0) continue;
+
+                    const cTips = tipIndices.map((ti) => rigidInput[ti]);
+                    const cPlates = plateIndices.map((pi) => plateInput[pi]);
+                    const cAllContacts = [...cTips, ...cPlates];
+                    const cAllForces = distributeRigidBodyPeelLoads(
+                        cAllContacts,
+                        compForce[c],
+                        compCopX[c],
+                        compCopY[c],
+                    );
+                    const cTipForces = cAllForces.slice(0, cTips.length);
+
+                    if (plateIndices.length > 0) {
+                        const cPlateAreaMm2 = plateIndices.reduce((sum, pi) => sum + plateContacts[pi].areaMm2, 0);
+                        const cPlateLoadN = cAllForces.reduce(
+                            (sum, force, index) => sum + (index >= cTips.length ? Math.max(0, force) : 0),
+                            0,
+                        );
+                        const cPlateCapN = cPlateAreaMm2 * meanPressureNPerMm2;
+                        if (cPlateLoadN > cPlateCapN + 1e-9 && cTipForces.length > 0) {
+                            const excessN = cPlateLoadN - cPlateCapN;
+                            const supportTotalN = cTipForces.reduce((sum, force) => sum + Math.max(0, force), 0);
+                            if (supportTotalN > 1e-12) {
+                                for (let k = 0; k < cTipForces.length; k++) {
+                                    if (cTipForces[k] > 0) cTipForces[k] += excessN * (cTipForces[k] / supportTotalN);
+                                }
+                            } else {
+                                const share = excessN / cTipForces.length;
+                                for (let k = 0; k < cTipForces.length; k++) cTipForces[k] += share;
+                            }
+                        }
+                    }
+
+                    if (tipIndices.length > 0) {
+                        const cDragTips = cPlates.length > 0 ? cAllContacts : cTips;
+                        const cDragVertical = cPlates.length > 0 ? cAllForces : cTipForces;
+                        const cDrag = distributeRigidBodyDragLoads(
+                            cDragTips,
+                            cDragVertical,
+                            null,
+                            LATERAL_PEEL_DRAG_RATIO,
+                            Math.SQRT1_2,
+                            Math.SQRT1_2,
+                        );
+                        for (let k = 0; k < tipIndices.length; k++) {
+                            const ti = tipIndices[k];
+                            tipForces[ti] = cTipForces[k];
+                            dragLoads.fx[ti] = cDrag.fx[k];
+                            dragLoads.fy[ti] = cDrag.fy[k];
+                        }
                     }
                 }
             }
-            const layerField = layer.repIndex >= 0 ? profile?.layers[layer.repIndex]?.stefanField : undefined;
-            // Plate adhesion is the same Stefan film, so its contacts join the
-            // same rigid body for lateral drag. A model on the plate is one
-            // connected body; the field's component split only makes sense
-            // without that plate anchor.
-            const dragTips = plateInput.length > 0 ? allContacts : rigidInput;
-            const dragVertical = plateInput.length > 0 ? allForces : tipForces;
-            const componentLabels = layerField && plateInput.length === 0 ? maskComponentLabels(layerField, rigidInput) : null;
-            const dragLoads = distributeRigidBodyDragLoads(
-                dragTips,
-                dragVertical,
-                componentLabels,
-                LATERAL_PEEL_DRAG_RATIO,
-                Math.SQRT1_2,
-                Math.SQRT1_2,
-            );
 
             for (let ti = 0; ti < activeTips.length; ti++) {
                 const ni = activeTips[ti];

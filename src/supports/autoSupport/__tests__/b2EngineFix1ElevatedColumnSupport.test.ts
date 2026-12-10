@@ -20,6 +20,17 @@ import {
 import { replaceConsolidatedLedgerHost } from '../autoPlace';
 import { createDefaultAutoSupportSettings } from '../settings';
 import { computeRegionDensityBudget } from '../zDensityBudget';
+import {
+    computeForceBudget,
+    computeForceBudgetFromGraph,
+    selectForceBudgetLayers,
+} from '../forceBudget';
+import {
+    computeCuredDeadWeightN,
+    computeLayerPeelForceAndCop,
+    solveSupportFrameStress,
+    type SupportGraph,
+} from '../supportGraphStress';
 import type { CandidatePoint, ForestLedgerEntry } from '../types';
 
 function makeBox(
@@ -628,5 +639,204 @@ test('EF-C2 (negative control): drooping 14mm² horizontal elbow (dZ=2.5mm < 5.0
         shouldUseDensityGrid(elbowIsland, oldLightSettings, 0, baseWindowMm, padByIslandId.get('o-elbow')),
         false,
         'drooping elbow must NOT be rescued into density grid under Old_Light_All_Minima',
+    );
+});
+
+function makeStickGraph(
+    tips: ReadonlyArray<{ id: string; x: number; y: number; z: number; tipDia?: number; shaftDia?: number }>,
+): SupportGraph {
+    const nodes: SupportGraph['nodes'] = [];
+    const members: SupportGraph['members'] = [];
+    for (const t of tips) {
+        const rootIdx = nodes.length;
+        nodes.push({
+            id: `root-${t.id}`,
+            pos: { x: t.x, y: t.y, z: 0 },
+            kind: 'root',
+            fixed: true,
+            entityId: t.id,
+            entityKind: 'stick',
+        });
+        const tipIdx = nodes.length;
+        nodes.push({
+            id: `tip-${t.id}`,
+            pos: { x: t.x, y: t.y, z: t.z },
+            kind: 'tip',
+            fixed: false,
+            entityId: t.id,
+            entityKind: 'stick',
+            tipContactDiameterMm: t.tipDia ?? 0.35,
+        });
+        members.push({
+            id: `m-${t.id}`,
+            entityId: t.id,
+            entityKind: 'stick',
+            nodeA: rootIdx,
+            nodeB: tipIdx,
+            lengthMm: Math.max(0.5, t.z),
+            diameterMm: t.shaftDia ?? 1.2,
+            angleFromVerticalDeg: 0,
+            role: 'shaft',
+        });
+    }
+    return {
+        nodes,
+        members,
+        rootCount: tips.length,
+        tipCount: tips.length,
+        braceCount: 0,
+    };
+}
+
+test('EF-C3: disconnected 2-column forceBudget & FEA evaluate pre-merge z≈42mm angled thigh and partition peel loads from grounded plateContacts', () => {
+    // Grounded left leg: z = [0, 45], 8x8 = 64 mm² at x in [-18, -10]
+    // Elevated right shoe: z = [18, 22], 6x6 = 36 mm² at x in [8, 14]
+    // Angled right calf/thigh: z = [22, 45], shifts +6 mm laterally in +X from x=11 to x=17, ~64 mm² at z=42..44
+    // Massive stepped upper torso: z = [45, 75] with 3 distinct cross-sections (dominates global top-3 peel layers)
+    const parts = [
+        makeBox(-18, -10, -4, 4, 0, 45),
+        makeBox(8, 14, -3, 3, 18, 22),
+        makeFrustumBox(11, 0, 2.8, 2.8, 22, 17, 0, 4.0, 4.0, 45),
+        makeBox(-20, 22, -9, 9, 45, 55),
+        makeBox(-22, 24, -10, 10, 55, 65),
+        makeBox(-24, 26, -11, 11, 65, 75),
+    ];
+    const merged = mergeGeometries(parts);
+    merged.computeVertexNormals();
+    const mesh = new THREE.Mesh(merged, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm: 0.05 });
+    assert.ok(
+        profile.ungroundedColumns && profile.ungroundedColumns.length === 1,
+        `expected 1 ungrounded column, got ${profile.ungroundedColumns?.length ?? 0}`,
+    );
+    const col = profile.ungroundedColumns[0];
+
+    // 1. selectForceBudgetLayers must include a pre-merge thigh slice below col.zMergeMm despite torso dominating top-3
+    const selectedBudgetLayers = selectForceBudgetLayers(profile, profile.layers, 3);
+    const preMergeBudgetLayer = selectedBudgetLayers.find(
+        (e) => e.layer.zMm >= 36 && e.layer.zMm < col.zMergeMm && e.layer.areaMm2 < 300,
+    );
+    assert.ok(
+        preMergeBudgetLayer,
+        `selectForceBudgetLayers must include pre-merge thigh slice in [36, ${col.zMergeMm.toFixed(2)}) with area < 300 (got ${selectedBudgetLayers.map((e) => `z=${e.layer.zMm.toFixed(2)}/a=${e.layer.areaMm2.toFixed(0)}`).join(', ')})`,
+    );
+
+    // 2. computeForceBudget must NOT charge grounded-foot tip across empty air for an unsupported floating right leg
+    const preMergeOnlyProfile: RepresentativeLayerProfile = {
+        ...profile,
+        layers: profile.layers.filter((l) => l.zMm < col.zMergeMm - 0.05 && l.areaMm2 < 300),
+    };
+    const leftOnlyBudget = computeForceBudget({
+        tips: [{ entityId: 'left-only', pos: { x: -14, y: 0, z: 10 }, contactDiameterMm: 0.4, memberDiameterMm: 1.2 }],
+        profile: preMergeOnlyProfile,
+        islands: [],
+    });
+    assert.equal(
+        leftOnlyBudget.rows[0].demandN,
+        0,
+        `grounded left tip must not absorb floating right leg cells across empty air (got ${leftOnlyBudget.rows[0].demandN} N)`,
+    );
+    assert.ok(
+        leftOnlyBudget.unattributedN > 0.1,
+        `unsupported floating right leg cells must be unattributed (got ${leftOnlyBudget.unattributedN} N)`,
+    );
+
+    // 3. computeForceBudgetFromGraph evaluates pre-merge thigh slice on elevated right shoe tips
+    const rightShoeGraph = makeStickGraph([
+        { id: 'r-0', x: 9, y: -2, z: 18 },
+        { id: 'r-1', x: 13, y: -2, z: 18 },
+        { id: 'r-2', x: 9, y: 2, z: 18 },
+        { id: 'r-3', x: 13, y: 2, z: 18 },
+    ]);
+    const shoeIsland = makeRectIsland('o-right-shoe', 8, 14, -3, 3, 18, 18, 0);
+    const budgetReport = computeForceBudgetFromGraph(rightShoeGraph, profile, [shoeIsland]);
+    assert.ok(
+        budgetReport.layersEvaluated >= 4,
+        `computeForceBudget must evaluate top-3 torso + pre-merge thigh slice (got ${budgetReport.layersEvaluated})`,
+    );
+
+    // 4. solveSupportFrameStress evaluates pre-merge thigh slice & partitions peel force from grounded plateContacts
+    const plateContacts = [{ x: -14, y: 0, areaMm2: 64 }];
+    const feaWithPlate = solveSupportFrameStress(rightShoeGraph, profile, { plateContacts });
+    const preMergeCurvePt = feaWithPlate.layerProfile.find(
+        (pt) => pt.critical && pt.zMm >= 36 && pt.zMm < col.zMergeMm,
+    );
+    assert.ok(
+        preMergeCurvePt,
+        `solveSupportFrameStress must evaluate pre-merge thigh slice in [36, ${col.zMergeMm.toFixed(2)}) (critical z=${feaWithPlate.layerProfile.filter((p) => p.critical).map((p) => p.zMm.toFixed(2)).join(',')})`,
+    );
+    assert.ok(
+        preMergeCurvePt.maxTipUtilPct > 0,
+        `pre-merge thigh slice must load elevated right-shoe tips (got maxTipUtilPct=${preMergeCurvePt.maxTipUtilPct})`,
+    );
+
+    // Verify exact per-component peel force conservation & decoupling from grounded plateContacts on pre-merge slices
+    const feaPreWithPlate = solveSupportFrameStress(rightShoeGraph, preMergeOnlyProfile, { plateContacts });
+    const feaPreWithHugePlate = solveSupportFrameStress(rightShoeGraph, preMergeOnlyProfile, {
+        plateContacts: [{ x: -14, y: 0, areaMm2: 5000 }],
+    });
+    const evalZ = feaPreWithPlate.peakLayerZMm;
+    const evalLayer = preMergeOnlyProfile.layers.find((l) => Math.abs(l.zMm - evalZ) < 1e-3);
+    assert.ok(evalLayer && evalLayer.stefanField, 'evaluated pre-merge peak layer must have stefanField');
+    const field = evalLayer.stefanField;
+    let totalW = 0;
+    let rightW = 0;
+    for (let i = 0; i < field.pressure.length; i++) {
+        const p = field.pressure[i];
+        if (p <= 0) continue;
+        totalW += p;
+        if (!field.coreGroundedMask || field.coreGroundedMask[i] !== 1) rightW += p;
+    }
+    const layerPeelN = computeLayerPeelForceAndCop(
+        evalLayer,
+        evalLayer.areaMm2,
+        computeCuredDeadWeightN(preMergeOnlyProfile, evalLayer.zMm),
+    ).forceN;
+    const expectedRightN = layerPeelN * (rightW / totalW);
+
+    const sumRightTipLoadAtEvalZ = feaPreWithPlate.hotspots
+        .filter((h) => h.kind === 'tip' && Math.abs(h.layerZMm - evalZ) < 1e-3)
+        .reduce((s, h) => s + (h.tipLoadN ?? 0), 0);
+    assert.ok(
+        Math.abs(sumRightTipLoadAtEvalZ - expectedRightN) <= 0.05 * expectedRightN,
+        `floating right shoe tips at z=${evalZ.toFixed(2)} must carry full right-thigh peel force ${expectedRightN.toFixed(3)} N without plateContacts stealing it (got ${sumRightTipLoadAtEvalZ.toFixed(3)} N)`,
+    );
+
+    const sumWithPlateN = feaPreWithPlate.tipPoints.reduce((s, p) => s + p.loadN, 0);
+    const sumWithHugePlateN = feaPreWithHugePlate.tipPoints.reduce((s, p) => s + p.loadN, 0);
+    assert.ok(
+        Math.abs(sumWithPlateN - sumWithHugePlateN) < 1e-6,
+        `grounded left-foot plateContacts k_plate must not steal peel force from floating right leg (64mm²=${sumWithPlateN.toFixed(4)} vs 5000mm²=${sumWithHugePlateN.toFixed(4)})`,
+    );
+});
+
+test('EF-C3: single-component t=1.5mm hollow annulus slice stays compCount===1 and distributes peel load symmetrically', () => {
+    const mesh = new THREE.Mesh(
+        makeHollowAnnularTube(0, 0, 12.0, 13.5, 10, 30, 64),
+        new THREE.MeshBasicMaterial(),
+    );
+    mesh.updateMatrixWorld(true);
+    const profile = extractRepresentativeLayers(mesh, undefined, { layerHeightMm: 0.1 });
+    const graph = makeStickGraph([
+        { id: 'h-0', x: 12.75, y: 0, z: 10 },
+        { id: 'h-1', x: -12.75, y: 0, z: 10 },
+        { id: 'h-2', x: 0, y: 12.75, z: 10 },
+        { id: 'h-3', x: 0, y: -12.75, z: 10 },
+    ]);
+    const report = solveSupportFrameStress(graph, profile);
+    const peakTipLoads = report.tipPoints.map((p) => p.loadN);
+    assert.equal(peakTipLoads.length, 4);
+    const sumLoads = peakTipLoads.reduce((a, b) => a + b, 0);
+    assert.ok(
+        Math.abs(sumLoads - report.peakLayerPeelForceN) <= 0.02 * report.peakLayerPeelForceN,
+        `4 symmetric tips on hollow annulus must conserve peak peel force (sum=${sumLoads.toFixed(3)}, peak=${report.peakLayerPeelForceN.toFixed(3)})`,
+    );
+    const minL = Math.min(...peakTipLoads);
+    const maxL = Math.max(...peakTipLoads);
+    assert.ok(
+        maxL - minL <= 0.15 * maxL,
+        `hollow annulus (t=1.5mm) must stay 1 connected component with balanced tip loads (min=${minL.toFixed(3)}, max=${maxL.toFixed(3)})`,
     );
 });
