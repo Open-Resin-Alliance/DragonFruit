@@ -39,8 +39,9 @@ export class SupportGeometryGenerator {
     return mesh;
   }
 
-  public static getExportJointDiameter(diameter: number): number {
-    return Math.max(0.001, diameter - this.NON_SELECTED_JOINT_BLEND_MM);
+  public static getExportJointDiameter(diameter: number, minShaftDiameterMm = 0): number {
+    const shaftFloor = minShaftDiameterMm > 0 ? minShaftDiameterMm * 1.02 : 0;
+    return Math.max(0.001, shaftFloor, diameter - this.NON_SELECTED_JOINT_BLEND_MM);
   }
 
   public static getExportKnotDiameter(diameter: number): number {
@@ -74,10 +75,10 @@ export class SupportGeometryGenerator {
     // dedup keeps them unchanged; sticks have a distinct joint ("ball") at each
     // socket, so this lets us draw both without duplicating shared ones.
     const seenJointIds = new Set<string>();
-    const addJointSphere = (joint: Segment['topJoint']) => {
+    const addJointSphere = (joint: Segment['topJoint'], minShaftDiameterMm = 0) => {
       if (!joint || seenJointIds.has(joint.id)) return;
       seenJointIds.add(joint.id);
-      const jointMesh = this.generateJointMesh(joint);
+      const jointMesh = this.generateJointMesh(joint, minShaftDiameterMm);
       if (jointMesh) group.add(jointMesh);
     };
 
@@ -113,8 +114,8 @@ export class SupportGeometryGenerator {
       }
 
       // Generate Joints ("balls") at both ends (deduplicated across segments)
-      addJointSphere(seg.bottomJoint);
-      addJointSphere(seg.topJoint);
+      addJointSphere(seg.bottomJoint, seg.diameter);
+      addJointSphere(seg.topJoint, seg.diameter);
 
       // Update start for next segment
       currentStart = endPoint;
@@ -255,8 +256,8 @@ export class SupportGeometryGenerator {
     return mesh;
   }
 
-  public static generateJointMesh(joint: Joint): THREE.Mesh {
-    return this.buildSphereMesh(joint.pos, this.getExportJointDiameter(joint.diameter), 16, 16);
+  public static generateJointMesh(joint: Joint, minShaftDiameterMm = 0): THREE.Mesh {
+    return this.buildSphereMesh(joint.pos, this.getExportJointDiameter(joint.diameter, minShaftDiameterMm), 16, 16);
   }
 
   public static generateKnotMesh(knot: { pos: Vec3; diameter?: number }): THREE.Mesh {

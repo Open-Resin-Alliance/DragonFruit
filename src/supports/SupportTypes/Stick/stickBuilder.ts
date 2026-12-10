@@ -55,18 +55,27 @@ function clampConeLengthToFreeGap(
     axis: THREE.Vector3,
     lengthMm: number,
     mesh: THREE.Mesh | undefined,
+    contactDiameterMm?: number,
 ): number {
     if (!mesh || lengthMm <= MIN_CONE_LENGTH_MM) return lengthMm;
-    const end = start.clone().addScaledVector(axis, lengthMm);
+    const tipIgnoreMm = lengthMm > 0.60
+        ? Math.min(lengthMm * 0.45, Math.max(0.25, (contactDiameterMm ?? 0.35) * 0.75))
+        : 0;
+    const probeStart = tipIgnoreMm > 0
+        ? start.clone().addScaledVector(axis, tipIgnoreMm)
+        : start;
+    const probeLenMm = lengthMm - tipIgnoreMm;
+    if (probeLenMm <= GEOMETRY_EPSILON) return lengthMm;
+    const end = probeStart.clone().addScaledVector(axis, probeLenMm);
     const { hit, distance } = checkShaftCollision(
-        { x: start.x, y: start.y, z: start.z },
+        { x: probeStart.x, y: probeStart.y, z: probeStart.z },
         { x: end.x, y: end.y, z: end.z },
         0,
         mesh,
         _gapProbeRaycaster,
     );
     if (!hit || distance === undefined) return lengthMm;
-    return Math.max(MIN_CONE_LENGTH_MM, Math.min(lengthMm, distance - CONE_GAP_CLEARANCE_MM));
+    return Math.max(MIN_CONE_LENGTH_MM, Math.min(lengthMm, tipIgnoreMm + distance - CONE_GAP_CLEARANCE_MM));
 }
 
 
@@ -179,11 +188,13 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     coneStartB.set(bPos.x, bPos.y, bPos.z).addScaledVector(surfaceNormalB, diskThicknessB);
 
     const coneStartSpanMm = coneStartA.distanceTo(coneStartB);
-    const maxDesiredConeLenMm = input.origin === 'stabilizer'
-        ? Math.max(MIN_CONE_LENGTH_MM, Math.min(tipProfile.lengthMm, 0.28 * coneStartSpanMm))
-        : tipProfile.lengthMm;
-    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, maxDesiredConeLenMm, mesh);
-    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, maxDesiredConeLenMm, mesh);
+    const spanCapRatio = input.origin === 'stabilizer' ? 0.28 : 0.42;
+    const maxDesiredConeLenMm = Math.max(
+        MIN_CONE_LENGTH_MM,
+        Math.min(tipProfile.lengthMm, spanCapRatio * coneStartSpanMm),
+    );
+    const coneLengthA = clampConeLengthToFreeGap(coneStartA, coneAxisA, maxDesiredConeLenMm, mesh, tipContactDiameterMm);
+    const coneLengthB = clampConeLengthToFreeGap(coneStartB, coneAxisB, maxDesiredConeLenMm, mesh, tipContactDiameterMm);
     const runEdgeSafeguards = Boolean(mesh && (input.edgeSafeguards ?? true));
     const capA = runEdgeSafeguards
         ? computeThinWallMaxSafePenetrationMm(mesh!, aPos, surfaceNormalA)

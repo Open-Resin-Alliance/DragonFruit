@@ -16,6 +16,9 @@ import './stickMarqueeShape';
 // sticks, not about whoever asked for one. The exception is the manual
 // placement that asked for it by hand -- an aim the user can see in the
 // preview, so the cant is theirs to accept. The auto pass keeps the gate.
+const MIN_AUTO_STICK_SPAN_FOR_CONE_GUARD_MM = 3.0;
+const MIN_AUTO_STICK_CONE_LENGTH_MM = 0.80;
+
 registerContactBridgeBuilder('stick', (request) => {
     const { stick, error } = buildStick({
         modelId: request.modelId,
@@ -26,9 +29,33 @@ registerContactBridgeBuilder('stick', (request) => {
         shaftDiameterMm: request.shaftDiameterMm,
         tipContactDiameterMm: request.tipContactDiameterMm,
         mesh: request.mesh as THREE.Mesh | undefined,
+        ...(request.origin ? { origin: request.origin } : {}),
     });
     if (!stick || !(request.manual || isShaftVerticalEnough(stick))) return null;
-    return { entity: stick, error };
+    let resolvedError = error;
+    if (!request.manual) {
+        const contactSpanMm = Math.hypot(
+            request.bPos.x - request.aPos.x,
+            request.bPos.y - request.aPos.y,
+            request.bPos.z - request.aPos.z,
+        );
+        if (contactSpanMm >= MIN_AUTO_STICK_SPAN_FOR_CONE_GUARD_MM) {
+            const coneALen = stick.contactConeA?.profile.lengthMm ?? 0;
+            const coneBLen = stick.contactConeB?.profile.lengthMm ?? 0;
+            const seg = stick.segments[0];
+            const inverted = Boolean(
+                seg?.bottomJoint && seg?.topJoint && seg.topJoint.pos.z <= seg.bottomJoint.pos.z,
+            );
+            if (
+                coneALen < MIN_AUTO_STICK_CONE_LENGTH_MM
+                || coneBLen < MIN_AUTO_STICK_CONE_LENGTH_MM
+                || inverted
+            ) {
+                resolvedError = resolvedError ?? 'COLLISION_WITH_MODEL';
+            }
+        }
+    }
+    return { entity: stick, error: resolvedError };
 });
 
 // A stick spans two model contacts, so its geometry starts at the socket of the

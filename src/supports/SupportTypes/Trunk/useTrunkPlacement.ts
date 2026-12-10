@@ -910,7 +910,7 @@ export function buildCavityBridge(
                 ? Math.min(1.45, Number((baseShaftDia * Math.sqrt(dist / 12.0)).toFixed(2)))
                 : baseShaftDia;
 
-            const built = buildContactBridge(kind, {
+            const bridgeRequest = {
                 modelId,
                 aPos: tipPos,
                 aNormal: tipNormal,
@@ -920,20 +920,48 @@ export function buildCavityBridge(
                 shaftDiameterMm: scaledShaftDia,
                 tipContactDiameterMm: sizing?.tipContactDiameterMm,
                 ...(sizing?.origin ? { origin: sizing.origin } : {}),
-            });
+            };
+            const built = buildContactBridge(kind, bridgeRequest);
             if (!built) return null;
-            const entity = built.entity as BridgingEntity;
+            let resolvedKind: SupportTypeId = kind;
+            let resolvedShortBridge = shortBridge;
+            let entity = built.entity as BridgingEntity;
+
+            if (kind === 'stick') {
+                const stickEntity = entity as unknown as {
+                    contactConeA?: { profile?: { lengthMm?: number } };
+                    contactConeB?: { profile?: { lengthMm?: number } };
+                    segments: Segment[];
+                };
+                const coneALen = stickEntity.contactConeA?.profile?.lengthMm ?? 0;
+                const coneBLen = stickEntity.contactConeB?.profile?.lengthMm ?? 0;
+                const seg0 = stickEntity.segments[0];
+                const invertedShaft = Boolean(
+                    seg0?.bottomJoint && seg0?.topJoint && seg0.topJoint.pos.z <= seg0.bottomJoint.pos.z,
+                );
+                if (coneALen < 0.80 || coneBLen < 0.80 || invertedShaft) {
+                    if (dist <= 7.0) {
+                        const twigBuilt = buildContactBridge('twig', bridgeRequest);
+                        if (!twigBuilt || twigBuilt.error) return null;
+                        resolvedKind = 'twig';
+                        resolvedShortBridge = true;
+                        entity = twigBuilt.entity as BridgingEntity;
+                    } else {
+                        return null;
+                    }
+                }
+            }
 
             const seg = entity.segments[0];
             const start = seg?.bottomJoint?.pos ?? bPos;
             const end = seg?.topJoint?.pos ?? tipPos;
-            const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + (shortBridge ? shortMarginMm : 0.15);
-            const blocked = shortBridge
+            const radius = (seg?.diameter ?? sizing?.shaftDiameterMm ?? 1) / 2 + (resolvedShortBridge ? shortMarginMm : 0.15);
+            const blocked = resolvedShortBridge
                 ? checkShortBridgeCollision(start, end, radius, mesh).hit
                 : isShaftBlocked(start, end, radius, mesh);
             if (blocked) return null;
 
-            return { kind, entity, supportData: supportDataForEntity(kind, entity) };
+            return { kind: resolvedKind, entity, supportData: supportDataForEntity(resolvedKind, entity) };
         };
 
         return tryBuildBridge(0.5, 0.05, Infinity, 0.15)

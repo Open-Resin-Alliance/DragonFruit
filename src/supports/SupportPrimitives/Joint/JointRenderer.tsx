@@ -50,7 +50,8 @@ export function JointRenderer({
     attachedToDiskId,
 }: JointRendererProps) {
     const resolvedDiameter = joint.diameter ?? 0;
-    const blendedDiameter = Math.max(0.001, resolvedDiameter - JOINT_DIAMETER_OFFSET_MM * 0.75);
+    const minBlendedFloor = Math.min(resolvedDiameter, (resolvedDiameter / 1.10) * 1.02);
+    const blendedDiameter = Math.max(0.001, minBlendedFloor, resolvedDiameter - JOINT_DIAMETER_OFFSET_MM * 0.75);
     const displayDiameter = isParentSelected ? resolvedDiameter : blendedDiameter;
     const radius = displayDiameter / 2;
     const groupRef = useRef<THREE.Group>(null);

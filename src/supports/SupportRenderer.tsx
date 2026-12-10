@@ -102,7 +102,7 @@ import { JointGizmo } from './SupportPrimitives/Joint/JointGizmo';
 import { KnotGizmo } from './SupportPrimitives/Knot/KnotGizmo';
 import { BezierGizmoManager } from './Curves/BezierGizmo/BezierGizmoManager';
 import { ContactDisk, SupportMode, BezierSegment, type Stump, type Brace, type Knot, type Leaf, type Roots, type Segment, type SupportEntityAny, type Twig, type SupportOrigin, type Vec3 } from './types';
-import { resolveTwigDiameterAtSegmentT } from './SupportTypes/Twig/twigTaper';
+import { resolveTwigDiameterAtSegmentT, resolveTwigSegmentDiameters } from './SupportTypes/Twig/twigTaper';
 import { braceBezierToBatchedShaft } from './Curves/batchedBezierShaft';
 import { isCurvedBatchedShaft } from './Curves/batchedBezierTubeGeometry';
 import { EMPTY_PLACEMENT_PREVIEWS, type SupportData, type SupportPlacementPreviews } from './rendering';
@@ -260,6 +260,19 @@ export function resolveBatchedInlineRootInstance(
         };
     }
     return inline;
+}
+
+export function resolveBatchedShaftJointDiameter(
+    jointDiameter: number,
+    localShaftDiameterMm?: number,
+): number {
+    const blended = jointDiameter - SCENE_JOINT_DIAMETER_BLEND_MM;
+    const shaftFloor = typeof localShaftDiameterMm === 'number'
+        && Number.isFinite(localShaftDiameterMm)
+        && localShaftDiameterMm > 0
+        ? localShaftDiameterMm * 1.02
+        : 0;
+    return Math.max(0.001, blended, shaftFloor);
 }
 
 export function resolveBatchedInlineRootJointDiameter(
@@ -2350,12 +2363,41 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                     }),
                 )
                 : null;
+            const localShaftDiaByJointId = !isInlineRoot
+                ? (() => {
+                    const map = new Map<string, number>();
+                    const isDiskPair = descriptor.lower.kind === 'disk' && descriptor.upper.kind === 'disk';
+                    for (const ent of renderListByType[descriptor.id] as readonly {
+                        id: string;
+                        segments?: Segment[];
+                    }[]) {
+                        const segs = ent.segments ?? [];
+                        const taperBySegId = isDiskPair
+                            ? resolveTwigSegmentDiameters(ent as unknown as Twig)
+                            : null;
+                        for (const seg of segs) {
+                            const taper = taperBySegId?.get(seg.id);
+                            const startDia = taper?.diameterStart ?? seg.diameter;
+                            const endDia = taper?.diameterEnd ?? seg.diameter;
+                            if (seg.bottomJoint?.id && startDia > 0) {
+                                map.set(seg.bottomJoint.id, Math.max(map.get(seg.bottomJoint.id) ?? 0, startDia));
+                            }
+                            if (seg.topJoint?.id && endDia > 0) {
+                                map.set(seg.topJoint.id, Math.max(map.get(seg.topJoint.id) ?? 0, endDia));
+                            }
+                        }
+                    }
+                    return map;
+                })()
+                : null;
             const pushTypeJoints = inlineMetaBySupport
                 ? (color: string, joints: InstancedJoint[]) => pushJoints(color, joints, (joint) => {
                     const meta = joint.supportId ? inlineMetaBySupport.get(joint.supportId) : undefined;
                     return resolveBatchedInlineRootJointDiameter(joint.diameter, meta?.maxSegDia, meta?.coneBody);
                 })
-                : pushJoints;
+                : (color: string, joints: InstancedJoint[]) => pushJoints(color, joints, (joint) => (
+                    resolveBatchedShaftJointDiameter(joint.diameter, localShaftDiaByJointId?.get(joint.id))
+                ));
 
             collectSceneBatchedTypeJoints(
                 descriptor.id,

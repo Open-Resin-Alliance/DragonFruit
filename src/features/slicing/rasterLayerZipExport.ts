@@ -945,13 +945,17 @@ export function buildSupportAndRaftWorldTriangles(
    * it braces is emitted by whichever type reaches it first, so the iteration
    * order is part of the output.
    */
-  const emitJoint = (joint: { id: string; pos: Vec3; diameter: number } | undefined | null) => {
+  const emitJoint = (
+    joint: { id: string; pos: Vec3; diameter: number } | undefined | null,
+    minShaftDiameterMm = 0,
+  ) => {
     if (!joint || seenJointIds.has(joint.id)) return;
     seenJointIds.add(joint.id);
+    const shaftFloor = minShaftDiameterMm > 0 ? minShaftDiameterMm * 1.02 : 0;
     appendJointSphere(
       sink,
       joint.pos,
-      Math.max(0.001, joint.diameter - JOINT_BLEND_MM),
+      Math.max(0.001, shaftFloor, joint.diameter - JOINT_BLEND_MM),
       tessellation.jointRadialSegments,
     );
   };
@@ -1021,8 +1025,8 @@ export function buildSupportAndRaftWorldTriangles(
           segmentTessellation,
         );
 
-        emitJoint(seg.bottomJoint);
-        emitJoint(seg.topJoint);
+        emitJoint(seg.bottomJoint, seg.diameter);
+        emitJoint(seg.topJoint, seg.diameter);
       });
 
       // A brace spans its two knots instead of carrying a shaft. Its diameter

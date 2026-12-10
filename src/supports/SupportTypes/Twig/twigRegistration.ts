@@ -6,7 +6,7 @@ import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/cont
 import type { Vec3 } from '../../types';
 import { registerContactBridgeBuilder, registerKnotDiameterRule } from '../../supportTypeRegistry';
 import type { Twig } from '../../types';
-import { resolveTwigDiameterAtSegmentT, twigJointDiameterForLocalDiameter } from './twigTaper';
+import { resolveTwigDiameterAtSegmentT, resolveTwigSegmentDiameters, twigJointDiameterForLocalDiameter } from './twigTaper';
 import { buildTwig } from './twigBuilder';
 import { isTwigShaftVerticalEnough } from './twigVerticality';
 import './twigProxyGeometry';
@@ -66,12 +66,16 @@ registerSupportExportGroup<Twig>('twig', (twig) => {
     addModelMetadata(group, twig.modelId);
 
     const seenJointIds = new Set<string>();
+    const taperBySegId = resolveTwigSegmentDiameters(twig);
     let currentStart = startPos;
 
     twig.segments.forEach((segment, index) => {
+        const taper = taperBySegId.get(segment.id);
+        const startDia = taper?.diameterStart ?? segment.diameter;
+        const endDia = taper?.diameterEnd ?? segment.diameter;
         if (segment.bottomJoint && !seenJointIds.has(segment.bottomJoint.id)) {
             seenJointIds.add(segment.bottomJoint.id);
-            group.add(SupportGeometryGenerator.generateJointMesh(segment.bottomJoint));
+            group.add(SupportGeometryGenerator.generateJointMesh(segment.bottomJoint, startDia));
         }
 
         const isLast = index === twig.segments.length - 1;
@@ -81,7 +85,7 @@ registerSupportExportGroup<Twig>('twig', (twig) => {
 
         if (segment.topJoint && !seenJointIds.has(segment.topJoint.id)) {
             seenJointIds.add(segment.topJoint.id);
-            group.add(SupportGeometryGenerator.generateJointMesh(segment.topJoint));
+            group.add(SupportGeometryGenerator.generateJointMesh(segment.topJoint, endDia));
         }
 
         currentStart = end;

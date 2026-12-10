@@ -13,7 +13,7 @@ export interface ShaftedEntity {
     }[];
 }
 
-/** |cos| of the shaft's deviation from vertical, 1 = perfectly vertical. */
+/** cos of the upward shaft's deviation from vertical, 1 = vertical upward, 0 = horizontal or inverted. */
 export function shaftVerticalCos(entity: ShaftedEntity): number {
     const seg = entity.segments[0];
     const a = seg?.bottomJoint?.pos;
@@ -23,6 +23,6 @@ export function shaftVerticalCos(entity: ShaftedEntity): number {
     const vy = b.y - a.y;
     const vz = b.z - a.z;
     const len = Math.hypot(vx, vy, vz);
-    if (len < 1e-6) return 1;
-    return Math.abs(vz) / len;
+    if (len < 1e-6 || vz <= 0) return 0;
+    return vz / len;
 }
