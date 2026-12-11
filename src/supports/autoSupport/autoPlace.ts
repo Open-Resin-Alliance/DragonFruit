@@ -1504,11 +1504,13 @@ export interface DeDensifyVerifyResult {
     ok: boolean;
     maxTipUtilizationPct?: number;
     maxMemberUtilizationPct?: number;
+    maxTipRockingMm?: number;
 }
 
 export interface DeDensifyStressSnapshot {
     overloadedTips: number;
     overloadedMembers: number;
+    maxTipRockingMm?: number;
     tipPoints?: ReadonlyArray<{ entityId: string; utilizationPct: number }>;
     memberSegments?: ReadonlyArray<{ entityId: string; utilizationPct: number }>;
 }
@@ -1516,6 +1518,7 @@ export interface DeDensifyStressSnapshot {
 export interface DeDensifyStressBaseline {
     overloadedTips: number;
     overloadedMembers: number;
+    maxTipRockingMm?: number;
     baseTipUtilByEntity: ReadonlyMap<string, number>;
     baseMemberUtilByEntity: ReadonlyMap<string, number>;
 }
@@ -1524,8 +1527,8 @@ export interface DeDensifyStressBaseline {
  * Local FEA delta gate for per-region de-densification rollback:
  * allows pruning on an unaffected component even if an unrelated component
  * already carries an unchanged overloaded member (`Δutil <= 0.25%`), while
- * rejecting any new overload or any entity whose utilization rises by > 0.25%
- * above 85%.
+ * rejecting any new overload, any entity whose utilization rises by > 0.25%
+ * above 85%, or any rocking rise above `max(0.15 mm, baseline + 1e-3 mm)`.
  */
 export function isDeDensifyStressDeltaSafe(
     verifyStress: DeDensifyStressSnapshot,
@@ -1535,6 +1538,11 @@ export function isDeDensifyStressDeltaSafe(
         verifyStress.overloadedTips > baseline.overloadedTips
         || verifyStress.overloadedMembers > baseline.overloadedMembers
     ) {
+        return false;
+    }
+    const afterRockingMm = verifyStress.maxTipRockingMm ?? 0;
+    const baseRockingMm = baseline.maxTipRockingMm ?? 0;
+    if (afterRockingMm > Math.max(ROCKING_THRESHOLD_MM, baseRockingMm + 1e-3)) {
         return false;
     }
     for (const tp of verifyStress.tipPoints ?? []) {
@@ -1548,6 +1556,46 @@ export function isDeDensifyStressDeltaSafe(
         }
     }
     return true;
+}
+
+export function isDeDensifyExcludedDisplayId(displayId: string): boolean {
+    return (
+        displayId.startsWith('fill-bumper-')
+        || displayId.startsWith('collar-')
+        || displayId.startsWith('start-')
+        || displayId.startsWith('island-')
+        || displayId.startsWith('minima-')
+        || displayId.startsWith('auto-stabilizer-')
+        || displayId.startsWith('stab-')
+        || displayId.startsWith('reinf-')
+    );
+}
+
+export function evaluateDeDensifyOverhangGuard(
+    displayId: string,
+    oh: Pick<DetectedIsland, 'steepFlat' | 'interior' | 'baseZ' | 'maxZ'> | undefined,
+    tipZ: number,
+    zMin: number,
+    baseWindowMm: number,
+): { excluded: true } | { excluded: false; isBracketedRimFill: boolean } {
+    if (!oh || oh.steepFlat || oh.interior) return { excluded: true };
+    const ohMaxZ = oh.maxZ ?? oh.baseZ;
+    if (
+        (tipZ - zMin) <= baseWindowMm
+        && (ohMaxZ - zMin) <= 1.5 * baseWindowMm
+    ) {
+        return { excluded: true };
+    }
+    if (
+        (ohMaxZ - oh.baseZ) >= 0.40
+        && tipZ <= oh.baseZ + Math.max(0.45, 0.18 * (ohMaxZ - oh.baseZ))
+    ) {
+        return { excluded: true };
+    }
+    return {
+        excluded: false,
+        isBracketedRimFill: !displayId.startsWith('grid-'),
+    };
 }
 
 export interface DeDensifyTopDownInput {
@@ -15883,13 +15931,7 @@ function computeAutoSupportPlanImpl(
 
                     const deDensCandidates: DeDensifyRegionCandidate[] = [];
                     for (const entry of forestLedger) {
-                        if (
-                            entry.displayId.startsWith('fill-bumper-')
-                            || entry.displayId.startsWith('collar-')
-                            || entry.displayId.startsWith('start-')
-                            || entry.displayId.startsWith('island-')
-                            || entry.displayId.startsWith('minima-')
-                        ) continue;
+                        if (isDeDensifyExcludedDisplayId(entry.displayId)) continue;
                         if (slimSpikeCandidateIds.has(entry.displayId)) continue;
                         if (entry.kind !== 'trunk' && entry.kind !== 'leaf' && entry.kind !== 'branch') continue;
                         if (gridEnabled && gridHostIds.has(entry.entityId)) continue;
@@ -15923,21 +15965,15 @@ function computeAutoSupportPlanImpl(
                         const rb = regionBudgets.get(regionId);
                         if (!rb) continue;
 
-                        let isBracketedRimFill = false;
-                        if (!entry.displayId.startsWith('grid-')) {
-                            const oh = overhangById.get(regionId);
-                            if (!oh || oh.steepFlat || oh.interior) continue;
-                            const ohMaxZ = oh.maxZ ?? oh.baseZ;
-                            if (
-                                (tipPos.z - modelZRange.zMin) <= baseWindowMm
-                                && (ohMaxZ - modelZRange.zMin) <= 1.5 * baseWindowMm
-                            ) continue;
-                            if (
-                                (ohMaxZ - oh.baseZ) >= 0.40
-                                && tipPos.z <= oh.baseZ + Math.max(0.45, 0.18 * (ohMaxZ - oh.baseZ))
-                            ) continue;
-                            isBracketedRimFill = true;
-                        }
+                        const overhangGuard = evaluateDeDensifyOverhangGuard(
+                            entry.displayId,
+                            overhangById.get(regionId),
+                            tipPos.z,
+                            modelZRange.zMin,
+                            baseWindowMm,
+                        );
+                        if (overhangGuard.excluded) continue;
+                        const isBracketedRimFill = overhangGuard.isBracketedRimFill;
 
                         const zNorm = computeZNorm(tipPos.z, modelZRange.zMin, modelZRange.zMax);
                         const uTip = tipUtilByEntity.get(entry.entityId) ?? 0;
@@ -15993,6 +16029,7 @@ function computeAutoSupportPlanImpl(
                     const deDensBaseline: DeDensifyStressBaseline = {
                         overloadedTips: frameStress.overloadedTips,
                         overloadedMembers: frameStress.overloadedMembers,
+                        maxTipRockingMm: frameStress.maxTipRockingMm,
                         baseTipUtilByEntity,
                         baseMemberUtilByEntity,
                     };
@@ -16023,6 +16060,7 @@ function computeAutoSupportPlanImpl(
                                 ok,
                                 maxTipUtilizationPct: verifyStress.maxTipUtilizationPct,
                                 maxMemberUtilizationPct: verifyStress.maxMemberUtilizationPct,
+                                maxTipRockingMm: verifyStress.maxTipRockingMm,
                             };
                         },
                     });
@@ -16031,6 +16069,23 @@ function computeAutoSupportPlanImpl(
                         draft = deDensResult.draft;
                         bumpDraftVersion(draft);
                         forestLedger = forestLedger.filter((e) => !deDensResult.removedIds.has(e.entityId));
+                        for (const eid of deDensResult.removedIds) {
+                            unregisterEntityTips(tipIndex, eid);
+                        }
+                        const refreshedCoverage = computeCoverageAnalyticsSnapshot(
+                            draft,
+                            islands,
+                            modelId,
+                            resolvedMesh,
+                            spikeTwigEntityIds,
+                        );
+                        analytics.islandsCovered = refreshedCoverage.islandsCovered;
+                        analytics.islandsUncovered = refreshedCoverage.islandsUncovered;
+                        analytics.areaCoverage = refreshedCoverage.areaCoverage;
+                        if (analytics.forestReport.scan) {
+                            analytics.forestReport.scan.coveragePercent = analytics.areaCoverage * 100;
+                            analytics.forestReport.scan.uncoveredIslands = analytics.islandsUncovered;
+                        }
                         const refreshedForest = buildForestReport(draft, forestLedger, modelId);
                         analytics.forestReport.hostCount = refreshedForest.hostCount;
                         analytics.forestReport.stumpCount = refreshedForest.stumpCount;

@@ -13,6 +13,8 @@ import type { CandidatePoint, ForestLedgerEntry } from '../types';
 import {
     computeStressReinforcePassCap,
     deDensifyLowUtilSupportsTopDown,
+    evaluateDeDensifyOverhangGuard,
+    isDeDensifyExcludedDisplayId,
     isDeDensifyStressDeltaSafe,
     placeOneCandidate,
     planPhase5StressReinforceCandidates,
@@ -648,5 +650,185 @@ test('TD-C1: commitGridDecision promoteOccupiedHost preserves origin (island & s
         }
     } finally {
         setSettings(prevSettings);
+    }
+});
+
+test('PR-C2: isDeDensifyStressDeltaSafe rejects maxTipRockingMm regressions and rolls back speculative removal', () => {
+    const lowRockBaseline = {
+        overloadedTips: 0,
+        overloadedMembers: 0,
+        maxTipRockingMm: 0.08,
+        baseTipUtilByEntity: new Map([['tA', 10], ['tB', 15]]),
+        baseMemberUtilByEntity: new Map([['mA', 12], ['mB', 18]]),
+    };
+
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            { overloadedTips: 0, overloadedMembers: 0, maxTipRockingMm: 0.15 },
+            lowRockBaseline,
+        ),
+        true,
+        'rocking at 0.15 mm ceiling stays safe',
+    );
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            { overloadedTips: 0, overloadedMembers: 0, maxTipRockingMm: 0.16 },
+            lowRockBaseline,
+        ),
+        false,
+        'rocking > 0.15 mm must be rejected when baseline <= 0.15 mm',
+    );
+
+    const elevatedRockBaseline = {
+        ...lowRockBaseline,
+        maxTipRockingMm: 0.22,
+    };
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            { overloadedTips: 0, overloadedMembers: 0, maxTipRockingMm: 0.2205 },
+            elevatedRockBaseline,
+        ),
+        true,
+        'already-rocking baseline tolerates <= 1e-3 mm numerical jitter',
+    );
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            { overloadedTips: 0, overloadedMembers: 0, maxTipRockingMm: 0.222 },
+            elevatedRockBaseline,
+        ),
+        false,
+        'rocking increase > 1e-3 mm above already-elevated baseline must be rejected',
+    );
+
+    // Speculative removal in deDensifyLowUtilSupportsTopDown must roll back when rocking exceeds gate.
+    const t1 = makeDummyTrunk('tR1', 0, 0, 50);
+    const t2 = makeDummyTrunk('tR2', 2.0, 0, 49.8);
+    const draft = stateWithTrunks([t1, t2]);
+    const budget = computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 90, zMin: 0, zMax: 100 });
+    const res = deDensifyLowUtilSupportsTopDown({
+        draft,
+        candidates: [
+            { entityId: 'tR1', kind: 'trunk', regionId: 'reg-rock', tipPos: { x: 0, y: 0, z: 50 }, uPeak: 10, uTip: 10, rootId: 'root-tR1' },
+        ],
+        activeTipsByRegion: new Map([
+            ['reg-rock', [
+                { entityId: 'tR1', pos: { x: 0, y: 0, z: 50 }, uTip: 10 },
+                { entityId: 'tR2', pos: { x: 2.0, y: 0, z: 49.8 }, uTip: 15 },
+            ]],
+        ]),
+        placedByRegion: new Map([['reg-rock', 12]]),
+        regionBudgets: new Map([['reg-rock', budget]]),
+        regionSpacingById: new Map([['reg-rock', 3.0]]),
+        verifyStress: () => {
+            const after = { overloadedTips: 0, overloadedMembers: 0, maxTipRockingMm: 0.19 };
+            return {
+                ok: isDeDensifyStressDeltaSafe(after, lowRockBaseline),
+                maxTipUtilizationPct: 30,
+                maxMemberUtilizationPct: 25,
+                maxTipRockingMm: after.maxTipRockingMm,
+            };
+        },
+    });
+    assert.equal(res.removedIds.size, 0, 'rocking spike must roll back removal');
+    assert.deepEqual(res.rolledBackRegions, ['reg-rock']);
+    assert.ok(res.draft.trunks.tR1, 'tR1 preserved after rocking rollback');
+});
+
+test('PR-C2: evaluateDeDensifyOverhangGuard protects grid-* candidates on steepFlat, interior, and nearBase overhangs', () => {
+    const zMin = 0;
+    const baseWindowMm = 4.0;
+
+    // steepFlat overhang must exclude even grid-* entries.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'grid-10',
+            { steepFlat: true, interior: false, baseZ: 20, maxZ: 30 },
+            28,
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: true },
+    );
+
+    // interior overhang must exclude even grid-* entries.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'grid-11',
+            { steepFlat: false, interior: true, baseZ: 20, maxZ: 30 },
+            28,
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: true },
+    );
+
+    // nearBase (model base window) must exclude even grid-* entries.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'grid-12',
+            { steepFlat: false, interior: false, baseZ: 1.5, maxZ: 5.0 },
+            3.5,
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: true },
+    );
+
+    // nearBase (region base margin) must exclude even grid-* entries.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'grid-13',
+            { steepFlat: false, interior: false, baseZ: 20, maxZ: 30 },
+            21.5, // <= 20 + max(0.45, 0.18 * 10 = 1.8) = 21.8
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: true },
+    );
+
+    // Missing overhang metadata must exclude.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard('grid-14', undefined, 28, zMin, baseWindowMm),
+        { excluded: true },
+    );
+
+    // Eligible elevated overhang: grid-* is allowed without rim-fill bracketing, non-grid-* requires rim-fill bracketing.
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'grid-15',
+            { steepFlat: false, interior: false, baseZ: 20, maxZ: 30 },
+            28,
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: false, isBracketedRimFill: false },
+    );
+    assert.deepEqual(
+        evaluateDeDensifyOverhangGuard(
+            'fill-15',
+            { steepFlat: false, interior: false, baseZ: 20, maxZ: 30 },
+            28,
+            zMin,
+            baseWindowMm,
+        ),
+        { excluded: false, isBracketedRimFill: true },
+    );
+});
+
+test('PR-C2: isDeDensifyExcludedDisplayId excludes auto-stabilizer-, stab-, and reinf- prefixes', () => {
+    for (const id of [
+        'auto-stabilizer-b1-1200-0',
+        'stab-0',
+        'reinf-oh-1-0',
+        'fill-bumper-2',
+        'collar-3',
+        'start-4',
+        'island-5',
+        'minima-6',
+    ]) {
+        assert.equal(isDeDensifyExcludedDisplayId(id), true, `expected ${id} to be excluded`);
+    }
+    for (const id of ['grid-1', 'fill-1', 'overhang-7']) {
+        assert.equal(isDeDensifyExcludedDisplayId(id), false, `expected ${id} to remain eligible`);
     }
 });
