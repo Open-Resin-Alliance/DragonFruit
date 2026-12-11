@@ -4,11 +4,17 @@ import * as THREE from 'three';
 
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
-import type { Branch, Kickstand, Knot, Leaf, SupportState, Trunk } from '../../types';
+import type { Branch, Kickstand, Knot, Leaf, SupportOrigin, SupportState, Trunk } from '../../types';
+import { getSettings, setSettings } from '../../Settings/state';
+import { createDefaultSettings } from '../../Settings/types';
+import { createEmptySupportCollections } from '../../supportTypeRegistry';
+import { createDefaultAutoSupportSettings } from '../settings';
+import type { CandidatePoint, ForestLedgerEntry } from '../types';
 import {
     computeStressReinforcePassCap,
     deDensifyLowUtilSupportsTopDown,
     isDeDensifyStressDeltaSafe,
+    placeOneCandidate,
     planPhase5StressReinforceCandidates,
 } from '../autoPlace';
 import { createOwnedDraft, isOwnedDraft } from '../supportDraft';
@@ -526,4 +532,121 @@ test('EF-C5: local FEA independence check allows pruning on component A despite 
         false,
         'increasing a local tip above 85% must roll back',
     );
+});
+
+test('TD-C1: commitGridDecision promoteOccupiedHost preserves origin (island & stabilizer) and updates forestLedger in-place', () => {
+    const prevSettings = getSettings();
+    try {
+        for (const originalOrigin of ['island', 'stabilizer'] as SupportOrigin[]) {
+            const settings = createDefaultSettings();
+            setSettings({
+                ...settings,
+                grid: { ...settings.grid, enabled: true, spacingMm: 2.0 },
+            });
+
+            const lowerTrunkId = `trunk-${originalOrigin}`;
+            const lowerRootId = `root-${originalOrigin}`;
+            const draft: SupportState = {
+                ...createEmptySupportCollections(),
+                selectedId: null,
+                hoveredId: null,
+                roots: {
+                    [lowerRootId]: {
+                        id: lowerRootId,
+                        modelId: 'm1',
+                        transform: { pos: { x: 0, y: 0, z: 0 } },
+                        diameter: 2.5,
+                        diskHeight: 0.5,
+                        coneHeight: 0.5,
+                    } as never,
+                },
+                trunks: {
+                    [lowerTrunkId]: {
+                        id: lowerTrunkId,
+                        modelId: 'm1',
+                        origin: originalOrigin,
+                        rootId: lowerRootId,
+                        segments: [{
+                            id: `seg-${lowerTrunkId}`,
+                            diameter: 1.0,
+                            bottomJoint: { id: `j0-${lowerTrunkId}`, pos: { x: 0, y: 0, z: 1.0 }, diameter: 1.0 },
+                            topJoint: { id: `j1-${lowerTrunkId}`, pos: { x: 0, y: 0, z: 7.0 }, diameter: 1.0 },
+                        }],
+                        contactCone: {
+                            id: `cone-${lowerTrunkId}`,
+                            pos: { x: 0.4, y: 0, z: 8.0 },
+                            normal: { x: 0, y: 0, z: -1 },
+                            profile: { type: 'disk', contactDiameterMm: 0.3, bodyDiameterMm: 1.0, lengthMm: 2.0, penetrationMm: 0 },
+                        },
+                    } as never,
+                },
+            };
+
+            const forestLedger: ForestLedgerEntry[] = [
+                {
+                    displayId: `cand-${originalOrigin}`,
+                    kind: 'trunk',
+                    entityId: lowerTrunkId,
+                    islandId: `isl-${originalOrigin}`,
+                    areaMm2: 4.0,
+                    zHeight: 8.0,
+                    preset: 'detail',
+                    bandShaftMm: 1.0,
+                },
+            ];
+
+            // Arriving tall contact > 10 mm above standing bare trunk on grid node (0, 0) triggers promoteOccupiedHost.
+            const tallCandidate: CandidatePoint = {
+                id: `tall-overhang-${originalOrigin}`,
+                modelId: 'm1',
+                source: 'overhang',
+                gridPoint: true,
+                islandId: 'oh-tall',
+                islandAreaMm2: 20.0,
+                zHeight: 22.0,
+                priority: 1,
+                tipPos: { x: 0, y: 0, z: 22.0 },
+                tipNormal: { x: 0, y: 0, z: -1 },
+            };
+
+            const res = placeOneCandidate(
+                tallCandidate,
+                draft,
+                createDefaultAutoSupportSettings(),
+                new Set([lowerTrunkId]),
+                undefined,
+                undefined,
+                false,
+                new WeakSet([tallCandidate]),
+                false,
+                undefined,
+                undefined,
+                undefined,
+                forestLedger,
+            );
+
+            assert.equal(res.kind, 'trunk', `tall candidate promotes occupied node for ${originalOrigin}`);
+            assert.equal(res.draft.trunks[lowerTrunkId], undefined, `lower trunk ${lowerTrunkId} replaced`);
+
+            const rehostedMembers = [
+                ...Object.values(res.draft.leaves).map((m) => ({ kind: 'leaf' as const, entity: m })),
+                ...Object.values(res.draft.branches).map((m) => ({ kind: 'branch' as const, entity: m })),
+            ];
+            assert.equal(rehostedMembers.length, 1, `lower ${originalOrigin} contact rehosted as Leaf/Branch`);
+            assert.equal(
+                rehostedMembers[0].entity.origin,
+                originalOrigin,
+                `rehosted member preserves origin='${originalOrigin}' instead of overwriting to 'overhang'`,
+            );
+
+            // forestLedger row for replaced trunk must be updated in-place to the rehosted Leaf/Branch.
+            assert.equal(forestLedger.length, 1);
+            assert.equal(forestLedger[0].displayId, `cand-${originalOrigin}`);
+            assert.equal(forestLedger[0].islandId, `isl-${originalOrigin}`);
+            assert.equal(forestLedger[0].entityId, rehostedMembers[0].entity.id);
+            assert.equal(forestLedger[0].kind, rehostedMembers[0].kind);
+        }
+    } finally {
+        setSettings(prevSettings);
+    }
 });

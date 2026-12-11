@@ -2357,6 +2357,7 @@ function buildHostedBranch(
 export interface LeafPromotionResult {
     draft: SupportState;
     promoted: boolean;
+    branchId?: string;
     reason?: 'missingLeaf' | 'missingKnot' | 'buildFailed' | 'unstable' | 'crosses';
 }
 
@@ -2443,7 +2444,7 @@ export function promoteOverloadedLeaf(
         if (leaf.generatedBy) built.branch.generatedBy = leaf.generatedBy;
         let next = draftRemoveEntity(draft, 'leaf', leafId);
         next = draftAddEntity(next, 'branch', built.branch);
-        return { draft: next, promoted: true };
+        return { draft: next, promoted: true, branchId: built.branch.id };
     } catch {
         return { draft, promoted: false, reason: 'buildFailed' };
     }
@@ -3159,7 +3160,7 @@ function effectiveRootsTopZForModel(
     return Math.max(rootsTopZ, modelRaftTopZ + 0.5);
 }
 
-function placeOneCandidate(
+export function placeOneCandidate(
     candidate: CandidatePoint,
     draft: SupportState,
     autoSettings: AutoSupportSettings | undefined,
@@ -3177,6 +3178,7 @@ function placeOneCandidate(
     cavity?: CavityTester,
     synthesisOptions?: PlacementNormalSynthesisOptions,
     tipIndex?: PlacedTipSpatialIndex,
+    forestLedger?: ForestLedgerEntry[],
 ): { kind: PlacementOutcomeKind; draft: SupportState; rejectedReason?: RejectReason; preset?: 'detail' | 'structure' | 'anchor'; entityId?: string; stickCount?: number; fanRefusal?: FanLeafRefusal; mergeRefusal?: 'noHost' | 'rejected'; cavityFanRefusal?: string; gridFallback?: boolean } {
     const supportSettings = getSettings();
     const auto: Partial<AutoSupportSettings> = autoSettings ?? supportSettings.autoSupport ?? {};
@@ -3256,6 +3258,11 @@ function placeOneCandidate(
             if (supersededId) {
                 committed = removeLeafAndUnusedKnot(committed, supersededId);
                 unregisterEntityTips(tipIndex, supersededId);
+                if (forestLedger) {
+                    for (let i = forestLedger.length - 1; i >= 0; i--) {
+                        if (forestLedger[i].entityId === supersededId) forestLedger.splice(i, 1);
+                    }
+                }
             }
             if (entity) registerEntityTips(tipIndex, entityKind, entity, fallbackDiaMm);
         }
@@ -3940,10 +3947,15 @@ function placeOneCandidate(
                 );
             }
         }
+        let replacedHostOrigin: SupportOrigin | undefined;
+        let replacedHostIdToSync: string | undefined;
         if (placedDecision.promoteOccupiedHost) {
             const { replacedHostTypeId, replacedHostId } = placedDecision.promoteOccupiedHost;
-            const replacedEntity = supportEntityById(d, replacedHostTypeId, replacedHostId) as { rootId?: string } | undefined;
+            const replacedEntity = supportEntityById(d, replacedHostTypeId, replacedHostId) as { rootId?: string; origin?: SupportOrigin } | undefined;
+            replacedHostOrigin = replacedEntity?.origin;
+            replacedHostIdToSync = replacedHostId;
             d = draftRemoveEntity(d, replacedHostTypeId, replacedHostId);
+            if (tipIndex) unregisterEntityTips(tipIndex, replacedHostId);
             if (replacedEntity?.rootId && !Object.values(d.trunks).some((t) => t.rootId === replacedEntity.rootId)) {
                 d = draftRemovePrimitive(d, 'roots', replacedEntity.rootId);
             }
@@ -3952,14 +3964,17 @@ function placeOneCandidate(
         if (placedDecision.promoteOccupiedHost) {
             const rehosted = placedDecision.promoteOccupiedHost.rehostedLowerMember;
             const rehostedEntity = { ...rehosted.entity } as typeof rehosted.entity & { origin?: SupportOrigin };
-            if (getSupportTypeDescriptor(rehosted.typeId).hasOrigin && !rehostedEntity.origin) {
-                rehostedEntity.origin = 'overhang';
+            if (getSupportTypeDescriptor(rehosted.typeId).hasOrigin) {
+                rehostedEntity.origin = replacedHostOrigin ?? rehostedEntity.origin ?? 'overhang';
             }
             d = commitPlacementTips(
                 draftCommitSupport(d, rehosted.typeId, rehostedEntity, rehosted.supplied),
                 rehosted.typeId,
                 rehostedEntity,
             );
+            if (forestLedger && replacedHostIdToSync && isLedgerKind(rehosted.typeId)) {
+                replaceConsolidatedLedgerHost(forestLedger, replacedHostIdToSync, rehosted.typeId, rehostedEntity.id);
+            }
         }
         const effectiveGridFallback = wasGridFallback
             || placedDecision.gridFallback === true
@@ -4265,7 +4280,7 @@ function placeOneCandidate(
                 // `ignoreGrid`, which leaves `gridEnabled` false inside.
                 const fallback = placeOneCandidate(
                     candidate, draft, autoSettings, gridHostIds, mesh, sizingCtx, true, preResolvedCandidates,
-                    false, cavity, synthesisOptions, tipIndex,
+                    false, cavity, synthesisOptions, tipIndex, forestLedger,
                 );
                 logPlacement(fallback.kind === 'reject'
                     ? `Grid fallback failed ${candidate.id}: ${fallback.rejectedReason}`
@@ -7436,10 +7451,47 @@ export interface RootMergeOptions {
     tipIndex?: PlacedTipSpatialIndex;
 }
 
+export interface RootMergeReplacement {
+    oldEntityId: string;
+    newEntityId: string;
+    newKind: 'leaf' | 'branch';
+    newHostId: string;
+}
+
+/**
+ * Synchronize `forestLedger` in O(L + R) across committed root-merge
+ * replacements, including chained multi-victim merges (`C -> B -> A`).
+ */
+export function applyRootMergeLedgerReplacements(
+    ledger: ForestLedgerEntry[],
+    replacements: ReadonlyArray<RootMergeReplacement>,
+): number {
+    if (ledger.length === 0 || replacements.length === 0) return 0;
+    const ledgerIdxByEntityId = new Map<string, number>();
+    for (let i = 0; i < ledger.length; i++) {
+        ledgerIdxByEntityId.set(ledger[i].entityId, i);
+    }
+    let updated = 0;
+    for (const rep of replacements) {
+        const idx = ledgerIdxByEntityId.get(rep.oldEntityId);
+        if (idx === undefined) continue;
+        ledger[idx] = {
+            ...ledger[idx],
+            entityId: rep.newEntityId,
+            kind: rep.newKind,
+        };
+        ledgerIdxByEntityId.delete(rep.oldEntityId);
+        ledgerIdxByEntityId.set(rep.newEntityId, idx);
+        updated++;
+    }
+    return updated;
+}
+
 export interface RootMergeResult {
     draft: SupportState;
     merged: number;
     mergedTrunkIds: string[];
+    replacements: RootMergeReplacement[];
     refusals: Partial<Record<FanLeafRefusal | 'noTips', number>>;
 }
 
@@ -7466,6 +7518,7 @@ export function mergeNearbyTrunkRoots(
     const maxShaftDistanceMm = options.maxShaftDistanceMm ?? MID_SHAFT_MERGE_DISTANCE_MM;
     const refusals: RootMergeResult['refusals'] = {};
     const mergedTrunkIds: string[] = [];
+    const replacements: RootMergeReplacement[] = [];
     const callerOwned = isOwnedDraft(draftIn);
     let draft = callerOwned ? draftIn : createOwnedDraft(draftIn);
     const consumed = new Set<string>();
@@ -7482,7 +7535,7 @@ export function mergeNearbyTrunkRoots(
     const allTrunks = Object.values(draft.trunks);
     const current = allTrunks.filter((trunk) => trunk.modelId === modelId);
     if (current.length < 2) {
-        return { draft: draftIn, merged: 0, mergedTrunkIds, refusals };
+        return { draft: draftIn, merged: 0, mergedTrunkIds, replacements, refusals };
     }
 
     // Pre-build O(T + K + M) host/segment/knot/member/fan-sample maps ONCE
@@ -7813,7 +7866,7 @@ export function mergeNearbyTrunkRoots(
         const victimKnotIds = new Set<string>();
         const ownedMemberSet = new Set<string>();
         const ownedMembers: Array<{ id: string; typeId: SupportTypeId }> = [];
-        const contacts: Array<{ tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number }> = [];
+        const contacts: Array<{ sourceEntityId: string; tip: { x: number; y: number; z: number }; origin?: SupportOrigin; tipDiameterMm?: number }> = [];
 
         // Propagate to fixpoint via pre-indexed `knotsByParentShaftId` & `membersByKnotId`
         // in O(|victim tree|) so 2-level child leaves on a victim's branch segments are collected.
@@ -7839,6 +7892,7 @@ export function mergeNearbyTrunkRoots(
                     const tip = member.contactCone?.pos;
                     if (tip) {
                         contacts.push({
+                            sourceEntityId: member.id,
                             tip,
                             origin: member.origin,
                             tipDiameterMm: member.contactCone?.profile?.maxContactDiameterMm,
@@ -7863,6 +7917,7 @@ export function mergeNearbyTrunkRoots(
         const ownTip = tipOf(victim);
         if (ownTip) {
             contacts.unshift({
+                sourceEntityId: pair.victimId,
                 tip: ownTip,
                 origin: victim.origin,
                 tipDiameterMm: victim.contactCone?.profile?.maxContactDiameterMm,
@@ -7971,12 +8026,12 @@ export function mergeNearbyTrunkRoots(
         const runPairMergePass = (allowNearestLeafTier: boolean): {
             attempt: SupportState;
             refused: FanLeafRefusal | null;
-            created: Array<{ entityId: string; kind: SupportTypeId; knotId?: string; hostId: string }>;
+            created: Array<{ sourceEntityId: string; entityId: string; kind: SupportTypeId; knotId?: string; hostId: string }>;
             usedNearest: boolean;
         } => {
             let passAttempt = draft;
             let passRefused: FanLeafRefusal | null = null;
-            const passCreated: Array<{ entityId: string; kind: SupportTypeId; knotId?: string; hostId: string }> = [];
+            const passCreated: Array<{ sourceEntityId: string; entityId: string; kind: SupportTypeId; knotId?: string; hostId: string }> = [];
             let usedNearest = false;
             const passExhaustedHostIds = new Set<string>(initialLocalExhaustedHostIds);
             const passAddedCountByHost = new Map<string, number>();
@@ -8122,7 +8177,7 @@ export function mergeNearbyTrunkRoots(
                     | Record<string, Record<string, unknown> | undefined>
                     | undefined)?.[result.entityId];
                 const knotId = typeof entity?.[knotField] === 'string' ? (entity[knotField] as string) : undefined;
-                passCreated.push({ entityId: result.entityId, kind: result.kind, knotId, hostId: result.hostId });
+                passCreated.push({ sourceEntityId: contact.sourceEntityId, entityId: result.entityId, kind: result.kind, knotId, hostId: result.hostId });
                 syncTaperPathIndexIncremental(prevPassAttempt, result.draft, prevPassVer, {
                     added: [{ kind: result.kind, id: result.entityId }],
                 });
@@ -8313,6 +8368,17 @@ export function mergeNearbyTrunkRoots(
             }
         }
 
+        for (const item of created) {
+            if (item.kind === 'leaf' || item.kind === 'branch') {
+                replacements.push({
+                    oldEntityId: item.sourceEntityId,
+                    newEntityId: item.entityId,
+                    newKind: item.kind,
+                    newHostId: item.hostId,
+                });
+            }
+        }
+
         draft = next;
         consumed.add(pair.victimId);
         mergedTrunkIds.push(pair.victimId);
@@ -8321,7 +8387,7 @@ export function mergeNearbyTrunkRoots(
     const finalDraft = callerOwned
         ? draft
         : (mergedTrunkIds.length > 0 ? sealOwnedDraft(draft) : draftIn);
-    return { draft: finalDraft, merged: mergedTrunkIds.length, mergedTrunkIds, refusals };
+    return { draft: finalDraft, merged: mergedTrunkIds.length, mergedTrunkIds, replacements, refusals };
 }
 
 export function buildForestReport(draft: SupportState, ledger: ForestLedgerEntry[], modelId?: string): ForestReport {
@@ -10629,7 +10695,7 @@ function computeAutoSupportPlanImpl(
     const placeOne = (candidate: CandidatePoint, deferTrunkError = false): string => {
         try {
             let activeCandidate = candidate;
-            let result = placeOneCandidate(activeCandidate, draft, autoSettings, gridHostIds, resolvedMesh, modelCtx, false, preResolvedCandidates, deferTrunkError, cavityTester, synthesisOpts, tipIndex);
+            let result = placeOneCandidate(activeCandidate, draft, autoSettings, gridHostIds, resolvedMesh, modelCtx, false, preResolvedCandidates, deferTrunkError, cavityTester, synthesisOpts, tipIndex, forestLedger);
             if (deferTrunkError && result.kind === 'reject' && result.rejectedReason === 'trunk_build_error') {
                 return 'defer_rescue';
             }
@@ -10690,6 +10756,7 @@ function computeAutoSupportPlanImpl(
                         cavityTester,
                         synthesisOpts,
                         tipIndex,
+                        forestLedger,
                     );
                     if (retryRes.kind !== 'reject') {
                         activeCandidate = perturbedCandidate;
@@ -11370,6 +11437,9 @@ function computeAutoSupportPlanImpl(
         if (supersededId) {
             draft = removeLeafAndUnusedKnot(draft, supersededId);
             unregisterEntityTips(tipIndex, supersededId);
+            for (let i = forestLedger.length - 1; i >= 0; i--) {
+                if (forestLedger[i].entityId === supersededId) forestLedger.splice(i, 1);
+            }
         }
         commitDoglegTrunk(candidate, dogleg, preset);
         registerEntityTips(tipIndex, 'trunk', dogleg.trunk, activeBand.tipContactDiameterMm);
@@ -13178,6 +13248,9 @@ function computeAutoSupportPlanImpl(
                     if (supersededStubId) {
                         draft = removeLeafAndUnusedKnot(draft, supersededStubId);
                         unregisterEntityTips(tipIndex, supersededStubId);
+                        for (let i = forestLedger.length - 1; i >= 0; i--) {
+                            if (forestLedger[i].entityId === supersededStubId) forestLedger.splice(i, 1);
+                        }
                     }
                     // The tips are voxel-island footprints — island origin.
                     built.branch.origin = 'island';
@@ -13185,6 +13258,19 @@ function computeAutoSupportPlanImpl(
                     draft = draftAddPrimitive(draft, 'knots', parentKnot);
                     draft = draftAddEntity(draft, memberTypeId, built.branch);
                     registerEntityTips(tipIndex, memberTypeId, built.branch, activeBand.tipContactDiameterMm);
+                    if (isLedgerKind(memberTypeId)) {
+                        const cellArea = area / (rows * cols);
+                        forestLedger.push({
+                            displayId: `stub-${island.id}-${r}-${c}`,
+                            kind: memberTypeId,
+                            entityId: built.branch.id,
+                            islandId: island.id,
+                            areaMm2: cellArea,
+                            zHeight: resolved.point.z,
+                            preset: presetForArea(cellArea),
+                            bandShaftMm: band.shaftDiameterMm,
+                        });
+                    }
                     overhangSupportsPlaced++;
                     placed[memberTypeId]++;
                 } catch {
@@ -13238,6 +13324,7 @@ function computeAutoSupportPlanImpl(
             if (mergeResult.merged > 0) {
                 draft = mergeResult.draft;
                 bumpDraftVersion(draft);
+                applyRootMergeLedgerReplacements(forestLedger, mergeResult.replacements);
                 rootMergeStats = { merged: mergeResult.merged, refusals: mergeResult.refusals };
                 const refusalText = Object.entries(mergeResult.refusals)
                     .map(([reason, count]) => `${reason}=${count}`)
@@ -13495,7 +13582,7 @@ function computeAutoSupportPlanImpl(
                             }
                             preResolvedCandidates.add(recandidate);
                             try {
-                                const placeRecandidate = () => placeOneCandidate(recandidate, draft, autoSettings, gridHostIds, resolvedMesh, modelCtx, false, preResolvedCandidates, false, cavityTester, undefined, tipIndex);
+                                const placeRecandidate = () => placeOneCandidate(recandidate, draft, autoSettings, gridHostIds, resolvedMesh, modelCtx, false, preResolvedCandidates, false, cavityTester, undefined, tipIndex, forestLedger);
                                 const result = recandidate.tipNormal.z > -0.26
                                     ? withScopedTipConePolicy('adaptive', 30, placeRecandidate)
                                     : placeRecandidate();
@@ -14683,6 +14770,7 @@ function computeAutoSupportPlanImpl(
                 let stressTipUpsizes = 0;
                 let stressFlankSpawns = 0;
                 const struttedEntityIds = new Set<string>();
+                const stressReinforcedEntityIds = new Set<string>();
                 const autoBracingSettings = getSettings().autoBracing;
                 for (let pass = 0; pass < MAX_STRESS_REINFORCE_PASSES; pass++) {
                     const tipOverTarget = frameStress.maxTipUtilizationPct > STRESS_TARGET_UTIL_PCT;
@@ -14757,6 +14845,11 @@ function computeAutoSupportPlanImpl(
                                         draft = standalone.draft;
                                         if (standalone.gridFallback) diagnostics.gridFallbacks++;
                                         structurallyAddressed.add(action.entityId);
+                                        if (standalone.trunkId) {
+                                            replaceConsolidatedLedgerHost(forestLedger, action.entityId, 'trunk', standalone.trunkId);
+                                            stressReinforcedEntityIds.add(standalone.trunkId);
+                                        }
+                                        stressReinforcedEntityIds.add(action.entityId);
                                         promotedThisPass++;
                                         promotedTrunksThisPass++;
                                         stressLeafPromotions++;
@@ -14778,6 +14871,11 @@ function computeAutoSupportPlanImpl(
                                     if (promoted.promoted) {
                                         draft = promoted.draft;
                                         structurallyAddressed.add(action.entityId);
+                                        if (promoted.branchId) {
+                                            replaceConsolidatedLedgerHost(forestLedger, action.entityId, 'branch', promoted.branchId);
+                                            stressReinforcedEntityIds.add(promoted.branchId);
+                                        }
+                                        stressReinforcedEntityIds.add(action.entityId);
                                         promotedThisPass++;
                                         stressLeafPromotions++;
                                         changedThisPass = true;
@@ -14854,6 +14952,7 @@ function computeAutoSupportPlanImpl(
                             stressBracesAdded += braced.added;
                             bracedThisPass = braced.added;
                             bracedIds = new Set(braced.bracedEntityIds);
+                            for (const bid of braced.bracedEntityIds) stressReinforcedEntityIds.add(bid);
                             // A brace and a diameter step are complementary:
                             // do not let a successful brace suppress the
                             // thickening that the member still needs. The
@@ -14922,6 +15021,8 @@ function computeAutoSupportPlanImpl(
                             );
                             if (!buttress.added) continue;
                             draft = buttress.draft;
+                            stressReinforcedEntityIds.add(trunkId);
+                            for (const eid of target.entityIds) stressReinforcedEntityIds.add(eid);
                             // A kickstand shares some load but is not a brace
                             // on the member's own span; let the trunk thicken
                             // in the same batch rather than suppressing the
@@ -15032,6 +15133,7 @@ function computeAutoSupportPlanImpl(
                                         }
                                     }
                                 }
+                                stressReinforcedEntityIds.add(eid);
                                 stressTipUpsizes++;
                                 changedThisPass = true;
                             }
@@ -15073,6 +15175,7 @@ function computeAutoSupportPlanImpl(
 
                     const thickenedByCapOverride = new Set<string>();
                     if (memberOverTarget && autoSettings.modelScaleEnabled !== false) {
+                        const preReinforceDraft = draft;
                         const reinforced = reinforceOverloadedFrameMembers(
                             draft,
                             frameStress,
@@ -15087,6 +15190,15 @@ function computeAutoSupportPlanImpl(
                             reinforcedThisPass = reinforced.totalReinforced;
                             reinforcedTotal += reinforced.totalReinforced;
                             changedThisPass = true;
+                            for (const seg of frameStress.memberSegments) {
+                                if (seg.utilizationPct <= memberReinforceThresholdPct) continue;
+                                const collKey = getSupportTypeDescriptor(seg.entityKind).location.key;
+                                const beforeEnt = (preReinforceDraft[collKey] as unknown as Record<string, unknown> | undefined)?.[seg.entityId];
+                                const afterEnt = (draft[collKey] as unknown as Record<string, unknown> | undefined)?.[seg.entityId];
+                                if (beforeEnt !== afterEnt) {
+                                    stressReinforcedEntityIds.add(seg.entityId);
+                                }
+                            }
                             for (const target of cappedStrutTargets) {
                                 const prevD = preThickDiaById.get(target.entityId);
                                 if (prevD === undefined) continue;
@@ -15317,6 +15429,7 @@ function computeAutoSupportPlanImpl(
                                             };
                                             draft = draftAddPrimitive(draft, 'roots', straight.root);
                                             draft = draftAddEntity(draft, 'trunk', nextTrunk);
+                                            stressReinforcedEntityIds.add(nextTrunk.id);
                                             existingTips.push(rc.pos);
                                             fanPool = null;
                                             flankTrunksSpawnedThisPass++;
@@ -15362,6 +15475,7 @@ function computeAutoSupportPlanImpl(
                                             };
                                             draft = draftAddPrimitive(draft, 'roots', dogleg.root);
                                             draft = draftAddEntity(draft, 'trunk', nextTrunk);
+                                            stressReinforcedEntityIds.add(nextTrunk.id);
                                             existingTips.push(rc.pos);
                                             fanPool = null;
                                             flankTrunksSpawnedThisPass++;
@@ -15407,6 +15521,7 @@ function computeAutoSupportPlanImpl(
                                                 const colKey = getSupportTypeDescriptor(fan.kind).location.key;
                                                 const col = draft[colKey] as unknown as Record<string, { generatedBy?: string }> | undefined;
                                                 if (col?.[fan.entityId]) col[fan.entityId].generatedBy = 'stressReinforce';
+                                                stressReinforcedEntityIds.add(fan.entityId);
                                                 existingTips.push(rc.pos);
                                                 placedFlank = true;
                                             }
@@ -15451,6 +15566,7 @@ function computeAutoSupportPlanImpl(
                                             if (maxSpanMm <= MAX_CAVITY_BRIDGE_MM && clearCav && clearSup) {
                                                 (bridge.entity as { generatedBy?: string }).generatedBy = 'stressReinforce';
                                                 draft = draftAddEntity(draft, bridge.kind, bridge.entity);
+                                                stressReinforcedEntityIds.add(bridge.entity.id);
                                                 existingTips.push(rc.pos);
                                                 placedFlank = true;
                                             }
@@ -15545,6 +15661,8 @@ function computeAutoSupportPlanImpl(
                             ) continue;
                             draft = draftAddEntity(draft, bridge.kind, bridge.entity);
                             struttedEntityIds.add(target.entityId);
+                            stressReinforcedEntityIds.add(target.entityId);
+                            stressReinforcedEntityIds.add(bridge.entity.id);
                             twigStrutsThisPass++;
                             stressTwigStruts++;
                             changedThisPass = true;
@@ -15776,6 +15894,7 @@ function computeAutoSupportPlanImpl(
                         if (entry.kind !== 'trunk' && entry.kind !== 'leaf' && entry.kind !== 'branch') continue;
                         if (gridEnabled && gridHostIds.has(entry.entityId)) continue;
                         if (bracedEntityIds.has(entry.entityId)) continue;
+                        if (stressReinforcedEntityIds.has(entry.entityId)) continue;
                         if (entry.kind === 'leaf' && leafHostedKnotOwners.has(entry.entityId)) continue;
 
                         let entity: { modelId?: string; origin?: SupportOrigin; generatedBy?: string; contactCone?: { pos?: Vec3 }; rootId?: string; parentKnotId?: string } | undefined;

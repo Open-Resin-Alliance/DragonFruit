@@ -5,7 +5,13 @@ import * as THREE from 'three';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
-import { mergeNearbyTrunkRoots, MID_SHAFT_MERGE_DISTANCE_MM, ROOT_MERGE_RADIUS_MM } from '../autoSupport/autoPlace';
+import {
+    applyRootMergeLedgerReplacements,
+    mergeNearbyTrunkRoots,
+    MID_SHAFT_MERGE_DISTANCE_MM,
+    ROOT_MERGE_RADIUS_MM,
+} from '../autoSupport/autoPlace';
+import type { ForestLedgerEntry } from '../autoSupport/types';
 import { createOwnedDraft, draftRemovePrimitive, draftVersion } from '../autoSupport/supportDraft';
 import type { SupportState } from '../types';
 
@@ -326,4 +332,193 @@ test('4R-7: mergeNearbyTrunkRoots preserves distinct 2.0 mm world-lattice column
     const mergedOff = mergeNearbyTrunkRoots(withOffLattice, 'm', twoMmOptions);
     assert.equal(mergedOff.merged, 1, 'off-lattice fallback merges into standing lattice column');
     assert.deepEqual(Object.keys(mergedOff.draft.trunks), ['L'], 'on-lattice trunk survives over taller off-lattice trunk');
+});
+
+function makeLedgerEntry(
+    displayId: string,
+    kind: ForestLedgerEntry['kind'],
+    entityId: string,
+    islandId: string,
+    zHeight: number,
+): ForestLedgerEntry {
+    return {
+        displayId,
+        kind,
+        entityId,
+        islandId,
+        areaMm2: 12,
+        zHeight,
+        preset: 'structure',
+        bandShaftMm: 1.0,
+    };
+}
+
+test('TD-C1: chained multi-victim root merge (C -> B -> A) emits commit-only replacements and keeps forestLedger 1-to-1 synchronized', () => {
+    const s: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            'r-A': { id: 'r-A', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+            'r-B': { id: 'r-B', modelId: 'm', transform: { pos: { x: 2.0, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+            'r-C': { id: 'r-C', modelId: 'm', transform: { pos: { x: 3.5, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            A: { ...trunk('A', 0, 14), origin: 'overhang' },
+            B: { ...trunk('B', 2.0, 12), origin: 'overhang' },
+            C: { ...trunk('C', 3.5, 10), origin: 'overhang' },
+        } as never,
+        knots: {
+            kC: { id: 'kC', parentShaftId: 'seg-C', t: 0.5, pos: { x: 3.5, y: 0, z: 5 }, diameter: 1.1 },
+        } as never,
+        leaves: {
+            lC: {
+                id: 'lC',
+                modelId: 'm',
+                origin: 'overhang',
+                parentKnotId: 'kC',
+                contactCone: cone('clC', 3.5, 0.5, 10.5),
+            } as never,
+        },
+    };
+
+    const ledger: ForestLedgerEntry[] = [
+        makeLedgerEntry('oh-A', 'trunk', 'A', 'reg-1', 14),
+        makeLedgerEntry('oh-B', 'trunk', 'B', 'reg-1', 12),
+        makeLedgerEntry('oh-C', 'trunk', 'C', 'reg-1', 10),
+        makeLedgerEntry('oh-lC', 'leaf', 'lC', 'reg-1', 10.5),
+    ];
+
+    const result = mergeNearbyTrunkRoots(s, 'm', OPTIONS);
+    assert.equal(result.merged, 2, 'C merges into B first (1.5mm), then B merges into A (2.0mm)');
+    assert.deepEqual(result.mergedTrunkIds, ['C', 'B']);
+    assert.deepEqual(Object.keys(result.draft.trunks), ['A']);
+
+    // Commit-only replacements must cover both hops: C, lC -> B, then B and intermediate rm-* -> A.
+    assert.ok(Array.isArray(result.replacements), 'RootMergeResult emits replacements array');
+    assert.equal(result.replacements.length, 5, `Expected 5 chained replacements (2 for C->B + 3 for B->A), got ${result.replacements.length}`);
+    for (const rep of result.replacements) {
+        assert.ok(rep.newKind === 'leaf' || rep.newKind === 'branch', `Unexpected newKind: ${rep.newKind}`);
+        assert.ok(rep.newEntityId.length > 0 && rep.newEntityId !== rep.oldEntityId, `Expected new entityId, got ${rep.newEntityId}`);
+        assert.ok(rep.newHostId === 'B' || rep.newHostId === 'A', `Unexpected newHostId: ${rep.newHostId}`);
+    }
+
+    const updated = applyRootMergeLedgerReplacements(ledger, result.replacements);
+    assert.equal(updated, 5, 'O(L + R) helper applies all 5 chained replacement hops');
+
+    // Verify 1-to-1 sync with live draft entities and 0 dropped overhang contacts.
+    const liveEntities = new Map<string, ForestLedgerEntry['kind']>();
+    for (const t of Object.values(result.draft.trunks)) liveEntities.set(t.id, 'trunk');
+    for (const l of Object.values(result.draft.leaves)) liveEntities.set(l.id, 'leaf');
+    for (const b of Object.values(result.draft.branches)) liveEntities.set(b.id, 'branch');
+
+    assert.equal(liveEntities.size, 4, 'all 4 overhang contacts survive in draft');
+    assert.equal(ledger.length, 4, 'ledger retains all 4 rows');
+    const ledgerEntityIds = new Set(ledger.map((e) => e.entityId));
+    assert.equal(ledgerEntityIds.size, 4, 'all 4 ledger rows map to distinct live entities');
+    for (const row of ledger) {
+        assert.equal(liveEntities.get(row.entityId), row.kind, `ledger row ${row.displayId} -> ${row.entityId} matches live ${row.kind}`);
+    }
+    assert.deepEqual(
+        ledger.map((e) => e.displayId),
+        ['oh-A', 'oh-B', 'oh-C', 'oh-lC'],
+        'original displayIds preserved in-place',
+    );
+});
+
+test('TD-C1: 2-level (Branch + Leaf) victim dissolution emits commit-only replacements and rollback emits zero replacements', () => {
+    const s: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: {
+            'r-A': { id: 'r-A', modelId: 'm', transform: { pos: { x: 0, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+            'r-B': { id: 'r-B', modelId: 'm', transform: { pos: { x: 2.0, y: 0, z: 0 } }, diameter: 2.5, diskHeight: 0.5, coneHeight: 0.5 } as never,
+        },
+        trunks: {
+            A: { ...trunk('A', 0, 14), origin: 'overhang' },
+            B: { ...trunk('B', 2.0, 12), origin: 'overhang' },
+        } as never,
+        knots: {
+            kB: { id: 'kB', parentShaftId: 'seg-B', t: 0.45, pos: { x: 2.0, y: 0, z: 5.5 }, diameter: 1.1 },
+            kBrB: { id: 'kBrB', parentShaftId: 'seg-brB', t: 0.5, pos: { x: 2.25, y: 0, z: 7.5 }, diameter: 1.0 },
+        } as never,
+        branches: {
+            brB: {
+                id: 'brB',
+                modelId: 'm',
+                origin: 'overhang',
+                parentKnotId: 'kB',
+                segments: [{
+                    id: 'seg-brB',
+                    diameter: 0.9,
+                    bottomJoint: { id: 'jb0', pos: { x: 2.0, y: 0, z: 5.5 }, diameter: 0.9 },
+                    topJoint: { id: 'jb1', pos: { x: 2.5, y: 0, z: 9.5 }, diameter: 0.9 },
+                }],
+                contactCone: cone('cbrB', 2.5, 0, 10.0),
+            } as never,
+        },
+        leaves: {
+            lB2: {
+                id: 'lB2',
+                modelId: 'm',
+                origin: 'overhang',
+                parentKnotId: 'kBrB',
+                contactCone: cone('clB2', 2.8, 0.5, 10.5),
+            } as never,
+        },
+    };
+
+    const ledger: ForestLedgerEntry[] = [
+        makeLedgerEntry('oh-A', 'trunk', 'A', 'reg-2', 14),
+        makeLedgerEntry('oh-B', 'trunk', 'B', 'reg-2', 12),
+        makeLedgerEntry('oh-brB', 'branch', 'brB', 'reg-2', 10.0),
+        makeLedgerEntry('oh-lB2', 'leaf', 'lB2', 'reg-2', 10.5),
+    ];
+
+    const committed = mergeNearbyTrunkRoots(s, 'm', OPTIONS);
+    assert.equal(committed.merged, 1);
+    assert.equal(committed.draft.trunks['B'], undefined);
+    assert.equal(committed.draft.branches['brB'], undefined);
+    assert.equal(committed.draft.leaves['lB2'], undefined);
+    assert.equal(committed.replacements.length, 3, 'replacements emitted for victim B + branch brB + 2nd-level leaf lB2');
+    assert.deepEqual(
+        committed.replacements.map((r) => r.oldEntityId).sort(),
+        ['B', 'brB', 'lB2'],
+    );
+    for (const rep of committed.replacements) {
+        assert.equal(rep.newHostId, 'A');
+        assert.ok(rep.newEntityId.length > 0 && rep.newEntityId !== rep.oldEntityId);
+        const coll = rep.newKind === 'leaf' ? committed.draft.leaves : committed.draft.branches;
+        const entity = coll[rep.newEntityId];
+        assert.ok(entity, `committed ${rep.newKind} ${rep.newEntityId} exists in draft`);
+        const hostKnot = committed.draft.knots[entity.parentKnotId];
+        assert.ok(
+            hostKnot && (hostKnot.parentShaftId === 'seg-A' || hostKnot.parentShaftId === 'A'),
+            `committed ${rep.newKind} hangs off survivor A`,
+        );
+    }
+
+    applyRootMergeLedgerReplacements(ledger, committed.replacements);
+    for (const row of ledger) {
+        if (row.displayId === 'oh-A') {
+            assert.equal(row.entityId, 'A');
+            assert.equal(row.kind, 'trunk');
+        } else {
+            const live = row.kind === 'leaf'
+                ? committed.draft.leaves[row.entityId]
+                : committed.draft.branches[row.entityId];
+            assert.ok(live, `ledger row ${row.displayId} -> ${row.entityId} exists in draft.${row.kind}`);
+            const hostKnot = committed.draft.knots[live.parentKnotId];
+            assert.ok(
+                hostKnot && (hostKnot.parentShaftId === 'seg-A' || hostKnot.parentShaftId === 'A'),
+                `${row.displayId} re-keyed to member hosted on survivor A`,
+            );
+        }
+    }
+
+    // Rollback (refused pair): must emit ZERO replacements.
+    const rolledBack = mergeNearbyTrunkRoots(snapshot(2, 20), 'm', OPTIONS);
+    assert.equal(rolledBack.merged, 0);
+    assert.deepEqual(rolledBack.replacements, [], 'rolled-back merge emits zero replacements');
 });
