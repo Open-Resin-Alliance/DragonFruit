@@ -308,6 +308,7 @@ import {
 import {
     PlacedTipSpatialIndex,
     canSupersedeOverhangLeaf,
+    hasEntityDependentsOrBraces,
     isKnotReferenced,
     registerEntityTips,
     removeLeafAndUnusedKnot,
@@ -1321,6 +1322,27 @@ function buildAttachmentCountsByHostKey(draft: SupportState): {
             hostKeyBySegmentId.set(seg.id, key);
         }
     }
+    for (const branch of Object.values(draft.branches ?? {})) {
+        const key = `branch:${branch.id}`;
+        hostKeyBySegmentId.set(branch.id, key);
+        for (const seg of branch.segments ?? []) {
+            hostKeyBySegmentId.set(seg.id, key);
+        }
+    }
+    for (const stick of Object.values(draft.sticks ?? {})) {
+        const key = `stick:${stick.id}`;
+        hostKeyBySegmentId.set(stick.id, key);
+        for (const seg of stick.segments ?? []) {
+            hostKeyBySegmentId.set(seg.id, key);
+        }
+    }
+    for (const twig of Object.values(draft.twigs ?? {})) {
+        const key = `twig:${twig.id}`;
+        hostKeyBySegmentId.set(twig.id, key);
+        for (const seg of twig.segments ?? []) {
+            hostKeyBySegmentId.set(seg.id, key);
+        }
+    }
 
     const hostKeyByKnotId = new Map<string, string>();
     for (const knot of Object.values(draft.knots ?? {})) {
@@ -1980,6 +2002,20 @@ export function cullLoadSurplusStandaloneOverhangs(
                 remainingTotalTipCapN += tipCapN(s.contactCone.profile?.contactDiameterMm ?? 0.28);
             }
         }
+        for (const st of Object.values(draft.sticks ?? {})) {
+            if (st.modelId !== modelId) continue;
+            const upperCone = st.contactConeA.pos.z >= st.contactConeB.pos.z ? st.contactConeA : st.contactConeB;
+            if (upperCone?.pos) {
+                remainingTotalTipCapN += tipCapN(upperCone.profile?.contactDiameterMm ?? 0.28);
+            }
+        }
+        for (const tw of Object.values(draft.twigs ?? {})) {
+            if (tw.modelId !== modelId) continue;
+            const upperDisk = tw.contactDiskA.pos.z >= tw.contactDiskB.pos.z ? tw.contactDiskA : tw.contactDiskB;
+            if (upperDisk?.pos) {
+                remainingTotalTipCapN += tipCapN(upperDisk.contactDiameterMm ?? 0.28);
+            }
+        }
     }
 
     const {
@@ -1989,7 +2025,7 @@ export function cullLoadSurplusStandaloneOverhangs(
     const orderedLedger = [...ledger].sort((a, b) => b.zHeight - a.zHeight);
     for (const entry of orderedLedger) {
         const kind = entry.kind;
-        if (kind !== 'trunk' && kind !== 'leaf' && kind !== 'branch' && kind !== 'stump') {
+        if (kind !== 'trunk' && kind !== 'leaf' && kind !== 'branch' && kind !== 'stump' && kind !== 'stick' && kind !== 'twig') {
             kept.push(entry);
             continue;
         }
@@ -2056,6 +2092,34 @@ export function cullLoadSurplusStandaloneOverhangs(
                 hasTip = Boolean(tipPos);
                 isEligibleStructure = (attachmentCountsByHostId.get(`stump:${e.id}`) ?? 0) === 0;
             }
+        } else if (kind === 'stick') {
+            const e = nextDraft.sticks?.[entry.entityId];
+            if (e) {
+                const upperCone = e.contactConeA.pos.z >= e.contactConeB.pos.z ? e.contactConeA : e.contactConeB;
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                entityGeneratedBy = e.generatedBy;
+                entityTipDiaMm = upperCone?.profile?.contactDiameterMm ?? 0.28;
+                tipPos = upperCone?.pos;
+                hasTip = Boolean(tipPos);
+                isEligibleStructure = e.origin === 'overhang'
+                    && (attachmentCountsByHostId.get(`stick:${e.id}`) ?? 0) === 0
+                    && !hasEntityDependentsOrBraces(nextDraft, e.id);
+            }
+        } else if (kind === 'twig') {
+            const e = nextDraft.twigs?.[entry.entityId];
+            if (e) {
+                const upperDisk = e.contactDiskA.pos.z >= e.contactDiskB.pos.z ? e.contactDiskA : e.contactDiskB;
+                entityModelId = e.modelId;
+                entityOrigin = e.origin;
+                entityGeneratedBy = e.generatedBy;
+                entityTipDiaMm = upperDisk?.contactDiameterMm ?? 0.28;
+                tipPos = upperDisk?.pos;
+                hasTip = Boolean(tipPos);
+                isEligibleStructure = e.origin === 'overhang'
+                    && (attachmentCountsByHostId.get(`twig:${e.id}`) ?? 0) === 0
+                    && !hasEntityDependentsOrBraces(nextDraft, e.id);
+            }
         }
 
         if (
@@ -2109,11 +2173,16 @@ export function cullLoadSurplusStandaloneOverhangs(
             ? Math.max(island.prominenceMm ?? 0, localMinimaPromMm)
             : 0;
         const promLimit = Math.max(0.35, policy.minProminenceMm);
-        if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached
+        if (!island || island.source !== 'overhang' || island.startIsland || island.isDetached || Boolean(island.interior)
             || Boolean(options?.columnBaseIslandIds?.has(island.id))
             || isPolicyProtectedIsland(island, policy)
             || (policy.supportAllMinimaIslands && nearCoveredMinima)
             || effectiveProminenceMm >= promLimit) {
+            kept.push(entry);
+            continue;
+        }
+        const isBridge = kind === 'stick' || kind === 'twig';
+        if (isBridge && areaMm2 >= LOAD_CULL_TINY_ISLAND_AREA_MM2) {
             kept.push(entry);
             continue;
         }
@@ -2168,7 +2237,14 @@ export function cullLoadSurplusStandaloneOverhangs(
 
         const alreadyRemoved = removedCapacityById.get(islandId) ?? 0;
         const zeroDeficit = !row || row.deficitMm2 + alreadyRemoved + capacityFloorMm2 < nonDeficitMm2;
-        if (wallBackedLedge || compositeBackedTip) {
+        if (isBridge) {
+            const remainingCapacityMm2 = Math.max(0, (row?.capacityMm2 ?? 0) - alreadyRemoved - capacityFloorMm2);
+            const postRemovalDeficitMm2 = (row?.demandMm2 ?? areaMm2) - remainingCapacityMm2;
+            if (postRemovalDeficitMm2 >= nonDeficitMm2) {
+                kept.push(entry);
+                continue;
+            }
+        } else if (wallBackedLedge || compositeBackedTip) {
             if (areaMm2 > LOAD_CULL_TINY_ISLAND_AREA_MM2 && !zeroDeficit) {
                 kept.push(entry);
                 continue;
@@ -2205,6 +2281,18 @@ export function cullLoadSurplusStandaloneOverhangs(
             nextDraft = draftRemoveEntity(nextDraft, 'branch', entry.entityId);
             if (branchParentKnotId && !isKnotReferenced(nextDraft, branchParentKnotId)) {
                 nextDraft = draftRemovePrimitive(nextDraft, 'knots', branchParentKnotId);
+            }
+        } else if (kind === 'stick' || kind === 'twig') {
+            const removedEntity = kind === 'stick'
+                ? nextDraft.sticks?.[entry.entityId]
+                : nextDraft.twigs?.[entry.entityId];
+            const ownedShaftIds = new Set<string>([entry.entityId]);
+            for (const seg of removedEntity?.segments ?? []) ownedShaftIds.add(seg.id);
+            nextDraft = draftRemoveEntity(nextDraft, kind, entry.entityId);
+            for (const [knotId, knot] of Object.entries(nextDraft.knots ?? {})) {
+                if (ownedShaftIds.has(knot.parentShaftId) && !isKnotReferenced(nextDraft, knotId)) {
+                    nextDraft = draftRemovePrimitive(nextDraft, 'knots', knotId);
+                }
             }
         }
 
@@ -3226,6 +3314,60 @@ function effectiveRootsTopZForModel(
     return Math.max(rootsTopZ, modelRaftTopZ + 0.5);
 }
 
+/**
+ * Gate the exterior `12 -> 42 mm` stick bridge override in `tryCavityBridgeRescue`.
+ * Sub-disc (`< 0.75 mm²`) or tip-shrunk (`cappedBridgeTipMm < bandTipDiameterMm`)
+ * non-start exterior overhang slivers stay capped at `MAX_CAVITY_BRIDGE_MM` (`12 mm`).
+ * Interior cavities, start islands, non-overhang sources, and full-size (`>= 0.75 mm²`,
+ * un-shrunk tip) exterior overhangs remain eligible for the override.
+ */
+export function shouldAllowExteriorLongBridgeRescue(params: {
+    interior?: boolean;
+    isStartIsland?: boolean;
+    source: CandidatePoint['source'];
+    islandAreaMm2?: number;
+    cappedBridgeTipMm: number;
+    bandTipDiameterMm: number;
+}): boolean {
+    if (params.interior) return true;
+    if (
+        !params.isStartIsland
+        && params.source === 'overhang'
+        && (
+            (params.islandAreaMm2 ?? 0) < LOAD_CULL_TINY_ISLAND_AREA_MM2
+            || params.cappedBridgeTipMm < params.bandTipDiameterMm
+        )
+    ) {
+        return false;
+    }
+    return true;
+}
+
+/**
+ * Resolve the effective bridge span cap (`mm`) for `tryCavityBridgeRescue`.
+ */
+export function resolveCavityBridgeMaxSpanMm(params: {
+    interior?: boolean;
+    isStartIsland?: boolean;
+    source: CandidatePoint['source'];
+    islandAreaMm2?: number;
+    cappedBridgeTipMm: number;
+    bandTipDiameterMm: number;
+    bridgeKind: SupportTypeId;
+    maxHorizSpanMm: number;
+    modelExtentMm: number;
+}): number {
+    if (
+        !params.interior
+        && params.bridgeKind === 'stick'
+        && params.maxHorizSpanMm <= 3.5
+        && shouldAllowExteriorLongBridgeRescue(params)
+    ) {
+        return Math.min(42.0, Math.max(MAX_CAVITY_BRIDGE_MM, 0.20 * params.modelExtentMm));
+    }
+    return MAX_CAVITY_BRIDGE_MM;
+}
+
 export function placeOneCandidate(
     candidate: CandidatePoint,
     draft: SupportState,
@@ -3883,6 +4025,7 @@ export function placeOneCandidate(
             shaftDiameterMm: rescueShaftDia,
             maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(d, candidate.modelId, rescueShaftDia),
             tipContactDiameterMm: cappedBridgeTip,
+            origin: hostedOriginForSource(candidate.source),
         });
         if (!cavityResult && (candidate.source !== 'overhang' || !candidate.interior)) {
             const sdf = getOrCreateSDFCache(mesh);
@@ -3956,18 +4099,25 @@ export function placeOneCandidate(
             }
         }
         const bridgeLen = maxSpanMm >= 0 ? maxSpanMm : null;
-        let effectiveMaxBridgeMm = MAX_CAVITY_BRIDGE_MM;
-        if (!candidate.interior && cavityResult.kind === 'stick' && maxHorizSpanMm <= 3.5) {
-            let extentMm = sizingCtx?.modelSizeMm ?? 0;
-            if (mesh) {
-                if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-                if (mesh.geometry.boundingBox) {
-                    const box = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
-                    extentMm = Math.max(box.max.z - box.min.z, Math.hypot(box.max.x - box.min.x, box.max.y - box.min.y));
-                }
+        let extentMm = sizingCtx?.modelSizeMm ?? 0;
+        if (!candidate.interior && cavityResult.kind === 'stick' && maxHorizSpanMm <= 3.5 && mesh) {
+            if (!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+            if (mesh.geometry.boundingBox) {
+                const box = mesh.geometry.boundingBox.clone().applyMatrix4(mesh.matrixWorld);
+                extentMm = Math.max(box.max.z - box.min.z, Math.hypot(box.max.x - box.min.x, box.max.y - box.min.y));
             }
-            effectiveMaxBridgeMm = Math.min(42.0, Math.max(MAX_CAVITY_BRIDGE_MM, 0.20 * extentMm));
         }
+        const effectiveMaxBridgeMm = resolveCavityBridgeMaxSpanMm({
+            interior: candidate.interior,
+            isStartIsland: Boolean(candidate.isStart || candidate.isDetached),
+            source: candidate.source,
+            islandAreaMm2: candidate.islandAreaMm2,
+            cappedBridgeTipMm: cappedBridgeTip,
+            bandTipDiameterMm: band.tipContactDiameterMm,
+            bridgeKind: cavityResult.kind,
+            maxHorizSpanMm,
+            modelExtentMm: extentMm,
+        });
         if (bridgeLen !== null && bridgeLen > effectiveMaxBridgeMm) {
             logPlacement(`Cavity ${cavityResult.kind} rejected (bridge ${bridgeLen.toFixed(1)}mm > ${effectiveMaxBridgeMm.toFixed(1)}mm) ${candidate.id}`);
             return null;
