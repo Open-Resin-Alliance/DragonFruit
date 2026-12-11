@@ -1,0 +1,10 @@
+{
+  "CXDLPV4": {
+    "extensions": [
+      ".cxdlpv4"
+    ],
+    "displayName": "Creality CXDLPv4 Format",
+    "version": "4.0",
+    "notes": "Native binary format for Creality Halot Mage series printers (CXSW3DV2 header, 7-bit RLE layers, CRC-32 footer)."
+  }
+}

@@ -1,0 +1,44 @@
+[
+  {
+    "presetId": "creality-halot-mage-8k-cxdlpv4",
+    "profileVersion": 1,
+    "manufacturer": "Creality",
+    "family": "Halot Mage",
+    "name": "Halot Mage 8K",
+    "platformBadge": {
+      "text": "CXDLPv4",
+      "color": "#2563EB"
+    },
+    "antiAliasing": true,
+    "hasCamera": false,
+    "networkSupport": null,
+    "buildVolumeMm": {
+      "width": null,
+      "depth": null,
+      "height": 230
+    },
+    "pixelSize": {
+      "x": 29.7,
+      "y": 29.7
+    },
+    "bitDepth": {
+      "bits": 8,
+      "description": "8-bit monochrome LCD panel; CXDLPv4 encodes 7-bit (128-level) grayscale"
+    },
+    "safetyMarginMm": {
+      "front": 0,
+      "back": 0,
+      "left": 0,
+      "right": 0
+    },
+    "display": {
+      "resolutionX": 7680,
+      "resolutionY": 4320,
+      "outputFormat": ".cxdlpv4",
+      "formatVersion": "v4",
+      "settingsMode": "twostage",
+      "mirrorX": true,
+      "mirrorY": false
+    }
+  }
+]
