@@ -318,6 +318,7 @@ import {
 } from './placedTipSpatialIndex';
 import {
     collectContinuousAndKnottedCandidates,
+    computeLeafNearMissCrossingPenaltyMm,
     isKnotReferencedInDraft,
     leafConeCrossesSupports,
     rehostLongLeavesToCloserHosts,
@@ -7476,6 +7477,71 @@ function computeCoverageAnalyticsSnapshot(
     };
 }
 
+/**
+ * Order consolidation host pillars top-down by tip Z. When `symmetricConsolidation`
+ * is enabled, hosts within `<= 0.25 mm` Z bands tie-break deterministically by
+ * radial XY distance from `centroidXY` (or mean host XY), then `(x, y)` sweep
+ * order so bilateral symmetric tips process consecutively into matched pairs.
+ */
+export function sortTopDownConsolidationHosts<T extends { entity: { contactCone?: { pos: Vec3 } } }>(
+    hosts: T[],
+    options?: { symmetricConsolidation?: boolean; centroidXY?: { x: number; y: number } },
+): T[] {
+    hosts.sort((a, b) => (b.entity.contactCone?.pos.z ?? 0) - (a.entity.contactCone?.pos.z ?? 0));
+    if (!options?.symmetricConsolidation || hosts.length <= 1) {
+        return hosts;
+    }
+    let cx = options.centroidXY?.x ?? 0;
+    let cy = options.centroidXY?.y ?? 0;
+    if (!options.centroidXY) {
+        let sumX = 0;
+        let sumY = 0;
+        let count = 0;
+        for (const h of hosts) {
+            const p = h.entity.contactCone?.pos;
+            if (!p) continue;
+            sumX += p.x;
+            sumY += p.y;
+            count++;
+        }
+        if (count > 0) {
+            cx = sumX / count;
+            cy = sumY / count;
+        }
+    }
+    const out: T[] = [];
+    let i = 0;
+    while (i < hosts.length) {
+        const bandHeadZ = hosts[i].entity.contactCone?.pos.z ?? 0;
+        let j = i + 1;
+        while (j < hosts.length && bandHeadZ - (hosts[j].entity.contactCone?.pos.z ?? 0) <= 0.25) {
+            j++;
+        }
+        if (j - i > 1) {
+            const band = hosts.slice(i, j);
+            band.sort((a, b) => {
+                const ap = a.entity.contactCone?.pos;
+                const bp = b.entity.contactCone?.pos;
+                const ax = ap?.x ?? 0;
+                const ay = ap?.y ?? 0;
+                const bx = bp?.x ?? 0;
+                const by = bp?.y ?? 0;
+                const radDiff = Math.hypot(ax - cx, ay - cy) - Math.hypot(bx - cx, by - cy);
+                if (Math.abs(radDiff) > 1e-6) return radDiff;
+                if (Math.abs(ax - bx) > 1e-6) return ax - bx;
+                if (Math.abs(ay - by) > 1e-6) return ay - by;
+                return (bp?.z ?? 0) - (ap?.z ?? 0);
+            });
+            out.push(...band);
+        } else {
+            out.push(hosts[i]);
+        }
+        i = j;
+    }
+    hosts.splice(0, hosts.length, ...out);
+    return hosts;
+}
+
 export function fanLeafToHost(
     target: { x: number; y: number; z: number },
     modelId: string,
@@ -7519,7 +7585,7 @@ export function fanLeafToHost(
         skipSurfaceRaycast?: boolean;
         minKnotZ?: number;
         getHostAttachmentCount?: (hostTypeId: SupportTypeId, hostId: string) => number;
-        getHostSiblings?: (hostId: string) => ReadonlyArray<{ z: number; ux: number; uy: number }> | undefined;
+        getHostSiblings?: (hostId: string) => ReadonlyArray<{ z: number; ux: number; uy: number; dz?: number }> | undefined;
     },
 ): FanLeafResult {
     if (shaftPoints.length === 0) {
@@ -7634,13 +7700,14 @@ export function fanLeafToHost(
     }
     const effectiveTarget = hasNearbyModelSample ? getResolvedSurfaceNormal().point : target;
 
-    const candidates: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string }> = [];
-    const rescue: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string }> = [];
+    const candidates: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string; knotScoreBonusMm?: number }> = [];
+    const rescue: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string; knotScoreBonusMm?: number }> = [];
     let refusal: FanLeafRefusal = 'noHost';
     let nearestHostMm = Infinity;
     let nearestSteepMm = Infinity;
     let steepAngleDeg = Infinity;
 
+    const symmetricConsolidation = autoSettings?.debugSymmetricLeafConsolidation === true;
     const useContinuousNearest = hostOrder === 'nearest' && eligibleShaftPoints.some((s) => s.segmentId !== undefined);
     if (useContinuousNearest) {
         const combinedExcludedCandidates = excludeHostIds && excludeCandidateHosts
@@ -7662,6 +7729,7 @@ export function fanLeafToHost(
             explicitUnlimitedRescue,
             excludedCandidateHostIds: combinedExcludedCandidates,
             excludeMemberId,
+            symmetricConsolidation,
         });
         const passesMinKnotZ = (c: { sp: FanShaftPoint; reuseKnotId?: string }) => {
             if (!(minFanKnotZ > 0)) return true;
@@ -7744,52 +7812,55 @@ export function fanLeafToHost(
         };
     }
 
+    // Lazy per-host sibling lookup shared between steepest crown spreading and
+    // symmetric consolidation soft scoring (zero cost when unused).
+    let siblingsByHost: Map<string, Array<{ z: number; ux: number; uy: number; dz?: number }>> | null = null;
+    const getSiblingsForHost = (hId: string): ReadonlyArray<{ z: number; ux: number; uy: number; dz?: number }> | undefined => {
+        if (tipOptions?.getHostSiblings) {
+            return tipOptions.getHostSiblings(hId);
+        }
+        if (!siblingsByHost) {
+            siblingsByHost = new Map<string, Array<{ z: number; ux: number; uy: number; dz?: number }>>();
+            const knots = draft.knots ?? {};
+            const hostBySegmentId = new Map<string, string>();
+            for (const { hostId, entity } of collectHostEntities(draft)) {
+                if (entity.modelId !== modelId) continue;
+                hostBySegmentId.set(hostId, hostId);
+                for (const s of entity.segments ?? []) hostBySegmentId.set(s.id, hostId);
+            }
+            for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
+                if (stick.modelId !== modelId) continue;
+                hostBySegmentId.set(stickId, stickId);
+                for (const s of stick.segments ?? []) hostBySegmentId.set(s.id, stickId);
+            }
+            for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+                const coll = hostedMemberEntities(draft, collectionKey);
+                for (const [mId, member] of Object.entries(coll)) {
+                    if (mId === excludeMemberId || member.modelId !== modelId) continue;
+                    const knotId = memberKnotId(member, knotField);
+                    const knot = knotId ? knots[knotId] : undefined;
+                    const tip = member.contactCone?.pos;
+                    if (!knot || !tip) continue;
+                    const ownerId = hostBySegmentId.get(knot.parentShaftId);
+                    if (!ownerId) continue;
+                    const ox = tip.x - knot.pos.x;
+                    const oy = tip.y - knot.pos.y;
+                    const oLen = Math.hypot(ox, oy);
+                    if (oLen < 1e-4) continue;
+                    const list = siblingsByHost.get(ownerId);
+                    const entry = { z: knot.pos.z, ux: ox / oLen, uy: oy / oLen, dz: tip.z - knot.pos.z };
+                    if (list) list.push(entry);
+                    else siblingsByHost.set(ownerId, [entry]);
+                }
+            }
+        }
+        return siblingsByHost.get(hId);
+    };
+
     // Spread crowded fan crowns around each host: penalize candidate spots sitting
     // close in Z AND aligned in azimuth with an already attached sibling leaf/branch.
     const crowdPenaltyByIndex = new Float64Array(candidates.length);
     if (hostOrder === 'steepest' && candidates.length > 1) {
-        let siblingsByHost: Map<string, Array<{ z: number; ux: number; uy: number }>> | null = null;
-        const getSiblingsForHost = (hId: string): ReadonlyArray<{ z: number; ux: number; uy: number }> | undefined => {
-            if (tipOptions?.getHostSiblings) {
-                return tipOptions.getHostSiblings(hId);
-            }
-            if (!siblingsByHost) {
-                siblingsByHost = new Map<string, Array<{ z: number; ux: number; uy: number }>>();
-                const knots = draft.knots ?? {};
-                const hostBySegmentId = new Map<string, string>();
-                for (const { hostId, entity } of collectHostEntities(draft)) {
-                    if (entity.modelId !== modelId) continue;
-                    hostBySegmentId.set(hostId, hostId);
-                    for (const s of entity.segments ?? []) hostBySegmentId.set(s.id, hostId);
-                }
-                for (const [stickId, stick] of Object.entries(draft.sticks ?? {})) {
-                    if (stick.modelId !== modelId) continue;
-                    hostBySegmentId.set(stickId, stickId);
-                    for (const s of stick.segments ?? []) hostBySegmentId.set(s.id, stickId);
-                }
-                for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
-                    const coll = hostedMemberEntities(draft, collectionKey);
-                    for (const [mId, member] of Object.entries(coll)) {
-                        if (mId === excludeMemberId || member.modelId !== modelId) continue;
-                        const knotId = memberKnotId(member, knotField);
-                        const knot = knotId ? knots[knotId] : undefined;
-                        const tip = member.contactCone?.pos;
-                        if (!knot || !tip) continue;
-                        const ownerId = hostBySegmentId.get(knot.parentShaftId);
-                        if (!ownerId) continue;
-                        const ox = tip.x - knot.pos.x;
-                        const oy = tip.y - knot.pos.y;
-                        const oLen = Math.hypot(ox, oy);
-                        if (oLen < 1e-4) continue;
-                        const list = siblingsByHost.get(ownerId);
-                        const entry = { z: knot.pos.z, ux: ox / oLen, uy: oy / oLen };
-                        if (list) list.push(entry);
-                        else siblingsByHost.set(ownerId, [entry]);
-                    }
-                }
-            }
-            return siblingsByHost.get(hId);
-        };
         const cosSector = Math.cos((45 * Math.PI) / 180);
         for (let i = 0; i < candidates.length; i++) {
             const c = candidates[i];
@@ -7811,8 +7882,9 @@ export function fanLeafToHost(
         }
     }
 
-    const rankedCandidates = hostOrder === 'steepest'
-        ? candidates
+    let rankedCandidates: Array<{ sp: FanShaftPoint; dist2: number; angleDeg: number; reuseKnotId?: string; knotScoreBonusMm?: number }>;
+    if (hostOrder === 'steepest') {
+        rankedCandidates = candidates
             .map((c, idx) => ({ ...c, scoreAngle: c.angleDeg + crowdPenaltyByIndex[idx] }))
             .sort(
                 (a, b) =>
@@ -7821,8 +7893,9 @@ export function fanLeafToHost(
                     || a.sp.pos.x - b.sp.pos.x
                     || a.sp.pos.y - b.sp.pos.y
                     || a.sp.pos.z - b.sp.pos.z,
-            )
-        : [...candidates].sort(
+            );
+    } else {
+        rankedCandidates = [...candidates].sort(
             (a, b) =>
                 a.dist2 - b.dist2
                 || a.angleDeg - b.angleDeg
@@ -7830,6 +7903,73 @@ export function fanLeafToHost(
                 || a.sp.pos.y - b.sp.pos.y
                 || a.sp.pos.z - b.sp.pos.z,
         );
+        if (symmetricConsolidation && rankedCandidates.length > 1) {
+            const topK = Math.min(16, rankedCandidates.length);
+            const cosSector45 = Math.cos((45 * Math.PI) / 180);
+            const estTipRadiusMm = Math.max(0.1, (tipDiameterMm ?? fanBand.tipContactDiameterMm) * 0.5);
+            const memberHostRatio = autoSettings?.memberHostShaftRatio ?? 0.7;
+            const scoredTopK = rankedCandidates.slice(0, topK).map((c) => {
+                let scoreMm = Math.sqrt(c.dist2) + (c.knotScoreBonusMm ?? 0);
+                const sibs = getSiblingsForHost(c.sp.hostId);
+                if (sibs && sibs.length > 0) {
+                    const lx = effectiveTarget.x - c.sp.pos.x;
+                    const ly = effectiveTarget.y - c.sp.pos.y;
+                    const lLen = Math.hypot(lx, ly);
+                    if (lLen > 1e-4) {
+                        const ux = lx / lLen;
+                        const uy = ly / lLen;
+                        const candDz = effectiveTarget.z - c.sp.pos.z;
+                        let hasOpposingPair = false;
+                        let hasSameSector = false;
+                        for (const sib of sibs) {
+                            const dot = ux * sib.ux + uy * sib.uy;
+                            // Same-quadrant height crowding: +0.60 mm per crowded sibling.
+                            if (Math.abs(sib.z - c.sp.pos.z) <= 1.2 && dot > cosSector45) {
+                                scoreMm += 0.6;
+                            }
+                            const heightMatched = sib.dz !== undefined
+                                ? Math.abs(sib.dz - candDz) <= 1.2
+                                : Math.abs(sib.z - c.sp.pos.z) <= 1.2;
+                            if (heightMatched) {
+                                if (dot <= -0.35) hasOpposingPair = true;
+                                if (dot > 0.7) hasSameSector = true;
+                            }
+                        }
+                        if (sibs.length >= 1 && sibs.length <= 3 && hasOpposingPair) {
+                            scoreMm -= 0.3;
+                        }
+                        if (hasSameSector) {
+                            scoreMm += 0.45;
+                        }
+                    }
+                }
+                const estBaseRadiusMm = Math.max(0.18, c.sp.diameter * memberHostRatio * 0.5);
+                scoreMm += computeLeafNearMissCrossingPenaltyMm(
+                    c.sp.pos,
+                    effectiveTarget,
+                    estBaseRadiusMm,
+                    estTipRadiusMm,
+                    draft,
+                    c.sp.hostId,
+                    { excludedObstacleHostIds: excludeHostIds, excludeMemberId },
+                );
+                return { c, scoreMm };
+            });
+            scoredTopK.sort(
+                (a, b) =>
+                    a.scoreMm - b.scoreMm
+                    || a.c.dist2 - b.c.dist2
+                    || a.c.angleDeg - b.c.angleDeg
+                    || a.c.sp.pos.x - b.c.sp.pos.x
+                    || a.c.sp.pos.y - b.c.sp.pos.y
+                    || a.c.sp.pos.z - b.c.sp.pos.z,
+            );
+            rankedCandidates = [
+                ...scoredTopK.map((entry) => entry.c),
+                ...rankedCandidates.slice(topK),
+            ];
+        }
+    }
     rescue.sort(
         (a, b) =>
             a.dist2 - b.dist2
@@ -11400,8 +11540,13 @@ function computeAutoSupportPlanImpl(
 
     // ── Model sizing context (mesh volume/extent for the sizing terms) ──
     let modelCtx: ModelSizingContext | undefined;
+    let modelCentroidXY: { x: number; y: number } | undefined;
     if (resolvedMesh) {
         const bbox = new THREE.Box3().setFromObject(resolvedMesh);
+        modelCentroidXY = {
+            x: (bbox.min.x + bbox.max.x) * 0.5,
+            y: (bbox.min.y + bbox.max.y) * 0.5,
+        };
         const size = new THREE.Vector3();
         bbox.getSize(size);
         const outerVolMm3 = resolvedMesh ? computeMeshVolumeMm3(resolvedMesh) : 0;
@@ -12463,8 +12608,10 @@ function computeAutoSupportPlanImpl(
         const pool = collectFanShaftPoints(draft);
         // Top-down consolidation: convert higher-Z bare pillars into fan leaves/branches
         // onto lower-Z trunks first so grounded trunks concentrate toward low Z.
-        const topDownHosts = collectHostEntities(draft)
-            .sort((a, b) => (b.entity.contactCone?.pos.z ?? 0) - (a.entity.contactCone?.pos.z ?? 0));
+        const topDownHosts = sortTopDownConsolidationHosts(collectHostEntities(draft), {
+            symmetricConsolidation: autoSettings.debugSymmetricLeafConsolidation === true,
+            centroidXY: modelCentroidXY,
+        });
         for (const { hostTypeId, hostId, entity } of topDownHosts) {
             // Only this model's hosts are ours to convert (and to delete --
             // the conversion replaces the pillar with a leaf of ours).
@@ -14171,11 +14318,12 @@ function computeAutoSupportPlanImpl(
     );
     const runCloserLeafRehost = (targetDraft: SupportState) => rehostLongLeavesToCloserHosts(targetDraft, modelId, {
         rehostRadiusMm: CROSS_REHOST_RADIUS_MM,
+        symmetricConsolidation: autoSettings.debugSymmetricLeafConsolidation === true,
         collectShaftPoints: (d, near, radiusMm) => [
             ...collectFanShaftPoints(d, near, radiusMm),
             ...collectBranchFanShaftPoints(d, modelId, undefined, near, radiusMm),
         ],
-        tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, tipNormal, oldSpanMm, origin, tipDiameterMm, oldLeafId, pool }) => {
+        tryAttachCloserLeaf: ({ draftWithoutOld, tipPos, tipNormal, oldSpanMm, origin, tipDiameterMm, oldLeafId, pool, requiredSpanReductionMm }) => {
             const attached = fanLeafToHost(
                 tipPos,
                 modelId,
@@ -14190,7 +14338,7 @@ function computeAutoSupportPlanImpl(
                 resolvedMesh ?? undefined,
                 origin ?? 'overhang',
                 'nearest',
-                oldSpanMm - 0.5,
+                oldSpanMm - (requiredSpanReductionMm ?? 0.5),
                 undefined,
                 autoSettings,
                 tipDiameterMm,

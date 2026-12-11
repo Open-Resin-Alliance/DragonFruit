@@ -11,7 +11,7 @@ placement pipeline is built:
 | **Density & Sizing** | How many supports, how thick, and which Support Studio preset sizes them |
 | **Stability** | How the part is held against toppling and peel |
 | **Post-processing** | What happens after placement: how much one trunk may carry, and how completely gaps are filled |
-| **Diagnostics** | The debug switches (`Origin Colors`, `No Brace`, `Simplified`) and the `Debug Mode` (`debugMode`) switch that reveals the last run's diagnostics on the floating **Auto Supports** card |
+| **Diagnostics** | The debug switches (`Origin Colors`, `No Brace`, `Cluster Tint`, `Slender Protrusions`, `Symmetric Consolidation` / `debugSymmetricLeafConsolidation`, `Simplified`) and the `Debug Mode` (`debugMode`) switch that reveals the last run's diagnostics on the floating **Auto Supports** card |
 | **Advanced (calibration)** | The sizing constants the engine ships with, framed in the warning tone |
 
 Every section is a card of fields on one scrolling page — there is no tab to
@@ -96,9 +96,11 @@ tip, shaft, and root sizing. See [Support Placement](../workflows/support-placem
 
 **Advanced (calibration)** is the last card, outlined in the warning tone so it
 does not read as one more preference. (The **Diagnostics** card above it holds
-the debug switches and the `Debug Mode` toggle; when `Debug Mode` (`debugMode`)
-is enabled, the last run's diagnostics appear on the floating `AutoSupportPanel`
-card rather than inside this dialog.) These six values are not preferences: they are
+the debug switches — including `Symmetric Consolidation` (`debugSymmetricLeafConsolidation`,
+default `false`, enabling non-vetoing symmetric opposing-azimuth leaf pairing and
+soft crossing reduction during consolidation) — and the `Debug Mode` toggle; when
+`Debug Mode` (`debugMode`) is enabled, the last run's diagnostics appear on the
+floating `AutoSupportPanel` card rather than inside this dialog.) These six values are not preferences: they are
 tuned by hand. They shape the fit rules — a contact tip whose margin is too generous overhangs the feature it lands
 on, a member whose ratio is too small reads as a needle beside its host, and a
 run-level cap that is too high thickens shafts past what the band intends. They

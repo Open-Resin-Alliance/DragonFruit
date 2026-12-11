@@ -44,6 +44,7 @@ export interface ContinuousOrKnottedCandidate<T extends FanShaftSampleLike = Fan
     dist2: number;
     angleDeg: number;
     reuseKnotId?: string;
+    knotScoreBonusMm?: number;
 }
 
 export interface CollectContinuousCandidatesResult<T extends FanShaftSampleLike = FanShaftSampleLike> {
@@ -57,6 +58,14 @@ export interface CollectContinuousCandidatesResult<T extends FanShaftSampleLike 
 
 const MAX_SHARED_KNOT_HOSTED_MEMBERS = 4;
 const KNOT_SNAP_SPAN_SLACK_MM = 0.35;
+const SYMMETRIC_OPPOSING_KNOT_SNAP_SLACK_MM = 0.65;
+const SYMMETRIC_OPPOSING_KNOT_DOT_MAX = -0.5;
+const SYMMETRIC_OPPOSING_TIP_Z_TOL_MM = 1.0;
+const SYMMETRIC_OPPOSING_KNOT_BONUS_MM = -0.35;
+const NEAR_MISS_CROSSING_MIN_MM = 0.08;
+const NEAR_MISS_CROSSING_MAX_MM = 0.75;
+const NEAR_MISS_CROSSING_SLOPE = 1.8;
+const SYMMETRIC_OPPOSING_REHOST_MIN_REDUCTION_MM = 1.0;
 const KNOT_AZIMUTH_MIN_SEP_COS = Math.cos((35 * Math.PI) / 180);
 const TAPER_PATH_CELL_MM = 8;
 
@@ -356,6 +365,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
     explicitUnlimitedRescue: boolean;
     excludedCandidateHostIds?: ReadonlySet<string>;
     excludeMemberId?: string;
+    symmetricConsolidation?: boolean;
 }): CollectContinuousCandidatesResult<T> {
     const {
         shaftPoints,
@@ -373,6 +383,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
         explicitUnlimitedRescue,
         excludedCandidateHostIds,
         excludeMemberId,
+        symmetricConsolidation = false,
     } = params;
 
     type SegmentGroup = {
@@ -438,7 +449,7 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
     }
 
     // Index hosted members per knot once so shared-knot checks stay O(1) per knot.
-    const hostedByKnotId = new Map<string, Array<{ dirX: number; dirY: number }>>();
+    const hostedByKnotId = new Map<string, Array<{ dirX: number; dirY: number; tipZ: number; hasTip: boolean }>>();
     const knots = draft.knots ?? {};
     for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
         const coll = draft[collectionKey] as unknown as Record<string, Record<string, unknown>> | undefined;
@@ -460,9 +471,10 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                     dirY = vy / vLen;
                 }
             }
+            const entry = { dirX, dirY, tipZ: tip?.z ?? 0, hasTip: Boolean(tip) };
             const list = hostedByKnotId.get(kid);
-            if (list) list.push({ dirX, dirY });
-            else hostedByKnotId.set(kid, [{ dirX, dirY }]);
+            if (list) list.push(entry);
+            else hostedByKnotId.set(kid, [entry]);
         }
     }
 
@@ -502,13 +514,19 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
         spanStart: Vec3,
         spanEnd: Vec3,
         continuousSpanMm: number | null,
-    ): { knot: (typeof knots)[string]; dist2: number; angleDeg: number } | null => {
+    ): { knot: (typeof knots)[string]; dist2: number; angleDeg: number; scoreBonusMm: number } | null => {
         if (segmentKnots.length === 0) return null;
         const segDx = spanEnd.x - spanStart.x;
         const segDy = spanEnd.y - spanStart.y;
         const segDz = spanEnd.z - spanStart.z;
         const segLenSq = segDx * segDx + segDy * segDy + segDz * segDz;
-        let best: { knot: (typeof knots)[string]; dist2: number; angleDeg: number } | null = null;
+        let best: {
+            knot: (typeof knots)[string];
+            dist2: number;
+            angleDeg: number;
+            scoreBonusMm: number;
+            effectiveSpanMm: number;
+        } | null = null;
         const maxSpanSq = Number.isFinite(maxSpanMm) ? maxSpanMm * maxSpanMm : Infinity;
         const limitSq = limitMm * limitMm;
 
@@ -534,8 +552,6 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
             if (dist2 > maxSpanSq) continue;
 
             const spanMm = Math.sqrt(dist2);
-            if (continuousSpanMm !== null && spanMm > continuousSpanMm + KNOT_SNAP_SPAN_SLACK_MM) continue;
-
             const lateralMm = Math.sqrt(lateral2);
             const angleDeg = (Math.atan2(lateralMm, vDist) * 180) / Math.PI;
             const estLen = Math.max(0.5, spanMm - tipLenMm);
@@ -544,25 +560,47 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                 : maxStableAngleForSpanDeg(estLen, maxAngleDeg, shaftDiaMm);
             if (angleDeg > effCap + 1e-4) continue;
 
+            let isBalancedOpposing = false;
             if (lateralMm > 1e-4 && sibs.length > 0) {
                 const ux = (target.x - knot.pos.x) / lateralMm;
                 const uy = (target.y - knot.pos.y) / lateralMm;
                 let tooCloseAzimuth = false;
                 for (const sib of sibs) {
                     if (Math.hypot(sib.dirX, sib.dirY) < 1e-4) continue;
-                    if (ux * sib.dirX + uy * sib.dirY > KNOT_AZIMUTH_MIN_SEP_COS) {
+                    const dot = ux * sib.dirX + uy * sib.dirY;
+                    if (dot > KNOT_AZIMUTH_MIN_SEP_COS) {
                         tooCloseAzimuth = true;
                         break;
+                    }
+                    if (
+                        symmetricConsolidation
+                        && dot <= SYMMETRIC_OPPOSING_KNOT_DOT_MAX
+                        && sib.hasTip
+                        && Math.abs(sib.tipZ - target.z) <= SYMMETRIC_OPPOSING_TIP_Z_TOL_MM
+                    ) {
+                        isBalancedOpposing = true;
                     }
                 }
                 if (tooCloseAzimuth) continue;
             }
 
-            if (!best || dist2 < best.dist2 - 1e-12) {
-                best = { knot, dist2, angleDeg };
+            const snapSlackMm = isBalancedOpposing
+                ? SYMMETRIC_OPPOSING_KNOT_SNAP_SLACK_MM
+                : KNOT_SNAP_SPAN_SLACK_MM;
+            if (continuousSpanMm !== null && spanMm > continuousSpanMm + snapSlackMm) continue;
+
+            const scoreBonusMm = isBalancedOpposing ? SYMMETRIC_OPPOSING_KNOT_BONUS_MM : 0;
+            const effectiveSpanMm = spanMm + scoreBonusMm;
+            const isBetter = !best
+                || (symmetricConsolidation
+                    ? (effectiveSpanMm < best.effectiveSpanMm - 1e-9
+                        || (Math.abs(effectiveSpanMm - best.effectiveSpanMm) <= 1e-9 && dist2 < best.dist2 - 1e-12))
+                    : dist2 < best.dist2 - 1e-12);
+            if (isBetter) {
+                best = { knot, dist2, angleDeg, scoreBonusMm, effectiveSpanMm };
             }
         }
-        return best;
+        return best ? { knot: best.knot, dist2: best.dist2, angleDeg: best.angleDeg, scoreBonusMm: best.scoreBonusMm } : null;
     };
 
     for (const group of segGroups) {
@@ -638,9 +676,23 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                     dist2: snapped.dist2,
                     angleDeg: snapped.angleDeg,
                     reuseKnotId: snapped.knot.id,
+                    ...(snapped.scoreBonusMm !== 0 ? { knotScoreBonusMm: snapped.scoreBonusMm } : {}),
                 });
+                if (symmetricConsolidation) {
+                    candidates.push({
+                        sp: {
+                            ...group.singleSample,
+                            t: t1.hit.t,
+                            pos: t1.hit.pos,
+                            diameter: group.diameter,
+                        },
+                        dist2: t1.hit.dist2,
+                        angleDeg: t1.hit.angleDeg,
+                    });
+                }
+                const discreteFloorT = symmetricConsolidation ? Math.min(kT, t1.hit.t) : kT;
                 for (const s of group.samples) {
-                    if (typeof s.t === 'number' && s.t < kT - 0.03) discreteOnly.push(s);
+                    if (typeof s.t === 'number' && s.t < discreteFloorT - 0.03) discreteOnly.push(s);
                 }
             } else {
                 candidates.push({
@@ -701,9 +753,23 @@ export function collectContinuousAndKnottedCandidates<T extends FanShaftSampleLi
                     dist2: snapped.dist2,
                     angleDeg: snapped.angleDeg,
                     reuseKnotId: snapped.knot.id,
+                    ...(snapped.scoreBonusMm !== 0 ? { knotScoreBonusMm: snapped.scoreBonusMm } : {}),
                 });
+                if (symmetricConsolidation) {
+                    rescue.push({
+                        sp: {
+                            ...group.singleSample,
+                            t: t2.hit.t,
+                            pos: t2.hit.pos,
+                            diameter: group.diameter,
+                        },
+                        dist2: t2.hit.dist2,
+                        angleDeg: t2.hit.angleDeg,
+                    });
+                }
+                const discreteFloorT = symmetricConsolidation ? Math.min(kT, t2.hit.t) : kT;
                 for (const s of group.samples) {
-                    if (typeof s.t === 'number' && s.t < kT - 0.03) discreteOnly.push(s);
+                    if (typeof s.t === 'number' && s.t < discreteFloorT - 0.03) discreteOnly.push(s);
                 }
             } else {
                 rescue.push({
@@ -1619,6 +1685,99 @@ export function leafConeCrossesSupports(
     return false;
 }
 
+/**
+ * Non-vetoing soft crossing penalty (length-equivalent mm) for a candidate leaf
+ * `(knotPos -> tipPos)` passing near leaves on other hosts in the cached
+ * `TaperPathIndex`. Returns `(0.75 - d_min) * 1.8` when surface clearance
+ * falls inside `[0.08, 0.75)` mm (clamped at `0.08` below that), and `0` when
+ * clear by `>= 0.75 mm`. Never rejects candidates.
+ */
+export function computeLeafNearMissCrossingPenaltyMm(
+    knotPos: Vec3,
+    tipPos: Vec3,
+    baseRadiusMm: number,
+    tipRadiusMm: number,
+    draft: SupportState,
+    hostId: string | null,
+    options?: {
+        excludedObstacleHostIds?: ReadonlySet<string>;
+        excludeMemberId?: string;
+    },
+): number {
+    const excludedObstacleHostIds = options?.excludedObstacleHostIds;
+    const excludeMemberId = options?.excludeMemberId ?? activeRehostExcludedMemberId;
+    const rBase = Math.max(0.05, baseRadiusMm);
+    const rTip = Math.max(0.05, tipRadiusMm);
+    const queryPad = Math.max(rBase, rTip) + NEAR_MISS_CROSSING_MAX_MM + 0.6;
+
+    const pMinX = Math.min(knotPos.x, tipPos.x);
+    const pMaxX = Math.max(knotPos.x, tipPos.x);
+    const pMinY = Math.min(knotPos.y, tipPos.y);
+    const pMaxY = Math.max(knotPos.y, tipPos.y);
+    const pMinZ = Math.min(knotPos.z, tipPos.z);
+    const pMaxZ = Math.max(knotPos.z, tipPos.z);
+
+    const sameHostSegmentIds = new Set<string>();
+    if (hostId) {
+        sameHostSegmentIds.add(hostId);
+        const hostTrunk = draft.trunks?.[hostId];
+        if (hostTrunk) {
+            for (const s of hostTrunk.segments ?? []) sameHostSegmentIds.add(s.id);
+        } else {
+            const hostBranch = draft.branches?.[hostId];
+            if (hostBranch) {
+                for (const s of hostBranch.segments ?? []) sameHostSegmentIds.add(s.id);
+            }
+        }
+    }
+
+    const excludeOwnSegmentIds = new Set<string>();
+    if (excludeMemberId) {
+        excludeOwnSegmentIds.add(excludeMemberId);
+        const exBranch = draft.branches?.[excludeMemberId];
+        if (exBranch) {
+            for (const s of exBranch.segments ?? []) excludeOwnSegmentIds.add(s.id);
+        } else {
+            const exTrunk = draft.trunks?.[excludeMemberId];
+            if (exTrunk) {
+                for (const s of exTrunk.segments ?? []) excludeOwnSegmentIds.add(s.id);
+            }
+        }
+    }
+
+    const index = taperPathIndexFor(draft);
+    const records = queryTaperPathIndex(
+        index,
+        pMinX - queryPad,
+        pMinY - queryPad,
+        pMinZ - queryPad,
+        pMaxX + queryPad,
+        pMaxY + queryPad,
+        pMaxZ + queryPad,
+    );
+
+    let minClearMm = Infinity;
+    for (const record of records) {
+        if (record.kind !== 'leaf') continue;
+        if (record.id === excludeMemberId) continue;
+        const pShaft = record.parentShaftId ?? '';
+        if (excludedObstacleHostIds?.has(pShaft) || excludeOwnSegmentIds.has(pShaft)) continue;
+        if (record.parentShaftId && sameHostSegmentIds.has(record.parentShaftId)) continue;
+
+        const closest = segmentClosestPair(knotPos, tipPos, record.parentKnotPos, record.tip);
+        const r1 = rBase + (rTip - rBase) * closest.s;
+        const r2 = record.baseRadiusMm + (record.tipRadiusMm - record.baseRadiusMm) * closest.t;
+        const dClear = Math.sqrt(closest.distSq) - (r1 + r2);
+        if (dClear < minClearMm) minClearMm = dClear;
+    }
+
+    if (!Number.isFinite(minClearMm) || minClearMm >= NEAR_MISS_CROSSING_MAX_MM) {
+        return 0;
+    }
+    const clampedD = Math.max(NEAR_MISS_CROSSING_MIN_MM, minClearMm);
+    return (NEAR_MISS_CROSSING_MAX_MM - clampedD) * NEAR_MISS_CROSSING_SLOPE;
+}
+
 // ---------------------------------------------------------------------------
 // Phase 4 Closer-Host Leaf Rehosting & Uncapped Cross Repair
 // ---------------------------------------------------------------------------
@@ -1635,12 +1794,14 @@ export interface RehostLongLeavesOptions<TPoolSample extends FanShaftSampleLike 
         tipDiameterMm?: number;
         oldLeafId: string;
         pool: TPoolSample[];
+        requiredSpanReductionMm?: number;
     }) => { ok: true; kind: SupportTypeId; draft: SupportState; entityId: string; distMm: number } | { ok: false };
     onBeforeMemberRemove?: (entityId: string) => void;
     onMemberAdded?: (kind: SupportTypeId, entityId: string, entity: unknown) => void;
     onEntityReplacedInLedger?: (oldEntityId: string, newKind: SupportTypeId, newEntityId: string) => void;
     minSpanToConsiderMm?: number;
     minSpanReductionMm?: number;
+    symmetricConsolidation?: boolean;
 }
 
 function immutableScratchDraft(draft: SupportState): SupportState {
@@ -1717,6 +1878,38 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
         );
         if (oldSpanMm <= minSpanToConsiderMm) continue;
 
+        let effectiveMinReductionMm = minSpanReductionMm;
+        if (options.symmetricConsolidation && oldKnotId) {
+            const lx = tipPos.x - oldKnot.pos.x;
+            const ly = tipPos.y - oldKnot.pos.y;
+            const lLen = Math.hypot(lx, ly);
+            if (lLen > 1e-4) {
+                const ux = lx / lLen;
+                const uy = ly / lLen;
+                for (const { collectionKey, knotField } of SHAFT_HOSTED_MEMBER_TYPES) {
+                    const coll = nextDraft[collectionKey] as unknown as Record<string, Record<string, unknown>> | undefined;
+                    if (!coll) continue;
+                    for (const [mId, member] of Object.entries(coll)) {
+                        if (mId === leafId || member.modelId !== modelId) continue;
+                        if (memberKnotIdFromRecord(member, knotField) !== oldKnotId) continue;
+                        const sibTip = (member.contactCone as { pos?: Vec3 } | undefined)?.pos;
+                        if (!sibTip) continue;
+                        const sx = sibTip.x - oldKnot.pos.x;
+                        const sy = sibTip.y - oldKnot.pos.y;
+                        const sLen = Math.hypot(sx, sy);
+                        if (sLen > 1e-4 && (ux * sx + uy * sy) / sLen <= -0.35) {
+                            effectiveMinReductionMm = Math.max(
+                                minSpanReductionMm,
+                                SYMMETRIC_OPPOSING_REHOST_MIN_REDUCTION_MM,
+                            );
+                            break;
+                        }
+                    }
+                    if (effectiveMinReductionMm >= SYMMETRIC_OPPOSING_REHOST_MIN_REDUCTION_MM) break;
+                }
+            }
+        }
+
         // Reuse the stable non-owned parent draft & its cached TaperPathIndex across
         // read-only candidate scans (callers exclude `oldLeafId` via `excludeMemberId`
         // / `excludeEntityIds`), cloning/removing only when committing a winning rehost.
@@ -1736,12 +1929,13 @@ export function rehostLongLeavesToCloserHosts<TPoolSample extends FanShaftSample
                 tipDiameterMm: leaf.contactCone?.profile?.maxContactDiameterMm ?? leaf.contactCone?.profile?.contactDiameterMm,
                 oldLeafId: leafId,
                 pool,
+                requiredSpanReductionMm: effectiveMinReductionMm,
             });
         } finally {
             activeRehostExcludedMemberId = prevExcluded;
         }
         if (!attachResult.ok || attachResult.kind !== 'leaf') continue;
-        if (attachResult.distMm > oldSpanMm - minSpanReductionMm) continue;
+        if (attachResult.distMm > oldSpanMm - effectiveMinReductionMm) continue;
 
         let committedDraft = attachResult.draft;
         if (committedDraft.leaves?.[leafId]) {

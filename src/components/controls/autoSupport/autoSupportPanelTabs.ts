@@ -126,6 +126,7 @@ export type BooleanAutoSupportSettingKey =
   | 'debugSkipAutoBracing'
   | 'debugConsolidatedIslandTint'
   | 'debugSlenderProtrusions'
+  | 'debugSymmetricLeafConsolidation'
   | 'modelScaleEnabled';
 
 /** The numeric half of the six Advanced calibration keys. */
@@ -215,6 +216,7 @@ const TOGGLES: readonly ToggleDef[] = [
   { key: 'debugSkipAutoBracing', section: 'debug', label: msg`No Brace`, hint: msg`Debug: skip automatic bracing for this run` },
   { key: 'debugConsolidatedIslandTint', section: 'debug', label: msg`Cluster Tint`, hint: msg`Debug: tint consolidated island clusters teal in the island overlay instead of the voxel blue` },
   { key: 'debugSlenderProtrusions', section: 'debug', label: msg`Slender Protrusions`, hint: msg`Debug: paint the FEA-eligible slender protrusion triangles on the model (pale periwinkle, under the overhang paint)` },
+  { key: 'debugSymmetricLeafConsolidation', section: 'debug', label: msg`Symmetric Consolidation`, hint: msg`Debug: prefer symmetric opposing-azimuth leaf pairs and soft crossing reduction during leaf consolidation` },
 ];
 
 /**
