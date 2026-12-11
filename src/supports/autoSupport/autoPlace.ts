@@ -238,7 +238,7 @@ import type { ContactCone, LeafCapAnchor } from '../SupportPrimitives/ContactCon
 import type { AttachmentKind, CandidatePoint, AutoPlaceResult, AutoPlaceStatus, AutoPlaceAnalytics, PlacementNormalRegime, PlacementNormalSynthesisMode, RejectReason, AutoSupportPlan, PlacementDiagnostics, FanLeafRefusal, ForestLedgerEntry, ForestReport, ForestTree, OrphanInfo, PlacementOutcomeKind } from './types';
 import { isLedgerKind } from './types';
 import { computeNormalSynthesisMetrics } from './normalSynthesisTelemetry';
-import type { Branch, ContactDisk, Leaf, Roots, Segment, Stick, Stump, SupportEntity, SupportOrigin, SupportState, Trunk, Twig, Vec3 } from '../types';
+import type { Branch, ContactDisk, Knot, Leaf, Roots, Segment, Stick, Stump, SupportEntity, SupportOrigin, SupportState, Trunk, Twig, Vec3 } from '../types';
 import type { AutoSupportSettings, SizingPreset } from './settings';
 import type { AutoPlaceTimings } from './types';
 import {
@@ -325,7 +325,7 @@ import {
     syncTaperPathIndexIncremental,
 } from './leafConsolidation';
 import type { ModelSizingContext } from './parameterSizing';
-import { getSettings, withScopedTipConePolicy } from '../Settings/state';
+import { getScopedTipConeOverrides, getSettings, withScopedTipConePolicy } from '../Settings/state';
 import { decodeSupportSettingsHex, encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import { memberDepartureAngleFromVerticalDeg } from '../PlacementLogic/smartPlacementSearchUtils';
 
@@ -335,11 +335,14 @@ import { memberDepartureAngleFromVerticalDeg } from '../PlacementLogic/smartPlac
  * it up, and it reads as a near-horizontal whisker off the model.
  */
 import {
+    clampConeAxisDeviationFromSurfaceNormal,
     coneKeepsContactHighest,
     isRenderedConeSideWall,
     isSideWallContact,
     maxConeBodyDiameterForContact,
+    MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG,
     MAX_SIDE_WALL_CONTACT_LEAN_DEG,
+    renderedConeLeanFromVerticalDeg,
     resolveConeAxisPolicy,
 } from '../PlacementLogic/ConeAxisPolicy';
 import { DEFAULT_GRID_MIN_BRANCH_ANGLE_DEG } from '../Settings/defaults';
@@ -355,7 +358,10 @@ import {
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
 import { buildTrunkData, buildTrunkDataFromPlacement } from '../SupportTypes/Trunk/trunkBuilder';
 import { getFinalSocketPosition, getSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
-import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
+import {
+    recomputeContactConeForMovedDisk,
+    type RecomputeContactConeOptions,
+} from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import {
     synthesizeTreeClusters,
@@ -436,7 +442,7 @@ import {
     type PlacementNormalSynthesisResult,
     type SphericalCapDescriptor,
 } from '../PlacementLogic/PlacementNormalSynthesis';
-import { getOrCreateCollisionSdf, isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
+import { contactConeTipIgnoreMm, getOrCreateCollisionSdf, isShaftBlocked } from '../PlacementLogic/CollisionAvoidance';
 import {
     contactConeSweepOf,
     isContactConeFrustumClearOnMesh,
@@ -2483,10 +2489,10 @@ function buildHostedBranch(
         ?? getSettings().autoSupport?.memberHostShaftRatio
         ?? AUTO_SUPPORT_CONSTRAINTS.memberHostShaftRatio.defaultValue;
     const flooredShaftMm = memberShaftDiameterMm(bandShaftMm, hostDiameterMm, hostRatio);
-    const floored = buildBranchData({ ...input, shaftDiameterMm: flooredShaftMm });
+    const floored = buildBranchData({ ...input, manual: false, shaftDiameterMm: flooredShaftMm });
     if (!rejected(floored)) return floored;
     if (flooredShaftMm <= bandShaftMm) return null;
-    const atBand = buildBranchData({ ...input, shaftDiameterMm: bandShaftMm });
+    const atBand = buildBranchData({ ...input, manual: false, shaftDiameterMm: bandShaftMm });
     return rejected(atBand) ? null : atBand;
 }
 
@@ -5566,6 +5572,275 @@ export function reconcileStumpConeBodyWithHost(
  * fat trunk under a needle-thin contact is the visible mismatch this pass
  * exists to stop. An explicit larger contact is kept.
  */
+const MAX_SIDE_WALL_CONE_NORMAL_Z = -Math.cos((MAX_SIDE_WALL_CONTACT_LEAN_DEG * Math.PI) / 180);
+
+/**
+ * Structural floor for a Trunk/Branch/Leaf/Stick contact-cone base diameter
+ * (matching `finalizeStabilizerStickCones`), capped to `cappedHostDiaMm` so
+ * M-C2a (`bodyDiameterMm <= hostShaftDia`) is always preserved.
+ */
+export function minStructuralConeBodyMm(
+    contactDiameterMm: number,
+    cappedHostDiaMm: number,
+): number {
+    return Math.min(
+        cappedHostDiaMm,
+        Math.max(contactDiameterMm * 1.4, Math.min(cappedHostDiaMm, 0.45)),
+    );
+}
+
+function sampleTightestOpenSdfGradient(
+    sdf: NonNullable<ReturnType<typeof getOrCreateCollisionSdf>>,
+    coneStart: Vec3,
+    socketPos: Vec3,
+    rContact: number,
+): Vec3 | null {
+    const dx = socketPos.x - coneStart.x;
+    const dy = socketPos.y - coneStart.y;
+    const dz = socketPos.z - coneStart.z;
+    const length = Math.hypot(dx, dy, dz);
+    if (length <= 1e-6) return null;
+    const t0 = Math.min(1, contactConeTipIgnoreMm(rContact) / length);
+    const steps = Math.max(1, Math.ceil(((1 - t0) * length) / 0.15));
+    let worstVal = Infinity;
+    let worstPt: Vec3 = socketPos;
+    for (let i = 0; i <= steps; i++) {
+        const t = t0 + ((1 - t0) * i) / steps;
+        if (t <= 1e-9) continue;
+        const px = coneStart.x + dx * t;
+        const py = coneStart.y + dy * t;
+        const pz = coneStart.z + dz * t;
+        const d = sdf.exactSignedDistanceAt(px, py, pz);
+        const bound = (d - 0.035 - rContact * (1 - t)) / t;
+        if (bound < worstVal) {
+            worstVal = bound;
+            worstPt = { x: px, y: py, z: pz };
+        }
+    }
+    const { gradient } = sdf.distanceAndGradientAt(worstPt.x, worstPt.y, worstPt.z);
+    const gLen = Math.hypot(gradient.x, gradient.y, gradient.z);
+    if (gLen <= 1e-6) return null;
+    return { x: gradient.x / gLen, y: gradient.y / gLen, z: gradient.z / gLen };
+}
+
+interface ConeNudgeSocketConstraintResult {
+    socket: Vec3;
+    t?: number;
+}
+
+function attemptStructuralConeAxisNudge(args: {
+    cone: ContactCone;
+    originalSocket: Vec3;
+    nextContact: number;
+    cappedHostDia: number;
+    minStructuralBodyMm: number;
+    baseMaxBody: number;
+    baseClearBody: number;
+    collisionMesh?: THREE.Mesh;
+    sdf?: ReturnType<typeof getOrCreateCollisionSdf> | null;
+    recomputeOpts?: RecomputeContactConeOptions;
+    constrainSocket?: (candidateSocket: Vec3) => ConeNudgeSocketConstraintResult | null;
+}): { cone: ContactCone; socket: Vec3; socketT?: number; maxBody: number; clearBody: number } | null {
+    const {
+        cone,
+        originalSocket,
+        nextContact,
+        cappedHostDia,
+        minStructuralBodyMm,
+        baseMaxBody,
+        baseClearBody,
+        collisionMesh,
+        sdf,
+        recomputeOpts,
+        constrainSocket,
+    } = args;
+    const surfaceNormal = cone.surfaceNormal;
+    if (!surfaceNormal) return null;
+
+    const sweep = contactConeSweepOf(cone, originalSocket);
+    const coneStart = sweep.start;
+    const coneLen = Math.max(0.25, Math.hypot(
+        originalSocket.x - coneStart.x,
+        originalSocket.y - coneStart.y,
+        originalSocket.z - coneStart.z,
+    ));
+
+    const openGrad = sdf
+        ? sampleTightestOpenSdfGradient(sdf, coneStart, originalSocket, nextContact * 0.5)
+        : null;
+
+    const rimLimited = baseMaxBody < minStructuralBodyMm;
+    const sdfLimited = baseClearBody < minStructuralBodyMm;
+    let dx = 0;
+    let dy = 0;
+    let dz = rimLimited ? -1.0 : -0.45;
+    if (openGrad && (sdfLimited || openGrad.z <= 0.25)) {
+        const gw = sdfLimited ? 0.85 : 0.35;
+        dx += openGrad.x * gw;
+        dy += openGrad.y * gw;
+        dz += Math.min(0.15, openGrad.z) * gw;
+    }
+    const dLen = Math.hypot(dx, dy, dz);
+    const desiredAxis: Vec3 = dLen > 1e-6
+        ? { x: dx / dLen, y: dy / dLen, z: dz / dLen }
+        : { x: 0, y: 0, z: -1 };
+
+    const maxDevDeg = getScopedTipConeOverrides()?.maxConeAxisDeviationDeg
+        ?? MAX_CONE_AXIS_DEVIATION_FROM_SURFACE_NORMAL_DEG;
+    const nudgedAxis = clampConeAxisDeviationFromSurfaceNormal(surfaceNormal, desiredAxis, maxDevDeg);
+    if (nudgedAxis.z >= -1e-4) return null;
+
+    const rawNudgedSocket: Vec3 = {
+        x: coneStart.x + nudgedAxis.x * coneLen,
+        y: coneStart.y + nudgedAxis.y * coneLen,
+        z: coneStart.z + nudgedAxis.z * coneLen,
+    };
+    const constrained = constrainSocket ? constrainSocket(rawNudgedSocket) : { socket: rawNudgedSocket };
+    if (!constrained) return null;
+    const targetSocket = constrained.socket;
+
+    if (
+        Math.hypot(
+            targetSocket.x - originalSocket.x,
+            targetSocket.y - originalSocket.y,
+            targetSocket.z - originalSocket.z,
+        ) <= 1e-4
+    ) {
+        return null;
+    }
+
+    const probeBody = Math.min(cappedHostDia, Math.max(cone.profile.bodyDiameterMm, minStructuralBodyMm));
+    const recomputed = recomputeContactConeForMovedDisk(
+        {
+            ...cone,
+            normal: nudgedAxis,
+            profile: {
+                ...cone.profile,
+                contactDiameterMm: nextContact,
+                bodyDiameterMm: probeBody,
+            },
+        },
+        cone.pos,
+        surfaceNormal,
+        targetSocket,
+        collisionMesh,
+        recomputeOpts,
+    );
+    const finalSocket = getFinalSocketPosition(recomputed);
+    const nudgedMaxBody = maxConeBodyDiameterForContact({
+        coneAxis: recomputed.normal,
+        socketPos: finalSocket,
+        tipPos: recomputed.pos,
+    }) - 0.005;
+    const nudgedSweep = contactConeSweepOf(recomputed, finalSocket);
+    const nudgedClearBody = sdf
+        ? 2 * maxClearConeBodyRadiusMm(sdf, nudgedSweep.start, nudgedSweep.end, nextContact * 0.5)
+        : Number.POSITIVE_INFINITY;
+
+    const baseAchievable = Math.min(cappedHostDia, baseMaxBody, baseClearBody);
+    const nudgedAchievable = Math.min(cappedHostDia, nudgedMaxBody, nudgedClearBody);
+    if (!(nudgedAchievable > baseAchievable + 1e-4)) {
+        return null;
+    }
+    return {
+        cone: recomputed,
+        socket: finalSocket,
+        socketT: constrained.t,
+        maxBody: nudgedMaxBody,
+        clearBody: nudgedClearBody,
+    };
+}
+
+function buildDraftKnotOwnershipMaps(draft: SupportState): {
+    knotsBySegmentId: Map<string, Knot[]>;
+    knotUserCount: Map<string, number>;
+} {
+    const knotsBySegmentId = new Map<string, Knot[]>();
+    for (const knot of Object.values(draft.knots ?? {})) {
+        const list = knotsBySegmentId.get(knot.parentShaftId);
+        if (list) list.push(knot);
+        else knotsBySegmentId.set(knot.parentShaftId, [knot]);
+    }
+    const knotUserCount = new Map<string, number>();
+    const bump = (kid: string | undefined) => {
+        if (!kid) return;
+        knotUserCount.set(kid, (knotUserCount.get(kid) ?? 0) + 1);
+    };
+    for (const l of Object.values(draft.leaves ?? {})) bump(l.parentKnotId);
+    for (const b of Object.values(draft.branches ?? {})) bump(b.parentKnotId);
+    for (const br of Object.values(draft.braces ?? {})) {
+        bump(br.startKnotId);
+        bump(br.endKnotId);
+    }
+    for (const ks of Object.values(draft.kickstands ?? {})) bump(ks.hostKnotId);
+    return { knotsBySegmentId, knotUserCount };
+}
+
+function makeSegmentSocketConstraint(
+    draft: SupportState,
+    entity: { rootId?: string; parentKnotId?: string; segments: Segment[]; contactCone?: ContactCone },
+    topSeg: Segment | undefined,
+    knotsBySegmentId: Map<string, Knot[]>,
+    collisionMesh?: THREE.Mesh,
+): ((candidateSocket: Vec3) => ConeNudgeSocketConstraintResult | null) | undefined {
+    if (!topSeg?.topJoint) return undefined;
+    const span = hostSegmentSpan(draft, entity, topSeg);
+    if (!span) return undefined;
+    const segStart = span.start;
+    const hostedKnots = knotsBySegmentId.get(topSeg.id);
+    const shaftRad = Math.max(0.1, (topSeg.diameter ?? 0.8) * 0.5);
+    return (candidateSocket: Vec3): ConeNudgeSocketConstraintResult | null => {
+        if (candidateSocket.z <= segStart.z + 0.1) return null;
+        if (collisionMesh && isShaftBlocked(segStart, candidateSocket, shaftRad, collisionMesh)) {
+            return null;
+        }
+        if (hostedKnots) {
+            for (const k of hostedKnots) {
+                if (pointToSegmentDistanceSq(k.pos, segStart, candidateSocket) > 0.16) {
+                    return null;
+                }
+            }
+        }
+        return { socket: candidateSocket };
+    };
+}
+
+function makeLeafSocketConstraint(
+    draft: SupportState,
+    leaf: Leaf,
+    knotUserCount: Map<string, number>,
+): ((candidateSocket: Vec3) => ConeNudgeSocketConstraintResult | null) | undefined {
+    const knot = draft.knots?.[leaf.parentKnotId];
+    if (!knot || (knotUserCount.get(knot.id) ?? 0) !== 1) return undefined;
+    const host = findHostSegment(draft, knot.parentShaftId);
+    if (!host) return undefined;
+    const owner = hostEntityOf(draft, host.hostTypeId, host.hostId);
+    const span = owner ? hostSegmentSpan(draft, owner, host.segment) : null;
+    if (!span) return undefined;
+    const { start, end } = span;
+    const sx = end.x - start.x;
+    const sy = end.y - start.y;
+    const sz = end.z - start.z;
+    const segLenSq = sx * sx + sy * sy + sz * sz;
+    if (segLenSq <= 1e-8) return undefined;
+    const tipZ = leaf.contactCone.pos.z;
+    return (candidateSocket: Vec3): ConeNudgeSocketConstraintResult | null => {
+        const rawT = (
+            (candidateSocket.x - start.x) * sx
+            + (candidateSocket.y - start.y) * sy
+            + (candidateSocket.z - start.z) * sz
+        ) / segLenSq;
+        const t = Math.max(0.05, Math.min(0.98, rawT));
+        const proj: Vec3 = {
+            x: start.x + sx * t,
+            y: start.y + sy * t,
+            z: start.z + sz * t,
+        };
+        if (tipZ - proj.z < 0.4) return null;
+        return { socket: proj, t };
+    };
+}
+
 export function syncContactConeDiameters(
     draft: SupportState,
     modelId?: string,
@@ -5594,21 +5869,34 @@ export function syncContactConeDiameters(
     }
 
     let changed = false;
+    const { knotsBySegmentId, knotUserCount } = buildDraftKnotOwnershipMaps(draft);
     // Widening a cone body to a thickened shaft must not push it into an
     // adjacent wall or spike: cap the widened body at the closed-form SDF
     // clearance of the cone's own axis. A body already wider stays as placed.
     let clampSdf: ReturnType<typeof getOrCreateCollisionSdf> | undefined;
+    const getClampSdf = () => {
+        if (!collisionMesh) return null;
+        if (clampSdf === undefined) clampSdf = getOrCreateCollisionSdf(collisionMesh);
+        return clampSdf;
+    };
+    const clearBodyOf = (c: ContactCone, rContact: number): number => {
+        const sdf = getClampSdf();
+        if (!sdf) return Number.POSITIVE_INFINITY;
+        const sweep = contactConeSweepOf(c);
+        return 2 * maxClearConeBodyRadiusMm(sdf, sweep.start, sweep.end, rContact);
+    };
     const clampWidenedBody = (c: ContactCone, rContact: number, desired: number, current: number): number => {
         if (!collisionMesh || desired <= current + 1e-6) return desired;
-        clampSdf ??= getOrCreateCollisionSdf(collisionMesh);
-        if (!clampSdf) return desired;
-        const sweep = contactConeSweepOf(c);
-        const clearBody = 2 * maxClearConeBodyRadiusMm(clampSdf, sweep.start, sweep.end, rContact);
+        const clearBody = clearBodyOf(c, rContact);
         return Math.max(current, Math.min(desired, clearBody));
     };
-    const syncCone = (cone: ContactCone | undefined, hostDia: number | undefined): ContactCone | undefined => {
+    const syncCone = (
+        cone: ContactCone | undefined,
+        hostDia: number | undefined,
+        constrainSocket?: (candidateSocket: Vec3) => ConeNudgeSocketConstraintResult | null,
+    ): { cone: ContactCone | undefined; nudgedSocket?: Vec3; nudgedSocketT?: number } => {
         const body = cone?.profile?.bodyDiameterMm;
-        if (!cone || body === undefined || hostDia === undefined) return cone;
+        if (!cone || body === undefined || hostDia === undefined) return { cone };
         const cappedHostDia = cone.profile.maxBodyDiameterMm !== undefined
             ? Math.min(hostDia, cone.profile.maxBodyDiameterMm)
             : hostDia;
@@ -5619,53 +5907,122 @@ export function syncContactConeDiameters(
         const nextContact = cap !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, Math.min(cap, uncapped))
             : uncapped;
+        const minStructuralBodyMm = minStructuralConeBodyMm(nextContact, cappedHostDia);
+        // Never silently crush an existing >= 0.45 mm cone down to contactDiameterMm
+        // on a grazing rim check while strictly honoring M-C2a (body <= cappedHostDia).
+        const structuralFloorBody = Math.min(
+            cappedHostDia,
+            Math.max(
+                nextContact,
+                body >= minStructuralBodyMm - 1e-6 ? minStructuralBodyMm : Math.min(body, minStructuralBodyMm),
+            ),
+        );
         // The body diameter is also a geometric constraint: on a leaning cone
-        // the socket rim rises by (body / 2) * lean. Following a thick host
-        // blindly lifted Claptrap's contact 0.269 mm over its own tip. Cap the
-        // body to the largest rim that still sits below the contact.
+        // the socket rim rises by (body / 2) * lean. Cap the body to the
+        // largest rim that still sits below the contact, attempting one -Z /
+        // open-SDF-gradient axis nudge before shrinking below minStructuralBodyMm.
         const originalSocket = getFinalSocketPosition(cone);
-        const maxBody = maxConeBodyDiameterForContact({
+        let activeCone = cone;
+        let activeSocket = originalSocket;
+        let nudgedSocket: Vec3 | undefined;
+        let nudgedSocketT: number | undefined;
+        let didNudge = false;
+
+        let maxBody = maxConeBodyDiameterForContact({
             coneAxis: cone.normal,
             socketPos: originalSocket,
             tipPos: cone.pos,
         }) - 0.005;
+        const initialClearBody = collisionMesh ? clearBodyOf(cone, nextContact / 2) : Number.POSITIVE_INFINITY;
+        if (maxBody < minStructuralBodyMm || initialClearBody < minStructuralBodyMm) {
+            const nudged = attemptStructuralConeAxisNudge({
+                cone,
+                originalSocket,
+                nextContact,
+                cappedHostDia,
+                minStructuralBodyMm,
+                baseMaxBody: maxBody,
+                baseClearBody: initialClearBody,
+                collisionMesh,
+                sdf: getClampSdf(),
+                constrainSocket,
+            });
+            if (nudged) {
+                activeCone = nudged.cone;
+                activeSocket = nudged.socket;
+                nudgedSocket = nudged.socket;
+                nudgedSocketT = nudged.socketT;
+                maxBody = nudged.maxBody;
+                didNudge = true;
+            }
+        }
+
         const candidateBody = Math.max(
             nextContact,
-            clampWidenedBody(cone, nextContact / 2, Math.min(cappedHostDia, maxBody), body),
+            structuralFloorBody,
+            clampWidenedBody(activeCone, nextContact / 2, Math.min(cappedHostDia, maxBody), body),
         );
-        if (Math.abs(body - candidateBody) <= 1e-6 && Math.abs(contact - nextContact) <= 1e-6) {
-            return cone;
+        if (!didNudge && Math.abs(body - candidateBody) <= 1e-6 && Math.abs(contact - nextContact) <= 1e-6) {
+            return { cone };
         }
         changed = true;
         const resized: ContactCone = {
-            ...cone,
-            profile: { ...cone.profile, bodyDiameterMm: candidateBody, contactDiameterMm: nextContact },
+            ...activeCone,
+            profile: { ...activeCone.profile, bodyDiameterMm: candidateBody, contactDiameterMm: nextContact },
         };
-        if (!cone.surfaceNormal) {
-            return resized;
+        if (!activeCone.surfaceNormal) {
+            return { cone: resized, nudgedSocket, nudgedSocketT };
         }
-        const recomputed = recomputeContactConeForMovedDisk(
+        let recomputed = recomputeContactConeForMovedDisk(
             resized,
-            cone.pos,
-            cone.surfaceNormal,
-            originalSocket,
+            activeCone.pos,
+            activeCone.surfaceNormal,
+            activeSocket,
             collisionMesh,
         );
-        const recomputedMaxBody = maxConeBodyDiameterForContact({
+        let recomputedMaxBody = maxConeBodyDiameterForContact({
             coneAxis: recomputed.normal,
             socketPos: getFinalSocketPosition(recomputed),
             tipPos: recomputed.pos,
         }) - 0.005;
+        if (!didNudge && recomputedMaxBody < minStructuralBodyMm) {
+            const recomputedClearBody = collisionMesh
+                ? clearBodyOf(recomputed, nextContact / 2)
+                : Number.POSITIVE_INFINITY;
+            const nudged = attemptStructuralConeAxisNudge({
+                cone: recomputed,
+                originalSocket: activeSocket,
+                nextContact,
+                cappedHostDia,
+                minStructuralBodyMm,
+                baseMaxBody: recomputedMaxBody,
+                baseClearBody: recomputedClearBody,
+                collisionMesh,
+                sdf: getClampSdf(),
+                constrainSocket,
+            });
+            if (nudged) {
+                recomputed = nudged.cone;
+                recomputedMaxBody = nudged.maxBody;
+                nudgedSocket = nudged.socket;
+                nudgedSocketT = nudged.socketT;
+            }
+        }
         const nextBody = Math.max(
             nextContact,
+            structuralFloorBody,
             clampWidenedBody(recomputed, nextContact / 2, Math.min(cappedHostDia, recomputedMaxBody), body),
         );
         if (Math.abs(recomputed.profile.bodyDiameterMm - nextBody) <= 1e-6) {
-            return recomputed;
+            return { cone: recomputed, nudgedSocket, nudgedSocketT };
         }
         return {
-            ...recomputed,
-            profile: { ...recomputed.profile, bodyDiameterMm: nextBody },
+            cone: {
+                ...recomputed,
+                profile: { ...recomputed.profile, bodyDiameterMm: nextBody },
+            },
+            nudgedSocket,
+            nudgedSocketT,
         };
     };
 
@@ -5673,10 +6030,23 @@ export function syncContactConeDiameters(
     for (const [tid, t] of Object.entries(draft.trunks)) {
         if (modelId !== undefined && t.modelId !== modelId) continue;
         const topSeg = t.segments[t.segments.length - 1];
-        const cone = syncCone(t.contactCone, topSeg?.diameter);
+        const synced = syncCone(
+            t.contactCone,
+            topSeg?.diameter,
+            makeSegmentSocketConstraint(draft, t, topSeg, knotsBySegmentId, collisionMesh),
+        );
+        const cone = synced.cone;
         if (cone && cone !== t.contactCone) {
+            const nextSegments = synced.nudgedSocket && topSeg?.topJoint
+                ? t.segments.map((seg, i) => (
+                    i === t.segments.length - 1
+                        ? { ...seg, topJoint: { ...seg.topJoint!, pos: synced.nudgedSocket! } }
+                        : seg
+                ))
+                : t.segments;
             nextTrunks[tid] = {
                 ...t,
+                segments: nextSegments,
                 contactCone: cone,
                 settingsCodeHex: reencodeConeSettingsHex(
                     t.settingsCodeHex,
@@ -5692,10 +6062,11 @@ export function syncContactConeDiameters(
         ?? AUTO_SUPPORT_CONSTRAINTS.memberHostShaftRatio.defaultValue;
     const preserveWidenedLeafBodies = options?.preserveWidenedLeafBodies === true;
     const clampedLeafKnotIds = new Set<string>();
+    let nextKnots: SupportState['knots'] | null = null;
     const nextLeaves: SupportState['leaves'] = { ...draft.leaves };
     for (const [lid, l] of Object.entries(draft.leaves)) {
         if (modelId !== undefined && l.modelId !== modelId) continue;
-        const knot = draft.knots[l.parentKnotId];
+        const knot = (nextKnots ?? draft.knots)[l.parentKnotId];
         if (!knot) continue;
         const hostDia = diameterBySegmentId.get(knot.parentShaftId);
         if (hostDia === undefined) continue;
@@ -5710,7 +6081,12 @@ export function syncContactConeDiameters(
         const leafBodyDia = preserveWidenedLeafBodies && currentBodyDia !== undefined
             ? Math.min(hostDia, Math.max(currentBodyDia, targetBodyDia))
             : targetBodyDia;
-        const cone = syncCone(l.contactCone, leafBodyDia);
+        const synced = syncCone(
+            l.contactCone,
+            leafBodyDia,
+            makeLeafSocketConstraint(draft, l, knotUserCount),
+        );
+        const cone = synced.cone;
         if (cone && cone !== l.contactCone) {
             nextLeaves[lid] = {
                 ...l,
@@ -5721,16 +6097,23 @@ export function syncContactConeDiameters(
                     cone.profile.bodyDiameterMm,
                 ),
             };
+            if (synced.nudgedSocket) {
+                nextKnots ??= { ...draft.knots };
+                nextKnots[l.parentKnotId] = {
+                    ...knot,
+                    pos: synced.nudgedSocket,
+                    ...(synced.nudgedSocketT !== undefined ? { t: synced.nudgedSocketT } : {}),
+                };
+            }
             if (preserveWidenedLeafBodies && currentBodyDia !== undefined && cone.profile.bodyDiameterMm < currentBodyDia - 1e-6) {
                 clampedLeafKnotIds.add(l.parentKnotId);
             }
         }
     }
 
-    let nextKnots: SupportState['knots'] | null = null;
     if (clampedLeafKnotIds.size > 0) {
         for (const knotId of clampedLeafKnotIds) {
-            const knot = draft.knots[knotId];
+            const knot = (nextKnots ?? draft.knots)[knotId];
             if (!knot) continue;
             const hostDia = diameterBySegmentId.get(knot.parentShaftId);
             if (hostDia === undefined) continue;
@@ -5779,10 +6162,23 @@ export function syncContactConeDiameters(
     for (const [bid, b] of Object.entries(draft.branches)) {
         if (modelId !== undefined && b.modelId !== modelId) continue;
         const lastSeg = b.segments[b.segments.length - 1];
-        const cone = syncCone(b.contactCone, lastSeg?.diameter);
+        const synced = syncCone(
+            b.contactCone,
+            lastSeg?.diameter,
+            makeSegmentSocketConstraint(draft, b, lastSeg, knotsBySegmentId, collisionMesh),
+        );
+        const cone = synced.cone;
         if (cone && cone !== b.contactCone) {
+            const nextSegments = synced.nudgedSocket && lastSeg?.topJoint
+                ? b.segments.map((seg, i) => (
+                    i === b.segments.length - 1
+                        ? { ...seg, topJoint: { ...seg.topJoint!, pos: synced.nudgedSocket! } }
+                        : seg
+                ))
+                : b.segments;
             nextBranches[bid] = {
                 ...b,
+                segments: nextSegments,
                 contactCone: cone,
                 settingsCodeHex: reencodeConeSettingsHex(
                     b.settingsCodeHex,
@@ -5969,7 +6365,7 @@ function applyDiskThinWallPenetrationCap(disk: ContactDisk, mesh: THREE.Mesh): C
     return { ...disk, profile: nextProfile };
 }
 
-function applyEdgeSafeguardsToDraftCones(
+export function applyEdgeSafeguardsToDraftCones(
     draft: SupportState,
     modelId: string,
     mesh: THREE.Mesh,
@@ -5977,6 +6373,12 @@ function applyEdgeSafeguardsToDraftCones(
 ): { draft: SupportState; concaveFloorCount: number } {
     let changed = false;
     let concaveFloorCount = 0;
+    const { knotsBySegmentId, knotUserCount } = buildDraftKnotOwnershipMaps(draft);
+    let safeguardSdf: ReturnType<typeof getOrCreateCollisionSdf> | undefined;
+    const getSafeguardSdf = () => {
+        if (safeguardSdf === undefined) safeguardSdf = getOrCreateCollisionSdf(mesh);
+        return safeguardSdf;
+    };
 
     const resolveCornerMeta = (cone: ContactCone): { thetaSpreadRad: number; isConcave: boolean } => {
         if (cone.capAnchor) {
@@ -6000,13 +6402,18 @@ function applyEdgeSafeguardsToDraftCones(
         };
     };
 
-    const safeguardCone = (cone: ContactCone, fixedSocketPos: Vec3): ContactCone => {
+    const safeguardCone = (
+        cone: ContactCone,
+        fixedSocketPos: Vec3,
+        hostDiaMm?: number,
+        constrainSocket?: (candidateSocket: Vec3) => ConeNudgeSocketConstraintResult | null,
+    ): { cone: ContactCone; nudgedSocket?: Vec3; nudgedSocketT?: number } => {
         const cornerMeta = resolveCornerMeta(cone);
         const needsCornerSafeguard =
             (cornerMeta.isConcave && cornerMeta.thetaSpreadRad >= EDGE_SAFEGUARD_MIN_CONCAVE_RAD)
             || cornerMeta.thetaSpreadRad >= EDGE_SAFEGUARD_MIN_SWEEP_RAD;
         if (!needsCornerSafeguard) {
-            return applyConeThinWallPenetrationCap(cone, mesh);
+            return { cone: applyConeThinWallPenetrationCap(cone, mesh) };
         }
 
         const surfaceNormal = cone.surfaceNormal ?? cone.normal;
@@ -6023,14 +6430,59 @@ function applyEdgeSafeguardsToDraftCones(
             { edgeSafeguards: true, cornerMeta },
         );
 
-        const recomputedMaxBody = maxConeBodyDiameterForContact({
+        const existingBody = cone.profile.bodyDiameterMm;
+        const rawHostDia = hostDiaMm ?? existingBody;
+        const cappedHostDia = cone.profile.maxBodyDiameterMm !== undefined
+            ? Math.min(rawHostDia, cone.profile.maxBodyDiameterMm)
+            : rawHostDia;
+        const contactDia = recomputed.profile.contactDiameterMm;
+        const minStructuralBodyMm = minStructuralConeBodyMm(contactDia, cappedHostDia);
+        const structuralFloorBody = Math.min(
+            cappedHostDia,
+            Math.max(
+                contactDia,
+                existingBody >= minStructuralBodyMm - 1e-6
+                    ? minStructuralBodyMm
+                    : Math.min(existingBody, minStructuralBodyMm),
+            ),
+        );
+
+        let recomputedMaxBody = maxConeBodyDiameterForContact({
             coneAxis: recomputed.normal,
             socketPos: getFinalSocketPosition(recomputed),
             tipPos: recomputed.pos,
         }) - 0.005;
+        const sdf = getSafeguardSdf();
+        const recomputedSweep = contactConeSweepOf(recomputed);
+        const recomputedClearBody = sdf
+            ? 2 * maxClearConeBodyRadiusMm(sdf, recomputedSweep.start, recomputedSweep.end, contactDia * 0.5)
+            : Number.POSITIVE_INFINITY;
+        let nudgedSocket: Vec3 | undefined;
+        let nudgedSocketT: number | undefined;
+        if (recomputedMaxBody < minStructuralBodyMm || recomputedClearBody < minStructuralBodyMm) {
+            const nudged = attemptStructuralConeAxisNudge({
+                cone: recomputed,
+                originalSocket: fixedSocketPos,
+                nextContact: contactDia,
+                cappedHostDia,
+                minStructuralBodyMm,
+                baseMaxBody: recomputedMaxBody,
+                baseClearBody: recomputedClearBody,
+                collisionMesh: mesh,
+                sdf,
+                recomputeOpts: { edgeSafeguards: true, cornerMeta },
+                constrainSocket,
+            });
+            if (nudged) {
+                recomputed = nudged.cone;
+                recomputedMaxBody = nudged.maxBody;
+                nudgedSocket = nudged.socket;
+                nudgedSocketT = nudged.socketT;
+            }
+        }
         const clampedBody = Math.max(
-            recomputed.profile.contactDiameterMm,
-            Math.min(recomputed.profile.bodyDiameterMm, recomputedMaxBody),
+            structuralFloorBody,
+            Math.min(cappedHostDia, recomputed.profile.bodyDiameterMm, recomputedMaxBody),
         );
         if (Math.abs(recomputed.profile.bodyDiameterMm - clampedBody) > 1e-6) {
             recomputed = {
@@ -6056,7 +6508,7 @@ function applyEdgeSafeguardsToDraftCones(
             }
         }
 
-        return recomputed;
+        return { cone: recomputed, nudgedSocket, nudgedSocketT };
     };
 
     const trunks = draft.trunks ?? {};
@@ -6066,13 +6518,27 @@ function applyEdgeSafeguardsToDraftCones(
         if (t.modelId !== modelId || !t.contactCone) continue;
         const topSeg = t.segments[t.segments.length - 1];
         const fixedSocket = topSeg?.topJoint?.pos ?? getFinalSocketPosition(t.contactCone);
-        const nextCone = safeguardCone(t.contactCone, fixedSocket);
+        const safeguarded = safeguardCone(
+            t.contactCone,
+            fixedSocket,
+            topSeg?.diameter,
+            makeSegmentSocketConstraint(draft, t, topSeg, knotsBySegmentId, mesh),
+        );
+        const nextCone = safeguarded.cone;
         if (nextCone !== t.contactCone) {
             changed = true;
             trunksChanged = true;
             const bodyChanged = Math.abs(nextCone.profile.bodyDiameterMm - t.contactCone.profile.bodyDiameterMm) > 1e-6;
+            const nextSegments = safeguarded.nudgedSocket && topSeg?.topJoint
+                ? t.segments.map((seg, i) => (
+                    i === t.segments.length - 1
+                        ? { ...seg, topJoint: { ...seg.topJoint!, pos: safeguarded.nudgedSocket! } }
+                        : seg
+                ))
+                : t.segments;
             nextTrunks[tid] = {
                 ...t,
+                segments: nextSegments,
                 contactCone: nextCone,
                 ...(bodyChanged
                     ? {
@@ -6094,13 +6560,27 @@ function applyEdgeSafeguardsToDraftCones(
         if (b.modelId !== modelId || !b.contactCone) continue;
         const topSeg = b.segments[b.segments.length - 1];
         const fixedSocket = topSeg?.topJoint?.pos ?? getFinalSocketPosition(b.contactCone);
-        const nextCone = safeguardCone(b.contactCone, fixedSocket);
+        const safeguarded = safeguardCone(
+            b.contactCone,
+            fixedSocket,
+            topSeg?.diameter,
+            makeSegmentSocketConstraint(draft, b, topSeg, knotsBySegmentId, mesh),
+        );
+        const nextCone = safeguarded.cone;
         if (nextCone !== b.contactCone) {
             changed = true;
             branchesChanged = true;
             const bodyChanged = Math.abs(nextCone.profile.bodyDiameterMm - b.contactCone.profile.bodyDiameterMm) > 1e-6;
+            const nextSegments = safeguarded.nudgedSocket && topSeg?.topJoint
+                ? b.segments.map((seg, i) => (
+                    i === b.segments.length - 1
+                        ? { ...seg, topJoint: { ...seg.topJoint!, pos: safeguarded.nudgedSocket! } }
+                        : seg
+                ))
+                : b.segments;
             nextBranches[bid] = {
                 ...b,
+                segments: nextSegments,
                 contactCone: nextCone,
                 ...(bodyChanged
                     ? {
@@ -6117,12 +6597,21 @@ function applyEdgeSafeguardsToDraftCones(
 
     const leaves = draft.leaves ?? {};
     const knots = draft.knots ?? {};
+    let nextKnots: SupportState['knots'] | null = null;
     let leavesChanged = false;
     const nextLeaves: SupportState['leaves'] = { ...leaves };
     for (const [lid, l] of Object.entries(leaves)) {
         if (l.modelId !== modelId) continue;
-        const fixedSocket = knots[l.parentKnotId]?.pos ?? getFinalSocketPosition(l.contactCone);
-        const nextCone = safeguardCone(l.contactCone, fixedSocket);
+        const knot = knots[l.parentKnotId];
+        const hostSeg = knot ? findHostSegment(draft, knot.parentShaftId)?.segment as Segment | undefined : undefined;
+        const fixedSocket = knot?.pos ?? getFinalSocketPosition(l.contactCone);
+        const safeguarded = safeguardCone(
+            l.contactCone,
+            fixedSocket,
+            hostSeg?.diameter,
+            makeLeafSocketConstraint(draft, l, knotUserCount),
+        );
+        const nextCone = safeguarded.cone;
         if (nextCone !== l.contactCone) {
             changed = true;
             leavesChanged = true;
@@ -6140,6 +6629,14 @@ function applyEdgeSafeguardsToDraftCones(
                     }
                     : {}),
             };
+            if (safeguarded.nudgedSocket && knot) {
+                nextKnots ??= { ...knots };
+                nextKnots[l.parentKnotId] = {
+                    ...knot,
+                    pos: safeguarded.nudgedSocket,
+                    ...(safeguarded.nudgedSocketT !== undefined ? { t: safeguarded.nudgedSocketT } : {}),
+                };
+            }
         }
     }
 
@@ -6150,7 +6647,7 @@ function applyEdgeSafeguardsToDraftCones(
         if (sp.modelId !== modelId) continue;
         const topSeg = sp.segments[sp.segments.length - 1];
         const fixedSocket = topSeg?.topJoint?.pos ?? sp.joint?.pos ?? getFinalSocketPosition(sp.contactCone);
-        const nextCone = safeguardCone(sp.contactCone, fixedSocket);
+        const nextCone = safeguardCone(sp.contactCone, fixedSocket, topSeg?.diameter ?? sp.rootTopDiameter).cone;
         if (nextCone !== sp.contactCone) {
             changed = true;
             stumpsChanged = true;
@@ -6204,6 +6701,7 @@ function applyEdgeSafeguardsToDraftCones(
             ...(trunksChanged ? { trunks: nextTrunks } : {}),
             ...(branchesChanged ? { branches: nextBranches } : {}),
             ...(leavesChanged ? { leaves: nextLeaves } : {}),
+            ...(nextKnots ? { knots: nextKnots } : {}),
             ...(stumpsChanged ? { stumps: nextStumps } : {}),
             ...(sticksChanged ? { sticks: nextSticks } : {}),
             ...(twigsChanged ? { twigs: nextTwigs } : {}),
@@ -6512,6 +7010,33 @@ export function validateAndCullOrphans(
                 const maxAngle = 75;
                 if (vDist < 0.4 || angleDeg > maxAngle + 1e-6) {
                     orphans.push({ id, kind, reason: 'blocked', hostId: host.hostId, knotId: knot.id, detail: `too shallow ${angleDeg.toFixed(1)}° > ${maxAngle}° (h=${hDist.toFixed(1)} v=${vDist.toFixed(1)})` });
+                    return false;
+                }
+            }
+            const renderedCone = member.contactCone;
+            if (renderedCone?.normal) {
+                const coneLeanDeg = renderedConeLeanFromVerticalDeg(renderedCone.normal);
+                if (isRenderedConeSideWall(renderedCone.normal)) {
+                    orphans.push({
+                        id,
+                        kind,
+                        reason: 'blocked',
+                        hostId: host.hostId,
+                        knotId: knot.id,
+                        detail: `horizontal side-wall cone ${coneLeanDeg.toFixed(1)}° > ${MAX_SIDE_WALL_CONTACT_LEAN_DEG}°`,
+                    });
+                    return false;
+                }
+                const bodyDia = renderedCone.profile?.bodyDiameterMm;
+                if (bodyDia !== undefined && bodyDia < 0.45 - 1e-6 && coneLeanDeg > 60 + 1e-6) {
+                    orphans.push({
+                        id,
+                        kind,
+                        reason: 'blocked',
+                        hostId: host.hostId,
+                        knotId: knot.id,
+                        detail: `twig-collapsed cone Ø${bodyDia.toFixed(2)}mm at ${coneLeanDeg.toFixed(1)}° > 60°`,
+                    });
                     return false;
                 }
             }
@@ -7456,6 +7981,7 @@ export function fanLeafToHost(
                         band.shaftDiameterMm,
                         sp.diameter,
                         (attempt) => Boolean(attempt.supportData.error)
+                            || trunkContactConeRejectionKind(attempt.branch.contactCone) !== null
                             || Boolean(mesh && branchCollidesWithSDF(attempt.branch, mesh)),
                         autoSettings,
                     );
@@ -7533,6 +8059,10 @@ export function fanLeafToHost(
                 leaf = built.leaf;
                 if (cappedTip !== undefined) {
                     leaf.contactCone = applyExplicitTipCapToCone(leaf.contactCone, cappedTip)!;
+                }
+                if (trunkContactConeRejectionKind(leaf.contactCone) !== null) {
+                    lastBlockedReason = 'angle';
+                    continue;
                 }
             } catch {
                 lastBlockedReason = 'build';
@@ -9231,28 +9761,59 @@ function placeSlenderStabilizerRungs(params: {
         };
     };
 
-    const clampSteepConeBody = (cone: ContactCone): ContactCone => {
+    const clampSteepConeBody = (
+        cone: ContactCone,
+        clampOpts?: { rejectBelowStructuralFloor?: boolean; hostDiaMm?: number },
+    ): ContactCone | null => {
         const socketPos = getFinalSocketPosition(cone);
+        const rejectBelowFloor = clampOpts?.rejectBelowStructuralFloor === true;
         // maxConeBodyDiameterForContact is an upper-hanging-cone formula (tipPos.z > socketPos.z);
         // lower upward-pointing cones sit below or level with their socket and must not be clamped.
-        if (socketPos.z >= cone.pos.z - 1e-6) return cone;
+        if (socketPos.z >= cone.pos.z - 1e-6) {
+            return rejectBelowFloor ? null : cone;
+        }
         const maxBody = maxConeBodyDiameterForContact({
             coneAxis: cone.normal,
             socketPos,
             tipPos: cone.pos,
         });
-        if (!Number.isFinite(maxBody)) return cone;
-        const cap = Math.max(cone.profile.contactDiameterMm, maxBody - 0.01);
-        if (cap < cone.profile.bodyDiameterMm) {
-            return {
-                ...cone,
-                profile: {
-                    ...cone.profile,
-                    bodyDiameterMm: cap,
-                },
-            };
+        let result = cone;
+        if (Number.isFinite(maxBody)) {
+            const cap = Math.max(cone.profile.contactDiameterMm, maxBody - 0.01);
+            if (cap < cone.profile.bodyDiameterMm) {
+                result = {
+                    ...cone,
+                    profile: {
+                        ...cone.profile,
+                        bodyDiameterMm: cap,
+                    },
+                };
+            }
         }
-        return cone;
+        if (rejectBelowFloor) {
+            const hostDia = clampOpts?.hostDiaMm ?? cone.profile.bodyDiameterMm;
+            const cappedHostDia = cone.profile.maxBodyDiameterMm !== undefined
+                ? Math.min(hostDia, cone.profile.maxBodyDiameterMm)
+                : hostDia;
+            const minStructuralBodyMm = minStructuralConeBodyMm(result.profile.contactDiameterMm, cappedHostDia);
+            if (result.profile.bodyDiameterMm < minStructuralBodyMm - 1e-6) {
+                return null;
+            }
+            if (isRenderedConeSideWall(result.normal)) {
+                return null;
+            }
+            if (
+                !coneKeepsContactHighest({
+                    coneAxis: result.normal,
+                    socketPos: getFinalSocketPosition(result),
+                    tipPos: result.pos,
+                    bodyDiameterMm: result.profile.bodyDiameterMm,
+                })
+            ) {
+                return null;
+            }
+        }
+        return result;
     };
 
     const finalizeStabilizerStickCones = (rawStick: Stick): Stick | null => {
@@ -9261,7 +9822,9 @@ function placeSlenderStabilizerRungs(params: {
         const bIsUpper = rawStick.contactConeB.pos.z >= rawStick.contactConeA.pos.z;
         const rawUpper = bIsUpper ? rawStick.contactConeB : rawStick.contactConeA;
         const rawLower = bIsUpper ? rawStick.contactConeA : rawStick.contactConeB;
-        const upperCone = stampThinWallCapCone(clampSteepConeBody(rawUpper));
+        const clampedUpper = clampSteepConeBody(rawUpper);
+        if (!clampedUpper) return null;
+        const upperCone = stampThinWallCapCone(clampedUpper);
         let lowerCone = stampThinWallCapCone(rawLower);
         let nextSegments = rawStick.segments;
         const upperBodyDia = upperCone.profile.bodyDiameterMm;
@@ -9392,8 +9955,16 @@ function placeSlenderStabilizerRungs(params: {
                             const dy = existingRoot.transform.pos.y - root.transform.pos.y;
                             if (dx * dx + dy * dy < minRootSpacingSq) return false;
                         }
-                        const cappedCone = trunk.contactCone
-                            ? stampThinWallCapCone(clampSteepConeBody(trunk.contactCone))
+                        const topTrunkDia = trunk.segments[trunk.segments.length - 1]?.diameter ?? band.shaftDiameterMm;
+                        const clampedTrunkCone = trunk.contactCone
+                            ? clampSteepConeBody(trunk.contactCone, {
+                                rejectBelowStructuralFloor: true,
+                                hostDiaMm: topTrunkDia,
+                            })
+                            : undefined;
+                        if (trunk.contactCone && !clampedTrunkCone) return false;
+                        const cappedCone = clampedTrunkCone
+                            ? stampThinWallCapCone(clampedTrunkCone)
                             : undefined;
                         if (trunkContactConeRejectionMessage(cappedCone, displayId)) return false;
                         if (!canAcceptCone(cappedCone)) return false;
@@ -9511,9 +10082,30 @@ function placeSlenderStabilizerRungs(params: {
                             | Branch
                             | undefined;
                         const rawCone = entity?.contactCone;
-                        const cone = rawCone
-                            ? stampThinWallCapCone(clampSteepConeBody(rawCone))
+                        const memberHostDia = fan.kind === 'branch'
+                            ? ((entity as Branch | undefined)?.segments?.[(entity as Branch).segments.length - 1]?.diameter ?? band.shaftDiameterMm)
+                            : (() => {
+                                const leafEnt = entity as Leaf | undefined;
+                                const knot = leafEnt ? fan.draft.knots[leafEnt.parentKnotId] : undefined;
+                                const hostSeg = knot ? findHostSegment(fan.draft, knot.parentShaftId)?.segment as Segment | undefined : undefined;
+                                return hostSeg?.diameter ?? rawCone?.profile.bodyDiameterMm ?? band.shaftDiameterMm;
+                            })();
+                        const clampedCone = rawCone
+                            ? clampSteepConeBody(rawCone, {
+                                rejectBelowStructuralFloor: true,
+                                hostDiaMm: memberHostDia,
+                            })
+                            : null;
+                        const cone = clampedCone
+                            ? stampThinWallCapCone(clampedCone)
                             : undefined;
+                        // Cap tryFan cone axis downward (<= 75° from -Z) so MAX_CREST_NORMAL_Z = 0.31
+                        // crests cannot swing into horizontal side-wall cones.
+                        const coneAxisBad = Boolean(
+                            !cone
+                            || cone.normal.z > MAX_SIDE_WALL_CONE_NORMAL_Z + 1e-6
+                            || trunkContactConeRejectionKind(cone) !== null,
+                        );
                         const cavityBad = Boolean(
                             cavityTester &&
                             entity &&
@@ -9523,7 +10115,7 @@ function placeSlenderStabilizerRungs(params: {
                                 modelId,
                             ),
                         );
-                        if (!entity || !cone || cavityBad || !canAcceptCone(cone)) return false;
+                        if (!entity || !cone || coneAxisBad || cavityBad || !canAcceptCone(cone)) return false;
                         const updatedEntity = cone === rawCone
                             ? entity
                             : { ...entity, contactCone: cone };

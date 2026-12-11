@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
+import { accelerateGeometry, initializeBVH } from '../../utils/bvh';
+import { clearSDFCacheForMesh } from '../PlacementLogic/Pathfinding/SDFCachePool';
+import { isRenderedConeSideWall, renderedConeLeanFromVerticalDeg } from '../PlacementLogic/ConeAxisPolicy';
+import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import { JOINT_DIAMETER_OFFSET_MM } from '../constants';
 import { encodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import { getSettings, setSettings } from '../Settings/state';
@@ -24,7 +30,13 @@ import { buildBranchData } from '../SupportTypes/Branch/branchBuilder';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
 import { computeForestDiameterProfile } from '../SupportTypes/Trunk/TrunkReplacement/maxConnectedDiameter';
-import { syncContactConeDiameters } from '../autoSupport/autoPlace';
+import {
+    applyEdgeSafeguardsToDraftCones,
+    collectFanShaftPoints,
+    fanLeafToHost,
+    syncContactConeDiameters,
+    validateAndCullOrphans,
+} from '../autoSupport/autoPlace';
 import {
     reinforceOverloadedFrameMembers,
     type solveSupportFrameStress,
@@ -470,5 +482,375 @@ test('H7d: computeForestDiameterProfile floors knot.diameter to seg.diameter + 0
     assert.ok(
         (knot.diameter ?? 0) >= hostSeg.diameter + 0.125 - 1e-6,
         `knot diameter (${knot.diameter}) must be >= seg.diameter + 0.125 (${hostSeg.diameter + 0.125})`,
+    );
+});
+
+test('PR-C5: syncContactConeDiameters and applyEdgeSafeguardsToDraftCones enforce structural cone-base floor and attempt -Z/open-SDF axis nudge', () => {
+    initializeBVH();
+    // Concave overhang pocket: ceiling at z=10 with an opposing vertical wall at x=1.55
+    // so a laterally deflected cone axis is pinched both by the rim height check and the wall.
+    const ceiling = new THREE.BoxGeometry(20, 20, 2).translate(0, 0, 11);
+    const sideWall = new THREE.BoxGeometry(2, 20, 8).translate(2.55, 0, 6);
+    const geom = mergeGeometries([ceiling, sideWall], false)!;
+    geom.computeVertexNormals();
+    accelerateGeometry(geom);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    try {
+        // Laterally deflected ~72° cone on a 55° overhang normal:
+        // original socket Z = 9.79 -> tipZ - socketZ = 0.21, leanSin ~0.95 -> maxBody ~0.43 < 0.45.
+        // Worse grazing cone: ~74.5° lean with tipZ - socketZ = 0.12 -> maxBody ~0.24 < 0.45.
+        const surfaceNormal = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(55)), 0, -Math.cos(THREE.MathUtils.degToRad(55))).normalize();
+        const grazingAxis = new THREE.Vector3(Math.sin(THREE.MathUtils.degToRad(74)), 0, -Math.cos(THREE.MathUtils.degToRad(74))).normalize();
+        const makeDeflectedCone = (id: string, tipPos: { x: number; y: number; z: number }, bodyDia: number, lengthMm: number): ContactCone => ({
+            id,
+            pos: tipPos,
+            normal: { x: grazingAxis.x, y: grazingAxis.y, z: grazingAxis.z },
+            surfaceNormal: { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z },
+            socketJointId: `${id}-socket`,
+            profile: {
+                type: 'disk',
+                contactDiameterMm: 0.25,
+                bodyDiameterMm: bodyDia,
+                lengthMm,
+                penetrationMm: DEFAULT_TIP_PROFILE.penetrationMm,
+                diskThicknessMm: 0.1,
+                maxStandoffMm: 1.5,
+                standoffAngleThreshold: Math.PI / 4,
+            },
+        });
+
+        const trunkCone = makeDeflectedCone('t-c5-cone', { x: 0.4, y: 0, z: 10 }, 0.65, 0.45);
+        const trunkSocket = getFinalSocketPosition(trunkCone);
+
+        const branchCone = makeDeflectedCone('b-c5-cone', { x: 0.4, y: 3, z: 10 }, 0.55, 0.45);
+        const branchSocket = getFinalSocketPosition(branchCone);
+
+        const leafCone = makeDeflectedCone('l-c5-cone', { x: 0.4, y: -3, z: 10 }, 0.55, 0.45);
+        const leafSocket = getFinalSocketPosition(leafCone);
+
+        // Tighter hostDia=0.40 trunk to also verify M-C2a (body <= hostShaftDia)
+        const thinTrunkCone = makeDeflectedCone('t-thin-cone', { x: -4, y: 0, z: 10 }, 0.40, 0.45);
+        const thinSocket = getFinalSocketPosition(thinTrunkCone);
+
+        const draft: SupportState = {
+            ...createEmptySupportCollections(),
+            selectedId: null,
+            hoveredId: null,
+            roots: {
+                r1: makeRoot('r1'),
+                r2: makeRoot('r2'),
+                rThin: makeRoot('rThin'),
+            },
+            trunks: {
+                t1: {
+                    id: 't1',
+                    typeId: 'trunk',
+                    modelId: MODEL,
+                    rootId: 'r1',
+                    segments: [{
+                        id: 't1-s0',
+                        diameter: 0.80,
+                        bottomJoint: { id: 't1-b', pos: { x: trunkSocket.x, y: trunkSocket.y, z: 2 }, diameter: 0.90 },
+                        topJoint: { id: 't1-c5-cone-socket', pos: trunkSocket, diameter: 0.90 },
+                    }],
+                    contactCone: trunkCone,
+                },
+                tHost: {
+                    id: 'tHost',
+                    typeId: 'trunk',
+                    modelId: MODEL,
+                    rootId: 'r2',
+                    segments: [{
+                        id: 'tHost-s0',
+                        diameter: 0.80,
+                        bottomJoint: { id: 'tHost-b', pos: { x: leafSocket.x, y: leafSocket.y, z: 2 }, diameter: 0.90 },
+                        topJoint: { id: 'tHost-t', pos: { x: leafSocket.x, y: leafSocket.y, z: 10 }, diameter: 0.90 },
+                    }],
+                    contactCone: makeCone('tHost-c', 11.5, 0.80, 0.25),
+                },
+                tThin: {
+                    id: 'tThin',
+                    typeId: 'trunk',
+                    modelId: MODEL,
+                    rootId: 'rThin',
+                    segments: [{
+                        id: 'tThin-s0',
+                        diameter: 0.40,
+                        bottomJoint: { id: 'tThin-b', pos: { x: thinSocket.x, y: thinSocket.y, z: 2 }, diameter: 0.50 },
+                        topJoint: { id: 'tThin-t', pos: thinSocket, diameter: 0.50 },
+                    }],
+                    contactCone: thinTrunkCone,
+                },
+            },
+            knots: {
+                kBranch: { id: 'kBranch', parentShaftId: 'tHost-s0', t: 0.5, pos: { x: leafSocket.x, y: 3, z: 6 }, diameter: 0.925 },
+                kLeaf: { id: 'kLeaf', parentShaftId: 'tHost-s0', t: 0.95, pos: leafSocket, diameter: 0.925 },
+            },
+            branches: {
+                b1: {
+                    id: 'b1',
+                    typeId: 'branch',
+                    modelId: MODEL,
+                    parentKnotId: 'kBranch',
+                    segments: [{
+                        id: 'b1-s0',
+                        diameter: 0.80,
+                        bottomJoint: { id: 'b1-b', pos: { x: leafSocket.x, y: 3, z: 6 }, diameter: 0.90 },
+                        topJoint: { id: 'b-c5-cone-socket', pos: branchSocket, diameter: 0.90 },
+                    }],
+                    contactCone: branchCone,
+                },
+            },
+            leaves: {
+                l1: {
+                    id: 'l1',
+                    typeId: 'leaf',
+                    modelId: MODEL,
+                    parentKnotId: 'kLeaf',
+                    contactCone: leafCone,
+                },
+            },
+        };
+
+        const synced = syncContactConeDiameters(draft, MODEL, undefined, mesh);
+        const t1Cone = synced.trunks['t1'].contactCone!;
+        const b1Cone = synced.branches['b1'].contactCone!;
+        const l1Cone = synced.leaves['l1'].contactCone!;
+        const tThinSynced = synced.trunks['tThin'].contactCone!;
+
+        assert.ok(
+            t1Cone.profile.bodyDiameterMm >= 0.45 - 1e-6,
+            `syncContactConeDiameters crushed trunk cone body to ${t1Cone.profile.bodyDiameterMm.toFixed(3)} mm (< 0.45 mm)`,
+        );
+        assert.ok(
+            t1Cone.profile.bodyDiameterMm <= 0.80 + 1e-6,
+            `trunk cone body must obey M-C2a <= 0.80 mm, got ${t1Cone.profile.bodyDiameterMm}`,
+        );
+        assert.ok(
+            renderedConeLeanFromVerticalDeg(t1Cone.normal) < renderedConeLeanFromVerticalDeg(trunkCone.normal) - 0.5,
+            `expected -Z/open-SDF nudge to steepen trunk cone axis from ${renderedConeLeanFromVerticalDeg(trunkCone.normal).toFixed(1)}°`,
+        );
+        assert.ok(
+            b1Cone.profile.bodyDiameterMm >= 0.45 - 1e-6 && b1Cone.profile.bodyDiameterMm <= 0.80 + 1e-6,
+            `syncContactConeDiameters branch cone body must stay in [0.45, 0.80], got ${b1Cone.profile.bodyDiameterMm.toFixed(3)}`,
+        );
+        assert.ok(
+            l1Cone.profile.bodyDiameterMm >= 0.45 - 1e-6 && l1Cone.profile.bodyDiameterMm <= 0.80 + 1e-6,
+            `syncContactConeDiameters leaf cone body must stay in [0.45, 0.80], got ${l1Cone.profile.bodyDiameterMm.toFixed(3)}`,
+        );
+        assert.ok(
+            tThinSynced.profile.bodyDiameterMm <= 0.40 + 1e-6,
+            `M-C2a must cap thin trunk cone body <= 0.40 mm, got ${tThinSynced.profile.bodyDiameterMm}`,
+        );
+
+        // applyEdgeSafeguardsToDraftCones on a concave corner cone must also never crush >= 0.45 mm cone to 0.25 mm
+        const concaveCone: ContactCone = {
+            ...trunkCone,
+            capAnchor: {
+                nMean: { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z },
+                baseNormal: { x: surfaceNormal.x, y: surfaceNormal.y, z: surfaceNormal.z },
+                thetaSpreadRad: THREE.MathUtils.degToRad(40),
+                rimSlackRad: 0,
+                thetaCapRad: THREE.MathUtils.degToRad(40),
+                coneAngleLimitRad: THREE.MathUtils.degToRad(30),
+                isConcave: true,
+                downwardTriCount: 2,
+                tipPos: { x: 0.4, y: 0, z: 10 },
+            },
+        };
+        const cornerDraft: SupportState = {
+            ...draft,
+            trunks: {
+                ...draft.trunks,
+                t1: {
+                    ...draft.trunks['t1'],
+                    contactCone: concaveCone,
+                },
+            },
+        };
+        const safeguarded = applyEdgeSafeguardsToDraftCones(cornerDraft, MODEL, mesh, { mode: 'bisector' });
+        const sgTrunkBody = safeguarded.draft.trunks['t1'].contactCone!.profile.bodyDiameterMm;
+        assert.ok(
+            sgTrunkBody >= 0.45 - 1e-6 && sgTrunkBody <= 0.80 + 1e-6,
+            `applyEdgeSafeguardsToDraftCones must not crush concave trunk cone body below 0.45 mm, got ${sgTrunkBody.toFixed(3)}`,
+        );
+    } finally {
+        clearSDFCacheForMesh(mesh.uuid);
+        geom.dispose();
+    }
+});
+
+test('PR-C5: auto branchBuilder (!manual) rejects >75° horizontal side-wall cones while manual === true remains unblocked', () => {
+    initializeBVH();
+    // Upward-tilted side wall normal (+20° above horizontal = 110° from -Z):
+    // within 30° polar sweep the steepest achievable axis is 80° from vertical (> 75° side-wall limit).
+    const tipPos = { x: 0, y: 0, z: 10 };
+    const tiltRad = THREE.MathUtils.degToRad(20);
+    const tipNormal = { x: Math.cos(tiltRad), y: 0, z: Math.sin(tiltRad) };
+    const parentKnot: Knot = {
+        id: 'k-sidewall',
+        parentShaftId: 't-sidewall-s0',
+        pos: { x: 5, y: 0, z: 4 },
+        diameter: 1.0,
+    };
+
+    const autoRes = buildBranchData({
+        tipPos,
+        tipNormal,
+        modelId: MODEL,
+        parentKnot,
+        shaftDiameterMm: 0.8,
+        tipContactDiameterMm: 0.28,
+        manual: false,
+    });
+    assert.ok(
+        autoRes.supportData.error !== undefined,
+        `auto branchBuilder (!manual) must reject >75° horizontal side-wall cone, got error=${autoRes.supportData.error}`,
+    );
+
+    const manualRes = buildBranchData({
+        tipPos,
+        tipNormal,
+        modelId: MODEL,
+        parentKnot,
+        manual: true,
+    });
+    assert.equal(
+        manualRes.supportData.error,
+        undefined,
+        `manual branchBuilder (manual: true) must remain unblocked, got error=${manualRes.supportData.error}`,
+    );
+});
+
+test('PR-C5: fanLeafToHost rejects horizontal side-wall cones and validateAndCullOrphans culls side-wall and twig-collapsed Leaf/Branch cones', () => {
+    const draft: SupportState = {
+        ...createEmptySupportCollections(),
+        selectedId: null,
+        hoveredId: null,
+        roots: { r1: makeRoot('r1') },
+        trunks: {
+            t1: {
+                id: 't1',
+                typeId: 'trunk',
+                modelId: MODEL,
+                rootId: 'r1',
+                segments: [makeSeg('t1-s0', 1.0, 1, 14)],
+                contactCone: makeCone('t1-c', 15.5, 1.0, 0.30),
+            },
+        },
+    };
+
+    // 1. fanLeafToHost with an upward-tilted crest normal (+20° above horizontal) at branch span (~6.5 mm):
+    //    auto branch cone leans > 75° and must be rejected.
+    const pool = collectFanShaftPoints(draft);
+    const tiltRad = THREE.MathUtils.degToRad(20);
+    const crestNormal = { x: Math.cos(tiltRad), y: 0, z: Math.sin(tiltRad) };
+    const fanRes = fanLeafToHost(
+        { x: 4.8, y: 0, z: 12.5 },
+        MODEL,
+        pool,
+        new Set(),
+        'c5-sidewall',
+        8.0,
+        8.0,
+        50,
+        10,
+        draft,
+        undefined,
+        'stabilizer',
+        'steepest',
+        12,
+        undefined,
+        undefined,
+        0.28,
+        undefined,
+        {
+            preResolvedTip: true,
+            preResolvedNormal: crestNormal,
+            skipSurfaceRaycast: true,
+        },
+    );
+    if (fanRes.ok) {
+        const placedCone = fanRes.kind === 'branch'
+            ? fanRes.draft.branches[fanRes.entityId]?.contactCone
+            : fanRes.draft.leaves[fanRes.entityId]?.contactCone;
+        assert.ok(placedCone, 'placed member has contactCone');
+        assert.equal(
+            isRenderedConeSideWall(placedCone.normal),
+            false,
+            `fanLeafToHost must never emit a >75° horizontal side-wall cone (got ${renderedConeLeanFromVerticalDeg(placedCone.normal).toFixed(1)}°)`,
+        );
+    }
+
+    // 2. validateAndCullOrphans culls:
+    //    (a) a Branch whose knot->tip chord is steep (30°) but rendered cone.normal is 82° (>75° side-wall)
+    //    (b) a Leaf whose rendered cone is twig-collapsed (bodyDiameterMm = 0.28 < 0.45 && leanDeg = 66° > 60°)
+    //    while keeping a healthy Leaf (bodyDiameterMm = 0.55 >= 0.45 at 66° lean).
+    const lean82 = THREE.MathUtils.degToRad(82);
+    const lean66 = THREE.MathUtils.degToRad(66);
+    const cullDraft: SupportState = {
+        ...draft,
+        knots: {
+            kBadBranch: { id: 'kBadBranch', parentShaftId: 't1-s0', t: 0.3, pos: { x: 0, y: 0, z: 5 }, diameter: 1.125 },
+            kTwigLeaf: { id: 'kTwigLeaf', parentShaftId: 't1-s0', t: 0.6, pos: { x: 0, y: 0, z: 9 }, diameter: 1.125 },
+            kGoodLeaf: { id: 'kGoodLeaf', parentShaftId: 't1-s0', t: 0.7, pos: { x: 0, y: 0, z: 10 }, diameter: 1.125 },
+        },
+        branches: {
+            bSidewall: {
+                id: 'bSidewall',
+                typeId: 'branch',
+                modelId: MODEL,
+                parentKnotId: 'kBadBranch',
+                segments: [{
+                    id: 'bSidewall-s0',
+                    diameter: 0.8,
+                    bottomJoint: { id: 'bs-b', pos: { x: 0, y: 0, z: 5 }, diameter: 0.9 },
+                    topJoint: { id: 'bs-t', pos: { x: 2.0, y: 0, z: 9.8 }, diameter: 0.9 },
+                }],
+                contactCone: {
+                    ...makeCone('bSidewall-c', 10.0, 0.80, 0.28),
+                    pos: { x: 3.0, y: 0, z: 10.0 },
+                    normal: { x: Math.sin(lean82), y: 0, z: -Math.cos(lean82) },
+                    surfaceNormal: { x: Math.sin(lean82), y: 0, z: -Math.cos(lean82) },
+                },
+            },
+        },
+        leaves: {
+            lTwigCollapsed: {
+                id: 'lTwigCollapsed',
+                typeId: 'leaf',
+                modelId: MODEL,
+                parentKnotId: 'kTwigLeaf',
+                contactCone: {
+                    ...makeCone('lTwig-c', 10.0, 0.28, 0.25),
+                    pos: { x: 2.2, y: 0, z: 10.0 },
+                    normal: { x: Math.sin(lean66), y: 0, z: -Math.cos(lean66) },
+                    surfaceNormal: { x: Math.sin(lean66), y: 0, z: -Math.cos(lean66) },
+                },
+            },
+            lHealthy: {
+                id: 'lHealthy',
+                typeId: 'leaf',
+                modelId: MODEL,
+                parentKnotId: 'kGoodLeaf',
+                contactCone: {
+                    ...makeCone('lGood-c', 11.0, 0.55, 0.25),
+                    pos: { x: -2.2, y: 0, z: 11.0 },
+                    normal: { x: -Math.sin(lean66), y: 0, z: -Math.cos(lean66) },
+                    surfaceNormal: { x: -Math.sin(lean66), y: 0, z: -Math.cos(lean66) },
+                },
+            },
+        },
+    };
+
+    const { draft: cleaned, orphans } = validateAndCullOrphans(cullDraft, undefined, MODEL);
+    assert.equal(cleaned.branches['bSidewall'], undefined, 'horizontal side-wall branch cone (>75°) must be culled');
+    assert.equal(cleaned.leaves['lTwigCollapsed'], undefined, 'twig-collapsed leaf cone (<0.45mm at >60° lean) must be culled');
+    assert.ok(cleaned.leaves['lHealthy'], 'healthy leaf cone (>=0.45mm at 66° lean) must be kept');
+    assert.ok(
+        orphans.some((o) => o.id === 'bSidewall') && orphans.some((o) => o.id === 'lTwigCollapsed'),
+        `both bad members must be reported in orphans, got ${orphans.map((o) => o.id).join(', ')}`,
     );
 });

@@ -12,7 +12,12 @@ import { getSettings } from '../../Settings/state';
 import type { SupportSettings } from '../../Settings/types';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import { getJointDiameter } from '../../constants';
-import { resolveConeAxisPolicy, normalizeVectorOrFallback } from '../../PlacementLogic/ConeAxisPolicy';
+import {
+    coneKeepsContactHighest,
+    isRenderedConeSideWall,
+    normalizeVectorOrFallback,
+    resolveConeAxisPolicy,
+} from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { isContactConeFrustumClearOnMesh } from '../../PlacementLogic/contactConeInvariant';
@@ -148,8 +153,17 @@ function findBestBranchConePlacement(args: {
     tipProfile: SupportTipProfile;
     mesh?: THREE.Mesh;
     edgeSafeguards?: boolean;
+    manual?: boolean;
 }): { cone: ContactCone; socketPos: Vec3; rerouted: boolean; blocked: boolean } {
-    const { tipPos, tipNormal, effectiveConeAxis, tipProfile, mesh, edgeSafeguards = false } = args;
+    const {
+        tipPos,
+        tipNormal,
+        effectiveConeAxis,
+        tipProfile,
+        mesh,
+        edgeSafeguards = false,
+        manual = true,
+    } = args;
     const nominalSocketTarget = buildNominalBranchSocketTarget(
         tipPos,
         tipNormal,
@@ -192,9 +206,26 @@ function findBestBranchConePlacement(args: {
         candidate: { cone: ContactCone; socketPos: Vec3; score: number } | null;
         preferred: { cone: ContactCone; socketPos: Vec3; score: number } | null;
     } = { candidate: null, preferred: null };
+    const isPreferredCandidate = (cone: ContactCone, socketPos: Vec3): boolean => {
+        if (coneLeanFromVerticalDeg(tipPos, socketPos) > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG) {
+            return false;
+        }
+        if (manual) {
+            return true;
+        }
+        if (isRenderedConeSideWall(cone.normal)) {
+            return false;
+        }
+        return coneKeepsContactHighest({
+            coneAxis: cone.normal,
+            socketPos,
+            tipPos,
+            bodyDiameterMm: cone.profile.bodyDiameterMm,
+        });
+    };
     const consider = (candidate: { cone: ContactCone; socketPos: Vec3; score: number }): void => {
         if (!best.candidate || candidate.score < best.candidate.score) best.candidate = candidate;
-        if (coneLeanFromVerticalDeg(tipPos, candidate.socketPos) > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG) {
+        if (!isPreferredCandidate(candidate.cone, candidate.socketPos)) {
             return;
         }
         if (!best.preferred || candidate.score < best.preferred.score) best.preferred = candidate;
@@ -258,16 +289,18 @@ function findBestBranchConePlacement(args: {
                     + preExtraLengthMm * 5.5
                     + preExtraLengthMm * preExtraLengthMm * 1.6;
 
+                const candidateExceedsPreferredLean = lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
+                    || (!manual && isRenderedConeSideWall({ x: axis.x, y: axis.y, z: axis.z }));
                 if (
                     best.preferred !== null
-                    && (lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG || candidateScore >= best.preferred.score - 1e-9)
+                    && (candidateExceedsPreferredLean || candidateScore >= best.preferred.score - 1e-9)
                 ) {
                     continue;
                 }
                 if (
                     best.preferred === null
                     && best.candidate !== null
-                    && lean > MAX_PREFERRED_CONE_LEAN_FROM_VERTICAL_DEG
+                    && candidateExceedsPreferredLean
                     && candidateScore >= best.candidate.score - 1e-9
                 ) {
                     continue;
@@ -303,6 +336,19 @@ function findBestBranchConePlacement(args: {
                 });
             }
         }
+    }
+
+    // Auto placement hard-rejects horizontal side-wall cones (>75° from
+    // vertical or socket rim above tip) instead of falling back to 80°–90°
+    // cones; manual placement keeps the best clear candidate unblocked.
+    if (!manual && !best.preferred) {
+        const fallback = best.candidate;
+        return {
+            cone: fallback ? fallback.cone : directCone,
+            socketPos: fallback ? fallback.socketPos : directSocketPos,
+            rerouted: false,
+            blocked: true,
+        };
     }
 
     // The steepest cone that clears wins over the nearest one that does not:
@@ -355,6 +401,10 @@ export interface BranchBuildInput {
      *  `settings`. Its `lengthMm` is the nominal the socket search starts from;
      *  the solved length replaces it in the returned cone. */
     tipProfile?: SupportTipProfile;
+    /** Explicit manual-placement override. When false (or omitted with an auto
+     *  `tipContactDiameterMm`), cones exceeding 75° lean or lifting above their
+     *  tip are hard-rejected; when true, manual placement remains unblocked. */
+    manual?: boolean;
 }
 
 export interface BranchBuildResult {
@@ -409,6 +459,7 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         ),
     };
     const jointDiameter = getJointDiameter(shaftDiameter);
+    const isManual = input.manual ?? (input.tipContactDiameterMm === undefined);
     perfMark('branch:cone-search');
     const { cone: authoredCone, socketPos, rerouted, blocked } = findBestBranchConePlacement({
         tipPos,
@@ -417,7 +468,8 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
         tipProfile,
         mesh,
         // Manual placement (no auto tier contact) gets the Pen-A1 safeguards.
-        edgeSafeguards: Boolean(mesh && input.tipContactDiameterMm === undefined),
+        edgeSafeguards: Boolean(mesh && isManual),
+        manual: isManual,
     });
     perfMeasureWithSpike('branch:cone-search', 'branch:cone-search');
 
