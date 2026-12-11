@@ -4,12 +4,14 @@ import * as THREE from 'three';
 
 import type { DetectedIsland } from '../../../volumeAnalysis/Islands/types';
 import { footprintFromPoints } from '../../../volumeAnalysis/Islands/voxelFootprint';
-import type { SupportState, Trunk } from '../../types';
+import type { Branch, Kickstand, Knot, Leaf, SupportState, Trunk } from '../../types';
 import {
     computeStressReinforcePassCap,
     deDensifyLowUtilSupportsTopDown,
+    isDeDensifyStressDeltaSafe,
     planPhase5StressReinforceCandidates,
 } from '../autoPlace';
+import { createOwnedDraft, isOwnedDraft } from '../supportDraft';
 import { computeRegionDensityBudget, type RegionDensityBudget } from '../zDensityBudget';
 
 function make2DOverhangIsland(
@@ -255,4 +257,273 @@ test('P2R-C9: deDensifyLowUtilSupportsTopDown scopes per region, enforces 1.15 *
     assert.equal(result.draft.trunks.tA1, undefined, 'tA1 removed from final draft');
     assert.ok(result.draft.trunks.tA3, 'tA3 preserved in final draft');
     assert.ok(result.draft.trunks.tB1, 'tB1 restored in final draft after reg-B rollback');
+});
+
+function makeDummyLeaf(id: string, parentKnotId: string, x: number, y: number, z: number): Leaf {
+    return {
+        id,
+        modelId: 'm1',
+        parentKnotId,
+        origin: 'overhang',
+        segments: [],
+        contactCone: {
+            pos: { x, y, z },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { contactDiameterMm: 0.3, bodyDiameterMm: 0.8, lengthMm: 1.5 },
+        },
+    } as unknown as Leaf;
+}
+
+function makeDummyBranch(id: string, parentKnotId: string, x: number, y: number, z: number): Branch {
+    return {
+        id,
+        modelId: 'm1',
+        parentKnotId,
+        origin: 'overhang',
+        segments: [{ id: `seg-${id}` }],
+        contactCone: {
+            pos: { x, y, z },
+            normal: { x: 0, y: 0, z: -1 },
+            profile: { contactDiameterMm: 0.3, bodyDiameterMm: 1.0, lengthMm: 1.8 },
+        },
+    } as unknown as Branch;
+}
+
+function makeDummyKnot(id: string, parentShaftId: string): Knot {
+    return {
+        id,
+        modelId: 'm1',
+        parentShaftId,
+        t: 0.5,
+        diameterMm: 1.2,
+    } as unknown as Knot;
+}
+
+test('EF-C5: prunes low-util consolidated Leaf & orphan Knot while preserving shared Knot, parent Trunk, kickstand Branch, and 90-deg convex corner fill-*', () => {
+    const tHost = makeDummyTrunk('tHost', 0, 0, 48);
+    (tHost as unknown as { segments: Array<{ id: string }> }).segments = [{ id: 'seg-tHost' }];
+    const tCorner = makeDummyTrunk('tCorner', 0, 0, 53);
+    const tMid = makeDummyTrunk('tMid', 2.0, 0, 53.1);
+    const tAnchor1 = makeDummyTrunk('tAnchor1', 0, 2.0, 53);
+    const tAnchor2 = makeDummyTrunk('tAnchor2', 4.0, 0, 53);
+
+    const draft = stateWithTrunks([tHost, tCorner, tMid, tAnchor1, tAnchor2]);
+    (draft as unknown as { kickstands: Record<string, Kickstand> }).kickstands = {};
+    draft.knots.kSole = makeDummyKnot('kSole', 'seg-tHost');
+    draft.knots.kShared = makeDummyKnot('kShared', 'seg-tHost');
+    draft.knots.kOther = makeDummyKnot('kOther', 'seg-tHost');
+    draft.knots.kKick = makeDummyKnot('kKick', 'seg-tHost');
+
+    draft.leaves.leafSole = makeDummyLeaf('leafSole', 'kSole', 2.0, 0, 52.0);
+    draft.leaves.leafShared = makeDummyLeaf('leafShared', 'kShared', 4.0, 0, 51.0);
+    draft.leaves.leafSurvive = makeDummyLeaf('leafSurvive', 'kOther', 3.0, 0, 50.5);
+    draft.branches.bKick = makeDummyBranch('bKick', 'kKick', 1.0, 2.0, 50.0);
+
+    // Brace referencing kShared keeps kShared alive even when leafShared is pruned.
+    draft.braces.br1 = {
+        id: 'br1',
+        modelId: 'm1',
+        startKnotId: 'kShared',
+        endKnotId: 'kOther',
+        diameterMm: 0.8,
+    } as never;
+
+    // Noise-inflated budget with nDeDensifyFloor < nMin (unlocks up to 40% removals).
+    const budget: RegionDensityBudget = {
+        ...computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 50, zMin: 0, zMax: 100 }),
+        nMin: 9,
+        nZTarget: 9,
+        nDeDensifyFloor: 5,
+    };
+
+    const result = deDensifyLowUtilSupportsTopDown({
+        draft,
+        candidates: [
+            { entityId: 'tMid', kind: 'trunk', regionId: 'reg-A', tipPos: { x: 2.0, y: 0, z: 53.1 }, uPeak: 10, uTip: 10, rootId: 'root-tMid', isBracketedRimFill: true },
+            { entityId: 'tCorner', kind: 'trunk', regionId: 'reg-A', tipPos: { x: 0, y: 0, z: 53 }, uPeak: 10, uTip: 10, rootId: 'root-tCorner', isBracketedRimFill: true },
+            { entityId: 'leafSole', kind: 'leaf', regionId: 'reg-A', tipPos: { x: 2.0, y: 0, z: 52.0 }, uPeak: 36, uTip: 7, parentKnotId: 'kSole' },
+            { entityId: 'leafShared', kind: 'leaf', regionId: 'reg-A', tipPos: { x: 4.0, y: 0, z: 51.0 }, uPeak: 36, uTip: 7, parentKnotId: 'kShared' },
+        ],
+        activeTipsByRegion: new Map([
+            ['reg-A', [
+                { entityId: 'tCorner', pos: { x: 0, y: 0, z: 53 }, uTip: 10 },
+                { entityId: 'tMid', pos: { x: 2.0, y: 0, z: 53.1 }, uTip: 10 },
+                { entityId: 'tAnchor1', pos: { x: 0, y: 2.0, z: 53 }, uTip: 12 },
+                { entityId: 'tAnchor2', pos: { x: 4.0, y: 0, z: 53 }, uTip: 12 },
+                { entityId: 'leafSole', pos: { x: 2.0, y: 0, z: 52.0 }, uTip: 7 },
+                { entityId: 'leafShared', pos: { x: 4.0, y: 0, z: 51.0 }, uTip: 7 },
+                { entityId: 'leafSurvive', pos: { x: 3.0, y: 0, z: 50.5 }, uTip: 12 },
+                { entityId: 'bKick', pos: { x: 1.0, y: 2.0, z: 50.0 }, uTip: 15 },
+            ]],
+        ]),
+        placedByRegion: new Map([['reg-A', 10]]),
+        regionBudgets: new Map([['reg-A', budget]]),
+        regionSpacingById: new Map([['reg-A', 2.5]]), // 1.15 * 2.5 = 2.875 mm
+        verifyStress: () => ({ ok: true, maxTipUtilizationPct: 35, maxMemberUtilizationPct: 45 }),
+    });
+
+    assert.equal(result.removedIds.has('tMid'), true, '180-deg bracketed rim fill tMid pruned');
+    assert.equal(result.removedIds.has('tCorner'), false, '90-deg convex corner tCorner protected by two-sided bracketing guard');
+    assert.equal(result.removedIds.has('leafSole'), true, 'sole-knot redundant leafSole pruned');
+    assert.equal(result.removedIds.has('leafShared'), true, 'shared-knot redundant leafShared pruned');
+    assert.equal(result.draft.leaves.leafSole, undefined, 'leafSole removed from draft');
+    assert.equal(result.draft.knots.kSole, undefined, 'orphan knot kSole deleted after leafSole removal');
+    assert.ok(result.draft.knots.kShared, 'shared knot kShared preserved because br1 references it');
+    assert.ok(result.draft.trunks.tHost, 'parent host trunk preserved');
+    assert.ok(result.draft.roots['root-tHost'], 'parent host root preserved');
+    assert.ok(result.draft.trunks.tHost.contactCone, 'parent host cone preserved');
+    assert.ok(result.draft.branches.bKick, 'kickstand-hosted branch preserved');
+});
+
+test('EF-C5 (D2b): within <= 0.6 mm Z band, prunes consolidated Leaf before bare Trunk', () => {
+    const tHost = makeDummyTrunk('tHost', 1.0, 1.0, 49.5);
+    (tHost as unknown as { segments: Array<{ id: string }> }).segments = [{ id: 'seg-tHost' }];
+    const tBare = makeDummyTrunk('tBare', 0, 0, 50.4);
+    const draft = stateWithTrunks([tHost, tBare]);
+    draft.knots.kSib = makeDummyKnot('kSib', 'seg-tHost');
+    draft.leaves.leafSib = makeDummyLeaf('leafSib', 'kSib', 2.0, 0, 50.0);
+
+    // Only 1 removal allowed: initialCount = 10, floorCount = 9.
+    const budget: RegionDensityBudget = {
+        ...computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 50, zMin: 0, zMax: 100 }),
+        nMin: 9,
+        nZTarget: 9,
+        nDeDensifyFloor: 9,
+    };
+
+    const result = deDensifyLowUtilSupportsTopDown({
+        draft,
+        candidates: [
+            { entityId: 'tBare', kind: 'trunk', regionId: 'reg-A', tipPos: { x: 0, y: 0, z: 50.4 }, uPeak: 5, uTip: 5, rootId: 'root-tBare' },
+            { entityId: 'leafSib', kind: 'leaf', regionId: 'reg-A', tipPos: { x: 2.0, y: 0, z: 50.0 }, uPeak: 35, uTip: 10, parentKnotId: 'kSib' },
+        ],
+        activeTipsByRegion: new Map([
+            ['reg-A', [
+                { entityId: 'tHost', pos: { x: 1.0, y: 1.0, z: 49.5 }, uTip: 12 },
+                { entityId: 'tBare', pos: { x: 0, y: 0, z: 50.4 }, uTip: 5 },
+                { entityId: 'leafSib', pos: { x: 2.0, y: 0, z: 50.0 }, uTip: 10 },
+            ]],
+        ]),
+        placedByRegion: new Map([['reg-A', 10]]),
+        regionBudgets: new Map([['reg-A', budget]]),
+        regionSpacingById: new Map([['reg-A', 3.0]]),
+        verifyStress: () => ({ ok: true, maxTipUtilizationPct: 30, maxMemberUtilizationPct: 30 }),
+    });
+
+    assert.equal(result.removedIds.has('leafSib'), true, 'leafSib within 0.6mm Z band pruned before bare trunk');
+    assert.equal(result.removedIds.has('tBare'), false, 'bare trunk preserved when floor reached after pruning leaf');
+    assert.equal(result.draft.knots.kSib, undefined, 'orphan knot kSib deleted');
+    assert.ok(result.draft.trunks.tBare, 'tBare still present in draft');
+});
+
+test('EF-C5: OwnedDraft failed verifyStress rollback restores 100% of entities and knots without in-place mutation corruption', () => {
+    const tHost = makeDummyTrunk('tHost', 0, 0, 49.5);
+    (tHost as unknown as { segments: Array<{ id: string }> }).segments = [{ id: 'seg-tHost' }];
+    const t2 = makeDummyTrunk('t2', 2.0, 0, 50.0);
+    const raw = stateWithTrunks([tHost, t2]);
+    raw.knots.k1 = makeDummyKnot('k1', 'seg-tHost');
+    raw.leaves.leaf1 = makeDummyLeaf('leaf1', 'k1', 1.0, 0, 50.2);
+
+    const ownedDraft = createOwnedDraft(raw);
+    assert.equal(isOwnedDraft(ownedDraft), true);
+
+    const budget: RegionDensityBudget = computeRegionDensityBudget({ nBase: 10, nTopo: 1, regionMeanZ: 90, zMin: 0, zMax: 100 });
+    const result = deDensifyLowUtilSupportsTopDown({
+        draft: ownedDraft,
+        candidates: [
+            { entityId: 'leaf1', kind: 'leaf', regionId: 'reg-A', tipPos: { x: 1.0, y: 0, z: 50.2 }, uPeak: 20, uTip: 8, parentKnotId: 'k1' },
+            { entityId: 't2', kind: 'trunk', regionId: 'reg-A', tipPos: { x: 2.0, y: 0, z: 50.0 }, uPeak: 12, uTip: 12, rootId: 'root-t2' },
+        ],
+        activeTipsByRegion: new Map([
+            ['reg-A', [
+                { entityId: 'tHost', pos: { x: 0, y: 0, z: 49.5 }, uTip: 10 },
+                { entityId: 'leaf1', pos: { x: 1.0, y: 0, z: 50.2 }, uTip: 8 },
+                { entityId: 't2', pos: { x: 2.0, y: 0, z: 50.0 }, uTip: 12 },
+            ]],
+        ]),
+        placedByRegion: new Map([['reg-A', 12]]),
+        regionBudgets: new Map([['reg-A', budget]]),
+        regionSpacingById: new Map([['reg-A', 3.0]]),
+        verifyStress: () => ({ ok: false, maxTipUtilizationPct: 91, maxMemberUtilizationPct: 88 }),
+    });
+
+    assert.equal(result.removedIds.size, 0, 'no entities removed on rollback');
+    assert.deepEqual(result.rolledBackRegions, ['reg-A']);
+    assert.equal(isOwnedDraft(result.draft), true, 'owned-draft contract preserved on return');
+    assert.ok(result.draft.leaves.leaf1, 'leaf1 restored after OwnedDraft rollback');
+    assert.ok(result.draft.knots.k1, 'k1 restored after OwnedDraft rollback');
+    assert.ok(result.draft.trunks.t2, 't2 restored after OwnedDraft rollback');
+    assert.ok(result.draft.roots['root-t2'], 'root-t2 restored after OwnedDraft rollback');
+});
+
+test('EF-C5: local FEA independence check allows pruning on component A despite isolated 103% member on component B with deltaUtil = 0%', () => {
+    const baseline = {
+        overloadedTips: 0,
+        overloadedMembers: 1,
+        baseTipUtilByEntity: new Map([['tA', 10], ['tB', 20]]),
+        baseMemberUtilByEntity: new Map([['mA', 15], ['mB', 103]]),
+    };
+
+    // Component A tips/members rise modestly (<= 85%), component B stays at 103% (delta = 0%): SAFE!
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            {
+                overloadedTips: 0,
+                overloadedMembers: 1,
+                tipPoints: [
+                    { entityId: 'tA', utilizationPct: 18 },
+                    { entityId: 'tB', utilizationPct: 20 },
+                ],
+                memberSegments: [
+                    { entityId: 'mA', utilizationPct: 22 },
+                    { entityId: 'mB', utilizationPct: 103 },
+                ],
+            },
+            baseline,
+        ),
+        true,
+        'unchanged 103% member on unrelated component B must not roll back component A',
+    );
+
+    // If component B's overloaded member increases by > 0.25%, reject!
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            {
+                overloadedTips: 0,
+                overloadedMembers: 1,
+                tipPoints: [
+                    { entityId: 'tA', utilizationPct: 18 },
+                    { entityId: 'tB', utilizationPct: 20 },
+                ],
+                memberSegments: [
+                    { entityId: 'mA', utilizationPct: 22 },
+                    { entityId: 'mB', utilizationPct: 103.5 },
+                ],
+            },
+            baseline,
+        ),
+        false,
+        'increasing an already-overloaded member by > 0.25% must roll back',
+    );
+
+    // If component A's tip increases above 85%, reject!
+    assert.equal(
+        isDeDensifyStressDeltaSafe(
+            {
+                overloadedTips: 0,
+                overloadedMembers: 1,
+                tipPoints: [
+                    { entityId: 'tA', utilizationPct: 86 },
+                    { entityId: 'tB', utilizationPct: 20 },
+                ],
+                memberSegments: [
+                    { entityId: 'mA', utilizationPct: 22 },
+                    { entityId: 'mB', utilizationPct: 103 },
+                ],
+            },
+            baseline,
+        ),
+        false,
+        'increasing a local tip above 85% must roll back',
+    );
 });

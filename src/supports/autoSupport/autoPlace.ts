@@ -11,6 +11,7 @@ import {
     SUPPORT_STATE_TYPES,
     SUPPORT_TYPES,
     NEAR_PLATE_ORIGIN,
+    parseKnotHostId,
     parsePrefixedSegmentId,
 } from '../supportTypeRegistry';
 import type { SupportCollectionKey, ShaftHostedMemberType, ShaftHostedMemberTypeId } from '../supportTypeRegistry';
@@ -1489,6 +1490,8 @@ export interface DeDensifyRegionCandidate {
     uPeak: number;
     uTip: number;
     rootId?: string;
+    parentKnotId?: string;
+    isBracketedRimFill?: boolean;
 }
 
 export interface DeDensifyActiveTip {
@@ -1501,6 +1504,50 @@ export interface DeDensifyVerifyResult {
     ok: boolean;
     maxTipUtilizationPct?: number;
     maxMemberUtilizationPct?: number;
+}
+
+export interface DeDensifyStressSnapshot {
+    overloadedTips: number;
+    overloadedMembers: number;
+    tipPoints?: ReadonlyArray<{ entityId: string; utilizationPct: number }>;
+    memberSegments?: ReadonlyArray<{ entityId: string; utilizationPct: number }>;
+}
+
+export interface DeDensifyStressBaseline {
+    overloadedTips: number;
+    overloadedMembers: number;
+    baseTipUtilByEntity: ReadonlyMap<string, number>;
+    baseMemberUtilByEntity: ReadonlyMap<string, number>;
+}
+
+/**
+ * Local FEA delta gate for per-region de-densification rollback:
+ * allows pruning on an unaffected component even if an unrelated component
+ * already carries an unchanged overloaded member (`Δutil <= 0.25%`), while
+ * rejecting any new overload or any entity whose utilization rises by > 0.25%
+ * above 85%.
+ */
+export function isDeDensifyStressDeltaSafe(
+    verifyStress: DeDensifyStressSnapshot,
+    baseline: DeDensifyStressBaseline,
+): boolean {
+    if (
+        verifyStress.overloadedTips > baseline.overloadedTips
+        || verifyStress.overloadedMembers > baseline.overloadedMembers
+    ) {
+        return false;
+    }
+    for (const tp of verifyStress.tipPoints ?? []) {
+        if (tp.utilizationPct > (baseline.baseTipUtilByEntity.get(tp.entityId) ?? 0) + 0.25) {
+            if (tp.utilizationPct > 85.0) return false;
+        }
+    }
+    for (const seg of verifyStress.memberSegments ?? []) {
+        if (seg.utilizationPct > (baseline.baseMemberUtilByEntity.get(seg.entityId) ?? 0) + 0.25) {
+            if (seg.utilizationPct > 85.0) return false;
+        }
+    }
+    return true;
 }
 
 export interface DeDensifyTopDownInput {
@@ -1524,15 +1571,19 @@ export interface DeDensifyTopDownResult {
 
 /**
  * Post-FEA top-down de-densification scoped per overhang region/component:
- * prunes low-utilization interior grid supports descending by `tipPos.z` down
- * to `max(nMin, nZTarget)` (capped at 15% per region), enforces the
- * `1.15 * sRegion` anti-sag neighbor-gap guard and local FEA load-redistribution
- * check, and runs `verifyStress` per region so any stress regression rolls back
- * only that region.
+ * prunes low-utilization interior grid supports, consolidated leaves/childless
+ * branches, and bracketed rim fills descending by `tipPos.z` (with sibling-leaf-first
+ * tie-break within 0.6 mm Z bands) down to `nDeDensifyFloor ?? max(nMin, nZTarget)`,
+ * enforces the `1.15 * sRegion` anti-sag neighbor-gap guard, two-sided bracketing
+ * convex-corner guard for rim fills, and local FEA load-redistribution check,
+ * cleans up orphaned knots, and runs `verifyStress` per region using copy-on-write
+ * drafts so any stress regression rolls back only that region without mutating
+ * the pre-region state.
  */
 export function deDensifyLowUtilSupportsTopDown(
     input: DeDensifyTopDownInput,
 ): DeDensifyTopDownResult {
+    const callerWasOwned = isOwnedDraft(input.draft);
     const candidatesByRegion = new Map<string, DeDensifyRegionCandidate[]>();
     for (const cand of input.candidates) {
         let list = candidatesByRegion.get(cand.regionId);
@@ -1543,6 +1594,7 @@ export function deDensifyLowUtilSupportsTopDown(
         list.push(cand);
     }
 
+    const kindRank = (k: DeDensifyRegionCandidate['kind']): number => (k === 'leaf' ? 0 : k === 'branch' ? 1 : 2);
     let currentDraft = input.draft;
     const removedIds = new Set<string>();
     const removedByRegion = new Map<string, number>();
@@ -1553,19 +1605,31 @@ export function deDensifyLowUtilSupportsTopDown(
         const rb = input.regionBudgets.get(regionId);
         if (!rb) continue;
         const initialCount = input.placedByRegion.get(regionId) ?? 0;
-        const floorCount = Math.max(rb.nMin, rb.nZTarget);
-        const maxRegionRemovals = Math.ceil(0.15 * initialCount);
+        const floorCount = rb.nDeDensifyFloor ?? Math.max(rb.nMin, rb.nZTarget);
+        const isNoiseInflatedRegion = rb.nDeDensifyFloor !== undefined && rb.nDeDensifyFloor < rb.nMin;
+        const maxRegionRemovals = isNoiseInflatedRegion
+            ? Math.min(Math.max(0, initialCount - floorCount), Math.ceil(0.40 * initialCount))
+            : Math.ceil(0.15 * initialCount);
         if (initialCount <= floorCount || maxRegionRemovals <= 0) continue;
 
-        const sorted = [...regionCandidates].sort(
-            (a, b) => (b.tipPos.z - a.tipPos.z) || (a.uPeak - b.uPeak),
-        );
+        const sorted = [...regionCandidates].sort((a, b) => {
+            if (Math.abs(b.tipPos.z - a.tipPos.z) > 0.6) {
+                return b.tipPos.z - a.tipPos.z;
+            }
+            return (kindRank(a.kind) - kindRank(b.kind))
+                || (a.uTip - b.uTip)
+                || (a.uPeak - b.uPeak);
+        });
         const sRegion = Math.max(0.5, input.regionSpacingById.get(regionId) ?? 3.5);
         const maxNeighborGapMm = 1.15 * sRegion;
         const absorbRadiusMm = 2.2 * sRegion;
 
         const preRegionDraft = currentDraft;
-        let candidateDraft = currentDraft;
+        // Strip OWNED_DRAFT before speculative removals so draftRemoveEntity /
+        // draftRemovePrimitive use copy-on-write and preRegionDraft stays 100% immutable on rollback.
+        let candidateDraft: SupportState = isOwnedDraft(currentDraft)
+            ? ({ ...currentDraft } as SupportState)
+            : currentDraft;
         const regionRemovedIds = new Set<string>();
         let curCount = initialCount;
         const allRegionTips = input.activeTipsByRegion.get(regionId) ?? [];
@@ -1593,6 +1657,32 @@ export function deDensifyLowUtilSupportsTopDown(
             // Anti-sag neighbor-gap guard: never leave a gap > 1.15 * sRegion.
             if (neighbors[0].dist > maxNeighborGapMm) continue;
 
+            // Two-sided bracketing convex-corner guard for rim fills: require >= 2
+            // surviving tips within 1.15 * sRegion with u1 · u2 <= -0.35 (>= 110.5°).
+            if (cand.isBracketedRimFill === true) {
+                const closeNeighbors = neighbors.filter((n) => n.dist <= maxNeighborGapMm && n.dist > 1e-6);
+                let bracketed = false;
+                for (let i = 0; i < closeNeighbors.length && !bracketed; i++) {
+                    const n1 = closeNeighbors[i]!;
+                    const inv1 = 1 / n1.dist;
+                    const u1x = (n1.pos.x - cand.tipPos.x) * inv1;
+                    const u1y = (n1.pos.y - cand.tipPos.y) * inv1;
+                    const u1z = (n1.pos.z - cand.tipPos.z) * inv1;
+                    for (let j = i + 1; j < closeNeighbors.length; j++) {
+                        const n2 = closeNeighbors[j]!;
+                        const inv2 = 1 / n2.dist;
+                        const u2x = (n2.pos.x - cand.tipPos.x) * inv2;
+                        const u2y = (n2.pos.y - cand.tipPos.y) * inv2;
+                        const u2z = (n2.pos.z - cand.tipPos.z) * inv2;
+                        if (u1x * u2x + u1y * u2y + u1z * u2z <= -0.35) {
+                            bracketed = true;
+                            break;
+                        }
+                    }
+                }
+                if (!bracketed) continue;
+            }
+
             // Local FEA load redistribution check across up to 3 nearest neighbors within 2.2 * sRegion.
             const absorbNeighbors = neighbors.filter((n) => n.dist <= absorbRadiusMm).slice(0, 3);
             if (absorbNeighbors.length === 0) continue;
@@ -1607,9 +1697,16 @@ export function deDensifyLowUtilSupportsTopDown(
             }
             if (!neighborSafe) continue;
 
+            const prevLeaf = cand.kind === 'leaf' ? candidateDraft.leaves?.[cand.entityId] : undefined;
+            const prevBranch = cand.kind === 'branch' ? candidateDraft.branches?.[cand.entityId] : undefined;
+            const knotId = cand.parentKnotId ?? prevLeaf?.parentKnotId ?? prevBranch?.parentKnotId;
+
             candidateDraft = draftRemoveEntity(candidateDraft, cand.kind, cand.entityId);
             if (cand.rootId && !Object.values(candidateDraft.trunks ?? {}).some((t) => t.rootId === cand.rootId)) {
                 candidateDraft = draftRemovePrimitive(candidateDraft, 'roots', cand.rootId);
+            }
+            if (knotId && candidateDraft.knots?.[knotId] && !isKnotReferencedInDraft(candidateDraft, knotId)) {
+                candidateDraft = draftRemovePrimitive(candidateDraft, 'knots', knotId);
             }
             regionRemovedIds.add(cand.entityId);
             curCount--;
@@ -1630,7 +1727,7 @@ export function deDensifyLowUtilSupportsTopDown(
     }
 
     return {
-        draft: currentDraft,
+        draft: callerWasOwned && !isOwnedDraft(currentDraft) ? createOwnedDraft(currentDraft) : currentDraft,
         removedIds,
         removedByRegion,
         rolledBackRegions,
@@ -15544,10 +15641,12 @@ function computeAutoSupportPlanImpl(
                         + `${stressTipUpsizes} tip/cone upsize(s), `
                         + `${stressFlankSpawns} flank spawn(s) applied`);
                 }
-                // Post-FEA top-to-bottom de-densification of low-utilization interior
-                // `grid-*` overhang supports scoped per region with `1.15 * sRegion`
-                // anti-sag neighbor-gap guard and per-region `verifyStress` rollback.
-                if (frameStress.overloadedTips === 0 && frameStress.overloadedMembers === 0) {
+                // Post-FEA top-to-bottom de-densification of low-utilization overhang
+                // supports (interior `grid-*`, consolidated `Leaf` / childless `Branch`,
+                // and bracketed `fill-*`) scoped per region with `1.15 * sRegion`
+                // anti-sag neighbor-gap guard, convex-corner guard, orphan-knot cleanup,
+                // and per-region local FEA delta rollback.
+                {
                     const bracedEntityIds = new Set<string>();
                     const segOwnerById = new Map<string, string>();
                     for (const t of Object.values(draft.trunks ?? {})) {
@@ -15556,6 +15655,7 @@ function computeAutoSupportPlanImpl(
                     for (const b of Object.values(draft.branches ?? {})) {
                         for (const s of b.segments ?? []) segOwnerById.set(s.id, b.id);
                     }
+                    const { countsByHostKey: deDensAttachmentCounts } = buildAttachmentCountsByHostKey(draft);
                     for (const br of Object.values(draft.braces ?? {})) {
                         const ka = draft.knots?.[br.startKnotId];
                         const kb = draft.knots?.[br.endKnotId];
@@ -15566,6 +15666,46 @@ function computeAutoSupportPlanImpl(
                         if (kb?.parentShaftId) {
                             const o = segOwnerById.get(kb.parentShaftId);
                             if (o) bracedEntityIds.add(o);
+                        }
+                    }
+                    for (const ks of Object.values(draft.kickstands ?? {})) {
+                        if (ks.hostSegmentId) {
+                            const o = segOwnerById.get(ks.hostSegmentId);
+                            if (o) bracedEntityIds.add(o);
+                        }
+                        if (ks.hostKnotId) {
+                            const kk = draft.knots?.[ks.hostKnotId];
+                            if (kk?.parentShaftId) {
+                                const o = segOwnerById.get(kk.parentShaftId);
+                                if (o) {
+                                    bracedEntityIds.add(o);
+                                    const hostKey = draft.trunks?.[o]
+                                        ? `trunk:${o}`
+                                        : draft.branches?.[o]
+                                            ? `branch:${o}`
+                                            : undefined;
+                                    if (hostKey) {
+                                        deDensAttachmentCounts.set(hostKey, (deDensAttachmentCounts.get(hostKey) ?? 0) + 1);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    const leafHostedKnotOwners = new Set<string>();
+                    const leafById = draft.leaves ?? {};
+                    for (const k of Object.values(draft.knots ?? {})) {
+                        const ps = k.parentShaftId;
+                        if (!ps) continue;
+                        if (leafById[ps]) {
+                            leafHostedKnotOwners.add(ps);
+                        } else if (ps.endsWith('_cone')) {
+                            const lid = ps.slice(0, -5);
+                            if (leafById[lid]) leafHostedKnotOwners.add(lid);
+                        } else {
+                            const parsedHost = parseKnotHostId(ps);
+                            if (parsedHost && parsedHost.typeId === 'leaf' && leafById[parsedHost.entityId]) {
+                                leafHostedKnotOwners.add(parsedHost.entityId);
+                            }
                         }
                     }
 
@@ -15580,21 +15720,65 @@ function computeAutoSupportPlanImpl(
                         if (seg.utilizationPct > prev) memberUtilByEntity.set(seg.entityId, seg.utilizationPct);
                     }
 
+                    const overhangById = new Map(overhangIslands.map((oh) => [oh.id, oh]));
+                    const resolveEntryRegionId = (entry: ForestLedgerEntry): string | undefined => {
+                        if (entry.islandId) return entry.islandId;
+                        for (const r of overhangIslands) {
+                            if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`)) {
+                                return r.id;
+                            }
+                        }
+                        return undefined;
+                    };
+
+                    const entityRegionById = new Map<string, string>();
+                    for (const entry of forestLedger) {
+                        const rid = resolveEntryRegionId(entry);
+                        if (rid) entityRegionById.set(entry.entityId, rid);
+                    }
+                    const overloadedRegions = new Set<string>();
+                    const overloadedTrunkIds = new Set<string>();
+                    const checkEntityOverloaded = (eid: string, utilPct: number): void => {
+                        if (utilPct <= 100) return;
+                        const rid = entityRegionById.get(eid);
+                        if (rid) overloadedRegions.add(rid);
+                        const tid = owningTrunkId(draft, eid);
+                        if (tid) overloadedTrunkIds.add(tid);
+                    };
+                    for (const [eid, u] of tipUtilByEntity) checkEntityOverloaded(eid, u);
+                    for (const [eid, u] of memberUtilByEntity) checkEntityOverloaded(eid, u);
+                    if (overloadedTrunkIds.size > 0) {
+                        for (const entry of forestLedger) {
+                            const tid = owningTrunkId(draft, entry.entityId);
+                            if (tid && overloadedTrunkIds.has(tid)) {
+                                const rid = entityRegionById.get(entry.entityId);
+                                if (rid) overloadedRegions.add(rid);
+                            }
+                        }
+                    }
+
                     const placedByRegionDeDens = countPlacedByRegion();
                     const regionSpacingById = new Map<string, number>();
                     for (const oh of overhangIslands) {
                         regionSpacingById.set(oh.id, computeRegionSpacing(oh, autoSettings));
                     }
 
-                    const { countsByHostKey: deDensAttachmentCounts } = buildAttachmentCountsByHostKey(draft);
                     const deDensCandidates: DeDensifyRegionCandidate[] = [];
                     for (const entry of forestLedger) {
-                        if (!entry.displayId.startsWith('grid-')) continue;
+                        if (
+                            entry.displayId.startsWith('fill-bumper-')
+                            || entry.displayId.startsWith('collar-')
+                            || entry.displayId.startsWith('start-')
+                            || entry.displayId.startsWith('island-')
+                            || entry.displayId.startsWith('minima-')
+                        ) continue;
+                        if (slimSpikeCandidateIds.has(entry.displayId)) continue;
                         if (entry.kind !== 'trunk' && entry.kind !== 'leaf' && entry.kind !== 'branch') continue;
                         if (gridEnabled && gridHostIds.has(entry.entityId)) continue;
                         if (bracedEntityIds.has(entry.entityId)) continue;
+                        if (entry.kind === 'leaf' && leafHostedKnotOwners.has(entry.entityId)) continue;
 
-                        let entity: { modelId?: string; origin?: SupportOrigin; generatedBy?: string; contactCone?: { pos?: Vec3 }; rootId?: string } | undefined;
+                        let entity: { modelId?: string; origin?: SupportOrigin; generatedBy?: string; contactCone?: { pos?: Vec3 }; rootId?: string; parentKnotId?: string } | undefined;
                         if (entry.kind === 'trunk') {
                             const t = draft.trunks?.[entry.entityId];
                             if (t && (deDensAttachmentCounts.get(`trunk:${t.id}`) ?? 0) === 0) entity = t;
@@ -15610,28 +15794,41 @@ function computeAutoSupportPlanImpl(
                         const tipPos = entity.contactCone?.pos;
                         if (!tipPos) continue;
 
-                        let regionId = entry.islandId;
-                        if (!regionId) {
-                            for (const r of overhangIslands) {
-                                if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`)) {
-                                    regionId = r.id;
-                                    break;
-                                }
-                            }
-                        }
+                        const regionId = entityRegionById.get(entry.entityId);
                         if (!regionId) continue;
+                        if (overloadedRegions.has(regionId)) continue;
                         if (columnBaseByIslandId.has(regionId)) {
-                            const colRegion = overhangIslands.find((r) => r.id === regionId);
+                            const colRegion = overhangById.get(regionId);
                             if (!colRegion || (colRegion.areaMm2 ?? 0) <= 64) continue;
                         }
                         const rb = regionBudgets.get(regionId);
                         if (!rb) continue;
 
+                        let isBracketedRimFill = false;
+                        if (!entry.displayId.startsWith('grid-')) {
+                            const oh = overhangById.get(regionId);
+                            if (!oh || oh.steepFlat || oh.interior) continue;
+                            const ohMaxZ = oh.maxZ ?? oh.baseZ;
+                            if (
+                                (tipPos.z - modelZRange.zMin) <= baseWindowMm
+                                && (ohMaxZ - modelZRange.zMin) <= 1.5 * baseWindowMm
+                            ) continue;
+                            if (
+                                (ohMaxZ - oh.baseZ) >= 0.40
+                                && tipPos.z <= oh.baseZ + Math.max(0.45, 0.18 * (ohMaxZ - oh.baseZ))
+                            ) continue;
+                            isBracketedRimFill = true;
+                        }
+
                         const zNorm = computeZNorm(tipPos.z, modelZRange.zMin, modelZRange.zMax);
                         const uTip = tipUtilByEntity.get(entry.entityId) ?? 0;
-                        const uPeak = Math.max(uTip, memberUtilByEntity.get(entry.entityId) ?? 0);
-                        const uPruneMax = 18.0 + 24.0 * zNorm;
-                        if (uPeak > uPruneMax) continue;
+                        const uMember = memberUtilByEntity.get(entry.entityId) ?? 0;
+                        const uTipMax = 18.0 + 24.0 * zNorm;
+                        const uMemberMax = (entry.kind === 'leaf' || entry.kind === 'branch')
+                            ? (42.0 + 18.0 * zNorm)
+                            : (22.0 + 24.0 * zNorm);
+                        if (uTip > uTipMax || uMember > uMemberMax) continue;
+                        const uPeak = Math.max(uTip, uMember);
 
                         deDensCandidates.push({
                             entityId: entry.entityId,
@@ -15641,6 +15838,8 @@ function computeAutoSupportPlanImpl(
                             uPeak,
                             uTip,
                             rootId: entity.rootId,
+                            parentKnotId: entity.parentKnotId,
+                            ...(isBracketedRimFill ? { isBracketedRimFill: true } : {}),
                         });
                     }
 
@@ -15656,15 +15855,7 @@ function computeAutoSupportPlanImpl(
                                         ? draft.stumps?.[entry.entityId]
                                         : undefined;
                         if (!ent?.contactCone?.pos) continue;
-                        let rid = entry.islandId;
-                        if (!rid) {
-                            for (const r of overhangIslands) {
-                                if (entry.displayId.includes(`-${r.id}-`) || entry.displayId.endsWith(`-${r.id}`)) {
-                                    rid = r.id;
-                                    break;
-                                }
-                            }
-                        }
+                        const rid = entityRegionById.get(entry.entityId);
                         if (!rid) continue;
                         let list = activeTipsByRegion.get(rid);
                         if (!list) {
@@ -15677,6 +15868,15 @@ function computeAutoSupportPlanImpl(
                             uTip: tipUtilByEntity.get(entry.entityId) ?? 0,
                         });
                     }
+
+                    const baseTipUtilByEntity = new Map(tipUtilByEntity);
+                    const baseMemberUtilByEntity = new Map(memberUtilByEntity);
+                    const deDensBaseline: DeDensifyStressBaseline = {
+                        overloadedTips: frameStress.overloadedTips,
+                        overloadedMembers: frameStress.overloadedMembers,
+                        baseTipUtilByEntity,
+                        baseMemberUtilByEntity,
+                    };
 
                     let latestVerifiedStress: typeof frameStress | undefined;
                     const deDensResult = deDensifyLowUtilSupportsTopDown({
@@ -15698,11 +15898,7 @@ function computeAutoSupportPlanImpl(
                                 ...(plateContacts ? { plateContacts } : {}),
                                 taperedConeStress: true,
                             });
-                            const ok =
-                                verifyStress.overloadedTips === 0
-                                && verifyStress.overloadedMembers === 0
-                                && verifyStress.maxTipUtilizationPct <= 85
-                                && verifyStress.maxMemberUtilizationPct <= 85;
+                            const ok = isDeDensifyStressDeltaSafe(verifyStress, deDensBaseline);
                             if (ok) latestVerifiedStress = verifyStress;
                             return {
                                 ok,
@@ -15716,13 +15912,22 @@ function computeAutoSupportPlanImpl(
                         draft = deDensResult.draft;
                         bumpDraftVersion(draft);
                         forestLedger = forestLedger.filter((e) => !deDensResult.removedIds.has(e.entityId));
+                        const refreshedForest = buildForestReport(draft, forestLedger, modelId);
+                        analytics.forestReport.hostCount = refreshedForest.hostCount;
+                        analytics.forestReport.stumpCount = refreshedForest.stumpCount;
+                        analytics.forestReport.leafCount = refreshedForest.leafCount;
+                        analytics.forestReport.branchCount = refreshedForest.branchCount;
+                        analytics.forestReport.stickCount = refreshedForest.stickCount;
+                        analytics.forestReport.twigCount = refreshedForest.twigCount;
+                        analytics.forestReport.trees = refreshedForest.trees;
+                        analytics.forestReport.bareHosts = refreshedForest.bareHosts;
                         if (latestVerifiedStress) {
                             frameStress = {
                                 ...latestVerifiedStress,
                                 ...(frameStress.reinforcedCount !== undefined ? { reinforcedCount: frameStress.reinforcedCount } : {}),
                             };
                             console.log(LOG_PREFIX,
-                                `Post-FEA top-down de-densification: pruned ${deDensResult.removedIds.size} low-utilization upper-Z grid support(s) ` +
+                                `Post-FEA top-down de-densification: pruned ${deDensResult.removedIds.size} low-utilization overhang support(s) ` +
                                 `across ${deDensResult.removedByRegion.size} region(s) ` +
                                 `(max tip ${latestVerifiedStress.maxTipUtilizationPct.toFixed(0)}%, member ${latestVerifiedStress.maxMemberUtilizationPct.toFixed(0)}%)`);
                         }
