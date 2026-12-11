@@ -460,9 +460,13 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
   const panelSizesRef = React.useRef<Record<string, PanelSize>>({});
   const collapsiblePanelsRef = React.useRef<Record<string, CollapsiblePanelRegistration>>({});
 
-  const [layout, setLayout] = React.useState<PanelLayoutState>(() => (
-    isFloatingLayoutPersistenceEnabled() ? loadPanelLayout() : { panels: {} }
-  ));
+  // The first render must not read localStorage: the server has none, so a
+  // first render that applied the saved layout renders different width and
+  // overflow attributes than the HTML it hydrates, and React keeps the server's
+  // attributes. The saved layout is adopted in a layout effect instead, which
+  // runs before the first paint, so nothing flashes.
+  const [layout, setLayout] = React.useState<PanelLayoutState>({ panels: {} });
+  const [layoutRestored, setLayoutRestored] = React.useState(false);
   const [viewportSize, setViewportSize] = React.useState<PanelSize>({ width: 1200, height: 800 });
   const [panelSizeVersion, setPanelSizeVersion] = React.useState(0);
   const [registryVersion, setRegistryVersion] = React.useState(0);
@@ -470,7 +474,29 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
   const [dropTarget, setDropTarget] = React.useState<DropTarget | null>(null);
   const [panelResize, setPanelResize] = React.useState<{ panelId: string; startX: number; startWidth: number } | null>(null);
   const [windowContextMenu, setWindowContextMenu] = React.useState<WindowContextMenuState | null>(null);
-  const [persistLayout, setPersistLayout] = React.useState<boolean>(() => isFloatingLayoutPersistenceEnabled());
+  const [persistLayout, setPersistLayout] = React.useState(true);
+
+  // Adopt the saved layout before the first paint. Panels that are absent from
+  // the save keep the placement the provider below gives them.
+  React.useLayoutEffect(() => {
+    /* eslint-disable react-hooks/set-state-in-effect -- localStorage is not
+       available to the server, so the saved layout can only be applied after
+       hydration. Reading it here, in a layout effect, lands it before the first
+       paint; reading it during render is what hydrated a different layout than
+       the server's HTML. */
+    const persistenceEnabled = isFloatingLayoutPersistenceEnabled();
+    setPersistLayout(persistenceEnabled);
+
+    if (persistenceEnabled) {
+      const stored = loadPanelLayout();
+      if (Object.keys(stored.panels).length > 0) {
+        setLayout((previous) => ({ panels: { ...previous.panels, ...stored.panels } }));
+      }
+    }
+
+    setLayoutRestored(true);
+    /* eslint-enable react-hooks/set-state-in-effect */
+  }, []);
 
   const panelEntries = React.useMemo(() => flattenPanelChildren(children), [children]);
   const hiddenPanelIds = React.useMemo(
@@ -564,7 +590,6 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
     if (typeof window === 'undefined') return;
 
     const sync = () => setPersistLayout(isFloatingLayoutPersistenceEnabled());
-    sync();
     window.addEventListener(FLOATING_LAYOUT_PERSISTENCE_EVENT, sync as EventListener);
     window.addEventListener('storage', sync);
 
@@ -575,7 +600,7 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
   }, []);
 
   React.useEffect(() => {
-    if (!persistLayout || typeof window === 'undefined') return;
+    if (!layoutRestored || !persistLayout || typeof window === 'undefined') return;
     try {
       window.localStorage.setItem(FLOATING_LAYOUT_STORAGE_KEY, JSON.stringify({
         version: 6,
@@ -584,7 +609,7 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
     } catch {
       // Ignore storage failures.
     }
-  }, [layout, persistLayout]);
+  }, [layout, layoutRestored, persistLayout]);
 
   const handlePanelSizeChange = React.useCallback((panelId: string, size: PanelSize) => {
     const previous = panelSizesRef.current[panelId];
