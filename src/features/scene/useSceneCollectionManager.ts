@@ -211,6 +211,7 @@ import {
   findPrinterProfileForBundle,
   toVoxlPrinterBundle,
 } from '@/features/profiles/voxlPrinterBundle';
+import { sceneUsesMultiTankMaterials } from '@/features/profiles/tankMaterials';
 import type { VoxlPrinterBundle } from '@/features/scene/voxl/types';
 import { base64ToBytes } from '@/utils/base64';
 import { snapshotGeometryPositions } from '@/utils/geometrySnapshot';
@@ -7700,9 +7701,7 @@ export function useSceneCollectionManager(options?: {
               const recordedName = typeof recordedPrinter.printer.name === 'string' && recordedPrinter.printer.name.trim().length > 0
                 ? recordedPrinter.printer.name
                 : undefined;
-              const sceneUsesMultiTankMaterials = document.models.some((entry) => (
-                !!entry.materialProfileId || (entry.bodyMaterialProfileIds?.some((id) => !!id) ?? false)
-              ));
+              const usesMultiTankMaterials = sceneUsesMultiTankMaterials(document.models);
               const requiredMaterialIds = new Set<string>();
               for (const entry of document.models) {
                 if (entry.materialProfileId) requiredMaterialIds.add(entry.materialProfileId);
@@ -7725,7 +7724,7 @@ export function useSceneCollectionManager(options?: {
               setPrinterMismatch({
                 bundle: recordedPrinter,
                 ...(sceneMaterials.length > 0 ? { materials: sceneMaterials } : {}),
-                sceneUsesMultiTankMaterials,
+                sceneUsesMultiTankMaterials: usesMultiTankMaterials,
                 currentMaterialMode: currentPrinter.materialMode,
                 ...(recordedName ? { recordedName } : {}),
                 recordedBuildVolumeMm: { ...recordedVolume },
