@@ -424,7 +424,8 @@ export function computeForceBudgetRegionHeadroom(
             }
             if (!anyInBand) return 0;
         }
-        return Math.max(0, rb.nMaxStructural - curPlaced);
+        const maxAllowed = surface?.steepFlat ? rb.nMax : rb.nMaxStructural;
+        return Math.max(0, maxAllowed - curPlaced);
     }
     if (surface?.steepFlat) {
         const maxSteep = computeSteepFlatForceBudgetMaxContacts(surface, settings, {
@@ -897,7 +898,7 @@ export function computeForceBudget(input: ForceBudgetInput): ForceBudgetReport {
         let sliceCompLabels: Int32Array | null = null;
         let compNearest: Array<TipPlanIndex | null> | null = null;
         let compCoreNearest: Array<TipPlanIndex | null> | null = null;
-        if (layers.length > 1) {
+        if (layers.length > 1 && ungroundedColumns.length > 0) {
             const labeled = labelStefanComponents(field);
             if (labeled.count >= 2) {
                 sliceCompLabels = labeled.labels;
