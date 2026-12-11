@@ -41,8 +41,8 @@ pub const PROTOCOL_VERSION: u32 = 2;
 
 pub use frame::{read_frame, write_frame, Frame, FrameError, FrameKind, MAX_FRAME_BYTES};
 pub use harness::{
-    serve, EncodeStart, Encoder, Importer, LayerRef, NoCapabilities, PluginCapabilities,
-    PluginIdentity, PreviewTank,
+    host_version, serve, EncodeStart, Encoder, Importer, LayerRef, NoCapabilities,
+    PluginCapabilities, PluginIdentity, PreviewTank,
 };
 pub use protocol::{
     Capability, FormatDecl, HostMessage, PluginMessage, PreviewTankEntry, Transport,

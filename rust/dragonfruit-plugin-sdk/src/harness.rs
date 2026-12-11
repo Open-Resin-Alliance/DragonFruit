@@ -7,11 +7,24 @@
 
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use crate::frame::{read_frame, write_json, FrameError, FrameKind};
 use crate::protocol::{Capability, FormatDecl, HostMessage, PluginMessage, Transport};
 use crate::ring::{read_layout, release_slot, slot_view, RingLayout, SlotKind};
 use crate::PROTOCOL_VERSION;
+
+static HOST_VERSION: OnceLock<String> = OnceLock::new();
+
+/// The application version the host announced in its `hello` frame.
+///
+/// Set once by the handshake, before any capability message. A plugin that
+/// stamps its output with the host's version reads this instead of hardcoding
+/// a number that goes stale with the next host release; `None` means the
+/// handshake has not completed in this process.
+pub fn host_version() -> Option<&'static str> {
+    HOST_VERSION.get().map(String::as_str)
+}
 
 /// What a plugin declares about itself. The host checks every field against the
 /// manifest it imported, so a plugin cannot advertise a capability the package
@@ -172,8 +185,13 @@ pub fn serve<R: Read, W: Write, C: PluginCapabilities>(
 
     let (proto, transport) = match message {
         HostMessage::Hello {
-            proto, transport, ..
-        } => (proto, transport),
+            proto,
+            transport,
+            app_version,
+        } => {
+            let _ = HOST_VERSION.set(app_version);
+            (proto, transport)
+        }
         HostMessage::Shutdown => return Ok(()),
         _ => {
             return fail(
