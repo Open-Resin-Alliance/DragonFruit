@@ -266,12 +266,19 @@ export function resolveBatchedInlineRootInstance(
 export function resolveBatchedShaftJointDiameter(
     jointDiameter: number,
     localShaftDiameterMm?: number,
+    options?: { flushToShaft?: boolean },
 ): number {
-    const blended = jointDiameter - SCENE_JOINT_DIAMETER_BLEND_MM;
-    const shaftFloor = typeof localShaftDiameterMm === 'number'
+    const hasLocalShaft = typeof localShaftDiameterMm === 'number'
         && Number.isFinite(localShaftDiameterMm)
-        && localShaftDiameterMm > 0
-        ? localShaftDiameterMm * 1.02
+        && localShaftDiameterMm > 0;
+    if (options?.flushToShaft) {
+        // Stick joints sit flush with the adjacent shaft: zero 1.02x overshoot
+        // and zero -0.075 mm pinch below localShaftDiameterMm.
+        return Math.max(0.001, hasLocalShaft ? localShaftDiameterMm! : jointDiameter);
+    }
+    const blended = jointDiameter - SCENE_JOINT_DIAMETER_BLEND_MM;
+    const shaftFloor = hasLocalShaft
+        ? localShaftDiameterMm! * 1.02
         : 0;
     return Math.max(0.001, blended, shaftFloor);
 }
@@ -2396,13 +2403,18 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
                     return map;
                 })()
                 : null;
+            const isFlushStick = descriptor.id === 'stick';
             const pushTypeJoints = inlineMetaBySupport
                 ? (color: string, joints: InstancedJoint[]) => pushJoints(color, joints, (joint) => {
                     const meta = joint.supportId ? inlineMetaBySupport.get(joint.supportId) : undefined;
                     return resolveBatchedInlineRootJointDiameter(joint.diameter, meta?.maxSegDia, meta?.coneBody);
                 })
                 : (color: string, joints: InstancedJoint[]) => pushJoints(color, joints, (joint) => (
-                    resolveBatchedShaftJointDiameter(joint.diameter, localShaftDiaByJointId?.get(joint.id))
+                    resolveBatchedShaftJointDiameter(
+                        joint.diameter,
+                        localShaftDiaByJointId?.get(joint.id),
+                        isFlushStick ? { flushToShaft: true } : undefined,
+                    )
                 ));
 
             collectSceneBatchedTypeJoints(

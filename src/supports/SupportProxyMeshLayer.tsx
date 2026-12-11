@@ -329,14 +329,19 @@ export function collectProxyPrimitives(
     });
   };
 
-  const pushJoint = (joint: InstancedJoint, dedupeKey?: string, diameterBlendMm: number = PROXY_JOINT_DIAMETER_BLEND_MM) => {
+  const pushJoint = (
+    joint: InstancedJoint,
+    dedupeKey?: string,
+    diameterBlendMm: number = PROXY_JOINT_DIAMETER_BLEND_MM,
+    minDiameterMm = 0,
+  ) => {
     const seen = ensureJointSeenSet(joint.modelId);
     const key = dedupeKey ?? joint.id;
     if (seen.has(key)) return;
     seen.add(key);
     ensureModel(joint.modelId).joints.push({
       ...joint,
-      diameter: Math.max(0.001, joint.diameter - diameterBlendMm),
+      diameter: Math.max(0.001, minDiameterMm, joint.diameter - diameterBlendMm),
     });
   };
 

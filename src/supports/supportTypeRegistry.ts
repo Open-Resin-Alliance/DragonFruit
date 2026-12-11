@@ -1562,6 +1562,8 @@ export interface ContactBridgeRequest {
     bPos: { x: number; y: number; z: number };
     bNormal: { x: number; y: number; z: number };
     shaftDiameterMm?: number;
+    /** Active trunk shaft ceiling: Stick bridges never exceed this diameter. */
+    maxShaftDiameterMm?: number;
     tipContactDiameterMm?: number;
     /**
      * Checked for clearance when given, so a preview can show the failure.

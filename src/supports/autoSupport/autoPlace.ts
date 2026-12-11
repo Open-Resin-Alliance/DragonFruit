@@ -2427,6 +2427,24 @@ function shaftOwnerInDraft(draft: SupportState, shaftId: string): string {
     return shaftId;
 }
 
+/** Active trunk shaft ceiling on `modelId` (max placed trunk shaft, or `fallbackShaftDiameterMm`). */
+function activeModelTrunkShaftCeilingMm(
+    draft: SupportState,
+    modelId: string,
+    fallbackShaftDiameterMm: number,
+): number {
+    let maxTrunkDia = 0;
+    for (const trunk of Object.values(draft.trunks ?? {})) {
+        if (trunk.modelId !== modelId) continue;
+        for (const seg of trunk.segments ?? []) {
+            if (typeof seg.diameter === 'number' && Number.isFinite(seg.diameter) && seg.diameter > maxTrunkDia) {
+                maxTrunkDia = seg.diameter;
+            }
+        }
+    }
+    return maxTrunkDia > 0 ? maxTrunkDia : fallbackShaftDiameterMm;
+}
+
 /**
  * Replace an overloaded leaf with a branch on the same host knot.
  *
@@ -3326,9 +3344,11 @@ export function placeOneCandidate(
         const cappedBridgeTip = candidate.tipDiameterMm !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
             : (bridgeSizing.tipContactDiameterMm ?? band.tipContactDiameterMm);
+        const bridgeShaftDia = bridgeSizing.shaftDiameterMm ?? band.shaftDiameterMm;
         const bridge = mesh
             ? buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
-                shaftDiameterMm: bridgeSizing.shaftDiameterMm ?? band.shaftDiameterMm,
+                shaftDiameterMm: bridgeShaftDia,
+                maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(d, candidate.modelId, bridgeShaftDia),
                 tipContactDiameterMm: cappedBridgeTip,
             })
             : null;
@@ -3858,8 +3878,10 @@ export function placeOneCandidate(
         const cappedBridgeTip = candidate.tipDiameterMm !== undefined
             ? Math.max(MIN_CONTACT_TIP_DIAMETER_MM, candidate.tipDiameterMm)
             : (overrides.tipContactDiameterMm ?? band.tipContactDiameterMm);
+        const rescueShaftDia = overrides.shaftDiameterMm ?? band.shaftDiameterMm;
         let cavityResult: Pick<NonNullable<ReturnType<typeof buildCavityBridge>>, 'kind' | 'entity'> | null = buildCavityBridge(tipPos, tipNormal, candidate.modelId, mesh, {
-            shaftDiameterMm: overrides.shaftDiameterMm ?? band.shaftDiameterMm,
+            shaftDiameterMm: rescueShaftDia,
+            maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(d, candidate.modelId, rescueShaftDia),
             tipContactDiameterMm: cappedBridgeTip,
         });
         if (!cavityResult && (candidate.source !== 'overhang' || !candidate.interior)) {
@@ -9095,7 +9117,7 @@ function placeSlenderStabilizerRungs(params: {
         const upperBodyDia = upperCone.profile.bodyDiameterMm;
         if (upperBodyDia < seg0.diameter - 1e-6) {
             if (upperBodyDia >= Math.max(upperCone.profile.contactDiameterMm * 1.4, 0.45)) {
-                const nextJointDia = upperBodyDia + JOINT_DIAMETER_OFFSET_MM;
+                const nextJointDia = upperBodyDia;
                 nextSegments = [
                     {
                         ...seg0,
@@ -9451,6 +9473,7 @@ function placeSlenderStabilizerRungs(params: {
                                 mesh: resolvedMesh,
                                 tipContactDiameterMm: tipDiaMm,
                                 shaftDiameterMm: band.shaftDiameterMm,
+                                maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(draft, modelId, band.shaftDiameterMm),
                                 edgeSafeguards: true,
                                 origin: 'stabilizer',
                             });
@@ -9628,6 +9651,7 @@ function placeSlenderStabilizerRungs(params: {
                         {
                             tipContactDiameterMm: tipDiaMm,
                             shaftDiameterMm: band.shaftDiameterMm,
+                            maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(draft, modelId, band.shaftDiameterMm),
                             origin: 'stabilizer',
                         },
                     );
@@ -13898,6 +13922,7 @@ function computeAutoSupportPlanImpl(
                                     {
                                         tipContactDiameterMm: conTipDia,
                                         shaftDiameterMm: activeBand.shaftDiameterMm,
+                                        maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(draftWithoutOld, modelId, activeBand.shaftDiameterMm),
                                     },
                                 );
                                 if (!built) return null;
@@ -15589,6 +15614,7 @@ function computeAutoSupportPlanImpl(
                                             resolvedMesh,
                                             {
                                                 shaftDiameterMm: activeBand.shaftDiameterMm,
+                                                maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(draft, modelId, activeBand.shaftDiameterMm),
                                                 tipContactDiameterMm: spawnTipDia,
                                                 origin: target.origin ?? 'overhang',
                                             },
@@ -15673,6 +15699,10 @@ function computeAutoSupportPlanImpl(
                                 ?? cone.profile?.bodyDiameterMm
                                 ?? activeSizingBand(autoSettings).shaftDiameterMm;
                             // C1: Phase 5 stress struts intentionally co-locate without tipIndex rejection
+                            const strutMaxShaftMm = Math.min(
+                                shaftDiameterMm,
+                                activeModelTrunkShaftCeilingMm(draft, modelId, shaftDiameterMm),
+                            );
                             const bridge = buildCavityBridge(
                                 cone.pos,
                                 cone.surfaceNormal ?? cone.normal ?? { x: 0, y: 0, z: -1 },
@@ -15680,6 +15710,7 @@ function computeAutoSupportPlanImpl(
                                 resolvedMesh,
                                 {
                                     shaftDiameterMm,
+                                    maxShaftDiameterMm: strutMaxShaftMm,
                                     tipContactDiameterMm: cone.profile?.maxContactDiameterMm
                                         ?? activeSizingBand(autoSettings).tipContactDiameterMm,
                                     origin: 'spike',
@@ -16398,6 +16429,7 @@ export function closeResidualSliceIslands(
 
         const bridge = buildCavityBridge(tipPos, tipNormal, modelId, mesh, {
             shaftDiameterMm: band.shaftDiameterMm,
+            maxShaftDiameterMm: activeModelTrunkShaftCeilingMm(draft, modelId, band.shaftDiameterMm),
             tipContactDiameterMm: tipDiameterMm,
         });
         if (bridge) {

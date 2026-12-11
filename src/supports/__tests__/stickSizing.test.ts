@@ -1,11 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import * as THREE from 'three';
 
+import { initializeBVH } from '../../utils/bvh';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
+import { buildCavityBridge } from '../SupportTypes/Trunk/useTrunkPlacement';
 import { setSettings } from '../Settings/state';
 import { createDefaultSettings } from '../Settings/types';
 import { activeSizingBand } from '../autoSupport/parameterSizing';
 import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
+import '../SupportTypes/Stick/stickRegistration';
+import '../SupportTypes/Twig/twigRegistration';
+
+initializeBVH();
 
 /**
  * A stick built for auto supports carries the tier band; a manual one carries
@@ -99,4 +106,131 @@ test('recomputes disk thickness and socket position after final cone axis clamp'
     } finally {
         setSettings(createDefaultSettings());
     }
+});
+
+test('PR-C3: buildStick clamps shaft <= maxShaftDiameterMm, body <= shaft, and sets flush joints (zero +0.10mm bulge)', () => {
+    const studio = createDefaultSettings();
+    setSettings({
+        ...studio,
+        shaft: { ...studio.shaft, diameterMm: 1.40 },
+        tip: { ...studio.tip, contactDiameterMm: 0.35, bodyDiameterMm: 1.50 },
+    });
+
+    try {
+        const cappedAuto = buildStick({
+            modelId: 'm-cap',
+            aPos: { x: 0, y: 0, z: 6 },
+            aNormal: { x: 0, y: 0, z: 1 },
+            bPos: { x: 0, y: 0, z: 31 },
+            bNormal: { x: 0, y: 0, z: -1 },
+            shaftDiameterMm: 1.45,
+            maxShaftDiameterMm: 0.80,
+            tipContactDiameterMm: 0.35,
+        });
+        assert.equal(cappedAuto.error, undefined);
+        const segAuto = cappedAuto.stick.segments[0];
+        assert.ok(segAuto.bottomJoint && segAuto.topJoint);
+        assert.ok(
+            segAuto.diameter <= 0.80 + 1e-6,
+            `expected capped shaft <= 0.80 mm, got ${segAuto.diameter}`,
+        );
+        assert.ok(
+            cappedAuto.stick.contactConeA.profile.bodyDiameterMm <= segAuto.diameter + 1e-6,
+            `coneA body (${cappedAuto.stick.contactConeA.profile.bodyDiameterMm}) must be <= shaft (${segAuto.diameter})`,
+        );
+        assert.ok(
+            cappedAuto.stick.contactConeB.profile.bodyDiameterMm <= segAuto.diameter + 1e-6,
+            `coneB body (${cappedAuto.stick.contactConeB.profile.bodyDiameterMm}) must be <= shaft (${segAuto.diameter})`,
+        );
+        assert.equal(
+            segAuto.bottomJoint.diameter,
+            segAuto.diameter,
+            `stick bottomJoint must be flush (${segAuto.diameter}), got ${segAuto.bottomJoint.diameter}`,
+        );
+        assert.equal(
+            segAuto.topJoint.diameter,
+            segAuto.diameter,
+            `stick topJoint must be flush (${segAuto.diameter}), got ${segAuto.topJoint.diameter}`,
+        );
+
+        const cappedManual = buildStick({
+            modelId: 'm-cap',
+            aPos: { x: 0, y: 0, z: 6 },
+            aNormal: { x: 0, y: 0, z: 1 },
+            bPos: { x: 0, y: 0, z: 20 },
+            bNormal: { x: 0, y: 0, z: -1 },
+            maxShaftDiameterMm: 1.20,
+        });
+        assert.equal(cappedManual.error, undefined);
+        const segManual = cappedManual.stick.segments[0];
+        assert.ok(segManual.bottomJoint && segManual.topJoint);
+        assert.ok(segManual.diameter <= 1.20 + 1e-6, `expected manual capped shaft <= 1.20 mm, got ${segManual.diameter}`);
+        assert.ok(cappedManual.stick.contactConeA.profile.bodyDiameterMm <= segManual.diameter + 1e-6);
+        assert.ok(cappedManual.stick.contactConeB.profile.bodyDiameterMm <= segManual.diameter + 1e-6);
+        assert.equal(segManual.bottomJoint.diameter, segManual.diameter);
+        assert.equal(segManual.topJoint.diameter, segManual.diameter);
+    } finally {
+        setSettings(createDefaultSettings());
+    }
+});
+
+test('PR-C3: buildCavityBridge (>12mm Stick) caps shaft <= maxShaftDiameterMm (0.80 Light / 1.20) with flush joints', () => {
+    const floorGeom = new THREE.BoxGeometry(40, 40, 2);
+    floorGeom.translate(0, 0, 5); // top face at z = 6
+    (floorGeom as THREE.BufferGeometry & { computeBoundsTree?: () => void }).computeBoundsTree?.();
+    const mesh = new THREE.Mesh(floorGeom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+
+    // 25 mm vertical gap (ceiling z = 31 -> floor z = 6)
+    const lightBridge = buildCavityBridge(
+        { x: 0, y: 0, z: 31 },
+        { x: 0, y: 0, z: -1 },
+        'm-cavity-cap',
+        mesh,
+        {
+            shaftDiameterMm: 0.80,
+            maxShaftDiameterMm: 0.80,
+            tipContactDiameterMm: 0.30,
+        },
+    );
+    assert.ok(lightBridge && lightBridge.kind === 'stick', 'expected 25 mm stick cavity bridge');
+    const lightStick = lightBridge.entity as unknown as {
+        segments: Array<{ diameter: number; bottomJoint?: { diameter: number }; topJoint?: { diameter: number } }>;
+        contactConeA: { profile: { bodyDiameterMm: number } };
+        contactConeB: { profile: { bodyDiameterMm: number } };
+    };
+    const lightSeg = lightStick.segments[0];
+    assert.ok(lightSeg.bottomJoint && lightSeg.topJoint);
+    assert.ok(
+        lightSeg.diameter <= 0.80 + 1e-6,
+        `Light 25 mm stick must stay <= 0.80 mm active trunk ceiling, got ${lightSeg.diameter}`,
+    );
+    assert.ok(lightStick.contactConeA.profile.bodyDiameterMm <= lightSeg.diameter + 1e-6);
+    assert.ok(lightStick.contactConeB.profile.bodyDiameterMm <= lightSeg.diameter + 1e-6);
+    assert.equal(lightSeg.bottomJoint.diameter, lightSeg.diameter);
+    assert.equal(lightSeg.topJoint.diameter, lightSeg.diameter);
+
+    const medBridge = buildCavityBridge(
+        { x: 0, y: 0, z: 31 },
+        { x: 0, y: 0, z: -1 },
+        'm-cavity-cap',
+        mesh,
+        {
+            shaftDiameterMm: 1.00,
+            maxShaftDiameterMm: 1.20,
+            tipContactDiameterMm: 0.35,
+        },
+    );
+    assert.ok(medBridge && medBridge.kind === 'stick', 'expected 25 mm stick cavity bridge');
+    const medStick = medBridge.entity as unknown as typeof lightStick;
+    const medSeg = medStick.segments[0];
+    assert.ok(medSeg.bottomJoint && medSeg.topJoint);
+    assert.ok(
+        medSeg.diameter <= 1.20 + 1e-6 && medSeg.diameter > 1.00,
+        `25 mm stick with 1.20 mm trunk cap should thicken within (1.00, 1.20], got ${medSeg.diameter}`,
+    );
+    assert.ok(medStick.contactConeA.profile.bodyDiameterMm <= medSeg.diameter + 1e-6);
+    assert.ok(medStick.contactConeB.profile.bodyDiameterMm <= medSeg.diameter + 1e-6);
+    assert.equal(medSeg.bottomJoint.diameter, medSeg.diameter);
+    assert.equal(medSeg.topJoint.diameter, medSeg.diameter);
 });

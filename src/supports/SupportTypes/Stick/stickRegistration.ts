@@ -27,6 +27,7 @@ registerContactBridgeBuilder('stick', (request) => {
         bPos: request.bPos,
         bNormal: request.bNormal,
         shaftDiameterMm: request.shaftDiameterMm,
+        maxShaftDiameterMm: request.maxShaftDiameterMm,
         tipContactDiameterMm: request.tipContactDiameterMm,
         mesh: request.mesh as THREE.Mesh | undefined,
         ...(request.origin ? { origin: request.origin } : {}),
@@ -62,12 +63,16 @@ registerContactBridgeBuilder('stick', (request) => {
 // first cone and runs to the second, with the first cone drawn separately.
 registerSupportExportGroup<Stick>('stick', (stick) => {
     const startPos = getFinalSocketPosition(stick.contactConeA);
-    const group: THREE.Group = SupportGeometryGenerator.generateSupportGroup({
-        id: stick.id,
-        startPos,
-        segments: stick.segments,
-        contactCone: stick.contactConeB,
-    });
+    const group: THREE.Group = SupportGeometryGenerator.generateSupportGroup(
+        {
+            id: stick.id,
+            startPos,
+            segments: stick.segments,
+            contactCone: stick.contactConeB,
+        },
+        undefined,
+        { flushJoints: true },
+    );
     addModelMetadata(group, stick.modelId);
     appendConeGeometry(group, stick.contactConeA);
     return group;

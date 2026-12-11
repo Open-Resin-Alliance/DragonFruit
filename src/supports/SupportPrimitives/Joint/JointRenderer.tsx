@@ -31,6 +31,26 @@ interface JointRendererProps {
     // state as its own. Used for Twig disk-end joints so the joint and disk
     // act as one selectable part.
     attachedToDiskId?: string;
+    /** When set (Stick joints), render flush at this shaft diameter both selected and unselected. */
+    flushShaftDiameterMm?: number;
+}
+
+export function resolveJointRendererDisplayDiameter(
+    jointDiameter: number,
+    isParentSelected: boolean,
+    flushShaftDiameterMm?: number,
+): number {
+    if (
+        typeof flushShaftDiameterMm === 'number'
+        && Number.isFinite(flushShaftDiameterMm)
+        && flushShaftDiameterMm > 0
+    ) {
+        return Math.max(0.001, flushShaftDiameterMm);
+    }
+    const resolvedDiameter = jointDiameter ?? 0;
+    const minBlendedFloor = Math.min(resolvedDiameter, (resolvedDiameter / 1.10) * 1.02);
+    const blendedDiameter = Math.max(0.001, minBlendedFloor, resolvedDiameter - JOINT_DIAMETER_OFFSET_MM * 0.75);
+    return isParentSelected ? resolvedDiameter : blendedDiameter;
 }
 
 export function JointRenderer({ 
@@ -48,11 +68,13 @@ export function JointRenderer({
     raycast,
     enablePicking = true,
     attachedToDiskId,
+    flushShaftDiameterMm,
 }: JointRendererProps) {
-    const resolvedDiameter = joint.diameter ?? 0;
-    const minBlendedFloor = Math.min(resolvedDiameter, (resolvedDiameter / 1.10) * 1.02);
-    const blendedDiameter = Math.max(0.001, minBlendedFloor, resolvedDiameter - JOINT_DIAMETER_OFFSET_MM * 0.75);
-    const displayDiameter = isParentSelected ? resolvedDiameter : blendedDiameter;
+    const displayDiameter = resolveJointRendererDisplayDiameter(
+        joint.diameter ?? 0,
+        isParentSelected,
+        flushShaftDiameterMm,
+    );
     const radius = displayDiameter / 2;
     const groupRef = useRef<THREE.Group>(null);
     const [frontBlockingModelId, setFrontBlockingModelId] = useState<string | null>(null);

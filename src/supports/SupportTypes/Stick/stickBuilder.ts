@@ -5,7 +5,6 @@ import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/Con
 import { getSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
-import { getJointDiameter } from '../../constants';
 import { isShaftBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { checkShaftCollision } from '../../PlacementLogic/CollisionUtils';
 import { clampConeAxisDeviationFromSurfaceNormal } from '../../PlacementLogic/ConeAxisPolicy';
@@ -16,6 +15,8 @@ export interface StickBuildInput {
     modelId: string;
     /** Auto-support tier overrides — absent for manual placement. */
     shaftDiameterMm?: number;
+    /** Active trunk shaft ceiling: Stick shaft never exceeds this diameter. */
+    maxShaftDiameterMm?: number;
     tipContactDiameterMm?: number;
     aPos: Vec3;
     aNormal: Vec3;
@@ -87,9 +88,17 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
     // Auto-support tier overrides (absent for manual placement). The tier
     // band sizes the stick; the active Support Studio preset must not, or an
     // auto run inherits whatever profile the user last selected by hand.
-    const tipContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
+    const rawTipContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const rawShaftDiameter = input.shaftDiameterMm ?? settings.shaft.diameterMm;
-    const shaftDiameter = Math.max(tipContactDiameterMm, rawShaftDiameter);
+    const hasShaftCap = typeof input.maxShaftDiameterMm === 'number'
+        && Number.isFinite(input.maxShaftDiameterMm)
+        && input.maxShaftDiameterMm > 0;
+    const tipContactDiameterMm = hasShaftCap
+        ? Math.min(rawTipContactDiameterMm, input.maxShaftDiameterMm!)
+        : rawTipContactDiameterMm;
+    const shaftDiameter = hasShaftCap
+        ? Math.min(input.maxShaftDiameterMm!, Math.max(tipContactDiameterMm, rawShaftDiameter))
+        : Math.max(tipContactDiameterMm, rawShaftDiameter);
     const rawBodyDiameterMm = input.shaftDiameterMm !== undefined ? shaftDiameter : settings.tip.bodyDiameterMm;
     const bodyDiameterMm = Math.max(tipContactDiameterMm, Math.min(rawBodyDiameterMm, shaftDiameter));
 
@@ -104,7 +113,8 @@ export function buildStick(input: StickBuildInput): StickBuildResult {
         standoffAngleThreshold: settings.tip.standoffAngleThreshold ?? Math.PI / 4,
     };
 
-    const jointDiameter = getJointDiameter(shaftDiameter);
+    // Stick joints stay flush with the shaft (zero +JOINT_DIAMETER_OFFSET_MM bulge).
+    const jointDiameter = shaftDiameter;
 
     const surfaceNormalA = new THREE.Vector3(aNormal.x, aNormal.y, aNormal.z);
     if (surfaceNormalA.lengthSq() < GEOMETRY_EPSILON) surfaceNormalA.set(0, 0, 1);

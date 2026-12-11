@@ -25,10 +25,10 @@ registerSupportProxyGeometry<Stick>('stick', (stick, ctx) => {
       ctx.pushJoint({
         id: segment.bottomJoint.id,
         pos: segment.bottomJoint.pos,
-        diameter: segment.bottomJoint.diameter,
+        diameter: segment.diameter,
         supportId: stick.id,
         modelId: stick.modelId,
-      });
+      }, undefined, 0, segment.diameter);
     }
 
     const start = segment.bottomJoint?.pos ?? getFinalSocketPosition(stick.contactConeA);
@@ -40,10 +40,10 @@ registerSupportProxyGeometry<Stick>('stick', (stick, ctx) => {
       ctx.pushJoint({
         id: segment.topJoint.id,
         pos: segment.topJoint.pos,
-        diameter: segment.topJoint.diameter,
+        diameter: segment.diameter,
         supportId: stick.id,
         modelId: stick.modelId,
-      });
+      }, undefined, 0, segment.diameter);
     }
   }
 });

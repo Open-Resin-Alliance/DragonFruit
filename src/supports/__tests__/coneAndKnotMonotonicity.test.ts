@@ -193,8 +193,9 @@ test('H5: Trunk, Branch, and Stick builders clamp cone body <= shaft, floor shaf
         const sShaft = stickRes.stick.segments[0]!.diameter;
         assert.ok(stickRes.stick.contactConeA.profile.bodyDiameterMm <= sShaft + 1e-6);
         assert.ok(stickRes.stick.contactConeB.profile.bodyDiameterMm <= sShaft + 1e-6);
-        assert.ok(stickRes.stick.segments[0]!.bottomJoint!.diameter >= sShaft + JOINT_DIAMETER_OFFSET_MM - 1e-6);
-        assert.ok(stickRes.stick.segments[0]!.topJoint!.diameter >= sShaft + JOINT_DIAMETER_OFFSET_MM - 1e-6);
+        // Stick joints sit flush at the shaft diameter (no +0.10mm bulge); Trunk/Branch keep H5 above.
+        assert.ok(Math.abs(stickRes.stick.segments[0]!.bottomJoint!.diameter - sShaft) <= 1e-6);
+        assert.ok(Math.abs(stickRes.stick.segments[0]!.topJoint!.diameter - sShaft) <= 1e-6);
 
         // Stick: contact > shaft
         const stickWideContact = buildStick({

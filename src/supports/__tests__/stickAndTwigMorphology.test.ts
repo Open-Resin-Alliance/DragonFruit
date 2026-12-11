@@ -14,8 +14,11 @@ import { buildContactBridge, createEmptySupportCollections } from '../supportTyp
 import { SupportGeometryGenerator } from '../exportGeometry/SupportGeometryGenerator';
 import { buildSupportExportGroup } from '../exportGeometry/seam';
 import { resolveBatchedShaftJointDiameter } from '../SupportRenderer';
-import { buildSupportAndRaftWorldTriangles } from '../../features/slicing/rasterLayerZipExport';
-import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot } from '../state';
+import { resolveJointRendererDisplayDiameter } from '../SupportPrimitives/Joint/JointRenderer';
+import { collectProxyPrimitives } from '../SupportProxyMeshLayer';
+import { buildSupportAndRaftWorldTriangles, resolveRasterJointDiameter } from '../../features/slicing/rasterLayerZipExport';
+import { computeSupportAndRaftResinMl } from '../../features/printing/supportResinVolume';
+import { getSnapshot, resetKickstandsInState, resetStore, setSnapshot, updateSegmentDiametersAndJoints } from '../state';
 import { DEFAULT_RAFT_SETTINGS } from '../Rafts/Crenelated/RaftDefaults';
 import { getRaftStateSnapshot, seedRaftStateSnapshot } from '../Rafts/Crenelated/RaftState';
 import { computeAutoSupportPlan } from '../autoSupport/autoPlace';
@@ -24,7 +27,7 @@ import { setModelMesh } from '../autoSupport/meshStore';
 import { createDefaultAutoSupportSettings } from '../autoSupport/settings';
 import { detectSlenderSubVolumes } from '../autoSupport/slenderSubVolume';
 import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
-import type { SupportState, Twig } from '../types';
+import type { Stick, SupportState, Twig } from '../types';
 import '../SupportTypes/Stick/stickRegistration';
 import '../SupportTypes/Twig/twigRegistration';
 
@@ -407,10 +410,186 @@ test('M-C1a.2: stabilizer scenic Stick preserves lower cone bodyDiameterMm and c
                 st.contactConeA.profile.bodyDiameterMm > st.contactConeA.profile.contactDiameterMm + 0.1,
                 `stick ${st.id} lower coneA crushed to contactDiameterMm (${st.contactConeA.profile.bodyDiameterMm} vs ${st.contactConeA.profile.contactDiameterMm})`,
             );
+            assert.ok(
+                Math.abs(seg.bottomJoint.diameter - seg.diameter) <= 1e-6,
+                `stabilizer stick ${st.id} bottomJoint (${seg.bottomJoint.diameter}) must be flush with shaft (${seg.diameter})`,
+            );
+            assert.ok(
+                Math.abs(seg.topJoint.diameter - seg.diameter) <= 1e-6,
+                `stabilizer stick ${st.id} topJoint (${seg.topJoint.diameter}) must be flush with shaft (${seg.diameter})`,
+            );
         }
     } finally {
         setSettings(createDefaultSettings());
         setSnapshot(savedSupport);
         resetAutoPlaceWorkerCache();
+    }
+});
+
+test('PR-C3: Stick flush joints stay exact at segment.diameter across viewport, proxy, STL export, slicer, and resin volume while Twig keeps H3 1.02x', () => {
+    const defaults = createDefaultSettings();
+    setSettings(defaults);
+
+    try {
+        const builtStick = buildStick({
+            modelId: MODEL_ID,
+            aPos: { x: 0, y: 0, z: 10 },
+            aNormal: { x: 0, y: 0, z: 1 },
+            bPos: { x: 0, y: 0, z: 20 },
+            bNormal: { x: 0, y: 0, z: -1 },
+            shaftDiameterMm: 0.80,
+            tipContactDiameterMm: 0.35,
+        });
+        assert.equal(builtStick.error, undefined);
+        const stick: Stick = builtStick.stick;
+        const seg = stick.segments[0];
+        assert.ok(seg && seg.bottomJoint && seg.topJoint);
+        assert.equal(seg.diameter, 0.80);
+        assert.equal(seg.bottomJoint.diameter, 0.80, 'stick bottomJoint authored flush');
+        assert.equal(seg.topJoint.diameter, 0.80, 'stick topJoint authored flush');
+
+        // 1. Batched viewport & detail joint sizing: flush for Stick (even on legacy +0.10mm joint), >= 1.02x for Twig
+        const flushBatched = resolveBatchedShaftJointDiameter(0.80, 0.80, { flushToShaft: true });
+        assert.equal(flushBatched, 0.80, 'stick batched joint must be flush at 0.80 (no 1.02x overshoot, no -0.075 pinch)');
+        const flushBatchedLegacy = resolveBatchedShaftJointDiameter(0.90, 0.80, { flushToShaft: true });
+        assert.equal(flushBatchedLegacy, 0.80, 'legacy +0.10mm stick joint must cap flush to 0.80');
+        const twigBatched = resolveBatchedShaftJointDiameter(0.35, 0.35);
+        assert.ok(twigBatched >= 0.35 * 1.02 - 1e-6, 'twig H3 1.02x floor must remain intact');
+
+        assert.equal(resolveJointRendererDisplayDiameter(0.80, true, 0.80), 0.80, 'selected stick joint stays flush');
+        assert.equal(resolveJointRendererDisplayDiameter(0.80, false, 0.80), 0.80, 'unselected stick joint stays flush (no -0.075 pinch)');
+        assert.equal(resolveJointRendererDisplayDiameter(0.90, true, 0.80), 0.80, 'selected legacy stick joint caps to shaft');
+        assert.equal(resolveJointRendererDisplayDiameter(1.20, true), 1.20, 'selected trunk joint keeps H5 diameter');
+        assert.equal(resolveJointRendererDisplayDiameter(1.20, false), 1.125, 'unselected trunk joint keeps -0.075 blend');
+
+        // 2. Proxy geometry (stickProxyGeometry.ts + SupportProxyMeshLayer.tsx): zero -0.075 pinch
+        const stickState: SupportState = {
+            ...createEmptySupportCollections(),
+            sticks: { [stick.id]: stick },
+            selectedId: null,
+            hoveredId: null,
+            selectedCategory: null,
+            hoveredCategory: 'none',
+            interactionWarning: null,
+        } as SupportState;
+        const proxyByModel = collectProxyPrimitives(stickState, {
+            includeDetailedPrimitives: true,
+            interiorSupportIdSet: null,
+        });
+        const modelProxy = proxyByModel.get(MODEL_ID);
+        assert.ok(modelProxy && modelProxy.joints.length === 2, 'expected 2 stick proxy joints');
+        for (const pj of modelProxy.joints) {
+            assert.equal(pj.diameter, 0.80, `stick proxy joint must be 0.80 (no -0.075 pinch), got ${pj.diameter}`);
+        }
+
+        // 3. STL Export (getExportJointDiameter + buildSupportExportGroup)
+        const exportFlushDia = SupportGeometryGenerator.getExportJointDiameter(0.80, 0.80, true);
+        assert.equal(exportFlushDia, 0.80, 'getExportJointDiameter flush stick must equal 0.80');
+        assert.equal(SupportGeometryGenerator.getExportJointDiameter(0.90, 0.80, true), 0.80, 'legacy stick export joint caps flush to 0.80');
+        assert.equal(SupportGeometryGenerator.getExportJointDiameter(1.2), 1.125, '1-arg backward compat intact');
+        assert.ok(SupportGeometryGenerator.getExportJointDiameter(0.35, 0.35) >= 0.35 * 1.02 - 1e-6, 'twig H3 1.02x intact');
+
+        // 4a. Raster slicer joint diameter helper: flush for Stick, 1.02x for Twig
+        assert.equal(resolveRasterJointDiameter(0.80, 0.80, true), 0.80);
+        assert.equal(resolveRasterJointDiameter(0.90, 0.80, true), 0.80);
+        assert.ok(resolveRasterJointDiameter(0.35, 0.35) >= 0.35 * 1.02 - 1e-6);
+
+        // 6. Edit State (updateSegmentDiametersAndJoints): flush for Stick, +0.10mm H5 for Trunk/Branch
+        const editedStickSegs = updateSegmentDiametersAndJoints(stick.segments, 0.95, undefined, undefined, { flushJoints: true });
+        assert.equal(editedStickSegs[0].diameter, 0.95);
+        assert.equal(editedStickSegs[0].bottomJoint?.diameter, 0.95);
+        assert.equal(editedStickSegs[0].topJoint?.diameter, 0.95);
+        const editedTrunkSegs = updateSegmentDiametersAndJoints(stick.segments, 0.95);
+        assert.ok(Math.abs((editedTrunkSegs[0].topJoint?.diameter ?? 0) - 1.05) < 1e-6, 'non-stick keeps +0.10mm H5 joint');
+
+        const exportGroup = buildSupportExportGroup('stick', stick, {
+            supportState: stickState,
+            modelIdOf: () => MODEL_ID,
+        });
+        assert.ok(exportGroup, 'stick export group built');
+        const jointPositions = [seg.bottomJoint.pos, seg.topJoint.pos];
+        let matchedStickExportJoints = 0;
+        exportGroup.traverse((obj) => {
+            const mesh = obj as THREE.Mesh;
+            if (!mesh.isMesh || mesh.geometry?.type !== 'SphereGeometry') return;
+            const wp = new THREE.Vector3();
+            mesh.getWorldPosition(wp);
+            const nearJoint = jointPositions.some((jp) => Math.hypot(wp.x - jp.x, wp.y - jp.y, wp.z - jp.z) < 1e-3);
+            if (!nearJoint) return;
+            const params = (mesh.geometry as THREE.SphereGeometry).parameters;
+            matchedStickExportJoints += 1;
+            assert.ok(
+                Math.abs(params.radius * 2 - 0.80) < 1e-6,
+                `exported stick joint sphere diameter must be flush 0.80, got ${params.radius * 2}`,
+            );
+        });
+        assert.equal(matchedStickExportJoints, 2, 'expected 2 stick socket joint spheres in STL export');
+
+        // 4. Raster Slicer triangles at joint z-planes: flush 0.80 (no 1.02x overshoot to 0.816 and no -0.075 pinch to 0.725)
+        const savedSupport = getSnapshot();
+        const savedRaft = getRaftStateSnapshot();
+        try {
+            setSnapshot(stickState);
+            seedRaftStateSnapshot({
+                global: { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off' },
+                perModel: {},
+            });
+            const tris = buildSupportAndRaftWorldTriangles(new Set([MODEL_ID]));
+            assert.ok(tris.length > 0, 'slicer emitted stick triangles');
+            for (const jp of jointPositions) {
+                let maxRadialAtJoint = 0;
+                for (const tri of tris) {
+                    for (const [x, y, z] of [
+                        [tri.ax, tri.ay, tri.az],
+                        [tri.bx, tri.by, tri.bz],
+                        [tri.cx, tri.cy, tri.cz],
+                    ]) {
+                        if (Math.abs(z - jp.z) < 0.03) {
+                            const r = Math.hypot(x - jp.x, y - jp.y);
+                            if (r > maxRadialAtJoint) maxRadialAtJoint = r;
+                        }
+                    }
+                }
+                const slicedDia = maxRadialAtJoint * 2;
+                assert.ok(
+                    slicedDia <= 0.80 + 1e-3 && slicedDia >= 0.80 - 0.01,
+                    `sliced stick joint diameter at z=${jp.z.toFixed(2)} must be flush ~0.80, got ${slicedDia.toFixed(4)}`,
+                );
+            }
+        } finally {
+            setSnapshot(savedSupport);
+            seedRaftStateSnapshot(savedRaft);
+        }
+
+        // 5. Resin Volume: Stick joints contribute spheres of diameter 0.80 (not 0.80 - 0.075 = 0.725)
+        const bareStickWithLegacyJoint: Stick = {
+            ...stick,
+            segments: [{
+                ...seg,
+                bottomJoint: { ...seg.bottomJoint, diameter: 0.90 },
+                topJoint: { ...seg.topJoint, diameter: 0.90 },
+            }],
+        };
+        const resinFlush = computeSupportAndRaftResinMl({
+            supportState: stickState,
+            raftSettings: { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off' },
+            visibleModelIds: new Set([MODEL_ID]),
+            plateModels: [],
+        });
+        const resinLegacy = computeSupportAndRaftResinMl({
+            supportState: {
+                ...createEmptySupportCollections(),
+                sticks: { [bareStickWithLegacyJoint.id]: bareStickWithLegacyJoint },
+            },
+            raftSettings: { ...DEFAULT_RAFT_SETTINGS, bottomMode: 'off' },
+            visibleModelIds: new Set([MODEL_ID]),
+            plateModels: [],
+        });
+        assert.ok(
+            Math.abs(resinFlush - resinLegacy) < 1e-9,
+            `stick resin volume must size joints flush at segment.diameter=0.80 regardless of legacy joint.diameter=0.90 (${resinFlush} vs ${resinLegacy})`,
+        );
+    } finally {
+        setSettings(createDefaultSettings());
     }
 });

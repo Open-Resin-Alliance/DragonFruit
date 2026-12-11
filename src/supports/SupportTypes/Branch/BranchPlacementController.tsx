@@ -634,6 +634,7 @@ export function BranchPlacementController() {
                                  modelId, aPos: tipPosition, aNormal: tipNormal, bPos, bNormal,
                                  mesh: resolveTipMesh(),
                                  manual: true,
+                                 ...(kind === 'stick' ? { maxShaftDiameterMm: settings.shaft.diameterMm } : {}),
                              });
                              if (built) {
                                  const entity = built.entity as { id: string; segments: Segment[] };
@@ -731,6 +732,7 @@ export function BranchPlacementController() {
                     bNormal: meshHover.normal,
                     mesh: resolveTipMesh(),
                     manual: true,
+                    ...(kind === 'stick' ? { maxShaftDiameterMm: getSettings().shaft.diameterMm } : {}),
                 });
                 if (!built || (built.error && !forcePlaceActive)) return;
                 addSupportEntityWithHistory(

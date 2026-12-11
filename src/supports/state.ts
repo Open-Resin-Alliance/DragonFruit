@@ -3867,13 +3867,16 @@ function inferSettingsFromDescriptor(
     };
 }
 
-function updateSegmentDiametersAndJoints(
+export function updateSegmentDiametersAndJoints(
     segments: Segment[],
     shaftDiameterMm: number,
     socketJointId?: string,
     socketPos?: Vec3,
+    options?: { flushJoints?: boolean },
 ): Segment[] {
-    const jointDiameter = getJointDiameter(shaftDiameterMm);
+    const jointDiameter = options?.flushJoints
+        ? shaftDiameterMm
+        : getJointDiameter(shaftDiameterMm);
     return segments.map((segment) => {
         const nextTopJoint = segment.topJoint
             ? {
@@ -4137,6 +4140,7 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
     const nextHex = encodeSupportSettingsHex(settings);
     const next: Record<string, unknown> = { ...entity, settingsCodeHex: nextHex, contactCone: nextContactCone };
 
+    const flushStickJoints = descriptor.id === 'stick';
     if (descriptor.hasSegments) {
         const socketPos = nextContactCone ? getFinalSocketPosition(nextContactCone) : undefined;
         next.segments = updateSegmentDiametersAndJoints(
@@ -4144,6 +4148,7 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
             settings.shaft.diameterMm,
             nextContactCone?.socketJointId,
             socketPos,
+            flushStickJoints ? { flushJoints: true } : undefined,
         );
     }
     // Only a root-owning type records its shaft width on the entity.
@@ -4216,7 +4221,9 @@ export function applySettingsToSupportTarget(target: EditableSupportTarget, sett
         }
 
         if (nextSegments && nextSegments.length > 0 && terminalShaftDiameter > 0) {
-            const minTerminalJointDiameter = terminalShaftDiameter + JOINT_DIAMETER_OFFSET_MM;
+            const minTerminalJointDiameter = flushStickJoints
+                ? terminalShaftDiameter
+                : terminalShaftDiameter + JOINT_DIAMETER_OFFSET_MM;
             const lastIndex = nextSegments.length - 1;
             const lastSeg = nextSegments[lastIndex]!;
             const needTopJointBump = Boolean(lastSeg.topJoint && lastSeg.topJoint.diameter < minTerminalJointDiameter - 1e-6);

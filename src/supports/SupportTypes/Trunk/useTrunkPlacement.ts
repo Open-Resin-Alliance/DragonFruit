@@ -139,6 +139,8 @@ export interface BuildCavityBridgeOptions {
     probeNormal?: Vec3;
     wasGrazedSteepFlank?: boolean;
     residualFlankCapMm?: number;
+    /** Active trunk shaft ceiling: Stick bridges never exceed this diameter. */
+    maxShaftDiameterMm?: number;
 }
 
 function getEscapeBvh(mesh: THREE.Mesh): {
@@ -809,7 +811,12 @@ export function buildCavityBridge(
     tipNormal: { x: number; y: number; z: number },
     modelId: string,
     mesh: THREE.Mesh,
-    sizing?: { tipContactDiameterMm: number; shaftDiameterMm: number; origin?: SupportOriginId },
+    sizing?: {
+        tipContactDiameterMm: number;
+        shaftDiameterMm: number;
+        maxShaftDiameterMm?: number;
+        origin?: SupportOriginId;
+    },
     options?: BuildCavityBridgeOptions,
 ): { kind: SupportTypeId; supportData: SupportData; entity: BridgingEntity } | null {
     const mode: ManualCavityBridgeMode = options?.mode ?? 'auto';
@@ -906,9 +913,13 @@ export function buildCavityBridge(
             if (!bridgeMayLandSideways(kind, dist, cutoff, reachedSideways)) return null;
 
             const baseShaftDia = sizing?.shaftDiameterMm;
-            const scaledShaftDia = kind === 'stick' && dist > 12.0 && baseShaftDia !== undefined
+            const stickShaftCapMm = sizing?.maxShaftDiameterMm ?? options?.maxShaftDiameterMm ?? baseShaftDia;
+            const rawScaledShaftDia = kind === 'stick' && dist > 12.0 && baseShaftDia !== undefined
                 ? Math.min(1.45, Number((baseShaftDia * Math.sqrt(dist / 12.0)).toFixed(2)))
                 : baseShaftDia;
+            const scaledShaftDia = kind === 'stick' && rawScaledShaftDia !== undefined && stickShaftCapMm !== undefined
+                ? Math.min(rawScaledShaftDia, stickShaftCapMm)
+                : rawScaledShaftDia;
 
             const bridgeRequest = {
                 modelId,
@@ -918,6 +929,7 @@ export function buildCavityBridge(
                 bNormal,
                 mesh,
                 shaftDiameterMm: scaledShaftDia,
+                ...(kind === 'stick' && stickShaftCapMm !== undefined ? { maxShaftDiameterMm: stickShaftCapMm } : {}),
                 tipContactDiameterMm: sizing?.tipContactDiameterMm,
                 ...(sizing?.origin ? { origin: sizing.origin } : {}),
             };
@@ -1026,6 +1038,7 @@ export function buildCavityBridge(
             mode: 'manualBroadCavity',
             isPreview,
             residualFlankCapMm: options.residualFlankCapMm,
+            maxShaftDiameterMm: options.maxShaftDiameterMm,
         });
     }
 
@@ -1090,6 +1103,7 @@ export function buildCavityBridge(
     const shortBridge = getSupportTypeDescriptor(kind).placementRule?.maxMm !== undefined;
     const coldStickPreview = !shortBridge && isPreview && !hasWarmSDFCache(mesh);
 
+    const manualStickCapMm = sizing?.maxShaftDiameterMm ?? options?.maxShaftDiameterMm ?? settings.shaft.diameterMm;
     const built = buildContactBridge(kind, {
         modelId,
         aPos: tipPos,
@@ -1097,6 +1111,7 @@ export function buildCavityBridge(
         bPos,
         bNormal,
         shaftDiameterMm: sizing?.shaftDiameterMm,
+        ...(kind === 'stick' ? { maxShaftDiameterMm: manualStickCapMm } : {}),
         tipContactDiameterMm: sizing?.tipContactDiameterMm,
         ...(sizing?.origin ? { origin: sizing.origin } : {}),
         ...(coldStickPreview ? {} : { mesh }),

@@ -41,7 +41,16 @@ export class SupportGeometryGenerator {
     return mesh;
   }
 
-  public static getExportJointDiameter(diameter: number, minShaftDiameterMm = 0): number {
+  public static getExportJointDiameter(
+    diameter: number,
+    minShaftDiameterMm = 0,
+    flushToShaft = false,
+  ): number {
+    if (flushToShaft) {
+      // Stick joints stay flush with the adjacent shaft: zero 1.02x overshoot
+      // and zero -0.075 mm pinch below minShaftDiameterMm.
+      return Math.max(0.001, minShaftDiameterMm > 0 ? minShaftDiameterMm : diameter);
+    }
     const shaftFloor = minShaftDiameterMm > 0 ? minShaftDiameterMm * 1.02 : 0;
     return Math.max(0.001, shaftFloor, diameter - this.NON_SELECTED_JOINT_BLEND_MM);
   }
@@ -53,9 +62,14 @@ export class SupportGeometryGenerator {
   /**
    * Generates a single group containing all meshes for a support structure
    */
-  public static generateSupportGroup(data: SupportData, raftSettings?: RaftSettings): THREE.Group {
+  public static generateSupportGroup(
+    data: SupportData,
+    raftSettings?: RaftSettings,
+    options?: { flushJoints?: boolean },
+  ): THREE.Group {
     const group = new THREE.Group();
     group.name = `Support_${data.id}`;
+    const flushJoints = options?.flushJoints === true;
 
     // Determine shaft diameter for roots connection
     const firstSegment = data.segments[0];
@@ -80,7 +94,7 @@ export class SupportGeometryGenerator {
     const addJointSphere = (joint: Segment['topJoint'], minShaftDiameterMm = 0) => {
       if (!joint || seenJointIds.has(joint.id)) return;
       seenJointIds.add(joint.id);
-      const jointMesh = this.generateJointMesh(joint, minShaftDiameterMm);
+      const jointMesh = this.generateJointMesh(joint, minShaftDiameterMm, flushJoints);
       if (jointMesh) group.add(jointMesh);
     };
 
@@ -262,8 +276,13 @@ export class SupportGeometryGenerator {
     return mesh;
   }
 
-  public static generateJointMesh(joint: Joint, minShaftDiameterMm = 0): THREE.Mesh {
-    return this.buildSphereMesh(joint.pos, this.getExportJointDiameter(joint.diameter, minShaftDiameterMm), 16, 16);
+  public static generateJointMesh(joint: Joint, minShaftDiameterMm = 0, flushToShaft = false): THREE.Mesh {
+    return this.buildSphereMesh(
+      joint.pos,
+      this.getExportJointDiameter(joint.diameter, minShaftDiameterMm, flushToShaft),
+      16,
+      16,
+    );
   }
 
   public static generateKnotMesh(knot: { pos: Vec3; diameter?: number }): THREE.Mesh {

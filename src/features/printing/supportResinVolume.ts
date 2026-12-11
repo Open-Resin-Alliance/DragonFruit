@@ -169,10 +169,17 @@ export function computeSupportAndRaftResinMl({
   // One sphere per joint, however many types share it: the exporter dedupes them
   // the same way, so a joint between two supports is printed once.
   const seenJointIds = new Set<string>();
-  const addJointVolumeMl = (joint: { id: string; diameter: number } | undefined | null) => {
+  const addJointVolumeMl = (
+    joint: { id: string; diameter: number } | undefined | null,
+    minShaftDiameterMm = 0,
+    flushToShaft = false,
+  ) => {
     if (!joint || seenJointIds.has(joint.id)) return 0;
     seenJointIds.add(joint.id);
-    return mm3ToMl(sphereVolumeMm3(Math.max(0.001, joint.diameter - JOINT_BLEND_MM) / 2));
+    const effectiveDiameter = flushToShaft
+      ? Math.max(0.001, minShaftDiameterMm > 0 ? minShaftDiameterMm : joint.diameter)
+      : Math.max(0.001, joint.diameter - JOINT_BLEND_MM);
+    return mm3ToMl(sphereVolumeMm3(effectiveDiameter / 2));
   };
 
   // The cone's top radius comes from the shaft standing on it, not from the root's
@@ -264,13 +271,14 @@ export function computeSupportAndRaftResinMl({
         hostKnot: supportState.knots[entity.parentKnotId ?? entity.hostKnotId ?? ''],
       };
 
+      const flushStickJoints = descriptor.id === 'stick';
       const segments = entity.segments ?? [];
       for (let i = 0; i < segments.length; i += 1) {
         const endpoints = resolveSegmentEndpoints(entity as unknown as ShaftEntity, segments[i], i, hosts);
         if (!endpoints) continue;
         supportMl += segmentVolumeMl(segments[i], endpoints.start, endpoints.end);
-        supportMl += addJointVolumeMl(segments[i].bottomJoint);
-        supportMl += addJointVolumeMl(segments[i].topJoint);
+        supportMl += addJointVolumeMl(segments[i].bottomJoint, segments[i].diameter, flushStickJoints);
+        supportMl += addJointVolumeMl(segments[i].topJoint, segments[i].diameter, flushStickJoints);
       }
 
       for (const { kind, field } of contactEndpointsFor(descriptor.id)) {

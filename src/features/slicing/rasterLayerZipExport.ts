@@ -841,6 +841,20 @@ function appendContactDiskPrimitive(
 }
 
 /** Exported for `local-only/slice-goldens/`; not part of the public surface. */
+const RASTER_JOINT_BLEND_MM = JOINT_DIAMETER_OFFSET_MM * 0.75;
+
+export function resolveRasterJointDiameter(
+  jointDiameter: number,
+  minShaftDiameterMm = 0,
+  flushToShaft = false,
+): number {
+  if (flushToShaft) {
+    return Math.max(0.001, minShaftDiameterMm > 0 ? minShaftDiameterMm : jointDiameter);
+  }
+  const shaftFloor = minShaftDiameterMm > 0 ? minShaftDiameterMm * 1.02 : 0;
+  return Math.max(0.001, shaftFloor, jointDiameter - RASTER_JOINT_BLEND_MM);
+}
+
 export function buildSupportAndRaftWorldTriangles(
   visibleModelIds: Set<string>,
   collector?: TriangleFloatCollector,
@@ -855,7 +869,6 @@ export function buildSupportAndRaftWorldTriangles(
   const sink: TriangleSink = collector ?? out;
   const tipScale = 1 - supportTipShrinkPercent / 100;
   const seenJointIds = new Set<string>();
-  const JOINT_BLEND_MM = JOINT_DIAMETER_OFFSET_MM * 0.75;
   const visibleRootIds = new Set<string>();
   const rootModelKeyById = new Map<string, string>();
   
@@ -949,19 +962,20 @@ export function buildSupportAndRaftWorldTriangles(
   const emitJoint = (
     joint: { id: string; pos: Vec3; diameter: number } | undefined | null,
     minShaftDiameterMm = 0,
+    flushToShaft = false,
   ) => {
     if (!joint || seenJointIds.has(joint.id)) return;
     seenJointIds.add(joint.id);
-    const shaftFloor = minShaftDiameterMm > 0 ? minShaftDiameterMm * 1.02 : 0;
     appendJointSphere(
       sink,
       joint.pos,
-      Math.max(0.001, shaftFloor, joint.diameter - JOINT_BLEND_MM),
+      resolveRasterJointDiameter(joint.diameter, minShaftDiameterMm, flushToShaft),
       tessellation.jointRadialSegments,
     );
   };
 
   for (const descriptor of SUPPORT_TYPES) {
+    const flushStickJoints = descriptor.id === 'stick';
     const collection = supportState[descriptor.location.key] as unknown as Record<string, Record<string, unknown>>;
 
     for (const entity of Object.values(collection ?? {})) {
@@ -1056,8 +1070,8 @@ export function buildSupportAndRaftWorldTriangles(
           Math.max(0.05, endDiameter),
         );
 
-        emitJoint(seg.bottomJoint, startDiameter);
-        emitJoint(seg.topJoint, endDiameter);
+        emitJoint(seg.bottomJoint, startDiameter, flushStickJoints);
+        emitJoint(seg.topJoint, endDiameter, flushStickJoints);
       });
 
       // A brace spans its two knots instead of carrying a shaft. Its diameter

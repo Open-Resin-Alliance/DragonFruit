@@ -288,7 +288,7 @@ test('B2-Fix3-3b: buildCavityBridge scales long Stick shaft diameter (>12mm) wit
         { x: 0, y: 0, z: -1 },
         'test-long-stick',
         mesh,
-        { shaftDiameterMm: baseShaft, tipContactDiameterMm: baseTip },
+        { shaftDiameterMm: baseShaft, maxShaftDiameterMm: 1.25, tipContactDiameterMm: baseTip },
     );
     assert.ok(bridge && bridge.kind === 'stick', 'Expected a vertical Stick bridge across 24mm span');
     const segDia = bridge.entity.segments[0]?.diameter ?? 0;

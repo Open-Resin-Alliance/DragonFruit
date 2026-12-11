@@ -133,10 +133,22 @@ export const StickRenderer = React.memo(function StickRenderer({
   const batchedStraightShafts: InstancedShaft[] = [];
 
   const joints = useMemo(() => {
-    const map = new Map<string, { id: string; pos: { x: number; y: number; z: number }; diameter: number }>();
+    const map = new Map<string, { joint: { id: string; pos: { x: number; y: number; z: number }; diameter: number }; shaftDiameterMm: number }>();
     for (const seg of stick.segments) {
-      if (seg.bottomJoint) map.set(seg.bottomJoint.id, seg.bottomJoint);
-      if (seg.topJoint) map.set(seg.topJoint.id, seg.topJoint);
+      if (seg.bottomJoint) {
+        const prev = map.get(seg.bottomJoint.id);
+        map.set(seg.bottomJoint.id, {
+          joint: seg.bottomJoint,
+          shaftDiameterMm: Math.max(prev?.shaftDiameterMm ?? 0, seg.diameter),
+        });
+      }
+      if (seg.topJoint) {
+        const prev = map.get(seg.topJoint.id);
+        map.set(seg.topJoint.id, {
+          joint: seg.topJoint,
+          shaftDiameterMm: Math.max(prev?.shaftDiameterMm ?? 0, seg.diameter),
+        });
+      }
     }
     return Array.from(map.values());
   }, [stick.segments]);
@@ -229,10 +241,11 @@ export const StickRenderer = React.memo(function StickRenderer({
         {coneB}
       </group>
 
-      {isSelected && joints.map((joint) => (
+      {isSelected && joints.map(({ joint, shaftDiameterMm }) => (
         <JointRenderer
           key={`joint-${joint.id}`}
           joint={joint}
+          flushShaftDiameterMm={shaftDiameterMm}
           color={visuals.color}
           emissive={visuals.emissive}
           emissiveIntensity={visuals.emissiveIntensity}

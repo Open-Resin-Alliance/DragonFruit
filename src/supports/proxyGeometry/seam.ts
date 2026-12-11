@@ -21,7 +21,7 @@ export interface ProxyPrimitiveSink {
         diameterEnd?: number,
     ): void;
     pushRoot(root: InstancedRoot): void;
-    pushJoint(joint: InstancedJoint, dedupeKey?: string, diameterBlendMm?: number): void;
+    pushJoint(joint: InstancedJoint, dedupeKey?: string, diameterBlendMm?: number, minDiameterMm?: number): void;
     pushCone(cone: InstancedContactCone, dedupeKey?: string): void;
 }
 
