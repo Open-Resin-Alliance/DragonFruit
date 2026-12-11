@@ -8,6 +8,7 @@ import type { Vec3, Knot, Joint, Segment } from '../../types';
 import { leafPlacementStore, useLeafPlacementState } from './leafPlacementState';
 import { LEAF_HOTKEY_REARM_EVENT } from './useLeafPlacement';
 import { buildLeafData } from './leafBuilder';
+import { leafReachProblem } from './leafRules';
 import { getSettings } from '../../Settings/state';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { resolveTwigDiameterAtSegmentT, twigJointDiameterForLocalDiameter } from '../Twig/twigTaper';
@@ -471,18 +472,13 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     mesh: resolveTipMesh(finalTipPos),
                 });
 
-                const maxAngleDeg = settings.shaft.maxAngleDeg ?? 80;
-                const vx = finalTipPos.x - knotPos.x;
-                const vy = finalTipPos.y - knotPos.y;
-                const vz = finalTipPos.z - knotPos.z;
-                const lenSq = vx * vx + vy * vy + vz * vz;
-                const angleFromUpDeg = lenSq < 0.000001
-                    ? 0
-                    : THREE.MathUtils.radToDeg(Math.acos(Math.min(1, Math.max(-1, vz / Math.sqrt(lenSq)))));
-
-                const epsilonZ = 0.0001;
-                const knotAboveTip = knotPos.z > finalTipPos.z + epsilonZ;
-                const tooFlat = angleFromUpDeg > maxAngleDeg;
+                const reachProblem = leafReachProblem({
+                    knotPos,
+                    tipPos: finalTipPos,
+                    maxAngleDeg: settings.shaft.maxAngleDeg ?? 80,
+                });
+                const knotAboveTip = reachProblem === 'KNOT_ABOVE_TIP';
+                const tooFlat = reachProblem === 'SHAFT_ANGLE_TOO_FLAT';
 
                 // Don't pass `angle` here: it triggers the orange→yellow→green
                 // surface-steepness gradient (calibrated for trunks). For leaves,
@@ -631,18 +627,11 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 const hostDiameterMm = parentKnot.diameter;
                 if (!hostDiameterMm) return;
 
-                const settings = getSettings();
-                const maxAngleDeg = settings.shaft.maxAngleDeg ?? 80;
-                const v = new THREE.Vector3(
-                    tipPosition.x - parentKnot.pos.x,
-                    tipPosition.y - parentKnot.pos.y,
-                    tipPosition.z - parentKnot.pos.z
-                );
-                const angleFromUpDeg = v.lengthSq() < 0.000001 ? 0 : THREE.MathUtils.radToDeg(v.angleTo(new THREE.Vector3(0, 0, 1)));
-
-                const epsilonZ = 0.0001;
-                if (parentKnot.pos.z > tipPosition.z + epsilonZ) return;
-                if (angleFromUpDeg > maxAngleDeg) return;
+                if (leafReachProblem({
+                    knotPos: parentKnot.pos,
+                    tipPos: tipPosition,
+                    maxAngleDeg: getSettings().shaft.maxAngleDeg ?? 80,
+                })) return;
 
                 const { leaf } = buildLeafData({
                     tipPos: tipPosition,
@@ -705,18 +694,11 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     diameter: committedKnotDiameter,
                 };
 
-                const settings = getSettings();
-                const maxAngleDeg = settings.shaft.maxAngleDeg ?? 80;
-                const v = new THREE.Vector3(
-                    tipPosition.x - parentKnot.pos.x,
-                    tipPosition.y - parentKnot.pos.y,
-                    tipPosition.z - parentKnot.pos.z
-                );
-                const angleFromUpDeg = v.lengthSq() < 0.000001 ? 0 : THREE.MathUtils.radToDeg(v.angleTo(new THREE.Vector3(0, 0, 1)));
-
-                const epsilonZ = 0.0001;
-                if (parentKnot.pos.z > tipPosition.z + epsilonZ) return;
-                if (angleFromUpDeg > maxAngleDeg) return;
+                if (leafReachProblem({
+                    knotPos: parentKnot.pos,
+                    tipPos: tipPosition,
+                    maxAngleDeg: getSettings().shaft.maxAngleDeg ?? 80,
+                })) return;
 
                 const { leaf } = buildLeafData({
                     tipPos: tipPosition,

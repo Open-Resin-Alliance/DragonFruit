@@ -189,6 +189,54 @@ trunk candidate's failure. The existing red preview and limitation feedback show
 the refusal; ordinary clicks do not add it. The explicit force-place override
 retains its existing behavior, as for other invalid supports.
 
+### Supports authored outside the store
+
+A caller with a file but no store, such as the TS CLI
+(`scripts/dragonfruit-ts-cli.ts`), builds a support with the same type builder the
+placement controller calls (`buildLeafData`, `buildTwig`, `buildStick`,
+`buildKickstandData`) and appends the result to the file's support payload
+(`DragonfruitImportFormat`). What a builder needs from the scene, and the one edit
+the CLI makes after building, live in `src/supports/supportAuthoring.ts`. Every
+function there takes one parameters object over the payload and returns data:
+
+| Function | Returns |
+| --- | --- |
+| `findPayloadKnot` | The knot with that id, a kickstand's bundled host knot included |
+| `findPayloadSegmentHost` | The segment's owning entity, its type and the segment's index |
+| `payloadHostAtT` | The point at `t` along a host segment and the shaft diameter there |
+| `leafHostDiameterMm` | The host diameter a leaf on a knot is built against |
+| `withLeafTipContactDiameter` | The leaf with a new tip contact diameter and its settings code re-encoded |
+
+A kickstand on a shaft, as `support add-kickstand` builds it:
+
+```ts
+const host = findPayloadSegmentHost({ payload, segmentId });
+const atT = host && payloadHostAtT({ payload, host, t });
+if (!host || !atT) throw new Error(`Segment '${segmentId}' not found`);
+assertKickstandHostKind(host.typeId);
+const { error, ...build } = buildKickstandData({
+    modelId: host.entity.modelId,
+    rootPos,
+    host: { segmentId, supportKind: host.typeId, t, pos: atT.pos, diameterMm: atT.diameterMm },
+    maxShaftAngleDeg: getSettings().shaft.maxAngleDeg,
+});
+if (!error) (payload.kickstands ??= []).push(build);
+```
+
+`payloadHostAtT` resolves a segment's ends with `resolveSegmentEndpoints`, the
+root or host knot read through the type's declared edges, so a trunk on its root,
+a branch on its knot and a Bezier segment all work. Construction stays in the
+builders: settings come from their `getSettings()`, which outside the app is the
+defaults. No mesh is passed, so a CLI-built support is not checked for collision.
+A leaf is refused as the placement controller refuses it, by `leafReachProblem`
+in `SupportTypes/Leaf/leafRules.ts`.
+
+The CLI cannot put a kickstand on a brace, though the app can. A brace has no
+segments: the app hosts a kickstand on the span between its two knots, under a
+pseudo-segment id, and `findPayloadSegmentHost` looks only at real segments.
+
+`cliSupportAuthoring.test.ts` runs each CLI command and holds its entity equal to
+the app's builder plus `addSupportEntity`.
 
 ## The placement guide line
 

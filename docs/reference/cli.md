@@ -25,7 +25,8 @@ Every command produces JSON output (`--json`) and reports timing metrics.
 │  scene ─── create, add-model, remove-model, list-models,    │
 │            transform-model, duplicate, arrange, slice, load  │
 │  support ─ add-trunk, add-branch, add-leaf, add-brace,      │
-│            add-knot, remove, list                            │
+│            add-knot, add-twig, add-stick, add-kickstand,     │
+│            update, remove, list                              │
 └─────────────────────────────────────────────────────────────┘
 ```
 
@@ -326,11 +327,19 @@ VOXL scene in `.lumen`, and thumbnails.
 |---------|-------------|
 | `support add-trunk <voxl> --model-id <id> --position x,y,z [--diameter 2.0]` | Add trunk + root |
 | `support add-branch <voxl> --model-id <id> --parent-knot-id <id> [--diameter 1.0]` | Add branch |
-| `support add-leaf <voxl> --model-id <id> --parent-knot-id <id> --contact x,y,z [--normal x,y,z]` | Add leaf contact |
+| `support add-leaf <voxl> --model-id <id> --parent-knot-id <id> --contact x,y,z [--normal x,y,z] [--tip-diameter N]` | Add leaf on an existing knot; `--tip-diameter` is the tip contact diameter. Refused when the knot is above the tip or the leaf leans past the shaft angle limit |
 | `support add-brace <voxl> --model-id <id> --start-knot <id> --end-knot <id> [--diameter 0.5]` | Add brace |
 | `support add-knot <voxl> --parent-shaft-id <id> --position x,y,z [--t 0.5]` | Add knot on shaft |
+| `support add-twig <voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N]` | Add twig between two model surfaces; normals point out of the surface; `--diameter` is the tip contact diameter |
+| `support add-stick <voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N] [--tip-diameter N]` | Add stick between two model surfaces; `--diameter` is the shaft, `--tip-diameter` the tip contact |
+| `support add-kickstand <voxl> --base x,y,z --host-segment-id <id> [--host-t 0.5] [--model-id <id>]` | Add kickstand from a root at `--base` to a point on a shaft segment; takes the host's model, and refuses a different `--model-id` or a column too steep for its host |
+| `support update <voxl> --id <id> [--diameter N] [--position x,y,z] [--tip-diameter N]` | Update an element; `--tip-diameter` sets a leaf's tip contact diameter and its settings code |
 | `support remove <voxl> --id <id>` | Remove element (cascading) |
 | `support list <voxl> [--json]` | List all supports |
+
+Leaves, twigs, sticks and kickstands are built by the app's own builders. A
+diameter left out takes the support settings' default; no mesh is loaded, so no
+support is checked for collision. A refused support writes nothing.
 
 **Support types match the GUI's `DragonfruitImportFormat`** (`src/supports/types.ts`):
 - Roots, Trunks, Branches, Leaves, Braces, Knots, Kickstands
@@ -593,18 +602,15 @@ Kickstands moved into the shared support state (`src/supports/state.ts`) with th
 
 **High value (enables new LLM agent workflows):**
 
-1. **`support update-*`** — update existing trunks/branches/leaves/braces (7 operations, pure state)
-2. **`support add-twig`** / **`support add-stick`** — twig and stick support types (2 operations)
-3. **`scene group`** / **`scene ungroup`** — model grouping (2 operations, pure logic)
-4. **`scene center-xy`** — center model on plate (1 operation, arithmetic on transform)
-5. **`scene import-lys`** — LYS → VOXL conversion (1 operation, pure logic)
-6. **`benchmark run`** — Rust synthetic benchmark (1 operation, `benchmark::run_benchmark_v3`)
+1. **`scene group`** / **`scene ungroup`** — model grouping (2 operations, pure logic)
+2. **`scene center-xy`** — center model on plate (1 operation, arithmetic on transform)
+3. **`scene import-lys`** — LYS → VOXL conversion (1 operation, pure logic)
+4. **`benchmark run`** — Rust synthetic benchmark (1 operation, `benchmark::run_benchmark_v3`)
 
 **Lower priority (niche use cases):**
 
-7. **`island rle-*`** — expose individual RLE operations for debugging
-8. **`plugin network-request`** — dispatch plugin HTTP from CLI
-9. **`support add-kickstand`** — kickstand placement (pure logic portion)
+5. **`island rle-*`** — expose individual RLE operations for debugging
+6. **`plugin network-request`** — dispatch plugin HTTP from CLI
 
 ### Not Extractable (GUI-only, by design)
 

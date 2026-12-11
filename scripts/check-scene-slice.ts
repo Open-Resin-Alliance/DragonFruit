@@ -6,8 +6,9 @@
  * instead of importing its functions, because what broke after #801 was the
  * CLI's own loading: every command died on a Lingui macro before running.
  *
- * Two cases:
+ * Three cases:
  * - One cube through create, add-model, place-on-platform and slice.
+ * - Two cubes bridged by a twig the CLI built (#1029): the support has to slice.
  * - A cube on each of two plates, written with the app's own writer: a CLI save
  *   has to keep the plates, and `--plate 1` and `--plate 2` have to slice the
  *   same cube at the same place. Before ADR-0045 the second plate was dropped
@@ -54,6 +55,7 @@ interface SliceReport {
   layer_height_mm: number;
   model_triangle_count: number;
   format: string;
+  scene: { total_triangles: number };
 }
 
 /** Binary STL of an axis-aligned cube from (0, 0, z0) to (size, size, z0 + size). */
@@ -113,6 +115,33 @@ function oneCube(dir: string, stl: string): void {
   checkCubeSlice('one cube', result, output);
   if (!process.exitCode) {
     console.log(`check-scene-slice: one cube ok (${result.layers} layers, ${statSync(output).size} bytes)`);
+  }
+}
+
+/** Cube B sits `TWIG_GAP_MM` past cube A in x; a twig spans the gap at mid-height. */
+const TWIG_GAP_MM = 3;
+
+function cliSupport(dir: string, stl: string): void {
+  const scene = join(dir, 'twig.voxl');
+  const output = join(dir, 'twig.ctb');
+  cli('scene', 'create', '-o', scene);
+  const a = JSON.parse(cli('scene', 'add-model', scene, '--mesh', stl, '--name', 'Cube A', '--json'));
+  const b = JSON.parse(cli('scene', 'add-model', scene, '--mesh', stl, '--name', 'Cube B', '--json'));
+  cli('scene', 'place-on-platform', scene, '--id', a.id);
+  cli('scene', 'transform-model', scene, '--id', b.id, '--position', `${CUBE_MM + TWIG_GAP_MM},0,${-CUBE_LIFT_MM}`);
+  const mid = CUBE_MM / 2;
+  cli('support', 'add-twig', scene, '--model-id', a.id,
+    '--contact-a', `${CUBE_MM},${mid},${mid}`, '--normal-a', '1,0,0',
+    '--contact-b', `${CUBE_MM + TWIG_GAP_MM},${mid},${mid}`, '--normal-b', '-1,0,0');
+
+  const result = slice(scene, output);
+  const expectedLayers = Math.ceil(CUBE_MM / result.layer_height_mm - 1e-4);
+  if (result.layers !== expectedLayers) fail(`twig: ${result.layers} layers, expected ${expectedLayers}`);
+  if (result.model_triangle_count !== 24) fail(`twig: sliced ${result.model_triangle_count} model triangles, expected the cubes' 24`);
+  const supportTriangles = result.scene.total_triangles - result.model_triangle_count;
+  if (supportTriangles <= 0) fail('twig: the CLI-built twig produced no support triangles');
+  if (!process.exitCode) {
+    console.log(`check-scene-slice: CLI-built twig ok (${supportTriangles} support triangles, ${result.layers} layers)`);
   }
 }
 
@@ -202,6 +231,7 @@ async function main(): Promise<void> {
     const stl = join(dir, 'cube.stl');
     writeFileSync(stl, cubeStl(CUBE_MM, CUBE_LIFT_MM));
     oneCube(dir, stl);
+    cliSupport(dir, stl);
     await twoPlates(dir, stl);
   } catch (err) {
     // execFileSync's message already carries the child's stderr.
