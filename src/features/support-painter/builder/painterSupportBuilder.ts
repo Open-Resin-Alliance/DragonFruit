@@ -15,6 +15,7 @@ import { cloneSupportState, getSnapshot, setSnapshot } from '@/supports/state';
 import { buildContactOverride, selectTypeForPlacement } from '@/supports/supportTypeRegistry';
 import type { SupportState, Vec3 } from '@/supports/types';
 import type {
+  ColorSlot,
   ColorSlotIndex,
   FailedPlacementCandidate,
   PaintRegion,
@@ -59,14 +60,23 @@ export interface PainterBuildOutcome {
   bracesAdded: number;
 }
 
+export function isEffectiveRegionVisible(
+  region: Pick<PaintRegion, 'visible' | 'slotId'>,
+  slots: readonly Pick<ColorSlot, 'id' | 'visible'>[],
+): boolean {
+  return region.visible && (slots.find((s) => s.id === region.slotId)?.visible !== false);
+}
+
 function getModelPainterData(modelId: string): {
   regions: PaintRegion[];
+  slots: ColorSlot[];
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
 } {
   const s = useSupportPainterStore.getState();
   const isCurrent = s.currentModelId === modelId;
   return {
     regions: isCurrent ? s.regions : (s.regionsByModel.get(modelId) ?? []),
+    slots: isCurrent ? s.slots : (s.slotsByModel.get(modelId) ?? s.slots),
     slotConfigs: isCurrent ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs),
   };
 }
@@ -74,6 +84,7 @@ function getModelPainterData(modelId: string): {
 function selectRegionsForRun(
   regions: readonly PaintRegion[],
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>,
+  slots: readonly Pick<ColorSlot, 'id' | 'visible'>[],
   regionIds?: readonly string[],
 ): { runRegions: PaintRegion[]; targetEnforcerIds: string[] } {
   const filterSet = regionIds && regionIds.length > 0 ? new Set(regionIds) : null;
@@ -87,7 +98,7 @@ function selectRegionsForRun(
       runRegions.push(r);
       continue;
     }
-    if (!r.visible) continue;
+    if (!isEffectiveRegionVisible(r, slots)) continue;
     if (filterSet && !filterSet.has(r.id)) continue;
     runRegions.push(r);
     targetEnforcerIds.push(r.id);
@@ -101,8 +112,8 @@ function runPainterPipelineForModel(
   snapshotForTrunks: SupportState,
   options?: PainterPreviewOptions,
 ): { pipelineResult: PipelineExecutionResult; targetEnforcerIds: string[] } {
-  const { regions, slotConfigs } = getModelPainterData(modelId);
-  const { runRegions, targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, options?.regionIds);
+  const { regions, slots, slotConfigs } = getModelPainterData(modelId);
+  const { runRegions, targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, slots, options?.regionIds);
   const treeManager = useSupportPainterStore.getState().peekOverlayTreeManager(modelId);
 
   if (targetEnforcerIds.length === 0) {
@@ -280,8 +291,8 @@ export function buildSupportsFromPainter(
   const before = cloneSupportState(getSnapshot());
   let draft = cloneSupportState(before);
 
-  const { regions, slotConfigs } = getModelPainterData(modelId);
-  const { targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, options?.regionIds);
+  const { regions, slots, slotConfigs } = getModelPainterData(modelId);
+  const { targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, slots, options?.regionIds);
 
   let purgedCount = 0;
   if (options?.replaceExistingRoiSupports !== false && targetEnforcerIds.length > 0) {

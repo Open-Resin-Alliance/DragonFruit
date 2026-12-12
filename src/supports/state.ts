@@ -379,6 +379,81 @@ export function deleteSupportsForRoi(roiIds: string | Iterable<string>): number 
     return seeds.length;
 }
 
+/**
+ * Remaps `roiId` on support entities across every model-owned collection in one
+ * store write. Returns the number of entities updated.
+ */
+export function reassignSupportEntitiesRoi(remap: ReadonlyMap<string, string>): number {
+    if (remap.size === 0) return 0;
+    const nextByCollection: Partial<Record<SupportCollectionKey, Record<string, unknown>>> = {};
+    let updatedCount = 0;
+
+    for (const key of MODEL_ID_COLLECTION_KEYS) {
+        const source = state[key] as unknown as Record<string, Record<string, unknown>>;
+        let target: Record<string, unknown> | null = null;
+        for (const id in source) {
+            const entity = source[id];
+            const roiId = entity?.roiId;
+            if (typeof roiId !== 'string') continue;
+            const nextRoiId = remap.get(roiId);
+            if (nextRoiId === undefined || nextRoiId === roiId) continue;
+            if (!target) {
+                target = { ...source };
+                nextByCollection[key] = target;
+            }
+            target[id] = { ...entity, roiId: nextRoiId };
+            updatedCount += 1;
+        }
+    }
+
+    if (updatedCount === 0) return 0;
+    setState({ ...state, ...nextByCollection } as SupportState);
+    notify();
+    return updatedCount;
+}
+
+/**
+ * Reassigns or clears (`roiId: undefined`) per-entity `roiId` tags across
+ * model-owned support collections in one store write. Returns updated count.
+ */
+export function reassignSupportEntityIdsRoi(
+    updates: ReadonlyArray<{ collection: SupportCollectionKey; id: string; roiId: string | undefined }>,
+): number {
+    if (updates.length === 0) return 0;
+    const allowedKeys = new Set<SupportCollectionKey>(MODEL_ID_COLLECTION_KEYS);
+    const nextByCollection: Partial<Record<SupportCollectionKey, Record<string, unknown>>> = {};
+    let updatedCount = 0;
+
+    for (let i = 0; i < updates.length; i++) {
+        const { collection, id, roiId } = updates[i];
+        if (!allowedKeys.has(collection)) continue;
+        const source = (nextByCollection[collection] ?? state[collection]) as unknown as Record<string, Record<string, unknown>>;
+        const entity = source[id];
+        if (!entity) continue;
+        const prevRoiId = typeof entity.roiId === 'string' ? entity.roiId : undefined;
+        if (prevRoiId === roiId) continue;
+
+        let target = nextByCollection[collection];
+        if (!target) {
+            target = { ...(state[collection] as unknown as Record<string, unknown>) };
+            nextByCollection[collection] = target;
+        }
+        if (roiId === undefined) {
+            const rest = { ...entity };
+            delete rest.roiId;
+            target[id] = rest;
+        } else {
+            target[id] = { ...entity, roiId };
+        }
+        updatedCount += 1;
+    }
+
+    if (updatedCount === 0) return 0;
+    setState({ ...state, ...nextByCollection } as SupportState);
+    notify();
+    return updatedCount;
+}
+
 function resolveLowerSegmentIndex(segments: Segment[], jointId: string) {
     const byTop = segments.findIndex((seg) => seg.topJoint?.id === jointId);
     if (byTop !== -1) return byTop;

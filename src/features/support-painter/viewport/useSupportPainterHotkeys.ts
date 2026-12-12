@@ -114,6 +114,13 @@ function applyToolMode(toolMode: PainterToolMode): void {
   }
 }
 
+export function clearSpringLoadedEyedropper(): boolean {
+  const store = useSupportPainterStore.getState();
+  if (!store.eyedropper.isSpringLoaded || !store.eyedropper.active) return false;
+  store.setEyedropper({ active: false, isSpringLoaded: false });
+  return true;
+}
+
 export function useSupportPainterHotkeys({
   enabled = true,
   mode = 'support',
@@ -138,7 +145,7 @@ export function useSupportPainterHotkeys({
     mode === 'support' &&
     (lassoPreview !== null ||
       chalkAnchor !== null ||
-      (eyedropper.active && !eyedropper.isSpringLoaded) ||
+      eyedropper.active ||
       isolatedStage !== null ||
       isolation.isIsolated);
 
@@ -146,7 +153,7 @@ export function useSupportPainterHotkeys({
     if (getLassoPreviewState() !== null) { setLassoPreviewState(null); return; }
     const store = useSupportPainterStore.getState();
     if (store.chalkAnchor !== null) { store.setChalkAnchor(null); return; }
-    if (store.eyedropper.active && !store.eyedropper.isSpringLoaded) {
+    if (store.eyedropper.active) {
       store.setEyedropper({ active: false, isSpringLoaded: false });
       return;
     }
@@ -237,13 +244,30 @@ export function useSupportPainterHotkeys({
       }
     };
 
+    const handleWindowBlur = () => {
+      clearSpringLoadedEyedropper();
+    };
+
+    const handleVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        clearSpringLoadedEyedropper();
+      }
+    };
+
     window.addEventListener('app-hotkey-keydown', handleKeyDown);
     window.addEventListener('app-hotkey-keyup', handleKeyUp);
+    window.addEventListener('blur', handleWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+    }
     return () => {
       window.removeEventListener('app-hotkey-keydown', handleKeyDown);
       window.removeEventListener('app-hotkey-keyup', handleKeyUp);
-      const store = useSupportPainterStore.getState();
-      if (store.eyedropper.isSpringLoaded) store.setEyedropper({ active: false, isSpringLoaded: false });
+      window.removeEventListener('blur', handleWindowBlur);
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      clearSpringLoadedEyedropper();
     };
   }, [enabled, isActive, mode]);
 }

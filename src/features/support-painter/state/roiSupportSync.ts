@@ -4,20 +4,24 @@ import { pushHistory } from '@/history/historyStore';
 import { cloneSupportState, getSnapshot, removeSupportEntitiesForRoi } from '@/supports/state';
 import type { SupportState } from '@/supports/types';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import { DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
+import { DEFAULT_BRUSH_SETTINGS, DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
 import type {
   ColorSlot, ColorSlotIndex, FailedPlacementCandidate, PaintRegion,
   PipelineExecutionResult, SerializedPaintRegion, SlotPipelineConfig,
 } from '../core/types';
+import type { SavedPainterPipelinePreset } from './presetLibrary';
 import {
-  cloneColorSlots, clonePaintRegions, cloneSlotConfigs, createResetProjectionFields,
-  isColorSlotIndex, serializePaintRegions,
+  cloneColorSlots, clonePaintRegions, cloneSlotConfigs, createInitialEyedropperState,
+  createResetProjectionFields, deserializePaintRegions, isColorSlotIndex,
+  painterSlotConfigsMatchDefault, painterSlotsMatchDefault, serializePaintRegions,
 } from './serialization';
+import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
 
 export const SUPPORT_PAINTER_STROKE_ACTION = 'SUPPORT_PAINTER_STROKE' as const;
 export const SUPPORT_PAINTER_STROKE_MSG = msg`Support Paint Stroke`;
 export const SUPPORT_PAINTER_REMOVE_REGION_MSG = msg`Remove Painted Region`;
 export const SUPPORT_PAINTER_CLEAR_ALL_MSG = msg`Clear Painted Regions`;
+export const SUPPORT_PAINTER_CLEAR_SLOT_MSG = msg`Clear Slot Paint`;
 
 export interface SupportReplaceSnapshot {
   before: SupportState;
@@ -121,6 +125,7 @@ export interface PerModelMapsSlice {
 }
 
 const mSet = <K, V>(m: Map<K, V>, k: K, v: V) => { const n = new Map(m); n.set(k, v); return n; };
+const mDel = <K, V>(m: Map<K, V>, k: K) => { const n = new Map(m); n.delete(k); return n; };
 
 function modelPresentInMaps(s: PerModelMapsSlice, id: string): boolean {
   return (
@@ -165,6 +170,154 @@ export function buildModelSwitchState(s: PerModelMapsSlice, nextId: string | nul
     currentModelId: nextId, regionsByModel, slotsByModel, slotConfigsByModel,
     pipelineResultsByModel, failedCandidatesByModel, activeRegionIdByModel, activeSlotIdByModel,
     ...proj, lastPipelineResult, failedCandidates, overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/**
+ * Pure coordinator for clearing all unlocked painted regions in a single slot
+ * and their linked supports in one compound undo step. Returns `null` if the
+ * slot is locked or contains no unlocked regions.
+ */
+export function computeClearSlotPaintWithSupports(
+  modelId: string,
+  slotId: ColorSlotIndex,
+  currentRegions: readonly PaintRegion[],
+  currentActiveRegionId: string | null,
+  slots: readonly ColorSlot[],
+  tree: OverlayTreeManager | undefined,
+): CompoundDeleteResult | null {
+  const slot = slots.find((s) => s.id === slotId);
+  if (slot?.locked) return null;
+  const targetRegions = currentRegions.filter((r) => r.slotId === slotId && !r.locked);
+  if (targetRegions.length === 0) return null;
+
+  const beforeTree = tree ? tree.serialize() : '';
+  const beforeRegions = serializePaintRegions(currentRegions);
+  const removedIds = targetRegions.map((r) => r.id);
+  const removedSet = new Set(removedIds);
+
+  if (tree) {
+    for (let i = 0; i < removedIds.length; i++) tree.clearRegion(removedIds[i]);
+    tree.notify();
+  }
+  const nextRegions = clonePaintRegions(currentRegions.filter((r) => !removedSet.has(r.id)));
+  const nextActiveRegionId = currentActiveRegionId && !removedSet.has(currentActiveRegionId)
+    ? currentActiveRegionId
+    : (nextRegions[0]?.id ?? null);
+  const { supportReplace } = purgeRoiSupportsWithSnapshot(removedIds);
+
+  return {
+    nextRegions,
+    nextActiveRegionId,
+    historyPayload: {
+      modelId,
+      beforeTree,
+      afterTree: tree ? tree.serialize() : '',
+      beforeRegions,
+      afterRegions: serializePaintRegions(nextRegions),
+      beforeActiveRegionId: currentActiveRegionId,
+      afterActiveRegionId: nextActiveRegionId,
+      ...(supportReplace ? { supportReplace } : {}),
+    },
+  };
+}
+
+/** Builds a serializable snapshot of a model's painter state, or `null` if unpainted/default. */
+export function buildSnapshotModelData(s: PerModelMapsSlice, modelId: string): SupportPainterModelSnapshot | null {
+  const isCurrent = s.currentModelId === modelId;
+  const tree = s.overlayTreesByModel.get(modelId);
+  const regions = isCurrent ? s.regions : s.regionsByModel.get(modelId);
+  const slots = isCurrent ? s.slots : s.slotsByModel.get(modelId);
+  const slotConfigs = isCurrent ? s.slotConfigs : s.slotConfigsByModel.get(modelId);
+  const activeRegionId = isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(modelId) ?? null);
+  if (
+    !(tree && tree.getFaceCount() > 0) && !(regions && regions.length > 0) &&
+    !(slots && !painterSlotsMatchDefault(slots)) && !(slotConfigs && !painterSlotConfigsMatchDefault(slotConfigs))
+  ) return null;
+  return {
+    treeJson: tree ? tree.serialize() : '',
+    regions: regions ? serializePaintRegions(regions) : [],
+    slots: slots ? cloneColorSlots(slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS),
+    slotConfigs: slotConfigs ? cloneSlotConfigs(slotConfigs) : createDefaultSlotConfigs(),
+    activeRegionId,
+  };
+}
+
+/** Builds the store patch to restore a model's painter snapshot onto per-model maps and active projection. */
+export function buildRestoreModelDataPatch(
+  s: PerModelMapsSlice,
+  modelId: string,
+  snapshot: SupportPainterModelSnapshot,
+) {
+  const regions = deserializePaintRegions(snapshot.regions, modelId);
+  const slots = snapshot.slots.length > 0 ? cloneColorSlots(snapshot.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
+  const slotConfigs = cloneSlotConfigs(snapshot.slotConfigs);
+  const activeRegionId = snapshot.activeRegionId && regions.some((r) => r.id === snapshot.activeRegionId)
+    ? snapshot.activeRegionId : (regions[0]?.id ?? null);
+  return {
+    regionsByModel: mSet(s.regionsByModel, modelId, clonePaintRegions(regions)),
+    slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
+    slotConfigsByModel: mSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
+    activeRegionIdByModel: mSet(s.activeRegionIdByModel, modelId, activeRegionId),
+    ...(s.currentModelId === modelId ? { regions, slots, slotConfigs, activeRegionId } : {}),
+    overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/** Builds the store patch to restore slot metadata and configs from a VOXL `dragonfruit.roi` extension. */
+export function buildRestoreFromVoxlPatch(
+  s: PerModelMapsSlice,
+  modelId: string,
+  payload: SupportPainterVoxlExtensionPayload,
+) {
+  const slots = payload.slots.length > 0 ? cloneColorSlots(payload.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
+  const slotConfigs = payload.slotConfigs ? cloneSlotConfigs(payload.slotConfigs) : createDefaultSlotConfigs();
+  const activeSlotId: ColorSlotIndex = isColorSlotIndex(payload.activeSlotId) ? payload.activeSlotId : 1;
+  return {
+    slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
+    slotConfigsByModel: mSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
+    activeSlotIdByModel: mSet(s.activeSlotIdByModel, modelId, activeSlotId),
+    ...(s.currentModelId === modelId ? { slots, slotConfigs, activeSlotId } : {}),
+    overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/** Builds initial empty store state fields for the Support Painter Zustand store. */
+export function createInitialPainterStoreFields() {
+  return {
+    overlayTreesByModel: new Map<string, OverlayTreeManager>(),
+    regionsByModel: new Map<string, PaintRegion[]>(),
+    slotsByModel: new Map<string, ColorSlot[]>(),
+    slotConfigsByModel: new Map<string, Record<ColorSlotIndex, SlotPipelineConfig>>(),
+    pipelineResultsByModel: new Map<string, PipelineExecutionResult | null>(),
+    failedCandidatesByModel: new Map<string, FailedPlacementCandidate[]>(),
+    activeRegionIdByModel: new Map<string, string | null>(),
+    activeSlotIdByModel: new Map<string, ColorSlotIndex>(),
+    isActive: false,
+    currentModelId: null as string | null,
+    brush: { ...DEFAULT_BRUSH_SETTINGS },
+    eyedropper: createInitialEyedropperState(),
+    showCandidatePreview: true,
+    autoBraceGeneratedSupports: true,
+    savedPresets: [] as SavedPainterPipelinePreset[],
+    overlayVersion: 0,
+    ...createResetProjectionFields(),
+  };
+}
+
+/** Builds the store patch to completely delete a model's entries across all per-model maps. */
+export function buildClearModelDataPatch(s: PerModelMapsSlice, modelId: string) {
+  return {
+    overlayTreesByModel: mDel(s.overlayTreesByModel, modelId),
+    regionsByModel: mDel(s.regionsByModel, modelId),
+    slotsByModel: mDel(s.slotsByModel, modelId),
+    slotConfigsByModel: mDel(s.slotConfigsByModel, modelId),
+    pipelineResultsByModel: mDel(s.pipelineResultsByModel, modelId),
+    failedCandidatesByModel: mDel(s.failedCandidatesByModel, modelId),
+    activeRegionIdByModel: mDel(s.activeRegionIdByModel, modelId),
+    activeSlotIdByModel: mDel(s.activeSlotIdByModel, modelId),
+    ...(s.currentModelId === modelId ? { currentModelId: null, ...createResetProjectionFields() } : {}),
+    overlayVersion: s.overlayVersion + 1,
   };
 }
 

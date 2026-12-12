@@ -1,8 +1,14 @@
 import * as THREE from 'three';
 import type { MeshBVH } from 'three-mesh-bvh';
+import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { BrushSettings, BrushShape, SmartFillMode } from '../core/types';
+import {
+  intersectMeshClipAware,
+  isLocalFaceCentroidClipped,
+  isLocalTriangleFullyClipped,
+} from './clipAwareRaycast';
 import {
   getOrBuildAdjacencyMap,
   warmSupportPainterGeometry,
@@ -97,6 +103,20 @@ export class SupportPainterRaycaster {
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
 
+  private filterClippedFacesByCentroid(faces: Iterable<number>, mesh: THREE.Mesh): number[] {
+    const clip = getSceneClip();
+    const list = Array.isArray(faces) ? faces : Array.from(faces);
+    if ((clip.lower === null && clip.upper === null) || !mesh.geometry) return list;
+    const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+    const kept: number[] = [];
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (!getTriangleVertices(mesh.geometry, f, vA, vB, vC)) continue;
+      if (!isLocalFaceCentroidClipped(vA, vB, vC, mesh.matrixWorld, clip)) kept.push(f);
+    }
+    return kept;
+  }
+
   private shapecastSphereFaces(
     bvh: MeshBVH, localCenter: THREE.Vector3, rLocal: number,
     mesh: THREE.Mesh, settings: BrushSettings, towardsCam: THREE.Vector3 | null,
@@ -104,6 +124,7 @@ export class SupportPainterRaycaster {
     const localSphere = new THREE.Sphere(localCenter, rLocal);
     const localDown = this.computeLocalDown(mesh.matrixWorld);
     const cosOverhang = Math.cos(settings.overhangAngleDeg * THREE.MathUtils.DEG2RAD);
+    const clip = getSceneClip();
     const faceNormal = new THREE.Vector3();
     const touchedFaces = new Set<number>(), fullFaces: number[] = [], partialFaces: number[] = [];
 
@@ -111,6 +132,7 @@ export class SupportPainterRaycaster {
       intersectsBounds: (box) => box.intersectsSphere(localSphere),
       intersectsTriangle: (tri, faceId) => {
         if (!tri.intersectsSphere(localSphere)) return false;
+        if (isLocalTriangleFullyClipped(tri.a, tri.b, tri.c, mesh.matrixWorld, clip)) return false;
         if (towardsCam || settings.overhangOnly) {
           tri.getNormal(faceNormal);
           if (towardsCam && faceNormal.dot(towardsCam) <= 0.05) return false;
@@ -133,7 +155,7 @@ export class SupportPainterRaycaster {
   ): void {
     mesh.updateMatrixWorld(true);
     this.raycaster.setFromCamera(mouse, camera);
-    const hits = this.raycaster.intersectObject(mesh, false);
+    const hits = intersectMeshClipAware(this.raycaster, mesh);
     if (hits.length === 0) return;
 
     const hit = hits[0];
@@ -161,7 +183,7 @@ export class SupportPainterRaycaster {
   public pickAtMouse(mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh): EyedropperPickResult | null {
     mesh.updateMatrixWorld(true);
     this.raycaster.setFromCamera(mouse, camera);
-    const hits = this.raycaster.intersectObject(mesh, false);
+    const hits = intersectMeshClipAware(this.raycaster, mesh);
     if (hits.length === 0) return null;
     const hit = hits[0];
     if (hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return null;
@@ -195,9 +217,11 @@ export class SupportPainterRaycaster {
     settings: BrushSettings, regionId: string, options?: PolygonLassoOptions, skipVersionIncrement: boolean = false,
   ): number[] {
     if (!mesh.geometry) return [];
-    const faces = walkPolygonLasso(mesh.geometry, mesh, camera, polygon2D, {
+    mesh.updateMatrixWorld(true);
+    const rawFaces = walkPolygonLasso(mesh.geometry, mesh, camera, polygon2D, {
       overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg, ...options,
     });
+    const faces = this.filterClippedFacesByCentroid(rawFaces, mesh);
     if (faces.length === 0) return [];
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, 'lasso');
@@ -346,8 +370,10 @@ export class SupportPainterRaycaster {
       });
     }
 
-    this.treeManager.paintMacroFacesBatch(faces, regionId);
-    if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, faces, regionId === 'erase' ? 'erase' : 'add');
+    const filteredFaces = this.filterClippedFacesByCentroid(faces, mesh);
+    if (filteredFaces.length === 0) return;
+    this.treeManager.paintMacroFacesBatch(filteredFaces, regionId);
+    if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, filteredFaces, regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
 

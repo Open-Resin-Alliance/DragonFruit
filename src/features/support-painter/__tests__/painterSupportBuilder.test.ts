@@ -12,6 +12,7 @@ import { registerSupportHistoryHandler } from '@/supports/history/supportHistory
 import { getSnapshot, resetStore, setSnapshot } from '@/supports/state';
 import {
   buildSupportsFromPainter,
+  isEffectiveRegionVisible,
   previewSupportsFromPainter,
   registerPainterHostBridges,
 } from '../builder';
@@ -263,5 +264,37 @@ describe('Support Painter headless manual builder (C6)', () => {
       outcome.failedCandidates.length,
       'store tracks failedCandidates',
     );
+  });
+
+  it('excludes regions whose ColorSlot has visible === false from both preview and support build', () => {
+    const modelId = 'hidden-slot-box';
+    const mesh = makeBoxMesh(modelId, 14, 14, 4, 0, 0, 14);
+    const downFaces = findDownwardFaces(mesh.geometry);
+
+    const store = useSupportPainterStore.getState();
+    store.setCurrentModelId(modelId);
+    const region = paintFacesAsRegion(modelId, 'roi-slot2-vis', 2, downFaces);
+
+    // Hide Slot 2 while keeping region.visible === true
+    store.updateSlot(2, { visible: false });
+    assert.equal(isEffectiveRegionVisible(region, useSupportPainterStore.getState().slots), false);
+
+    const hiddenPreview = previewSupportsFromPainter(modelId, mesh);
+    assert.equal(hiddenPreview.acceptedCandidates.length, 0, 'hidden slot must produce 0 preview candidates');
+
+    const hiddenBuild = buildSupportsFromPainter(modelId, mesh, { autoBrace: false });
+    assert.equal(hiddenBuild.placedCount, 0, 'hidden slot must build 0 supports');
+    assert.equal(Object.keys(getSnapshot().trunks).length, 0);
+
+    // Re-show Slot 2 -> preview and build both proceed normally
+    store.updateSlot(2, { visible: true });
+    assert.equal(isEffectiveRegionVisible(region, useSupportPainterStore.getState().slots), true);
+
+    const visiblePreview = previewSupportsFromPainter(modelId, mesh);
+    assert.ok(visiblePreview.acceptedCandidates.length > 0, 'visible slot must produce preview candidates');
+
+    const visibleBuild = buildSupportsFromPainter(modelId, mesh, { autoBrace: false });
+    assert.ok(visibleBuild.placedCount > 0, 'visible slot must build supports');
+    assert.ok(Object.keys(getSnapshot().trunks).length > 0);
   });
 });

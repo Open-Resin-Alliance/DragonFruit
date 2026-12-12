@@ -10,6 +10,7 @@ import { Button, Card, CardHeader, SegmentedControl } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { setRoiDockOpen, toggleRoiDockOpen, useRoiDockOpen } from '../viewport/viewportHoverState';
@@ -86,7 +87,7 @@ export const SupportPainterPanel: React.FC = () => {
 
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
   const activeSlotConfig = slotConfigs[activeSlotId];
-  const hasEnforcerRegions = regions.some((r) => r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && r.visible);
+  const hasEnforcerRegions = regions.some((r) => r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots));
 
   const handleUpdateBlockerBuffer = (bufferMm: number) => {
     updateSlot(0, { blockerBufferMm: bufferMm });

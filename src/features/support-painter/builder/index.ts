@@ -17,6 +17,7 @@ export type { PerturbedCandidateContact, RefinedCandidateContact } from './candi
 export {
   PAINTER_BUILD_HISTORY_MSG,
   buildSupportsFromPainter,
+  isEffectiveRegionVisible,
   previewSupportsFromPainter,
 } from './painterSupportBuilder';
 export type {

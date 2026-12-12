@@ -1,6 +1,5 @@
 import { create } from 'zustand';
 import { OverlayTreeManager } from '../core/OverlayTreeManager';
-import { DEFAULT_BRUSH_SETTINGS, DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
 import type {
   BrushSettings, ChalkAnchor, ColorSlot, ColorSlotIndex, EntityHUDState, EyedropperState,
   FailedPlacementCandidate, IsolationState, ModifierOperationType, ModifierStageConfig,
@@ -12,14 +11,14 @@ import {
 } from './presetLibrary';
 import type { ImportPresetsResult, SavedPainterPipelinePreset } from './presetLibrary';
 import {
-  SUPPORT_PAINTER_CLEAR_ALL_MSG, SUPPORT_PAINTER_REMOVE_REGION_MSG, buildModelSwitchState,
-  computeClearAllPaintWithSupports, computeRemoveRegionWithSupports, pushPainterHistoryEntry,
+  SUPPORT_PAINTER_CLEAR_ALL_MSG, SUPPORT_PAINTER_CLEAR_SLOT_MSG, SUPPORT_PAINTER_REMOVE_REGION_MSG,
+  buildClearModelDataPatch, buildModelSwitchState, buildRestoreFromVoxlPatch,
+  buildRestoreModelDataPatch, buildSnapshotModelData, computeClearAllPaintWithSupports,
+  computeClearSlotPaintWithSupports, computeRemoveRegionWithSupports,
+  createInitialPainterStoreFields, pushPainterHistoryEntry,
 } from './roiSupportSync';
 import {
-  cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs,
-  createInitialEyedropperState, createRegionUuid, createResetProjectionFields,
-  deserializePaintRegions, isColorSlotIndex, painterSlotConfigsMatchDefault,
-  painterSlotsMatchDefault, serializePaintRegions,
+  cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs, createRegionUuid,
 } from './serialization';
 import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
 
@@ -72,6 +71,7 @@ export interface SupportPainterStoreState {
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
   removeRegionWithSupports: (regionId: string, modelId?: string) => void;
+  clearSlotPaintWithSupports: (slotId: ColorSlotIndex, modelId?: string) => void;
   clearAllPaintWithSupports: (modelId?: string) => void;
   bumpOverlayVersion: () => void;
   addSlotOperation: (slotId: ColorSlotIndex, type: ModifierOperationType, overrides?: Partial<ModifierStageConfig>) => ModifierStageConfig;
@@ -98,29 +98,6 @@ export interface SupportPainterStoreState {
 }
 
 const mapSet = <K, V>(m: Map<K, V>, k: K, v: V) => { const n = new Map(m); n.set(k, v); return n; };
-const mapDel = <K, V>(m: Map<K, V>, k: K) => { const n = new Map(m); n.delete(k); return n; };
-
-function createInitialFields() {
-  return {
-    overlayTreesByModel: new Map<string, OverlayTreeManager>(),
-    regionsByModel: new Map<string, PaintRegion[]>(),
-    slotsByModel: new Map<string, ColorSlot[]>(),
-    slotConfigsByModel: new Map<string, Record<ColorSlotIndex, SlotPipelineConfig>>(),
-    pipelineResultsByModel: new Map<string, PipelineExecutionResult | null>(),
-    failedCandidatesByModel: new Map<string, FailedPlacementCandidate[]>(),
-    activeRegionIdByModel: new Map<string, string | null>(),
-    activeSlotIdByModel: new Map<string, ColorSlotIndex>(),
-    isActive: false,
-    currentModelId: null as string | null,
-    brush: { ...DEFAULT_BRUSH_SETTINGS },
-    eyedropper: createInitialEyedropperState(),
-    showCandidatePreview: true,
-    autoBraceGeneratedSupports: true,
-    savedPresets: [] as SavedPainterPipelinePreset[],
-    overlayVersion: 0,
-    ...createResetProjectionFields(),
-  };
-}
 
 function commitSlotConfigOps(
   s: SupportPainterStoreState,
@@ -140,7 +117,7 @@ function commitSlotConfigOps(
 }
 
 export const useSupportPainterStore = create<SupportPainterStoreState>((set, get) => ({
-  ...createInitialFields(),
+  ...createInitialPainterStoreFields(),
 
   peekOverlayTreeManager: (modelId) => get().overlayTreesByModel.get(modelId),
 
@@ -162,18 +139,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     const s = get();
     const tree = s.overlayTreesByModel.get(modelId);
     if (tree) { tree.clearAll(); tree.dispose(); }
-    set({
-      overlayTreesByModel: mapDel(s.overlayTreesByModel, modelId),
-      regionsByModel: mapDel(s.regionsByModel, modelId),
-      slotsByModel: mapDel(s.slotsByModel, modelId),
-      slotConfigsByModel: mapDel(s.slotConfigsByModel, modelId),
-      pipelineResultsByModel: mapDel(s.pipelineResultsByModel, modelId),
-      failedCandidatesByModel: mapDel(s.failedCandidatesByModel, modelId),
-      activeRegionIdByModel: mapDel(s.activeRegionIdByModel, modelId),
-      activeSlotIdByModel: mapDel(s.activeSlotIdByModel, modelId),
-      ...(s.currentModelId === modelId ? { currentModelId: null, ...createResetProjectionFields() } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    });
+    set(buildClearModelDataPatch(s, modelId));
   },
 
   setIsActive: (isActive) => { if (get().isActive !== isActive) set({ isActive }); },
@@ -249,6 +215,28 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       overlayVersion: s.overlayVersion + 1,
     });
     pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_REMOVE_REGION_MSG);
+  },
+
+  clearSlotPaintWithSupports: (slotId, modelId) => {
+    const s = get();
+    const targetId = modelId ?? s.currentModelId;
+    if (!targetId) return;
+    const isCurrent = s.currentModelId === targetId;
+    const res = computeClearSlotPaintWithSupports(
+      targetId, slotId,
+      isCurrent ? s.regions : (s.regionsByModel.get(targetId) ?? []),
+      isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(targetId) ?? null),
+      isCurrent ? s.slots : (s.slotsByModel.get(targetId) ?? s.slots),
+      s.overlayTreesByModel.get(targetId),
+    );
+    if (!res) return;
+    set({
+      regionsByModel: mapSet(s.regionsByModel, targetId, clonePaintRegions(res.nextRegions)),
+      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, res.nextActiveRegionId),
+      ...(isCurrent ? { regions: res.nextRegions, activeRegionId: res.nextActiveRegionId } : {}),
+      overlayVersion: s.overlayVersion + 1,
+    });
+    pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_CLEAR_SLOT_MSG);
   },
 
   clearAllPaintWithSupports: (modelId) => {
@@ -353,26 +341,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     };
   }),
 
-  snapshotModelData: (modelId) => {
-    const s = get();
-    const isCurrent = s.currentModelId === modelId;
-    const tree = s.overlayTreesByModel.get(modelId);
-    const regions = isCurrent ? s.regions : s.regionsByModel.get(modelId);
-    const slots = isCurrent ? s.slots : s.slotsByModel.get(modelId);
-    const slotConfigs = isCurrent ? s.slotConfigs : s.slotConfigsByModel.get(modelId);
-    const activeRegionId = isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(modelId) ?? null);
-    if (
-      !(tree && tree.getFaceCount() > 0) && !(regions && regions.length > 0) &&
-      !(slots && !painterSlotsMatchDefault(slots)) && !(slotConfigs && !painterSlotConfigsMatchDefault(slotConfigs))
-    ) return null;
-    return {
-      treeJson: tree ? tree.serialize() : '',
-      regions: regions ? serializePaintRegions(regions) : [],
-      slots: slots ? cloneColorSlots(slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS),
-      slotConfigs: slotConfigs ? cloneSlotConfigs(slotConfigs) : createDefaultSlotConfigs(),
-      activeRegionId,
-    };
-  },
+  snapshotModelData: (modelId) => buildSnapshotModelData(get(), modelId),
 
   restoreModelData: (modelId, snapshot) => {
     if (!snapshot) return;
@@ -380,38 +349,17 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     if (snapshot.treeJson) tree.deserialize(snapshot.treeJson);
     else tree.clearAll();
     tree.notify();
-    const regions = deserializePaintRegions(snapshot.regions, modelId);
-    const slots = snapshot.slots.length > 0 ? cloneColorSlots(snapshot.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
-    const slotConfigs = cloneSlotConfigs(snapshot.slotConfigs);
-    const activeRegionId = snapshot.activeRegionId && regions.some((r) => r.id === snapshot.activeRegionId)
-      ? snapshot.activeRegionId : (regions[0]?.id ?? null);
-    set((s) => ({
-      regionsByModel: mapSet(s.regionsByModel, modelId, clonePaintRegions(regions)),
-      slotsByModel: mapSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
-      slotConfigsByModel: mapSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
-      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, modelId, activeRegionId),
-      ...(s.currentModelId === modelId ? { regions, slots, slotConfigs, activeRegionId } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    }));
+    set((s) => buildRestoreModelDataPatch(s, modelId, snapshot));
   },
 
   restoreFromVoxl: (modelId, payload) => {
     if (!payload || payload.version !== 1) return;
-    const slots = payload.slots.length > 0 ? cloneColorSlots(payload.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
-    const slotConfigs = payload.slotConfigs ? cloneSlotConfigs(payload.slotConfigs) : createDefaultSlotConfigs();
-    const activeSlotId: ColorSlotIndex = isColorSlotIndex(payload.activeSlotId) ? payload.activeSlotId : 1;
-    set((s) => ({
-      slotsByModel: mapSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
-      slotConfigsByModel: mapSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
-      activeSlotIdByModel: mapSet(s.activeSlotIdByModel, modelId, activeSlotId),
-      ...(s.currentModelId === modelId ? { slots, slotConfigs, activeSlotId } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    }));
+    set((s) => buildRestoreFromVoxlPatch(s, modelId, payload));
   },
 
   resetAllPainterState: () => {
     get().overlayTreesByModel.forEach((tree) => { tree.clearAll(); tree.dispose(); });
-    set(createInitialFields());
+    set(createInitialPainterStoreFields());
   },
 }));
 
