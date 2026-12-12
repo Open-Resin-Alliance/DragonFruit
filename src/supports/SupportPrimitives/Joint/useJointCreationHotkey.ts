@@ -2,10 +2,11 @@ import { useEffect } from 'react';
 import { jointCreationStore } from './jointCreationState';
 import { useActionActive } from '@/hotkeys/hotkeyStore';
 
-export function useJointCreationHotkey(mode: string) {
+export function useJointCreationHotkey(mode: string, options?: { disabled?: boolean }) {
+    const disabled = options?.disabled ?? false;
     const jointCreationActive = useActionActive('SUPPORTS', 'JOINT_CREATION');
     useEffect(() => {
-        if (mode !== 'support') {
+        if (disabled || mode !== 'support') {
             jointCreationStore.setIsActive(false);
             return;
         }
@@ -13,5 +14,5 @@ export function useJointCreationHotkey(mode: string) {
         return () => {
             jointCreationStore.setIsActive(false);
         };
-    }, [mode, jointCreationActive]);
+    }, [disabled, mode, jointCreationActive]);
 }

@@ -11,6 +11,7 @@ interface BranchPlacementState {
     stage: Stage;
     tipPosition: Vec3 | null;
     tipNormal: Vec3 | null;
+    tipFaceIndex: number | null;
     modelId: string;
     placementSurface?: PlacementSurface;
     previewData: SupportData | null;
@@ -26,6 +27,7 @@ const initialState: BranchPlacementState = {
     stage: 'idle',
     tipPosition: null,
     tipNormal: null,
+    tipFaceIndex: null,
     modelId: 'unknown',
     placementSurface: undefined,
     previewData: null,
@@ -50,11 +52,12 @@ export const branchPlacementStore = {
         store.write({ ...initialState, altActive: active });
     },
 
-    setTip(tipPosition: Vec3, tipNormal: Vec3, modelId: string, placementSurface?: PlacementSurface) {
+    setTip(tipPosition: Vec3, tipNormal: Vec3, modelId: string, placementSurface?: PlacementSurface, tipFaceIndex: number | null = null) {
         store.write({
             ...store.read(),
             tipPosition,
             tipNormal,
+            tipFaceIndex,
             modelId,
             placementSurface,
             stage: 'awaitingBase',

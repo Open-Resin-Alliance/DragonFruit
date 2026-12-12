@@ -30,11 +30,13 @@ import { resolveSupportPlacementHotkeyBindings } from '@/supports/interaction/sh
 import { resolveSupportPlacementRouting, routeModelPlacementHit, BRACE_PLACEMENT_OWNER, BRANCH_FAMILY_PLACEMENT_OWNER, DEFAULT_PLACEMENT_TYPE_ID, KICKSTAND_PLACEMENT_OWNER, LEAF_PLACEMENT_OWNER } from '@/supports/interaction/shared/placement/hotkeys/supportPlacementRouting';
 import type { SupportModelPlacementHandlers, SupportModelPlacementOwner } from '@/supports/interaction/shared/placement/hotkeys/supportPlacementHotkeyTypes';
 import { isKeyPressedSync } from '@/hotkeys/hotkeyStore';
+import type { TransformMode } from '@/hooks/useModelTransform';
 import { deleteJointLabel, deleteSupportsLabel } from '@/supports/history/supportHistoryLabels';
 import { withCleanup } from '@/utils/compilerControlFlow';
 
 interface SupportInteractionOptions {
   mode: SupportMode;
+  transformMode?: TransformMode | 'supportPainter';
 }
 
 
@@ -68,13 +70,16 @@ export function resolveSupportOwnerFromJointId(jointId: string) {
   return owner ? { category: owner.typeId, id: owner.id } : null;
 }
 
-export function useSupportInteractionManager({ mode }: SupportInteractionOptions) {
+export function useSupportInteractionManager({ mode, transformMode }: SupportInteractionOptions) {
+  const isPainterMode = transformMode === 'supportPainter';
+  const effectiveHotkeyMode = isPainterMode ? 'prepare' : mode;
+
   // V2 Trunk Placement
   const trunkPlacementV2 = useTrunkPlacementV2();
-  const branchPlacement = useBranchPlacement();
-  const leafPlacement = useLeafPlacement();
-  const bracePlacement = useBracePlacement();
-  const kickstandPlacement = useKickstandPlacement();
+  const branchPlacement = useBranchPlacement({ disabled: isPainterMode });
+  const leafPlacement = useLeafPlacement({ disabled: isPainterMode });
+  const bracePlacement = useBracePlacement({ disabled: isPainterMode });
+  const kickstandPlacement = useKickstandPlacement({ disabled: isPainterMode });
   const { getHotkey } = useHotkeyConfig();
 
   /**
@@ -105,9 +110,19 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
   const deletingRef = useRef(false);
 
   // V2 Joint Creation State
-  useJointCreationHotkey(mode);
-  useCurveHotkey(mode);
+  useJointCreationHotkey(effectiveHotkeyMode, { disabled: isPainterMode });
+  useCurveHotkey(effectiveHotkeyMode, { disabled: isPainterMode });
   const jointCreationState = useJointCreationState();
+
+  const clearTrunkHover = trunkPlacementV2.onSupportHover;
+  const clearBranchHover = branchPlacement.onModelHover;
+  const clearLeafHover = leafPlacement.onModelHover;
+  useEffect(() => {
+    if (!isPainterMode) return;
+    clearTrunkHover(null);
+    clearBranchHover(null);
+    clearLeafHover(null);
+  }, [isPainterMode, clearTrunkHover, clearBranchHover, clearLeafHover]);
 
   // Centralized interaction status
   const { isPlacementDisabled, isPlacementHardDisabled } = useInteractionStatus();
@@ -142,6 +157,11 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
 
   // Handler for MODEL hover (used for trunk placement preview, or branch tip preview)
   const onModelHover = useCallback((hit: THREE.Intersection | null) => {
+    if (isPainterMode) {
+      dispatchModelHover('none', null);
+      return;
+    }
+
     if (isSupportEditInteractionActive()) {
       dispatchModelHover('none', null);
       return;
@@ -181,10 +201,14 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
     }
 
     trunkPlacementV2.onSupportHover(hit);
-  }, [isPlacementHardDisabled, trunkPlacementV2, dispatchModelHover, leafPlacement, jointCreationState.isActive, resolvePlacementRouting]);
+  }, [isPainterMode, isPlacementHardDisabled, trunkPlacementV2, dispatchModelHover, leafPlacement, jointCreationState.isActive, resolvePlacementRouting]);
 
   // Handler for MODEL click (trunk placement, or branch tip placement)
   const onModelClick = useCallback((hit: THREE.Intersection) => {
+    if (isPainterMode) {
+      return;
+    }
+
     if (isSupportEditInteractionActive()) {
       return;
     }
@@ -211,10 +235,10 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
     }
 
     trunkPlacementV2.onSupportClick(hit);
-  }, [trunkPlacementV2, modelPlacementByOwner, leafPlacement, jointCreationState.isActive, resolvePlacementRouting]);
+  }, [isPainterMode, trunkPlacementV2, modelPlacementByOwner, leafPlacement, jointCreationState.isActive, resolvePlacementRouting]);
 
   useEffect(() => {
-    if (mode !== 'support') return;
+    if (mode !== 'support' || isPainterMode) return;
 
     const deleteSelectionByCategoryAndId = (category: string, id: string, recordHistory = true): boolean => {
       if (category === 'joint') {
@@ -463,7 +487,7 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
       altDownRef.current = false;
       unregister();
     };
-  }, [mode]);
+  }, [mode, isPainterMode]);
 
   return {
     trunkPlacementV2,

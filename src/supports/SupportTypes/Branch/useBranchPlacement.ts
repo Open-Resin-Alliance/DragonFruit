@@ -5,6 +5,7 @@ import { calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
 import { branchPlacementStore, useBranchPlacementState } from './branchPlacementState';
 import { useActionActive } from '@/hotkeys/hotkeyStore';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
+import { resolveExternalSupportPlacementGuidance } from '../../PlacementLogic/placementGuidanceProvider';
 
 /**
  * Branch Placement Hook
@@ -17,40 +18,56 @@ import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
  * The actual snapping and preview is handled by BranchPlacementController
  * which runs inside the Canvas.
  */
-export function useBranchPlacement() {
+export function useBranchPlacement({ disabled = false }: { disabled?: boolean } = {}) {
     const { isPlacementHardDisabled } = useInteractionStatus();
     const state = useBranchPlacementState();
 
     const branchHotkeyActive = useActionActive('SUPPORTS', 'BRANCH_PLACEMENT');
     const braceHotkeyActive = useActionActive('SUPPORTS', 'BRANCH_PLACEMENT');
+    const forcePlaceActive = useActionActive('SUPPORTS', 'FORCE_PLACE_SUPPORT');
+
+    const effectiveBranchHotkeyActive = !disabled && branchHotkeyActive;
+    const effectiveBraceHotkeyActive = !disabled && braceHotkeyActive;
 
     // Sync branch placement hotkey state to store
     useEffect(() => {
-        branchPlacementStore.setAltActive(branchHotkeyActive);
-    }, [branchHotkeyActive]);
+        branchPlacementStore.setAltActive(effectiveBranchHotkeyActive);
+    }, [effectiveBranchHotkeyActive]);
 
     // Escape to cancel
-    useEscapeToClose(state.stage === 'awaitingBase', () => {
+    useEscapeToClose(!disabled && state.stage === 'awaitingBase', () => {
         console.log('[BranchPlacement] Cancelled via Escape');
         branchPlacementStore.reset();
     });
 
     // Hover over model - track position for preview dot when Alt is held
     const onModelHover = useCallback((hit: THREE.Intersection | null) => {
+        if (disabled) {
+            branchPlacementStore.setHoverPosition(null);
+            return;
+        }
         const snapshot = branchPlacementStore.getSnapshot();
 
         if (snapshot.altActive && snapshot.stage === 'idle' && hit) {
+            const modelId = hit.object.userData?.modelId || 'unknown';
+            const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
+            const localPoint = mesh ? mesh.worldToLocal(hit.point.clone()) : undefined;
+            const guidance = resolveExternalSupportPlacementGuidance(modelId, mesh?.geometry, hit.faceIndex, localPoint, mesh);
+            if (guidance?.isBlocker && !forcePlaceActive) {
+                branchPlacementStore.setHoverPosition(null);
+                return;
+            }
             const pos = { x: hit.point.x, y: hit.point.y, z: hit.point.z };
             branchPlacementStore.setHoverPosition(pos);
         } else if (!snapshot.altActive || snapshot.stage !== 'idle') {
             // Clear hover position when Alt released or after first click
             branchPlacementStore.setHoverPosition(null);
         }
-    }, []);
+    }, [disabled, forcePlaceActive]);
 
     // Click on model to set tip
     const onModelClick = useCallback((hit: THREE.Intersection | null) => {
-        if (isPlacementHardDisabled || !hit) return;
+        if (disabled || isPlacementHardDisabled || !hit) return;
 
         const snapshot = branchPlacementStore.getSnapshot();
         if (!snapshot.altActive) return;
@@ -59,28 +76,33 @@ export function useBranchPlacement() {
         // The controller will handle committing Branch vs Twig/Stick based on the second target.
         if (snapshot.stage !== 'idle') return;
 
+        const modelId = hit.object.userData?.modelId || 'unknown';
+        const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
+        const localPoint = mesh ? mesh.worldToLocal(hit.point.clone()) : undefined;
+        const guidance = resolveExternalSupportPlacementGuidance(modelId, mesh?.geometry, hit.faceIndex, localPoint, mesh);
+        if (guidance?.isBlocker && !forcePlaceActive) return;
+
         const normal = calculateSmoothedNormal(hit);
         const pos = { x: hit.point.x, y: hit.point.y, z: hit.point.z };
-        const modelId = hit.object.userData?.modelId || 'unknown';
         const placementSurface = hit.object.userData?.supportPlacementSurface === 'interior' ? 'interior' : undefined;
 
-        branchPlacementStore.setTip(pos, normal, modelId, placementSurface);
+        branchPlacementStore.setTip(pos, normal, modelId, placementSurface, hit.faceIndex ?? null);
 
         console.log('[BranchPlacement] Tip set at', pos, 'awaiting base click on support');
-    }, [isPlacementHardDisabled]);
+    }, [disabled, isPlacementHardDisabled, forcePlaceActive]);
 
     // Clear if placement disabled and idle
     useEffect(() => {
-        if (isPlacementHardDisabled && state.stage === 'idle') {
+        if ((disabled || isPlacementHardDisabled) && state.stage === 'idle') {
             branchPlacementStore.reset();
         }
-    }, [isPlacementHardDisabled, state.stage]);
+    }, [disabled, isPlacementHardDisabled, state.stage]);
 
     return {
-        branchHotkeyActive,
-        braceHotkeyActive,
-        altActive: branchHotkeyActive || braceHotkeyActive,
-        isActive: state.isActive,
+        branchHotkeyActive: effectiveBranchHotkeyActive,
+        braceHotkeyActive: effectiveBraceHotkeyActive,
+        altActive: effectiveBranchHotkeyActive || effectiveBraceHotkeyActive,
+        isActive: !disabled && state.isActive,
         stage: state.stage,
         previewData: state.previewData,
         previewError: null,

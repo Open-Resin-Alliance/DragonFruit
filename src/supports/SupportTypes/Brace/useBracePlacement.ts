@@ -4,30 +4,31 @@ import { bracePlacementStore, useBracePlacementState } from './bracePlacementSta
 import { useActionActive } from '@/hotkeys/hotkeyStore';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 
-export function useBracePlacement() {
+export function useBracePlacement({ disabled = false }: { disabled?: boolean } = {}) {
     const { isPlacementDisabled } = useInteractionStatus();
     const state = useBracePlacementState();
 
     const braceHotkeyActive = useActionActive('SUPPORTS', 'BRANCH_PLACEMENT');
+    const effectiveHotkeyActive = !disabled && braceHotkeyActive;
     useEffect(() => {
-        bracePlacementStore.setAltActive(braceHotkeyActive);
-        if (!braceHotkeyActive) {
+        bracePlacementStore.setAltActive(effectiveHotkeyActive);
+        if (!effectiveHotkeyActive) {
             bracePlacementStore.reset();
         }
-    }, [braceHotkeyActive]);
+    }, [effectiveHotkeyActive]);
 
-    useEscapeToClose(state.stage === 'awaitingEnd', () => bracePlacementStore.reset());
+    useEscapeToClose(!disabled && state.stage === 'awaitingEnd', () => bracePlacementStore.reset());
 
     useEffect(() => {
-        if (isPlacementDisabled && state.stage === 'idle') {
+        if ((disabled || isPlacementDisabled) && state.stage === 'idle') {
             bracePlacementStore.reset();
         }
-    }, [isPlacementDisabled, state.stage]);
+    }, [disabled, isPlacementDisabled, state.stage]);
 
     return {
-        altActive: state.altActive,
-        isActive: state.isActive,
+        altActive: !disabled && state.altActive,
+        isActive: !disabled && state.isActive,
         stage: state.stage,
-        preview: state.preview,
+        preview: disabled ? null : state.preview,
     };
 }

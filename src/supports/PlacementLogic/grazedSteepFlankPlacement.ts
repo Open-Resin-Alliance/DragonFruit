@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import type { SupportSettings } from '../Settings/types';
 import { getFinalSocketPosition } from '../SupportPrimitives/ContactCone/contactConeUtils';
 import { recomputeContactConeForMovedDisk } from '../SupportPrimitives/ContactDisk/ContactDiskInteraction';
-import { buildTrunkData, type TrunkBuildResult } from '../SupportTypes/Trunk/trunkBuilder';
+import { buildTrunkData, type TrunkBuildInput, type TrunkBuildResult } from '../SupportTypes/Trunk/trunkBuilder';
 import { getSnapshot } from '../state';
-import type { Vec3 } from '../types';
+import type { SupportState, Vec3 } from '../types';
 import { decideGridPlacement } from './Grid';
 import { hasWarmSDFCache } from './Pathfinding/SDFCachePool';
 import type { CavityBridgeBuildResult, ManualCavityBridgeMode } from './cavityBridgePlacement';
@@ -44,10 +44,13 @@ export function resolveGrazedSteepAnglePlacement(args: {
     isGridMode: boolean;
     isOverriddenBand: boolean;
     isPreview: boolean;
+    overrides?: TrunkBuildInput['overrides'];
+    snapshot?: SupportState;
     resolveBridge: ManualEscapeResolveFn;
 }): GrazedSteepAngleOutcome {
-    const { hit, tipPos, tipNormal, modelId, mesh, settings, isGridMode, isOverriddenBand, isPreview, resolveBridge } = args;
+    const { hit, tipPos, tipNormal, modelId, mesh, settings, isGridMode, isOverriddenBand, isPreview, overrides, snapshot, resolveBridge } = args;
     if (!mesh) return { kind: 'reject' };
+    const effectiveSnapshot = snapshot ?? getSnapshot();
 
     const rescued = resolveGrazedDownwardApexNormal(mesh, hit, tipPos, tipNormal, settings, isPreview);
     if (!rescued) return { kind: 'reject' };
@@ -63,6 +66,7 @@ export function resolveGrazedSteepAnglePlacement(args: {
             mesh: undefined,
             isPreview: true,
             settings,
+            overrides,
         });
         if (trunkCandidate.trunk.contactCone) {
             const fixedSocketPos = getFinalSocketPosition(trunkCandidate.trunk.contactCone);
@@ -89,13 +93,14 @@ export function resolveGrazedSteepAnglePlacement(args: {
             if (trunkCandidate.error !== 'OUT_OF_BOUNDS' || isOverriddenBand) {
                 const decision = decideGridPlacement({
                     settings,
-                    snapshot: getSnapshot(),
+                    snapshot: effectiveSnapshot,
                     candidate: trunkCandidate,
                     tipPos: rescued.apexPos,
                     tipNormal: rescued.apexNormal,
                     modelId,
                     mesh: undefined,
                     isPreview: true,
+                    overrides,
                 });
                 if (
                     decision.kind === 'place'
@@ -116,6 +121,7 @@ export function resolveGrazedSteepAnglePlacement(args: {
             mesh,
             isPreview,
             settings,
+            overrides,
         });
         if (trunkCandidate.trunk.contactCone) {
             clampConeMaxSafePenetration(
@@ -141,13 +147,14 @@ export function resolveGrazedSteepAnglePlacement(args: {
             if (trunkCandidate.error !== 'OUT_OF_BOUNDS' || isOverriddenBand) {
                 const decision = decideGridPlacement({
                     settings,
-                    snapshot: getSnapshot(),
+                    snapshot: effectiveSnapshot,
                     candidate: trunkCandidate,
                     tipPos: rescued.apexPos,
                     tipNormal: rescued.apexNormal,
                     modelId,
                     mesh,
                     isPreview,
+                    overrides,
                 });
                 if (
                     decision.kind === 'place'

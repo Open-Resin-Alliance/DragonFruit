@@ -4,22 +4,23 @@ import { kickstandPlacementStore, useKickstandPlacementState } from './kickstand
 import { clearSupportSelection } from '../../interaction/shared/selection/selectionController';
 import { useActionActive } from '@/hotkeys/hotkeyStore';
 
-export function useKickstandPlacement() {
+export function useKickstandPlacement({ disabled = false }: { disabled?: boolean } = {}) {
     const { isGizmoActive } = useInteractionStatus();
     const state = useKickstandPlacementState();
     const hotkeyActive = useActionActive('SUPPORTS', 'KICKSTAND_PLACEMENT');
+    const effectiveHotkeyActive = !disabled && hotkeyActive;
 
     useEffect(() => {
-        if (hotkeyActive) {
+        if (effectiveHotkeyActive) {
             // Kickstand placement should be usable immediately even if a joint
             // was selected from prior editing. Clear selection to avoid preview suppression.
             clearSupportSelection();
         }
-        kickstandPlacementStore.setHotkeyActive(hotkeyActive);
-    }, [hotkeyActive]);
+        kickstandPlacementStore.setHotkeyActive(effectiveHotkeyActive);
+    }, [effectiveHotkeyActive]);
 
     useEffect(() => {
-        if (!state.hotkeyActive) return;
+        if (disabled || !state.hotkeyActive) return;
         if (typeof window === 'undefined') return;
 
         const w = window as any;
@@ -30,12 +31,12 @@ export function useKickstandPlacement() {
         if (gizmoDragging) {
             kickstandPlacementStore.setHotkeyActive(false);
         }
-    }, [isGizmoActive, state.hotkeyActive]);
+    }, [disabled, isGizmoActive, state.hotkeyActive]);
 
     return {
-        hotkeyActive: state.hotkeyActive,
-        isActive: state.isActive,
-        previewData: state.previewData,
-        snapTarget: state.snapTarget,
+        hotkeyActive: !disabled && state.hotkeyActive,
+        isActive: !disabled && state.isActive,
+        previewData: disabled ? null : state.previewData,
+        snapTarget: disabled ? null : state.snapTarget,
     };
 }

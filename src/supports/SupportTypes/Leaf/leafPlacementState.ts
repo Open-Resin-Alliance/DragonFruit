@@ -13,6 +13,7 @@ interface LeafPlacementState {
     tipPosition: Vec3 | null;
     surfaceNormal: Vec3 | null;
     tipCapAnchor: LeafCapAnchor | null;
+    tipFaceIndex: number | null;
     modelId: string;
     placementSurface?: PlacementSurface;
     previewData: SupportData | null;
@@ -30,6 +31,7 @@ const initialState: LeafPlacementState = {
     tipPosition: null,
     surfaceNormal: null,
     tipCapAnchor: null,
+    tipFaceIndex: null,
     modelId: 'unknown',
     placementSurface: undefined,
     previewData: null,
@@ -123,6 +125,7 @@ export const leafPlacementStore = {
         surfaceNormal: Vec3 | null,
         modelId?: string,
         capAnchor: LeafCapAnchor | null = null,
+        tipFaceIndex: number | null = null,
     ) {
         const state = store.read();
         const nextModelId = modelId !== undefined && modelId !== null ? modelId : state.modelId;
@@ -130,6 +133,7 @@ export const leafPlacementStore = {
             vec3ExactEq(state.tipPosition, tipPosition)
             && vec3ExactEq(state.surfaceNormal, surfaceNormal)
             && tipCapAnchorEq(state.tipCapAnchor, capAnchor)
+            && state.tipFaceIndex === tipFaceIndex
             && state.modelId === nextModelId
         ) {
             return;
@@ -140,6 +144,7 @@ export const leafPlacementStore = {
             tipPosition,
             surfaceNormal,
             tipCapAnchor: capAnchor,
+            tipFaceIndex,
             modelId: nextModelId,
         });
     },
@@ -150,6 +155,7 @@ export const leafPlacementStore = {
         modelId: string,
         placementSurfaceOrCapAnchor?: PlacementSurface | LeafCapAnchor | null,
         maybeCapAnchor: LeafCapAnchor | null = null,
+        tipFaceIndex: number | null = null,
     ) {
         const isSurfaceArg = placementSurfaceOrCapAnchor === undefined || typeof placementSurfaceOrCapAnchor === 'string';
         const placementSurface = isSurfaceArg ? placementSurfaceOrCapAnchor : undefined;
@@ -159,6 +165,7 @@ export const leafPlacementStore = {
             tipPosition,
             surfaceNormal,
             tipCapAnchor,
+            tipFaceIndex,
             modelId,
             placementSurface,
             stage: 'awaitingBase',

@@ -2,6 +2,7 @@ import { useEffect, useCallback, useMemo, useRef, useSyncExternalStore } from 'r
 import { useFrame, useThree } from '@react-three/fiber';
 import * as THREE from 'three';
 import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
+import { useActionActive } from '@/hotkeys/hotkeyStore';
 import { addSupportEntityWithHistory, asOneSupportEdit, subscribe, getSnapshot, addKnot } from '../../state';
 import type { SnapTarget } from '../../interaction/SnappingManager';
 import type { Vec3, Knot, Joint, Segment } from '../../types';
@@ -29,7 +30,23 @@ import { orbitLeafCapAnchorTowardKnot } from '../../PlacementLogic/PlacementNorm
 import { hasWarmSDFCache } from '../../PlacementLogic/Pathfinding/SDFCachePool';
 import { resolveLeafPlacementMeshHit, syncSproutTipFromRaycast } from './leafFanningRaycast';
 import { markPlacementSurface } from '../../PlacementLogic/placementSurface';
+import { resolveExternalSupportPlacementGuidance } from '../../PlacementLogic/placementGuidanceProvider';
 import { setPickRayFromCamera } from '@/components/scene/camera/pickRay';
+
+function resolveLeafPainterContact(
+    modelId: string,
+    worldPos: Vec3,
+    mesh: THREE.Mesh | undefined,
+    faceIndex: number | null | undefined,
+): { blocked: boolean; roiId: string | undefined } {
+    const worldVec = new THREE.Vector3(worldPos.x, worldPos.y, worldPos.z);
+    const localPoint = mesh ? mesh.worldToLocal(worldVec.clone()) : undefined;
+    const guidance = resolveExternalSupportPlacementGuidance(modelId, mesh?.geometry, faceIndex, localPoint, mesh);
+    return {
+        blocked: Boolean(guidance?.isBlocker),
+        roiId: guidance?.roiId ?? undefined,
+    };
+}
 
 interface ShaftHoverDetail {
     segmentId?: string | null;
@@ -47,9 +64,10 @@ interface LeafPlacementControllerProps {
 }
 
 export function LeafPlacementController({ activeModelId }: LeafPlacementControllerProps = {}) {
-    const { isActive, stage, tipPosition, surfaceNormal, tipCapAnchor, modelId, placementSurface, sproutParentingLockHeld } = useLeafPlacementState();
+    const { isActive, stage, tipPosition, surfaceNormal, tipCapAnchor, tipFaceIndex, modelId, placementSurface, sproutParentingLockHeld } = useLeafPlacementState();
     const supportState = useSyncExternalStore(subscribe, getSnapshot);
     const { getHotkey } = useHotkeyConfig();
+    const forcePlaceActive = useActionActive('SUPPORTS', 'FORCE_PLACE_SUPPORT');
     const leafBinding = getHotkey('SUPPORTS', 'LEAF_PLACEMENT');
 
     const { raycaster, camera, pointer, scene, gl } = useThree();
@@ -390,16 +408,22 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
             const orbitedNormal = finalCapAnchor
                 ? orbitLeafCapAnchorTowardKnot(finalTipPos, knotPos, finalCapAnchor)
                 : finalNormal;
+            const activeFaceIndex = liveStage === 'awaitingSproutTip' ? null : snap.tipFaceIndex;
+            const activeModelIdForPainter = liveStage === 'awaitingSproutTip'
+                ? (snap.modelId !== 'unknown' ? snap.modelId : modelId)
+                : modelId;
 
             const previewSignature = [
                 'leaf',
-                modelId,
+                activeModelIdForPainter,
                 segmentId,
                 previewVecKey(knotPos),
                 quantizePreviewValue(t ?? 0),
                 quantizePreviewValue(resolvedHostDiameter),
                 previewVecKey(finalTipPos),
                 previewNormalKey(orbitedNormal),
+                activeFaceIndex ?? 'none',
+                forcePlaceActive ? 'force' : 'normal',
             ].join('|');
 
             if (lastPreviewSignatureRef.current !== previewSignature) {
@@ -427,13 +451,20 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     diameter: previewKnotDiameter,
                 };
 
-                const rawPreviewMesh = resolveTipMesh(finalTipPos);
+                const rawPreviewMesh = resolveTipMesh(finalTipPos) as THREE.Mesh | undefined;
                 const previewMesh = rawPreviewMesh && hasWarmSDFCache(rawPreviewMesh) ? rawPreviewMesh : undefined;
+                const tipContact = resolveLeafPainterContact(
+                    activeModelIdForPainter,
+                    finalTipPos,
+                    rawPreviewMesh,
+                    activeFaceIndex,
+                );
+                const slot0Blocked = tipContact.blocked && !forcePlaceActive;
 
                 const buildResult = buildLeafData({
                     tipPos: finalTipPos,
                     surfaceNormal: orbitedNormal,
-                    modelId,
+                    modelId: activeModelIdForPainter,
                     parentKnot,
                     hostDiameterMm: resolvedHostDiameter,
                     mesh: previewMesh,
@@ -460,8 +491,10 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 // red error states like other knot placements.
                 leafPlacementStore.setPreviewData({
                     ...buildResult.supportData,
-                    error: knotAboveTip ? 'KNOT_ABOVE_TIP' : undefined,
-                    warning: !knotAboveTip && tooFlat ? 'SHAFT_ANGLE_TOO_FLAT' : undefined,
+                    error: knotAboveTip
+                        ? 'KNOT_ABOVE_TIP'
+                        : (slot0Blocked ? 'COLLISION_WITH_MODEL' : undefined),
+                    warning: !knotAboveTip && !slot0Blocked && tooFlat ? 'SHAFT_ANGLE_TOO_FLAT' : undefined,
                 });
             }
         } else {
@@ -616,6 +649,10 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 if (parentKnot.pos.z > liveTipPos.z + epsilonZ) return;
                 if (angleFromUpDeg > maxAngleDeg) return;
 
+                const tipMesh = resolveTipMesh(liveTipPos) as THREE.Mesh | undefined;
+                const tipContact = resolveLeafPainterContact(snap.modelId, liveTipPos, tipMesh, snap.tipFaceIndex);
+                if (tipContact.blocked && !forcePlaceActive) return;
+
                 const orbitedNormal = liveCapAnchor
                     ? orbitLeafCapAnchorTowardKnot(liveTipPos, parentKnot.pos, liveCapAnchor)
                     : liveNormal;
@@ -626,7 +663,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     modelId: snap.modelId,
                     parentKnot,
                     hostDiameterMm,
-                    mesh: resolveTipMesh(liveTipPos),
+                    mesh: tipMesh,
                     capAnchor: liveCapAnchor ?? undefined,
                 });
                 // The built leaf stamps its own `typeId`, so the controller reads
@@ -634,6 +671,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 // history action below both name the type the leaf declares.
                 const leafTypeId = resolveSupportTypeIdOf(leaf) ?? LEAF_PLACEMENT_OWNER;
                 const markedLeaf = markPlacementSurface(leafTypeId, leaf, snap.placementSurface);
+                const stampedLeaf = tipContact.roiId ? { ...markedLeaf, roiId: tipContact.roiId } : markedLeaf;
 
                 // Reload pattern: create new knot at the same position and lock junctionHubId to it
                 const newParentKnotId = uuidv4();
@@ -647,7 +685,7 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     addKnot(newParentKnot);
                     addSupportEntityWithHistory(
                         leafTypeId,
-                        markedLeaf,
+                        stampedLeaf,
                         snap.junctionHubIsNew ? cascadeExtras(leafTypeId, 'knots', [parentKnot]) : undefined,
                     );
                 });
@@ -695,6 +733,10 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                 if (parentKnot.pos.z > tipPosition.z + epsilonZ) return;
                 if (angleFromUpDeg > maxAngleDeg) return;
 
+                const tipMesh = resolveTipMesh(tipPosition) as THREE.Mesh | undefined;
+                const tipContact = resolveLeafPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+                if (tipContact.blocked && !forcePlaceActive) return;
+
                 const orbitedNormal = tipCapAnchor
                     ? orbitLeafCapAnchorTowardKnot(tipPosition, parentKnot.pos, tipCapAnchor)
                     : surfaceNormal;
@@ -705,17 +747,18 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
                     modelId,
                     parentKnot,
                     hostDiameterMm,
-                    mesh: resolveTipMesh(tipPosition),
+                    mesh: tipMesh,
                     capAnchor: tipCapAnchor ?? undefined,
                 });
                 // Same derivation as the sprout path above: the type the leaf
                 // declares, read back off the entity it just stamped.
                 const leafTypeId = resolveSupportTypeIdOf(leaf) ?? LEAF_PLACEMENT_OWNER;
                 const markedLeaf = markPlacementSurface(leafTypeId, leaf, placementSurface);
+                const stampedLeaf = tipContact.roiId ? { ...markedLeaf, roiId: tipContact.roiId } : markedLeaf;
 
                 asOneSupportEdit(() => {
                     addKnot(parentKnot);
-                    addSupportEntityWithHistory(leafTypeId, markedLeaf, cascadeExtras(leafTypeId, 'knots', [parentKnot]));
+                    addSupportEntityWithHistory(leafTypeId, stampedLeaf, cascadeExtras(leafTypeId, 'knots', [parentKnot]));
                 });
 
                 if (snap.sproutParentingLockHeld) {
@@ -762,9 +805,11 @@ export function LeafPlacementController({ activeModelId }: LeafPlacementControll
         tipPosition,
         surfaceNormal,
         tipCapAnchor,
+        tipFaceIndex,
         modelId,
         placementSurface,
         leafBinding,
+        forcePlaceActive,
         resolveTipMesh,
         supportState.knots,
         supportState.trunks,

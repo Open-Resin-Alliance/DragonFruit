@@ -5,11 +5,13 @@ import { useInteractionStatus } from '../../interaction/useInteractionStatus';
 import { getSupportNavigationActive } from '../../interaction/navigationActiveStore';
 import { buildTrunkData } from './trunkBuilder';
 import { computeAndApplySupportDiameterProfile } from './TrunkReplacement';
+import { resolveExternalSupportPlacementGuidance } from '../../PlacementLogic/placementGuidanceProvider';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { markPlacementSurface, markSupportDataPlacementSurface, type PlacementSurface } from '../../PlacementLogic/placementSurface';
-import type { LimitationCode, Vec3, WarningCode } from '../../types';
+import type { LimitationCode, Roots, Vec3, WarningCode } from '../../types';
 import { calculateRawWorldNormal, calculateSmoothedNormal } from '../../PlacementLogic/PlacementUtils';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { decideGridPlacement } from '../../PlacementLogic/Grid';
 import { cascadeExtras, getSupportTypeDescriptor, buildContactOverride, resolveSupportTypeIdOf, selectTypeForPlacement, type SupportTypeId, updateSupportEntity } from '../../supportTypeRegistry';
 import { clearSupportSelection } from '../../interaction/shared/selection/selectionController';
@@ -177,17 +179,19 @@ export function useTrunkPlacementV2() {
         }
     }, []);
 
-    const commitTrunkBuild = useCallback((trunkBuild: ReturnType<typeof buildTrunkData>, placementSurface?: PlacementSurface) => {
+    const commitTrunkBuild = useCallback((trunkBuild: ReturnType<typeof buildTrunkData>, placementSurface?: PlacementSurface, roiId?: string) => {
         const markedBuild = markTrunkBuildPlacementSurface(trunkBuild, placementSurface);
         // The action and the payload are both declared by the type, so neither
         // is written here. Resolved before the write: an unstamped trunk used to
         // land in the store with no history entry behind it.
         const trunkTypeId = resolveSupportTypeIdOf(markedBuild.trunk);
         if (!trunkTypeId) return;
+        const rootToSave = roiId ? { ...markedBuild.root, roiId } : markedBuild.root;
+        const trunkToSave = roiId ? { ...markedBuild.trunk, roiId } : markedBuild.trunk;
         // One write: a root alone is a root no trunk claims, and the renderer culls those.
         asOneSupportEdit(() => {
-            addRoot(markedBuild.root);
-            addSupportEntityWithHistory(trunkTypeId, markedBuild.trunk);
+            addRoot(rootToSave);
+            addSupportEntityWithHistory(trunkTypeId, trunkToSave);
         });
         clearSupportSelection();
         clearPreview();
@@ -204,6 +208,7 @@ export function useTrunkPlacementV2() {
             probeNormal?: Vec3;
             wasGrazedSteepFlank?: boolean;
             residualFlankCapMm?: number;
+            settings?: SupportSettings;
         },
     ): CavityBridgeBuildResult | null => {
         const now = performance.now();
@@ -240,6 +245,7 @@ export function useTrunkPlacementV2() {
             probeNormal: escapeOptions.probeNormal,
             wasGrazedSteepFlank: escapeOptions.wasGrazedSteepFlank,
             residualFlankCapMm: escapeOptions.residualFlankCapMm,
+            settings: escapeOptions.settings,
         });
 
         // Cache only misses; successful stick/twig previews should track pointer motion
@@ -348,12 +354,28 @@ export function useTrunkPlacementV2() {
         const tipPos = { x: hit.point.x, y: hit.point.y, z: hit.point.z };
 
         perfMark('hover:total');
-        const settings = getSettings();
+        const baseSettings = getSettings();
+        const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
+        const localPoint = mesh ? mesh.worldToLocal(hit.point.clone()) : undefined;
+        const guidance = resolveExternalSupportPlacementGuidance(
+            modelId,
+            mesh?.geometry,
+            hit.faceIndex,
+            localPoint,
+            mesh,
+        );
+        if (guidance?.isBlocker && !forcePlaceOverrideRef.current) {
+            setPreviewData((prev) => (prev === null ? prev : null));
+            setPreviewError('COLLISION_WITH_MODEL');
+            setPreviewWarning((prev) => (prev === null ? prev : null));
+            perfEndFrame();
+            return;
+        }
+        const settings = guidance?.effectiveSettings ?? baseSettings;
+        const guidanceOverrides = guidance?.overrides;
         const isGridMode = Boolean(settings.grid?.enabled && settings.grid.spacingMm > 0);
         const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
         const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
-
-        const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
         const applyGrazedPreviewOutcome = (
             grazedOutcome: GrazedSteepAngleOutcome,
         ): boolean => {
@@ -418,11 +440,12 @@ export function useTrunkPlacementV2() {
                 modelId,
                 mesh,
                 settings,
+                overrides: guidanceOverrides,
                 isGridMode,
                 isOverriddenBand,
                 isPreview: true,
                 resolveBridge: (epPos, epNormal, escapeOpts) =>
-                    resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, escapeOpts),
+                    resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, { ...escapeOpts, settings }),
             });
             if (applyGrazedPreviewOutcome(grazedOutcome)) return;
         }
@@ -440,6 +463,8 @@ export function useTrunkPlacementV2() {
             modelId,
             mesh: (isColdAngleTooSteepPreview || isColdGrazedUpwardRimPreview) ? undefined : mesh,
             isPreview: true,
+            settings,
+            overrides: guidanceOverrides,
         });
         perfMeasureWithSpike('hover:trunk-build', 'trunk:build');
 
@@ -463,11 +488,12 @@ export function useTrunkPlacementV2() {
                 modelId,
                 mesh,
                 settings,
+                overrides: guidanceOverrides,
                 isGridMode,
                 isOverriddenBand,
                 isPreview: true,
                 resolveBridge: (epPos, epNormal, escapeOpts) =>
-                    mesh ? resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, escapeOpts) : null,
+                    mesh ? resolveCavityBridgePreview(hit, epPos, epNormal, modelId, mesh, { ...escapeOpts, settings }) : null,
             });
             if (applyGrazedPreviewOutcome(grazedOutcome)) return;
             setPreviewData(result.supportData);
@@ -550,6 +576,7 @@ export function useTrunkPlacementV2() {
             modelId,
             mesh,
             isPreview: true,
+            overrides: guidanceOverrides,
         });
         perfMeasureWithSpike('hover:grid-decision', 'grid:decision');
 
@@ -720,7 +747,20 @@ export function useTrunkPlacementV2() {
         const modelId = hit.object.userData.modelId || 'unknown';
         const placementSurface = getPlacementSurfaceFromHit(hit);
         
-        const settings = getSettings();
+        const baseSettings = getSettings();
+        const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
+        const localPoint = mesh ? mesh.worldToLocal(hit.point.clone()) : undefined;
+        const guidance = resolveExternalSupportPlacementGuidance(
+            modelId,
+            mesh?.geometry,
+            hit.faceIndex,
+            localPoint,
+            mesh,
+        );
+        if (guidance?.isBlocker && !forcePlaceOverrideRef.current) return;
+        const roiId = guidance?.roiId ?? undefined;
+        const settings = guidance?.effectiveSettings ?? baseSettings;
+        const guidanceOverrides = guidance?.overrides;
         const isGridMode = Boolean(settings.grid?.enabled && settings.grid.spacingMm > 0);
         const claimedType = selectTypeForPlacement('tipHeight', tipPos.z);
         const isOverriddenBand = !!claimedType && !!buildContactOverride(claimedType);
@@ -728,13 +768,21 @@ export function useTrunkPlacementV2() {
         // Grid mode routes too: the router commits its base to a legal grid
         // node when the grid is on, and the resolver below adopts that node
         // rather than re-deriving one from a straight drop.
-        const mesh = hit.object instanceof THREE.Mesh ? hit.object : undefined;
-        const result = buildTrunkData({ tipPos, tipNormal, modelId, mesh });
+        const result = buildTrunkData({
+            tipPos,
+            tipNormal,
+            modelId,
+            mesh,
+            settings,
+            overrides: guidanceOverrides,
+        });
 
         const commitBridge = (cavityBridge: CavityBridgeBuildResult) => {
+            const marked = markPlacementSurface(cavityBridge.kind, cavityBridge.entity, placementSurface);
+            const stamped = roiId ? { ...marked, roiId } : marked;
             addSupportEntityWithHistory(
                 cavityBridge.kind,
-                markPlacementSurface(cavityBridge.kind, cavityBridge.entity, placementSurface),
+                stamped,
             );
             clearSupportSelection();
             clearPreview();
@@ -742,15 +790,18 @@ export function useTrunkPlacementV2() {
 
         const commitPlacedGridDecision = (placedDecision: Extract<ReturnType<typeof decideGridPlacement>, { kind: 'place' }>) => {
             const { typeId, entity: placed, supplied, hostedBy } = placedDecision.placed;
-            const entity = markPlacementSurface(typeId, placed, placementSurface);
+            const markedEntity = markPlacementSurface(typeId, placed, placementSurface);
+            const entity = roiId ? { ...markedEntity, roiId } : markedEntity;
 
             const descriptor = getSupportTypeDescriptor(typeId);
             asOneSupportEdit(() => {
                 for (const edge of descriptor.edges) {
                     const primitive = supplied[edge.field];
                     if (!primitive) continue;
-                    if (edge.to === 'roots') addRoot(primitive as never);
-                    else if (edge.to === 'knots') addKnot(primitive as never);
+                    if (edge.to === 'roots') {
+                        const rootPrimitive = primitive as Roots;
+                        addRoot(roiId ? { ...rootPrimitive, roiId } : rootPrimitive);
+                    } else if (edge.to === 'knots') addKnot(primitive as never);
                 }
 
                 const host = hostedBy;
@@ -771,7 +822,7 @@ export function useTrunkPlacementV2() {
 
         if (result.error === 'OUT_OF_BOUNDS' && !isOverriddenBand) {
             if (forcePlaceOverrideRef.current) {
-                commitTrunkBuild(result, placementSurface);
+                commitTrunkBuild(result, placementSurface, roiId);
             }
             return;
         }
@@ -789,6 +840,7 @@ export function useTrunkPlacementV2() {
                 modelId,
                 mesh,
                 settings,
+                overrides: guidanceOverrides,
                 isGridMode,
                 isOverriddenBand,
                 isPreview: false,
@@ -797,11 +849,12 @@ export function useTrunkPlacementV2() {
                         ? buildCavityBridge(epPos, epNormal, modelId, mesh, undefined, {
                             ...escapeOpts,
                             isPreview: false,
+                            settings,
                         })
                         : null,
             });
             if (grazedOutcome.kind === 'trunk') {
-                commitTrunkBuild(grazedOutcome.trunkBuild, placementSurface);
+                commitTrunkBuild(grazedOutcome.trunkBuild, placementSurface, roiId);
                 return;
             }
             if (grazedOutcome.kind === 'grid_decision' && grazedOutcome.decision.kind === 'place') {
@@ -813,7 +866,7 @@ export function useTrunkPlacementV2() {
                 return;
             }
             if (forcePlaceOverrideRef.current) {
-                commitTrunkBuild(result, placementSurface);
+                commitTrunkBuild(result, placementSurface, roiId);
             }
             return;
         }
@@ -832,8 +885,8 @@ export function useTrunkPlacementV2() {
                         mesh,
                         undefined,
                         feature.isNarrowFeature
-                            ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal }
-                            : { mode: 'manualBroadCavity', isPreview: false },
+                            ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal, settings }
+                            : { mode: 'manualBroadCavity', isPreview: false, settings },
                     );
                     if (cavityBridge) {
                         commitBridge(cavityBridge);
@@ -841,7 +894,7 @@ export function useTrunkPlacementV2() {
                     }
                 }
                 if (forcePlaceOverrideRef.current && (result.stagnated || result.exhaustedBudget || result.error)) {
-                    commitTrunkBuild(result, placementSurface);
+                    commitTrunkBuild(result, placementSurface, roiId);
                 }
                 return;
             }
@@ -853,6 +906,7 @@ export function useTrunkPlacementV2() {
                         mode: 'manualNarrowEscape',
                         isPreview: false,
                         probeNormal: feature.probeNormal,
+                        settings,
                     });
                     if (cavityBridge) {
                         commitBridge(cavityBridge);
@@ -863,12 +917,12 @@ export function useTrunkPlacementV2() {
 
             if (result.error) {
                 if (forcePlaceOverrideRef.current) {
-                    commitTrunkBuild(result, placementSurface);
+                    commitTrunkBuild(result, placementSurface, roiId);
                 }
                 return;
             }
 
-            commitTrunkBuild(result, placementSurface);
+            commitTrunkBuild(result, placementSurface, roiId);
             return;
         }
 
@@ -880,6 +934,7 @@ export function useTrunkPlacementV2() {
             tipNormal,
             modelId,
             mesh,
+            overrides: guidanceOverrides,
         });
 
         // ONE path for every type. What the entity joins is declared
@@ -895,6 +950,7 @@ export function useTrunkPlacementV2() {
                             mode: 'manualNarrowEscape',
                             isPreview: false,
                             probeNormal: feature.probeNormal,
+                            settings,
                         });
                         if (cavityBridge) {
                             commitBridge(cavityBridge);
@@ -915,8 +971,8 @@ export function useTrunkPlacementV2() {
                     mesh,
                     undefined,
                     feature.isNarrowFeature
-                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal }
-                        : { mode: 'manualBroadCavity', isPreview: false },
+                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: feature.probeNormal, settings }
+                        : { mode: 'manualBroadCavity', isPreview: false, settings },
                 );
                 if (cavityBridge) {
                     commitBridge(cavityBridge);
@@ -924,7 +980,7 @@ export function useTrunkPlacementV2() {
                 }
             }
             if (forcePlaceOverrideRef.current) {
-                commitTrunkBuild(result, placementSurface);
+                commitTrunkBuild(result, placementSurface, roiId);
             }
             return;
         }
@@ -947,8 +1003,8 @@ export function useTrunkPlacementV2() {
                     mesh,
                     undefined,
                     narrowFeature?.isNarrowFeature
-                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: narrowFeature.probeNormal }
-                        : { mode: 'manualBroadCavity', isPreview: false },
+                        ? { mode: 'manualNarrowEscape', isPreview: false, probeNormal: narrowFeature.probeNormal, settings }
+                        : { mode: 'manualBroadCavity', isPreview: false, settings },
                 );
                 if (cavityBridge) {
                     commitBridge(cavityBridge);
@@ -956,7 +1012,7 @@ export function useTrunkPlacementV2() {
                 }
             }
             if (forcePlaceOverrideRef.current && decision.trunkBuild) {
-                commitTrunkBuild(decision.trunkBuild, placementSurface);
+                commitTrunkBuild(decision.trunkBuild, placementSurface, roiId);
             }
             // Stick/twig is now strict last resort: keep reject behavior here.
             return;

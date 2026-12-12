@@ -43,7 +43,23 @@ import { projectPointToSnapTargetPath, projectRayToSnapTargetPath, selectNearest
 import { isSupportEditInteractionActive } from '../../interaction/gizmoInteractionLock';
 import { previewNormalKey, previewVecKey, quantizePreviewValue } from '../shared/previewSignature';
 import { markPlacementSurface } from '../../PlacementLogic/placementSurface';
+import { resolveExternalSupportPlacementGuidance } from '../../PlacementLogic/placementGuidanceProvider';
 import { setPickRayFromCamera } from '@/components/scene/camera/pickRay';
+
+function resolveBranchPainterContact(
+    modelId: string,
+    worldPos: Vec3,
+    mesh: THREE.Mesh | undefined,
+    faceIndex: number | null | undefined,
+): { blocked: boolean; roiId: string | undefined } {
+    const worldVec = new THREE.Vector3(worldPos.x, worldPos.y, worldPos.z);
+    const localPoint = mesh ? mesh.worldToLocal(worldVec.clone()) : undefined;
+    const guidance = resolveExternalSupportPlacementGuidance(modelId, mesh?.geometry, faceIndex, localPoint, mesh);
+    return {
+        blocked: Boolean(guidance?.isBlocker),
+        roiId: guidance?.roiId ?? undefined,
+    };
+}
 
 interface ShaftHoverDetail {
     segmentId?: string | null;
@@ -125,7 +141,7 @@ function findInteriorCavityHitForBranch(
 }
 
 export function BranchPlacementController() {
-    const { isActive, altActive, stage, tipPosition, tipNormal, modelId, placementSurface } = useBranchPlacementState();
+    const { isActive, altActive, stage, tipPosition, tipNormal, tipFaceIndex, modelId, placementSurface } = useBranchPlacementState();
     const supportState = useSyncExternalStore(subscribe, getSnapshot);
     const immediateModelHoverId = useImmediateModelHoverId();
     const { getHotkey } = useHotkeyConfig();
@@ -134,7 +150,7 @@ export function BranchPlacementController() {
     const rawHoveringSupportTarget = isSupportTargetHoverCategory(supportState.hoveredCategory);
     const isHoveringSupportTarget = rawHoveringSupportTarget && immediateModelHoverId === null;
 
-    const meshHoverRef = useRef<{ pos: Vec3; normal: Vec3; modelId: string } | null>(null);
+    const meshHoverRef = useRef<{ pos: Vec3; normal: Vec3; modelId: string; faceIndex: number | null } | null>(null);
     const meshKindRef = useRef<SupportTypeId | null>(null);
     const hoveredShaftRef = useRef<ShaftHoverDetail | null>(null);
     const pointerFreshSinceIdleActivationRef = useRef(false);
@@ -425,6 +441,8 @@ export function BranchPlacementController() {
                 quantizePreviewValue(hostDiameterMm ?? fallbackHostDiameterMm),
                 previewVecKey(tipPosition),
                 previewNormalKey(tipNormal),
+                tipFaceIndex ?? 'none',
+                forcePlaceActive ? 'force' : 'normal',
             ].join('|');
 
             if (lastPreviewSignatureRef.current !== previewSignature) {
@@ -438,17 +456,24 @@ export function BranchPlacementController() {
                     diameter: (hostDiameterMm ?? fallbackHostDiameterMm) + 0.1,
                 };
 
+                const tipMesh = resolveTipMesh();
+                const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+                const slot0Blocked = tipContact.blocked && !forcePlaceActive;
+
                 const buildResult = buildBranchData({
                     tipPos: tipPosition,
                     tipNormal: tipNormal,
                     modelId: modelId,
                     parentKnot,
-                    mesh: resolveTipMesh(),
+                    mesh: tipMesh,
                 });
 
                 branchPlacementStore.setPreviewData({
                     ...buildResult.supportData,
                     startPos: parentKnot.pos,
+                    error: forcePlaceActive
+                        ? undefined
+                        : (slot0Blocked ? 'COLLISION_WITH_MODEL' : buildResult.supportData.error),
                 });
             }
             return;
@@ -515,6 +540,8 @@ export function BranchPlacementController() {
                         quantizePreviewValue(hostDiameterMm ?? fallbackHostDiameterMm),
                         previewVecKey(tipPosition),
                         previewNormalKey(tipNormal),
+                        tipFaceIndex ?? 'none',
+                        forcePlaceActive ? 'force' : 'normal',
                     ].join('|');
 
                     if (lastPreviewSignatureRef.current !== previewSignature) {
@@ -528,17 +555,24 @@ export function BranchPlacementController() {
                             diameter: (hostDiameterMm ?? fallbackHostDiameterMm) + 0.1,
                         };
 
+                        const tipMesh = resolveTipMesh();
+                        const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+                        const slot0Blocked = tipContact.blocked && !forcePlaceActive;
+
                         const buildResult = buildBranchData({
                             tipPos: tipPosition,
                             tipNormal: tipNormal,
                             modelId: modelId,
                             parentKnot,
-                            mesh: resolveTipMesh(),
+                            mesh: tipMesh,
                         });
 
                         branchPlacementStore.setPreviewData({
                             ...buildResult.supportData,
                             startPos: parentKnot.pos,
+                            error: forcePlaceActive
+                                ? undefined
+                                : (slot0Blocked ? 'COLLISION_WITH_MODEL' : buildResult.supportData.error),
                         });
                     }
 
@@ -599,7 +633,8 @@ export function BranchPlacementController() {
 
                     // Disallow cross-model mesh-to-mesh links.
                     if (bModelId === modelId) {
-                        meshHoverRef.current = { pos: bPos, normal: bNormal, modelId: bModelId };
+                        const bFaceIndex = meshHit.faceIndex ?? null;
+                        meshHoverRef.current = { pos: bPos, normal: bNormal, modelId: bModelId, faceIndex: bFaceIndex };
 
                         const dx = tipPosition.x - bPos.x;
                         const dy = tipPosition.y - bPos.y;
@@ -621,10 +656,19 @@ export function BranchPlacementController() {
                             previewNormalKey(tipNormal),
                             previewVecKey(bPos),
                             previewNormalKey(bNormal),
+                            tipFaceIndex ?? 'none',
+                            bFaceIndex ?? 'none',
+                            forcePlaceActive ? 'force' : 'normal',
                         ].join('|');
 
                         if (lastPreviewSignatureRef.current !== meshLinkSignature) {
                             lastPreviewSignatureRef.current = meshLinkSignature;
+
+                            const tipMesh = resolveTipMesh();
+                            const bMesh = meshHit.object instanceof THREE.Mesh ? meshHit.object : tipMesh;
+                            const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+                            const bContact = resolveBranchPainterContact(bModelId, bPos, bMesh, bFaceIndex);
+                            const slot0Blocked = (tipContact.blocked || bContact.blocked) && !forcePlaceActive;
 
                              // The registry chose the type and knows how to
                              // build it; the preview only relabels the result.
@@ -632,7 +676,7 @@ export function BranchPlacementController() {
                              // the user's, who is aiming these two contacts.
                              const built = buildContactBridge(kind, {
                                  modelId, aPos: tipPosition, aNormal: tipNormal, bPos, bNormal,
-                                 mesh: resolveTipMesh(),
+                                 mesh: tipMesh,
                                  manual: true,
                              });
                              if (built) {
@@ -641,7 +685,9 @@ export function BranchPlacementController() {
                                      ...supportDataForEntity(kind, entity),
                                      id: 'preview-meshlink',
                                      startPos: entity.segments[0]?.bottomJoint?.pos ?? tipPosition,
-                                     error: forcePlaceActive ? undefined : built.error as LimitationCode | undefined,
+                                     error: forcePlaceActive
+                                         ? undefined
+                                         : (slot0Blocked ? 'COLLISION_WITH_MODEL' : built.error as LimitationCode | undefined),
                                  });
                              }
                         }
@@ -671,6 +717,8 @@ export function BranchPlacementController() {
             quantizePreviewValue(resolvedHostDiameter),
             previewVecKey(tipPosition),
             previewNormalKey(tipNormal),
+            tipFaceIndex ?? 'none',
+            forcePlaceActive ? 'force' : 'normal',
         ].join('|');
 
         if (lastPreviewSignatureRef.current !== previewSignature) {
@@ -684,17 +732,24 @@ export function BranchPlacementController() {
                 diameter: resolvedHostDiameter + 0.1,
             };
 
+            const tipMesh = resolveTipMesh();
+            const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+            const slot0Blocked = tipContact.blocked && !forcePlaceActive;
+
             const buildResult = buildBranchData({
                 tipPos: tipPosition,
                 tipNormal: tipNormal,
                 modelId: modelId,
                 parentKnot,
-                mesh: resolveTipMesh(),
+                mesh: tipMesh,
             });
 
             branchPlacementStore.setPreviewData({
                 ...buildResult.supportData,
                 startPos: parentKnot.pos,
+                error: forcePlaceActive
+                    ? undefined
+                    : (slot0Blocked ? 'COLLISION_WITH_MODEL' : buildResult.supportData.error),
             });
         }
     });
@@ -723,19 +778,27 @@ export function BranchPlacementController() {
                 if (!meshHover || !kind) return;
                 if (meshHover.modelId !== modelId) return;
 
+                const tipMesh = resolveTipMesh();
+                const bMesh = (findClosestMeshToPoint(meshHover.pos, modelMeshesRef.current) as THREE.Mesh | undefined) ?? tipMesh;
+                const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+                const bContact = resolveBranchPainterContact(meshHover.modelId, meshHover.pos, bMesh, meshHover.faceIndex);
+                if ((tipContact.blocked || bContact.blocked) && !forcePlaceActive) return;
+
                 const built = buildContactBridge(kind, {
                     modelId,
                     aPos: tipPosition,
                     aNormal: tipNormal,
                     bPos: meshHover.pos,
                     bNormal: meshHover.normal,
-                    mesh: resolveTipMesh(),
+                    mesh: tipMesh,
                     manual: true,
                 });
                 if (!built || (built.error && !forcePlaceActive)) return;
+                const markedEntity = markPlacementSurface(kind, built.entity, placementSurface);
+                const roiId = tipContact.roiId ?? bContact.roiId;
                 addSupportEntityWithHistory(
                     kind,
-                    markPlacementSurface(kind, built.entity, placementSurface),
+                    (roiId ? { ...markedEntity, roiId } : markedEntity) as typeof markedEntity,
                 );
 
                 branchPlacementStore.finalize();
@@ -745,6 +808,10 @@ export function BranchPlacementController() {
                 clearSupportSelection();
                 return;
             }
+
+            const tipMesh = resolveTipMesh();
+            const tipContact = resolveBranchPainterContact(modelId, tipPosition, tipMesh, tipFaceIndex);
+            if (tipContact.blocked && !forcePlaceActive) return;
 
             const settings = getSettings();
             const fallbackHostDiameterMm = settings.shaft.diameterMm;
@@ -767,18 +834,19 @@ export function BranchPlacementController() {
                 tipNormal: tipNormal,
                 modelId: modelId,
                 parentKnot,
-                mesh: resolveTipMesh(),
+                mesh: tipMesh,
             });
 
             console.log('[BranchPlacement] Creating branch via snap click', branch);
             const markedBranch = markPlacementSurface('branch', branch, placementSurface);
+            const stampedBranch = tipContact.roiId ? { ...markedBranch, roiId: tipContact.roiId } : markedBranch;
 
             // One write, and one payload the registry shapes: a hand-written
             // `knot` missed the `knots` field a branch's cascade declares, so a
             // redone branch came back without the knot it hangs from.
             asOneSupportEdit(() => {
                 addKnot(parentKnot);
-                addSupportEntityWithHistory('branch', markedBranch, cascadeExtras('branch', 'knots', [parentKnot]));
+                addSupportEntityWithHistory('branch', stampedBranch, cascadeExtras('branch', 'knots', [parentKnot]));
             });
 
             // finalize() resets to idle + sets justFinalized to block stale useFrame
@@ -790,7 +858,7 @@ export function BranchPlacementController() {
 
         window.addEventListener('click', handleClick, true);
         return () => window.removeEventListener('click', handleClick, true);
-    }, [isActive, stage, tipPosition, tipNormal, modelId, placementSurface, resetSnapping, resolveTipMesh, gl, forcePlaceActive]);
+    }, [isActive, stage, tipPosition, tipNormal, tipFaceIndex, modelId, placementSurface, resetSnapping, resolveTipMesh, gl, forcePlaceActive]);
 
     // Reset snapping when deactivated
     useEffect(() => {
