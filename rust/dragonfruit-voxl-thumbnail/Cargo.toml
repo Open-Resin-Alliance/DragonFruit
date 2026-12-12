@@ -1,6 +1,6 @@
 [package]
 name = "dragonfruit-voxl-thumbnail"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2021"
 description = "Extract embedded thumbnails from DragonFruit VOXL V2 scene files"
 

@@ -8,6 +8,7 @@ import { getProfileLocalMaterialSettingsAdapter } from '@/features/plugins/plugi
 import { computePhysicalAaConfig, type AaPreset } from './autoAaPhysics';
 import { resolveOutputSettingsMode, resolveSlicingFormatDefinition } from './formats/registry';
 import { clampSliceJobNumber } from './sliceJobLimits';
+import { resolveSupportHalo, type SupportHaloSettings } from './supportHalo';
 import {
   DEFAULT_CLEAR_EXP_100_CURVE,
   DEFAULT_OPAQUE_EXP_120_230_CURVE,
@@ -59,8 +60,9 @@ export type AutoAaResolvedConfig = {
 };
 
 /** The anti-aliasing options the panel hands the slice export orchestrator. */
-export type SliceAntiAliasingOptions = {
+export type SliceAntiAliasingOptions = SupportHaloSettings & {
   aaOnSupports: boolean;
+  aaPreserveMaterialBoundaries?: boolean;
   antiAliasingLevel: AntiAliasingLevel;
   antiAliasingMode: 'Blur' | '3DAA' | 'Vertical2' | 'Coverage';
   supportTipShrinkPercent: number;
@@ -320,9 +322,13 @@ export function resolveSliceAntiAliasing(input: SliceAntiAliasingInput): SliceAn
   return {
     options: {
       aaOnSupports: settings.aaOnSupports === true,
+      ...(printerProfile?.materialMode === 'multiTank'
+        ? { aaPreserveMaterialBoundaries: settings.aaPreserveMaterialBoundaries !== false }
+        : {}),
       antiAliasingLevel,
       antiAliasingMode,
       supportTipShrinkPercent: settings.supportTipShrinkPercent,
+      ...resolveSupportHalo(settings),
       blurBrushRadiusPx,
       blurBrushKernel,
       blurBrushSigmaX,
@@ -370,7 +376,7 @@ export function resolveSliceAntiAliasing(input: SliceAntiAliasingInput): SliceAn
 export type SliceJobAntiAliasingRequest = Pick<SliceAntiAliasingInput, 'preset' | 'override' | 'lutCurves'>;
 
 /** The anti-aliasing fields of the native slice job. */
-export type SliceJobAntiAliasing = {
+export type SliceJobAntiAliasing = SupportHaloSettings & {
   antiAliasingLevel: AntiAliasingLevel;
   antiAliasingMode: 'Blur' | '3DAA' | 'Vertical2' | 'Coverage';
   blurBrushRadiusPx: number;
@@ -389,6 +395,7 @@ export type SliceJobAntiAliasing = {
   zaaDuplicateZ: boolean | undefined;
   /** Undefined when nothing was requested; the export falls back to the performance setting. */
   aaOnSupports: boolean | undefined;
+  aaPreserveMaterialBoundaries?: boolean;
   minimumAaAlphaPercent: number;
   /**
    * How much support contact tips shrink before slicing. Geometry, applied
@@ -457,6 +464,8 @@ export function resolveSliceJobAntiAliasing(input: {
       ?? 50,
     ),
     supportTipShrinkPercent,
+    // Already resolved when a request was given; the material's own settings otherwise.
+    ...resolveSupportHalo(resolved?.options ?? materialProfile.antiAliasingSettings),
     warnings: resolved?.warnings ?? [],
   };
 }

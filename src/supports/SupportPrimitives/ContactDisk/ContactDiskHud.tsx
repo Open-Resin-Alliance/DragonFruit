@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ThreeEvent } from '@react-three/fiber';
+import { attempt } from '@/utils/compilerControlFlow';
 
 interface ContactDiskHudProps {
     radius: number;
@@ -81,10 +82,11 @@ export function ContactDiskHud({
         if (!isInteractable) return;
         if (typeof e?.pointerId === 'number') {
             activePointerIdRef.current = e.pointerId;
-            try {
+            const attempted = attempt(() => {
                 const target = (e.currentTarget as PointerCaptureTarget | null);
                 target?.setPointerCapture?.(e.pointerId);
-            } catch {
+            });
+            if (!attempted.ok) {
             }
         }
         setDragging(true);
@@ -96,12 +98,13 @@ export function ContactDiskHud({
     const handlePointerUpInternal = React.useCallback((e: ThreeEvent<PointerEvent>) => {
         const pointerId = typeof e?.pointerId === 'number' ? e.pointerId : activePointerIdRef.current;
         if (pointerId !== null) {
-            try {
+            const attempted = attempt(() => {
                 const target = (e.currentTarget as PointerCaptureTarget | null);
                 if (target?.hasPointerCapture?.(pointerId)) {
                     target.releasePointerCapture?.(pointerId);
                 }
-            } catch {
+            });
+            if (!attempted.ok) {
             }
         }
         activePointerIdRef.current = null;

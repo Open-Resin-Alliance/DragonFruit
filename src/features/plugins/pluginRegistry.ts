@@ -169,17 +169,27 @@ export function parseDeclaredNetworkStatus(payload: unknown): PluginMonitoringSn
     thumbnailPath: text(value.thumbnailPath),
     taskId: text(value.taskId),
     taskStatus: numeric(value.taskStatus),
+    materialCode: text(value.materialCode),
+    materialName: text(value.materialName),
+    stateCode: text(value.stateCode),
   };
 }
 
 export function parseDeclaredNetworkWebcamInfo(payload: unknown): PluginMonitoringWebcamInfoContract {
   const value = (payload ?? {}) as Record<string, unknown>;
   const text = (input: unknown) => (typeof input === 'string' ? input : null);
+  const reason = text(value.unavailableReason);
   return {
     available: value.available === true,
     streamUrl: text(value.streamUrl),
     snapshotUrl: text(value.snapshotUrl),
     message: text(value.message) ?? '',
+    unavailableReason: reason === 'camera-disabled'
+      || reason === 'unsupported'
+      || reason === 'timeout'
+      || reason === 'error'
+      ? reason
+      : null,
   };
 }
 
@@ -963,8 +973,17 @@ function sanitizeMaterialTemplate(input: unknown): Omit<MaterialProfile, 'id' | 
         tipOffsetMm: 0.05,
         tipOffsetDisplayInUi: false,
         supportTipShrinkPercent: 10,
+        supportHaloEnabled: false,
+        supportHaloAuto: true,
+        supportHaloRadiusMm: 0.15,
+        supportHaloInverseScalePercent: 100,
+        supportHaloMaxIntensityPercent: 25,
+        supportHaloProfile: 'donut',
+        supportHaloScope: 'tips_only',
+        supportHaloMaxTipDiameterMm: 0.8,
         selectedLutCurveId: 'default',
         aaOnSupports: false,
+        aaPreserveMaterialBoundaries: true,
         ditherEnabled: false,
         ditherBitDepth: 3,
         ditherDeviceGamma: 3.0,

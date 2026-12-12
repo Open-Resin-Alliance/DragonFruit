@@ -262,6 +262,10 @@
             {
               "label": "Render Profiler",
               "slug": "dev/render-profiler"
+            },
+            {
+              "label": "React Compiler",
+              "slug": "dev/react-compiler"
             }
           ]
         },
@@ -345,6 +349,10 @@
             {
               "label": "Tauri IPC and Native Bridge",
               "slug": "dev/tauri-ipc-bridge"
+            },
+            {
+              "label": "Native Mesh Store",
+              "slug": "dev/native-mesh-store"
             },
             {
               "label": "Hotkeys",
@@ -604,6 +612,10 @@
             {
               "label": "Sideloaded Complex Plugins",
               "slug": "adr/0047-sideloaded-complex-plugins"
+            },
+            {
+              "label": "Native Mesh Store",
+              "slug": "adr/0048-native-mesh-store"
             },
             {
               "label": "Organic Cut Surface Redesign",

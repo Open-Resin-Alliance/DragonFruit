@@ -18,6 +18,7 @@ use std::collections::BinaryHeap;
 
 use dragonfruit_mesh_core::halfedge::Topology;
 use dragonfruit_mesh_core::mesh::{IndexedMesh, Vec3};
+use dragonfruit_mesh_core::refine::refine_coarse_faces;
 
 /// Vertex adjacency derived from the mesh topology: for each vertex, its graph
 /// neighbours and the Euclidean length of the connecting edge.
@@ -77,7 +78,10 @@ pub fn shortest_vertex_path(graph: &VertexGraph, start: u32, goal: u32) -> Optio
     let mut heap = BinaryHeap::new();
 
     dist[start as usize] = 0.0;
-    heap.push(HeapNode { dist: 0.0, vertex: start });
+    heap.push(HeapNode {
+        dist: 0.0,
+        vertex: start,
+    });
 
     while let Some(HeapNode { dist: d, vertex }) = heap.pop() {
         if vertex == goal {
@@ -91,7 +95,10 @@ pub fn shortest_vertex_path(graph: &VertexGraph, start: u32, goal: u32) -> Optio
             if nd < dist[next as usize] {
                 dist[next as usize] = nd;
                 prev[next as usize] = vertex;
-                heap.push(HeapNode { dist: nd, vertex: next });
+                heap.push(HeapNode {
+                    dist: nd,
+                    vertex: next,
+                });
             }
         }
     }
@@ -157,7 +164,11 @@ pub fn surface_loop_positions(
 /// call. For repeated queries against an UNCHANGING mesh (e.g. dragging a
 /// waypoint live), build a [`GeodesicSolver`] once and reuse it instead — the
 /// per-call cost then drops to just the Dijkstra + straightening.
-pub fn surface_loop_from_mesh(mesh: &IndexedMesh, waypoints: &[Vec3], close: bool) -> Option<Vec<Vec3>> {
+pub fn surface_loop_from_mesh(
+    mesh: &IndexedMesh,
+    waypoints: &[Vec3],
+    close: bool,
+) -> Option<Vec<Vec3>> {
     surface_loop_from_mesh_smoothed(mesh, waypoints, close, DEFAULT_SEAM_SMOOTHING)
 }
 
@@ -173,11 +184,7 @@ pub fn surface_loop_from_mesh_smoothed(
     close: bool,
     smoothing: f32,
 ) -> Option<Vec<Vec3>> {
-    let topo = Topology::build(mesh);
-    let graph = VertexGraph::build(mesh, &topo);
-    let (path, is_anchor) = surface_loop_with_anchors(mesh, &graph, waypoints, close)?;
-    let straight = straighten_path(mesh, &topo, &path, &is_anchor, close);
-    Some(smooth_through_anchors(mesh, &topo, &straight, &is_anchor, close, smoothing))
+    GeodesicSolver::build(mesh.clone()).surface_loop_smoothed(waypoints, close, smoothing)
 }
 
 /// A reusable geodesic solver that owns a mesh plus its precomputed [`Topology`]
@@ -193,7 +200,16 @@ pub struct GeodesicSolver {
 
 impl GeodesicSolver {
     /// Builds the solver from a mesh (computes topology + vertex graph once).
+    ///
+    /// The seam walks a copy with the long faces split
+    /// ([`refine_coarse_faces`]), not the mesh as given. The path starts on mesh
+    /// edges and is straightened through the vertices it has, so a face spanning
+    /// the model leaves it nothing to bend with: on a 12-triangle cube a loop
+    /// around the sides was its four waypoints, cutting each corner 2.5mm inside
+    /// the solid. The split copy has the same surface, so every point the seam
+    /// lands on is on the model's own mesh.
     pub fn build(mesh: IndexedMesh) -> Self {
+        let mesh = refine_coarse_faces(mesh);
         let topo = Topology::build(&mesh);
         let graph = VertexGraph::build(&mesh, &topo);
         Self { mesh, topo, graph }
@@ -218,12 +234,7 @@ impl GeodesicSolver {
             surface_loop_with_anchors(&self.mesh, &self.graph, waypoints, close)?;
         let straight = straighten_path(&self.mesh, &self.topo, &path, &is_anchor, close);
         Some(smooth_through_anchors(
-            &self.mesh,
-            &self.topo,
-            &straight,
-            &is_anchor,
-            close,
-            smoothing,
+            &self.mesh, &self.topo, &straight, &is_anchor, close, smoothing,
         ))
     }
 }
@@ -683,8 +694,20 @@ fn smooth_through_anchors(
             let u3 = u2 * u;
             p_0.scale(2.0)
                 .add(p_1.sub(pm1).scale(u))
-                .add(pm1.scale(2.0).add(p_0.scale(-5.0)).add(p_1.scale(4.0)).sub(p_2).scale(u2))
-                .add(pm1.scale(-1.0).add(p_0.scale(3.0)).add(p_1.scale(-3.0)).add(p_2).scale(u3))
+                .add(
+                    pm1.scale(2.0)
+                        .add(p_0.scale(-5.0))
+                        .add(p_1.scale(4.0))
+                        .sub(p_2)
+                        .scale(u2),
+                )
+                .add(
+                    pm1.scale(-1.0)
+                        .add(p_0.scale(3.0))
+                        .add(p_1.scale(-3.0))
+                        .add(p_2)
+                        .scale(u3),
+                )
                 .scale(0.5)
         };
 
@@ -692,7 +715,9 @@ fn smooth_through_anchors(
             if d == 0 {
                 continue; // anchor interpolated exactly — leave it put
             }
-            let Some(j) = idx(ai as isize + d) else { continue };
+            let Some(j) = idx(ai as isize + d) else {
+                continue;
+            };
             if is_anchor.get(j).copied().unwrap_or(false) {
                 continue; // don't disturb a neighbouring waypoint
             }
@@ -752,7 +777,10 @@ mod tests {
                 triangles.push([v(r, c), v(r + 1, c + 1), v(r + 1, c)]);
             }
         }
-        IndexedMesh { positions, triangles }
+        IndexedMesh {
+            positions,
+            triangles,
+        }
     }
 
     #[test]
@@ -766,7 +794,9 @@ mod tests {
         assert_eq!(*path.last().unwrap(), 8);
         // Path should be along the surface (every step is a real edge).
         for w in path.windows(2) {
-            let connected = graph.neighbors[w[0] as usize].iter().any(|&(n, _)| n == w[1]);
+            let connected = graph.neighbors[w[0] as usize]
+                .iter()
+                .any(|&(n, _)| n == w[1]);
             assert!(connected, "consecutive path verts must be edge-connected");
         }
     }
@@ -821,11 +851,21 @@ mod tests {
         let (path, is_anchor) =
             surface_loop_with_anchors(&mesh, &graph, &waypoints, true).expect("loop");
         let straight = straighten_path(&mesh, &topo, &path, &is_anchor, true);
-        let line = smooth_through_anchors(&mesh, &topo, &straight, &is_anchor, true, DEFAULT_SEAM_SMOOTHING);
+        let line = smooth_through_anchors(
+            &mesh,
+            &topo,
+            &straight,
+            &is_anchor,
+            true,
+            DEFAULT_SEAM_SMOOTHING,
+        );
 
         for (wi, w) in waypoints.iter().enumerate() {
             let hit = line.iter().any(|p| p.sub(*w).length() < 1e-4);
-            assert!(hit, "waypoint {wi} ({w:?}) not found exactly in smoothed loop");
+            assert!(
+                hit,
+                "waypoint {wi} ({w:?}) not found exactly in smoothed loop"
+            );
         }
     }
 
@@ -849,7 +889,14 @@ mod tests {
         let (path, is_anchor) =
             surface_loop_with_anchors(&mesh, &graph, &waypoints, false).expect("loop");
         let straight = straighten_path(&mesh, &topo, &path, &is_anchor, false);
-        let line = smooth_through_anchors(&mesh, &topo, &straight, &is_anchor, false, DEFAULT_SEAM_SMOOTHING);
+        let line = smooth_through_anchors(
+            &mesh,
+            &topo,
+            &straight,
+            &is_anchor,
+            false,
+            DEFAULT_SEAM_SMOOTHING,
+        );
 
         // The apex (snapped back exactly) is present in the smoothed line.
         let ai = line
@@ -883,7 +930,11 @@ mod tests {
 
         // The smoothed line must stay on the surface (z ≈ 0 for this flat grid).
         for p in &line {
-            assert!(p.z.abs() < 1e-3, "smoothed point left the surface: z={}", p.z);
+            assert!(
+                p.z.abs() < 1e-3,
+                "smoothed point left the surface: z={}",
+                p.z
+            );
         }
     }
 
@@ -903,7 +954,10 @@ mod tests {
                 triangles.push([v(r, c), v(r + 1, c + 1), v(r + 1, c)]);
             }
         }
-        IndexedMesh { positions, triangles }
+        IndexedMesh {
+            positions,
+            triangles,
+        }
     }
 
     #[test]
@@ -940,8 +994,19 @@ mod tests {
         );
 
         // Endpoints stay pinned; every point stays on the surface (z ≈ 0).
-        assert!(straight[0].sub(edge_path[0]).length() < 1e-3, "start pinned");
-        assert!(straight.last().unwrap().sub(*edge_path.last().unwrap()).length() < 1e-3, "end pinned");
+        assert!(
+            straight[0].sub(edge_path[0]).length() < 1e-3,
+            "start pinned"
+        );
+        assert!(
+            straight
+                .last()
+                .unwrap()
+                .sub(*edge_path.last().unwrap())
+                .length()
+                < 1e-3,
+            "end pinned"
+        );
         for p in &straight {
             assert!(p.z.abs() < 1e-3, "point left the surface: z={}", p.z);
         }
@@ -968,7 +1033,14 @@ mod tests {
         let (path, is_anchor) =
             surface_loop_with_anchors(&mesh, &graph, &waypoints, true).expect("loop");
         let straight = straighten_path(&mesh, &topo, &path, &is_anchor, true);
-        let line = smooth_through_anchors(&mesh, &topo, &straight, &is_anchor, true, DEFAULT_SEAM_SMOOTHING);
+        let line = smooth_through_anchors(
+            &mesh,
+            &topo,
+            &straight,
+            &is_anchor,
+            true,
+            DEFAULT_SEAM_SMOOTHING,
+        );
 
         // (a) Same point set (corner-rounding smooths in place, doesn't resample).
         assert_eq!(
@@ -1013,5 +1085,85 @@ mod tests {
                 "segment {k} too sharp ({t:.3} rad) — line is not smooth"
             );
         }
+    }
+
+    /// A 12-triangle cube of side `s`, wound outward.
+    fn coarse_cube(s: f32) -> IndexedMesh {
+        let p = |x: f32, y: f32, z: f32| Vec3::new(x * s, y * s, z * s);
+        IndexedMesh {
+            positions: vec![
+                p(0., 0., 0.),
+                p(1., 0., 0.),
+                p(1., 1., 0.),
+                p(0., 1., 0.),
+                p(0., 0., 1.),
+                p(1., 0., 1.),
+                p(1., 1., 1.),
+                p(0., 1., 1.),
+            ],
+            triangles: vec![
+                [0, 2, 1],
+                [0, 3, 2],
+                [4, 5, 6],
+                [4, 6, 7],
+                [0, 1, 5],
+                [0, 5, 4],
+                [1, 2, 6],
+                [1, 6, 5],
+                [2, 3, 7],
+                [2, 7, 6],
+                [3, 0, 4],
+                [3, 4, 7],
+            ],
+        }
+    }
+
+    /// Distance from `p` to the surface of the cube `[0, s]³`.
+    fn off_cube_surface(p: Vec3, s: f32) -> f32 {
+        let inside =
+            (0.0..=s).contains(&p.x) && (0.0..=s).contains(&p.y) && (0.0..=s).contains(&p.z);
+        if inside {
+            [p.x, s - p.x, p.y, s - p.y, p.z, s - p.z]
+                .into_iter()
+                .fold(f32::MAX, f32::min)
+        } else {
+            let clamped = Vec3::new(p.x.clamp(0.0, s), p.y.clamp(0.0, s), p.z.clamp(0.0, s));
+            p.sub(clamped).length()
+        }
+    }
+
+    #[test]
+    fn a_seam_around_a_coarse_mesh_wraps_its_corners() {
+        // One waypoint on each side face. With nothing but the cube's own corners to
+        // bend through, the loop was the four waypoints: chords cutting each corner
+        // 2.5mm inside the solid, 28.3mm around instead of 40.
+        let s = 10.0;
+        let solver = GeodesicSolver::build(coarse_cube(s));
+        let waypoints = [
+            Vec3::new(5.0, 0.0, 5.0),
+            Vec3::new(10.0, 5.0, 5.0),
+            Vec3::new(5.0, 10.0, 5.0),
+            Vec3::new(0.0, 5.0, 5.0),
+        ];
+        let seam = solver.surface_loop(&waypoints, true).expect("a loop");
+
+        let n = seam.len();
+        let worst_chord = (0..n)
+            .map(|i| {
+                let (a, b) = (seam[i], seam[(i + 1) % n]);
+                off_cube_surface(a.add(b).scale(0.5), s)
+            })
+            .fold(0.0, f32::max);
+        let around: f32 = (0..n)
+            .map(|i| seam[(i + 1) % n].sub(seam[i]).length())
+            .sum();
+        assert!(
+            worst_chord < 0.5,
+            "a segment cuts {worst_chord:.2}mm into the solid"
+        );
+        assert!(
+            around > 38.0,
+            "the seam is {around:.1}mm around, the band is 40"
+        );
     }
 }

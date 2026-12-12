@@ -379,7 +379,8 @@ export function ModelManagerPanel({
 
   // Flips what the row shows. A plate the user has not touched has no entry yet and is shown
   // folded unless it is the active one, so flipping the bare entry folded it again.
-  const toggleGroupCollapsed = (groupId: string, collapsedNow = !!collapsedGroupIds[groupId]) => {
+  const toggleGroupCollapsed = (groupId: string, shownCollapsed?: boolean) => {
+    const collapsedNow = shownCollapsed ?? !!collapsedGroupIds[groupId];
     setCollapsedGroupIds((prev) => ({
       ...prev,
       [groupId]: !collapsedNow,
@@ -486,7 +487,7 @@ export function ModelManagerPanel({
         label: <Trans>Delete plate</Trans>,
         icon: Trash2,
         // Any plate can go but the last: a scene needs a bed to build on.
-        disabled: !plateCanBeRemoved(plates ?? [], contextMenu.plateId),
+        disabled: !plateCanBeRemoved({ plates: plates ?? [], plateId: contextMenu.plateId }),
       },
     );
   }

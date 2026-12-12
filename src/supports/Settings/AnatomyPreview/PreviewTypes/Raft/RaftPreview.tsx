@@ -13,18 +13,17 @@ interface RaftPreviewProps {
     anatomyOverrides?: any; // Optional as Raft implies specific overrides often, but good to have
 }
 
+// The anatomy colours the raft meshes are built with.
+const HIGHLIGHT_COLOR = ANATOMY_CONFIG.colors.highlight;
+const DIM_COLOR = ANATOMY_CONFIG.colors.dim;
+const NORMAL_COLOR = ANATOMY_CONFIG.colors.normal;
+
 export function RaftPreview({
     settings,
     liveConfig,
     raftSettings,
     previewState,
 }: RaftPreviewProps) {
-
-    // --- Anatomy Highlight Logic reused or specific to Raft? ---
-    // In Canvas, raft had specific color logic passed to buildRaftPreviewMeshes
-    const HIGHLIGHT_COLOR = ANATOMY_CONFIG.colors.highlight;
-    const DIM_COLOR = ANATOMY_CONFIG.colors.dim;
-    const NORMAL_COLOR = ANATOMY_CONFIG.colors.normal;
 
     const raftPreviewMeshes = React.useMemo(() => {
         if (raftSettings.bottomMode === 'off') return null;
@@ -49,20 +48,7 @@ export function RaftPreview({
                 highlight: HIGHLIGHT_COLOR,
             },
         });
-    }, [
-        previewState.activeSettingKey,
-        settings.roots.diameterMm,
-        raftSettings.bottomMode,
-        raftSettings.thickness,
-        raftSettings.chamferAngle,
-        raftSettings.lineWidthMm,
-        raftSettings.lineHeightMm,
-        raftSettings.wallHeight,
-        raftSettings.wallThickness,
-        raftSettings.crenulationGapWidth,
-        raftSettings.crenulationSpacing,
-        raftSettings.wallEnabled,
-    ]);
+    }, [previewState.activeSettingKey, settings.roots.diameterMm, raftSettings]);
 
     const raftPreviewSupports = React.useMemo(() => {
         if (raftSettings.bottomMode === 'off') return null;

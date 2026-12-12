@@ -27,6 +27,7 @@ import {
   type LaunchSceneFileEntry,
   type SceneFileHandoffPayload,
 } from '@/features/import-export/fileHandling';
+import { attempt, attemptAsync, withCleanupAsync } from '@/utils/compilerControlFlow';
 
 type SceneManager = ReturnType<typeof useSceneCollectionManager>;
 
@@ -68,6 +69,11 @@ export type UseImportExportManagerOptions = {
   deps: React.MutableRefObject<ImportExportManagerDeps>;
 };
 
+// The lazily loaded modules this hook needs. A dynamic `import()` inside the hook would
+// take it out of the React Compiler (#941); called through these it stays in.
+const importTauriCore = () => import('@tauri-apps/api/core');
+const importTauriEvent = () => import('@tauri-apps/api/event');
+
 export function useImportExportManager({
   scene,
   importSceneFile,
@@ -80,8 +86,23 @@ export function useImportExportManager({
   setLoadedSceneSaveSource,
   setSceneFormatChunked,
   sceneImportAutosaveSuppressMs,
-  deps,
+  // Renamed so the compiler sees a ref: its `.current` is read when a callback
+  // runs, never during render.
+  deps: depsRef,
 }: UseImportExportManagerOptions) {
+  // Members, not the manager objects: those are new objects on every render, so a
+  // dependency list can only name what a callback actually reads.
+  const {
+    activeModelId,
+    lastLoadedVoxlFormatChunkedRef,
+    loadFiles,
+    mode,
+    models,
+    onFileChange,
+    selectedModelIds,
+    setActiveModelId,
+    setSelectedModelIds,
+  } = scene;
 
   /** The canvas's shot of the scene; the optional bounds frame a bed other than the active one. */
   const exportThumbnailCaptureRef = React.useRef<((volumeBoundsOverride?: THREE.Box3 | null) => Promise<Uint8Array | null>) | null>(null);
@@ -171,7 +192,7 @@ export function useImportExportManager({
           path: normalizedScenePath,
         });
         // Preserve the loaded .voxl's format on autosave; a 2.2 file stays 2.2.
-        setSceneFormatChunked(scene.lastLoadedVoxlFormatChunkedRef.current);
+        setSceneFormatChunked(lastLoadedVoxlFormatChunkedRef.current);
         markSceneSaveBaseline();
       } else {
         setLoadedSceneSaveSource(null);
@@ -183,15 +204,27 @@ export function useImportExportManager({
     }
 
     return imported;
-  }, [importSceneFile, importSceneFiles, markSceneSaveBaseline, maybeConfirmPluginImportWarning, sceneImportAutosaveSuppressMs]);
+  }, [importSceneFile, importSceneFiles, markSceneSaveBaseline, maybeConfirmPluginImportWarning, sceneImportAutosaveSuppressMs, lastLoadedVoxlFormatChunkedRef, setActiveSceneFilePath, setLoadedSceneSaveSource, setSceneFormatChunked]);
 
   // ── ZIP import helpers ───────────────────────────────────────────────────
+
+  const [nativePickerPreparationState, setNativePickerPreparationState] = React.useState<{
+    active: boolean;
+    label: string;
+    detail: string;
+    progress: number | null;
+  }>({
+    active: false,
+    label: '',
+    detail: '',
+    progress: null,
+  });
 
   const resolveZipFiles = React.useCallback(async (
     zip: File,
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
     const oppositeCategory = requestedCategory === 'mesh' ? 'scene' : 'mesh';
 
@@ -270,7 +303,7 @@ export function useImportExportManager({
     files: File[],
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
 
     const meshFiles: File[] = [];
@@ -307,12 +340,12 @@ export function useImportExportManager({
     e.target.value = '';
     const processed = await expandPickedFilesWithZip(files, 'mesh');
     if (processed.meshFiles.length > 0) {
-      void scene.loadFiles(processed.meshFiles);
+      void loadFiles(processed.meshFiles);
     }
     if (processed.sceneFiles.length > 0) {
       await importSceneFilesWithPluginWarning(processed.sceneFiles, { resultingScenePath: null });
     }
-  }, [expandPickedFilesWithZip, importSceneFilesWithPluginWarning, scene]);
+  }, [expandPickedFilesWithZip, importSceneFilesWithPluginWarning, loadFiles]);
 
   const handleImportSceneChangeWithZip = React.useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
     if (!e.target.files || e.target.files.length === 0) return;
@@ -323,9 +356,9 @@ export function useImportExportManager({
       await importSceneFilesWithPluginWarning(processed.sceneFiles, { resultingScenePath: null });
     }
     if (processed.meshFiles.length > 0) {
-      void scene.loadFiles(processed.meshFiles);
+      void loadFiles(processed.meshFiles);
     }
-  }, [expandPickedFilesWithZip, importSceneFilesWithPluginWarning, scene]);
+  }, [expandPickedFilesWithZip, importSceneFilesWithPluginWarning, loadFiles]);
 
   const handleReopenRecentFile = React.useCallback(async (entryId: string) => {
     const entry = recentOpenedFiles.find((item) => item.id === entryId);
@@ -345,7 +378,7 @@ export function useImportExportManager({
     // Preferred path for desktop: reload from the original source file so the
     // editing session can resume with an overwrite-capable scene path.
     if (entry.kind === 'scene' && sourcePath) {
-      try {
+      const reopened = await attemptAsync(async () => {
         const sourceBytes = await readPrintArtifactBytesFromPath(sourcePath);
         if (sourceBytes && sourceBytes.length > 0) {
           const restoredFile = new File([Uint8Array.from(sourceBytes)], entry.name, {
@@ -363,8 +396,12 @@ export function useImportExportManager({
             return true;
           }
         }
-      } catch (error) {
-        console.warn('[RecentFiles] Failed reopening scene from original source path; falling back to cached copy.', error);
+        return false;
+      });
+      if (!reopened.ok) {
+        console.warn('[RecentFiles] Failed reopening scene from original source path; falling back to cached copy.', reopened.error);
+      } else if (reopened.value) {
+        return true;
       }
     }
 
@@ -377,7 +414,7 @@ export function useImportExportManager({
           path: normalizeActiveVoxlScenePath(sourcePath),
         });
         // Preserve the reopened .voxl's format on autosave; a 2.2 file stays 2.2.
-        setSceneFormatChunked(scene.lastLoadedVoxlFormatChunkedRef.current);
+        setSceneFormatChunked(lastLoadedVoxlFormatChunkedRef.current);
         markSceneSaveBaseline();
       } else {
         setLoadedSceneSaveSource(null);
@@ -385,7 +422,7 @@ export function useImportExportManager({
       }
     }
     return reopened;
-  }, [importSceneFilesWithPluginWarning, markSceneSaveBaseline, maybeConfirmPluginImportWarning, recentOpenedFiles, reopenRecentOpenedFile]);
+  }, [importSceneFilesWithPluginWarning, markSceneSaveBaseline, maybeConfirmPluginImportWarning, recentOpenedFiles, reopenRecentOpenedFile, lastLoadedVoxlFormatChunkedRef, setActiveSceneFilePath, setLoadedSceneSaveSource, setSceneFormatChunked]);
 
   const buildSyntheticFileChangeEvent = React.useCallback((nextFiles: File[]): React.ChangeEvent<HTMLInputElement> => {
     const dt = new DataTransfer();
@@ -394,17 +431,6 @@ export function useImportExportManager({
     return { target, currentTarget: target } as React.ChangeEvent<HTMLInputElement>;
   }, []);
 
-  const [nativePickerPreparationState, setNativePickerPreparationState] = React.useState<{
-    active: boolean;
-    label: string;
-    detail: string;
-    progress: number | null;
-  }>({
-    active: false,
-    label: '',
-    detail: '',
-    progress: null,
-  });
 
   const waitForUiTick = React.useCallback(() => new Promise<void>((resolve) => {
     setTimeout(resolve, 0);
@@ -437,16 +463,16 @@ export function useImportExportManager({
   }, []);
 
   const pickFilesWithNativeDialog = React.useCallback(async (category: 'mesh' | 'scene', multiple: boolean): Promise<File[] | null> => {
-    if (!deps.current.isDesktopRuntime()) return null;
+    if (!depsRef.current.isDesktopRuntime()) return null;
 
-    try {
+    const outcome = await attemptAsync(async () => {
       // Pass the currently available scene extensions so gated file types
       // (e.g. chitubox behind a disabled experiment) are hidden from the filter.
       const sceneExtensions = category === 'scene' ? getNativeSceneDialogExtensions() : undefined;
       const picked = await pickOpenFilesWithNativeDialog(category, multiple, sceneExtensions);
       if (!picked || picked.length === 0) return [];
 
-      const core = await import('@tauri-apps/api/core');
+      const core = await importTauriCore();
       const files: File[] = [];
 
       const readingLabel = category === 'scene' ? 'Loading Scene…' : 'Loading Mesh…';
@@ -463,53 +489,55 @@ export function useImportExportManager({
       });
       await waitForUiTick();
 
-      try {
+      return withCleanupAsync(async () => {
         for (let i = 0; i < picked.length; i += 1) {
           const entry = picked[i];
-        try {
-          const sourcePath = entry.path.trim();
-          if (!sourcePath) continue;
+          const read = await attemptAsync(async () => {
+            const sourcePath = entry.path.trim();
+            if (!sourcePath) return;
 
-          const resolvedName = entry.name || getFileNameFromPath(sourcePath);
-          setNativePickerPreparationState({
-            active: true,
-            label: readingLabel,
-            detail: picked.length > 1
-              ? `Reading ${i + 1}/${picked.length}: ${resolvedName}`
-              : `Reading ${resolvedName}…`,
-            progress: null,
+            const resolvedName = entry.name || getFileNameFromPath(sourcePath);
+            setNativePickerPreparationState({
+              active: true,
+              label: readingLabel,
+              detail: picked.length > 1
+                ? `Reading ${i + 1}/${picked.length}: ${resolvedName}`
+                : `Reading ${resolvedName}…`,
+              progress: null,
           });
 
           const name = resolvedName;
-          if (getFileExtensionLower(name) === '.stl') {
-            // Metadata only: the STL path stays path-backed and never reads the mesh.
+          if (['.stl', '.step', '.stp'].includes(getFileExtensionLower(name))) {
+            // Metadata only: the native loader reads these from disk; the webview never holds the file.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {
             const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
             files.push(createPathBackedMeshFile(sourcePath, name, null, bytes));
           }
-        } catch (error) {
-          console.warn(`[Picker] Failed reading picked file path: ${entry.path}`, error);
+          });
+          if (!read.ok) {
+            console.warn(`[Picker] Failed reading picked file path: ${entry.path}`, read.error);
+          }
         }
-      }
 
         return files;
-      } finally {
+      }, () => {
         setNativePickerPreparationState({
           active: false,
           label: '',
           detail: '',
           progress: null,
         });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error ?? '');
-      const cancelled = message.toLowerCase().includes('cancel');
-      if (cancelled) return [];
-      console.warn(`[Picker] Native ${category} picker failed, falling back to web input.`, error);
-      return null;
-    }
-  }, [createPathBackedMeshFile, deps.current.isDesktopRuntime, waitForUiTick]);
+      });
+    });
+    if (outcome.ok) return outcome.value;
+    const { error } = outcome;
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    const cancelled = message.toLowerCase().includes('cancel');
+    if (cancelled) return [];
+    console.warn(`[Picker] Native ${category} picker failed, falling back to web input.`, error);
+    return null;
+  }, [createPathBackedMeshFile, waitForUiTick, depsRef]);
 
   const pickFilesWithWebInput = React.useCallback((accept: string, multiple: boolean): Promise<File[]> => {
     return new Promise((resolve) => {
@@ -535,13 +563,13 @@ export function useImportExportManager({
   }, []);
 
   const pickSceneFilesWithNativeDialog = React.useCallback(async (): Promise<Array<{ file: File; sourcePath: string }> | null> => {
-    if (!deps.current.isDesktopRuntime()) return null;
+    if (!depsRef.current.isDesktopRuntime()) return null;
 
-    try {
+    const outcome = await attemptAsync(async () => {
       const picked = await pickOpenFilesWithNativeDialog('scene', true, getNativeSceneDialogExtensions());
       if (!picked || picked.length === 0) return [];
 
-      const core = await import('@tauri-apps/api/core');
+      const core = await importTauriCore();
       const files: Array<{ file: File; sourcePath: string }> = [];
 
       setNativePickerPreparationState({
@@ -554,21 +582,21 @@ export function useImportExportManager({
       });
       await waitForUiTick();
 
-      try {
+      return withCleanupAsync(async () => {
         for (let i = 0; i < picked.length; i += 1) {
           const entry = picked[i];
-        try {
-          const sourcePath = entry.path.trim();
-          if (!sourcePath) continue;
+          const read = await attemptAsync(async () => {
+            const sourcePath = entry.path.trim();
+            if (!sourcePath) return;
 
-          const resolvedName = entry.name || getFileNameFromPath(sourcePath);
-          setNativePickerPreparationState({
-            active: true,
-            label: 'Loading Scene…',
-            detail: picked.length > 1
-              ? `Reading ${i + 1}/${picked.length}: ${resolvedName}`
-              : `Reading ${resolvedName}…`,
-            progress: null,
+            const resolvedName = entry.name || getFileNameFromPath(sourcePath);
+            setNativePickerPreparationState({
+              active: true,
+              label: 'Loading Scene…',
+              detail: picked.length > 1
+                ? `Reading ${i + 1}/${picked.length}: ${resolvedName}`
+                : `Reading ${resolvedName}…`,
+              progress: null,
           });
 
           const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
@@ -581,28 +609,30 @@ export function useImportExportManager({
             }),
             sourcePath,
           });
-        } catch (error) {
-          console.warn(`[Picker] Failed reading picked scene file path: ${entry.path}`, error);
+          });
+          if (!read.ok) {
+            console.warn(`[Picker] Failed reading picked scene file path: ${entry.path}`, read.error);
+          }
         }
-      }
 
         return files;
-      } finally {
+      }, () => {
         setNativePickerPreparationState({
           active: false,
           label: '',
           detail: '',
           progress: null,
         });
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error ?? '');
-      const cancelled = message.toLowerCase().includes('cancel');
-      if (cancelled) return [];
-      console.warn('[Picker] Native scene picker failed, falling back to web input.', error);
-      return null;
-    }
-  }, [deps.current.isDesktopRuntime, waitForUiTick]);
+      });
+    });
+    if (outcome.ok) return outcome.value;
+    const { error } = outcome;
+    const message = error instanceof Error ? error.message : String(error ?? '');
+    const cancelled = message.toLowerCase().includes('cancel');
+    if (cancelled) return [];
+    console.warn('[Picker] Native scene picker failed, falling back to web input.', error);
+    return null;
+  }, [waitForUiTick, depsRef]);
 
   const handleOpenMeshDialog = React.useCallback(async () => {
     const nativeFiles = await pickFilesWithNativeDialog('mesh', true);
@@ -610,7 +640,7 @@ export function useImportExportManager({
       if (nativeFiles.length === 0) return;
       const expanded = await expandPickedFilesWithZip(nativeFiles, 'mesh');
       if (expanded.meshFiles.length > 0) {
-        void scene.loadFiles(expanded.meshFiles);
+        void loadFiles(expanded.meshFiles);
       }
       if (expanded.sceneFiles.length > 0) {
         await importSceneFilesWithPluginWarning(expanded.sceneFiles, { resultingScenePath: null });
@@ -618,17 +648,19 @@ export function useImportExportManager({
       return;
     }
 
-    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.zip', true);
+    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.step,.stp,.zip', true);
     if (webFiles.length === 0) return;
     const expanded = await expandPickedFilesWithZip(webFiles, 'mesh');
     if (expanded.meshFiles.length > 0) {
-      scene.onFileChange(buildSyntheticFileChangeEvent(expanded.meshFiles));
+      onFileChange(buildSyntheticFileChangeEvent(expanded.meshFiles));
     }
     if (expanded.sceneFiles.length > 0) {
       await importSceneFilesWithPluginWarning(expanded.sceneFiles, { resultingScenePath: null });
     }
-  }, [buildSyntheticFileChangeEvent, importSceneFilesWithPluginWarning, pickFilesWithNativeDialog, pickFilesWithWebInput, scene, expandPickedFilesWithZip]);
+  }, [buildSyntheticFileChangeEvent, importSceneFilesWithPluginWarning, pickFilesWithNativeDialog, pickFilesWithWebInput, expandPickedFilesWithZip, loadFiles, onFileChange]);
 
+  // Destructured so the dependency list can name the function instead of the whole (per-render) scene.
+  const loadSceneMeshFiles = loadFiles;
   const handleOpenSceneDialog = React.useCallback(async () => {
     const nativeFiles = await pickSceneFilesWithNativeDialog();
     if (nativeFiles) {
@@ -654,7 +686,7 @@ export function useImportExportManager({
       }
 
       if (expandedFromZips.meshFiles.length > 0) {
-        void scene.loadFiles(expandedFromZips.meshFiles);
+        void loadSceneMeshFiles(expandedFromZips.meshFiles);
       }
       return;
     }
@@ -666,9 +698,9 @@ export function useImportExportManager({
       await importSceneFilesWithPluginWarning(expanded.sceneFiles, { resultingScenePath: null });
     }
     if (expanded.meshFiles.length > 0) {
-      void scene.loadFiles(expanded.meshFiles);
+      void loadSceneMeshFiles(expanded.meshFiles);
     }
-  }, [importSceneFilesWithPluginWarning, pickSceneFilesWithNativeDialog, pickFilesWithWebInput, expandPickedFilesWithZip]);
+  }, [importSceneFilesWithPluginWarning, pickSceneFilesWithNativeDialog, pickFilesWithWebInput, expandPickedFilesWithZip, loadSceneMeshFiles]);
 
   const importSceneFromLaunchEntries = React.useCallback(async (entries: LaunchSceneFileEntry[]): Promise<boolean> => {
     if (!entries || entries.length === 0) return false;
@@ -680,7 +712,7 @@ export function useImportExportManager({
 
     if (sceneEntries.length === 0) return false;
 
-    const core = await import('@tauri-apps/api/core');
+    const core = await importTauriCore();
 
     const files: File[] = [];
     for (const sceneEntry of sceneEntries) {
@@ -708,35 +740,41 @@ export function useImportExportManager({
   }, [importSceneFromLaunchEntries]);
 
   const flushQueuedLaunchSceneImports = React.useCallback(async (): Promise<void> => {
-    if (!startupSceneHandoffReadyRef.current) return;
-    if (launchSceneImportInFlightRef.current) return;
+    // Entries queued while a batch imports get their own batch once it settles.
+    // (A loop rather than calling itself, which the React Compiler cannot follow.)
+    while (true) {
+      if (!startupSceneHandoffReadyRef.current) return;
+      if (launchSceneImportInFlightRef.current) return;
 
-    const queuedEntries = queuedLaunchSceneEntriesRef.current;
-    if (!queuedEntries || queuedEntries.length === 0) {
-      setPendingStartupSceneHandoff(false);
-      return;
-    }
-
-    queuedLaunchSceneEntriesRef.current = [];
-    launchSceneImportInFlightRef.current = true;
-
-    try {
-      const handler = importSceneFromLaunchEntriesRef.current;
-      if (!handler) return;
-
-      const imported = await handler(queuedEntries);
-      if (!imported) {
-        console.warn('[LaunchOpen] App launched with file arguments, but no supported scene file (.voxl/.lys) was found.');
+      const queuedEntries = queuedLaunchSceneEntriesRef.current;
+      if (!queuedEntries || queuedEntries.length === 0) {
+        setPendingStartupSceneHandoff(false);
+        return;
       }
-    } catch (error) {
-      console.warn('[LaunchOpen] Failed handling queued launch scene file arguments.', error);
-    } finally {
-      launchSceneImportInFlightRef.current = false;
-      const stillQueued = queuedLaunchSceneEntriesRef.current.length > 0;
-      setPendingStartupSceneHandoff(stillQueued && !startupSceneHandoffReadyRef.current);
-      if (stillQueued) {
-        void flushQueuedLaunchSceneImports();
-      }
+
+      queuedLaunchSceneEntriesRef.current = [];
+      launchSceneImportInFlightRef.current = true;
+
+      await withCleanupAsync(async () => {
+        const outcome = await attemptAsync(async () => {
+          const handler = importSceneFromLaunchEntriesRef.current;
+          if (!handler) return;
+
+          const imported = await handler(queuedEntries);
+          if (!imported) {
+            console.warn('[LaunchOpen] App launched with file arguments, but no supported scene file (.voxl/.lys) was found.');
+          }
+        });
+        if (!outcome.ok) {
+          console.warn('[LaunchOpen] Failed handling queued launch scene file arguments.', outcome.error);
+        }
+      }, () => {
+        launchSceneImportInFlightRef.current = false;
+        const stillQueued = queuedLaunchSceneEntriesRef.current.length > 0;
+        setPendingStartupSceneHandoff(stillQueued && !startupSceneHandoffReadyRef.current);
+      });
+
+      if (queuedLaunchSceneEntriesRef.current.length === 0) return;
     }
   }, []);
 
@@ -766,7 +804,7 @@ export function useImportExportManager({
   }, [flushQueuedLaunchSceneImports]);
 
   React.useEffect(() => {
-    if (!deps.current.isDesktopRuntime()) {
+    if (!depsRef.current.isDesktopRuntime()) {
       startupSceneHandoffReadyRef.current = true;
       return;
     }
@@ -788,7 +826,7 @@ export function useImportExportManager({
       }
       startupSceneHandoffReadyRef.current = true;
     };
-  }, [flushQueuedLaunchSceneImports, deps.current.isDesktopRuntime]);
+  }, [flushQueuedLaunchSceneImports, depsRef]);
 
   // Primary-launch file loading. Uses importSceneFromLaunchEntriesRef (a
   // stable ref) so this effect only runs once on mount and is never
@@ -797,32 +835,31 @@ export function useImportExportManager({
     if (launchSceneFilesHandledRef.current) return;
     launchSceneFilesHandledRef.current = true;
 
-    if (!deps.current.isDesktopRuntime()) return;
+    if (!depsRef.current.isDesktopRuntime()) return;
 
     void (async () => {
-      try {
-        const core = await import('@tauri-apps/api/core');
+      const outcome = await attemptAsync(async () => {
+        const core = await importTauriCore();
         const launchEntries = await core.invoke<LaunchSceneFileEntry[]>('get_launch_scene_files');
         if (!launchEntries || launchEntries.length === 0) return;
 
         queueLaunchSceneEntries(launchEntries);
-      } catch (error) {
-        console.warn('[LaunchOpen] Failed handling launch scene file arguments.', error);
+      });
+      if (!outcome.ok) {
+        console.warn('[LaunchOpen] Failed handling launch scene file arguments.', outcome.error);
       }
     })();
-    // deps.current.isDesktopRuntime is a stable useCallback([]) — this effect runs once on mount.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [deps.current.isDesktopRuntime, queueLaunchSceneEntries]);
+  }, [depsRef, queueLaunchSceneEntries]);
 
   React.useEffect(() => {
-    if (!deps.current.isDesktopRuntime()) return;
+    if (!depsRef.current.isDesktopRuntime()) return;
 
     let disposed = false;
     let unlisten: (() => void) | null = null;
 
     void (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
+        const { listen } = await importTauriEvent();
 
         unlisten = await listen<SceneFileHandoffPayload>('dragonfruit://scene-file-handoff', (event) => {
           if (disposed) return;
@@ -859,7 +896,7 @@ export function useImportExportManager({
         }
       }
     };
-  }, [deps.current.isDesktopRuntime, queueLaunchSceneEntries]);
+  }, [queueLaunchSceneEntries, depsRef]);
 
   const handleTopBarOpenScene = React.useCallback(() => {
     void handleOpenSceneDialog();
@@ -869,11 +906,11 @@ export function useImportExportManager({
     files: File[],
     options?: { prearmedLoadingUi?: boolean },
   ) => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
 
     const supportedFiles = files.filter((file) => isSupportedPrepareDropName(file.name));
     if (supportedFiles.length === 0) {
-      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .lys, .voxl');
+      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .step, .stp, .lys, .voxl');
       return;
     }
 
@@ -889,7 +926,7 @@ export function useImportExportManager({
 
     const meshFiles = supportedFiles.filter((file) => {
       const ext = getFileExtension(file.name);
-      return ext === '.stl' || ext === '.obj' || ext === '.3mf';
+      return ext === '.stl' || ext === '.obj' || ext === '.3mf' || ext === '.step' || ext === '.stp';
     });
     const sceneFiles = supportedFiles.filter((file) => isSceneFileName(file.name));
 
@@ -919,9 +956,9 @@ export function useImportExportManager({
         await waitForUiTick();
       }
 
-      try {
+      await withCleanupAsync(async () => {
         await importSceneFilesWithPluginWarning(sceneFiles);
-      } finally {
+      }, () => {
         if (shouldPrearmLoadingUi) {
           setNativePickerPreparationState({
             active: false,
@@ -930,16 +967,16 @@ export function useImportExportManager({
             progress: null,
           });
         }
-      }
+      });
       return;
     }
 
     if (meshFiles.length > 0) {
       // Use the same handler as the Load Mesh button.
       const meshEvent = buildSyntheticFileChangeEvent(meshFiles);
-      scene.onFileChange(meshEvent);
+      onFileChange(meshEvent);
     }
-  }, [importSceneFilesWithPluginWarning, scene, waitForUiTick]);
+  }, [importSceneFilesWithPluginWarning, waitForUiTick, mode, onFileChange]);
 
   const createFilesFromTauriDroppedPaths = React.useCallback(async (paths: string[]) => {
     const normalizedSupportedPaths = paths
@@ -949,38 +986,38 @@ export function useImportExportManager({
 
     if (normalizedSupportedPaths.length === 0) return [] as File[];
 
-    try {
-      const core = await import('@tauri-apps/api/core');
+    const outcome = await attemptAsync(async () => {
+      const core = await importTauriCore();
       const files: File[] = [];
 
       for (const sourcePath of normalizedSupportedPaths) {
-        try {
+        const read = await attemptAsync(async () => {
           const name = getFileNameFromPath(sourcePath);
-          if (getFileExtensionLower(name) === '.stl') {
-            // Metadata only: the STL path stays path-backed and never reads the mesh.
+          if (['.stl', '.step', '.stp'].includes(getFileExtensionLower(name))) {
+            // Metadata only: the native loader reads these from disk; the webview never holds the file.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {
             const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
             files.push(createPathBackedMeshFile(sourcePath, name, null, bytes));
           }
-        } catch (error) {
-          console.warn(`[DragDrop] Failed reading dropped file path: ${sourcePath}`, error);
+        });
+        if (!read.ok) {
+          console.warn(`[DragDrop] Failed reading dropped file path: ${sourcePath}`, read.error);
         }
       }
 
       return files;
-    } catch {
-      return [] as File[];
-    }
+    });
+    return outcome.ok ? outcome.value : [] as File[];
   }, [createPathBackedMeshFile]);
 
-  const sceneModeRef = React.useRef(scene.mode);
+  const sceneModeRef = React.useRef(mode);
   const createFilesFromTauriDroppedPathsRef = React.useRef(createFilesFromTauriDroppedPaths);
   const handleDroppedPrepareFilesRef = React.useRef(handleDroppedPrepareFiles);
 
   React.useEffect(() => {
-    sceneModeRef.current = scene.mode;
-  }, [scene.mode]);
+    sceneModeRef.current = mode;
+  }, [mode]);
 
   React.useEffect(() => {
     createFilesFromTauriDroppedPathsRef.current = createFilesFromTauriDroppedPaths;
@@ -991,7 +1028,7 @@ export function useImportExportManager({
   }, [handleDroppedPrepareFiles]);
 
   React.useEffect(() => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
     if (typeof window === 'undefined') return;
 
     const isLikelyDesktopRuntime =
@@ -1007,15 +1044,13 @@ export function useImportExportManager({
 
     const invokeUnlistenSafely = (remove: (() => void | Promise<void>) | undefined) => {
       if (!remove) return;
-      try {
-        const result = remove();
-        if (result && typeof result.then === 'function') {
-          void result.catch(() => {
-            // noop
-          });
-        }
-      } catch {
-        // noop
+      // A throwing or rejecting unlisten is ignored.
+      const removed = attempt(remove);
+      const result = removed.ok ? removed.value : undefined;
+      if (result && typeof result.then === 'function') {
+        void result.catch(() => {
+          // noop
+        });
       }
     };
 
@@ -1029,7 +1064,7 @@ export function useImportExportManager({
 
     void (async () => {
       try {
-        const { listen } = await import('@tauri-apps/api/event');
+        const { listen } = await importTauriEvent();
 
         const unlistenDragOver = await listen<unknown>('tauri://drag-over', (event) => {
           if (disposed || sceneModeRef.current !== 'prepare') return;
@@ -1095,11 +1130,11 @@ export function useImportExportManager({
               });
             }
 
-            try {
+            return withCleanupAsync(async () => {
               const files = await createFilesFromTauriDroppedPathsRef.current(paths);
               if (files.length === 0) return;
               await handleDroppedPrepareFilesRef.current(files, { prearmedLoadingUi: true });
-            } finally {
+            }, () => {
               if (supportedPathCount > 0) {
                 setNativePickerPreparationState({
                   active: false,
@@ -1108,7 +1143,7 @@ export function useImportExportManager({
                   progress: null,
                 });
               }
-            }
+            });
           })();
         });
         registerUnlisten(unlistenDragDrop);
@@ -1124,10 +1159,10 @@ export function useImportExportManager({
         invokeUnlistenSafely(remove);
       }
     };
-  }, [scene.mode]);
+  }, [mode]);
 
   const handlePrepareDragEnter = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
     if (!isLikelyFileDragPayload(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1139,10 +1174,10 @@ export function useImportExportManager({
       setIsPrepareDragUnsupported(false);
     }
     setIsPrepareDragActive(true);
-  }, [scene.mode]);
+  }, [mode]);
 
   const handlePrepareDragOver = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
     if (!isLikelyFileDragPayload(e.dataTransfer)) return;
     e.preventDefault();
     e.stopPropagation();
@@ -1154,10 +1189,10 @@ export function useImportExportManager({
     }
     e.dataTransfer.dropEffect = supportState === 'unsupported' ? 'none' : 'copy';
     setIsPrepareDragActive(true);
-  }, [scene.mode]);
+  }, [mode]);
 
   const handlePrepareDragLeave = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
@@ -1165,10 +1200,10 @@ export function useImportExportManager({
       setIsPrepareDragActive(false);
       setIsPrepareDragUnsupported(false);
     }
-  }, [scene.mode]);
+  }, [mode]);
 
   const handlePrepareDrop = React.useCallback((e: React.DragEvent<HTMLDivElement>) => {
-    if (scene.mode !== 'prepare') return;
+    if (mode !== 'prepare') return;
     e.preventDefault();
     e.stopPropagation();
     dragDepthRef.current = 0;
@@ -1194,22 +1229,22 @@ export function useImportExportManager({
           setTimeout(resolve, 0);
         });
 
-        try {
+        return withCleanupAsync(async () => {
           await handleDroppedPrepareFiles(files, { prearmedLoadingUi: true });
-        } finally {
+        }, () => {
           setNativePickerPreparationState({
             active: false,
             label: '',
             detail: '',
             progress: null,
           });
-        }
+        });
       })();
       return;
     }
 
     void handleDroppedPrepareFiles(files);
-  }, [handleDroppedPrepareFiles, scene.mode]);
+  }, [handleDroppedPrepareFiles, mode]);
 
   /**
    * Runs the canvas's shot, with the selection and slice layer set up for a clean picture.
@@ -1221,11 +1256,11 @@ export function useImportExportManager({
     const capture = exportThumbnailCaptureRef.current;
     if (!capture) return null;
 
-    const previousLayerIndex = deps.current.slicing.layerIndex;
-    const previousActiveModelId = scene.activeModelId;
-    const previousSelectedModelIds = scene.selectedModelIds;
-    const previousSelectAllActive = deps.current.isSelectAllModelsActive;
-    const visibleModelIds = scene.models.filter((model) => model.visible).map((model) => model.id);
+    const previousLayerIndex = depsRef.current.slicing.layerIndex;
+    const previousActiveModelId = activeModelId;
+    const previousSelectedModelIds = selectedModelIds;
+    const previousSelectAllActive = depsRef.current.isSelectAllModelsActive;
+    const visibleModelIds = models.filter((model) => model.visible).map((model) => model.id);
     const forcedActiveModelId = visibleModelIds[0] ?? null;
 
     const sameSelection = (
@@ -1238,22 +1273,22 @@ export function useImportExportManager({
     const shouldSetActive = forcedActiveModelId !== previousActiveModelId;
     const shouldSetSelectAllVisual = !previousSelectAllActive;
 
-    try {
+    return withCleanupAsync(async () => {
       // Ensure export thumbnail shows full geometry (no cross-section clipping)
       // and equivalent to Ctrl+A model visibility context.
       if (shouldResetLayer) {
-        deps.current.slicing.setLayerIndex(0);
+        depsRef.current.slicing.setLayerIndex(0);
       }
 
       if (visibleModelIds.length > 0) {
         if (shouldSetSelection) {
-          scene.setSelectedModelIds(visibleModelIds);
+          setSelectedModelIds(visibleModelIds);
         }
         if (shouldSetActive) {
-          scene.setActiveModelId(forcedActiveModelId);
+          setActiveModelId(forcedActiveModelId);
         }
         if (shouldSetSelectAllVisual) {
-          deps.current.setIsSelectAllModelsActive(true);
+          depsRef.current.setIsSelectAllModelsActive(true);
         }
       }
 
@@ -1263,29 +1298,27 @@ export function useImportExportManager({
       }
 
       return await capture(volumeBoundsOverride);
-    } finally {
+    }, () => {
       if (shouldResetLayer) {
-        deps.current.slicing.setLayerIndex(previousLayerIndex);
+        depsRef.current.slicing.setLayerIndex(previousLayerIndex);
       }
       if (shouldSetSelection) {
-        scene.setSelectedModelIds(previousSelectedModelIds);
+        setSelectedModelIds(previousSelectedModelIds);
       }
       if (shouldSetActive) {
-        scene.setActiveModelId(previousActiveModelId);
+        setActiveModelId(previousActiveModelId);
       }
       if (shouldSetSelectAllVisual) {
-        deps.current.setIsSelectAllModelsActive(previousSelectAllActive);
+        depsRef.current.setIsSelectAllModelsActive(previousSelectAllActive);
       }
-    }
+    });
   }, [
-    deps.current.isSelectAllModelsActive,
-    scene.activeModelId,
-    scene.models,
-    scene.selectedModelIds,
-    scene.setActiveModelId,
-    scene.setSelectedModelIds,
-    deps.current.slicing.layerIndex,
-    deps.current.slicing.setLayerIndex,
+    activeModelId,
+    models,
+    selectedModelIds,
+    setActiveModelId,
+    setSelectedModelIds,
+    depsRef,
   ]);
 
   React.useEffect(() => {

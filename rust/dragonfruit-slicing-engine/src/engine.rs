@@ -136,7 +136,7 @@ fn ssaa_downsample_min_alpha_u8(blur_radius: usize, min_alpha_u8: u8) -> u8 {
     }
 }
 
-fn merge_rle_max(
+pub(crate) fn merge_rle_max(
     lhs: Vec<crate::rle::RleRun>,
     rhs: &[crate::rle::RleRun],
 ) -> Vec<crate::rle::RleRun> {
@@ -822,6 +822,7 @@ struct SupportMaskContext {
     triangles: Vec<crate::geometry::Triangle>,
     layer_index: crate::index::LayerIndex,
     model_triangle_count: usize,
+    halo_precalc: Option<crate::raster::SupportHaloPrecalc>,
     support_candidates: Vec<usize>,
 }
 
@@ -832,27 +833,24 @@ struct SupportMaskLayer {
 
 impl SupportMaskContext {
     fn from_job(job: &SliceJobV3, triangles_xyz: &[f32]) -> Option<Self> {
-        if job.aa_on_supports {
-            eprintln!(
-                "[SupportAA] full-mask support context disabled: aa_on_supports=true"
-            );
-            return None;
-        }
-
         let total_triangles = triangles_xyz.len() / 9;
-        let model_triangle_count = (job.model_triangle_count as usize).min(total_triangles);
-        if model_triangle_count == 0 || model_triangle_count >= total_triangles {
+        let Some(model_triangle_count) =
+            job.support_split_triangle_bounds(total_triangles, true)
+        else {
             eprintln!(
-                "[SupportAA] full-mask support context disabled: model_triangles={} total_triangles={}",
-                model_triangle_count, total_triangles
+                "[SupportAA] full-mask support context disabled: aa_on_supports={} halo={} model_triangles={} total_triangles={}",
+                job.aa_on_supports,
+                job.support_halo_active(),
+                job.model_triangle_count,
+                total_triangles
             );
             return None;
-        }
+        };
 
         eprintln!(
             "[SupportAA] full-mask support context enabled: model_triangles={} support_triangles={} total_triangles={} mode={} level={}",
             model_triangle_count,
-            total_triangles - model_triangle_count,
+            total_triangles.saturating_sub(model_triangle_count),
             total_triangles,
             job.anti_aliasing_mode,
             job.anti_aliasing_level,
@@ -865,6 +863,9 @@ impl SupportMaskContext {
         support_job.minimum_aa_alpha_percent = 100.0;
         support_job.aa_on_supports = true;
         support_job.model_triangle_count = 0;
+        support_job.all_triangles_are_supports = false;
+        support_job.support_halo_enabled = false;
+        support_job.support_halo_radius_px = 0;
 
         let mut triangles = parse_triangles(triangles_xyz);
         project_triangles_inplace(&mut triangles, &support_job);
@@ -880,6 +881,7 @@ impl SupportMaskContext {
             triangles,
             layer_index,
             model_triangle_count,
+            halo_precalc: crate::raster::SupportHaloPrecalc::from_job(job, None),
             support_candidates: Vec::new(),
         })
     }
@@ -896,29 +898,44 @@ impl SupportMaskContext {
             return None;
         }
 
-        let (mask, stats) = rasterize_layer_with_stats(
+        let (mut mask, stats) = rasterize_layer_with_stats(
             &self.support_job,
             &self.triangles,
             &self.support_candidates,
             layer,
             false,
         );
-
         if stats.total_solid_pixels == 0 {
+            crate::pipeline::return_mask_to_pool(mask);
             return None;
         }
 
-        let min_x = stats.min_x.max(0) as usize;
-        let max_x = stats.max_x.max(stats.min_x).max(0) as usize;
-        let min_y = stats.min_y.max(0) as usize;
-        let max_y = stats.max_y.max(stats.min_y).max(0) as usize;
+        let width = self.support_job.effective_render_width_px() as usize;
+        let height = self.support_job.source_height_px as usize;
+        let (rx, ry) = if let Some(ref precalc) = self.halo_precalc {
+            crate::raster::apply_euclidean_radial_halo_dense_with_precalc(
+                &mut mask,
+                width,
+                height,
+                precalc,
+            );
+            (precalc.max_rx_px, precalc.max_ry_px)
+        } else {
+            (0, 0)
+        };
 
+        let min_x = (stats.min_x.max(0) as usize).saturating_sub(rx);
+        let max_x = ((stats.max_x.max(stats.min_x).max(0) as usize) + rx)
+            .min(width.saturating_sub(1));
+        let min_y = (stats.min_y.max(0) as usize).saturating_sub(ry);
+        let max_y = ((stats.max_y.max(stats.min_y).max(0) as usize) + ry)
+            .min(height.saturating_sub(1));
         let bounds = (min_x, max_x, min_y, max_y);
         let row_width = max_x - min_x + 1;
         let row_count = max_y - min_y + 1;
         let mut compact = Vec::with_capacity(row_width.saturating_mul(row_count));
         for y in min_y..=max_y {
-            let row_start = y * self.support_job.effective_render_width_px() as usize + min_x;
+            let row_start = y * width + min_x;
             compact.extend_from_slice(&mask[row_start..row_start + row_width]);
         }
         crate::pipeline::return_mask_to_pool(mask);
@@ -966,8 +983,8 @@ fn merge_support_mask_inplace_local(
             .iter_mut()
             .zip(support_row.iter())
         {
-            if src_px > 0 {
-                *dst_px = 255;
+            if src_px > *dst_px {
+                *dst_px = src_px;
             }
         }
     }
@@ -2708,7 +2725,7 @@ fn rasterize_vertical_aa_streaming_v3(
                                 let raw_row = &mut raw_mask
                                     [row_start + start_x..row_start + start_x + support_row.len()];
                                 for (px, &s) in raw_row.iter_mut().zip(support_row.iter()) {
-                                    if s > 0 {
+                                    if s == 255 {
                                         *px = 0;
                                     }
                                 }
@@ -3935,7 +3952,7 @@ pub fn slice_and_rasterize_rle_v3(
                 j.source_width_px = job.source_width_px.saturating_mul(ssaa_factor as u32);
                 j.source_height_px = job.source_height_px.saturating_mul(ssaa_factor as u32);
                 j.width_px = job.width_px.saturating_mul(ssaa_factor as u32);
-                j.height_px = job.height_px.saturating_mul(ssaa_factor as u32);
+                j.height_px = job.source_height_px;
             }
             Some(j)
         } else {
@@ -3946,15 +3963,9 @@ pub fn slice_and_rasterize_rle_v3(
     let mut triangles = parse_triangles(&job.triangles_xyz);
     project_triangles_inplace(&mut triangles, raster_job);
     let support_split_model_triangle_count =
-        if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
-            let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
-            (model_triangle_count > 0 && model_triangle_count < triangles.len())
-                .then_some(model_triangle_count)
-        } else {
-            None
-        };
+        job.support_split_triangle_bounds(triangles.len(), ssaa_factor > 1 || blur_radius > 0);
     eprintln!(
-        "[SupportAA] RLE raster partition: enabled={} model_triangles={} support_triangles={} total_triangles={} aa_on_supports={} mode={} level={}",
+        "[SupportAA] RLE raster partition: enabled={} model_triangles={} support_triangles={} total_triangles={} aa_on_supports={} halo={} mode={} level={}",
         support_split_model_triangle_count.is_some(),
         support_split_model_triangle_count.unwrap_or(triangles.len()),
         support_split_model_triangle_count
@@ -3962,6 +3973,7 @@ pub fn slice_and_rasterize_rle_v3(
             .unwrap_or(0),
         triangles.len(),
         job.aa_on_supports,
+        job.support_halo_active(),
         job.anti_aliasing_mode,
         job.anti_aliasing_level,
     );
@@ -3981,6 +3993,7 @@ pub fn slice_and_rasterize_rle_v3(
 
     // Wrap on_rle_layer to downsample (if ssaa_factor > 1) and/or blur before
     // forwarding.  When neither applies the closure is a thin pass-through.
+    let mut rle_support_merge_ns = 0u64;
     let mut wrapped_on_rle =
         |layer_idx: u32,
          raster_runs: Vec<crate::rle::RleRun>,
@@ -4013,19 +4026,12 @@ pub fn slice_and_rasterize_rle_v3(
                 post_aa_runs
             };
 
-            let final_runs = if let Some(support_raster_runs) = support_raster_runs.as_ref() {
-                let support_runs = if ssaa_factor > 1 {
-                    downsample_binary_rle_to_gray_rle(
-                        support_raster_runs,
-                        super_width,
-                        super_height,
-                        ssaa_factor,
-                        255,
-                    )
-                } else {
-                    support_raster_runs.clone()
-                };
-                merge_rle_max(final_runs, &support_runs)
+            let final_runs = if let Some(support_runs) = support_raster_runs.as_ref() {
+                let merge_start = std::time::Instant::now();
+                let merged = merge_rle_max(final_runs, support_runs);
+                rle_support_merge_ns =
+                    rle_support_merge_ns.saturating_add(merge_start.elapsed().as_nanos() as u64);
+                merged
             } else {
                 final_runs
             };
@@ -4044,16 +4050,97 @@ pub fn slice_and_rasterize_rle_v3(
         cancel_flag,
     )?;
     perf.index_build_ns = index_ns;
+    perf.support_merge_ns = perf.support_merge_ns.saturating_add(rle_support_merge_ns);
 
     Ok((rendered_layers, layer_area_stats, perf))
+}
+
+fn triangles_to_flat_xyz(triangles: &[crate::geometry::Triangle]) -> Vec<f32> {
+    let mut xyz = Vec::with_capacity(triangles.len() * 9);
+    for triangle in triangles {
+        for vertex in [triangle.a, triangle.b, triangle.c] {
+            xyz.extend_from_slice(&[vertex.x, vertex.y, vertex.z]);
+        }
+    }
+    xyz
+}
+
+fn accumulate_perf(total: &mut SlicingPerfV3, part: &SlicingPerfV3) {
+    total.index_build_ns = total.index_build_ns.saturating_add(part.index_build_ns);
+    total.render_wall_ns = total.render_wall_ns.saturating_add(part.render_wall_ns);
+    total.render_ns = total.render_ns.saturating_add(part.render_ns);
+    total.z_blend_backward_ns = total
+        .z_blend_backward_ns
+        .saturating_add(part.z_blend_backward_ns);
+    total.z_blend_forward_ns = total
+        .z_blend_forward_ns
+        .saturating_add(part.z_blend_forward_ns);
+    total.cross_blend_ns = total.cross_blend_ns.saturating_add(part.cross_blend_ns);
+    total.post_blur_ns = total.post_blur_ns.saturating_add(part.post_blur_ns);
+    total.support_merge_ns = total
+        .support_merge_ns
+        .saturating_add(part.support_merge_ns);
+    total.total_ns = total.total_ns.saturating_add(part.total_ns);
+}
+
+fn slice_single_tank_rle_layers(
+    job: &SliceJobV3,
+    compute_area_stats: bool,
+    on_rle_layer: impl FnMut(u32, Vec<crate::rle::RleRun>) -> Result<(), SlicerV3Error>,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    if is_vertical_aa_mode(&job.anti_aliasing_mode) {
+        let (_, stats, perf) = slice_and_rasterize_perturb_3daa_rle_v3(
+            job,
+            compute_area_stats,
+            on_rle_layer,
+            None,
+            None,
+            on_progress,
+            cancel_flag,
+        )?;
+        Ok((stats, perf))
+    } else {
+        let (_, stats, perf) = slice_and_rasterize_rle_v3(
+            job,
+            compute_area_stats,
+            on_rle_layer,
+            on_progress,
+            cancel_flag,
+        )?;
+        Ok((stats, perf))
+    }
+}
+
+fn collect_single_tank_rle_layers(
+    job: &SliceJobV3,
+    compute_area_stats: bool,
+    on_progress: Option<ProgressCallbackV3>,
+    cancel_flag: Option<&AtomicBool>,
+) -> Result<(Vec<Vec<crate::rle::RleRun>>, Vec<LayerAreaStatsV3>, SlicingPerfV3), SlicerV3Error> {
+    let mut layers = vec![Vec::new(); job.total_layers as usize];
+    let (stats, perf) = slice_single_tank_rle_layers(
+        job,
+        compute_area_stats,
+        |layer_idx, runs| {
+            if let Some(slot) = layers.get_mut(layer_idx as usize) {
+                *slot = runs;
+            }
+            Ok(())
+        },
+        on_progress,
+        cancel_flag,
+    )?;
+    Ok((layers, stats, perf))
 }
 
 /// Multi-tank RLE stage: every tank is sliced as its own job and its runs are
 /// delivered per (layer, tank), tank-major.
 ///
-/// Each tank's geometry is a self-contained triangle list, so the single-tank
-/// pipeline — with all of its AA, SSAA and support handling — runs unchanged for
-/// it. Supports are part of Tank 1 by construction (`tanks::partition_triangles_by_tank`).
+/// When `aa_preserve_material_boundaries` is enabled and AA produces grayscale
+/// output, touching boundaries between materials keep full interior exposure
+/// while outside material-to-void boundaries retain AA across XY and Z.
 pub fn slice_and_rasterize_rle_multi_tank_v3(
     job: &SliceJobV3,
     compute_area_stats: bool,
@@ -4078,70 +4165,284 @@ pub fn slice_and_rasterize_rle_multi_tank_v3(
     let mut layer_area_stats = vec![LayerAreaStatsV3::default(); total_layers as usize];
     let mut perf = SlicingPerfV3::default();
     let progress_units = total_layers.saturating_mul(tanks.len() as u32);
-
-    for (tank_position, tank) in tanks.iter().enumerate() {
+    let check_cancel = || {
         if cancel_flag
             .map(|flag| flag.load(Ordering::Relaxed))
             .unwrap_or(false)
         {
-            return Err(SlicerV3Error::Cancelled);
+            Err(SlicerV3Error::Cancelled)
+        } else {
+            Ok(())
         }
+    };
 
-        let mut triangles_xyz = Vec::with_capacity(tank.triangles.len() * 9);
-        for triangle in &tank.triangles {
-            for vertex in [triangle.a, triangle.b, triangle.c] {
-                triangles_xyz.extend_from_slice(&[vertex.x, vertex.y, vertex.z]);
+    if !job.aa_preserve_material_boundaries || !job.model_produces_grayscale_output() {
+        for (tank_position, tank) in tanks.iter().enumerate() {
+            check_cancel()?;
+
+            let mut tank_job = job.clone();
+            tank_job.tank_count = 1;
+            tank_job.triangle_tank_index = Vec::new();
+            tank_job.triangles_xyz = triangles_to_flat_xyz(&tank.triangles);
+            // The partition keeps the job's order and supports only ever trail the
+            // model triangles, so the per-tank split is a plain count.
+            tank_job.model_triangle_count =
+                u32::try_from(tank.model_triangle_count).unwrap_or(u32::MAX);
+            tank_job.all_triangles_are_supports = job.model_triangle_count > 0
+                && tank.model_triangle_count == 0
+                && !tank.triangles.is_empty();
+
+            let tank_index = tank.tank;
+            let base_done = (tank_position as u32).saturating_mul(total_layers);
+            let tank_progress = on_progress.as_ref().map(|callback| {
+                let callback = callback.clone();
+                Arc::new(move |update: SliceProgressUpdateV3| {
+                    callback(SliceProgressUpdateV3 {
+                        done: base_done.saturating_add(update.done),
+                        total: progress_units,
+                        phase: SliceProgressPhaseV3::Slicing,
+                    });
+                }) as ProgressCallbackV3
+            });
+
+            let (tank_stats, tank_perf) = slice_single_tank_rle_layers(
+                &tank_job,
+                compute_area_stats,
+                |layer, runs| on_rle_tank_layer(layer, tank_index, runs),
+                tank_progress,
+                cancel_flag,
+            )?;
+
+            for (index, stats) in tank_stats.iter().enumerate() {
+                if let Some(total) = layer_area_stats.get_mut(index) {
+                    accumulate_block_stats(total, stats);
+                }
             }
+            accumulate_perf(&mut perf, &tank_perf);
         }
 
-        let mut tank_job = job.clone();
-        tank_job.tank_count = 1;
-        tank_job.triangle_tank_index = Vec::new();
-        tank_job.triangles_xyz = triangles_xyz;
-        // The partition keeps the job's order and supports only ever trail the
-        // model triangles, so the per-tank split is a plain count.
-        tank_job.model_triangle_count = u32::try_from(tank.model_triangle_count).unwrap_or(u32::MAX);
+        perf.layers = total_layers;
+        return Ok((layer_area_stats, perf));
+    }
 
-        let tank_index = tank.tank;
-        let base_done = (tank_position as u32).saturating_mul(total_layers);
-        let tank_progress = on_progress.as_ref().map(|callback| {
+    let split_model_tris = job.support_split_triangle_bounds(triangles.len(), true);
+    let has_split_supports = split_model_tris.is_some();
+
+    let mut pre_aa_job = job.clone();
+    pre_aa_job.tank_count = 1;
+    pre_aa_job.triangle_tank_index = Vec::new();
+    pre_aa_job.triangles_xyz = Vec::new();
+    pre_aa_job.model_triangle_count = 0;
+    pre_aa_job.all_triangles_are_supports = false;
+    pre_aa_job.aa_on_supports = true;
+    pre_aa_job.support_halo_enabled = false;
+    pre_aa_job.support_halo_radius_px = 0;
+    pre_aa_job.support_halo_radius_mm = 0.0;
+    pre_aa_job.minimum_aa_alpha_percent = 0.0;
+    pre_aa_job.z_blend_minimum_alpha_percent = 0.0;
+    pre_aa_job.z_blend_custom_lut = None;
+    pre_aa_job.dither_enabled = false;
+    pre_aa_job.dither_bit_depth = None;
+
+    let mut binary_job = pre_aa_job.clone();
+    binary_job.anti_aliasing_level = "Off".to_string();
+    binary_job.anti_aliasing_mode = "Coverage".to_string();
+    binary_job.blur_brush_radius_px = 0;
+    binary_job.z_blur_radius_layers = 0;
+
+    let total_passes = 1 + 2 * tanks.len() + usize::from(has_split_supports);
+    let raster_progress_span = (progress_units * 9 / 10).max(1).min(progress_units);
+    let last_progress_done = Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let make_pass_progress = |pass_idx: usize| -> Option<ProgressCallbackV3> {
+        on_progress.as_ref().map(|callback| {
             let callback = callback.clone();
+            let last_done = Arc::clone(&last_progress_done);
             Arc::new(move |update: SliceProgressUpdateV3| {
+                let total_pass_layers = (total_passes as u64).saturating_mul(total_layers as u64);
+                let completed = (pass_idx as u64)
+                    .saturating_mul(total_layers as u64)
+                    .saturating_add(update.done.min(total_layers) as u64);
+                let scaled = if total_pass_layers == 0 {
+                    0
+                } else {
+                    ((completed * raster_progress_span as u64) / total_pass_layers) as u32
+                };
+                let monotonic = last_done.fetch_max(scaled, Ordering::Relaxed).max(scaled);
                 callback(SliceProgressUpdateV3 {
-                    done: base_done.saturating_add(update.done),
+                    done: monotonic.min(progress_units),
                     total: progress_units,
                     phase: SliceProgressPhaseV3::Slicing,
                 });
             }) as ProgressCallbackV3
-        });
+        })
+    };
 
-        let (_, tank_stats, tank_perf) = slice_and_rasterize_rle_v3(
-            &tank_job,
-            compute_area_stats,
-            |layer, runs| on_rle_tank_layer(layer, tank_index, runs),
-            tank_progress,
+    check_cancel()?;
+    let union_model_tris = if let Some(mtc) = split_model_tris {
+        &triangles[..mtc]
+    } else {
+        &triangles[..]
+    };
+    let mut union_job = pre_aa_job.clone();
+    union_job.triangles_xyz = triangles_to_flat_xyz(union_model_tris);
+    let (union_aa, _, union_perf) = collect_single_tank_rle_layers(
+        &union_job,
+        false,
+        make_pass_progress(0),
+        cancel_flag,
+    )?;
+    accumulate_perf(&mut perf, &union_perf);
+
+    let mut tank_binary: Vec<Vec<Vec<crate::rle::RleRun>>> = Vec::with_capacity(tanks.len());
+    let mut tank_aa: Vec<Vec<Vec<crate::rle::RleRun>>> = Vec::with_capacity(tanks.len());
+    for (tank_pos, tank) in tanks.iter().enumerate() {
+        check_cancel()?;
+        let model_tris = if has_split_supports {
+            &tank.triangles[..tank.model_triangle_count.min(tank.triangles.len())]
+        } else {
+            &tank.triangles[..]
+        };
+        let flat_xyz = triangles_to_flat_xyz(model_tris);
+
+        let mut bin_pass_job = binary_job.clone();
+        bin_pass_job.triangles_xyz = flat_xyz.clone();
+        let (bin_layers, _, bin_perf) = collect_single_tank_rle_layers(
+            &bin_pass_job,
+            false,
+            make_pass_progress(1 + tank_pos * 2),
             cancel_flag,
         )?;
+        accumulate_perf(&mut perf, &bin_perf);
+        tank_binary.push(bin_layers);
 
+        check_cancel()?;
+        let mut aa_pass_job = pre_aa_job.clone();
+        aa_pass_job.triangles_xyz = flat_xyz;
+        let (aa_layers, tank_stats, aa_perf) = collect_single_tank_rle_layers(
+            &aa_pass_job,
+            compute_area_stats,
+            make_pass_progress(2 + tank_pos * 2),
+            cancel_flag,
+        )?;
         for (index, stats) in tank_stats.iter().enumerate() {
             if let Some(total) = layer_area_stats.get_mut(index) {
                 accumulate_block_stats(total, stats);
             }
         }
+        accumulate_perf(&mut perf, &aa_perf);
+        tank_aa.push(aa_layers);
+    }
 
-        perf.index_build_ns = perf.index_build_ns.saturating_add(tank_perf.index_build_ns);
-        perf.render_wall_ns = perf.render_wall_ns.saturating_add(tank_perf.render_wall_ns);
-        perf.render_ns = perf.render_ns.saturating_add(tank_perf.render_ns);
-        perf.z_blend_backward_ns = perf
-            .z_blend_backward_ns
-            .saturating_add(tank_perf.z_blend_backward_ns);
-        perf.z_blend_forward_ns = perf
-            .z_blend_forward_ns
-            .saturating_add(tank_perf.z_blend_forward_ns);
-        perf.cross_blend_ns = perf.cross_blend_ns.saturating_add(tank_perf.cross_blend_ns);
-        perf.post_blur_ns = perf.post_blur_ns.saturating_add(tank_perf.post_blur_ns);
-        perf.support_merge_ns = perf.support_merge_ns.saturating_add(tank_perf.support_merge_ns);
-        perf.total_ns = perf.total_ns.saturating_add(tank_perf.total_ns);
+    let support_layers = if let Some(mtc) = split_model_tris {
+        check_cancel()?;
+        let mut support_job = binary_job;
+        support_job.triangles_xyz = triangles_to_flat_xyz(&triangles[mtc..]);
+        if job.support_halo_active() {
+            support_job.all_triangles_are_supports = true;
+            support_job.aa_on_supports = false;
+            support_job.support_halo_enabled = job.support_halo_enabled;
+            support_job.support_halo_radius_px = job.support_halo_radius_px;
+            support_job.support_halo_radius_mm = job.support_halo_radius_mm;
+            support_job.support_halo_inverse_scale_percent =
+                job.support_halo_inverse_scale_percent;
+            support_job.support_halo_max_intensity_percent =
+                job.support_halo_max_intensity_percent;
+            support_job.support_halo_profile = job.support_halo_profile.clone();
+            support_job.support_halo_scope = job.support_halo_scope.clone();
+            support_job.support_halo_max_tip_diameter_mm =
+                job.support_halo_max_tip_diameter_mm;
+            support_job.dither_enabled = job.dither_enabled;
+            support_job.dither_bit_depth = job.dither_bit_depth;
+            support_job.dither_device_gamma = job.dither_device_gamma;
+        }
+        let (layers, _, support_perf) = collect_single_tank_rle_layers(
+            &support_job,
+            false,
+            make_pass_progress(1 + 2 * tanks.len()),
+            cancel_flag,
+        )?;
+        accumulate_perf(&mut perf, &support_perf);
+        Some(layers)
+    } else {
+        None
+    };
+
+    let is_3daa = is_vertical_aa_mode(&job.anti_aliasing_mode);
+    let tail_cure_lut = job.normalized_tail_cure_lut();
+    let dither_palette = if is_3daa {
+        job.effective_dither_bit_depth().map(|bit_depth| {
+            let active_lut = tail_cure_lut.unwrap_or_else(|| {
+                let mut identity = [0u8; 256];
+                for (i, v) in identity.iter_mut().enumerate() {
+                    *v = i as u8;
+                }
+                identity
+            });
+            crate::dither::DitherPaletteV3::new(&active_lut, job.dither_device_gamma, bit_depth)
+        })
+    } else {
+        None
+    };
+    let width = job.effective_render_width_px() as usize;
+    let height = job.source_height_px as usize;
+
+    let mut bin_refs: Vec<&[crate::rle::RleRun]> = Vec::with_capacity(tanks.len());
+    let mut aa_refs: Vec<&[crate::rle::RleRun]> = Vec::with_capacity(tanks.len());
+    for (tank_pos, tank) in tanks.iter().enumerate() {
+        for layer_idx in 0..(total_layers as usize) {
+            check_cancel()?;
+            bin_refs.clear();
+            aa_refs.clear();
+            for t in 0..tanks.len() {
+                bin_refs.push(&tank_binary[t][layer_idx]);
+                aa_refs.push(&tank_aa[t][layer_idx]);
+            }
+
+            let mut runs = crate::tanks::combine_tank_boundary_aa_rle(
+                &union_aa[layer_idx],
+                &bin_refs,
+                &aa_refs,
+                tank_pos,
+            );
+
+            if let Some(ref palette) = dither_palette {
+                runs = crate::dither::dither_rle_layer_with_lut_and_gamma(
+                    &runs, palette, width, height,
+                );
+            } else if let Some(ref lut) = tail_cure_lut {
+                runs = remap_gray_rle_with_lut(&runs, lut);
+            }
+
+            if tank_pos == 0 {
+                if let Some(ref supports) = support_layers {
+                    let merge_start = std::time::Instant::now();
+                    runs = merge_rle_max(runs, &supports[layer_idx]);
+                    perf.support_merge_ns = perf.support_merge_ns.saturating_add(
+                        merge_start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+                    );
+                }
+            }
+
+            on_rle_tank_layer(layer_idx as u32, tank.tank, runs)?;
+
+            if let Some(ref cb) = on_progress {
+                let emit_step = (tank_pos as u64)
+                    .saturating_mul(total_layers as u64)
+                    .saturating_add(layer_idx as u64 + 1);
+                let tail_span = progress_units.saturating_sub(raster_progress_span) as u64;
+                let scaled = raster_progress_span.saturating_add(
+                    ((emit_step * tail_span) / (progress_units.max(1) as u64)) as u32,
+                );
+                let monotonic = last_progress_done
+                    .fetch_max(scaled, Ordering::Relaxed)
+                    .max(scaled);
+                cb(SliceProgressUpdateV3 {
+                    done: monotonic.min(progress_units),
+                    total: progress_units,
+                    phase: SliceProgressPhaseV3::Slicing,
+                });
+            }
+        }
     }
 
     perf.layers = total_layers;
@@ -4215,36 +4516,41 @@ pub fn slice_and_rasterize_rle_blocks_v3(
         None
     };
 
-    let raster_job_owned: Option<SliceJobV3> =
-        if ssaa_factor > 1 || (blur_radius > 0 && !use_raster_perturbation) {
-            let mut j = job.clone();
-            j.triangles_xyz = Vec::new();
-            j.anti_aliasing_level = "Off".to_string();
-            j.anti_aliasing_mode = "Coverage".to_string();
-            j.blur_brush_radius_px = 0;
-            j.minimum_aa_alpha_percent = 0.0;
-            if ssaa_factor > 1 {
-                j.source_width_px = job.source_width_px.saturating_mul(ssaa_factor as u32);
-                j.source_height_px = job.source_height_px.saturating_mul(ssaa_factor as u32);
-                j.width_px = job.width_px.saturating_mul(ssaa_factor as u32);
-                j.height_px = job.height_px.saturating_mul(ssaa_factor as u32);
-            }
-            Some(j)
-        } else {
-            None
-        };
+    let total_triangles = job.triangles_xyz.len() / 9;
+    let support_split_model_triangle_count =
+        job.support_split_triangle_bounds(total_triangles, ssaa_factor > 1 || blur_radius > 0);
+
+    let raster_job_owned: Option<SliceJobV3> = if ssaa_factor > 1
+        || (blur_radius > 0 && !use_raster_perturbation)
+        || support_split_model_triangle_count.is_some()
+    {
+        let mut j = job.clone();
+        j.triangles_xyz = Vec::new();
+        j.triangle_tank_index = Vec::new();
+        j.anti_aliasing_level = "Off".to_string();
+        j.anti_aliasing_mode = "Coverage".to_string();
+        j.blur_brush_radius_px = 0;
+        j.minimum_aa_alpha_percent = 0.0;
+        j.aa_on_supports = true;
+        j.model_triangle_count = 0;
+        j.all_triangles_are_supports = false;
+        j.support_halo_enabled = false;
+        j.support_halo_radius_px = 0;
+        j.support_halo_radius_mm = 0.0;
+        if ssaa_factor > 1 {
+            j.source_width_px = job.source_width_px.saturating_mul(ssaa_factor as u32);
+            j.source_height_px = job.source_height_px.saturating_mul(ssaa_factor as u32);
+            j.width_px = job.width_px.saturating_mul(ssaa_factor as u32);
+            j.height_px = job.height_px.saturating_mul(ssaa_factor as u32);
+        }
+        Some(j)
+    } else {
+        None
+    };
     let raster_job = raster_job_owned.as_ref().unwrap_or(job);
 
     let mut triangles = parse_triangles(&job.triangles_xyz);
     project_triangles_inplace(&mut triangles, raster_job);
-    let support_split_model_triangle_count =
-        if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
-            let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
-            (model_triangle_count > 0 && model_triangle_count < triangles.len())
-                .then_some(model_triangle_count)
-        } else {
-            None
-        };
     let index_start = std::time::Instant::now();
     let layer_index = build_layer_index(
         &triangles,
@@ -4263,12 +4569,17 @@ pub fn slice_and_rasterize_rle_blocks_v3(
     let support_job: Option<SliceJobV3> = support_split_model_triangle_count.map(|_| {
         let mut sj = raster_job.clone();
         sj.triangles_xyz = Vec::new();
+        sj.triangle_tank_index = Vec::new();
         sj.anti_aliasing_level = "Off".to_string();
         sj.anti_aliasing_mode = "Coverage".to_string();
         sj.blur_brush_radius_px = 0;
         sj.minimum_aa_alpha_percent = 100.0;
         sj.aa_on_supports = true;
         sj.model_triangle_count = 0;
+        sj.all_triangles_are_supports = false;
+        sj.support_halo_enabled = false;
+        sj.support_halo_radius_px = 0;
+        sj.support_halo_radius_mm = 0.0;
         sj
     });
 
@@ -4282,6 +4593,15 @@ pub fn slice_and_rasterize_rle_blocks_v3(
     let support_job_ref = support_job.as_ref();
     let tail_cure_lut_ref = tail_cure_lut.as_ref();
     let encode_block_fn_ref = encode_block_fn.as_ref();
+    let halo_precalc = crate::raster::SupportHaloPrecalc::from_job(job, None);
+    let halo_precalc_ref = halo_precalc.as_ref();
+    let seam_halo_radius = blur_radius.max(
+        halo_precalc_ref
+            .map(|p| p.max_rx_px.saturating_add(p.max_tip_dx_px))
+            .unwrap_or(0),
+    );
+    let block_support_merge_ns = AtomicU64::new(0);
+    let block_support_merge_ns_ref = &block_support_merge_ns;
 
     let produce_layer = |layer: u32| -> Result<
         (Vec<crate::pipeline::RleBlockPayload>, LayerAreaStatsV3),
@@ -4293,11 +4613,11 @@ pub fn slice_and_rasterize_rle_blocks_v3(
         let layer_candidates = layer_index.candidates_for_layer(layer);
 
         let (model_indices, support_indices): (Vec<usize>, Vec<usize>) =
-            if let Some(model_triangle_count) = support_split_model_triangle_count {
+            if let Some(model_tri) = support_split_model_triangle_count {
                 let mut model = Vec::with_capacity(layer_candidates.len());
                 let mut support = Vec::new();
                 for &candidate in layer_candidates {
-                    if candidate < model_triangle_count {
+                    if candidate < model_tri {
                         model.push(candidate);
                     } else {
                         support.push(candidate);
@@ -4325,11 +4645,11 @@ pub fn slice_and_rasterize_rle_blocks_v3(
                 continue;
             }
 
-            // Blur reads neighbor columns: over-render interior edges by the
-            // kernel radius, post-process at the widened width, then crop the
-            // halo so the seam matches the full-width raster exactly.
-            let halo_left = blur_radius.min(out_start);
-            let halo_right = blur_radius.min(out_width - out_end);
+            // Blur and support halo read neighbor columns: over-render interior
+            // edges by the max kernel radius, post-process at the widened width,
+            // then crop the halo so the seam matches the full-width raster.
+            let halo_left = seam_halo_radius.min(out_start);
+            let halo_right = seam_halo_radius.min(out_width - out_end);
             let wid_start = out_start - halo_left;
             let wid_w = (out_end + halo_right) - wid_start;
 
@@ -4417,28 +4737,39 @@ pub fn slice_and_rasterize_rle_blocks_v3(
                 gray_runs
             };
 
-            let final_runs = if let Some(lut) = tail_cure_lut_ref {
+            let mut final_runs = if let Some(lut) = tail_cure_lut_ref {
                 remap_gray_rle_with_lut(&post_aa_runs, lut)
             } else {
                 post_aa_runs
             };
 
-            let final_runs = if let Some(support_raster_runs) = support_raster_runs.as_ref() {
-                let support_runs = if ssaa_factor > 1 {
+            if let Some(support_super) = support_raster_runs.as_ref() {
+                let mut support_runs = if ssaa_factor > 1 {
                     downsample_binary_rle_to_gray_rle(
-                        support_raster_runs,
+                        support_super,
                         wid_w * ssaa_factor,
                         super_height,
                         ssaa_factor,
                         255,
                     )
                 } else {
-                    support_raster_runs.clone()
+                    support_super.clone()
                 };
-                merge_rle_max(final_runs, &support_runs)
-            } else {
-                final_runs
-            };
+                let merge_start = std::time::Instant::now();
+                if let Some(precalc) = halo_precalc_ref {
+                    support_runs = crate::raster::apply_euclidean_radial_halo_rle_with_precalc(
+                        &support_runs,
+                        wid_w,
+                        out_height,
+                        precalc,
+                    );
+                }
+                final_runs = merge_rle_max(final_runs, &support_runs);
+                block_support_merge_ns_ref.fetch_add(
+                    merge_start.elapsed().as_nanos() as u64,
+                    Ordering::Relaxed,
+                );
+            }
 
             let final_runs = if halo_left > 0 || halo_right > 0 {
                 crop_rle_columns(&final_runs, wid_w as u32, halo_left as u32, halo_right as u32)
@@ -4463,6 +4794,11 @@ pub fn slice_and_rasterize_rle_blocks_v3(
         cancel_flag,
     )?;
     perf.index_build_ns = index_ns;
+    let total_block_support_merge_ns = block_support_merge_ns.load(Ordering::Relaxed);
+    perf.render_ns = perf.render_ns.saturating_sub(total_block_support_merge_ns);
+    perf.support_merge_ns = perf
+        .support_merge_ns
+        .saturating_add(total_block_support_merge_ns);
 
     Ok((layer_area_stats, perf))
 }
@@ -4757,12 +5093,8 @@ fn slice_and_rasterize_perturb_3daa_rle_impl(
     let mut triangles = parse_triangles(&job.triangles_xyz);
     project_triangles_inplace(&mut triangles, &raster_job);
 
-    let support_split_model_triangle_count = if !job.aa_on_supports {
-        let model_count = (job.model_triangle_count as usize).min(triangles.len());
-        (model_count > 0 && model_count < triangles.len()).then_some(model_count)
-    } else {
-        None
-    };
+    let support_split_model_triangle_count =
+        job.support_split_triangle_bounds(triangles.len(), true);
     eprintln!(
         "[SupportAA] perturb-3DAA RLE partition: enabled={} model_triangles={} support_triangles={} total_triangles={} aa_on_supports={}",
         support_split_model_triangle_count.is_some(),
@@ -5229,7 +5561,9 @@ fn slice_and_rasterize_perturb_3daa_rle_impl(
     perf.post_blur_ns = post_counters.post_blur_ns.load(Ordering::Relaxed);
     perf.encode_dither_ns = post_counters.dither_ns.load(Ordering::Relaxed);
     perf.tail_remap_ns = post_counters.tail_remap_ns.load(Ordering::Relaxed);
-    perf.support_merge_ns = post_counters.support_merge_ns.load(Ordering::Relaxed);
+    perf.support_merge_ns = perf
+        .support_merge_ns
+        .saturating_add(post_counters.support_merge_ns.load(Ordering::Relaxed));
     perf.daa_post_threads = post_worker_count as u32;
     perf.daa_post_buffer_depth = post_buffer as u32;
     Ok((rendered_layers, layer_area_stats, perf))
@@ -5285,7 +5619,7 @@ pub fn slice_and_rasterize_rle_encoded_v3(
                 j.source_width_px = job.source_width_px.saturating_mul(ssaa_factor as u32);
                 j.source_height_px = job.source_height_px.saturating_mul(ssaa_factor as u32);
                 j.width_px = job.width_px.saturating_mul(ssaa_factor as u32);
-                j.height_px = job.height_px.saturating_mul(ssaa_factor as u32);
+                j.height_px = job.source_height_px;
             }
             Some(j)
         } else {
@@ -5296,13 +5630,7 @@ pub fn slice_and_rasterize_rle_encoded_v3(
     let mut triangles = parse_triangles(&job.triangles_xyz);
     project_triangles_inplace(&mut triangles, raster_job);
     let support_split_model_triangle_count =
-        if (ssaa_factor > 1 || blur_radius > 0) && !job.aa_on_supports {
-            let model_triangle_count = (job.model_triangle_count as usize).min(triangles.len());
-            (model_triangle_count > 0 && model_triangle_count < triangles.len())
-                .then_some(model_triangle_count)
-        } else {
-            None
-        };
+        job.support_split_triangle_bounds(triangles.len(), ssaa_factor > 1 || blur_radius > 0);
     eprintln!(
         "[SupportAA] encoded-RLE raster partition: enabled={} model_triangles={} support_triangles={} total_triangles={} aa_on_supports={} mode={} level={} blur_radius={} ssaa_factor={}",
         support_split_model_triangle_count.is_some(),
@@ -5331,14 +5659,13 @@ pub fn slice_and_rasterize_rle_encoded_v3(
     // clone is cheap (reference count bump); the heavy work happens per-layer
     // inside the rayon worker pool.
     //
-    // Dithering is skipped when the output is binary (no anti-aliasing):
-    // binary values (0, 255) map directly to the dither target extremes and
-    // downstream encoders (CTB threshold, 1-bit PNG) undo any multi-level
-    // output, making the Floyd-Steinberg pass pure overhead.
-    let output_is_binary = job.produces_binary_output();
+    // Dithering is skipped when the model has no anti-aliasing (`raw` mode):
+    // binary values (0, 255) map directly to the dither target extremes, and
+    // support halo already quantizes its grayscale taper via `build_halo_dither_lut`.
+    let model_aa_active = ssaa_factor > 1 || blur_radius > 0 || use_raster_perturbation;
     let dither_palette = if let Some(bit_depth) = job
         .effective_dither_bit_depth()
-        .filter(|_| !output_is_binary)
+        .filter(|_| model_aa_active)
     {
         let active_lut = job.normalized_tail_cure_lut().unwrap_or_else(|| {
             let mut identity = [0u8; 256];
@@ -5368,7 +5695,11 @@ pub fn slice_and_rasterize_rle_encoded_v3(
             ) -> Result<Vec<u8>, SlicerV3Error>
             + Send
             + Sync,
-    > = if ssaa_factor > 1 || blur_radius > 0 || dither_palette.is_some() {
+    > = if ssaa_factor > 1
+        || blur_radius > 0
+        || dither_palette.is_some()
+        || support_split_model_triangle_count.is_some()
+    {
         let super_width = raster_job.effective_render_width_px() as usize;
         let super_height = raster_job.source_height_px as usize;
         let out_width = job.effective_render_width_px() as usize;
@@ -5428,18 +5759,7 @@ pub fn slice_and_rasterize_rle_encoded_v3(
 
                 let final_runs = if let Some(support_super_runs) = support_super_runs {
                     let start = std::time::Instant::now();
-                    let support_runs = if ssaa_factor > 1 {
-                        downsample_binary_rle_to_gray_rle(
-                            support_super_runs,
-                            super_width,
-                            super_height,
-                            ssaa_factor,
-                            255,
-                        )
-                    } else {
-                        support_super_runs.to_vec()
-                    };
-                    let merged = merge_rle_max(final_runs, &support_runs);
+                    let merged = merge_rle_max(final_runs, support_super_runs);
                     add_elapsed(&counters.support_merge_ns, start);
                     merged
                 } else {
@@ -5587,6 +5907,34 @@ pub fn read_layer_preview_png_by_format_hint(
     };
 
     encoder.read_layer_preview_png(source_path, layer_number)
+}
+
+/// Decodes one 1-based layer's per-tank preview PNGs as `(tank_index, png_bytes)`.
+pub fn read_layer_preview_tank_pngs_by_format_hint(
+    source_path: &Path,
+    layer_number: u32,
+    format_hint: &str,
+) -> Result<Vec<(u32, Vec<u8>)>, SlicerV3Error> {
+    let Some(encoder) = find_encoder_by_hint_or_source(format_hint, source_path) else {
+        let requested = format_hint.trim();
+        let requested_display = if requested.is_empty() {
+            source_path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(|ext| format!(".{}", ext.trim_start_matches('.')))
+                .unwrap_or_else(|| "(unknown)".to_string())
+        } else {
+            requested.to_string()
+        };
+
+        return Err(SlicerV3Error::UnsupportedOutput(format!(
+            "{} (supported: {})",
+            requested_display,
+            supported_output_formats().join(", ")
+        )));
+    };
+
+    encoder.read_layer_preview_tank_pngs(source_path, layer_number)
 }
 
 /// Encode rendered layers through a registered format encoder.
@@ -7385,6 +7733,425 @@ mod tests {
         );
     }
 
+    #[test]
+    fn produces_grayscale_output_true_when_halo_enabled_in_no_aa_mode() {
+        let job = SliceJobV3 {
+            anti_aliasing_level: "Off".to_string(),
+            anti_aliasing_mode: "Coverage".to_string(),
+            blur_brush_radius_px: 0,
+            support_halo_enabled: true,
+            support_halo_radius_px: 2,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
+            ..Default::default()
+        };
+        assert!(job.produces_grayscale_output());
+        assert!(!job.produces_binary_output());
+    }
+
+    #[test]
+    fn slice_rle_v3_and_encoded_v3_emit_halo_across_no_aa_blur_and_3daa() {
+        let mut flat = Vec::<f32>::new();
+        // Model prism at (-18, 0), Support prism at (+18, 0)
+        push_box_triangles(&mut flat, -18.0, 0.0, 0.0, 2.0, 10.0, 10.0);
+        push_box_triangles(&mut flat, 18.0, 0.0, 0.0, 2.0, 8.0, 8.0);
+
+        let base_job = SliceJobV3 {
+            output_format: ".png".to_string(),
+            source_width_px: 64,
+            source_height_px: 64,
+            width_px: 64,
+            height_px: 64,
+            x_packing_mode: "none".to_string(),
+            build_width_mm: 64.0,
+            build_depth_mm: 64.0,
+            layer_height_mm: 1.0,
+            total_layers: 2,
+            png_compression_strategy: "fastest".to_string(),
+            container_compression_level: 0,
+            anti_aliasing_level: "Off".to_string(),
+            anti_aliasing_mode: "Coverage".to_string(),
+            blur_brush_radius_px: 0,
+            aa_on_supports: false,
+            model_triangle_count: 12,
+            support_halo_enabled: true,
+            support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
+            support_halo_max_intensity_percent: 50.0,
+            support_halo_profile: "linear".to_string(),
+            support_halo_scope: "full_supports".to_string(),
+            support_halo_max_tip_diameter_mm: 0.75,
+            triangles_xyz: flat,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let assert_support_right_half_has_core_and_halo = |mask: &[u8], label: &str| {
+            let mut has_core = false;
+            let mut has_halo = false;
+            for y in 0..64usize {
+                for x in 32..64usize {
+                    let px = mask[y * 64 + x];
+                    if px == 255 {
+                        has_core = true;
+                    } else if px > 0 {
+                        has_halo = true;
+                    }
+                }
+            }
+            assert!(has_core, "{label}: support right half should contain 255 core pixels");
+            assert!(
+                has_halo,
+                "{label}: support right half should contain grayscale halo pixels (0 < I < 255)"
+            );
+        };
+
+        // Mode A: No-AA ("Off") via both slice_and_rasterize_rle_v3 and slice_and_rasterize_rle_encoded_v3
+        let mut rle_runs_no_aa = None;
+        super::slice_and_rasterize_rle_v3(
+            &base_job,
+            false,
+            |idx, runs| {
+                if idx == 0 {
+                    rle_runs_no_aa = Some(runs);
+                }
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("No-AA RLE slice should succeed");
+        let mask_no_aa = expand_rle_to_mask(&rle_runs_no_aa.unwrap(), 64 * 64);
+        assert_support_right_half_has_core_and_halo(&mask_no_aa, "No-AA rle_v3");
+
+        let mut encoded_runs_no_aa = None;
+        super::slice_and_rasterize_rle_encoded_v3(
+            &base_job,
+            false,
+            std::sync::Arc::new(|_layer, runs| Ok(expand_rle_to_mask(runs, 64 * 64))),
+            |idx, bytes| {
+                if idx == 0 {
+                    encoded_runs_no_aa = Some(bytes);
+                }
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("No-AA encoded RLE slice should succeed");
+        assert_support_right_half_has_core_and_halo(&encoded_runs_no_aa.unwrap(), "No-AA encoded_v3");
+
+        // Mode B: 4x Blur AA
+        let mut blur_job = base_job.clone();
+        blur_job.anti_aliasing_level = "4x".to_string();
+        blur_job.anti_aliasing_mode = "Blur".to_string();
+        blur_job.blur_brush_radius_px = 2;
+        let mut rle_runs_blur = None;
+        super::slice_and_rasterize_rle_v3(
+            &blur_job,
+            false,
+            |idx, runs| {
+                if idx == 0 {
+                    rle_runs_blur = Some(runs);
+                }
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("Blur RLE slice should succeed");
+        let mask_blur = expand_rle_to_mask(&rle_runs_blur.unwrap(), 64 * 64);
+        assert_support_right_half_has_core_and_halo(&mask_blur, "Blur rle_v3");
+
+        // Mode C: 4x Vertical2 Perturb 3DAA RLE
+        let mut daa_job = base_job.clone();
+        daa_job.anti_aliasing_level = "4x".to_string();
+        daa_job.anti_aliasing_mode = "Vertical2".to_string();
+        daa_job.zaa_kernel = Some("perturb".to_string());
+        daa_job.zaa_pattern = Some("halton".to_string());
+        let mask_3daa = render_perturb_3daa_rle_test_layer(&daa_job, 0);
+        assert_support_right_half_has_core_and_halo(&mask_3daa, "3DAA perturb rle_v3");
+    }
+
+    #[test]
+    fn tips_only_scope_haloes_thin_tips_and_excludes_thick_trunks_and_rafts() {
+        let mut flat = Vec::<f32>::new();
+        // Pixel pitch = 6.4 mm / 64 px = 0.10 mm/px.
+        // Max tip diameter = 0.75 mm -> ceil(0.75 / 0.10) = 8 px.
+        // 0..12: Model at (-2.0, -1.6), size 0.8 x 0.8 mm
+        push_box_triangles(&mut flat, -2.0, -1.6, 0.0, 2.0, 0.8, 0.8);
+        // 12..24: Thick Support Trunk / Raft at (0.0, 0.0), size 1.6 x 1.6 mm (16x16 px > 8 px)
+        push_box_triangles(&mut flat, 0.0, 0.0, 0.0, 2.0, 1.6, 1.6);
+        // 24..36: Thin Support Tip at (2.0, 1.6), size 0.4 x 0.4 mm (4x4 px <= 8 px)
+        push_box_triangles(&mut flat, 2.0, 1.6, 0.0, 2.0, 0.4, 0.4);
+
+        let job = SliceJobV3 {
+            output_format: ".png".to_string(),
+            source_width_px: 64,
+            source_height_px: 64,
+            width_px: 64,
+            height_px: 64,
+            x_packing_mode: "none".to_string(),
+            build_width_mm: 6.4,
+            build_depth_mm: 6.4,
+            layer_height_mm: 1.0,
+            total_layers: 1,
+            png_compression_strategy: "fastest".to_string(),
+            container_compression_level: 0,
+            anti_aliasing_level: "Off".to_string(),
+            anti_aliasing_mode: "Coverage".to_string(),
+            blur_brush_radius_px: 0,
+            aa_on_supports: false,
+            model_triangle_count: 12,
+            support_halo_enabled: true,
+            support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
+            support_halo_max_intensity_percent: 50.0,
+            support_halo_profile: "linear".to_string(),
+            support_halo_scope: "tips_only".to_string(),
+            support_halo_max_tip_diameter_mm: 0.75,
+            triangles_xyz: flat,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let mut layer0_runs = None;
+        super::slice_and_rasterize_rle_v3(
+            &job,
+            false,
+            |idx, runs| {
+                if idx == 0 {
+                    layer0_runs = Some(runs);
+                }
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("tips_only RLE slice should succeed");
+
+        let mask = expand_rle_to_mask(&layer0_runs.unwrap(), 64 * 64);
+
+        // Thick support trunk/raft lives around center (x in 20..44, y in 20..44):
+        // must have 255 core and ZERO grayscale halo
+        let mut shaft_core = false;
+        for y in 20..44usize {
+            for x in 20..44usize {
+                let px = mask[y * 64 + x];
+                if px == 255 {
+                    shaft_core = true;
+                }
+                assert!(
+                    px == 0 || px == 255,
+                    "support trunk/raft at ({x},{y}) must remain strictly binary (got {px})"
+                );
+            }
+        }
+        assert!(shaft_core, "support trunk/raft region should contain binary 255 pixels");
+
+        // Thin support tip lives in right X band (x in 44..64): must have 255 core AND grayscale halo
+        let mut tip_core = false;
+        let mut tip_halo = false;
+        for y in 0..64usize {
+            for x in 44..64usize {
+                let px = mask[y * 64 + x];
+                if px == 255 {
+                    tip_core = true;
+                } else if px > 0 {
+                    tip_halo = true;
+                }
+            }
+        }
+        assert!(tip_core, "support tip region should contain 255 core pixels");
+        assert!(
+            tip_halo,
+            "support tip region should contain grayscale halo pixels (0 < I < 255)"
+        );
+    }
+
+    #[test]
+    fn ssaa_2daa_support_cone_to_shaft_transition_has_no_seam_disconnect() {
+        let mut flat = Vec::<f32>::new();
+        // 0..12: Model box on the left
+        push_box_triangles(&mut flat, -2.0, 0.0, 0.0, 2.0, 0.8, 0.8);
+        // 12..24: Lower support shaft meeting at z = 1.0 with sub-pixel boundary alignment
+        push_box_triangles(&mut flat, 1.53, 0.03, 0.0, 1.05, 0.55, 0.55);
+        // 24..36: Upper support tip cone meeting/overlapping shaft at z = 1.0
+        push_box_triangles(&mut flat, 1.53, 0.03, 0.95, 2.0, 0.45, 0.45);
+
+        // Render with 4x 2DAA Coverage + tips_only halo, and compare core 255 pixels
+        // against a single unified support pass without halo to verify zero seam drop.
+        let job = SliceJobV3 {
+            output_format: ".png".to_string(),
+            source_width_px: 64,
+            source_height_px: 64,
+            width_px: 64,
+            height_px: 64,
+            x_packing_mode: "none".to_string(),
+            build_width_mm: 6.4,
+            build_depth_mm: 6.4,
+            layer_height_mm: 1.0,
+            total_layers: 2,
+            png_compression_strategy: "fastest".to_string(),
+            container_compression_level: 0,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Coverage".to_string(),
+            blur_brush_radius_px: 0,
+            aa_on_supports: false,
+            model_triangle_count: 12,
+            support_halo_enabled: true,
+            support_halo_radius_px: 3,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
+            support_halo_max_intensity_percent: 50.0,
+            support_halo_profile: "linear".to_string(),
+            support_halo_scope: "tips_only".to_string(),
+            support_halo_max_tip_diameter_mm: 0.75,
+            triangles_xyz: flat,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let mut no_halo_job = job.clone();
+        no_halo_job.support_halo_enabled = false;
+        no_halo_job.support_halo_radius_px = 0;
+
+        let mut halo_layers = Vec::new();
+        super::slice_and_rasterize_rle_v3(
+            &job,
+            false,
+            |_idx, runs| {
+                halo_layers.push(expand_rle_to_mask(&runs, 64 * 64));
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("4x 2DAA halo slice should succeed");
+
+        let mut ref_layers = Vec::new();
+        super::slice_and_rasterize_rle_v3(
+            &no_halo_job,
+            false,
+            |_idx, runs| {
+                ref_layers.push(expand_rle_to_mask(&runs, 64 * 64));
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("4x 2DAA reference slice should succeed");
+
+        for layer_idx in 0..2 {
+            let halo_mask = &halo_layers[layer_idx];
+            let ref_mask = &ref_layers[layer_idx];
+            let mut support_core_count = 0usize;
+            for y in 0..64usize {
+                for x in 32..64usize {
+                    if ref_mask[y * 64 + x] == 255 {
+                        support_core_count += 1;
+                        assert_eq!(
+                            halo_mask[y * 64 + x],
+                            255,
+                            "layer {layer_idx} at ({x},{y}) lost 255 support core across shaft-to-cone seam"
+                        );
+                    }
+                }
+            }
+            assert!(support_core_count > 0);
+        }
+    }
+
+    #[test]
+    fn predithered_halo_lut_quantizes_to_3bit_and_4bit_palette_bytes() {
+        let mut flat = Vec::<f32>::new();
+        // 0..12: Model box on the left
+        push_box_triangles(&mut flat, -2.0, 0.0, 0.0, 2.0, 1.0, 1.0);
+        // 12..24: Thin support tip on the right (0.25 mm diameter)
+        push_box_triangles(&mut flat, 2.0, 0.0, 0.0, 2.0, 0.25, 0.25);
+
+        for (bit_depth, expected_len) in [(3u32, 8usize), (4u32, 16usize)] {
+            let job = SliceJobV3 {
+                output_format: ".png".to_string(),
+                source_width_px: 128,
+                source_height_px: 128,
+                width_px: 128,
+                height_px: 128,
+                x_packing_mode: "none".to_string(),
+                build_width_mm: 6.4,
+                build_depth_mm: 6.4,
+                layer_height_mm: 1.0,
+                total_layers: 2,
+                png_compression_strategy: "fastest".to_string(),
+                container_compression_level: 0,
+                anti_aliasing_level: "2x".to_string(),
+                anti_aliasing_mode: "Coverage".to_string(),
+                blur_brush_radius_px: 0,
+                aa_on_supports: false,
+                model_triangle_count: 12,
+                support_halo_enabled: true,
+                support_halo_radius_px: 6,
+                // The legacy pixel radius only counts once the millimetre one is zero.
+                support_halo_radius_mm: 0.0,
+                support_halo_max_intensity_percent: 25.0,
+                support_halo_profile: "donut".to_string(),
+                support_halo_scope: "tips_only".to_string(),
+                support_halo_max_tip_diameter_mm: 0.80,
+                dither_enabled: true,
+                dither_bit_depth: Some(bit_depth),
+                dither_device_gamma: 3.0,
+                triangles_xyz: flat.clone(),
+                metadata_json: "{}".to_string(),
+                ..Default::default()
+            };
+
+            let mut identity = [0u8; 256];
+            for (i, v) in identity.iter_mut().enumerate() {
+                *v = i as u8;
+            }
+            let palette = crate::dither::DitherPaletteV3::new(&identity, 3.0, bit_depth);
+            assert_eq!(palette.target_bytes.len(), expected_len);
+
+            let mut layers = Vec::new();
+            super::slice_and_rasterize_rle_encoded_v3(
+                &job,
+                false,
+                std::sync::Arc::new(|_layer, runs| {
+                    Ok(expand_rle_to_mask(runs, 128 * 128))
+                }),
+                |_idx, mask| {
+                    layers.push(mask);
+                    Ok(())
+                },
+                None,
+                None,
+            )
+            .expect("dithered halo slice should succeed");
+
+            let mask = &layers[0];
+            let mut halo_non_zero_count = 0usize;
+            for y in 0..128usize {
+                for x in 64..128usize {
+                    let v = mask[y * 128 + x];
+                    if v > 0 && v < 255 {
+                        halo_non_zero_count += 1;
+                    }
+                    assert!(
+                        palette.target_bytes.contains(&v),
+                        "bit_depth={bit_depth}: halo pixel ({x},{y}) value {v} is not in hardware palette {:?}",
+                        palette.target_bytes
+                    );
+                }
+            }
+            assert!(
+                halo_non_zero_count > 0,
+                "bit_depth={bit_depth}: support tip halo region must contain non-zero quantized halo pixels"
+            );
+        }
+    }
+
     /// The RSS diagnostic used to read /proc/self/statm, so it silently reported
     /// 0 MB on macOS and Windows. Any running process has a non-zero resident
     /// set, so this fails on any platform where the reading is broken again.
@@ -7414,6 +8181,7 @@ mod tests {
         assert_eq!(super::effective_xy_blur_radius(4), 4);
         assert_eq!(super::effective_xy_blur_radius(64), 64);
     }
+
     #[test]
     fn multi_tank_rle_delivers_one_stream_per_tank() {
         let mut xyz = Vec::new();
@@ -7505,5 +8273,765 @@ mod tests {
         assert!(matches!(result, Err(super::SlicerV3Error::UnsupportedOutput(_))));
     }
 
+    fn run_multi_tank_masks(job: &SliceJobV3) -> Vec<Vec<Vec<u8>>> {
+        let width = job.effective_render_width_px() as usize;
+        let height = job.source_height_px as usize;
+        let tanks = job.tank_count as usize;
+        let layers = job.total_layers as usize;
+        let mut out = vec![vec![Vec::new(); layers]; tanks];
+        let mut delivered_order: Vec<(u32, u32)> = Vec::new();
+        super::slice_and_rasterize_rle_multi_tank_v3(
+            job,
+            false,
+            |layer, tank, runs| {
+                delivered_order.push((tank, layer));
+                out[tank as usize][layer as usize] = expand_rle_to_mask(&runs, width * height);
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("multi-tank slice");
+        let mut expected_order = Vec::new();
+        for t in 0..job.tank_count {
+            for l in 0..job.total_layers {
+                expected_order.push((t, l));
+            }
+        }
+        assert_eq!(delivered_order, expected_order, "delivery must be tank-major");
+        out
+    }
 
+    #[test]
+    fn multi_tank_blur_preserves_touching_seam_and_aa_outer_edges() {
+        // 64x64 plate (origin at center, 1 mm/px -> px = x + 32, py = y + 32).
+        // Tank 0: [-20, 0] x [-12, 12] (with a T-junction along y = +-12 at x = 0).
+        // Tank 1: [0, 20] x [-12, 12].
+        let mut xyz = Vec::new();
+        push_box_xyz(&mut xyz, -20.0, -12.0, 0.0, 0.0, 12.0, 2.0);
+        push_box_xyz(&mut xyz, 0.0, -12.0, 0.0, 20.0, 12.0, 2.0);
+        let mut tank_index = vec![0u32; 12];
+        tank_index.extend(vec![1u32; 12]);
+
+        let mut job = SliceJobV3 {
+            output_format: ".test".to_string(),
+            source_width_px: 64,
+            source_height_px: 64,
+            width_px: 64,
+            height_px: 64,
+            build_width_mm: 64.0,
+            build_depth_mm: 64.0,
+            layer_height_mm: 1.0,
+            total_layers: 2,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Blur".to_string(),
+            blur_brush_radius_px: 2,
+            minimum_aa_alpha_percent: 0.0,
+            tank_count: 2,
+            triangle_tank_index: tank_index,
+            model_triangle_count: 24,
+            aa_preserve_material_boundaries: true,
+            triangles_xyz: xyz,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let masks = run_multi_tank_masks(&job);
+        let m0 = &masks[0][0];
+        let m1 = &masks[1][0];
+        let idx = |px: usize, py: usize| py * 64 + px;
+
+        // Touching seam at x=0 (px=31.5 -> Tank 0 ends at px=30, Tank 1 starts at px=31),
+        // well inside y (py=32): both sides of the seam must be 255 in their own tank and 0 in the other.
+        for dx in 0..3 {
+            assert_eq!(m0[idx(30 - dx, 32)], 255, "Tank 0 seam interior eroded at dx={dx}");
+            assert_eq!(m1[idx(30 - dx, 32)], 0, "Tank 1 bled across seam at dx={dx}");
+            assert_eq!(m1[idx(31 + dx, 32)], 255, "Tank 1 seam interior eroded at dx={dx}");
+            assert_eq!(m0[idx(31 + dx, 32)], 0, "Tank 0 bled across seam at dx={dx}");
+        }
+
+        // Outside edges (left of Tank 0 around px=11, right of Tank 1 around px=51)
+        // must have grayscale AA.
+        let outer_left = m0[idx(11, 32)];
+        let outer_right = m1[idx(51, 32)];
+        assert!(outer_left > 0 && outer_left < 255, "Tank 0 outer edge should be AA'd, got {outer_left}");
+        assert!(outer_right > 0 && outer_right < 255, "Tank 1 outer edge should be AA'd, got {outer_right}");
+
+        // T-junction along the top outer edge (py=20 is outer edge):
+        // At px=30 (Tank 0 at seam), Tank 0 gets uniform outer edge AA matching px=25, and Tank 1 stays 0.
+        assert_eq!(m0[idx(30, 20)], m0[idx(25, 20)], "T-junction outer edge should have no notch");
+        assert_eq!(m1[idx(30, 20)], 0, "Tank 1 must not bleed into Tank 0 at T-junction");
+
+        // With boundary preservation disabled, the seam IS blurred (< 255 and > 0 bleed).
+        job.aa_preserve_material_boundaries = false;
+        let unpreserved = run_multi_tank_masks(&job);
+        assert!(unpreserved[0][0][idx(30, 32)] < 255, "unpreserved seam should erode");
+        assert!(unpreserved[1][0][idx(30, 32)] > 0, "unpreserved seam should bleed");
+    }
+
+    #[test]
+    fn multi_tank_coverage_ssaa_preserves_angled_seam() {
+        // Two touching boxes with fractional seam at x=0.3 and outer fractional edges at x=-8.3, x=8.5.
+        let mut xyz = Vec::new();
+        push_box_xyz(&mut xyz, -8.3, -8.0, 0.0, 0.3, 8.0, 1.0);
+        push_box_xyz(&mut xyz, 0.3, -8.0, 0.0, 8.5, 8.0, 1.0);
+        let mut tank_index = vec![0u32; 12];
+        tank_index.extend(vec![1u32; 12]);
+
+        let job = SliceJobV3 {
+            output_format: ".test".to_string(),
+            source_width_px: 32,
+            source_height_px: 32,
+            width_px: 32,
+            height_px: 32,
+            build_width_mm: 32.0,
+            build_depth_mm: 32.0,
+            layer_height_mm: 1.0,
+            total_layers: 1,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Coverage".to_string(),
+            blur_brush_radius_px: 0,
+            minimum_aa_alpha_percent: 0.0,
+            tank_count: 2,
+            triangle_tank_index: tank_index,
+            model_triangle_count: 24,
+            aa_preserve_material_boundaries: true,
+            triangles_xyz: xyz,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let masks = run_multi_tank_masks(&job);
+        let m0 = &masks[0][0];
+        let m1 = &masks[1][0];
+        let idx = |px: usize, py: usize| py * 32 + px;
+
+        // Every pixel along the fractional seam row py=16 near px=15..16 must be strictly 0 or 255
+        // (no sub-pixel partial gray on the internal touching boundary!).
+        for px in 10..22 {
+            let v0 = m0[idx(px, 16)];
+            let v1 = m1[idx(px, 16)];
+            assert!(v0 == 0 || v0 == 255, "Tank 0 seam pixel px={px} got partial gray {v0}");
+            assert!(v1 == 0 || v1 == 255, "Tank 1 seam pixel px={px} got partial gray {v1}");
+            assert!(!(v0 > 0 && v1 > 0), "Tanks overlapped gray at px={px}");
+        }
+
+        // Outer fractional edges (x=-8.3 -> px=7, x=8.5 -> super_px=97.2 -> px=24) must have SSAA gray.
+        let left_aa = m0[idx(7, 16)];
+        let right_aa = m1[idx(24, 16)];
+        assert!(left_aa > 0 && left_aa < 255, "Tank 0 outer fractional edge should be SSAA'd, got {left_aa}");
+        assert!(right_aa > 0 && right_aa < 255, "Tank 1 outer fractional edge should be SSAA'd, got {right_aa}");
+    }
+
+    #[test]
+    fn multi_tank_3daa_preserves_xy_and_z_boundaries() {
+        // Test A: Side-by-side touching boxes with 3DAA (XY seam).
+        let mut xyz_xy = Vec::new();
+        push_box_xyz(&mut xyz_xy, -12.0, -8.0, 0.0, 0.0, 8.0, 4.0);
+        push_box_xyz(&mut xyz_xy, 0.0, -8.0, 0.0, 12.0, 8.0, 4.0);
+        let mut tank_xy = vec![0u32; 12];
+        tank_xy.extend(vec![1u32; 12]);
+
+        let job_xy = SliceJobV3 {
+            output_format: ".test".to_string(),
+            source_width_px: 32,
+            source_height_px: 32,
+            width_px: 32,
+            height_px: 32,
+            build_width_mm: 32.0,
+            build_depth_mm: 32.0,
+            layer_height_mm: 1.0,
+            total_layers: 6,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Vertical2".to_string(),
+            blur_brush_radius_px: 1,
+            z_blur_radius_layers: 1,
+            z_blend_minimum_alpha_percent: 0.0,
+            tank_count: 2,
+            triangle_tank_index: tank_xy,
+            model_triangle_count: 24,
+            aa_preserve_material_boundaries: true,
+            triangles_xyz: xyz_xy,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+        let masks_xy = run_multi_tank_masks(&job_xy);
+        let idx = |px: usize, py: usize| py * 32 + px;
+        // Layer 1 (z=1.5) inside height: x=0.0 -> px=15.5, so Tank 0 ends at px=14, Tank 1 starts at px=15.
+        assert_eq!(masks_xy[0][1][idx(14, 16)], 255);
+        assert_eq!(masks_xy[1][1][idx(14, 16)], 0);
+        assert_eq!(masks_xy[1][1][idx(15, 16)], 255);
+        assert_eq!(masks_xy[0][1][idx(15, 16)], 0);
+        let outer = masks_xy[0][1][idx(3, 16)];
+        assert!(outer > 0 && outer < 255, "3DAA outer XY edge should have AA, got {outer}");
+
+        // Test B: Vertically stacked touching boxes with 3DAA (Z seam at z=3.0).
+        // Tank 0 occupies layers 0..3 (z in [0, 3]), Tank 1 occupies layers 3..6 (z in [3, 6]).
+        // Even with z_blur_radius_layers=1 and perturbation, the horizontal Z interface at layers 2 & 3
+        // must have zero Z-blur erosion and zero cross-tank bleed!
+        let mut xyz_z = Vec::new();
+        push_box_xyz(&mut xyz_z, -8.0, -8.0, 0.0, 8.0, 8.0, 3.0);
+        push_box_xyz(&mut xyz_z, -8.0, -8.0, 3.0, 8.0, 8.0, 6.0);
+        let mut tank_z = vec![0u32; 12];
+        tank_z.extend(vec![1u32; 12]);
+
+        let job_z = SliceJobV3 {
+            output_format: ".test".to_string(),
+            source_width_px: 32,
+            source_height_px: 32,
+            width_px: 32,
+            height_px: 32,
+            build_width_mm: 32.0,
+            build_depth_mm: 32.0,
+            layer_height_mm: 1.0,
+            total_layers: 8,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Vertical2".to_string(),
+            blur_brush_radius_px: 1,
+            z_blur_radius_layers: 1,
+            z_blend_minimum_alpha_percent: 0.0,
+            tank_count: 2,
+            triangle_tank_index: tank_z,
+            model_triangle_count: 24,
+            aa_preserve_material_boundaries: true,
+            triangles_xyz: xyz_z,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+        let masks_z = run_multi_tank_masks(&job_z);
+
+        // Layer 2 (top of Tank 0, touching bottom of Tank 1): Tank 0 interior is 255, Tank 1 is all-0.
+        assert_eq!(masks_z[0][2][idx(16, 16)], 255);
+        let t1_l2_nonzero: Vec<(usize, usize, u8)> = masks_z[1][2]
+            .iter()
+            .enumerate()
+            .filter(|(_, &v)| v > 0)
+            .map(|(i, &v)| (i % 32, i / 32, v))
+            .collect();
+        assert!(t1_l2_nonzero.is_empty(), "Tank 1 must not Z-blur into Tank 0 layer 2: {t1_l2_nonzero:?}");
+        // Layer 3 (bottom of Tank 1, touching top of Tank 0): Tank 1 interior is 255, Tank 0 is all-0.
+        assert_eq!(masks_z[1][3][idx(16, 16)], 255);
+        assert!(masks_z[0][3].iter().all(|&v| v == 0), "Tank 0 must not Z-blur into Tank 1 layer 3");
+        // Exposed top above Tank 1 (layer 6, z=6.5) receives Z-blur halo in Tank 1 while Tank 0 is all-0.
+        let top_halo = masks_z[1][6][idx(16, 16)];
+        assert!(top_halo > 0 && top_halo < 255, "Exposed top should receive 3DAA Z-blur, got {top_halo}");
+        assert!(masks_z[0][6].iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn multi_tank_boundary_aa_applies_lut_and_keeps_supports_crisp_on_tank_one() {
+        // Two touching model boxes + 1 support box (assigned tank 1 in metadata, forced to Tank 0).
+        let mut xyz = Vec::new();
+        push_box_xyz(&mut xyz, -12.0, -8.0, 0.0, 0.0, 8.0, 1.0); // Tank 0 model
+        push_box_xyz(&mut xyz, 0.0, -8.0, 0.0, 12.0, 8.0, 1.0);  // Tank 1 model
+        push_box_xyz(&mut xyz, 16.0, -4.0, 0.0, 20.0, 4.0, 1.0); // Support (disjoint at x=[16,20])
+        let mut tank_index = vec![0u32; 12];
+        tank_index.extend(vec![1u32; 12]);
+        tank_index.extend(vec![1u32; 12]); // Support claims tank 1, must land on Tank 0
+
+        let mut custom_lut = vec![150u8; 256];
+        custom_lut[0] = 0;
+        custom_lut[255] = 255;
+
+        let job = SliceJobV3 {
+            output_format: ".test".to_string(),
+            source_width_px: 64,
+            source_height_px: 64,
+            width_px: 64,
+            height_px: 64,
+            build_width_mm: 64.0,
+            build_depth_mm: 64.0,
+            layer_height_mm: 1.0,
+            total_layers: 1,
+            anti_aliasing_level: "4x".to_string(),
+            anti_aliasing_mode: "Blur".to_string(),
+            blur_brush_radius_px: 2,
+            aa_on_supports: false,
+            z_blend_custom_lut: Some(custom_lut),
+            tank_count: 2,
+            triangle_tank_index: tank_index,
+            model_triangle_count: 24,
+            aa_preserve_material_boundaries: true,
+            triangles_xyz: xyz,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let masks = run_multi_tank_masks(&job);
+        let m0 = &masks[0][0];
+        let m1 = &masks[1][0];
+        let idx = |px: usize, py: usize| py * 64 + px;
+
+        // Touching seam stays 255 / 0 (px=30 Tank 0, px=31 Tank 1).
+        assert_eq!(m0[idx(30, 32)], 255);
+        assert_eq!(m1[idx(30, 32)], 0);
+        assert_eq!(m1[idx(31, 32)], 255);
+        assert_eq!(m0[idx(31, 32)], 0);
+
+        // Outer model AA pixels (x=-12.0 -> px=19.6875 -> px=19, x=12.0 -> px=43.3125 -> px=43) are LUT-remapped to 150.
+        assert_eq!(m0[idx(19, 32)], 150);
+        assert_eq!(m1[idx(43, 32)], 150);
+
+        // Support at x=[16,20] (px=[47.25, 51.1875]) is crisp binary 255 on Tank 0 and 0 on Tank 1,
+        // with no AA halo outside (px=53 is 0).
+        assert_eq!(m0[idx(49, 32)], 255);
+        assert_eq!(m0[idx(53, 32)], 0);
+        assert_eq!(m1[idx(49, 32)], 0);
+    }
+
+    #[test]
+    fn raw_mode_with_support_halo_skips_model_floyd_steinberg_dither_and_uses_halo_lut() {
+        let mut flat = Vec::<f32>::new();
+        // 0..12: Model box on the left
+        push_box_triangles(&mut flat, -1.6, 0.0, 0.0, 2.0, 1.2, 1.2);
+        // 12..24: Thin support tip on the right (0.25 mm diameter) on layer 0 only (z: 0.0..1.0)
+        push_box_triangles(&mut flat, 1.6, 0.0, 0.0, 1.0, 0.25, 0.25);
+
+        let job = SliceJobV3 {
+            output_format: ".png".to_string(),
+            source_width_px: 128,
+            source_height_px: 128,
+            width_px: 128,
+            height_px: 128,
+            x_packing_mode: "none".to_string(),
+            build_width_mm: 6.4,
+            build_depth_mm: 6.4,
+            layer_height_mm: 1.0,
+            total_layers: 2,
+            png_compression_strategy: "fastest".to_string(),
+            container_compression_level: 0,
+            anti_aliasing_level: "Off".to_string(),
+            anti_aliasing_mode: "Blur".to_string(),
+            blur_brush_radius_px: 0,
+            aa_on_supports: false,
+            model_triangle_count: 12,
+            support_halo_enabled: true,
+            support_halo_radius_px: 6,
+            // The legacy pixel radius only counts once the millimetre one is zero.
+            support_halo_radius_mm: 0.0,
+            support_halo_max_intensity_percent: 25.0,
+            support_halo_profile: "donut".to_string(),
+            support_halo_scope: "tips_only".to_string(),
+            support_halo_max_tip_diameter_mm: 0.80,
+            dither_enabled: true,
+            dither_bit_depth: Some(3),
+            dither_device_gamma: 3.0,
+            triangles_xyz: flat,
+            metadata_json: "{}".to_string(),
+            ..Default::default()
+        };
+
+        let mut identity = [0u8; 256];
+        for (i, v) in identity.iter_mut().enumerate() {
+            *v = i as u8;
+        }
+        let palette = crate::dither::DitherPaletteV3::new(&identity, 3.0, 3);
+
+        let mut layers = vec![Vec::new(); 2];
+        let (_rendered, _stats, perf) = super::slice_and_rasterize_rle_encoded_v3(
+            &job,
+            false,
+            std::sync::Arc::new(|_layer, runs| Ok(expand_rle_to_mask(runs, 128 * 128))),
+            |idx, mask| {
+                layers[idx as usize] = mask;
+                Ok(())
+            },
+            None,
+            None,
+        )
+        .expect("raw + support halo slice should succeed");
+
+        // 1. Model has AA Off, so full-frame Floyd-Steinberg dithering must be completely skipped!
+        assert_eq!(
+            perf.encode_dither_ns, 0,
+            "raw mode with support halo must not run Floyd-Steinberg dithering on binary model runs (got encode_dither_ns = {})",
+            perf.encode_dither_ns
+        );
+        // 2. Halo generation + merge time must be attributed to support_merge_ns
+        assert!(
+            perf.support_merge_ns > 0,
+            "support_merge_ns should include support halo generation and RLE merge time"
+        );
+
+        // 3. Layer 0 has the support tip -> quantized halo collar pixels must exist and match 3-bit palette
+        let mut halo_count_l0 = 0usize;
+        for &v in &layers[0] {
+            if v > 0 && v < 255 {
+                halo_count_l0 += 1;
+            }
+            assert!(
+                palette.target_bytes.contains(&v),
+                "layer 0 pixel value {v} is not in 3-bit palette {:?}",
+                palette.target_bytes
+            );
+        }
+        assert!(halo_count_l0 > 0, "layer 0 must contain pre-dithered support halo pixels");
+
+        // 4. Layer 1 has no supports -> only binary 0 and 255 model pixels
+        assert!(
+            layers[1].iter().all(|&v| v == 0 || v == 255),
+            "layer 1 has no supports in raw mode and must be strictly binary (0 or 255)"
+        );
+    }
+
+    #[test]
+    fn rle_blocks_v3_with_support_halo_matches_full_width_across_panel_seams() {
+        let mut flat = Vec::<f32>::new();
+        // 0..12: Model box on the left panel
+        push_box_triangles(&mut flat, -1.8, -1.0, 0.0, 2.0, 1.0, 1.0);
+        // 12..24: Thin support tip centered right on the X=0.0 panel seam (column 64 of 128)
+        push_box_triangles(&mut flat, 0.0, 0.5, 0.0, 2.0, 0.25, 0.25);
+
+        for (aa_level, blur_radius) in [("Off", 0u32), ("2x", 2u32)] {
+            let job = SliceJobV3 {
+                output_format: ".goo".to_string(),
+                format_version: Some("V5.1".to_string()),
+                source_width_px: 128,
+                source_height_px: 128,
+                width_px: 128,
+                height_px: 128,
+                x_packing_mode: "none".to_string(),
+                build_width_mm: 6.4,
+                build_depth_mm: 6.4,
+                layer_height_mm: 1.0,
+                total_layers: 1,
+                png_compression_strategy: "fastest".to_string(),
+                container_compression_level: 0,
+                anti_aliasing_level: aa_level.to_string(),
+                anti_aliasing_mode: "Blur".to_string(),
+                blur_brush_radius_px: blur_radius,
+                blur_brush_kernel: "gaussian".to_string(),
+                blur_brush_sigma_x: 1.0,
+                blur_brush_sigma_y: 1.0,
+                aa_on_supports: false,
+                model_triangle_count: 12,
+                support_halo_enabled: true,
+                support_halo_radius_px: 6,
+                // The legacy pixel radius only counts once the millimetre one is zero.
+                support_halo_radius_mm: 0.0,
+                support_halo_max_intensity_percent: 25.0,
+                support_halo_profile: "donut".to_string(),
+                support_halo_scope: "tips_only".to_string(),
+                support_halo_max_tip_diameter_mm: 0.80,
+                dither_device_gamma: 3.0,
+                triangles_xyz: flat.clone(),
+                metadata_json: "{}".to_string(),
+                ..Default::default()
+            };
+
+            let mut full_mask = Vec::new();
+            super::slice_and_rasterize_rle_v3(
+                &job,
+                false,
+                |_idx, runs| {
+                    full_mask = expand_rle_to_mask(&runs, 128 * 128);
+                    Ok(())
+                },
+                None,
+                None,
+            )
+            .expect("full-width RLE slice should succeed");
+
+            let blocks = [
+                crate::rle::make_rle_block(0, 64),
+                crate::rle::make_rle_block(64, 64),
+            ];
+            let mut block_masks = vec![Vec::<u8>::new(); 2];
+            super::slice_and_rasterize_rle_blocks_v3(
+                &job,
+                &blocks,
+                false,
+                None,
+                |_layer, block_idx, payload| {
+                    if let crate::pipeline::RleBlockPayload::Runs(runs) = payload {
+                        block_masks[block_idx as usize] = expand_rle_to_mask(&runs, 64 * 128);
+                    }
+                    Ok(())
+                },
+                None,
+                None,
+            )
+            .expect("block RLE slice should succeed");
+
+            let mut stitched = vec![0u8; 128 * 128];
+            for y in 0..128usize {
+                stitched[y * 128..y * 128 + 64]
+                    .copy_from_slice(&block_masks[0][y * 64..(y + 1) * 64]);
+                stitched[y * 128 + 64..(y + 1) * 128]
+                    .copy_from_slice(&block_masks[1][y * 64..(y + 1) * 64]);
+            }
+
+            for y in 0..128usize {
+                for x in 0..128usize {
+                    let s = stitched[y * 128 + x];
+                    let f = full_mask[y * 128 + x];
+                    assert_eq!(
+                        s, f,
+                        "mismatch at ({x}, {y}) for aa_level={aa_level}, blur_radius={blur_radius}: stitched={s} vs full={f}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn multi_tank_rle_with_support_halo_emits_halo_only_on_tank_one_supports() {
+        let width = 128usize;
+        let height = 128usize;
+        let mut flat = Vec::<f32>::new();
+        // 0..12: Model box on the left half of the bed (x < 0 -> columns < 64), assigned to Tank 2 (index 1).
+        push_box_triangles(&mut flat, -1.6, 0.0, 0.0, 2.0, 1.2, 1.2);
+        // 12..24: Thin support tip on the right half of the bed (x > 0 -> columns >= 64, 0.25 mm <= 0.80 mm),
+        // spanning layer 0 only (z: 0.0..1.0). Supports always print from Tank 1 (index 0).
+        push_box_triangles(&mut flat, 1.6, 0.0, 0.0, 1.0, 0.25, 0.25);
+
+        // Even when support entries claim tank 1, partition_triangles_by_tank routes supports to Tank 1 (index 0),
+        // leaving Tank 1 with 0 model triangles and 12 pure-support triangles.
+        let tank_index = vec![1u32; 24];
+
+        for aa_level in ["Off", "4x"] {
+            let job = SliceJobV3 {
+                output_format: ".test".to_string(),
+                source_width_px: width as u32,
+                source_height_px: height as u32,
+                width_px: width as u32,
+                height_px: height as u32,
+                x_packing_mode: "none".to_string(),
+                build_width_mm: 6.4,
+                build_depth_mm: 6.4,
+                layer_height_mm: 1.0,
+                total_layers: 2,
+                anti_aliasing_level: aa_level.to_string(),
+                anti_aliasing_mode: "Coverage".to_string(),
+                aa_on_supports: false,
+                tank_count: 2,
+                triangle_tank_index: tank_index.clone(),
+                model_triangle_count: 12,
+                support_halo_enabled: true,
+                support_halo_radius_mm: 0.15,
+                support_halo_inverse_scale_percent: 100.0,
+                support_halo_max_intensity_percent: 25.0,
+                support_halo_profile: "donut".to_string(),
+                support_halo_scope: "tips_only".to_string(),
+                support_halo_max_tip_diameter_mm: 0.80,
+                dither_device_gamma: 3.0,
+                triangles_xyz: flat.clone(),
+                metadata_json: "{}".to_string(),
+                ..Default::default()
+            };
+
+            let mut streams: std::collections::HashMap<(u32, u32), Vec<crate::rle::RleRun>> =
+                Default::default();
+            let (stats, perf) = super::slice_and_rasterize_rle_multi_tank_v3(
+                &job,
+                true,
+                |layer, tank, runs| {
+                    streams.insert((layer, tank), runs);
+                    Ok(())
+                },
+                None,
+                None,
+            )
+            .expect("multi-tank + support halo slice should succeed");
+
+            assert_eq!(stats.len(), 2);
+            assert!(
+                perf.support_merge_ns > 0,
+                "support_merge_ns must attribute support halo generation on Tank 1 (aa_level={aa_level})"
+            );
+
+            let tank_one_l0 = expand_rle_to_mask(&streams[&(0, 0)], width * height);
+            let tank_one_l1 = expand_rle_to_mask(&streams[&(1, 0)], width * height);
+            let tank_two_l0 = expand_rle_to_mask(&streams[&(0, 1)], width * height);
+            let tank_two_l1 = expand_rle_to_mask(&streams[&(1, 1)], width * height);
+
+            let tank_one_core_l0 = tank_one_l0.iter().filter(|&&v| v == 255).count();
+            let tank_one_halo_l0 = tank_one_l0.iter().filter(|&&v| v > 0 && v < 255).count();
+            assert!(
+                tank_one_core_l0 > 0,
+                "Tank 1 layer 0 must retain binary 255 support core pixels (aa_level={aa_level})"
+            );
+            assert!(
+                tank_one_halo_l0 > 0,
+                "Tank 1 layer 0 must emit grayscale Donut halo collar pixels around pure-support tips (aa_level={aa_level})"
+            );
+
+            // Tank 1 must have zero exposure on the left half where Tank 2's model sits, and zero on layer 1.
+            for y in 0..height {
+                assert!(
+                    tank_one_l0[y * width..y * width + 64].iter().all(|&v| v == 0),
+                    "Tank 1 layer 0 leaked into Tank 2's model half on row {y} (aa_level={aa_level})"
+                );
+                assert!(
+                    tank_two_l0[y * width + 64..(y + 1) * width].iter().all(|&v| v == 0),
+                    "Tank 2 layer 0 leaked into Tank 1's support half on row {y} (aa_level={aa_level})"
+                );
+            }
+            assert!(
+                tank_one_l1.iter().all(|&v| v == 0),
+                "Tank 1 layer 1 has no supports and must be completely empty (aa_level={aa_level})"
+            );
+
+            assert!(
+                tank_two_l0.iter().any(|&v| v == 255) && tank_two_l1.iter().any(|&v| v == 255),
+                "Tank 2 must contain solid model film on both layers (aa_level={aa_level})"
+            );
+            if aa_level == "Off" {
+                assert!(
+                    tank_two_l0.iter().all(|&v| v == 0 || v == 255)
+                        && tank_two_l1.iter().all(|&v| v == 0 || v == 255),
+                    "Tank 2 model mask with AA Off must have zero grayscale halo pixels"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multi_tank_boundary_aa_with_support_halo_keeps_seams_crisp_and_emits_tank_one_halo() {
+        let width = 128usize;
+        let height = 128usize;
+        let mut xyz = Vec::<f32>::new();
+        // 0..12: Tank 0 model box [-2.413, -1.213] x [-1.0, 1.0] (fractional outer + seam X)
+        push_box_xyz(&mut xyz, -2.413, -1.0, 0.0, -1.213, 1.0, 2.0);
+        // 12..24: Tank 1 model box [-1.213, 0.037] x [-1.0, 1.0] touching Tank 0 at x = -1.213
+        push_box_xyz(&mut xyz, -1.213, -1.0, 0.0, 0.037, 1.0, 2.0);
+        // 24..36: Disjoint thin 0.25 mm support tip at x = 2.0 on layer 0 only (z: 0.0..1.0)
+        push_box_triangles(&mut xyz, 2.0, 0.0, 0.0, 1.0, 0.25, 0.25);
+
+        let mut tank_index = vec![0u32; 12];
+        tank_index.extend(vec![1u32; 12]);
+        tank_index.extend(vec![1u32; 12]); // Support claims Tank 1, must route to Tank 0
+
+        for (aa_level, aa_mode, blur_radius) in [
+            ("4x", "Blur", 2u32),
+            ("4x", "Coverage", 0u32),
+            ("Off", "Coverage", 0u32),
+        ] {
+            let job = SliceJobV3 {
+                output_format: ".test".to_string(),
+                source_width_px: width as u32,
+                source_height_px: height as u32,
+                width_px: width as u32,
+                height_px: height as u32,
+                x_packing_mode: "none".to_string(),
+                build_width_mm: 6.4,
+                build_depth_mm: 6.4,
+                layer_height_mm: 1.0,
+                total_layers: 2,
+                anti_aliasing_level: aa_level.to_string(),
+                anti_aliasing_mode: aa_mode.to_string(),
+                blur_brush_radius_px: blur_radius,
+                minimum_aa_alpha_percent: 0.0,
+                aa_on_supports: false,
+                aa_preserve_material_boundaries: true,
+                tank_count: 2,
+                triangle_tank_index: tank_index.clone(),
+                model_triangle_count: 24,
+                support_halo_enabled: true,
+                support_halo_radius_mm: 0.15,
+                support_halo_inverse_scale_percent: 100.0,
+                support_halo_max_intensity_percent: 25.0,
+                support_halo_profile: "donut".to_string(),
+                support_halo_scope: "tips_only".to_string(),
+                support_halo_max_tip_diameter_mm: 0.80,
+                dither_device_gamma: 3.0,
+                triangles_xyz: xyz.clone(),
+                metadata_json: "{}".to_string(),
+                ..Default::default()
+            };
+
+            let mut streams: std::collections::HashMap<(u32, u32), Vec<crate::rle::RleRun>> =
+                Default::default();
+            let (_stats, perf) = super::slice_and_rasterize_rle_multi_tank_v3(
+                &job,
+                true,
+                |layer, tank, runs| {
+                    streams.insert((layer, tank), runs);
+                    Ok(())
+                },
+                None,
+                None,
+            )
+            .expect("multi-tank boundary AA + support halo slice should succeed");
+
+            let m0_l0 = expand_rle_to_mask(&streams[&(0, 0)], width * height);
+            let m1_l0 = expand_rle_to_mask(&streams[&(0, 1)], width * height);
+            let m0_l1 = expand_rle_to_mask(&streams[&(1, 0)], width * height);
+            let m1_l1 = expand_rle_to_mask(&streams[&(1, 1)], width * height);
+            let idx = |px: usize, py: usize| py * width + px;
+
+            // 1. Touching seam between Tank 0 and Tank 1 around x = -1.213 (px ~ 39..40) at py = 64:
+            // every interior model pixel across px in 22..58 must be crisp (255, 0) or (0, 255).
+            for px in 22..58 {
+                let v0 = m0_l0[idx(px, 64)];
+                let v1 = m1_l0[idx(px, 64)];
+                assert!(
+                    (v0 == 255 && v1 == 0) || (v0 == 0 && v1 == 255),
+                    "seam neighborhood px={px} must stay crisp 255/0 without bleed for ({aa_level}, {aa_mode}), got ({v0}, {v1})"
+                );
+            }
+
+            // 2. Outer model boundaries (left of Tank 0 around px in 10..20, right of Tank 1 around px in 60..70)
+            // retain grayscale AA when model AA is active, and stay binary when Off.
+            let left_outer_gray = (10..20)
+                .filter(|&px| {
+                    let v = m0_l0[idx(px, 64)];
+                    v > 0 && v < 255
+                })
+                .count();
+            let right_outer_gray = (60..70)
+                .filter(|&px| {
+                    let v = m1_l0[idx(px, 64)];
+                    v > 0 && v < 255
+                })
+                .count();
+            if aa_level == "Off" {
+                assert_eq!(left_outer_gray, 0);
+                assert_eq!(right_outer_gray, 0);
+            } else {
+                assert!(
+                    left_outer_gray > 0,
+                    "Tank 0 outer model boundary should retain AA grayscale for ({aa_level}, {aa_mode})"
+                );
+                assert!(
+                    right_outer_gray > 0,
+                    "Tank 1 outer model boundary should retain AA grayscale for ({aa_level}, {aa_mode})"
+                );
+            }
+
+            // 3. Support region (px >= 80): Tank 0 emits binary 255 core + grayscale Donut halo collar
+            // on layer 0 while Tank 1 stays 0 everywhere in the support region.
+            let mut tank_one_core_pixels = 0usize;
+            let mut tank_one_halo_pixels = 0usize;
+            for py in 0..height {
+                for px in 80..width {
+                    let v0 = m0_l0[idx(px, py)];
+                    let v1 = m1_l0[idx(px, py)];
+                    assert_eq!(
+                        v1, 0,
+                        "Tank 1 must stay 0 in support region at ({px}, {py}) for ({aa_level}, {aa_mode})"
+                    );
+                    if v0 == 255 {
+                        tank_one_core_pixels += 1;
+                    } else if v0 > 0 {
+                        tank_one_halo_pixels += 1;
+                    }
+                    assert_eq!(m0_l1[idx(px, py)], 0);
+                    assert_eq!(m1_l1[idx(px, py)], 0);
+                }
+            }
+            assert!(
+                tank_one_core_pixels > 0,
+                "Tank 0 must emit 255 support core pixels for ({aa_level}, {aa_mode})"
+            );
+            assert!(
+                tank_one_halo_pixels > 0,
+                "Tank 0 must emit grayscale Donut halo collar pixels around support tip for ({aa_level}, {aa_mode}), got tank_one_halo_pixels={tank_one_halo_pixels}"
+            );
+            assert!(
+                perf.support_merge_ns > 0,
+                "perf.support_merge_ns must be > 0 for ({aa_level}, {aa_mode})"
+            );
+        }
+    }
 }

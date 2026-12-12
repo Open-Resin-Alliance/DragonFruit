@@ -3,13 +3,14 @@
 import React from 'react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
 import { ArrowLeft, ArrowUp, Bug, ClipboardCopy, Database, HelpCircle, Languages, LayoutGrid, PanelTop, RotateCcw, ZoomIn } from 'lucide-react';
 import { Button, SegmentedControl, SettingRow } from '@/components/atoms';
 import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import { ScrollableNumberField } from '@/components/ui/scrollableNumberField';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { type Locale } from '@/i18n';
-import type { ImportDefaultsSettings } from '@/features/scene/importDefaultsPreferences';
+import type { ImportDefaultsSettings, StepQuality } from '@/features/scene/importDefaultsPreferences';
 import type { RaftBottomMode } from '@/supports/Rafts/Crenelated/RaftTypes';
 import {
   FLOATING_LAYOUT_DEBUG_REQUEST_EVENT,
@@ -87,6 +88,7 @@ export function GeneralSettingsTab({
     saveUiScale(next);
   };
 
+  // i18n-ignore-start: developer-only layout dump, never rendered in the dialog
   const handleDumpCurrentLayout = React.useCallback(() => {
     if (typeof window === 'undefined') return;
 
@@ -134,6 +136,7 @@ export function GeneralSettingsTab({
       setDumpStatus('Failed to copy layout JSON to clipboard.');
     }
   }, [layoutDump]);
+  // i18n-ignore-end
 
   return (
     <div className="space-y-3">
@@ -156,10 +159,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              Language
+              <Trans>Language</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Choose the interface language. Detected from your system on first run; your choice is remembered.
+              <Trans>Choose the interface language. Detected from your system on first run; your choice is remembered.</Trans>
             </p>
           </div>
         </div>
@@ -193,10 +196,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              UI Scale
+              <Trans>UI Scale</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Adjusts the size of the entire interface. 100% adapts to your screen automatically.
+              <Trans>Adjusts the size of the entire interface. 100% adapts to your screen automatically.</Trans>
             </p>
           </div>
         </div>
@@ -210,11 +213,11 @@ export function GeneralSettingsTab({
               value={isCustomScale ? 'custom' : String(uiScale)}
               options={[
                 ...UI_SCALE_PRESETS.map((preset) => ({ value: String(preset), label: fmt.quantity(preset * 100, 0, 'percent') })),
-                { value: 'custom', label: 'Custom' },
+                { value: 'custom', label: _(msg`Custom`) },
               ]}
               onChange={handleUiScaleChange}
-              ariaLabel="Interface scale"
-              title="Interface scale"
+              ariaLabel={_(msg`Interface scale`)}
+              title={_(msg`Interface scale`)}
               className="w-36"
               menuAlign="right"
               leadingDisplay={<ZoomIn className="w-4 h-4" />}
@@ -224,7 +227,7 @@ export function GeneralSettingsTab({
           {isCustomScale && (
             <div className="mt-2.5 flex items-center justify-between gap-3">
               <div className="text-xs" style={{ color: 'var(--text-muted)' }}>
-                Custom scale
+                <Trans>Custom scale</Trans>
               </div>
               <ScrollableNumberField
                 className="w-36"
@@ -233,7 +236,7 @@ export function GeneralSettingsTab({
                 max={MAX_UI_SCALE * 100}
                 step={1}
                 unit="%"
-                ariaLabel="Custom interface scale"
+                ariaLabel={_(msg`Custom interface scale`)}
                 commitOnBlur
                 onChange={handleCustomUiScaleChange}
               />
@@ -261,10 +264,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              Toolbar
+              <Trans>Toolbar</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Park the tools in a column on the left edge, or in a bar centred under the app bar.
+              <Trans>Park the tools in a column on the left edge, or in a bar centred under the app bar.</Trans>
             </p>
           </div>
         </div>
@@ -282,8 +285,8 @@ export function GeneralSettingsTab({
               { value: 'vertical', label: _(msg`Left`) },
             ]}
             onChange={(next) => onToolLayoutChange(next)}
-            ariaLabel="Toolbar position"
-            title="Toolbar position"
+            ariaLabel={_(msg`Toolbar position`)}
+            title={_(msg`Toolbar position`)}
             className="w-36"
             menuAlign="right"
             leadingDisplay={toolLayout === 'horizontal'
@@ -312,10 +315,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              Floating Windows
+              <Trans>Floating Windows</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Keep moved panel positions between sessions, or always start from the default workspace layout.
+              <Trans>Keep moved panel positions between sessions, or always start from the default workspace layout.</Trans>
             </p>
           </div>
         </div>
@@ -350,7 +353,7 @@ export function GeneralSettingsTab({
             className="!h-10 !px-3 !py-0 text-sm inline-flex items-center gap-1.5 whitespace-nowrap"
           >
             <RotateCcw className="h-4 w-4 shrink-0" />
-            Reset
+            <Trans>Reset</Trans>
           </Button>
         </SettingRow>
       </section>
@@ -374,10 +377,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              Support Tooltips
+              <Trans>Support Tooltips</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Show placement tooltips next to the cursor while adding supports.
+              <Trans>Show placement tooltips next to the cursor while adding supports.</Trans>
             </p>
           </div>
         </div>
@@ -423,10 +426,10 @@ export function GeneralSettingsTab({
           </span>
           <div className="flex-1">
             <h3 className="text-xs font-semibold" style={{ color: 'var(--text-strong)' }}>
-              Import Defaults
+              <Trans>Import Defaults</Trans>
             </h3>
             <p className="text-xs mt-0.5" style={{ color: 'var(--text-muted)' }}>
-              Applied automatically when importing Scene Files.
+              <Trans>Applied automatically when importing Scene Files.</Trans>
             </p>
           </div>
         </div>
@@ -434,6 +437,27 @@ export function GeneralSettingsTab({
         <SettingRow
           bordered
           className="mt-3"
+          label={_(msg`STEP Import Quality`)}
+          description={_(msg`Controls how finely STEP surfaces are tessellated. Finer is smoother and produces more triangles.`)}
+        >
+          <SelectDropdown<StepQuality>
+            value={importDefaults.stepQuality}
+            options={[
+              { value: 'fine', label: _(msg`Fine`) },
+              { value: 'standard', label: _(msg`Standard`) },
+              { value: 'coarse', label: _(msg`Coarse`) },
+            ]}
+            onChange={(next) => onImportDefaultsChange({ ...importDefaults, stepQuality: next })}
+            ariaLabel={_(msg`STEP Import Quality`)}
+            title={_(msg`STEP Import Quality`)}
+            className="w-36"
+            menuAlign="right"
+          />
+        </SettingRow>
+
+        <SettingRow
+          bordered
+          className="mt-2"
           label={_(msg`Default Raft Base`)}
           description={_(msg`Chooses raft bottom mode for imported supports.`)}
         >
@@ -449,8 +473,8 @@ export function GeneralSettingsTab({
               raftBottomMode: next,
               rootsEnabled: next === 'line' ? true : importDefaults.rootsEnabled,
             })}
-            ariaLabel="Default Raft Base"
-            title="Default Raft Base"
+            ariaLabel={_(msg`Default Raft Base`)}
+            title={_(msg`Default Raft Base`)}
             className="w-36"
             menuAlign="right"
           />

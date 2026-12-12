@@ -9,42 +9,38 @@ import { resolveOutputFileExtension, resolveSlicingFormatDefinition } from './fo
 import { asciiFileBaseName } from './plateSliceNaming';
 import { getSavedSlicingPerformanceSettings } from '@/components/settings/performancePreferences';
 import {
-    encodeStagePathHeader,
     isNativeSlicerAvailable,
     sliceSolidAndEncodeWithNativeSlicerToTempPath,
     type AntiAliasingLevel,
+    type NativeSliceMeshInput,
     type NativeSlicerPerfMetrics,
     type NativeSlicerRuntimeMetrics,
 } from './tauri/nativeSlicerBridge';
-import { invoke } from '@tauri-apps/api/core';
+import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import {
+    beginNativeUpload,
+    dropNativeMeshes,
+    nativeMeshStoreStats,
+    type NativeMeshStoreStats,
+    type NativeMeshUpload,
+} from '@/utils/nativeMeshStore';
+import { isExperimentEnabled } from '@/features/experiments/experimentsRegistry';
+import type { SupportHaloProfile, SupportHaloScope } from './supportHalo';
+import { hasWindow } from '@/utils/dom';
 import { assembleSliceJob, buildNativeSliceJob, resolveSliceRasterSettings } from './sliceJobAssembly';
 import { resolveSliceJobAntiAliasing, type SliceJobAntiAliasingRequest } from './sliceAntiAliasing';
 
 const DEBUG_PREFIX = '[SlicingDebug]';
 const BYTES_PER_TRIANGLE_XYZ = Float32Array.BYTES_PER_ELEMENT * 9;
 const STAGING_PREALLOC_MIN_BYTES = 16 * 1024 * 1024;
-const STAGING_PREALLOC_MAX_BYTES = 1024 * 1024 * 1024;
 const STAGING_PREALLOC_HEADROOM = 1.35;
 const STAGING_CHUNK_TARGET_MIN_BYTES = 16 * 1024 * 1024;
 const STAGING_CHUNK_TARGET_MAX_BYTES = 128 * 1024 * 1024;
 const STAGING_CHUNK_TARGET_DIVISOR = 6;
 const STAGE_MESH_SINGLE_SHOT_MAX_BYTES = 256 * 1024 * 1024;
-// File-backed staging incurs an additional disk write + read pass, so keep it as a
-// high-watermark fallback for very large meshes where in-memory staging becomes risky.
-const STAGE_MESH_FILE_BACKED_MIN_BYTES = 2 * 1024 * 1024 * 1024;
 const MESH_TRANSPORT_ENCODING = 'raw_f32' as const;
 const STAGE_PROGRESS_UPDATE_MIN_INTERVAL_MS = 250;
 const STAGE_PROGRESS_UPDATE_MIN_BYTES = 64 * 1024 * 1024;
-
-type StageMeshChunkAck = {
-    chunkBytes: number;
-    totalBytes: number;
-    capacityBytes: number;
-    reserveGrew: boolean;
-    chunksReceived: number;
-    appendNs: number;
-    appendNsTotal: number;
-};
 
 function logDebug(...args: unknown[]): void {
     if (typeof console === 'undefined' || typeof console.debug !== 'function') return;
@@ -68,10 +64,7 @@ function estimateInitialMeshStagingBytes(models: LoadedModel[]): number {
         visibleModelTriangles * BYTES_PER_TRIANGLE_XYZ * STAGING_PREALLOC_HEADROOM,
     );
 
-    return Math.max(
-        STAGING_PREALLOC_MIN_BYTES,
-        Math.min(STAGING_PREALLOC_MAX_BYTES, estimatedBytes),
-    );
+    return Math.max(STAGING_PREALLOC_MIN_BYTES, estimatedBytes);
 }
 
 function resolveMeshChunkTargetBytes(initialMeshStagingBytes: number): number {
@@ -184,6 +177,13 @@ export type SliceExportResult = {
             zaaPattern?: 'uniform' | 'halton' | 'base2';
             zaaDuplicateZ?: boolean;
             modelTriangleCount: number;
+            supportHaloEnabled: boolean;
+            supportHaloRadiusMm: number;
+            supportHaloInverseScalePercent: number;
+            supportHaloMaxIntensityPercent: number;
+            supportHaloProfile: SupportHaloProfile;
+            supportHaloScope: SupportHaloScope;
+            supportHaloMaxTipDiameterMm: number;
             triangleFloatCount: number;
             buildWidthMm: number;
             buildDepthMm: number;
@@ -203,8 +203,7 @@ export type SliceExportResult = {
                 maxY: number;
                 maxZ: number;
             } | null;
-            meshTransferMode: 'single-shot' | 'streamed' | 'file-backed';
-            meshStageFilePath: string | null;
+            meshTransferMode: 'single-shot' | 'streamed';
         };
         nativePerf: {
             perf: NativeSlicerPerfMetrics | null;
@@ -220,9 +219,12 @@ export type SliceExportResult = {
             stageMeshChunkCount: number | null;
             stageMeshAvgChunkBytes: number | null;
             stageMeshThroughputMiBPerSec: number | null;
-            stageMeshAckAppendMs: number | null;
-            stageMeshCapacityMaxBytes: number | null;
-            stageMeshReserveGrowthEvents: number | null;
+            /** The native mesh store before the mesh went in and after the slice took it. */
+            meshStore: {
+                before: NativeMeshStoreStats | null;
+                after: NativeMeshStoreStats | null;
+                input: NativeSliceMeshInput | null;
+            };
             transportOverheadMs: number | null;
             renderWallMs: number | null;
             renderCpuMs: number | null;
@@ -238,10 +240,30 @@ export type SliceExportResult = {
     };
 };
 
+/** The slice mesh's id in the native mesh store, while it is there for the slice to take. */
+type SliceMeshHandle = { core: TauriCoreModule | null; meshId: string | null };
+
 /**
  * Orchestrates export via DragonFruit Desktop native slicer.
+ *
+ * The slice takes its mesh out of the native mesh store. A run that fails or is aborted
+ * before then drops the mesh here, so nothing is left behind for the budget to evict.
  */
 export async function runSliceExportOrchestrator(options: SliceExportOrchestratorOptions): Promise<SliceExportResult> {
+    const sliceMesh: SliceMeshHandle = { core: null, meshId: null };
+    try {
+        return await sliceAndExport(options, sliceMesh);
+    } finally {
+        if (sliceMesh.core && sliceMesh.meshId) {
+            await dropNativeMeshes(sliceMesh.core, [sliceMesh.meshId]).catch(() => undefined);
+        }
+    }
+}
+
+async function sliceAndExport(
+    options: SliceExportOrchestratorOptions,
+    sliceMesh: SliceMeshHandle,
+): Promise<SliceExportResult> {
     throwIfAborted(options.abortSignal);
     const orchestratorStartMs = performance.now();
     const emitDiagnosticProgress = (phase: string, done: number, total: number, extra?: Record<string, unknown>) => {
@@ -309,9 +331,11 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
 
     throwIfAborted(options.abortSignal);
     const nativeAvailable = await isNativeSlicerAvailable();
-    if (!nativeAvailable) {
+    const core = nativeAvailable ? await loadTauriCore() : null;
+    if (!core) {
         throw new Error('Native slicer requires DragonFruit Desktop (Tauri). JS/WebGPU slicing has been removed.');
     }
+    sliceMesh.core = core;
 
     options.onProgress?.(0, 1, 'Preparing');
     emitDiagnosticProgress('Preparing mesh', 0, 1, {
@@ -327,19 +351,19 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
     const meshTransportEncoding = MESH_TRANSPORT_ENCODING;
     const meshTransportQuantization = null;
     const meshChunkTargetBytes = resolveMeshChunkTargetBytes(meshTransportBytesEstimate);
-    const meshTransferMode: 'single-shot' | 'streamed' | 'file-backed' = meshTransportBytesEstimate >= STAGE_MESH_FILE_BACKED_MIN_BYTES
-        ? 'file-backed'
-        : meshTransportBytesEstimate <= STAGE_MESH_SINGLE_SHOT_MAX_BYTES
-            ? 'single-shot'
-            : 'streamed';
-    let meshStageFilePath: string | null = null;
+    // The slice mesh always goes in as an upload, so it never pushes kept meshes out of the
+    // store's budget. A small one is sent whole once built; a larger one in chunks while it is
+    // built, so the whole soup is never held twice.
+    const meshTransferChunked = meshTransportBytesEstimate > STAGE_MESH_SINGLE_SHOT_MAX_BYTES;
+    const meshTransferMode: 'single-shot' | 'streamed' = meshTransferChunked
+        ? 'streamed'
+        : 'single-shot';
+    let meshUpload: NativeMeshUpload | null = null;
+    const meshStoreBefore = await nativeMeshStoreStats(core).catch(() => null);
 
     let cumulativeBytesStage = 0;
     let stageMeshIpcMs = 0;
     let stageMeshChunkCount = 0;
-    let stageMeshAckAppendNsTotal = 0;
-    let stageMeshCapacityMaxBytes = 0;
-    let stageMeshReserveGrowthEvents = 0;
     let lastStageProgressUpdateMs = 0;
     let lastStageProgressUpdateBytes = 0;
 
@@ -358,53 +382,19 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
 
     const handleMeshChunk = async (chunk: Uint8Array) => {
         throwIfAborted(options.abortSignal);
-
-        cumulativeBytesStage += chunk.byteLength;
-        stageMeshChunkCount += 1;
-        maybeEmitStageProgress();
-
-        const chunkInvokeStart = performance.now();
-        const chunkAck = await invoke<StageMeshChunkAck>('stage_mesh_binary_chunk', chunk, {
-            headers: { 'Content-Type': 'application/octet-stream' },
-        });
-
-        stageMeshAckAppendNsTotal = Math.max(stageMeshAckAppendNsTotal, chunkAck.appendNsTotal ?? 0);
-        stageMeshCapacityMaxBytes = Math.max(stageMeshCapacityMaxBytes, chunkAck.capacityBytes ?? 0);
-        if (chunkAck.reserveGrew) {
-            stageMeshReserveGrowthEvents += 1;
-        }
-
-        stageMeshIpcMs += performance.now() - chunkInvokeStart;
-    };
-
-    /** Byte offset of the next chunk in the file-backed stage sequence. */
-    let meshStageFileOffset = 0;
-
-    const handleMeshFileChunk = async (chunk: Uint8Array) => {
-        throwIfAborted(options.abortSignal);
-        if (!meshStageFilePath) {
-            throw new Error('Mesh stage file path was not allocated before chunk append.');
+        if (!meshUpload) {
+            throw new Error('The slice mesh upload was not started before its first chunk.');
         }
 
         cumulativeBytesStage += chunk.byteLength;
         stageMeshChunkCount += 1;
         maybeEmitStageProgress();
-
-        const chunkOffset = meshStageFileOffset;
-        meshStageFileOffset += chunk.byteLength;
 
         const appendStart = performance.now();
-        const appendedLen = await invoke<number>('append_mesh_stage_chunk', chunk, {
-            headers: {
-                'Content-Type': 'application/octet-stream',
-                'x-mesh-stage-path': encodeStagePathHeader(meshStageFilePath),
-                'x-mesh-stage-offset': String(chunkOffset),
-            },
-        });
+        const received = await meshUpload.append(chunk);
         stageMeshIpcMs += performance.now() - appendStart;
-
-        if (appendedLen > 0) {
-            cumulativeBytesStage = appendedLen;
+        if (received > 0) {
+            cumulativeBytesStage = received;
         }
     };
 
@@ -452,12 +442,9 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
     const meshPrepStartMs = performance.now();
     let solidMesh: Awaited<ReturnType<typeof buildSolidSliceMeshForWasm>>;
     try {
-        if (meshTransferMode === 'streamed') {
-            // Modifier baking leaves raw f32 output in the shared native stage.
-            // Reset it before appending the prepared scene, never before baking.
-            await invoke('stage_mesh_binary_start', { totalBytes: meshTransportBytesEstimate });
-        } else if (meshTransferMode === 'file-backed') {
-            meshStageFilePath = await invoke<string>('allocate_mesh_stage_path');
+        if (meshTransferChunked) {
+            meshUpload = await beginNativeUpload(core, meshTransportBytesEstimate);
+            sliceMesh.meshId = meshUpload.meshId;
         }
 
         logDebug('Initialized mesh staging buffer', {
@@ -477,11 +464,7 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
             filenameBase: options.filenameBase,
             plateOffsetMm: options.plateOffsetMm,
             supportTipShrinkPercent,
-            flushBinaryMeshChunk: meshTransferMode === 'streamed'
-                ? handleMeshChunk
-                : meshTransferMode === 'file-backed'
-                    ? handleMeshFileChunk
-                    : undefined,
+            flushBinaryMeshChunk: meshTransferChunked ? handleMeshChunk : undefined,
             meshChunkTargetBytes,
         });
     } finally {
@@ -489,43 +472,22 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
     }
     const meshPrepMs = performance.now() - meshPrepStartMs;
 
-    if (meshTransferMode === 'single-shot') {
-        const meshBytes = new Uint8Array(
-            solidMesh.trianglesXYZ.buffer,
-            solidMesh.trianglesXYZ.byteOffset,
-            solidMesh.trianglesXYZ.byteLength,
-        );
-        const mb = Math.round(meshBytes.byteLength / (1024 * 1024));
+    if (!meshUpload) {
+        const soup = solidMesh.trianglesXYZ;
+        const mb = Math.round(soup.byteLength / (1024 * 1024));
         options.onProgress?.(0, 1, `Transferring Mesh (${mb} MB)`);
 
-        const chunkInvokeStart = performance.now();
-        const chunkAck = await invoke<StageMeshChunkAck>('stage_mesh_binary_set', meshBytes, {
-            headers: { 'Content-Type': 'application/octet-stream' },
-        });
-
-        stageMeshIpcMs += performance.now() - chunkInvokeStart;
-        cumulativeBytesStage = chunkAck.totalBytes > 0 ? chunkAck.totalBytes : meshBytes.byteLength;
-        stageMeshChunkCount = chunkAck.chunksReceived > 0 ? chunkAck.chunksReceived : 1;
-        stageMeshAckAppendNsTotal = Math.max(stageMeshAckAppendNsTotal, chunkAck.appendNsTotal ?? 0);
-        stageMeshCapacityMaxBytes = Math.max(stageMeshCapacityMaxBytes, chunkAck.capacityBytes ?? 0);
-        if (chunkAck.reserveGrew) {
-            stageMeshReserveGrowthEvents += 1;
-        }
-    } else if (meshTransferMode === 'file-backed') {
-        if (!meshStageFilePath) {
-            throw new Error('Mesh stage file path missing for file-backed transfer mode.');
-        }
-
-        const registerStart = performance.now();
-        const registeredLen = await invoke<number>('stage_mesh_file_path', {
-            meshFilePath: meshStageFilePath,
-        });
-        stageMeshIpcMs += performance.now() - registerStart;
-
-        if (registeredLen > 0) {
-            cumulativeBytesStage = registeredLen;
-        }
+        const sendStart = performance.now();
+        meshUpload = await beginNativeUpload(core, soup.byteLength);
+        sliceMesh.meshId = meshUpload.meshId;
+        await meshUpload.append(new Uint8Array(soup.buffer, soup.byteOffset, soup.byteLength));
+        stageMeshIpcMs += performance.now() - sendStart;
+        stageMeshChunkCount = 1;
     }
+    const finishStart = performance.now();
+    const finished = await meshUpload.finish();
+    stageMeshIpcMs += performance.now() - finishStart;
+    cumulativeBytesStage = finished.bytes;
 
     logDebug('Solid mesh prepared for native backend', {
         source: `${solidMesh.sourceWidthPx}x${solidMesh.sourceHeightPx}`,
@@ -538,7 +500,6 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
         stageMeshIpcMs,
         meshTransportEncoding,
         meshTransferMode,
-        meshStageFilePath,
         modifiedModelCount: preparedModelsForOutput.modifiedModelCount,
     });
     emitDiagnosticProgress('Preparing mesh complete', 1, 1, {
@@ -551,7 +512,7 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
 
     const perfSettings = getSavedSlicingPerformanceSettings();
 
-    const assembled = assembleSliceJob({
+    const rawAssembled = assembleSliceJob({
         printerProfile: options.printerProfile,
         materialProfile: options.materialProfile,
         scene: {
@@ -562,6 +523,15 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
         dither: options,
         antiAliasing: options.antiAliasing,
     });
+    const assembled = hasWindow() && !isExperimentEnabled('support-halo')
+        ? {
+            ...rawAssembled,
+            antiAliasing: {
+                ...rawAssembled.antiAliasing,
+                supportHaloEnabled: false,
+            },
+        }
+        : rawAssembled;
 
     const nativeJob = {
         ...buildNativeSliceJob(assembled, {
@@ -595,6 +565,13 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
         zaaKernel: nativeJob.zaaKernel,
         zaaPattern: nativeJob.zaaPattern,
         zaaDuplicateZ: nativeJob.zaaDuplicateZ,
+        supportHaloEnabled: nativeJob.supportHaloEnabled,
+        supportHaloRadiusMm: nativeJob.supportHaloRadiusMm,
+        supportHaloInverseScalePercent: nativeJob.supportHaloInverseScalePercent,
+        supportHaloMaxIntensityPercent: nativeJob.supportHaloMaxIntensityPercent,
+        supportHaloProfile: nativeJob.supportHaloProfile,
+        supportHaloScope: nativeJob.supportHaloScope,
+        supportHaloMaxTipDiameterMm: nativeJob.supportHaloMaxTipDiameterMm,
     });
 
     let progressTotal = solidMesh.totalLayers;
@@ -612,11 +589,19 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
         );
     };
 
+    const sliceMeshId = sliceMesh.meshId;
+    if (!sliceMeshId) {
+        throw new Error('The slice mesh never reached the native mesh store.');
+    }
     const encodedArtifact = await sliceSolidAndEncodeWithNativeSlicerToTempPath(
         nativeJob,
+        sliceMeshId,
         options.abortSignal,
         slicerProgressCallback,
     );
+    // The slice took the mesh: nothing is left to drop.
+    sliceMesh.meshId = null;
+    const meshStoreAfter = await nativeMeshStoreStats(core).catch(() => null);
     const coreSlicingMs = performance.now() - coreStartMs;
     logDebug('Native slicing completed', { coreSlicingMs });
 
@@ -639,9 +624,6 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
         : null;
     const stageMeshThroughputMiBPerSec = stageMeshIpcMs > 0
         ? ((cumulativeBytesStage / (1024 * 1024)) / (stageMeshIpcMs / 1000))
-        : null;
-    const stageMeshAckAppendMs = stageMeshAckAppendNsTotal > 0
-        ? (stageMeshAckAppendNsTotal / 1_000_000)
         : null;
 
     return {
@@ -690,6 +672,13 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
                 zaaPattern: nativeJob.zaaPattern,
                 zaaDuplicateZ: nativeJob.zaaDuplicateZ,
                 modelTriangleCount: nativeJob.modelTriangleCount,
+                supportHaloEnabled: nativeJob.supportHaloEnabled,
+                supportHaloRadiusMm: nativeJob.supportHaloRadiusMm,
+                supportHaloInverseScalePercent: nativeJob.supportHaloInverseScalePercent,
+                supportHaloMaxIntensityPercent: nativeJob.supportHaloMaxIntensityPercent,
+                supportHaloProfile: nativeJob.supportHaloProfile,
+                supportHaloScope: nativeJob.supportHaloScope,
+                supportHaloMaxTipDiameterMm: nativeJob.supportHaloMaxTipDiameterMm,
                 triangleFloatCount: nativeJob.trianglesXYZ.length,
                 buildWidthMm: nativeJob.buildWidthMm,
                 buildDepthMm: nativeJob.buildDepthMm,
@@ -703,7 +692,6 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
                 meshEncoding: meshTransportEncoding,
                 meshQuantization: meshTransportQuantization,
                 meshTransferMode,
-                meshStageFilePath,
             },
             nativePerf: {
                 perf: encodedArtifact.perf,
@@ -721,9 +709,11 @@ export async function runSliceExportOrchestrator(options: SliceExportOrchestrato
                 stageMeshChunkCount: stageMeshChunkCount > 0 ? stageMeshChunkCount : null,
                 stageMeshAvgChunkBytes,
                 stageMeshThroughputMiBPerSec,
-                stageMeshAckAppendMs,
-                stageMeshCapacityMaxBytes: stageMeshCapacityMaxBytes > 0 ? stageMeshCapacityMaxBytes : null,
-                stageMeshReserveGrowthEvents,
+                meshStore: {
+                    before: meshStoreBefore,
+                    after: meshStoreAfter,
+                    input: encodedArtifact.meshInput,
+                },
                 transportOverheadMs: encodedArtifact.perf
                     ? Math.max(0, coreSlicingMs - (encodedArtifact.perf.totalNs / 1_000_000))
                     : null,

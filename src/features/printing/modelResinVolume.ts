@@ -44,20 +44,21 @@ const YIELD_EVERY_TRIANGLES = 4096;
  * a macrotask otherwise, so the chunked loop below never monopolises a frame.
  */
 function yieldToMainThreadIdle(): Promise<void> {
-  const { promise, resolve } = Promise.withResolvers<void>();
-  if (typeof window === 'undefined') {
+  // Not Promise.withResolvers: it needs Safari 17.4, and macOS 12 runs WebKit 15.6.
+  return new Promise<void>((resolve) => {
+    if (typeof window === 'undefined') {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+    };
+    if (typeof idleWindow.requestIdleCallback === 'function') {
+      idleWindow.requestIdleCallback(() => resolve(), { timeout: 16 });
+      return;
+    }
     setTimeout(resolve, 0);
-    return promise;
-  }
-  const idleWindow = window as Window & {
-    requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
-  };
-  if (typeof idleWindow.requestIdleCallback === 'function') {
-    idleWindow.requestIdleCallback(() => resolve(), { timeout: 16 });
-    return promise;
-  }
-  setTimeout(resolve, 0);
-  return promise;
+  });
 }
 
 /**
@@ -69,22 +70,32 @@ function yieldToMainThreadIdle(): Promise<void> {
  * attributes' versions, so an edit (a cut, a smoothing pass) invalidates it.
  */
 export function resinVolumeGeometryInputs(geometry: BufferGeometry): ResinVolumeGeometryInputs | null {
-  const positionAttr = geometry.getAttribute('position');
-  if (!positionAttr) return null;
+  const cacheKey = resinVolumeCacheKey(geometry);
+  if (cacheKey == null) return null;
 
-  const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
   geometry.userData = {
     ...geometry.userData,
-    resinVolumeSourceKey: sourceKey,
+    resinVolumeSourceKey: String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid),
   };
 
-  const position = positionAttr as unknown as ResinVolumePositionAttribute;
+  const position = geometry.getAttribute('position') as unknown as ResinVolumePositionAttribute;
   const index = (geometry.getIndex() as unknown as ResinVolumeIndexAttribute | null) ?? null;
+  return { position, index, cacheKey };
+}
 
+/**
+ * The cache key `resinVolumeGeometryInputs` returns, read without pinning the
+ * source key on the geometry, so a render can call it. Null without positions.
+ */
+export function resinVolumeCacheKey(geometry: BufferGeometry): string | null {
+  const position = geometry.getAttribute('position') as unknown as ResinVolumePositionAttribute | undefined;
+  if (!position) return null;
+  const index = geometry.getIndex() as unknown as ResinVolumeIndexAttribute | null;
+
+  const sourceKey = String(geometry.userData?.resinVolumeSourceKey ?? geometry.uuid);
   const positionVersion = position.version ?? position.data?.version ?? 0;
   const indexVersion = index?.version ?? 0;
-
-  return { position, index, cacheKey: `${sourceKey}:${positionVersion}:${indexVersion}` };
+  return `${sourceKey}:${positionVersion}:${indexVersion}`;
 }
 
 /**

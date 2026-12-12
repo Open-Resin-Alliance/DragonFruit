@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-islands"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dragonfruit-slicing-engine",
  "indexmap",
@@ -364,7 +364,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.3.3"
+version = "3.5.0"
 dependencies = [
  "aes",
  "base64",

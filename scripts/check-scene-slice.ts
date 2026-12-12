@@ -102,7 +102,7 @@ function checkCubeSlice(label: string, result: SliceReport, output: string): voi
 }
 
 function slice(scene: string, output: string, ...flags: string[]): SliceReport {
-  return JSON.parse(cli('scene', 'slice', scene, '--o', output, '--printer', printer, ...flags, '--json'));
+  return JSON.parse(cli('scene', 'slice', scene, '-o', output, '--printer', printer, ...flags, '--json'));
 }
 
 async function oneCube(dir: string, stl: string): Promise<void> {
@@ -110,7 +110,7 @@ async function oneCube(dir: string, stl: string): Promise<void> {
   const output = join(dir, 'one.ctb');
   const ownStl = join(dir, 'one-cube.stl');
   copyFileSync(stl, ownStl);
-  cli('scene', 'create', '--o', scene);
+  cli('scene', 'create', '-o', scene);
   const model = JSON.parse(cli('scene', 'add-model', scene, '--mesh', ownStl, '--name', 'Cube', '--json'));
   cli('scene', 'place-on-platform', scene, '--id', model.id);
 
@@ -132,7 +132,7 @@ async function oneCube(dir: string, stl: string): Promise<void> {
 
 async function twoPlates(dir: string, stl: string): Promise<void> {
   const scene = join(dir, 'two.voxl');
-  cli('scene', 'create', '--o', scene);
+  cli('scene', 'create', '-o', scene);
   const a = JSON.parse(cli('scene', 'add-model', scene, '--mesh', stl, '--name', 'Cube A', '--json'));
   const b = JSON.parse(cli('scene', 'add-model', scene, '--mesh', stl, '--name', 'Cube B', '--json'));
   cli('scene', 'place-on-platform', scene, '--id', a.id);

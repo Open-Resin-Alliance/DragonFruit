@@ -356,6 +356,12 @@ export function buildSliceJobManifestNodes(options: {
     material: {
       id: materialProfile.id,
       name: materialProfile.name,
+      // The plugin's manifest needs the manufacturer separately: `MaterialName`
+      // is the material class the printer shows, and the resin's own name goes
+      // to the print setting. Empty when the profile has no brand.
+      brand: materialProfile.brand ?? '',
+      // The resin family qualifies the name in the job list: "Standard Red".
+      resinFamily: materialProfile.resinFamily ?? '',
       layerHeightMm: materialProfile.layerHeightMm,
       normalExposureSec: materialProfile.normalExposureSec,
       bottomExposureSec: materialProfile.bottomExposureSec,
@@ -549,6 +555,9 @@ export function buildNativeSliceJob(assembled: AssembledSliceJob, options: {
     zaaPattern: antiAliasing.zaaPattern,
     zaaDuplicateZ: antiAliasing.zaaDuplicateZ,
     aaOnSupports: antiAliasing.aaOnSupports ?? options.aaOnSupportsFallback,
+    ...(antiAliasing.aaPreserveMaterialBoundaries !== undefined
+      ? { aaPreserveMaterialBoundaries: antiAliasing.aaPreserveMaterialBoundaries }
+      : {}),
     minimumAaAlphaPercent: antiAliasing.minimumAaAlphaPercent,
     mirrorX: assembled.mirrorX,
     mirrorY: assembled.mirrorY,
@@ -556,6 +565,13 @@ export function buildNativeSliceJob(assembled: AssembledSliceJob, options: {
     ditherBitDepth: assembled.ditherBitDepth,
     ditherDeviceGamma: assembled.ditherDeviceGamma,
     modelTriangleCount: options.modelTriangleCount,
+    supportHaloEnabled: antiAliasing.supportHaloEnabled,
+    supportHaloRadiusMm: antiAliasing.supportHaloRadiusMm,
+    supportHaloInverseScalePercent: antiAliasing.supportHaloInverseScalePercent,
+    supportHaloMaxIntensityPercent: antiAliasing.supportHaloMaxIntensityPercent,
+    supportHaloProfile: antiAliasing.supportHaloProfile,
+    supportHaloScope: antiAliasing.supportHaloScope,
+    supportHaloMaxTipDiameterMm: antiAliasing.supportHaloMaxTipDiameterMm,
     containerCompressionLevel: resolveContainerCompressionLevel(pngCompressionStrategy),
     buildWidthMm: assembled.buildWidthMm,
     buildDepthMm: assembled.buildDepthMm,

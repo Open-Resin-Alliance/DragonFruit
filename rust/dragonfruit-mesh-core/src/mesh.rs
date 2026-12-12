@@ -16,6 +16,8 @@ pub struct Vec3 {
     pub z: f32,
 }
 
+// `add` and `sub` are named methods so callers need no `std::ops` import.
+#[allow(clippy::should_implement_trait)]
 impl Vec3 {
     pub const fn new(x: f32, y: f32, z: f32) -> Self {
         Self { x, y, z }
@@ -278,11 +280,7 @@ impl IndexedMesh {
         // key rather than hashing the raw bits.
         let key = |p: Vec3| {
             let n = |v: f32| if v == 0.0 { 0.0f32 } else { v };
-            [
-                n(p.x).to_bits(),
-                n(p.y).to_bits(),
-                n(p.z).to_bits(),
-            ]
+            [n(p.x).to_bits(), n(p.y).to_bits(), n(p.z).to_bits()]
         };
         let mut map: ahash::AHashMap<[u32; 3], u32> =
             ahash::AHashMap::with_capacity(self.positions.len());

@@ -1,5 +1,10 @@
 import { isTauriRuntime } from '@/utils/tauriRuntime';
-import { bakeAndAttachOcclusionForGeometry, rememberLoadedMeshMesh } from '@/features/scene/bakedOcclusion';
+import {
+  bakeAndAttachOcclusionForGeometry,
+  bakeClientForLoad,
+  releaseKeptMesh,
+  rememberKeptMesh,
+} from '@/features/scene/bakedOcclusion';
 import { getSavedWorkspaceCameraSettings } from '@/components/settings/workspaceCameraPreferences';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -12,9 +17,8 @@ import { loadMeshRangeFromNativePath } from '@/utils/tauriMeshBridge';
 import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
-import { runWithConcurrency } from '@/utils/runWithConcurrency';
+import { decodeDfmx, type DecodedMesh } from '@/utils/dfmx';
 import { computeFlatteningPlanes, type FlatteningPlane } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
-import { refineCoarseFaces, shouldRefineCoarseFaces } from '@/utils/tauriMeshBridge';
 import {
   analyzeFromGeometry,
   applyRepairedPositions,
@@ -48,7 +52,21 @@ export type MeshDefects = {
 };
 
 export type GeometryWithBounds = {
+  /**
+   * The model's mesh as the file or the last operation left it. Saving, export,
+   * slicing, scans and every mesh operation read this one.
+   */
   geometry: THREE.BufferGeometry;
+  /**
+   * What the viewport draws, when it is not `geometry` itself: the same surface
+   * with its long faces split so the per-vertex AO has vertices to land on.
+   *
+   * Derived, never written anywhere, and never indexed by anything that outlives
+   * a frame — triangle ids address `geometry`. Absent means the mesh needed no
+   * refinement (or there is no AO to refine for), and `geometry` is drawn as is.
+   * See {@link displayGeometryOf}.
+   */
+  displayGeometry?: THREE.BufferGeometry;
   bbox: THREE.Box3;
   center: THREE.Vector3;
   size: THREE.Vector3;
@@ -153,8 +171,8 @@ export interface ProcessGeometryOptions {
    * The file this geometry came from, when it came from one.
    *
    * With a path the repair reads the file through the native loader, which is the same
-   * path the import took: it classifies the mesh at load, refines what needs it, and
-   * keeps the file's own indexing. Without one the geometry is expanded to a triangle
+   * path the import took: it classifies the mesh at load and keeps the file's own
+   * indexing. Without one the geometry is expanded to a triangle
    * soup and staged, which costs an upload and re-derives every vertex.
    */
   sourcePath?: string;
@@ -164,6 +182,11 @@ export interface ProcessGeometryOptions {
   _nativeModelTriangleCount?: number;
   /** Skip classification/repair in Tauri when loading a pre-repaired mesh */
   skipClassification?: boolean;
+  /**
+   * Tessellation tolerance for a STEP import (Import Defaults → STEP quality).
+   * Only the native STEP readers consume it; other formats ignore it.
+   */
+  stepTolerance?: { linearMm: number; angularRad: number };
   /**
    * Classification the source container already carries for this exact
    * geometry (VOXL V3.3 model entries). When present the native classify pass
@@ -194,16 +217,6 @@ export interface ProcessGeometryOptions {
    * from it before then misses the attribute. @internal
    */
   _deferOcclusionBake?: (bake: Promise<boolean>) => void;
-  /**
-   * Whether the native loader may refine coarse faces. Default true.
-   *
-   * A payload that is already a scene's own mesh — a VOXL `MESH` chunk — passes
-   * false: refinement is not idempotent, so refining a stored mesh changes the
-   * triangle count and order that any model/support boundary indexes, and a
-   * save/load cycle grows it every time (81,282 triangles came back as 126,386 on
-   * the reported scene). @internal
-   */
-  _refine?: boolean;
   /** Skip `computeVertexNormals()` - the geometry already has a `normal` attribute */
   _skipComputeNormals?: boolean;
   _isTauriRuntime?: () => boolean;
@@ -340,6 +353,11 @@ function buildSectionGeometries(
   return { supportSectionGeometry: supportGeo, modelSectionGeometry: modelGeo };
 }
 
+/** The geometry the viewport draws for a model: its display mesh, or the mesh itself. */
+export function displayGeometryOf(entry: Pick<GeometryWithBounds, 'geometry' | 'displayGeometry'>): THREE.BufferGeometry {
+  return entry.displayGeometry ?? entry.geometry;
+}
+
 /**
  * Builds the Higher Contrast Model Edges overlay geometry, or returns undefined
  * when the mesh is too large for it (see `EDGE_GEOMETRY_MAX_TRIANGLES`).
@@ -422,6 +440,10 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // In the browser we fall back to the legacy Manifold WASM path (which only
   // activates when NaN defects were detected).
   let nativeModifiedGeometry = false;
+  // Time spent in the native pass — the analysis, the user's answer to the heavy
+  // repair prompt, the repair and its round trip — kept out of the prep figure.
+  // A five-minute repair logged as "prep 319008ms" sent the reading the wrong way.
+  let nativeMs = 0;
   // A baked classification is the answer the native classify pass would
   // produce for this geometry, so there is nothing left to compute.
   const bakedClassification = options.bakedClassification ?? null;
@@ -430,6 +452,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   
   if (checkTauri() && !skipAll) {
     const nativeMode = options.nativeProcessingMode ?? 'auto';
+    const nativePhaseStart = performance.now();
     const skipAutoNativeProcessingForSize = nativeMode === 'auto'
       && sourceTriangleEstimate >= AUTO_NATIVE_PROCESSING_TRIANGLE_THRESHOLD;
 
@@ -550,13 +573,14 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
         }
 
         const { report } = effectiveResult;
-        console.log(
-          `[processGeometry] Native ${classifyOnly ? 'classification' : usedFallbackClassification ? 'repair/classification (fallback classify applied)' : 'repair/classification'} finished in ${(performance.now() - nativeStart).toFixed(2)}ms ` +
-          `(rust ${report.total_ms.toFixed(1)}ms; the rest is soup expand + staging IPC + apply). ` +
+        const nativeSummary =
+          `[processGeometry] Native ${classifyOnly ? 'classification' : usedFallbackClassification ? 'repair/classification (fallback classify applied)' : 'repair/classification'} finished in ${(performance.now() - nativeStart).toFixed(0)}ms ` +
+          `(rust ${report.total_ms.toFixed(0)}ms; the rest is soup expand + staging IPC + apply). ` +
           `pre=${report.pre.triangle_count}t/${report.pre.non_manifold_edges}nme/${report.pre.boundary_edges}be, ` +
           `post=${report.post.triangle_count}t/${report.post.non_manifold_edges}nme/${report.post.boundary_edges}be, ` +
-          `watertight=${report.post.is_watertight}`,
-        );
+          `watertight=${report.post.is_watertight}`;
+        console.log(nativeSummary);
+        void logToNativeFile('info', nativeSummary);
         meshDefects = {
           ...meshDefects,
           hasDefects: classifyOnly
@@ -587,6 +611,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
       }
       console.warn('[processGeometry] Native mesh repair failed; falling back to sanitized geometry.', err);
     } finally {
+      nativeMs = performance.now() - nativePhaseStart;
       options.onNativeProcessingStage?.('postprocess');
     }
   }
@@ -640,7 +665,11 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   geometry.computeBoundingBox();
   const prepMs = performance.now() - startPrep;
   console.log(`[${new Date().toISOString()}] [processGeometry] Geometry Prep finished. Took ${prepMs.toFixed(2)}ms`);
-  void logToNativeFile('info', `[processGeometry] prep ${prepMs.toFixed(0)}ms`);
+  void logToNativeFile(
+    'info',
+    `[processGeometry] prep ${(prepMs - nativeMs).toFixed(0)}ms`
+      + (nativeMs > 0 ? ` (plus ${nativeMs.toFixed(0)}ms in the native analyze/repair pass)` : ''),
+  );
 
   // Yield before BVH (expensive synchronous tree build)
   await new Promise<void>(r => setTimeout(r, 0));
@@ -957,162 +986,6 @@ async function loadStlViaTauri(filePath: string, classify: boolean): Promise<Nat
   }
 }
 
-// ---------------------------------------------------------------------------
-// DFMX — the multi-body native payload. The layout is specified in
-// docs/dev/mesh-wire-formats.md; keep these offsets in step with it.
-// ---------------------------------------------------------------------------
-const MESH_RESPONSE_HEADER_BYTES = 32;
-const MESH_RESPONSE_BODY_ENTRY_BYTES = 8;
-const SOUP_BYTES_PER_TRIANGLE = 9 * Float32Array.BYTES_PER_ELEMENT * 2;
-/**
- * Version 2: each body is a zlib stream holding that body's soup (positions, then
- * one normal per corner). A scene's payloads are 910 MB across thirteen models, and
- * the channel only does ~75 MB/s effective during an import because the transfer
- * and the main thread that receives each model take turns — the volume is what the
- * load pays. The native encoder packs each body at zlib level 1 (2.7x on real
- * geometry) and the bodies are unpacked here with the platform's
- * `DecompressionStream`, off the main thread.
- */
-const MESH_RESPONSE_VERSION = 2;
-/** Bodies unpacked at once: 52-129 MB each once inflated, so not all at once. */
-const BODY_INFLATE_CONCURRENCY = 4;
-
-/** One decoded native payload: its bodies plus the header facts the STL preview
- *  path needs. */
-export type DecodedMesh = {
-  bodies: THREE.BufferGeometry[];
-  /** The payload's preview bit: the body (or bodies) are a decimation. */
-  isPreview: boolean;
-  /** Triangles in the file the payload was made from. */
-  originalTriangleCount: number;
-  /** Triangles actually in this payload. */
-  previewTriangleCount: number;
-  /** Model-section triangles for a preview, when the loader classified them. */
-  modelTriangleCount?: number;
-  /** The classification report the loader produced for a single-body load, when
-   *  it did. Passing this to `processGeometry` skips the native classify pass. */
-  report?: MeshHealthReport;
-  /** The mesh the loader kept for this payload's AO bake, when it kept one (a
-   *  single-body load). The bake asks for it by token instead of being sent the
-   *  soup back: 36 bytes a triangle, 430 MB across a scene. 0 or absent means the
-   *  caller sends the soup, which is what every other geometry does. */
-  meshToken?: number;
-};
-
-/**
- * Unpack one packed body into its geometry.
- *
- * The stream is the platform's own decompressor — genuinely off the main thread,
- * unlike `fflate`'s pool, which waits on its workers through `SharedArrayBuffer` in
- * a `crossOriginIsolated` webview and blocks the thread it should free. Its output
- * is a fresh `ArrayBuffer`, so the geometry can view it directly rather than copying
- * the soup again.
- */
-async function decodeBody(packed: Uint8Array, triangleCount: number): Promise<THREE.BufferGeometry> {
-  const source = new ReadableStream<BufferSource>({
-    start(controller) {
-      // `BufferSource` wants an `ArrayBuffer`-backed view; the bytes are the same.
-      controller.enqueue(packed as BufferSource);
-      controller.close();
-    },
-  });
-  const stream = source.pipeThrough<Uint8Array>(new DecompressionStream('deflate'));
-  const soup = new Uint8Array(await new Response(stream).arrayBuffer());
-  const expected = triangleCount * SOUP_BYTES_PER_TRIANGLE;
-  if (soup.byteLength !== expected) {
-    throw new Error(
-      `Native mesh loader returned a body that unpacks to ${soup.byteLength} bytes, ` +
-      `not the ${expected} its table entry claims.`,
-    );
-  }
-  const corners = triangleCount * 9;
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute(
-    'position',
-    new THREE.BufferAttribute(new Float32Array(soup.buffer, soup.byteOffset, corners), 3),
-  );
-  geometry.setAttribute(
-    'normal',
-    new THREE.BufferAttribute(
-      new Float32Array(soup.buffer, soup.byteOffset + corners * Float32Array.BYTES_PER_ELEMENT, corners),
-      3,
-    ),
-  );
-  return geometry;
-}
-
-/**
- * Decode a DFMX payload into one geometry per body.
- *
- * Each body arrives packed (version 2) and is unpacked four at a time; the packed
- * bytes are views into the payload buffer, which belongs to this call — Tauri's IPC
- * is a `fetch` against a custom-protocol URL (`tauri`'s `ipc-protocol.js`), so
- * `response.arrayBuffer()` hands back a buffer nothing reuses or shortens.
- */
-export async function decodeDfmx(payload: Uint8Array | ArrayBuffer): Promise<DecodedMesh> {
-  const bytes = payload instanceof Uint8Array ? payload : new Uint8Array(payload);
-  if (bytes.byteLength < MESH_RESPONSE_HEADER_BYTES) {
-    throw new Error('Native mesh loader returned a truncated DFMX header.');
-  }
-  const header = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const magic = String.fromCharCode(
-    header.getUint8(0), header.getUint8(1), header.getUint8(2), header.getUint8(3),
-  );
-  if (magic !== 'DFMX') {
-    throw new Error(`Native mesh loader returned an unsupported payload (${magic}).`);
-  }
-  if (header.getUint32(4, true) !== MESH_RESPONSE_VERSION) {
-    throw new Error('Native mesh loader returned an unsupported DFMX version.');
-  }
-
-  const bodyCount = header.getUint32(12, true);
-  // The table first: each entry carries the body's triangle count and the length of
-  // its packed stream, so the bodies no longer follow from the header alone.
-  let offset = MESH_RESPONSE_HEADER_BYTES + bodyCount * MESH_RESPONSE_BODY_ENTRY_BYTES;
-  const table: Array<{ index: number; triangleCount: number; packed: Uint8Array }> = [];
-  for (let index = 0; index < bodyCount; index += 1) {
-    const entry = MESH_RESPONSE_HEADER_BYTES + index * MESH_RESPONSE_BODY_ENTRY_BYTES;
-    const triangleCount = header.getUint32(entry, true);
-    const packedBytes = header.getUint32(entry + 4, true);
-    if (offset + packedBytes > bytes.byteLength) {
-      throw new Error('Native mesh loader returned a truncated DFMX body.');
-    }
-    table.push({ index, triangleCount, packed: bytes.subarray(offset, offset + packedBytes) });
-    offset += packedBytes;
-  }
-
-  const bodies = new Array<THREE.BufferGeometry>(bodyCount);
-  await runWithConcurrency(table, BODY_INFLATE_CONCURRENCY, async (body) => {
-    bodies[body.index] = await decodeBody(body.packed, body.triangleCount);
-  });
-  const previewTriangleCount = table.reduce((sum, body) => sum + body.triangleCount, 0);
-
-  const meshToken = header.getUint32(28, true);
-  const modelTriangleCount = header.getUint32(20, true);
-  const metadataLength = header.getUint32(24, true);
-  let report: MeshHealthReport | undefined;
-  if (metadataLength > 0 && metadataLength <= bytes.byteLength) {
-    const json = new TextDecoder().decode(bytes.subarray(bytes.byteLength - metadataLength));
-    try {
-      report = JSON.parse(json) as MeshHealthReport;
-    } catch (error) {
-      // A report we cannot read is not worth failing the mesh over: dropping it
-      // sends the caller back to the staging classify pass, which is correct.
-      console.warn('[loadMeshFile] could not parse the native classification report.', error);
-    }
-  }
-
-  return {
-    bodies,
-    isPreview: (header.getUint32(8, true) & 1) !== 0,
-    originalTriangleCount: header.getUint32(16, true),
-    previewTriangleCount,
-    modelTriangleCount: modelTriangleCount > 0 ? modelTriangleCount : undefined,
-    ...(meshToken > 0 ? { meshToken } : {}),
-    report,
-  };
-}
-
 /**
  * Load every body of a mesh file natively. Tauri with an on-disk path only;
  * returns null everywhere else (and on any failure) so the caller falls back to
@@ -1185,10 +1058,10 @@ export function skipsNativePassForModelOnly(
  * file was written with, and the format requires a reader that honours it *not*
  * to re-run the classifier — but only while it still addresses this payload:
  * `reportAddressesTriangleSoup` compares the boundary's `post.triangle_count`,
- * the mesh the pass ended with, against the triangles just loaded. Refinement is
- * deterministic but versioned, and a section boundary is a triangle index, so a
- * file written under a different refinement rule describes a mesh this build does
- * not produce.
+ * the mesh the pass ended with, against the triangles just loaded. A section
+ * boundary is a triangle index, so a file whose stored mesh is not the one this
+ * build loads — one written while the loaders still refined, read back now that
+ * they do not — describes a mesh this build does not produce.
  *
  * A split boundary in a stored report is honoured as written. The writer's rule
  * (same document) is that a report is stamped only when that same predicate holds
@@ -1198,7 +1071,7 @@ export function skipsNativePassForModelOnly(
  *
  * Dropping the report is safe: prep falls back to the classify pass, which is a
  * round trip and the cost this reuse exists to avoid, paid only by a file whose
- * refinement no longer matches the app's.
+ * stored mesh no longer matches what the app loads.
  */
 export function classificationForPayload(
   loaderReport: MeshHealthReport | undefined,
@@ -1221,19 +1094,18 @@ export function classificationForPayload(
 async function loadNativeMeshBytes(
   buffer: Uint8Array,
   classify: boolean,
-  refine: boolean,
 ): Promise<DecodedMesh | null> {
   if (!isTauriRuntime()) return null;
   try {
     // The phase nobody else can see, and the one a scene of print-sized models
     // waits on. "Round trip", not "transfer": the window contains the native
-    // command too (parse, refine and encode, whose duration the Rust log line has
+    // command too (parse, classify and encode, whose duration the Rust log line has
     // on its own). The wire is not the problem — measured with a plain
     // `read_print_file_bytes` from the page, it delivers 110-135 MB/s with about
     // 3 ms of latency — so the interesting half of this number is the native side.
     // Logged to the file as well: it is what the import is argued with.
     const requested = performance.now();
-    const payload = await loadMeshBytes(buffer, classify, refine);
+    const payload = await loadMeshBytes(buffer, classify);
     const received = performance.now();
     const decoded = await decodeDfmx(payload);
     const timing =
@@ -1271,22 +1143,27 @@ export async function loadMeshGeometryFromRange(
     compressedSize: range.compressedSize,
     compression: range.compression,
     classify: wantsLoaderClassification(options),
-    refine: options._refine !== false,
+    bakeClientId: await bakeClientForLoad(),
   });
   const decoded = await decodeDfmx(payload);
   const merged = mergeBodyGeometries(decoded.bodies);
   // Before prep, while `merged` is still the loader's soup: a classify or repair pass
-  // below replaces the position attribute, and the token has to go stale with it.
-  if (decoded.meshToken) rememberLoadedMeshMesh(merged, decoded.meshToken);
-  return processGeometry(merged, {
-    ...options,
-    _skipComputeNormals: true,
-    bakedClassification: classificationForPayload(
-      decoded.report,
-      options.bakedClassification,
-      decoded.previewTriangleCount,
-    ),
-  });
+  // below replaces the position attribute, and the kept mesh has to go stale with it.
+  if (decoded.keptMeshId) rememberKeptMesh(merged, decoded.keptMeshId);
+  try {
+    return await processGeometry(merged, {
+      ...options,
+      _skipComputeNormals: true,
+      bakedClassification: classificationForPayload(
+        decoded.report,
+        options.bakedClassification,
+        decoded.previewTriangleCount,
+      ),
+    });
+  } catch (error) {
+    releaseKeptMesh(merged);
+    throw error;
+  }
 }
 /** Merge native bodies into one geometry, preserving their relative positions. */
 function mergeBodyGeometries(bodies: THREE.BufferGeometry[]): THREE.BufferGeometry {
@@ -1364,23 +1241,15 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
  *
  * This is where a VOXL scene's embedded mesh arrives: the MESH chunk is the
  * original STL bytes, and `loadMeshGeometry` routes them here rather than to the
- * native file loaders. Those refine coarse faces and return face normals as they
- * read; a buffer parsed by three does neither, so the same command the plugin
- * import asks is asked here, and only when the mesh is small enough for the round
- * trip to be free (see `REFINE_MAX_TRIANGLES`). The command returns the normals
- * with the payload, which is why the caller then has to skip
- * `computeVertexNormals`.
+ * native file loaders. The mesh is kept as written; its display mesh, if it needs
+ * one, is derived later like every other model's (`displayMesh.ts`).
  */
 export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
-  // Native first when there is one: a single round trip parses, refines and
-  // classifies the bytes, where the renderer path parses in JS and then stages the
+  // Native first when there is one: a single round trip parses and classifies the
+  // bytes, where the renderer path parses in JS and then stages the
   // mesh back for the classifier. A VOXL model or a file out of a zip arrives as
   // bytes, so it never has a path for `load_mesh_file` to use.
-  const decoded = await loadNativeMeshBytes(
-    buffer,
-    wantsLoaderClassification(options),
-    options._refine !== false,
-  );
+  const decoded = await loadNativeMeshBytes(buffer, wantsLoaderClassification(options));
   if (decoded) {
     return processGeometry(mergeBodyGeometries(decoded.bodies), {
       ...options,
@@ -1395,21 +1264,7 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
 
   const loader = new STLLoader();
   const arrayBuffer = buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength) as ArrayBuffer;
-  const source = loader.parse(arrayBuffer);
-
-  let geometry = source;
-  let refined = false;
-  if (shouldRefineCoarseFaces(source)) {
-    try {
-      const result = await refineCoarseFaces(source);
-      if (result) {
-        geometry = result;
-        refined = true;
-      }
-    } catch (error) {
-      console.warn('[loadStlGeometry] buffer geometry left unrefined', error);
-    }
-  }
+  const geometry = loader.parse(arrayBuffer);
 
   // No native decode here, so nothing produced a report to check the stored one
   // against — check it against what three parsed: the same rule the native paths
@@ -1419,7 +1274,6 @@ export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: Pro
   const triangles = Math.floor((geometry.getIndex()?.count ?? position?.count ?? 0) / 3);
   return processGeometry(geometry, {
     ...options,
-    ...(refined ? { _skipComputeNormals: true } : {}),
     bakedClassification: classificationForPayload(undefined, options.bakedClassification, triangles),
   });
 }
@@ -1799,20 +1653,58 @@ export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometry
   });
 }
 
+/**
+ * Load a STEP file through the native tessellator. There is no renderer
+ * fallback: a B-rep cannot be drawn without a CAD kernel, so a refusal (or the
+ * web build, which has no native side) surfaces as an error naming the reason.
+ */
+export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
+  if (!isTauriRuntime()) {
+    throw new Error('STEP import needs the desktop app. Export STL or 3MF to import it here.');
+  }
+  const filePath = options?.filePath;
+  const decoded = filePath
+    ? await decodeDfmx(await loadMeshFileFromNativePath(filePath, false, options?.stepTolerance))
+    : await decodeDfmx(await loadMeshBytes(
+      new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()),
+      false,
+      options?.stepTolerance,
+    ));
+  if (decoded.bodies.length === 0) {
+    throw new Error('STEP: the file has no solid bodies.');
+  }
+  return processGeometry(mergeBodyGeometries(decoded.bodies), options);
+}
+
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const opts = options?.skipClassification ? { ...options, nativeProcessingMode: 'none' as const } : options;
-  
+  const lowerName = (fileName ?? '').trim().toLowerCase();
+  const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
+  // A STEP is CAD geometry: nothing in it is a support section, so neither the
+  // classifier nor the repair it gates runs on it.
+  const stepOptions = isStep ? { ...options, skipClassification: true } : options;
+  const opts = stepOptions?.skipClassification ? { ...stepOptions, nativeProcessingMode: 'none' as const } : stepOptions;
+
   if (fileUrlOrBuffer instanceof Uint8Array) {
+    if (isStep) {
+      const decoded = await decodeDfmx(await loadMeshBytes(fileUrlOrBuffer, false, opts?.stepTolerance));
+      if (decoded.bodies.length === 0) {
+        throw new Error('STEP: the file has no solid bodies.');
+      }
+      return processGeometry(mergeBodyGeometries(decoded.bodies), opts);
+    }
     return loadStlGeometryFromBuffer(fileUrlOrBuffer, opts);
   }
 
   const fileUrl = fileUrlOrBuffer;
-  const ext = (fileName ?? '').trim().toLowerCase();
+  const ext = lowerName;
   if (ext.endsWith('.3mf')) {
     return load3mfGeometry(fileUrl, opts);
   }
   if (ext.endsWith('.obj')) {
     return loadObjGeometry(fileUrl, opts);
+  }
+  if (isStep) {
+    return loadStepGeometry(fileUrl, opts);
   }
   return loadStlGeometry(fileUrl, opts);
 }

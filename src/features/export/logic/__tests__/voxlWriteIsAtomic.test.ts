@@ -24,6 +24,7 @@ function createRecordingInvoke(options?: { failChunks?: boolean }): {
   calls: InvokeRecord[];
 } {
   const calls: InvokeRecord[] = [];
+  const openFiles = new Map<string, string>();
 
   const invoke = (async (
     cmd: string,
@@ -34,18 +35,22 @@ function createRecordingInvoke(options?: { failChunks?: boolean }): {
     const record = args && !(args instanceof Uint8Array) && !(args instanceof ArrayBuffer)
       ? (args as Record<string, string>)
       : {};
-    const encodedPath = headers['x-mesh-stage-path'];
+    const handle = headers['x-file-write-handle'] ?? record.handle;
     calls.push({
       cmd,
-      // Percent-encoded on the wire so non-ASCII destinations survive the
-      // ASCII-only header; Rust decodes, and so does this recorder.
-      path: encodedPath !== undefined
-        ? decodeURIComponent(encodedPath)
+      // A chunk names its file by handle; record the path the handle was opened on.
+      path: handle !== undefined
+        ? openFiles.get(handle)
         : record.path ?? record.tempPath ?? record.targetPath,
     });
 
     if (cmd === 'scene_file_begin_atomic_write') return TEMP_PATH as never;
-    if (cmd === 'append_mesh_stage_chunk' && options?.failChunks) {
+    if (cmd === 'file_write_open') {
+      const opened = `w${openFiles.size + 1}`;
+      openFiles.set(opened, record.path);
+      return opened as never;
+    }
+    if (cmd === 'file_write_append' && options?.failChunks) {
       throw new Error('disk full');
     }
     return undefined as never;
@@ -68,7 +73,7 @@ describe('VOXL writes are committed atomically', () => {
     await writeFileAtomicUnlocked(invoke, TARGET_PATH, new Uint8Array(10), 4);
 
     const chunkTargets = calls
-      .filter((call) => call.cmd === 'append_mesh_stage_chunk')
+      .filter((call) => call.cmd === 'file_write_append')
       .map((call) => call.path);
     assert.ok(chunkTargets.length > 0, 'no payload was written at all');
     assert.ok(
@@ -80,10 +85,11 @@ describe('VOXL writes are committed atomically', () => {
       calls.map((call) => call.cmd),
       [
         'scene_file_begin_atomic_write',
-        'append_mesh_stage_chunk',
-        'append_mesh_stage_chunk',
-        'append_mesh_stage_chunk',
-        'finish_mesh_stage_write',
+        'file_write_open',
+        'file_write_append',
+        'file_write_append',
+        'file_write_append',
+        'file_write_close',
         'scene_file_commit_atomic',
       ],
       'the commit must be the last step, after the full payload is on disk',

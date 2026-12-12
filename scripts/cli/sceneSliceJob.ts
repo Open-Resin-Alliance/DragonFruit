@@ -13,7 +13,12 @@
 
 import type { AaPreset } from '../../src/features/slicing/autoAaPhysics';
 import type { SavedCurve } from '../../src/features/slicing/lutCurves';
-import type { SliceAntiAliasingOverride, SliceJobAntiAliasingRequest } from '../../src/features/slicing/sliceAntiAliasing';
+import { SUPPORT_HALO_DEFAULTS } from '../../src/features/slicing/supportHalo';
+import {
+  resolveSliceJobAntiAliasing,
+  type SliceAntiAliasingOverride,
+  type SliceJobAntiAliasingRequest,
+} from '../../src/features/slicing/sliceAntiAliasing';
 import {
   addMaterialProfile,
   addPrinterProfileFromPreset,
@@ -21,6 +26,8 @@ import {
   getMaterialProfilesForPrinter,
   getProfileStoreSnapshot,
   importPrinterBundle,
+  setActiveMaterialProfile,
+  setActivePrinterProfile,
   type MaterialProfile,
   type PrinterProfile,
 } from '../../src/features/profiles/profileStore';
@@ -128,7 +135,27 @@ function storedMaterial(printerId: string, raw: unknown): MaterialProfile {
   return getMaterialProfilesForPrinter(printerId).find((entry) => entry.id === defaultId)!;
 }
 
+/** Makes the job's printer and material active, because tip penetration reads them from the store; a layer height override gets its own stored copy. */
+function activateJobProfiles(printerId: string, material: MaterialProfile, layerHeightOverridden: boolean): void {
+  setActivePrinterProfile(printerId);
+  if (!layerHeightOverridden) {
+    setActiveMaterialProfile(material.id);
+    return;
+  }
+  setActiveMaterialProfile(addMaterialProfile(printerId, material));
+}
+
 const AA_PRESETS = ['raw', 'sharp', 'balanced', 'smooth'] as const;
+
+/**
+ * Settings the material applies whatever the preset says, which the panel shows
+ * under Support Adjustments rather than inside the override.
+ */
+const SUPPORT_ADJUSTMENT_KEYS = new Set<string>([
+  'aaOnSupports',
+  'supportTipShrinkPercent',
+  ...Object.keys(SUPPORT_HALO_DEFAULTS),
+]);
 
 function parseAaOverride(raw: unknown): SliceAntiAliasingOverride {
   if (!isObject(raw) || !('antiAliasingSettings' in raw || 'minimumAaAlphaPercent' in raw)) {
@@ -143,10 +170,15 @@ function parseAaOverride(raw: unknown): SliceAntiAliasingOverride {
   if (raw.minimumAaAlphaPercent !== undefined && typeof raw.minimumAaAlphaPercent !== 'number') {
     throw new Error('--aa-settings: minimumAaAlphaPercent must be a number');
   }
+  const settings = raw.antiAliasingSettings as Profile | undefined;
+  // Passing anti-aliasing settings is asking for them: the override is on, as when
+  // the panel opens a session override. A file of Support Adjustments alone leaves
+  // it off, so the preset still decides the anti-aliasing.
+  const asksForOverride = settings === undefined
+    || Object.keys(settings).some((key) => !SUPPORT_ADJUSTMENT_KEYS.has(key));
+  const enableOverride = typeof settings?.enableOverride === 'boolean' ? settings.enableOverride : asksForOverride;
   return {
-    // Passing settings is asking for them: the override is on, as when the
-    // panel opens a session override.
-    antiAliasingSettings: { ...(raw.antiAliasingSettings as Profile | undefined), enableOverride: true },
+    antiAliasingSettings: { ...settings, ...(enableOverride ? { enableOverride: true } : {}) },
     ...(raw.minimumAaAlphaPercent === undefined ? {} : { minimumAaAlphaPercent: raw.minimumAaAlphaPercent }),
   };
 }
@@ -184,6 +216,7 @@ export function resolveSceneSliceJob(options: SceneSliceJobOptions): SceneSliceJ
     };
     const storedMat = storedMaterial(printerId, options.material);
     material = options.layerHeight ? { ...storedMat, layerHeightMm: Number(options.layerHeight) } : storedMat;
+    activateJobProfiles(printerId, material, Boolean(options.layerHeight));
   }
 
   if (options.aaPreset && !(AA_PRESETS as readonly string[]).includes(options.aaPreset)) {
@@ -238,6 +271,17 @@ export type SceneSliceRun = {
    */
   jobJson: string | null;
 };
+
+/** The material's support tip shrink under 3DAA and 0 otherwise, as the export orchestrator resolves it. */
+export function resolveSceneTipShrinkPercent(job: SceneSliceJob): number {
+  if (!job.printer || !job.material) return 0;
+  return resolveSliceJobAntiAliasing({
+    printerProfile: job.printer,
+    materialProfile: job.material,
+    layerHeightMm: resolveSliceRasterSettings({ printerProfile: job.printer, materialProfile: job.material }).layerHeightMm,
+    request: job.antiAliasing ?? undefined,
+  }).supportTipShrinkPercent;
+}
 
 export function buildSceneSliceRun(
   job: SceneSliceJob,

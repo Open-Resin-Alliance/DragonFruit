@@ -35,7 +35,6 @@ export {
   usePickingHover, 
   usePickingCategory 
 } from './hooks/usePickingSubscription';
-export { usePickableModel } from './hooks/usePickableModel';
 
 // Debug
 export { PickingDebugOverlay } from './PickingDebugOverlay';

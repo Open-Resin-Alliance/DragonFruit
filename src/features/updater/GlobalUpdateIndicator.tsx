@@ -10,6 +10,7 @@ import { openSettingsModal } from '@/components/settings/settingsModalEvents';
 import { pushSystemNotification, dismissSystemNotification } from '@/features/notifications/systemNotificationStore';
 import { isAllowSameVersionEnabled, enableAllowSameVersionForSession } from '@/features/updater/debugForceSession';
 import { formatUpdateProgressPct, formatUpdateReleaseLine, formatUpdateVersionChip } from '@/features/updater/updaterMessages';
+import { attemptAsync } from '@/utils/compilerControlFlow';
 // ---------------------------------------------------------------------------
 
 type IndicatorState =
@@ -71,14 +72,15 @@ export function GlobalUpdateIndicator() {
       fetchUpdateInfo(channel, allowSame)
         .then(async (info) => {
           if (info && !info.body) {
-            try {
+            const attempted = await attemptAsync(async () => {
               const ghRes = await fetch(`https://api.github.com/repos/Open-Resin-Alliance/DragonFruit/releases/tags/v${info.version}`);
               if (ghRes.ok) {
                 const gh = await ghRes.json() as { body?: string; published_at?: string };
                 if (gh.body) info.body = gh.body as string;
                 if (gh.published_at && !info.date) info.date = gh.published_at as string;
               }
-            } catch {}
+            });
+            if (!attempted.ok) {}
           }
           if (info) {
             const suppressed = (() => {
@@ -126,11 +128,12 @@ export function GlobalUpdateIndicator() {
       if (!(ctrlKey && shiftKey && typeof key === 'string' && key.toLowerCase() === 'u')) return;
       enableAllowSameVersionForSession();
       console.log('[updater] Ctrl+Shift+U -> allow_same_version enabled for session, re-checking');
-      try {
+      const attempted = await attemptAsync(async () => {
         const channel = await getUpdateChannel();
         const info = await fetchUpdateInfo(channel, true);
         if (info && !isSettingsOpen()) setState({ status: 'available', info });
-      } catch {}
+      });
+      if (!attempted.ok) {}
     };
     window.addEventListener('app-hotkey-keydown', handleKeyDown as unknown as EventListener);
     return () => window.removeEventListener('app-hotkey-keydown', handleKeyDown as unknown as EventListener);
@@ -140,7 +143,8 @@ export function GlobalUpdateIndicator() {
   const handleDownloadAndInstall = useCallback(async () => {
     if (state.status !== 'available') return;
     // Force autosave before restart (don't trust user to have saved)
-    try { await (window as unknown as { __df_flushAutosave?: () => Promise<void> }).__df_flushAutosave?.(); } catch {}
+    const attempted = await attemptAsync(async () => { await (window as unknown as { __df_flushAutosave?: () => Promise<void> }).__df_flushAutosave?.(); });
+    if (!attempted.ok) {}
     try { await new Promise<void>((r) => setTimeout(r, 400)); } catch {}
     setState({ status: 'downloading', pct: 0 });
 

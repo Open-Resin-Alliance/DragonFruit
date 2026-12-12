@@ -2,15 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { zlibSync } from 'fflate';
-import { decodeDfmx } from '../useStlGeometry';
+import { decodeDfmx } from '@/utils/dfmx';
 
 /**
- * Build a version-2 DFMX payload exactly as `encode_mesh_bodies` writes it: a
+ * Build a version-3 DFMX payload exactly as `encode_mesh_bodies` writes it: a
  * 32-byte header, an 8-byte entry per body (triangle count, then the length of that
- * body's zlib stream), then the packed bodies. The offsets here are the contract
- * with the Rust encoder; a drift on either side fails this test rather than a load.
+ * body's zlib stream), the kept mesh's id when there is one, then the packed bodies.
+ * The offsets here are the contract with the Rust encoder; a drift on either side
+ * fails this test rather than a load.
  */
-function buildDfmx(bodies: number[][]): ArrayBuffer {
+function buildDfmx(bodies: number[][], keptMeshId = ''): ArrayBuffer {
   const bodyCount = bodies.length;
   const packed = bodies.map((positions) => {
     const triangles = positions.length / 9;
@@ -23,13 +24,16 @@ function buildDfmx(bodies: number[][]): ArrayBuffer {
     return zlibSync(new Uint8Array(soup.buffer), { level: 1 });
   });
   const packedTotal = packed.reduce((sum, bytes) => sum + bytes.byteLength, 0);
-  const bytes = new ArrayBuffer(32 + bodyCount * 8 + packedTotal);
+  const id = new TextEncoder().encode(keptMeshId);
+  const bytes = new ArrayBuffer(32 + bodyCount * 8 + id.byteLength + packedTotal);
   const view = new DataView(bytes);
   'DFMX'.split('').forEach((character, index) => view.setUint8(index, character.charCodeAt(0)));
-  view.setUint32(4, 2, true); // version
+  view.setUint32(4, 3, true); // version
   view.setUint32(12, bodyCount, true);
+  view.setUint32(28, id.byteLength, true);
+  new Uint8Array(bytes, 32 + bodyCount * 8, id.byteLength).set(id);
 
-  let offset = 32 + bodyCount * 8;
+  let offset = 32 + bodyCount * 8 + id.byteLength;
   bodies.forEach((positions, index) => {
     view.setUint32(32 + index * 8, positions.length / 9, true);
     view.setUint32(36 + index * 8, packed[index].byteLength, true);
@@ -55,6 +59,20 @@ test('a two-body payload decodes both bodies at the right offsets', async () => 
   assert.equal(bodies[1].getAttribute('position').getX(0), 10);
   // Normals are read from each body's own block.
   assert.equal(bodies[1].getAttribute('normal').getZ(0), 1);
+});
+
+test('a kept mesh id between the table and the bodies comes back, and the bodies still decode', async () => {
+  const decoded = await decodeDfmx(buildDfmx([[0, 0, 0, 1, 0, 0, 0, 1, 0]], 'm42'));
+
+  assert.equal(decoded.keptMeshId, 'm42');
+  assert.equal(decoded.bodies[0].getAttribute('position').getX(1), 1);
+  assert.equal((await decodeDfmx(buildDfmx([[0, 0, 0, 1, 0, 0, 0, 1, 0]]))).keptMeshId, undefined);
+});
+
+test('a version-2 payload, whose last slot was a registry token, is refused', async () => {
+  const bytes = buildDfmx([[0, 0, 0, 1, 0, 0, 0, 1, 0]]);
+  new DataView(bytes).setUint32(4, 2, true);
+  await assert.rejects(decodeDfmx(bytes), /unsupported DFMX version/);
 });
 
 test('a truncated body is rejected rather than read past the buffer', async () => {
