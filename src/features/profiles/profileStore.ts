@@ -19,6 +19,8 @@ import {
     normalizeWebcamRotationDeg,
     DEFAULT_WEBCAM_ROTATION_DEG,
 } from '@/features/profiles/outputFormatUtils';
+import { isExperimentEnabled } from '@/features/experiments/experimentsRegistry';
+import { calibratedSupportHalo, resolveSupportHalo, SUPPORT_HALO_DEFAULTS, type SupportHaloSettings } from '@/features/slicing/supportHalo';
 import { hasWindow } from '@/utils/dom';
 import { compactImageDataUrl, PROFILE_IMAGE_DATA_URL_BUDGET } from '@/utils/imageScale';
 
@@ -301,7 +303,7 @@ export type MaterialAntiAliasingSettings = {
     tipOffsetMm: number;
     tipOffsetDisplayInUi: boolean;
     supportTipShrinkPercent: number;
-};
+} & SupportHaloSettings;
 
 export const DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS: MaterialAntiAliasingSettings = {
     enableCustomSettings: false,
@@ -335,7 +337,101 @@ export const DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS: MaterialAntiAliasingSettin
     tipOffsetMm: 0.05,
     tipOffsetDisplayInUi: false,
     supportTipShrinkPercent: 10,
+    ...SUPPORT_HALO_DEFAULTS,
 };
+
+export type SupportHaloReferenceRow = {
+    tipDiameterMm: number;
+    haloRadiusMm: number;
+    totalDiameterMm: number;
+    pixelsX: number;
+    pixelsY: number;
+    peakIntensityPercent: number;
+    peakPwmU8: number;
+    radiusScale: number;
+    gainScale: number;
+    gatedOff: boolean;
+};
+
+/**
+ * Computes the Option A preview row for a given 2D support blob diameter (mm)
+ * and active printer XY pixel pitch (mm).
+ */
+export function computeSupportHaloReferenceRow(
+    tipDiameterMm: number,
+    settings: Partial<MaterialAntiAliasingSettings>,
+    pitchXMm = 0.019,
+    pitchYMm = 0.024,
+): SupportHaloReferenceRow {
+    const halo = resolveSupportHalo(settings);
+    const refRadiusMm = halo.supportHaloRadiusMm;
+    const inverseScalePct = halo.supportHaloInverseScalePercent;
+    const maxIntensityPct = halo.supportHaloMaxIntensityPercent;
+    const scope = halo.supportHaloScope;
+    const dMaxMm = halo.supportHaloMaxTipDiameterMm;
+
+    const safePitchX = Math.max(0.0001, Number.isFinite(Number(pitchXMm)) && Number(pitchXMm) > 0 ? Number(pitchXMm) : 0.019);
+    const safePitchY = Math.max(0.0001, Number.isFinite(Number(pitchYMm)) && Number(pitchYMm) > 0 ? Number(pitchYMm) : 0.024);
+
+    if (scope === 'tips_only' && tipDiameterMm >= dMaxMm) {
+        return {
+            tipDiameterMm,
+            haloRadiusMm: 0,
+            totalDiameterMm: Number(tipDiameterMm.toFixed(4)),
+            pixelsX: 0,
+            pixelsY: 0,
+            peakIntensityPercent: 0,
+            peakPwmU8: 0,
+            radiusScale: 0,
+            gainScale: 0,
+            gatedOff: true,
+        };
+    }
+
+    let sRDyn = 1.0;
+    let sEDyn = 1.0;
+    if (tipDiameterMm <= 0.20) {
+        sRDyn = 4 / 3;
+        sEDyn = 1.0;
+    } else if (tipDiameterMm <= 0.40) {
+        const t = (tipDiameterMm - 0.20) / 0.20;
+        sRDyn = (4 / 3) - (1 / 3) * t;
+        sEDyn = 1.0;
+    } else {
+        const u = Math.max(0, Math.min(1, (tipDiameterMm - 0.40) / Math.max(0.01, dMaxMm - 0.40)));
+        sRDyn = 1.0 - u;
+        sEDyn = 1.0 - u;
+    }
+
+    const k = Math.max(0, Math.min(2, inverseScalePct / 100));
+    const radiusScale = scope === 'full_supports' ? 1.0 : Math.max(0, Math.min(2.5, 1.0 + k * (sRDyn - 1.0)));
+    const gainScale = scope === 'full_supports' ? 1.0 : Math.max(0, Math.min(1.5, 1.0 + k * (sEDyn - 1.0)));
+
+    const haloRadiusMm = Number((refRadiusMm * radiusScale).toFixed(4));
+    const totalDiameterMm = Number((tipDiameterMm + 2 * haloRadiusMm).toFixed(4));
+    const pixelsX = haloRadiusMm > 0 ? Math.max(1, Math.round(haloRadiusMm / safePitchX)) : 0;
+    const pixelsY = haloRadiusMm > 0 ? Math.max(1, Math.round(haloRadiusMm / safePitchY)) : 0;
+    const peakIntensityPercent = Math.round(maxIntensityPct * gainScale);
+    const quantizedE = Math.round(Math.max(0, Math.min(1, (maxIntensityPct * gainScale) / 100)) * 255);
+    const peakPwmU8 = quantizedE <= 0
+        ? 0
+        : quantizedE >= 255
+            ? 255
+            : Math.max(1, Math.min(254, Math.round(255 * Math.pow(quantizedE / 255, 1 / 3.0))));
+
+    return {
+        tipDiameterMm,
+        haloRadiusMm,
+        totalDiameterMm,
+        pixelsX,
+        pixelsY,
+        peakIntensityPercent,
+        peakPwmU8,
+        radiusScale,
+        gainScale,
+        gatedOff: false,
+    };
+}
 
 const MATERIAL_PROFILE_LOCAL_OVERRIDE_KEYS = new Set<keyof MaterialProfile>([
     'layerHeightMm',
@@ -421,7 +517,7 @@ function clampNumber(value: unknown, fallback: number, min: number, max: number)
     return Math.max(min, Math.min(max, numeric));
 }
 
-function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAntiAliasingSettings {
+export function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAntiAliasingSettings {
     const source = (input && typeof input === 'object') ? input as Record<string, unknown> : {};
     const defaults = DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS;
     const mode = source.mode === 'Off' || source.mode === '3DAA' ? source.mode : defaults.mode;
@@ -443,7 +539,6 @@ function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAntiAlias
     const tipOffsetMode = source.tipOffsetMode === 'auto' || source.tipOffsetMode === 'manual' || source.tipOffsetMode === 'disabled'
         ? source.tipOffsetMode
         : defaults.tipOffsetMode;
-
     const enableCustomSettings = typeof source.enableCustomSettings === 'boolean'
         ? source.enableCustomSettings
         : (typeof source.enableOverride === 'boolean' ? source.enableOverride : defaults.enableCustomSettings);
@@ -484,6 +579,7 @@ function sanitizeMaterialAntiAliasingSettings(input: unknown): MaterialAntiAlias
         supportTipShrinkPercent: source.supportTipShrinkPercent == null
             ? defaults.supportTipShrinkPercent
             : Math.round(clampNumber(source.supportTipShrinkPercent, defaults.supportTipShrinkPercent, 0, 90)),
+        ...resolveSupportHalo(source),
     };
 }
 
@@ -1604,7 +1700,24 @@ export function hydrateProfilesFromStorage(): void {
             return;
         }
 
-        state = sanitizeState(parsed);
+        const sanitized = sanitizeState(parsed);
+        const supportHaloExperimentOn = isExperimentEnabled('support-halo');
+        state = supportHaloExperimentOn
+            ? sanitized
+            : {
+                ...sanitized,
+                materialProfiles: sanitized.materialProfiles.map((profile) => (
+                    profile.antiAliasingSettings.supportHaloEnabled
+                        ? {
+                            ...profile,
+                            antiAliasingSettings: {
+                                ...profile.antiAliasingSettings,
+                                supportHaloEnabled: false,
+                            },
+                        }
+                        : profile
+                )),
+            };
         persist(state);
         notify();
     } catch (error) {
@@ -2488,6 +2601,72 @@ export function updateMaterialProfile(id: string, updates: Partial<Omit<Material
         ...state,
         materialProfiles,
     }));
+}
+
+/**
+ * Synchronizes Support Contact Halo settings across all material profiles
+ * (including official template and user-locked profiles) and any persisted
+ * slicing session AA overrides when the `support-halo` experiment master
+ * toggle is turned On or Off in Settings -> Experiments.
+ */
+export function applySupportHaloExperimentState(enabled: boolean): void {
+    ensureHydrated();
+    const haloPatch: Partial<MaterialAntiAliasingSettings> = enabled
+        ? {
+            supportHaloEnabled: true,
+            supportHaloAuto: true,
+            ...calibratedSupportHalo(),
+        }
+        : {
+            supportHaloEnabled: false,
+        };
+
+    const materialProfiles = state.materialProfiles.map((profile) => ({
+        ...profile,
+        antiAliasingSettings: sanitizeMaterialAntiAliasingSettings({
+            ...(profile.antiAliasingSettings ?? DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS),
+            ...haloPatch,
+        }),
+    }));
+
+    setState(ensureActiveMaterialForActivePrinter({
+        ...state,
+        materialProfiles,
+    }));
+
+    if (hasWindow()) {
+        const sessionOverrideKey = 'dragonfruit.slicing.sessionAaOverrideByMaterial.v1';
+        for (const storage of [window.sessionStorage, window.localStorage]) {
+            try {
+                const raw = storage?.getItem?.(sessionOverrideKey);
+                if (!raw) continue;
+                const parsed = JSON.parse(raw);
+                if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) continue;
+                const next: Record<string, unknown> = {};
+                for (const [materialId, entry] of Object.entries(parsed as Record<string, unknown>)) {
+                    if (!entry || typeof entry !== 'object') {
+                        next[materialId] = entry;
+                        continue;
+                    }
+                    const record = entry as Record<string, unknown>;
+                    const prevAa = (record.antiAliasingSettings && typeof record.antiAliasingSettings === 'object')
+                        ? record.antiAliasingSettings as Record<string, unknown>
+                        : {};
+                    next[materialId] = {
+                        ...record,
+                        antiAliasingSettings: sanitizeMaterialAntiAliasingSettings({
+                            ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
+                            ...prevAa,
+                            ...haloPatch,
+                        }),
+                    };
+                }
+                storage.setItem(sessionOverrideKey, JSON.stringify(next));
+            } catch {
+                // ignore storage errors
+            }
+        }
+    }
 }
 
 /**

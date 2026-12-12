@@ -21,6 +21,7 @@ pub mod pipeline;
 mod pulp_simd;
 pub mod raster;
 pub mod rle;
+pub mod support_halo;
 pub mod tanks;
 pub mod types;
 pub mod zaa;
