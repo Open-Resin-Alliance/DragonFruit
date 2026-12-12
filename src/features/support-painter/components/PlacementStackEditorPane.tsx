@@ -1,0 +1,180 @@
+'use client';
+
+import React, { useMemo, useState } from 'react';
+import { Check, Plus, Save, Shield, X } from 'lucide-react';
+import { useLingui } from '@lingui/react';
+import { msg } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+import type { MessageDescriptor } from '@lingui/core';
+import { Button, IconButton, Input, Select } from '@/components/atoms';
+import { NumberInput } from '@/components/ui/NumberInput';
+import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import type { SupportPreset } from '@/supports/Settings/types';
+import type { ColorSlot, ModifierOperationType, ModifierStageConfig, SlotPipelineConfig } from '../core/types';
+import {
+  BUILT_IN_PRESET_IDS, modifierStagesStructurallyEqual, resolvePresetOperations, type SavedPainterPipelinePreset,
+} from '../state/presetLibrary';
+import { clampBlockerBufferMm } from './brushSliderMath';
+import { getTranslatedSlotName } from './ColorSlotBar';
+import { BUILT_IN_PRESET_LABELS } from './PresetManagerPane';
+import { SlotModifierCard } from './SlotModifierCard';
+
+type TranslateFn = (descriptor: MessageDescriptor) => string;
+
+const ADD_STAGE_BUTTONS: ReadonlyArray<{ type: ModifierOperationType; label: MessageDescriptor }> = [
+  { type: 'minima', label: msg`Minima` },
+  { type: 'perimeter', label: msg`Perimeter` },
+  { type: 'infill', label: msg`Infill` },
+];
+
+const formatContacts = (n: string, t: TranslateFn) => t(msg`${n} contacts`);
+
+export interface PlacementStackEditorPaneProps {
+  slot: ColorSlot;
+  slotConfig: SlotPipelineConfig;
+  savedPresets: readonly SavedPainterPipelinePreset[];
+  studioPresets: readonly SupportPreset[];
+  slotContactCount: number | null;
+  onApplyPreset: (presetId: string) => void;
+  onSaveCustomPreset: (name: string) => SavedPainterPipelinePreset | null;
+  onUpdateBlockerBuffer: (bufferMm: number) => void;
+  onAddOperation: (type: ModifierOperationType) => void;
+  onUpdateOperation: (stageId: string, patch: Partial<ModifierStageConfig>) => void;
+  onRemoveOperation: (stageId: string) => void;
+  onReorderOperation: (fromIndex: number, toIndex: number) => void;
+}
+
+export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> = ({
+  slot, slotConfig, savedPresets, studioPresets, slotContactCount,
+  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer,
+  onAddOperation, onUpdateOperation, onRemoveOperation, onReorderOperation,
+}) => {
+  const { _ } = useLingui();
+  const fmt = useLocaleFormat();
+  const [savingNew, setSavingNew] = useState(false);
+  const [newPresetName, setNewPresetName] = useState('');
+
+  const isBlocker = slot.id === 0 || slot.isBlocker;
+  const slotName = getTranslatedSlotName(slot, _);
+  const activeCustomPreset = useMemo(
+    () => (slot.presetId ? savedPresets.find((p) => p.id === slot.presetId) ?? null : null),
+    [savedPresets, slot.presetId],
+  );
+  const isModified = useMemo(() => {
+    if (isBlocker || !slot.presetId) return false;
+    const baseOps = resolvePresetOperations(slot.id, slot.presetId, savedPresets);
+    return baseOps !== null && !modifierStagesStructurallyEqual(slotConfig.operations, baseOps);
+  }, [isBlocker, slot.id, slot.presetId, slotConfig.operations, savedPresets]);
+
+  const commitSaveNew = () => {
+    const trimmed = newPresetName.trim();
+    if (!trimmed) return;
+    if (onSaveCustomPreset(trimmed)) { setNewPresetName(''); setSavingNew(false); }
+  };
+
+  return (
+    <div data-testid="placement-stack-editor-pane" className="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-4 flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="w-3.5 h-3.5 rounded-full shrink-0 border flex items-center justify-center" style={{ backgroundColor: slot.color, borderColor: 'var(--border-strong)' }}>
+            {isBlocker && <Shield className="w-2.5 h-2.5" style={{ color: 'var(--accent-contrast)' }} />}
+          </span>
+          <span className="font-mono tabular-nums text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>[{slot.id}]</span>
+          <h3 className="text-sm font-semibold truncate" style={{ color: 'var(--text-strong)' }}>{slotName}</h3>
+          {isModified && (
+            <span data-testid="slot-modified-pill" className="text-[10px] font-semibold px-1.5 py-0.5 rounded" style={{ color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent), var(--surface-0) 84%)' }}>
+              <Trans>Modified</Trans>
+            </span>
+          )}
+          {slotContactCount !== null && !isBlocker && (
+            <span data-testid="editor-slot-contacts-badge" className="font-mono tabular-nums text-[10.5px] px-2 py-0.5 rounded border" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)', color: 'var(--text-strong)' }}>
+              {formatContacts(fmt.number(slotContactCount), _)}
+            </span>
+          )}
+        </div>
+
+        {!isBlocker && (
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <Select data-testid="editor-preset-select" aria-label={_(msg`Slot placement preset`)} value={slot.presetId ?? ''} onChange={(e) => { if (e.target.value) onApplyPreset(e.target.value); }} className="h-7 w-36 text-xs">
+              <option value="">{_(msg`Custom`)}</option>
+              <optgroup label={_(msg`Built-in Presets`)}>
+                {BUILT_IN_PRESET_IDS.map((id) => <option key={id} value={id}>{_(BUILT_IN_PRESET_LABELS[id])}</option>)}
+              </optgroup>
+              {savedPresets.length > 0 && (
+                <optgroup label={_(msg`Custom Presets`)}>
+                  {savedPresets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                </optgroup>
+              )}
+            </Select>
+
+            {activeCustomPreset && (
+              <Button variant="secondary" size="xs" data-testid="editor-save-preset-btn" onClick={() => onSaveCustomPreset(activeCustomPreset.name)} className="gap-1">
+                <Save className="w-3 h-3" /><Trans>Save</Trans>
+              </Button>
+            )}
+
+            {savingNew ? (
+              <div className="flex items-center gap-1">
+                <Input data-testid="editor-save-preset-name-input" aria-label={_(msg`New preset name`)} value={newPresetName} onChange={(e) => setNewPresetName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitSaveNew(); }} placeholder={_(msg`Preset name...`)} className="h-7 w-36 text-xs" />
+                <IconButton variant="surface" size="xs" data-testid="editor-save-preset-confirm-btn" aria-label={_(msg`Confirm save preset`)} disabled={!newPresetName.trim()} onClick={commitSaveNew}><Check className="w-3.5 h-3.5" /></IconButton>
+                <IconButton variant="ghost" size="xs" aria-label={_(msg`Cancel save preset`)} onClick={() => { setSavingNew(false); setNewPresetName(''); }}><X className="w-3.5 h-3.5" /></IconButton>
+              </div>
+            ) : (
+              <Button variant="secondary" size="xs" data-testid="editor-save-new-preset-btn" onClick={() => setSavingNew(true)}><Trans>Save to New</Trans></Button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {isBlocker ? (
+        <div data-testid="modal-blocker-card" className="flex flex-col gap-3 rounded-xl border p-4 text-xs" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>
+          <p className="leading-relaxed" style={{ color: 'var(--text-muted)' }}>
+            <Trans>Slot 0 marks no-support regions. Any support contact within the standoff buffer is culled during preview, build, and automatic placement.</Trans>
+          </p>
+          <div className="flex items-center justify-between gap-3 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+            <span className="font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Standoff Buffer</Trans></span>
+            <div className="flex items-center gap-1.5">
+              <NumberInput data-testid="modal-blocker-buffer-input" aria-label={_(msg`Standoff Buffer`)} value={slot.blockerBufferMm ?? slotConfig.blockerBufferMm} min={0} max={10} step={0.05} onChange={(v) => onUpdateBlockerBuffer(clampBlockerBufferMm(v))} className="ui-input h-7 w-20 px-2 pr-5 text-right font-mono tabular-nums text-xs" />
+              {/* i18n-ignore: SI unit */}
+              <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>mm</span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <>
+          {slotConfig.operations.length === 0 ? (
+            <div className="rounded-lg border border-dashed p-5 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
+              <Trans>No placement stages in this slot. Add a stage below.</Trans>
+            </div>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {slotConfig.operations.map((stage, index) => (
+                <SlotModifierCard
+                  key={stage.id}
+                  stage={stage}
+                  index={index}
+                  totalCount={slotConfig.operations.length}
+                  studioPresets={studioPresets}
+                  defaultExpanded={index < 2}
+                  onUpdate={(patch) => onUpdateOperation(stage.id, patch)}
+                  onRemove={() => onRemoveOperation(stage.id)}
+                  onMoveUp={() => onReorderOperation(index, index - 1)}
+                  onMoveDown={() => onReorderOperation(index, index + 1)}
+                />
+              ))}
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 pt-1">
+            {ADD_STAGE_BUTTONS.map((btn) => (
+              <Button key={btn.type} variant="secondary" size="sm" data-testid={`add-op-${btn.type}`} onClick={() => onAddOperation(btn.type)} className="gap-1.5">
+                <Plus className="w-3.5 h-3.5" />
+                <span>{_(btn.label)}</span>
+              </Button>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+};

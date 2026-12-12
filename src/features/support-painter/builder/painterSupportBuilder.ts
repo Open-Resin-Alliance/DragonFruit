@@ -46,6 +46,8 @@ export const PAINTER_BUILD_HISTORY_MSG = msg`Generate Painter Supports`;
 export interface PainterPreviewOptions {
   regionIds?: string[];
   seed?: number;
+  slotConfigsOverride?: Record<ColorSlotIndex, SlotPipelineConfig>;
+  slotsOverride?: readonly ColorSlot[];
 }
 
 export interface PainterBuildOptions extends PainterPreviewOptions {
@@ -114,7 +116,9 @@ function runPainterPipelineForModel(
   options?: PainterPreviewOptions,
 ): { pipelineResult: PipelineExecutionResult; targetEnforcerIds: string[] } {
   const { regions, slots, slotConfigs } = getModelPainterData(modelId);
-  const { runRegions, targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, slots, options?.regionIds);
+  const effectiveSlots = options?.slotsOverride ?? slots;
+  const effectiveSlotConfigs = options?.slotConfigsOverride ?? slotConfigs;
+  const { runRegions, targetEnforcerIds } = selectRegionsForRun(regions, effectiveSlotConfigs, effectiveSlots, options?.regionIds);
   const treeManager = useSupportPainterStore.getState().peekOverlayTreeManager(modelId);
 
   if (targetEnforcerIds.length === 0) {
@@ -143,7 +147,7 @@ function runPainterPipelineForModel(
   try {
     const pipelineResult = executePipeline({
       worldGeometry: extracted.worldGeometry,
-      slotConfigs,
+      slotConfigs: effectiveSlotConfigs,
       regionFaceIndices: extracted.regionFaceIndices,
       regions: runRegions,
       fullMeshTopology: extracted.fullMeshTopology,
@@ -293,7 +297,12 @@ export function buildSupportsFromPainter(
   let draft = cloneSupportState(before);
 
   const { regions, slots, slotConfigs } = getModelPainterData(modelId);
-  const { targetEnforcerIds } = selectRegionsForRun(regions, slotConfigs, slots, options?.regionIds);
+  const { targetEnforcerIds } = selectRegionsForRun(
+    regions,
+    options?.slotConfigsOverride ?? slotConfigs,
+    options?.slotsOverride ?? slots,
+    options?.regionIds,
+  );
 
   let purgedCount = 0;
   if (options?.replaceExistingRoiSupports !== false && targetEnforcerIds.length > 0) {

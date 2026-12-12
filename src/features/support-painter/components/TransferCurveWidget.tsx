@@ -136,8 +136,8 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
       <svg
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-[92px] rounded border select-none touch-none"
-        style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
+        className="w-full rounded border select-none touch-none"
+        style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)', height: `${Math.max(88, height - 12)}px` }}
         onMouseMove={(e) => {
           const rect = e.currentTarget.getBoundingClientRect();
           if (rect.width <= 0) return;

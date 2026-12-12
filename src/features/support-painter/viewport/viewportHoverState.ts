@@ -1,6 +1,15 @@
 import { useSyncExternalStore } from 'react';
 import type * as THREE from 'three';
 import type { Point2D } from '../brushes/pointPathLasso';
+import type { ColorSlotIndex } from '../core/types';
+
+export type PlacementStackModalTab = 'slots' | 'presets';
+
+export interface PlacementStackModalState {
+  open: boolean;
+  initialSlotId: ColorSlotIndex | null;
+  initialTab: PlacementStackModalTab;
+}
 
 export interface PainterHoverState {
   modelId: string;
@@ -21,17 +30,21 @@ interface ViewportTransientSnapshot {
   hover: PainterHoverState | null;
   lasso: LassoPreviewState | null;
   roiDockOpen: boolean;
+  stackModal: PlacementStackModalState;
   newSeamLock: boolean;
   ephemeralEraseHeld: boolean;
   overhangPromoteMode: boolean;
   dirtySinceBuildVersion: number;
 }
 
+const DEFAULT_STACK_MODAL: PlacementStackModalState = { open: false, initialSlotId: null, initialTab: 'slots' };
+
 const dirtySinceBuildByModel = new Set<string>();
 let snapshot: ViewportTransientSnapshot = {
   hover: null,
   lasso: null,
   roiDockOpen: false,
+  stackModal: DEFAULT_STACK_MODAL,
   newSeamLock: false,
   ephemeralEraseHeld: false,
   overhangPromoteMode: false,
@@ -94,6 +107,22 @@ export function setRoiDockOpen(open: boolean): void {
 
 export function toggleRoiDockOpen(): void {
   snapshot = { ...snapshot, roiDockOpen: !snapshot.roiDockOpen };
+  emit();
+}
+
+export function getPlacementStackModalState(): PlacementStackModalState { return snapshot.stackModal; }
+
+export function openPlacementStackModal(
+  slotId: ColorSlotIndex | null = null,
+  tab: PlacementStackModalTab = 'slots',
+): void {
+  snapshot = { ...snapshot, stackModal: { open: true, initialSlotId: slotId, initialTab: tab } };
+  emit();
+}
+
+export function closePlacementStackModal(): void {
+  if (!snapshot.stackModal.open) return;
+  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL };
   emit();
 }
 
@@ -175,6 +204,7 @@ export function useAnyLassoPreviewState(): LassoPreviewState | null {
 }
 
 export function useRoiDockOpen(): boolean { return useTransientSnapshot().roiDockOpen; }
+export function usePlacementStackModal(): PlacementStackModalState { return useTransientSnapshot().stackModal; }
 export function useNewSeamLock(): boolean { return useTransientSnapshot().newSeamLock; }
 export function useEphemeralEraseHeld(): boolean { return useTransientSnapshot().ephemeralEraseHeld; }
 export function useOverhangPromoteMode(): boolean { return useTransientSnapshot().overhangPromoteMode; }

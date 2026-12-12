@@ -6,7 +6,7 @@ import type { SupportState } from '@/supports/types';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_BRUSH_SETTINGS, DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
 import type {
-  ColorSlot, ColorSlotIndex, FailedPlacementCandidate, OverlayFaceDelta, PaintRegion,
+  ColorSlot, ColorSlotIndex, FailedPlacementCandidate, ModifierStageConfig, OverlayFaceDelta, PaintRegion,
   PipelineExecutionResult, SerializedPaintRegion, SlotPipelineConfig,
 } from '../core/types';
 import type { SavedPainterPipelinePreset } from './presetLibrary';
@@ -318,6 +318,41 @@ export function buildClearModelDataPatch(s: PerModelMapsSlice, modelId: string) 
     activeRegionIdByModel: mDel(s.activeRegionIdByModel, modelId),
     activeSlotIdByModel: mDel(s.activeSlotIdByModel, modelId),
     ...(s.currentModelId === modelId ? { currentModelId: null, ...createResetProjectionFields() } : {}),
+    overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/** Builds the store patch to update a single slot's modifier operations and optional slots list. */
+export function buildCommitSlotConfigOpsPatch(
+  s: PerModelMapsSlice,
+  slotId: ColorSlotIndex,
+  operations: ModifierStageConfig[],
+  slotsOverride?: ColorSlot[],
+) {
+  const slotConfigs = { ...s.slotConfigs, [slotId]: { ...s.slotConfigs[slotId], operations } };
+  const slots = slotsOverride ?? s.slots;
+  return {
+    slots,
+    slotConfigs,
+    slotConfigsByModel: s.currentModelId ? mSet(s.slotConfigsByModel, s.currentModelId, cloneSlotConfigs(slotConfigs)) : s.slotConfigsByModel,
+    slotsByModel: slotsOverride && s.currentModelId ? mSet(s.slotsByModel, s.currentModelId, cloneColorSlots(slots)) : s.slotsByModel,
+    overlayVersion: s.overlayVersion + 1,
+  };
+}
+
+/** Builds the store patch to atomically commit modal draft slotConfigs and optional slots. */
+export function buildApplyDraftSlotConfigsPatch(
+  s: PerModelMapsSlice,
+  nextSlotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>,
+  nextSlots?: ColorSlot[],
+) {
+  const slotConfigs = cloneSlotConfigs(nextSlotConfigs);
+  const slots = nextSlots ? cloneColorSlots(nextSlots) : s.slots;
+  return {
+    slots,
+    slotConfigs,
+    slotConfigsByModel: s.currentModelId ? mSet(s.slotConfigsByModel, s.currentModelId, cloneSlotConfigs(slotConfigs)) : s.slotConfigsByModel,
+    slotsByModel: nextSlots && s.currentModelId ? mSet(s.slotsByModel, s.currentModelId, cloneColorSlots(slots)) : s.slotsByModel,
     overlayVersion: s.overlayVersion + 1,
   };
 }

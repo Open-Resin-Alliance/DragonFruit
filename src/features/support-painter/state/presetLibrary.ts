@@ -195,6 +195,13 @@ function modifierStageStructurallyEqual(a: ModifierStageConfig, b: ModifierStage
   return !bcA || !bcB || (bcA.enabled === bcB.enabled && bcA.searchRadiusMm === bcB.searchRadiusMm && bcA.maxBranchAngleDeg === bcB.maxBranchAngleDeg);
 }
 
+export function modifierStagesStructurallyEqual(
+  a: readonly ModifierStageConfig[],
+  b: readonly ModifierStageConfig[],
+): boolean {
+  return a.length === b.length && a.every((op, i) => modifierStageStructurallyEqual(op, b[i]));
+}
+
 export function slotPipelineConfigMatchesDefault(config: SlotPipelineConfig): boolean {
   const def = createDefaultSlotPipelineConfig(config.slotId);
   return (
@@ -394,9 +401,32 @@ export function mergeImportedPresets(
 ): { result: ImportPresetsResult; nextPresets?: SavedPainterPipelinePreset[] } {
   const result = importPresetsFromJson(rawJson);
   if (!result.ok) return { result };
-  const merged = new Map(savedPresets.map((p) => [p.id, p]));
-  for (const p of result.presets) merged.set(p.id, p);
-  const nextPresets = Array.from(merged.values());
+  const usedIds = new Set(savedPresets.map((p) => p.id));
+  const usedNames = new Set(savedPresets.map((p) => p.name.toLowerCase()));
+  const nextPresets: SavedPainterPipelinePreset[] = [...savedPresets];
+  const added: SavedPainterPipelinePreset[] = [];
+  for (const p of result.presets) {
+    const collides = usedIds.has(p.id) || usedNames.has(p.name.toLowerCase());
+    let finalId = p.id;
+    let finalName = p.name;
+    if (collides) {
+      let n = 1;
+      do {
+        finalName = n === 1 ? `${p.name} (Imported)` : `${p.name} (Imported ${n})`;
+        n += 1;
+      } while (usedNames.has(finalName.toLowerCase()));
+      let k = 1;
+      do {
+        finalId = k === 1 ? `${p.id}-imported` : `${p.id}-imported-${k}`;
+        k += 1;
+      } while (usedIds.has(finalId));
+    }
+    usedIds.add(finalId);
+    usedNames.add(finalName.toLowerCase());
+    const entry = finalId === p.id && finalName === p.name ? p : { ...p, id: finalId, name: finalName };
+    added.push(entry);
+    nextPresets.push(entry);
+  }
   persistSavedPresets(nextPresets);
-  return { result, nextPresets };
+  return { result: { ok: true, presets: added }, nextPresets };
 }

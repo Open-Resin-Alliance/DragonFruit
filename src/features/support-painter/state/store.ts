@@ -7,20 +7,22 @@ import type {
 } from '../core/types';
 import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
-  patchModifierStage, persistSavedPresets, resolvePresetOperations, resolveStageIndex, upsertCustomPreset,
+  patchModifierStage, persistSavedPresets, renameCustomPreset as renameCustomPresetInList,
+  resolvePresetOperations, resolveStageIndex, upsertCustomPreset,
 } from './presetLibrary';
 import type { ImportPresetsResult, SavedPainterPipelinePreset } from './presetLibrary';
 import {
   SUPPORT_PAINTER_CLEAR_ALL_MSG, SUPPORT_PAINTER_CLEAR_SLOT_MSG, SUPPORT_PAINTER_REMOVE_REGION_MSG,
-  buildClearModelDataPatch, buildModelSwitchState, buildRestoreFromVoxlPatch,
-  buildRestoreModelDataPatch, buildSnapshotModelData, computeClearAllPaintWithSupports,
-  computeClearSlotPaintWithSupports, computeRemoveRegionWithSupports,
+  buildApplyDraftSlotConfigsPatch, buildClearModelDataPatch, buildCommitSlotConfigOpsPatch,
+  buildModelSwitchState, buildRestoreFromVoxlPatch, buildRestoreModelDataPatch, buildSnapshotModelData,
+  computeClearAllPaintWithSupports, computeClearSlotPaintWithSupports, computeRemoveRegionWithSupports,
   createInitialPainterStoreFields, pushPainterHistoryEntry,
 } from './roiSupportSync';
 import {
   cloneColorSlots, cloneModifierStage, clonePaintRegions, cloneSlotConfigs, createRegionUuid,
 } from './serialization';
 import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
+import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
 
 export interface SupportPainterStoreState {
   overlayTreesByModel: Map<string, OverlayTreeManager>;
@@ -80,7 +82,9 @@ export interface SupportPainterStoreState {
   removeSlotOperation: (slotId: ColorSlotIndex, stageIdOrIndex: string | number) => void;
   reorderSlotOperations: (slotId: ColorSlotIndex, fromIndex: number, toIndex: number) => void;
   applyPipelinePresetToSlot: (slotId: ColorSlotIndex, presetId: string) => void;
+  applyDraftSlotConfigs: (slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>, slots?: ColorSlot[]) => void;
   saveSlotAsCustomPreset: (slotId: ColorSlotIndex, name: string) => SavedPainterPipelinePreset | null;
+  renameCustomPreset: (presetId: string, nextName: string) => boolean;
   deleteCustomPreset: (presetId: string) => void;
   importCustomPresetsJson: (rawJson: string) => ImportPresetsResult;
   exportCustomPresetsJson: () => string;
@@ -99,23 +103,6 @@ export interface SupportPainterStoreState {
 }
 
 const mapSet = <K, V>(m: Map<K, V>, k: K, v: V) => { const n = new Map(m); n.set(k, v); return n; };
-
-function commitSlotConfigOps(
-  s: SupportPainterStoreState,
-  slotId: ColorSlotIndex,
-  operations: ModifierStageConfig[],
-  slotsOverride?: ColorSlot[],
-) {
-  const slotConfigs = { ...s.slotConfigs, [slotId]: { ...s.slotConfigs[slotId], operations } };
-  const slots = slotsOverride ?? s.slots;
-  return {
-    slots,
-    slotConfigs,
-    slotConfigsByModel: s.currentModelId ? mapSet(s.slotConfigsByModel, s.currentModelId, cloneSlotConfigs(slotConfigs)) : s.slotConfigsByModel,
-    slotsByModel: slotsOverride && s.currentModelId ? mapSet(s.slotsByModel, s.currentModelId, cloneColorSlots(slots)) : s.slotsByModel,
-    overlayVersion: s.overlayVersion + 1,
-  };
-}
 
 export const useSupportPainterStore = create<SupportPainterStoreState>((set, get) => ({
   ...createInitialPainterStoreFields(),
@@ -276,7 +263,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
 
   addSlotOperation: (slotId, type, overrides) => {
     const created = cloneModifierStage({ ...createDefaultOperation(type, slotId), ...overrides });
-    set((s) => commitSlotConfigOps(s, slotId, [...s.slotConfigs[slotId].operations, created]));
+    set((s) => buildCommitSlotConfigOpsPatch(s, slotId, [...s.slotConfigs[slotId].operations, created]));
     return created;
   },
   updateSlotOperation: (slotId, stageIdOrIndex, patch) => set((s) => {
@@ -285,12 +272,12 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     if (idx === -1) return s;
     const nextOps = [...ops];
     nextOps[idx] = patchModifierStage(ops[idx], patch);
-    return commitSlotConfigOps(s, slotId, nextOps);
+    return buildCommitSlotConfigOpsPatch(s, slotId, nextOps);
   }),
   removeSlotOperation: (slotId, stageIdOrIndex) => set((s) => {
     const ops = s.slotConfigs[slotId].operations;
     const idx = resolveStageIndex(ops, stageIdOrIndex);
-    return idx === -1 ? s : commitSlotConfigOps(s, slotId, ops.filter((_, i) => i !== idx));
+    return idx === -1 ? s : buildCommitSlotConfigOpsPatch(s, slotId, ops.filter((_, i) => i !== idx));
   }),
   reorderSlotOperations: (slotId, fromIndex, toIndex) => set((s) => {
     const ops = s.slotConfigs[slotId].operations;
@@ -298,18 +285,31 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     const nextOps = [...ops];
     const [moved] = nextOps.splice(fromIndex, 1);
     nextOps.splice(toIndex, 0, moved);
-    return commitSlotConfigOps(s, slotId, nextOps);
+    return buildCommitSlotConfigOpsPatch(s, slotId, nextOps);
   }),
   applyPipelinePresetToSlot: (slotId, presetId) => set((s) => {
     const nextOps = resolvePresetOperations(slotId, presetId, s.savedPresets);
     if (!nextOps) return s;
-    return commitSlotConfigOps(s, slotId, nextOps, s.slots.map((slot) => (slot.id === slotId ? { ...slot, presetId } : slot)));
+    return buildCommitSlotConfigOpsPatch(s, slotId, nextOps, s.slots.map((slot) => (slot.id === slotId ? { ...slot, presetId } : slot)));
   }),
+  applyDraftSlotConfigs: (slotConfigs, slots) => {
+    const modelId = get().currentModelId;
+    set((s) => buildApplyDraftSlotConfigsPatch(s, slotConfigs, slots));
+    markModelDirtySinceBuild(modelId);
+  },
   saveSlotAsCustomPreset: (slotId, name) => {
     const res = upsertCustomPreset(get().savedPresets, name, get().slotConfigs[slotId].operations, createRegionUuid);
     if (!res) return null;
     set({ savedPresets: res.nextPresets });
     return res.preset;
+  },
+  renameCustomPreset: (presetId, nextName) => {
+    const prev = get().savedPresets;
+    const next = renameCustomPresetInList(prev, presetId, nextName);
+    if (!next.some((p, i) => p !== prev[i])) return false;
+    persistSavedPresets(next);
+    set({ savedPresets: next });
+    return true;
   },
   deleteCustomPreset: (presetId) => set((s) => {
     const savedPresets = s.savedPresets.filter((p) => p.id !== presetId);
