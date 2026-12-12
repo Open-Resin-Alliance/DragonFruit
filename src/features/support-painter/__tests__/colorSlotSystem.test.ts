@@ -39,7 +39,7 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     setSupportPainterStrokeActive(false);
   });
 
-  it('defines Slots 0..9 with Slot 0 as blocker, Slots 1..3 presets, and default match checks', () => {
+  it('defines Slots 0..9 with Slot 0 as blocker, Slots 1..4 presets, and default match checks', () => {
     const state = useSupportPainterStore.getState();
     assert.equal(state.slots.length, 10);
     assert.equal(state.slots[0].id, 0);
@@ -48,7 +48,8 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     assert.equal(state.slots[1].presetId, 'anchor');
     assert.equal(state.slots[2].presetId, 'structure');
     assert.equal(state.slots[3].presetId, 'detail');
-    for (let i = 4; i <= 9; i++) {
+    assert.equal(state.slots[4].presetId, 'contour');
+    for (let i = 5; i <= 9; i++) {
       assert.equal(state.slots[i].presetId, null);
     }
     assert.equal(painterSlotsMatchDefault(state.slots), true);

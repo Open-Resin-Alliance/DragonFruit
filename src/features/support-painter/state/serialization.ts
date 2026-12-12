@@ -1,20 +1,23 @@
-import {
-  DEFAULT_COLOR_SLOTS,
-  createDefaultSlotConfigs,
-  createDefaultSlotPipelineConfig,
-} from '../core/types';
+import { DEFAULT_COLOR_SLOTS } from '../core/types';
 import type {
   ColorSlot,
   ColorSlotIndex,
   EyedropperState,
   IsolationState,
-  ModifierStageConfig,
   OverlayTreeNode,
   OverlayTreeSerializedV2,
   PaintRegion,
   SerializedPaintRegion,
   SlotPipelineConfig,
 } from '../core/types';
+import {
+  cloneModifierStage,
+  createDefaultSlotConfigs,
+  createDefaultSlotPipelineConfig,
+  slotPipelineConfigMatchesDefault,
+} from './presetLibrary';
+
+export { cloneModifierStage };
 
 export const COLOR_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 
@@ -67,20 +70,6 @@ export function cloneColorSlots(slots: readonly ColorSlot[]): ColorSlot[] {
     ...slot,
     manualOverrides: slot.manualOverrides ? structuredClone(slot.manualOverrides) : undefined,
   }));
-}
-
-export function cloneModifierStage(stage: ModifierStageConfig): ModifierStageConfig {
-  return {
-    ...stage,
-    transferCurve: {
-      ...stage.transferCurve,
-      controlPoints: stage.transferCurve.controlPoints
-        ? ([...stage.transferCurve.controlPoints] as [number, number, number, number])
-        : undefined,
-    },
-    suppression: { ...stage.suppression },
-    branchConsolidation: stage.branchConsolidation ? { ...stage.branchConsolidation } : undefined,
-  };
 }
 
 export function cloneSlotConfigs(
@@ -174,8 +163,10 @@ export function painterSlotsMatchDefault(slots: readonly ColorSlot[]): boolean {
 export function painterSlotConfigsMatchDefault(
   configs: Record<ColorSlotIndex, SlotPipelineConfig>,
 ): boolean {
-  const defaults = createDefaultSlotConfigs();
-  return COLOR_SLOT_INDICES.every((id) => JSON.stringify(configs[id]) === JSON.stringify(defaults[id]));
+  return COLOR_SLOT_INDICES.every((id) => {
+    const cfg = configs[id];
+    return cfg !== undefined && cfg.slotId === id && slotPipelineConfigMatchesDefault(cfg);
+  });
 }
 
 export interface SupportPainterModelSnapshot {

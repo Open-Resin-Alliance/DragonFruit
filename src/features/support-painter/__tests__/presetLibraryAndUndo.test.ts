@@ -3,11 +3,13 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import { clearHistory, getRedoCount, getUndoCount, redo, undo } from '@/history/historyStore';
 import { addRoot, addSupportEntity, getSnapshot, resetStore } from '@/supports/state';
 import type { Roots, Trunk } from '@/supports/types';
-import type { PaintRegion } from '../core';
+import { DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs, createDefaultSlotPipelineConfig, type PaintRegion } from '../core';
 import {
+  BUILT_IN_PAINTER_PRESETS,
   BUILT_IN_PRESET_IDS,
   SAVED_PAINTER_PRESETS_STORAGE_KEY,
   createBuiltInSlotOperations,
+  createDefaultOperation,
   exportPresetsToJson,
   getOrCreateOverlayTreeManager,
   importPresetsFromJson,
@@ -17,7 +19,9 @@ import {
   purgeRoiSupportsWithSnapshot,
   pushSupportPainterStrokeHistory,
   registerSupportPainterHistoryHandlers,
+  renameCustomPreset,
   serializePaintRegions,
+  slotMatchesV4Default,
   useSupportPainterStore,
 } from '../state';
 
@@ -108,21 +112,119 @@ describe('Support Painter preset library & compound undo/redo', () => {
     }
   });
 
-  it('builds all built-in presets and applies them to slots with fresh stage IDs', () => {
+  it('builds all built-in V4 presets with flat 2.0mm baseline, Slot 4 contour midline, micro 1.2/1.6mm, and zero Detail/Structural inversion', () => {
+    assert.deepEqual(BUILT_IN_PRESET_IDS, ['anchor', 'structure', 'detail', 'contour', 'micro']);
+    assert.equal(Object.keys(BUILT_IN_PAINTER_PRESETS).length, 5);
+
+    for (const stageType of ['minima', 'perimeter', 'infill'] as const) {
+      const defOp = createDefaultOperation(stageType, 5);
+      assert.equal(defOp.transferCurve.type, 'linear');
+      assert.equal(defOp.transferCurve.baseSpacingMm, 2.0);
+      assert.equal(defOp.transferCurve.endSpacingMm, 2.0);
+    }
+
     for (const presetId of BUILT_IN_PRESET_IDS) {
       const ops = createBuiltInSlotOperations(presetId, 2);
       assert.equal(ops.length, 3);
       assert.deepEqual(ops.map((o) => o.type), ['minima', 'perimeter', 'infill']);
       assert.ok(ops.every((o) => o.presetId === presetId));
+      // All V4 built-ins are flat linear curves (base === end)
+      for (const op of ops) {
+        assert.equal(op.transferCurve.type, 'linear');
+        assert.equal(op.transferCurve.baseSpacingMm, op.transferCurve.endSpacingMm);
+      }
     }
 
+    // Verify Slot 1..4 defaults & zero Detail > Structural spacing inversion
+    const defaults = createDefaultSlotConfigs();
+    assert.equal(defaults[0].isBlocker, true);
+    assert.equal(defaults[0].operations.length, 0);
+
+    const structureOps = defaults[2].operations;
+    const detailOps = defaults[3].operations;
+    for (let i = 0; i < 3; i++) {
+      assert.ok(
+        detailOps[i].transferCurve.baseSpacingMm <= structureOps[i].transferCurve.baseSpacingMm,
+        'Detail spacing must never exceed Structural spacing',
+      );
+      assert.equal(detailOps[i].transferCurve.baseSpacingMm, 2.0);
+      assert.equal(structureOps[i].transferCurve.baseSpacingMm, 2.0);
+    }
+    assert.equal(defaults[1].operations[1].insetDistanceMm, 0.4);
+    assert.equal(defaults[2].operations[1].insetDistanceMm, 0.35);
+    assert.equal(defaults[3].operations[1].insetDistanceMm, 0.25);
+    assert.equal(defaults[3].operations[2].infillPattern, 'honeycomb');
+
+    // Slot 4 contour preset: midline perimeter enabled, minima & infill disabled
+    const slot4 = defaults[4].operations;
+    assert.equal(slot4[0].enabled, false);
+    assert.equal(slot4[1].enabled, true);
+    assert.equal(slot4[1].placementMode, 'midline');
+    assert.equal(slot4[1].insetDistanceMm, 0.25);
+    assert.equal(slot4[2].enabled, false);
+
+    // Slots 5..9: presetId null, flat 2.0mm operations
+    for (const slotId of [5, 6, 7, 8, 9] as const) {
+      const cfg = createDefaultSlotPipelineConfig(slotId);
+      assert.equal(cfg.operations.length, 3);
+      for (const op of cfg.operations) {
+        assert.equal(op.presetId, null);
+        assert.equal(op.transferCurve.baseSpacingMm, 2.0);
+        assert.equal(op.transferCurve.endSpacingMm, 2.0);
+      }
+    }
+
+    // Applying built-in 'micro' preset uses flat 1.2 / 1.2 / 1.6 mm
     const store = useSupportPainterStore.getState();
     store.setCurrentModelId('model-preset');
     store.applyPipelinePresetToSlot(2, 'micro');
     const state = useSupportPainterStore.getState();
     assert.equal(state.slots[2].presetId, 'micro');
-    assert.equal(state.slotConfigs[2].operations[0].transferCurve.baseSpacingMm, 0.75);
+    assert.equal(state.slotConfigs[2].operations[0].transferCurve.baseSpacingMm, 1.2);
+    assert.equal(state.slotConfigs[2].operations[0].transferCurve.endSpacingMm, 1.2);
+    assert.equal(state.slotConfigs[2].operations[1].transferCurve.baseSpacingMm, 1.2);
+    assert.equal(state.slotConfigs[2].operations[1].insetDistanceMm, 0.18);
+    assert.equal(state.slotConfigs[2].operations[2].transferCurve.baseSpacingMm, 1.6);
+    assert.equal(state.slotConfigs[2].operations[2].transferCurve.endSpacingMm, 1.6);
     assert.equal(state.slotConfigs[2].operations[2].infillPattern, 'grid');
+    assert.equal(state.slotConfigs[2].operations[2].insetMarginMm, 0.35);
+  });
+
+  it('validates slotMatchesV4Default and renameCustomPreset pure helpers', () => {
+    const configs = createDefaultSlotConfigs();
+    for (let i = 0; i < DEFAULT_COLOR_SLOTS.length; i++) {
+      const slot = DEFAULT_COLOR_SLOTS[i];
+      assert.equal(slotMatchesV4Default(slot, configs[slot.id], slot), true);
+    }
+
+    // Mutating spacing or slot metadata breaks V4 default match
+    const modifiedConfig = {
+      ...configs[1],
+      operations: configs[1].operations.map((op, idx) =>
+        idx === 0 ? { ...op, transferCurve: { ...op.transferCurve, baseSpacingMm: 1.5 } } : op,
+      ),
+    };
+    assert.equal(slotMatchesV4Default(DEFAULT_COLOR_SLOTS[1], modifiedConfig, DEFAULT_COLOR_SLOTS[1]), false);
+    assert.equal(
+      slotMatchesV4Default({ ...DEFAULT_COLOR_SLOTS[1], name: 'Renamed' }, configs[1], DEFAULT_COLOR_SLOTS[1]),
+      false,
+    );
+
+    const presets = [
+      { id: 'p1', name: 'Rig Alpha', operations: createBuiltInSlotOperations('anchor', 1), updatedAt: 100 },
+      { id: 'p2', name: 'Rig Beta', operations: createBuiltInSlotOperations('micro', 2), updatedAt: 200 },
+    ];
+    // Empty / whitespace / duplicate (case-insensitive) / missing id are no-ops
+    assert.deepEqual(renameCustomPreset(presets, 'p1', '   ').map((p) => p.name), ['Rig Alpha', 'Rig Beta']);
+    assert.deepEqual(renameCustomPreset(presets, 'p1', 'rig beta').map((p) => p.name), ['Rig Alpha', 'Rig Beta']);
+    assert.deepEqual(renameCustomPreset(presets, 'missing', 'New Name').map((p) => p.name), ['Rig Alpha', 'Rig Beta']);
+
+    // Trims valid name and allows case-only self rename
+    const renamed = renameCustomPreset(presets, 'p1', '  Heavy Rig  ');
+    assert.equal(renamed[0].name, 'Heavy Rig');
+    assert.equal(renamed[1].name, 'Rig Beta');
+    const caseRenamed = renameCustomPreset(renamed, 'p1', 'heavy rig');
+    assert.equal(caseRenamed[0].name, 'heavy rig');
   });
 
   it('persists, deletes, exports, imports custom presets and rejects malformed JSON cleanly', () => {
@@ -159,54 +261,16 @@ describe('Support Painter preset library & compound undo/redo', () => {
     // Reject malformed JSON, bad version, and invalid operation structures
     assert.equal(importPresetsFromJson('{not json').ok, false);
     assert.equal(importPresetsFromJson(JSON.stringify({ version: 2, presets: [] })).ok, false);
-    assert.equal(
-      importPresetsFromJson(
-        JSON.stringify({
-          version: 1,
-          presets: [
-            {
-              id: 'bad-op',
-              name: 'Bad Op',
-              updatedAt: 1,
-              operations: [
-                {
-                  id: 's1',
-                  type: 'invalid-stage',
-                  enabled: true,
-                  transferCurve: { type: 'linear', baseSpacingMm: 1, endSpacingMm: 2 },
-                  suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true },
-                },
-              ],
-            },
-          ],
-        }),
-      ).ok,
-      false,
-    );
-    assert.equal(
-      importPresetsFromJson(
-        JSON.stringify({
-          version: 1,
-          presets: [
-            {
-              id: 'neg-spacing',
-              name: 'Neg Spacing',
-              updatedAt: 1,
-              operations: [
-                {
-                  id: 's1',
-                  type: 'minima',
-                  enabled: true,
-                  transferCurve: { type: 'linear', baseSpacingMm: -1, endSpacingMm: 2 },
-                  suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true },
-                },
-              ],
-            },
-          ],
-        }),
-      ).ok,
-      false,
-    );
+    const badStageJson = JSON.stringify({
+      version: 1,
+      presets: [{ id: 'bad-op', name: 'Bad Op', updatedAt: 1, operations: [{ id: 's1', type: 'invalid-stage', enabled: true, transferCurve: { type: 'linear', baseSpacingMm: 1, endSpacingMm: 2 }, suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true } }] }],
+    });
+    const negSpacingJson = JSON.stringify({
+      version: 1,
+      presets: [{ id: 'neg-spacing', name: 'Neg Spacing', updatedAt: 1, operations: [{ id: 's1', type: 'minima', enabled: true, transferCurve: { type: 'linear', baseSpacingMm: -1, endSpacingMm: 2 }, suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true } }] }],
+    });
+    assert.equal(importPresetsFromJson(badStageJson).ok, false);
+    assert.equal(importPresetsFromJson(negSpacingJson).ok, false);
 
     // Verify SSR / missing window safety (never accesses globalThis.localStorage when window is undefined)
     delete (globalThis as { window?: unknown }).window;

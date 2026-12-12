@@ -33,7 +33,7 @@ export interface ProcessInfillOptions {
   presetId?: string | null;
 }
 
-const DEFAULT_CURVE: TransferCurveConfig = { type: 'linear', baseSpacingMm: 3.0, endSpacingMm: 3.0 };
+const DEFAULT_CURVE: TransferCurveConfig = { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 };
 
 /**
  * 3D spatial hash with symmetric variable-density spacing (`Math.max(required, existing)`)
@@ -112,7 +112,7 @@ export function processInfill(options: ProcessInfillOptions): SupportCandidate[]
     geometry,
     triangleIds,
     pattern = 'poisson',
-    baseSpacingMm = 3.0,
+    baseSpacingMm = 2.0,
     transferCurve,
     insetMarginMm = 0,
     minOverhangNormalZ,

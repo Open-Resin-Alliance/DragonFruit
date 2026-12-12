@@ -20,6 +20,7 @@ const BUILT_IN_LABELS: Record<BuiltInPainterPresetId, MessageDescriptor> = {
   anchor: msg`Anchor`,
   structure: msg`Structure`,
   detail: msg`Detail`,
+  contour: msg`Contour`,
   micro: msg`Micro`,
 };
 
@@ -99,7 +100,7 @@ export const PresetLibraryPopover: React.FC<PresetLibraryPopoverProps> = ({
       </div>
 
       {/* Built-in Presets */}
-      <div className="grid grid-cols-4 gap-1">
+      <div className="grid grid-cols-5 gap-1">
         {BUILT_IN_PRESET_IDS.map((id) => (
           <Button
             key={id}

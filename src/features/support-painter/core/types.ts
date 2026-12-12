@@ -20,7 +20,7 @@ export const DEFAULT_COLOR_SLOTS: ColorSlot[] = [
   { id: 1, name: 'Base & Anchor', color: '#38BDF8', isBlocker: false, visible: true, locked: false, presetId: 'anchor' },
   { id: 2, name: 'Structural', color: '#F97316', isBlocker: false, visible: true, locked: false, presetId: 'structure' },
   { id: 3, name: 'Detail', color: '#4ADE80', isBlocker: false, visible: true, locked: false, presetId: 'detail' },
-  { id: 4, name: 'Fillet & Contour', color: '#A78BFA', isBlocker: false, visible: true, locked: false, presetId: null },
+  { id: 4, name: 'Fillet & Contour', color: '#A78BFA', isBlocker: false, visible: true, locked: false, presetId: 'contour' },
   { id: 5, name: 'Custom Slot 5', color: '#EC4899', isBlocker: false, visible: true, locked: false, presetId: null },
   { id: 6, name: 'Custom Slot 6', color: '#F59E0B', isBlocker: false, visible: true, locked: false, presetId: null },
   { id: 7, name: 'Custom Slot 7', color: '#06B6D4', isBlocker: false, visible: true, locked: false, presetId: null },
@@ -173,47 +173,12 @@ export interface SlotPipelineConfig {
   operations: ModifierStageConfig[];
 }
 
-export function createDefaultSlotPipelineConfig(slotId: ColorSlotIndex): SlotPipelineConfig {
-  if (slotId === 0) return { slotId: 0, isBlocker: true, blockerBufferMm: 0.1, operations: [] };
-  const presets: Record<number, { base: number; end: number; preset: string | null }> = {
-    1: { base: 1.5, end: 2.5, preset: 'anchor' },
-    2: { base: 2.5, end: 4.0, preset: 'structure' },
-    3: { base: 3.5, end: 5.5, preset: 'detail' },
-  };
-  const { base, end, preset } = presets[slotId] ?? { base: 2.5, end: 4.0, preset: null };
-  return {
-    slotId,
-    isBlocker: false,
-    blockerBufferMm: 0.1,
-    operations: [
-      {
-        id: `slot-${slotId}-minima`, type: 'minima', enabled: true, label: 'Local Minima', presetId: preset,
-        transferCurve: { type: 'linear', baseSpacingMm: base, endSpacingMm: end },
-        suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 1.0 },
-        branchConsolidation: { enabled: true, searchRadiusMm: 4.0, maxBranchAngleDeg: 45 },
-        maxNormalZ: -0.15,
-      },
-      {
-        id: `slot-${slotId}-perimeter`, type: 'perimeter', enabled: true, label: 'Perimeter Contour', presetId: preset,
-        transferCurve: { type: 'linear', baseSpacingMm: base, endSpacingMm: end },
-        suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 0.9 },
-        placementMode: 'boundary', insetDistanceMm: 0.35, wrapFraction: 1.0, ridgeAngleThresholdDeg: 30, inflectionSensitivity: 0.5,
-      },
-      {
-        id: `slot-${slotId}-infill`, type: 'infill', enabled: true, label: 'Surface Infill', presetId: preset,
-        transferCurve: { type: 'linear', baseSpacingMm: base * 1.25, endSpacingMm: end * 1.25 },
-        suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 0.85 },
-        infillPattern: 'poisson', insetMarginMm: 0.5, minOverhangNormalZ: -0.25,
-      },
-    ],
-  };
-}
-
-export function createDefaultSlotConfigs(): Record<ColorSlotIndex, SlotPipelineConfig> {
-  const configs = {} as Record<ColorSlotIndex, SlotPipelineConfig>;
-  for (const id of [0, 1, 2, 3, 4, 5, 6, 7, 8, 9] as const) configs[id] = createDefaultSlotPipelineConfig(id);
-  return configs;
-}
+export {
+  createDefaultOperation,
+  createDefaultSlotConfigs,
+  createDefaultSlotPipelineConfig,
+  type BuiltInPainterPresetId,
+} from '../state/presetLibrary';
 
 export interface SupportCandidate {
   id: string;

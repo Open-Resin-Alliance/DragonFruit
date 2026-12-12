@@ -29,7 +29,8 @@ export {
   type SuppressionTestResult, type TryInsertResult,
 } from './SuppressionIndex';
 export {
-  buildFullMeshTopology, extractWorldRoiGeometry,
+  buildFullMeshTopology, computeMatrixWorldSignature, extractWorldRoiGeometry,
+  getOrBuildFullMeshTopology,
   type FullMeshVertexTopology, type WorldRoiExtractionInput,
   type WorldRoiExtractionResult, type WorldTriangleRecord,
 } from './worldRoiExtractor';

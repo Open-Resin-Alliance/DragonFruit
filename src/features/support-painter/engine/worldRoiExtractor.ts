@@ -122,6 +122,42 @@ export function buildFullMeshTopology(
   };
 }
 
+interface CachedFullMeshTopology {
+  matrixSignature: string;
+  weldToleranceMm: number;
+  topology: FullMeshVertexTopology;
+}
+
+const fullMeshTopologyCache = new WeakMap<THREE.BufferGeometry, CachedFullMeshTopology>();
+
+export function computeMatrixWorldSignature(matrixWorld: THREE.Matrix4): string {
+  const e = matrixWorld.elements;
+  const parts = new Array<number>(16);
+  for (let i = 0; i < 16; i++) {
+    parts[i] = Math.round(e[i] * 10000);
+  }
+  return parts.join(',');
+}
+
+export function getOrBuildFullMeshTopology(
+  geometry: THREE.BufferGeometry,
+  matrixWorld: THREE.Matrix4 = new THREE.Matrix4(),
+  weldToleranceMm: number = 0.05,
+): FullMeshVertexTopology {
+  const matrixSignature = computeMatrixWorldSignature(matrixWorld);
+  const cached = fullMeshTopologyCache.get(geometry);
+  if (
+    cached &&
+    cached.matrixSignature === matrixSignature &&
+    cached.weldToleranceMm === weldToleranceMm
+  ) {
+    return cached.topology;
+  }
+  const topology = buildFullMeshTopology(geometry, matrixWorld, weldToleranceMm);
+  fullMeshTopologyCache.set(geometry, { matrixSignature, weldToleranceMm, topology });
+  return topology;
+}
+
 /**
  * Extracts painted macro faces and subdivided quadtree leaves into conformed world-space
  * geometry alongside full-mesh welded 1-ring topology.
@@ -135,7 +171,7 @@ export function extractWorldRoiGeometry(input: WorldRoiExtractionInput): WorldRo
   const triCount = getTriangleCount(geometry);
   const normAttr = geometry.getAttribute('normal');
 
-  const fullMeshTopology = buildFullMeshTopology(geometry, matrixWorld, weldToleranceMm);
+  const fullMeshTopology = getOrBuildFullMeshTopology(geometry, matrixWorld, weldToleranceMm);
   const welder = new SpatialVertexWelder(weldToleranceMm);
   const weldedIndices: number[] = [];
   const rawRegionFaces = new Map<string, number[]>();
@@ -146,17 +182,33 @@ export function extractWorldRoiGeometry(input: WorldRoiExtractionInput): WorldRo
   const treeMap = overlayTreeManager?.getTree().trees;
   const isTreeActive = (overlayTreeManager?.getFaceCount() ?? 0) > 0;
 
+  const treeFacesByRegion = new Map<string, number[]>();
+  if (treeMap && overlayTreeManager) {
+    treeMap.forEach((rootNode, faceId) => {
+      const faceRegions = overlayTreeManager.getRegionsForFace(faceId);
+      const addForRegion = (rid: string) => {
+        let list = treeFacesByRegion.get(rid);
+        if (!list) {
+          list = [];
+          treeFacesByRegion.set(rid, list);
+        }
+        list.push(faceId);
+      };
+      for (let i = 0; i < faceRegions.length; i++) addForRegion(faceRegions[i]);
+      if (rootNode.regionId && rootNode.regionId !== 'erase' && !faceRegions.includes(rootNode.regionId)) {
+        addForRegion(rootNode.regionId);
+      }
+    });
+  }
+
   for (const region of regions) {
     const faceBucket: number[] = [];
     rawRegionFaces.set(region.id, faceBucket);
 
     const faceIds = new Set<number>(region.faceIds);
-    if (treeMap && overlayTreeManager) {
-      treeMap.forEach((rootNode, faceId) => {
-        if (rootNode.regionId === region.id || overlayTreeManager.getRegionsForFace(faceId).includes(region.id)) {
-          faceIds.add(faceId);
-        }
-      });
+    const treeFaces = treeFacesByRegion.get(region.id);
+    if (treeFaces) {
+      for (let i = 0; i < treeFaces.length; i++) faceIds.add(treeFaces[i]);
     }
 
     faceIds.forEach((faceId) => {

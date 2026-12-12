@@ -39,8 +39,8 @@ export interface ProcessPerimeterOptions {
 
 const DEFAULT_CURVE: TransferCurveConfig = {
   type: 'linear',
-  baseSpacingMm: 2.5,
-  endSpacingMm: 2.5,
+  baseSpacingMm: 2.0,
+  endSpacingMm: 2.0,
 };
 
 function sampleOpenPolyline(
@@ -142,7 +142,7 @@ export function processPerimeter(options: ProcessPerimeterOptions): SupportCandi
     wrapFraction = 1.0,
     ridgeAngleThresholdDeg = 20.0,
     inflectionSensitivity = 0.5,
-    baseSpacingMm = 2.5,
+    baseSpacingMm = 2.0,
     transferCurve,
     slotId = 1,
     regionId,
