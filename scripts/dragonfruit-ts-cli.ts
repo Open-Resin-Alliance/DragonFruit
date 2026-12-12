@@ -30,8 +30,7 @@ import { createRequire } from 'module';
 import { v4 as uuidv4 } from 'uuid';
 import { parseVoxlAuto } from '../src/features/scene/voxl/codec';
 import { decodeVoxlBodyChunk, serializeVoxlDocumentV2 } from '../src/features/scene/voxl/codec-v2';
-import { reportAddressesTriangleSoup } from '../src/features/scene/voxl/classification';
-import { encodeDfim, mergeIndexedMeshes, type IndexedMeshArrays } from '../src/utils/dfim';
+import { decodeDfim, encodeDfim, mergeIndexedMeshes, type IndexedMeshArrays } from '../src/utils/dfim';
 import { geometryFromIndexedMesh, weldExactPositions } from '../src/utils/indexedGeometry';
 import {
   DYNAMIC_PLATE_ORDERING,
@@ -1565,13 +1564,15 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   }
   const { dxMm, dyMm } = plate.scope.offsetMm;
 
+  const tmpDir = makeTempDir('df-scene-slice-');
+
   // Phase 1: Load each model's STL and bake its scene transform into world
   // space. The vertices go to the orchestrator as-is (identity transform), so
   // the model triangles match the CLI's validated world output.
   const modelInputs: SceneSliceModelInput[] = [];
 
-  for (const model of visibleModels) {
-    let mesh: IndexedMeshArrays;
+  for (const [i, model] of visibleModels.entries()) {
+    let payloadPath: string;
 
     // Mesh modifiers (hollowing / hole punches) are reconstructed by the codec
     // from the MODL JSON + the HSRC/CAVT/PSRC snapshot chunks. Only a modifier
@@ -1590,16 +1591,12 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
     const meshBytes = LOADED_MESH_BYTES.get(model.id);
     const origBytes = LOADED_ORIG_BYTES.get(model.id);
     const embedded = modifiersBaked ? (meshBytes ?? origBytes) : (origBytes ?? meshBytes);
-    // Which payload these triangles came from. Only the MESH chunk is written with
-    // the `classification` boundary beside it — the ORIG chunk is the pristine
-    // original's bytes, addressed by neither.
-    let source: 'orig' | 'mesh' | 'file' = 'file';
     if (embedded) {
       // `embedded-chunk`/`embedded-file`: the codec already decoded the geometry
       // to STL bytes — no filesystem lookup needed.
-      mesh = parseBinaryStl(Buffer.from(embedded.buffer, embedded.byteOffset, embedded.byteLength));
-      source = embedded === origBytes ? 'orig' : 'mesh';
-      console.error(`  loading ${model.name}: <embedded ${source}${modifiersBaked ? ', baked-modifiers' : ''}>`);
+      payloadPath = resolve(tmpDir, `payload-${i}.stl`);
+      writeFileSync(payloadPath, embedded);
+      console.error(`  loading ${model.name}: <embedded ${embedded === origBytes ? 'orig' : 'mesh'}${modifiersBaked ? ', baked-modifiers' : ''}>`);
     } else if (model.mesh.mode === 'external-file' || model.mesh.fileName) {
       const meshFileName = model.mesh.fileName ?? model.name + '.stl';
       // Try mesh-dir, then absolute path, then cwd
@@ -1615,10 +1612,21 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       if (!meshPath) throw new Error(`Mesh file not found for model '${model.name}': tried ${candidates.join(', ')}`);
 
       console.error(`  loading ${model.name}: ${meshPath}`);
-      mesh = loadBinaryStl(meshPath);
+      payloadPath = meshPath;
     } else {
       throw new Error(`Model '${model.name}' has mesh.mode='${model.mesh.mode}' but no embedded bytes and no fileName`);
     }
+
+    const outDir = resolve(tmpDir, `classified-${i}`);
+    execFileSync(
+      rustCliPath(),
+      ['mesh', 'classify', payloadPath, '-o', outDir, ...(model.isSupportGeometry ? ['--support'] : [])],
+      { stdio: 'inherit' },
+    );
+    const mesh = decodeDfim(readFileSync(resolve(outDir, 'mesh.dfim')));
+    const { model_triangle_count: count } = JSON.parse(
+      readFileSync(resolve(outDir, 'classification.json'), 'utf-8'),
+    ) as { model_triangle_count: number | null };
 
     // Apply full scene transform (position + rotation + scale)
     applyVoxlTransform(mesh.positions, model.transform);
@@ -1630,23 +1638,15 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       console.error(`    transform: pos=(${t.position.x.toFixed(1)},${t.position.y.toFixed(1)},${t.position.z.toFixed(1)}) rot=(${t.rotation.x.toFixed(3)},${t.rotation.y.toFixed(3)},${t.rotation.z.toFixed(3)}) scale=(${t.scale.x},${t.scale.y},${t.scale.z})`);
     }
 
-    // The file's own model/support split. The GUI slices a loaded model by
+    // The payload's model/support split. The GUI slices a loaded model by
     // `model_triangle_count` (see `effectiveModelTriangleCount`), so a headless slice
     // has to place the same boundary: the first N triangles are model, the rest are
     // support. Emitted as two inputs — a support-classified model contributes zero
     // model triangles, and the orchestrator appends support-range triangles after
-    // every model's, which is the layout the engine expects. The rule that decides
-    // whether the boundary still addresses these bytes is shared with the app's own
-    // reader; see `reportAddressesTriangleSoup`.
-    const classification = source === 'mesh' ? model.classification : undefined;
+    // every model's, which is the layout the engine expects.
     const triangles = mesh.index.length / 3;
-    const boundary = classification
-      && !(model.isSupportGeometry ?? false)
-      && reportAddressesTriangleSoup(classification, triangles)
-      && classification.model_triangle_count != null
-      && classification.model_triangle_count > 0
-      && classification.model_triangle_count < triangles
-      ? classification.model_triangle_count
+    const boundary = !model.isSupportGeometry && count != null && count > 0 && count < triangles
+      ? count
       : null;
     if (boundary != null) {
       const cut = boundary * 3;
@@ -1687,7 +1687,6 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
   // records, raft); `--legacy-mesh` has the app's orchestrator build the whole
   // mesh here instead. Without a printer (raw engine defaults) only the model
   // geometry is sliced.
-  const tmpDir = makeTempDir('df-scene-slice-');
   let input: string[] = [];
   let meshParts: Iterable<Uint8Array> = [];
   let totalTriangles: number | undefined;

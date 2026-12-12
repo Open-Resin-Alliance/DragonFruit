@@ -2,14 +2,22 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { geometryFromSnapshot, restoreGeometryFromSnapshot, snapshotGeometryPositions } from '../geometrySnapshot';
+import { geometryFromSnapshot, restoreGeometryFromSnapshot, snapshotGeometryPositions, snapshotOrReference } from '../geometrySnapshot';
+import { encodeDfim } from '../dfim';
 import { ensureResidentMesh, residentMeshId } from '../residentMesh';
 import { fakeMeshStoreCore } from './helpers/fakeMeshStoreCore';
 import { installFakeWindow } from './helpers/fakeWindow';
 
-const store = fakeMeshStoreCore((cmd, args) => (
-  cmd === 'mesh_store_reweld_exact' ? { meshId: args.meshId } : undefined
-));
+const store = fakeMeshStoreCore((cmd, args) => {
+  if (cmd === 'mesh_store_reweld_exact') return { meshId: args.meshId };
+  if (cmd === 'voxl_load_modifier_mesh') return { meshId: 'voxl-snapshot', vertexCount: 3, triangleCount: 1 };
+  return undefined;
+});
+// One welded triangle, as the native side loads a 36-byte snapshot chunk.
+store.entries.set('voxl-snapshot', encodeDfim({
+  positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+  index: new Uint32Array([0, 1, 2]),
+}));
 const restoreWindow = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.core.invoke } });
 test.after(() => restoreWindow());
 
@@ -71,4 +79,23 @@ test('a resident copy the store lost falls back to the TypeScript restore', asyn
   assert.ok(restored);
   assert.equal(residentMeshId(restored), null);
   assert.deepEqual([...restored.getAttribute('position').array], [100, 0, 0, 101, 0, 0, 100, 1, 0]);
+});
+
+const snapshotRange = { sourceId: 'v1', offset: 64, compressedSize: 30, compression: 1, uncompressedSize: 36 };
+
+test('a snapshot in the scene file is loaded natively and stays a reference while unchanged', async () => {
+  const restored = await restoreGeometryFromSnapshot({ sourcePositionsRange: snapshotRange, sourcePositionCount: 3 });
+  assert.ok(restored);
+  assert.deepEqual([...restored.getAttribute('position').array], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+  assert.deepEqual(snapshotOrReference(restored), { sourcePositionsRange: snapshotRange, sourcePositionCount: 3 });
+
+  restored.getAttribute('position').needsUpdate = true;
+  const edited = snapshotOrReference(restored);
+  assert.equal(edited.sourcePositionsRange, undefined);
+  assert.ok(edited.sourcePositionsBase64);
+  assert.equal(edited.sourcePositionCount, 3);
+});
+
+test('a snapshot chunk whose triangles disagree with its count restores nothing', async () => {
+  assert.equal(await restoreGeometryFromSnapshot({ sourcePositionsRange: snapshotRange, sourcePositionCount: 6 }), null);
 });

@@ -271,10 +271,23 @@ export type BuildVoxlDocumentInput = {
   materials?: unknown[];
 };
 
-export interface PrecompressedChunk {
-  data: Uint8Array;
+/** A chunk's stored bytes inside a VOXL file a native source holds open. */
+export interface VoxlFileRange {
+  sourceId: string;
+  offset: number;
+  compressedSize: number;
   compression: number;
   uncompressedSize: number;
+}
+
+export interface PrecompressedChunk {
+  data: Uint8Array | VoxlFileRange;
+  compression: number;
+  uncompressedSize: number;
+}
+
+export function storedChunkLength(data: Uint8Array | VoxlFileRange): number {
+  return data instanceof Uint8Array ? data.length : data.compressedSize;
 }
 
 /**
@@ -283,36 +296,55 @@ export interface PrecompressedChunk {
  * V2 binary files provide pre-decoded mesh bytes in `meshBytes`,
  * keyed by model ID, so the consumer can skip base64 round-trips.
  */
-/** Where a model's mesh chunk sits inside the container it was read from. */
-export type VoxlMeshRange = {
+/** Where a chunk sits inside the container it was read from. */
+export type VoxlChunkRange = {
   /** Byte offset of the chunk's data in the file. */
   offset: number;
   /** Length of the stored (compressed) bytes. */
   compressedSize: number;
-  /** Length once decompressed, as the directory records it. */
-  uncompressedSize: number;
   /** The container's compression code: 0 none, 1 zlib. */
   compression: number;
+  /** Length once decompressed, as the directory records it. */
+  uncompressedSize: number;
+};
+
+/** A chunk of the opened file: its directory index and where it is stored. */
+export type VoxlIndexedChunk = { index: number; range: VoxlChunkRange };
+
+/** What `voxl_open_file` returns. Missing optional JSON chunks are null. */
+export type VoxlOpenResult = {
+  sourceId: string;
+  meta: VoxlMeta;
+  scene: VoxlSceneState | null;
+  models: VoxlModelEntry[] | null;
+  supports: DragonfruitImportFormat;
+  extensions: Record<string, unknown> | null;
+  materials: unknown[] | null;
+  meshes: VoxlIndexedChunk[];
+  bodies: VoxlIndexedChunk[];
+  originals: VoxlIndexedChunk[];
+  modifiers: Array<{ kind: 'HSRC' | 'CAVT' | 'PSRC'; index: number; range: VoxlChunkRange }>;
 };
 
 export type ParsedVoxlResult = {
   /** The parsed document normalised to V1 schema shape. */
   document: VoxlDocumentV1;
-  /** Pre-decoded mesh bytes keyed by model ID (populated for V2 files, and empty
-   *  for the models a deferred parse left to the native loader by range). */
+  /** Pre-decoded mesh bytes keyed by model ID (populated for V2 bytes parses). */
   meshBytes: Map<string, Uint8Array>;
   /**
-   * Mesh chunk locations keyed by model ID, when the parse deferred them
-   * (`deferMeshChunks`): the native loader reads and inflates these itself, so a
-   * scene load never holds 677 MB of mesh bytes in the webview. A model with a
-   * range has no entry in `meshBytes`, and a caller that cannot reach the file
-   * (no path) must parse without deferring.
+   * Set when Rust opened the file (`voxl_open_file`): the ranges of each model's MESH,
+   * BODY and ORIG chunks, keyed by model ID, which the import loads natively.
    */
-  meshRanges?: Map<string, VoxlMeshRange>;
+  native?: {
+    sourceId: string;
+    meshRanges: Map<string, VoxlFileRange>;
+    bodyRanges: Map<string, VoxlFileRange>;
+    originalRanges: Map<string, VoxlFileRange>;
+  };
   /** Pre-decoded original full-res mesh bytes keyed by model ID (if ORIG chunk present). */
   originalMeshBytes?: Map<string, Uint8Array>;
   /** Pre-compressed original mesh chunks for lazy decompression. */
-  originalMeshChunks?: Map<string, PrecompressedChunk>;
+  originalMeshChunks?: Map<string, PrecompressedChunk & { data: Uint8Array }>;
   /** The detected layout revision of a binary file (2.1 inline, 3.1 chunked), or 1 for V1 JSON. */
   sourceVersion: number;
   /** Raw `BODY` chunk payloads keyed by model ID (V3.4). */

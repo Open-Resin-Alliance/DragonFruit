@@ -7,6 +7,7 @@ import {
   serializeVoxlDocumentV2,
 } from '../codec-v2';
 import { MeshChunkStore } from '../meshChunkStore';
+import type { PrecompressedChunk } from '../types';
 import {
   countVoxlChunks,
   meshLike,
@@ -43,10 +44,10 @@ describe('Full-Resolution Mesh Embedding (ORIG Chunk)', () => {
       const meshBytesMap = new Map<number, Uint8Array>([[0, PREVIEW_MESH]]);
       const sha256Map = new Map<number, string>([[0, previewBaked.sha256]]);
 
-      const precompressed = new Map<number, { data: Uint8Array; compression: number; uncompressedSize: number }>([
+      const precompressed = new Map<number, PrecompressedChunk>([
         [0, { data: previewBaked.data, compression: previewBaked.compression, uncompressedSize: previewBaked.uncompressedSize }],
       ]);
-      const precompressedOriginal = new Map<number, { data: Uint8Array; compression: number; uncompressedSize: number }>([
+      const precompressedOriginal = new Map<number, PrecompressedChunk>([
         [0, { data: origBaked.data, compression: origBaked.compression, uncompressedSize: origBaked.uncompressedSize }],
       ]);
 

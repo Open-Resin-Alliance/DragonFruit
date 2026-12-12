@@ -7,8 +7,9 @@ import { reportAddressesTriangleSoup } from '@/features/scene/voxl/classificatio
 import { resolveModelMeshModifiers } from '@/features/mesh-modifiers/meshModifierStore';
 import { KNOWN_SOURCE_EXTENSION_STRIP_RE } from '@/features/plugins/pluginFileTypeExtensions';
 import { getProfileStoreSnapshot } from '@/features/profiles/profileStore';
-import { buildSupportExportFromStores, serializeVoxlDocumentV2, serializeVoxlDocumentV2Streaming, VoxlSizeLimitError, VoxlUnchangedError, type PrecompressedChunk, type VoxlChunkCache, type VoxlChunkReportEntry, type VoxlPrinterBundle } from '@/features/scene/voxl';
-import { type BakedChunk, meshChunkStore } from '@/features/scene/voxl/meshChunkStore';
+import { buildSupportExportFromStores, serializeVoxlDocumentV2, serializeVoxlDocumentV2Streaming, VoxlSizeLimitError, VoxlSourceChangedError, VoxlUnchangedError, type PrecompressedChunk, type VoxlChunkCache, type VoxlChunkReportEntry, type VoxlFileRange, type VoxlPrinterBundle } from '@/features/scene/voxl';
+import { type BakedChunk, type ChunkSlot, meshChunkStore } from '@/features/scene/voxl/meshChunkStore';
+import { readVoxlFileRange } from '@/features/scene/voxl/voxlSource';
 import { buildScopedSupportExportDocument, buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { VOXL_PLATE_ORDERING_EXTENSION, VOXL_PLATE_ORIGIN_EXTENSION, type PlateOrdering } from '@/features/scene/plates/plateCascade';
 import type { PlateOriginMode } from '@/features/scene/plates/plateLayout';
@@ -300,6 +301,22 @@ export class ExportManager {
       modelId: model.id,
       signature,
       encode: () => this.exportModelAsEmbeddedBinaryStlBytes(model),
+    });
+  }
+
+  /**
+   * Records a chunk the opened scene file already holds as this model's, so a save
+   * copies it from the file instead of encoding the geometry again.
+   */
+  static adoptFileChunk(model: LoadedModel, slot: ChunkSlot, chunk: PrecompressedChunk, sha256: string): Promise<BakedChunk> {
+    return meshChunkStore.bake({
+      modelId: model.id,
+      slot,
+      signature: slot === 'preview' ? this.computeModelGeometrySignature(model) : `original:${model.id}`,
+      precompressed: { ...chunk, sha256 },
+      encode: () => {
+        throw new Error('meshChunkStore: a file chunk is never encoded');
+      },
     });
   }
 
@@ -1201,6 +1218,7 @@ export class ExportManager {
       chunkCache?: VoxlChunkCache;
       previousFingerprint?: string;
       onFingerprint?: (fingerprint: string | undefined) => void;
+      _retriedAfterSourceChange?: boolean;
     } = {},
   ): Promise<string | null> {
     const {
@@ -1528,13 +1546,13 @@ export class ExportManager {
     if (useNativeWrite && prePickedNativePath && this.requiresAtomicCommit('voxl')) {
       try {
         let streamFingerprint = '';
-        await writeFileAtomicStreamedToNativePath(prePickedNativePath, async (emit) => {
+        await writeFileAtomicStreamedToNativePath(prePickedNativePath, async (emit, emitRange) => {
           const streamResult = await serializeVoxlDocumentV2Streaming(
             documentInput,
             meshBytesMap,
             sha256Map,
             emit,
-            serializeOptions,
+            { ...serializeOptions, emitFileRange: emitRange },
           );
           streamFingerprint = streamResult.fingerprint;
           // Only autosave supplies a chunkCache; that is exactly when the report
@@ -1553,6 +1571,28 @@ export class ExportManager {
           return prePickedNativePath;
         }
         if (error instanceof VoxlSizeLimitError) throw error;
+        const changed = /voxl-source\/changed: (\S+)/.exec(String(error));
+        if (changed) {
+          const sourceId = changed[1];
+          const fromSource = (range: VoxlFileRange | undefined | null) => range?.sourceId === sourceId;
+          const modelNames = (sceneContext?.models ?? []).filter((model, index) => {
+            const original = precompressedOriginalMap.get(index)?.data;
+            const modifiers = resolveModelMeshModifiers(model);
+            return (original && !(original instanceof Uint8Array) && fromSource(original))
+              || fromSource(modifiers?.hollowing?.sourcePositionsRange)
+              || fromSource(modifiers?.hollowing?.cavityPositionsRange)
+              || fromSource(modifiers?.holePunchSourcePositionsRange);
+          }).map((model) => model.name);
+          if (modelNames.length > 0) throw new VoxlSourceChangedError(modelNames);
+          if (!voxlOptions._retriedAfterSourceChange) {
+            // Only MESH chunks came from the changed file; they are baked from the geometry again.
+            meshChunkStore.dropFileRanges(sourceId);
+            return this.exportVoxl(sceneContext, options, prePickedNativePath, useNativeWrite, {
+              ...voxlOptions,
+              _retriedAfterSourceChange: true,
+            });
+          }
+        }
         console.warn('[ExportManager] Streamed VOXL write failed, retrying buffered.', error);
       }
     }
@@ -1567,7 +1607,7 @@ export class ExportManager {
       documentInput,
       meshBytesMap,
       sha256Map,
-      serializeOptions,
+      { ...serializeOptions, readFileRange: readVoxlFileRange },
     );
 
     return this.downloadFile(

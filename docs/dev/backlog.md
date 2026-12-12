@@ -978,9 +978,8 @@ the same scene and build:
 | JS mesh bytes held | 677 MB | 0 |
 | per-model native read+inflate | — | 80-228 ms, pipelined |
 
-Backwards compatible by construction: the byte path is the *default*
-(`deferMeshChunks` is opt-in) and is what a source without a path still takes — a file
-out of a zip has no range to give. The range arithmetic is pinned by reading a
+Backwards compatible by construction: the byte path is what a source without a path
+still takes — a file out of a zip has no range to give. The range arithmetic is pinned by reading a
 descriptor back out of the file and comparing it to the bytes the eager parse hands
 over, dedup included.
 

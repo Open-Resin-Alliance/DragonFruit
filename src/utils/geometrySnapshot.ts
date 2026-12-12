@@ -1,13 +1,17 @@
 import * as THREE from 'three';
 import { base64ToBytes, bytesToBase64 } from '@/utils/base64';
 import { geometryFromIndexedMesh, indexedMeshFromGeometry, weldExactPositions } from '@/utils/indexedGeometry';
-import { asNativeMeshStoreError } from '@/utils/nativeMeshStore';
+import { asNativeMeshStoreError, dropNativeMeshes } from '@/utils/nativeMeshStore';
 import { geometryFromResident, residentMeshId } from '@/utils/residentMesh';
 import { loadTauriCore } from '@/utils/tauriMeshBridge';
+import { loadVoxlModifierMesh } from '@/features/scene/voxl/voxlSource';
+import type { VoxlFileRange } from '@/features/scene/voxl/types';
 
 const RESIDENT_SNAPSHOT_LIMIT = 16;
 /** Snapshot key → the resident id of the geometry it was taken from, oldest first. */
 const residentSnapshots = new Map<string, string>();
+/** Geometries restored from a snapshot chunk of the opened scene file, and that chunk. */
+const restoredFrom = new WeakMap<THREE.BufferGeometry, VoxlFileRange>();
 
 /** `${length}:${fnv1a32}` over the snapshot's UTF-16 code units. */
 function snapshotKey(base64: string): string {
@@ -82,11 +86,26 @@ export function geometryFromSnapshot(snapshot: {
 /**
  * {@link geometryFromSnapshot}, built in the native mesh store from the resident copy of the
  * geometry the snapshot was taken from while the store still has it, so the result is resident.
+ * A snapshot still in the opened scene file is loaded natively from it.
  */
 export async function restoreGeometryFromSnapshot(snapshot: {
   sourcePositionsBase64?: string;
+  sourcePositionsRange?: VoxlFileRange;
   sourcePositionCount?: number;
 }): Promise<THREE.BufferGeometry | null> {
+  const range = snapshot.sourcePositionsRange;
+  if (range) {
+    const loaded = await loadVoxlModifierMesh(range);
+    const rangeCore = (await loadTauriCore())!;
+    if (loaded.triangleCount * 3 !== snapshot.sourcePositionCount) {
+      void dropNativeMeshes(rangeCore, [loaded.meshId]).catch(() => undefined);
+      return null;
+    }
+    const geometry = await geometryFromResident(rangeCore, loaded.meshId);
+    geometry.computeBoundingSphere();
+    restoredFrom.set(geometry, range);
+    return geometry;
+  }
   const base64 = snapshot.sourcePositionsBase64;
   const key = base64 && residentSnapshots.size > 0 ? snapshotKey(base64) : null;
   const meshId = key ? residentSnapshots.get(key) : undefined;
@@ -103,4 +122,33 @@ export async function restoreGeometryFromSnapshot(snapshot: {
     }
   }
   return geometryFromSnapshot(snapshot);
+}
+
+/**
+ * The snapshot to store for `geometry`: the scene-file chunk it was restored from while it
+ * is unchanged, so a save copies that chunk, and otherwise {@link snapshotGeometryPositions}.
+ */
+export function snapshotOrReference(geometry: THREE.BufferGeometry): {
+  sourcePositionsBase64?: string;
+  sourcePositionsRange?: VoxlFileRange;
+  sourcePositionCount: number;
+} {
+  const range = restoredFrom.get(geometry);
+  if (range && residentMeshId(geometry)) {
+    return { sourcePositionsRange: range, sourcePositionCount: geometry.getIndex()!.count };
+  }
+  return snapshotGeometryPositions(geometry);
+}
+
+/** Whether a modifier carries a source snapshot, inline or in the opened scene file. */
+export function hasStoredSnapshot(snapshot: {
+  sourcePositionsBase64?: string;
+  sourcePositionsRange?: VoxlFileRange;
+  sourcePositionCount?: number;
+}): boolean {
+  return Boolean(
+    (snapshot.sourcePositionsBase64 || snapshot.sourcePositionsRange)
+    && Number.isInteger(snapshot.sourcePositionCount)
+    && snapshot.sourcePositionCount! > 0,
+  );
 }
