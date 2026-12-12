@@ -34,6 +34,7 @@ import {
     type TrunkPlacementResult,
 } from '../PlacementLogic/StandardPlacement';
 import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
+import type { SupportSettings } from '../Settings/types';
 import { getPresetForPinnedSlot } from '../Settings/presets';
 import { perfMark, perfMeasure } from '../PlacementLogic/Pathfinding/pathfindingPerf';
 import { gridNodeKeyFromXY, gridSnappedXYFromKey } from '../PlacementLogic/Grid/gridMath';
@@ -144,6 +145,8 @@ export interface SmartPlacementV3Input extends TrunkPlacementInput {
     modelId: string;
     /** Hover preview rather than a committed click. Reported to the debug overlay only. */
     isPreview?: boolean;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 export interface SmartPlacementV3Context {
@@ -609,7 +612,7 @@ export function calculateSmartPlacementV3(
     perfMeasure('router:standard', 'router:standard');
     if (standard.error) return standard;
 
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
     const sdf = context?.sdfCache ?? getOrCreateSDFCache(input.mesh);
     sdf.refreshMatrix();
 

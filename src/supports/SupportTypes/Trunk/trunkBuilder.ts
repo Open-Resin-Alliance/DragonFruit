@@ -17,6 +17,7 @@ import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/Contac
 import { getJointDiameter } from '../../constants';
 import { isCollisionFrustumBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { calculateStandardPlacement, type TrunkPlacementResult } from '../../PlacementLogic/StandardPlacement';
@@ -195,6 +196,8 @@ export interface TrunkBuildInput {
      * own gates.
      */
     ignoreGrid?: boolean;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 export interface TrunkBuildResult {
     root: Roots;
@@ -221,11 +224,12 @@ export interface TrunkBuildResult {
 export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
     const { tipPos, tipNormal, modelId, mesh, overrides, isPreview } = input;
 
-    // Read current settings
-    const settings = getSettings();
-    const tipProfile = buildTipProfile(settings, overrides);
-    const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
-    const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
+    // Resolve per-call settings without mutating global support settings
+    const baseSettings = input.settings ?? getSettings();
+    const effectiveSettings = overrides ? applySizingOverridesToSettings(baseSettings, overrides) : baseSettings;
+    const tipProfile = buildTipProfile(baseSettings, overrides);
+    const diskHeight = overrides?.rootsDiskHeightMm ?? effectiveSettings.roots.diskHeightMm;
+    const coneHeight = overrides?.rootsConeHeightMm ?? effectiveSettings.roots.coneHeightMm;
 
     // Roots dimensions
     const rootsTopZ = diskHeight + coneHeight; // Where the Roots sphere center is
@@ -239,6 +243,7 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
         tipProfile,
         rootsTopZ,
         isSmallIsland: input.isSmallIsland,
+        settings: effectiveSettings,
     };
 
     let placement: TrunkPlacementResult;
@@ -256,7 +261,7 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
         // which is not worth a cache that can only make the two paths disagree.
         perfMark('trunk:v3-placement');
         placement = calculateSmartPlacementV3(
-            { ...placementInput, mesh, modelId, isPreview },
+            { ...placementInput, mesh, modelId, isPreview, settings: effectiveSettings },
             input.ignoreGrid ? { ignoreGrid: true } : undefined,
         );
         perfMeasureWithSpike('trunk:v3-placement', 'trunk:v3-placement');
@@ -272,17 +277,18 @@ export function buildTrunkData(input: TrunkBuildInput): TrunkBuildResult {
 
 export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: TrunkPlacementResult): TrunkBuildResult {
     const { tipPos, tipNormal, modelId, overrides, mesh } = input;
-    const settings = getSettings();
+    const baseSettings = input.settings ?? getSettings();
+    const effectiveSettings = overrides ? applySizingOverridesToSettings(baseSettings, overrides) : baseSettings;
     // Hex must describe the geometry actually built — tier overrides applied
     // (auto supports) — or Support Studio loads the global parameters instead
     // of the support's own.
-    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, overrides));
-    const tipProfile = buildTipProfile(settings, overrides);
+    const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(baseSettings, overrides));
+    const tipProfile = buildTipProfile(baseSettings, overrides);
     const tipDiskLengthOverrideMm = overrides?.tipDiskLengthOverrideMm;
-    const shaftDiameter = overrides?.shaftDiameterMm ?? settings.shaft.diameterMm;
-    const rootsDiameter = overrides?.rootsDiameterMm ?? settings.roots.diameterMm;
-    const diskHeight = overrides?.rootsDiskHeightMm ?? settings.roots.diskHeightMm;
-    const coneHeight = overrides?.rootsConeHeightMm ?? settings.roots.coneHeightMm;
+    const shaftDiameter = overrides?.shaftDiameterMm ?? effectiveSettings.shaft.diameterMm;
+    const rootsDiameter = overrides?.rootsDiameterMm ?? effectiveSettings.roots.diameterMm;
+    const diskHeight = overrides?.rootsDiskHeightMm ?? effectiveSettings.roots.diskHeightMm;
+    const coneHeight = overrides?.rootsConeHeightMm ?? effectiveSettings.roots.coneHeightMm;
     const effectiveConeAxis = placement.coneAxis ?? tipNormal;
     const diskThickness = tipProfile.type === 'disk'
         ? (tipDiskLengthOverrideMm ?? calculateDiskThickness(tipNormal, effectiveConeAxis, tipProfile))
@@ -402,9 +408,9 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
         ? {
             ...routeBase,
             snappedNodeKey: placement.snappedNodeKey,
-            snappedRootPos: settings.grid.enabled
+            snappedRootPos: effectiveSettings.grid.enabled
                 ? {
-                    ...gridSnappedXYFromKey(placement.snappedNodeKey, settings.grid.spacingMm),
+                    ...gridSnappedXYFromKey(placement.snappedNodeKey, effectiveSettings.grid.spacingMm),
                     z: routeBase.basePos.z,
                 }
                 : routeBase.basePos,
@@ -511,7 +517,7 @@ export function buildTrunkDataFromPlacement(input: TrunkBuildInput, placement: T
     };
 
     const finalError: LimitationCode | undefined = error
-        ?? (sizedConeClipsModel(contactCone, input.mesh, settings.tip.bodyDiameterMm)
+        ?? (sizedConeClipsModel(contactCone, input.mesh, baseSettings.tip.bodyDiameterMm)
             ? 'COLLISION_WITH_MODEL'
             : undefined);
 

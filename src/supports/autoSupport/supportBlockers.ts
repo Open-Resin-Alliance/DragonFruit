@@ -3,6 +3,23 @@ import * as THREE from 'three';
 export type SupportBlockerListener = () => void;
 
 /**
+ * External blocker provider hook (e.g., Support Painter No-Go ROIs) decoupled
+ * from `src/supports/` so feature layers can inject triangle/contact blocking
+ * without introducing reverse imports.
+ */
+export interface ExternalSupportBlockerProvider {
+    getBlockedMacroTriangles?: (modelId: string) => ReadonlySet<number> | null | undefined;
+    isContactBlocked?: (
+        modelId: string,
+        mesh: THREE.Mesh,
+        x: number,
+        y: number,
+        z: number,
+        knownFaceIndex?: number | null,
+    ) => boolean;
+}
+
+/**
  * Support blockers ("nogo" paint for supports, M2 of the auto-orientation
  * plan). Per-model set of model-space triangle indices whose surface must
  * never take a support contact, plus the candidate/advisor pruning that
@@ -70,6 +87,7 @@ export interface SupportBlockerView {
 
 const _entries = new Map<string, BlockerEntry>();
 const _listeners = new Set<SupportBlockerListener>();
+const _externalProviders = new Set<ExternalSupportBlockerProvider>();
 let _globalVersion = 0;
 let _strokeActive = false;
 let _hoverPoint: THREE.Vector3 | null = null;
@@ -123,6 +141,24 @@ export function subscribeSupportBlockers(listener: SupportBlockerListener): () =
     };
 }
 
+/** Register an external support blocker provider; returns an idempotent unregister callback. */
+export function registerExternalSupportBlockerProvider(provider: ExternalSupportBlockerProvider): () => void {
+    if (!_externalProviders.has(provider)) {
+        _externalProviders.add(provider);
+        notify();
+    }
+    return () => {
+        if (_externalProviders.delete(provider)) {
+            notify();
+        }
+    };
+}
+
+/** Bump blocker store version and notify subscribers when an external provider's state changes. */
+export function notifyExternalSupportBlockersChanged(): void {
+    notify();
+}
+
 export function getSupportBlockersVersion(): number {
     return _globalVersion;
 }
@@ -134,11 +170,26 @@ export function getSupportBlockedCount(modelId: string): number {
 
 /** Blocked triangles for one model. Consumers copy when they need stability. */
 export function getSupportBlockedTriangles(modelId: string): Set<number> {
-    return _entries.get(modelId)?.tris ?? new Set<number>();
+    const nativeTris = _entries.get(modelId)?.tris;
+    if (_externalProviders.size === 0) {
+        return nativeTris ?? new Set<number>();
+    }
+    let union: Set<number> | null = null;
+    for (const provider of _externalProviders) {
+        const extra = provider.getBlockedMacroTriangles?.(modelId);
+        if (!extra || extra.size === 0) continue;
+        if (!union) union = new Set<number>(nativeTris);
+        for (const tri of extra) union.add(tri);
+    }
+    return union ?? nativeTris ?? new Set<number>();
 }
 
 export function isSupportBlocked(modelId: string, triIndex: number): boolean {
-    return _entries.get(modelId)?.tris.has(triIndex) ?? false;
+    if (_entries.get(modelId)?.tris.has(triIndex)) return true;
+    for (const provider of _externalProviders) {
+        if (provider.getBlockedMacroTriangles?.(modelId)?.has(triIndex)) return true;
+    }
+    return false;
 }
 
 /**
@@ -241,14 +292,44 @@ export function isSupportBlockedContact(
     knownFaceIndex?: number | null,
 ): boolean {
     const entry = _entries.get(modelId);
-    if (!entry || entry.tris.size === 0) return false;
-    if (knownFaceIndex != null) return entry.tris.has(knownFaceIndex);
-    mesh.updateMatrixWorld();
-    _contactRaycaster.set(_contactOrigin.set(x, y, z - 2), _contactDirection);
-    const hits = _contactRaycaster.intersectObject(mesh, false);
-    for (const hit of hits) {
-        if (hit.faceIndex != null) return entry.tris.has(hit.faceIndex);
+    const hasNative = Boolean(entry && entry.tris.size > 0);
+    if (!hasNative && _externalProviders.size === 0) return false;
+
+    let resolvedFaceIndex: number | null | undefined = knownFaceIndex;
+    const resolveContactFaceIndex = (): number | null => {
+        if (resolvedFaceIndex != null) return resolvedFaceIndex;
+        mesh.updateMatrixWorld();
+        _contactRaycaster.set(_contactOrigin.set(x, y, z - 2), _contactDirection);
+        const hits = _contactRaycaster.intersectObject(mesh, false);
+        for (const hit of hits) {
+            if (hit.faceIndex != null) {
+                resolvedFaceIndex = hit.faceIndex;
+                return hit.faceIndex;
+            }
+        }
+        return null;
+    };
+
+    if (hasNative) {
+        const faceIndex = resolveContactFaceIndex();
+        if (faceIndex != null && entry!.tris.has(faceIndex)) return true;
     }
+
+    if (_externalProviders.size === 0) return false;
+
+    for (const provider of _externalProviders) {
+        if (provider.isContactBlocked) {
+            if (provider.isContactBlocked(modelId, mesh, x, y, z, resolvedFaceIndex)) {
+                return true;
+            }
+            continue;
+        }
+        const macroTris = provider.getBlockedMacroTriangles?.(modelId);
+        if (!macroTris || macroTris.size === 0) continue;
+        const faceIndex = resolveContactFaceIndex();
+        if (faceIndex != null && macroTris.has(faceIndex)) return true;
+    }
+
     return false;
 }
 

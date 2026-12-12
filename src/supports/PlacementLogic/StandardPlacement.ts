@@ -3,6 +3,7 @@ import type { SupportTipProfile } from '../SupportPrimitives/ContactCone/types';
 import { getSocketPosition } from '../SupportPrimitives/ContactCone';
 import { calculateDiskThickness } from '../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { getScopedTipConeOverrides, getSettings } from '../Settings/state';
+import type { SupportSettings } from '../Settings/types';
 import {
     clampConeAxisDeviationFromSurfaceNormal,
     resolveConeAxisPolicy,
@@ -15,6 +16,8 @@ export interface TrunkPlacementInput {
     rootsTopZ: number; // Height where the root ends and shaft begins
     /** Small islands bypass construction joint */
     isSmallIsland?: boolean;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 export interface TrunkPlacementResult {
     basePos: Vec3;
@@ -61,7 +64,7 @@ export function calculateStandardPlacement(input: TrunkPlacementInput): TrunkPla
     // Angle 90 = Vertical Wall.
     // Angle 180 = Facing Down.
     
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
     const coneAngleMode = settings.tip.coneAngleMode ?? 'normal';
     const adaptiveConeAngleOffsetDeg = settings.tip.adaptiveConeAngleOffsetDeg ?? 30;
 

@@ -9,7 +9,7 @@ import {
     typesMissingContactOverride,
     removalShapeFor, type SupportRemovalResult } from './supportTypeRegistry';
 import { collectCascade, groupByCollection, ownedPrimitives, type EntityRef } from './supportCascade';
-import { modelCascadeSeeds } from './PlacementLogic/SupportModelLinker';
+import { modelCascadeSeeds, roiCascadeSeeds } from './PlacementLogic/SupportModelLinker';
 import { pushSupportHistory } from './history/supportHistory';
 import { supportSettleFor } from './settle/seam';
 import { collectOwnedRootIds, hasSupportUpdater, hostKnotFieldsFor, typeIdForCollection, updateSupportEntity, JOINT_REMOVAL_TYPES, MODEL_ID_COLLECTION_KEYS, bundledSupportTypeId, parseKnotHostId, parsePrefixedSegmentId, isKnotHostId, isConeKnotHost, isSpanKnotHost, knotHostId, CONE_KNOT_HOST_TYPES, SPAN_KNOT_HOST_TYPES, SUPPORT_COLLECTION_KEYS, contactEndpointsFor, EDITABLE_SUPPORT_TYPES, hasSettingsInference, inferSupportSettings, isEditableSupportType, registerCollectionRestore, collectionsMissingRestore, registerSettingsInference, transformExtrasFor, type SupportTypeDescriptor, createEmptySupportCollections, getSupportTypeDescriptor, registerKnotDiameterRule, registerSupportUpdater, registerSupportTypeResolver, resolveKnotDiameter, resolveSupportTypeIdOf, type SupportEntityFor, SUPPORT_STATE_COLLECTIONS, SUPPORT_TYPES, type SupportTypeId, type JointRemovalTypeId } from './supportTypeRegistry';
@@ -353,6 +353,26 @@ export function removeSupportEntitiesForModel(modelId: string): number {
  */
 export function removeSupportEntitiesForModels(modelIds: Iterable<string>): number {
     const seeds = modelCascadeSeeds({ collections: state, modelIds });
+    if (seeds.length === 0) return 0;
+
+    removeSupportEntities(seeds);
+    return seeds.length;
+}
+
+/**
+ * Removes every support tagged with `roiId` in one cascade.
+ */
+export function removeSupportEntitiesForRoi(roiId: string): number {
+    return deleteSupportsForRoi([roiId]);
+}
+
+/**
+ * Removes every support tagged with any of `roiIds` in one cascade and one
+ * store write.
+ */
+export function deleteSupportsForRoi(roiIds: string | Iterable<string>): number {
+    const list = typeof roiIds === 'string' ? [roiIds] : roiIds;
+    const seeds = roiCascadeSeeds({ collections: state, roiIds: list });
     if (seeds.length === 0) return 0;
 
     removeSupportEntities(seeds);

@@ -60,6 +60,8 @@ export type SupportGeneratedBy = 'autoSupport' | 'autoBracing' | 'forceBudget' |
 export interface SupportEntity {
     id: string;
     modelId: string; // The model this support belongs to
+    /** Support Painter ROI this support was placed on, when painted guidance applies. */
+    roiId?: string;
     settingsCodeHex?: string;
     /** Set when a tool created this; absent when a person did. */
     generatedBy?: SupportGeneratedBy;

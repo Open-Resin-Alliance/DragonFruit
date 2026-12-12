@@ -36,6 +36,24 @@ export function getSupportsForModel(
     return result;
 }
 
+/** Finds all support entity ids associated with a given Support Painter ROI id. */
+export function getSupportsForRoi(
+    state: Pick<SupportState, SupportCollectionKey>,
+    roiId: string,
+): ModelSupportIds {
+    const result = emptyModelSupportIds();
+
+    for (const key of MODEL_ID_COLLECTION_KEYS) {
+        const record = state[key] as Record<string, { roiId?: string }> | undefined;
+        if (!record) continue;
+        for (const [id, entity] of Object.entries(record)) {
+            if (entity.roiId === roiId) result[key].push(id);
+        }
+    }
+
+    return result;
+}
+
 /**
  * Where a removal of `modelIds` starts: every entity that carries one of them.
  * `collectCascade` takes it from there, which is also what reaches a dependent
@@ -56,6 +74,30 @@ export function modelCascadeSeeds({ collections, modelIds }: {
         const record = collections[collection] as Record<string, { id: string; modelId?: string }>;
         for (const entity of Object.values(record)) {
             if (entity.modelId === undefined || !targets.has(entity.modelId)) continue;
+            if (collection === 'roots' && ownedRootIds.has(entity.id)) continue;
+            seeds.push({ collection, id: entity.id });
+        }
+    }
+    return seeds;
+}
+
+/**
+ * Where a removal of `roiIds` starts: every entity carrying one of them.
+ * Owned roots are skipped so they follow their trunk/kickstand via `collectCascade`.
+ */
+export function roiCascadeSeeds({ collections, roiIds }: {
+    collections: Pick<SupportState, SupportCollectionKey>;
+    roiIds: Iterable<string>;
+}): EntityRef[] {
+    const targets = new Set(roiIds);
+    if (targets.size === 0) return [];
+    const ownedRootIds = collectOwnedRootIds(collections);
+    const seeds: EntityRef[] = [];
+    for (const collection of MODEL_ID_COLLECTION_KEYS) {
+        const record = collections[collection] as Record<string, { id: string; roiId?: string }> | undefined;
+        if (!record) continue;
+        for (const entity of Object.values(record)) {
+            if (entity.roiId === undefined || !targets.has(entity.roiId)) continue;
             if (collection === 'roots' && ownedRootIds.has(entity.id)) continue;
             seeds.push({ collection, id: entity.id });
         }
