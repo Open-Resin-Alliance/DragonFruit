@@ -91,20 +91,24 @@ pub struct LoadResidentResponse {
     total_vertices: usize,
 }
 
-/// Parses `stl`/`obj`/`3mf` (one body per 3MF build item) and keeps each body resident for
-/// `clientId`. An STL too large to render arrives as a decimated preview. With `classify`, a
-/// single-body load is classified and its report returned. Non-finite coordinates become 0.
-/// Returns a `LoadResidentResponse` as JSON.
+/// Parses `stl`/`obj`/`3mf`/`step` (one body per 3MF build item or STEP solid) and keeps each
+/// body resident for `clientId`. An STL too large to render arrives as a decimated preview. With
+/// `classify`, a single-body load is classified and its report returned; a STEP never is, since
+/// a CAD file carries no support section. `stepLinearMm` and `stepAngularRad` are the STEP
+/// tessellation quality. Non-finite coordinates become 0. Returns a `LoadResidentResponse` as JSON.
 #[tauri::command]
 pub async fn mesh_load_resident(
     source: LoadSource,
     classify: bool,
     client_id: String,
+    step_linear_mm: Option<f64>,
+    step_angular_rad: Option<f64>,
 ) -> Result<String, String> {
     let owner = Owner::client(&client_id, "mesh_load_resident")?;
+    let step = step_tolerance(step_linear_mm, step_angular_rad);
     tauri::async_runtime::spawn_blocking(move || {
         let LoadSource::Path { path } = source;
-        let loaded = load_path(&path, classify)?;
+        let loaded = load_path(&path, classify, step)?;
         response_json(&keep_resident(mesh_store::global(), &owner, loaded))
     })
     .await
@@ -113,7 +117,8 @@ pub async fn mesh_load_resident(
 
 /// `mesh_load_resident` for a file's bytes sent as the raw request body: a VOXL's embedded mesh
 /// chunk, or a file expanded out of a zip. The client rides in `x-mesh-client-id`;
-/// `x-mesh-classify: 0` skips the classifier.
+/// `x-mesh-classify: 0` skips the classifier; `x-mesh-step-linear` (millimetres) and
+/// `x-mesh-step-angular` (radians) carry the STEP quality, absent or unparsable taking the default.
 #[tauri::command]
 pub async fn mesh_load_resident_bytes(request: Request<'_>) -> Result<String, String> {
     let InvokeBody::Raw(bytes) = request.body() else {
@@ -130,8 +135,23 @@ pub async fn mesh_load_resident_bytes(request: Request<'_>) -> Result<String, St
         .get("x-mesh-classify")
         .and_then(|value| value.to_str().ok())
         .is_none_or(|value| value.trim() != "0");
-    let loaded = load_bytes(bytes, classify)?;
+    let number = |name: &str| {
+        headers
+            .get(name)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.trim().parse::<f64>().ok())
+    };
+    let step = step_tolerance(number("x-mesh-step-linear"), number("x-mesh-step-angular"));
+    let loaded = load_bytes(bytes, classify, step)?;
     response_json(&keep_resident(mesh_store::global(), &owner, loaded))
+}
+
+fn step_tolerance(linear_mm: Option<f64>, angular_rad: Option<f64>) -> io::step::StepTolerance {
+    let default = io::step::StepTolerance::default();
+    io::step::StepTolerance::new(
+        linear_mm.unwrap_or(default.linear_mm),
+        angular_rad.unwrap_or(default.angular_rad),
+    )
 }
 
 pub(crate) fn response_json(response: &LoadResidentResponse) -> Result<String, String> {
@@ -171,17 +191,29 @@ pub(crate) fn keep_resident(
     }
 }
 
-fn load_path(file_path: &str, classify: bool) -> Result<LoadedBodies, String> {
+fn load_path(
+    file_path: &str,
+    classify: bool,
+    step: io::step::StepTolerance,
+) -> Result<LoadedBodies, String> {
     let path = Path::new(file_path);
     log::info!("[mesh_load_resident] loading {file_path}");
-    let is_stl = path
+    let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("stl"));
-    if is_stl {
-        if let Some(preview) = stl_preview(path, file_path, None)? {
-            return Ok(preview);
+        .map(str::to_ascii_lowercase);
+    match extension.as_deref() {
+        Some("stl") => {
+            if let Some(preview) = stl_preview(path, file_path, None)? {
+                return Ok(preview);
+            }
         }
+        Some("step" | "stp") => {
+            let bodies = io::step::load_bodies_with(path, step)
+                .map_err(|e| format!("Failed to load mesh '{file_path}': {e}"))?;
+            return Ok(classified(bodies, false));
+        }
+        _ => {}
     }
     let bodies = io::load_mesh_bodies_from_path(path)
         .map_err(|e| format!("Failed to load mesh '{file_path}': {e}"))?;
@@ -189,8 +221,18 @@ fn load_path(file_path: &str, classify: bool) -> Result<LoadedBodies, String> {
 }
 
 /// Parses a file's bytes as written. Nothing is refined: the renderer refines a copy it draws
-/// (`refine_display_mesh`), so the mesh a stored classification addresses never grows.
-fn load_bytes(bytes: &[u8], classify: bool) -> Result<LoadedBodies, String> {
+/// (`refine_display_mesh`), so the mesh a stored classification addresses never grows. Bytes
+/// carry no file name, so a STEP is recognised by its exchange-structure header.
+fn load_bytes(
+    bytes: &[u8],
+    classify: bool,
+    step: io::step::StepTolerance,
+) -> Result<LoadedBodies, String> {
+    if io::step::is_step_bytes(bytes) {
+        let bodies = io::step::parse_bytes_with(bytes, step)
+            .map_err(|e| format!("Failed to parse mesh bytes: {e}"))?;
+        return Ok(classified(bodies, false));
+    }
     let mesh =
         io::stl::parse_bytes(bytes).map_err(|e| format!("Failed to parse mesh bytes: {e}"))?;
     Ok(classified(vec![mesh], classify))
@@ -893,10 +935,11 @@ mod tests {
             [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
             [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
         ]);
-        let parsed = load_bytes(&stl, false).unwrap();
+        let step = io::step::StepTolerance::default();
+        let parsed = load_bytes(&stl, false, step).unwrap();
         assert!(parsed.report.is_none(), "no classification was asked for");
         assert_eq!(parsed.original_triangle_count, 2);
-        let classified = load_bytes(&stl, true).unwrap();
+        let classified = load_bytes(&stl, true, step).unwrap();
         assert!(classified.report.is_some());
 
         let mut dirty = tetra(0.0);
@@ -919,6 +962,16 @@ mod tests {
             store.owner_of(&response.bodies[1].mesh_id).unwrap(),
             client()
         );
+    }
+
+    #[test]
+    fn step_bytes_load_through_the_step_reader_unclassified() {
+        let step =
+            include_bytes!("../../rust/dragonfruit-mesh-repair/tests/fixtures/step/box.step");
+        let loaded = load_bytes(step, true, io::step::StepTolerance::default()).unwrap();
+        assert_eq!(loaded.bodies.len(), 1);
+        assert!(!loaded.bodies[0].triangles.is_empty());
+        assert!(loaded.report.is_none(), "a STEP is never classified");
     }
 
     #[test]

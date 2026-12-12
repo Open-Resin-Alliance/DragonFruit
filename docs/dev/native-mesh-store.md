@@ -199,8 +199,8 @@ native loader cannot read) is uploaded once by `processGeometry` and takes the s
 
 | Command | Input | Result |
 | --- | --- | --- |
-| `mesh_load_resident({ source, classify, clientId })` | `source`: `{ kind: "path", path }` | JSON: `bodies: [{ meshId, vertexCount, triangleCount }]`, `isPreview`, `originalTriangleCount`, `modelTriangleCount`, `report`, `repairedFloats`, `totalVertices` |
-| `mesh_load_resident_bytes` | the file's bytes, with `x-mesh-client-id` and `x-mesh-classify` | the same JSON |
+| `mesh_load_resident({ source, classify, clientId, stepLinearMm?, stepAngularRad? })` | `source`: `{ kind: "path", path }` | JSON: `bodies: [{ meshId, vertexCount, triangleCount }]`, `isPreview`, `originalTriangleCount`, `modelTriangleCount`, `report`, `repairedFloats`, `totalVertices` |
+| `mesh_load_resident_bytes` | the file's bytes, with `x-mesh-client-id`, `x-mesh-classify` and, for a STEP, `x-mesh-step-linear` / `x-mesh-step-angular` | the same JSON |
 | `voxl_open_file({ path })` | a `.voxl` path | the scene's JSON chunks and the ranges of the chunks left in the file; nothing is stored (`dev/tauri-ipc-bridge.md`) |
 | `voxl_load_mesh({ sourceId, range, classify, clientId })` | a `MESH` chunk of an opened scene file | the `mesh_load_resident` JSON |
 | `voxl_load_bodies({ sourceId, range, targetCenter, clientId })` | a `BODY` chunk of an opened scene file | `[{ meshId, vertexCount, triangleCount }]` |

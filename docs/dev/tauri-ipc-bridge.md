@@ -379,27 +379,31 @@ One command reads a mesh in Rust and keeps each body in the native mesh store
 (`dev/native-mesh-store.md`); the answer is JSON naming the bodies by id. Prep runs on
 those ids, and the renderer reads only the prepared mesh back.
 
-`mesh_load_resident({ source, classify, clientId })` takes a `source` of
-`{ kind: "path", path }`. A path dispatches through
+`mesh_load_resident({ source, classify, clientId, stepLinearMm?, stepAngularRad? })` takes a
+`source` of `{ kind: "path", path }`. A path dispatches through
 `io::load_mesh_bodies_from_path` — `stl`/`obj` give one body; `3mf` gives one per
 `<build><item>` expanded through its components, with transforms baked — reads each body as
 written, and adds one STL-only step in front: a mesh too large to render (its triangle count
 read from the binary-STL header) is decimated into a preview, and an oversized ASCII STL is
-refused. Each body's non-finite coordinates are replaced with 0 before it is kept.
+refused. A `step`/`stp` path goes to the STEP reader at the caller's tessellation quality
+(`stepLinearMm`, `stepAngularRad`; the native default when absent), one body per solid. Each
+body's non-finite coordinates are replaced with 0 before it is kept.
 
 With `classify` true and a single body, the loader also runs the model/support
 classifier and returns its report as `report`, so a classify-only import has nothing
 left to run. A caller that will repair passes `classify: false`: that pass classifies
-too, and its report is the one that matters.
+too, and its report is the one that matters. A STEP is never classified: a CAD file
+carries no support section.
 
 Materials and units are dropped, matching the renderer's loaders. The TS seam is
 `loadResidentMesh` in `src/utils/tauriMeshBridge.ts`.
 
 `mesh_load_resident_bytes` is the twin for a source with no on-disk path — a VOXL's
 embedded mesh chunk, or a file expanded out of a zip. The body is the raw file
-(binary or ASCII STL), and the answer is the same JSON. Its client and `classify` flag ride
-in `x-mesh-client-id` and `x-mesh-classify` headers, because a raw-body command cannot also
-take JSON arguments. The TS seam is `loadResidentMeshBytes`.
+(binary or ASCII STL, or a STEP recognised by its `ISO-10303-21` header), and the answer is
+the same JSON. Its client, `classify` flag and STEP quality ride in `x-mesh-client-id`,
+`x-mesh-classify`, `x-mesh-step-linear` and `x-mesh-step-angular` headers, because a raw-body
+command cannot also take JSON arguments. The TS seam is `loadResidentMeshBytes`.
 
 Both loaders classify a single-body load when asked, so an import that will not
 repair has nothing left to run: the mesh is kept section-ordered, the report

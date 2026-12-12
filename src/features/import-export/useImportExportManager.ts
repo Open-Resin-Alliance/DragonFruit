@@ -224,7 +224,7 @@ export function useImportExportManager({
     zip: File,
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
     const oppositeCategory = requestedCategory === 'mesh' ? 'scene' : 'mesh';
 
@@ -303,7 +303,7 @@ export function useImportExportManager({
     files: File[],
     requestedCategory: 'mesh' | 'scene',
   ): Promise<{ meshFiles: File[]; sceneFiles: File[] }> => {
-    const meshExts = new Set(['.stl', '.obj', '.3mf']);
+    const meshExts = new Set(['.stl', '.obj', '.3mf', '.step', '.stp']);
     const sceneExts = new Set(SCENE_FILE_EXTENSIONS.map((ext) => `.${ext}`));
 
     const meshFiles: File[] = [];
@@ -514,8 +514,8 @@ export function useImportExportManager({
           });
 
           const name = resolvedName;
-          if (getFileExtensionLower(name) === '.stl') {
-            // Metadata only: the STL path stays path-backed and never reads the mesh.
+          if (['.stl', '.step', '.stp'].includes(getFileExtensionLower(name))) {
+            // Metadata only: the native loader reads these from disk; the webview never holds the file.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {
             const bytes = await core.invoke<ArrayBuffer>('read_print_file_bytes', { sourcePath });
@@ -662,7 +662,7 @@ export function useImportExportManager({
       return;
     }
 
-    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.zip', true);
+    const webFiles = await pickFilesWithWebInput('.stl,.obj,.3mf,.step,.stp,.zip', true);
     if (webFiles.length === 0) return;
     const expanded = await expandPickedFilesWithZip(webFiles, 'mesh');
     if (expanded.meshFiles.length > 0) {
@@ -928,7 +928,7 @@ export function useImportExportManager({
 
     const supportedFiles = files.filter((file) => isSupportedPrepareDropName(file.name));
     if (supportedFiles.length === 0) {
-      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .lys, .voxl');
+      console.warn('[DragDrop] No supported files dropped. Supported: .stl, .obj, .3mf, .step, .stp, .lys, .voxl');
       return;
     }
 
@@ -944,7 +944,7 @@ export function useImportExportManager({
 
     const meshFiles = supportedFiles.filter((file) => {
       const ext = getFileExtension(file.name);
-      return ext === '.stl' || ext === '.obj' || ext === '.3mf';
+      return ext === '.stl' || ext === '.obj' || ext === '.3mf' || ext === '.step' || ext === '.stp';
     });
     const sceneFiles = supportedFiles.filter((file) => isSceneFileName(file.name));
 
@@ -1011,7 +1011,7 @@ export function useImportExportManager({
       for (const sourcePath of normalizedSupportedPaths) {
         const read = await attemptAsync(async () => {
           const name = getFileNameFromPath(sourcePath);
-          if (getFileExtensionLower(name) === '.stl' || getFileExtensionLower(name) === '.voxl') {
+          if (['.stl', '.step', '.stp', '.voxl'].includes(getFileExtensionLower(name))) {
             // Metadata only: the path stays path-backed and the file is never read here.
             files.push(createPathBackedMeshFile(sourcePath, name, await readNativeFileSize(sourcePath)));
           } else {

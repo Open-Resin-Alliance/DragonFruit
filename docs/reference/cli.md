@@ -246,7 +246,10 @@ whatever the material's own anti-aliasing settings say.
 - `--aa-preset sharp|balanced|smooth|raw` picks the auto preset.
 - `--aa-settings <aa.json>` applies anti-aliasing settings on top of the
   material's, as the panel's session override does. The file has the shape a
-  material stores them in; `enableOverride` is implied:
+  material stores them in. Anti-aliasing settings imply `enableOverride`; a
+  file with only Support Adjustments (`aaOnSupports`, `supportTipShrinkPercent`,
+  the `supportHalo*` fields) leaves it off, so the preset still decides the
+  anti-aliasing:
 
   ```json
   {
@@ -255,6 +258,30 @@ whatever the material's own anti-aliasing settings say.
   }
   ```
 
+- Support Halo, behind the `support-halo` experiment in the app, comes from
+  the same file. `supportHaloEnabled` alone turns it on with the calibrated
+  values (`supportHaloAuto` defaults to `true`); set `supportHaloAuto: false` to
+  use your own:
+
+  ```json
+  {
+    "antiAliasingSettings": {
+      "supportHaloEnabled": true,
+      "supportHaloAuto": false,
+      "supportHaloRadiusMm": 0.2,
+      "supportHaloProfile": "gaussian",
+      "supportHaloScope": "full_supports"
+    }
+  }
+  ```
+
+  The other fields are `supportHaloInverseScalePercent`,
+  `supportHaloMaxIntensityPercent` and `supportHaloMaxTipDiameterMm`; profiles
+  are `donut`, `linear`, `exponential` and `gaussian`, scopes `tips_only` and
+  `full_supports`. The calibrated values and the bounds every field is held to
+  live in `src/config/supportHalo.json`, which the app, both CLIs and the
+  slicing engine all read. A `slice run --job` file carries the same settings as
+  `support_halo_*` fields, with the same defaults when one is left out.
 - `--lut-curves <curves.json>` is the curve library a custom LUT is looked up
   in: a list of `{ "id", "name", "points": [{ "x", "y" }, …] }`, as the panel
   keeps them.

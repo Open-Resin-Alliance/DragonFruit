@@ -536,6 +536,20 @@ struct SliceJobMetadata {
     aa_on_supports: bool,
     #[serde(default = "default_true")]
     aa_preserve_material_boundaries: bool,
+    #[serde(default)]
+    support_halo_enabled: bool,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_radius_mm")]
+    support_halo_radius_mm: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_inverse_scale_percent")]
+    support_halo_inverse_scale_percent: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_intensity_percent")]
+    support_halo_max_intensity_percent: f32,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_profile")]
+    support_halo_profile: String,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_scope")]
+    support_halo_scope: String,
+    #[serde(default = "dragonfruit_slicing_engine::support_halo::default_max_tip_diameter_mm")]
+    support_halo_max_tip_diameter_mm: f32,
     #[serde(default = "default_minimum_aa_alpha_percent")]
     minimum_aa_alpha_percent: f32,
     #[serde(default)]
@@ -824,6 +838,13 @@ async fn slice_solid_native_to_temp_path(
             z_blur_sigma: meta.z_blur_sigma,
             aa_on_supports: meta.aa_on_supports,
             aa_preserve_material_boundaries: meta.aa_preserve_material_boundaries,
+            support_halo_enabled: meta.support_halo_enabled,
+            support_halo_radius_mm: meta.support_halo_radius_mm,
+            support_halo_inverse_scale_percent: meta.support_halo_inverse_scale_percent,
+            support_halo_max_intensity_percent: meta.support_halo_max_intensity_percent,
+            support_halo_profile: meta.support_halo_profile,
+            support_halo_scope: meta.support_halo_scope,
+            support_halo_max_tip_diameter_mm: meta.support_halo_max_tip_diameter_mm,
             model_triangle_count: 0,
             tank_count: meta.tank_count,
             triangle_tank_index: Vec::new(),
@@ -849,6 +870,7 @@ async fn slice_solid_native_to_temp_path(
             vertices_xyz: Vec::new(),
             triangle_indices: Vec::new(),
             metadata_json: meta.metadata_json,
+            ..Default::default()
         };
 
         let mesh_decode_start = std::time::Instant::now();
@@ -2569,11 +2591,11 @@ fn build_open_dialog_with_filters(
 
     let normalized = category.trim().to_ascii_lowercase();
     dialog = match normalized.as_str() {
-        "mesh" => dialog.add_filter("Mesh Files", &["stl", "obj", "3mf", "zip"]),
+        "mesh" => dialog.add_filter("Mesh Files", &["stl", "obj", "3mf", "step", "stp", "zip"]),
         "scene" => dialog.add_filter("Scene Files", &scene_exts),
         "bundle" => dialog.add_filter("JSON Files", &["json"]),
         _ => dialog
-            .add_filter("Mesh Files", &["stl", "obj", "3mf", "zip"])
+            .add_filter("Mesh Files", &["stl", "obj", "3mf", "step", "stp", "zip"])
             .add_filter("Scene Files", &scene_exts),
     };
 
