@@ -20,7 +20,7 @@
 // stubs `npm test` loads for the same reason. The CLI runs as CommonJS under tsx,
 // so the imports below are resolved one after another, after this has run.
 import './test-unit/register.mjs';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, statSync } from 'fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { fileURLToPath } from 'url';
 import { basename, resolve, dirname } from 'path';
@@ -172,6 +172,13 @@ function toBuildInput(doc: VoxlDocumentV1): VoxlSaveSource {
   };
 
   return { input, meshBytes, sha256, originals };
+}
+
+/** Triangle count from a binary STL's header, or 0 when the bytes are not one (ASCII). */
+function binaryStlTriangleCount(bytes: Uint8Array): number {
+  if (bytes.byteLength < 84) return 0;
+  const count = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(80, true);
+  return 84 + count * 50 === bytes.byteLength ? count : 0;
 }
 
 async function saveVoxl(path: string, doc: VoxlDocumentV1): Promise<void> {
@@ -332,20 +339,23 @@ async function sceneAddModel(args: ReturnType<typeof parseArgs>): Promise<void> 
   const rotation = rotStr ? parseVec3(rotStr) : { x: 0, y: 0, z: 0 };
   const scale = scaleStr ? parseVec3(scaleStr) : { x: 1, y: 1, z: 1 };
 
-  let fileSizeBytes: number | undefined;
-  try { fileSizeBytes = statSync(meshPath).size; } catch { /* ignore */ }
+  // The app imports only `embedded-chunk` meshes and skips a model that merely
+  // names a file, so the STL goes into the scene: registered here, the writer
+  // emits its MESH chunk and stamps the ref `embedded-chunk`.
+  const meshBytes = new Uint8Array(readFileSync(meshPath));
 
   const model: VoxlModelEntry = {
     id: uuidv4(),
     name,
     visible: true,
     color: '#a3a3a3',
-    polygonCount: 0,
-    fileSizeBytes,
+    polygonCount: binaryStlTriangleCount(meshBytes),
+    fileSizeBytes: meshBytes.byteLength,
     transform: { position, rotation, scale },
-    mesh: { mode: 'external-file', fileName: basename(meshPath) },
+    mesh: { mode: 'embedded-chunk', fileName: basename(meshPath), mimeType: 'model/stl' },
   };
 
+  LOADED_MESH_BYTES.set(model.id, meshBytes);
   doc.models.push(model);
   doc.scene.activeModelId = model.id;
   await saveVoxl(voxlPath, doc);
@@ -1120,15 +1130,7 @@ async function scenePlace(args: ReturnType<typeof parseArgs>): Promise<void> {
   const model = doc.models.find((m) => m.id === id);
   if (!model) throw new Error(`Model '${id}' not found`);
 
-  const meshFileName = model.mesh.fileName ?? model.name + '.stl';
-  const candidates = [resolve(meshDir, meshFileName), meshFileName, resolve(meshFileName)];
-  let meshPath: string | null = null;
-  for (const c of candidates) {
-    try { statSync(c); meshPath = c; break; } catch { /* next */ }
-  }
-  if (!meshPath) throw new Error(`Mesh not found: ${candidates.join(', ')}`);
-
-  const positions = loadBinaryStl(meshPath);
+  const positions = readMeshSource(modelMeshSource(model, meshDir));
   let minZ = Infinity;
   for (let i = 2; i < positions.length; i += 3) {
     if (positions[i] < minZ) minZ = positions[i];
@@ -1162,15 +1164,7 @@ async function sceneExportStl(args: ReturnType<typeof parseArgs>): Promise<void>
   // Merge all model positions with translations
   const allPositions: Float32Array[] = [];
   for (const model of visibleModels) {
-    const meshFileName = model.mesh.fileName ?? model.name + '.stl';
-    const candidates = [resolve(meshDir, meshFileName), meshFileName, resolve(meshFileName)];
-    let meshPath: string | null = null;
-    for (const c of candidates) {
-      try { statSync(c); meshPath = c; break; } catch { /* next */ }
-    }
-    if (!meshPath) throw new Error(`Mesh not found for '${model.name}': ${candidates.join(', ')}`);
-
-    const positions = loadBinaryStl(meshPath);
+    const positions = readMeshSource(modelMeshSource(model, meshDir));
     applyVoxlTransform(positions, model.transform);
     allPositions.push(positions);
   }
@@ -1242,28 +1236,22 @@ async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
 
   // Build ArrangeModel[] for the existing arrange algo
   const arrangeModels: ArrangeModel[] = [];
-  const geometryCache = new Map<string, { geom: THREE.BufferGeometry; center: THREE.Vector3 }>();
+  const geometryCache = new Map<Uint8Array | string, { geom: THREE.BufferGeometry; center: THREE.Vector3 }>();
 
   for (const model of visibleModels) {
-    const meshFileName = model.mesh.fileName ?? model.name + '.stl';
-    const candidates = [resolve(meshDir, meshFileName), meshFileName, resolve(meshFileName)];
-    let meshPath: string | null = null;
-    for (const c of candidates) {
-      try { statSync(c); meshPath = c; break; } catch { /* next */ }
-    }
-    if (!meshPath) throw new Error(`Mesh not found for '${model.name}': ${candidates.join(', ')}`);
-
-    // Cache geometry per mesh file (duplicates share the same geometry)
-    let cached = geometryCache.get(meshPath);
+    // Duplicates share their bytes or their file, so they share one geometry.
+    const source = modelMeshSource(model, meshDir);
+    const cacheKey = source.kind === 'embedded' ? source.bytes : source.path;
+    let cached = geometryCache.get(cacheKey);
     if (!cached) {
-      const positions = loadBinaryStl(meshPath);
+      const positions = readMeshSource(source);
       const geom = geometryFromPositions(positions);
       geom.computeBoundingBox();
       const bb = geom.boundingBox!;
       const center = new THREE.Vector3();
       bb.getCenter(center);
       cached = { geom, center };
-      geometryCache.set(meshPath, cached);
+      geometryCache.set(cacheKey, cached);
     }
 
     const t = model.transform;
@@ -1335,6 +1323,33 @@ async function sceneArrange(args: ReturnType<typeof parseArgs>): Promise<void> {
 // ---------------------------------------------------------------------------
 // Scene slice — merge models from VOXL, shell out to Rust slicer
 // ---------------------------------------------------------------------------
+
+/**
+ * Where a model's triangles come from: the MESH bytes the scene carries or, for
+ * a scene that only names its STL, that file. Every command reads the same
+ * geometry; `scene slice` adds its ORIG choice on top.
+ */
+type MeshSource = { kind: 'embedded'; bytes: Uint8Array } | { kind: 'file'; path: string };
+
+function modelMeshSource(model: VoxlModelEntry, meshDir: string): MeshSource {
+  const bytes = LOADED_MESH_BYTES.get(model.id);
+  return bytes ? { kind: 'embedded', bytes } : { kind: 'file', path: findMeshFile(model, meshDir) };
+}
+
+function readMeshSource(source: MeshSource): Float32Array {
+  if (source.kind === 'file') return loadBinaryStl(source.path);
+  const { bytes } = source;
+  return parseBinaryStl(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
+}
+
+/** The STL a scene names for a model: in mesh-dir, then as given, then from the cwd. */
+function findMeshFile(model: VoxlModelEntry, meshDir: string): string {
+  const fileName = model.mesh.fileName ?? model.name + '.stl';
+  const candidates = [resolve(meshDir, fileName), fileName, resolve(fileName)];
+  const found = candidates.find((c) => existsSync(c));
+  if (!found) throw new Error(`Mesh not found for '${model.name}': ${candidates.join(', ')}`);
+  return found;
+}
 
 /**
  * Load a binary STL and return flat f32 positions [x,y,z,...].
@@ -1621,19 +1636,7 @@ async function sceneSlice(args: ReturnType<typeof parseArgs>): Promise<void> {
       source = embedded === origBytes ? 'orig' : 'mesh';
       console.error(`  loading ${model.name}: <embedded ${source}${modifiersBaked ? ', baked-modifiers' : ''}>`);
     } else if (model.mesh.mode === 'external-file' || model.mesh.fileName) {
-      const meshFileName = model.mesh.fileName ?? model.name + '.stl';
-      // Try mesh-dir, then absolute path, then cwd
-      let meshPath: string | null = null;
-      const candidates = [
-        resolve(meshDir, meshFileName),
-        meshFileName,
-        resolve(meshFileName),
-      ];
-      for (const c of candidates) {
-        try { statSync(c); meshPath = c; break; } catch { /* try next */ }
-      }
-      if (!meshPath) throw new Error(`Mesh file not found for model '${model.name}': tried ${candidates.join(', ')}`);
-
+      const meshPath = findMeshFile(model, meshDir);
       console.error(`  loading ${model.name}: ${meshPath}`);
       positions = loadBinaryStl(meshPath);
     } else {
