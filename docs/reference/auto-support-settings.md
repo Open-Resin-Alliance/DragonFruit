@@ -41,6 +41,10 @@ the app:
 - **Medium** — balanced supports, structure sizing.
 - **Heavy** — dense supports, anchor sizing.
 
+Under **Detection**, all three built-in presets (`Light`, `Medium`, `Heavy`) default
+to **Support All Minima Islands** enabled while keeping **Support All Islands** off
+and **Suppress Trivial Overhang Ledges** enabled.
+
 The floating **Auto Supports** card carries the `AutoSupportPresetSelect` dropdown
 (offering every built-in and custom preset), the **Auto-Lift** toggle, and
 **Run**.

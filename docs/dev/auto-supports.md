@@ -1512,11 +1512,17 @@ to a passing verdict.
 
 `SupportStressPanel` (titled **Printability** in the UI) renders a plain-language
 hero verdict banner (`Checks Passed` / `Needs Attention` / `Action Needed` /
-`Not Checked`), a unified three-row Coverage / Support load / Stability checklist,
-the interactive peel profile graph, a collapsed-by-default Details disclosure
-(metrics + hotspots), a **Printability Report** modal (`StructuredDialogModal`)
-displaying and copying the full plain-text diagnostic report, and a footer action
-bar (`Overlay` + `Reinforce` / `Analyze`). Models sitting above
+`Not Checked`), a unified four-row Islands / Coverage / Support load / Stability
+checklist, the interactive peel profile graph, a collapsed-by-default Details
+disclosure (metrics + hotspots), a **Printability Report** modal
+(`StructuredDialogModal`) displaying and copying the full plain-text diagnostic
+report, and a footer action bar (`Overlay` + `Reinforce` / `Analyze`). Residual
+unsupported islands are classified by `summarizeUnsupportedIslands` (in
+`printability.ts`): minor non-detached `voxelOnly` islands (`<= 0.5 mm²`) tint
+the Islands row amber and produce a Yellow (`Needs Attention`) verdict, while
+larger voxel islands (`> 0.5 mm²`), detached starts, or uncovered minima keep
+the Islands row red (`Action Needed`), and grazing sub-pixel specks
+(`< 0.01 mm²` at `<= 1%` uncovered) stay Green (`Checks Passed`). Models sitting above
 `FLOATING_Z_THRESHOLD_MM` (0.5 mm) with no supports evaluate to `critical`
 (`floatingUnsupported`) instead of measuring plate adhesion against their own
 floating base, and unscanned models (`hasScan: false`) never report green

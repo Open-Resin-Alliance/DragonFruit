@@ -35,6 +35,8 @@ import {
   getModelMesh,
   HIGH_LEVERAGE_SPAN_MM,
   coverageCheckStatus,
+  isElasticRockingSummary,
+  isGrazingSubPixelResidualOnly,
   reinforceOverloadedFrameMembers,
   setHoveredStressLayerZ,
   setModelFrameStress,
@@ -44,13 +46,16 @@ import {
   subscribeFrameStress,
   subscribeModelMesh,
   summarizeSupportStress,
+  summarizeUnsupportedIslands,
   supportStressReportToText,
   type LayerPeelPoint,
   type PrintabilityReport,
   type SupportFrameStressReport,
+  type SupportStressReportInput,
   type SupportStressStatusLevel,
   type SupportStressSummary,
   type ToppleRiskReport,
+  type UnsupportedIslandBreakdown,
 } from '@/supports/autoSupport';
 import { analyzeSupportState } from '@/supports/autoSupport/autoPlaceWorkerClient';
 import { getHomeSupportCollectionsSnapshot } from '@/features/supports/supportSnapshotHelpers';
@@ -215,6 +220,31 @@ function formatUnsupportedIslandsSubtitle(
   return translate(msg`${plural(count, { one: '# island has no supports.', other: '# islands have no supports.' })}`);
 }
 
+function formatMinorVoxelIslandsSubtitle(
+  count: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(
+    msg`${plural(count, {
+      one: '# minor voxel island remains unsupported; low risk',
+      other: '# minor voxel islands remain unsupported; low risk',
+    })}`,
+  );
+}
+
+function formatLargeVoxelIslandsSubtitle(
+  count: number,
+  largeCount: number,
+  translate: (descriptor: MessageDescriptor) => string,
+): string {
+  return translate(
+    msg`${plural(count, {
+      one: '# voxel island remains',
+      other: '# voxel islands remain',
+    })} including ${largeCount} >0.5mm²; advise inspection of voxel islands or enable Support All Islands.`,
+  );
+}
+
 function formatPrimaryIssueSubtitle(
   _: Translate,
   fmt: LocaleFmt,
@@ -223,6 +253,7 @@ function formatPrimaryIssueSubtitle(
   topple?: ToppleRiskReport,
   modelMinZMm?: number | null,
   unsupportedIslands?: number,
+  islandBreakdown?: UnsupportedIslandBreakdown,
 ): string {
   switch (summary.primaryIssue) {
     case 'none':
@@ -251,9 +282,15 @@ function formatPrimaryIssueSubtitle(
       return _(msg`${area} of overhang surface is unsupported.`);
     }
     case 'unsupportedIslands':
+      return formatUnsupportedIslandsSubtitle(islandBreakdown?.total ?? unsupportedIslands ?? 0, _);
     case 'largeVoxelIslands':
+      return formatLargeVoxelIslandsSubtitle(
+        islandBreakdown?.residualVoxel ?? 0,
+        islandBreakdown?.largeResidualVoxel ?? 0,
+        _,
+      );
     case 'minorVoxelIslands':
-      return formatUnsupportedIslandsSubtitle(unsupportedIslands ?? 0, _);
+      return formatMinorVoxelIslandsSubtitle(islandBreakdown?.minorResidualVoxel ?? 0, _);
     case 'highLoad': {
       const peak = fmt.quantity(summary.peakUtilizationPct, 0, 'percent');
       return _(msg`Peak support load reaches ${peak}.`);
@@ -314,12 +351,12 @@ function formatStabilityChecklistLabel(
   _: Translate,
   fmt: LocaleFmt,
   topple: ToppleRiskReport,
-  level: SupportStressStatusLevel,
+  elasticRotation: boolean,
 ): string {
   if (topple.outcome === 'pastEdge') return _(msg`May tip`);
   if (topple.outcome === 'rocking') {
     const defl = fmt.quantity(topple.complianceMm, 2, 'mm');
-    return level === 'ready'
+    return elasticRotation
       ? _(msg`Elastic rotation · ${defl}`)
       : _(msg`Rocking · ${defl}`);
   }
@@ -372,9 +409,9 @@ function coverageRowColor(printability: PrintabilityReport): string {
   return 'var(--success)';
 }
 
-function stabilityRowColor(topple: ToppleRiskReport, level: SupportStressStatusLevel): string {
+function stabilityRowColor(topple: ToppleRiskReport, elasticRotation: boolean): string {
   if (topple.outcome === 'pastEdge') return 'var(--danger)';
-  if (topple.outcome === 'rocking' && level !== 'ready') return '#f59e0b';
+  if (topple.outcome === 'rocking' && !elasticRotation) return '#f59e0b';
   return 'var(--success)';
 }
 
@@ -913,9 +950,13 @@ function SupportStressPanelImpl({
     () => computeAutoSupportIslandSummary(islands),
     [islands],
   );
+  const islandBreakdown = React.useMemo(
+    () => summarizeUnsupportedIslands(islands),
+    [islands],
+  );
 
-  const summary = React.useMemo(
-    () => summarizeSupportStress({
+  const stressReportInput = React.useMemo<SupportStressReportInput>(
+    () => ({
       modelId: activeModelId,
       frame: report,
       printability,
@@ -925,27 +966,47 @@ function SupportStressPanelImpl({
       hasScan: hasScanned,
       unsupportedIslands: islandSummary.total,
       maxUnsupportedIslandAreaMm2: islandSummary.maxUnsupportedAreaMm2,
+      islandBreakdown,
     }),
-    [activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned, islandSummary.total, islandSummary.maxUnsupportedAreaMm2],
+    [
+      activeModelId,
+      report,
+      printability,
+      topple,
+      isFloatingUnsupported,
+      modelMinZMm,
+      hasScanned,
+      islandSummary.total,
+      islandSummary.maxUnsupportedAreaMm2,
+      islandBreakdown,
+    ],
   );
 
+  const summary = React.useMemo(
+    () => summarizeSupportStress(stressReportInput),
+    [stressReportInput],
+  );
+
+  const isElasticRotation = isElasticRockingSummary(summary);
+  const grazingSubPixelOnly = isGrazingSubPixelResidualOnly(stressReportInput);
+  const islandsRowColor = islandBreakdown.critical > 0
+    ? 'var(--danger)'
+    : islandBreakdown.minorResidualVoxel > 0 && !grazingSubPixelOnly
+      ? '#f59e0b'
+      : 'var(--success)';
+  const islandsRowTitle = islandBreakdown.structuralCritical === 0 && islandBreakdown.largeResidualVoxel > 0
+    ? _(msg`One or more unsupported voxel islands exceed 0.5 mm². Inspect light-blue voxel markers in the Islands panel or enable "Support All Islands".`)
+    : islandBreakdown.structuralCritical === 0 && islandBreakdown.minorResidualVoxel > 0 && !grazingSubPixelOnly
+      ? _(msg`Minor non-detached voxel islands (<= 0.5 mm²) typically self-bridge on adjacent cured layers with low risk. Inspect light-blue voxel markers in the Islands panel or enable "Support All Islands" for maximum surface crispness.`)
+      : undefined;
+
   const issueSubtitle = formatPrimaryIssueSubtitle(
-    _, fmt, summary, printability, topple, modelMinZMm, islandSummary.total,
+    _, fmt, summary, printability, topple, modelMinZMm, islandSummary.total, islandBreakdown,
   );
 
   const reportText = React.useMemo(
-    () => (showStressReport
-      ? supportStressReportToText({
-        modelId: activeModelId,
-        frame: report,
-        printability,
-        topple,
-        floatingUnsupported: isFloatingUnsupported,
-        modelMinZMm: modelMinZMm ?? undefined,
-        hasScan: hasScanned,
-      })
-      : ''),
-    [showStressReport, activeModelId, report, printability, topple, isFloatingUnsupported, modelMinZMm, hasScanned],
+    () => (showStressReport ? supportStressReportToText(stressReportInput) : ''),
+    [showStressReport, stressReportInput],
   );
 
   const handleCopyReport = React.useCallback(() => {
@@ -955,7 +1016,7 @@ function SupportStressPanelImpl({
     window.setTimeout(() => setCopiedState(null), 1800);
   }, [activeModelId, report, reportText]);
 
-  const hasAnyData = Boolean(report || printability || topple || isFloatingUnsupported);
+  const hasAnyData = Boolean(report || printability || topple || isFloatingUnsupported || summary.level !== 'unanalyzed');
   const coverageMeasured = Boolean(printability && hasScanned !== false);
   const showCoverageRow = Boolean(coverageMeasured || hasScanned === false);
   const showStabilityRow = Boolean(topple || isFloatingUnsupported);
@@ -1106,20 +1167,24 @@ function SupportStressPanelImpl({
                   borderColor: 'var(--border-subtle)',
                 }}
               >
-                {/* Unsupported islands: the same failure coverage measures, counted
-                    instead of squared. Red while any exist, green at none. */}
+                {/* Unsupported islands: red for detached/minima or >0.5 mm² voxel
+                    islands, amber for minor non-detached voxel islands, green when
+                    none or sub-pixel grazing specks remain. */}
                 {(islandSummary.total > 0 || hasScanned === true) && (
-                  <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
+                  <div
+                    className="px-2.5 py-1.5 flex items-center justify-between gap-2"
+                    title={islandsRowTitle}
+                  >
                     <div className="flex items-center gap-2 min-w-0">
                       <span
                         className="inline-block h-2 w-2 rounded-full shrink-0"
-                        style={{ backgroundColor: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                        style={{ backgroundColor: islandsRowColor }}
                       />
                       <span style={{ color: 'var(--text-muted)' }}>{_(msg`Islands`)}</span>
                     </div>
                     <span
                       className="font-medium tabular-nums truncate"
-                      style={{ color: islandSummary.total > 0 ? 'var(--danger)' : 'var(--success)' }}
+                      style={{ color: islandsRowColor }}
                     >
                       {islandSummary.total > 0 ? (
                         <>
@@ -1208,7 +1273,7 @@ function SupportStressPanelImpl({
                           backgroundColor: isFloatingUnsupported
                             ? 'var(--danger)'
                             : topple
-                              ? stabilityRowColor(topple, summary.level)
+                              ? stabilityRowColor(topple, isElasticRotation)
                               : 'var(--text-muted)',
                         }}
                       />
@@ -1220,14 +1285,14 @@ function SupportStressPanelImpl({
                         color: isFloatingUnsupported
                           ? 'var(--danger)'
                           : topple
-                            ? stabilityRowColor(topple, summary.level)
+                            ? stabilityRowColor(topple, isElasticRotation)
                             : 'var(--text-muted)',
                       }}
                     >
                       {isFloatingUnsupported
                         ? _(msg`Floating`)
                         : topple
-                          ? formatStabilityChecklistLabel(_, fmt, topple, summary.level)
+                          ? formatStabilityChecklistLabel(_, fmt, topple, isElasticRotation)
                           : ''}
                     </span>
                   </div>
@@ -1353,11 +1418,11 @@ function SupportStressPanelImpl({
                         </div>
                         <div className="flex justify-between">
                           <span>
-                            {summary.level === 'ready' && topple.outcome === 'rocking'
+                            {isElasticRotation && topple.outcome === 'rocking'
                               ? _(msg`Elastic rotation`)
                               : _(msg`Rocking`)}
                           </span>
-                          <span style={{ color: topple.outcome === 'rocking' && summary.level !== 'ready' ? '#f59e0b' : 'var(--success)' }}>
+                          <span style={{ color: topple.outcome === 'rocking' && !isElasticRotation ? '#f59e0b' : 'var(--success)' }}>
                             {fmt.quantity(topple.complianceMm, 2, 'mm')}
                           </span>
                         </div>
@@ -1511,7 +1576,7 @@ function SupportStressPanelImpl({
                     : coverageMeasured && printability
                       ? coverageRowColor(printability)
                       : topple
-                        ? stabilityRowColor(topple, summary.level)
+                        ? stabilityRowColor(topple, isElasticRotation)
                         : 'var(--text-muted)',
                 }}
               >
@@ -1520,7 +1585,7 @@ function SupportStressPanelImpl({
                   : coverageMeasured && printability
                     ? formatCoverageChecklistLabel(_, fmt, printability)
                     : topple
-                      ? formatStabilityChecklistLabel(_, fmt, topple, summary.level)
+                      ? formatStabilityChecklistLabel(_, fmt, topple, isElasticRotation)
                       : _(msg`Not scanned`)}
               </div>
             </div>
