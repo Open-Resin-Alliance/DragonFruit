@@ -5,13 +5,10 @@ import { RotateCcw, LayoutPanelTop } from 'lucide-react';
 import { clamp } from '@/utils/math';
 import { ContextMenu } from '@/components/ui/ContextMenu';
 import {
-  FLOATING_LAYOUT_DEBUG_REQUEST_EVENT,
   FLOATING_LAYOUT_PERSISTENCE_EVENT,
   FLOATING_LAYOUT_STORAGE_KEY,
   LEGACY_FLOATING_LAYOUT_STORAGE_KEY,
   isFloatingLayoutPersistenceEnabled,
-  type FloatingLayoutDebugRequestDetail,
-  type FloatingLayoutDebugSnapshot,
 } from '@/components/layout/floatingLayoutPreferences';
 
 type PanelPosition = { x: number; y: number };
@@ -921,40 +918,6 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
       }
     }
   }, [closeWindowContextMenu]);
-
-  React.useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    const handleDebugDumpRequest = (event: Event) => {
-      const detail = (event as CustomEvent<FloatingLayoutDebugRequestDetail>).detail;
-      if (!detail?.onResult) return;
-
-      const positions: Record<string, PanelPosition> = {};
-      for (const panelId of panelIds) {
-        const placement = placementFor(panelId);
-        if (placement.dock === 'float' && placement.float) {
-          positions[panelId] = { ...placement.float };
-        }
-      }
-
-      const snapshot: FloatingLayoutDebugSnapshot = {
-        version: 2,
-        capturedAt: new Date().toISOString(),
-        persistenceEnabled: persistLayout,
-        storageKey: FLOATING_LAYOUT_STORAGE_KEY,
-        panelIds: [...panelIds],
-        positions,
-        placements: { ...layout.panels },
-      };
-
-      detail.onResult(snapshot);
-    };
-
-    window.addEventListener(FLOATING_LAYOUT_DEBUG_REQUEST_EVENT, handleDebugDumpRequest as EventListener);
-    return () => {
-      window.removeEventListener(FLOATING_LAYOUT_DEBUG_REQUEST_EVENT, handleDebugDumpRequest as EventListener);
-    };
-  }, [layout.panels, panelIds, persistLayout, placementFor]);
 
   const renderPanel = (panelId: string, index: number, docked: boolean) => {
     const entry = panelEntries.find((candidate) => candidate.id === panelId);

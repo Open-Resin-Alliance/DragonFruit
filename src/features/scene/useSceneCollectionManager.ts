@@ -2028,12 +2028,16 @@ export function useSceneCollectionManager(options?: {
   // An empty plate has no name: deleting the last model, or starting a new scene,
   // clears it, and the widget falls back to its default wording. Scoped to a
   // single-plate scene, so a plate you add and name is not emptied out from under
-  // you by the first plate happening to be bare.
-  useEffect(() => {
-    if (models.length > 0) return;
-    if (plates.length > 1) return;
-    setPlates((prev) => (prev[0]?.name ? [{ ...prev[0], name: '' }] : prev));
-  }, [models.length, plates.length]);
+  // you by the first plate happening to be bare. Checked when either count changes,
+  // so an empty plate can still be named; adjusted during render rather than in an
+  // effect, so the stale name is never committed.
+  const [bareCheckCounts, setBareCheckCounts] = useState<readonly [number, number] | null>(null);
+  if (bareCheckCounts?.[0] !== models.length || bareCheckCounts?.[1] !== plates.length) {
+    setBareCheckCounts([models.length, plates.length]);
+    if (models.length === 0 && plates.length <= 1) {
+      setPlates((prev) => (prev[0]?.name ? [{ ...prev[0], name: '' }] : prev));
+    }
+  }
 
   useInsertionEffect(() => {
     modelsRef.current = models;
@@ -3370,11 +3374,14 @@ export function useSceneCollectionManager(options?: {
 
   // Locking a plate drops any selection with it: the models are no longer
   // selectable, so a selection left standing would have the panels acting on models
-  // the plate refuses to touch.
-  useEffect(() => {
-    if (!plateLocked) return;
-    setSelectedModelIds((prev) => (prev.length > 0 ? [] : prev));
-  }, [plateLocked]);
+  // the plate refuses to touch. Adjusted during render rather than in an effect: the
+  // flag turns on both by locking and by switching to a plate already locked, and an
+  // effect would commit the stale selection once before clearing it.
+  const [selectionPlateLocked, setSelectionPlateLocked] = useState(plateLocked);
+  if (plateLocked !== selectionPlateLocked) {
+    setSelectionPlateLocked(plateLocked);
+    if (plateLocked) setSelectedModelIds((prev) => (prev.length > 0 ? [] : prev));
+  }
 
   const clearModelSelection = useCallback(() => {
     setSelectedModelIds((prev) => (prev.length > 0 ? [] : prev));
