@@ -2,10 +2,15 @@
 
 import React, { useMemo, useState, useEffect } from 'react';
 import { Keyboard, RotateCcw } from 'lucide-react';
+import { useLingui } from '@lingui/react';
+import { msg } from '@lingui/core/macro';
+import { Trans } from '@lingui/react/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { useHotkeyConfig } from '@/hotkeys/HotkeyContext';
-import { HotkeyBinding } from '@/hotkeys/hotkeyConfig';
+import { DEFAULT_KEYBINDINGS, HotkeyBinding } from '@/hotkeys/hotkeyConfig';
 import { getBindingTokens, toKeyLabel } from '@/hotkeys/hotkeyLabels';
 import { resumeHotkeyDispatch, suspendHotkeyDispatch } from '@/hotkeys/HotkeyRegistryManager';
+import { detectPlatform } from '@/hooks/usePlatform';
 import { usePlatformModifier } from '@/hooks/usePlatformModifier';
 import { SECONDARY_DELETE_KEY } from '@/features/delete/useDeleteHotkey';
 import { Button, IconButton } from '@/components/atoms';
@@ -27,10 +32,17 @@ const CATEGORY_LABELS: Record<string, string> = {
   PRESETS: 'Presets',
 };
 
+const TRANSLATABLE_CATEGORY_LABELS: Record<string, MessageDescriptor> = {
+  SUPPORT_PAINTER: msg`Support Painter`,
+};
+
+const SUPPORT_PAINTER_SECTION_TITLE = msg`Support Painter`;
+const SUPPORT_PAINTER_SECTION_DESCRIPTION = msg`Color slot selection, eyedropper, ROI drawer, brush radius, dihedral angle, and camera focus shortcuts.`;
+
 const SECTION_GROUPS: Array<{
   id: string;
-  title: string;
-  description: string;
+  title: string | MessageDescriptor;
+  description: string | MessageDescriptor;
   categories: string[];
 }> = [
   {
@@ -52,12 +64,22 @@ const SECTION_GROUPS: Array<{
     categories: ['SUPPORTS'],
   },
   {
+    id: 'support_painter',
+    title: SUPPORT_PAINTER_SECTION_TITLE,
+    description: SUPPORT_PAINTER_SECTION_DESCRIPTION,
+    categories: ['SUPPORT_PAINTER'],
+  },
+  {
     id: 'presets',
     title: 'Support Presets',
     description: 'Quick-apply support preset shortcuts.',
     categories: ['PRESETS'],
   },
 ];
+
+function isWheelConfigurableAction(category: string, action: string): boolean {
+  return DEFAULT_KEYBINDINGS[category]?.[action]?.key.toLowerCase() === 'wheel';
+}
 
 function normalizeRecordedKey(rawKey: string): string {
   if (rawKey === ' ') return 'Space';
@@ -66,10 +88,14 @@ function normalizeRecordedKey(rawKey: string): string {
 
 
 export function HotkeysSettingsTab() {
+  const { _ } = useLingui();
   const { config, updateHotkey, resetCategories } = useHotkeyConfig();
   const [recordingKey, setRecordingKey] = useState<{ category: string, action: string } | null>(null);
+  const isRecordingWheelAction = recordingKey
+    ? isWheelConfigurableAction(recordingKey.category, recordingKey.action)
+    : false;
 
-  // Effect to handle key recording
+  // Effect to handle key (and wheel) recording
   useEffect(() => {
     if (!recordingKey) return;
 
@@ -78,6 +104,7 @@ export function HotkeysSettingsTab() {
     suspendHotkeyDispatch();
 
     let pressedNonModifier = false;
+    const wheelOnly = isWheelConfigurableAction(recordingKey.category, recordingKey.action);
 
     const handleKeyDown = (e: KeyboardEvent) => {
       e.preventDefault();
@@ -87,6 +114,10 @@ export function HotkeysSettingsTab() {
 
       if (e.key === 'Escape') {
         setRecordingKey(null);
+        return;
+      }
+
+      if (wheelOnly) {
         return;
       }
 
@@ -114,7 +145,7 @@ export function HotkeysSettingsTab() {
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
-      if (pressedNonModifier) return;
+      if (wheelOnly || pressedNonModifier) return;
 
       if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) {
         e.preventDefault();
@@ -146,14 +177,42 @@ export function HotkeysSettingsTab() {
       }
     };
 
+    const handleWheel = (e: WheelEvent) => {
+      if (!wheelOnly) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      const isMac = detectPlatform() === 'mac';
+      const modifiers: string[] = [];
+      if (e.ctrlKey || (isMac && e.metaKey)) modifiers.push('ctrl');
+      if (e.shiftKey) modifiers.push('shift');
+      if (e.altKey) modifiers.push('alt');
+      if (e.metaKey && (!isMac || e.ctrlKey)) modifiers.push('meta');
+
+      const newBinding: HotkeyBinding = {
+        key: 'Wheel',
+        modifier: modifiers.length > 0 ? modifiers.join('+') : undefined,
+        description: config[recordingKey.category][recordingKey.action].description
+      };
+
+      updateHotkey(recordingKey.category, recordingKey.action, newBinding);
+      setRecordingKey(null);
+    };
+
     (handleKeyDown as any).__isHotkeySystemInternal = true;
     (handleKeyUp as any).__isHotkeySystemInternal = true;
 
     window.addEventListener('keydown', handleKeyDown, true);
     window.addEventListener('keyup', handleKeyUp, true);
+    if (wheelOnly) {
+      window.addEventListener('wheel', handleWheel, { capture: true, passive: false });
+    }
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
       window.removeEventListener('keyup', handleKeyUp, true);
+      if (wheelOnly) {
+        window.removeEventListener('wheel', handleWheel, { capture: true });
+      }
       resumeHotkeyDispatch();
     };
   }, [recordingKey, config, updateHotkey]);
@@ -178,20 +237,26 @@ export function HotkeysSettingsTab() {
             };
           });
 
+          const descriptor = TRANSLATABLE_CATEGORY_LABELS[category];
           return {
             category,
-            categoryLabel: CATEGORY_LABELS[category] ?? category,
+            categoryLabel: descriptor ? _(descriptor) : (CATEGORY_LABELS[category] ?? category),
             entries,
           };
         })
         .filter((item): item is NonNullable<typeof item> => item !== null);
 
+      const title = typeof section.title === 'string' ? section.title : _(section.title);
+      const description = typeof section.description === 'string' ? section.description : _(section.description);
+
       return {
-        ...section,
+        id: section.id,
+        title,
+        description,
         categories,
       };
     }).filter((section) => section.categories.some((category) => category.entries.length > 0));
-  }, [config]);
+  }, [_, config]);
 
   const sectionRows = useMemo(() => {
     const rows: Array<[typeof configurableSections[number] | null, typeof configurableSections[number] | null]> = [];
@@ -316,12 +381,14 @@ export function HotkeysSettingsTab() {
           >
             <div className="flex items-center gap-1.5">
               <h4 className="text-base font-semibold" style={{ color: 'var(--text-strong)' }}>
-                Recording Shortcut
+                {isRecordingWheelAction ? <Trans>Recording Wheel Shortcut</Trans> : 'Recording Shortcut'}
               </h4>
             </div>
 
             <p className="mt-2 text-sm" style={{ color: 'var(--text-muted)' }}>
-              Press the new key combination now.
+              {isRecordingWheelAction
+                ? <Trans>Hold optional modifier keys and scroll the mouse wheel now.</Trans>
+                : 'Press the new key combination now.'}
             </p>
             <p className="mt-1 text-xs" style={{ color: 'var(--text-muted)' }}>
               Press <strong>Esc</strong> or click outside to cancel.

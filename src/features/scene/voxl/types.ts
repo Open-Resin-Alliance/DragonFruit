@@ -1,5 +1,7 @@
 import type { DragonfruitImportFormat } from '@/supports/types';
 import type { ModelMeshModifiers } from '@/features/mesh-modifiers/types';
+import type { SerializedPaintRegion } from '@/features/support-painter/core/types';
+import type { SupportPainterVoxlExtensionPayload } from '@/features/support-painter/state/serialization';
 import type { MeshHealthReport } from '@/utils/meshRepair';
 
 export const VOXL_MAGIC = 'VOXL' as const;
@@ -119,6 +121,10 @@ export type VoxlModelEntry = {
    * additive — a reader that ignores it derives the same split by classifying.
    */
   classification?: MeshHealthReport;
+  /** Serialized OverlayTree v2 JSON for support painting, emitted only when non-empty. */
+  supportPainterData?: string;
+  /** Serialized PaintRegion metadata list for support painting, emitted only when non-empty. */
+  supportPainterRegions?: SerializedPaintRegion[];
 };
 
 export type VoxlMeta = {
@@ -197,6 +203,8 @@ export type VoxlSceneState = {
   plateName?: string;
 };
 
+export type VoxlRoiExtensionPayload = SupportPainterVoxlExtensionPayload;
+
 export type VoxlDocumentV1 = {
   magic: typeof VOXL_MAGIC;
   version: typeof VOXL_VERSION;
@@ -204,7 +212,9 @@ export type VoxlDocumentV1 = {
   scene: VoxlSceneState;
   models: VoxlModelEntry[];
   supports: DragonfruitImportFormat;
-  extensions?: Record<string, unknown>;
+  extensions?: Record<string, unknown> & {
+    'dragonfruit.roi'?: VoxlRoiExtensionPayload;
+  };
   /** Material profiles the scene references (V3.4 `MATP` chunk), ids preserved. */
   materials?: unknown[];
 };
@@ -254,6 +264,10 @@ export type VoxlModelRuntimeLike = {
   bodyColors?: Array<string | null>;
   /** See `VoxlModelEntry.classification` (V3.3). */
   classification?: MeshHealthReport;
+  /** See `VoxlModelEntry.supportPainterData`. */
+  supportPainterData?: string;
+  /** See `VoxlModelEntry.supportPainterRegions`. */
+  supportPainterRegions?: SerializedPaintRegion[];
 };
 
 export type BuildVoxlDocumentInput = {
@@ -266,7 +280,7 @@ export type BuildVoxlDocumentInput = {
   activePlateId?: string;
   supports: DragonfruitImportFormat;
   meta?: Partial<Pick<VoxlMeta, 'generator' | 'generatorVersion' | 'printer'>>;
-  extensions?: Record<string, unknown>;
+  extensions?: VoxlDocumentV1['extensions'];
   /** Material profiles the scene references (V3.4 `MATP` chunk). */
   materials?: unknown[];
 };

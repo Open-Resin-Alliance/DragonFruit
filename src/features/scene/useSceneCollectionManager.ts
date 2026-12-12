@@ -228,6 +228,16 @@ import {
   applyModelUngrouping,
 } from '@/features/scene/modelGroupingHistory';
 import { performModelCut, selectModelsForClipboard } from '@/features/scene/modelCut';
+import {
+  DEFAULT_COLOR_SLOTS,
+  createDefaultSlotConfigs,
+  type SerializedPaintRegion,
+} from '@/features/support-painter/core/types';
+import {
+  cloneModelSnapshotWithIdRemap,
+  type SupportPainterModelSnapshot,
+} from '@/features/support-painter/state/serialization';
+import { useSupportPainterStore } from '@/features/support-painter/state/store';
 
 type PersistedMeshAppearance = {
   v: 1;
@@ -364,6 +374,8 @@ export type SceneSnapshot = {
   selectedModelIds: string[];
   supportState?: SupportState;
   modifierRecord?: { modelId: string; modifiers: ModelMeshModifiers | undefined };
+  painterRecords?: Map<string, SupportPainterModelSnapshot>;
+  clearedPainterModelIds?: string[];
   /**
    * The beds, on the entries that add or remove one. Optional: a snapshot without
    * them leaves the plate list exactly as it is, which is what every entry that
@@ -395,6 +407,9 @@ type SceneSnapshotCaptureOptions = {
    * store already holds the new profile.
    */
   printerProfileId?: string | null;
+  includePainterState?: boolean;
+  painterRecords?: Map<string, SupportPainterModelSnapshot>;
+  clearedPainterModelIds?: string[];
 };
 
 type TransformHistorySupportSnapshotOptions = {
@@ -528,11 +543,26 @@ function captureSceneSnapshot(
     ? options.printerProfileId
     : (getActivePrinterProfile()?.id ?? null);
 
+  let painterRecords = options?.painterRecords;
+  if (!painterRecords && options?.includePainterState) {
+    const painter = useSupportPainterStore.getState();
+    const captured = new Map<string, SupportPainterModelSnapshot>();
+    for (const model of models) {
+      const snap = painter.snapshotModelData(model.id);
+      if (snap) captured.set(model.id, snap);
+    }
+    if (captured.size > 0) painterRecords = captured;
+  }
+
   return {
     models: models.map(cloneLoadedModel),
     activeModelId,
     selectedModelIds: [...selectedModelIds],
     printerProfileId,
+    ...(painterRecords && painterRecords.size > 0 ? { painterRecords } : {}),
+    ...(options?.clearedPainterModelIds && options.clearedPainterModelIds.length > 0
+      ? { clearedPainterModelIds: [...options.clearedPainterModelIds] }
+      : {}),
     ...(includeSupportState
       ? {
           supportState: options?.supportStateOwned && supportStateOverride
@@ -3006,11 +3036,25 @@ export function useSceneCollectionManager(options?: {
     // restoring it would leave unselectable supports on the plate.
     if (snapshot.models.length === 0) {
       resetStore();
-    } else if (snapshot.supportState) {
-      // setSupportSnapshot restores kickstands with everything else -- they are
-      // ordinary SupportState collections, and their roots and host knots ride in
-      // `roots` and `knots`.
-      setSupportSnapshot(clonePlainData(snapshot.supportState));
+      useSupportPainterStore.getState().resetAllPainterState();
+    } else {
+      const painter = useSupportPainterStore.getState();
+      if (snapshot.clearedPainterModelIds) {
+        for (const id of snapshot.clearedPainterModelIds) {
+          painter.clearModelData(id);
+        }
+      }
+      if (snapshot.painterRecords) {
+        snapshot.painterRecords.forEach((record, modelId) => {
+          painter.restoreModelData(modelId, record);
+        });
+      }
+      if (snapshot.supportState) {
+        // setSupportSnapshot restores kickstands with everything else -- they are
+        // ordinary SupportState collections, and their roots and host knots ride in
+        // `roots` and `knots`.
+        setSupportSnapshot(clonePlainData(snapshot.supportState));
+      }
     }
   }, []);
 
@@ -5682,6 +5726,17 @@ export function useSceneCollectionManager(options?: {
     // A caller removing a whole plate pushes one entry for the plate and its
     // models together, so it asks this to stay off the stack.
     const shouldPushHistory = options?.pushHistory !== false;
+    const painterRecords = shouldPushHistory
+      ? (() => {
+          const painter = useSupportPainterStore.getState();
+          const captured = new Map<string, SupportPainterModelSnapshot>();
+          for (const model of existing) {
+            const snap = painter.snapshotModelData(model.id);
+            if (snap) captured.set(model.id, snap);
+          }
+          return captured;
+        })()
+      : undefined;
     // The beds are named in both snapshots: the delete that empties the scene takes the
     // spare beds with it, and undo has to bring them back with the models.
     const currentPlates = platesRef.current;
@@ -5690,6 +5745,7 @@ export function useSceneCollectionManager(options?: {
           plates: currentPlates,
           activePlateId: activePlateIdRef.current,
           includeSupportState: includeSupportHistory,
+          painterRecords,
         })
       : null;
 
@@ -5724,8 +5780,12 @@ export function useSceneCollectionManager(options?: {
     setActiveModelId(nextActiveModelId);
     setSelectedModelIds(nextSelectedModelIds);
 
-    // Clean up external mesh modifier store
-    ids.forEach((id) => deleteStoredMeshModifiers(id));
+    // Clean up external mesh modifier store and support painter per-model state (#1033)
+    const painter = useSupportPainterStore.getState();
+    ids.forEach((id) => {
+      deleteStoredMeshModifiers(id);
+      painter.clearModelData(id);
+    });
 
     // Clean up associated supports before capturing the "after" snapshot so undo/redo remains atomic.
     let totalRemovedSupports = 0;
@@ -5745,6 +5805,9 @@ export function useSceneCollectionManager(options?: {
         plates: nextPlates,
         activePlateId: nextActivePlateId,
         includeSupportState: includeSupportHistory,
+        ...(painterRecords && painterRecords.size > 0
+          ? { clearedPainterModelIds: Array.from(painterRecords.keys()) }
+          : {}),
       });
       const deletedLabel = existing.length === 1
         ? deleteModelLabel(existing[0].name)
@@ -6479,10 +6542,12 @@ export function useSceneCollectionManager(options?: {
     const source = models.find((m) => m.id === sourceId);
     if (!source) return [] as string[];
     const supportClipboard = captureModelSupportsToClipboard(sourceId);
+    const sourcePainterSnap = useSupportPainterStore.getState().snapshotModelData(source.id);
 
     const platesBefore = options?.platesBefore;
     const before = captureSceneSnapshot(models, activeModelId, selectedModelIds, {
       includeSupportState: true,
+      ...(sourcePainterSnap ? { includePainterState: true } : {}),
       ...(platesBefore ? { plates: platesBefore.plates, activePlateId: platesBefore.activePlateId } : {}),
     });
 
@@ -6572,6 +6637,14 @@ export function useSceneCollectionManager(options?: {
         { recordHistory: false },
       );
 
+      if (sourcePainterSnap && createdIds.length > 0) {
+        const painter = useSupportPainterStore.getState();
+        for (const copy of newModels) {
+          painter.restoreModelData(copy.id, cloneModelSnapshotWithIdRemap(sourcePainterSnap, copy.id));
+        }
+        before.clearedPainterModelIds = [...createdIds];
+      }
+
       if (createdIds.length > 0) {
         setActiveModelId(createdIds[0]);
         setSelectedModelIds([sourceId, ...createdIds]);
@@ -6579,6 +6652,7 @@ export function useSceneCollectionManager(options?: {
         const nextSelected = [sourceId, ...createdIds];
         const after = captureSceneSnapshot(nextModels, createdIds[0], nextSelected, {
           includeSupportState: true,
+          ...(sourcePainterSnap ? { includePainterState: true } : {}),
           ...(platesBefore
             ? {
                 plates: options?.platesAfter?.plates ?? platesRef.current,
@@ -7234,9 +7308,16 @@ export function useSceneCollectionManager(options?: {
         const plateIdForImport = (raw?: string): string | undefined =>
           raw && importedPlateIds.has(raw) ? raw : importedDefaultPlateId;
 
+        const wasEmptyScene = modelsRef.current.length === 0;
         const existingIds = new Set(modelsRef.current.map((model) => model.id));
         const idMap = new Map<string, string>();
         const importedModels: LoadedModel[] = [];
+        const remappedPainterModels: Array<{
+          id: string;
+          resolvedId: string;
+          supportPainterData?: string;
+          supportPainterRegions?: SerializedPaintRegion[];
+        }> = [];
         let skippedModels = 0;
 
         // Identical-geometry dedup: a scene with N copies of one mesh (e.g. a
@@ -7519,6 +7600,12 @@ export function useSceneCollectionManager(options?: {
             if (model.meshModifiers) {
               storeModelMeshModifiers(resolvedId, cloneMeshModifiersShallow(model.meshModifiers));
             }
+            remappedPainterModels.push({
+              id: model.id,
+              resolvedId: idMap.get(model.id) ?? resolvedId,
+              ...(model.supportPainterData ? { supportPainterData: model.supportPainterData } : {}),
+              ...(model.supportPainterRegions ? { supportPainterRegions: model.supportPainterRegions } : {}),
+            });
           });
           if (!outcome.ok) {
             const error = outcome.error;
@@ -7772,6 +7859,47 @@ export function useSceneCollectionManager(options?: {
             if (!sourceTransform) continue;
             if (transformsEqual(sourceTransform, imported.transform)) continue;
             transformSupportsForModel(imported.id, sourceTransform, imported.transform);
+          }
+        }
+
+        if (importedModels.length > 0) {
+          const roiExtension = document.extensions?.['dragonfruit.roi'];
+          const hasPainterPayloads = remappedPainterModels.some(
+            (entry) =>
+              Boolean(entry.supportPainterData) ||
+              Boolean(entry.supportPainterRegions && entry.supportPainterRegions.length > 0),
+          );
+          if (hasPainterPayloads || roiExtension) {
+            const painter = useSupportPainterStore.getState();
+            if (wasEmptyScene) {
+              painter.resetAllPainterState();
+            }
+            const baseSlots =
+              roiExtension && Array.isArray(roiExtension.slots) && roiExtension.slots.length > 0
+                ? roiExtension.slots
+                : DEFAULT_COLOR_SLOTS;
+            const baseSlotConfigs = roiExtension?.slotConfigs ?? createDefaultSlotConfigs();
+            for (const entry of remappedPainterModels) {
+              const hasModelPainterData =
+                Boolean(entry.supportPainterData) ||
+                Boolean(entry.supportPainterRegions && entry.supportPainterRegions.length > 0);
+              if (!hasModelPainterData && !roiExtension) continue;
+              const baseSnapshot: SupportPainterModelSnapshot = {
+                treeJson: entry.supportPainterData ?? '',
+                regions: entry.supportPainterRegions ?? [],
+                slots: baseSlots,
+                slotConfigs: baseSlotConfigs,
+                activeRegionId: entry.supportPainterRegions?.[0]?.id ?? null,
+              };
+              const finalSnapshot =
+                entry.resolvedId !== entry.id
+                  ? cloneModelSnapshotWithIdRemap(baseSnapshot, entry.resolvedId)
+                  : baseSnapshot;
+              painter.restoreModelData(entry.resolvedId, finalSnapshot);
+              if (roiExtension) {
+                painter.restoreFromVoxl(entry.resolvedId, roiExtension);
+              }
+            }
           }
         }
 
@@ -8994,6 +9122,7 @@ export function useSceneCollectionManager(options?: {
       plates: current,
       activePlateId: activePlateIdRef.current,
       includeSupportState: true,
+      includePainterState: true,
     });
 
     // The beds after it move up a slot, and their models and supports with them; the doomed
@@ -9019,6 +9148,7 @@ export function useSceneCollectionManager(options?: {
         plates: remaining,
         activePlateId: nextActivePlateId,
         includeSupportState: true,
+        clearedPainterModelIds: doomed.map((model) => model.id),
       });
       pushSceneSnapshotHistory(before, after, deletePlateLabel(current.findIndex((plate) => plate.id === plateId) + 1));
     });
@@ -9060,6 +9190,7 @@ export function useSceneCollectionManager(options?: {
       plates: current,
       activePlateId: activePlateIdRef.current,
       includeSupportState: true,
+      includePainterState: true,
     });
 
     setPlates(remaining);
@@ -9077,6 +9208,7 @@ export function useSceneCollectionManager(options?: {
       plates: remaining,
       activePlateId: firstPlateId,
       includeSupportState: true,
+      clearedPainterModelIds: idsInput,
     });
     const historyKey = pushSceneSnapshotHistory(before, after, DELETE_MODELS_AND_PLATES_LABEL);
     void spillSceneSnapshotKey(historyKey, modelsRef.current);

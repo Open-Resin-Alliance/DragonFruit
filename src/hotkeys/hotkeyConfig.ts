@@ -1,4 +1,5 @@
 // Centralized configuration for application hotkeys
+import { detectPlatform } from '../hooks/usePlatform';
 
 // Default keybindings for application features.
 // These are intended to be customizable by the user in the future.
@@ -246,10 +247,85 @@ export const DEFAULT_KEYBINDINGS: HotkeyConfig = {
             key: 'b',
             description: 'Show or hide the cut preview while the Cut tool is open'
         }
+    },
+    SUPPORT_PAINTER: {
+        SLOT_0: {
+            key: '0',
+            description: 'Support Blocker / Eraser (Slot 0)'
+        },
+        SLOT_1: {
+            key: '1',
+            description: 'Base and Anchor (Slot 1)'
+        },
+        SLOT_2: {
+            key: '2',
+            description: 'Structural (Slot 2)'
+        },
+        SLOT_3: {
+            key: '3',
+            description: 'Detail (Slot 3)'
+        },
+        SLOT_4: {
+            key: '4',
+            description: 'Fillet & Contour (Slot 4)'
+        },
+        EYEDROPPER_HOLD: {
+            key: 'Alt',
+            description: 'Hold to sample ROI / Eyedropper'
+        },
+        EYEDROPPER_TOGGLE: {
+            key: 'i',
+            description: 'Toggle Eyedropper tool'
+        },
+        ROI_DRAWER_TOGGLE: {
+            key: 'l',
+            description: 'Toggle ROI drawer'
+        },
+        FOCUS_ROI: {
+            key: 'f',
+            description: 'Snap camera to active ROI'
+        },
+        CYCLE_ROI_NEXT: {
+            key: 'Tab',
+            description: 'Cycle to next ROI'
+        },
+        CYCLE_ROI_PREV: {
+            key: 'Tab',
+            modifier: 'shift',
+            description: 'Cycle to previous ROI'
+        },
+        TOOL_PAINT: {
+            key: 'b',
+            description: 'Switch to Paint tool'
+        },
+        TOOL_ERASE: {
+            key: 'e',
+            description: 'Switch to Erase tool'
+        },
+        TOOL_SELECT: {
+            key: 'v',
+            description: 'Switch to Select / Edit tool'
+        },
+        NEW_ROI: {
+            key: 'n',
+            description: 'Create new ROI for active slot'
+        },
+        ADJUST_BRUSH_RADIUS: {
+            key: 'Wheel',
+            modifier: 'shift',
+            description: 'Adjust Brush Radius (Circle / Sphere)'
+        },
+        ADJUST_DIHEDRAL_ANGLE: {
+            key: 'Wheel',
+            modifier: 'ctrl+shift',
+            description: 'Adjust Dihedral Angle (Smart Fill)'
+        }
     }
 } as const;
 
 type ModifierKey = 'ctrl' | 'shift' | 'alt' | 'meta';
+type ModifierEventLike = Pick<KeyboardEvent, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>;
+export type HotkeyEventLike = Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>;
 
 function normalizeKeyName(key?: string): string {
     const normalized = (key ?? '').trim().toLowerCase();
@@ -260,10 +336,11 @@ function normalizeKeyName(key?: string): string {
 
 function parseModifier(modifier?: string): Set<ModifierKey> {
     if (!modifier) return new Set();
+    const primaryMod: ModifierKey = detectPlatform() === 'mac' ? 'meta' : 'ctrl';
     const parts = modifier.split('+').map(p => normalizeKeyName(p)).filter(Boolean);
     const mods = new Set<ModifierKey>();
     for (const p of parts) {
-        if (p === 'ctrl') mods.add('ctrl');
+        if (p === 'ctrl') mods.add(primaryMod);
         else if (p === 'shift') mods.add('shift');
         else if (p === 'alt') mods.add('alt');
         else if (p === 'meta') mods.add('meta');
@@ -271,7 +348,7 @@ function parseModifier(modifier?: string): Set<ModifierKey> {
     return mods;
 }
 
-function getEventModifiers(e: KeyboardEvent): Set<ModifierKey> {
+function getEventModifiers(e: ModifierEventLike): Set<ModifierKey> {
     const mods = new Set<ModifierKey>();
     if (e.ctrlKey) mods.add('ctrl');
     if (e.shiftKey) mods.add('shift');
@@ -287,7 +364,7 @@ function setEquals<T>(a: Set<T>, b: Set<T>) {
 }
 
 export function matchesConfiguredHotkeyDown(
-    e: KeyboardEvent,
+    e: HotkeyEventLike,
     binding: { key: string; modifier?: string }
 ): boolean {
     const expectedMods = parseModifier(binding.modifier);
@@ -308,7 +385,7 @@ export function matchesConfiguredHotkeyDown(
 }
 
 export function matchesConfiguredHotkeyUp(
-    e: KeyboardEvent,
+    e: Pick<KeyboardEvent, 'key'>,
     binding: { key: string; modifier?: string }
 ): boolean {
     const expectedMods = parseModifier(binding.modifier);
@@ -327,4 +404,14 @@ export function matchesConfiguredHotkeyUp(
     if (expectedMods.has('meta') && releasedKey === 'meta') return true;
 
     return false;
+}
+
+export function matchesConfiguredWheel(
+    e: Pick<WheelEvent, 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>,
+    binding: { key: string; modifier?: string }
+): boolean {
+    if (normalizeKeyName(binding.key) !== 'wheel') return false;
+    const expectedMods = parseModifier(binding.modifier);
+    const actualMods = getEventModifiers(e);
+    return setEquals(actualMods, expectedMods);
 }

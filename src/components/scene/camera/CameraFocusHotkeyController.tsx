@@ -2,6 +2,7 @@ import * as React from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { useCameraFocusHotkey } from '@/hotkeys/useCameraFocusHotkey';
+import { useSupportPainterStore } from '@/features/support-painter/state/store';
 import type { LoadedModel } from '@/features/scene/useSceneCollectionManager';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { clearCursorPivotAnchor } from './orbitControlsPivot';
@@ -356,7 +357,8 @@ export function CameraFocusHotkeyController({
     snapCameraToPoint(bestSphere.center, bestSphere.radius);
   }, [activeModelId, hoverPointRef, hoveredModelId, isModelFocusable, models, orbitTarget, selectedModelIds, snapCameraToPoint]);
 
-  useCameraFocusHotkey(runFocus);
+  const isSupportPainterActive = useSupportPainterStore((s) => s.isActive);
+  useCameraFocusHotkey(runFocus, { disabled: isSupportPainterActive });
 
   // The SpaceMouse's Fit button is delivered through navlib, whose fit distance is
   // sized for a perspective projection and lands too close in ortho. Run the same

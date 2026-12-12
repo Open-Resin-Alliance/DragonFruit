@@ -7,7 +7,10 @@ import { reportAddressesTriangleSoup } from '@/features/scene/voxl/classificatio
 import { resolveModelMeshModifiers } from '@/features/mesh-modifiers/meshModifierStore';
 import { KNOWN_SOURCE_EXTENSION_STRIP_RE } from '@/features/plugins/pluginFileTypeExtensions';
 import { getProfileStoreSnapshot } from '@/features/profiles/profileStore';
-import { buildSupportExportFromStores, serializeVoxlDocumentV2, serializeVoxlDocumentV2Streaming, VoxlSizeLimitError, VoxlUnchangedError, type PrecompressedChunk, type VoxlChunkCache, type VoxlChunkReportEntry, type VoxlPrinterBundle } from '@/features/scene/voxl';
+import { buildSupportExportFromStores, serializeVoxlDocumentV2, serializeVoxlDocumentV2Streaming, VoxlSizeLimitError, VoxlUnchangedError, type PrecompressedChunk, type VoxlChunkCache, type VoxlChunkReportEntry, type VoxlPrinterBundle, type VoxlRoiExtensionPayload } from '@/features/scene/voxl';
+import type { SerializedPaintRegion } from '@/features/support-painter/core/types';
+import { cloneColorSlots, cloneSlotConfigs, painterSlotConfigsMatchDefault, painterSlotsMatchDefault, serializePaintRegions } from '@/features/support-painter/state/serialization';
+import { peekOverlayTreeManager, useSupportPainterStore } from '@/features/support-painter/state/store';
 import { type BakedChunk, meshChunkStore } from '@/features/scene/voxl/meshChunkStore';
 import { buildScopedSupportExportDocument, buildScopedSupportGeometryGroup } from '@/features/export/logic/supportExportReconstruction';
 import { VOXL_PLATE_ORDERING_EXTENSION, VOXL_PLATE_ORIGIN_EXTENSION, type PlateOrdering } from '@/features/scene/plates/plateCascade';
@@ -1210,6 +1213,8 @@ export class ExportManager {
     const sha256OriginalMap = new Map<number, string>();
     const staleModelIds = new Set<string>();
 
+    const painterState = useSupportPainterStore.getState();
+
     const models = options.includeModel
       ? await (async () => {
           const sourceModels = sceneContext?.models ?? [];
@@ -1246,6 +1251,8 @@ export class ExportManager {
             bodyMaterialProfileIds?: Array<string | null>;
             bodyColors?: Array<string | null>;
             classification?: MeshHealthReport;
+            supportPainterData?: string;
+            supportPainterRegions?: SerializedPaintRegion[];
             mesh: {
               mode: 'embedded-file';
               fileName: string;
@@ -1298,6 +1305,19 @@ export class ExportManager {
               });
               sha256OriginalMap.set(index, origChunk.sha256);
             }
+
+            const triCount = Math.floor(storedTriangles / 3);
+            const treeManager = peekOverlayTreeManager(model.id);
+            const supportPainterData =
+              treeManager && treeManager.getFaceCount() > 0
+                ? treeManager.serialize(triCount)
+                : undefined;
+            const modelRegions =
+              painterState.currentModelId === model.id
+                ? painterState.regions
+                : (painterState.regionsByModel.get(model.id) ?? []);
+            const supportPainterRegions =
+              modelRegions.length > 0 ? serializePaintRegions(modelRegions) : undefined;
 
             exportedModels.push({
               id: model.id,
@@ -1384,6 +1404,8 @@ export class ExportManager {
                 }
                 : {}),
               classification,
+              ...(supportPainterData ? { supportPainterData } : {}),
+              ...(supportPainterRegions ? { supportPainterRegions } : {}),
               mesh: {
                 mode: 'embedded-file',
                 fileName: `${this.normalizeExportFilenameBase(model.name || 'model')}.stl`,
@@ -1411,6 +1433,50 @@ export class ExportManager {
           },
         }
       : undefined;
+
+    const primaryPainterModelId =
+      (sceneContext?.activeModelId && models.some((m) => m.id === sceneContext.activeModelId)
+        ? sceneContext.activeModelId
+        : null) ??
+      models.find(
+        (m) =>
+          painterState.slotsByModel.has(m.id) ||
+          painterState.slotConfigsByModel.has(m.id) ||
+          painterState.activeSlotIdByModel.has(m.id),
+      )?.id ??
+      null;
+    const exportSlots =
+      primaryPainterModelId && primaryPainterModelId === painterState.currentModelId
+        ? painterState.slots
+        : (primaryPainterModelId ? painterState.slotsByModel.get(primaryPainterModelId) : undefined) ??
+          painterState.slots;
+    const exportSlotConfigs =
+      primaryPainterModelId && primaryPainterModelId === painterState.currentModelId
+        ? painterState.slotConfigs
+        : (primaryPainterModelId ? painterState.slotConfigsByModel.get(primaryPainterModelId) : undefined) ??
+          painterState.slotConfigs;
+    const exportActiveSlotId =
+      primaryPainterModelId && primaryPainterModelId === painterState.currentModelId
+        ? painterState.activeSlotId
+        : (primaryPainterModelId ? painterState.activeSlotIdByModel.get(primaryPainterModelId) : undefined) ??
+          painterState.activeSlotId;
+
+    const hasPainterModelData = models.some(
+      (model) =>
+        Boolean(model.supportPainterData) ||
+        Boolean(model.supportPainterRegions && model.supportPainterRegions.length > 0),
+    );
+    const roiExtension: VoxlRoiExtensionPayload | undefined =
+      hasPainterModelData ||
+      !painterSlotsMatchDefault(exportSlots) ||
+      !painterSlotConfigsMatchDefault(exportSlotConfigs)
+        ? {
+            version: 1,
+            slots: cloneColorSlots(exportSlots),
+            activeSlotId: exportActiveSlotId,
+            slotConfigs: cloneSlotConfigs(exportSlotConfigs),
+          }
+        : undefined;
 
     // The material profiles the scene references, ids preserved. Without them a
     // scene opened on another machine has model/body material ids that resolve to
@@ -1447,6 +1513,7 @@ export class ExportManager {
       ...(sceneMaterials.length > 0 ? { materials: sceneMaterials } : {}),
       extensions: {
         ...voxlExtensions,
+        ...(roiExtension ? { 'dragonfruit.roi': roiExtension } : {}),
         ...(sceneContext?.plateOrdering
           ? { [VOXL_PLATE_ORDERING_EXTENSION]: sceneContext.plateOrdering }
           : {}),

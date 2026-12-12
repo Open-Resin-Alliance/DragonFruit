@@ -4,6 +4,8 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { useThree } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
+import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
 import { warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
@@ -149,8 +151,14 @@ export function useSupportPainterInteraction(
     };
 
     const handleWheel = (e: WheelEvent) => {
-      const isAngleWheel = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey;
-      const isRadiusWheel = e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey;
+      const painterBindings =
+        hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
+      const angleBinding =
+        painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
+      const radiusBinding =
+        painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
+      const isAngleWheel = matchesConfiguredWheel(e, angleBinding);
+      const isRadiusWheel = !isAngleWheel && matchesConfiguredWheel(e, radiusBinding);
       if (!isAngleWheel && !isRadiusWheel) return;
       e.preventDefault();
       e.stopPropagation();

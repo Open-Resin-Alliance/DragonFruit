@@ -20,9 +20,10 @@ export interface LassoPreviewState {
 interface ViewportTransientSnapshot {
   hover: PainterHoverState | null;
   lasso: LassoPreviewState | null;
+  roiDockOpen: boolean;
 }
 
-let snapshot: ViewportTransientSnapshot = { hover: null, lasso: null };
+let snapshot: ViewportTransientSnapshot = { hover: null, lasso: null, roiDockOpen: false };
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -64,11 +65,27 @@ export function setLassoPreviewState(next: LassoPreviewState | null): void {
   emit();
 }
 
+export function getRoiDockOpen(): boolean {
+  return snapshot.roiDockOpen;
+}
+
+export function setRoiDockOpen(open: boolean): void {
+  if (snapshot.roiDockOpen === open) return;
+  snapshot = { ...snapshot, roiDockOpen: open };
+  emit();
+}
+
+export function toggleRoiDockOpen(): void {
+  snapshot = { ...snapshot, roiDockOpen: !snapshot.roiDockOpen };
+  emit();
+}
+
 export function clearViewportTransientState(modelId?: string): void {
   const clearHover = snapshot.hover !== null && (modelId === undefined || snapshot.hover.modelId === modelId);
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
   if (!clearHover && !clearLasso) return;
   snapshot = {
+    ...snapshot,
     hover: clearHover ? null : snapshot.hover,
     lasso: clearLasso ? null : snapshot.lasso,
   };
@@ -91,4 +108,22 @@ export function useLassoPreviewState(modelId: string): LassoPreviewState | null 
     getViewportTransientSnapshot,
   );
   return current.lasso && current.lasso.modelId === modelId ? current.lasso : null;
+}
+
+export function useAnyLassoPreviewState(): LassoPreviewState | null {
+  const current = useSyncExternalStore(
+    subscribeViewportTransientState,
+    getViewportTransientSnapshot,
+    getViewportTransientSnapshot,
+  );
+  return current.lasso;
+}
+
+export function useRoiDockOpen(): boolean {
+  const current = useSyncExternalStore(
+    subscribeViewportTransientState,
+    getViewportTransientSnapshot,
+    getViewportTransientSnapshot,
+  );
+  return current.roiDockOpen;
 }

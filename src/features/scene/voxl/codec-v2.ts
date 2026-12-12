@@ -37,6 +37,7 @@ import {
   VOXL_MAGIC,
   type BuildVoxlDocumentInput,
   type ParsedVoxlResult,
+  type VoxlDocumentV1,
   type VoxlMeshRef,
   type VoxlMeta,
   type VoxlModelEntry,
@@ -732,6 +733,12 @@ async function prepareVoxlDocumentV2(
         }
         : {}),
       classification: m.classification,
+      ...(typeof m.supportPainterData === 'string' && m.supportPainterData.length > 0
+        ? { supportPainterData: m.supportPainterData }
+        : {}),
+      ...(m.supportPainterRegions && m.supportPainterRegions.length > 0
+        ? { supportPainterRegions: m.supportPainterRegions }
+        : {}),
     };
   });
 
@@ -1291,7 +1298,7 @@ export async function parseVoxlBinaryV2(
   const supports = readJsonChunk<DragonfruitImportFormat>(CHUNK_SUPP);
   if (!supports) throw new Error('VOXL V2: missing SUPP chunk.');
 
-  const extensions = readJsonChunk<Record<string, unknown>>(CHUNK_EXTD) ?? {};
+  const extensions = readJsonChunk<VoxlDocumentV1['extensions']>(CHUNK_EXTD) ?? {};
   // V3.4: material profiles with their ids, and one BODY payload per model that
   // carries split bodies.
   const materials = readJsonChunk<unknown[]>(CHUNK_MATP) ?? undefined;

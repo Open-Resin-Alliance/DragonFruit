@@ -6,5 +6,6 @@ export * from './SupportPainterCursor';
 export * from './cameraFocusHelper';
 export * from './roiMetrics';
 export * from './strokeHistorySession';
+export * from './useSupportPainterHotkeys';
 export * from './useSupportPainterInteraction';
 export * from './viewportHoverState';

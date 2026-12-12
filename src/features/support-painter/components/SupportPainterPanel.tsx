@@ -12,6 +12,7 @@ import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
+import { setRoiDockOpen, toggleRoiDockOpen, useRoiDockOpen } from '../viewport/viewportHoverState';
 import { AdaptiveROIDock } from './AdaptiveROIDock';
 import { BrushControlsSection } from './BrushControlsSection';
 import { CandidateDiagnosticsBar } from './CandidateDiagnosticsBar';
@@ -35,7 +36,7 @@ export const SupportPainterPanel: React.FC = () => {
   const [expanded, setExpanded] = useFloatingPanelCollapse();
   const panelRef = useRef<HTMLDivElement | null>(null);
   const [activeTab, setActiveTab] = useState<PanelTab>('paint');
-  const [isRoiDockOpen, setIsRoiDockOpen] = useState(false);
+  const isRoiDockOpen = useRoiDockOpen();
 
   const currentModelId = useSupportPainterStore((s) => s.currentModelId);
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
@@ -189,7 +190,7 @@ export const SupportPainterPanel: React.FC = () => {
                     onReassignRegionSlot={reassignRegionSlot}
                     onDeleteRegion={(id) => removeRegionWithSupports(id)}
                     onUpdateIsolation={setIsolation}
-                    onOpenSatelliteDock={() => setIsRoiDockOpen(true)}
+                    onOpenSatelliteDock={() => setRoiDockOpen(true)}
                   />
                 )}
               </div>
@@ -226,12 +227,12 @@ export const SupportPainterPanel: React.FC = () => {
 
       <AdaptiveROIDock
         isOpen={isRoiDockOpen}
-        onClose={() => setIsRoiDockOpen(false)}
+        onClose={() => setRoiDockOpen(false)}
         parentAnchorRef={panelRef}
       />
       <FloatingColorSlotDock
         isRoiDockOpen={isRoiDockOpen}
-        onToggleRoiDock={() => setIsRoiDockOpen((prev) => !prev)}
+        onToggleRoiDock={toggleRoiDockOpen}
       />
       <ContextualEntityInfoHUD />
       <EyedropperLoupeHUD />

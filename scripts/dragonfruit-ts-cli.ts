@@ -39,6 +39,8 @@ import {
   readPlateOriginMode,
 } from '../src/features/scene/plates/plateCascade';
 import { computePlateFrames, plateSliceScope, resolveModelPlateId, type PlateSliceScope } from '../src/features/scene/plates/plateLayout';
+import { DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../src/features/support-painter/core/types';
+import { cloneModelSnapshotWithIdRemap } from '../src/features/support-painter/state/serialization';
 import type {
   BuildVoxlDocumentInput,
   PrecompressedChunk,
@@ -150,9 +152,18 @@ function toBuildInput(doc: VoxlDocumentV1): VoxlSaveSource {
     const original = LOADED_ORIG_CHUNKS.get(model.id);
     if (original) originals.set(index, original);
     const bodyChunk = LOADED_BODY_CHUNKS.get(model.id);
-    if (!bodyChunk) return model;
+    const runtimeModel: VoxlModelRuntimeLike = {
+      ...model,
+      ...(typeof model.supportPainterData === 'string' && model.supportPainterData.length > 0
+        ? { supportPainterData: model.supportPainterData }
+        : {}),
+      ...(model.supportPainterRegions && model.supportPainterRegions.length > 0
+        ? { supportPainterRegions: model.supportPainterRegions }
+        : {}),
+    };
+    if (!bodyChunk) return runtimeModel;
     const { center, bodies } = decodeVoxlBodyChunk(bodyChunk);
-    return { ...model, bodies, bodyCenter: center };
+    return { ...runtimeModel, bodies, bodyCenter: center };
   });
 
   const input: BuildVoxlDocumentInput = {
@@ -450,6 +461,31 @@ async function sceneDuplicate(args: ReturnType<typeof parseArgs>): Promise<void>
     copy.transform.position.x += offset.x * i;
     copy.transform.position.y += offset.y * i;
     copy.transform.position.z += offset.z * i;
+    if (
+      (typeof source.supportPainterData === 'string' && source.supportPainterData.length > 0) ||
+      (source.supportPainterRegions && source.supportPainterRegions.length > 0)
+    ) {
+      const remapped = cloneModelSnapshotWithIdRemap(
+        {
+          treeJson: source.supportPainterData ?? '',
+          regions: source.supportPainterRegions ?? [],
+          slots: DEFAULT_COLOR_SLOTS,
+          slotConfigs: createDefaultSlotConfigs(),
+          activeRegionId: source.supportPainterRegions?.[0]?.id ?? null,
+        },
+        copy.id,
+      );
+      if (remapped.treeJson.length > 0) {
+        copy.supportPainterData = remapped.treeJson;
+      } else {
+        delete copy.supportPainterData;
+      }
+      if (remapped.regions.length > 0) {
+        copy.supportPainterRegions = remapped.regions;
+      } else {
+        delete copy.supportPainterRegions;
+      }
+    }
     shareLoadedGeometry(source.id, copy.id);
     doc.models.push(copy);
     newIds.push(copy.id);
