@@ -4,6 +4,7 @@ export * from './presetLibrary';
 export * from './roiSupportSync';
 export * from './reconcileSupportGraph';
 export * from './topologyReconciler';
+export * from './islandPromotion';
 export * from './store';
 export * from './useSupportPainterHistoryHandlers';
 export * from './useSupportPainterRootSetup';

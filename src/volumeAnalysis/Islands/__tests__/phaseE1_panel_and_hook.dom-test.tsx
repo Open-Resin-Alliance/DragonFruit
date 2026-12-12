@@ -219,6 +219,8 @@ test('1: overhang-only scan emits zero pucks, zero orderedIslands, and keeps has
     await settle(20);
 
     const h = harness.getHook();
+    assert.equal(h.showOverhangs, false, 'overhang visual overlay defaults OFF');
+    assert.equal(h.mergeOverhangs, true, 'geometric overhang merge/dedup defaults ON');
     assert.equal(h.overhangIslands.length, 2);
     assert.equal(h.tableStats.overhangTotal, 2);
     assert.equal(h.tableStats.overhangUnsupported, 2);
@@ -241,10 +243,16 @@ test('1: overhang-only scan emits zero pucks, zero orderedIslands, and keeps has
     assert.ok(exportButton, 'the Islands panel offers the harness island export');
     assert.equal((exportButton as HTMLButtonElement).disabled, false, 'overhang-only data is exportable');
 
-    // Toggling showOverhangs false still preserves overhangTotal so hasData remains true
+    // Toggling showOverhangs true and back false preserves overhangTotal and keeps hasData true
     await act(async () => {
-      h.setShowOverhangs(false);
+      h.setShowOverhangs(true);
     });
+    assert.equal(harness.getHook().showOverhangs, true);
+    assert.equal(harness.getHook().tableStats.overhangTotal, 2);
+    await act(async () => {
+      harness.getHook().setShowOverhangs(false);
+    });
+    assert.equal(harness.getHook().showOverhangs, false);
     assert.equal(harness.getHook().tableStats.overhangTotal, 2);
     assert.equal(
       harness.container.textContent?.includes('Scan the model to detect unsupported islands'),
@@ -257,7 +265,7 @@ test('1: overhang-only scan emits zero pucks, zero orderedIslands, and keeps has
   }
 });
 
-test('2: toggling showOverhangs false restores CantileverFringe voxel islands while keeping structuralIslands unchanged', async () => {
+test('2: showOverhangs defaults OFF without spawning phantom CantileverFringe pucks; mergeOverhangs=false restores them while keeping structuralIslands unchanged', async () => {
   const uninstall = installScanMock({
     voxelIslands: [
       {
@@ -302,15 +310,30 @@ test('2: toggling showOverhangs false restores CantileverFringe voxel islands wh
     await settle(20);
 
     const before = harness.getHook();
+    assert.equal(before.showOverhangs, false, 'overhang overlay starts OFF');
+    assert.equal(before.mergeOverhangs, true, 'geometric overhang merge starts ON');
     assert.deepEqual(before.orderedIslands.map((i) => i.id), ['v0', 'v1']);
-    assert.equal(before.orderedIslands[0].coveredByOverhangId, 'o0');
+    assert.equal(before.orderedIslands[0].coveredByOverhangId, 'o0', 'no phantom CantileverFringe pucks when overhang paint is hidden');
     assert.equal(before.tableStats.voxelTotal, 2);
     assert.equal(before.tableStats.overhangTotal, 1);
     const structuralIdsBefore = before.structuralIslands.map((i) => i.id);
     assert.deepEqual(structuralIdsBefore, ['v0', 'v1', 'o0']);
 
+    // Toggling visual showOverhangs true -> false does NOT alter coveredByOverhangId or CantileverFringe
     await act(async () => {
-      before.setShowOverhangs(false);
+      before.setShowOverhangs(true);
+    });
+    await settle(10);
+    assert.equal(harness.getHook().orderedIslands[0].coveredByOverhangId, 'o0');
+    await act(async () => {
+      harness.getHook().setShowOverhangs(false);
+    });
+    await settle(10);
+    assert.equal(harness.getHook().orderedIslands[0].coveredByOverhangId, 'o0');
+
+    // Geometric mergeOverhangs=false restores CantileverFringe voxel islands while keeping structuralIslands invariant
+    await act(async () => {
+      harness.getHook().setMergeOverhangs(false);
     });
     await settle(10);
 
@@ -321,11 +344,11 @@ test('2: toggling showOverhangs false restores CantileverFringe voxel islands wh
     assert.equal(afterToggle.tableStats.voxelUnsupported, 2);
     assert.equal(afterToggle.tableStats.allUnsupported, 2);
     assert.equal(afterToggle.tableStats.overhangTotal, 1);
-    assert.ok(afterToggle.islandInstances.count >= 2, 'CantileverFringe keeps 3D instances when showOverhangs is false');
+    assert.ok(afterToggle.islandInstances.count >= 2, 'CantileverFringe keeps 3D instances when mergeOverhangs is false');
     assert.deepEqual(
       afterToggle.structuralIslands.map((i) => i.id),
       structuralIdsBefore,
-      'structuralIslands must remain unaffected by showOverhangs = false',
+      'structuralIslands must remain unaffected by mergeOverhangs = false',
     );
   } finally {
     await harness.unmount();
@@ -582,11 +605,12 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     const baselineStructuralIds = harness.getHook().structuralIslands.map((i) => i.id);
     assert.deepEqual(baselineStructuralIds, ['v0', 'v1', 'v2', 'v3', 'm0', 'm1', 'm2', 'm3', 'm4', 'o0']);
 
-    // Before adding supports: structuralIslands must ignore consolidateVoxel, showOverhangs, showVoxelOnly, showAlreadySupported
+    // Before adding supports: structuralIslands must ignore consolidateVoxel, showOverhangs, mergeOverhangs, showVoxelOnly, showAlreadySupported
     await act(async () => {
       const hToggle = harness.getHook();
       hToggle.setConsolidateVoxel(true);
-      hToggle.setShowOverhangs(false);
+      hToggle.setShowOverhangs(true);
+      hToggle.setMergeOverhangs(false);
       hToggle.setShowVoxelOnly(false);
       hToggle.setFilterToggles({ showAlreadySupported: true, showPlateContact: false });
     });
@@ -604,7 +628,8 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     });
     await act(async () => {
       const h = harness.getHook();
-      h.setShowOverhangs(true);
+      h.setShowOverhangs(false);
+      h.setMergeOverhangs(true);
       h.setShowVoxelOnly(true);
       h.setFilterToggles({ showAlreadySupported: false, showPlateContact: false });
       h.setConsolidateVoxel(true);
@@ -655,6 +680,7 @@ test('4 & 5: contoured/consolidated intersection pins + spaced subApexes + marke
     await act(async () => {
       const cur = harness.getHook();
       cur.setShowOverhangs(false);
+      cur.setMergeOverhangs(false);
       cur.setShowVoxelOnly(false);
       cur.setFilterToggles({ showAlreadySupported: true, showPlateContact: false });
     });

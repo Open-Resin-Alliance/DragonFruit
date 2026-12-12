@@ -23,6 +23,7 @@ interface ViewportTransientSnapshot {
   roiDockOpen: boolean;
   newSeamLock: boolean;
   ephemeralEraseHeld: boolean;
+  overhangPromoteMode: boolean;
   dirtySinceBuildVersion: number;
 }
 
@@ -33,6 +34,7 @@ let snapshot: ViewportTransientSnapshot = {
   roiDockOpen: false,
   newSeamLock: false,
   ephemeralEraseHeld: false,
+  overhangPromoteMode: false,
   dirtySinceBuildVersion: 0,
 };
 const listeners = new Set<() => void>();
@@ -116,6 +118,14 @@ export function setEphemeralEraseHeld(held: boolean): void {
   emit();
 }
 
+export function getOverhangPromoteMode(): boolean { return snapshot.overhangPromoteMode; }
+
+export function setOverhangPromoteMode(active: boolean): void {
+  if (snapshot.overhangPromoteMode === active) return;
+  snapshot = { ...snapshot, overhangPromoteMode: active };
+  emit();
+}
+
 export function isModelDirtySinceBuild(modelId: string | null | undefined): boolean {
   return Boolean(modelId && dirtySinceBuildByModel.has(modelId));
 }
@@ -138,12 +148,14 @@ export function clearViewportTransientState(modelId?: string): void {
   const clearHover = snapshot.hover !== null && (modelId === undefined || snapshot.hover.modelId === modelId);
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
   const clearErase = snapshot.ephemeralEraseHeld;
-  if (!clearHover && !clearLasso && !clearErase) return;
+  const clearPromote = snapshot.overhangPromoteMode;
+  if (!clearHover && !clearLasso && !clearErase && !clearPromote) return;
   snapshot = {
     ...snapshot,
     hover: clearHover ? null : snapshot.hover,
     lasso: clearLasso ? null : snapshot.lasso,
     ephemeralEraseHeld: false,
+    overhangPromoteMode: false,
   };
   emit();
 }
@@ -165,6 +177,7 @@ export function useAnyLassoPreviewState(): LassoPreviewState | null {
 export function useRoiDockOpen(): boolean { return useTransientSnapshot().roiDockOpen; }
 export function useNewSeamLock(): boolean { return useTransientSnapshot().newSeamLock; }
 export function useEphemeralEraseHeld(): boolean { return useTransientSnapshot().ephemeralEraseHeld; }
+export function useOverhangPromoteMode(): boolean { return useTransientSnapshot().overhangPromoteMode; }
 export function useModelDirtySinceBuild(modelId: string | null | undefined): boolean {
   useTransientSnapshot();
   return isModelDirtySinceBuild(modelId);

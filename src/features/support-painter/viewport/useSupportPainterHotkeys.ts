@@ -15,11 +15,14 @@ import { useSupportPainterStore } from '../state/store';
 import { focusPainterRoiInViewport } from './cameraFocusHelper';
 import {
   getLassoPreviewState,
+  getOverhangPromoteMode,
   setEphemeralEraseHeld,
   setLassoPreviewState,
+  setOverhangPromoteMode,
   toggleNewSeamLock,
   toggleRoiDockOpen,
   useAnyLassoPreviewState,
+  useOverhangPromoteMode,
 } from './viewportHoverState';
 
 export interface UseSupportPainterHotkeysOptions {
@@ -88,6 +91,7 @@ function cycleActiveRegionInStore(reverse: boolean): void {
 
 function applyToolMode(toolMode: PainterToolMode): void {
   const store = useSupportPainterStore.getState();
+  setOverhangPromoteMode(false);
   store.updateBrush({ toolMode });
   if (toolMode !== 'paint') setEphemeralEraseHeld(false);
   if (store.eyedropper.active && !store.eyedropper.isSpringLoaded) {
@@ -114,6 +118,7 @@ export function useSupportPainterHotkeys({
   const isolatedStage = useSupportPainterStore((state) => state.isolatedStage);
   const isolation = useSupportPainterStore((state) => state.isolation);
   const lassoPreview = useAnyLassoPreviewState();
+  const overhangPromoteMode = useOverhangPromoteMode();
 
   const callbacksRef = useRef({ onFocusActiveRegion, onCycleRegion });
   useEffect(() => {
@@ -124,13 +129,15 @@ export function useSupportPainterHotkeys({
     isActive &&
     enabled &&
     mode === 'support' &&
-    (lassoPreview !== null ||
+    (overhangPromoteMode ||
+      lassoPreview !== null ||
       chalkAnchor !== null ||
       eyedropper.active ||
       isolatedStage !== null ||
       isolation.isIsolated);
 
   const dismissTransient = useCallback(() => {
+    if (getOverhangPromoteMode()) { setOverhangPromoteMode(false); return; }
     if (getLassoPreviewState() !== null) { setLassoPreviewState(null); return; }
     const store = useSupportPainterStore.getState();
     if (store.chalkAnchor !== null) { store.setChalkAnchor(null); return; }
@@ -180,12 +187,18 @@ export function useSupportPainterHotkeys({
       }
 
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('EYEDROPPER_HOLD'))) {
-        if (!detail.repeat) store.setEyedropper({ active: true, isSpringLoaded: true });
+        if (!detail.repeat) {
+          setOverhangPromoteMode(false);
+          store.setEyedropper({ active: true, isSpringLoaded: true });
+        }
         return;
       }
 
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('EYEDROPPER_TOGGLE'))) {
-        if (!detail.repeat) store.setEyedropper({ active: !store.eyedropper.active, isSpringLoaded: false });
+        if (!detail.repeat) {
+          setOverhangPromoteMode(false);
+          store.setEyedropper({ active: !store.eyedropper.active, isSpringLoaded: false });
+        }
         return;
       }
 

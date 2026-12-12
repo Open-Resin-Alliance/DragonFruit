@@ -4,11 +4,13 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
+import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { walkSmartFill, walkSmartSurface } from '../brushes/smartFillFlood';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
+import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
 import { useSupportPainterStore } from '../state/store';
 import { isSupportPainterStrokeActive } from '../state/strokeLock';
 import { hideCursorNodes, isPointReticleShape, updateCursorNodes } from './cursorReticleMath';
@@ -16,6 +18,7 @@ import {
   setPainterHoverState,
   useEphemeralEraseHeld,
   useLassoPreviewState,
+  useOverhangPromoteMode,
   usePainterHoverState,
 } from './viewportHoverState';
 
@@ -101,13 +104,14 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const hoverState = usePainterHoverState(modelId);
   const lassoSession = useLassoPreviewState(modelId);
   const ephemeralEraseHeld = useEphemeralEraseHeld();
+  const overhangPromoteMode = useOverhangPromoteMode();
 
   const activeSlot = slots.find((s) => s.id === activeSlotId);
   const isErasePreview = brush.toolMode === 'erase' || (brush.toolMode === 'paint' && ephemeralEraseHeld);
   const brushColor = isErasePreview ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
-  const isPointReticle = isPointReticleShape(brush.shape);
-  const showCursor = brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper';
-  const reticleColor = brushColor;
+  const isPointReticle = overhangPromoteMode || isPointReticleShape(brush.shape);
+  const showCursor = overhangPromoteMode || (brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper');
+  const reticleColor = overhangPromoteMode ? '#FFA500' : brushColor;
   const needsLiveHover = Boolean(visible && (chalkAnchor || (lassoSession && lassoSession.localPoints.length > 0)));
   const hoverPoint = (needsLiveHover ? liveHoverPoint : null) ?? hoverState?.point ?? null;
 
@@ -117,7 +121,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     return new THREE.Quaternion().setFromUnitVectors(Z_UP, n.lengthSq() < 1e-8 ? Z_UP : n.normalize());
   }, [chalkAnchor]);
 
-  useEffect(() => { lastHoverFaceRef.current = null; }, [brush, modelId]);
+  useEffect(() => { lastHoverFaceRef.current = null; }, [brush, modelId, overhangPromoteMode]);
 
   useEffect(() => {
     if (!visible) {
@@ -201,9 +205,20 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const hitFace = hit.faceIndex;
     if (hitFace !== undefined && hitFace !== null && hitFace !== lastHoverFaceRef.current) {
       lastHoverFaceRef.current = hitFace;
+      let faceIds: number[];
+      if (overhangPromoteMode) {
+        const snap = getIslandAnalysisSnapshot(modelId);
+        const compIdx = snap && snap.overhangIslands.length > 0
+          ? getOrBuildOverhangComponentIndex(mesh.geometry, snap.overhangIslands, mesh.matrixWorld)
+          : null;
+        const cId = compIdx ? compIdx.faceToComponent[hitFace] : -1;
+        faceIds = compIdx && cId >= 0 ? compIdx.components[cId].faceIds : [];
+      } else {
+        faceIds = computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix);
+      }
       setPainterHoverState({
         modelId,
-        faceIds: computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix),
+        faceIds,
         point: _localPoint.clone(),
         normal: hit.face?.normal?.clone(),
         faceIndex: hitFace,

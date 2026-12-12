@@ -28,7 +28,8 @@ import {
 } from './islandInstances';
 import type { IslandMarker } from '@/volumeAnalysis/IslandScan/islandOverlayLogic';
 import { scanMeshMinima } from './meshMinima';
-import { type DetectedIsland, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM, OVERHANG_SELF_SUPPORT_ANGLE_DEG, OVERHANG_FOOTPRINT_PX_MM } from './types';
+import { type DetectedIsland, type IslandTableStats, type TipInfo, type OverhangRegion, type OverhangScan, type PoseStabilityWire, type SubVolumeBranch, type Vec3Loop, SUPPORTED_RADIUS_MM, OVERHANG_SELF_SUPPORT_ANGLE_DEG, OVERHANG_FOOTPRINT_PX_MM } from './types';
+import { clearIslandAnalysisSnapshot, publishIslandAnalysisSnapshot } from './islandAnalysisBridgeStore';
 import {
   ISLAND_SCAN_DEFAULTS,
   isIslandScanPending,
@@ -664,7 +665,8 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   const [consolidationDistance, setConsolidationDistance] = useState<number>(0.2);
   const [reduceIntersection, setReduceIntersection] = useState<boolean>(false);
   const [intersectionThreshold, setIntersectionThreshold] = useState<number>(0.5);
-  const [showOverhangs, setShowOverhangs] = useState<boolean>(true);
+  const [showOverhangOverlay, setShowOverhangOverlay] = useState<boolean>(false);
+  const [mergeOverhangs, setMergeOverhangs] = useState<boolean>(true);
   const [scaleMarkersWithArea, setScaleMarkersWithArea] = useState<boolean>(true);
   const [enableContourRegions, setEnableContourRegions] = useState<boolean>(true);
   const [maxContourRegions, setMaxContourRegions] = useState<number>(20);
@@ -1236,7 +1238,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     [classifiedResult, overhangIslands, pxMm, layerHeightMm],
   );
 
-  const displayResult = showOverhangs ? mergedResult : classifiedResult;
+  const displayResult = mergeOverhangs ? mergedResult : classifiedResult;
   const allIslands = displayResult.islands;
   const stats = displayResult.stats;
 
@@ -1291,11 +1293,11 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   }), [allIslands, islandContactGrid, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm]);
 
   const overhangContactGrid = useMemo(
-    () => (!showOverhangs && overhangIslands.length > 0 ? buildIslandContactGrid(overhangIslands) : null),
-    [showOverhangs, overhangIslands],
+    () => (!mergeOverhangs && overhangIslands.length > 0 ? buildIslandContactGrid(overhangIslands) : null),
+    [mergeOverhangs, overhangIslands],
   );
 
-  const tableStats = useMemo(() => {
+  const tableStats = useMemo<IslandTableStats>(() => {
     const voxelItems = annotatedIslands.filter((i) => i.class === 'voxelOnly' && i.source === 'voxel');
     const voxelTotal = voxelItems.length;
     const voxelUnsupported = voxelItems.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)).length;
@@ -1308,7 +1310,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     const coincidentTotal = coincidentItems.length;
     const coincidentUnsupported = coincidentItems.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)).length;
 
-    const overhangAnnotated = showOverhangs
+    const overhangAnnotated = mergeOverhangs
       ? annotatedIslands.filter((i) => i.source === 'overhang')
       : overhangContactGrid
         ? annotateAndCountSupports(overhangIslands, overhangContactGrid, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm)
@@ -1331,7 +1333,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       overhangTotal,
       overhangUnsupported,
     };
-  }, [annotatedIslands, showOverhangs, overhangContactGrid, overhangIslands, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm]);
+  }, [annotatedIslands, mergeOverhangs, overhangContactGrid, overhangIslands, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm]);
 
   const filterOptions = useMemo<IslandFilterOptions>(
     () => ({ contouredIds, consolidateVoxel, removeSupportedAreaClusters }),
@@ -1577,10 +1579,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   );
 
   // Structural auto-support contract (E.2): decoupled from display/cluster UI
-  // toggles (consolidate, contour, removeSupportedAreaClusters, showOverhangs,
-  // layer visibility, and filterToggles).
+  // toggles (consolidate, contour, removeSupportedAreaClusters, mergeOverhangs,
+  // showOverhangOverlay, layer visibility, and filterToggles).
   const structuralMergedIslands = useMemo(() => {
-    if (!consolidateVoxel && showOverhangs) return null;
+    if (!consolidateVoxel && mergeOverhangs) return null;
     const rawClassified = consolidateVoxel
       ? classifyIntersection(areaFilteredVoxelIslands, minimaIslands, { xyToleranceMm: 0.5, zBandMm })
       : classifiedResult;
@@ -1589,7 +1591,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       layerHeightMm,
       overhangPxMm: OVERHANG_FOOTPRINT_PX_MM,
     }).islands;
-  }, [consolidateVoxel, showOverhangs, areaFilteredVoxelIslands, minimaIslands, zBandMm, classifiedResult, overhangIslands, pxMm, layerHeightMm]);
+  }, [consolidateVoxel, mergeOverhangs, areaFilteredVoxelIslands, minimaIslands, zBandMm, classifiedResult, overhangIslands, pxMm, layerHeightMm]);
 
   const structuralContactGrid = useMemo(
     () => (structuralMergedIslands ? buildIslandContactGrid(structuralMergedIslands) : null),
@@ -1597,7 +1599,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
   );
 
   const structuralIslands = useMemo(() => {
-    if (!consolidateVoxel && showOverhangs) {
+    if (!consolidateVoxel && mergeOverhangs) {
       return applyFilter(annotatedIslands.map((i) => ({ ...i })), DEFAULT_FILTER_TOGGLES);
     }
     const annotated = annotateAndCountSupports(
@@ -1611,7 +1613,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     return applyFilter(annotated, DEFAULT_FILTER_TOGGLES);
   }, [
     consolidateVoxel,
-    showOverhangs,
+    mergeOverhangs,
     annotatedIslands,
     structuralMergedIslands,
     structuralContactGrid,
@@ -1855,6 +1857,55 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     });
   }, [geom, subVolumeBranches, transform]);
 
+  useEffect(() => {
+    if (!modelId) return;
+    publishIslandAnalysisSnapshot({
+      modelId,
+      hasScanned,
+      scanning,
+      minimaIslands,
+      voxelIslands,
+      overhangIslands,
+      orderedIslands,
+      tableStats,
+      showVoxelOnly,
+      showMinimaOnly,
+      showIntersection,
+      showOverhangs: showOverhangOverlay,
+      setShowVoxelOnly,
+      setShowMinimaOnly,
+      setShowIntersection,
+      setShowOverhangs: setShowOverhangOverlay,
+      onRunScan,
+      selectNext,
+      selectPrev,
+      setSelectedMarkerId,
+    });
+  }, [
+    modelId,
+    hasScanned,
+    scanning,
+    minimaIslands,
+    voxelIslands,
+    overhangIslands,
+    orderedIslands,
+    tableStats,
+    showVoxelOnly,
+    showMinimaOnly,
+    showIntersection,
+    showOverhangOverlay,
+    onRunScan,
+    selectNext,
+    selectPrev,
+  ]);
+
+  useEffect(() => {
+    if (!modelId) return;
+    return () => {
+      clearIslandAnalysisSnapshot(modelId);
+    };
+  }, [modelId]);
+
   return {
     scanning,
     scanKind,
@@ -1911,8 +1962,10 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     setReduceIntersection,
     intersectionThreshold,
     setIntersectionThreshold,
-    showOverhangs,
-    setShowOverhangs,
+    showOverhangs: showOverhangOverlay,
+    setShowOverhangs: setShowOverhangOverlay,
+    mergeOverhangs,
+    setMergeOverhangs,
     scaleMarkersWithArea,
     setScaleMarkersWithArea,
     enableContourRegions,

@@ -229,6 +229,19 @@ export interface DetectedIsland {
   members?: DetectedIsland[];
 }
 
+export interface IslandTableStats {
+  voxelTotal: number;
+  voxelUnsupported: number;
+  geomTotal: number;
+  geomUnsupported: number;
+  coincidentTotal: number;
+  coincidentUnsupported: number;
+  allTotal: number;
+  allUnsupported: number;
+  overhangTotal: number;
+  overhangUnsupported: number;
+}
+
 export interface TipInfo {
   pos: THREE.Vector3;
   diameterMm: number;

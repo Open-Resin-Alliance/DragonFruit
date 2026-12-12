@@ -18,7 +18,7 @@ import {
   type OverlayBufferPool,
 } from './overlayBufferPool';
 import { createRoiMetallicMaterial, setOverlayMaterialTime } from './overlayShaders';
-import { usePainterHoverState } from './viewportHoverState';
+import { useOverhangPromoteMode, usePainterHoverState } from './viewportHoverState';
 
 const EMPTY_REGIONS: readonly PaintRegion[] = [];
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
@@ -56,6 +56,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const isolation = useSupportPainterStore((s) => s.isolation);
 
   const hoverState = usePainterHoverState(modelId);
+  const overhangPromoteMode = useOverhangPromoteMode();
 
   const regions = currentModelId === modelId ? activeRegions : (regionsByModel.get(modelId) ?? EMPTY_REGIONS);
   const slots = currentModelId === modelId ? activeSlots : (slotsByModel.get(modelId) ?? DEFAULT_COLOR_SLOTS);
@@ -185,7 +186,9 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   });
 
   const activeSlot = slots.find((s) => s.id === activeSlotId);
-  const hoverColor = brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
+  const hoverColor = overhangPromoteMode
+    ? '#FFA500'
+    : (brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
 
   return (
     <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST}>

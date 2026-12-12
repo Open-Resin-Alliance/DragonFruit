@@ -617,7 +617,7 @@ export function SceneCanvas({
   overlayColor,
   overlayOpacity,
   overlaySelectedIslandId,
-  showOverhangs = true,
+  showOverhangs = false,
   materialRoughness,
   bakedAoIntensity,
   scanResults,

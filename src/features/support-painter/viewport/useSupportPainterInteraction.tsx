@@ -7,11 +7,13 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
+import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { PainterToolMode } from '../core/types';
+import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../state/islandPromotion';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
@@ -21,6 +23,7 @@ import {
   clearViewportTransientState,
   getLassoPreviewState,
   getNewSeamLock,
+  getOverhangPromoteMode,
   getPainterHoverState,
   setLassoPreviewState,
   setPainterHoverState,
@@ -258,6 +261,24 @@ export function useSupportPainterInteraction(
       ensureModelSelected();
       const active = useSupportPainterStore.getState();
       const hit = hits[0];
+      if (getOverhangPromoteMode() && typeof hit.faceIndex === 'number') {
+        const snap = getIslandAnalysisSnapshot(modelId);
+        if (snap && snap.overhangIslands.length > 0 && meshRef.current.geometry) {
+          const index = getOrBuildOverhangComponentIndex(meshRef.current.geometry, snap.overhangIslands, meshRef.current.matrixWorld);
+          const compIdx = index.faceToComponent[hit.faceIndex];
+          if (compIdx >= 0) {
+            promoteOverhangComponent({
+              modelId,
+              mesh: meshRef.current,
+              component: index.components[compIdx],
+              treeManager: getSessionTools().treeManager,
+              adjacencyMap: getOrBuildAdjacencyMap(meshRef.current.geometry),
+            });
+          }
+        }
+        e.preventDefault(); e.stopPropagation(); return;
+      }
+
       const localPoint = toLocalPoint(hit.point, meshRef.current.matrixWorld);
       const localNormal = hit.face?.normal ? hit.face.normal.clone() : new THREE.Vector3(0, 0, 1);
 
