@@ -840,7 +840,7 @@ Lighter pass; confidence is Med where a block was not read in full.
 
 | Rule | Symbol | Group | Imp | Pure | E/R/C |
 | --- | --- | --- | --- | --- | --- |
-| **history-jump** — Debug history panel: jump to an event by undoing/redoing until the undo count matches (sa… | `jumpHistoryToCounts`, `handleHistoryJumpToEvent`, `handleHistoryCancelPreview` in page.tsx | Foundations: the CLI save round trip | No | Mostly pure | S/Low/High |
+| **history-jump** — Debug history panel: jump to an event by undoing/redoing until the undo count matches (sa… | `jumpToEvent`, `cancelPreview` in useHistoryDebugState.ts | Foundations: the CLI save round trip | No | Mostly pure | S/Low/High |
 | **sc-plate-scenery** — Models on another plate are scenery: dimmed and not pickable, except selected ones. | `plateSceneryModelIds`, `modelPlateStates`, `isModelFocusable` in SceneCanvas.tsx | Plates, phase 2 | Yes | Mostly pure | S/Low/High |
 | **sc-next-plate-frame-ghost-drop** — Where the next plate would go (cascade step past the last plate) and whether a select-dra… | `nextPlateFrame`, `applySelectDragMove`, `finishSelectDrag` in SceneCanvas.tsx | Plates, phase 2 | No | Mixed | S/Med/High |
 | **plate-widget-passthroughs** — Plate widget actions pass straight to the hook: add plate, toggle lock of the active plat… | `onAddPlate`, `onTogglePlateLock`, `onActivatePlate` in page.tsx | Plates, phase 2 | Yes | Mostly React. | S/Low/High |
