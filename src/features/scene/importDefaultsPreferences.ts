@@ -2,12 +2,29 @@ import type { RaftBottomMode, RaftSettings } from '@/supports/Rafts/Crenelated/R
 import type { DragonfruitImportFormat, Trunk } from '@/supports/types';
 import { hasWindow } from '@/utils/dom';
 
+export type StepQuality = 'fine' | 'standard' | 'coarse';
+
+/**
+ * Tessellation tolerance for STEP import, per quality level: the largest chord
+ * distance (mm) and the largest angle between neighbouring edges (radians).
+ * Angular deflection is what a curved face's facets come from, so it is the
+ * one that decides whether a cylinder reads as round.
+ */
+export const STEP_QUALITY_TOLERANCE: Record<StepQuality, { linearMm: number; angularRad: number }> = {
+  fine: { linearMm: 0.01, angularRad: 0.1 },
+  standard: { linearMm: 0.02, angularRad: 0.2 },
+  coarse: { linearMm: 0.05, angularRad: 0.5 },
+};
+
+export const DEFAULT_STEP_QUALITY: StepQuality = 'fine';
+
 export type ImportDefaultsSettings = {
   raftBottomMode: RaftBottomMode;
   raftWallEnabled: boolean;
   rootsEnabled: boolean;
   autoRepair: boolean;
   autoRepairScenes: boolean;
+  stepQuality: StepQuality;
 };
 
 export const IMPORT_DEFAULTS_STORAGE_KEY = 'import-defaults-v1';
@@ -18,10 +35,15 @@ export const DEFAULT_IMPORT_DEFAULTS_SETTINGS: ImportDefaultsSettings = {
   rootsEnabled: true,
   autoRepair: false,
   autoRepairScenes: false,
+  stepQuality: DEFAULT_STEP_QUALITY,
 };
 
 function isRaftBottomMode(value: unknown): value is RaftBottomMode {
   return value === 'off' || value === 'solid' || value === 'line';
+}
+
+function isStepQuality(value: unknown): value is StepQuality {
+  return value === 'fine' || value === 'standard' || value === 'coarse';
 }
 
 export function normalizeImportDefaultsSettings(value: unknown): ImportDefaultsSettings {
@@ -51,6 +73,9 @@ export function normalizeImportDefaultsSettings(value: unknown): ImportDefaultsS
     autoRepairScenes: typeof raw.autoRepairScenes === 'boolean'
       ? raw.autoRepairScenes
       : DEFAULT_IMPORT_DEFAULTS_SETTINGS.autoRepairScenes,
+    stepQuality: isStepQuality(raw.stepQuality)
+      ? raw.stepQuality
+      : DEFAULT_IMPORT_DEFAULTS_SETTINGS.stepQuality,
   };
 }
 

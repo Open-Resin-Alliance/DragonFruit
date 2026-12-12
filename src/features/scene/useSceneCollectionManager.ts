@@ -110,6 +110,7 @@ import {
   reportAutoRepaired,
   reportImportedScene,
   reportMergeSupportsFailed,
+  reportMeshImportFailed,
   reportNoSceneImportHandler,
   reportRestoredModel,
   reportScanFailed,
@@ -1162,7 +1163,7 @@ function writeRecentOpenedFilesToLocalStorage(entries: RecentOpenedFileEntry[]):
 }
 
 /** Extensions stripped from an imported display name, longest first so `.stl.gz` goes before `.gz`. */
-const IMPORTED_NAME_EXTENSIONS = ['.chitubox', '.ctp', '.3mf', '.stl', '.obj', '.ply', '.lys'];
+const IMPORTED_NAME_EXTENSIONS = ['.chitubox', '.ctp', '.3mf', '.stl', '.obj', '.step', '.stp', '.ply', '.lys'];
 
 function sanitizeImportedModelDisplayName(rawName: string): string {
   let base = rawName.trim();
@@ -1470,7 +1471,7 @@ import { getRaftSettings, updateRaftSettings, applyImportDefaultRaftSettings, re
 import { computeFootprint } from '@/supports/Rafts/Crenelated/geometry/computeFootprint';
 import { computeRaftOuterBoundary } from '@/supports/Rafts/Crenelated/geometry/computeRaftOuterBoundary';
 import type { SupportBaseCircle } from '@/supports/Rafts/Crenelated/RaftTypes';
-import { getImportDefaultsRaftPatch, getSavedImportDefaultsSettings } from '@/features/scene/importDefaultsPreferences';
+import { getImportDefaultsRaftPatch, getSavedImportDefaultsSettings, STEP_QUALITY_TOLERANCE } from '@/features/scene/importDefaultsPreferences';
 import { readNativeFileSize } from '@/utils/pluginNetworkBridge';
 import { perfMark, perfMeasure } from '@/utils/perfProbe';
 import { clonePlainData } from '@/utils/plainDataClone';
@@ -1778,11 +1779,13 @@ export function useSceneCollectionManager(options?: {
     handler: PluginFileTypeHandler;
   };
 
-  const getMeshExtension = useCallback((name: string): '.stl' | '.obj' | '.3mf' | null => {
+  const getMeshExtension = useCallback((name: string): '.stl' | '.obj' | '.3mf' | '.step' | '.stp' | null => {
     const normalized = name.trim().toLowerCase();
     if (normalized.endsWith('.stl')) return '.stl';
     if (normalized.endsWith('.obj')) return '.obj';
     if (normalized.endsWith('.3mf')) return '.3mf';
+    if (normalized.endsWith('.step')) return '.step';
+    if (normalized.endsWith('.stp')) return '.stp';
     return null;
   }, []);
 
@@ -3464,9 +3467,11 @@ export function useSceneCollectionManager(options?: {
           console.log(`[SceneCollection] Loading ${file.name}...`);
 
           // Shared loading options for all mesh types
+          const importDefaults = getSavedImportDefaultsSettings();
           const loadOptions = {
-            nativeProcessingMode: getSavedImportDefaultsSettings().autoRepair ? 'auto' : 'none',
+            nativeProcessingMode: importDefaults.autoRepair ? 'auto' : 'none',
             filePath: (file as File & { filePath?: string }).filePath,
+            stepTolerance: STEP_QUALITY_TOLERANCE[importDefaults.stepQuality],
             onNativeProcessingStage: (stage: string) => {
               if (stage === 'repairing') {
                 setImportProgress({
@@ -3668,6 +3673,12 @@ export function useSceneCollectionManager(options?: {
             continue;
           } else {
             console.error(`Failed to load ${file.name}`, err);
+            // A STEP has no renderer fallback, and its refusal names the face that
+            // failed, so the reason has to reach the user instead of the console.
+            const meshExtension = getMeshExtension(file.name);
+            if (meshExtension === '.step' || meshExtension === '.stp') {
+              emitSceneImportReport(reportMeshImportFailed(file.name, message, _), 'error', { durationMs: 8000 });
+            }
           }
           URL.revokeObjectURL(url); // Cleanup if failed
         }

@@ -10,7 +10,7 @@ import { LanguageSwitcher } from '@/components/ui/LanguageSwitcher';
 import { ScrollableNumberField } from '@/components/ui/scrollableNumberField';
 import { SelectDropdown } from '@/components/ui/SelectDropdown';
 import { type Locale } from '@/i18n';
-import type { ImportDefaultsSettings } from '@/features/scene/importDefaultsPreferences';
+import type { ImportDefaultsSettings, StepQuality } from '@/features/scene/importDefaultsPreferences';
 import type { RaftBottomMode } from '@/supports/Rafts/Crenelated/RaftTypes';
 import {
   FLOATING_LAYOUT_DEBUG_REQUEST_EVENT,
@@ -437,6 +437,27 @@ export function GeneralSettingsTab({
         <SettingRow
           bordered
           className="mt-3"
+          label={_(msg`STEP Import Quality`)}
+          description={_(msg`Controls how finely STEP surfaces are tessellated. Finer is smoother and produces more triangles.`)}
+        >
+          <SelectDropdown<StepQuality>
+            value={importDefaults.stepQuality}
+            options={[
+              { value: 'fine', label: _(msg`Fine`) },
+              { value: 'standard', label: _(msg`Standard`) },
+              { value: 'coarse', label: _(msg`Coarse`) },
+            ]}
+            onChange={(next) => onImportDefaultsChange({ ...importDefaults, stepQuality: next })}
+            ariaLabel={_(msg`STEP Import Quality`)}
+            title={_(msg`STEP Import Quality`)}
+            className="w-36"
+            menuAlign="right"
+          />
+        </SettingRow>
+
+        <SettingRow
+          bordered
+          className="mt-2"
           label={_(msg`Default Raft Base`)}
           description={_(msg`Chooses raft bottom mode for imported supports.`)}
         >
