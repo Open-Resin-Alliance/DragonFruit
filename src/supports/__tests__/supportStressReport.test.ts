@@ -1,9 +1,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { HIGH_LEVERAGE_SPAN_MM, type PrintabilityReport } from '../autoSupport/printability';
+import {
+    HIGH_LEVERAGE_SPAN_MM,
+    type PrintabilityReport,
+    type UnsupportedIslandBreakdown,
+} from '../autoSupport/printability';
 import type { SupportFrameStressReport } from '../autoSupport/supportGraphStress';
 import {
+    isElasticRockingSummary,
+    isGrazingSubPixelResidualOnly,
     summarizeSupportStress,
     supportStressReportToText,
 } from '../autoSupport/supportStressReport';
@@ -358,4 +364,286 @@ test('supportStressReportToText renders full, printability-only, and empty repor
     }
     assert.ok(fullA.includes('3 reinforced'));
     assert.ok(fullA.includes('trunk trunk-11 (member)'));
+});
+
+function makeBreakdown(overrides: Partial<UnsupportedIslandBreakdown> = {}): UnsupportedIslandBreakdown {
+    return {
+        detached: 0,
+        minima: 0,
+        residualVoxel: 0,
+        minorResidualVoxel: 0,
+        largeResidualVoxel: 0,
+        structuralCritical: 0,
+        critical: 0,
+        total: 0,
+        ...overrides,
+    };
+}
+
+test('summarizeSupportStress and supportStressReportToText classify minor vs >0.5mm2 residual voxel islands across yellow and red verdicts', () => {
+    // Minor residual voxel islands alone -> Yellow ('attention' / 'minorVoxelIslands'), both full analysis and scan-only.
+    const minor3 = makeBreakdown({
+        minorResidualVoxel: 3,
+        residualVoxel: 3,
+        total: 3,
+        maxResidualVoxelAreaMm2: 0.25,
+    });
+    const minorFull = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: minor3,
+    });
+    assert.equal(minorFull.level, 'attention');
+    assert.equal(minorFull.primaryIssue, 'minorVoxelIslands');
+
+    const minorScanOnly = summarizeSupportStress({
+        hasScan: true,
+        islandBreakdown: minor3,
+    });
+    assert.equal(minorScanOnly.level, 'attention');
+    assert.equal(minorScanOnly.primaryIssue, 'minorVoxelIslands');
+
+    const minor3Text = supportStressReportToText({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: minor3,
+    });
+    assert.ok(minor3Text.includes('NEEDS ATTENTION'));
+    assert.ok(minor3Text.includes('3 minor voxel islands remain unsupported; low risk'));
+    assert.ok(minor3Text.includes('Islands: 3 unsupported (0 detached · 0 minima · 3 voxel, 0 >0.5mm²)'));
+
+    const minor1Text = supportStressReportToText({
+        hasScan: true,
+        islandBreakdown: makeBreakdown({
+            minorResidualVoxel: 1,
+            residualVoxel: 1,
+            total: 1,
+            maxResidualVoxelAreaMm2: 0.2,
+        }),
+    });
+    assert.ok(minor1Text.includes('NEEDS ATTENTION'));
+    assert.ok(minor1Text.includes('1 minor voxel island remains unsupported; low risk'));
+
+    // Large residual voxel islands (> 0.5 mm²) with 0 detached/minima -> Red ('critical' / 'largeVoxelIslands').
+    const large5 = makeBreakdown({
+        residualVoxel: 5,
+        minorResidualVoxel: 3,
+        largeResidualVoxel: 2,
+        critical: 2,
+        total: 5,
+        maxResidualVoxelAreaMm2: 0.9,
+    });
+    const largeFull = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: large5,
+    });
+    assert.equal(largeFull.level, 'critical');
+    assert.equal(largeFull.primaryIssue, 'largeVoxelIslands');
+
+    const largeScanOnly = summarizeSupportStress({
+        hasScan: true,
+        islandBreakdown: large5,
+    });
+    assert.equal(largeScanOnly.level, 'critical');
+    assert.equal(largeScanOnly.primaryIssue, 'largeVoxelIslands');
+
+    const large5Text = supportStressReportToText({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: large5,
+    });
+    assert.ok(large5Text.includes('ACTION NEEDED'));
+    assert.ok(
+        large5Text.includes(
+            '5 voxel islands remain including 2 >0.5mm²; advise inspection of voxel islands or enable Support All Islands.',
+        ),
+    );
+    assert.ok(large5Text.includes('Islands: 5 unsupported (0 detached · 0 minima · 5 voxel, 2 >0.5mm²)'));
+
+    const large1Text = supportStressReportToText({
+        hasScan: true,
+        islandBreakdown: makeBreakdown({
+            residualVoxel: 1,
+            minorResidualVoxel: 0,
+            largeResidualVoxel: 1,
+            critical: 1,
+            total: 1,
+            maxResidualVoxelAreaMm2: 0.75,
+        }),
+    });
+    assert.ok(large1Text.includes('ACTION NEEDED'));
+    assert.ok(
+        large1Text.includes(
+            '1 voxel island remains including 1 >0.5mm²; advise inspection of voxel islands or enable Support All Islands.',
+        ),
+    );
+
+    // Detached or minima islands -> Red ('critical' / 'unsupportedIslands'), even alongside residual voxel islands.
+    const detachedOnly = makeBreakdown({ detached: 1, structuralCritical: 1, critical: 1, total: 1 });
+    const detachedRes = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: detachedOnly,
+    });
+    assert.equal(detachedRes.level, 'critical');
+    assert.equal(detachedRes.primaryIssue, 'unsupportedIslands');
+    const detachedText = supportStressReportToText({
+        hasScan: true,
+        islandBreakdown: detachedOnly,
+    });
+    assert.ok(detachedText.includes('ACTION NEEDED'));
+    assert.ok(detachedText.includes('1 island has no supports.'));
+
+    const minimaAndVoxel = makeBreakdown({
+        minima: 2,
+        residualVoxel: 3,
+        minorResidualVoxel: 2,
+        largeResidualVoxel: 1,
+        structuralCritical: 2,
+        critical: 3,
+        total: 5,
+        maxResidualVoxelAreaMm2: 0.8,
+    });
+    const minimaRes = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: minimaAndVoxel,
+    });
+    assert.equal(minimaRes.level, 'critical');
+    assert.equal(minimaRes.primaryIssue, 'unsupportedIslands');
+    const minimaText = supportStressReportToText({
+        hasScan: true,
+        islandBreakdown: minimaAndVoxel,
+    });
+    assert.ok(minimaText.includes('ACTION NEEDED'));
+    assert.ok(minimaText.includes('islands have no supports.'));
+});
+
+test('grazing sub-pixel exemption, verdict precedence, elastic rocking preservation, and legacy backward compatibility', () => {
+    // Grazing sub-pixel exemption (< 0.01 mm² at <= 1% uncoveredFraction) -> Green ('ready').
+    const grazingBreakdown = makeBreakdown({
+        minorResidualVoxel: 1,
+        residualVoxel: 1,
+        total: 1,
+        maxResidualVoxelAreaMm2: 0.0025,
+    });
+    const grazingInput = {
+        frame: makeFrame(),
+        printability: makePrintability({ uncoveredFraction: 0.001 }),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: grazingBreakdown,
+    };
+    assert.equal(isGrazingSubPixelResidualOnly(grazingInput), true);
+    const grazingRes = summarizeSupportStress(grazingInput);
+    assert.equal(grazingRes.level, 'ready');
+    assert.equal(grazingRes.primaryIssue, 'none');
+
+    // structuralCritical > 0 is NEVER exempted by grazingSubPixelOnly.
+    const grazingWithStructuralInput = {
+        frame: makeFrame(),
+        printability: makePrintability({ uncoveredFraction: 0.001 }),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: makeBreakdown({
+            detached: 1,
+            minorResidualVoxel: 1,
+            residualVoxel: 1,
+            structuralCritical: 1,
+            critical: 1,
+            total: 2,
+            maxResidualVoxelAreaMm2: 0.0025,
+        }),
+    };
+    assert.equal(isGrazingSubPixelResidualOnly(grazingWithStructuralInput), false);
+    const grazingWithStructuralRes = summarizeSupportStress(grazingWithStructuralInput);
+    assert.equal(grazingWithStructuralRes.level, 'critical');
+    assert.equal(grazingWithStructuralRes.primaryIssue, 'unsupportedIslands');
+
+    // Precedence checks:
+    const minorPlusHighLoad = summarizeSupportStress({
+        frame: makeFrame({ maxTipUtilizationPct: 82 }),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: makeBreakdown({ minorResidualVoxel: 2, residualVoxel: 2, total: 2, maxResidualVoxelAreaMm2: 0.2 }),
+    });
+    assert.equal(minorPlusHighLoad.level, 'attention');
+    assert.equal(minorPlusHighLoad.primaryIssue, 'highLoad');
+
+    const minorPlusOverloaded = summarizeSupportStress({
+        frame: makeFrame({ maxTipUtilizationPct: 115, overloadedTips: 1 }),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: makeBreakdown({ minorResidualVoxel: 2, residualVoxel: 2, total: 2, maxResidualVoxelAreaMm2: 0.2 }),
+    });
+    assert.equal(minorPlusOverloaded.level, 'critical');
+    assert.equal(minorPlusOverloaded.primaryIssue, 'overloadedSupports');
+
+    const largePlusHighLoad = summarizeSupportStress({
+        frame: makeFrame({ maxTipUtilizationPct: 82 }),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        islandBreakdown: makeBreakdown({
+            residualVoxel: 2,
+            minorResidualVoxel: 1,
+            largeResidualVoxel: 1,
+            critical: 1,
+            total: 2,
+            maxResidualVoxelAreaMm2: 0.7,
+        }),
+    });
+    assert.equal(largePlusHighLoad.level, 'critical');
+    assert.equal(largePlusHighLoad.primaryIssue, 'largeVoxelIslands');
+
+    // Elastic rocking preservation when level === 'attention' & primaryIssue === 'minorVoxelIslands'.
+    const rockingMinorInput = {
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple({ outcome: 'rocking', complianceMm: 0.533 }),
+        hasScan: true,
+        islandBreakdown: makeBreakdown({ minorResidualVoxel: 2, residualVoxel: 2, total: 2, maxResidualVoxelAreaMm2: 0.2 }),
+    };
+    const rockingMinorSummary = summarizeSupportStress(rockingMinorInput);
+    assert.equal(rockingMinorSummary.level, 'attention');
+    assert.equal(rockingMinorSummary.primaryIssue, 'minorVoxelIslands');
+    assert.equal(isElasticRockingSummary(rockingMinorSummary), true);
+    const rockingMinorText = supportStressReportToText(rockingMinorInput);
+    assert.ok(rockingMinorText.includes('Outcome: elastic flex'));
+    assert.ok(rockingMinorText.includes('(elastic part rotation; reference, not a support failure)'));
+
+    // Legacy caller backward compatibility (unsupportedIslands without islandBreakdown).
+    const legacy = summarizeSupportStress({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+    });
+    assert.equal(legacy.level, 'critical');
+    assert.equal(legacy.primaryIssue, 'unsupportedIslands');
+    const legacyText = supportStressReportToText({
+        frame: makeFrame(),
+        printability: makePrintability(),
+        topple: makeTopple(),
+        hasScan: true,
+        unsupportedIslands: 1,
+    });
+    assert.ok(legacyText.includes('ACTION NEEDED'));
+    assert.ok(legacyText.includes('1 island has no supports.'));
 });

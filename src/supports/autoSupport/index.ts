@@ -112,6 +112,11 @@ export {
   type CoverageCheckStatus,
   MAX_FREE_SPAN_MM,
   HIGH_LEVERAGE_SPAN_MM,
+  LARGE_RESIDUAL_VOXEL_ISLAND_MM2,
+  isResidualVoxelIsland,
+  effectiveResidualVoxelAreaMm2,
+  summarizeUnsupportedIslands,
+  type UnsupportedIslandBreakdown,
   type PeelOverlay,
   type PrintabilityInput,
   type PrintabilityRegion,
@@ -121,6 +126,8 @@ export {
 } from "./printability";
 export {
   FLOATING_Z_THRESHOLD_MM,
+  isGrazingSubPixelResidualOnly,
+  isElasticRockingSummary,
   summarizeSupportStress,
   supportStressReportToText,
   type SupportStressPrimaryIssue,

@@ -10,7 +10,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { coverageCheckStatus, evaluatePrintability } from '../autoSupport/printability';
+import {
+    coverageCheckStatus,
+    effectiveResidualVoxelAreaMm2,
+    evaluatePrintability,
+    isResidualVoxelIsland,
+    LARGE_RESIDUAL_VOXEL_ISLAND_MM2,
+    summarizeUnsupportedIslands,
+} from '../autoSupport/printability';
+import { computeAutoSupportIslandSummary } from '@/components/controls/AutoSupportPanel';
 import { createEmptySupportCollections } from '../supportTypeRegistry';
 import type { SupportState } from '../types';
 import { footprintFromPoints, type VoxelFootprint } from '../../volumeAnalysis/Islands/voxelFootprint';
@@ -326,4 +334,159 @@ test('a sub-material uncovered area stays green while checks pass', () => {
     assert.equal(coverageCheckStatus({ ...base, deficientRegions: 1 }), 'warn');
     assert.equal(coverageCheckStatus({ ...base, maxFreeSpanMm: 4 }), 'warn');
     assert.equal(coverageCheckStatus({ ...base, verdict: 'critical' }), 'fail');
+});
+
+test('summarizeUnsupportedIslands classifies detached, minima, minor/large residual voxels and matches total parity', () => {
+    assert.equal(LARGE_RESIDUAL_VOXEL_ISLAND_MM2, 0.5);
+
+    const emptyExpected = {
+        detached: 0,
+        minima: 0,
+        residualVoxel: 0,
+        minorResidualVoxel: 0,
+        largeResidualVoxel: 0,
+        structuralCritical: 0,
+        critical: 0,
+        total: 0,
+    };
+    const fromUndef = summarizeUnsupportedIslands(undefined);
+    assert.deepEqual(fromUndef, emptyExpected);
+    assert.equal(fromUndef.maxResidualVoxelAreaMm2, undefined);
+
+    const fromEmpty = summarizeUnsupportedIslands([]);
+    assert.deepEqual(fromEmpty, emptyExpected);
+    assert.equal(fromEmpty.maxResidualVoxelAreaMm2, undefined);
+
+    const vDetached: DetectedIsland = {
+        id: 'v-det',
+        source: 'voxel',
+        class: 'voxelOnly',
+        isDetached: true,
+        contact: new THREE.Vector3(0, 0, 5),
+        baseZ: 5,
+        areaMm2: 0.2,
+    };
+    const vStart: DetectedIsland = {
+        id: 'v-start',
+        source: 'voxel',
+        class: 'voxelOnly',
+        startIsland: true,
+        contact: new THREE.Vector3(1, 0, 5),
+        baseZ: 5,
+        areaMm2: 0.3,
+    };
+    const vInter: DetectedIsland = {
+        id: 'v1',
+        source: 'voxel',
+        class: 'intersection',
+        matchedWith: 'm0',
+        contact: new THREE.Vector3(2, 0, 6),
+        baseZ: 6,
+        areaMm2: 0.4,
+    };
+    const mInter: DetectedIsland = {
+        id: 'm0',
+        source: 'minima',
+        class: 'intersection',
+        matchedWith: 'v1',
+        contact: new THREE.Vector3(2, 0, 6),
+        baseZ: 6,
+    };
+    const mOnly: DetectedIsland = {
+        id: 'm1',
+        source: 'minima',
+        class: 'minimaOnly',
+        contact: new THREE.Vector3(3, 0, 7),
+        baseZ: 7,
+    };
+    const vMinor: DetectedIsland = {
+        id: 'v-minor',
+        source: 'voxel',
+        class: 'voxelOnly',
+        contact: new THREE.Vector3(4, 0, 8),
+        baseZ: 8,
+        areaMm2: 0.12,
+        peakAreaMm2: 0.50,
+    };
+    const vLarge: DetectedIsland = {
+        id: 'v-large',
+        source: 'voxel',
+        class: 'voxelOnly',
+        contact: new THREE.Vector3(5, 0, 8),
+        baseZ: 8,
+        areaMm2: 0.10,
+        peakAreaMm2: 0.65,
+    };
+    const oPatch = overhang('o1', 10, square(0, 0, 1, 1, 10));
+
+    assert.equal(isResidualVoxelIsland(vDetached), false);
+    assert.equal(isResidualVoxelIsland(vStart), false);
+    assert.equal(isResidualVoxelIsland(vInter), false);
+    assert.equal(isResidualVoxelIsland(mOnly), false);
+    assert.equal(isResidualVoxelIsland(vMinor), true);
+    assert.equal(isResidualVoxelIsland(vLarge), true);
+    assert.equal(isResidualVoxelIsland(oPatch), false);
+
+    assert.equal(effectiveResidualVoxelAreaMm2(vMinor), 0.50);
+    assert.equal(effectiveResidualVoxelAreaMm2(vLarge), 0.65);
+
+    const list: DetectedIsland[] = [vDetached, vStart, vInter, mInter, mOnly, vMinor, vLarge, oPatch];
+    const breakdown = summarizeUnsupportedIslands(list);
+    assert.deepEqual(breakdown, {
+        detached: 2,
+        minima: 2,
+        residualVoxel: 2,
+        minorResidualVoxel: 1,
+        largeResidualVoxel: 1,
+        structuralCritical: 4,
+        critical: 5,
+        total: 6,
+        maxResidualVoxelAreaMm2: 0.65,
+    });
+    assert.equal(breakdown.total, computeAutoSupportIslandSummary(list).total);
+});
+
+test('evaluatePrintability excludes minor and overhang-covered residual voxel islands from region deficits', () => {
+    const coveredOverhang = overhang('o1', 10, square(0, 0, 1, 1, 10));
+    const minorResidualVoxel: DetectedIsland = {
+        id: 'v-minor',
+        source: 'voxel',
+        class: 'voxelOnly',
+        contact: new THREE.Vector3(8, 0, 10),
+        baseZ: 10,
+        areaMm2: 0.20,
+        peakAreaMm2: 0.35,
+        contactVoxels: footprintFromPoints([{ x: 8, y: 0, z: 10 }]),
+    };
+
+    const minorReport = evaluatePrintability({
+        islands: [coveredOverhang, minorResidualVoxel],
+        snapshot: stateWithTip(0, 0, 10),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+    });
+    assert.equal(minorReport.verdict, 'ready');
+    assert.equal(minorReport.deficientRegions, 0);
+    assert.ok(minorReport.maxFreeSpanMm < 4.0, `expected maxFreeSpanMm < 4.0, got ${minorReport.maxFreeSpanMm}`);
+    assert.equal(minorReport.islandBreakdown?.minorResidualVoxel, 1);
+    assert.equal(minorReport.regions.length, 1);
+
+    const coveredLargeVoxel: DetectedIsland = {
+        id: 'v-covered-large',
+        source: 'voxel',
+        class: 'voxelOnly',
+        contact: new THREE.Vector3(0, 0, 10),
+        baseZ: 10,
+        areaMm2: 1.2,
+        coveredByOverhangId: 'o1',
+        contactVoxels: square(0, 0, 1, 1, 10),
+    };
+    const coveredReport = evaluatePrintability({
+        islands: [coveredOverhang, coveredLargeVoxel],
+        snapshot: stateWithTip(0, 0, 10),
+        modelId: 'm',
+        areaPerSupportMm2: AREA_PER_SUPPORT_MM2,
+    });
+    assert.equal(coveredReport.regions.length, 1, 'overhang-covered residual voxel is not double-counted in regions');
+    assert.equal(coveredReport.regions[0].islandId, 'o1');
 });

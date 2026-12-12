@@ -251,6 +251,8 @@ function formatPrimaryIssueSubtitle(
       return _(msg`${area} of overhang surface is unsupported.`);
     }
     case 'unsupportedIslands':
+    case 'largeVoxelIslands':
+    case 'minorVoxelIslands':
       return formatUnsupportedIslandsSubtitle(unsupportedIslands ?? 0, _);
     case 'highLoad': {
       const peak = fmt.quantity(summary.peakUtilizationPct, 0, 'percent');
