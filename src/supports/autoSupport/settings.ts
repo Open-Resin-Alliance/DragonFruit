@@ -133,9 +133,6 @@ export interface AutoSupportSettings {
      *  Off by default: the highlight is a support-eligibility overlay, not an
      *  overhang, and it used to ride the Islands panel's Overhangs toggle. */
     debugSlenderProtrusions: boolean;
-    /** Debug: enable symmetric opposing-azimuth leaf pairing and non-vetoing
-     *  soft crossing reduction during leaf consolidation. Off by default. */
-    debugSymmetricLeafConsolidation: boolean;
     /** Add stabilization anchors for poses bearing on a point/edge (default on). */
     stabilizationEnabled: boolean;
     /** Ring mesh minima (the first point of a section) with reinforcement
@@ -214,7 +211,6 @@ export const DIAGNOSTIC_AUTO_SUPPORT_KEYS = [
     'debugSkipAutoBracing',
     'debugConsolidatedIslandTint',
     'debugSlenderProtrusions',
-    'debugSymmetricLeafConsolidation',
 ] as const satisfies readonly (keyof AutoSupportSettings)[];
 
 /** A key from {@link DIAGNOSTIC_AUTO_SUPPORT_KEYS}. */
@@ -331,7 +327,6 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         debugSkipAutoBracing: false,
         debugConsolidatedIslandTint: false,
         debugSlenderProtrusions: false,
-        debugSymmetricLeafConsolidation: false,
         stabilizationEnabled: true,
         minimaReinforcementEnabled: true,
         knotWeightedLeafNormals: true,
@@ -392,10 +387,6 @@ export function normalizeAutoSupportSettings(input?: Partial<AutoSupportSettings
         debugSlenderProtrusions: normalizeBoolean(
             source.debugSlenderProtrusions,
             defaults.debugSlenderProtrusions,
-        ),
-        debugSymmetricLeafConsolidation: normalizeBoolean(
-            source.debugSymmetricLeafConsolidation,
-            defaults.debugSymmetricLeafConsolidation,
         ),
         stabilizationEnabled: normalizeBoolean(source.stabilizationEnabled, defaults.stabilizationEnabled),
         minimaReinforcementEnabled: normalizeBoolean(

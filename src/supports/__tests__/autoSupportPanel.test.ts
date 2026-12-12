@@ -10,7 +10,7 @@ import type { AutoSupportPreset } from '@/supports/Settings/autoSupportPresets';
 import type { AutoSupportSettingsBodyProps } from '@/components/controls/autoSupport/AutoSupportSettingsBody';
 import type { AutoSupportRunDiagnosticsProps } from '@/components/controls/autoSupport/AutoSupportRunDiagnostics';
 import type { AutoSupportSectionDef } from '@/components/controls/autoSupport/autoSupportPanelTabs';
-import { getSettings, updateAutoSupportDiagnostic, updateAutoSupportSettings } from '@/supports/Settings/state';
+import { getSettings, updateAutoSupportSettings } from '@/supports/Settings/state';
 import {
   createAutoSupportPreset,
   getActiveAutoSupportPresetId,
@@ -112,7 +112,6 @@ const DIAGNOSTICS_MARKERS = [
   'No Brace',
   'Cluster Tint',
   'Slender Protrusions',
-  'Symmetric Consolidation',
   'Simplified',
   'Debug Mode',
 ];
@@ -142,7 +141,6 @@ const BODY_PROPS = {
     debugSkipAutoBracing: false,
     debugConsolidatedIslandTint: false,
     debugSlenderProtrusions: false,
-    debugSymmetricLeafConsolidation: false,
   },
   onToggleDiagnostic: () => {},
   debugMode: false,
@@ -336,7 +334,6 @@ test('the diagnostic switches read the store, not the dialog’s draft', () => {
           debugSkipAutoBracing: false,
           debugConsolidatedIslandTint: false,
           debugSlenderProtrusions: false,
-          debugSymmetricLeafConsolidation: false,
         },
         initialTab: 'advanced',
       }),
@@ -930,48 +927,30 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
   assert.ok(lockedHtml.includes('Duplicate it and edit the copy'), 'locked slider must carry LOCKED_PROFILE_HINT');
 });
 
-test('PR-C6 debugSymmetricLeafConsolidation is a default-off diagnostic in DiagnosticsCard that stays live when locked and survives preset switches', () => {
-  const defaults = createDefaultAutoSupportSettings();
-  assert.equal(defaults.debugSymmetricLeafConsolidation, false, 'debugSymmetricLeafConsolidation ships off by default');
-  assert.ok(
+test('debugSymmetricLeafConsolidation and Symmetric Consolidation are removed from settings, diagnostics, and DiagnosticsCard', () => {
+  const defaults = createDefaultAutoSupportSettings() as unknown as Record<string, unknown>;
+  assert.equal(
+    'debugSymmetricLeafConsolidation' in defaults,
+    false,
+    'debugSymmetricLeafConsolidation must not be in createDefaultAutoSupportSettings()',
+  );
+  assert.equal(
     (DIAGNOSTIC_AUTO_SUPPORT_KEYS as readonly string[]).includes('debugSymmetricLeafConsolidation'),
-    'debugSymmetricLeafConsolidation must be declared in DIAGNOSTIC_AUTO_SUPPORT_KEYS',
+    false,
+    'debugSymmetricLeafConsolidation must not be in DIAGNOSTIC_AUTO_SUPPORT_KEYS',
   );
-  assert.ok(
+  assert.equal(
     togglesBySection.debug.some((toggle) => toggle.key === 'debugSymmetricLeafConsolidation'),
-    'debugSymmetricLeafConsolidation must belong to section debug',
+    false,
+    'debugSymmetricLeafConsolidation must not be in togglesBySection.debug',
   );
 
-  // Rendered inside DiagnosticsCard on the Advanced tab and stays live even when presetLocked === true.
-  const lockedAdvanced = renderBody(undefined, { initialTab: 'advanced', presetLocked: true });
-  const labelIdx = lockedAdvanced.indexOf('Symmetric Consolidation');
-  assert.ok(labelIdx >= 0, 'DiagnosticsCard on Advanced tab must render Symmetric Consolidation');
-  const switchTag = lockedAdvanced.slice(labelIdx).match(/<button[^>]*role="switch"[^>]*>/)?.[0] ?? '';
-  assert.ok(switchTag.length > 0, 'Symmetric Consolidation must render a switch control');
-  assert.doesNotMatch(switchTag, /\sdisabled=""/, 'diagnostic switch must stay toggleable when presetLocked === true');
-
-  // Toggling via diagnostic updater survives preset switches (applyPresetSettings preserves DIAGNOSTIC_AUTO_SUPPORT_KEYS).
-  selectAutoSupportPreset('medium', () => {});
-  updateAutoSupportDiagnostic('debugSymmetricLeafConsolidation', true);
+  const advancedMarkup = renderBody(undefined, { initialTab: 'advanced' });
   assert.equal(
-    getSettings().autoSupport.debugSymmetricLeafConsolidation,
-    true,
-    'diagnostic update must flip debugSymmetricLeafConsolidation live',
+    advancedMarkup.includes('Symmetric Consolidation'),
+    false,
+    'DiagnosticsCard on Advanced tab must not render Symmetric Consolidation',
   );
-  selectAutoSupportPreset('light', () => {});
-  assert.equal(
-    getSettings().autoSupport.debugSymmetricLeafConsolidation,
-    true,
-    'debugSymmetricLeafConsolidation must survive switching to Light preset',
-  );
-  selectAutoSupportPreset('heavy', () => {});
-  assert.equal(
-    getSettings().autoSupport.debugSymmetricLeafConsolidation,
-    true,
-    'debugSymmetricLeafConsolidation must survive switching to Heavy preset',
-  );
-  // Restore default false for subsequent tests.
-  updateAutoSupportDiagnostic('debugSymmetricLeafConsolidation', false);
 });
 
 
