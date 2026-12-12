@@ -6,7 +6,7 @@ const EPSILON = 1e-5;
 
 const approxEqual = (a: number, b: number) => Math.abs(a - b) <= EPSILON;
 
-export type TransformMode = 'select' | 'transform' | 'smoothing' | 'arrange' | 'duplicate' | 'placeOnFace' | 'mirror' | 'hollowing' | 'organicCut' | 'supportBlockers';
+export type TransformMode = 'select' | 'transform' | 'smoothing' | 'arrange' | 'duplicate' | 'placeOnFace' | 'mirror' | 'hollowing' | 'organicCut' | 'supportBlockers' | 'supportPainter';
 
 export interface ModelTransform {
   position: THREE.Vector3;

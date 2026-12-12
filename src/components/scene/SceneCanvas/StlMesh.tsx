@@ -28,6 +28,12 @@ import {
   setSupportBlockerHover,
 } from '@/supports/autoSupport/supportBlockers';
 import type { TransformMode, ModelTransform } from '@/hooks/useModelTransform';
+import { useSupportPainterStore } from '@/features/support-painter/state/store';
+import {
+  PaintedOverlayMesh,
+  SupportPainterCursor,
+  useSupportPainterInteraction,
+} from '@/features/support-painter/viewport';
 import type { SupportMode } from '@/supports/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
 import { emitImmediateModelHover } from '@/supports/interaction/pointerOcclusion';
@@ -946,6 +952,10 @@ function StlMeshComponent({
   const internalMeshRef = React.useRef<THREE.Mesh>(null);
   const groupRef = React.useRef<THREE.Group | null>(null);
 
+  const isSupportPainterStoreActive = useSupportPainterStore((state) => state.isActive);
+  const isSupportPainterActive = mode === 'support' && (transformMode === 'supportPainter' || isSupportPainterStoreActive);
+  useSupportPainterInteraction(internalMeshRef, isSupportPainterActive && !!isActiveModel, modelId);
+
   // The model's own mesh and its cavity live beside the node, not in its
   // `userData`: three deep-copies `userData` through JSON on every clone, which
   // would serialize both geometries (see setModelNodeGeometries). A layout
@@ -1564,8 +1574,8 @@ function StlMeshComponent({
             return;
           }
 
-          // Support placement in support mode — muted while painting blockers.
-          if (mode === 'support' && onSupportClick && transformMode !== 'supportBlockers') {
+          // Support placement in support mode — muted while painting blockers or support painter.
+          if (mode === 'support' && onSupportClick && transformMode !== 'supportBlockers' && transformMode !== 'supportPainter' && !isSupportPainterActive) {
             if (blockSupportPlacement) return;
 
             // When cross-section is active and a visible support is behind
@@ -1759,7 +1769,7 @@ function StlMeshComponent({
             }
           }
 
-          if (mode === 'support' && onSupportHover && transformMode !== 'supportBlockers') {
+          if (mode === 'support' && onSupportHover && transformMode !== 'supportBlockers' && transformMode !== 'supportPainter' && !isSupportPainterActive) {
             // Mute hover when placement is blocked
             if (blockSupportPlacement) return;
 
@@ -2134,6 +2144,22 @@ function StlMeshComponent({
           />
         </mesh>
       )}
+
+      <PaintedOverlayMesh
+        modelId={modelId}
+        geometry={geometry}
+        position={meshLocalOffset}
+        visible={mode === 'support'}
+        isPainterActive={isSupportPainterActive && !!isActiveModel}
+        meshRef={internalMeshRef}
+      />
+
+      <SupportPainterCursor
+        modelId={modelId}
+        meshRef={internalMeshRef}
+        position={meshLocalOffset}
+        visible={isSupportPainterActive && !!isActiveModel}
+      />
 
       {children}
     </group>

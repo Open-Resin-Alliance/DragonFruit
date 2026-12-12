@@ -25,6 +25,9 @@ import { SupportBlockerOverlay } from '@/features/support-blockers/SupportBlocke
 import { createCavityTester } from '@/supports/interiorSupportGeometry';
 import { useSupportBlockerSceneBindings } from '@/features/support-blockers/useSupportBlockerSceneBindings';
 import { subscribeSupportBlockers, isSupportBlockerStrokeActive } from '@/supports/autoSupport/supportBlockers';
+import { useSupportPainterStore } from '@/features/support-painter/state/store';
+import { subscribeSupportPainterStroke, isSupportPainterStrokeActive } from '@/features/support-painter/state/strokeLock';
+import { CandidateStagingOverlay } from '@/features/support-painter/viewport/CandidateStagingOverlay';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { IslandVoxelVisualization } from '@/components/scene/IslandVoxelVisualization';
 import { IslandIdLabels } from '@/components/scene/IslandIdLabels';
@@ -1898,6 +1901,13 @@ export function SceneCanvas({
     isSupportBlockerStrokeActive,
     isSupportBlockerStrokeActive,
   );
+  const supportPainterStrokeActive = React.useSyncExternalStore(
+    subscribeSupportPainterStroke,
+    isSupportPainterStrokeActive,
+    isSupportPainterStrokeActive,
+  );
+  const isSupportPainterStoreActive = useSupportPainterStore((state) => state.isActive);
+  const isSupportPainterActive = (mode === 'support' && transformMode === 'supportPainter') || isSupportPainterStoreActive;
 
   const [isCameraBelowBuildPlate, setIsCameraBelowBuildPlate] = React.useState(false);
   const [isCameraFocusTransitionActive, setCameraFocusTransitionActive] = React.useState(false);
@@ -2488,6 +2498,7 @@ export function SceneCanvas({
   // conditions only apply outside placement mode. Contact-disk HUD
   // interaction still overrides because it's a different gesture entirely.
   const suppressSupportPlacementPreviewRendering = contactDiskHudInteractionActive
+    || isSupportPainterActive
     || (!supportCreationModeActive && (supportHoverTargetActive || sceneHoveredSupportId !== null));
 
   // The guide plane Z has to follow the cursor exactly, so it never rides in
@@ -4788,6 +4799,7 @@ export function SceneCanvas({
    */
   const cameraInteractionEnabled = cameraInteractionCycleEnabled
     && !((mode === 'prepare' || mode === 'support') && transformMode === 'supportBlockers' && blockerStrokeActive)
+    && !(mode === 'support' && transformMode === 'supportPainter' && supportPainterStrokeActive)
     && !isGizmoDragging
     && !isMarqueeSelecting
     && !isPlacementActive
@@ -8355,6 +8367,11 @@ export function SceneCanvas({
                 const Controller = PLACEMENT_CONTROLLERS[typeId]!;
                 return <Controller key={typeId} activeModelId={activeModelId} />;
               })}
+
+              {/* Support Painter world-space candidate staging & failure diagnostics overlay. */}
+              {mode === 'support' && (
+                <CandidateStagingOverlay modelId={activeModelId} />
+              )}
 
               {renderSceneOverlays?.({
                 raycastActiveModelFromRay,

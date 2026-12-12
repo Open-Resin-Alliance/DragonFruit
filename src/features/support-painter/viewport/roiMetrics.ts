@@ -1,0 +1,120 @@
+import * as THREE from 'three';
+import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
+import type { EyedropperPickResult } from '../brushes/SupportPainterRaycaster';
+import { getTriangleVertices } from '../core/geometryUtils';
+import type { ColorSlot, EntityHUDState, EyedropperState, PaintRegion } from '../core/types';
+
+export interface RegionHudMetrics {
+  faceCount: number;
+  surfaceAreaMm2: number;
+  meanOverhangAngleDeg: number;
+}
+
+const _vA = new THREE.Vector3();
+const _vB = new THREE.Vector3();
+const _vC = new THREE.Vector3();
+const _e1 = new THREE.Vector3();
+const _e2 = new THREE.Vector3();
+const _cross = new THREE.Vector3();
+const _worldNormal = new THREE.Vector3();
+const _normalMatrix = new THREE.Matrix3();
+const _downVec = new THREE.Vector3(0, 0, -1);
+
+/**
+ * Computes world-space face count, total surface area (`mm²`), and area-weighted mean
+ * overhang angle (`°` from world downward `-Z`) for a painted ROI.
+ */
+export function computeRegionHudMetrics(
+  mesh: THREE.Mesh,
+  region: PaintRegion,
+): RegionHudMetrics {
+  const faceCount = region.faceIds.size;
+  if (faceCount === 0 || !mesh.geometry) {
+    return { faceCount: 0, surfaceAreaMm2: 0, meanOverhangAngleDeg: 0 };
+  }
+
+  mesh.updateMatrixWorld();
+  const geometry = mesh.geometry;
+  const map = getOrBuildAdjacencyMap(geometry);
+  _normalMatrix.getNormalMatrix(mesh.matrixWorld);
+
+  let totalAreaMm2 = 0;
+  let weightedAngleSum = 0;
+
+  for (const faceId of region.faceIds) {
+    if (faceId < 0 || faceId >= map.faceCount) continue;
+    if (!getTriangleVertices(geometry, faceId, _vA, _vB, _vC)) continue;
+
+    _vA.applyMatrix4(mesh.matrixWorld);
+    _vB.applyMatrix4(mesh.matrixWorld);
+    _vC.applyMatrix4(mesh.matrixWorld);
+
+    _e1.subVectors(_vB, _vA);
+    _e2.subVectors(_vC, _vA);
+    _cross.crossVectors(_e1, _e2);
+    const area = 0.5 * _cross.length();
+    if (!Number.isFinite(area) || area <= 0) continue;
+
+    const nBase = faceId * 3;
+    _worldNormal
+      .set(map.flatNormals[nBase], map.flatNormals[nBase + 1], map.flatNormals[nBase + 2])
+      .applyMatrix3(_normalMatrix)
+      .normalize();
+
+    const dot = Math.max(-1, Math.min(1, _worldNormal.dot(_downVec)));
+    const overhangDeg = Math.acos(dot) * THREE.MathUtils.RAD2DEG;
+
+    totalAreaMm2 += area;
+    weightedAngleSum += overhangDeg * area;
+  }
+
+  return {
+    faceCount,
+    surfaceAreaMm2: totalAreaMm2,
+    meanOverhangAngleDeg: totalAreaMm2 > 0 ? weightedAngleSum / totalAreaMm2 : 0,
+  };
+}
+
+/** Builds a partial eyedropper loupe state from a raycast pick. */
+export function buildEyedropperHoverPatch(
+  picked: EyedropperPickResult | null,
+  screenPos: { x: number; y: number },
+  regions: readonly PaintRegion[],
+  slots: readonly ColorSlot[],
+): Partial<EyedropperState> {
+  const reg = picked?.regionId ? regions.find((r) => r.id === picked.regionId) : undefined;
+  const slot = reg ? slots.find((s) => s.id === reg.slotId) : undefined;
+  return {
+    screenPosition: screenPos,
+    hoveredColor: slot?.color ?? null,
+    hoveredFaceIndex: picked?.faceIndex ?? null,
+    hoveredRegionId: picked?.regionId ?? null,
+    hoveredSlotId: reg?.slotId ?? null,
+  };
+}
+
+/** Builds an Entity HUD state payload for Select-mode hover inspection. */
+export function buildEntityHudHoverState(
+  mesh: THREE.Mesh,
+  picked: EyedropperPickResult | null,
+  screenPos: { x: number; y: number },
+  regions: readonly PaintRegion[],
+  slots: readonly ColorSlot[],
+): EntityHUDState | null {
+  if (!picked?.regionId) return null;
+  const reg = regions.find((r) => r.id === picked.regionId);
+  if (!reg) return null;
+  const metrics = computeRegionHudMetrics(mesh, reg);
+  const slot = slots.find((s) => s.id === reg.slotId);
+  return {
+    visible: true,
+    screenPosition: screenPos,
+    worldPoint: picked.point.clone(),
+    regionId: picked.regionId,
+    slotId: reg.slotId,
+    faceCount: metrics.faceCount,
+    surfaceAreaMm2: metrics.surfaceAreaMm2,
+    meanOverhangAngleDeg: metrics.meanOverhangAngleDeg,
+    presetLabel: slot?.presetId ?? undefined,
+  };
+}
