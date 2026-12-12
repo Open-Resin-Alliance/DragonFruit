@@ -207,7 +207,7 @@ export const ADVANCED_CALIBRATION_KNOBS: readonly KnobDef[] = CALIBRATION_KNOB_S
 const TOGGLES: readonly ToggleDef[] = [
   { key: 'prioritizeIntersection', section: 'detection', label: msg`Prioritize Dual`, hint: msg`Islands found by BOTH the slice and mesh scans are placed first (they are the most certain)` },
   { key: 'supportAllIslands', section: 'detection', label: msg`Support All Islands`, hint: msg`Override the coverage slider to 100% and place supports on every detected island, including shallow ledges and surface micro-texture.` },
-  { key: 'supportAllMinimaIslands', section: 'detection', label: msg`Support All Minima Islands`, hint: msg`Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression.` },
+  { key: 'supportAllMinimaIslands', section: 'detection', label: msg`Support All Minima Islands`, hint: msg`Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression (default on).` },
   { key: 'suppressTrivialOverhangLedges', section: 'detection', label: msg`Suppress Trivial Overhang Ledges`, hint: msg`Skip shallow wall-backed ledges (such as brows, eyelids, and armor trim) that are self-supported by the cured solid core below (default on).` },
   { key: 'knotWeightedLeafNormals', section: 'distribution', label: msg`Leaf Cap Orbiting`, hint: msg`Orbit leaf contact disks inside the local downward surface cap toward their host knot to reduce standoff cylinders on edges and corners.` },
   { key: 'stabilizationEnabled', section: 'stability', label: msg`Stabilization Anchors`, hint: msg`Add contacts along the edge or corner a pose bears on, so a leaning part is held against toppling and peel (default on)` },

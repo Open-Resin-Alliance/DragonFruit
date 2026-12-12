@@ -8810,7 +8810,7 @@ msgctxt "Undo history entry"
 msgid "Reset hollowing"
 msgstr ""
 
-#: src/components/layout/FloatingPanelStack.tsx:1065
+#: src/components/layout/FloatingPanelStack.tsx:1090
 msgid "Reset Layout"
 msgstr ""
 
@@ -8837,7 +8837,7 @@ msgstr ""
 msgid "Reset stream slot"
 msgstr ""
 
-#: src/components/layout/FloatingPanelStack.tsx:1064
+#: src/components/layout/FloatingPanelStack.tsx:1089
 msgid "Reset Window"
 msgstr ""
 
@@ -10476,7 +10476,7 @@ msgid "Support Density"
 msgstr ""
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:210
-msgid "Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression."
+msgid "Support every detected mesh minimum and sub-apex while still allowing trivial wall-backed overhang ledge suppression (default on)."
 msgstr ""
 
 #: src/components/modals/ModelSupportsModal.tsx:199
@@ -12024,12 +12024,12 @@ msgid "winding {windingBefore} → {windingAfter}"
 msgstr ""
 
 #. Heading of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1073
+#: src/components/layout/FloatingPanelStack.tsx:1098
 msgid "Window"
 msgstr ""
 
 #. Accessible name of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1074
+#: src/components/layout/FloatingPanelStack.tsx:1099
 msgid "Window context menu"
 msgstr ""
 

@@ -38,7 +38,15 @@ test('defaults match constraints', () => {
     assert.equal(defaults.modelLoadFactorCap, 1.3, 'measured load-factor cap');
     assert.equal(defaults.heightFactorCap, 1.35, 'measured height-factor cap');
     assert.equal(defaults.sizingPreset, 'structure', 'the default tier is the factory structure preset');
+    assert.equal(defaults.supportAllMinimaIslands, true);
+    assert.equal(defaults.supportAllIslands, false);
+    assert.equal(defaults.suppressTrivialOverhangLedges, true);
+    assert.equal(defaults.islandCoverageSlider, 0.30);
     assert.equal(defaults.debugSkipAutoBracing, false);
+});
+
+test('normalize preserves explicit supportAllMinimaIslands: false', () => {
+    assert.equal(normalizeAutoSupportSettings({ supportAllMinimaIslands: false }).supportAllMinimaIslands, false);
 });
 
 test('normalize clamps the new knobs', () => {

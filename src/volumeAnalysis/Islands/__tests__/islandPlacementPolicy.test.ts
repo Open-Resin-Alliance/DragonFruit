@@ -165,7 +165,7 @@ test('N2 Stage B: settings defaults, constraints, and exact s-slider schedule va
   const defaults = createDefaultAutoSupportSettings();
   assert.equal(defaults.islandCoverageSlider, 0.30);
   assert.equal(defaults.supportAllIslands, false);
-  assert.equal(defaults.supportAllMinimaIslands, false);
+  assert.equal(defaults.supportAllMinimaIslands, true);
   assert.equal(defaults.suppressTrivialOverhangLedges, true);
   assert.deepEqual(AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider, {
     min: 0,
@@ -177,13 +177,17 @@ test('N2 Stage B: settings defaults, constraints, and exact s-slider schedule va
   const clamped = normalizeAutoSupportSettings({
     islandCoverageSlider: 1.7,
     supportAllIslands: true,
-    supportAllMinimaIslands: true,
+    supportAllMinimaIslands: false,
     suppressTrivialOverhangLedges: false,
   });
   assert.equal(clamped.islandCoverageSlider, 1);
   assert.equal(clamped.supportAllIslands, true);
-  assert.equal(clamped.supportAllMinimaIslands, true);
+  assert.equal(clamped.supportAllMinimaIslands, false);
   assert.equal(clamped.suppressTrivialOverhangLedges, false);
+
+  const defaultPolicy = resolveIslandPlacementPolicy({});
+  assert.equal(defaultPolicy.supportAllMinimaIslands, true);
+  assert.equal(defaultPolicy.sMinima, 1.0);
 
   const dTip = 0.22;
   const h = 0.05;
@@ -258,9 +262,9 @@ test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and ha
     }),
   ];
 
-  const r0 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.0 });
-  const r025 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.25 });
-  const r1 = selectIslandsForPlacement(islands, { islandCoverageSlider: 1.0 });
+  const r0 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.0, supportAllMinimaIslands: false });
+  const r025 = selectIslandsForPlacement(islands, { islandCoverageSlider: 0.25, supportAllMinimaIslands: false });
+  const r1 = selectIslandsForPlacement(islands, { islandCoverageSlider: 1.0, supportAllMinimaIslands: false });
   const rAll = selectIslandsForPlacement(islands, {
     islandCoverageSlider: 0.0,
     supportAllIslands: true,
@@ -270,6 +274,7 @@ test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and ha
     supportAllMinimaIslands: true,
     suppressTrivialOverhangLedges: true,
   });
+  const rDefault = selectIslandsForPlacement(islands);
 
   // 100% of isDetached || startIsland survive at s = 0
   assert.ok(r0.selected.some((i) => i.id === 'v-det-1'), 'isDetached survives at s=0');
@@ -290,8 +295,13 @@ test('N2 Stage B: monotonic selection N(0) < N(0.25) < N(1.0), overrides, and ha
   const nonDup = islands.filter((i) => i.id !== 'v-cov-dup');
   assert.deepEqual(
     selectIslandsForPlacement(nonDup, { islandCoverageSlider: 0.0, supportAllIslands: true }).selected.map((i) => i.id).sort(),
-    selectIslandsForPlacement(nonDup, { islandCoverageSlider: 1.0 }).selected.map((i) => i.id).sort(),
+    selectIslandsForPlacement(nonDup, { islandCoverageSlider: 1.0, supportAllMinimaIslands: false }).selected.map((i) => i.id).sort(),
   );
+
+  // Default policy (supportAllMinimaIslands=true) selects m-micro & m-crowd while still suppressing o-brow
+  assert.equal(rDefault.selected.some((i) => i.id === 'm-micro'), true, 'default policy selects m-micro');
+  assert.equal(rDefault.selected.some((i) => i.id === 'm-crowd'), true, 'default policy selects m-crowd');
+  assert.equal(rDefault.selected.some((i) => i.id === 'o-brow'), false, 'default policy still suppresses trivial o-brow');
 
   // supportAllMinimaIslands=true forces s_minima=1.0 (keeps m-micro & m-crowd) while keeping trivial overhang suppression active
   assert.equal(rAllMinima.selected.some((i) => i.id === 'm-micro'), true, 'micro minima rescued by supportAllMinimaIslands');

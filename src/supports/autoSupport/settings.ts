@@ -178,7 +178,7 @@ export interface AutoSupportSettings {
     islandCoverageSlider: number;
     /** Stage B hard override: support all detected islands (equivalent to s = 1.0 + keep covered voxel duplicates). */
     supportAllIslands: boolean;
-    /** Stage B override: force s_minima = 1.0 while keeping trivial overhang suppression active. */
+    /** Stage B override: force s_minima = 1.0 while keeping trivial overhang suppression active (default on). */
     supportAllMinimaIslands: boolean;
     /** Stage B toggle: suppress self-supporting core-backed overhang ledges within w_ledge(θ, s). */
     suppressTrivialOverhangLedges: boolean;
@@ -337,7 +337,7 @@ export function createDefaultAutoSupportSettings(): AutoSupportSettings {
         knotWeightedLeafNormals: true,
         islandCoverageSlider: AUTO_SUPPORT_CONSTRAINTS.islandCoverageSlider.defaultValue,
         supportAllIslands: false,
-        supportAllMinimaIslands: false,
+        supportAllMinimaIslands: true,
         suppressTrivialOverhangLedges: true,
     };
 }
@@ -604,7 +604,7 @@ export function resolveIslandPlacementPolicy(
     }
     const raw = input as Partial<IslandPlacementPolicySettings> | null | undefined;
     const supportAllIslands = raw?.supportAllIslands ?? false;
-    const supportAllMinimaIslands = raw?.supportAllMinimaIslands ?? false;
+    const supportAllMinimaIslands = raw?.supportAllMinimaIslands ?? true;
     const suppressTrivialOverhangLedges = raw?.suppressTrivialOverhangLedges ?? true;
     const s = supportAllIslands
         ? 1.0

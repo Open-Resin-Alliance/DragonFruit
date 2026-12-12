@@ -200,7 +200,7 @@ test('B2-Fix5a: custom auto-support profile persists all detection and policy kn
     const edited = {
         ...getAutoSupportSettings(),
         supportAllIslands: true,
-        supportAllMinimaIslands: true,
+        supportAllMinimaIslands: false,
         suppressTrivialOverhangLedges: false,
         islandCoverageSlider: 0.85,
         areaPerSupportMm2: 7.5,
@@ -212,6 +212,7 @@ test('B2-Fix5a: custom auto-support profile persists all detection and policy kn
     assert.equal(store.isAutoSupportPresetDirty(), false);
     const savedBlob = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
     assert.equal(savedBlob.autoSupport.supportAllIslands, true);
+    assert.equal(savedBlob.autoSupport.supportAllMinimaIslands, false);
     assert.equal(savedBlob.autoSupport.islandCoverageSlider, 0.85);
 
     // Simulate stale autoSupport + user-configured grid + active diagnostic before app reopen
@@ -230,7 +231,7 @@ test('B2-Fix5a: custom auto-support profile persists all detection and policy kn
 
     const live = getAutoSupportSettings();
     assert.equal(live.supportAllIslands, true);
-    assert.equal(live.supportAllMinimaIslands, true);
+    assert.equal(live.supportAllMinimaIslands, false);
     assert.equal(live.suppressTrivialOverhangLedges, false);
     assert.equal(live.islandCoverageSlider, 0.85);
     assert.equal(live.areaPerSupportMm2, 7.5);
@@ -243,6 +244,7 @@ test('B2-Fix5a: custom auto-support profile persists all detection and policy kn
     // Stored support-settings was also synced on reopen while preserving grid
     const syncedBlob = JSON.parse(storage.get(SUPPORT_SETTINGS_KEY)!);
     assert.equal(syncedBlob.autoSupport.supportAllIslands, true);
+    assert.equal(syncedBlob.autoSupport.supportAllMinimaIslands, false);
     assert.equal(syncedBlob.grid.enabled, true);
     assert.equal(syncedBlob.grid.spacingMm, 3.2);
 

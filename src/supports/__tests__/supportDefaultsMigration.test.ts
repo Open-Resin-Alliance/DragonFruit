@@ -73,6 +73,7 @@ test('a shipped default moves to the new one, a chosen value does not', () => {
     const block: MigratableBlock = {
         areaPerSupportMm2: 8, // the shipped default, so it follows the migration
         leafFanMaxAngleDeg: 60, // likewise
+        supportAllMinimaIslands: false, // shipped v1 default, follows v2 migration
         prioritizeIntersection: true, // never a default: it is the user's, and stays
         sizeScale: 1.2, // never a default either
     };
@@ -81,8 +82,11 @@ test('a shipped default moves to the new one, a chosen value does not', () => {
 
     assert.equal(migrated?.areaPerSupportMm2, 10);
     assert.equal(migrated?.leafFanMaxAngleDeg, 45);
+    assert.equal(migrated?.supportAllMinimaIslands, true);
     assert.equal(migrated?.prioritizeIntersection, true);
     assert.equal(migrated?.sizeScale, 1.2);
+    assert.equal(applyAutoSupportDefaultMigrations({ supportAllMinimaIslands: false }, 1)?.supportAllMinimaIslands, true);
+    assert.equal(applyAutoSupportDefaultMigrations({ supportAllMinimaIslands: false }, 2)?.supportAllMinimaIslands, false);
 });
 
 test('a block written at the current batch is left exactly as it was', () => {
@@ -127,7 +131,7 @@ test('a saved studio block loads exactly as it was written, retired default-valu
             tip: { contactDiameterMm: 0.31, lengthMm: 3.5 },
             shaft: { diameterMm: 1.7, secondaryDiameterMm: 1.7 },
             roots: { diameterMm: 2.9 },
-            autoSupport: { areaPerSupportMm2: 8, leafFanMaxAngleDeg: 60, leafFanRadiusMm: 5 },
+            autoSupport: { areaPerSupportMm2: 8, leafFanMaxAngleDeg: 60, leafFanRadiusMm: 5, supportAllMinimaIslands: false },
             autoBracing: { braceDiameterMm: 0.7, patternIntervalMm: 10, initialPattern: 'singleDiagonal' },
             [SUPPORT_DEFAULTS_VERSION_KEY]: 2,
         }),
@@ -143,6 +147,7 @@ test('a saved studio block loads exactly as it was written, retired default-valu
     assert.equal(settings.roots.diameterMm, 2.9, 'and the next');
     assert.equal(settings.autoSupport.areaPerSupportMm2, 8, 'a retired auto-support default is still the user’s');
     assert.equal(settings.autoSupport.leafFanMaxAngleDeg, 60, 'and so is the angle beside it');
+    assert.equal(settings.autoSupport.supportAllMinimaIslands, false, 'a retired minima default is still the user’s');
     assert.equal(settings.autoBracing.braceDiameterMm, 0.7, 'the bracing block is never migrated');
     assert.equal(settings.autoBracing.patternIntervalMm, 10, 'nor its interval');
     assert.equal(settings.autoBracing.initialPattern, 'singleDiagonal', 'nor its pattern');
@@ -172,7 +177,7 @@ test('the preset load path migrates a factory preset’s auto-support block, and
     // Stored copies from before the sizing defaults changed, exactly what a
     // preview install carries: a factory preset that inherits its values, a factory
     // preset that states its own density, and a preset the user made.
-    const staleAutoSupport = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, leafFanMaxAngleDeg: 60 };
+    const staleAutoSupport = { ...createDefaultAutoSupportSettings(), areaPerSupportMm2: 8, leafFanMaxAngleDeg: 60, supportAllMinimaIslands: false };
     const staleBracing = { ...createDefaultAutoBracingSettings(), braceDiameterMm: 0.7, patternIntervalMm: 10 };
     stubbedStorage({
         'support-presets-v1': JSON.stringify({
@@ -229,6 +234,7 @@ test('the preset load path migrates a factory preset’s auto-support block, and
     // bracing and root diameter are not auto-support defaults and stay put.
     assert.equal(structure.settings.autoSupport.areaPerSupportMm2, 10, 'the inherited density followed the default');
     assert.equal(structure.settings.autoSupport.leafFanMaxAngleDeg, 45, 'so did the inherited angle');
+    assert.equal(structure.settings.autoSupport.supportAllMinimaIslands, true, 'so did the inherited minima default');
     assert.equal(structure.settings.autoBracing.braceDiameterMm, 0.7, 'the bracing block is out of scope');
     assert.equal(structure.settings.autoBracing.patternIntervalMm, 10, 'the whole bracing block is out of scope');
     assert.equal(structure.settings.roots.diameterMm, 3.5, 'a customized value inside the factory preset is kept');
@@ -244,5 +250,6 @@ test('the preset load path migrates a factory preset’s auto-support block, and
     // so the table does not reach into it even though the values are old defaults.
     assert.equal(mine.settings.autoSupport.areaPerSupportMm2, 8, 'a user preset is not migrated');
     assert.equal(mine.settings.autoSupport.leafFanMaxAngleDeg, 60, 'a user preset keeps its angle');
+    assert.equal(mine.settings.autoSupport.supportAllMinimaIslands, false, 'a user preset keeps its minima toggle');
     assert.equal(mine.settings.autoBracing.braceDiameterMm, 0.7, 'a user preset keeps its brace diameter');
 });

@@ -315,11 +315,11 @@ test('N4: default settings suppress trivial wall-backed ledges with 0 resurrecti
         assert.ok(plan, 'default auto-support plan should be created');
         const tips = collectAllTips(plan.support);
 
-        // 0 supports on trivial wall-backed ledges & micro-dimple (0 resurrections)
+        // 0 supports on trivial wall-backed ledges (eyelid, cuirass), while default supportAllMinimaIslands=true supports m-dimple near brow
         assert.equal(
             hasTipNear(tips, { x: 7.40, y: 0, z: 24.0 }, 1.6, 1.0),
-            false,
-            'brow ridge (0.55 mm wall-backed) must receive 0 supports',
+            true,
+            'micro-dimple minima on brow receives support under default supportAllMinimaIslands: true',
         );
         const eyeRad = (40 * Math.PI) / 180;
         assert.equal(
@@ -353,6 +353,24 @@ test('N4: default settings suppress trivial wall-backed ledges with 0 resurrecti
         // 0 orphans (cross = 0)
         const orphans = plan.result.analytics?.forestReport?.orphans ?? [];
         assert.equal(orphans.length, 0, `expected 0 orphans, got ${orphans.length}`);
+
+        // With supportAllMinimaIslands: false, brow ridge & micro-dimple receive 0 tips
+        resetStore();
+        resetKickstandsInState();
+        const planMinimaOff = computeAutoSupportPlan(
+            islands,
+            modelId,
+            { debugSkipAutoBracing: true, stabilizationEnabled: false, supportAllMinimaIslands: false },
+            undefined,
+            mesh,
+        );
+        assert.ok(planMinimaOff, 'supportAllMinimaIslands: false plan should be created');
+        const tipsMinimaOff = collectAllTips(planMinimaOff.support);
+        assert.equal(
+            hasTipNear(tipsMinimaOff, { x: 7.40, y: 0, z: 24.0 }, 1.6, 1.0),
+            false,
+            'brow ridge and micro-dimple must receive 0 supports when supportAllMinimaIslands is disabled',
+        );
 
         // With supportAllIslands: true, trivial ledges DO receive supports
         resetStore();

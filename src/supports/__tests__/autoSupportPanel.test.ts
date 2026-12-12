@@ -17,7 +17,7 @@ import {
   getAutoSupportPreset,
   getAutoSupportPresets,
 } from '@/supports/Settings/autoSupportPresets';
-import { KNOBS, KNOBS_BY_SECTION } from '@/components/controls/autoSupport/autoSupportPanelTabs';
+import { KNOBS, KNOBS_BY_SECTION, TOGGLE_BY_KEY } from '@/components/controls/autoSupport/autoSupportPanelTabs';
 import { AUTO_SUPPORT_CONSTRAINTS, DIAGNOSTIC_AUTO_SUPPORT_KEYS, createDefaultAutoSupportSettings } from '@/supports/autoSupport/settings';
 import {
   modelHasExistingSupports,
@@ -880,6 +880,16 @@ test('N5 Detection section exposes Stage B policy toggles and Island Coverage sl
       'suppressTrivialOverhangLedges',
     ],
     'Detection toggles must carry the Stage B policy controls and prioritizeIntersection',
+  );
+  assert.equal(
+    TOGGLE_BY_KEY.get('supportAllMinimaIslands')?.section,
+    'detection',
+    'TOGGLE_BY_KEY must expose supportAllMinimaIslands in detection',
+  );
+  assert.equal(
+    createDefaultAutoSupportSettings().supportAllMinimaIslands,
+    true,
+    'supportAllMinimaIslands must default to true',
   );
 
   assert.ok(islandCoverageField, 'ISLAND_COVERAGE_FIELD must be exported from autoSupportPanelTabs.ts');

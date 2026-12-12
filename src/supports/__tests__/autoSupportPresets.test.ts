@@ -479,7 +479,7 @@ test('load repairs unknown, duplicate and reserved ids, and adopts a valid activ
                     areaPerSupportMm2: 8,
                     sizingPreset: 'detail',
                     supportAllIslands: true,
-                    supportAllMinimaIslands: true,
+                    supportAllMinimaIslands: false,
                     suppressTrivialOverhangLedges: false,
                     islandCoverageSlider: 0.95,
                 },
@@ -501,7 +501,7 @@ test('load repairs unknown, duplicate and reserved ids, and adopts a valid activ
     );
     assert.equal(store.getAutoSupportPreset('light')!.settings.areaPerSupportMm2, 16);
     assert.equal(store.getAutoSupportPreset('light')!.settings.supportAllIslands, false);
-    assert.equal(store.getAutoSupportPreset('light')!.settings.supportAllMinimaIslands, false);
+    assert.equal(store.getAutoSupportPreset('light')!.settings.supportAllMinimaIslands, true);
     assert.equal(store.getAutoSupportPreset('light')!.settings.suppressTrivialOverhangLedges, true);
     assert.equal(store.getAutoSupportPreset('light')!.settings.islandCoverageSlider, 0.30);
     assert.equal(store.getAutoSupportPreset('light')!.name, 'Light');
@@ -529,18 +529,24 @@ test('selecting built-in or legacy custom presets resets Wave N toggles and slid
         [PRESETS_KEY]: JSON.stringify({
             byId: {
                 light: { id: 'light', name: 'Light', isBuiltIn: true, settings: { ...preWaveN, supportAllIslands: true, islandCoverageSlider: 0.9 } },
-                medium: { id: 'medium', name: 'Medium', isBuiltIn: true, settings: { ...preWaveN, supportAllMinimaIslands: true } },
+                medium: { id: 'medium', name: 'Medium', isBuiltIn: true, settings: { ...preWaveN, supportAllMinimaIslands: false } },
                 heavy: { id: 'heavy', name: 'Heavy', isBuiltIn: true, settings: { ...preWaveN, suppressTrivialOverhangLedges: false } },
                 'asp-legacy-custom': { id: 'asp-legacy-custom', name: 'Legacy Custom', isBuiltIn: false, settings: preWaveN },
+                'asp-explicit-minima-off': {
+                    id: 'asp-explicit-minima-off',
+                    name: 'Explicit Minima Off',
+                    isBuiltIn: false,
+                    settings: { ...createDefaultAutoSupportSettings(), supportAllMinimaIslands: false },
+                },
             },
-            allIds: ['light', 'medium', 'heavy', 'asp-legacy-custom'],
+            allIds: ['light', 'medium', 'heavy', 'asp-legacy-custom', 'asp-explicit-minima-off'],
         }),
     });
 
     for (const presetId of ['light', 'medium', 'heavy', 'asp-legacy-custom'] as const) {
         updateAutoSupportSettings({
             supportAllIslands: true,
-            supportAllMinimaIslands: true,
+            supportAllMinimaIslands: false,
             suppressTrivialOverhangLedges: false,
             islandCoverageSlider: 0.95,
         });
@@ -550,12 +556,21 @@ test('selecting built-in or legacy custom presets resets Wave N toggles and slid
 
         const live = getAutoSupportSettings();
         assert.equal(live.supportAllIslands, false, `${presetId}: supportAllIslands resets to false`);
-        assert.equal(live.supportAllMinimaIslands, false, `${presetId}: supportAllMinimaIslands resets to false`);
+        assert.equal(live.supportAllMinimaIslands, true, `${presetId}: supportAllMinimaIslands resets to true`);
         assert.equal(live.suppressTrivialOverhangLedges, true, `${presetId}: suppressTrivialOverhangLedges resets to true`);
         assert.equal(live.islandCoverageSlider, 0.30, `${presetId}: islandCoverageSlider resets to 0.30`);
         assert.equal(live.debugSupportOriginColors, true, `${presetId}: diagnostic switch is preserved`);
         assert.equal(store.isAutoSupportPresetDirty(), false, `${presetId}: reads clean after activation`);
     }
+
+    updateAutoSupportSettings({ supportAllMinimaIslands: true });
+    store.setActiveAutoSupportPreset('asp-explicit-minima-off');
+    assert.equal(
+        getAutoSupportSettings().supportAllMinimaIslands,
+        false,
+        'asp-explicit-minima-off: explicit saved false is preserved',
+    );
+    assert.equal(store.isAutoSupportPresetDirty(), false, 'asp-explicit-minima-off: reads clean after activation');
 });
 
 test('with no storage at all the store still runs on its built-ins', () => {

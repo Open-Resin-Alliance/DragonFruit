@@ -66,6 +66,9 @@ export type AutoSupportDefaultMigration = {
  * numbers would otherwise keep them while the band-derived sizing around them
  * moved on.
  *
+ * Version 2 — `supportAllMinimaIslands` defaulted on so factory presets support
+ * every detected mesh minimum while keeping trivial overhang ledge suppression.
+ *
  * A default that a *constraint* already forces needs no entry: `leafFanRadiusMm`
  * moved 5 to 8 with `MIN_LEAF_FAN_RADIUS_MM`, and `normalizeAutoSupportSettings`
  * clamps any stored 5 up to that floor on every load, so an entry here would only
@@ -74,6 +77,7 @@ export type AutoSupportDefaultMigration = {
 export const AUTO_SUPPORT_DEFAULT_MIGRATIONS: readonly AutoSupportDefaultMigration[] = [
     { version: 1, key: 'leafFanMaxAngleDeg', from: 60, to: 45 },
     { version: 1, key: 'areaPerSupportMm2', from: 8, to: 10 },
+    { version: 2, key: 'supportAllMinimaIslands', from: false, to: true },
 ];
 
 /** The batch a save stamps into the blob it writes. */
