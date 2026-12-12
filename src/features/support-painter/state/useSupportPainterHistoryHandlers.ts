@@ -1,0 +1,91 @@
+import { useEffect } from 'react';
+import { registerHistoryHandler } from '@/history/historyStore';
+import { getModelMesh } from '@/supports/autoSupport/meshStore';
+import { cloneSupportState, setSnapshot } from '@/supports/state';
+import {
+  SUPPORT_PAINTER_STROKE_ACTION,
+  SUPPORT_PAINTER_STROKE_MSG,
+  pushPainterHistoryEntry,
+} from './roiSupportSync';
+import type { SupportPainterHistoryPayload } from './roiSupportSync';
+import { clonePaintRegions, deserializePaintRegions } from './serialization';
+import { getOrCreateOverlayTreeManager, useSupportPainterStore } from './store';
+
+export function pushSupportPainterStrokeHistory(payload: SupportPainterHistoryPayload): void {
+  pushPainterHistoryEntry(payload, SUPPORT_PAINTER_STROKE_MSG);
+}
+
+export function registerSupportPainterHistoryHandlers(): () => void {
+  return registerHistoryHandler(SUPPORT_PAINTER_STROKE_ACTION, (action, direction) => {
+    const payload = action.payload as SupportPainterHistoryPayload | undefined;
+    if (!payload || !payload.modelId) {
+      return false;
+    }
+
+    const state = useSupportPainterStore.getState();
+    const modelExists =
+      state.currentModelId === payload.modelId ||
+      state.overlayTreesByModel.has(payload.modelId) ||
+      state.regionsByModel.has(payload.modelId) ||
+      state.slotsByModel.has(payload.modelId) ||
+      state.slotConfigsByModel.has(payload.modelId) ||
+      state.activeRegionIdByModel.has(payload.modelId) ||
+      getModelMesh(payload.modelId) !== null;
+
+    if (!modelExists) {
+      return false;
+    }
+
+    const targetTreeJson = direction === 'undo' ? payload.beforeTree : payload.afterTree;
+    const targetRawRegions = direction === 'undo' ? payload.beforeRegions : payload.afterRegions;
+    const targetActiveRegionId =
+      direction === 'undo' ? payload.beforeActiveRegionId : payload.afterActiveRegionId;
+
+    const treeManager = getOrCreateOverlayTreeManager(payload.modelId);
+    if (targetTreeJson) {
+      treeManager.deserialize(targetTreeJson);
+    } else {
+      treeManager.clearAll();
+    }
+    treeManager.notify();
+
+    const restoredRegions = deserializePaintRegions(targetRawRegions ?? [], payload.modelId);
+    const resolvedActiveRegionId =
+      targetActiveRegionId !== null && restoredRegions.some((r) => r.id === targetActiveRegionId)
+        ? targetActiveRegionId
+        : null;
+
+    useSupportPainterStore.setState((prev) => {
+      const regionsByModel = new Map(prev.regionsByModel);
+      regionsByModel.set(payload.modelId, clonePaintRegions(restoredRegions));
+
+      const activeRegionIdByModel = new Map(prev.activeRegionIdByModel);
+      activeRegionIdByModel.set(payload.modelId, resolvedActiveRegionId);
+
+      const isCurrent = prev.currentModelId === payload.modelId;
+      return {
+        regionsByModel,
+        activeRegionIdByModel,
+        ...(isCurrent
+          ? {
+              regions: restoredRegions,
+              activeRegionId: resolvedActiveRegionId,
+            }
+          : {}),
+        overlayVersion: prev.overlayVersion + 1,
+      };
+    });
+
+    if (payload.supportReplace) {
+      const nextSupports =
+        direction === 'undo' ? payload.supportReplace.before : payload.supportReplace.after;
+      setSnapshot(cloneSupportState(nextSupports));
+    }
+
+    return true;
+  });
+}
+
+export function useSupportPainterHistoryHandlers(): void {
+  useEffect(() => registerSupportPainterHistoryHandlers(), []);
+}
