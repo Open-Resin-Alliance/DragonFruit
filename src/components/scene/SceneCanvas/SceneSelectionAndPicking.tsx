@@ -2,24 +2,9 @@
 
 import React, { useEffect } from 'react';
 import { PickingProvider, usePicking } from '@/components/picking';
-import { useSelection } from '@/components/selection';
 import { subscribe, getSnapshot } from '@/supports/state';
 import type { SupportMode } from '@/supports/types';
 import type { TransformMode } from '@/hooks/useModelTransform';
-
-export function SelectionSync({ activeModelId }: { activeModelId: string | null }) {
-  const { select, deselect, state } = useSelection();
-
-  useEffect(() => {
-    if (activeModelId && state.selectedModelId !== activeModelId) {
-      select(activeModelId);
-    } else if (!activeModelId && state.selectedModelId !== null) {
-      deselect();
-    }
-  }, [activeModelId, select, deselect, state.selectedModelId]);
-
-  return null;
-}
 
 export function useInteractionWarning() {
   const [warning, setWarning] = React.useState(getSnapshot().interactionWarning);

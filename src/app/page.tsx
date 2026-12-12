@@ -10,7 +10,7 @@ import { detectIsIOS } from '@/hooks/usePlatform';
 import { useUiScale } from '@/hooks/useUiScale';
 import * as THREE from 'three';
 import type { ThreeEvent } from '@react-three/fiber';
-import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, Gamepad2, LayoutGrid, Loader2, Lock, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, ChevronDown, ClipboardList, Download, LayoutGrid, Loader2, Maximize2, Minimize2, Palette, Play, Plus, Printer, Redo2, RefreshCw, Trash2, Undo2, Wrench, X } from 'lucide-react';
 import { SceneCanvas } from '@/components/scene/SceneCanvas';
 import { SceneOverlays } from '@/components/organisms/scene/SceneOverlays';
 import { FloatingPanelStack } from '@/components/layout/FloatingPanelStack';
@@ -37,11 +37,9 @@ import {
 import { useMeshSmoothingGeometryReplacement } from '@/features/mesh-smoothing/useMeshSmoothingGeometryReplacement';
 import { useMirrorManager, type MirrorSession } from '@/features/mirror/useMirrorManager';
 import { useArrangeManager } from '@/features/scene/arrange/useArrangeManager';
-import { useHolePunchManager } from '@/features/hole-punching/useHolePunchManager';
 import { type MeshShaderType } from '@/features/shaders/mesh';
-import { useHollowingManager } from '@/features/hollowing/useHollowingManager';
-import type { HollowingManagerDeps } from '@/features/hollowing/useHollowingManager';
-import { useModifierApplyOverlay } from '@/features/hollowing/useModifierApplyOverlay';
+import { useModifierSession } from '@/features/modifiers/useModifierSession';
+import { getDefaultHolePunchDepthMm } from '@/features/modifiers/holePunchDepthRules';
 import { useImportExportManager } from '@/features/import-export/useImportExportManager';
 import type { ImportExportManagerDeps } from '@/features/import-export/useImportExportManager';
 import { GlobalUpdateIndicator } from '@/features/updater/GlobalUpdateIndicator';
@@ -72,7 +70,10 @@ import { LayerSlider } from '@/components/controls/LayerSlider';
 import { PrintingLayerGpuPreview } from '@/components/controls/PrintingLayerGpuPreview';
 import { SupportSidebar } from '@/supports/Settings/SupportSidebar';
 import { getSettings as getSupportDisplaySettings, subscribeToSettings as subscribeToSupportSettings, updateNavigationDiscsOnly } from '@/supports/Settings/state';
-import { useLeafPlacementState } from '@/supports/SupportTypes/Leaf/leafPlacementState';
+import { LeafFanningNotice } from '@/features/notifications/components/LeafFanningNotice';
+import { NewInputDeviceNotice } from '@/features/notifications/components/NewInputDeviceNotice';
+import { PlateLockedNotice } from '@/features/notifications/components/PlateLockedNotice';
+import { publishPlateLockRefusal } from '@/features/notifications/plateLockRefusalStore';
 import { ExportPanel } from '@/features/export/components/ExportPanel';
 import { ExportManager } from '@/features/export/logic/ExportManager';
 import { buildSceneSaveContext } from '@/features/export/logic/sceneSaveContext';
@@ -81,8 +82,7 @@ import { SlicingPanel, type SliceIntent } from '@/features/slicing/components/Sl
 import { joinSliceOutputPath, sliceFileBaseName } from '@/features/slicing/plateSliceNaming';
 import { PrintingPanel } from '@/features/printing/components/PrintingPanel';
 import { usePrintingPreviewManager } from '@/features/printing/usePrintingPreviewManager';
-import { useEditorToasts, useTrailingMount } from '@/features/notifications/useEditorToasts';
-import { plateNumberPlaceholder } from '@/features/scene/plates/plateMessages';
+import { useEditorToasts } from '@/features/notifications/useEditorToasts';
 import { ScanProgressBar } from '@/components/scene/ScanProgressBar';
 import { SliceMetricsDebugModal } from '@/features/slicing/components/SliceMetricsDebugModal';
 import { MeshSmoothingSettingsPanel } from '@/features/mesh-smoothing/MeshSmoothingSettingsPanel';
@@ -121,7 +121,7 @@ import { buildMirrorSupportTransforms, reflectTransformAcrossWorldAxis } from '@
 import type { MirrorAxis } from '@/features/mirror/types';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { RtspRelayCanvasPlayer } from '@/components/monitoring/RtspRelayCanvasPlayer';
-import { BlockingOverlay, Button, IconButton, Toast, ToastViewport } from '@/components/atoms';
+import { BlockingOverlay, Button, IconButton } from '@/components/atoms';
 import { EditorContextMenu, MENU_ITEMS, type EditorMenuAction, type EditorMenuItemDef } from '@/components/ui/EditorContextMenu';
 import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { eulerFromGlobalEuler } from '@/utils/rotation';
@@ -319,7 +319,7 @@ import {
   subscribeToWorkspaceCameraSettings,
 } from '@/components/settings/workspaceCameraPreferences';
 import { openProfileSettingsModal, PROFILE_SETTINGS_MODAL_OPEN_CHANGE_EVENT } from '@/components/settings/profileModalEvents';
-import { FirstRunOnboarding } from '@/components/layout/FirstRunOnboarding';
+import { FirstRunOnboardingGate } from '@/components/layout/FirstRunOnboardingGate';
 import {
   getProfileMonitoringUiAdapter,
   getProfileNetworkUiAdapter,
@@ -583,16 +583,7 @@ function formatEstimatedPrintTimeLabel(translate: (descriptor: MessageDescriptor
 }
 
 const HOLE_PUNCH_OUTSIDE_PROTRUSION_MM = 3;
-const HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM = 1;
-const HOLE_PUNCH_AUTO_DEPTH_RAY_START_OFFSET_MM = 0.3;
-const HOLE_PUNCH_AUTO_DEPTH_MIN_INSIDE_MM = 1;
 const HOLLOW_PREVIEW_DEBOUNCE_MS = 90;
-
-function getDefaultHolePunchDepthMm(shellThicknessMm: number): number {
-  return Number(
-    Math.min(120, Math.max(1, shellThicknessMm + HOLE_PUNCH_DEPTH_OFFSET_FROM_SHELL_MM)).toFixed(1),
-  );
-}
 
 function installReactDevtoolsSemverGuard() {
   if (process.env.NODE_ENV !== 'development') return;
@@ -744,19 +735,6 @@ function formatLastSuccessfulAutosave(
   }), { timestamp });
 }
 
-// Static ICU pattern in a module-level formatter (see AGENTS.md): written inside the
-// component, the React Compiler renames the interpolated local and the message id stops
-// matching the compiled catalogue.
-function formatPlateLockedNotice(
-  translate: (descriptor: MessageDescriptor, values?: Record<string, unknown>) => string,
-  plateName: string,
-): string {
-  return translate(msg({
-    message: '{plateName} is locked.',
-    comment: '{plateName} is the locked build plate, named as the Models panel names it: its own name, or "Plate 1".',
-  }), { plateName });
-}
-
 /** Where Home polls one printer's reachability: its plugin, status operation and address. */
 type PrinterReachabilityTarget = {
   id: string;
@@ -827,7 +805,6 @@ export default function Home() {
   'use no memo';
   const { _, i18n } = useLingui();
   const fmt = useLocaleFormat();
-  const { stage, sproutParentingLockHeld } = useLeafPlacementState();
   // Supports undo/redo handlers register for the lifetime of the app root, not
   // for the lifetime of a scene renderer. Otherwise Ctrl+Z depends on which
   // render branch happens to be mounted.
@@ -838,16 +815,10 @@ export default function Home() {
   // Applies the user's saved UI scale via native webview zoom (no-op in browser).
   useUiScale();
   // 1. Scene & Geometry (Multi-Model)
-  const [plateLockedNoticeVisible, setPlateLockedNoticeVisible] = React.useState(false);
-  // Which bed refused, so the notice can name it. A refusal is not always about the
-  // one being worked on: a row for another bed, or a drag landing on a locked bed.
-  const [plateLockedNoticePlateId, setPlateLockedNoticePlateId] = React.useState<string | null>(null);
   // What the plate bin is about to do: take the bed you are standing at, or — when
   // it is the only one left, which has to stay — only empty it.
   const [plateTrashIntent, setPlateTrashIntent] = React.useState<'delete' | 'clear' | null>(null);
-  const plateLockedNoticeTimerRef = React.useRef<number | null>(null);
-  const notifyPlateLockedRef = React.useRef<(plateId?: string) => void>(() => {});
-  const scene = useSceneCollectionManager({ onBlockedByLock: (plateId) => notifyPlateLockedRef.current(plateId) });
+  const scene = useSceneCollectionManager();
   // Methods read off the manager once: a call written `scene.x()` inside a hook makes the
   // React Compiler depend on the whole `scene` object, which is new on every render.
   const {
@@ -905,28 +876,6 @@ export default function Home() {
   const [showManifoldWarning, setShowManifoldWarning] = React.useState(false);
   // The model the warning's Repair Now button repairs: the first flagged one.
   const [manifoldWarningModelId, setManifoldWarningModelId] = React.useState<string | null>(null);
-  // Restarting the timer on every refusal means holding the lock and clicking about
-  // keeps one toast on screen rather than stacking them.
-  React.useLayoutEffect(() => {
-    notifyPlateLockedRef.current = (plateId) => {
-      setPlateLockedNoticePlateId(plateId ?? null);
-      setPlateLockedNoticeVisible(true);
-      if (plateLockedNoticeTimerRef.current !== null) window.clearTimeout(plateLockedNoticeTimerRef.current);
-      plateLockedNoticeTimerRef.current = window.setTimeout(() => setPlateLockedNoticeVisible(false), 2600);
-    };
-  }, []);
-  // The flag hides the toast; this holds the element one transition longer, so the
-  // fade-out has something to run on. See `useTrailingMount`.
-  const plateLockedNoticeMounted = useTrailingMount(plateLockedNoticeVisible);
-  // Named the way the Models panel names a plate: its own name, else its number. The
-  // refusal usually comes from the bed being worked on, but not always, so the id the
-  // manager reports wins over the active one.
-  const plateLockedNoticeLabel = React.useMemo(() => {
-    const plateId = plateLockedNoticePlateId ?? scene.activePlateId;
-    const index = scene.plates.findIndex((plate) => plate.id === plateId);
-    const plate = index >= 0 ? scene.plates[index] : undefined;
-    return plate?.name.trim() || plateNumberPlaceholder((index >= 0 ? index : 0) + 1, _);
-  }, [_, plateLockedNoticePlateId, scene.activePlateId, scene.plates]);
   React.useEffect(() => {
     const flagged = scene.models.filter(
       (model) => model.geometry?.meshDefects?.nativeRepairReport?.model_is_manifold === false,
@@ -1185,10 +1134,6 @@ export default function Home() {
   }, [activePrinterProfile?.id, printerSceneConflictPreviousId]);
   const hasActivePrinterProfile = Boolean(activePrinterProfile);
   const activePrinterAllowsMultiPlate = activePrinterProfile?.allowMultiPlate !== false;
-  const hasPrinterProfiles = React.useMemo(
-    () => profileState.printerProfiles.length > 0,
-    [profileState.printerProfiles],
-  );
 
   // 2. Transform Management (needs geom for bounds)
   const transformMgr = useTransformManager({ geom: scene.geom, activeModel: scene.activeModel ?? null });
@@ -1206,97 +1151,19 @@ export default function Home() {
   // Above the hollowing manager, which takes it as an input.
   const [interiorView, setInteriorView] = React.useState(false);
 
-  // --- Hollowing manager: placed early so its state/setters are in scope for
-  //     useHolePunchManager below. Late/cross deps supplied via a ref populated
-  //     after the hole-punch manager and shared callbacks exist (TDZ break). ---
-  const hollowingDepsRef = React.useRef<HollowingManagerDeps>({
-    showOperationError: () => {},
-    setShowDamagedModelDialog: () => {},
-    beginFinalizing: () => {},
-    clearFinalizing: () => {},
-    nextPaint: async () => {},
-    persistActiveModelModifiers: () => {},
-    setPendingModifierResetAction: () => {},
-    setInteriorView: () => {},
-    computeAutoHolePunchDepthMmForGeometry: () => 0,
-    setHolePunchState: () => {},
-    setHolePunchPlacements: () => {},
-    holePunchPlacementsRef: { current: [] },
-    setPendingHolePunchAutoApplyModelId: () => {},
-    setPendingBlockerResetState: () => {},
-    setSelectedHolePunchPlacementIds: () => {},
-    setHoveredHolePunchPlacementId: () => {},
-    setHolePunchHoverPlacement: () => {},
-  });
-  const hollowing = useHollowingManager({
-    scene,
-    transformMgr,
-    interiorView,
-    deps: hollowingDepsRef,
-  });
-  const {
-    isPreviewingHollowing,
-    setIsPreviewingHollowing,
-    hollowPreview,
-    setHollowPreview,
-    hollowingState,
-    setHollowingState,
-    isShellOpenFaceSelected,
-    setIsShellOpenFaceSelected,
-    hollowingDraftEnabled,
-    setHollowingDraftEnabled,
-    hollowingEditMode,
-    setHollowingEditMode,
-    blockedHollowVoxelIndices,
-    setBlockedHollowVoxelIndices,
-    editingBlockedHollowVoxelIndices,
-    setEditingBlockedHollowVoxelIndices,
-    isApplyingBlockersHollowing,
-    setIsApplyingBlockersHollowing,
-    isApplyingHollowing,
-    setIsApplyingHollowing,
-    editingBlockedHollowVoxelIndicesRef,
-    hollowingEditModeRef,
-    hollowPreviewDebounceTimerRef,
-    hollowPreviewRequestSeqRef,
-    hollowPreviewResultCacheRef,
-    hollowPreviewWarmupKeyRef,
-    hollowingSourceByModelIdRef,
-    cavityGeometryByModelIdRef,
-    cavityGeometryByModelId,
-    defaultHollowingState,
-    isHollowingApplied,
-    persistedHollowingSignature,
-    draftHollowingSignature,
-    isShellFaceSelectionPending,
-    isHollowingDirty,
-    canResetHollowing,
-    blockedHollowVoxelIndexSet,
-    editingBlockedHollowVoxelIndexSet,
-    blockedPreviewVoxelInstanceIdSet,
-    handleApplyHollowing,
-    handleResetHollowing,
-    handleClearAppliedHollowing,
-    handleResetHollowingSettings,
-    handleHollowingStateChange,
-    applyEditingBlockedHollowVoxelIndices,
-    commitBlockedHollowVoxelIndices,
-    toggleBlockedHollowVoxelIndex,
-    requestResetHollowing,
-    requestClearAppliedHollowing,
-    clearPendingHollowPreviewDebounce,
-    buildHollowPreviewRequest,
-    cacheHollowPreviewResult,
-    materializeHollowPreviewCacheEntry,
-    primeHollowPreviewCache,
-    runHollowPreview,
-    clearHollowPreview,
-    resolveBlockedHollowVoxelMarqueeSelection,
-    handleBlockedHollowVoxelMarqueeSelection,
-    handleStartHollowVoxelEditing,
-    handleClearHollowVoxelEditing,
-    handleDoneHollowVoxelEditing,
-  } = hollowing;
+  const sleep = React.useCallback((ms: number) => new Promise<void>((resolve) => {
+    window.setTimeout(resolve, ms);
+  }), []);
+
+  const persistActiveModelModifiers = React.useCallback((
+    next: ModelMeshModifiers | undefined,
+    options?: ModelMeshModifiersHistoryOptions,
+  ) => {
+    const activeModelId = scene.activeModel?.id;
+    if (!activeModelId) return;
+    scene.setModelMeshModifiers(activeModelId, next, options);
+  }, [scene]);
+
 
   // Ref for supports group (used for export)
   const supportsRef = React.useRef<THREE.Group | null>(null);
@@ -1411,9 +1278,6 @@ export default function Home() {
     lastPushApplied: null,
     lastAt: null,
   });
-  const [newDeviceToast, setNewDeviceToast] = React.useState<string | null>(null);
-  const [isNewDeviceToastVisible, setIsNewDeviceToastVisible] = React.useState(false);
-  const newDeviceToastTimeoutRef = React.useRef<number | null>(null);
   const [isSceneSaveInProgress, setIsSceneSaveInProgress] = React.useState(false);
   const [isPreSliceSceneSaveInProgress, setIsPreSliceSceneSaveInProgress] = React.useState(false);
   const [showPluginImportWarningModal, setShowPluginImportWarningModal] = React.useState(false);
@@ -1616,42 +1480,118 @@ export default function Home() {
     sceneImportReport: scene.sceneImportReport,
   });
 
+  // Hollowing and hole punching run as one session, which owns the state the
+  // two of them share and resolves their cycle internally.
+  const hollowing = useModifierSession({
+    scene,
+    transformMgr,
+    interiorView,
+    setInteriorView,
+    sleep,
+    persistActiveModelModifiers,
+    showOperationError,
+    setShowDamagedModelDialog,
+  });
+  const holePunch = hollowing;
+  const {
+    isPreviewingHollowing,
+    setIsPreviewingHollowing,
+    hollowPreview,
+    setHollowPreview,
+    hollowingState,
+    setHollowingState,
+    isShellOpenFaceSelected,
+    setIsShellOpenFaceSelected,
+    hollowingDraftEnabled,
+    setHollowingDraftEnabled,
+    hollowingEditMode,
+    setHollowingEditMode,
+    blockedHollowVoxelIndices,
+    setBlockedHollowVoxelIndices,
+    editingBlockedHollowVoxelIndices,
+    setEditingBlockedHollowVoxelIndices,
+    isApplyingBlockersHollowing,
+    setIsApplyingBlockersHollowing,
+    isApplyingHollowing,
+    setIsApplyingHollowing,
+    editingBlockedHollowVoxelIndicesRef,
+    hollowingEditModeRef,
+    hollowPreviewDebounceTimerRef,
+    hollowPreviewRequestSeqRef,
+    hollowPreviewResultCacheRef,
+    hollowPreviewWarmupKeyRef,
+    hollowingSourceByModelIdRef,
+    cavityGeometryByModelIdRef,
+    cavityGeometryByModelId,
+    defaultHollowingState,
+    isHollowingApplied,
+    persistedHollowingSignature,
+    draftHollowingSignature,
+    isShellFaceSelectionPending,
+    isHollowingDirty,
+    canResetHollowing,
+    blockedHollowVoxelIndexSet,
+    editingBlockedHollowVoxelIndexSet,
+    blockedPreviewVoxelInstanceIdSet,
+    handleApplyHollowing,
+    handleResetHollowing,
+    handleClearAppliedHollowing,
+    handleResetHollowingSettings,
+    handleHollowingStateChange,
+    applyEditingBlockedHollowVoxelIndices,
+    commitBlockedHollowVoxelIndices,
+    toggleBlockedHollowVoxelIndex,
+    requestResetHollowing,
+    requestClearAppliedHollowing,
+    clearPendingHollowPreviewDebounce,
+    buildHollowPreviewRequest,
+    cacheHollowPreviewResult,
+    materializeHollowPreviewCacheEntry,
+    primeHollowPreviewCache,
+    runHollowPreview,
+    clearHollowPreview,
+    resolveBlockedHollowVoxelMarqueeSelection,
+    handleBlockedHollowVoxelMarqueeSelection,
+    handleStartHollowVoxelEditing,
+    handleClearHollowVoxelEditing,
+    handleDoneHollowVoxelEditing,
+    // Shared across the session: the modals, the blocking overlay and the
+    // hole-punch panel all read these.
+    defaultHolePunchState,
+    recommendedHolePunchDepthMm,
+    pendingModifierResetAction,
+    setPendingModifierResetAction,
+    pendingBlockerResetState,
+    setPendingBlockerResetState,
+    isApplyingHolePunch,
+    setIsApplyingHolePunch,
+    pendingHolePunchAutoApplyModelId,
+    setPendingHolePunchAutoApplyModelId,
+    selectedHolePunchPlacementIds,
+    setSelectedHolePunchPlacementIds,
+    hoveredHolePunchPlacementId,
+    setHoveredHolePunchPlacementId,
+    holePunchHoverPlacement,
+    setHolePunchHoverPlacement,
+    isFinalizing,
+    beginFinalizing,
+    clearFinalizing,
+    finalizingOverlayContent,
+    nextPaint,
+  } = hollowing;
+
   const isSupportSpotlightHoldActive = useActionActive('SUPPORTS', 'TEMP_SPOTLIGHT_HOLD');
   const [allowPrepareWithoutPrinter, setAllowPrepareWithoutPrinter] = React.useState(false);
-  // First-run onboarding. `mounted` avoids SSR/client mismatches: the wizard is
-  // only rendered after hydration. `wizardActive` latches the wizard open for
-  // the session once it starts, so it can play its finalization step after a
-  // printer is added instead of unmounting the moment a profile exists. It is
-  // (re)opened whenever there are no printer profiles, and by the debug
-  // Ctrl+Shift+O replay even when a printer already exists.
-  const [onboardingMounted, setOnboardingMounted] = React.useState(false);
-  const [wizardActive, setWizardActive] = React.useState(false);
+  // Owned by FirstRunOnboardingGate; held here only for the top bar, which
+  // steps aside while the wizard is up.
+  const [isOnboardingWizardOpen, setIsOnboardingWizardOpen] = React.useState(false);
   const [prepareSmoothingSettingsExpanded, setPrepareSmoothingSettingsExpanded] = React.useState(true);
-  const [selectedHolePunchPlacementIds, setSelectedHolePunchPlacementIds] = React.useState<string[]>([]);
-  const [hoveredHolePunchPlacementId, setHoveredHolePunchPlacementId] = React.useState<string | null>(null);
-  const [holePunchHoverPlacement, setHolePunchHoverPlacement] = React.useState<HolePunchPlacementState | null>(null);
-  const [isApplyingHolePunch, setIsApplyingHolePunch] = React.useState(false);
-  const [pendingHolePunchAutoApplyModelId, setPendingHolePunchAutoApplyModelId] = React.useState<string | null>(null);
   // Export-tab "Apply to All": sequential bake across every visible model with
   // unapplied holes. The ref holds the remaining model ids after the current
   // one; progress drives the blocking-overlay label. (Orchestration glue — see
   // docs/page-tsx-refactor-handoff.md §5.)
   const holePunchApplyAllQueueRef = React.useRef<string[]>([]);
   const [applyAllHolePunchProgress, setApplyAllHolePunchProgress] = React.useState<{ done: number; total: number } | null>(null);
-  const {
-    isFinalizing,
-    beginFinalizing,
-    clearFinalizing,
-    finalizingOverlayContent,
-    nextPaint,
-  } = useModifierApplyOverlay({
-    hasPendingBackgroundGeometryWork: scene.hasPendingBackgroundGeometryWork,
-    isApplyingHollowing,
-    isApplyingHolePunch,
-    pendingHolePunchAutoApplyModelId,
-  });
-  const [pendingModifierResetAction, setPendingModifierResetAction] = React.useState<PendingModifierResetAction | null>(null);
-  const [pendingBlockerResetState, setPendingBlockerResetState] = React.useState<HollowingPanelState | null>(null);
   // Tool rail's `Models` entry. Defaults to shown, which is how the list behaved
   // before the rail existed; the stored value is applied on mount, not at render,
   // because localStorage does not exist during the server render.
@@ -1781,16 +1721,6 @@ export default function Home() {
     printingArtifact,
   });
 
-  const defaultHolePunchState = React.useMemo<HolePunchPanelState>(() => ({
-    radiusMm: 2.0,
-    radiusYMm: undefined,
-    depthMm: getDefaultHolePunchDepthMm(defaultHollowingState.shellThicknessMm),
-    depthMode: 'manual',
-  }), [defaultHollowingState.shellThicknessMm]);
-  const recommendedHolePunchDepthMm = React.useMemo(
-    () => getDefaultHolePunchDepthMm(hollowingState.shellThicknessMm),
-    [hollowingState.shellThicknessMm],
-  );
   const [exportThumbnailRenderOptions, setExportThumbnailRenderOptions] = React.useState<ExportThumbnailRenderOptions>(resolveInitialExportThumbnailRenderOptions);
   const previousSceneModeRef = React.useRef<typeof scene.mode>(scene.mode);
   // The same value for render to read: `isTransitioningOutOfPrinting` holds for the
@@ -5474,7 +5404,14 @@ export default function Home() {
     }
     setSelectedBodies([]);
     scene.selectModel(modelId, options?.selectionMode ?? 'single');
-  }, [scene, selectedHolePunchPlacementIds.length, transformMgr.transformMode]);
+  }, [
+    scene,
+    selectedHolePunchPlacementIds.length,
+    setHolePunchHoverPlacement,
+    setHoveredHolePunchPlacementId,
+    setSelectedHolePunchPlacementIds,
+    transformMgr.transformMode,
+  ]);
 
   React.useEffect(() => {
     if (
@@ -5784,26 +5721,6 @@ export default function Home() {
     };
   }, [invalidatePendingTransformHistory]);
 
-
-  const handleNewDeviceDetected = React.useCallback((deviceId: string) => {
-    setNewDeviceToast(deviceId);
-    setIsNewDeviceToastVisible(true);
-    if (newDeviceToastTimeoutRef.current !== null) {
-      window.clearTimeout(newDeviceToastTimeoutRef.current);
-    }
-    newDeviceToastTimeoutRef.current = window.setTimeout(() => {
-      setIsNewDeviceToastVisible(false);
-      newDeviceToastTimeoutRef.current = null;
-    }, 9000);
-  }, []);
-
-  React.useEffect(() => {
-    return () => {
-      if (newDeviceToastTimeoutRef.current !== null) {
-        window.clearTimeout(newDeviceToastTimeoutRef.current);
-      }
-    };
-  }, []);
 
   const cancelPendingHistoryTransformResyncFrames = React.useCallback(() => {
     if (historyTransformResyncRafRef.current !== null) {
@@ -7151,34 +7068,10 @@ export default function Home() {
     setAllowPrepareWithoutPrinter(true);
   }, []);
 
-  // Mark the client as hydrated so the onboarding wizard (and top-bar chrome
-  // gating) only render after mount, avoiding SSR/client mismatches.
-  React.useEffect(() => {
-    setOnboardingMounted(true);
-  }, []);
-
-  // Reopen the wizard whenever there are no printer profiles. Once active it
-  // stays latched until onExit, so the finalization step can play after adding.
-  React.useEffect(() => {
-    if (onboardingMounted && !hasPrinterProfiles) {
-      setWizardActive(true);
-    }
-  }, [onboardingMounted, hasPrinterProfiles]);
-
-  // DEBUG: Ctrl+Shift+O re-runs the onboarding wizard. Lifts the session latch
-  // and drops this session's "use without printer" state so the wizard reappears
-  // even when a printer profile already exists.
-  React.useEffect(() => {
-    let wasActive = false;
-    const unsubscribe = hotkeyStore.subscribe(() => {
-      const isActive = isActionActiveSync('DEBUG', 'RE_RUN_ONBOARDING');
-      if (isActive && !wasActive) {
-        setWizardActive(true);
-        setAllowPrepareWithoutPrinter(false);
-      }
-      wasActive = isActive;
-    });
-    return unsubscribe;
+  // The replay puts the wizard back over an existing printer, so this session's
+  // "use without printer" has to go with it.
+  const handleOnboardingReplay = React.useCallback(() => {
+    setAllowPrepareWithoutPrinter(false);
   }, []);
 
   // Temporary: LYS Ghost Viewer State
@@ -7594,10 +7487,6 @@ export default function Home() {
     getModelSupportAwareFootprintPolygonRef.current = getModelSupportAwareFootprintPolygon;
   }, [getModelSupportAwareFootprintPolygon]);
 
-  const sleep = React.useCallback((ms: number) => new Promise<void>((resolve) => {
-    window.setTimeout(resolve, ms);
-  }), []);
-
   const arrange = useArrangeManager({
     scene,
     transformMgr,
@@ -7889,7 +7778,13 @@ export default function Home() {
     setApplyAllHolePunchProgress({ done: 0, total: queue.length });
     setActiveModelId(queue[0]);
     setPendingHolePunchAutoApplyModelId(queue[0]);
-  }, [getVisibleModelIdsWithUnappliedHoles, setActiveModelId]);
+  }, [
+    getVisibleModelIdsWithUnappliedHoles,
+    setActiveModelId,
+    setApplyAllHolePunchProgress,
+    setPendingHolePunchAutoApplyModelId,
+    setShowUnappliedHolePunchModal,
+  ]);
 
   // Guide the user to the per-model hole-punch UI (Support → Hollowing tool).
   const handleGoToHollowTool = React.useCallback(() => {
@@ -9168,10 +9063,6 @@ export default function Home() {
     return model ? isSceneModelPlateLocked(model) : false;
   }, [isSceneModelPlateLocked, scene.models]);
 
-  const notifyPlateLocked = React.useCallback(() => {
-    notifyPlateLockedRef.current();
-  }, []);
-
   const handleTransformStart = React.useCallback((
     operation: 'move' | 'rotate' | 'scale',
     details?: { axis?: 'x' | 'y' | 'z' | 'uniform'; isUniform?: boolean },
@@ -9186,7 +9077,7 @@ export default function Home() {
       ...scene.selectedModelIds,
     ];
     if (modelsBeingTransformed.some((modelId) => isModelPlateLocked(modelId))) {
-      notifyPlateLockedRef.current();
+      publishPlateLockRefusal();
       return false;
     }
 
@@ -9758,47 +9649,6 @@ export default function Home() {
     setIsTransforming(true);
   }, [ensurePendingTransformHistoryForActiveModel, transformMgr, setIsTransforming]);
 
-  const persistActiveModelModifiers = React.useCallback((
-    next: ModelMeshModifiers | undefined,
-    options?: ModelMeshModifiersHistoryOptions,
-  ) => {
-    const activeModelId = scene.activeModel?.id;
-    if (!activeModelId) return;
-    scene.setModelMeshModifiers(activeModelId, next, options);
-  }, [scene]);
-
-  const holePunch = useHolePunchManager({
-    scene,
-    transformMgr,
-    sleep,
-    hollowingState,
-    hollowingDraftEnabled,
-    hollowPreview,
-    isShellOpenFaceSelected,
-    defaultHolePunchState,
-    recommendedHolePunchDepthMm,
-    setHollowingState,
-    setIsShellOpenFaceSelected,
-    setHollowingDraftEnabled,
-    persistActiveModelModifiers,
-    setPendingModifierResetAction,
-    hollowingSourceByModelIdRef,
-    hollowPreviewResultCacheRef,
-    isApplyingHolePunch,
-    setIsApplyingHolePunch,
-    isApplyingHollowing,
-    pendingHolePunchAutoApplyModelId,
-    setPendingHolePunchAutoApplyModelId,
-    selectedHolePunchPlacementIds,
-    setSelectedHolePunchPlacementIds,
-    setHoveredHolePunchPlacementId,
-    setHolePunchHoverPlacement,
-    showOperationError,
-    setShowDamagedModelDialog,
-    beginFinalizing,
-    clearFinalizing,
-    nextPaint,
-  });
   const {
     holePunchState,
     setHolePunchState,
@@ -9955,31 +9805,6 @@ export default function Home() {
     setShaderType(previous === 'overhang_heatmap' ? 'soft_clay' : previous);
   }, [scene.shaderType, setShaderType]);
 
-  // Populate the hollowing manager deps now that the hole-punch manager and
-  // shared callbacks exist (breaks the TDZ/dependency cycle). In an insertion
-  // effect for the same reason as the import/export deps above.
-  React.useInsertionEffect(() => {
-    hollowingDepsRef.current = {
-      showOperationError,
-      setShowDamagedModelDialog,
-      beginFinalizing,
-      clearFinalizing,
-      nextPaint,
-      persistActiveModelModifiers,
-      setPendingModifierResetAction,
-      setInteriorView,
-      computeAutoHolePunchDepthMmForGeometry,
-      setHolePunchState,
-      setHolePunchPlacements,
-      holePunchPlacementsRef,
-      setPendingHolePunchAutoApplyModelId,
-      setPendingBlockerResetState,
-      setSelectedHolePunchPlacementIds,
-      setHoveredHolePunchPlacementId,
-      setHolePunchHoverPlacement,
-    };
-  });
-
   const handleConfirmModifierReset = React.useCallback(() => {
     const action = pendingModifierResetAction;
     setPendingModifierResetAction(null);
@@ -9994,7 +9819,13 @@ export default function Home() {
     if (action === 'hole_punch') {
       handleResetHolePunch();
     }
-  }, [handleClearAppliedHollowing, handleResetHolePunch, handleResetHollowing, pendingModifierResetAction]);
+  }, [
+    handleClearAppliedHollowing,
+    handleResetHolePunch,
+    handleResetHollowing,
+    pendingModifierResetAction,
+    setPendingModifierResetAction,
+  ]);
 
   const handleConfirmBlockerReset = React.useCallback(() => {
     const next = pendingBlockerResetState;
@@ -10029,7 +9860,7 @@ export default function Home() {
         openFaceSelected: next.mode === 'shell_open_face' ? false : true,
       },
     }, { historyDescription: HOLLOWING_SETTINGS_LABEL });
-  }, [defaultHollowingState, hollowingState, pendingBlockerResetState, persistActiveModelModifiers, scene.activeModel, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices, setHollowingDraftEnabled, setHollowingState, setIsShellOpenFaceSelected]);
+  }, [defaultHollowingState, hollowingState, pendingBlockerResetState, persistActiveModelModifiers, scene.activeModel, setBlockedHollowVoxelIndices, setEditingBlockedHollowVoxelIndices, setHollowingDraftEnabled, setHollowingState, setIsShellOpenFaceSelected, setPendingBlockerResetState]);
 
 
   const handleToolRailHover = React.useCallback((mode: TransformMode | null) => {
@@ -10342,32 +10173,6 @@ export default function Home() {
   return (
     <EditorLayout>
       <TopBar
-        meshColor={scene.meshColor}
-        onMeshColorChange={scene.setMeshColor}
-        configuredShaderType={scene.configuredShaderType}
-        onConfiguredShaderTypeChange={scene.setConfiguredShaderType}
-        matcapVariant={scene.matcapVariant}
-        onMatcapVariantChange={scene.setMatcapVariant}
-        flatUseVertexColors={scene.flatUseVertexColors}
-        onFlatUseVertexColorsChange={scene.setFlatUseVertexColors}
-        ambientIntensity={scene.ambientIntensity}
-        onAmbientIntensityChange={scene.setAmbientIntensity}
-        directionalIntensity={scene.directionalIntensity}
-        onDirectionalIntensityChange={scene.setDirectionalIntensity}
-        materialRoughness={scene.materialRoughness}
-        onMaterialRoughnessChange={scene.setMaterialRoughness}
-        bakedAoIntensity={scene.bakedAoIntensity}
-        onBakedAoIntensityChange={scene.setBakedAoIntensity}
-        xrayOpacity={scene.xrayOpacity}
-        onXrayOpacityChange={scene.setXrayOpacity}
-        heatmapMinAngle={scene.heatmapMinAngle}
-        onHeatmapMinAngleChange={scene.setHeatmapMinAngle}
-        heatmapMaxAngle={scene.heatmapMaxAngle}
-        onHeatmapMaxAngleChange={scene.setHeatmapMaxAngle}
-        hoverTintStrength={scene.hoverTintStrength}
-        onHoverTintStrengthChange={scene.setHoverTintStrength}
-        selectedTintStrength={scene.selectedTintStrength}
-        onSelectedTintStrengthChange={scene.setSelectedTintStrength}
         view3dSettings={scene.view3dSettings}
         onView3dSettingsChange={scene.setView3dSettings}
         slicingThumbnailRenderSettings={exportThumbnailRenderOptions}
@@ -10385,9 +10190,7 @@ export default function Home() {
         onViewTypeChange={setShaderType}
         overhangViewActive={scene.shaderType === 'overhang_heatmap'}
         onOverhangViewChange={toggleOverhangView}
-        hideWorkflowControls={onboardingMounted && wizardActive}
-        heatmapColors={scene.heatmapColors}
-        onHeatmapColorChange={scene.onHeatmapColorChange}
+        hideWorkflowControls={isOnboardingWizardOpen}
         isSlicingBusy={isSlicingBusy}
         onLoadMeshChange={handleLoadMeshChangeWithZip}
         onImportSceneChange={handleImportSceneChangeWithZip}
@@ -10784,12 +10587,6 @@ export default function Home() {
             meshColor={scene.meshColor}
             meshVisible={scene.meshVisible}
             shaderType={effectiveShaderType}
-            matcapVariant={scene.matcapVariant}
-            flatUseVertexColors={scene.flatUseVertexColors}
-                xrayOpacity={scene.xrayOpacity}
-            heatmapMinAngle={scene.heatmapMinAngle}
-            heatmapMaxAngle={scene.heatmapMaxAngle}
-            heatmapColors={scene.heatmapColors}
             interiorView={interiorView}
             plates={scene.plates}
             plateFrames={scene.plateFrames}
@@ -10860,10 +10657,6 @@ export default function Home() {
               scene.mode === 'support' ? islandsPoc.selectedMarkerId : islands.selectedIslandId
             }
             showOverhangs={islandsPoc.showOverhangs}
-            ambientIntensity={scene.ambientIntensity}
-            directionalIntensity={scene.directionalIntensity}
-            materialRoughness={scene.materialRoughness}
-            bakedAoIntensity={scene.bakedAoIntensity}
             scanResults={islands.scanData}
             layerHeightMm={slicing.layerHeightMm}
             scanBBox={islands.scanBBox}
@@ -10881,7 +10674,6 @@ export default function Home() {
             selectionRotationMode={selectionRotationMode}
             liftDistance={transformMgr.liftDistance}
             isModelPlateLocked={isModelPlateLocked}
-            onBlockedByPlateLock={notifyPlateLocked}
             onTransformStart={handleTransformStart}
             onGizmoTransformCommit={handleGizmoTransformCommit}
             onGizmoTransformGroupCommit={handleGizmoTransformGroupCommit}
@@ -11018,7 +10810,6 @@ export default function Home() {
             freezeViewportActive={isSlicingBusy && scene.mode === 'export'}
             indicatorPlaneZ={scene.mode === 'printing' ? printingCurrentHeightMm : null}
             indicatorPlaneColor={themeMeshHighlightColors.selection || '#ec2a77'}
-            onNewDeviceDetected={handleNewDeviceDetected}
           >
             {scene.mode === 'prepare' && transformMgr.transformMode === 'smoothing' && (
               <MeshSmoothingBrushCursor />
@@ -11517,70 +11308,16 @@ export default function Home() {
         </div>
       </StructuredDialogModal>
 
-      {plateLockedNoticeMounted && (
-        <ToastViewport zIndex={127} offset="1.25rem">
-          <Toast
-            tone="warning"
-            shape="rounded"
-            animated
-            visible={plateLockedNoticeVisible}
-            className="flex items-center max-w-sm pointer-events-auto"
-          >
-            {/* The padlock leads the first line rather than standing beside the block:
-                centred on two lines of text it read as belonging to neither. */}
-            <span className="flex-1 text-center leading-snug">
-              <span className="inline-flex items-center gap-1.5">
-                <Lock className="h-3.5 w-3.5 flex-shrink-0" />
-                {formatPlateLockedNotice(_, plateLockedNoticeLabel)}
-              </span>
-              <br />
-              <span style={{ fontWeight: 400, opacity: 0.8 }}>{_(msg`Unlock it to add or move models.`)}</span>
-            </span>
-          </Toast>
-        </ToastViewport>
-      )}
+      <PlateLockedNotice plates={scene.plates} activePlateId={scene.activePlateId} />
 
-      {newDeviceToast && (
-        <ToastViewport zIndex={127} offset="1.25rem">
-          <Toast
-            tone="warning"
-            shape="rounded"
-            animated
-            visible={isNewDeviceToastVisible}
-            className="flex items-center gap-3 max-w-sm pointer-events-auto"
-          >
-            <Gamepad2 className="h-4 w-4 flex-shrink-0" />
-            <span className="flex-1 leading-snug">
-              {_(msg`New input device detected.`)}<br />
-              <span style={{ fontWeight: 400, opacity: 0.8 }}>{_(msg`Go to Settings → 3D Mouse to configure or block it.`)}</span>
-            </span>
-            <button
-              type="button"
-              onClick={() => setIsNewDeviceToastVisible(false)}
-              className="flex-shrink-0 rounded px-2 py-0.5 text-[11px] font-semibold"
-              style={{ background: 'color-mix(in srgb, #f59e0b, transparent 80%)', color: 'var(--text-strong)' }}
-            >
-              {_(msg`Dismiss`)}
-            </button>
-          </Toast>
-        </ToastViewport>
-      )}
+      <NewInputDeviceNotice />
 
-      {sproutParentingLockHeld && (
-        <ToastViewport zIndex={125} offset="1.25rem">
-          <Toast tone="info" visible={true} className="flex items-center gap-2">
-            {stage === 'awaitingSproutTip'
-              ? _(msg`Leaf Fanning Active: Click model to sprout leaf`)
-              : _(msg`Leaf Fanning: Click a support shaft to lock anchor knot`)}
-          </Toast>
-        </ToastViewport>
-      )}
+      <LeafFanningNotice />
 
-      {onboardingMounted && wizardActive && (
-        <FirstRunOnboarding
-          onExit={() => setWizardActive(false)}
-        />
-      )}
+      <FirstRunOnboardingGate
+        onOpenChange={setIsOnboardingWizardOpen}
+        onReplay={handleOnboardingReplay}
+      />
 
     </EditorLayout>
   );
