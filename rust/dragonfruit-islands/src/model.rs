@@ -185,12 +185,7 @@ pub struct Island {
 }
 
 impl Island {
-    pub fn new(
-        id: IslandId,
-        layer: u32,
-        area_mm2: f64,
-        comp: Option<&ComponentInfo>,
-    ) -> Self {
+    pub fn new(id: IslandId, layer: u32, area_mm2: f64, comp: Option<&ComponentInfo>) -> Self {
         let (centroid_sum_x, centroid_sum_y, centroid_sum_z, centroid_count, last_layer_centroid) =
             if let Some(c) = comp {
                 let count = c.size as u64;
@@ -246,7 +241,7 @@ impl Island {
         self.total_area_mm2 += area_mm2;
         self.per_layer_area_mm2.insert(layer, area_mm2);
 
-        if self.max_area_mm2.map_or(true, |m| area_mm2 > m) {
+        if self.max_area_mm2.is_none_or(|m| area_mm2 > m) {
             self.max_area_mm2 = Some(area_mm2);
             self.max_area_layer = Some(layer);
         }

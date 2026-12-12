@@ -1,7 +1,8 @@
 import { computePhysicalAaConfig, type AaPreset } from '@/features/slicing/autoAaPhysics';
 import type { MaterialAntiAliasingSettings } from '@/features/profiles/profileStore';
+import { resolveSupportHalo, type SupportHaloSettings } from '@/features/slicing/supportHalo';
 
-export interface EffectiveAaSettings {
+export interface EffectiveAaSettings extends SupportHaloSettings {
     mode: 'Off' | 'Blur' | '3DAA';
     aaSteps: number;
     blurBrushRadiusPx: number;
@@ -26,14 +27,24 @@ export function resolveEffectiveAaSettings(
     layerHeightMm: number,
     pixelPitchMm: number,
     pixelPitchYMm: number = pixelPitchMm,
-    activePreset: AaPreset = 'balanced',
+    activePreset: AaPreset | 'raw' = 'balanced',
 ): EffectiveAaSettings {
     const safeLayerH = Math.max(0.001, layerHeightMm);
     const safePitchX = Math.max(0.0001, pixelPitchMm);
     const safePitchY = Math.max(0.0001, pixelPitchYMm);
 
     // Baseline physical auto configuration
-    const autoCfg = computePhysicalAaConfig(activePreset, safePitchX, safeLayerH, safePitchY);
+    const autoCfg = activePreset === 'raw'
+        ? {
+            aaMode: 'Off' as const,
+            aaSteps: 0,
+            blurBrushRadiusPx: 0,
+            zBlurRadiusLayers: 0,
+            zBlendLookBack: 0,
+        }
+        : computePhysicalAaConfig(activePreset, safePitchX, safeLayerH, safePitchY);
+
+    const supportHalo = resolveSupportHalo(settings);
 
     const enableCustom = Boolean(settings.enableCustomSettings);
     const enableOverride = enableCustom && Boolean(settings.enableOverride);
@@ -55,6 +66,7 @@ export function resolveEffectiveAaSettings(
             aaOnSupports: Boolean(settings.aaOnSupports),
             tipOffsetMm: autoTipOffset,
             tipOffsetMode: 'auto',
+            ...supportHalo,
         };
     }
 
@@ -110,5 +122,6 @@ export function resolveEffectiveAaSettings(
         aaOnSupports: Boolean(settings.aaOnSupports),
         tipOffsetMm: effectiveTipOffset,
         tipOffsetMode: settings.tipOffsetMode ?? 'auto',
+        ...supportHalo,
     };
 }
