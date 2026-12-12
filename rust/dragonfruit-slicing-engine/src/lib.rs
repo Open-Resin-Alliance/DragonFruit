@@ -8,6 +8,7 @@
 /// Crate version, sourced from Cargo.toml at compile time.
 pub const ENGINE_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+pub mod assembly;
 pub mod benchmark;
 pub mod binary_mask;
 pub mod dither;

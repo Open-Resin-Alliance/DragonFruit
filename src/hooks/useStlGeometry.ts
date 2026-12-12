@@ -1,10 +1,4 @@
-import { isTauriRuntime } from '@/utils/tauriRuntime';
-import {
-  bakeAndAttachOcclusionForGeometry,
-  bakeClientForLoad,
-  releaseKeptMesh,
-  rememberKeptMesh,
-} from '@/features/scene/bakedOcclusion';
+import { bakeAndAttachOcclusionForGeometry } from '@/features/scene/bakedOcclusion';
 import { getSavedWorkspaceCameraSettings } from '@/components/settings/workspaceCameraPreferences';
 import * as THREE from 'three';
 import { STLLoader } from 'three/examples/jsm/loaders/STLLoader.js';
@@ -12,12 +6,19 @@ import { ThreeMFLoader } from 'three/examples/jsm/loaders/3MFLoader.js';
 import { Fast3MFLoader, fast3mfBuilder } from 'fast-3mf-loader';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { loadMeshBytes, loadMeshFileFromNativePath } from '@/features/slicing/tauri/nativeSlicerBridge';
-import { loadMeshRangeFromNativePath } from '@/utils/tauriMeshBridge';
+import {
+  loadResidentMesh,
+  loadResidentMeshBytes,
+  loadTauriCore,
+  type ResidentLoadResult,
+  type StepTolerance,
+  type TauriCoreModule,
+} from '@/utils/tauriMeshBridge';
+import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
+import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
 import type { VoxlMeshRange } from '@/features/scene/voxl/types';
 import { accelerateGeometry } from '@/utils/bvh';
 import { logToNativeFile } from '@/utils/nativeLog';
-import { decodeDfmx, type DecodedMesh } from '@/utils/dfmx';
 import {
   extractTriangleRange,
   geometryFromIndexedMesh,
@@ -26,16 +27,17 @@ import {
 } from '@/utils/indexedGeometry';
 import { computeFlatteningPlanes, type FlatteningPlane } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 import {
-  analyzeFromGeometry,
-  applyRepairedMesh,
-  classifyFromGeometry,
+  analyzeStoredMesh,
+  classifyStoredMesh,
   isHeavyRepair,
-  repairFromGeometry,
   repairFromPath,
   repairPartsFromPath,
+  repairStoredMesh,
   type MeshAnalysisJson,
   type MeshHealthReport,
+  type MeshRepairOptions,
   type MeshRepairProgressSink,
+  type StoredRepairResult,
 } from '@/utils/meshRepair';
 import { reportAddressesTriangleSoup } from '@/features/scene/voxl/classification';
 
@@ -178,7 +180,7 @@ export interface ProcessGeometryOptions {
   sourcePath?: string;
   /** Skip nonessential analysis for a native reduced-detail preview. @internal */
   _isNativePreview?: boolean;
-  /** Model section boundary offset extracted directly from the DFMX binary IPC header. @internal */
+  /** Model section boundary the native loader reported for a preview. @internal */
   _nativeModelTriangleCount?: number;
   /** Skip classification/repair in Tauri when loading a pre-repaired mesh */
   skipClassification?: boolean;
@@ -186,7 +188,7 @@ export interface ProcessGeometryOptions {
    * Tessellation tolerance for a STEP import (Import Defaults → STEP quality).
    * Only the native STEP readers consume it; other formats ignore it.
    */
-  stepTolerance?: { linearMm: number; angularRad: number };
+  stepTolerance?: StepTolerance;
   /**
    * Classification the source container already carries for this exact
    * geometry (VOXL V3.3 model entries). When present the native classify pass
@@ -217,11 +219,17 @@ export interface ProcessGeometryOptions {
    * from it before then misses the attribute. @internal
    */
   _deferOcclusionBake?: (bake: Promise<boolean>) => void;
-  _isTauriRuntime?: () => boolean;
-  _classifyFromGeometry?: typeof classifyFromGeometry;
-  _repairFromGeometry?: typeof repairFromGeometry;
+  /** The native side to prepare on; defaults to the Tauri runtime's. @internal */
+  _core?: TauriCoreModule;
+  _classifyResident?: (core: TauriCoreModule, meshId: string, options: MeshRepairOptions) => Promise<StoredRepairResult | null>;
+  _repairResident?: (
+    core: TauriCoreModule,
+    meshId: string,
+    options: MeshRepairOptions,
+    sink?: MeshRepairProgressSink,
+  ) => Promise<StoredRepairResult | null>;
   _repairPartsFromPath?: typeof repairPartsFromPath;
-  _analyzeFromGeometry?: typeof analyzeFromGeometry;
+  _analyzeResident?: (core: TauriCoreModule, meshId: string) => Promise<MeshAnalysisJson | null>;
 }
 
 // Cloning extremely large position buffers can require hundreds of MB and can
@@ -381,14 +389,36 @@ export function buildModelEdgeGeometry(geometry: THREE.BufferGeometry): THREE.Ed
   }
 }
 
+/**
+ * Prepares a mesh for the scene. Under Tauri the mesh is prepared in the native mesh
+ * store and the geometry returned views the final resident mesh, which nothing here
+ * changes afterwards; elsewhere it is prepared on a copy.
+ */
 export async function processGeometry(bufferGeometry: THREE.BufferGeometry, options: ProcessGeometryOptions = { center: true }): Promise<GeometryWithBounds> {
   const sourceIndex = bufferGeometry.getIndex();
   if (!sourceIndex) throw new Error('processGeometry: geometry must be indexed');
   console.log(`[${new Date().toISOString()}] [processGeometry] Starting Geometry Prep`);
   const startPrep = performance.now();
+
+  const core = options._core ?? await loadTauriCore();
+  if (core) {
+    let uploaded = '';
+    const sanitized = await withResidentMesh(core, bufferGeometry, (meshId) => {
+      uploaded = meshId;
+      return core.invoke<{ meshId: string; repairedFloats: number; totalVertices: number }>(
+        'mesh_store_sanitize',
+        { meshId },
+      );
+    });
+    return prepareResident(core, sanitized.meshId, sanitized.meshId !== uploaded, {
+      repairedFloats: sanitized.repairedFloats,
+      totalVertices: sanitized.totalVertices,
+      triangleCount: sourceIndex.count / 3,
+    }, options, startPrep);
+  }
+
   const sourcePosition = bufferGeometry.getAttribute('position') as THREE.BufferAttribute | null;
   const sourceVertexCount = sourcePosition?.count ?? 0;
-  const sourceTriangleEstimate = sourceIndex.count / 3;
 
   let geometry: THREE.BufferGeometry;
   if (sourceVertexCount >= IN_PLACE_PROCESSING_VERTEX_THRESHOLD) {
@@ -419,193 +449,9 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
   // Sanitize any non-finite position values before any Three.js computation
   // to prevent NaN bbox/sphere and subsequent renderer crashes.
   let meshDefects = sanitizePositionAttribute(geometry);
-  if (meshDefects.hasDefects) {
-    console.warn(
-      `[processGeometry] Defective mesh detected: ${meshDefects.repairedFloats} non-finite position` +
-      ` values (out of ${meshDefects.totalVertices * 3} floats) replaced with 0.`,
-    );
-  }
+  warnMeshDefects(meshDefects);
 
-  // In Tauri we usually run native analyze/repair/classification. For gigantic
-  // meshes, auto mode now skips this expensive path and leaves the mesh as-is
-  // unless the user explicitly requests manual repair.
-  // In the browser we fall back to the legacy Manifold WASM path (which only
-  // activates when NaN defects were detected).
-  // Time spent in the native pass — the analysis, the user's answer to the heavy
-  // repair prompt, the repair and its round trip — kept out of the prep figure.
-  // A five-minute repair logged as "prep 319008ms" sent the reading the wrong way.
-  let nativeMs = 0;
-  // A baked classification is the answer the native classify pass would
-  // produce for this geometry, so there is nothing left to compute.
   const bakedClassification = options.bakedClassification ?? null;
-  const skipAll = options.skipClassification === true || bakedClassification != null;
-  const checkTauri = options._isTauriRuntime ?? isTauriRuntime;
-  
-  if (checkTauri() && !skipAll) {
-    const nativeMode = options.nativeProcessingMode ?? 'auto';
-    const nativePhaseStart = performance.now();
-    const skipAutoNativeProcessingForSize = nativeMode === 'auto'
-      && sourceTriangleEstimate >= AUTO_NATIVE_PROCESSING_TRIANGLE_THRESHOLD;
-
-    if (skipAutoNativeProcessingForSize) {
-      console.warn(
-        `[processGeometry] Skipping native auto repair/classification for gigantic mesh (` +
-        `${sourceTriangleEstimate.toLocaleString()} triangles). Use manual Repair to force.`
-      );
-    } else try {
-      let classifyOnly = nativeMode === 'classify-only' || nativeMode === 'none';
-      const forceRepair = nativeMode === 'repair';
-      let repairParts = false;
-
-      // If a confirmation callback is wired up, run a quick pre-repair analysis
-      // so we can ask the user before committing to a heavy solidification pass.
-      if (!classifyOnly && !forceRepair && options.onConfirmHeavyRepair) {
-        try {
-          options.onNativeProcessingStage?.('analyzing');
-          console.log(`[${new Date().toISOString()}] [processGeometry] Running pre-repair analysis`);
-          const runAnalysis = options._analyzeFromGeometry ?? analyzeFromGeometry;
-          const analysis = await runAnalysis(geometry);
-          if (analysis && isHeavyRepair(analysis)) {
-            console.log(
-              `[processGeometry] Heavy repair detected (components=${analysis.component_count}, ` +
-              `self_intersections=${analysis.self_intersections}). Requesting user confirmation.`,
-            );
-            const choice = await options.onConfirmHeavyRepair(analysis);
-            if (choice === 'skip') {
-              console.log('[processGeometry] User declined heavy repair — running classify-only shell split pass.');
-              classifyOnly = true;
-            } else if (choice === 'repair_parts') {
-              console.log('[processGeometry] Repairing the file part by part.');
-              repairParts = Boolean(options.sourcePath);
-              if (!repairParts) {
-                console.warn(
-                  '[processGeometry] A part-by-part repair needs the source file, and this import has no path; repairing whole instead.',
-                );
-              }
-            }
-          }
-        } catch (analysisErr) {
-          const analysisErrMsg = analysisErr instanceof Error ? analysisErr.message : String(analysisErr);
-          if (analysisErrMsg === 'MESH_IMPORT_CANCELLED_BY_USER') {
-            throw analysisErr; // Propagate cancellation — do not proceed with repair.
-          }
-          console.warn('[processGeometry] Pre-repair analysis failed; proceeding with repair.', analysisErr);
-        }
-      }
-
-      options.onNativeProcessingStage?.(classifyOnly ? 'classifying' : 'repairing');
-      console.log(`[${new Date().toISOString()}] [processGeometry] Running native ${classifyOnly ? 'classification' : 'repair/classification'}`);
-      const nativeStart = performance.now();
-      const repairOpts = options.assumeSupportGeometry != null
-        ? { assumeSupportGeometry: options.assumeSupportGeometry }
-        : {};
-      const runClassify = options._classifyFromGeometry ?? classifyFromGeometry;
-      const runRepair = options._repairFromGeometry ?? repairFromGeometry;
-      const runParts = options._repairPartsFromPath ?? repairPartsFromPath;
-      const useLoaderPath = !options._repairFromGeometry && Boolean(options.sourcePath);
-      const result = classifyOnly
-        ? await runClassify(geometry, repairOpts)
-        : repairParts && useLoaderPath
-          ? await runParts(options.sourcePath!, repairOpts, options.repairProgressSink)
-          : useLoaderPath
-            ? await repairFromPath(options.sourcePath!, repairOpts, options.repairProgressSink)
-            : await runRepair(geometry, repairOpts, options.repairProgressSink);
-      if (result) {
-        let effectiveResult = result;
-        let usedFallbackClassification = false;
-        let shouldApplyPositions = true;
-
-        if (!classifyOnly) {
-          const qualityGate = evaluateNativeRepairQualityGate(result.report);
-          if (qualityGate.reject) {
-            console.warn(`[processGeometry] Rejecting native auto-repair result: ${qualityGate.reason}. Falling back to classify-only pass.`);
-            try {
-              options.onNativeProcessingStage?.('classifying');
-              const fallbackClassification = await runClassify(geometry, repairOpts);
-              if (fallbackClassification) {
-                effectiveResult = fallbackClassification;
-                usedFallbackClassification = true;
-              } else {
-                effectiveResult = {
-                  ...result,
-                  report: {
-                    ...result.report,
-                    fully_repaired: false,
-                    residual_issues: [
-                      ...result.report.residual_issues,
-                      `Auto-repair output discarded: ${qualityGate.reason}`,
-                    ],
-                  },
-                };
-                shouldApplyPositions = false;
-              }
-            } catch (fallbackError) {
-              console.warn('[processGeometry] Fallback classify-only pass failed after rejecting repair output; keeping original geometry.', fallbackError);
-              effectiveResult = {
-                ...result,
-                report: {
-                  ...result.report,
-                  fully_repaired: false,
-                  residual_issues: [
-                    ...result.report.residual_issues,
-                    `Auto-repair output discarded: ${qualityGate.reason}`,
-                    'Fallback classify-only pass failed; geometry kept as-is.',
-                  ],
-                },
-              };
-              shouldApplyPositions = false;
-            }
-          }
-        }
-
-        if (shouldApplyPositions) {
-          applyRepairedMesh(geometry, effectiveResult.mesh);
-        }
-
-        const { report } = effectiveResult;
-        const nativeSummary =
-          `[processGeometry] Native ${classifyOnly ? 'classification' : usedFallbackClassification ? 'repair/classification (fallback classify applied)' : 'repair/classification'} finished in ${(performance.now() - nativeStart).toFixed(0)}ms ` +
-          `(rust ${report.total_ms.toFixed(0)}ms; the rest is staging IPC + apply). ` +
-          `pre=${report.pre.triangle_count}t/${report.pre.non_manifold_edges}nme/${report.pre.boundary_edges}be, ` +
-          `post=${report.post.triangle_count}t/${report.post.non_manifold_edges}nme/${report.post.boundary_edges}be, ` +
-          `watertight=${report.post.is_watertight}`;
-        console.log(nativeSummary);
-        void logToNativeFile('info', nativeSummary);
-        meshDefects = {
-          ...meshDefects,
-          hasDefects: classifyOnly
-            ? meshDefects.hasDefects
-            : (meshDefects.hasDefects || !report.fully_repaired || report.residual_issues.length > 0),
-          nativeRepairReport: report,
-        };
-
-        // If the repaired mesh has a model/support split, extract the support
-        // section as a separate geometry for orange overlay rendering.
-        const positionsWereApplied = shouldApplyPositions;
-        const effectiveModelTriCount = report.model_triangle_count ?? options._nativeModelTriangleCount;
-
-        if (positionsWereApplied && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
-          if (!report.model_triangle_count) {
-            report.model_triangle_count = effectiveModelTriCount;
-          }
-          const sections = buildSectionGeometries(geometry, effectiveModelTriCount);
-          if (sections) {
-            meshDefects = { ...meshDefects, ...sections };
-          }
-        }
-      }
-    } catch (err) {
-      const errMsg = err instanceof Error ? err.message : String(err);
-      if (errMsg === 'MESH_IMPORT_CANCELLED_BY_USER') {
-        throw err; // Propagate cancellation — do not fall back to loading the model.
-      }
-      console.warn('[processGeometry] Native mesh repair failed; falling back to sanitized geometry.', err);
-    } finally {
-      nativeMs = performance.now() - nativePhaseStart;
-      options.onNativeProcessingStage?.('postprocess');
-    }
-  }
-
   // Baked classification: restore what a native classify-only pass would have
   // produced, minus the round trip. Everything downstream reads the report
   // (Split Supports, orange support tint, shells, non-manifold red flag, slicing).
@@ -619,10 +465,7 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
       nativeRepairReport: bakedClassification,
       ...(sections ?? {}),
     };
-    console.log(
-      `[${new Date().toISOString()}] [processGeometry] Restored baked mesh classification ` +
-      `(model section: ${bakedClassification.model_triangle_count ?? 'none'}t).`,
-    );
+    logRestoredClassification(bakedClassification);
   }
 
   // Yield to let the loading indicator repaint before each heavy synchronous op
@@ -639,7 +482,352 @@ export async function processGeometry(bufferGeometry: THREE.BufferGeometry, opti
     geometry.translate(-preCenter.x, -preBBox.min.y, -preCenter.z);
   }
   geometry.computeBoundingBox();
-  const prepMs = performance.now() - startPrep;
+  return finishGeometryPrep(geometry, { meshDefects, sourceVertexCount, startPrep, nativeMs: 0 }, options);
+}
+
+function warnMeshDefects(meshDefects: MeshDefects): void {
+  if (!meshDefects.hasDefects) return;
+  console.warn(
+    `[processGeometry] Defective mesh detected: ${meshDefects.repairedFloats} non-finite position` +
+    ` values (out of ${meshDefects.totalVertices * 3} floats) replaced with 0.`,
+  );
+}
+
+function logRestoredClassification(report: MeshHealthReport): void {
+  console.log(
+    `[${new Date().toISOString()}] [processGeometry] Restored baked mesh classification ` +
+    `(model section: ${report.model_triangle_count ?? 'none'}t).`,
+  );
+}
+
+/** A resident mesh about to be prepared: already sanitised, with what that found. */
+export type ResidentPrepSource = {
+  repairedFloats: number;
+  totalVertices: number;
+  triangleCount: number;
+};
+
+function residentTriangleCount(load: ResidentLoadResult): number {
+  return load.bodies.reduce((sum, body) => sum + body.triangleCount, 0);
+}
+
+export function residentPrepSource(load: ResidentLoadResult): ResidentPrepSource {
+  return {
+    repairedFloats: load.repairedFloats,
+    totalVertices: load.totalVertices,
+    triangleCount: residentTriangleCount(load),
+  };
+}
+
+function dropResident(core: TauriCoreModule, meshIds: string[]): void {
+  void dropNativeMeshes(core, meshIds)
+    .catch((error: unknown) => console.warn('[processGeometry] could not drop', meshIds, error));
+}
+
+/** One resident mesh holding `meshIds`' meshes in order. */
+async function concatResident(core: TauriCoreModule, meshIds: string[]): Promise<string> {
+  const clientId = await openNativeMeshClient(core);
+  const { meshId } = await core.invoke<{ meshId: string }>('mesh_store_concat', { meshIds, clientId });
+  return meshId;
+}
+
+/**
+ * Prepares the meshes a native load left resident: its bodies joined into one, then the
+ * prep {@link processGeometry} runs under Tauri. The ids are this call's to drop.
+ */
+export async function processResidentMesh(
+  core: TauriCoreModule,
+  meshIds: string[],
+  source: ResidentPrepSource,
+  options: ProcessGeometryOptions = { center: true },
+): Promise<GeometryWithBounds> {
+  console.log(`[${new Date().toISOString()}] [processGeometry] Starting Geometry Prep`);
+  const startPrep = performance.now();
+  let meshId = meshIds[0];
+  if (meshIds.length > 1) {
+    try {
+      meshId = await concatResident(core, meshIds);
+    } finally {
+      dropResident(core, meshIds);
+    }
+  }
+  return prepareResident(core, meshId, true, source, options, startPrep);
+}
+
+/**
+ * The native prep of a resident mesh: classify or repair, centre, then read the final
+ * mesh once for the scene. `owned` says whether `meshId` is this call's to drop once a
+ * later step replaces it; the id a geometry's own record holds is not.
+ */
+async function prepareResident(
+  core: TauriCoreModule,
+  meshId: string,
+  owned: boolean,
+  source: ResidentPrepSource,
+  options: ProcessGeometryOptions,
+  startPrep: number,
+): Promise<GeometryWithBounds> {
+  let meshDefects: MeshDefects = {
+    hasDefects: source.repairedFloats > 0,
+    repairedFloats: source.repairedFloats,
+    totalVertices: source.totalVertices,
+  };
+  warnMeshDefects(meshDefects);
+
+  let current = meshId;
+  let ownsCurrent = owned;
+  const advance = (next: string) => {
+    if (next === current) return;
+    if (ownsCurrent) dropResident(core, [current]);
+    current = next;
+    ownsCurrent = true;
+  };
+
+  // Time spent in the native pass — the analysis, the user's answer to the heavy
+  // repair prompt, the repair and its round trip — kept out of the prep figure.
+  // A five-minute repair logged as "prep 319008ms" sent the reading the wrong way.
+  let nativeMs = 0;
+  let modelTriangleCount: number | null = null;
+  // A baked classification is the answer the native classify pass would
+  // produce for this geometry, so there is nothing left to compute.
+  const bakedClassification = options.bakedClassification ?? null;
+  const skipAll = options.skipClassification === true || bakedClassification != null;
+  let geometry: THREE.BufferGeometry;
+  try {
+    if (!skipAll) {
+      // For gigantic meshes, auto mode skips this expensive path and leaves the
+      // mesh as-is unless the user explicitly requests manual repair.
+      if ((options.nativeProcessingMode ?? 'auto') === 'auto'
+        && source.triangleCount >= AUTO_NATIVE_PROCESSING_TRIANGLE_THRESHOLD) {
+        console.warn(
+          `[processGeometry] Skipping native auto repair/classification for gigantic mesh (` +
+          `${source.triangleCount.toLocaleString()} triangles). Use manual Repair to force.`
+        );
+      } else {
+        const nativePhaseStart = performance.now();
+        const prep = await runNativePrep(core, current, options);
+        nativeMs = performance.now() - nativePhaseStart;
+        const { report } = prep;
+        if (report) {
+          advance(prep.meshId);
+          meshDefects = {
+            ...meshDefects,
+            hasDefects: prep.classifyOnly
+              ? meshDefects.hasDefects
+              : (meshDefects.hasDefects || !report.fully_repaired || report.residual_issues.length > 0),
+            nativeRepairReport: report,
+          };
+          // If the prepared mesh has a model/support split, the support section is
+          // drawn as a separate geometry for the orange overlay.
+          const effectiveModelTriCount = report.model_triangle_count ?? options._nativeModelTriangleCount;
+          if (prep.applied && effectiveModelTriCount != null && effectiveModelTriCount > 0) {
+            if (!report.model_triangle_count) {
+              report.model_triangle_count = effectiveModelTriCount;
+            }
+            modelTriangleCount = effectiveModelTriCount;
+          }
+        }
+      }
+    }
+
+    if (bakedClassification) {
+      meshDefects = { ...meshDefects, nativeRepairReport: bakedClassification };
+      modelTriangleCount = bakedClassification.model_triangle_count ?? null;
+      logRestoredClassification(bakedClassification);
+    }
+
+    const finalized = await core.invoke<{ meshId: string; translation: [number, number, number] }>(
+      'mesh_scene_finalize',
+      { meshId: current, center: Boolean(options.center) },
+    );
+    advance(finalized.meshId);
+    geometry = await geometryFromResident(core, current);
+  } catch (error) {
+    if (ownsCurrent) dropResident(core, [current]);
+    throw error;
+  }
+
+  return finishGeometryPrep(geometry, {
+    meshDefects,
+    modelTriangleCount,
+    sourceVertexCount: source.totalVertices,
+    startPrep,
+    nativeMs,
+  }, options);
+}
+
+interface NativePrepResult {
+  /** The pass's result when it was applied, otherwise the input. */
+  meshId: string;
+  /** Null when no pass produced a report. */
+  report: MeshHealthReport | null;
+  applied: boolean;
+  classifyOnly: boolean;
+}
+
+/**
+ * The native analysis, heavy-repair prompt, classify or repair, and quality gate over the
+ * resident mesh `meshId`, which stays as it was. A rejected or failed pass returns the input.
+ */
+async function runNativePrep(
+  core: TauriCoreModule,
+  meshId: string,
+  options: ProcessGeometryOptions,
+): Promise<NativePrepResult> {
+  const nativeMode = options.nativeProcessingMode ?? 'auto';
+  let classifyOnly = nativeMode === 'classify-only' || nativeMode === 'none';
+  try {
+    const forceRepair = nativeMode === 'repair';
+    let repairParts = false;
+
+    // If a confirmation callback is wired up, run a quick pre-repair analysis
+    // so we can ask the user before committing to a heavy solidification pass.
+    if (!classifyOnly && !forceRepair && options.onConfirmHeavyRepair) {
+      try {
+        options.onNativeProcessingStage?.('analyzing');
+        console.log(`[${new Date().toISOString()}] [processGeometry] Running pre-repair analysis`);
+        const runAnalysis = options._analyzeResident ?? analyzeStoredMesh;
+        const analysis = await runAnalysis(core, meshId);
+        if (analysis && isHeavyRepair(analysis)) {
+          console.log(
+            `[processGeometry] Heavy repair detected (components=${analysis.component_count}, ` +
+            `self_intersections=${analysis.self_intersections}). Requesting user confirmation.`,
+          );
+          const choice = await options.onConfirmHeavyRepair(analysis);
+          if (choice === 'skip') {
+            console.log('[processGeometry] User declined heavy repair — running classify-only shell split pass.');
+            classifyOnly = true;
+          } else if (choice === 'repair_parts') {
+            console.log('[processGeometry] Repairing the file part by part.');
+            repairParts = Boolean(options.sourcePath);
+            if (!repairParts) {
+              console.warn(
+                '[processGeometry] A part-by-part repair needs the source file, and this import has no path; repairing whole instead.',
+              );
+            }
+          }
+        }
+      } catch (analysisErr) {
+        const analysisErrMsg = analysisErr instanceof Error ? analysisErr.message : String(analysisErr);
+        if (analysisErrMsg === 'MESH_IMPORT_CANCELLED_BY_USER') {
+          throw analysisErr; // Propagate cancellation — do not proceed with repair.
+        }
+        console.warn('[processGeometry] Pre-repair analysis failed; proceeding with repair.', analysisErr);
+      }
+    }
+
+    options.onNativeProcessingStage?.(classifyOnly ? 'classifying' : 'repairing');
+    console.log(`[${new Date().toISOString()}] [processGeometry] Running native ${classifyOnly ? 'classification' : 'repair/classification'}`);
+    const nativeStart = performance.now();
+    const repairOpts = options.assumeSupportGeometry != null
+      ? { assumeSupportGeometry: options.assumeSupportGeometry }
+      : {};
+    const runClassify = options._classifyResident ?? classifyStoredMesh;
+    const runRepair = options._repairResident ?? repairStoredMesh;
+    const runParts = options._repairPartsFromPath ?? repairPartsFromPath;
+    const useLoaderPath = !options._repairResident && Boolean(options.sourcePath);
+    const result = classifyOnly
+      ? await runClassify(core, meshId, repairOpts)
+      : repairParts && useLoaderPath
+        ? await runParts(options.sourcePath!, repairOpts, options.repairProgressSink)
+        : useLoaderPath
+          ? await repairFromPath(options.sourcePath!, repairOpts, options.repairProgressSink)
+          : await runRepair(core, meshId, repairOpts, options.repairProgressSink);
+    if (!result) return { meshId, report: null, applied: false, classifyOnly };
+
+    let effectiveResult = result;
+    let usedFallbackClassification = false;
+    let applied = true;
+
+    if (!classifyOnly) {
+      const qualityGate = evaluateNativeRepairQualityGate(result.report);
+      if (qualityGate.reject) {
+        console.warn(`[processGeometry] Rejecting native auto-repair result: ${qualityGate.reason}. Falling back to classify-only pass.`);
+        dropResident(core, [result.meshId]);
+        try {
+          options.onNativeProcessingStage?.('classifying');
+          const fallbackClassification = await runClassify(core, meshId, repairOpts);
+          if (fallbackClassification) {
+            effectiveResult = fallbackClassification;
+            usedFallbackClassification = true;
+          } else {
+            effectiveResult = {
+              ...result,
+              report: {
+                ...result.report,
+                fully_repaired: false,
+                residual_issues: [
+                  ...result.report.residual_issues,
+                  `Auto-repair output discarded: ${qualityGate.reason}`,
+                ],
+              },
+            };
+            applied = false;
+          }
+        } catch (fallbackError) {
+          console.warn('[processGeometry] Fallback classify-only pass failed after rejecting repair output; keeping original geometry.', fallbackError);
+          effectiveResult = {
+            ...result,
+            report: {
+              ...result.report,
+              fully_repaired: false,
+              residual_issues: [
+                ...result.report.residual_issues,
+                `Auto-repair output discarded: ${qualityGate.reason}`,
+                'Fallback classify-only pass failed; geometry kept as-is.',
+              ],
+            },
+          };
+          applied = false;
+        }
+      }
+    }
+
+    const { report } = effectiveResult;
+    const nativeSummary =
+      `[processGeometry] Native ${classifyOnly ? 'classification' : usedFallbackClassification ? 'repair/classification (fallback classify applied)' : 'repair/classification'} finished in ${(performance.now() - nativeStart).toFixed(0)}ms ` +
+      `(rust ${report.total_ms.toFixed(0)}ms; the rest is IPC). ` +
+      `pre=${report.pre.triangle_count}t/${report.pre.non_manifold_edges}nme/${report.pre.boundary_edges}be, ` +
+      `post=${report.post.triangle_count}t/${report.post.non_manifold_edges}nme/${report.post.boundary_edges}be, ` +
+      `watertight=${report.post.is_watertight}`;
+    console.log(nativeSummary);
+    void logToNativeFile('info', nativeSummary);
+    return { meshId: applied ? effectiveResult.meshId : meshId, report, applied, classifyOnly };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : String(err);
+    if (errMsg === 'MESH_IMPORT_CANCELLED_BY_USER') {
+      throw err; // Propagate cancellation — do not fall back to loading the model.
+    }
+    console.warn('[processGeometry] Native mesh repair failed; falling back to sanitized geometry.', err);
+    return { meshId, report: null, applied: false, classifyOnly };
+  } finally {
+    options.onNativeProcessingStage?.('postprocess');
+  }
+}
+
+/** What the prep before {@link finishGeometryPrep} found. */
+type GeometryPrep = {
+  meshDefects: MeshDefects;
+  /** Model-section triangles to split the support section off at, when it is not split yet. */
+  modelTriangleCount?: number | null;
+  sourceVertexCount: number;
+  startPrep: number;
+  nativeMs: number;
+};
+
+/** The tail every prep shares, on a geometry whose mesh is final: sections, AO, BVH, planes, edges. */
+async function finishGeometryPrep(
+  geometry: THREE.BufferGeometry,
+  prep: GeometryPrep,
+  options: ProcessGeometryOptions,
+): Promise<GeometryWithBounds> {
+  let { meshDefects } = prep;
+  if (prep.modelTriangleCount) {
+    const sections = buildSectionGeometries(geometry, prep.modelTriangleCount);
+    if (sections) meshDefects = { ...meshDefects, ...sections };
+  }
+  const { sourceVertexCount, nativeMs } = prep;
+  const prepMs = performance.now() - prep.startPrep;
   console.log(`[${new Date().toISOString()}] [processGeometry] Geometry Prep finished. Took ${prepMs.toFixed(2)}ms`);
   void logToNativeFile(
     'info',
@@ -905,46 +1093,20 @@ export async function loadStlBinaryStreaming(fileUrl: string): Promise<THREE.Buf
   }
 }
 
-/**
- * Use the Rust-side STL parser via Tauri IPC. Returns a welded indexed BufferGeometry.
- * Uses dynamic import to avoid loading @tauri-apps/api at module init time.
- */
-type NativeStlLoadResult = {
-  geometry: THREE.BufferGeometry;
-  originalTriangleCount: number;
-  previewTriangleCount: number;
-  modelTriangleCount?: number;
-  isPreview: boolean;
-  /** The classification the native loader already ran, for a single-body load. */
-  bakedClassification?: MeshHealthReport;
-};
-
-async function loadStlViaTauri(filePath: string, classify: boolean): Promise<NativeStlLoadResult | null> {
+/** Use the Rust-side mesh loader via Tauri IPC; the bodies stay resident in the native mesh store. */
+async function loadStlViaTauri(core: TauriCoreModule, filePath: string, classify: boolean): Promise<ResidentLoadResult> {
   try {
-    const bytes = await loadMeshFileFromNativePath(filePath, classify);
-    if (!bytes || bytes.byteLength === 0) return null;
-    const decoded = await decodeDfmx(bytes);
-    const geometry = mergeBodyGeometries(decoded.bodies);
-
-    console.log(
-      `[loadStlGeometry] Native loader loaded ${decoded.previewTriangleCount.toLocaleString()} triangles ` +
-      `(${(bytes.byteLength / 1_000_000).toFixed(0)} MB IPC transfer).`,
-    );
-    if (decoded.isPreview) {
+    const load = await loadResidentMesh(core, { kind: 'path', path: filePath }, classify);
+    const triangles = residentTriangleCount(load);
+    console.log(`[loadStlGeometry] Native loader loaded ${triangles.toLocaleString()} triangles.`);
+    if (load.isPreview) {
       console.warn(
         `[loadStlGeometry] Using a reduced native preview: ` +
-        `${decoded.originalTriangleCount.toLocaleString()} -> ` +
-        `${decoded.previewTriangleCount.toLocaleString()} triangles.`,
+        `${load.originalTriangleCount.toLocaleString()} -> ` +
+        `${triangles.toLocaleString()} triangles.`,
       );
     }
-    return {
-      geometry,
-      originalTriangleCount: decoded.originalTriangleCount,
-      previewTriangleCount: decoded.previewTriangleCount,
-      modelTriangleCount: decoded.modelTriangleCount,
-      isPreview: decoded.isPreview,
-      bakedClassification: decoded.report,
-    };
+    return load;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     console.error('[loadStlGeometry] Native STL loading failed.', error);
@@ -953,13 +1115,17 @@ async function loadStlViaTauri(filePath: string, classify: boolean): Promise<Nat
   }
 }
 
+/** A native load's resident bodies, and the core that holds them. */
+type NativeLoad = { core: TauriCoreModule; load: ResidentLoadResult };
+
 /**
  * Load every body of a mesh file natively. Tauri with an on-disk path only;
  * returns null everywhere else (and on any failure) so the caller falls back to
  * the renderer's own loaders.
  */
-async function loadNativeMeshBodies(filePath: string | undefined): Promise<THREE.BufferGeometry[] | null> {
-  if (!isTauriRuntime()) return null;
+async function loadNativeMeshBodies(filePath: string | undefined): Promise<NativeLoad | null> {
+  const core = await loadTauriCore();
+  if (!core) return null;
   if (!filePath) {
     // The native loader reads from disk, so a File with no path — a zip entry or
     // a synthesized file — can only go through the renderer's own loaders.
@@ -969,12 +1135,12 @@ async function loadNativeMeshBodies(filePath: string | undefined): Promise<THREE
   }
   try {
     // This path does not consume the report yet, so do not pay for the classify.
-    const decoded = await decodeDfmx(await loadMeshFileFromNativePath(filePath, false));
-    if (decoded.bodies.length === 0) return null;
+    const load = await loadResidentMesh(core, { kind: 'path', path: filePath }, false);
+    if (load.bodies.length === 0) return null;
     console.log(
-      `[${new Date().toISOString()}] [loadMeshFile] native loader returned ${decoded.bodies.length} bodies`,
+      `[${new Date().toISOString()}] [loadMeshFile] native loader returned ${load.bodies.length} bodies`,
     );
-    return decoded.bodies;
+    return { core, load };
   } catch (error) {
     console.warn('[loadMeshFile] native mesh load failed; falling back to the renderer loaders.', error);
     void logToNativeFile('warn', `[loadMeshFile] native mesh load failed; using the renderer loaders: ${String(error)}`);
@@ -1061,27 +1227,25 @@ export function classificationForPayload(
 async function loadNativeMeshBytes(
   buffer: Uint8Array,
   classify: boolean,
-): Promise<DecodedMesh | null> {
-  if (!isTauriRuntime()) return null;
+): Promise<NativeLoad | null> {
+  const core = await loadTauriCore();
+  if (!core) return null;
   try {
     // The phase nobody else can see, and the one a scene of print-sized models
     // waits on. "Round trip", not "transfer": the window contains the native
-    // command too (parse, classify and encode, whose duration the Rust log line has
+    // command too (parse, classify and store, whose duration the Rust log line has
     // on its own). The wire is not the problem — measured with a plain
     // `read_print_file_bytes` from the page, it delivers 110-135 MB/s with about
     // 3 ms of latency — so the interesting half of this number is the native side.
     // Logged to the file as well: it is what the import is argued with.
     const requested = performance.now();
-    const payload = await loadMeshBytes(buffer, classify);
-    const received = performance.now();
-    const decoded = await decodeDfmx(payload);
+    const load = await loadResidentMeshBytes(core, buffer, classify);
     const timing =
-      `[loadMeshFile] native payload ${(payload.byteLength / 1_000_000).toFixed(1)} MB, ` +
-      `round trip ${(received - requested).toFixed(0)}ms including the native load ` +
-      `(${decoded.bodies.length} bodies, ${decoded.previewTriangleCount.toLocaleString()} triangles)`;
+      `[loadMeshFile] native load round trip ${(performance.now() - requested).toFixed(0)}ms ` +
+      `(${load.bodies.length} bodies, ${residentTriangleCount(load).toLocaleString()} triangles)`;
     console.log(timing);
     void logToNativeFile('info', timing);
-    return decoded.bodies.length > 0 ? decoded : null;
+    return load.bodies.length > 0 ? { core, load } : null;
   } catch (error) {
     console.warn('[loadMeshFile] native byte load failed; falling back to the renderer loaders.', error);
     void logToNativeFile('warn', `[loadMeshFile] native byte load failed; using the renderer loaders: ${String(error)}`);
@@ -1093,10 +1257,9 @@ async function loadNativeMeshBytes(
  * Load a mesh from a byte range of a file on disk, natively.
  *
  * The VOXL twin of the byte-source loader: the container already told us where each
- * model's mesh chunk sits, so the native side reads and inflates it and nothing
- * crosses the IPC until the finished `DFMX` payload comes back. Same payload, same
- * decode, same prep as every other native load — which is what keeps the two paths
- * from drifting.
+ * model's mesh chunk sits, so the native side reads, inflates and keeps it, and
+ * nothing crosses the IPC but the prepared mesh. Same load, same prep as every
+ * other native load — which is what keeps the two paths from drifting.
  */
 export async function loadMeshGeometryFromRange(
   sourcePath: string,
@@ -1104,73 +1267,59 @@ export async function loadMeshGeometryFromRange(
   fileName: string | undefined,
   options: ProcessGeometryOptions = {},
 ): Promise<GeometryWithBounds> {
-  const payload = await loadMeshRangeFromNativePath({
-    sourcePath,
-    offset: range.offset,
-    compressedSize: range.compressedSize,
-    compression: range.compression,
-    classify: wantsLoaderClassification(options),
-    bakeClientId: await bakeClientForLoad(),
-  });
-  const decoded = await decodeDfmx(payload);
-  const merged = mergeBodyGeometries(decoded.bodies);
-  // Before prep, while `merged` is still the loader's mesh: a classify or repair pass
-  // below replaces the position attribute, and the kept mesh has to go stale with it.
-  if (decoded.keptMeshId) rememberKeptMesh(merged, decoded.keptMeshId);
-  try {
-    return await processGeometry(merged, {
-      ...options,
-      bakedClassification: classificationForPayload(
-        decoded.report,
-        options.bakedClassification,
-        decoded.previewTriangleCount,
-      ),
-    });
-  } catch (error) {
-    releaseKeptMesh(merged);
-    throw error;
+  const core = await loadTauriCore();
+  if (!core) {
+    throw new Error('Native mesh loading is only available in DragonFruit Desktop (Tauri runtime).');
   }
-}
-/** Merge native bodies into one geometry, preserving their relative positions. */
-function mergeBodyGeometries(bodies: THREE.BufferGeometry[]): THREE.BufferGeometry {
-  if (bodies.length === 1) return bodies[0];
-  const merged = mergeGeometries(bodies, false);
-  if (!merged) throw new Error('Failed to merge mesh bodies.');
-  return merged;
+  const load = await loadResidentMesh(core, {
+    kind: 'range',
+    path: sourcePath,
+    offset: range.offset,
+    length: range.compressedSize,
+    compression: range.compression,
+  }, wantsLoaderClassification(options));
+  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
+    ...options,
+    bakedClassification: classificationForPayload(
+      load.report ?? undefined,
+      options.bakedClassification,
+      residentTriangleCount(load),
+    ),
+  });
 }
 
 export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
   // In Tauri with a file path, use the Rust-side STL parser.
   // It reads the file directly from disk, welds it, and avoids
   // holding the raw STL bytes in webview memory — critical for huge files.
-  if (isTauriRuntime() && options.filePath) {
+  const core = options.filePath ? await loadTauriCore() : null;
+  if (core && options.filePath) {
     // A classify-only import has nothing left to run: ask the loader to classify
-    // so it ships the report and the geometry already section-ordered, rather
-    // than staging the mesh back for the same answer.
-    const nativeResult = await loadStlViaTauri(options.filePath, wantsLoaderClassification(options));
-    if (nativeResult) {
-      const processed = await processGeometry(nativeResult.geometry, {
-        ...options,
-        _isNativePreview: nativeResult.isPreview,
-        _nativeModelTriangleCount: nativeResult.modelTriangleCount,
-        // The loader's report when it classified, the caller's stored one when it
-        // still fits this payload, and nothing when neither holds: that last case
-        // is what sends prep down the classify pass.
-        bakedClassification: classificationForPayload(
-          nativeResult.bakedClassification,
-          options.bakedClassification,
-          nativeResult.previewTriangleCount,
-        ),
-        ...(nativeResult.isPreview ? { nativeProcessingMode: 'none' as const } : {}),
-      });
-      if (nativeResult.isPreview) {
-        processed.nativePreview = {
-          originalTriangleCount: nativeResult.originalTriangleCount,
-          previewTriangleCount: nativeResult.previewTriangleCount,
-        };
-      }
-      return processed;
+    // so it ships the report and the mesh already section-ordered, rather
+    // than running the same pass again.
+    const load = await loadStlViaTauri(core, options.filePath, wantsLoaderClassification(options));
+    const triangles = residentTriangleCount(load);
+    const processed = await processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
+      ...options,
+      _isNativePreview: load.isPreview,
+      _nativeModelTriangleCount: load.modelTriangleCount ?? undefined,
+      // The loader's report when it classified, the caller's stored one when it
+      // still fits this payload, and nothing when neither holds: that last case
+      // is what sends prep down the classify pass.
+      bakedClassification: classificationForPayload(
+        load.report ?? undefined,
+        options.bakedClassification,
+        triangles,
+      ),
+      ...(load.isPreview ? { nativeProcessingMode: 'none' as const } : {}),
+    });
+    if (load.isPreview) {
+      processed.nativePreview = {
+        originalTriangleCount: load.originalTriangleCount,
+        previewTriangleCount: triangles,
+      };
     }
+    return processed;
   }
 
   // Try streaming binary STL parser — avoids holding the entire file as ArrayBuffer
@@ -1209,18 +1358,19 @@ export async function loadStlGeometry(fileUrl: string, options: ProcessGeometryO
  * one, is derived later like every other model's (`displayMesh.ts`).
  */
 export async function loadStlGeometryFromBuffer(buffer: Uint8Array, options: ProcessGeometryOptions = {}): Promise<GeometryWithBounds> {
-  // Native first when there is one: a single round trip parses and classifies the
-  // bytes, where the renderer path parses in JS and then stages the
-  // mesh back for the classifier. A VOXL model or a file out of a zip arrives as
-  // bytes, so it never has a path for `load_mesh_file` to use.
-  const decoded = await loadNativeMeshBytes(buffer, wantsLoaderClassification(options));
-  if (decoded) {
-    return processGeometry(mergeBodyGeometries(decoded.bodies), {
+  // Native first when there is one: a single round trip parses, classifies and keeps
+  // the bytes, where the renderer path parses in JS and then uploads the
+  // mesh for the classifier. A VOXL model or a file out of a zip arrives as
+  // bytes, so it never has a path for `mesh_load_resident` to use.
+  const native = await loadNativeMeshBytes(buffer, wantsLoaderClassification(options));
+  if (native) {
+    const { core, load } = native;
+    return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), {
       ...options,
       bakedClassification: classificationForPayload(
-        decoded.report,
+        load.report ?? undefined,
         options.bakedClassification,
-        decoded.previewTriangleCount,
+        residentTriangleCount(load),
       ),
     });
   }
@@ -1310,9 +1460,10 @@ async function tryLoadFast3mf(fileUrl: string): Promise<THREE.Group | null> {
 }
 
 export async function load3mfGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const nativeBodies = await loadNativeMeshBodies(options?.filePath);
-  if (nativeBodies) {
-    return processGeometry(mergeBodyGeometries(nativeBodies), options);
+  const native = await loadNativeMeshBodies(options?.filePath);
+  if (native) {
+    const { core, load } = native;
+    return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), options);
   }
 
   // Try the fast SAX/worker-based loader first for large archives
@@ -1491,12 +1642,54 @@ export async function load3mfGeometryMergedWithSplitData(
     return result;
   };
 
-  const nativeBodies = await loadNativeMeshBodies(options?.filePath);
-  if (nativeBodies) {
-    const mergedRaw = mergeBodyGeometries(nativeBodies);
-    const merged = await processGeometry(mergedRaw, options);
-    const splitBodies = await processBodiesInModelSpace(nativeBodies, merged, mergedRaw);
-    return { merged, splitBodies };
+  const native = await loadNativeMeshBodies(options?.filePath);
+  if (native) {
+    const { core, load } = native;
+    const bodyIds = load.bodies.map((body) => body.meshId);
+    if (bodyIds.length === 1) {
+      return { merged: await processResidentMesh(core, bodyIds, residentPrepSource(load), options), splitBodies: [] };
+    }
+    // The bodies stay resident until each is placed in the merged model's space, as
+    // `processBodiesInModelSpace` does for the renderer's bodies.
+    const unplaced = new Set(bodyIds);
+    try {
+      const mergedId = await concatResident(core, bodyIds);
+      let rawMin: [number, number, number];
+      try {
+        ({ min: rawMin } = await core.invoke<{ min: [number, number, number]; max: [number, number, number] }>(
+          'mesh_store_bbox',
+          { meshId: mergedId },
+        ));
+      } catch (error) {
+        dropResident(core, [mergedId]);
+        throw error;
+      }
+      const merged = await processResidentMesh(core, [mergedId], residentPrepSource(load), options);
+      const offset = merged.bbox.min.clone().sub(new THREE.Vector3(...rawMin));
+      const matrix = new THREE.Matrix4().makeTranslation(offset.x, offset.y, offset.z).elements;
+      const splitBodies: GeometryWithBounds[] = [];
+      for (const body of load.bodies) {
+        const placed = await core.invoke<{ meshId: string }>('mesh_store_transform', {
+          meshId: body.meshId,
+          pre: null,
+          matrix,
+          post: null,
+          mode: 'oneRounding',
+          swapWhenMirrored: false,
+        });
+        unplaced.delete(body.meshId);
+        if (placed.meshId !== body.meshId) dropResident(core, [body.meshId]);
+        splitBodies.push(await processResidentMesh(
+          core,
+          [placed.meshId],
+          { repairedFloats: 0, totalVertices: body.vertexCount, triangleCount: body.triangleCount },
+          { ...options, center: false },
+        ));
+      }
+      return { merged, splitBodies };
+    } finally {
+      if (unplaced.size > 0) dropResident(core, [...unplaced]);
+    }
   }
 
   // Get raw individual geometries with their world transforms applied
@@ -1574,9 +1767,10 @@ export async function load3mfGeometryMergedWithSplitData(
 }
 
 export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const nativeBodies = await loadNativeMeshBodies(options?.filePath);
-  if (nativeBodies) {
-    return processGeometry(mergeBodyGeometries(nativeBodies), options);
+  const native = await loadNativeMeshBodies(options?.filePath);
+  if (native) {
+    const { core, load } = native;
+    return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), options);
   }
 
   return new Promise((resolve, reject) => {
@@ -1606,27 +1800,44 @@ export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometry
   });
 }
 
-/**
- * Load a STEP file through the native tessellator. There is no renderer
- * fallback: a B-rep cannot be drawn without a CAD kernel, so a refusal (or the
- * web build, which has no native side) surfaces as an error naming the reason.
- */
-export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  if (!isTauriRuntime()) {
+/** The Tauri core a STEP load needs: a B-rep cannot be drawn without the native CAD readers. */
+async function stepCore(): Promise<TauriCoreModule> {
+  const core = await loadTauriCore();
+  if (!core) {
     throw new Error('STEP import needs the desktop app. Export STL or 3MF to import it here.');
   }
+  return core;
+}
+
+/** Prepares a native STEP load's resident bodies as one model; a file with none is refused. */
+function processStepLoad(
+  core: TauriCoreModule,
+  load: ResidentLoadResult,
+  options?: ProcessGeometryOptions,
+): Promise<GeometryWithBounds> {
+  if (load.bodies.length === 0) {
+    throw new Error('STEP: the file has no solid bodies.');
+  }
+  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), options);
+}
+
+/**
+ * Load a STEP file through the native tessellator. There is no renderer
+ * fallback, so a refusal (or the web build, which has no native side)
+ * surfaces as an error naming the reason.
+ */
+export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
+  const core = await stepCore();
   const filePath = options?.filePath;
-  const decoded = filePath
-    ? await decodeDfmx(await loadMeshFileFromNativePath(filePath, false, options?.stepTolerance))
-    : await decodeDfmx(await loadMeshBytes(
+  const load = filePath
+    ? await loadResidentMesh(core, { kind: 'path', path: filePath }, false, options?.stepTolerance)
+    : await loadResidentMeshBytes(
+      core,
       new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()),
       false,
       options?.stepTolerance,
-    ));
-  if (decoded.bodies.length === 0) {
-    throw new Error('STEP: the file has no solid bodies.');
-  }
-  return processGeometry(mergeBodyGeometries(decoded.bodies), options);
+    );
+  return processStepLoad(core, load, options);
 }
 
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
@@ -1639,11 +1850,8 @@ export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fil
 
   if (fileUrlOrBuffer instanceof Uint8Array) {
     if (isStep) {
-      const decoded = await decodeDfmx(await loadMeshBytes(fileUrlOrBuffer, false, opts?.stepTolerance));
-      if (decoded.bodies.length === 0) {
-        throw new Error('STEP: the file has no solid bodies.');
-      }
-      return processGeometry(mergeBodyGeometries(decoded.bodies), opts);
+      const core = await stepCore();
+      return processStepLoad(core, await loadResidentMeshBytes(core, fileUrlOrBuffer, false, opts?.stepTolerance), opts);
     }
     return loadStlGeometryFromBuffer(fileUrlOrBuffer, opts);
   }

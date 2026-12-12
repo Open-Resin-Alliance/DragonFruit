@@ -72,6 +72,29 @@ pub fn build_triangles_projected(
         .collect()
 }
 
+/// Appends [`build_triangles`] of `triangles` to `out`, or
+/// [`build_triangles_projected`] when `proj` is given; corners 1 and 2 are
+/// swapped when `flip`.
+pub(crate) fn extend_triangles(
+    out: &mut Vec<Triangle>,
+    positions: &[[f32; 3]],
+    triangles: &[[u32; 3]],
+    flip: bool,
+    proj: Option<&PixelProjection>,
+) {
+    out.extend(triangles.iter().map(|&[a, b, c]| {
+        let (b, c) = if flip { (c, b) } else { (b, c) };
+        let [a, b, c] = [a, b, c].map(|v| positions[v as usize]);
+        let mut tri = triangle_from_corners(a, b, c);
+        if let Some(proj) = proj {
+            [tri.px_ax, tri.px_ay] = [proj.x(a[0]), proj.y(a[1])];
+            [tri.px_bx, tri.px_by] = [proj.x(b[0]), proj.y(b[1])];
+            [tri.px_cx, tri.px_cy] = [proj.x(c[0]), proj.y(c[1])];
+        }
+        tri
+    }));
+}
+
 fn triangle_from_corners(a: [f32; 3], b: [f32; 3], c: [f32; 3]) -> Triangle {
     let a = Vec3 {
         x: a[0],

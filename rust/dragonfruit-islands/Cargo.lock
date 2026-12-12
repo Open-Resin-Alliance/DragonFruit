@@ -394,7 +394,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-mesh-core"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "ahash",
  "bytemuck",
@@ -405,13 +405,15 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.6.0"
+version = "3.7.0"
 dependencies = [
  "aes",
  "base64",
+ "bytemuck",
  "cbc",
  "crc32fast",
  "crossbeam-channel",
+ "dragonfruit-mesh-core",
  "libdeflater",
  "lumen-format",
  "md-5",

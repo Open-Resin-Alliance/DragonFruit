@@ -1461,26 +1461,25 @@ pub struct OverhangScan {
     pub stability: Option<StabilityReport>,
 }
 
-/// Tauri IPC command: classify a stored world-space mesh's overhang regions with
-/// projected-footprint masks, plus the topple report
+/// Tauri IPC command: classify the overhang regions of a stored mesh placed in
+/// world space by `world`, with projected-footprint masks, plus the topple report
 /// ([`compute_stability_report`]) on the same mesh.
 ///
-/// The frontend stores exactly the mesh it renders, so the returned
-/// `triangleIds` index the rendered geometry. The command consumes the stored
-/// mesh. This command is the one every model passes through — the sideload path
-/// re-classifies here because its triangle ids do not match the rendered
-/// geometry, and the client-side fallback has nowhere else to run — so the
-/// report is logged here rather than from `scan_islands_from_path`.
+/// The frontend names the resident mesh it renders, and the placed mesh keeps
+/// its triangle order, so the returned `triangleIds` index the rendered geometry.
+/// The stored mesh stays in the store. The Islands panel runs it when the
+/// combined scan fails, and logs the topple report.
 #[tauri::command]
 pub async fn scan_overhangs_staged(
     mesh_id: String,
+    world: crate::mesh_resident::WorldTransform,
     self_support_angle_deg: f32,
     px_mm: f32,
     label: Option<String>,
     has_raft: Option<bool>,
 ) -> Result<OverhangScan, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let mesh = crate::take_stored_mesh(&mesh_id, "Staged overhang scan")?;
+        let mesh = world.apply(&*crate::stored_mesh(&mesh_id, "Staged overhang scan")?);
 
         let (regions, report) = overhang_and_stability(
             &mesh,
@@ -2358,7 +2357,17 @@ mod tests {
     }
 
     fn scan_stored(mesh_id: String) -> Result<OverhangScan, String> {
-        tauri::async_runtime::block_on(scan_overhangs_staged(mesh_id, 45.0, 0.5, None, None))
+        use crate::mesh_resident::{WorldMode, WorldTransform};
+        let identity = WorldTransform {
+            center: [0.0; 3],
+            matrix: [
+                1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+            ],
+            mode: WorldMode::OneRounding,
+        };
+        tauri::async_runtime::block_on(scan_overhangs_staged(
+            mesh_id, identity, 45.0, 0.5, None, None,
+        ))
     }
 
     /// What a scan found, without the perimeter loops, whose starting vertex varies from run
@@ -2408,11 +2417,12 @@ mod tests {
     }
 
     #[test]
-    fn an_overhang_scan_consumes_its_stored_mesh() {
-        let id = store_soup("overhang-consumes", &unit_cube_soup());
-        scan_stored(id.clone()).unwrap();
-        let err = scan_stored(id).unwrap_err();
-        assert!(err.starts_with("mesh-store/unknown"), "{err}");
+    fn an_overhang_scan_leaves_its_stored_mesh() {
+        let id = store_soup("overhang-leaves", &unit_cube_soup());
+        let first = region_json(&scan_stored(id.clone()).unwrap().regions);
+        let second = region_json(&scan_stored(id.clone()).unwrap().regions);
+        assert_eq!(first, second);
+        crate::mesh_store::global().drop_ids(&[id]);
     }
 
     #[test]
@@ -2427,7 +2437,7 @@ mod tests {
         assert!(err.starts_with("mesh-store/wrong_kind"), "{err}");
         assert!(
             store.read_bytes(&buffer).is_ok(),
-            "a failed take leaves the entry"
+            "a failed read leaves the entry"
         );
 
         let empty = store_soup("overhang-errors", &[]);

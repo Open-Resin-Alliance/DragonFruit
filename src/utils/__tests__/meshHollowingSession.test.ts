@@ -5,6 +5,7 @@ import * as THREE from 'three';
 import { decodeDfim, encodeDfim } from '../dfim';
 import { openHollowSession, previewHollowSession, type HollowOptions } from '../meshHollowing';
 import { NativeMeshStoreError } from '../nativeMeshStore';
+import { residentMeshId } from '../residentMesh';
 import { installFakeWindow } from './helpers/fakeWindow';
 
 type FakeEntry =
@@ -109,17 +110,19 @@ test('a hollow session is reused for its source and dropped when the source chan
     const second = await openHollowSession(triangles(3), 'reuse::b');
     assert.ok(second && second !== first);
     await settle();
-    assert.deepEqual([...store.entries.keys()], [second], 'only the open session is left: inputs and the old session are dropped');
+    const sessions = [...store.entries].filter(([, entry]) => entry.kind === 'session').map(([id]) => id);
+    assert.deepEqual(sessions, [second], 'the old session is dropped');
   } finally {
     restore();
   }
 });
 
-test('a hollow preview reads the outputs it needs and leaves nothing behind', async () => {
+test('a hollow preview reads the outputs it needs and leaves only the session and its source', async () => {
   const store = fakeHollowStore();
   const restore = installFakeWindow({ __TAURI_INTERNALS__: { invoke: store.invoke } });
   try {
-    const sessionId = await openHollowSession(triangles(4), 'outputs::a');
+    const source = triangles(4);
+    const sessionId = await openHollowSession(source, 'outputs::a');
     assert.ok(sessionId);
     await settle();
     const result = await previewHollowSession(sessionId, cavityOptions);
@@ -132,7 +135,7 @@ test('a hollow preview reads the outputs it needs and leaves nothing behind', as
     assert.equal(result.infill, undefined, 'a cavity preview does not read the infill');
     assert.deepEqual([...(result.removedVoxelCenters ?? [])], [1, 2, 3, 4, 5, 6]);
     assert.deepEqual([...(result.removedVoxelIndices ?? [])], [7, 9]);
-    assert.deepEqual([...store.entries.keys()], [sessionId], 'every output id was read or dropped');
+    assert.deepEqual([...store.entries.keys()], [residentMeshId(source), sessionId], 'every output id was read or dropped');
   } finally {
     restore();
   }

@@ -286,7 +286,8 @@ export function resolveSceneTipShrinkPercent(job: SceneSliceJob): number {
 export function buildSceneSliceRun(
   job: SceneSliceJob,
   geometry: SceneSliceGeometry,
-  inputPath: string,
+  /** The mesh `slice run` reads: an input path, or `--assembly <dir>`. */
+  input: readonly string[],
   outputPath: string,
   jobPath: string,
 ): SceneSliceRun {
@@ -294,7 +295,7 @@ export function buildSceneSliceRun(
     // No printer: raw engine defaults, as `slice run` itself would use.
     return {
       args: [
-        'slice', 'run', inputPath, '-o', outputPath,
+        'slice', 'run', ...input, '-o', outputPath,
         '--layer-height', job.layerHeight,
         '--build-width-mm', job.buildWidth,
         '--build-depth-mm', job.buildDepth,
@@ -320,12 +321,14 @@ export function buildSceneSliceRun(
 
   // The app's defaults for what its performance settings decide. The model
   // triangle count is the split point for baked supports in `mesh.dfim`;
-  // 0 lets `slice run` treat the whole mesh as model geometry.
-  const payload = toNativeMetadataPayload(
-    buildNativeSliceJob(assembled, { pngCompressionMode: 'auto', aaOnSupportsFallback: false, modelTriangleCount: geometry.modelTriangleCount ?? 0 }),
-  );
+  // without one `slice run` takes the count from its input (the assembly's own,
+  // or the whole mesh as model geometry).
+  const payload = {
+    ...toNativeMetadataPayload(buildNativeSliceJob(assembled, { pngCompressionMode: 'auto', aaOnSupportsFallback: false })),
+    ...(geometry.modelTriangleCount ? { model_triangle_count: geometry.modelTriangleCount } : {}),
+  };
   return {
-    args: ['slice', 'run', inputPath, '-o', outputPath, '--job', jobPath, '--json'],
+    args: ['slice', 'run', ...input, '-o', outputPath, '--job', jobPath, '--json'],
     assembled,
     jobJson: JSON.stringify(payload),
   };

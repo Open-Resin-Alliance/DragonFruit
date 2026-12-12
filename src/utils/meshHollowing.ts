@@ -1,8 +1,8 @@
 /**
  * The frontend's side of voxel hollowing. Every pass runs on the native mesh store
- * (`nativeMeshStore.ts`): the one-shot hollow on a mesh put for the length of the call, and
- * the preview on a session the store holds, opened once per source geometry and named by id
- * in each call. Each output comes back as an id, read once and dropped here; see
+ * (`nativeMeshStore.ts`): the one-shot hollow and the session on the source geometry's
+ * resident mesh (`residentMesh.ts`). A hollowed mesh that replaces a model stays resident;
+ * every other output comes back as an id, read once and dropped here; see
  * `docs/dev/native-mesh-store.md`.
  */
 import * as THREE from 'three';
@@ -12,8 +12,8 @@ import {
   readNativeBuffer,
   readNativeMesh,
   resultMeshId,
-  withNativeMesh,
 } from './nativeMeshStore';
+import { geometryFromResident, withResidentMesh } from './residentMesh';
 import type { IndexedMeshArrays } from './dfim';
 import { type TauriCoreModule, loadTauriCore } from './tauriMeshBridge';
 
@@ -74,6 +74,21 @@ export interface HollowResult {
   removedVoxelIndices?: Uint32Array;
   blockedVoxelCenters?: Float32Array;
   blockedVoxelIndices?: Uint32Array;
+}
+
+/** A hollow whose mesh stays resident under `meshId`. */
+export interface StoredHollowResult {
+  report: HollowReport;
+  meshId: string;
+  /** Interior cavity surface mesh (for Interior View Mode). */
+  cavity?: IndexedMeshArrays;
+}
+
+/** A hollow that replaces a model: `geometry` views its resident mesh. */
+export interface AppliedHollowResult {
+  report: HollowReport;
+  geometry: THREE.BufferGeometry;
+  cavity?: IndexedMeshArrays;
 }
 
 /** Request for the Rust-side lasso voxel selection. Mirrors the model
@@ -163,19 +178,62 @@ async function collectHollowOutputs(
   }
 }
 
+/**
+ * Collects a hollow that replaces its source: the mesh stays resident, the cavity is read when
+ * `cavity` is set, and every other id is dropped.
+ */
+async function collectStoredHollow(
+  core: TauriCoreModule,
+  reportJson: string,
+  command: string,
+  { cavity = true }: { cavity?: boolean } = {},
+): Promise<StoredHollowResult> {
+  const raw = JSON.parse(reportJson) as HollowReport & HollowOutputIds;
+  const meshId = resultMeshId(raw, command);
+  const others = HOLLOW_OUTPUT_ID_KEYS.flatMap((key) => (key !== 'meshId' && raw[key] ? [raw[key]] : []));
+  const report = { ...raw };
+  for (const key of HOLLOW_OUTPUT_ID_KEYS) delete report[key];
+  try {
+    const cavityMesh = cavity && raw.cavityId
+      ? await readNativeMesh(core, raw.cavityId, { release: true })
+      : undefined;
+    return { report, meshId, cavity: cavityMesh };
+  } catch (error) {
+    await dropNativeMeshes(core, [meshId]).catch(() => undefined);
+    throw error;
+  } finally {
+    await dropNativeMeshes(core, others).catch(() => undefined);
+  }
+}
+
+/** Hollows the stored mesh `meshId` once, leaving the input as it was. */
+export async function hollowStoredMesh(
+  core: TauriCoreModule,
+  meshId: string,
+  options: HollowOptions,
+  { cavity = true }: { cavity?: boolean } = {},
+): Promise<StoredHollowResult> {
+  const reportJson = await core.invoke<string>('mesh_hollow_staged', {
+    optionsJson: JSON.stringify(options),
+    meshId,
+  });
+  return collectStoredHollow(core, reportJson, 'mesh_hollow_staged', { cavity });
+}
+
+async function appliedHollow(core: TauriCoreModule, stored: StoredHollowResult): Promise<AppliedHollowResult> {
+  return { report: stored.report, geometry: await geometryFromResident(core, stored.meshId), cavity: stored.cavity };
+}
+
 /** Hollows a geometry once, with no session: the output path, where nothing is previewed. */
 export async function hollowFromGeometry(
   geometry: THREE.BufferGeometry,
   options: HollowOptions,
-): Promise<HollowResult | null> {
+): Promise<AppliedHollowResult | null> {
   const core = await loadTauriCore();
   if (!core) return null;
 
-  const optionsJson = JSON.stringify(options);
-  return withNativeMesh(core, geometry, async (meshId) => {
-    const reportJson = await core.invoke<string>('mesh_hollow_staged', { optionsJson, meshId });
-    return collectHollowOutputs(core, reportJson, 'mesh_hollow_staged');
-  });
+  const stored = await withResidentMesh(core, geometry, (meshId) => hollowStoredMesh(core, meshId, options));
+  return appliedHollow(core, stored);
 }
 
 /** The hollow session open for the geometry being previewed, keyed by the caller's source key. */
@@ -199,7 +257,7 @@ export async function openHollowSession(
   }
 
   const previous = openSession;
-  const sessionId = withNativeMesh(core, geometry, (meshId) => (
+  const sessionId = withResidentMesh(core, geometry, (meshId) => (
     core.invoke<string>('mesh_hollow_session_open', { meshId })
   ));
   const opened = { sourceKey, sessionId };
@@ -261,14 +319,14 @@ export async function previewHollowSession(
 export async function applyHollowSession(
   sessionId: string,
   options: HollowOptions,
-): Promise<HollowResult | null> {
+): Promise<AppliedHollowResult | null> {
   const core = await loadTauriCore();
   if (!core) return null;
 
   const reportJson = await invokeOnSession<string>(core, sessionId, 'mesh_hollow_session_apply', {
     optionsJson: JSON.stringify(options),
   });
-  return collectHollowOutputs(core, reportJson, 'mesh_hollow_session_apply');
+  return appliedHollow(core, await collectStoredHollow(core, reportJson, 'mesh_hollow_session_apply'));
 }
 
 /** Rust-side lasso selection of the FULL through-depth cavity voxel column

@@ -520,7 +520,6 @@ export function buildNativeSliceJob(assembled: AssembledSliceJob, options: {
   pngCompressionMode: PngCompressionStrategy;
   /** Used when the anti-aliasing request did not decide `aaOnSupports`. */
   aaOnSupportsFallback: boolean;
-  modelTriangleCount: number;
 }) {
   const antiAliasing = assembled.antiAliasing;
   const pngCompressionStrategy = resolvePngCompressionStrategy(
@@ -564,7 +563,6 @@ export function buildNativeSliceJob(assembled: AssembledSliceJob, options: {
     ditherEnabled: assembled.ditherEnabled,
     ditherBitDepth: assembled.ditherBitDepth,
     ditherDeviceGamma: assembled.ditherDeviceGamma,
-    modelTriangleCount: options.modelTriangleCount,
     supportHaloEnabled: antiAliasing.supportHaloEnabled,
     supportHaloRadiusMm: antiAliasing.supportHaloRadiusMm,
     supportHaloInverseScalePercent: antiAliasing.supportHaloInverseScalePercent,

@@ -1,6 +1,6 @@
 [package]
 name = "dragonfruit-slicing-engine"
-version = "3.6.0"
+version = "3.7.0"
 edition = "2021"
 
 [lib]
@@ -25,6 +25,8 @@ time = "=0.3.47"
 time-core = "=0.1.8"
 crossbeam-channel = "0.5.15"
 sysinfo = "0.38"
+bytemuck = "1"
+dragonfruit-mesh-core = { path = "../dragonfruit-mesh-core" }
 
 md-5 = "0.10"
 

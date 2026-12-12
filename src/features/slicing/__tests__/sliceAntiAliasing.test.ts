@@ -396,7 +396,6 @@ test('When supportHaloAuto is true, resolveEffectiveAaSettings, resolveSliceAnti
   const nativeJob12k = buildNativeSliceJob(assembled12k, {
     pngCompressionMode: 'auto',
     aaOnSupportsFallback: false,
-    modelTriangleCount: 12,
   });
   assert.equal(nativeJob12k.supportHaloEnabled, true);
   assert.equal(nativeJob12k.supportHaloRadiusMm, 0.15);
@@ -478,7 +477,6 @@ test('Support Halo settings propagate across resolveEffectiveAaSettings, resolve
   const nativeJob = buildNativeSliceJob(assembled, {
     pngCompressionMode: 'auto',
     aaOnSupportsFallback: false,
-    modelTriangleCount: 12,
   });
   assert.equal(nativeJob.antiAliasingLevel, 'Off');
   assert.equal(nativeJob.supportHaloEnabled, true);
