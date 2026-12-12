@@ -53,6 +53,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "ahash"
+version = "0.8.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee2b2e91eb5db869ce567ad25f44ac14e1e3d1017d9866214b4314c108909860"
+dependencies = [
+ "cfg-if",
+ "getrandom 0.4.2",
+ "once_cell",
+ "serde",
+ "version_check",
+ "zerocopy",
+]
+
+[[package]]
 name = "anstream"
 version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -203,6 +217,20 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
+dependencies = [
+ "bytemuck_derive",
+]
+
+[[package]]
+name = "bytemuck_derive"
+version = "1.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
 
 [[package]]
 name = "cbc"
@@ -447,10 +475,11 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-cli"
-version = "2.2.0"
+version = "2.3.0"
 dependencies = [
  "clap",
  "dragonfruit-islands",
+ "dragonfruit-mesh-core",
  "dragonfruit-slicing-engine",
  "flate2",
  "libc",
@@ -465,8 +494,10 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-islands"
-version = "0.1.2"
+version = "0.2.0"
 dependencies = [
+ "bytemuck",
+ "dragonfruit-mesh-core",
  "dragonfruit-slicing-engine",
  "indexmap",
  "log",
@@ -476,8 +507,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "dragonfruit-mesh-core"
+version = "0.10.0"
+dependencies = [
+ "ahash",
+ "bytemuck",
+ "rayon",
+ "serde",
+ "smallvec",
+]
+
+[[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.5.0"
+version = "3.6.0"
 dependencies = [
  "aes",
  "base64",
@@ -1326,6 +1368,12 @@ name = "slab"
 version = "0.4.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
+
+[[package]]
+name = "smallvec"
+version = "1.16.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 
 [[package]]
 name = "strsim"

@@ -109,24 +109,16 @@ grep -rhoE '\binvoke(<[^>]*>)?\(' src plugins --include=*.ts --include=*.tsx \
 
 ## Baked ambient occlusion (`bake_vertex_occlusion`)
 
-`bake_vertex_occlusion(rays?, reach_mm?)` bakes per-vertex ambient occlusion for
-a mesh passed **in the request body** as a raw little-endian `f32` triangle soup
-(9 floats per triangle). The response is the values as little-endian `f32`, one
-per soup corner in the order they were sent, so the frontend maps them onto the
-geometry it sent — through the index buffer, when the geometry has one.
+`bake_vertex_occlusion({ meshId, expectedVertices, rays? })` bakes per-vertex ambient
+occlusion for an indexed mesh in the native mesh store (`dev/native-mesh-store.md`) and takes
+the entry. The response is the values as little-endian `f32`, one per vertex in the mesh's
+vertex order, which is the geometry's own vertex table, so the frontend attaches them as they
+are.
 
-**Why the body and not the staging buffer.** It is an instance of the
-geometry-indexed rule in *Conventions to respect* above: staging is process-wide
-mutable state shared with the mesh passes still on it (shrink-wrap, slicing), so a bake
-that read it could compute occlusion for a different mesh than the one the values were
-attached to. Raw bytes rather than a JSON `Vec<f32>` because a print-sized soup
-is millions of floats and the JS side already has a byte buffer.
-
-The command logs `soup corners -> welded vertices`; that ratio is this feature's
-diagnostic. Occlusion is one value per soup corner, merged only where corners are
-genuinely shared, so a ratio of 3.0 means nothing welded (the values are then
-per-triangle, which reads as a mosaic) and a count that does not divide the corners
-means the model's topology is not what the caller assumed.
+**Why an id.** It is an instance of the geometry-indexed rule in *Conventions to respect*
+above: the id names exactly the mesh the caller kept or put, whose vertices are the
+geometry's own, and `expectedVertices` (the geometry's `position.count`, `0` to skip the
+check) refuses one whose vertex count moved on.
 
 The algorithm lives in `dragonfruit-mesh-core::vertex_occlusion` (testable
 without Tauri, `cargo test -p dragonfruit-mesh-core`), the boundary is
@@ -163,13 +155,9 @@ flat one spends 4.8 s.
 What the traversal spends its time on is proving the *nearest* hit, so the cheapest
 gains are the ones that stop proving it earlier. It may now stop at the first hit
 inside the falloff plateau rather than the nearest hit overall, because a hit there
-weighs full strength either way — a tenth of the bake on the 2.78M model. The weld
-also returns its corner-to-vertex map instead of the bake replaying the traversal
-and quantisation to rebuild it, which removes a second hash pass over every corner
-(7%) and, more to the point, the two independent chances to disagree about which
-corners are the same vertex — the bug class that put occlusion on the wrong
-vertices. Only the first of those changed any value, and not by a bit: both models'
-output checksums are identical before and after.
+weighs full strength either way — a tenth of the bake on the 2.78M model. The bake runs
+on the stored mesh's own vertices, so there is no weld on the native side to disagree with
+the frontend about which corners are the same vertex.
 
 Things that do *not* help, all measured: sorting the occluder's vertices along a
 Morton curve (1.02×, and this time 1.22× *slower* with the sort included — the cost
@@ -188,7 +176,7 @@ The shipped recipe is the bake with the fan turned per vertex at 32 rays, then o
 graph pass; `dev/ambient-occlusion.md` is the page for it, including the GPU
 accelerator and its fallback ladder. The measurements and the reasoning follow.
 
-`bake_smoothed_occlusion_for_soup` is what `ao_vertex.rs` calls, and it is three
+`bake_smoothed_vertex_occlusion` is what `ao_vertex.rs` calls on the CPU, and it is three
 things stacked, each measured against a reference built from two 64-ray bakes:
 
 | | puck (384,324 verts) | poussin (85,395) |
@@ -212,9 +200,7 @@ a second leaves the field *further* from the reference than the first (0.0521
 against 0.0508 on the puck): it has started averaging the field's own
 sub-millimetre detail rather than the estimator's noise. The graph is the mesh's
 own connectivity, duplicates included, built as a CSR adjacency inside
-`mesh-core`; the pass runs before the field is expanded back out to soup corners,
-because a pass over the soup's corner graph would average a vertex with copies of
-itself.
+`mesh-core`.
 
 32 rays, not eight, is the shipped count: it is where the estimate stops being the
 dominant error (0.024 against 0.056 RMS) for a bake of 1.9 s on the puck instead
@@ -284,13 +270,12 @@ the display mesh; saving, exporting, slicing, scans and operations read the
 model's. A headless session never asks, so the CLIs and the scripting API see the
 same meshes the app saves.
 
-The request is `refine_mesh_soup`: soup in the request body, a `DFMX` payload out
-(docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to split;
-otherwise one body, the refined mesh with its face normals. When the request
-carries the caller's store client in `x-mesh-client-id` (it does when the AO will
-be baked), the refined mesh is also kept in the native mesh store and the payload
-names it, so the AO names it instead of being sent the soup back. The command welds the mesh on the way in, which is what gives
-the refinement shared edges to split. It is asked only below
+The request is `refine_display_mesh`: the model's indexed mesh as DFIM in the request body,
+a `DFMX` payload out (docs/dev/mesh-wire-formats.md). No bodies means the mesh had nothing to
+split; otherwise one body, the refined mesh. When the request carries the caller's store
+client in `x-mesh-client-id` (it does when the AO will be baked), the refined mesh is also
+kept in the native mesh store and the payload names it, so the AO names it instead of
+uploading it again. The mesh's shared edges are what the refinement splits. It is asked only below
 `DISPLAY_REFINE_MAX_TRIANGLES` (400k) and only when an edge is longer than the
 limit: the command costs the mesh in traffic, and a mesh with faces too long for
 the field is a mesh with few of them, so the meshes that need it are the ones
@@ -323,7 +308,7 @@ signed volume is identical before and after.
 
 The frontend keeps two bakes in flight (`AO_BAKE_CONCURRENCY` in
 `useSceneCollectionManager.ts`): each command is parallel across vertices on its
-own, but the weld, the tree build and the transfer are serial phases, and in a
+own, but the tree build and the transfer are serial phases, and in a
 multi-model scene overlapping them is worth more than one model finishing sooner.
 
 ### The estimator's second output, and the lean in it (crate only — nothing consumes it yet)
@@ -341,7 +326,7 @@ reconstruction carrying the slope needs, and the slope is what the wedge above i
 made of: a chord through three vertex values has a discontinuous slope across
 every edge, and a field that carries the slope does not.
 
-Neither is wired up. `ao_vertex.rs` still returns one `f32` per corner and
+Neither is wired up. `ao_vertex.rs` still returns one `f32` per vertex and
 `softClay` still multiplies by `aBakedAo`. What blocks it is a property of the
 fan, measured in the crate's own tests: eight samples do not sum to their axis —
 the mean is 0.057 off it, a **4.85° lean** (16 rays: 0.030, 2.58°; 32: 0.016,
@@ -378,27 +363,23 @@ should take its *direction* from, and an estimator of the slope itself is still
 open. It was reverted rather than shipped: nothing consumes a payload whose
 magnitude is off by two orders of magnitude at the ends of its range.
 
-## The AO bake's two request shapes (`bake_vertex_occlusion`)
+## Where the AO bake's mesh comes from (`bake_vertex_occlusion`)
 
-A raw body is the soup — the mesh in the request, as above — and is what a geometry the
-loader never had sends: a plugin's geometry, a repaired one, a file out of a zip. A
-**JSON** body is `{ meshId, expectedCorners, rays? }`: the native mesh store id the loader
-put in the `DFMX` payload for that model (or `refine_mesh_soup` put in a display mesh's),
-naming the `Indexed` entry it kept for this bake (`dev/native-mesh-store.md`).
-That path skips the upload (36 bytes a triangle, 430 MB across a scene) *and* the weld
-the native side would do, because the kept mesh is already welded and indexed; the
-response is identical in shape (one `f32` per corner, in the mesh's triangle order, which
-is the caller's corner order). Both guards are the caller's protection: the id must still
-be in the store, and its corner count must equal `expectedCorners` — otherwise the command
-refuses and the caller falls back to sending the soup. The bake takes the entry either
-way. A loader keeps a mesh only when its caller will bake it, so the entry is taken
-moments after the load that kept it.
+`meshId` is either the native mesh store id the loader put in the `DFMX` payload for that
+model (or `refine_display_mesh` put in a display mesh's), naming the `Indexed` entry it kept
+for this bake, or an id the frontend put just before the bake (`putNativeMesh`) for a geometry
+the loader never had: a plugin's geometry, a repaired one, a file out of a zip. The kept path
+skips the upload. Both guards are the caller's protection: the id must still be in the store,
+and its vertex count must equal `expectedVertices` — otherwise the command refuses and the
+caller uploads the geometry instead. The bake takes the entry either way. A loader keeps a
+mesh only when its caller will bake it, so the entry is taken moments after the load that
+kept it.
 
 ## Native mesh loading (`load_mesh_file`, `load_mesh_bytes`)
 
 One command reads a mesh from disk in Rust and hands it to the renderer as the
 `DFMX` binary payload specified in `dev/mesh-wire-formats.md`: a 32-byte header,
-a body table, then one zlib-packed body per model (positions and normals).
+a body table, then one zlib-packed DFIM body per model.
 
 `load_mesh_file` takes `filePath` and an optional `classify` (default true). It
 dispatches through `io::load_mesh_bodies_from_path` — `stl`/`obj` give one body;

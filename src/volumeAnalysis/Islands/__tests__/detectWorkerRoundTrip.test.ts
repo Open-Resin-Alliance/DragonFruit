@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { Box3, BufferAttribute, BufferGeometry } from 'three';
 import { DEFAULT_DETECT_OPTIONS, installInProcessWorkers } from '../../../../scripts/bench-island-scan';
 import { detectVoxelIslands } from '../detect';
+import { indexedMeshFromGeometry, weldExactGeometry } from '@/utils/indexedGeometry';
 import { disposeEventLoopChannel } from '@/utils/yieldToEventLoop';
 
 // A worker that fails must fail the island scan, not leave it waiting.
@@ -71,7 +72,7 @@ function scanSmallBox(): Promise<unknown> {
   geometry.computeBoundingBox();
   return detectVoxelIslands(
     {
-      positions: geometry.getAttribute('position').array as Float32Array,
+      mesh: indexedMeshFromGeometry(weldExactGeometry(geometry)),
       bbox: (geometry.boundingBox as Box3).clone(),
     },
     0.05,

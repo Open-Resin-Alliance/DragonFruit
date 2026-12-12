@@ -4,12 +4,13 @@ import { rasterizeLoopsScanline as rasterizeLoopsToMask, rasterizeLoopsToExistin
 import { type Connectivity, type RasterScanOptions, type Mask } from './types';
 import { scanLayer } from './island';
 import { BucketedSlicer } from '@/components/analysis/Slice2D';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 
 let slicer: BucketedSlicer | null = null;
 
 interface InitMessage {
     type: 'init';
-    positions: Float32Array;
+    mesh: IndexedMeshArrays;
 }
 
 interface StartMessage {
@@ -37,7 +38,7 @@ self.onmessage = (e: MessageEvent<InitMessage | StartMessage | LayerMessage>) =>
 
     if (msg.type === 'init') {
         // Initialize bucketed slicer with 5mm buckets (tunable)
-        slicer = new BucketedSlicer(msg.positions, 5.0);
+        slicer = new BucketedSlicer(msg.mesh, 5.0);
         return;
     }
 

@@ -3,6 +3,7 @@ import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 import { buildModelEdgeGeometry } from '@/hooks/useStlGeometry';
 import type { LoadedModel } from './useSceneCollectionManager';
 import { accelerateGeometry } from '@/utils/bvh';
+import { extractTriangleRange } from '@/utils/indexedGeometry';
 import { computeFlatteningPlanes } from '@/features/placeOnFace/logic/computeFlatteningPlanes';
 
 export type ClassifiedSupportGeometrySplit = {
@@ -16,15 +17,11 @@ export type ClassifiedSupportGeometrySplit = {
 };
 
 function buildGeometryWithBounds(
-  positions: Float32Array,
+  geometry: THREE.BufferGeometry,
   triangleCount: number,
   interactive: boolean,
   computeEdgeGeometry: boolean,
 ): GeometryWithBounds {
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  if (interactive) geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
   const bbox = geometry.boundingBox?.clone() ?? new THREE.Box3();
   const center = bbox.getCenter(new THREE.Vector3());
   const size = bbox.getSize(new THREE.Vector3());
@@ -52,35 +49,23 @@ export function splitClassifiedSupportGeometry(
   if (modelTriangleCount <= 0) return null;
 
   const geometry = source.geometry.geometry;
-  const position = geometry.getAttribute('position') as THREE.BufferAttribute | null;
-  if (!position) return null;
+  const index = geometry.getIndex();
+  if (!index) return null;
 
-  const sourcePositions = position.array;
-  const positions = sourcePositions instanceof Float32Array
-    ? sourcePositions
-    : new Float32Array(sourcePositions as unknown as ArrayLike<number>);
-  const totalTriangleCount = Math.floor(positions.length / 9);
+  const totalTriangleCount = index.count / 3;
   const supportTriangleCount = totalTriangleCount - modelTriangleCount;
   if (supportTriangleCount <= 0) return null;
 
-  const modelFloatEnd = modelTriangleCount * 9;
-  if (modelFloatEnd >= positions.length) return null;
-
-  // Native classification rewrites the position soup model-first. The
-  // context-menu behavior that is known to work slices this storage directly;
-  // an index may be attached later and must not redefine this boundary.
-  const modelPositions = positions.slice(0, modelFloatEnd);
-  const supportPositions = positions.slice(modelFloatEnd);
   const interactive = options.interactive === true;
   const computeEdgeGeometry = options.computeEdgeGeometry === true;
   const modelGeometry = buildGeometryWithBounds(
-    modelPositions,
+    extractTriangleRange(geometry, 0, modelTriangleCount),
     modelTriangleCount,
     interactive,
     computeEdgeGeometry,
   );
   const supportGeometry = buildGeometryWithBounds(
-    supportPositions,
+    extractTriangleRange(geometry, modelTriangleCount, totalTriangleCount),
     supportTriangleCount,
     interactive,
     computeEdgeGeometry,

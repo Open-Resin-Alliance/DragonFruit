@@ -5,7 +5,7 @@
 //! Multi-loop dumps are measured loop by loop: what matters first is whether a
 //! single seam separates at all.
 //!
-//!     cargo run --release --features manifold --bin cut_bench -- <dir with cut-*.bin/json>
+//!     cargo run --release --features manifold --bin cut_bench -- <dir with cut-*.dfim/json>
 
 use std::path::Path;
 use std::time::Instant;
@@ -19,14 +19,9 @@ use dragonfruit_organic_cut::surface_cut::{seams_enclose_a_piece, SeamVerdict};
 use dragonfruit_organic_cut::surface_split::split_along_seams;
 use dragonfruit_organic_cut::OrganicCutOptions;
 
-/// Matches the app's staged loader (`dragonfruit_mesh_repair::io::DEFAULT_MERGE_EPSILON`).
-const MERGE_EPSILON: f32 = 1e-5;
-
 fn load_mesh(path: &Path) -> Result<IndexedMesh, String> {
     let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let floats: &[f32] =
-        bytemuck::try_cast_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(IndexedMesh::from_triangle_soup(floats, MERGE_EPSILON))
+    dragonfruit_mesh_core::dfim::decode(&bytes).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Distance from `p` to the nearest point of `mesh`, for deciding which captured
@@ -133,7 +128,7 @@ fn main() -> Result<(), String> {
         // Dumps share meshes, and the same model appears in more than one
         // orientation across a session, so the seam decides which mesh it belongs
         // to: the one it actually lies on.
-        let bin = dir.join(format!("{stem}.bin"));
+        let bin = dir.join(format!("{stem}.dfim"));
 
         let options: OrganicCutOptions =
             serde_json::from_str(&std::fs::read_to_string(&json).map_err(|e| e.to_string())?)
@@ -163,7 +158,7 @@ fn main() -> Result<(), String> {
                 .map_err(|e| e.to_string())?
                 .filter_map(|e| e.ok())
                 .map(|e| e.path())
-                .filter(|p| p.extension().map(|x| x == "bin").unwrap_or(false))
+                .filter(|p| p.extension().map(|x| x == "dfim").unwrap_or(false))
                 .collect();
             v.sort();
             v

@@ -7,48 +7,13 @@
 //!
 //! Uses the same rasterizer and pipeline as the Tauri IPC command.
 
-use dragonfruit_islands::geometry::parse_triangles;
+use dragonfruit_islands::geometry::{binary_stl_mesh, mesh_triangles};
 use dragonfruit_islands::model::*;
 use dragonfruit_islands::pipeline::run_island_scan;
 use dragonfruit_islands::rasterize::rasterize_for_island_scan;
 
 use std::fs;
-use std::path::Path;
 use std::time::Instant;
-
-fn load_binary_stl(path: &Path) -> Vec<f32> {
-    let data = fs::read(path).expect("Failed to read STL file");
-    assert!(data.len() >= 84, "STL file too small");
-    let n = u32::from_le_bytes([data[80], data[81], data[82], data[83]]) as usize;
-    let mut flat = Vec::with_capacity(n * 9);
-    let mut off = 84;
-    for _ in 0..n {
-        off += 12;
-        for _ in 0..3 {
-            flat.push(f32::from_le_bytes([
-                data[off],
-                data[off + 1],
-                data[off + 2],
-                data[off + 3],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[off + 4],
-                data[off + 5],
-                data[off + 6],
-                data[off + 7],
-            ]));
-            flat.push(f32::from_le_bytes([
-                data[off + 8],
-                data[off + 9],
-                data[off + 10],
-                data[off + 11],
-            ]));
-            off += 12;
-        }
-        off += 2;
-    }
-    flat
-}
 
 fn parse_f64(args: &[String], flag: &str, default: f64) -> f64 {
     args.iter()
@@ -109,8 +74,9 @@ fn main() {
     if !json_output {
         eprintln!("Loading: {}", stl_path);
     }
-    let flat = load_binary_stl(Path::new(stl_path));
-    let triangles = parse_triangles(&flat);
+    let mesh = binary_stl_mesh(&fs::read(stl_path).expect("Failed to read STL file"))
+        .expect("Failed to parse STL file");
+    let triangles = mesh_triangles(&mesh);
 
     // Bounding box
     let (mut min_x, mut max_x) = (f32::MAX, f32::MIN);
@@ -233,9 +199,11 @@ fn main() {
             serde_json::to_string_pretty(&params).unwrap(),
         );
 
-        // Positions binary
-        let pos_bytes: Vec<u8> = flat.iter().flat_map(|f| f.to_le_bytes()).collect();
-        let _ = fs::write(dump_path.join("positions.bin"), &pos_bytes);
+        // Indexed mesh
+        let _ = fs::write(
+            dump_path.join("mesh.dfim"),
+            dragonfruit_mesh_core::dfim::encode(&mesh),
+        );
 
         // Per-layer pixel counts
         let layer_px: Vec<String> = masks

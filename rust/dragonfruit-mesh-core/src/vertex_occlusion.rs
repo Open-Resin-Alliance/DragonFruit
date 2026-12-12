@@ -54,16 +54,6 @@ const FALLOFF_PLATEAU: f32 = 0.15;
 const FALLOFF_END: f32 = 1.0;
 /// Ray-origin offset along the normal, as a fraction of the reach.
 const ORIGIN_BIAS_RATIO: f32 = 1e-3;
-/// Vertex-weld tolerance for the input soup, relative to its bounding-box
-/// diagonal. Kept as one constant so the mesh and the corner map cannot be built
-/// with different tolerances.
-///
-/// Public because a caller that wants to bake the welded mesh itself — the GPU
-/// path does, since a compute kernel takes an indexed mesh and the bake's job is
-/// per-vertex — has to weld exactly the way the soup entry points do, or the
-/// values come back on a different set of vertices than the corners they will be
-/// attached to.
-pub const SOUP_MERGE_EPSILON: f32 = 1e-5;
 
 /// Fixed cosine-weighted hemisphere fan in tangent space (+Z up), deterministic
 /// so a re-bake reproduces itself. `rays` truncates it.
@@ -87,91 +77,6 @@ fn hemisphere_samples(rays: usize) -> Vec<Vec3> {
             )
         })
         .collect()
-}
-
-/// The bake over a triangle soup: one value and one moment per *corner*, in the
-/// soup's own order, plus the welded vertex count.
-///
-/// **The weld happens here, once.** An earlier version called
-/// `IndexedMesh::from_triangle_soup` and then rebuilt the corner-to-vertex map
-/// separately to expand the values back out. Two welds with different tolerances
-/// disagree about which corners are the same vertex, and the values were being
-/// indexed with one mapping into a mesh built with the other — on models with
-/// near-coincident vertices (which is most STL soups at their shared edges) that
-/// shifts occlusion by a vertex, and it renders as misaligned triangles. One
-/// mapping, used in both directions, cannot disagree with itself.
-pub fn bake_visibility_for_soup(
-    positions: &[f32],
-    rays: usize,
-    reach_mm: Option<f32>,
-) -> (VertexVisibility, usize) {
-    let corner_count = positions.len() / 3;
-    if corner_count == 0 {
-        return (
-            VertexVisibility {
-                occlusion: Vec::new(),
-                moment: Vec::new(),
-            },
-            0,
-        );
-    }
-
-    let (mesh, corner_map) =
-        IndexedMesh::from_triangle_soup_with_corner_map(positions, SOUP_MERGE_EPSILON);
-    let welded = bake_vertex_visibility(&mesh, rays, reach_mm);
-
-    // Expanded through the same map, in one pass: two passes would be two
-    // chances to index the occlusion and the moment differently.
-    let mut occlusion = Vec::with_capacity(corner_map.len());
-    let mut moment = Vec::with_capacity(corner_map.len());
-    for id in &corner_map {
-        let index = *id as usize;
-        occlusion.push(welded.occlusion.get(index).copied().unwrap_or(1.0));
-        moment.push(welded.moment.get(index).copied().unwrap_or(Vec3::ZERO));
-    }
-
-    debug_assert_eq!(
-        occlusion.len(),
-        positions.len() / 3,
-        "one value per corner of the soup, in its own order"
-    );
-    debug_assert_eq!(moment.len(), occlusion.len(), "one moment per value");
-    (VertexVisibility { occlusion, moment }, mesh.positions.len())
-}
-
-/// [`bake_visibility_for_soup`], scalar only.
-pub fn bake_vertex_occlusion_for_soup(
-    positions: &[f32],
-    rays: usize,
-    reach_mm: Option<f32>,
-) -> (Vec<f32>, usize) {
-    let (visibility, welded) = bake_visibility_for_soup(positions, rays, reach_mm);
-    (visibility.occlusion, welded)
-}
-
-/// [`bake_smoothed_vertex_occlusion`] over a soup: one value per corner, in the
-/// soup's own order, plus the welded vertex count.
-///
-/// The smoothing runs on the welded field, before it is expanded back out, so
-/// the pass sees the mesh's real neighbours rather than the soup's duplicated
-/// corners: a pass over the soup's own corner graph would average a vertex with
-/// copies of itself and change nothing.
-pub fn bake_smoothed_occlusion_for_soup(
-    positions: &[f32],
-    rays: usize,
-    reach_mm: Option<f32>,
-) -> (Vec<f32>, usize) {
-    let (mesh, corner_map) =
-        IndexedMesh::from_triangle_soup_with_corner_map(positions, SOUP_MERGE_EPSILON);
-    if mesh.positions.is_empty() {
-        return (Vec::new(), 0);
-    }
-    let smoothed = bake_smoothed_vertex_occlusion(&mesh, rays, reach_mm);
-    let out: Vec<f32> = corner_map
-        .iter()
-        .map(|id| smoothed.get(*id as usize).copied().unwrap_or(1.0))
-        .collect();
-    (out, mesh.positions.len())
 }
 
 /// One value per vertex: 1 = open sky, 0 = fully occluded.
@@ -500,59 +405,17 @@ fn bake_against_with_visibility_and_rotation(
     }
 }
 
-/// The precondition behind baking a mesh the loader already welded instead of
-/// re-welding a soup of it: for a soup built out of an *already welded* mesh, the soup
-/// weld must map every corner back to the vertex it came from. That is what lets the
-/// bake use the mesh's own triangle indices to expand its values onto corners, and it
-/// is a property of the two tolerances (`SOUP_MERGE_EPSILON` against the loader's),
-/// so it is asserted rather than assumed.
-#[cfg(test)]
-mod welded_soup_tests {
-    use super::*;
-    use crate::mesh::{IndexedMesh, Vec3};
-
-    #[test]
-    fn a_soup_of_a_welded_mesh_welds_back_to_its_own_indices() {
-        // Two triangles sharing an edge, at millimetre scale — the spacing a refined
-        // mesh has.
-        let mesh = IndexedMesh {
-            positions: vec![
-                Vec3::new(0.0, 0.0, 0.0),
-                Vec3::new(1.0, 0.0, 0.0),
-                Vec3::new(1.0, 1.0, 0.0),
-                Vec3::new(0.0, 1.0, 0.0),
-            ],
-            triangles: vec![[0, 1, 2], [0, 2, 3]],
-        };
-        let mut soup = Vec::new();
-        for triangle in &mesh.triangles {
-            for index in triangle {
-                let p = mesh.positions[*index as usize];
-                soup.extend_from_slice(&[p.x, p.y, p.z]);
-            }
-        }
-
-        let (welded, corner_map) =
-            IndexedMesh::from_triangle_soup_with_corner_map(&soup, SOUP_MERGE_EPSILON);
-
-        assert_eq!(
-            welded.positions.len(),
-            mesh.positions.len(),
-            "re-welding an already-welded mesh must not merge anything"
-        );
-        for (slot, mapped) in corner_map.iter().enumerate() {
-            let expected = mesh.triangles[slot / 3][slot % 3];
-            assert_eq!(
-                *mapped, expected,
-                "corner {slot} must map to the index it came from"
-            );
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn soup_mesh(soup: &[f32]) -> IndexedMesh {
+        IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        )
+    }
 
     fn box_soup(min: [f32; 3], max: [f32; 3]) -> Vec<f32> {
         let corners = [
@@ -591,7 +454,7 @@ mod tests {
         let mut soup = box_soup([0.0, 0.0, 0.0], [20.0, 20.0, 4.0]);
         soup.extend(box_soup([0.0, 8.5, 4.0], [20.0, 9.0, 10.0]));
         soup.extend(box_soup([0.0, 11.0, 4.0], [20.0, 11.5, 10.0]));
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = soup_mesh(&soup);
 
         let occlusion = bake_vertex_occlusion(&mesh, DEFAULT_RAYS, None);
 
@@ -621,40 +484,6 @@ mod tests {
             crease_floor < open_face - 0.2,
             "slot floor ({crease_floor}) should be clearly darker than the open face ({open_face})"
         );
-    }
-
-    /// The regression for the misalignment report: near-coincident vertices.
-    ///
-    /// A soup whose shared edges are duplicated *almost* exactly — the normal
-    /// state of an STL soup — must produce one value per corner, and corners at
-    /// the same position must get the same value. With two welds of different
-    /// tolerances the values shift by a vertex and this fails.
-    #[test]
-    fn coincident_corners_share_a_value_through_the_soup_path() {
-        let base = box_soup([0.0, 0.0, 0.0], [10.0, 10.0, 10.0]);
-        // A second copy nudged by less than the weld tolerance: its corners merge
-        // with the first copy's, and every value must follow.
-        let nudge = 1e-7f32;
-        let mut soup = base.clone();
-        soup.extend(
-            base.chunks_exact(3)
-                .flat_map(|c| [c[0] + nudge, c[1], c[2]]),
-        );
-
-        let (values, _) = bake_vertex_occlusion_for_soup(&soup, DEFAULT_RAYS, None);
-        assert_eq!(values.len(), soup.len() / 3, "one value per corner");
-
-        // Corresponding corners of the two copies sit at the same welded vertex,
-        // so they must agree.
-        let corners = base.len() / 3;
-        for corner in 0..corners {
-            let a = values[corner];
-            let b = values[corner + corners];
-            assert!(
-                (a - b).abs() < 1e-6,
-                "corner {corner}: copies disagree ({a} vs {b}) — the corner map and the welded mesh do not match",
-            );
-        }
     }
 
     /// Occlusion counts by distance: a wall within the plateau darkens the floor
@@ -691,7 +520,7 @@ mod tests {
             let (y0, y1) = (size * 0.4, size * 0.6);
             all.extend_from_slice(&[x0, y0, height, x1, y0, height, x1, y1, height]);
             all.extend_from_slice(&[x0, y0, height, x1, y1, height, x0, y1, height]);
-            let mesh = IndexedMesh::from_triangle_soup(&all, 1e-5);
+            let mesh = soup_mesh(&all);
             let values = bake_vertex_occlusion(&mesh, DEFAULT_RAYS, None);
             // The floor vertex nearest the middle of the wall footprint.
             let middle = size * 0.5;
@@ -763,7 +592,7 @@ mod tests {
             0.0f32, 0.0, 0.0, 10.0, 0.0, 0.0, 10.0, 10.0, 0.0, //
             0.0, 0.0, 0.0, 10.0, 10.0, 0.0, 0.0, 10.0, 0.0,
         ];
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = soup_mesh(&soup);
         let visibility = bake_vertex_visibility(&mesh, DEFAULT_RAYS, None);
         let bias = fan_bias();
         assert!(
@@ -827,7 +656,7 @@ mod tests {
             }
         }
         soup.extend(box_soup([10.0, 10.0, 0.2], [30.0, 30.0, 6.0]));
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = soup_mesh(&soup);
         let visibility = bake_vertex_visibility(&mesh, DEFAULT_RAYS, None);
 
         // Floor vertices along y = 20, walking out from under the block's +x wall.
@@ -896,7 +725,7 @@ mod tests {
     #[test]
     fn bake_is_deterministic() {
         let soup = box_soup([0.0, 0.0, 0.0], [12.0, 9.0, 6.0]);
-        let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+        let mesh = soup_mesh(&soup);
         let a = bake_vertex_visibility(&mesh, DEFAULT_RAYS, None);
         let b = bake_vertex_visibility(&mesh, DEFAULT_RAYS, None);
         assert_eq!(a.occlusion, b.occlusion);
@@ -944,7 +773,7 @@ mod tests {
                     }
                 }
             }
-            let mesh = IndexedMesh::from_triangle_soup(&soup, 1e-5);
+            let mesh = soup_mesh(&soup);
             let started = std::time::Instant::now();
             let occlusion = bake_vertex_occlusion(&mesh, DEFAULT_RAYS, None);
             let elapsed = started.elapsed();
@@ -963,7 +792,15 @@ mod tests {
 #[cfg(test)]
 mod smoothing_tests {
     use super::*;
-    use crate::mesh::IndexedMesh;
+    use crate::mesh::{IndexedMesh, Vec3};
+
+    fn soup_mesh(soup: &[f32]) -> IndexedMesh {
+        IndexedMesh::weld_corners(
+            soup.len() / 3,
+            |i| Vec3::new(soup[i * 3], soup[i * 3 + 1], soup[i * 3 + 2]),
+            1e-5,
+        )
+    }
 
     fn box_soup(min: [f32; 3], max: [f32; 3]) -> Vec<f32> {
         let c = [
@@ -1016,7 +853,7 @@ mod smoothing_tests {
         }
         soup.extend(box_soup([0.0, 8.5, 0.0], [60.0, 9.0, 6.0]));
         soup.extend(box_soup([0.0, 11.0, 0.0], [60.0, 11.5, 6.0]));
-        IndexedMesh::from_triangle_soup(&soup, 1e-5)
+        soup_mesh(&soup)
     }
 
     fn roughness(mesh: &IndexedMesh, values: &[f32]) -> f32 {
@@ -1081,23 +918,5 @@ mod smoothing_tests {
     fn bake_smoothed_turned_probe(mesh: &IndexedMesh, rays: usize, turned: bool) -> Vec<f32> {
         let visibility = bake_against_with_visibility_and_rotation(mesh, mesh, rays, None, turned);
         smooth_over_mesh_graph(mesh, &visibility.occlusion, SMOOTHING_PASSES)
-    }
-
-    /// The soup path has to give one value per corner and agree with the mesh
-    /// path at the corners' welded vertices.
-    #[test]
-    fn the_soup_entry_welds_before_it_smooths() {
-        let mesh = slot_fixture();
-        let soup = mesh.to_triangle_soup();
-        let (values, welded) = bake_smoothed_occlusion_for_soup(&soup, 8, None);
-        assert_eq!(values.len(), soup.len() / 3, "one value per corner");
-        assert!(smoothed_in_range(&values), "a bake cannot leave [0, 1]");
-        let (again, welded_again) = bake_smoothed_occlusion_for_soup(&soup, 8, None);
-        assert_eq!(values, again, "a re-bake has to reproduce itself");
-        assert_eq!(welded, welded_again);
-        assert!(
-            welded > 0 && welded < values.len(),
-            "the soup has corners to weld: {welded}"
-        );
     }
 }

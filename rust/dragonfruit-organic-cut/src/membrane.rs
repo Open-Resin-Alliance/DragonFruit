@@ -257,42 +257,33 @@ pub fn build_membrane_on_ring(
 /// SAME membrane the cut will use.
 pub const CONTOUR_SUBDIVISIONS: u32 = 3;
 
-/// Build the membrane EXACTLY as `contour_split` would, and return it as a flat
-/// triangle soup (9 f32 per triangle, model-local space) for previewing in the
-/// scene. `None` if the loop is degenerate. This is the single source of truth
-/// for "what surface will the contour cut use" — render it to see the cutter.
-pub fn build_membrane_preview_soup(loop_pts: &[Vec3]) -> Option<Vec<f32>> {
-    build_membrane_preview_soup_smoothed(loop_pts, DEFAULT_MEMBRANE_SMOOTHING)
+/// Build the membrane EXACTLY as `contour_split` would, and return it as an
+/// indexed mesh (model-local space) for previewing in the scene. `None` if the
+/// loop is degenerate. This is the single source of truth for "what surface will
+/// the contour cut use" — render it to see the cutter.
+pub fn build_membrane_preview(loop_pts: &[Vec3]) -> Option<IndexedMesh> {
+    build_membrane_preview_smoothed(loop_pts, DEFAULT_MEMBRANE_SMOOTHING)
 }
 
-/// As [`build_membrane_preview_soup`] but with explicit membrane `smoothing`, so
+/// As [`build_membrane_preview`] but with explicit membrane `smoothing`, so
 /// the preview reflects the slider value.
-pub fn build_membrane_preview_soup_smoothed(loop_pts: &[Vec3], smoothing: f32) -> Option<Vec<f32>> {
-    build_membrane_preview_soup_full(loop_pts, smoothing, 1.0)
+pub fn build_membrane_preview_smoothed(loop_pts: &[Vec3], smoothing: f32) -> Option<IndexedMesh> {
+    build_membrane_preview_full(loop_pts, smoothing, 1.0)
 }
 
-/// As [`build_membrane_preview_soup_smoothed`] but also reflecting the cut
+/// As [`build_membrane_preview_smoothed`] but also reflecting the cut
 /// `density` multiplier, so the preview matches the cut resolution live.
-pub fn build_membrane_preview_soup_full(
+pub fn build_membrane_preview_full(
     loop_pts: &[Vec3],
     smoothing: f32,
     density: f32,
-) -> Option<Vec<f32>> {
+) -> Option<IndexedMesh> {
     let grid_divisions = DEFAULT_GRID_DIVISIONS * (density.clamp(1.0, 4.0) as f64);
     let membrane = build_membrane_full(loop_pts, CONTOUR_SUBDIVISIONS, smoothing, grid_divisions)?;
-    Some(membrane_to_soup(&membrane))
-}
-
-/// Flatten a membrane's indexed triangles into a raw triangle soup.
-fn membrane_to_soup(m: &Membrane) -> Vec<f32> {
-    let mut soup = Vec::with_capacity(m.triangles.len() * 9);
-    for t in &m.triangles {
-        for &vi in t {
-            let v = m.vertices[vi as usize];
-            soup.extend_from_slice(&[v.x, v.y, v.z]);
-        }
-    }
-    soup
+    Some(IndexedMesh {
+        positions: membrane.vertices,
+        triangles: membrane.triangles,
+    })
 }
 
 /// Remove consecutive duplicate points (within epsilon) and a trailing point
@@ -2050,7 +2041,7 @@ fn is_inside_model(bvh: &dragonfruit_mesh_core::bvh::Bvh, model: &IndexedMesh, p
 
 /// Build the contour-cut CUTTER (membrane + thickened slab) from the model and
 /// loop, EXACTLY as the cut does — the single source of truth shared by
-/// [`contour_split`] (the real cut) and [`build_cutter_preview_soup`] (the live
+/// [`contour_split`] (the real cut) and [`build_cutter_preview`] (the live
 /// preview), so what the user sees is precisely what cuts: the loop offset off
 /// the faces, the membrane built on it, thickened to the real `thickness_mm`.
 ///
@@ -2089,30 +2080,22 @@ fn build_contour_cutter(
     Ok((membrane, slab))
 }
 
-/// Build the REAL cutter slab the contour cut would use and return it as a flat
-/// triangle soup (9 f32 per triangle, model-local) for previewing in the scene.
+/// Build the REAL cutter slab the contour cut would use, as an indexed mesh
+/// (model-local), for previewing in the scene.
 /// Unlike the bare-membrane preview, this reflects the loop OFFSET (the slab sits
 /// off the surface) AND the THICKNESS (it's a closed slab, not a sheet) — so the
 /// preview shows exactly what cuts. `None` if the membrane can't be built.
-pub fn build_cutter_preview_soup(
+pub fn build_cutter_preview(
     mesh: &IndexedMesh,
     loop_pts: &[Vec3],
     thickness_mm: f32,
     membrane_smoothing: f32,
     density: f32,
-) -> Option<Vec<f32>> {
+) -> Option<IndexedMesh> {
     let density = density.clamp(1.0, 4.0) as f64;
     let (_, slab) =
         build_contour_cutter(mesh, loop_pts, thickness_mm, membrane_smoothing, density).ok()?;
-    // Flatten the slab triangles into a soup.
-    let mut soup = Vec::with_capacity(slab.triangles.len() * 9);
-    for t in &slab.triangles {
-        for &vi in t {
-            let v = slab.positions[vi as usize];
-            soup.extend_from_slice(&[v.x, v.y, v.z]);
-        }
-    }
-    Some(soup)
+    Some(slab)
 }
 
 /// Distance from `p` to the nearest point of the membrane surface (unsigned).

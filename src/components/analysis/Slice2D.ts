@@ -1,6 +1,7 @@
 "use client";
 
 import * as THREE from 'three';
+import type { IndexedMeshArrays } from '@/utils/dfim';
 
 const EPS = 1e-6;
 
@@ -177,12 +178,14 @@ export function computeLoopsFromPositions(positions: Float32Array, z: number): T
 
 export class BucketedSlicer {
   private positions: Float32Array;
+  private index: Uint32Array;
   private buckets: Int32Array[];
   private minZ: number;
   private bucketHeight: number;
 
-  constructor(positions: Float32Array, bucketHeight = 5.0) {
+  constructor({ positions, index }: IndexedMeshArrays, bucketHeight = 5.0) {
     this.positions = positions;
+    this.index = index;
     this.bucketHeight = bucketHeight;
 
     // 1. Find Z bounds
@@ -200,10 +203,10 @@ export class BucketedSlicer {
     const tempBuckets: number[][] = Array.from({ length: numBuckets }, () => []);
 
     // 3. Fill buckets
-    for (let i = 0; i < positions.length; i += 9) {
-      const z0 = positions[i + 2];
-      const z1 = positions[i + 5];
-      const z2 = positions[i + 8];
+    for (let i = 0; i < index.length; i += 3) {
+      const z0 = positions[index[i] * 3 + 2];
+      const z1 = positions[index[i + 1] * 3 + 2];
+      const z2 = positions[index[i + 2] * 3 + 2];
 
       const triMinZ = Math.min(z0, z1, z2);
       const triMaxZ = Math.max(z0, z1, z2);
@@ -213,7 +216,7 @@ export class BucketedSlicer {
 
       for (let b = startBucket; b <= endBucket; b++) {
         if (b >= 0 && b < numBuckets) {
-          tempBuckets[b].push(i); // Store triangle start index
+          tempBuckets[b].push(i); // Store triangle start in the index
         }
       }
     }
@@ -230,6 +233,7 @@ export class BucketedSlicer {
     const segments: Array<[THREE.Vector2, THREE.Vector2]> = [];
     const zSlice = z + 1e-5;
     const positions = this.positions;
+    const index = this.index;
 
     function intersectEdgeZ(ax: number, ay: number, az: number, bx: number, by: number, bz: number): THREE.Vector3 | null {
       const dz = bz - az;
@@ -241,9 +245,10 @@ export class BucketedSlicer {
 
     for (let k = 0; k < indices.length; k++) {
       const i = indices[k];
-      const v0x = positions[i], v0y = positions[i + 1], v0z = positions[i + 2];
-      const v1x = positions[i + 3], v1y = positions[i + 4], v1z = positions[i + 5];
-      const v2x = positions[i + 6], v2y = positions[i + 7], v2z = positions[i + 8];
+      const a = index[i] * 3, b = index[i + 1] * 3, c = index[i + 2] * 3;
+      const v0x = positions[a], v0y = positions[a + 1], v0z = positions[a + 2];
+      const v1x = positions[b], v1y = positions[b + 1], v1z = positions[b + 2];
+      const v2x = positions[c], v2y = positions[c + 1], v2z = positions[c + 2];
 
       const above0 = v0z >= zSlice + 10 * EPS;
       const above1 = v1z >= zSlice + 10 * EPS;

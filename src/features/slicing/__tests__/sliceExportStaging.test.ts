@@ -10,10 +10,23 @@ import { installFakeWindow } from '@/utils/__tests__/helpers/fakeWindow';
 import { fakeSliceMeshStore, NOT_A_STORE_COMMAND } from './helpers/fakeSliceMeshStore';
 import { getSnapshot, setSnapshot } from '@/supports/state';
 import { createEmptySupportCollections } from '@/supports/supportTypeRegistry';
+import { decodeDfim, encodeDfim } from '@/utils/dfim';
+
+function identityIndex(positions: Float32Array): Uint32Array {
+  return Uint32Array.from({ length: positions.length / 3 }, (_, i) => i);
+}
+
+function stagedCorners(bytes: Uint8Array): Float32Array {
+  const { positions, index } = decodeDfim(bytes);
+  const corners = new Float32Array(index.length * 3);
+  index.forEach((vertex, k) => corners.set(positions.subarray(vertex * 3, vertex * 3 + 3), k * 3));
+  return corners;
+}
 
 function modelFromPositions(id: string, positions: Float32Array): LoadedModel {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  geometry.setIndex(new THREE.BufferAttribute(identityIndex(positions), 1));
   geometry.computeBoundingBox();
   const bbox = geometry.boundingBox!;
   const center = bbox.getCenter(new THREE.Vector3());
@@ -29,14 +42,11 @@ function modelFromPositions(id: string, positions: Float32Array): LoadedModel {
   };
 }
 
-test('streamed slice input excludes raw hollowing output and preserves the model/support partition', async () => {
+test('slice input excludes raw hollowing output and preserves the model/support partition', async () => {
   const original = new Float32Array([-2, -2, 0, 2, -2, 0, 0, 2, 0]);
   const hollowed = new Float32Array([...original, -1, -1, 0, 1, -1, 0, 0, 1, 0]);
   const support = new Float32Array([3, 3, 0, 4, 3, 0, 3, 4, 0]);
   const model = modelFromPositions('pending-hollow', original);
-  // The transport planner uses this estimate. Force streaming without allocating
-  // a multi-million-triangle fixture; the collector reads the actual geometry.
-  model.polygonCount = 16_000_000;
   const hollowing = {
     enabled: true, bakedIntoGeometry: false, mode: 'cavity', voxelSizeMm: 0.5,
     shellThicknessMm: 1, openFace: 'z_max',
@@ -45,7 +55,6 @@ test('streamed slice input excludes raw hollowing output and preserves the model
   } as const;
   storeModelMeshModifiers(model.id, { hollowing });
   const redoneModel = modelFromPositions(model.id, hollowed);
-  redoneModel.polygonCount = model.polygonCount;
   const supportModel = modelFromPositions('support', support);
   supportModel.isSupportGeometry = true;
 
@@ -57,11 +66,11 @@ test('streamed slice input excludes raw hollowing output and preserves the model
     switch (command) {
       case 'mesh_hollow_staged':
         hollowCalls += 1;
-        // Native hollowing leaves its raw f32 output in the mesh store, by id.
+        // Native hollowing leaves its output mesh in the store, by id.
         return JSON.stringify({ removedVoxels: 1, meshId: 'hollow-result' });
       case 'mesh_store_read':
         assert.equal((args as { meshId: string }).meshId, 'hollow-result');
-        return new Uint8Array(hollowed.buffer.slice(0));
+        return encodeDfim({ positions: hollowed, index: identityIndex(hollowed) });
       case 'plugin:event|listen':
         return 1;
       case 'plugin:event|unlisten':
@@ -69,7 +78,6 @@ test('streamed slice input excludes raw hollowing output and preserves the model
       case 'slice_solid_native_to_temp_path': {
         const input = store.takeSliceInput(args);
         const metadata = JSON.parse(input.jobJson);
-        assert.equal(metadata.mesh_encoding, 'raw_f32');
         captured = { bytes: input.bytes, modelCount: metadata.model_triangle_count };
         throw reachedSlicer;
       }
@@ -107,13 +115,12 @@ test('streamed slice input excludes raw hollowing output and preserves the model
   try {
     const first = await stage(model);
 
-    assert.ok(store.begins[0] > 256 * 1024 * 1024, 'exercise the upload begun before the build, not a whole send');
     assert.equal(hollowCalls, 1);
     assert.equal(first.modelCount, hollowed.length / 9);
-    assert.equal(first.bytes.length / 36, (hollowed.length + support.length) / 9,
+    const received = stagedCorners(first.bytes);
+    assert.equal(received.length / 9, (hollowed.length + support.length) / 9,
       'native input must contain only the prepared scene, not modifier-bake leftovers');
     const expected = Float32Array.from([...hollowed, ...support]);
-    const received = new Float32Array(first.bytes.buffer, first.bytes.byteOffset, first.bytes.byteLength / 4);
     const split = first.modelCount * 9;
     assert.deepEqual(received.subarray(0, split), expected.subarray(0, split), 'model coordinates remain in the model partition');
     assert.deepEqual(received.subarray(split), expected.subarray(split), 'only support coordinates enter the support partition');
@@ -124,13 +131,13 @@ test('streamed slice input excludes raw hollowing output and preserves the model
     const restored = await stage(model);
     const originalEncoded = Float32Array.from([...original, ...support]);
     assert.equal(restored.modelCount, original.length / 9);
-    assert.deepEqual(new Float32Array(restored.bytes.buffer, restored.bytes.byteOffset, restored.bytes.byteLength / 4), originalEncoded);
+    assert.deepEqual(stagedCorners(restored.bytes), originalEncoded);
     assert.equal(hollowCalls, 1, 'undo must not rebake the removed shell');
 
     storeModelMeshModifiers(model.id, { hollowing: { ...hollowing, bakedIntoGeometry: true } });
     const redone = await stage(redoneModel);
     assert.equal(redone.modelCount, hollowed.length / 9);
-    assert.deepEqual(new Float32Array(redone.bytes.buffer, redone.bytes.byteOffset, redone.bytes.byteLength / 4), expected);
+    assert.deepEqual(stagedCorners(redone.bytes), expected);
     assert.equal(hollowCalls, 1, 'redo uses the previously baked model geometry');
 
     storeModelMeshModifiers(model.id, {
@@ -139,14 +146,14 @@ test('streamed slice input excludes raw hollowing output and preserves the model
     });
     assert.equal(getStoredMeshModifiers(model.id)?.hollowing, undefined);
     const removed = await stage(model);
-    assert.deepEqual(new Float32Array(removed.bytes.buffer, removed.bytes.byteOffset, removed.bytes.byteLength / 4), originalEncoded);
+    assert.deepEqual(stagedCorners(removed.bytes), originalEncoded);
     assert.equal(hollowCalls, 1, 'Remove Hollowing must not rebake the shell');
 
     storeModelMeshModifiers(model.id, {
       hollowing: { ...hollowing, sourcePositionsBase64: undefined, sourcePositionCount: undefined },
     });
     const flagsOnly = await stage(model);
-    assert.deepEqual(new Float32Array(flagsOnly.bytes.buffer, flagsOnly.bytes.byteOffset, flagsOnly.bytes.byteLength / 4), originalEncoded);
+    assert.deepEqual(stagedCorners(flagsOnly.bytes), originalEncoded);
     assert.equal(hollowCalls, 1, 'enabled/unbaked flags without a source must not invoke native hollowing');
   } finally {
     restoreWindow();
@@ -219,7 +226,7 @@ test('slice input excludes models marked outside the build volume', async () => 
     assert.ok(captured);
     assert.equal(captured.modelCount, 1);
     assert.equal(captured.totalLayers, 20);
-    assert.equal(captured.bytes.length, 36, 'only the selected model reaches the native slicer');
+    assert.equal(decodeDfim(captured.bytes).index.length, 3, 'only the selected model reaches the native slicer');
     assert.equal(store.calls.filter((cmd) => cmd === 'mesh_store_append').length, 1, 'a small mesh goes in whole');
     assert.ok(!store.calls.includes('mesh_store_put'), 'the slice mesh is an upload, never a kept put');
     assert.equal(store.entries.size, 0, 'the slice took its mesh out of the store');
@@ -271,7 +278,6 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
       case 'slice_solid_native_to_temp_path': {
         const input = store.takeSliceInput(args);
         const job = JSON.parse(input.jobJson);
-        assert.equal(job.mesh_encoding, 'raw_f32');
         assert.equal(Object.hasOwn(job, 'support_tip_shrink_percent'), false, 'tip shrink is geometry, not native metadata');
         assert.equal(Object.hasOwn(job, 'supportTipShrinkPercent'), false);
         captured = { bytes: input.bytes, modelCount: job.model_triangle_count };
@@ -329,8 +335,8 @@ test('native staged 3DAA contact geometry shrinks only generated contact faces',
       const received = getCaptured();
       assert.ok(received, `${mode}/${level}/${percent} reached the native slice boundary`);
       assert.equal(received.modelCount, 1);
-      assert.ok(received.bytes.length > 18, 'staged mesh includes generated support triangles');
-      const coordinates = new Float32Array(received.bytes.buffer, received.bytes.byteOffset, received.bytes.byteLength / 4);
+      const coordinates = stagedCorners(received.bytes);
+      assert.ok(coordinates.length > 9, 'staged mesh includes generated support triangles');
       const modelCoordinates = Array.from(coordinates.subarray(0, received.modelCount * 9));
       const supportCoordinates = coordinates.subarray(received.modelCount * 9);
       const contactZ = Math.max(...Array.from(supportCoordinates).filter((_, i) => i % 3 === 2));

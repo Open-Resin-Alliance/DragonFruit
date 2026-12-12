@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as THREE from 'three';
 
 import { initializeBVH, accelerateGeometry } from '../../utils/bvh';
+import { weldExactGeometry } from '@/utils/indexedGeometry';
 import { footprintFromPoints } from '@/volumeAnalysis/Islands/voxelFootprint';
 import { generateGridCandidates } from '../autoSupport/gridPlacement';
 import { applyContactTipCap, localFreeWidthMm } from '../autoSupport/contactTipCap';
@@ -29,8 +30,7 @@ import type { DetectedIsland } from '../../volumeAnalysis/Islands/types';
 /** A rib `widthMm` across, `lengthMm` long, 1.2 mm tall, underside at z = 18. */
 function ribMesh(widthMm: number, lengthMm = 24): THREE.Mesh {
     initializeBVH();
-    const geometry = new THREE.BoxGeometry(lengthMm, widthMm, 1.2).translate(0, 0, 18.6).toNonIndexed();
-    geometry.computeVertexNormals();
+    const geometry = weldExactGeometry(new THREE.BoxGeometry(lengthMm, widthMm, 1.2).translate(0, 0, 18.6));
     accelerateGeometry(geometry);
     const mesh = new THREE.Mesh(geometry, new THREE.MeshBasicMaterial());
     mesh.updateMatrixWorld(true);

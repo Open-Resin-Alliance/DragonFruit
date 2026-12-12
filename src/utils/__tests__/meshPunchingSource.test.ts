@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
+import { decodeDfim, encodeDfim } from '../dfim';
 import { openPunchSource, punchFromGeometry, punchStoredSource, type PunchOptions } from '../meshPunching';
 import { NativeMeshStoreError } from '../nativeMeshStore';
 import { installFakeWindow } from './helpers/fakeWindow';
@@ -42,13 +43,16 @@ function fakePunchStore() {
         return (named.meshIds as string[]).filter((id) => entries.delete(id)).length;
       case 'mesh_punch_staged': {
         const source = get(named.meshId);
-        const triangles = source.byteLength / 36;
+        const triangles = decodeDfim(source).index.length / 3;
         return JSON.stringify({
           sourceTriangleCount: triangles,
           outputTriangleCount: 1,
           removedTriangleCount: triangles - 1,
           punchCount: 1,
-          meshId: put(new Uint8Array(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer)),
+          meshId: put(encodeDfim({
+            positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+            index: new Uint32Array([0, 1, 2]),
+          })),
         });
       }
       default:
@@ -61,6 +65,7 @@ function fakePunchStore() {
 function triangles(count: number): THREE.BufferGeometry {
   const geometry = new THREE.BufferGeometry();
   geometry.setAttribute('position', new THREE.Float32BufferAttribute(new Array(count * 9).fill(0).map((_, i) => i), 3));
+  geometry.setIndex(Array.from({ length: count * 3 }, (_, i) => i));
   return geometry;
 }
 
@@ -96,7 +101,8 @@ test('punching the stored source keeps it and leaves no result behind', async ()
       assert.ok(result);
       assert.equal(result.report.sourceTriangleCount, 4);
       assert.equal('meshId' in result.report, false, 'the result id is not part of the report');
-      assert.deepEqual([...result.positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+      assert.deepEqual([...result.mesh.positions], [0, 0, 0, 1, 0, 0, 0, 1, 0]);
+      assert.deepEqual([...result.mesh.index], [0, 1, 2]);
     }
     assert.deepEqual([...store.entries.keys()], [sourceId], 'only the source is left');
   } finally {
