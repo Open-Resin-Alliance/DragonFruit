@@ -113,6 +113,43 @@ const SELECTED_COLOR = '#80fffd';
  * Does NOT know what a "trunk" or "branch" is.
  * The data structure defines what gets rendered.
  */
+type SegmentSpan = { start: Vec3; end: Vec3 };
+
+/**
+ * Where each shaft segment starts and ends. A segment without a bottom joint starts
+ * where the one before it ended; the first starts on the roots, or at `startPos`.
+ */
+function segmentSpans(data: SupportData): SegmentSpan[] {
+    let start: Vec3;
+    if (data.roots) {
+        const { pos } = data.roots.transform;
+        start = { x: pos.x, y: pos.y, z: pos.z + data.roots.diskHeight + data.roots.coneHeight };
+    } else if (data.startPos) {
+        start = { x: data.startPos.x, y: data.startPos.y, z: data.startPos.z };
+    } else {
+        start = { x: 0, y: 0, z: 0 };
+    }
+
+    return data.segments.map((seg) => {
+        if (seg.bottomJoint) {
+            start = { x: seg.bottomJoint.pos.x, y: seg.bottomJoint.pos.y, z: seg.bottomJoint.pos.z };
+        }
+        let end: Vec3;
+        if (seg.topJoint) {
+            end = { x: seg.topJoint.pos.x, y: seg.topJoint.pos.y, z: seg.topJoint.pos.z };
+        } else if (data.contactCone) {
+            // The shaft ends at the cone's socket, which the disk offset moves.
+            const socketPos = getFinalSocketPosition(data.contactCone);
+            end = { x: socketPos.x, y: socketPos.y, z: socketPos.z };
+        } else {
+            end = { x: start.x, y: start.y, z: start.z + 10 };
+        }
+        const span = { start, end };
+        start = end;
+        return span;
+    });
+}
+
 export function SupportBuilder({
     data,
     isPreview = false,
@@ -221,28 +258,6 @@ export function SupportBuilder({
     // Define nullRaycast for previews to prevent blocking interaction
     const nullRaycast = isPreview ? () => null : undefined;
 
-    // --- Calculate segment start position ---
-    let currentStart: THREE.Vector3;
-
-    if (data.roots) {
-        // Start from roots sphere center
-        const basePos = new THREE.Vector3(
-            data.roots.transform.pos.x,
-            data.roots.transform.pos.y,
-            data.roots.transform.pos.z
-        );
-
-        const diskHeight = data.roots.diskHeight;
-        const coneHeight = data.roots.coneHeight;
-        currentStart = basePos.clone().add(new THREE.Vector3(0, 0, diskHeight + coneHeight));
-    } else if (data.startPos) {
-        // Start from provided position (e.g., knot for branches)
-        currentStart = new THREE.Vector3(data.startPos.x, data.startPos.y, data.startPos.z);
-    } else {
-        // Fallback
-        currentStart = new THREE.Vector3(0, 0, 0);
-    }
-
     const uniqueJoints = new Map<string, Joint>();
     for (const seg of data.segments) {
         if (seg.bottomJoint) uniqueJoints.set(seg.bottomJoint.id, seg.bottomJoint);
@@ -252,31 +267,9 @@ export function SupportBuilder({
     // --- Render Segments ---
     const shaftDiameter = data.segments[0]?.diameter ?? 1.0;
 
+    const spans = segmentSpans(data);
     const renderedSegments = data.segments.map((seg, index) => {
-        if (seg.bottomJoint) {
-            currentStart = new THREE.Vector3(seg.bottomJoint.pos.x, seg.bottomJoint.pos.y, seg.bottomJoint.pos.z);
-        }
-
-        let endPoint: THREE.Vector3;
-
-        if (seg.topJoint) {
-            endPoint = new THREE.Vector3(seg.topJoint.pos.x, seg.topJoint.pos.y, seg.topJoint.pos.z);
-        } else if (data.contactCone) {
-            // Shaft ends at the cone's socket position
-            // Must use getFinalSocketPosition to account for disk offset
-            const socketPos = getFinalSocketPosition(data.contactCone);
-            endPoint = new THREE.Vector3(socketPos.x, socketPos.y, socketPos.z);
-        } else {
-            // Fallback: extend upward
-            endPoint = currentStart.clone().add(new THREE.Vector3(0, 0, 10));
-        }
-
-        const startPos = { x: currentStart.x, y: currentStart.y, z: currentStart.z };
-        const endPos = { x: endPoint.x, y: endPoint.y, z: endPoint.z };
-
-        // Move start for next segment
-        const segmentStart = currentStart.clone();
-        currentStart = endPoint;
+        const { start: startPos, end: endPos } = spans[index];
 
         return (
             <React.Fragment key={seg.id}>

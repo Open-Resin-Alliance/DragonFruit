@@ -93,7 +93,7 @@ Replace the fast-path manifest with a hermetic one:
 - ❌ Do not ship `--filesystem=host` or `--share=home` — instant reject.
   The current manifest does not, and should not.
 - ❌ Do not use `--talk-name=*` as a wildcard. Enumerate each portal name.
-- ❌ Do not add `--device=all` — only `--device=dri` is needed.
+- ❌ Do not add `--device=all` — only `--device=dri` and `--device=input` (3D mouse, #1048) are needed.
 
 ## References
 

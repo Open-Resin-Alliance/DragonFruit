@@ -61,9 +61,8 @@ function Probe({ onRender }: { onRender: (mounted: Mounted) => void }) {
     setSelectedHolePunchPlacementIds: noop,
     setHoveredHolePunchPlacementId: noop,
     setHolePunchHoverPlacement: noop,
-    interiorView: false,
   });
-  const hollowing = useHollowingManager({ scene, transformMgr, deps });
+  const hollowing = useHollowingManager({ scene, transformMgr, interiorView: false, deps });
 
   useEffect(() => {
     deps.current.persistActiveModelModifiers = (next, options) => {

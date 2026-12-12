@@ -151,7 +151,7 @@ export function ExportPanelStack({
         onBenchmarkComplete={handleSlicingBenchmarkComplete}
         onSliceTriggerRef={triggerSliceExportRef}
         shouldAutoSlice={shouldAutoSliceOnExportEntry}
-        skipThumbnailCapture={shouldReturnToPrintingAfterSliceRef.current}
+        skipThumbnailCaptureRef={shouldReturnToPrintingAfterSliceRef}
         onSlicingBusyChange={setIsSlicingBusy}
         canUpload={canSliceAndUpload}
         canPrint={canSliceAndPrint}

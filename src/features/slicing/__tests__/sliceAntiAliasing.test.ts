@@ -3,16 +3,27 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 
-import type { MaterialAntiAliasingSettings, MaterialProfile, PrinterProfile } from '@/features/profiles/profileStore';
+import {
+  DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
+  computeSupportHaloReferenceRow,
+  sanitizeMaterialAntiAliasingSettings,
+  type MaterialAntiAliasingSettings,
+  type MaterialProfile,
+  type PrinterProfile,
+} from '@/features/profiles/profileStore';
 import { computePhysicalAaConfig } from '../autoAaPhysics';
 import { DEFAULT_CLEAR_EXP_100_CURVE, DEFAULT_OPAQUE_EXP_120_230_CURVE, sampleCurveToLut, type SavedCurve } from '../lutCurves';
+import { resolveEffectiveAaSettings } from '../resolveEffectiveAaSettings';
 import {
   resolvePixelPitchMm,
   resolveSliceAntiAliasing,
+  resolveSliceJobAntiAliasing,
   type AaAutoPresetChoice,
   type SliceAntiAliasingInput,
   type SliceAntiAliasingOverride,
 } from '../sliceAntiAliasing';
+import { assembleSliceJob, buildNativeSliceJob } from '../sliceJobAssembly';
+import { resolveSupportHalo, SUPPORT_HALO_DEFAULTS } from '../supportHalo';
 import { MATERIALS, PRINTERS, appMaterial, material } from './helpers/sliceJobFixtures';
 
 /**
@@ -264,4 +275,217 @@ test('multi-tank printer plumbs aaPreserveMaterialBoundaries (default true) and 
     override: override({ aaPreserveMaterialBoundaries: true }),
   }));
   assert.equal(fromOverride.options.aaPreserveMaterialBoundaries, true);
+});
+
+test('sanitizeMaterialAntiAliasingSettings resolves the halo fields through resolveSupportHalo', () => {
+  const stored = {
+    supportHaloEnabled: true,
+    supportHaloAuto: false,
+    supportHaloRadiusMm: 9.9,
+    supportHaloProfile: 'linear',
+  };
+  const sanitized = sanitizeMaterialAntiAliasingSettings(stored);
+  const resolved = resolveSupportHalo(stored);
+  for (const key of Object.keys(SUPPORT_HALO_DEFAULTS) as Array<keyof typeof SUPPORT_HALO_DEFAULTS>) {
+    assert.equal(sanitized[key], resolved[key], key);
+  }
+  assert.deepEqual(
+    Object.fromEntries(Object.keys(SUPPORT_HALO_DEFAULTS).map((key) => [key, sanitizeMaterialAntiAliasingSettings({})[key as keyof typeof SUPPORT_HALO_DEFAULTS]])),
+    SUPPORT_HALO_DEFAULTS,
+    'a profile with nothing stored gets the calibrated halo, switched off',
+  );
+});
+
+test('computeSupportHaloReferenceRow computes exact Option A Inverse Mode (100%) and Fixed Mode (0%) preview metrics', () => {
+  const inverseRow020 = computeSupportHaloReferenceRow(0.20, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS, 0.019, 0.024);
+  const inverseRow040 = computeSupportHaloReferenceRow(0.40, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS, 0.019, 0.024);
+  const inverseRow060 = computeSupportHaloReferenceRow(0.60, DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS, 0.019, 0.024);
+
+  assert.equal(inverseRow020.haloRadiusMm, 0.2);
+  assert.equal(inverseRow020.totalDiameterMm, 0.6);
+  assert.equal(inverseRow020.pixelsX, 11);
+  assert.equal(inverseRow020.pixelsY, 8);
+  assert.equal(inverseRow020.peakIntensityPercent, 25);
+  assert.equal(inverseRow020.peakPwmU8, 161);
+
+  assert.equal(inverseRow040.haloRadiusMm, 0.15);
+  assert.equal(inverseRow040.totalDiameterMm, 0.7);
+  assert.equal(inverseRow040.pixelsX, 8);
+  assert.equal(inverseRow040.pixelsY, 6);
+  assert.equal(inverseRow040.peakIntensityPercent, 25);
+  assert.equal(inverseRow040.peakPwmU8, 161);
+
+  assert.equal(inverseRow060.haloRadiusMm, 0.075);
+  assert.equal(inverseRow060.totalDiameterMm, 0.75);
+  assert.equal(inverseRow060.pixelsX, 4);
+  assert.equal(inverseRow060.pixelsY, 3);
+  assert.equal(inverseRow060.peakIntensityPercent, 13);
+  assert.equal(inverseRow060.peakPwmU8, 128);
+
+  const fixedSettings = {
+    ...DEFAULT_MATERIAL_ANTI_ALIASING_SETTINGS,
+    supportHaloAuto: false,
+    supportHaloRadiusMm: 0.15,
+    supportHaloInverseScalePercent: 0,
+  };
+  const fixedRow020 = computeSupportHaloReferenceRow(0.20, fixedSettings, 0.019, 0.024);
+  const fixedRow040 = computeSupportHaloReferenceRow(0.40, fixedSettings, 0.019, 0.024);
+  const fixedRow060 = computeSupportHaloReferenceRow(0.60, fixedSettings, 0.019, 0.024);
+
+  for (const row of [fixedRow020, fixedRow040, fixedRow060]) {
+    assert.equal(row.haloRadiusMm, 0.15);
+    assert.equal(row.pixelsX, 8);
+    assert.equal(row.pixelsY, 6);
+    assert.equal(row.peakIntensityPercent, 25);
+    assert.equal(row.peakPwmU8, 161);
+  }
+  assert.equal(fixedRow020.totalDiameterMm, 0.5);
+  assert.equal(fixedRow040.totalDiameterMm, 0.7);
+  assert.equal(fixedRow060.totalDiameterMm, 0.9);
+});
+
+test('When supportHaloAuto is true, resolveEffectiveAaSettings, resolveSliceAntiAliasing, and buildNativeSliceJob resolve automatic defaults', () => {
+  const { printer, material: baseMaterial } = fixtureFor(SATURN_4);
+  const materialProfile: MaterialProfile = {
+    ...baseMaterial,
+    antiAliasingSettings: {
+      ...baseMaterial.antiAliasingSettings,
+      supportHaloEnabled: true,
+      supportHaloAuto: true,
+      // Custom fields should be ignored while supportHaloAuto is true
+      supportHaloRadiusMm: 0.35,
+      supportHaloInverseScalePercent: 30,
+      supportHaloMaxIntensityPercent: 90,
+      supportHaloProfile: 'linear',
+      supportHaloScope: 'full_supports',
+      supportHaloMaxTipDiameterMm: 2.5,
+    },
+  };
+
+  const effective = resolveEffectiveAaSettings(materialProfile.antiAliasingSettings, 0.05, 0.019, 0.024, 'raw');
+  assert.equal(effective.mode, 'Off');
+  assert.equal(effective.supportHaloEnabled, true);
+  assert.equal(effective.supportHaloAuto, true);
+  assert.equal(effective.supportHaloRadiusMm, 0.15);
+  assert.equal(effective.supportHaloInverseScalePercent, 100);
+  assert.equal(effective.supportHaloMaxIntensityPercent, 25);
+  assert.equal(effective.supportHaloProfile, 'donut');
+  assert.equal(effective.supportHaloScope, 'tips_only');
+  assert.equal(effective.supportHaloMaxTipDiameterMm, 0.8);
+
+  const sliceAa = resolveSliceAntiAliasing(input({
+    printerProfile: printer,
+    materialProfile,
+    preset: 'raw',
+  }));
+  assert.equal(sliceAa.options.supportHaloEnabled, true);
+  assert.equal(sliceAa.options.supportHaloAuto, true);
+  assert.equal(sliceAa.options.supportHaloRadiusMm, 0.15);
+  assert.equal(sliceAa.options.supportHaloInverseScalePercent, 100);
+  assert.equal(sliceAa.options.supportHaloMaxIntensityPercent, 25);
+  assert.equal(sliceAa.options.supportHaloProfile, 'donut');
+  assert.equal(sliceAa.options.supportHaloScope, 'tips_only');
+  assert.equal(sliceAa.options.supportHaloMaxTipDiameterMm, 0.8);
+
+  const assembled12k = assembleSliceJob({
+    printerProfile: printer,
+    materialProfile,
+    scene: { totalLayers: 100, tallestObjectHeightMm: 5, models: [] },
+    antiAliasing: { preset: 'raw', override: null },
+  });
+  const nativeJob12k = buildNativeSliceJob(assembled12k, {
+    pngCompressionMode: 'auto',
+    aaOnSupportsFallback: false,
+    modelTriangleCount: 12,
+  });
+  assert.equal(nativeJob12k.supportHaloEnabled, true);
+  assert.equal(nativeJob12k.supportHaloRadiusMm, 0.15);
+  assert.equal(nativeJob12k.supportHaloInverseScalePercent, 100);
+  assert.equal(nativeJob12k.supportHaloMaxIntensityPercent, 25);
+  assert.equal(nativeJob12k.supportHaloProfile, 'donut');
+  assert.equal(nativeJob12k.supportHaloScope, 'tips_only');
+  assert.equal(nativeJob12k.supportHaloMaxTipDiameterMm, 0.8);
+});
+
+test('Support Halo settings propagate across resolveEffectiveAaSettings, resolveSliceAntiAliasing, resolveSliceJobAntiAliasing, and buildNativeSliceJob even when preset is raw (Off)', () => {
+  const { printer, material: baseMaterial } = fixtureFor(SATURN_4);
+  const haloOverrides = {
+    supportHaloEnabled: true,
+    supportHaloAuto: false,
+    supportHaloRadiusMm: 0.28,
+    supportHaloInverseScalePercent: 75,
+    supportHaloMaxIntensityPercent: 65,
+    supportHaloProfile: 'gaussian' as const,
+    supportHaloScope: 'full_supports' as const,
+    supportHaloMaxTipDiameterMm: 0.9,
+  };
+  const materialProfile: MaterialProfile = {
+    ...baseMaterial,
+    antiAliasingSettings: {
+      ...baseMaterial.antiAliasingSettings,
+      ...haloOverrides,
+    },
+  };
+
+  const effective = resolveEffectiveAaSettings(materialProfile.antiAliasingSettings, 0.05, 0.05, 0.05, 'raw');
+  assert.equal(effective.mode, 'Off');
+  assert.equal(effective.supportHaloEnabled, true);
+  assert.equal(effective.supportHaloAuto, false);
+  assert.equal(effective.supportHaloRadiusMm, 0.28);
+  assert.equal(effective.supportHaloInverseScalePercent, 75);
+  assert.equal(effective.supportHaloMaxIntensityPercent, 65);
+  assert.equal(effective.supportHaloProfile, 'gaussian');
+  assert.equal(effective.supportHaloScope, 'full_supports');
+  assert.equal(effective.supportHaloMaxTipDiameterMm, 0.9);
+
+  const sliceAa = resolveSliceAntiAliasing(input({
+    printerProfile: printer,
+    materialProfile,
+    preset: 'raw',
+  }));
+  assert.equal(sliceAa.options.antiAliasingLevel, 'Off');
+  assert.equal(sliceAa.options.supportHaloEnabled, true);
+  assert.equal(sliceAa.options.supportHaloAuto, false);
+  assert.equal(sliceAa.options.supportHaloRadiusMm, 0.28);
+  assert.equal(sliceAa.options.supportHaloInverseScalePercent, 75);
+  assert.equal(sliceAa.options.supportHaloMaxIntensityPercent, 65);
+  assert.equal(sliceAa.options.supportHaloProfile, 'gaussian');
+  assert.equal(sliceAa.options.supportHaloScope, 'full_supports');
+  assert.equal(sliceAa.options.supportHaloMaxTipDiameterMm, 0.9);
+
+  const jobAa = resolveSliceJobAntiAliasing({
+    printerProfile: printer,
+    materialProfile,
+    layerHeightMm: 0.05,
+    request: { preset: 'raw', override: null },
+  });
+  assert.equal(jobAa.antiAliasingLevel, 'Off');
+  assert.equal(jobAa.supportHaloEnabled, true);
+  assert.equal(jobAa.supportHaloAuto, false);
+  assert.equal(jobAa.supportHaloRadiusMm, 0.28);
+  assert.equal(jobAa.supportHaloInverseScalePercent, 75);
+  assert.equal(jobAa.supportHaloMaxIntensityPercent, 65);
+  assert.equal(jobAa.supportHaloProfile, 'gaussian');
+  assert.equal(jobAa.supportHaloScope, 'full_supports');
+  assert.equal(jobAa.supportHaloMaxTipDiameterMm, 0.9);
+
+  const assembled = assembleSliceJob({
+    printerProfile: printer,
+    materialProfile,
+    scene: { totalLayers: 100, tallestObjectHeightMm: 5, models: [] },
+    antiAliasing: { preset: 'raw', override: null },
+  });
+  const nativeJob = buildNativeSliceJob(assembled, {
+    pngCompressionMode: 'auto',
+    aaOnSupportsFallback: false,
+    modelTriangleCount: 12,
+  });
+  assert.equal(nativeJob.antiAliasingLevel, 'Off');
+  assert.equal(nativeJob.supportHaloEnabled, true);
+  assert.equal(nativeJob.supportHaloRadiusMm, 0.28);
+  assert.equal(nativeJob.supportHaloInverseScalePercent, 75);
+  assert.equal(nativeJob.supportHaloMaxIntensityPercent, 65);
+  assert.equal(nativeJob.supportHaloProfile, 'gaussian');
+  assert.equal(nativeJob.supportHaloScope, 'full_supports');
+  assert.equal(nativeJob.supportHaloMaxTipDiameterMm, 0.9);
 });

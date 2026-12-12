@@ -4,6 +4,7 @@ import React, { useState } from 'react';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
+import type { MessageDescriptor } from '@lingui/core';
 import { ViewTypeDropdown } from '@/components/controls/ViewTypeDropdown';
 import { SettingsModal, type SettingsTabKey } from '@/components/settings/SettingsModal';
 import { ProfileSettingsModal } from '@/components/settings/ProfileSettingsModal';
@@ -39,6 +40,9 @@ import { useSceneFileInputAccept } from '@/features/plugins/pluginFileTypeExtens
 import { formatTopbarPrinterAriaLabel, formatTopbarPrinterTitle } from '@/components/layout/topBarMessages';
 import { WindowResizeHandles } from '@/components/layout/WindowResizeHandles';
 import { useIsLinux } from '@/hooks/usePlatform';
+
+// Dynamic imports live outside components: the React Compiler cannot lower `import()`.
+const loadWindow = () => import('@tauri-apps/api/window');
 
 interface TopBarProps {
   meshColor: string;
@@ -104,6 +108,18 @@ interface TopBarProps {
   /** During first-run onboarding, hide the workflow-mode steps and the
    *  scene/view controls so the app bar reads as minimal chrome. */
   hideWorkflowControls?: boolean;
+}
+
+type Translate = (descriptor: MessageDescriptor) => string;
+
+// Interpolating messages live at module level so React Compiler cannot rename their
+// placeholders (see AGENTS.md).
+function formatPrinterProfileTitle(translate: Translate, activePrinterProfile: { name: string }): string {
+  return translate(msg`Printer profile: ${activePrinterProfile.name}`);
+}
+
+function formatPrinterProfileAriaLabel(translate: Translate, activePrinterProfile: { name: string }): string {
+  return translate(msg`Printer profile ${activePrinterProfile.name}`);
 }
 
 export function TopBar({
@@ -241,7 +257,7 @@ export function TopBar({
       }
 
       try {
-        const { getCurrentWindow } = await import('@tauri-apps/api/window');
+        const { getCurrentWindow } = await loadWindow();
         const currentWindow = getCurrentWindow();
         const maximized = await currentWindow.isMaximized();
         if (!cancelled) {
@@ -278,7 +294,7 @@ export function TopBar({
 
   const handleDesktopWindowMinimize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().minimize();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -287,7 +303,7 @@ export function TopBar({
 
   const handleDesktopWindowToggleMaximize = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       const currentWindow = getCurrentWindow();
       await currentWindow.toggleMaximize();
       const maximized = await currentWindow.isMaximized();
@@ -299,7 +315,7 @@ export function TopBar({
 
   const handleDesktopWindowClose = React.useCallback(async () => {
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().close();
     } catch {
       // no-op in web runtime or restricted capability mode
@@ -414,7 +430,7 @@ export function TopBar({
     }
 
     try {
-      const { getCurrentWindow } = await import('@tauri-apps/api/window');
+      const { getCurrentWindow } = await loadWindow();
       await getCurrentWindow().startDragging();
     } catch {
       // no-op if not available in current runtime/capability
@@ -523,7 +539,7 @@ export function TopBar({
       const printerName = topbarFleetPrinterName ?? _(msg`No active printer`);
       return formatTopbarPrinterTitle(profileName, printerName, _);
     }
-    return activePrinterProfile ? _(msg`Printer profile: ${activePrinterProfile.name}`) : _(msg`Select printer profile`);
+    return activePrinterProfile ? formatPrinterProfileTitle(_, activePrinterProfile) : _(msg`Select printer profile`);
   }, [_, activePrinterProfile, topbarFleetPrinterName, topbarUsesFleetLabelOrder]);
   const topbarPrinterButtonAriaLabel = React.useMemo(() => {
     if (topbarUsesFleetLabelOrder) {
@@ -531,7 +547,7 @@ export function TopBar({
       const printerName = topbarFleetPrinterName ?? _(msg`No active printer`);
       return formatTopbarPrinterAriaLabel(profileName, printerName, _);
     }
-    return activePrinterProfile ? _(msg`Printer profile ${activePrinterProfile.name}`) : _(msg`Select printer profile`);
+    return activePrinterProfile ? formatPrinterProfileAriaLabel(_, activePrinterProfile) : _(msg`Select printer profile`);
   }, [_, activePrinterProfile, topbarFleetPrinterName, topbarUsesFleetLabelOrder]);
   const monitorButtonAnimationClass = monitorButtonPaused
     ? 'ui-topbar-monitor-paused'
@@ -874,7 +890,7 @@ export function TopBar({
       <input
         id="topbar-mesh-input"
         type="file"
-        accept=".stl,.obj,.3mf,.zip"
+        accept=".stl,.obj,.3mf,.step,.stp,.zip"
         multiple
         onChange={onLoadMeshChange}
         className="hidden"

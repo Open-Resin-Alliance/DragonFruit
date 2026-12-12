@@ -11,6 +11,7 @@ import {
   type DownloadProgress,
   type UpdateChannel,
 } from '@/features/updater/updateBridge';
+import { attempt, attemptAsync } from '@/utils/compilerControlFlow';
 
 // ---------------------------------------------------------------------------
 // Types
@@ -61,7 +62,7 @@ export function useUpdateChecker() {
     setState({ status: 'checking' });
     console.log('[updater] checking for updates on channel:', channel);
 
-    try {
+    const attempted2 = await attemptAsync(async () => {
       const allowSame = isAllowSameVersionEnabled();
       if (allowSame) console.log('[updater] handleCheck with allow_same_version=true');
       const info = await fetchUpdateInfo(channel, allowSame);
@@ -77,14 +78,15 @@ export function useUpdateChecker() {
       // If we got info back, the plugin found a newer version.
       // Enrich body if missing (same-version reinstall has no notes in feed)
       if (info && !info.body) {
-        try {
+        const attempted = await attemptAsync(async () => {
           const ghRes = await fetch(`https://api.github.com/repos/Open-Resin-Alliance/DragonFruit/releases/tags/v${info.version}`);
           if (ghRes.ok) {
             const gh = await ghRes.json() as { body?: string; published_at?: string };
             if (gh.body) info.body = gh.body as string;
             if (gh.published_at && !info.date) info.date = gh.published_at as string;
           }
-        } catch {}
+        });
+        if (!attempted.ok) {}
       }
       setState({ status: 'available', info });
 
@@ -99,11 +101,12 @@ export function useUpdateChecker() {
           // Ignore storage errors.
         }
       }
-    } catch (err) {
-      const message =
-        err instanceof Error ? err.message : 'Unknown error checking for updates.';
-      setState({ status: 'error', message });
-    }
+    });
+    if (attempted2.ok) return attempted2.value;
+    const err = attempted2.error;
+    const message =
+      err instanceof Error ? err.message : 'Unknown error checking for updates.';
+    setState({ status: 'error', message });
   }, [channel, isExternal]);
 
   const handleDownloadAndInstall = useCallback(async () => {
@@ -134,12 +137,12 @@ export function useUpdateChecker() {
 
     const lastCheck = (() => {
       if (typeof window === 'undefined') return 0;
-      try {
+      const attempted = attempt(() => {
         const raw = window.localStorage.getItem(STORAGE_KEY_LAST_CHECK);
         return raw ? parseInt(raw, 10) : 0;
-      } catch {
-        return 0;
-      }
+      });
+      if (attempted.ok) return attempted.value;
+      return 0;
     })();
 
     const elapsed = Date.now() - lastCheck;
