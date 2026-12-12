@@ -52,6 +52,7 @@
             "src/features/slicing/formats",
             "src/features/slicing/tauri",
             "src/features/support-blockers",
+            "src/features/support-painter",
             "src/features/supports",
             "src/history",
             "src/hooks",

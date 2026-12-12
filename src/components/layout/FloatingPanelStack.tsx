@@ -184,6 +184,7 @@ const DEFAULT_PANEL_DOCKS: Record<string, PanelDock> = {
   // Automatic generation and the manual editor are one panel with a switch
   // inside, so they dock as one; the printability report stays its own panel.
   'support-studio': 'right',
+  'support-painter': 'right',
   'support-stress': 'right',
   'support-hollowing': 'right',
   'support-hole-punch': 'right',

@@ -6,6 +6,7 @@ import {
   Hand,
   LayoutGrid,
   Move3D,
+  Paintbrush,
 } from 'lucide-react';
 import type { TransformMode } from '@/hooks/useModelTransform';
 import { CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSupportIcon, PlaceOnFaceIcon, SmoothingSphereIcon, SolidSupportIcon, SupportsIcon, type ToolRailEntry } from '@/components/controls/ToolRail';
@@ -17,7 +18,7 @@ import { CutSeamIcon, HollowShellIcon, InteriorViewIcon, IslandPalmIcon, LineSup
  * `studio` is the one support panel: automatic generation and the manual
  * parameter editor are a switch inside it, not two rail modes.
  */
-export type SupportRailMode = 'studio' | 'islands';
+export type SupportRailMode = 'studio' | 'islands' | 'painter';
 
 /**
  * The rail's entries for each mode. They live here rather than in the rail
@@ -171,6 +172,11 @@ export function buildSupportToolRailEntries({
       hint: msg({ message: 'Automatic and manual supports', comment: 'Tool rail entry in Support mode. Selecting it shows Support Studio, whose switch picks automatic generation or manual settings.' }),
       icon: SupportsIcon,
     },
+    painter: {
+      label: msg`Support Painter`,
+      hint: msg({ message: 'Paint blocker and guidance regions on the model', comment: 'Tool rail entry in Support mode. Selecting it activates Support Painter.' }),
+      icon: Paintbrush,
+    },
   };
 
   /** One panel tool as a tile. `separated` is the group gap on its own side. */
@@ -217,6 +223,7 @@ export function buildSupportToolRailEntries({
       tone: 'tool',
       onSelect: () => onViewModeChange(viewMode === 'lines' ? 'full' : 'lines'),
     },
+    panelTool('painter', 'above'),
     {
       id: 'hollowing',
       label: msg({ message: 'Hollow', comment: 'Tool rail label in Support mode. One word, like the other tool names: opens the hollowing tool (shell the model, add drainage holes).' }),

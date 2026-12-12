@@ -108,6 +108,7 @@
             "src/features/slicing/components/LutCurveEditor.tsx",
             "src/features/slicing/components/SlicingPanel.tsx",
             "src/features/support-blockers",
+            "src/features/support-painter",
             "src/features/updater",
             "src/hooks",
             "src/hotkeys",

@@ -264,6 +264,8 @@ import { useSceneCollectionManager, getSceneSnapshotRegistryBytes, type LoadedMo
 import { prefetchIslandScanForImport } from '@/volumeAnalysis/Islands/seedScan';
 import { ISLAND_SCAN_DEFAULTS, ISLAND_SCAN_PREFETCH_MAX_TRIANGLES } from '@/volumeAnalysis/Islands/scanCache';
 import { useSupportHistoryHandlers } from '@/supports/history/useSupportHistoryHandlers';
+import { useSupportPainterRootSetup } from '@/features/support-painter/state/useSupportPainterRootSetup';
+import { SupportPainterPanel } from '@/features/support-painter/components/SupportPainterPanel';
 import { useNativeSpaceMouseLifecycle } from '@/components/scene/camera/useNativeSpaceMouseLifecycle';
 import { useSlicingManager } from '@/features/slicing/useSlicingManager';
 import { setSceneClipGate } from '@/features/slicing/sceneClipStore';
@@ -721,7 +723,7 @@ function createModelTransformKey(modelId: string, transform: ModelTransform): st
 const HISTORY_APP_MODES: readonly SupportMode[] = ['prepare', 'analysis', 'support', 'export', 'printing'];
 const HISTORY_TRANSFORM_MODES: readonly TransformMode[] = [
   'select', 'transform', 'smoothing', 'arrange', 'duplicate', 'placeOnFace', 'mirror', 'hollowing', 'organicCut',
-  'supportBlockers',
+  'supportBlockers', 'supportPainter',
 ];
 
 /**
@@ -1200,6 +1202,7 @@ export default function Home() {
 
   // 2. Transform Management (needs geom for bounds)
   const transformMgr = useTransformManager({ geom: scene.geom, activeModel: scene.activeModel ?? null });
+  useSupportPainterRootSetup(scene.mode, transformMgr.transformMode, scene.activeModelId);
   // Taken out of the manager's result so writes to `.current` go through the ref
   // itself; the React Compiler rejects a write through a hook's return value.
   const { onTransformChange, pendingTransformRef, setIsTransforming, setTransformMode } = transformMgr;
@@ -7198,7 +7201,7 @@ export default function Home() {
   useEscapeToClose(isExporting, undefined);
 
   // 5. Supports
-  const supports = useSupportInteractionManager({ mode: scene.mode });
+  const supports = useSupportInteractionManager({ mode: scene.mode, transformMode: transformMgr.transformMode });
 
   const finalizeMirrorSessionRef = React.useRef<() => void>(() => {});
 
@@ -7847,6 +7850,11 @@ export default function Home() {
       if (isTransformMode(origin.transformMode) && origin.transformMode !== transformMgr.transformMode) {
         setTransformModeWithMirrorFinalize(origin.transformMode);
       }
+      if (origin.appMode === 'support' && origin.transformMode === 'supportPainter') {
+        setSupportRailMode('painter');
+      } else if (origin.appMode === 'support' && supportRailMode === 'painter' && origin.transformMode !== 'hollowing') {
+        setSupportRailMode('studio');
+      }
     };
   });
 
@@ -7877,7 +7885,8 @@ export default function Home() {
       if (memory.hollowing) {
         if (transformMgr.transformMode !== 'hollowing') setTransformModeWithMirrorFinalize('hollowing');
       } else {
-        if (transformMgr.transformMode !== 'select') setTransformModeWithMirrorFinalize('select');
+        const nextMode = memory.panelMode === 'painter' ? 'supportPainter' : 'select';
+        if (transformMgr.transformMode !== nextMode) setTransformModeWithMirrorFinalize(nextMode);
         if (supportRailMode !== memory.panelMode) setSupportRailMode(memory.panelMode);
       }
     }
@@ -10685,6 +10694,9 @@ export default function Home() {
                 bottomClearancePx={modelStatsBottomClearancePx}
               />
             </div>
+            <div key="support-painter" style={{ display: supportRailMode === 'painter' && transformMgr.transformMode !== 'hollowing' ? undefined : 'none' }}>
+              <SupportPainterPanel />
+            </div>
             {scene.geom && transformMgr.transformMode === 'hollowing' && (
               <>
                 <HollowingPanel
@@ -11020,7 +11032,7 @@ export default function Home() {
             // One canvas, one tool: while Hollowing owns the canvas (it is a
             // Support tool now), support placement, its pathfinding preview and
             // the placement guide must be off, or they compete for the click.
-            blockSupportPlacement={supports.isPlacementHardDisabled || transformMgr.transformMode === 'hollowing'}
+            blockSupportPlacement={supports.isPlacementHardDisabled || transformMgr.transformMode === 'hollowing' || transformMgr.transformMode === 'supportPainter'}
             placementActive={supports.placementActive}
             branchTipPosition={supports.branchPlacement.tipPosition}
             branchHoverPosition={supports.branchPlacement.hoverPosition}
@@ -11246,7 +11258,9 @@ export default function Home() {
                 setSupportRailMode(nextMode);
                 // Picking a panel tool leaves the Hollowing transform mode, so its
                 // panel gives way to the selected one.
-                if (transformMgr.transformMode === 'hollowing') {
+                if (nextMode === 'painter') {
+                  setTransformModeWithMirrorFinalize('supportPainter');
+                } else if (transformMgr.transformMode === 'hollowing' || transformMgr.transformMode === 'supportPainter') {
                   setTransformModeWithMirrorFinalize('select');
                 }
               },
