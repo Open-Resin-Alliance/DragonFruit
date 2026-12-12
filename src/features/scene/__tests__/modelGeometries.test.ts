@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as THREE from 'three';
 
-import { modelGeometries } from '../sceneSnapshotSpill';
+import { modelGeometries } from '../sceneHistoryDelta';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
 
 function entry(geometry: THREE.BufferGeometry, displayGeometry?: THREE.BufferGeometry): { geometry: GeometryWithBounds } {

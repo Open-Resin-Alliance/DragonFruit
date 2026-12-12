@@ -72,7 +72,7 @@ test('undo restores a moved trunk joint (SUPPORT_UPDATE_TRUNK)', () => {
 });
 
 
-test('undo restores a branch-joint move pushed via pushSupportEditHistory (deferred flush)', async () => {
+test('undo restores a branch-joint move pushed via pushSupportEditHistory', () => {
     resetStore();
     resetKickstandsInState();
     clearHistory();
@@ -92,9 +92,6 @@ test('undo restores a branch-joint move pushed via pushSupportEditHistory (defer
     };
     updateSupportEntity('trunk', moved);
     pushSupportEditHistory({ id: 'Move branch joint' }, before, captureSupportEditSnapshot());
-
-    // The push is deferred to idle; wait for the flush (setTimeout fallback).
-    await new Promise((resolve) => setTimeout(resolve, 50));
 
     assert.equal(getSnapshot().trunks.t1.segments[0].topJoint?.pos.x, 5, 'joint moved before undo');
 

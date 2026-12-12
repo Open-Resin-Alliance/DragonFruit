@@ -59,6 +59,20 @@
 
 ## Open
 
+### [bug] Undo after an untracked scene change moves supports and models — M · medium risk
+- Where: src/features/scene/sceneHistoryDelta.ts, src/supports/history/supportDelta.ts.
+- What: support entities are stored in world space, so a relayout that is not an undo step, followed by an older undo, restores stale world positions.
+- Fix: keep support positions in model-local space.
+
+### [refactor] Mirror as a model transform instead of a mesh bake — M · medium risk
+- Where: src/features/mirror/useMirrorManager.ts.
+- What: mirror bakes into the mesh and its undo step mirrors the mesh again; a negative-scale transform would make the step a pure transform.
+- Why: worth doing once more mesh operations run in Rust and can take the transform.
+
+### [bug] A step taken with no printer does not restore "no printer" — S · low risk
+- Where: `applySceneDelta` in src/features/scene/useSceneCollectionManager.ts.
+- What: a `printer` change to `null` is skipped; `setActivePrinterProfile(id: string)` has no "none" form.
+
 ### [perf] Refuse a slice that will not fit in memory — M · medium risk
 - Where: `runSliceExportOrchestrator` (sliceExportOrchestrator.ts), `slice_solid_native_to_temp_path` (src-tauri/src/main.rs).
 - What: nothing bounds the slice mesh but the machine's RAM; a scene too large swaps or kills the process instead of failing with a clear error before the upload.

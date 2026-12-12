@@ -89,8 +89,8 @@ test('runAutoPlace places standalone trunks and pushes an undoable history entry
     undo();
     assert.equal(captured.length, 1, 'SUPPORT_AUTO_PLACE handler ran on undo');
     assert.equal(captured[0].type, SUPPORT_AUTO_PLACE);
-    const payload = captured[0].payload as { before?: unknown; after?: unknown };
-    assert.ok(payload.before && payload.after, 'payload carries before/after snapshots');
+    const payload = captured[0].payload as { changes: { key: string; before: unknown }[] };
+    assert.equal(payload.changes.filter((c) => c.key === 'trunks' && c.before === undefined).length, 2, 'payload carries the two added trunks');
     assert.equal(Object.keys(getSnapshot().trunks).length, 0, 'undo restores the empty pre-run snapshot');
 
     unregisterCapture();

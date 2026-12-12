@@ -1,8 +1,16 @@
+import { isTauriRuntime } from '@/utils/tauriRuntime';
 import { HistoryAction, HistoryChange, HistoryHandler, HistoryOrigin, HistorySubscriber, HistoryDirection, HistoryDebugEvent, HistoryDebugEventKind } from './types';
+
+/** Bytes both stacks may retain, summed from each entry's `bytes`. */
+export const MAX_HISTORY_BYTES_DESKTOP = 4 * 1024 ** 3;
+export const MAX_HISTORY_BYTES_WEB = 512 * 1024 ** 2;
 
 const undoStack: HistoryAction[] = [];
 const redoStack: HistoryAction[] = [];
 const handlerMap = new Map<string, Set<HistoryHandler>>();
+const discardHandlers = new Map<string, Set<(action: HistoryAction) => void>>();
+let retainedBytes = 0;
+let suppressDepth = 0;
 const subscribers = new Set<HistorySubscriber>();
 const historyOperationSubscribers = new Set<(payload: { direction: HistoryDirection; action: HistoryAction }) => void>();
 const historyDebugSubscribers = new Set<HistorySubscriber>();
@@ -23,9 +31,8 @@ function notifySubscribers() {
 
 function notifyHistoryOperation(direction: HistoryDirection, action: HistoryAction) {
   // The action is the stack's own entry and subscribers are read-only: cloning it
-  // here copied every payload once per subscriber, and a support-edit payload is
-  // two whole support states. Mutating it in a subscriber is a contract violation
-  // (`subscribeHistoryOperations` documents that).
+  // here copied every payload once per subscriber. Mutating it in a subscriber is
+  // a contract violation (`subscribeHistoryOperations` documents that).
   historyOperationSubscribers.forEach((listener) => {
     try {
       listener({ direction, action });
@@ -59,9 +66,8 @@ function notifyHistoryDebugSubscribers() {
 /**
  * Whether the History Debug panel is open.
  *
- * Byte accounting walks every payload in both stacks, and a support-edit payload
- * is two whole support states. It is only useful to a reader, so it runs only
- * while that reader exists.
+ * Byte accounting walks every payload in both stacks. It is only useful to a
+ * reader, so it runs only while that reader exists.
  */
 let historyDebugDetailsEnabled = false;
 
@@ -103,47 +109,71 @@ export function setHistoryOriginProvider(provider: (() => HistoryOrigin) | null)
   };
 }
 
-/** Domains that queue their own entries; drained before any push, dropped on clear. */
-interface PendingHistorySource {
-  flush: () => void;
-  cancel: () => void;
-}
-
-const pendingSources = new Set<PendingHistorySource>();
-
-export function registerPendingHistorySource(source: PendingHistorySource) {
-  pendingSources.add(source);
-  return () => pendingSources.delete(source);
-}
-
-let flushingPending = false;
-
-/** Lands every queued entry, so what follows pushes on top of it. */
-function flushPendingSources() {
-  if (flushingPending) return;
-  flushingPending = true;
-  try {
-    pendingSources.forEach((source) => {
-      try {
-        source.flush();
-      } catch (err) {
-        console.error('[HistoryStore] pending source flush error', err);
-      }
-    });
-  } finally {
-    flushingPending = false;
+/**
+ * Called with every entry the store drops for good: evicted by the byte budget,
+ * cleared from redo by a push, declined by its handler, cleared, removed by
+ * `discardHistoryEntries`, or pushed while suppressed. Lets a domain free what
+ * the entry kept alive outside its payload.
+ */
+export function registerHistoryDiscard(type: string, onDiscard: (action: HistoryAction) => void) {
+  if (!discardHandlers.has(type)) {
+    discardHandlers.set(type, new Set());
   }
+  discardHandlers.get(type)!.add(onDiscard);
+  return () => {
+    discardHandlers.get(type)?.delete(onDiscard);
+    if (discardHandlers.get(type)?.size === 0) {
+      discardHandlers.delete(type);
+    }
+  };
+}
+
+function discardEntry(action: HistoryAction, kind: HistoryDebugEventKind = 'discard') {
+  appendHistoryDebugEvent(kind, action);
+  discardHandlers.get(action.type)?.forEach((onDiscard) => {
+    try {
+      onDiscard(action);
+    } catch (err) {
+      console.error('[HistoryStore] discard handler error', err);
+    }
+  });
+}
+
+/** Drops a stacked entry and releases its bytes from the budget. */
+function dropEntry(action: HistoryAction) {
+  retainedBytes -= action.bytes ?? 0;
+  discardEntry(action);
+}
+
+/**
+ * Discards every push until the returned release runs. Nests: pushes land again
+ * once every caller has released.
+ */
+export function suppressHistoryPushes(): () => void {
+  suppressDepth += 1;
+  return () => {
+    suppressDepth -= 1;
+  };
 }
 
 export function pushHistory(action: HistoryAction) {
-  flushPendingSources();
+  if (suppressDepth > 0) {
+    discardEntry(action, 'push-suppressed');
+    return;
+  }
   // An explicit origin wins — a domain that knows better than "wherever the user
   // happens to be" can say so; everything else gets stamped here.
   if (!action.origin && originProvider) {
     action = { ...action, origin: originProvider() };
   }
   undoStack.push(action.payloadOwned ? action : structuredClone(action));
-  redoStack.length = 0;
+  retainedBytes += action.bytes ?? 0;
+  const cleared = redoStack.splice(0, redoStack.length);
+  cleared.forEach(dropEntry);
+  const budget = isTauriRuntime() ? MAX_HISTORY_BYTES_DESKTOP : MAX_HISTORY_BYTES_WEB;
+  while (retainedBytes > budget && undoStack.length > 1) {
+    dropEntry(undoStack.shift()!);
+  }
   appendHistoryDebugEvent('push', action);
   notifySubscribers();
   notifyHistoryChange('push', action);
@@ -177,6 +207,7 @@ export function undo() {
   // stack and block undo of every entry beneath it.
   appendHistoryDebugEvent('undo-declined', action);
   console.warn('[HistoryStore] undo handler declined; discarding action', action.type);
+  dropEntry(action);
   notifySubscribers();
 }
 
@@ -205,22 +236,37 @@ export function redo() {
   // declined: unrecoverable, so discard rather than pin the redo stack.
   appendHistoryDebugEvent('redo-declined', action);
   console.warn('[HistoryStore] redo handler declined; discarding action', action.type);
+  dropEntry(action);
   notifySubscribers();
 }
 
 export function clearHistory() {
-  // A queued entry would otherwise land after the clear and refill the stack.
-  pendingSources.forEach((source) => {
-    try {
-      source.cancel();
-    } catch (err) {
-      console.error('[HistoryStore] pending source cancel error', err);
-    }
-  });
+  const cleared = [...undoStack, ...redoStack];
   undoStack.length = 0;
   redoStack.length = 0;
+  retainedBytes = 0;
   appendHistoryDebugEvent('clear-history');
+  cleared.forEach((action) => discardEntry(action));
   notifySubscribers();
+}
+
+function removeMatching(stack: HistoryAction[], match: (action: HistoryAction) => boolean, removed: HistoryAction[]) {
+  let kept = 0;
+  for (const action of stack) {
+    if (match(action)) removed.push(action);
+    else stack[kept++] = action;
+  }
+  stack.length = kept;
+}
+
+/** Removes and discards every entry on either stack that `match` selects. */
+export function discardHistoryEntries(match: (action: HistoryAction) => boolean): number {
+  const removed: HistoryAction[] = [];
+  removeMatching(undoStack, match, removed);
+  removeMatching(redoStack, match, removed);
+  removed.forEach(dropEntry);
+  notifySubscribers();
+  return removed.length;
 }
 
 export function getHistoryDebugEvents() {
@@ -334,6 +380,11 @@ export function getRedoCount() {
 /** The entry the next undo would pop, or null. For inspection only: the entry is the stack's own. */
 export function peekUndo(): HistoryAction | null {
   return undoStack[undoStack.length - 1] ?? null;
+}
+
+/** Both stacks, bottom to top. The stacks' own arrays, for inspection only. */
+export function peekHistoryStacks(): { undo: readonly HistoryAction[]; redo: readonly HistoryAction[] } {
+  return { undo: undoStack, redo: redoStack };
 }
 
 /**

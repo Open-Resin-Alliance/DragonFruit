@@ -13,9 +13,10 @@ import { useInteractionStatus } from '@/supports/interaction/useInteractionStatu
 import { useJointCreationHotkey } from '@/supports/SupportPrimitives/Joint/useJointCreationHotkey';
 import { useCurveHotkey } from '@/supports/Curves/useCurveHotkey';
 import { useJointCreationState } from '@/supports/SupportPrimitives/Joint/jointCreationState';
-import { cloneSupportState, getSelectedId, getSelectedCategory, findShaftOwnerOfJoint, findShaftOwnerOfSegment, getSupportEntities, getSupportTypeOf, getSupports, getSnapshot, setSelectedId, setHoveredState, subscribe } from '@/supports/state';
+import { getSelectedId, getSelectedCategory, findShaftOwnerOfJoint, findShaftOwnerOfSegment, getSupportEntities, getSupportTypeOf, getSupports, getSnapshot, setSelectedId, setHoveredState, subscribe } from '@/supports/state';
 import { removeJointWithPayload } from '@/supports/history/jointRemovalPayload';
 import { pushSupportEditHistory } from '@/supports/history/supportEditHistory';
+import { pushSupportDelta } from '@/supports/history/supportDelta';
 import { registerDeleteHandler } from '@/features/delete/deleteRegistry';
 import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { SUPPORT_MULTI_DELETE } from '@/supports/history/actionTypes';
@@ -328,7 +329,7 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
       withCleanup(() => {
         const multiSelectedIds = Array.from(new Set(getResolvedPrimarySelection().selectedIds));
         if (multiSelectedIds.length > 0) {
-          const beforeSupportSnapshot = cloneSupportState(getSnapshot());
+          const beforeSupportSnapshot = getSnapshot();
           let anyDeleted = false;
           for (const supportId of multiSelectedIds) {
             const category = resolveSupportCategoryFromSnapshot(supportId);
@@ -338,16 +339,12 @@ export function useSupportInteractionManager({ mode }: SupportInteractionOptions
           }
 
           if (anyDeleted) {
-            const afterSupportSnapshot = cloneSupportState(getSnapshot());
-
-            pushSupportHistory({
-              type: SUPPORT_MULTI_DELETE,
-              description: deleteSupportsLabel(multiSelectedIds.length),
-              payload: {
-                before: beforeSupportSnapshot,
-                after: afterSupportSnapshot,
-              },
-            });
+            pushSupportDelta(
+              SUPPORT_MULTI_DELETE,
+              beforeSupportSnapshot,
+              getSnapshot(),
+              deleteSupportsLabel(multiSelectedIds.length),
+            );
           }
 
           clearSupportSelection();

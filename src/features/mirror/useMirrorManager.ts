@@ -8,14 +8,18 @@ import {
   reflectTransformAcrossWorldAxis,
 } from '@/features/mirror/logic/buildMirrorSupportTransforms';
 import { getSnapshot as getSupportSnapshot, transformSupportsForModel } from '@/supports/state';
+import { diffSupportStates } from '@/supports/history/supportDelta';
 import type { SupportState } from '@/supports/types';
 import { quaternionFromGlobalEuler } from '@/utils/rotation';
-import { geometryFromResident, withResidentMesh } from '@/utils/residentMesh';
-import { loadTauriCore, type TauriCoreModule } from '@/utils/tauriMeshBridge';
+import { withCleanup } from '@/utils/compilerControlFlow';
+import { loadTauriCore } from '@/utils/tauriMeshBridge';
 import { isTauriRuntime } from '@/utils/tauriRuntime';
+import { suppressHistoryPushes } from '@/history/historyStore';
 import type { GeometryWithBounds } from '@/hooks/useStlGeometry';
+import { cloneTransform, emptySceneDelta, type SceneDelta } from '@/features/scene/sceneHistoryDelta';
 import type { useSceneCollectionManager } from '@/features/scene/useSceneCollectionManager';
 import type { useTransformManager } from '@/features/transform/useTransformManager';
+import { mirrorGeometryResident } from '@/features/mirror/logic/mirrorGeometryResident';
 import {
   mirrorModelLabel,
 } from '@/features/scene/sceneHistoryLabels';
@@ -52,24 +56,22 @@ function reflectDisplayGeometry(session: MirrorSession): THREE.BufferGeometry | 
 
 const MIRROR_AXES: readonly MirrorAxis[] = ['x', 'y', 'z'];
 
-/**
- * `source` reflected across `axes` in the native mesh store. The vertex order does not change,
- * so every other attribute (the baked AO among them) is kept by reference.
- */
-async function mirrorResident(
-  core: TauriCoreModule,
-  source: THREE.BufferGeometry,
-  axes: MirrorAxis[],
-): Promise<THREE.BufferGeometry> {
-  const { meshId } = await withResidentMesh(core, source, (sourceId) => (
-    core.invoke<{ meshId: string }>('mesh_store_mirror', { meshId: sourceId, axes })
-  ));
-  const mirrored = await geometryFromResident(core, meshId);
-  for (const name of Object.keys(source.attributes)) {
-    if (name !== 'position') mirrored.setAttribute(name, source.getAttribute(name));
+/** The session's mirror as a history step: the transform and supports, and the axes to rebake. */
+function mirrorSessionDelta(session: MirrorSession, finalizedTransform: ModelTransform): SceneDelta {
+  const delta: SceneDelta = {
+    ...emptySceneDelta(),
+    changed: [{
+      id: session.modelId,
+      before: { transform: cloneTransform(session.initialTransform) },
+      after: { transform: cloneTransform(finalizedTransform) },
+    }],
+    mirror: { modelId: session.modelId, axes: MIRROR_AXES.filter((axis) => session.flips[axis]) },
+  };
+  if (!session.flips.z) {
+    const support = diffSupportStates(session.initialSupportState, getSupportSnapshot());
+    if (support.length > 0) delta.support = support;
   }
-  mirrored.computeBoundingSphere();
-  return mirrored;
+  return delta;
 }
 
 /** The session's mesh and display mesh reflected in the native mesh store. */
@@ -82,9 +84,9 @@ async function bakeMirrorResident(session: MirrorSession): Promise<{
   const axes = MIRROR_AXES.filter((axis) => session.flips[axis]);
   const sourceDisplay = session.initialGeometry.displayGeometry;
   const [geometry, displayGeometry] = await Promise.all([
-    mirrorResident(core, session.initialGeometry.geometry, axes),
+    mirrorGeometryResident(core, session.initialGeometry.geometry, axes),
     sourceDisplay
-      ? mirrorResident(core, sourceDisplay, axes).catch((error: unknown) => {
+      ? mirrorGeometryResident(core, sourceDisplay, axes).catch((error: unknown) => {
         console.warn('[Mirror] reflecting the display mesh failed, deriving it afresh:', error);
         return undefined;
       })
@@ -157,7 +159,8 @@ export function useMirrorManager({
   }, [suppressTransformPersistenceCycles, transformMgr.transformHook]);
 
   // One step for the whole session: the baked geometry and its transform land together,
-  // and undo returns to the model as it was before the first flip, not to the preview.
+  // and undo returns to the model as it was before the first flip, not to the preview. The
+  // step records the axes rather than the meshes; undo mirrors the model again.
   const commitMirror = React.useCallback((
     session: MirrorSession,
     baked: THREE.BufferGeometry,
@@ -165,13 +168,16 @@ export function useMirrorManager({
     finalizedTransform: ModelTransform,
     axisLabel: string,
   ) => {
-    scene.replaceModelGeometry(session.modelId, baked, mirrorModelLabel(axisLabel), {
+    const release = suppressHistoryPushes();
+    const replaced = withCleanup(() => scene.replaceModelGeometry(session.modelId, baked, mirrorModelLabel(axisLabel), {
       // Z deletes the supports up front, behind its own confirmation.
       includeSupportState: !session.flips.z,
       transformAfter: finalizedTransform,
       historyBefore: { transform: session.initialTransform, supportState: session.initialSupportState },
       displayGeometry,
-    });
+    }), release);
+    if (!replaced) return;
+    scene.pushSceneDelta(mirrorSessionDelta(session, finalizedTransform), mirrorModelLabel(axisLabel), session.modelId);
     syncTransformManagerToTransform(finalizedTransform);
   }, [scene, syncTransformManagerToTransform]);
 
