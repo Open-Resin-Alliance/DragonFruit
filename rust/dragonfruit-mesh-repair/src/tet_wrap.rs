@@ -20,6 +20,7 @@
 
 use crate::core::bvh::{closest_point_on_triangle, Bvh};
 use crate::core::mesh::{IndexedMesh, Vec3};
+use crate::PhaseProgress;
 
 /// How close the surface must come to a cell's centre before the label stops being a decision.
 ///
@@ -198,12 +199,12 @@ fn orientation6(points: &[[f64; 3]], t: [u32; 4]) -> f64 {
 /// drive both. `index` is the 1-based position among the phases announced so far; a `false` return
 /// stops the run at the next phase boundary.
 pub(crate) struct PhaseSink<'a> {
-    sink: Option<&'a mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'a>,
     index: usize,
 }
 
 impl<'a> PhaseSink<'a> {
-    pub(crate) fn new(sink: Option<&'a mut dyn FnMut(&str, usize) -> bool>) -> Self {
+    pub(crate) fn new(sink: PhaseProgress<'a>) -> Self {
         Self { sink, index: 0 }
     }
 
@@ -238,7 +239,7 @@ pub fn tet_surface(mesh: &IndexedMesh, options: &TetWrapOptions) -> TetWrapOutco
 pub fn tet_surface_with_progress(
     mesh: &IndexedMesh,
     options: &TetWrapOptions,
-    sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'_>,
 ) -> TetWrapOutcome {
     let started = std::time::Instant::now();
     let mut phases = PhaseSink::new(sink);
@@ -618,7 +619,7 @@ mod tests {
     fn sphere_soup(radius: f32, stacks: usize, slices: usize) -> IndexedMesh {
         let mut positions = Vec::new();
         let mut triangles = Vec::new();
-        let mut corner = |p: Vec3, positions: &mut Vec<Vec3>| {
+        let corner = |p: Vec3, positions: &mut Vec<Vec3>| {
             positions.push(p);
             (positions.len() - 1) as u32
         };

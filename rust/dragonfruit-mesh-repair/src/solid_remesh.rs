@@ -20,6 +20,7 @@
 //! may not invent geometry, and a boolean does nothing else.
 
 use crate::tet_wrap::PhaseSink;
+use crate::PhaseProgress;
 use crate::{IndexedMesh, Vec3};
 
 /// How the rebuild is done and what is done with the result.
@@ -124,7 +125,7 @@ pub fn solid_remesh(mesh: &IndexedMesh, options: &SolidRemeshOptions) -> SolidRe
 pub fn solid_remesh_with_progress(
     mesh: &IndexedMesh,
     options: &SolidRemeshOptions,
-    sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'_>,
 ) -> SolidRemeshOutcome {
     let started = std::time::Instant::now();
     let mut phases = PhaseSink::new(sink);
@@ -160,7 +161,7 @@ pub fn solid_remesh_with_progress(
         return unchanged(None, true);
     }
     let mut prepared = mesh.clone();
-    let envelope = crate::repair::Envelope::of(&mesh);
+    let envelope = crate::repair::Envelope::of(mesh);
     prepared.weld_by_position();
     crate::tet_wrap::snap_weld(&mut prepared);
     crate::repair::repair_orientation(&mut prepared);

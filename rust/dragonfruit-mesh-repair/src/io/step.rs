@@ -212,7 +212,7 @@ mod tests {
     fn a_box_imports_as_one_closed_solid() {
         let bodies = parse_bytes(BOX_STEP).unwrap();
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].triangles.len() > 0);
+        assert!(!bodies[0].triangles.is_empty());
 
         let mesh = &bodies[0];
         let edge_use = |triangles: &[[u32; 3]]| {
@@ -230,7 +230,7 @@ mod tests {
             counts.values().all(|count| *count == 1),
             "each directed edge used once"
         );
-        for ((from, to), _) in counts.iter() {
+        for (from, to) in counts.keys() {
             assert_eq!(counts.get(&(*to, *from)), Some(&1), "reverse edge present");
         }
     }
@@ -281,6 +281,6 @@ mod tests {
     fn the_fallback_meshes_a_box() {
         let bodies = occt_bodies(BOX_STEP, StepTolerance::default()).unwrap();
         assert_eq!(bodies.len(), 1);
-        assert!(bodies[0].triangles.len() > 0);
+        assert!(!bodies[0].triangles.is_empty());
     }
 }

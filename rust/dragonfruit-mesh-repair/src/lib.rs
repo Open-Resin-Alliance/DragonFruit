@@ -57,6 +57,10 @@ pub use crate::solid_remesh::{
 
 use std::path::Path;
 
+/// A phase callback: it receives the phase's name and its 1-based position among the phases
+/// announced so far, and returns `false` to stop the run at the next phase boundary.
+pub type PhaseProgress<'a> = Option<&'a mut dyn FnMut(&str, usize) -> bool>;
+
 /// High-level entry point: load a mesh from disk, analyze it, and return
 /// the analysis without mutating the file.
 pub fn analyze_path<P: AsRef<Path>>(path: P) -> Result<MeshAnalysis, MeshRepairError> {

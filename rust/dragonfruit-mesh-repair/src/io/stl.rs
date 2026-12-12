@@ -74,7 +74,7 @@ fn parse_binary(bytes: &[u8]) -> Result<IndexedMesh, MeshRepairError> {
 fn binary_tri_count(bytes: &[u8]) -> Result<usize, MeshRepairError> {
     let header_count = u32::from_le_bytes([bytes[80], bytes[81], bytes[82], bytes[83]]) as usize;
     let body = bytes.len() - 84;
-    if body % 50 == 0 && body / 50 >= header_count {
+    if body.is_multiple_of(50) && body / 50 >= header_count {
         if body / 50 > header_count {
             log::warn!(
                 "binary STL header claims {header_count} triangles but the body holds {}; reading them all",

@@ -48,8 +48,6 @@ pub fn stitch_tolerance(mesh: &IndexedMesh) -> f32 {
     0.01 * extent / extent.clamp(5.0, 400.0)
 }
 
-/// Boundary loops ordered opposite to their bordering face edges, split at repeated vertices.
-
 /// Propagates winding across two-face edges; per patch the smaller-area side is flipped.
 pub fn unify_winding(mesh: &mut IndexedMesh) -> usize {
     let n = mesh.triangles.len();
@@ -612,7 +610,7 @@ fn zip_loop_sides(pts: &[[f64; 3]], lp: &[u32], topo: Option<&Topology>) -> Opti
                 continue;
             }
             let d = d2(pts[i], pts[j]);
-            if best.as_ref().map_or(true, |(bd, _, _)| d < *bd) {
+            if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
                 best = Some((d, i, j));
             }
         }
@@ -622,7 +620,7 @@ fn zip_loop_sides(pts: &[[f64; 3]], lp: &[u32], topo: Option<&Topology>) -> Opti
         for i in 0..n {
             for j in (i + 2)..n.min(i + n - 1) {
                 let d = d2(pts[i], pts[j]);
-                if best.as_ref().map_or(true, |(bd, _, _)| d < *bd) {
+                if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
                     best = Some((d, i, j));
                 }
             }
@@ -658,7 +656,7 @@ fn zip_loop_sides(pts: &[[f64; 3]], lp: &[u32], topo: Option<&Topology>) -> Opti
         // starts, and the zip needs it too — measured, a supported model came out of a zip with one
         // non-manifold edge and two pinched vertices without it.
         let taken =
-            |a: u32, b: u32| -> bool { topo.map_or(false, |t| closed_edge(t, edge_key(a, b))) };
+            |a: u32, b: u32| -> bool { topo.is_some_and(|t| closed_edge(t, edge_key(a, b))) };
         // Both sides can run out at different times, and the side that is ahead is not asked about its rung:
         // reading `side_b[q + 1]` past the end is a panic, and it is reachable — a loop whose sides differ in
         // length by one hits it as soon as one of them is exhausted.
@@ -705,7 +703,7 @@ fn zip_loop_sides(pts: &[[f64; 3]], lp: &[u32], topo: Option<&Topology>) -> Opti
                 lp.iter().position(|&v| v == a).unwrap_or(0),
                 lp.iter().position(|&v| v == b).unwrap_or(0),
             );
-            let gap = (ia as isize - ib as isize).abs() as usize;
+            let gap = (ia as isize - ib as isize).unsigned_abs();
             if gap > 1 && gap < n - 1 {
                 longest_rung = longest_rung.max(len3(sub(pts[ia], pts[ib])));
             }
@@ -887,11 +885,11 @@ fn fill_loop_with_patch(mesh: &mut IndexedMesh, topo: &Topology, lp: &[u32]) -> 
         }
 
         let mut next_normal = Vec::with_capacity(n);
-        for i in 0..n {
+        for (i, &rim) in boundary.iter().enumerate() {
             let j = (i + 1) % n;
             next_normal.push(unit_vec(face_normal(
                 mesh,
-                [boundary[i], base + j as u32, base + i as u32],
+                [rim, base + j as u32, base + i as u32],
             )));
         }
         boundary = (0..n).map(|i| base + i as u32).collect();
@@ -1130,14 +1128,14 @@ pub(crate) fn split_pinched_vertices(mesh: &mut IndexedMesh) -> usize {
         }
     }
     let mut splits = 0usize;
-    for v in 0..nv {
-        if incident[v].len() < 2 {
+    for (v, faces_at_v) in incident.iter().enumerate().take(nv) {
+        if faces_at_v.len() < 2 {
             continue;
         }
         // Which faces meet at each of this vertex's two edges within a face. Two faces in the same
         // fan share one of those edges; two in different fans share nothing.
         let mut edge_faces: ahash::AHashMap<(u32, u32), Vec<u32>> = ahash::AHashMap::new();
-        for &f in &incident[v] {
+        for &f in faces_at_v {
             let t = mesh.triangles[f as usize];
             let Some(k) = t.iter().position(|&x| x == v as u32) else {
                 continue;
@@ -1153,7 +1151,7 @@ pub(crate) fn split_pinched_vertices(mesh: &mut IndexedMesh) -> usize {
         }
         let mut fan_of: ahash::AHashMap<u32, u32> = ahash::AHashMap::new();
         let mut fans: Vec<Vec<u32>> = Vec::new();
-        for &seed in &incident[v] {
+        for &seed in faces_at_v {
             if fan_of.contains_key(&seed) {
                 continue;
             }

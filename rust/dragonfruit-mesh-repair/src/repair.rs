@@ -14,6 +14,7 @@
 //! opt-in path; full arrangement classification/extraction is still WIP.
 //! Residual counts flow into [`MeshHealthReport::residual_issues`].
 
+use crate::PhaseProgress;
 use std::collections::BTreeMap;
 
 use ahash::{AHashMap, AHashSet};
@@ -611,19 +612,13 @@ fn repair_one_defect_class(
             let filled = crate::holes::holes_all(mesh, usize::MAX);
             changed + filled
         }
-        DefectClass::Boundary => {
-            let filled = crate::holes::holes_all(mesh, usize::MAX);
-            filled
-        }
+        DefectClass::Boundary => crate::holes::holes_all(mesh, usize::MAX),
         DefectClass::PinchedVertices => {
             let split = crate::topology_passes::split_pinched_vertices(mesh);
             let filled = crate::holes::holes_all(mesh, usize::MAX);
             split + filled
         }
-        DefectClass::NoiseShells => {
-            let removed = crate::shells::remove_noise_shells(mesh);
-            removed
-        }
+        DefectClass::NoiseShells => crate::shells::remove_noise_shells(mesh),
     }
 }
 
@@ -762,6 +757,10 @@ impl PartsRepair {
     }
 }
 
+/// A callback for the parts pass. It is called once, as the pass starts, with `0` and a message
+/// that says how many parts it will repair.
+pub type PartsProgress<'a> = Option<&'a mut dyn FnMut(usize, &str)>;
+
 /// Repair a mesh that is several separate parts by repairing each one on its own.
 ///
 /// A print plate is not one model. Measured on the plate in the corpus: 29 closed shells by the
@@ -780,7 +779,7 @@ impl PartsRepair {
 pub fn repair_separate_parts(
     mesh: &IndexedMesh,
     options: &RepairOptions,
-    mut progress: Option<&mut dyn FnMut(usize, &str)>,
+    progress: PartsProgress<'_>,
 ) -> Option<PartsRepair> {
     let components = triangle_components(mesh);
     let n_comps = components
@@ -819,7 +818,7 @@ pub fn repair_separate_parts(
     let joined = groups.iter().filter(|g| g.len() > 1).count();
     let before = analyze(mesh);
     let started = std::time::Instant::now();
-    if let Some(sink) = progress.as_deref_mut() {
+    if let Some(sink) = progress {
         sink(0, &format!("repairing {} part(s)", groups.len()));
     }
     // The parts do not meet, so nothing done to one of them can change the answer for another: they
@@ -906,7 +905,7 @@ pub fn repair_auto(mesh: IndexedMesh, options: &RepairOptions) -> RepairOutcome 
 pub fn repair_auto_with_progress(
     mesh: IndexedMesh,
     options: &RepairOptions,
-    mut sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    mut sink: PhaseProgress<'_>,
 ) -> RepairOutcome {
     // The cheap exit first, before the local pipeline has cost anything: a mesh arriving with a spread
     // winding defect is one the local passes cannot settle, so the rebuild is tried on the strength of
@@ -1055,7 +1054,7 @@ fn try_rebuild<'a>(
     mesh: &IndexedMesh,
     options: &RepairOptions,
     baseline: &Baseline,
-    sink: &mut Option<&'a mut dyn FnMut(&str, usize) -> bool>,
+    sink: &mut PhaseProgress<'a>,
 ) -> Result<RepairOutcome, String> {
     let before = baseline.defects(mesh);
     let volume_before = mesh.signed_volume();
@@ -1130,7 +1129,7 @@ fn rebuild_route(
     options: &RepairOptions,
     local: RepairOutcome,
     weld_changed: bool,
-    mut sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    mut sink: PhaseProgress<'_>,
 ) -> RepairOutcome {
     let baseline = Baseline::Local(Box::new(local));
     match try_rebuild(&mesh, options, &baseline, &mut sink) {
@@ -1159,7 +1158,7 @@ fn rebuild_route(
 pub fn repair_with_progress(
     mesh: IndexedMesh,
     options: &RepairOptions,
-    sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'_>,
 ) -> RepairOutcome {
     // The ordered stages, then — if the weld the pipeline ends with changed the mesh — the ordered
     // stages again, which is [`settle_after_the_weld`]'s job so that a caller can defer it.
@@ -1195,7 +1194,7 @@ fn settle_after_the_weld(
     let (settled, _) = repair_passes(mesh, options, None);
     let RepairOutcome { mesh, mut report } = settled;
     report.pre = first_report.pre;
-    report.total_ms = first_report.total_ms + report.total_ms;
+    report.total_ms += first_report.total_ms;
     let mut steps = first_report.steps;
     steps.extend(report.steps);
     report.steps = steps;
@@ -1209,7 +1208,7 @@ fn settle_after_the_weld(
 fn repair_passes(
     mut mesh: IndexedMesh,
     options: &RepairOptions,
-    mut sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    mut sink: PhaseProgress<'_>,
 ) -> (RepairOutcome, bool) {
     let t_start = std::time::Instant::now();
 
@@ -2033,7 +2032,7 @@ fn repair_passes(
                         clamped
                     )
                 } else {
-                    format!("{}", class.name())
+                    class.name().to_string()
                 });
                 progressed = true;
                 break;
@@ -3400,8 +3399,8 @@ fn classify_and_reorder_model_support_triangles(
         comp_vol[cid] += v;
     }
 
-    for cid in 0..n_comps {
-        comp_vol[cid] /= 6.0;
+    for volume in comp_vol.iter_mut() {
+        *volume /= 6.0;
     }
 
     let model_seed = match (0..n_comps)
@@ -3475,16 +3474,12 @@ fn classify_and_reorder_model_support_triangles(
         }
     }
 
-    let model_avg_tris = if model_comp_count > 0 {
-        model_input_triangles / model_comp_count
-    } else {
-        0
-    };
-    let support_avg_tris = if support_comp_count > 0 {
-        support_input_triangles / support_comp_count
-    } else {
-        0
-    };
+    let model_avg_tris = model_input_triangles
+        .checked_div(model_comp_count)
+        .unwrap_or(0);
+    let support_avg_tris = support_input_triangles
+        .checked_div(support_comp_count)
+        .unwrap_or(0);
 
     // Primary discriminator: support scaffolds (posts, cylinders, contact tips) are
     // inherently low-poly compared to model geometry. If the two groups have similar
@@ -4028,7 +4023,8 @@ fn solve_winding_regions(mesh: &mut IndexedMesh) -> usize {
         }
         // Every two-face edge touching the region is an edge a flip can change.
         let mut seen: std::collections::BTreeSet<EdgeKey> = std::collections::BTreeSet::new();
-        let mut candidates: Vec<((u32, u32, u32), (u32, u32, u32))> = Vec::new();
+        type Corners = (u32, u32, u32);
+        let mut candidates: Vec<(Corners, Corners)> = Vec::new();
         for &f in &region {
             let t = mesh.triangles[f as usize];
             for k in 0..3 {
@@ -5072,7 +5068,7 @@ pub(crate) fn repair_orientation(mesh: &mut IndexedMesh) -> usize {
                     let offset = centroid.add(n.scale(1e-3));
                     let hits = bvh.ray_hit_count(mesh, offset, n);
                     // Subtract our own forward face if detected.
-                    if hits % 2 == 0 {
+                    if hits.is_multiple_of(2) {
                         0
                     } else {
                         1
@@ -5152,14 +5148,14 @@ pub(crate) fn triangle_components(mesh: &IndexedMesh) -> Vec<u32> {
     let mut comp_id_map: AHashMap<u32, u32> = AHashMap::new();
     let mut next_id: u32 = 0;
     let mut result = vec![0u32; n];
-    for i in 0..n {
+    for (i, slot) in result.iter_mut().enumerate() {
         let r = find(&mut parent, i as u32);
         let id = *comp_id_map.entry(r).or_insert_with(|| {
             let id = next_id;
             next_id += 1;
             id
         });
-        result[i] = id;
+        *slot = id;
     }
     result
 }
@@ -6161,7 +6157,7 @@ mod simplify_to_error_tests {
                 radius * phi.cos(),
             )
         };
-        let mut corner = |p: Vec3, positions: &mut Vec<Vec3>| {
+        let corner = |p: Vec3, positions: &mut Vec<Vec3>| {
             let id = positions.len() as u32;
             positions.push(p);
             id
@@ -6206,7 +6202,6 @@ mod simplify_to_error_tests {
 
 #[cfg(test)]
 mod cut_tests {
-    use crate::repair::repair_auto;
 
     use super::*;
     use crate::core::mesh::Vec3;

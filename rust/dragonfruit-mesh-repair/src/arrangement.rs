@@ -559,13 +559,16 @@ fn collect_face_segments(mesh: &IndexedMesh) -> (Vec<Vec<(Vec3, Vec3)>>, usize) 
     (per_face, pairs)
 }
 
+/// The positions and global indices that fall in one cell of the hash.
+type VertexBucket = smallvec::SmallVec<[(Vec3, u32); 2]>;
+
 /// Spatial hash of 3D positions with a tolerance, mapping to global vertex
 /// indices. Used during co-refinement so that the same segment endpoint in
 /// two neighbouring refined faces resolves to the same mesh vertex.
 struct SpatialVertexRegistry {
     // Key is quantised (i32, i32, i32); value is a small bucket of (pos, idx).
     // Checking the 27 neighbouring buckets covers tolerance overlap.
-    buckets: AHashMap<(i32, i32, i32), smallvec::SmallVec<[(Vec3, u32); 2]>>,
+    buckets: AHashMap<(i32, i32, i32), VertexBucket>,
     eps: f32,
     inv_cell: f32,
 }
@@ -731,9 +734,7 @@ fn refine_face_with_segments(
     // even though the corner is a vertex of the ring the CDT is already given. On the file measured
     // below that is most of them: a chord runs from one point on the ring to another.
     let mut on_ring: Vec<bool> = vec![true, true, true];
-    for pi in 3..pts.len() {
-        on_ring.push(on_edge[pi].is_some());
-    }
+    on_ring.extend(on_edge.iter().skip(3).map(|edge| edge.is_some()));
 
     let mut edges: Vec<(usize, usize)> = Vec::with_capacity(n_ring + segments.len());
     for i in 0..n_ring {
@@ -962,7 +963,7 @@ fn zip_loop_sides_flat(
                 continue;
             }
             let d = d2(flat[locals[i]], flat[locals[j]]);
-            if best.as_ref().map_or(true, |(bd, _, _)| d < *bd) {
+            if best.as_ref().is_none_or(|(bd, _, _)| d < *bd) {
                 best = Some((d, i, j));
             }
         }
@@ -1081,12 +1082,9 @@ fn triangulate_ring_pieces(
 ) -> Option<Vec<[u32; 3]>> {
     let mut pieces: Vec<Vec<usize>> = vec![ring.to_vec()];
     for &(la, lb) in chords {
-        let Some(at) = pieces
+        let at = pieces
             .iter()
-            .position(|p| p.contains(&la) && p.contains(&lb))
-        else {
-            return None;
-        };
+            .position(|p| p.contains(&la) && p.contains(&lb))?;
         let piece = pieces.swap_remove(at);
         let ia = piece.iter().position(|&v| v == la).unwrap();
         let ib = piece.iter().position(|&v| v == lb).unwrap();
@@ -1123,11 +1121,7 @@ fn triangulate_ring_pieces(
     let covered: f64 = out
         .iter()
         .map(|t| {
-            let (a, b, c) = (
-                local_of[&t[0]] as usize,
-                local_of[&t[1]] as usize,
-                local_of[&t[2]] as usize,
-            );
+            let (a, b, c) = (local_of[&t[0]], local_of[&t[1]], local_of[&t[2]]);
             signed_area_2d(pts[a], pts[b], pts[c]).abs()
         })
         .sum();
@@ -1194,10 +1188,7 @@ fn triangulate_convex_piece(
             if taken {
                 continue;
             }
-            if best
-                .as_ref()
-                .map_or(true, |(best_area, _)| area > *best_area)
-            {
+            if best.as_ref().is_none_or(|(best_area, _)| area > *best_area) {
                 best = Some((area, i));
             }
         }
@@ -1658,7 +1649,7 @@ mod tests {
     #[test]
     fn corefine_splits_a_face_whose_chord_runs_along_its_own_edge() {
         let f0 = v(0.0, 0.0, 0.0);
-        let f1 = v(1.1730049, 0.072470046, 0.0);
+        let f1 = v(1.1730049, 0.072_470_05, 0.0);
         let f2 = v(0.010028733, 0.019275592, 0.0);
         let cut = v(0.8326541, 0.05144266, 0.0);
         // The crossing triangle, built around the face's corner 0: two vertices above the face's
@@ -1713,8 +1704,8 @@ mod tests {
         };
         let mut cut_at: Vec<f32> = Vec::new();
         for t in &mesh.triangles {
-            for i in 0..3 {
-                let p = mesh.positions[t[i] as usize];
+            for &vertex in t {
+                let p = mesh.positions[vertex as usize];
                 if let Some(along) = on_the_edge(p) {
                     cut_at.push(along);
                 }

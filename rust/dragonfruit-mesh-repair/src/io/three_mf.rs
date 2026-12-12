@@ -96,8 +96,8 @@ impl Affine {
         let mut linear = [[0.0f32; 3]; 3];
         let mut translation = [0.0f32; 3];
         for row in 0..3 {
-            for column in 0..3 {
-                linear[row][column] = (0..3)
+            for (column, cell) in linear[row].iter_mut().enumerate() {
+                *cell = (0..3)
                     .map(|k| parent.linear[row][k] * child.linear[k][column])
                     .sum();
             }

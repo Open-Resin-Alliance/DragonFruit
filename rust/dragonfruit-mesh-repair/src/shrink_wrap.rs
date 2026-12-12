@@ -25,6 +25,7 @@
 //! step simplifies it to a budget. That is not an optimisation, it is what makes the resolution
 //! usable — the reference engine's ShrinkWrap pulls a simplifier for the same reason.
 
+use crate::PhaseProgress;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
@@ -92,12 +93,12 @@ pub struct ShrinkWrapReport {
 /// display drive both passes. `index` is the 1-based position among the phases announced so far;
 /// the later phases are conditional, so a total is not known to the pass itself.
 struct PhaseSink<'a> {
-    sink: Option<&'a mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'a>,
     index: usize,
 }
 
 impl<'a> PhaseSink<'a> {
-    fn new(sink: Option<&'a mut dyn FnMut(&str, usize) -> bool>) -> Self {
+    fn new(sink: PhaseProgress<'a>) -> Self {
         Self { sink, index: 0 }
     }
 
@@ -668,9 +669,9 @@ fn orient_by_propagation(mesh: &mut IndexedMesh) {
             }
         }
     }
-    for f in 0..n {
-        if side[f] == 2 {
-            mesh.triangles[f].swap(1, 2);
+    for (triangle, &which) in mesh.triangles.iter_mut().zip(&side) {
+        if which == 2 {
+            triangle.swap(1, 2);
         }
     }
     if mesh.signed_volume() < 0.0 {
@@ -703,7 +704,7 @@ pub fn shrink_wrap(mesh: &IndexedMesh, options: &ShrinkWrapOptions) -> ShrinkWra
 pub fn shrink_wrap_with_progress(
     mesh: &IndexedMesh,
     options: &ShrinkWrapOptions,
-    sink: Option<&mut dyn FnMut(&str, usize) -> bool>,
+    sink: PhaseProgress<'_>,
 ) -> ShrinkWrapOutcome {
     let started = std::time::Instant::now();
     let voxel = options.voxel_mm.max(1e-4);
@@ -922,9 +923,9 @@ mod tests {
             }
         }
         let mut m = mesh.clone();
-        for f in 0..n {
-            if side[f] == 2 {
-                m.triangles[f].swap(1, 2);
+        for (triangle, &which) in m.triangles.iter_mut().zip(&side) {
+            if which == 2 {
+                triangle.swap(1, 2);
             }
         }
         crate::evaluate::evaluate(&m).inconsistent_edges

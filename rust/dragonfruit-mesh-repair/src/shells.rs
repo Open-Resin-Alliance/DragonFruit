@@ -49,8 +49,8 @@ pub fn noise_shells(mesh: &IndexedMesh) -> Vec<u32> {
     // Signed volume per shell, by the divergence theorem, taken as a magnitude at the end: a closed
     // shell's winding decides its sign and not its size.
     let mut volume_per_shell = vec![0.0f64; shell_count];
-    for index in 0..mesh.triangles.len() {
-        let shell = components[index] as usize;
+    for (index, &component) in components.iter().enumerate().take(mesh.triangles.len()) {
+        let shell = component as usize;
         triangles_per_shell[shell] += 1;
         let [a, b, c] = mesh.tri_positions(index as u32);
         volume_per_shell[shell] += (a.x as f64

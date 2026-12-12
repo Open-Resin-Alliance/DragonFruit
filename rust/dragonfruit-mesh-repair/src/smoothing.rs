@@ -110,6 +110,8 @@ pub(crate) fn taubin_smooth(
     mesh.positions = positions;
 }
 
+// One slice per mesh array and one scalar per filter limit.
+#[allow(clippy::too_many_arguments)]
 fn taubin_pass(
     positions: &mut [Vec3],
     triangles: &[[u32; 3]],
