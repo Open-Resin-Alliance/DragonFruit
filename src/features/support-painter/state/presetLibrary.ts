@@ -137,8 +137,9 @@ function validateSavedPreset(raw: unknown): SavedPainterPipelinePreset | null {
 }
 
 function getStorageSafe(): Storage | null {
+  if (typeof window === 'undefined') return null;
   try {
-    return typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? (globalThis.localStorage ?? null) : null;
+    return window.localStorage ?? null;
   } catch {
     return null;
   }

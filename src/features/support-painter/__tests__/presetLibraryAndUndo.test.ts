@@ -66,27 +66,28 @@ function seedTrunkSupport(id: string, modelId: string, roiId?: string): void {
   addSupportEntity('trunk', trunk);
 }
 
-function installMockLocalStorage(): Map<string, string> {
+function installMockWindowStorage(): { backing: Map<string, string>; getReads: () => number } {
   const backing = new Map<string, string>();
+  let reads = 0;
   const mockStorage: Storage = {
     get length() { return backing.size; },
     clear() { backing.clear(); },
-    getItem(key: string) { return backing.get(key) ?? null; },
+    getItem(key: string) { reads += 1; return backing.get(key) ?? null; },
     key(index: number) { return Array.from(backing.keys())[index] ?? null; },
     removeItem(key: string) { backing.delete(key); },
     setItem(key: string, value: string) { backing.set(key, String(value)); },
   };
-  Object.defineProperty(globalThis, 'localStorage', {
-    value: mockStorage,
+  Object.defineProperty(globalThis, 'window', {
+    value: { localStorage: mockStorage },
     configurable: true,
     writable: true,
   });
-  return backing;
+  return { backing, getReads: () => reads };
 }
 
 describe('Support Painter preset library & compound undo/redo', () => {
   let unregisterHistory: (() => void) | null = null;
-  const originalLocalStorageDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  const originalWindowDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'window');
 
   beforeEach(() => {
     clearHistory();
@@ -100,10 +101,10 @@ describe('Support Painter preset library & compound undo/redo', () => {
     unregisterHistory = null;
     clearHistory();
     resetStore();
-    if (originalLocalStorageDescriptor) {
-      Object.defineProperty(globalThis, 'localStorage', originalLocalStorageDescriptor);
+    if (originalWindowDescriptor) {
+      Object.defineProperty(globalThis, 'window', originalWindowDescriptor);
     } else {
-      delete (globalThis as { localStorage?: Storage }).localStorage;
+      delete (globalThis as { window?: unknown }).window;
     }
   });
 
@@ -125,7 +126,7 @@ describe('Support Painter preset library & compound undo/redo', () => {
   });
 
   it('persists, deletes, exports, imports custom presets and rejects malformed JSON cleanly', () => {
-    const backing = installMockLocalStorage();
+    const { backing } = installMockWindowStorage();
     const store = useSupportPainterStore.getState();
     store.setCurrentModelId('model-custom');
     store.addSlotOperation(1, 'perimeter', { label: 'Custom Ridge', placementMode: 'ridge' });
@@ -207,11 +208,33 @@ describe('Support Painter preset library & compound undo/redo', () => {
       false,
     );
 
-    // Verify SSR / missing localStorage safety
-    delete (globalThis as { localStorage?: Storage }).localStorage;
+    // Verify SSR / missing window safety (never accesses globalThis.localStorage when window is undefined)
+    delete (globalThis as { window?: unknown }).window;
     assert.deepEqual(loadSavedPresets(), []);
     assert.equal(persistSavedPresets(reloaded), false);
     assert.ok(exportPresetsToJson(reloaded).includes('Hero Resin Rig'));
+  });
+
+  it('defers reading window.localStorage until hydrateSavedPresets() is called', () => {
+    const { backing, getReads } = installMockWindowStorage();
+    const seededPreset = {
+      id: 'custom-seeded-1',
+      name: 'Persisted Rig',
+      updatedAt: 42,
+      operations: createBuiltInSlotOperations('anchor', 1),
+    };
+    backing.set(SAVED_PAINTER_PRESETS_STORAGE_KEY, exportPresetsToJson([seededPreset]));
+
+    // Initial/reset store state must stay deterministic without reading storage
+    useSupportPainterStore.getState().resetAllPainterState();
+    assert.equal(getReads(), 0);
+    assert.deepEqual(useSupportPainterStore.getState().savedPresets, []);
+
+    // Explicit client-mount hydration loads persisted presets from window.localStorage
+    useSupportPainterStore.getState().hydrateSavedPresets();
+    assert.equal(getReads(), 1);
+    assert.equal(useSupportPainterStore.getState().savedPresets.length, 1);
+    assert.equal(useSupportPainterStore.getState().savedPresets[0].name, 'Persisted Rig');
   });
 
   it('undoes and redoes paint strokes accurately across models and declines deleted models', () => {

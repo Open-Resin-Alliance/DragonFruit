@@ -1,12 +1,13 @@
 'use client';
 
-import { useEffect, useMemo, useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { useThree } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { toLocalPoint } from '@/utils/coordinateTransform';
 import { warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
+import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { getTriangleCount } from '../core/geometryUtils';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
@@ -38,6 +39,26 @@ function selectModelRegionAndSlot(modelId: string, regionId: string): void {
   if (reg) s.setActiveSlotId(reg.slotId);
 }
 
+function createPainterRaycaster(modelId: string, treeManager: OverlayTreeManager): SupportPainterRaycaster {
+  return new SupportPainterRaycaster(treeManager, {
+    onSelectRegion: (regionId) => selectModelRegionAndSlot(modelId, regionId),
+    onEyedropperPick: (pick) => { if (pick.regionId) selectModelRegionAndSlot(modelId, pick.regionId); },
+    onEnsureRegion: (regionId) => {
+      const s = useSupportPainterStore.getState();
+      if (s.currentModelId === modelId && regionId !== 'erase' && !s.regions.some((r) => r.id === regionId)) {
+        resolveOrCreateTargetRegion(modelId);
+      }
+    },
+    onSyncRegionTriangles: (regionId, faceIds, mode) => {
+      if (useSupportPainterStore.getState().currentModelId === modelId) {
+        syncRegionFacesInStore(treeManager, regionId, faceIds, mode);
+      }
+    },
+    getHoverFaceIds: () => getPainterHoverState(modelId)?.faceIds,
+    onTreeMutated: () => useSupportPainterStore.getState().bumpOverlayVersion(),
+  });
+}
+
 export function useSupportPainterInteraction(
   meshRef: React.RefObject<THREE.Mesh | null>,
   isActive: boolean,
@@ -45,29 +66,7 @@ export function useSupportPainterInteraction(
 ): void {
   const { camera, gl, controls, scene } = useThree();
   const sessionRef = useRef<StrokeHistorySession | null>(null);
-  const treeManager = useMemo(() => getOrCreateOverlayTreeManager(modelId), [modelId]);
-
-  const raycaster = useMemo(
-    () =>
-      new SupportPainterRaycaster(treeManager, {
-        onSelectRegion: (regionId) => selectModelRegionAndSlot(modelId, regionId),
-        onEyedropperPick: (pick) => { if (pick.regionId) selectModelRegionAndSlot(modelId, pick.regionId); },
-        onEnsureRegion: (regionId) => {
-          const s = useSupportPainterStore.getState();
-          if (s.currentModelId === modelId && regionId !== 'erase' && !s.regions.some((r) => r.id === regionId)) {
-            resolveOrCreateTargetRegion(modelId);
-          }
-        },
-        onSyncRegionTriangles: (regionId, faceIds, mode) => {
-          if (useSupportPainterStore.getState().currentModelId === modelId) {
-            syncRegionFacesInStore(treeManager, regionId, faceIds, mode);
-          }
-        },
-        getHoverFaceIds: () => getPainterHoverState(modelId)?.faceIds,
-        onTreeMutated: () => useSupportPainterStore.getState().bumpOverlayVersion(),
-      }),
-    [modelId, treeManager],
-  );
+  const toolsRef = useRef<{ modelId: string; treeManager: OverlayTreeManager; raycaster: SupportPainterRaycaster } | null>(null);
 
   useEffect(() => {
     if (!isActive || !meshRef.current) return;
@@ -103,6 +102,16 @@ export function useSupportPainterInteraction(
     let isDragging = false;
     let lastMousePos: THREE.Vector2 | null = null;
 
+    const getSessionTools = () => {
+      const treeManager = getOrCreateOverlayTreeManager(modelId);
+      if (toolsRef.current?.modelId === modelId && toolsRef.current.treeManager === treeManager) {
+        return toolsRef.current;
+      }
+      const raycaster = createPainterRaycaster(modelId, treeManager);
+      toolsRef.current = { modelId, treeManager, raycaster };
+      return toolsRef.current;
+    };
+
     const getTriCount = () => (meshRef.current?.geometry ? getTriangleCount(meshRef.current.geometry) : 0);
     const ensureModelSelected = () => {
       const s = useSupportPainterStore.getState();
@@ -111,7 +120,7 @@ export function useSupportPainterInteraction(
     const commitStroke = () => {
       const s = useSupportPainterStore.getState();
       if (s.currentModelId !== modelId) { session.discard(); return; }
-      session.commit(treeManager, getTriCount(), s.regions, s.activeRegionId);
+      session.commit(getSessionTools().treeManager, getTriCount(), s.regions, s.activeRegionId);
     };
     const finalizeActiveStroke = (pointerId?: number) => {
       if (pointerId !== undefined) safeCapture(canvas, pointerId, true);
@@ -125,6 +134,7 @@ export function useSupportPainterInteraction(
       if (!lasso || lasso.ndcPoints.length < 3 || !meshRef.current) { setLassoPreviewState(null); return; }
       ensureModelSelected();
       const s = useSupportPainterStore.getState();
+      const { treeManager, raycaster } = getSessionTools();
       session.begin(modelId, treeManager, getTriCount(), s.regions, s.activeRegionId);
       raycaster.paintLasso(meshRef.current, camera, lasso.ndcPoints, s.brush, resolveOrCreateTargetRegion(modelId), {
         seedFaceId: lasso.seedFaceId,
@@ -135,7 +145,7 @@ export function useSupportPainterInteraction(
     const paintAtMouse = (mouse: THREE.Vector2, skipVersionIncrement = false) => {
       if (!meshRef.current) return;
       const s = useSupportPainterStore.getState();
-      raycaster.applyStroke(mouse, camera, meshRef.current, s.brush, resolveOrCreateTargetRegion(modelId), skipVersionIncrement);
+      getSessionTools().raycaster.applyStroke(mouse, camera, meshRef.current, s.brush, resolveOrCreateTargetRegion(modelId), skipVersionIncrement);
     };
 
     const handleWheel = (e: WheelEvent) => {
@@ -190,7 +200,7 @@ export function useSupportPainterInteraction(
       const localNormal = hit.face?.normal ? hit.face.normal.clone() : new THREE.Vector3(0, 0, 1);
 
       if (active.eyedropper.active || active.brush.toolMode === 'eyedropper') {
-        const picked = raycaster.pickAtMouse(mouse, camera, meshRef.current);
+        const picked = getSessionTools().raycaster.pickAtMouse(mouse, camera, meshRef.current);
         if (picked?.regionId) {
           selectModelRegionAndSlot(modelId, picked.regionId);
           if (!active.eyedropper.isSpringLoaded) active.setEyedropper({ active: false });
@@ -199,7 +209,7 @@ export function useSupportPainterInteraction(
       }
 
       if (active.brush.toolMode === 'select') {
-        const picked = raycaster.pickAtMouse(mouse, camera, meshRef.current);
+        const picked = getSessionTools().raycaster.pickAtMouse(mouse, camera, meshRef.current);
         if (picked?.regionId) {
           if (e.ctrlKey && e.shiftKey) {
             const same = active.isolation.isIsolated && active.isolation.isolatedRegionId === picked.regionId;
@@ -233,6 +243,7 @@ export function useSupportPainterInteraction(
         if (!active.chalkAnchor) {
           active.setChalkAnchor({ point: localPoint, normal: localNormal, screenPos: mouse.clone(), faceIndex: hit.faceIndex ?? undefined });
         } else {
+          const { treeManager, raycaster } = getSessionTools();
           session.begin(modelId, treeManager, getTriCount(), active.regions, active.activeRegionId);
           raycaster.paintStraightLineScreenSpace(meshRef.current, active.chalkAnchor.point, localPoint, active.brush, resolveOrCreateTargetRegion(modelId), camera);
           useSupportPainterStore.getState().setChalkAnchor(null);
@@ -241,7 +252,7 @@ export function useSupportPainterInteraction(
         e.preventDefault(); e.stopPropagation(); return;
       }
 
-      session.begin(modelId, treeManager, getTriCount(), active.regions, active.activeRegionId);
+      session.begin(modelId, getSessionTools().treeManager, getTriCount(), active.regions, active.activeRegionId);
       isDragging = true;
       lastMousePos = mouse.clone();
       setSupportPainterStrokeActive(true);
@@ -273,11 +284,11 @@ export function useSupportPainterInteraction(
       }
 
       if (s.eyedropper.active || s.brush.toolMode === 'eyedropper') {
-        s.setEyedropper(buildEyedropperHoverPatch(raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots));
+        s.setEyedropper(buildEyedropperHoverPatch(getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots));
       }
 
       if (!isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
-        const hud = buildEntityHudHoverState(meshRef.current, raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots);
+        const hud = buildEntityHudHoverState(meshRef.current, getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots);
         if (hud || s.entityHud?.visible) s.setEntityHud(hud);
       } else if (s.brush.toolMode !== 'select' && s.entityHud?.visible) {
         s.setEntityHud(null);
@@ -323,5 +334,5 @@ export function useSupportPainterInteraction(
       const s = useSupportPainterStore.getState();
       if (s.currentModelId === modelId && s.entityHud) s.setEntityHud(null);
     };
-  }, [camera, gl.domElement, isActive, meshRef, modelId, raycaster, treeManager]);
+  }, [camera, gl.domElement, isActive, meshRef, modelId]);
 }

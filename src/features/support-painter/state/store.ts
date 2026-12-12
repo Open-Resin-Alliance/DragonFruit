@@ -83,6 +83,7 @@ export interface SupportPainterStoreState {
   deleteCustomPreset: (presetId: string) => void;
   importCustomPresetsJson: (rawJson: string) => ImportPresetsResult;
   exportCustomPresetsJson: () => string;
+  hydrateSavedPresets: () => void;
   setPipelineResult: (result: PipelineExecutionResult | null, modelId?: string) => void;
   setFailedCandidates: (candidates: FailedPlacementCandidate[], modelId?: string) => void;
   setActiveFailureIndex: (index: number | null) => void;
@@ -115,7 +116,7 @@ function createInitialFields() {
     eyedropper: createInitialEyedropperState(),
     showCandidatePreview: true,
     autoBraceGeneratedSupports: true,
-    savedPresets: loadSavedPresets(),
+    savedPresets: [] as SavedPainterPipelinePreset[],
     overlayVersion: 0,
     ...createResetProjectionFields(),
   };
@@ -175,15 +176,17 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     });
   },
 
-  setIsActive: (isActive) => set({ isActive }),
-  setActiveSlotId: (activeSlotId) => set((s) => ({
-    activeSlotId,
-    activeSlotIdByModel: s.currentModelId ? mapSet(s.activeSlotIdByModel, s.currentModelId, activeSlotId) : s.activeSlotIdByModel,
-  })),
-  setActiveRegionId: (activeRegionId) => set((s) => ({
-    activeRegionId,
-    activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel,
-  })),
+  setIsActive: (isActive) => { if (get().isActive !== isActive) set({ isActive }); },
+  setActiveSlotId: (activeSlotId) => set((s) =>
+    s.activeSlotId === activeSlotId && (!s.currentModelId || s.activeSlotIdByModel.get(s.currentModelId) === activeSlotId)
+      ? s
+      : { activeSlotId, activeSlotIdByModel: s.currentModelId ? mapSet(s.activeSlotIdByModel, s.currentModelId, activeSlotId) : s.activeSlotIdByModel },
+  ),
+  setActiveRegionId: (activeRegionId) => set((s) =>
+    s.activeRegionId === activeRegionId && (!s.currentModelId || (s.activeRegionIdByModel.get(s.currentModelId) ?? null) === activeRegionId)
+      ? s
+      : { activeRegionId, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel },
+  ),
   updateBrush: (patch) => set((s) => ({ brush: { ...s.brush, ...patch } })),
   updateSlot: (slotId, patch) => set((s) => {
     const slots = s.slots.map((slot) => (slot.id === slotId ? { ...slot, ...patch } : slot));
@@ -196,10 +199,10 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       overlayVersion: s.overlayVersion + 1,
     };
   }),
-  setEntityHud: (entityHud) => set({ entityHud }),
+  setEntityHud: (entityHud) => { if (get().entityHud !== entityHud) set({ entityHud }); },
   setEyedropper: (patch) => set((s) => ({ eyedropper: { ...s.eyedropper, ...patch } })),
   setIsolation: (patch) => set((s) => ({ isolation: { ...s.isolation, ...patch } })),
-  setChalkAnchor: (chalkAnchor) => set({ chalkAnchor }),
+  setChalkAnchor: (chalkAnchor) => { if (get().chalkAnchor !== chalkAnchor) set({ chalkAnchor }); },
 
   addRegion: (region) => set((s) => {
     const targetId = region.modelId || s.currentModelId;
@@ -321,6 +324,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     return result;
   },
   exportCustomPresetsJson: () => exportPresetsToJson(get().savedPresets),
+  hydrateSavedPresets: () => { const loaded = loadSavedPresets(); if (loaded.length > 0 || get().savedPresets.length > 0) set({ savedPresets: loaded }); },
 
   setPipelineResult: (result, modelId) => set((s) => {
     const id = modelId ?? s.currentModelId;
@@ -336,10 +340,10 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       ...(id === null || id === s.currentModelId ? { failedCandidates: [...candidates], activeFailureIndex: candidates.length > 0 ? 0 : null } : {}),
     };
   }),
-  setActiveFailureIndex: (activeFailureIndex) => set({ activeFailureIndex }),
-  setIsolatedStage: (isolatedStage) => set({ isolatedStage }),
-  setShowCandidatePreview: (showCandidatePreview) => set({ showCandidatePreview }),
-  setAutoBraceGeneratedSupports: (autoBraceGeneratedSupports) => set({ autoBraceGeneratedSupports }),
+  setActiveFailureIndex: (activeFailureIndex) => { if (get().activeFailureIndex !== activeFailureIndex) set({ activeFailureIndex }); },
+  setIsolatedStage: (isolatedStage) => { if (get().isolatedStage !== isolatedStage) set({ isolatedStage }); },
+  setShowCandidatePreview: (showCandidatePreview) => { if (get().showCandidatePreview !== showCandidatePreview) set({ showCandidatePreview }); },
+  setAutoBraceGeneratedSupports: (autoBraceGeneratedSupports) => { if (get().autoBraceGeneratedSupports !== autoBraceGeneratedSupports) set({ autoBraceGeneratedSupports }); },
   clearStagingPreview: (modelId) => set((s) => {
     const id = modelId ?? s.currentModelId;
     return {
@@ -359,8 +363,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     const activeRegionId = isCurrent ? s.activeRegionId : (s.activeRegionIdByModel.get(modelId) ?? null);
     if (
       !(tree && tree.getFaceCount() > 0) && !(regions && regions.length > 0) &&
-      !(slots && !painterSlotsMatchDefault(slots)) && !(slotConfigs && !painterSlotConfigsMatchDefault(slotConfigs)) &&
-      !s.overlayTreesByModel.has(modelId)
+      !(slots && !painterSlotsMatchDefault(slots)) && !(slotConfigs && !painterSlotConfigsMatchDefault(slotConfigs))
     ) return null;
     return {
       treeJson: tree ? tree.serialize() : '',

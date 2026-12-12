@@ -291,4 +291,46 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     assert.equal(dupState.slots[5].name, 'Voxl Slot 5');
     assert.equal(dupState.slotConfigs[5].blockerBufferMm, 0.75);
   });
+
+  it('returns null from snapshotModelData for an allocated-but-unpainted model tree', () => {
+    const store = useSupportPainterStore.getState();
+    store.setCurrentModelId('empty-model');
+    const tree = getOrCreateOverlayTreeManager('empty-model');
+    assert.equal(tree.getFaceCount(), 0);
+    assert.equal(store.snapshotModelData('empty-model'), null);
+  });
+
+  it('skips store listener notifications when defensive setters receive identical values', () => {
+    const store = useSupportPainterStore.getState();
+    let notifications = 0;
+    const unsub = useSupportPainterStore.subscribe(() => {
+      notifications += 1;
+    });
+    try {
+      // Initial values: isActive=false, showCandidatePreview=true, isolatedStage=null, activeFailureIndex=null
+      store.setIsActive(false);
+      store.setShowCandidatePreview(true);
+      store.setIsolatedStage(null);
+      store.setActiveFailureIndex(null);
+      store.setAutoBraceGeneratedSupports(true);
+      store.setEntityHud(null);
+      store.setChalkAnchor(null);
+      store.setActiveSlotId(1);
+      store.setActiveRegionId(null);
+      assert.equal(notifications, 0);
+
+      // Actual state changes must still notify exactly once per change
+      store.setIsActive(true);
+      store.setIsActive(true);
+      store.setShowCandidatePreview(false);
+      store.setShowCandidatePreview(false);
+      store.setIsolatedStage('stage-1');
+      store.setIsolatedStage('stage-1');
+      store.setActiveFailureIndex(2);
+      store.setActiveFailureIndex(2);
+      assert.equal(notifications, 4);
+    } finally {
+      unsub();
+    }
+  });
 });

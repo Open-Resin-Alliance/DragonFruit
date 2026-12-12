@@ -19,6 +19,10 @@ export function useSupportPainterRootSetup(
 
   useEffect(() => registerPainterHostBridges(), []);
 
+  useEffect(() => {
+    useSupportPainterStore.getState().hydrateSavedPresets();
+  }, []);
+
   const isSupportPainterActive = appMode === 'support' && transformMode === 'supportPainter';
 
   useEffect(() => {

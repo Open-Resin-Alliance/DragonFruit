@@ -356,8 +356,7 @@ export function registerPainterHostBridges(): () => void {
       state.regions !== prev.regions ||
       state.regionsByModel !== prev.regionsByModel ||
       state.slots !== prev.slots ||
-      state.slotsByModel !== prev.slotsByModel ||
-      state.overlayTreesByModel !== prev.overlayTreesByModel
+      state.slotsByModel !== prev.slotsByModel
     ) {
       notifyExternalSupportBlockersChanged();
     }

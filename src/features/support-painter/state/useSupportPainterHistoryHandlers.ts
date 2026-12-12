@@ -1,3 +1,5 @@
+'use client';
+
 import { useEffect } from 'react';
 import { registerHistoryHandler } from '@/history/historyStore';
 import { getModelMesh } from '@/supports/autoSupport/meshStore';
