@@ -11,6 +11,7 @@ import {
   loadResidentMeshBytes,
   loadTauriCore,
   type ResidentLoadResult,
+  type StepTolerance,
   type TauriCoreModule,
 } from '@/utils/tauriMeshBridge';
 import { dropNativeMeshes, openNativeMeshClient } from '@/utils/nativeMeshStore';
@@ -183,6 +184,11 @@ export interface ProcessGeometryOptions {
   _nativeModelTriangleCount?: number;
   /** Skip classification/repair in Tauri when loading a pre-repaired mesh */
   skipClassification?: boolean;
+  /**
+   * Tessellation tolerance for a STEP import (Import Defaults → STEP quality).
+   * Only the native STEP readers consume it; other formats ignore it.
+   */
+  stepTolerance?: StepTolerance;
   /**
    * Classification the source container already carries for this exact
    * geometry (VOXL V3.3 model entries). When present the native classify pass
@@ -1794,20 +1800,72 @@ export async function loadObjGeometry(fileUrl: string, options?: ProcessGeometry
   });
 }
 
+/** The Tauri core a STEP load needs: a B-rep cannot be drawn without the native CAD readers. */
+async function stepCore(): Promise<TauriCoreModule> {
+  const core = await loadTauriCore();
+  if (!core) {
+    throw new Error('STEP import needs the desktop app. Export STL or 3MF to import it here.');
+  }
+  return core;
+}
+
+/** Prepares a native STEP load's resident bodies as one model; a file with none is refused. */
+function processStepLoad(
+  core: TauriCoreModule,
+  load: ResidentLoadResult,
+  options?: ProcessGeometryOptions,
+): Promise<GeometryWithBounds> {
+  if (load.bodies.length === 0) {
+    throw new Error('STEP: the file has no solid bodies.');
+  }
+  return processResidentMesh(core, load.bodies.map((body) => body.meshId), residentPrepSource(load), options);
+}
+
+/**
+ * Load a STEP file through the native tessellator. There is no renderer
+ * fallback, so a refusal (or the web build, which has no native side)
+ * surfaces as an error naming the reason.
+ */
+export async function loadStepGeometry(fileUrl: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
+  const core = await stepCore();
+  const filePath = options?.filePath;
+  const load = filePath
+    ? await loadResidentMesh(core, { kind: 'path', path: filePath }, false, options?.stepTolerance)
+    : await loadResidentMeshBytes(
+      core,
+      new Uint8Array(await (await fetch(fileUrl)).arrayBuffer()),
+      false,
+      options?.stepTolerance,
+    );
+  return processStepLoad(core, load, options);
+}
+
 export async function loadMeshGeometry(fileUrlOrBuffer: string | Uint8Array, fileName?: string, options?: ProcessGeometryOptions): Promise<GeometryWithBounds> {
-  const opts = options?.skipClassification ? { ...options, nativeProcessingMode: 'none' as const } : options;
-  
+  const lowerName = (fileName ?? '').trim().toLowerCase();
+  const isStep = lowerName.endsWith('.step') || lowerName.endsWith('.stp');
+  // A STEP is CAD geometry: nothing in it is a support section, so neither the
+  // classifier nor the repair it gates runs on it.
+  const stepOptions = isStep ? { ...options, skipClassification: true } : options;
+  const opts = stepOptions?.skipClassification ? { ...stepOptions, nativeProcessingMode: 'none' as const } : stepOptions;
+
   if (fileUrlOrBuffer instanceof Uint8Array) {
+    if (isStep) {
+      const core = await stepCore();
+      return processStepLoad(core, await loadResidentMeshBytes(core, fileUrlOrBuffer, false, opts?.stepTolerance), opts);
+    }
     return loadStlGeometryFromBuffer(fileUrlOrBuffer, opts);
   }
 
   const fileUrl = fileUrlOrBuffer;
-  const ext = (fileName ?? '').trim().toLowerCase();
+  const ext = lowerName;
   if (ext.endsWith('.3mf')) {
     return load3mfGeometry(fileUrl, opts);
   }
   if (ext.endsWith('.obj')) {
     return loadObjGeometry(fileUrl, opts);
+  }
+  if (isStep) {
+    return loadStepGeometry(fileUrl, opts);
   }
   return loadStlGeometry(fileUrl, opts);
 }
