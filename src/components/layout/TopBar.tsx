@@ -890,7 +890,7 @@ export function TopBar({
       <input
         id="topbar-mesh-input"
         type="file"
-        accept=".stl,.obj,.3mf,.zip"
+        accept=".stl,.obj,.3mf,.step,.stp,.zip"
         multiple
         onChange={onLoadMeshChange}
         className="hidden"

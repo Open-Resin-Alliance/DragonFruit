@@ -59,7 +59,11 @@ The support tip shrink is geometry, applied while the mesh is prepared, so the e
 resolves the request once before mesh preparation and `assembleSliceJob` resolves it again; both use
 the same function and input. `aaOnSupports` is undefined without a request, and only the
 orchestrator falls back to the performance setting there, because that one is read from browser
-storage.
+storage. The Support Halo fields go through `resolveSupportHalo` (`src/features/slicing/supportHalo.ts`)
+from the effective `antiAliasingSettings`, outside the override, so the halo works under every preset
+and under a manual override alike. That function is the one rule for them: Auto means the calibrated
+values, otherwise each field is held to its bounds. The values and bounds live in
+`src/config/supportHalo.json`, which the slicing engine embeds too.
 
 `scene slice` resolves the same shrink through `resolveSceneTipShrinkPercent` and passes it to the mesh build. Tip penetration reads the active profiles from the store instead, so `resolveSceneSliceJob` activates the job's printer and material.
 

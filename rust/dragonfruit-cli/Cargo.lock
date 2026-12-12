@@ -447,7 +447,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-cli"
-version = "2.1.4"
+version = "2.2.0"
 dependencies = [
  "clap",
  "dragonfruit-islands",
@@ -465,7 +465,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-islands"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "dragonfruit-slicing-engine",
  "indexmap",
@@ -477,7 +477,7 @@ dependencies = [
 
 [[package]]
 name = "dragonfruit-slicing-engine"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "aes",
  "base64",
