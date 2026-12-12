@@ -21,20 +21,37 @@ interface ViewportTransientSnapshot {
   hover: PainterHoverState | null;
   lasso: LassoPreviewState | null;
   roiDockOpen: boolean;
+  newSeamLock: boolean;
+  ephemeralEraseHeld: boolean;
+  dirtySinceBuildVersion: number;
 }
 
-let snapshot: ViewportTransientSnapshot = { hover: null, lasso: null, roiDockOpen: false };
+const dirtySinceBuildByModel = new Set<string>();
+let snapshot: ViewportTransientSnapshot = {
+  hover: null,
+  lasso: null,
+  roiDockOpen: false,
+  newSeamLock: false,
+  ephemeralEraseHeld: false,
+  dirtySinceBuildVersion: 0,
+};
 const listeners = new Set<() => void>();
 
 function emit(): void {
   listeners.forEach((listener) => listener());
 }
 
+function useTransientSnapshot(): ViewportTransientSnapshot {
+  return useSyncExternalStore(
+    subscribeViewportTransientState,
+    getViewportTransientSnapshot,
+    getViewportTransientSnapshot,
+  );
+}
+
 export function subscribeViewportTransientState(listener: () => void): () => void {
   listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
+  return () => { listeners.delete(listener); };
 }
 
 export function getViewportTransientSnapshot(): ViewportTransientSnapshot {
@@ -65,9 +82,7 @@ export function setLassoPreviewState(next: LassoPreviewState | null): void {
   emit();
 }
 
-export function getRoiDockOpen(): boolean {
-  return snapshot.roiDockOpen;
-}
+export function getRoiDockOpen(): boolean { return snapshot.roiDockOpen; }
 
 export function setRoiDockOpen(open: boolean): void {
   if (snapshot.roiDockOpen === open) return;
@@ -80,50 +95,77 @@ export function toggleRoiDockOpen(): void {
   emit();
 }
 
+export function getNewSeamLock(): boolean { return snapshot.newSeamLock; }
+
+export function setNewSeamLock(locked: boolean): void {
+  if (snapshot.newSeamLock === locked) return;
+  snapshot = { ...snapshot, newSeamLock: locked };
+  emit();
+}
+
+export function toggleNewSeamLock(): void {
+  snapshot = { ...snapshot, newSeamLock: !snapshot.newSeamLock };
+  emit();
+}
+
+export function getEphemeralEraseHeld(): boolean { return snapshot.ephemeralEraseHeld; }
+
+export function setEphemeralEraseHeld(held: boolean): void {
+  if (snapshot.ephemeralEraseHeld === held) return;
+  snapshot = { ...snapshot, ephemeralEraseHeld: held };
+  emit();
+}
+
+export function isModelDirtySinceBuild(modelId: string | null | undefined): boolean {
+  return Boolean(modelId && dirtySinceBuildByModel.has(modelId));
+}
+
+export function markModelDirtySinceBuild(modelId: string | null | undefined): void {
+  if (!modelId || dirtySinceBuildByModel.has(modelId)) return;
+  dirtySinceBuildByModel.add(modelId);
+  snapshot = { ...snapshot, dirtySinceBuildVersion: snapshot.dirtySinceBuildVersion + 1 };
+  emit();
+}
+
+export function clearModelDirtySinceBuild(modelId: string | null | undefined): void {
+  if (!modelId || !dirtySinceBuildByModel.has(modelId)) return;
+  dirtySinceBuildByModel.delete(modelId);
+  snapshot = { ...snapshot, dirtySinceBuildVersion: snapshot.dirtySinceBuildVersion + 1 };
+  emit();
+}
+
 export function clearViewportTransientState(modelId?: string): void {
   const clearHover = snapshot.hover !== null && (modelId === undefined || snapshot.hover.modelId === modelId);
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
-  if (!clearHover && !clearLasso) return;
+  const clearErase = snapshot.ephemeralEraseHeld;
+  if (!clearHover && !clearLasso && !clearErase) return;
   snapshot = {
     ...snapshot,
     hover: clearHover ? null : snapshot.hover,
     lasso: clearLasso ? null : snapshot.lasso,
+    ephemeralEraseHeld: false,
   };
   emit();
 }
 
 export function usePainterHoverState(modelId: string): PainterHoverState | null {
-  const current = useSyncExternalStore(
-    subscribeViewportTransientState,
-    getViewportTransientSnapshot,
-    getViewportTransientSnapshot,
-  );
+  const current = useTransientSnapshot();
   return current.hover && current.hover.modelId === modelId ? current.hover : null;
 }
 
 export function useLassoPreviewState(modelId: string): LassoPreviewState | null {
-  const current = useSyncExternalStore(
-    subscribeViewportTransientState,
-    getViewportTransientSnapshot,
-    getViewportTransientSnapshot,
-  );
+  const current = useTransientSnapshot();
   return current.lasso && current.lasso.modelId === modelId ? current.lasso : null;
 }
 
 export function useAnyLassoPreviewState(): LassoPreviewState | null {
-  const current = useSyncExternalStore(
-    subscribeViewportTransientState,
-    getViewportTransientSnapshot,
-    getViewportTransientSnapshot,
-  );
-  return current.lasso;
+  return useTransientSnapshot().lasso;
 }
 
-export function useRoiDockOpen(): boolean {
-  const current = useSyncExternalStore(
-    subscribeViewportTransientState,
-    getViewportTransientSnapshot,
-    getViewportTransientSnapshot,
-  );
-  return current.roiDockOpen;
+export function useRoiDockOpen(): boolean { return useTransientSnapshot().roiDockOpen; }
+export function useNewSeamLock(): boolean { return useTransientSnapshot().newSeamLock; }
+export function useEphemeralEraseHeld(): boolean { return useTransientSnapshot().ephemeralEraseHeld; }
+export function useModelDirtySinceBuild(modelId: string | null | undefined): boolean {
+  useTransientSnapshot();
+  return isModelDirtySinceBuild(modelId);
 }

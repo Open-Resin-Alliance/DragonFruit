@@ -1,8 +1,10 @@
 import * as THREE from 'three';
 import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from '../brushes/meshAdjacency';
+import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import { getTriangleCount, getTriangleVertexIndices } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import type { ColorSlot, IsolationState, PaintRegion } from '../core/types';
+import type { ColorSlot, ColorSlotIndex, IsolationState, PaintRegion } from '../core/types';
+import { parseTransientStrokeSlotId } from '../state/topologyReconciler';
 
 export interface OverlayBufferPool {
   geometry: THREE.BufferGeometry;
@@ -178,23 +180,30 @@ export function populateOverlayPool({
   for (let i = 0; i < slots.length; i++) slotById.set(slots[i].id, slots[i]);
 
   const colorCache = new Map<string, [number, number, number]>();
+  const resolveSlotId = (regionId?: string): ColorSlotIndex | undefined => {
+    if (!regionId || regionId === 'erase') return undefined;
+    const reg = regionById.get(regionId);
+    if (reg) return reg.slotId;
+    const transientSlot = parseTransientStrokeSlotId(regionId);
+    return transientSlot !== null ? transientSlot : undefined;
+  };
   const isRegionVisible = (regionId: string): boolean => {
     const reg = regionById.get(regionId);
-    if (!reg) return true;
-    if (!reg.visible) return false;
-    const slot = slotById.get(reg.slotId);
-    return slot ? slot.visible : true;
+    if (reg) return isEffectiveRegionVisible(reg, slots);
+    const transientSlot = parseTransientStrokeSlotId(regionId);
+    if (transientSlot !== null) return slotById.get(transientSlot)?.visible !== false;
+    return true;
   };
   const getRegionRgb = (regionId: string): [number, number, number] => {
     const cached = colorCache.get(regionId);
     if (cached) return cached;
-    const reg = regionById.get(regionId);
-    const slot = reg !== undefined ? slotById.get(reg.slotId) : undefined;
+    const slotId = resolveSlotId(regionId);
+    const slot = slotId !== undefined ? slotById.get(slotId) : undefined;
     const rgb = slot ? parseHexToRgb(slot.color) : DEFAULT_RGB;
     colorCache.set(regionId, rgb);
     return rgb;
   };
-  const getSlotForRegion = (rId?: string) => (rId ? (regionById.get(rId)?.slotId ?? 1) : undefined);
+  const getSlotForRegion = (rId?: string) => (rId ? (resolveSlotId(rId) ?? 1) : undefined);
   const isolateActive = isPainterActive && isolation.isIsolated && Boolean(isolation.isolatedRegionId);
 
   let vertIdx = 0;

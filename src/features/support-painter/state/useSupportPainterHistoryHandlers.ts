@@ -4,6 +4,7 @@ import { useEffect } from 'react';
 import { registerHistoryHandler } from '@/history/historyStore';
 import { getModelMesh } from '@/supports/autoSupport/meshStore';
 import { cloneSupportState, setSnapshot } from '@/supports/state';
+import { cloneOverlayTreeNode } from '../core/overlayTreeUtils';
 import {
   SUPPORT_PAINTER_STROKE_ACTION,
   SUPPORT_PAINTER_STROKE_MSG,
@@ -38,16 +39,25 @@ export function registerSupportPainterHistoryHandlers(): () => void {
       return false;
     }
 
-    const targetTreeJson = direction === 'undo' ? payload.beforeTree : payload.afterTree;
     const targetRawRegions = direction === 'undo' ? payload.beforeRegions : payload.afterRegions;
     const targetActiveRegionId =
       direction === 'undo' ? payload.beforeActiveRegionId : payload.afterActiveRegionId;
 
     const treeManager = getOrCreateOverlayTreeManager(payload.modelId);
-    if (targetTreeJson) {
-      treeManager.deserialize(targetTreeJson);
+    if (payload.faceDeltas) {
+      treeManager.applyFaceNodeBatch(
+        payload.faceDeltas.map((delta) => ({
+          faceId: delta.faceId,
+          node: cloneOverlayTreeNode(direction === 'undo' ? delta.before : delta.after),
+        })),
+      );
     } else {
-      treeManager.clearAll();
+      const targetTreeJson = direction === 'undo' ? payload.beforeTree : payload.afterTree;
+      if (targetTreeJson) {
+        treeManager.deserialize(targetTreeJson);
+      } else {
+        treeManager.clearAll();
+      }
     }
     treeManager.notify();
 

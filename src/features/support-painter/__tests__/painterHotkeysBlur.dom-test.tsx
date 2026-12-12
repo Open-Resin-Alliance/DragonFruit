@@ -4,6 +4,12 @@ import React, { act } from 'react';
 import { renderWithProviders } from '@/utils/__tests__/helpers/renderDom';
 import { useSupportPainterStore } from '../state/store';
 import { useSupportPainterHotkeys } from '../viewport/useSupportPainterHotkeys';
+import {
+  getEphemeralEraseHeld,
+  getNewSeamLock,
+  setEphemeralEraseHeld,
+  setNewSeamLock,
+} from '../viewport/viewportHoverState';
 
 function HotkeyHarness() {
   useSupportPainterHotkeys({ enabled: true, mode: 'support' });
@@ -66,6 +72,61 @@ test('useSupportPainterHotkeys clears spring-loaded eyedropper on blur, visibili
     } else {
       delete (document as { hidden?: unknown }).hidden;
     }
+    await tree.unmount();
+    useSupportPainterStore.getState().resetAllPainterState();
+  }
+});
+
+test('useSupportPainterHotkeys toggles newSeamLock on N and tracks ephemeralEraseHeld on Ctrl/Meta with blur reset', async () => {
+  const store = useSupportPainterStore.getState();
+  store.resetAllPainterState();
+  store.setIsActive(true);
+  store.updateBrush({ toolMode: 'paint' });
+  setNewSeamLock(false);
+  setEphemeralEraseHeld(false);
+
+  const tree = await renderWithProviders(<HotkeyHarness />);
+  try {
+    // N toggles newSeamLock on/off
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('app-hotkey-keydown', {
+        detail: { key: 'n', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false },
+      }));
+    });
+    assert.equal(getNewSeamLock(), true);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('app-hotkey-keydown', {
+        detail: { key: 'n', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, repeat: false },
+      }));
+    });
+    assert.equal(getNewSeamLock(), false);
+
+    // Control hold in paint mode activates ephemeralEraseHeld; keyup clears it
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('app-hotkey-keydown', {
+        detail: { key: 'Control', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, repeat: false },
+      }));
+    });
+    assert.equal(getEphemeralEraseHeld(), true);
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('app-hotkey-keyup', {
+        detail: { key: 'Control', altKey: false, ctrlKey: false, metaKey: false, shiftKey: false },
+      }));
+    });
+    assert.equal(getEphemeralEraseHeld(), false);
+
+    // Meta hold cleared on window blur
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('app-hotkey-keydown', {
+        detail: { key: 'Meta', altKey: false, ctrlKey: false, metaKey: true, shiftKey: false, repeat: false },
+      }));
+    });
+    assert.equal(getEphemeralEraseHeld(), true);
+    await act(async () => { window.dispatchEvent(new Event('blur')); });
+    assert.equal(getEphemeralEraseHeld(), false);
+  } finally {
+    setNewSeamLock(false);
+    setEphemeralEraseHeld(false);
     await tree.unmount();
     useSupportPainterStore.getState().resetAllPainterState();
   }

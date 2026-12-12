@@ -230,6 +230,7 @@ export function testPlanarHalfSpaceContainment(
 function subdivideNodeByClassifier(
   root: OverlayTreeNode, vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3, regionId: string,
   classify: (pA: THREE.Vector3, pB: THREE.Vector3, pC: THREE.Vector3, depth: number) => ContainmentClassification,
+  lockedRegionIds?: ReadonlySet<string>,
 ): void {
   const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3();
   const isErase = regionId === 'erase';
@@ -240,6 +241,7 @@ function subdivideNodeByClassifier(
       for (let i = 0; i < children.length; i++) walk(children[i].node, children[i].a, children[i].b, children[i].c, depth + 1);
       return;
     }
+    if (node.regionId && lockedRegionIds?.has(node.regionId)) return;
     evalBaryPoint(vA, vB, vC, a, pA);
     evalBaryPoint(vA, vB, vC, b, pB);
     evalBaryPoint(vA, vB, vC, c, pC);
@@ -258,20 +260,24 @@ function subdivideNodeByClassifier(
 export function subdivideFaceBySphere(
   root: OverlayTreeNode, vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3,
   center: THREE.Vector3, radius: number, regionId: string, maxDepth: number = 5,
+  lockedRegionIds?: ReadonlySet<string>,
 ): void {
   const rSq = radius * radius, tri = new THREE.Triangle(), closest = new THREE.Vector3(), cent = new THREE.Vector3();
   subdivideNodeByClassifier(root, vA, vB, vC, regionId, (pA, pB, pC, depth) =>
     testSphereSubTriangleContainment(pA, pB, pC, center, radius, rSq, depth, maxDepth, tri, closest, cent),
+    lockedRegionIds,
   );
 }
 
 export function subdivideFaceByPlane(
   root: OverlayTreeNode, vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3,
   planePoint: THREE.Vector3, planeNormal: THREE.Vector3, regionId: string, maxDepth: number = 5,
+  lockedRegionIds?: ReadonlySet<string>,
 ): void {
   const cent = new THREE.Vector3();
   subdivideNodeByClassifier(root, vA, vB, vC, regionId, (pA, pB, pC, depth) =>
     testPlanarHalfSpaceContainment(pA, pB, pC, planePoint, planeNormal, depth, maxDepth, cent),
+    lockedRegionIds,
   );
 }
 
@@ -281,6 +287,7 @@ export function propagateConformingSplits(
   seedFaces: Iterable<number>,
   adjacencyMap: EdgeAdjacencyLookup,
   maxPasses: number,
+  onBeforeMutateFace?: (faceId: number) => void,
 ): void {
   let frontier = new Set<number>();
   for (const f of seedFaces) {
@@ -343,6 +350,7 @@ export function propagateConformingSplits(
     if (pendingSplits.size === 0) break;
     const nextFrontier = new Set<number>();
     for (const [faceB, leafMap] of pendingSplits.entries()) {
+      onBeforeMutateFace?.(faceB);
       const pendingRoot = pendingRoots.get(faceB);
       if (pendingRoot && !trees.has(faceB)) trees.set(faceB, pendingRoot);
       for (const [leaf, flags] of leafMap.entries()) splitLeafConforming(leaf, flags);

@@ -260,6 +260,12 @@ export interface OverlayTree {
   trees: Map<number, OverlayTreeNode>;
 }
 
+export interface OverlayFaceDelta {
+  faceId: number;
+  before: OverlayTreeNode | null;
+  after: OverlayTreeNode | null;
+}
+
 export interface OverlayTreeSerializedV2 {
   version: 2;
   totalTriangleCount: number;

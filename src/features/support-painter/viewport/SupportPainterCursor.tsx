@@ -9,7 +9,12 @@ import { walkSmartFill, walkSmartSurface } from '../brushes/smartFillFlood';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
-import { setPainterHoverState, useLassoPreviewState, usePainterHoverState } from './viewportHoverState';
+import {
+  setPainterHoverState,
+  useEphemeralEraseHeld,
+  useLassoPreviewState,
+  usePainterHoverState,
+} from './viewportHoverState';
 
 export interface SupportPainterCursorProps {
   modelId: string;
@@ -104,9 +109,11 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
 
   const hoverState = usePainterHoverState(modelId);
   const lassoSession = useLassoPreviewState(modelId);
+  const ephemeralEraseHeld = useEphemeralEraseHeld();
 
   const activeSlot = slots.find((s) => s.id === activeSlotId);
-  const brushColor = brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
+  const isErasePreview = brush.toolMode === 'erase' || (brush.toolMode === 'paint' && ephemeralEraseHeld);
+  const brushColor = isErasePreview ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
   const needsLiveHover = Boolean(visible && (chalkAnchor || (lassoSession && lassoSession.localPoints.length > 0)));
   const hoverPoint = (needsLiveHover ? liveHoverPoint : null) ?? hoverState?.point ?? null;
 

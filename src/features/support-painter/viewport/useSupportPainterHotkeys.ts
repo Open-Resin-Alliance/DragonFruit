@@ -10,13 +10,14 @@ import {
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import type { SupportMode } from '@/supports/types';
-import type { ColorSlotIndex, PainterToolMode, PaintRegion } from '../core/types';
-import { createRegionUuid } from '../state/serialization';
+import type { ColorSlotIndex, PainterToolMode } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { focusPainterRoiInViewport } from './cameraFocusHelper';
 import {
   getLassoPreviewState,
+  setEphemeralEraseHeld,
   setLassoPreviewState,
+  toggleNewSeamLock,
   toggleRoiDockOpen,
   useAnyLassoPreviewState,
 } from './viewportHoverState';
@@ -85,30 +86,10 @@ function cycleActiveRegionInStore(reverse: boolean): void {
   if (nextRoi) store.setActiveRegionId(nextRoi.id);
 }
 
-function createNewRegionForActiveSlot(): void {
-  const store = useSupportPainterStore.getState();
-  const slot = store.slots.find((s) => s.id === store.activeSlotId);
-  const existingCount = store.regions.filter((r) => r.slotId === store.activeSlotId).length;
-  const regionId = createRegionUuid();
-  const region: PaintRegion = {
-    id: regionId,
-    modelId: store.currentModelId ?? '',
-    name: `${slot?.name ?? `Slot ${store.activeSlotId}`} ${existingCount + 1}`,
-    slotId: store.activeSlotId,
-    visible: true,
-    locked: false,
-    faceIds: new Set<number>(),
-    subTriangleCount: 0,
-    surfaceAreaMm2: 0,
-    createdAt: Date.now(),
-  };
-  store.addRegion(region);
-  store.setActiveRegionId(regionId);
-}
-
 function applyToolMode(toolMode: PainterToolMode): void {
   const store = useSupportPainterStore.getState();
   store.updateBrush({ toolMode });
+  if (toolMode !== 'paint') setEphemeralEraseHeld(false);
   if (store.eyedropper.active && !store.eyedropper.isSpringLoaded) {
     store.setEyedropper({ active: false, isSpringLoaded: false });
   }
@@ -175,6 +156,14 @@ export function useSupportPainterHotkeys({
       const store = useSupportPainterStore.getState();
       if (!store.isActive) return;
 
+      if (detail.key === 'Control' || detail.key === 'Meta') {
+        setEphemeralEraseHeld(store.brush.toolMode === 'paint' && !detail.shiftKey && !detail.altKey);
+        return;
+      }
+      if (detail.key === 'Shift' || detail.key === 'Alt') {
+        setEphemeralEraseHeld(false);
+      }
+
       for (const [action, slotId] of SLOT_ACTIONS) {
         if (matchesConfiguredHotkeyDown(detail, getPainterBinding(action))) {
           store.setActiveSlotId(slotId);
@@ -231,13 +220,16 @@ export function useSupportPainterHotkeys({
       }
 
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('NEW_ROI')) && !detail.repeat) {
-        createNewRegionForActiveSlot();
+        toggleNewSeamLock();
       }
     };
 
     const handleKeyUp = (event: Event) => {
       const detail = (event as CustomEvent<HotkeyEventDetail | undefined>).detail;
       if (!detail) return;
+      if (detail.key === 'Control' || detail.key === 'Meta') {
+        setEphemeralEraseHeld(false);
+      }
       const store = useSupportPainterStore.getState();
       if (matchesConfiguredHotkeyUp(detail, getPainterBinding('EYEDROPPER_HOLD')) && store.eyedropper.isSpringLoaded) {
         store.setEyedropper({ active: false, isSpringLoaded: false });
@@ -246,11 +238,13 @@ export function useSupportPainterHotkeys({
 
     const handleWindowBlur = () => {
       clearSpringLoadedEyedropper();
+      setEphemeralEraseHeld(false);
     };
 
     const handleVisibilityChange = () => {
       if (typeof document !== 'undefined' && document.hidden) {
         clearSpringLoadedEyedropper();
+        setEphemeralEraseHeld(false);
       }
     };
 
@@ -268,6 +262,7 @@ export function useSupportPainterHotkeys({
         document.removeEventListener('visibilitychange', handleVisibilityChange);
       }
       clearSpringLoadedEyedropper();
+      setEphemeralEraseHeld(false);
     };
   }, [enabled, isActive, mode]);
 }

@@ -8,101 +8,23 @@ import {
   subdivideFaceByPlane,
   subdivideFaceBySphere,
 } from './overlayTreeSubdivision';
+import {
+  cloneOverlayTreeNode,
+  hasLockedLeaf,
+  isPlainRecord,
+  overlayTreeNodesEqual,
+  overwriteUnlockedLeaves,
+  validateOverlayTreeNode,
+} from './overlayTreeUtils';
 import type {
   BaryCoord,
   EdgeAdjacencyLookup,
+  OverlayFaceDelta,
   OverlayTree,
   OverlayTreeNode,
   OverlayTreeSerializedV2,
   SubTriangleLeaf,
 } from './types';
-
-const MAX_DESERIALIZE_DEPTH = 16;
-const MAX_REGION_ID_LENGTH = 256;
-
-function isPlainRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function validateOverlayTreeNode(raw: unknown, depth: number): OverlayTreeNode | null {
-  if (depth > MAX_DESERIALIZE_DEPTH || !isPlainRecord(raw)) return null;
-
-  const node: OverlayTreeNode = {};
-
-  if (raw.regionId !== undefined) {
-    if (typeof raw.regionId !== 'string' || raw.regionId.length > MAX_REGION_ID_LENGTH) return null;
-    node.regionId = raw.regionId;
-  }
-
-  if (raw.splitEdge !== undefined) {
-    if (raw.splitEdge !== 0 && raw.splitEdge !== 1 && raw.splitEdge !== 2) return null;
-    node.splitEdge = raw.splitEdge;
-  }
-
-  if (raw.splitRatio !== undefined) {
-    if (typeof raw.splitRatio !== 'number' || !Number.isFinite(raw.splitRatio) || raw.splitRatio <= 0 || raw.splitRatio >= 1) {
-      return null;
-    }
-    node.splitRatio = raw.splitRatio;
-  }
-
-  if (raw.splitType !== undefined) {
-    if (raw.splitType !== 0 && raw.splitType !== 1 && raw.splitType !== 2 && raw.splitType !== 3) {
-      return null;
-    }
-    node.splitType = raw.splitType;
-  }
-
-  if (raw.splitEdges !== undefined) {
-    if (
-      !Array.isArray(raw.splitEdges) ||
-      raw.splitEdges.length !== 3 ||
-      typeof raw.splitEdges[0] !== 'boolean' ||
-      typeof raw.splitEdges[1] !== 'boolean' ||
-      typeof raw.splitEdges[2] !== 'boolean'
-    ) {
-      return null;
-    }
-    node.splitEdges = [raw.splitEdges[0], raw.splitEdges[1], raw.splitEdges[2]];
-  }
-
-  const hasChildren = raw.children !== undefined;
-  const hasLeft = raw.leftChild !== undefined;
-  const hasRight = raw.rightChild !== undefined;
-
-  if (hasChildren && (hasLeft || hasRight)) return null;
-  if (hasLeft !== hasRight) return null;
-
-  if (hasChildren) {
-    if (!Array.isArray(raw.children) || raw.children.length < 2 || raw.children.length > 4) {
-      return null;
-    }
-    if (
-      (node.splitType === 1 && raw.children.length !== 2) ||
-      (node.splitType === 2 && raw.children.length !== 3) ||
-      (node.splitType === 3 && raw.children.length !== 4)
-    ) {
-      return null;
-    }
-    const validatedChildren: OverlayTreeNode[] = [];
-    for (let i = 0; i < raw.children.length; i++) {
-      const child = validateOverlayTreeNode(raw.children[i], depth + 1);
-      if (!child) return null;
-      validatedChildren.push(child);
-    }
-    node.children = validatedChildren;
-  }
-
-  if (hasLeft && hasRight) {
-    const left = validateOverlayTreeNode(raw.leftChild, depth + 1);
-    const right = validateOverlayTreeNode(raw.rightChild, depth + 1);
-    if (!left || !right) return null;
-    node.leftChild = left;
-    node.rightChild = right;
-  }
-
-  return node;
-}
 
 /**
  * Per-model barycentric subdivision tree manager for surface support painting.
@@ -112,6 +34,27 @@ export class OverlayTreeManager {
   private tree: OverlayTree = { trees: new Map() };
   private totalTriangleCount = 0;
   private onChangeListeners = new Set<() => void>();
+  private deltaBefore: Map<number, OverlayTreeNode | null> | null = null;
+
+  public beginDeltaCapture(): void { this.deltaBefore = new Map(); }
+  public discardDeltaCapture(): void { this.deltaBefore = null; }
+
+  public endDeltaCapture(): OverlayFaceDelta[] {
+    if (!this.deltaBefore) return [];
+    const deltas: OverlayFaceDelta[] = [];
+    for (const [faceId, before] of this.deltaBefore.entries()) {
+      const after = cloneOverlayTreeNode(this.tree.trees.get(faceId) ?? null);
+      if (!overlayTreeNodesEqual(before, after)) deltas.push({ faceId, before, after });
+    }
+    this.deltaBefore = null;
+    return deltas;
+  }
+
+  private recordBeforeFace = (faceId: number): void => {
+    if (this.deltaBefore && !this.deltaBefore.has(faceId)) {
+      this.deltaBefore.set(faceId, cloneOverlayTreeNode(this.tree.trees.get(faceId) ?? null));
+    }
+  };
 
   public subscribe(listener: () => void): () => void {
     this.onChangeListeners.add(listener);
@@ -192,6 +135,7 @@ export class OverlayTreeManager {
     regionId: string,
     adjacencyMap?: EdgeAdjacencyLookup,
     maxDepth: number = 5,
+    lockedRegionIds?: ReadonlySet<string>,
   ): void {
     const triCount = getTriangleCount(geometry);
     if (triCount === 0 || faceIds.length === 0) return;
@@ -210,8 +154,9 @@ export class OverlayTreeManager {
       const existing = this.tree.trees.get(faceId);
       if (isErase && !existing) continue;
 
+      this.recordBeforeFace(faceId);
       const root: OverlayTreeNode = existing ?? {};
-      subdivideFaceBySphere(root, vA, vB, vC, center, radius, regionId, maxDepth);
+      subdivideFaceBySphere(root, vA, vB, vC, center, radius, regionId, maxDepth, lockedRegionIds);
 
       if (hasPaintedLeaf(root)) {
         this.tree.trees.set(faceId, root);
@@ -222,7 +167,7 @@ export class OverlayTreeManager {
     }
 
     if (adjacencyMap && touchedFaces.size > 0) {
-      propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2);
+      propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2, this.recordBeforeFace);
     }
   }
 
@@ -234,6 +179,7 @@ export class OverlayTreeManager {
     regionId: string,
     adjacencyMap?: EdgeAdjacencyLookup,
     maxDepth: number = 5,
+    lockedRegionIds?: ReadonlySet<string>,
   ): void {
     const triCount = getTriangleCount(geometry);
     if (triCount === 0 || faceIds.length === 0) return;
@@ -252,8 +198,9 @@ export class OverlayTreeManager {
       const existing = this.tree.trees.get(faceId);
       if (isErase && !existing) continue;
 
+      this.recordBeforeFace(faceId);
       const root: OverlayTreeNode = existing ?? {};
-      subdivideFaceByPlane(root, vA, vB, vC, planePoint, planeNormal, regionId, maxDepth);
+      subdivideFaceByPlane(root, vA, vB, vC, planePoint, planeNormal, regionId, maxDepth, lockedRegionIds);
 
       if (hasPaintedLeaf(root)) {
         this.tree.trees.set(faceId, root);
@@ -264,7 +211,7 @@ export class OverlayTreeManager {
     }
 
     if (adjacencyMap && touchedFaces.size > 0) {
-      propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2);
+      propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2, this.recordBeforeFace);
     }
   }
 
@@ -287,24 +234,45 @@ export class OverlayTreeManager {
     node.rightChild = { regionId: inheritedRegion };
   }
 
-  public paintMacroFace(faceId: number, regionId: string): void {
+  public paintMacroFace(faceId: number, regionId: string, lockedRegionIds?: ReadonlySet<string>): void {
+    const existing = this.tree.trees.get(faceId);
     if (regionId === 'erase') {
-      this.clearFace(faceId);
+      if (!existing) return;
+      this.recordBeforeFace(faceId);
+      if (lockedRegionIds && lockedRegionIds.size > 0 && hasLockedLeaf(existing, lockedRegionIds)) {
+        overwriteUnlockedLeaves(existing, undefined, lockedRegionIds);
+        if (!hasPaintedLeaf(existing)) this.tree.trees.delete(faceId);
+        return;
+      }
+      this.tree.trees.delete(faceId);
       return;
     }
+    if (existing && lockedRegionIds && lockedRegionIds.size > 0 && hasLockedLeaf(existing, lockedRegionIds)) {
+      this.recordBeforeFace(faceId);
+      overwriteUnlockedLeaves(existing, regionId, lockedRegionIds);
+      return;
+    }
+    this.recordBeforeFace(faceId);
     this.tree.trees.set(faceId, { regionId });
   }
 
-  public paintMacroFacesBatch(faceIds: Iterable<number>, regionId: string): void {
-    if (regionId === 'erase') {
-      for (const faceId of faceIds) this.tree.trees.delete(faceId);
-      return;
-    }
-    for (const faceId of faceIds) this.tree.trees.set(faceId, { regionId });
+  public paintMacroFacesBatch(faceIds: Iterable<number>, regionId: string, lockedRegionIds?: ReadonlySet<string>): void {
+    for (const faceId of faceIds) this.paintMacroFace(faceId, regionId, lockedRegionIds);
   }
 
   public clearFace(faceId: number): void {
+    if (!this.tree.trees.has(faceId)) return;
+    this.recordBeforeFace(faceId);
     this.tree.trees.delete(faceId);
+  }
+
+  public applyFaceNodeBatch(entries: Iterable<{ faceId: number; node: OverlayTreeNode | null }>): void {
+    for (const { faceId, node } of entries) {
+      this.recordBeforeFace(faceId);
+      const keep = node !== null && (hasPaintedLeaf(node) || Boolean(node.children?.length || node.leftChild || node.rightChild));
+      if (keep) this.tree.trees.set(faceId, node);
+      else this.tree.trees.delete(faceId);
+    }
   }
 
   public reassignRegion(oldRegionId: string, newRegionId: string): void {

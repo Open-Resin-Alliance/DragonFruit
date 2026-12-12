@@ -25,6 +25,7 @@ import type {
 } from '../core/types';
 import { executePipeline, extractWorldRoiGeometry } from '../engine';
 import { useSupportPainterStore } from '../state/store';
+import { clearModelDirtySinceBuild } from '../viewport/viewportHoverState';
 import {
   refineCandidateContact,
   tryGetMeshSDFCache,
@@ -349,6 +350,7 @@ export function buildSupportsFromPainter(
   store.setPipelineResult(pipelineResult, modelId);
   store.setFailedCandidates(failedCandidates, modelId);
   store.setShowCandidatePreview(false);
+  clearModelDirtySinceBuild(modelId);
 
   return { pipelineResult, placedCount, failedCandidates, purgedCount, bracesAdded };
 }

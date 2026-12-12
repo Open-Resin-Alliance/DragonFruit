@@ -6,7 +6,7 @@ import type { SupportState } from '@/supports/types';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_BRUSH_SETTINGS, DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
 import type {
-  ColorSlot, ColorSlotIndex, FailedPlacementCandidate, PaintRegion,
+  ColorSlot, ColorSlotIndex, FailedPlacementCandidate, OverlayFaceDelta, PaintRegion,
   PipelineExecutionResult, SerializedPaintRegion, SlotPipelineConfig,
 } from '../core/types';
 import type { SavedPainterPipelinePreset } from './presetLibrary';
@@ -30,8 +30,9 @@ export interface SupportReplaceSnapshot {
 
 export interface SupportPainterHistoryPayload {
   modelId: string;
-  beforeTree: string;
-  afterTree: string;
+  beforeTree?: string;
+  afterTree?: string;
+  faceDeltas?: OverlayFaceDelta[];
   beforeRegions: SerializedPaintRegion[];
   afterRegions: SerializedPaintRegion[];
   beforeActiveRegionId: string | null;

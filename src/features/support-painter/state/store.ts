@@ -68,6 +68,7 @@ export interface SupportPainterStoreState {
   setChalkAnchor: (anchor: ChalkAnchor | null) => void;
   addRegion: (region: PaintRegion) => void;
   updateRegion: (regionId: string, patch: Partial<PaintRegion>) => void;
+  applyReconciledRegions: (modelId: string, nextRegions: PaintRegion[], nextActiveRegionId: string | null) => void;
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
   removeRegionWithSupports: (regionId: string, modelId?: string) => void;
@@ -190,6 +191,15 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     return {
       regions,
       regionsByModel: s.currentModelId ? mapSet(s.regionsByModel, s.currentModelId, clonePaintRegions(regions)) : s.regionsByModel,
+      overlayVersion: s.overlayVersion + 1,
+    };
+  }),
+  applyReconciledRegions: (modelId, nextRegions, nextActiveRegionId) => set((s) => {
+    const isCurrent = s.currentModelId === modelId;
+    return {
+      regionsByModel: mapSet(s.regionsByModel, modelId, clonePaintRegions(nextRegions)),
+      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, modelId, nextActiveRegionId),
+      ...(isCurrent ? { regions: clonePaintRegions(nextRegions), activeRegionId: nextActiveRegionId } : {}),
       overlayVersion: s.overlayVersion + 1,
     };
   }),

@@ -7,18 +7,46 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
-import { warmSupportPainterGeometry } from '../brushes/meshAdjacency';
-import { SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
+import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
+import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
+import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import { getTriangleCount } from '../core/geometryUtils';
+import type { PainterToolMode } from '../core/types';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
 import { buildEntityHudHoverState, buildEyedropperHoverPatch } from './roiMetrics';
-import { StrokeHistorySession, resolveOrCreateTargetRegion, syncRegionFacesInStore } from './strokeHistorySession';
-import { clearViewportTransientState, getLassoPreviewState, getPainterHoverState, setLassoPreviewState, setPainterHoverState } from './viewportHoverState';
+import { StrokeHistorySession } from './strokeHistorySession';
+import {
+  clearViewportTransientState,
+  getLassoPreviewState,
+  getNewSeamLock,
+  getPainterHoverState,
+  setLassoPreviewState,
+  setPainterHoverState,
+} from './viewportHoverState';
 
 const LASSO_CLOSE_NDC_THRESHOLD = 0.035;
+
+export type ResolvedPointerStrokeMode = 'paint' | 'erase' | 'chalkLine' | 'select' | 'isolate' | 'eyedropper';
+
+/**
+ * OP-3 Chord A gesture classifier:
+ * - `paint` + `(Ctrl|Cmd)+LMB` (without Shift/Alt) -> ephemeral `'erase'`
+ * - `paint` + `Shift+LMB` (without Ctrl/Cmd) -> `'chalkLine'`
+ * - `select` + `Ctrl+Shift+LMB` -> `'isolate'`
+ */
+export function resolvePointerStrokeMode(
+  toolMode: PainterToolMode,
+  e: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean; altKey: boolean },
+): ResolvedPointerStrokeMode {
+  if (toolMode === 'eyedropper') return 'eyedropper';
+  if (toolMode === 'select') return e.ctrlKey && e.shiftKey ? 'isolate' : 'select';
+  if (toolMode === 'erase') return 'erase';
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) return 'erase';
+  if (e.shiftKey && !e.ctrlKey && !e.metaKey) return 'chalkLine';
+  return 'paint';
+}
 
 function safeCapture(canvas: HTMLCanvasElement, pointerId: number, release = false): void {
   try {
@@ -41,21 +69,15 @@ function selectModelRegionAndSlot(modelId: string, regionId: string): void {
   if (reg) s.setActiveSlotId(reg.slotId);
 }
 
+function isActiveSlotLocked(): boolean {
+  const s = useSupportPainterStore.getState();
+  return Boolean(s.slots.find((slot) => slot.id === s.activeSlotId)?.locked);
+}
+
 function createPainterRaycaster(modelId: string, treeManager: OverlayTreeManager): SupportPainterRaycaster {
   return new SupportPainterRaycaster(treeManager, {
     onSelectRegion: (regionId) => selectModelRegionAndSlot(modelId, regionId),
     onEyedropperPick: (pick) => { if (pick.regionId) selectModelRegionAndSlot(modelId, pick.regionId); },
-    onEnsureRegion: (regionId) => {
-      const s = useSupportPainterStore.getState();
-      if (s.currentModelId === modelId && regionId !== 'erase' && !s.regions.some((r) => r.id === regionId)) {
-        resolveOrCreateTargetRegion(modelId);
-      }
-    },
-    onSyncRegionTriangles: (regionId, faceIds, mode) => {
-      if (useSupportPainterStore.getState().currentModelId === modelId) {
-        syncRegionFacesInStore(treeManager, regionId, faceIds, mode);
-      }
-    },
     getHoverFaceIds: () => getPainterHoverState(modelId)?.faceIds,
     onTreeMutated: () => useSupportPainterStore.getState().bumpOverlayVersion(),
   });
@@ -103,6 +125,7 @@ export function useSupportPainterInteraction(
     const testRaycaster = new THREE.Raycaster();
     let isDragging = false;
     let lastMousePos: THREE.Vector2 | null = null;
+    let activeStroke: { regionId: string; mode: 'paint' | 'erase'; execOptions: StrokeExecutionOptions } | null = null;
 
     const getSessionTools = () => {
       const treeManager = getOrCreateOverlayTreeManager(modelId);
@@ -114,49 +137,80 @@ export function useSupportPainterInteraction(
       return toolsRef.current;
     };
 
-    const getTriCount = () => (meshRef.current?.geometry ? getTriangleCount(meshRef.current.geometry) : 0);
     const ensureModelSelected = () => {
       const s = useSupportPainterStore.getState();
       if (s.currentModelId !== modelId) s.setCurrentModelId(modelId);
     };
+
+    const beginDeltaStroke = (mode: 'paint' | 'erase') => {
+      const s = useSupportPainterStore.getState();
+      const { treeManager } = getSessionTools();
+      const ctx = session.begin({
+        modelId,
+        treeManager,
+        mode,
+        strokeSlotId: s.activeSlotId,
+        newSeamLock: getNewSeamLock(),
+        regions: s.regions,
+        slots: s.slots,
+        activeRegionId: s.activeRegionId,
+      });
+      return {
+        regionId: ctx.strokeRegionId,
+        mode: ctx.mode,
+        execOptions: { lockedRegionIds: ctx.lockedRegionIds, touchedFacesOut: ctx.touchedFaces } as StrokeExecutionOptions,
+      };
+    };
+
     const commitStroke = () => {
       const s = useSupportPainterStore.getState();
-      if (s.currentModelId !== modelId) { session.discard(); return; }
-      session.commit(getSessionTools().treeManager, getTriCount(), s.regions, s.activeRegionId);
+      const { treeManager } = getSessionTools();
+      if (s.currentModelId !== modelId || !meshRef.current?.geometry) {
+        session.discard(treeManager);
+        return;
+      }
+      session.commit(treeManager, meshRef.current, getOrBuildAdjacencyMap(meshRef.current.geometry));
     };
+
     const finalizeActiveStroke = (pointerId?: number) => {
       if (pointerId !== undefined) safeCapture(canvas, pointerId, true);
       isDragging = false;
       lastMousePos = null;
+      activeStroke = null;
       setSupportPainterStrokeActive(false);
       if (session.isActive()) commitStroke();
     };
+
     const commitLassoPolygon = () => {
       const lasso = getLassoPreviewState(modelId);
       if (!lasso || lasso.ndcPoints.length < 3 || !meshRef.current) { setLassoPreviewState(null); return; }
       ensureModelSelected();
       const s = useSupportPainterStore.getState();
-      const { treeManager, raycaster } = getSessionTools();
-      session.begin(modelId, treeManager, getTriCount(), s.regions, s.activeRegionId);
-      raycaster.paintLasso(meshRef.current, camera, lasso.ndcPoints, s.brush, resolveOrCreateTargetRegion(modelId), {
-        seedFaceId: lasso.seedFaceId,
-      });
+      const mode: 'paint' | 'erase' = s.brush.toolMode === 'erase' ? 'erase' : 'paint';
+      if (mode === 'paint' && isActiveSlotLocked()) { setLassoPreviewState(null); return; }
+      const stroke = beginDeltaStroke(mode);
+      const effectiveBrush = mode === 'erase' ? { ...s.brush, toolMode: 'erase' as const } : s.brush;
+      getSessionTools().raycaster.paintLasso(
+        meshRef.current, camera, lasso.ndcPoints, effectiveBrush, stroke.regionId,
+        { seedFaceId: lasso.seedFaceId }, false, stroke.execOptions,
+      );
       setLassoPreviewState(null);
       commitStroke();
     };
+
     const paintAtMouse = (mouse: THREE.Vector2, skipVersionIncrement = false) => {
-      if (!meshRef.current) return;
+      if (!meshRef.current || !activeStroke) return;
       const s = useSupportPainterStore.getState();
-      getSessionTools().raycaster.applyStroke(mouse, camera, meshRef.current, s.brush, resolveOrCreateTargetRegion(modelId), skipVersionIncrement);
+      const effectiveBrush = activeStroke.mode === 'erase' ? { ...s.brush, toolMode: 'erase' as const } : s.brush;
+      getSessionTools().raycaster.applyStroke(
+        mouse, camera, meshRef.current, effectiveBrush, activeStroke.regionId, skipVersionIncrement, activeStroke.execOptions,
+      );
     };
 
     const handleWheel = (e: WheelEvent) => {
-      const painterBindings =
-        hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
-      const angleBinding =
-        painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
-      const radiusBinding =
-        painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
+      const painterBindings = hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
+      const angleBinding = painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
+      const radiusBinding = painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
       const isAngleWheel = matchesConfiguredWheel(e, angleBinding);
       const isRadiusWheel = !isAngleWheel && matchesConfiguredWheel(e, radiusBinding);
       if (!isAngleWheel && !isRadiusWheel) return;
@@ -198,7 +252,7 @@ export function useSupportPainterInteraction(
 
       meshRef.current.updateMatrixWorld();
       testRaycaster.setFromCamera(mouse, camera);
-      const hits = testRaycaster.intersectObject(meshRef.current, false);
+      const hits = intersectMeshClipAware(testRaycaster, meshRef.current);
       if (hits.length === 0) { if (s.chalkAnchor) s.setChalkAnchor(null); return; }
 
       ensureModelSelected();
@@ -207,7 +261,11 @@ export function useSupportPainterInteraction(
       const localPoint = toLocalPoint(hit.point, meshRef.current.matrixWorld);
       const localNormal = hit.face?.normal ? hit.face.normal.clone() : new THREE.Vector3(0, 0, 1);
 
-      if (active.eyedropper.active || active.brush.toolMode === 'eyedropper') {
+      const resolvedMode = active.eyedropper.active
+        ? 'eyedropper'
+        : resolvePointerStrokeMode(active.brush.toolMode, e);
+
+      if (resolvedMode === 'eyedropper') {
         const picked = getSessionTools().raycaster.pickAtMouse(mouse, camera, meshRef.current);
         if (picked?.regionId) {
           selectModelRegionAndSlot(modelId, picked.regionId);
@@ -216,10 +274,10 @@ export function useSupportPainterInteraction(
         e.preventDefault(); e.stopPropagation(); return;
       }
 
-      if (active.brush.toolMode === 'select') {
+      if (resolvedMode === 'select' || resolvedMode === 'isolate') {
         const picked = getSessionTools().raycaster.pickAtMouse(mouse, camera, meshRef.current);
         if (picked?.regionId) {
-          if (e.ctrlKey && e.shiftKey) {
+          if (resolvedMode === 'isolate') {
             const same = active.isolation.isIsolated && active.isolation.isolatedRegionId === picked.regionId;
             active.setIsolation({ isIsolated: !same, isolatedRegionId: same ? null : picked.regionId, isInverted: false });
           } else {
@@ -247,20 +305,32 @@ export function useSupportPainterInteraction(
         e.preventDefault(); e.stopPropagation(); return;
       }
 
-      if (active.brush.shape === 'chalkLine' || e.shiftKey || active.chalkAnchor !== null) {
+      if (active.brush.shape === 'chalkLine' || resolvedMode === 'chalkLine' || active.chalkAnchor !== null) {
         if (!active.chalkAnchor) {
           active.setChalkAnchor({ point: localPoint, normal: localNormal, screenPos: mouse.clone(), faceIndex: hit.faceIndex ?? undefined });
         } else {
-          const { treeManager, raycaster } = getSessionTools();
-          session.begin(modelId, treeManager, getTriCount(), active.regions, active.activeRegionId);
-          raycaster.paintStraightLineScreenSpace(meshRef.current, active.chalkAnchor.point, localPoint, active.brush, resolveOrCreateTargetRegion(modelId), camera);
+          const chalkMode: 'paint' | 'erase' = resolvedMode === 'erase' ? 'erase' : 'paint';
+          if (chalkMode === 'paint' && isActiveSlotLocked()) {
+            useSupportPainterStore.getState().setChalkAnchor(null);
+            e.preventDefault(); e.stopPropagation(); return;
+          }
+          const stroke = beginDeltaStroke(chalkMode);
+          const effectiveBrush = chalkMode === 'erase' ? { ...active.brush, toolMode: 'erase' as const } : active.brush;
+          getSessionTools().raycaster.paintStraightLineScreenSpace(
+            meshRef.current, active.chalkAnchor.point, localPoint, effectiveBrush, stroke.regionId, camera, undefined, stroke.execOptions,
+          );
           useSupportPainterStore.getState().setChalkAnchor(null);
           commitStroke();
         }
         e.preventDefault(); e.stopPropagation(); return;
       }
 
-      session.begin(modelId, getSessionTools().treeManager, getTriCount(), active.regions, active.activeRegionId);
+      const strokeMode: 'paint' | 'erase' = resolvedMode === 'erase' ? 'erase' : 'paint';
+      if (strokeMode === 'paint' && isActiveSlotLocked()) {
+        e.preventDefault(); e.stopPropagation(); return;
+      }
+
+      activeStroke = beginDeltaStroke(strokeMode);
       isDragging = true;
       lastMousePos = mouse.clone();
       setSupportPainterStrokeActive(true);
@@ -279,7 +349,7 @@ export function useSupportPainterInteraction(
       if (s.chalkAnchor) {
         meshRef.current.updateMatrixWorld();
         testRaycaster.setFromCamera(currentMouse, camera);
-        const hits = testRaycaster.intersectObject(meshRef.current, false);
+        const hits = intersectMeshClipAware(testRaycaster, meshRef.current);
         if (hits.length > 0) {
           setPainterHoverState({
             modelId,

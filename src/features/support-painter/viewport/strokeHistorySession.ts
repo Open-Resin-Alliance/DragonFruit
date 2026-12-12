@@ -1,14 +1,56 @@
+import type * as THREE from 'three';
+import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import type { PaintRegion, SerializedPaintRegion } from '../core/types';
+import type { ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
 import { createRegionUuid, serializePaintRegions } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
+import { makeTransientStrokeId, reconcilePaintTopology } from '../state/topologyReconciler';
 import { pushSupportPainterStrokeHistory } from '../state/useSupportPainterHistoryHandlers';
+import { markModelDirtySinceBuild } from './viewportHoverState';
 
-export interface PendingStrokeSnapshot {
+export interface BeginStrokeSessionInput {
   modelId: string;
-  beforeTree: string;
+  treeManager: OverlayTreeManager;
+  mode: 'paint' | 'erase';
+  strokeSlotId: ColorSlotIndex;
+  newSeamLock: boolean;
+  regions: readonly PaintRegion[];
+  slots: readonly ColorSlot[];
+  activeRegionId: string | null;
+}
+
+export interface ActiveStrokeContext {
+  strokeRegionId: string;
+  mode: 'paint' | 'erase';
+  lockedRegionIds: Set<string>;
+  touchedFaces: Set<number>;
+}
+
+interface PendingDeltaStroke {
+  modelId: string;
+  mode: 'paint' | 'erase';
+  strokeSlotId: ColorSlotIndex;
+  strokeRegionId: string;
+  newSeamLock: boolean;
+  lockedRegionIds: Set<string>;
+  touchedFaces: Set<number>;
+  slots: readonly ColorSlot[];
+  beforeRegionsRaw: readonly PaintRegion[];
   beforeRegions: SerializedPaintRegion[];
   beforeActiveRegionId: string | null;
+}
+
+export function computeLockedRegionIds(
+  regions: readonly PaintRegion[],
+  slots: readonly ColorSlot[],
+): Set<string> {
+  const lockedSlots = new Set<number>();
+  for (let i = 0; i < slots.length; i++) if (slots[i].locked) lockedSlots.add(slots[i].id);
+  const locked = new Set<string>();
+  for (let i = 0; i < regions.length; i++) {
+    if (regions[i].locked || lockedSlots.has(regions[i].slotId)) locked.add(regions[i].id);
+  }
+  return locked;
 }
 
 export function areSerializedRegionsEqual(
@@ -32,57 +74,6 @@ export function areSerializedRegionsEqual(
       if (rA.faceIds[j] !== rB.faceIds[j]) return false;
     }
   }
-  return true;
-}
-
-export function captureStrokeSnapshot(
-  modelId: string,
-  treeManager: OverlayTreeManager,
-  triangleCount: number,
-  regions: readonly PaintRegion[],
-  activeRegionId: string | null,
-): PendingStrokeSnapshot {
-  return {
-    modelId,
-    beforeTree: treeManager.serialize(triangleCount),
-    beforeRegions: serializePaintRegions(regions),
-    beforeActiveRegionId: activeRegionId,
-  };
-}
-
-export function hasStrokeSnapshotChanged(
-  snapshot: PendingStrokeSnapshot,
-  afterTree: string,
-  afterRegions: readonly SerializedPaintRegion[],
-  afterActiveRegionId: string | null,
-): boolean {
-  return (
-    snapshot.beforeTree !== afterTree ||
-    snapshot.beforeActiveRegionId !== afterActiveRegionId ||
-    !areSerializedRegionsEqual(snapshot.beforeRegions, afterRegions)
-  );
-}
-
-export function commitStrokeSnapshotIfChanged(
-  snapshot: PendingStrokeSnapshot,
-  treeManager: OverlayTreeManager,
-  triangleCount: number,
-  regions: readonly PaintRegion[],
-  activeRegionId: string | null,
-): boolean {
-  const afterTree = treeManager.serialize(triangleCount);
-  const afterRegions = serializePaintRegions(regions);
-  if (!hasStrokeSnapshotChanged(snapshot, afterTree, afterRegions, activeRegionId)) return false;
-
-  pushSupportPainterStrokeHistory({
-    modelId: snapshot.modelId,
-    beforeTree: snapshot.beforeTree,
-    afterTree,
-    beforeRegions: snapshot.beforeRegions,
-    afterRegions,
-    beforeActiveRegionId: snapshot.beforeActiveRegionId,
-    afterActiveRegionId: activeRegionId,
-  });
   return true;
 }
 
@@ -114,71 +105,109 @@ export function resolveOrCreateTargetRegion(modelId: string): string {
   return created.id;
 }
 
-/** Synchronizes macro face membership in store after a paint or erase mutation. */
-export function syncRegionFacesInStore(
-  treeManager: OverlayTreeManager,
-  regionId: string,
-  faceIds: Iterable<number>,
-  mode: 'add' | 'erase',
-): void {
-  const state = useSupportPainterStore.getState();
-  const touched = Array.from(faceIds);
-  if (touched.length === 0) return;
-
-  if (mode === 'add') {
-    const target = state.regions.find((r) => r.id === regionId);
-    if (!target) return;
-    const nextFaces = new Set(target.faceIds);
-    let changed = false;
-    for (let i = 0; i < touched.length; i++) {
-      if (!nextFaces.has(touched[i])) { nextFaces.add(touched[i]); changed = true; }
-    }
-    if (changed) state.updateRegion(regionId, { faceIds: nextFaces, subTriangleCount: nextFaces.size });
-    return;
-  }
-
-  for (let r = 0; r < state.regions.length; r++) {
-    const reg = state.regions[r];
-    let nextFaces: Set<number> | null = null;
-    for (let i = 0; i < touched.length; i++) {
-      const f = touched[i];
-      if (!reg.faceIds.has(f)) continue;
-      if (!treeManager.getRegionsForFace(f).includes(reg.id)) {
-        if (!nextFaces) nextFaces = new Set(reg.faceIds);
-        nextFaces.delete(f);
-      }
-    }
-    if (nextFaces) state.updateRegion(reg.id, { faceIds: nextFaces, subTriangleCount: nextFaces.size });
-  }
-}
-
-/** Imperative session state machine for a single paint/chalk/lasso undo stroke. */
+/**
+ * Imperative session state machine for a single paint/erase/chalk/lasso stroke.
+ * Uses per-face delta capture (zero `JSON.stringify` on pointerdown/pointerup) and
+ * commits incremental sub-triangle connected-component reconciliation on stroke end.
+ */
 export class StrokeHistorySession {
-  private pending: PendingStrokeSnapshot | null = null;
+  private pending: PendingDeltaStroke | null = null;
 
   public isActive(): boolean { return this.pending !== null; }
 
-  public begin(
-    modelId: string,
-    treeManager: OverlayTreeManager,
-    triangleCount: number,
-    regions: readonly PaintRegion[],
-    activeRegionId: string | null,
-  ): void {
-    this.pending = captureStrokeSnapshot(modelId, treeManager, triangleCount, regions, activeRegionId);
+  public getActiveContext(): ActiveStrokeContext | null {
+    if (!this.pending) return null;
+    return {
+      strokeRegionId: this.pending.strokeRegionId,
+      mode: this.pending.mode,
+      lockedRegionIds: this.pending.lockedRegionIds,
+      touchedFaces: this.pending.touchedFaces,
+    };
+  }
+
+  public begin(input: BeginStrokeSessionInput): ActiveStrokeContext {
+    const { modelId, treeManager, mode, strokeSlotId, newSeamLock, regions, slots, activeRegionId } = input;
+    treeManager.beginDeltaCapture();
+    const strokeRegionId = mode === 'erase' ? 'erase' : makeTransientStrokeId(strokeSlotId);
+    const lockedRegionIds = computeLockedRegionIds(regions, slots);
+    const touchedFaces = new Set<number>();
+
+    this.pending = {
+      modelId,
+      mode,
+      strokeSlotId,
+      strokeRegionId,
+      newSeamLock,
+      lockedRegionIds,
+      touchedFaces,
+      slots,
+      beforeRegionsRaw: regions,
+      beforeRegions: serializePaintRegions(regions),
+      beforeActiveRegionId: activeRegionId,
+    };
+    return { strokeRegionId, mode, lockedRegionIds, touchedFaces };
   }
 
   public commit(
     treeManager: OverlayTreeManager,
-    triangleCount: number,
-    regions: readonly PaintRegion[],
-    activeRegionId: string | null,
+    mesh: THREE.Mesh,
+    adjacencyMap: ClientAdjacencyMap,
   ): boolean {
     const snap = this.pending;
     if (!snap) return false;
     this.pending = null;
-    return commitStrokeSnapshotIfChanged(snap, treeManager, triangleCount, regions, activeRegionId);
+
+    if (snap.touchedFaces.size === 0) {
+      treeManager.discardDeltaCapture();
+      return false;
+    }
+
+    const reconciled = reconcilePaintTopology({
+      modelId: snap.modelId,
+      mesh,
+      treeManager,
+      adjacencyMap,
+      touchedFaces: snap.touchedFaces,
+      strokeRegionId: snap.strokeRegionId,
+      strokeSlotId: snap.strokeSlotId,
+      mode: snap.mode,
+      newSeamLock: snap.newSeamLock,
+      regions: snap.beforeRegionsRaw,
+      slots: snap.slots,
+      lockedRegionIds: snap.lockedRegionIds,
+      activeRegionId: snap.beforeActiveRegionId,
+    });
+
+    const faceDeltas = treeManager.endDeltaCapture();
+    const afterRegions = serializePaintRegions(reconciled.nextRegions);
+    const changed =
+      faceDeltas.length > 0 ||
+      Boolean(reconciled.supportReplace) ||
+      snap.beforeActiveRegionId !== reconciled.nextActiveRegionId ||
+      !areSerializedRegionsEqual(snap.beforeRegions, afterRegions);
+
+    if (!changed) return false;
+
+    useSupportPainterStore
+      .getState()
+      .applyReconciledRegions(snap.modelId, reconciled.nextRegions, reconciled.nextActiveRegionId);
+    treeManager.notify();
+    markModelDirtySinceBuild(snap.modelId);
+
+    pushSupportPainterStrokeHistory({
+      modelId: snap.modelId,
+      faceDeltas,
+      beforeRegions: snap.beforeRegions,
+      afterRegions,
+      beforeActiveRegionId: snap.beforeActiveRegionId,
+      afterActiveRegionId: reconciled.nextActiveRegionId,
+      ...(reconciled.supportReplace ? { supportReplace: reconciled.supportReplace } : {}),
+    });
+    return true;
   }
 
-  public discard(): void { this.pending = null; }
+  public discard(treeManager?: OverlayTreeManager): void {
+    treeManager?.discardDeltaCapture();
+    this.pending = null;
+  }
 }

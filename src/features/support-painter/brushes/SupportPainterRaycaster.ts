@@ -47,6 +47,11 @@ export interface SupportPainterRaycasterCallbacks {
   onTreeMutated?: () => void;
 }
 
+export interface StrokeExecutionOptions {
+  lockedRegionIds?: ReadonlySet<string>;
+  touchedFacesOut?: Set<number>;
+}
+
 /**
  * Callback-decoupled raycaster orchestrating support-painter brushes (`circle`, `sphere`,
  * `facet`, `smartFill`, `chalkLine`, `lasso`) against an `OverlayTreeManager`.
@@ -90,15 +95,23 @@ export class SupportPainterRaycaster {
     return new THREE.Vector3(0, 0, -1).applyMatrix3(invNormal).normalize();
   }
 
+  private recordTouched(faces: Iterable<number>, out?: Set<number>): void {
+    if (!out) return;
+    for (const f of faces) out.add(f);
+  }
+
   private commitClassifiedFaces(
     fullFaces: number[], partialFaces: number[], touchedFaces: Set<number>,
     localCenter: THREE.Vector3, rLocal: number, geom: THREE.BufferGeometry,
     map: ClientAdjacencyMap, regionId: string, skipVersionIncrement: boolean,
+    execOptions?: StrokeExecutionOptions,
   ): void {
-    if (fullFaces.length > 0) this.treeManager.paintMacroFacesBatch(fullFaces, regionId);
+    const locked = execOptions?.lockedRegionIds;
+    if (fullFaces.length > 0) this.treeManager.paintMacroFacesBatch(fullFaces, regionId, locked);
     if (partialFaces.length > 0) {
-      this.treeManager.subdivideAndPaintSphere(partialFaces, localCenter, rLocal, geom, regionId, map, 5);
+      this.treeManager.subdivideAndPaintSphere(partialFaces, localCenter, rLocal, geom, regionId, map, 5, locked);
     }
+    this.recordTouched(touchedFaces, execOptions?.touchedFacesOut);
     if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, touchedFaces, regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
@@ -152,6 +165,7 @@ export class SupportPainterRaycaster {
   public applyStroke(
     mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh,
     settings: BrushSettings, regionId: string, skipVersionIncrement: boolean = false,
+    execOptions?: StrokeExecutionOptions,
   ): void {
     mesh.updateMatrixWorld(true);
     this.raycaster.setFromCamera(mouse, camera);
@@ -171,11 +185,11 @@ export class SupportPainterRaycaster {
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
 
-    if (settings.shape === 'facet') this.paintFacet(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement);
-    else if (settings.shape === 'smartFill') this.paintSmartFill(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement);
-    else if (settings.shape === 'sphere') this.paintSphere(hit.point, mesh, settings, effectiveRegionId, skipVersionIncrement);
+    if (settings.shape === 'facet') this.paintFacet(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
+    else if (settings.shape === 'smartFill') this.paintSmartFill(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
+    else if (settings.shape === 'sphere') this.paintSphere(hit.point, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
     else if (settings.shape === 'circle') {
-      this.paintCircle(hit.point, camera, mesh, settings, effectiveRegionId, hit.faceIndex, skipVersionIncrement);
+      this.paintCircle(hit.point, camera, mesh, settings, effectiveRegionId, hit.faceIndex, skipVersionIncrement, execOptions);
     }
   }
 
@@ -194,7 +208,8 @@ export class SupportPainterRaycaster {
   /** Delegates Chalk Line screen-space NDC stroke to `straightLineBrush.ts`. */
   public paintStraightLineScreenSpace(
     mesh: THREE.Mesh, startPoint: THREE.Vector3, endPoint: THREE.Vector3,
-    settings: BrushSettings, regionId: string, camera: THREE.Camera, options?: StraightLineOptions,
+    settings: BrushSettings, regionId: string, camera: THREE.Camera,
+    options?: StraightLineOptions, execOptions?: StrokeExecutionOptions,
   ): StraightLineStrokeStats {
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
@@ -202,8 +217,8 @@ export class SupportPainterRaycaster {
     const stats = executeStraightLineScreenSpace(
       mesh, startPoint, endPoint, settings, camera,
       (hitWorldPoint, _hitWorldNormal, faceIndex) => {
-        if (settings.shape === 'sphere') this.paintSphere(hitWorldPoint, mesh, settings, effectiveRegionId, true);
-        else this.paintCircle(hitWorldPoint, camera, mesh, settings, effectiveRegionId, faceIndex, true);
+        if (settings.shape === 'sphere') this.paintSphere(hitWorldPoint, mesh, settings, effectiveRegionId, true, execOptions);
+        else this.paintCircle(hitWorldPoint, camera, mesh, settings, effectiveRegionId, faceIndex, true, execOptions);
       },
       options,
     );
@@ -214,7 +229,8 @@ export class SupportPainterRaycaster {
   /** Delegates closed polygon Lasso selection to `pointPathLasso.ts` and commits matching faces. */
   public paintLasso(
     mesh: THREE.Mesh, camera: THREE.Camera | null | undefined, polygon2D: ReadonlyArray<Point2D>,
-    settings: BrushSettings, regionId: string, options?: PolygonLassoOptions, skipVersionIncrement: boolean = false,
+    settings: BrushSettings, regionId: string, options?: PolygonLassoOptions,
+    skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): number[] {
     if (!mesh.geometry) return [];
     mesh.updateMatrixWorld(true);
@@ -225,7 +241,7 @@ export class SupportPainterRaycaster {
     if (faces.length === 0) return [];
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, 'lasso');
-    this.paintFaces(faces, effectiveRegionId, skipVersionIncrement);
+    this.paintFaces(faces, effectiveRegionId, skipVersionIncrement, execOptions);
     return faces;
   }
 
@@ -233,6 +249,7 @@ export class SupportPainterRaycaster {
   public paintGeodesicPath(
     mesh: THREE.Mesh, startFaceId: number, endFaceId: number, settings: BrushSettings,
     regionId: string, maxVisited?: number, skipVersionIncrement: boolean = false,
+    execOptions?: StrokeExecutionOptions,
   ): number[] {
     if (!mesh.geometry) return [];
     mesh.updateMatrixWorld(true);
@@ -242,11 +259,14 @@ export class SupportPainterRaycaster {
     const faces = settings.radiusMm > 0 ? dilateFacesByRadiusMm(adj, spine, settings.radiusMm, mmPerMeshUnit(mesh)) : spine;
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
-    this.paintFaces(faces, effectiveRegionId, skipVersionIncrement);
+    this.paintFaces(faces, effectiveRegionId, skipVersionIncrement, execOptions);
     return faces;
   }
 
-  private paintFacet(faceIndex: number, mesh: THREE.Mesh, settings: BrushSettings, regionId: string, skipVersionIncrement: boolean): void {
+  private paintFacet(
+    faceIndex: number, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
+  ): void {
     if (!mesh.geometry || faceIndex < 0 || faceIndex >= getTriangleCount(mesh.geometry)) return;
     if (settings.overhangOnly) {
       const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
@@ -255,12 +275,16 @@ export class SupportPainterRaycaster {
       const worldNormal = new THREE.Vector3().crossVectors(vB.sub(vA), vC.sub(vA)).normalize().applyMatrix3(normalMatrix).normalize();
       if (worldNormal.angleTo(new THREE.Vector3(0, 0, -1)) * THREE.MathUtils.RAD2DEG > settings.overhangAngleDeg) return;
     }
-    this.treeManager.paintMacroFace(faceIndex, regionId);
+    this.treeManager.paintMacroFace(faceIndex, regionId, execOptions?.lockedRegionIds);
+    execOptions?.touchedFacesOut?.add(faceIndex);
     if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, [faceIndex], regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
 
-  private paintSphere(center: THREE.Vector3, mesh: THREE.Mesh, settings: BrushSettings, regionId: string, skipVersionIncrement: boolean): void {
+  private paintSphere(
+    center: THREE.Vector3, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
+  ): void {
     if (!mesh.geometry) return;
     const geom = mesh.geometry as SupportPainterBufferGeometry;
     if (!geom.boundsTree) warmSupportPainterGeometry(geom);
@@ -271,7 +295,7 @@ export class SupportPainterRaycaster {
     const localCenter = center.clone().applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
     const rLocal = settings.radiusMm / mmPerMeshUnit(mesh);
     const { fullFaces, partialFaces, touchedFaces } = this.shapecastSphereFaces(geom.boundsTree, localCenter, rLocal, mesh, settings, null);
-    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement);
+    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
   }
 
   private paintCircle(
@@ -282,6 +306,7 @@ export class SupportPainterRaycaster {
     regionId: string,
     seedFaceIndex: number | undefined,
     skipVersionIncrement: boolean,
+    execOptions?: StrokeExecutionOptions,
   ): void {
     if (!mesh.geometry) return;
     const geom = mesh.geometry as SupportPainterBufferGeometry;
@@ -302,7 +327,7 @@ export class SupportPainterRaycaster {
       const { fullFaces, partialFaces, touchedFaces } = this.shapecastSphereFaces(
         geom.boundsTree, localCenter, rLocal, mesh, settings, towardsCam,
       );
-      this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement);
+      this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
       return;
     }
 
@@ -334,15 +359,16 @@ export class SupportPainterRaycaster {
       for (const f of walked.boundaryFaceIds) { touchedFaces.add(f); partialFaces.push(f); }
     }
 
-    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement);
+    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
   }
 
-  private paintSmartFill(
+  public paintSmartFill(
     seedTriangleIndex: number,
     mesh: THREE.Mesh,
     settings: BrushSettings,
     regionId: string,
-    skipVersionIncrement: boolean,
+    skipVersionIncrement: boolean = false,
+    execOptions?: StrokeExecutionOptions,
   ): void {
     const cachedHover = this.callbacks?.getHoverFaceIds?.();
     const lastHover = this.getCachedLastHoverFace();
@@ -372,13 +398,18 @@ export class SupportPainterRaycaster {
 
     const filteredFaces = this.filterClippedFacesByCentroid(faces, mesh);
     if (filteredFaces.length === 0) return;
-    this.treeManager.paintMacroFacesBatch(filteredFaces, regionId);
+    this.treeManager.paintMacroFacesBatch(filteredFaces, regionId, execOptions?.lockedRegionIds);
+    this.recordTouched(filteredFaces, execOptions?.touchedFacesOut);
     if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, filteredFaces, regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
 
-  public paintFaces(faceIndices: number[], regionId: string, skipVersionIncrement: boolean = false): void {
-    this.treeManager.paintMacroFacesBatch(faceIndices, regionId);
+  public paintFaces(
+    faceIndices: number[], regionId: string, skipVersionIncrement: boolean = false,
+    execOptions?: StrokeExecutionOptions,
+  ): void {
+    this.treeManager.paintMacroFacesBatch(faceIndices, regionId, execOptions?.lockedRegionIds);
+    this.recordTouched(faceIndices, execOptions?.touchedFacesOut);
     if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, faceIndices, regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
