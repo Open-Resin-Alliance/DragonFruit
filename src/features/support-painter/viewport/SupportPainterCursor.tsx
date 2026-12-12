@@ -4,17 +4,22 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
+import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { walkSmartFill, walkSmartSurface } from '../brushes/smartFillFlood';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
+import { isSupportPainterStrokeActive } from '../state/strokeLock';
+import { hideCursorNodes, isPointReticleShape, updateCursorNodes } from './cursorReticleMath';
 import {
   setPainterHoverState,
   useEphemeralEraseHeld,
   useLassoPreviewState,
   usePainterHoverState,
 } from './viewportHoverState';
+
+export * from './cursorReticleMath';
 
 export interface SupportPainterCursorProps {
   modelId: string;
@@ -29,7 +34,6 @@ const _invMatrix = new THREE.Matrix4();
 const _localPoint = new THREE.Vector3();
 const _viewDirWorld = new THREE.Vector3();
 const _cameraDirLocal = new THREE.Vector3();
-const _quat = new THREE.Quaternion();
 
 function computeHoverFaces(
   brush: BrushSettings,
@@ -72,32 +76,19 @@ function computeHoverFaces(
   return brush.shape === 'facet' ? [hitFace] : [];
 }
 
-function updateCursorNode(
-  group: THREE.Group | null,
-  localPoint: THREE.Vector3,
-  rLocal: number,
-  shape: BrushSettings['shape'],
-  faceNormal?: THREE.Vector3,
-): void {
-  if (!group) return;
-  group.visible = true;
-  group.position.copy(localPoint);
-  if (shape === 'sphere') group.quaternion.identity();
-  else if (faceNormal) { _quat.setFromUnitVectors(Z_UP, faceNormal); group.quaternion.copy(_quat); }
-  group.scale.setScalar(rLocal);
-}
-
 export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   modelId,
   meshRef,
   position,
   visible = true,
 }) => {
-  const { camera, gl, raycaster } = useThree();
+  const { camera, gl, raycaster, size } = useThree();
   const pointerPosRef = useRef<THREE.Vector2 | null>(null);
   const cursorGroupRef = useRef<THREE.Group>(null);
+  const centerDotGroupRef = useRef<THREE.Group>(null);
   const chalkPinGroupRef = useRef<THREE.Group>(null);
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const areaRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const lastHoverFaceRef = useRef<number | null>(null);
   const [liveHoverPoint, setLiveHoverPoint] = useState<THREE.Vector3 | null>(null);
 
@@ -114,6 +105,9 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const activeSlot = slots.find((s) => s.id === activeSlotId);
   const isErasePreview = brush.toolMode === 'erase' || (brush.toolMode === 'paint' && ephemeralEraseHeld);
   const brushColor = isErasePreview ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
+  const isPointReticle = isPointReticleShape(brush.shape);
+  const showCursor = brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper';
+  const reticleColor = brushColor;
   const needsLiveHover = Boolean(visible && (chalkAnchor || (lassoSession && lassoSession.localPoints.length > 0)));
   const hoverPoint = (needsLiveHover ? liveHoverPoint : null) ?? hoverState?.point ?? null;
 
@@ -128,7 +122,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   useEffect(() => {
     if (!visible) {
       pointerPosRef.current = null;
-      if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) {
         lastHoverFaceRef.current = null;
         if (currentModelId === modelId) setPainterHoverState(null);
@@ -148,7 +142,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const onLeave = () => {
       pointerPosRef.current = null;
       setLiveHoverPoint(null);
-      if (cursorGroupRef.current) cursorGroupRef.current.visible = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
     };
 
@@ -163,28 +157,27 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
 
   useFrame((frameState) => {
     if (!visible) {
-      if (cursorGroupRef.current?.visible) cursorGroupRef.current.visible = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       return;
     }
-    if (ringMatRef.current) {
-      ringMatRef.current.opacity = 0.75 + 0.25 * Math.sin(frameState.clock.getElapsedTime() * 8.0);
-    }
+    if (ringMatRef.current) ringMatRef.current.opacity = 0.75 + 0.25 * Math.sin(frameState.clock.getElapsedTime() * 8.0);
+    if (areaRingMatRef.current) areaRingMatRef.current.opacity = isSupportPainterStrokeActive() ? 0.45 : 0.92;
 
     const mesh = meshRef.current;
     if (chalkPinGroupRef.current && mesh) {
       chalkPinGroupRef.current.scale.setScalar(Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh)));
     }
     if (!pointerPosRef.current || !mesh || !mesh.geometry) {
-      if (cursorGroupRef.current?.visible) cursorGroupRef.current.visible = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
       return;
     }
 
     mesh.updateMatrixWorld();
     raycaster.setFromCamera(pointerPosRef.current, camera);
-    const intersects = raycaster.intersectObject(mesh, false);
+    const intersects = intersectMeshClipAware(raycaster, mesh);
     if (intersects.length === 0) {
-      if (cursorGroupRef.current?.visible) cursorGroupRef.current.visible = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
       return;
     }
@@ -198,11 +191,11 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       setLiveHoverPoint((prev) => (!prev || prev.distanceToSquared(nextPt) > 1e-4 ? nextPt : prev));
     }
 
-    const rLocal = Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh));
-    if (brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper') {
-      updateCursorNode(cursorGroupRef.current, _localPoint, rLocal, brush.shape, hit.face?.normal);
-    } else if (cursorGroupRef.current) {
-      cursorGroupRef.current.visible = false;
+    const brushRadiusLocal = Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh));
+    if (showCursor) {
+      updateCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, _localPoint, hit.point, brushRadiusLocal, isPointReticle, brush.shape, mesh, camera, size.height, hit.face?.normal);
+    } else {
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
     }
 
     const hitFace = hit.faceIndex;
@@ -210,7 +203,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       lastHoverFaceRef.current = hitFace;
       setPainterHoverState({
         modelId,
-        faceIds: computeHoverFaces(brush, hitFace, hit.point, _localPoint, rLocal, mesh, camera, _invMatrix),
+        faceIds: computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix),
         point: _localPoint.clone(),
         normal: hit.face?.normal?.clone(),
         faceIndex: hitFace,
@@ -232,18 +225,46 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   return (
     <group position={position} visible={visible} raycast={NOOP_RAYCAST}>
       <group ref={cursorGroupRef} visible={false} raycast={NOOP_RAYCAST}>
-        {brush.shape === 'sphere' ? (
+        {isPointReticle ? (
+          <>
+            <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001}>
+              <circleGeometry args={[1, 28]} />
+              <meshBasicMaterial color="#0B0F14" transparent opacity={0.88} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+            </mesh>
+            <mesh scale={0.78} raycast={NOOP_RAYCAST} renderOrder={1002}>
+              <circleGeometry args={[1, 28]} />
+              <meshBasicMaterial color="#FFFFFF" transparent opacity={0.96} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+            </mesh>
+            <mesh scale={0.58} raycast={NOOP_RAYCAST} renderOrder={1003}>
+              <circleGeometry args={[1, 28]} />
+              <meshBasicMaterial color={reticleColor} transparent opacity={1.0} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+            </mesh>
+          </>
+        ) : brush.shape === 'sphere' ? (
           <mesh raycast={NOOP_RAYCAST}>
             <sphereGeometry args={[1, 24, 24]} />
-            <meshBasicMaterial color={brushColor} transparent opacity={0.35} depthTest={false} />
+            <meshBasicMaterial color={reticleColor} transparent opacity={0.35} depthTest={false} depthWrite={false} />
           </mesh>
         ) : (
-          <mesh raycast={NOOP_RAYCAST}>
+          <mesh raycast={NOOP_RAYCAST} renderOrder={1000}>
             <ringGeometry args={[0.92, 1, 48]} />
-            <meshBasicMaterial color={brushColor} transparent opacity={0.8} depthTest={false} side={THREE.DoubleSide} />
+            <meshBasicMaterial ref={areaRingMatRef} color={reticleColor} transparent opacity={0.92} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
           </mesh>
         )}
       </group>
+
+      {!isPointReticle && brush.shape !== 'sphere' && (
+        <group ref={centerDotGroupRef} visible={false} raycast={NOOP_RAYCAST}>
+          <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001}>
+            <circleGeometry args={[1, 20]} />
+            <meshBasicMaterial color="#0B0F14" transparent opacity={0.85} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+          </mesh>
+          <mesh scale={0.62} raycast={NOOP_RAYCAST} renderOrder={1002}>
+            <circleGeometry args={[1, 20]} />
+            <meshBasicMaterial color={reticleColor} transparent opacity={0.96} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+          </mesh>
+        </group>
+      )}
 
       {visible && chalkAnchor && (
         <group ref={chalkPinGroupRef} position={chalkAnchor.point} quaternion={chalkQuaternion} raycast={NOOP_RAYCAST}>
