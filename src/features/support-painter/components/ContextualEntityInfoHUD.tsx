@@ -1,7 +1,8 @@
 'use client';
 
 import React from 'react';
-import { Crosshair, Eye, EyeOff } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Crosshair, ScanEye } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -32,7 +33,7 @@ export const ContextualEntityInfoHUD: React.FC = () => {
   const isolation = useSupportPainterStore((s) => s.isolation);
   const setIsolation = useSupportPainterStore((s) => s.setIsolation);
 
-  if (!isActive || !entityHud || !entityHud.visible) return null;
+  if (!isActive || !entityHud || !entityHud.visible || typeof document === 'undefined') return null;
 
   const slot = entityHud.slotId !== undefined
     ? slots.find((s) => s.id === entityHud.slotId)
@@ -55,7 +56,7 @@ export const ContextualEntityInfoHUD: React.FC = () => {
     }
   };
 
-  return (
+  return createPortal(
     <div
       data-testid="contextual-entity-info-hud"
       className="fixed z-40 pointer-events-auto select-none"
@@ -144,16 +145,18 @@ export const ContextualEntityInfoHUD: React.FC = () => {
             <Button
               variant={isIsolated ? 'tinted-accent' : 'secondary'}
               size="xs"
+              data-testid="entity-hud-isolate-btn"
               onClick={() => handleToggleIsolate(entityHud.regionId!)}
-              title={_(msg`Isolate Region Visibility (Shift+Ctrl+Click)`)}
+              title={_(msg`Solo Region Visibility (Shift+Ctrl+Click)`)}
               className="flex-1 gap-1"
             >
-              {isIsolated ? <EyeOff className="w-3 h-3" /> : <Eye className="w-3 h-3" />}
-              <span>{isIsolated ? _(msg`Show All`) : _(msg`Isolate`)}</span>
+              <ScanEye className="w-3 h-3" />
+              <span>{isIsolated ? _(msg`Show All`) : _(msg`Solo`)}</span>
             </Button>
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

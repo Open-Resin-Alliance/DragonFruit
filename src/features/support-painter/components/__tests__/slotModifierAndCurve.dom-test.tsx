@@ -2,17 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import React, { act } from 'react';
 import { renderWithProviders } from '@/utils/__tests__/helpers/renderDom';
+import { getPresetList } from '@/supports/Settings/presets';
 import { type TransferCurveConfig } from '../../core/types';
 import { useSupportPainterStore } from '../../state/store';
-import { SlotModifierStackSection } from '../SlotModifierStackSection';
+import { PlacementStackEditorPane } from '../PlacementStackEditorPane';
 import { TransferCurveWidget } from '../TransferCurveWidget';
 
-function StoreBackedModifierStack() {
+function StoreBackedEditorPane() {
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
   const slots = useSupportPainterStore((s) => s.slots);
   const slotConfigs = useSupportPainterStore((s) => s.slotConfigs);
   const savedPresets = useSupportPainterStore((s) => s.savedPresets);
-  const autoBrace = useSupportPainterStore((s) => s.autoBraceGeneratedSupports);
   const addSlotOperation = useSupportPainterStore((s) => s.addSlotOperation);
   const updateSlotOperation = useSupportPainterStore((s) => s.updateSlotOperation);
   const removeSlotOperation = useSupportPainterStore((s) => s.removeSlotOperation);
@@ -20,93 +20,88 @@ function StoreBackedModifierStack() {
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const applyPreset = useSupportPainterStore((s) => s.applyPipelinePresetToSlot);
   const savePreset = useSupportPainterStore((s) => s.saveSlotAsCustomPreset);
-  const deletePreset = useSupportPainterStore((s) => s.deleteCustomPreset);
-  const exportJson = useSupportPainterStore((s) => s.exportCustomPresetsJson);
-  const importJson = useSupportPainterStore((s) => s.importCustomPresetsJson);
-  const setAutoBrace = useSupportPainterStore((s) => s.setAutoBraceGeneratedSupports);
 
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[1];
   return (
-    <SlotModifierStackSection
-      activeSlot={activeSlot}
+    <PlacementStackEditorPane
+      slot={activeSlot}
       slotConfig={slotConfigs[activeSlotId]}
       savedPresets={savedPresets}
-      autoBraceGeneratedSupports={autoBrace}
+      studioPresets={getPresetList()}
+      slotContactCount={14}
+      onApplyPreset={(presetId) => applyPreset(activeSlotId, presetId)}
+      onSaveCustomPreset={(name) => savePreset(activeSlotId, name)}
+      onUpdateBlockerBuffer={(mm) => updateSlot(0, { blockerBufferMm: mm })}
       onAddOperation={(type) => addSlotOperation(activeSlotId, type)}
       onUpdateOperation={(id, patch) => updateSlotOperation(activeSlotId, id, patch)}
       onRemoveOperation={(id) => removeSlotOperation(activeSlotId, id)}
       onReorderOperation={(from, to) => reorderSlotOperations(activeSlotId, from, to)}
-      onUpdateBlockerBuffer={(mm) => updateSlot(0, { blockerBufferMm: mm })}
-      onApplyPreset={(presetId) => applyPreset(activeSlotId, presetId)}
-      onSavePreset={(name) => savePreset(activeSlotId, name)}
-      onDeleteCustomPreset={deletePreset}
-      onExportPresetsJson={exportJson}
-      onImportPresetsJson={importJson}
-      onToggleAutoBrace={setAutoBrace}
     />
   );
 }
 
-test('SlotModifierStackSection adds 2 Perimeter cards without overwrite, toggles stage, and applies/saves presets', async () => {
+test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles stage, shows flat 2.0mm gauge and Z-Height Ramp toggle', async () => {
   useSupportPainterStore.getState().resetAllPainterState();
   useSupportPainterStore.getState().setCurrentModelId('model-stack-1');
   useSupportPainterStore.getState().setActiveSlotId(1);
 
   const initialCount = useSupportPainterStore.getState().slotConfigs[1].operations.length;
-  const tree = await renderWithProviders(<StoreBackedModifierStack />);
+  const tree = await renderWithProviders(<StoreBackedEditorPane />);
 
   try {
     const addPerimeterBtn = tree.container.querySelector('[data-testid="add-op-perimeter"]') as HTMLButtonElement;
     assert.ok(addPerimeterBtn);
 
-    await act(async () => {
-      addPerimeterBtn.click();
-    });
-    await act(async () => {
-      addPerimeterBtn.click();
-    });
+    await act(async () => { addPerimeterBtn.click(); });
+    await act(async () => { addPerimeterBtn.click(); });
 
     const opsAfterAdd = useSupportPainterStore.getState().slotConfigs[1].operations;
     assert.equal(opsAfterAdd.length, initialCount + 2, 'adding 2 Perimeter ops must append without overwriting');
-    const perimeterOps = opsAfterAdd.filter((op) => op.type === 'perimeter');
-    assert.equal(perimeterOps.length, 3, 'should have original perimeter + 2 new perimeter stages');
+    assert.equal(opsAfterAdd.filter((op) => op.type === 'perimeter').length, 3);
     assert.equal(new Set(opsAfterAdd.map((o) => o.id)).size, opsAfterAdd.length, 'every stage id must be unique');
 
-    // Toggle first stage off
+    // First stage is expanded by default -> shows flat 2.0 mm spacing input + SupportSpacingGauge
     const firstId = opsAfterAdd[0].id;
+    const flatSpacingInput = tree.container.querySelector(`[data-testid="stage-flat-spacing-${firstId}"]`) as HTMLInputElement;
+    assert.ok(flatSpacingInput, 'flat spacing input must render when not ramped');
+    assert.equal(Number(flatSpacingInput.value), 2);
+    assert.ok(tree.container.querySelector('[data-testid="support-spacing-gauge"]'), 'SupportSpacingGauge must render');
+
+    // Toggle Z-Height Ramp ON -> swaps flat spacing for TransferCurveWidget
+    const rampToggle = tree.container.querySelector(`[data-testid="stage-ramp-toggle-${firstId}"]`) as HTMLButtonElement;
+    assert.ok(rampToggle);
+    await act(async () => { rampToggle.click(); });
+    assert.ok(tree.container.querySelector('[data-testid="curve-mode-cubicBezier"]'), 'TransferCurveWidget should appear when Z-Height Ramp is toggled ON');
+
+    // Toggle first stage off
     const toggleBtn = tree.container.querySelector(`[data-testid="modifier-toggle-${firstId}"]`) as HTMLButtonElement;
     assert.ok(toggleBtn);
-    await act(async () => {
-      toggleBtn.click();
-    });
+    await act(async () => { toggleBtn.click(); });
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].enabled, false);
 
-    // Open preset library, save custom preset, and apply built-in detail preset
-    const presetsToggle = tree.container.querySelector('[data-testid="toggle-preset-library-btn"]') as HTMLButtonElement;
-    await act(async () => {
-      presetsToggle.click();
-    });
-    assert.ok(tree.container.querySelector('[data-testid="preset-library-popover"]'));
-
-    const nameInput = tree.container.querySelector('[data-testid="save-preset-name-input"]') as HTMLInputElement;
+    // Save custom preset & apply built-in detail preset
+    const saveNewBtn = tree.container.querySelector('[data-testid="editor-save-new-preset-btn"]') as HTMLButtonElement;
+    await act(async () => { saveNewBtn.click(); });
+    const nameInput = tree.container.querySelector('[data-testid="editor-save-preset-name-input"]') as HTMLInputElement;
     const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
     await act(async () => {
       nativeInputValueSetter?.call(nameInput, 'Heavy Perimeter Stack');
       nameInput.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    const saveBtn = tree.container.querySelector('[data-testid="save-preset-submit-btn"]') as HTMLButtonElement;
-    await act(async () => {
-      saveBtn.click();
-    });
-    assert.ok(
-      useSupportPainterStore.getState().savedPresets.some((p) => p.name === 'Heavy Perimeter Stack'),
-      'custom preset should be saved',
-    );
+    const confirmSave = tree.container.querySelector('[data-testid="editor-save-preset-confirm-btn"]') as HTMLButtonElement;
+    await act(async () => { confirmSave.click(); });
+    assert.ok(useSupportPainterStore.getState().savedPresets.some((p) => p.name === 'Heavy Perimeter Stack'));
 
-    const detailBtn = tree.container.querySelector('[data-testid="apply-preset-detail"]') as HTMLButtonElement;
-    await act(async () => {
-      detailBtn.click();
-    });
+    const presetTrigger = Array.from(tree.container.querySelectorAll('button')).find(
+      (btn) => btn.getAttribute('aria-label') === 'Slot placement preset',
+    ) as HTMLButtonElement | undefined;
+    assert.ok(presetTrigger, 'preset dropdown trigger must render');
+    await act(async () => { presetTrigger.click(); });
+    const detailOption = Array.from(document.body.querySelectorAll('[role="option"]')).find((el) =>
+      /Detail/i.test(el.textContent ?? ''),
+    ) as HTMLButtonElement | undefined;
+    assert.ok(detailOption, 'Detail preset option must render in dropdown menu');
+    await act(async () => { detailOption.click(); });
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, 3);
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].presetId, 'detail');
   } finally {
@@ -141,9 +136,7 @@ test('TransferCurveWidget switches curve types, shows Bezier handles, and update
     assert.equal(tree.container.querySelector('[data-testid="bezier-handle-1"]'), null);
 
     const bezierBtn = tree.container.querySelector('[data-testid="curve-mode-cubicBezier"]') as HTMLButtonElement;
-    await act(async () => {
-      bezierBtn.click();
-    });
+    await act(async () => { bezierBtn.click(); });
 
     assert.ok(tree.container.querySelector('[data-testid="bezier-handle-1"]'), 'Bezier handle 1 should render');
     assert.ok(tree.container.querySelector('[data-testid="bezier-handle-2"]'), 'Bezier handle 2 should render');
@@ -151,9 +144,7 @@ test('TransferCurveWidget switches curve types, shows Bezier handles, and update
     assert.equal(updates[updates.length - 1]?.controlPoints?.length, 4);
 
     const sigmoidBtn = tree.container.querySelector('[data-testid="curve-mode-sigmoid"]') as HTMLButtonElement;
-    await act(async () => {
-      sigmoidBtn.click();
-    });
+    await act(async () => { sigmoidBtn.click(); });
     assert.equal(updates[updates.length - 1]?.type, 'sigmoid');
   } finally {
     await tree.unmount();

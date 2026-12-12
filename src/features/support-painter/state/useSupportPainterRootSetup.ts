@@ -4,7 +4,7 @@ import { useEffect } from 'react';
 import { setPresetHotkeysSuppressed } from '@/hotkeys/usePresetHotkeys';
 import { registerPainterHostBridges } from '../builder/presetMapping';
 import { useSupportPainterHotkeys } from '../viewport/useSupportPainterHotkeys';
-import { setRoiDockOpen } from '../viewport/viewportHoverState';
+import { resetTransientPainterModes } from '../viewport/viewportHoverState';
 import { useSupportPainterStore } from './store';
 import { useSupportPainterHistoryHandlers } from './useSupportPainterHistoryHandlers';
 
@@ -43,7 +43,7 @@ export function useSupportPainterRootSetup(
       painter.setCurrentModelId(currentModelId);
     }
     if (!isSupportPainterActive) {
-      setRoiDockOpen(false);
+      resetTransientPainterModes();
     }
   }, [isSupportPainterActive, currentModelId]);
 

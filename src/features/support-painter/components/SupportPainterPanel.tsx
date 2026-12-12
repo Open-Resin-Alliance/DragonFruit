@@ -1,43 +1,34 @@
 'use client';
 
-import React, { useMemo, useRef, useState } from 'react';
-import { Paintbrush, Trash2 } from 'lucide-react';
-import { useLingui } from '@lingui/react';
-import { msg } from '@lingui/core/macro';
+import React, { useEffect, useMemo, useRef } from 'react';
+import { Paintbrush } from 'lucide-react';
 import { Trans } from '@lingui/react/macro';
-import type { MessageDescriptor } from '@lingui/core';
-import { Button, Card, CardHeader, SegmentedControl } from '@/components/atoms';
+import { Card, CardHeader } from '@/components/atoms';
 import { PanelCollapseToggle } from '@/components/atoms/PanelCollapseToggle';
 import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack';
-import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
-import { setRoiDockOpen, toggleRoiDockOpen, useRoiDockOpen } from '../viewport/viewportHoverState';
-import { AdaptiveROIDock } from './AdaptiveROIDock';
+import { openPlacementStackModal, useRoiListFocusSeq } from '../viewport/viewportHoverState';
 import { BrushControlsSection } from './BrushControlsSection';
 import { CandidateDiagnosticsBar } from './CandidateDiagnosticsBar';
 import { ColorSlotBar } from './ColorSlotBar';
 import { ContextualEntityInfoHUD } from './ContextualEntityInfoHUD';
 import { EyedropperLoupeHUD } from './EyedropperLoupeHUD';
-import { FloatingColorSlotDock } from './FloatingColorSlotDock';
+import { PlacementStackModal } from './PlacementStackModal';
 import { RoiListTab } from './RoiListTab';
-import { SlotModifierStackSection } from './SlotModifierStackSection';
-
-type TranslateFn = (descriptor: MessageDescriptor) => string;
-type PanelTab = 'paint' | 'regions';
-
-function formatRegionsTabLabel(countFormatted: string, translate: TranslateFn): string {
-  return translate(msg`Regions (${countFormatted})`);
-}
 
 export const SupportPainterPanel: React.FC = () => {
-  const { _ } = useLingui();
-  const fmt = useLocaleFormat();
   const [expanded, setExpanded] = useFloatingPanelCollapse();
-  const panelRef = useRef<HTMLDivElement | null>(null);
-  const [activeTab, setActiveTab] = useState<PanelTab>('paint');
-  const isRoiDockOpen = useRoiDockOpen();
+  const focusSeq = useRoiListFocusSeq();
+  const prevFocusSeqRef = useRef(focusSeq);
+
+  useEffect(() => {
+    if (focusSeq > prevFocusSeqRef.current) {
+      prevFocusSeqRef.current = focusSeq;
+      setExpanded(true);
+    }
+  }, [focusSeq, setExpanded]);
 
   const currentModelId = useSupportPainterStore((s) => s.currentModelId);
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
@@ -51,8 +42,6 @@ export const SupportPainterPanel: React.FC = () => {
   const failedCandidates = useSupportPainterStore((s) => s.failedCandidates);
   const activeFailureIndex = useSupportPainterStore((s) => s.activeFailureIndex);
   const isolatedStage = useSupportPainterStore((s) => s.isolatedStage);
-  const autoBraceGeneratedSupports = useSupportPainterStore((s) => s.autoBraceGeneratedSupports);
-  const savedPresets = useSupportPainterStore((s) => s.savedPresets);
 
   const setActiveSlotId = useSupportPainterStore((s) => s.setActiveSlotId);
   const setActiveRegionId = useSupportPainterStore((s) => s.setActiveRegionId);
@@ -61,18 +50,9 @@ export const SupportPainterPanel: React.FC = () => {
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
   const reassignRegionSlot = useSupportPainterStore((s) => s.reassignRegionSlot);
   const removeRegionWithSupports = useSupportPainterStore((s) => s.removeRegionWithSupports);
+  const clearSlotPaintWithSupports = useSupportPainterStore((s) => s.clearSlotPaintWithSupports);
   const clearAllPaintWithSupports = useSupportPainterStore((s) => s.clearAllPaintWithSupports);
   const setIsolation = useSupportPainterStore((s) => s.setIsolation);
-  const addSlotOperation = useSupportPainterStore((s) => s.addSlotOperation);
-  const updateSlotOperation = useSupportPainterStore((s) => s.updateSlotOperation);
-  const removeSlotOperation = useSupportPainterStore((s) => s.removeSlotOperation);
-  const reorderSlotOperations = useSupportPainterStore((s) => s.reorderSlotOperations);
-  const applyPipelinePresetToSlot = useSupportPainterStore((s) => s.applyPipelinePresetToSlot);
-  const saveSlotAsCustomPreset = useSupportPainterStore((s) => s.saveSlotAsCustomPreset);
-  const deleteCustomPreset = useSupportPainterStore((s) => s.deleteCustomPreset);
-  const exportCustomPresetsJson = useSupportPainterStore((s) => s.exportCustomPresetsJson);
-  const importCustomPresetsJson = useSupportPainterStore((s) => s.importCustomPresetsJson);
-  const setAutoBraceGeneratedSupports = useSupportPainterStore((s) => s.setAutoBraceGeneratedSupports);
 
   const slotStats = useMemo(() => {
     const map: Partial<Record<ColorSlotIndex, { faceCount: number; areaMm2: number }>> = {};
@@ -86,8 +66,9 @@ export const SupportPainterPanel: React.FC = () => {
   }, [regions]);
 
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
-  const activeSlotConfig = slotConfigs[activeSlotId];
-  const hasEnforcerRegions = regions.some((r) => r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots));
+  const hasEnforcerRegions = regions.some(
+    (r) => r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots),
+  );
 
   const handleUpdateBlockerBuffer = (bufferMm: number) => {
     updateSlot(0, { blockerBufferMm: bufferMm });
@@ -96,7 +77,7 @@ export const SupportPainterPanel: React.FC = () => {
 
   return (
     <>
-      <div ref={panelRef} data-testid="support-painter-panel" className="w-[320px] select-none">
+      <div data-testid="support-painter-panel" className="w-[320px] select-none">
         <Card className="flex flex-col max-h-[calc(100vh-110px)] overflow-hidden">
           <CardHeader
             className="border-b"
@@ -118,27 +99,12 @@ export const SupportPainterPanel: React.FC = () => {
 
           {expanded && (
             <div className="flex flex-col flex-1 min-h-0">
-              <div
-                className="flex flex-col gap-2 p-2 border-b"
-                style={{ borderColor: 'var(--border-subtle)' }}
-              >
-                <SegmentedControl<PanelTab>
-                  label={_(msg`Support Painter Tabs`)}
-                  size="sm"
-                  tone="accent-secondary"
-                  fullWidth
-                  value={activeTab}
-                  onChange={setActiveTab}
-                  options={[
-                    { value: 'paint', label: _(msg`Paint & Rules`) },
-                    { value: 'regions', label: formatRegionsTabLabel(fmt.number(regions.length), _) },
-                  ]}
-                />
-
+              <div className="p-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                 <ColorSlotBar
                   slots={slots}
                   activeSlotId={activeSlotId}
                   slotStats={slotStats}
+                  slotConfigs={slotConfigs}
                   onSelectSlot={setActiveSlotId}
                   onToggleVisible={(id) => {
                     const target = slots.find((s) => s.id === id);
@@ -148,56 +114,38 @@ export const SupportPainterPanel: React.FC = () => {
                     const target = slots.find((s) => s.id === id);
                     if (target) updateSlot(id, { locked: !target.locked });
                   }}
+                  onEditStack={(id) => openPlacementStackModal(id, 'slots')}
                 />
               </div>
 
               <div className="flex-1 overflow-y-auto custom-scrollbar p-2 flex flex-col gap-2">
-                {activeTab === 'paint' ? (
-                  <>
-                    <BrushControlsSection
-                      brush={brush}
-                      activeSlot={activeSlot}
-                      onUpdateBrush={updateBrush}
-                      onUpdateBlockerBuffer={handleUpdateBlockerBuffer}
-                    />
+                <BrushControlsSection
+                  brush={brush}
+                  activeSlot={activeSlot}
+                  onUpdateBrush={updateBrush}
+                  onUpdateBlockerBuffer={handleUpdateBlockerBuffer}
+                />
 
-                    <SlotModifierStackSection
-                      activeSlot={activeSlot}
-                      slotConfig={activeSlotConfig}
-                      savedPresets={savedPresets}
-                      autoBraceGeneratedSupports={autoBraceGeneratedSupports}
-                      onAddOperation={(type) => addSlotOperation(activeSlotId, type)}
-                      onUpdateOperation={(stageId, patch) => updateSlotOperation(activeSlotId, stageId, patch)}
-                      onRemoveOperation={(stageId) => removeSlotOperation(activeSlotId, stageId)}
-                      onReorderOperation={(from, to) => reorderSlotOperations(activeSlotId, from, to)}
-                      onUpdateBlockerBuffer={handleUpdateBlockerBuffer}
-                      onApplyPreset={(presetId) => applyPipelinePresetToSlot(activeSlotId, presetId)}
-                      onSavePreset={(name) => saveSlotAsCustomPreset(activeSlotId, name)}
-                      onDeleteCustomPreset={deleteCustomPreset}
-                      onExportPresetsJson={exportCustomPresetsJson}
-                      onImportPresetsJson={importCustomPresetsJson}
-                      onToggleAutoBrace={setAutoBraceGeneratedSupports}
-                    />
-                  </>
-                ) : (
-                  <RoiListTab
-                    currentModelId={currentModelId}
-                    regions={regions}
-                    slots={slots}
-                    activeRegionId={activeRegionId}
-                    isolation={isolation}
-                    onSelectRegion={setActiveRegionId}
-                    onRenameRegion={(id, name) => updateRegion(id, { name })}
-                    onReassignRegionSlot={reassignRegionSlot}
-                    onDeleteRegion={(id) => removeRegionWithSupports(id)}
-                    onUpdateIsolation={setIsolation}
-                    onOpenSatelliteDock={() => setRoiDockOpen(true)}
-                  />
-                )}
+                <RoiListTab
+                  currentModelId={currentModelId}
+                  regions={regions}
+                  slots={slots}
+                  activeRegionId={activeRegionId}
+                  activeSlotId={activeSlotId}
+                  isolation={isolation}
+                  lastPipelineResult={lastPipelineResult}
+                  onSelectRegion={setActiveRegionId}
+                  onRenameRegion={(id, name) => updateRegion(id, { name })}
+                  onReassignRegionSlot={reassignRegionSlot}
+                  onDeleteRegion={(id) => removeRegionWithSupports(id)}
+                  onUpdateIsolation={setIsolation}
+                  onClearSlotPaint={() => clearSlotPaintWithSupports(activeSlotId)}
+                  onClearModelPaint={() => clearAllPaintWithSupports()}
+                />
               </div>
 
               <div
-                className="flex flex-col gap-1.5 p-2 border-t"
+                className="p-2 border-t"
                 style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-0)' }}
               >
                 <CandidateDiagnosticsBar
@@ -208,33 +156,13 @@ export const SupportPainterPanel: React.FC = () => {
                   activeFailureIndex={activeFailureIndex}
                   isolatedStage={isolatedStage}
                 />
-
-                <Button
-                  variant="tinted-danger"
-                  size="xs"
-                  data-testid="clear-model-paint-btn"
-                  disabled={regions.length === 0}
-                  onClick={() => clearAllPaintWithSupports()}
-                  className="w-full gap-1"
-                >
-                  <Trash2 className="w-3 h-3" />
-                  <Trans>Clear Model Paint</Trans>
-                </Button>
               </div>
             </div>
           )}
         </Card>
       </div>
 
-      <AdaptiveROIDock
-        isOpen={isRoiDockOpen}
-        onClose={() => setRoiDockOpen(false)}
-        parentAnchorRef={panelRef}
-      />
-      <FloatingColorSlotDock
-        isRoiDockOpen={isRoiDockOpen}
-        onToggleRoiDock={toggleRoiDockOpen}
-      />
+      <PlacementStackModal />
       <ContextualEntityInfoHUD />
       <EyedropperLoupeHUD />
     </>

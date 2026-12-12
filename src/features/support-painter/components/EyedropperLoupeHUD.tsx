@@ -1,6 +1,7 @@
 'use client';
 
 import React from 'react';
+import { createPortal } from 'react-dom';
 import { Pipette } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -13,14 +14,14 @@ export const EyedropperLoupeHUD: React.FC = () => {
   const eyedropper = useSupportPainterStore((s) => s.eyedropper);
   const slots = useSupportPainterStore((s) => s.slots);
 
-  if (!isActive || !eyedropper.active) return null;
+  if (!isActive || !eyedropper.active || typeof document === 'undefined') return null;
 
   const slot = eyedropper.hoveredSlotId !== null
     ? slots.find((s) => s.id === eyedropper.hoveredSlotId)
     : undefined;
   const color = eyedropper.hoveredColor || 'var(--text-strong)';
 
-  return (
+  return createPortal(
     <div
       data-testid="eyedropper-loupe-hud"
       className="fixed pointer-events-none z-50 select-none -translate-x-1/2 -translate-y-1/2"
@@ -70,6 +71,7 @@ export const EyedropperLoupeHUD: React.FC = () => {
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 };

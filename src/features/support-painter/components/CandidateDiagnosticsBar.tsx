@@ -6,12 +6,13 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { Button, IconButton } from '@/components/atoms';
+import { Button, IconButton, Toggle } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
 import type { FailedPlacementCandidate, ModifierOperationType, PipelineExecutionResult } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
+import { useModelDirtySinceBuild } from '../viewport/viewportHoverState';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -58,7 +59,10 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const isDirtySinceBuild = useModelDirtySinceBuild(currentModelId);
 
+  const autoBraceGeneratedSupports = useSupportPainterStore((s) => s.autoBraceGeneratedSupports);
+  const setAutoBraceGeneratedSupports = useSupportPainterStore((s) => s.setAutoBraceGeneratedSupports);
   const setIsolatedStage = useSupportPainterStore((s) => s.setIsolatedStage);
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const setFailedCandidates = useSupportPainterStore((s) => s.setFailedCandidates);
@@ -108,14 +112,33 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
       className="flex flex-col gap-1.5 rounded-md border p-2"
       style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
     >
+      <div className="flex items-center justify-between gap-2 text-[10.5px]">
+        <span style={{ color: 'var(--text-muted)' }}><Trans>Auto-Brace</Trans></span>
+        <Toggle
+          size="sm"
+          data-testid="auto-brace-toggle"
+          label={_(msg`Auto-Brace`)}
+          checked={autoBraceGeneratedSupports}
+          onChange={setAutoBraceGeneratedSupports}
+        />
+      </div>
+
       <div className="flex items-center gap-1.5">
         <Button variant="secondary" size="sm" data-testid="preview-candidates-btn" disabled={!currentModelId || !hasEnforcerRegions} onClick={handlePreview} className="flex-1 gap-1">
           <Eye className="w-3.5 h-3.5" />
-          <Trans>Preview Candidates</Trans>
+          <Trans>Preview</Trans>
         </Button>
-        <Button variant="primary" size="sm" data-testid="build-supports-btn" disabled={!currentModelId || !hasEnforcerRegions} onClick={handleBuild} className="flex-1 gap-1">
+        <Button variant="primary" size="sm" data-testid="build-supports-btn" disabled={!currentModelId || !hasEnforcerRegions} onClick={handleBuild} className="flex-1 gap-1 relative">
           <Hammer className="w-3.5 h-3.5" />
           <Trans>Build Supports</Trans>
+          {isDirtySinceBuild && (
+            <span
+              data-testid="build-dirty-dot"
+              aria-hidden="true"
+              className="w-1.5 h-1.5 rounded-full shrink-0"
+              style={{ backgroundColor: 'var(--indicator)' }}
+            />
+          )}
         </Button>
         {lastPipelineResult && (
           <IconButton variant="ghost" size="xs" data-testid="clear-staging-btn" aria-label={_(msg`Clear candidate preview`)} title={_(msg`Clear candidate preview`)} onClick={() => { clearStagingPreview(currentModelId ?? undefined); setStatusMessage(null); }}>

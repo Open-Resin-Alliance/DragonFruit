@@ -29,7 +29,7 @@ export interface LassoPreviewState {
 interface ViewportTransientSnapshot {
   hover: PainterHoverState | null;
   lasso: LassoPreviewState | null;
-  roiDockOpen: boolean;
+  roiListFocusSeq: number;
   stackModal: PlacementStackModalState;
   newSeamLock: boolean;
   ephemeralEraseHeld: boolean;
@@ -43,7 +43,7 @@ const dirtySinceBuildByModel = new Set<string>();
 let snapshot: ViewportTransientSnapshot = {
   hover: null,
   lasso: null,
-  roiDockOpen: false,
+  roiListFocusSeq: 0,
   stackModal: DEFAULT_STACK_MODAL,
   newSeamLock: false,
   ephemeralEraseHeld: false,
@@ -97,16 +97,14 @@ export function setLassoPreviewState(next: LassoPreviewState | null): void {
   emit();
 }
 
-export function getRoiDockOpen(): boolean { return snapshot.roiDockOpen; }
-
-export function setRoiDockOpen(open: boolean): void {
-  if (snapshot.roiDockOpen === open) return;
-  snapshot = { ...snapshot, roiDockOpen: open };
+export function requestRoiListFocus(): void {
+  snapshot = { ...snapshot, roiListFocusSeq: snapshot.roiListFocusSeq + 1 };
   emit();
 }
 
-export function toggleRoiDockOpen(): void {
-  snapshot = { ...snapshot, roiDockOpen: !snapshot.roiDockOpen };
+export function resetTransientPainterModes(): void {
+  if (!snapshot.stackModal.open && !snapshot.overhangPromoteMode && !snapshot.ephemeralEraseHeld) return;
+  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL, overhangPromoteMode: false, ephemeralEraseHeld: false };
   emit();
 }
 
@@ -203,7 +201,7 @@ export function useAnyLassoPreviewState(): LassoPreviewState | null {
   return useTransientSnapshot().lasso;
 }
 
-export function useRoiDockOpen(): boolean { return useTransientSnapshot().roiDockOpen; }
+export function useRoiListFocusSeq(): number { return useTransientSnapshot().roiListFocusSeq; }
 export function usePlacementStackModal(): PlacementStackModalState { return useTransientSnapshot().stackModal; }
 export function useNewSeamLock(): boolean { return useTransientSnapshot().newSeamLock; }
 export function useEphemeralEraseHeld(): boolean { return useTransientSnapshot().ephemeralEraseHeld; }

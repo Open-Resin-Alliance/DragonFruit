@@ -16,11 +16,11 @@ import { focusPainterRoiInViewport } from './cameraFocusHelper';
 import {
   getLassoPreviewState,
   getOverhangPromoteMode,
+  requestRoiListFocus,
   setEphemeralEraseHeld,
   setLassoPreviewState,
   setOverhangPromoteMode,
   toggleNewSeamLock,
-  toggleRoiDockOpen,
   useAnyLassoPreviewState,
   useOverhangPromoteMode,
 } from './viewportHoverState';
@@ -203,7 +203,7 @@ export function useSupportPainterHotkeys({
       }
 
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('ROI_DRAWER_TOGGLE'))) {
-        if (!detail.repeat) toggleRoiDockOpen();
+        if (!detail.repeat) requestRoiListFocus();
         return;
       }
 
