@@ -8,8 +8,8 @@
  *
  * Two cases:
  * - One cube through create, add-model, place-on-platform and slice, with the
- *   STL deleted before the slice: the app imports only meshes a scene carries,
- *   so `add-model` has to embed it.
+ *   STL deleted right after add-model: the app imports only meshes a scene
+ *   carries, so `add-model` has to embed it and the rest have to read it there.
  * - A cube on each of two plates, written with the app's own writer: a CLI save
  *   has to keep the plates, and `--plate 1` and `--plate 2` have to slice the
  *   same cube at the same place. Before ADR-0045 the second plate was dropped
@@ -112,10 +112,9 @@ async function oneCube(dir: string, stl: string): Promise<void> {
   copyFileSync(stl, ownStl);
   cli('scene', 'create', '-o', scene);
   const model = JSON.parse(cli('scene', 'add-model', scene, '--mesh', ownStl, '--name', 'Cube', '--json'));
-  cli('scene', 'place-on-platform', scene, '--id', model.id);
 
   // The app skips a model whose mesh is only a file name, so the scene has to
-  // carry the STL: it must survive a save and slice with the file gone.
+  // carry the STL, and every command after this has to read it from there.
   rmSync(ownStl);
   const parsed = await parseVoxlAuto(readFileSync(scene));
   const mode = parsed.document.models.find((m) => m.id === model.id)?.mesh?.mode;
@@ -123,6 +122,7 @@ async function oneCube(dir: string, stl: string): Promise<void> {
     fail(`add-model left the mesh out of the scene (mode ${mode}); the app would skip the model`);
     return;
   }
+  cli('scene', 'place-on-platform', scene, '--id', model.id);
   const result = slice(scene, output);
   checkCubeSlice('one cube', result, output);
   if (!process.exitCode) {
