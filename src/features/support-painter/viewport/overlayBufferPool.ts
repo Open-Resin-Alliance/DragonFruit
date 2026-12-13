@@ -118,6 +118,12 @@ export function populateHoverPool(
     const normAttr = baseGeometry.getAttribute('normal');
     if (normAttr) pool.geometry.setAttribute('normal', normAttr);
     else pool.geometry.deleteAttribute('normal');
+    if (baseGeometry.boundingSphere) {
+      pool.geometry.boundingSphere = baseGeometry.boundingSphere.clone();
+    }
+    if (baseGeometry.boundingBox) {
+      pool.geometry.boundingBox = baseGeometry.boundingBox.clone();
+    }
     pool.boundBaseGeometry = baseGeometry;
   }
 
@@ -225,6 +231,12 @@ export function buildOverhangMaskGeometry(
   geom.setAttribute('position', posAttr);
   const normAttr = baseGeometry.getAttribute('normal');
   if (normAttr) geom.setAttribute('normal', normAttr);
+  if (baseGeometry.boundingSphere) {
+    geom.boundingSphere = baseGeometry.boundingSphere.clone();
+  }
+  if (baseGeometry.boundingBox) {
+    geom.boundingBox = baseGeometry.boundingBox.clone();
+  }
   geom.setIndex(new THREE.Uint32BufferAttribute(tempIndices.slice(0, idxCount), 1));
   geom.setDrawRange(0, idxCount);
   return geom;

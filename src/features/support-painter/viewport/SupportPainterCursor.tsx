@@ -362,7 +362,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       )}
 
       {visible && chalkAnchor && hoverPoint && (
-        <Line points={[chalkAnchor.point, hoverPoint]} color={brushColor} lineWidth={2.5} dashed dashScale={4} dashSize={6} gapSize={3} depthTest={false} transparent opacity={0.85} userData={NO_STENCIL_USER_DATA} />
+        <Line points={[chalkAnchor.point, hoverPoint]} color={brushColor} lineWidth={2.5} dashed dashScale={4} dashSize={6} gapSize={3} depthTest={false} transparent opacity={0.85} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA} />
       )}
 
       {visible && lassoSession && lassoSession.localPoints.map((pt, idx) => (
@@ -373,10 +373,10 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       ))}
 
       {lassoPolyline && (
-        <Line points={lassoPolyline} color={brushColor} lineWidth={2.5} depthTest={false} transparent opacity={0.92} userData={NO_STENCIL_USER_DATA} />
+        <Line points={lassoPolyline} color={brushColor} lineWidth={2.5} depthTest={false} transparent opacity={0.92} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA} />
       )}
       {lassoCloseSegment && (
-        <Line points={lassoCloseSegment} color={brushColor} lineWidth={1.75} dashed dashScale={4} dashSize={5} gapSize={3} depthTest={false} transparent opacity={0.6} userData={NO_STENCIL_USER_DATA} />
+        <Line points={lassoCloseSegment} color={brushColor} lineWidth={1.75} dashed dashScale={4} dashSize={5} gapSize={3} depthTest={false} transparent opacity={0.6} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA} />
       )}
     </group>
   );

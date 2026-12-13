@@ -291,14 +291,14 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
 
   return (
     <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
-      <mesh ref={overhangMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
+      <mesh ref={overhangMeshRef} frustumCulled={false} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
         <meshBasicMaterial ref={overhangMatRef} color="#a83232" transparent opacity={0.38} side={initialSide} depthWrite={false} clippingPlanes={planes} polygonOffset polygonOffsetFactor={-0.5} polygonOffsetUnits={-0.5} />
       </mesh>
-      <mesh ref={hoverMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
+      <mesh ref={hoverMeshRef} frustumCulled={false} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
         <meshBasicMaterial ref={hoverMatRef} color={hoverColor} transparent opacity={0.35} side={initialSide} depthWrite={false} clippingPlanes={planes} polygonOffset polygonOffsetFactor={-0.75} polygonOffsetUnits={-0.75} />
       </mesh>
-      <mesh ref={overlayMeshRef} material={metallicMaterial} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA} />
-      <mesh ref={overhangPulseMeshRef} renderOrder={1002} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
+      <mesh ref={overlayMeshRef} frustumCulled={false} material={metallicMaterial} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA} />
+      <mesh ref={overhangPulseMeshRef} frustumCulled={false} renderOrder={1002} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
         <meshBasicMaterial ref={overhangPulseMatRef} color="#FFA500" transparent opacity={0.45} side={initialSide} depthWrite={false} clippingPlanes={planes} polygonOffset polygonOffsetFactor={-1} polygonOffsetUnits={-1} />
       </mesh>
     </group>

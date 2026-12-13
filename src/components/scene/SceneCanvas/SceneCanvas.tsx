@@ -28,6 +28,7 @@ import { subscribeSupportBlockers, isSupportBlockerStrokeActive } from '@/suppor
 import { useSupportPainterStore } from '@/features/support-painter/state/store';
 import { subscribeSupportPainterStroke, isSupportPainterStrokeActive } from '@/features/support-painter/state/strokeLock';
 import { CandidateStagingOverlay } from '@/features/support-painter/viewport/CandidateStagingOverlay';
+import { intersectMeshClipAwareFirst } from '@/features/support-painter/brushes/clipAwareRaycast';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { IslandVoxelVisualization } from '@/components/scene/IslandVoxelVisualization';
 import { IslandIdLabels } from '@/components/scene/IslandIdLabels';
@@ -2887,31 +2888,35 @@ export function SceneCanvas({
 
     // Every visible model, not just the active one: the point the user pointed
     // at is the pivot whether or not that model happens to be selected.
-    const groups = Object.values(meshRefs.current).filter(
-      (group): group is THREE.Group => !!group && group.visible !== false,
-    );
-    if (groups.length > 0) {
-      const hits = raycaster.intersectObjects(groups, true);
-      const hit = hits.find((candidate) => (
-        !(clipUpper != null && candidate.point.z > clipUpper)
-        && !(clipLower != null && candidate.point.z < clipLower)
-      ));
-      if (hit) {
-        return hit.point.clone();
+    let nearestHit: THREE.Intersection | null = null;
+    for (const mesh of Object.values(actualMeshRefs.current)) {
+      if (!mesh || !mesh.visible || mesh.parent?.visible === false) continue;
+      const hit = intersectMeshClipAwareFirst(raycaster, mesh, clipLower, clipUpper);
+      if (hit && (!nearestHit || hit.distance < nearestHit.distance)) {
+        nearestHit = hit;
       }
+    }
+    if (nearestHit) {
+      return nearestHit.point.clone();
     }
 
     // Off the model: turn around the selected model's centre, which is what the
     // user is looking at even when the pointer is over empty space.
-    const activeGroup = activeModelId ? meshRefs.current[activeModelId] : null;
-    if (activeGroup) {
-      activeGroup.updateWorldMatrix(true, false);
-      const box = new THREE.Box3().setFromObject(activeGroup);
-      if (!box.isEmpty()) return box.getCenter(new THREE.Vector3());
+    if (activeModelId) {
+      const cachedBounds = modelWorldBounds.get(activeModelId);
+      if (cachedBounds && !cachedBounds.isEmpty()) {
+        return cachedBounds.getCenter(new THREE.Vector3());
+      }
+      const activeGroup = meshRefs.current[activeModelId];
+      if (activeGroup) {
+        activeGroup.updateWorldMatrix(true, false);
+        const box = new THREE.Box3().setFromObject(activeGroup);
+        if (!box.isEmpty()) return box.getCenter(new THREE.Vector3());
+      }
     }
 
     return platePivotFromRay(raycaster.ray, platePivotBounds);
-  }, [activeModelId, clipLower, clipUpper, platePivotBounds]);
+  }, [activeModelId, clipLower, clipUpper, modelWorldBounds, platePivotBounds]);
 
   // A drag that only moves models: the gizmo's move arrows, or a Select-mode drag, which
   // has no gizmo descriptor. Footprint outlines follow these instead of hiding.
