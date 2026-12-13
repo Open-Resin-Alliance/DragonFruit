@@ -8,7 +8,11 @@ import { toLocalPoint } from '@/utils/coordinateTransform';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
-import { resolvePainterGeometry } from '../core/geometryUtils';
+import {
+  formatSmartFillHoverSignature,
+  matchesGeometryTopologyStamp,
+  resolvePainterGeometry,
+} from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { PainterToolMode } from '../core/types';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -82,9 +86,13 @@ function createPainterRaycaster(modelId: string, treeManager: OverlayTreeManager
   return new SupportPainterRaycaster(treeManager, {
     onSelectRegion: (regionId) => selectModelRegionAndSlot(modelId, regionId),
     onEyedropperPick: (pick) => { if (pick.regionId) selectModelRegionAndSlot(modelId, pick.regionId); },
-    getHoverFaceIds: () => {
+    getHoverFaceIds: (seedFace, settings, mesh) => {
       const hover = getPainterHoverState(modelId);
-      return hover && !hover.truncated ? hover.faceIds : undefined;
+      if (!hover || hover.truncated || hover.modelId !== modelId) return undefined;
+      if (seedFace !== undefined && hover.faceIndex !== seedFace) return undefined;
+      if (hover.brushSignature && settings && hover.brushSignature !== formatSmartFillHoverSignature(settings)) return undefined;
+      if (hover.topologyStamp && mesh && !matchesGeometryTopologyStamp(hover.topologyStamp, resolvePainterGeometry(mesh))) return undefined;
+      return hover.faceIds;
     },
     onTreeMutated: () => useSupportPainterStore.getState().bumpOverlayVersion(),
   });

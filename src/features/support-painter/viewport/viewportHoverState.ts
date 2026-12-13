@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type * as THREE from 'three';
 import type { Point2D } from '../brushes/pointPathLasso';
+import type { GeometryTopologyStamp } from '../core/geometryUtils';
 import type { ColorSlotIndex } from '../core/types';
 
 export type PlacementStackModalTab = 'slots' | 'presets';
@@ -18,6 +19,8 @@ export interface PainterHoverState {
   normal?: THREE.Vector3;
   faceIndex?: number;
   truncated?: boolean;
+  topologyStamp?: GeometryTopologyStamp | null;
+  brushSignature?: string;
 }
 
 export interface LassoPreviewState {

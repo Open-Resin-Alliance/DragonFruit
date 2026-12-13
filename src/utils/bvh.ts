@@ -28,7 +28,11 @@ export function accelerateGeometry(geometry: THREE.BufferGeometry): THREE.Buffer
     console.log('[BVH] Computing bounds tree for geometry...');
     const startTime = performance.now();
     
+    const preIndex = geometry.getIndex();
     geometry.computeBoundsTree();
+    if (preIndex && geometry.getIndex() === preIndex) {
+      preIndex.needsUpdate = true;
+    }
     
     const endTime = performance.now();
     console.log(`[BVH] Bounds tree computed in ${(endTime - startTime).toFixed(2)}ms`);

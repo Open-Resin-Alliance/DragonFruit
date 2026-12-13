@@ -115,7 +115,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     };
   }
 
-  mesh.updateMatrixWorld(true);
+  mesh.updateWorldMatrix(true, false);
   const ownGeom = resolvePainterGeometry(mesh);
   const effectiveLockedIds = new Set<string>(lockedRegionIds ?? []);
   for (let i = 0; i < regions.length; i++) if (regions[i].locked) effectiveLockedIds.add(regions[i].id);

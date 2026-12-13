@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Crosshair, Eye, GitMerge, Layers, Lock, Pencil, ScanEye, Search, Trash2, Unlock, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
@@ -14,6 +14,7 @@ import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
 import { getSnapshot as getSupportSnapshot, subscribe as subscribeSupports } from '@/supports/state';
 import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
+import type { PipelineExecutionResult } from '../core/types';
 import {
   buildRoiStackDropdownOptions, getRegionStackOptionValue, resolveEffectiveRegionSlotConfig,
 } from '../state/roiStackOptions';
@@ -71,16 +72,26 @@ export const RoiManagerModal: React.FC = () => {
   const [isPeeking, setIsPeeking] = useState(false);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
+  const peekSnapRef = useRef<{ prevPipelineResult: PipelineExecutionResult | null; prevShowPreview: boolean; ranPeekPreview: boolean } | null>(null);
+  const restorePeekPreview = () => {
+    const snap = peekSnapRef.current;
+    peekSnapRef.current = null;
+    if (snap?.ranPeekPreview && !snap.prevShowPreview) {
+      const s = useSupportPainterStore.getState();
+      s.setPipelineResult(snap.prevPipelineResult, currentModelId ?? undefined);
+      s.setShowCandidatePreview(false);
+    }
+  };
   useEffect(() => subscribeToPresets(() => setStudioPresets(getPresetList())), []);
   useEffect(() => {
     if (!isPeeking) return;
-    const stop = () => { setIsPeeking(false); setModalPeeking(false); };
+    const stop = () => { setIsPeeking(false); setModalPeeking(false); restorePeekPreview(); };
     const events = ['pointerup', 'pointercancel', 'blur'] as const;
     events.forEach((ev) => window.addEventListener(ev, stop));
-    return () => { events.forEach((ev) => window.removeEventListener(ev, stop)); setModalPeeking(false); };
+    return () => { events.forEach((ev) => window.removeEventListener(ev, stop)); setModalPeeking(false); restorePeekPreview(); };
   }, [isPeeking]);
 
-  const handleClose = () => { setIsPeeking(false); setModalPeeking(false); setRenamingId(null); closeRoiManagerModal(); };
+  const handleClose = () => { setIsPeeking(false); setModalPeeking(false); restorePeekPreview(); setRenamingId(null); closeRoiManagerModal(); };
   useEscapeToClose(open, handleClose);
 
   const candidateCountByRoi = useMemo(() => {
@@ -174,7 +185,9 @@ export const RoiManagerModal: React.FC = () => {
     setModalPeeking(true);
     const s = useSupportPainterStore.getState();
     const ctx = currentModelId ? getPainterViewportContext(currentModelId) : null;
-    if (currentModelId && ctx && (!s.showCandidatePreview || !s.lastPipelineResult || isModelDirtySinceBuild(currentModelId))) {
+    const needsPreview = Boolean(currentModelId && ctx && (!s.showCandidatePreview || !s.lastPipelineResult || isModelDirtySinceBuild(currentModelId)));
+    peekSnapRef.current = { prevPipelineResult: s.lastPipelineResult, prevShowPreview: s.showCandidatePreview, ranPeekPreview: needsPreview };
+    if (needsPreview && currentModelId && ctx) {
       previewSupportsFromPainter(currentModelId, ctx.mesh);
     }
   };

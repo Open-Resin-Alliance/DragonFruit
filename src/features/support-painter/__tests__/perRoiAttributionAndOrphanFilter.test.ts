@@ -5,7 +5,7 @@ import { clearHistory } from '@/history/historyStore';
 import { getSnapshot, resetStore } from '@/supports/state';
 import { MODEL_ID_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
-import { buildSupportsFromPainter } from '../builder/painterSupportBuilder';
+import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
 import { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { hasPaintedLeaf } from '../core/overlayTreeUtils';
 import {
@@ -132,24 +132,39 @@ describe('V4.2-C2 Per-ROI attribution and degenerate micro-ROI pruning', () => {
       extracted.worldGeometry.dispose();
     }
 
-    const fullBuild = buildSupportsFromPainter(modelId, mesh, { replaceExistingRoiSupports: true });
-    assert.ok(fullBuild.placedCount >= 3, 'Full build must place physical supports across all 3 ROIs');
-    const supCounts = countSupportsByRoi(modelId);
-    assert.ok((supCounts.get(r1.id) ?? 0) > 0, 'R1 must own physical supports');
-    assert.ok((supCounts.get(r2.id) ?? 0) > 0, 'R2 must own physical supports');
-    assert.ok((supCounts.get(r3.id) ?? 0) > 0, 'R3 must own physical supports');
-
+    const fullPreview = previewSupportsFromPainter(modelId, mesh);
+    assert.ok(fullPreview.acceptedCandidates.length >= 3, 'Full preview must stage candidates across all 3 ROIs');
     const beforePartial = useSupportPainterStore.getState().lastPipelineResult;
     assert.ok(beforePartial);
     const r1Before = beforePartial.acceptedCandidates.filter((c) => c.regionId === r1.id).length;
     const r3Before = beforePartial.acceptedCandidates.filter((c) => c.regionId === r3.id).length;
+    assert.ok(r1Before > 0 && r3Before > 0, 'R1 and R3 must have staged preview candidates');
 
-    buildSupportsFromPainter(modelId, mesh, { regionIds: [r2.id], replaceExistingRoiSupports: true });
-    const afterPartial = useSupportPainterStore.getState().lastPipelineResult;
-    assert.ok(afterPartial);
-    assert.equal(afterPartial.acceptedCandidates.filter((c) => c.regionId === r1.id).length, r1Before);
-    assert.ok(afterPartial.acceptedCandidates.filter((c) => c.regionId === r2.id).length > 0);
-    assert.equal(afterPartial.acceptedCandidates.filter((c) => c.regionId === r3.id).length, r3Before);
+    previewSupportsFromPainter(modelId, mesh, { regionIds: [r2.id] });
+    const afterPartialPreview = useSupportPainterStore.getState().lastPipelineResult;
+    assert.ok(afterPartialPreview);
+    assert.equal(afterPartialPreview.acceptedCandidates.filter((c) => c.regionId === r1.id).length, r1Before);
+    assert.ok(afterPartialPreview.acceptedCandidates.filter((c) => c.regionId === r2.id).length > 0);
+    assert.equal(afterPartialPreview.acceptedCandidates.filter((c) => c.regionId === r3.id).length, r3Before);
+
+    // Partial build of R2 prunes R2 preview spheres while leaving R1 & R3 preview spheres intact
+    const partialBuild = buildSupportsFromPainter(modelId, mesh, { regionIds: [r2.id], replaceExistingRoiSupports: true });
+    assert.ok(partialBuild.placedCount > 0, 'Partial build must place physical supports on R2');
+    const afterPartialBuild = useSupportPainterStore.getState().lastPipelineResult;
+    assert.ok(afterPartialBuild, 'Unbuilt R1 & R3 preview candidates remain after partial R2 build');
+    assert.equal(afterPartialBuild.acceptedCandidates.filter((c) => c.regionId === r1.id).length, r1Before);
+    assert.equal(afterPartialBuild.acceptedCandidates.filter((c) => c.regionId === r2.id).length, 0);
+    assert.equal(afterPartialBuild.acceptedCandidates.filter((c) => c.regionId === r3.id).length, r3Before);
+
+    // Full build places physical supports across all 3 ROIs and clears staged preview to null
+    const fullBuild = buildSupportsFromPainter(modelId, mesh, { replaceExistingRoiSupports: true });
+    assert.ok(fullBuild.placedCount >= 3, 'Full build must place physical supports across all 3 ROIs');
+    assert.equal(useSupportPainterStore.getState().lastPipelineResult, null, 'Full build clears lastPipelineResult to null');
+    assert.equal(useSupportPainterStore.getState().showCandidatePreview, false);
+    const supCounts = countSupportsByRoi(modelId);
+    assert.ok((supCounts.get(r1.id) ?? 0) > 0, 'R1 must own physical supports');
+    assert.ok((supCounts.get(r2.id) ?? 0) > 0, 'R2 must own physical supports');
+    assert.ok((supCounts.get(r3.id) ?? 0) > 0, 'R3 must own physical supports');
 
     const merged = mergePartialPipelineResult(
       beforePartial,

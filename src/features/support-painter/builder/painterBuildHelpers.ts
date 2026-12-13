@@ -5,8 +5,16 @@ import { roiCascadeSeeds } from '@/supports/PlacementLogic/SupportModelLinker';
 import { collectCascade, groupByCollection } from '@/supports/supportCascade';
 import { buildAutoBracedSnapshot } from '@/supports/autoBracing/autoBrace';
 import type { SupportState } from '@/supports/types';
-import type { ColorSlot, ColorSlotIndex, PaintRegion, PipelineExecutionResult, SlotPipelineConfig } from '../core/types';
+import type {
+  ColorSlot,
+  ColorSlotIndex,
+  FailedPlacementCandidate,
+  PaintRegion,
+  PipelineExecutionResult,
+  SlotPipelineConfig,
+} from '../core/types';
 import { mergePartialPipelineResult } from '../engine';
+import { pruneFailedCandidatesByRegionIds, prunePipelineResultByRegionIds } from '../state/modelSnapshotSync';
 import { collectExternalHostTrunksForRoiPurge } from '../state/roiSupportSync';
 import { useSupportPainterStore } from '../state/store';
 import { purgeRoiSupportsInDraft } from './draftSupportOps';
@@ -247,4 +255,33 @@ export function getModelPainterData(modelId: string): {
     slots: isCurrent ? s.slots : (s.slotsByModel.get(modelId) ?? s.slots),
     slotConfigs: isCurrent ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs),
   };
+}
+
+/** Prunes staged preview/failure markers for freshly built ROIs and commits any new placement failures. */
+export function commitPostBuildStagingState(
+  modelId: string,
+  builtEnforcerIds: ReadonlySet<string>,
+  newFailures: readonly FailedPlacementCandidate[],
+): void {
+  const s = useSupportPainterStore.getState();
+  const isCurrent = s.currentModelId === modelId;
+  const regions = isCurrent ? s.regions : (s.regionsByModel.get(modelId) ?? []);
+  const validRegionIds = new Set(regions.map((r) => r.id));
+  const keepUnbuilt = (rid: string | undefined): boolean =>
+    rid !== undefined && validRegionIds.has(rid) && !builtEnforcerIds.has(rid);
+
+  const existingPipeline = isCurrent ? s.lastPipelineResult : (s.pipelineResultsByModel.get(modelId) ?? null);
+  let prunedPipeline = prunePipelineResultByRegionIds(existingPipeline, keepUnbuilt);
+  if (prunedPipeline && prunedPipeline.acceptedCandidates.length === 0 && prunedPipeline.suppressedCandidates.length === 0) {
+    prunedPipeline = null;
+  }
+
+  const existingFailures = isCurrent ? s.failedCandidates : (s.failedCandidatesByModel.get(modelId) ?? []);
+  const mergedFailures = [...pruneFailedCandidatesByRegionIds(existingFailures, keepUnbuilt), ...newFailures];
+
+  s.setPipelineResult(prunedPipeline, modelId);
+  s.setFailedCandidates(mergedFailures, modelId);
+  if (prunedPipeline === null && isCurrent) {
+    s.setShowCandidatePreview(false);
+  }
 }

@@ -252,7 +252,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     const prevSlotConfigs = store.slotConfigs;
     const prevSlots = store.slots;
     const draftChanged = draftRevRef.current > 0;
-    const shouldRefreshPreview = draftChanged || previewSnapRef.current.ranDraftPreview || store.showCandidatePreview;
+    const shouldRefreshPreview = previewSnapRef.current.prevShowPreview;
     const configuredId = selection.kind === 'slot' && selection.slotId >= FIRST_CUSTOM_SLOT_ID && draftSlotConfigs[selection.slotId].operations.length > 0 ? selection.slotId : null;
     const nextDraftSlots = configuredId !== null ? draftSlots.map((sl) => (sl.id === configuredId ? { ...sl, stackConfigured: true } : sl)) : draftSlots;
 
@@ -286,6 +286,9 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
         if (targetIds.length > 0) buildSupportsFromPainter(currentModelId, ctx.mesh, { regionIds: targetIds, replaceExistingRoiSupports: true });
       } else if (shouldRefreshPreview) {
         previewSupportsFromPainter(currentModelId, ctx.mesh);
+      } else if (previewSnapRef.current.ranDraftPreview) {
+        store.setPipelineResult(previewSnapRef.current.prevPipelineResult, currentModelId);
+        store.setShowCandidatePreview(false);
       }
     }
     setIsPeeking(false);

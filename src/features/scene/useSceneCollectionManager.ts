@@ -4462,10 +4462,13 @@ export function useSceneCollectionManager(options?: {
     const modelsBefore = historyBefore?.transform
       ? currentModels.map((m) => (m.id === id ? { ...m, transform: historyBefore.transform as ModelTransform } : m))
       : currentModels;
+    const painter = useSupportPainterStore.getState();
+    const painterSnap = recordHistory ? painter.snapshotModelData(id) : null;
     const before = recordHistory
       ? captureSceneSnapshot(modelsBefore, currentActiveModelId, currentSelectedModelIds, {
           includeSupportState: includeSupportHistory,
           supportStateOverride: historyBefore?.supportState,
+          ...(painterSnap ? { painterRecords: new Map([[id, painterSnap]]) } : {}),
         })
       : null;
     if (before && modifierAfter !== undefined) {
@@ -4493,11 +4496,13 @@ export function useSceneCollectionManager(options?: {
       storeModelMeshModifiers(id, modifierAfter);
       clearPreparedGeometryCacheForModel(id);
     }
+    painter.clearModelData(id);
     setModels(nextModels);
 
     if (before) {
       const after = captureSceneSnapshot(nextModels, currentActiveModelId, currentSelectedModelIds, {
         includeSupportState: includeSupportHistory,
+        ...(painterSnap ? { clearedPainterModelIds: [id] } : {}),
       });
       if (modifierAfter !== undefined) {
         after.modifierRecord = { modelId: id, modifiers: cloneMeshModifiersForHistory(modifierAfter) };
@@ -5603,6 +5608,7 @@ export function useSceneCollectionManager(options?: {
           : model.polygonCount;
         const repairReport = processed.meshDefects?.nativeRepairReport ?? null;
 
+        useSupportPainterStore.getState().clearModelData(modelId);
         setModels(prev => prev.map(m =>
           m.id === modelId ? { ...m, geometry: processed, polygonCount, isSupportGeometry: undefined } : m
         ));
@@ -8482,6 +8488,7 @@ export function useSceneCollectionManager(options?: {
       });
       const posAttr = reloaded.geometry.getAttribute('position') as THREE.BufferAttribute | null;
       const polygonCount = posAttr ? Math.floor(posAttr.count / 3) : model.polygonCount;
+      useSupportPainterStore.getState().clearModelData(modelId);
       setModels(prev => prev.map(entry =>
         entry.id === modelId ? { ...entry, geometry: reloaded, polygonCount } : entry
       ));
@@ -8587,13 +8594,39 @@ export function useSceneCollectionManager(options?: {
 
     // The repairs awaited, so the scene they land in is the current one, not the one they started from.
     const currentModels = modelsRef.current;
+    const painter = useSupportPainterStore.getState();
+    const painterRecords = new Map<string, SupportPainterModelSnapshot>();
+    for (const id of repaired.keys()) {
+      const snap = painter.snapshotModelData(id);
+      if (snap) painterRecords.set(id, snap);
+    }
     const nextModels = currentModels.map(m => {
       const result = repaired.get(m.id);
-      return result ? { ...m, geometry: result.geometry, polygonCount: result.polygonCount } : m;
+      if (!result) return m;
+      const nextTransform = !m.sourcePath && result.geometry.center.distanceToSquared(m.geometry.center) > 1e-10
+        ? {
+            ...cloneTransform(m.transform),
+            position: m.transform.position.clone().add(
+              result.geometry.center
+                .clone()
+                .sub(m.geometry.center)
+                .multiply(m.transform.scale)
+                .applyQuaternion(quaternionFromGlobalEuler(m.transform.rotation)),
+            ),
+          }
+        : m.transform;
+      return { ...m, geometry: result.geometry, polygonCount: result.polygonCount, transform: nextTransform };
     });
-    const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current);
+    const before = captureSceneSnapshot(currentModels, activeModelIdRef.current, selectedModelIdsRef.current, {
+      ...(painterRecords.size > 0 ? { painterRecords } : {}),
+    });
+    for (const id of repaired.keys()) {
+      painter.clearModelData(id);
+    }
     setModels(nextModels);
-    const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current);
+    const after = captureSceneSnapshot(nextModels, activeModelIdRef.current, selectedModelIdsRef.current, {
+      ...(painterRecords.size > 0 ? { clearedPainterModelIds: Array.from(painterRecords.keys()) } : {}),
+    });
     const [onlyRepairedId] = repaired.keys();
     pushSceneSnapshotHistory(
       before,

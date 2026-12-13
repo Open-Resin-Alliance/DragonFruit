@@ -130,9 +130,10 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   }, [chalkAnchor]);
 
   useEffect(() => {
-    clearCursorHoverTracker(hoverTrackerRef.current, false);
+    clearCursorHoverTracker(hoverTrackerRef.current, currentModelId === modelId);
     if (idleGateRef.current) idleGateRef.current.valid = false;
-  }, [brush, chalkAnchor, eyedropperActive, modelId, overhangPromoteMode]);
+    if (frameloop === 'demand') invalidate();
+  }, [brush, chalkAnchor, currentModelId, eyedropperActive, frameloop, invalidate, modelId, overhangPromoteMode]);
 
   useEffect(() => {
     const canvas = gl.domElement;
@@ -234,7 +235,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     }
 
     if (mesh) {
-      mesh.updateMatrixWorld();
+      mesh.updateWorldMatrix(true, false);
       updateCursorAnchorPins(
         mesh, camera, size.height,
         chalkPinGroupRef.current, chalkAnchor?.point ?? null,

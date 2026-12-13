@@ -2,7 +2,7 @@ import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_BRUSH_SETTINGS, DEFAULT_COLOR_SLOTS, createDefaultSlotConfigs } from '../core/types';
 import type {
   ColorSlot, ColorSlotIndex, FailedPlacementCandidate, ModifierStageConfig, PaintRegion,
-  PipelineExecutionResult, SlotPipelineConfig,
+  PipelineExecutionResult, SlotPipelineConfig, StageExecutionMetric,
 } from '../core/types';
 import type { PresetBrushId } from './presetBrushes';
 import type { SavedPainterPipelinePreset } from './presetLibrary';
@@ -43,6 +43,82 @@ export interface PerModelMapsSlice {
 
 const mSet = <K, V>(m: Map<K, V>, k: K, v: V) => { const n = new Map(m); n.set(k, v); return n; };
 const mDel = <K, V>(m: Map<K, V>, k: K) => { const n = new Map(m); n.delete(k); return n; };
+
+/** Filters a PipelineExecutionResult to candidates matching `keepRegion`, returning `null` if empty. */
+export function prunePipelineResultByRegionIds(
+  result: PipelineExecutionResult | null,
+  keepRegion: (regionId: string | undefined) => boolean,
+): PipelineExecutionResult | null {
+  if (!result) return null;
+  const acceptedCandidates = result.acceptedCandidates.filter((c) => keepRegion(c.regionId));
+  const suppressedCandidates = result.suppressedCandidates.filter((r) => keepRegion(r.candidate.regionId));
+  const blockedCandidates = result.blockedCandidates.filter((r) => keepRegion(r.candidate.regionId));
+  if (acceptedCandidates.length === 0 && suppressedCandidates.length === 0 && blockedCandidates.length === 0) {
+    return null;
+  }
+  const metricMap = new Map<string, StageExecutionMetric>();
+  for (const m of result.stageMetrics) {
+    metricMap.set(`${m.slotId}:${m.stageId}`, { ...m, generatedCount: 0, acceptedCount: 0, suppressedCount: 0, blockedCount: 0 });
+  }
+  const bump = (slotId: ColorSlotIndex, stageId: string, field: 'acceptedCount' | 'suppressedCount' | 'blockedCount') => {
+    const entry = metricMap.get(`${slotId}:${stageId}`);
+    if (!entry) return;
+    entry[field]++;
+    entry.generatedCount++;
+  };
+  for (const c of acceptedCandidates) bump(c.slotId, c.stageId, 'acceptedCount');
+  for (const r of suppressedCandidates) bump(r.candidate.slotId, r.candidate.stageId, 'suppressedCount');
+  for (const r of blockedCandidates) bump(r.candidate.slotId, r.candidate.stageId, 'blockedCount');
+  return {
+    acceptedCandidates,
+    suppressedCandidates,
+    blockedCandidates,
+    stageMetrics: Array.from(metricMap.values()),
+    totalDurationMs: result.totalDurationMs,
+  };
+}
+
+/** Filters failed candidate markers to entries matching `keepRegion`. */
+export function pruneFailedCandidatesByRegionIds(
+  failures: readonly FailedPlacementCandidate[],
+  keepRegion: (regionId: string | undefined) => boolean,
+): FailedPlacementCandidate[] {
+  return failures.filter((f) => keepRegion(f.candidate.regionId));
+}
+
+/** Builds a store patch pruning staged preview & failure markers for `targetId` to `nextRegions`. */
+export function buildPrunedModelStagingPatch(
+  s: {
+    currentModelId: string | null;
+    pipelineResultsByModel?: Map<string, PipelineExecutionResult | null>;
+    failedCandidatesByModel?: Map<string, FailedPlacementCandidate[]>;
+    lastPipelineResult?: PipelineExecutionResult | null;
+    failedCandidates?: FailedPlacementCandidate[];
+    activeFailureIndex?: number | null;
+  },
+  targetId: string,
+  nextRegions: readonly PaintRegion[],
+) {
+  if (!s.pipelineResultsByModel || !s.failedCandidatesByModel) return {};
+  const isCurrent = s.currentModelId === targetId;
+  const validNextIds = new Set(nextRegions.map((r) => r.id));
+  const curPipeline = isCurrent ? (s.lastPipelineResult ?? null) : (s.pipelineResultsByModel.get(targetId) ?? null);
+  let prunedPipeline = prunePipelineResultByRegionIds(curPipeline, (rid) => rid === undefined || validNextIds.has(rid));
+  if (prunedPipeline && prunedPipeline.acceptedCandidates.length === 0 && prunedPipeline.suppressedCandidates.length === 0) {
+    prunedPipeline = null;
+  }
+  const curFailures = isCurrent ? (s.failedCandidates ?? []) : (s.failedCandidatesByModel.get(targetId) ?? []);
+  const prunedFailures = pruneFailedCandidatesByRegionIds(curFailures, (rid) => (rid !== undefined ? validNextIds.has(rid) : nextRegions.length > 0));
+  const prevIdx = s.activeFailureIndex ?? null;
+  const nextActiveFailureIndex = prunedFailures.length === 0
+    ? null
+    : (prevIdx !== null ? Math.min(prevIdx, prunedFailures.length - 1) : null);
+  return {
+    pipelineResultsByModel: mSet(s.pipelineResultsByModel, targetId, prunedPipeline),
+    failedCandidatesByModel: mSet(s.failedCandidatesByModel, targetId, prunedFailures),
+    ...(isCurrent ? { lastPipelineResult: prunedPipeline, failedCandidates: prunedFailures, activeFailureIndex: nextActiveFailureIndex } : {}),
+  };
+}
 
 function modelPresentInMaps(s: PerModelMapsSlice, id: string): boolean {
   return (
@@ -146,15 +222,28 @@ export function buildRestoreModelDataPatch(
     ontoLockedRois: Boolean(migrated.consolidateOntoLockedRois),
     global: Boolean(migrated.globalLeafBranchConsolidation),
   };
+  const validIds = new Set(regions.map((r) => r.id));
+  const prevPipeline = s.currentModelId === modelId ? s.lastPipelineResult : (s.pipelineResultsByModel.get(modelId) ?? null);
+  let prunedPipeline = prunePipelineResultByRegionIds(prevPipeline, (rid) => rid !== undefined && validIds.has(rid));
+  if (prunedPipeline && prunedPipeline.acceptedCandidates.length === 0 && prunedPipeline.suppressedCandidates.length === 0) {
+    prunedPipeline = null;
+  }
+  const prevFailures = s.currentModelId === modelId ? s.failedCandidates : (s.failedCandidatesByModel.get(modelId) ?? []);
+  const prunedFailures = pruneFailedCandidatesByRegionIds(prevFailures, (rid) => rid !== undefined && validIds.has(rid));
   return {
     regionsByModel: mSet(s.regionsByModel, modelId, clonePaintRegions(regions)),
     slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
     slotConfigsByModel: mSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
+    pipelineResultsByModel: mSet(s.pipelineResultsByModel, modelId, prunedPipeline),
+    failedCandidatesByModel: mSet(s.failedCandidatesByModel, modelId, prunedFailures),
     activeRegionIdByModel: mSet(s.activeRegionIdByModel, modelId, activeRegionId),
     consolidationByModel: mSet(s.consolidationByModel, modelId, cons),
     ...(s.currentModelId === modelId
       ? {
           regions, slots, slotConfigs, activeRegionId,
+          lastPipelineResult: prunedPipeline,
+          failedCandidates: prunedFailures,
+          activeFailureIndex: prunedFailures.length > 0 ? 0 : null,
           selectedRegionIds: activeRegionId ? [activeRegionId] : [],
           selectionAnchorRegionId: activeRegionId,
           consolidateOntoLockedRois: cons.ontoLockedRois,

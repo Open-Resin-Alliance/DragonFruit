@@ -4,10 +4,13 @@ import {
   DEFAULT_COLOR_SLOTS,
   type ColorSlot,
   type ColorSlotIndex,
+  type FailedPlacementCandidate,
   type PaintRegion,
+  type PipelineExecutionResult,
   type RegionStackOverride,
   type SlotPipelineConfig,
 } from '../core/types';
+import { buildPrunedModelStagingPatch } from './modelSnapshotSync';
 import {
   BUILT_IN_PRESET_IDS,
   isBuiltInPresetId,
@@ -411,6 +414,11 @@ export function buildModelRegionsUpdatePatch(
     currentModelId: string | null;
     regionsByModel: Map<string, PaintRegion[]>;
     activeRegionIdByModel: Map<string, string | null>;
+    pipelineResultsByModel?: Map<string, PipelineExecutionResult | null>;
+    failedCandidatesByModel?: Map<string, FailedPlacementCandidate[]>;
+    lastPipelineResult?: PipelineExecutionResult | null;
+    failedCandidates?: FailedPlacementCandidate[];
+    activeFailureIndex?: number | null;
     selectedRegionIds: string[];
     selectionAnchorRegionId: string | null;
     overlayVersion: number;
@@ -425,6 +433,7 @@ export function buildModelRegionsUpdatePatch(
   return {
     regionsByModel,
     activeRegionIdByModel,
+    ...buildPrunedModelStagingPatch(s, targetId, nextRegions),
     ...(isCurrent
       ? {
           regions: nextRegions,

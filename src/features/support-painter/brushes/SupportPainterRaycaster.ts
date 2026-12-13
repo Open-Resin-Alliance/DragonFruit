@@ -30,7 +30,7 @@ export interface SupportPainterRaycasterCallbacks {
   onEyedropperPick?: (pick: EyedropperPickResult) => void;
   onEnsureRegion?: (regionId: string, brushShape: BrushShape) => void;
   onSyncRegionTriangles?: (regionId: string, faceIds: Iterable<number>, mode: 'add' | 'erase') => void;
-  getHoverFaceIds?: () => number[] | undefined;
+  getHoverFaceIds?: (seedFaceIndex?: number, settings?: BrushSettings, mesh?: THREE.Mesh) => number[] | undefined;
   onTreeMutated?: () => void;
 }
 
@@ -129,7 +129,7 @@ export class SupportPainterRaycaster {
     settings: BrushSettings, regionId: string, skipVersionIncrement: boolean = false,
     execOptions?: StrokeExecutionOptions,
   ): void {
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
     if (!hit || hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return;
 
@@ -159,7 +159,7 @@ export class SupportPainterRaycaster {
 
   /** Samples mesh under cursor for selection, hover inspection, and eyedropper workflows. */
   public pickAtMouse(mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh): EyedropperPickResult | null {
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
     if (!hit || hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return null;
     const regionId = this.treeManager.pickLeafRegion(hit.faceIndex, this.computeHitBarycentric(hit.point, hit.faceIndex, mesh));
@@ -176,7 +176,7 @@ export class SupportPainterRaycaster {
   ): void {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return;
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
     const map = getOrBuildAdjacencyMap(geom);
@@ -217,7 +217,7 @@ export class SupportPainterRaycaster {
   ): void {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return;
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, 'stamp2d');
     const map = getOrBuildAdjacencyMap(geom);
@@ -262,7 +262,7 @@ export class SupportPainterRaycaster {
   ): number[] {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return [];
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const rawFaces = walkPolygonLasso(geom, mesh, camera, polygon2D, {
       overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg, ...options,
     });
@@ -282,7 +282,7 @@ export class SupportPainterRaycaster {
   ): number[] {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return [];
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const adj = getOrBuildAdjacencyMap(geom);
     const spine = computeGeodesicFacePath(adj, startFaceId, endFaceId, maxVisited);
     if (spine.length === 0) return [];
@@ -318,7 +318,7 @@ export class SupportPainterRaycaster {
   ): void {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return;
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const map = getOrBuildAdjacencyMap(geom);
     const aabb = computeWorldBrushAabb(centerWorld, settings.radiusMm);
     const candidates = collectWorldAabbFaces(mesh, aabb, settings);
@@ -335,7 +335,7 @@ export class SupportPainterRaycaster {
   ): void {
     const geom = resolvePainterGeometry(mesh);
     if (!geom) return;
-    mesh.updateMatrixWorld(true);
+    mesh.updateWorldMatrix(true, false);
     const map = getOrBuildAdjacencyMap(geom);
     const { right, up } = getCameraBasisWorld(camera);
     const frame = buildCameraTangentFrame(hitNormalWorld, right, up, 0);
@@ -356,17 +356,17 @@ export class SupportPainterRaycaster {
     seedTriangleIndex: number, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): void {
-    const cachedHover = this.callbacks?.getHoverFaceIds?.();
+    const cachedHover = this.callbacks?.getHoverFaceIds?.(seedTriangleIndex, settings, mesh);
     const lastHover = this.getCachedLastHoverFace();
     let faces: Iterable<number> | null =
-      cachedHover && cachedHover.length > 0 && (seedTriangleIndex === lastHover || cachedHover.includes(seedTriangleIndex))
+      cachedHover && cachedHover.length > 0 && (lastHover === undefined || lastHover === null || seedTriangleIndex === lastHover)
         ? cachedHover
         : null;
 
     if (!faces) {
       const geom = resolvePainterGeometry(mesh);
       if (!geom) return;
-      mesh.updateMatrixWorld(true);
+      mesh.updateWorldMatrix(true, false);
       const map = getOrBuildAdjacencyMap(geom);
       if (seedTriangleIndex < 0 || seedTriangleIndex >= map.faceCount) return;
       faces = walkSmartFill(map, seedTriangleIndex, {

@@ -2,7 +2,12 @@ import * as THREE from 'three';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
-import { getTriangleVertices, resolvePainterGeometry } from '../core/geometryUtils';
+import {
+  captureGeometryTopologyStamp,
+  formatSmartFillHoverSignature,
+  getTriangleVertices,
+  resolvePainterGeometry,
+} from '../core/geometryUtils';
 import { isSmartFillBrushShape, type BrushSettings, type PaintRegion, type PainterToolMode } from '../core/types';
 import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
 import { peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -436,5 +441,7 @@ export function syncStationaryCursorHover(
   setPainterHoverState({
     modelId, faceIds: res.faceIds, point: localPoint.clone(),
     normal: hit.face?.normal?.clone(), faceIndex: hitFace, truncated: res.truncated,
+    topologyStamp: ownGeom ? captureGeometryTopologyStamp(ownGeom) : null,
+    brushSignature: formatSmartFillHoverSignature(brush),
   });
 }

@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { modelGeometryOf } from '@/supports/autoSupport/meshStore';
 import { getWorldScale } from '@/utils/coordinateTransform';
+import type { BrushSettings } from './types';
 
 const _sourceMeshProxyCache = new WeakMap<THREE.Mesh, THREE.Mesh>();
 
@@ -30,7 +31,7 @@ export function resolvePainterSourceMesh(mesh: THREE.Mesh): THREE.Mesh {
   } else if (proxy.geometry !== own) {
     proxy.geometry = own;
   }
-  mesh.updateMatrixWorld();
+  mesh.updateWorldMatrix(true, false);
   proxy.matrix.copy(mesh.matrixWorld);
   proxy.matrixWorld.copy(mesh.matrixWorld);
   proxy.matrixAutoUpdate = false;
@@ -184,4 +185,35 @@ export function computeTriangleFaceNormal(
  */
 export function mmPerMeshUnit(object: THREE.Object3D): number {
   return getWorldScale(object.matrixWorld);
+}
+
+/** Deterministic signature of SmartFill/ExtraFill brush parameters that govern flood output. */
+export function formatSmartFillHoverSignature(
+  b: Pick<
+    BrushSettings,
+    | 'shape'
+    | 'smartFillMode'
+    | 'dihedralAngleDeg'
+    | 'overhangOnly'
+    | 'overhangAngleDeg'
+    | 'ridgeAngleDeg'
+    | 'ridgeConvexity'
+    | 'infillSlivers'
+    | 'infillHoles'
+    | 'useMacroNormals'
+  >,
+): string {
+  const mode = b.shape === 'smartFill' ? 'planar' : b.smartFillMode;
+  return [
+    b.shape,
+    mode,
+    b.dihedralAngleDeg,
+    b.overhangOnly ? 1 : 0,
+    b.overhangAngleDeg,
+    b.ridgeAngleDeg ?? 30,
+    b.ridgeConvexity ?? 'convex',
+    b.infillSlivers ? 1 : 0,
+    b.infillHoles ? 1 : 0,
+    b.useMacroNormals ? 1 : 0,
+  ].join('|');
 }

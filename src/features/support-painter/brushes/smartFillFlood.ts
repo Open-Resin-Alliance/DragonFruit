@@ -257,7 +257,21 @@ export function walkSmartFillWithMeta(
   }
 
   if (!truncated && (infillSlivers || infillHoles) && mode !== 'ridge' && mode !== 'shell' && results.length > 0) {
-    results = infillSliversAndHoles(map, results, { infillSlivers, infillHoles, maxHoleFaces: options.maxHoleFaces });
+    const cosMaxDihedral = mode === 'coplanar'
+      ? Math.cos(2.0 * THREE.MathUtils.DEG2RAD)
+      : Math.cos(THREE.MathUtils.DEG2RAD * dihedralAngleDeg);
+    results = infillSliversAndHoles(map, results, {
+      infillSlivers,
+      infillHoles,
+      maxHoleFaces: options.maxHoleFaces,
+      normals,
+      seedNormal,
+      cosMaxDihedral,
+      requireSeedDot: mode === 'planar' || mode === 'coplanar',
+      coplanarPlane: mode === 'coplanar'
+        ? { dist: seedPlaneDist, centroids: map.flatCentroids, distTol: 0.10 }
+        : undefined,
+    });
     if (overhangOnly) results = results.filter((f) => isFaceOverhangAllowed(normals, f, localDown, cosOverhang));
   }
 

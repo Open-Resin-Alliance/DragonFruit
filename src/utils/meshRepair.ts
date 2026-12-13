@@ -17,6 +17,7 @@
  * the WASM Manifold repair path.
  */
 import * as THREE from 'three';
+import { disposeGeometryBVH } from './bvh';
 import { loadTauriCore } from './tauriMeshBridge';
 import {
   openNativeMeshClient,
@@ -545,6 +546,7 @@ export function applyRepairedPositions(
   geometry: THREE.BufferGeometry,
   positions: Float32Array,
 ): void {
+  disposeGeometryBVH(geometry);
   geometry.setIndex(null);
   // Remove any stale attributes keyed to the old vertex layout.
   const attrNames = Object.keys(geometry.attributes);

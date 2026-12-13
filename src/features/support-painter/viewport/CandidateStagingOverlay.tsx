@@ -2,19 +2,31 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { useThree, type ThreeEvent } from '@react-three/fiber';
+import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
+import { resolvePainterGeometry } from '../core/geometryUtils';
 import {
   STAGE_COLORS,
   type FailedPlacementCandidate,
+  type PaintRegion,
   type RejectedCandidate,
   type SupportCandidate,
 } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
-import { animateFocusToWorldPoint, focusPainterWorldPointInViewport } from './cameraFocusHelper';
+import {
+  animateFocusToWorldPoint,
+  focusPainterWorldPointInViewport,
+  getPainterViewportContext,
+} from './cameraFocusHelper';
 import { useModalPeeking } from './viewportHoverState';
 
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
+const EMPTY_REGIONS: readonly PaintRegion[] = [];
+const _invCapturedMatrix = new THREE.Matrix4();
+const _deltaMatrix = new THREE.Matrix4();
+const _deltaPos = new THREE.Vector3();
+const _deltaQuat = new THREE.Quaternion();
+const _deltaScale = new THREE.Vector3();
 
 export const CANDIDATE_PREVIEW_RADII_MM = {
   accepted: 0.21,
@@ -89,6 +101,8 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   const pipelineResultsByModel = useSupportPainterStore((s) => s.pipelineResultsByModel);
   const storeFailedCandidates = useSupportPainterStore((s) => s.failedCandidates);
   const failedCandidatesByModel = useSupportPainterStore((s) => s.failedCandidatesByModel);
+  const storeRegions = useSupportPainterStore((s) => s.regions);
+  const regionsByModel = useSupportPainterStore((s) => s.regionsByModel);
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const isolatedStage = useSupportPainterStore((s) => s.isolatedStage);
   const showCandidatePreview = useSupportPainterStore((s) => s.showCandidatePreview);
@@ -99,36 +113,60 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
     resolvedModelId && resolvedModelId !== currentModelId
       ? (pipelineResultsByModel.get(resolvedModelId) ?? null)
       : lastPipelineResult;
-  const failedCandidates =
+  const rawFailedCandidates =
     resolvedModelId && resolvedModelId !== currentModelId
       ? (failedCandidatesByModel.get(resolvedModelId) ?? EMPTY_FAILED)
       : storeFailedCandidates;
+  const activeRegions =
+    resolvedModelId && resolvedModelId !== currentModelId
+      ? (regionsByModel.get(resolvedModelId) ?? EMPTY_REGIONS)
+      : storeRegions;
+  const validRegionIds = useMemo(() => new Set(activeRegions.map((r) => r.id)), [activeRegions]);
 
   const acceptedCandidates = useMemo(() => {
     if (!showCandidatePreview || !pipelineResult) return [] as SupportCandidate[];
-    return pipelineResult.acceptedCandidates.filter((c) => matchesIsolatedStage(c, isolatedStage));
-  }, [isolatedStage, pipelineResult, showCandidatePreview]);
+    return pipelineResult.acceptedCandidates.filter(
+      (c) => (c.regionId === undefined || validRegionIds.has(c.regionId)) && matchesIsolatedStage(c, isolatedStage),
+    );
+  }, [isolatedStage, pipelineResult, showCandidatePreview, validRegionIds]);
+
+  const failedCandidates = useMemo(
+    () => rawFailedCandidates.filter((f) => f.candidate.regionId === undefined || validRegionIds.has(f.candidate.regionId)),
+    [rawFailedCandidates, validRegionIds],
+  );
 
   const showRejected = showCandidatePreview && (isolatedStage !== null || failedCandidates.length > 0);
   const suppressedPositions = useMemo(() => {
     if (!showRejected || !pipelineResult) return [] as THREE.Vector3[];
     return pipelineResult.suppressedCandidates
-      .filter((r: RejectedCandidate) => matchesIsolatedStage(r.candidate, isolatedStage))
+      .filter(
+        (r: RejectedCandidate) =>
+          (r.candidate.regionId === undefined || validRegionIds.has(r.candidate.regionId)) &&
+          matchesIsolatedStage(r.candidate, isolatedStage),
+      )
       .map((r) => r.candidate.position);
-  }, [isolatedStage, pipelineResult, showRejected]);
+  }, [isolatedStage, pipelineResult, showRejected, validRegionIds]);
 
   const blockedPositions = useMemo(() => {
     if (!showRejected || !pipelineResult) return [] as THREE.Vector3[];
     return pipelineResult.blockedCandidates
-      .filter((r: RejectedCandidate) => matchesIsolatedStage(r.candidate, isolatedStage))
+      .filter(
+        (r: RejectedCandidate) =>
+          (r.candidate.regionId === undefined || validRegionIds.has(r.candidate.regionId)) &&
+          matchesIsolatedStage(r.candidate, isolatedStage),
+      )
       .map((r) => r.candidate.position);
-  }, [isolatedStage, pipelineResult, showRejected]);
+  }, [isolatedStage, pipelineResult, showRejected, validRegionIds]);
 
   const failedPositions = useMemo(
     () => failedCandidates.map((f) => f.candidate.position),
     [failedCandidates],
   );
 
+  const transformGroupRef = useRef<THREE.Group>(null);
+  const capturedMatrixRef = useRef<THREE.Matrix4 | null>(null);
+  const lastAppliedMatrixRef = useRef<THREE.Matrix4 | null>(null);
+  const capturedGeometryUuidRef = useRef<string | null>(null);
   const acceptedRef = useRef<THREE.InstancedMesh>(null);
   const acceptedOccludedRef = useRef<THREE.InstancedMesh>(null);
   const suppressedRef = useRef<THREE.InstancedMesh>(null);
@@ -188,6 +226,53 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   }, [acceptedGeom, blockedGeom, failedGeom, suppressedGeom]);
 
   useEffect(() => {
+    const ctx = getPainterViewportContext(resolvedModelId);
+    const liveMesh = ctx?.mesh;
+    if (liveMesh) {
+      liveMesh.updateWorldMatrix(true, false);
+      capturedMatrixRef.current = (capturedMatrixRef.current ?? new THREE.Matrix4()).copy(liveMesh.matrixWorld);
+      lastAppliedMatrixRef.current = (lastAppliedMatrixRef.current ?? new THREE.Matrix4()).copy(liveMesh.matrixWorld);
+      capturedGeometryUuidRef.current = resolvePainterGeometry(liveMesh)?.uuid ?? null;
+    } else {
+      capturedMatrixRef.current = null;
+      lastAppliedMatrixRef.current = null;
+      capturedGeometryUuidRef.current = null;
+    }
+    const group = transformGroupRef.current;
+    if (group) {
+      group.position.set(0, 0, 0);
+      group.quaternion.identity();
+      group.scale.set(1, 1, 1);
+      group.visible = true;
+    }
+  }, [failedCandidates, pipelineResult, resolvedModelId]);
+
+  useFrame(() => {
+    const group = transformGroupRef.current;
+    if (!group) return;
+    const ctx = getPainterViewportContext(resolvedModelId);
+    const liveMesh = ctx?.mesh;
+    if (!liveMesh) return;
+    const liveGeomUuid = resolvePainterGeometry(liveMesh)?.uuid ?? null;
+    if (capturedGeometryUuidRef.current && liveGeomUuid !== capturedGeometryUuidRef.current) {
+      if (group.visible) group.visible = false;
+      return;
+    }
+    if (!group.visible) group.visible = true;
+    const capturedMatrix = capturedMatrixRef.current;
+    if (!capturedMatrix) return;
+    liveMesh.updateWorldMatrix(true, false);
+    if (lastAppliedMatrixRef.current && lastAppliedMatrixRef.current.equals(liveMesh.matrixWorld)) return;
+    _invCapturedMatrix.copy(capturedMatrix).invert();
+    _deltaMatrix.multiplyMatrices(liveMesh.matrixWorld, _invCapturedMatrix);
+    _deltaMatrix.decompose(_deltaPos, _deltaQuat, _deltaScale);
+    group.position.copy(_deltaPos);
+    group.quaternion.copy(_deltaQuat);
+    group.scale.copy(_deltaScale);
+    lastAppliedMatrixRef.current = (lastAppliedMatrixRef.current ?? new THREE.Matrix4()).copy(liveMesh.matrixWorld);
+  });
+
+  useEffect(() => {
     syncColoredInstances(acceptedRef.current, acceptedCandidates);
     syncColoredInstances(acceptedOccludedRef.current, acceptedCandidates);
   }, [acceptedCandidates]);
@@ -230,6 +315,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
 
   return (
     <group name="support-painter-candidate-staging-overlay">
+      <group ref={transformGroupRef}>
       {acceptedCandidates.length > 0 && (
         <>
           <instancedMesh
@@ -296,6 +382,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
           <meshBasicMaterial color="#EF4444" transparent opacity={0.85} depthTest={false} depthWrite={false} />
         </instancedMesh>
       )}
+      </group>
     </group>
   );
 };

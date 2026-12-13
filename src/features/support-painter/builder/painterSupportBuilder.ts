@@ -42,6 +42,7 @@ import {
 } from './draftSupportOps';
 import {
   autoBraceRoiSupportsInDraft,
+  commitPostBuildStagingState,
   expandTargetRoisForCascadedDependents,
   getModelPainterData,
   purgeRoiSupportsAndRepairHostsInDraft,
@@ -413,10 +414,7 @@ export function buildSupportsFromPainter(
     }
   }
 
-  const store = useSupportPainterStore.getState();
-  store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, effectiveOptions?.regionIds), modelId);
-  store.setFailedCandidates(failedCandidates, modelId);
-  store.setShowCandidatePreview(false);
+  commitPostBuildStagingState(modelId, new Set(targetEnforcerIds), failedCandidates);
   if (!effectiveOptions?.skipHistory) clearModelDirtySinceBuild(modelId);
 
   return { pipelineResult, placedCount, failedCandidates, purgedCount, bracesAdded };

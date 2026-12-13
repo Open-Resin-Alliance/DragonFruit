@@ -168,6 +168,7 @@ export function buildClientAdjacencyMap(geometry: THREE.BufferGeometry): ClientA
   const flatZMax = new Float32Array(faceCount);
 
   const edgeMap = new Map<number, number>();
+  const overflowEdgeFaces = new Map<number, number[]>();
   const vertCount = posAttr.count;
 
   for (let f = 0; f < faceCount; f++) {
@@ -220,18 +221,34 @@ export function buildClientAdjacencyMap(geometry: THREE.BufferGeometry): ClientA
         if (otherFace !== f) {
           const reversed = isForward !== otherForward ? 1 : 0;
           const idxA = f * 3 + e, idxB = otherFace * 3 + otherEdge;
+          const prevPairedFace = faceEdgeNeighbors[idxB];
           if (faceEdgeNeighbors[idxA] === -1) {
             faceEdgeNeighbors[idxA] = otherFace;
             faceNeighborEdges[idxA] = otherEdge;
             faceEdgeReversed[idxA] = reversed;
           }
-          if (faceEdgeNeighbors[idxB] === -1) {
+          if (prevPairedFace === -1) {
             faceEdgeNeighbors[idxB] = f;
             faceNeighborEdges[idxB] = e;
             faceEdgeReversed[idxB] = reversed;
           }
           appendUniqueNeighbor(faceToFaces, f, otherFace);
           appendUniqueNeighbor(faceToFaces, otherFace, f);
+          if (prevPairedFace !== -1) {
+            let extra = overflowEdgeFaces.get(edgeKey);
+            if (!extra) {
+              extra = [prevPairedFace];
+              overflowEdgeFaces.set(edgeKey, extra);
+            }
+            for (let k = 0; k < extra.length; k++) {
+              const prevFace = extra[k];
+              if (prevFace !== f) {
+                appendUniqueNeighbor(faceToFaces, f, prevFace);
+                appendUniqueNeighbor(faceToFaces, prevFace, f);
+              }
+            }
+            if (!extra.includes(f)) extra.push(f);
+          }
         }
       }
     }

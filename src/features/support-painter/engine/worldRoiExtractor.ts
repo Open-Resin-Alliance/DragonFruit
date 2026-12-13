@@ -170,7 +170,7 @@ export function getOrBuildFullMeshTopology(
  */
 export function extractWorldRoiGeometry(input: WorldRoiExtractionInput): WorldRoiExtractionResult {
   const { mesh, regions, overlayTreeManager, adjacencyMap, getSlotForRegion, weldToleranceMm = 0.05 } = input;
-  mesh.updateMatrixWorld(true);
+  mesh.updateWorldMatrix(true, false);
   const matrixWorld = mesh.matrixWorld;
   const normalMatrix = getWorldNormalMatrix(matrixWorld);
   const geometry = resolvePainterGeometry(mesh);
