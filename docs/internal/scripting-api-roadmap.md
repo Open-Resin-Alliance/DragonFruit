@@ -14,7 +14,7 @@ each operation.
 | Milestone | State | Where |
 | --- | --- | --- |
 | H0: `scene slice` runs end to end in CI | done | #833 |
-| H1: scene rules in pure modules, with parity tests | in progress | done: plate layout (#855, #857), CLI save round trip (#1058), plate logic (#940), remove a model (#948), the duplicate's mesh (#1060), support creation (#1029). Open: #937, #936, #1114, #927 |
+| H1: scene rules in pure modules, with parity tests | in progress | done: plate layout (#855, #857), CLI save round trip (#1058), plate logic (#940), remove a model (#948), the duplicate's mesh (#1060). Partly: support creation (#1029), shared but not yet pure. Open: #937, #936, #1114, #927 |
 | H2: operation registry and a generic CLI | not started | |
 | H3: TS scripts and a stdio session with an MCP adapter | not started | |
 | H4: heavy native operations, in farm order | not started | prerequisite done: the native mesh store (ADR-0048) |
@@ -147,9 +147,12 @@ CLI drops its restated copies.
 - Done: plate layout (#855, #857); the CLI save round trip, pinned by
   `cliSaveRoundTrip.test.ts` (#1058); plate logic, every problem and the order
   to fix them (#940); removing a model, one cascade over the support type
-  registry for the store and the file (#948); the duplicate's mesh (#1060);
-  support creation, the CLI building leaves, twigs, sticks and kickstands with
-  the app's builders, pinned by `cliSupportAuthoring.test.ts` (#1029).
+  registry for the store and the file (#948); the duplicate's mesh (#1060).
+- Partly done: support creation (#1029). The CLI builds leaves, twigs, sticks
+  and kickstands with the app's builders and the rules the app's placement
+  applies, pinned by `cliSupportAuthoring.test.ts`. The builders still use THREE
+  and read the settings store, so the module is headless rather than pure; see
+  [the support system](../dev/support-system.md).
 - Open, each with its issue:
   - Duplicate: the copies' supports and the app's placement (#937).
   - Transform: supports and linked models move with the model (#936).

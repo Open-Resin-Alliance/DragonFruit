@@ -59,18 +59,13 @@ import type {
   Segment,
 } from '../src/supports/types';
 import type { KickstandBuildResult } from '../src/supports/SupportTypes/Kickstand/types';
-import { buildKickstandData } from '../src/supports/SupportTypes/Kickstand/kickstandBuilder';
-import { assertKickstandHostKind } from '../src/supports/SupportTypes/Kickstand/kickstandRules';
-import { buildLeafData } from '../src/supports/SupportTypes/Leaf/leafBuilder';
-import { leafReachProblem } from '../src/supports/SupportTypes/Leaf/leafRules';
 import { buildStick } from '../src/supports/SupportTypes/Stick/stickBuilder';
 import { buildTwig } from '../src/supports/SupportTypes/Twig/twigBuilder';
+import { SUPPORT_PROFILE_LIMITS } from '../src/supports/Settings/defaults';
 import { getSettings } from '../src/supports/Settings/state';
 import {
-  findPayloadKnot,
-  findPayloadSegmentHost,
-  leafHostDiameterMm,
-  payloadHostAtT,
+  authorKickstand,
+  authorLeaf,
   withLeafTipContactDiameter,
 } from '../src/supports/supportAuthoring';
 import type { AaPreset } from '../src/features/slicing/autoAaPhysics';
@@ -286,12 +281,32 @@ function parseArgs(argv: string[]): { command: string; subcommand: string; posit
   return { command, subcommand, positional, flags };
 }
 
-function requireFlag(flags: Record<string, string | boolean>, key: string): string {
+function requireFlag(flags: Record<string, string | boolean>, key: string, hint?: string): string {
   const val = flags[key];
   if (val === undefined || val === true) {
-    throw new Error(`Missing required flag: --${key}`);
+    throw new Error(`Missing required flag: --${key}${hint ? ` (${hint})` : ''}`);
   }
   return val as string;
+}
+
+/**
+ * Throws on a flag `command` does not take, naming what replaced a removed one,
+ * and on a flag given without its value. `--json` is always taken.
+ */
+function assertFlags(
+  command: string,
+  flags: Record<string, string | boolean>,
+  takes: readonly string[],
+  removed: Record<string, string> = {},
+): void {
+  for (const [key, val] of Object.entries(flags)) {
+    if (key === 'json') continue;
+    if (removed[key]) throw new Error(`${command}: --${key} ${removed[key]}`);
+    if (!takes.includes(key)) {
+      throw new Error(`${command}: unknown flag --${key}; it takes ${takes.map((k) => `--${k}`).join(', ')}`);
+    }
+    if (val === true) throw new Error(`--${key} needs a value`);
+  }
 }
 
 function optionalFlag(flags: Record<string, string | boolean>, key: string): string | undefined {
@@ -301,6 +316,7 @@ function optionalFlag(flags: Record<string, string | boolean>, key: string): str
 }
 
 function optionalNumberFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
+  if (flags[key] === true) throw new Error(`--${key} needs a value`);
   const val = optionalFlag(flags, key);
   if (val === undefined) return undefined;
   const n = val.trim() === '' ? NaN : Number(val);
@@ -308,9 +324,16 @@ function optionalNumberFlag(flags: Record<string, string | boolean>, key: string
   return n;
 }
 
-function optionalDiameterFlag(flags: Record<string, string | boolean>, key: string): number | undefined {
+/** A number flag held to the `SUPPORT_PROFILE_LIMITS` range the app clamps the same field to. */
+function optionalProfileFlag(
+  flags: Record<string, string | boolean>,
+  key: string,
+  limit: { min: number; max: number },
+): number | undefined {
   const n = optionalNumberFlag(flags, key);
-  if (n !== undefined && n <= 0) throw new Error(`--${key} must be greater than 0, got '${n}'`);
+  if (n !== undefined && (n < limit.min || n > limit.max)) {
+    throw new Error(`--${key} must be between ${limit.min} and ${limit.max} mm, got ${n}`);
+  }
   return n;
 }
 
@@ -579,30 +602,20 @@ async function supportAddLeaf(args: ReturnType<typeof parseArgs>): Promise<void>
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: support add-leaf <scene.voxl> --model-id <id> --parent-knot-id <id> --contact x,y,z [--normal x,y,z] [--tip-diameter N]');
 
+  assertFlags('add-leaf', args.flags, ['model-id', 'parent-knot-id', 'contact', 'normal', 'tip-diameter']);
   const doc = await loadVoxl(voxlPath);
-  const modelId = requireFlag(args.flags, 'model-id');
   const parentKnotId = requireFlag(args.flags, 'parent-knot-id');
-  const contact = parseVec3(requireFlag(args.flags, 'contact'));
-  const normal = parseVec3(optionalFlag(args.flags, 'normal') ?? '0,0,-1');
-  const tipDiameter = optionalDiameterFlag(args.flags, 'tip-diameter');
-
-  const parentKnot = findPayloadKnot({ payload: doc.supports, knotId: parentKnotId });
-  if (!parentKnot) throw new Error(`Knot '${parentKnotId}' not found`);
-  const reachProblem = leafReachProblem({
-    knotPos: parentKnot.pos,
-    tipPos: contact,
-    maxAngleDeg: getSettings().shaft.maxAngleDeg ?? 80,
+  const { leaf, error } = authorLeaf({
+    payload: doc.supports,
+    modelId: requireFlag(args.flags, 'model-id'),
+    parentKnotId,
+    tipPos: parseVec3(requireFlag(args.flags, 'contact')),
+    surfaceNormal: parseVec3(optionalFlag(args.flags, 'normal') ?? '0,0,-1'),
+    tipContactDiameterMm: optionalProfileFlag(args.flags, 'tip-diameter', SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm),
+    settings: getSettings(),
   });
-  if (reachProblem) throw new Error(`add-leaf: ${reachProblem}`);
-
-  const { leaf } = buildLeafData({
-    tipPos: contact,
-    surfaceNormal: normal,
-    modelId,
-    parentKnot,
-    hostDiameterMm: leafHostDiameterMm({ payload: doc.supports, knot: parentKnot }),
-    tipContactDiameterMm: tipDiameter,
-  });
+  if (error === 'KNOT_NOT_FOUND') throw new Error(`Knot '${parentKnotId}' not found`);
+  if (error) throw new Error(`add-leaf: ${error}`);
 
   doc.supports.leaves.push(leaf);
   await saveVoxl(voxlPath, doc);
@@ -781,6 +794,17 @@ async function sceneLoad(args: ReturnType<typeof parseArgs>): Promise<void> {
 // Support update — patch fields on any support element by ID
 // ---------------------------------------------------------------------------
 
+/** The flags `support update` applies to each kind of element. */
+const UPDATE_FLAGS = {
+  root: ['diameter', 'position'],
+  trunk: ['diameter'],
+  branch: ['diameter'],
+  leaf: ['tip-diameter'],
+  brace: ['diameter'],
+  knot: ['position'],
+  kickstand: [],
+} as const;
+
 async function supportUpdate(args: ReturnType<typeof parseArgs>): Promise<void> {
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: support update <scene.voxl> --id <id> [--diameter N] [--position x,y,z] [--tip-diameter N]');
@@ -788,60 +812,75 @@ async function supportUpdate(args: ReturnType<typeof parseArgs>): Promise<void> 
   const doc = await loadVoxl(voxlPath);
   const id = requireFlag(args.flags, 'id');
   const s = doc.supports;
-  let found = false;
+  let found: keyof typeof UPDATE_FLAGS | undefined;
 
   const diameterStr = optionalFlag(args.flags, 'diameter');
   const positionStr = optionalFlag(args.flags, 'position');
-  const tipDiameter = optionalDiameterFlag(args.flags, 'tip-diameter');
+  const tipDiameter = optionalProfileFlag(args.flags, 'tip-diameter', SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm);
 
   // Search across all collections
   for (const root of s.roots) {
     if (root.id === id) {
       if (diameterStr) root.diameter = parseFloat(diameterStr);
       if (positionStr) root.transform.pos = parseVec3(positionStr);
-      found = true; break;
+      found = 'root'; break;
     }
   }
   if (!found) for (const trunk of s.trunks) {
     if (trunk.id === id) {
       if (diameterStr && trunk.segments.length > 0) trunk.segments[0].diameter = parseFloat(diameterStr);
-      found = true; break;
+      found = 'trunk'; break;
     }
   }
   if (!found) for (const branch of s.branches) {
     if (branch.id === id) {
       if (diameterStr && branch.segments.length > 0) branch.segments[0].diameter = parseFloat(diameterStr);
-      found = true; break;
+      found = 'branch'; break;
     }
   }
   if (!found) {
     const index = s.leaves.findIndex((leaf) => leaf.id === id);
     if (index !== -1) {
       if (tipDiameter !== undefined) {
-        s.leaves[index] = withLeafTipContactDiameter({ leaf: s.leaves[index], contactDiameterMm: tipDiameter });
+        const { leaf, error } = withLeafTipContactDiameter({ leaf: s.leaves[index], contactDiameterMm: tipDiameter });
+        if (error) {
+          throw new Error(`Leaf '${id}' has a contact cone the app cannot read (an older CLI wrote it); `
+            + `delete it with support remove and add it again with support add-leaf`);
+        }
+        s.leaves[index] = leaf;
       }
-      found = true;
+      found = 'leaf';
     }
   }
   if (!found) for (const brace of s.braces) {
     if (brace.id === id) {
       if (diameterStr) brace.profile.diameter = parseFloat(diameterStr);
-      found = true; break;
+      found = 'brace'; break;
     }
   }
   if (!found) for (const knot of s.knots) {
     if (knot.id === id) {
       if (positionStr) knot.pos = parseVec3(positionStr);
-      found = true; break;
+      found = 'knot'; break;
     }
   }
   if (!found) for (const k of s.kickstands ?? []) {
     if (kickstandId(k) === id) {
-      found = true; break;
+      found = 'kickstand'; break;
     }
   }
 
   if (!found) throw new Error(`Support element '${id}' not found`);
+  const takes = UPDATE_FLAGS[found];
+  const takesNote = takes.length > 0
+    ? `a ${found} takes ${takes.map((key) => `--${key}`).join(', ')}`
+    : `a ${found} has no fields to update`;
+  const changes = Object.keys(args.flags).filter((key) => key !== 'id' && key !== 'json');
+  for (const key of changes) {
+    if (!(takes as readonly string[]).includes(key)) throw new Error(`update: --${key} does not apply to a ${found}; ${takesNote}`);
+    if (args.flags[key] === true) throw new Error(`--${key} needs a value`);
+  }
+  if (changes.length === 0) throw new Error(`update: nothing to update; ${takesNote}`);
 
   await saveVoxl(voxlPath, doc);
   if (jsonOutput(args.flags)) {
@@ -1003,18 +1042,22 @@ async function supportStraightenSegment(args: ReturnType<typeof parseArgs>): Pro
 // Support add-twig — model-to-model contact via disks
 // ---------------------------------------------------------------------------
 
+const NORMAL_HINT_A = 'the surface normal at --contact-a, pointing out of the model';
+const NORMAL_HINT_B = 'the surface normal at --contact-b, pointing out of the model';
+
 async function supportAddTwig(args: ReturnType<typeof parseArgs>): Promise<void> {
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: support add-twig <scene.voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N]');
 
+  assertFlags('add-twig', args.flags, ['model-id', 'contact-a', 'normal-a', 'contact-b', 'normal-b', 'diameter']);
   const doc = await loadVoxl(voxlPath);
   const { twig, error } = buildTwig({
     modelId: requireFlag(args.flags, 'model-id'),
     aPos: parseVec3(requireFlag(args.flags, 'contact-a')),
-    aNormal: parseVec3(requireFlag(args.flags, 'normal-a')),
+    aNormal: parseVec3(requireFlag(args.flags, 'normal-a', NORMAL_HINT_A)),
     bPos: parseVec3(requireFlag(args.flags, 'contact-b')),
-    bNormal: parseVec3(requireFlag(args.flags, 'normal-b')),
-    tipContactDiameterMm: optionalDiameterFlag(args.flags, 'diameter'),
+    bNormal: parseVec3(requireFlag(args.flags, 'normal-b', NORMAL_HINT_B)),
+    tipContactDiameterMm: optionalProfileFlag(args.flags, 'diameter', SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm),
   });
   if (error) throw new Error(`add-twig: ${error}`);
 
@@ -1036,15 +1079,16 @@ async function supportAddStick(args: ReturnType<typeof parseArgs>): Promise<void
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: support add-stick <scene.voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N] [--tip-diameter N]');
 
+  assertFlags('add-stick', args.flags, ['model-id', 'contact-a', 'normal-a', 'contact-b', 'normal-b', 'diameter', 'tip-diameter']);
   const doc = await loadVoxl(voxlPath);
   const { stick, error } = buildStick({
     modelId: requireFlag(args.flags, 'model-id'),
     aPos: parseVec3(requireFlag(args.flags, 'contact-a')),
-    aNormal: parseVec3(requireFlag(args.flags, 'normal-a')),
+    aNormal: parseVec3(requireFlag(args.flags, 'normal-a', NORMAL_HINT_A)),
     bPos: parseVec3(requireFlag(args.flags, 'contact-b')),
-    bNormal: parseVec3(requireFlag(args.flags, 'normal-b')),
-    shaftDiameterMm: optionalDiameterFlag(args.flags, 'diameter'),
-    tipContactDiameterMm: optionalDiameterFlag(args.flags, 'tip-diameter'),
+    bNormal: parseVec3(requireFlag(args.flags, 'normal-b', NORMAL_HINT_B)),
+    shaftDiameterMm: optionalProfileFlag(args.flags, 'diameter', SUPPORT_PROFILE_LIMITS.shaft.diameterMm),
+    tipContactDiameterMm: optionalProfileFlag(args.flags, 'tip-diameter', SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm),
   });
   if (error) throw new Error(`add-stick: ${error}`);
 
@@ -1066,29 +1110,30 @@ async function supportAddKickstand(args: ReturnType<typeof parseArgs>): Promise<
   const voxlPath = args.positional[0];
   if (!voxlPath) throw new Error('Usage: support add-kickstand <scene.voxl> --base x,y,z --host-segment-id <id> [--host-t N] [--model-id <id>]');
 
+  assertFlags('add-kickstand', args.flags, ['base', 'host-segment-id', 'host-t', 'model-id'], {
+    'host-knot-id': 'was replaced by --host-segment-id and --host-t: the kickstand makes its own host knot at --host-t along the segment',
+    diameter: 'was removed: a kickstand\'s diameters follow its host and the support settings',
+  });
   const doc = await loadVoxl(voxlPath);
-  const modelIdFlag = optionalFlag(args.flags, 'model-id');
-  const rootPos = parseVec3(requireFlag(args.flags, 'base'));
+  const modelId = optionalFlag(args.flags, 'model-id');
   const segmentId = requireFlag(args.flags, 'host-segment-id');
   const t = optionalNumberFlag(args.flags, 'host-t') ?? 0.5;
-
-  const host = findPayloadSegmentHost({ payload: doc.supports, segmentId });
-  if (!host) throw new Error(`Segment '${segmentId}' not found`);
-  const modelId = host.entity.modelId;
-  if (modelIdFlag !== undefined && modelIdFlag !== modelId) {
-    throw new Error(`Segment '${segmentId}' belongs to model '${modelId}', not '${modelIdFlag}'`);
-  }
-  const atT = payloadHostAtT({ payload: doc.supports, host, t });
-  if (!atT) throw new Error(`Segment '${segmentId}' has no resolvable endpoints`);
-
-  assertKickstandHostKind(host.typeId);
-  const { error, ...build } = buildKickstandData({
+  const result = authorKickstand({
+    payload: doc.supports,
+    rootPos: parseVec3(requireFlag(args.flags, 'base')),
+    segmentId,
+    t,
     modelId,
-    rootPos,
-    host: { segmentId, supportKind: host.typeId, t, pos: atT.pos, diameterMm: atT.diameterMm },
-    maxShaftAngleDeg: getSettings().shaft.maxAngleDeg,
+    settings: getSettings(),
   });
-  if (error) throw new Error(`add-kickstand: ${error}`);
+  switch (result.error) {
+    case undefined: break;
+    case 'HOST_T_OUT_OF_RANGE': throw new Error(`--host-t must be between 0 and 1 along the segment, got ${t}`);
+    case 'SEGMENT_NOT_FOUND': throw new Error(`Segment '${segmentId}' not found`);
+    case 'MODEL_MISMATCH': throw new Error(`Segment '${segmentId}' belongs to model '${result.hostModelId}', not '${modelId}'`);
+    default: throw new Error(`add-kickstand: ${result.error}`);
+  }
+  const { build } = result;
 
   (doc.supports.kickstands ??= []).push(build);
   await saveVoxl(voxlPath, doc);
@@ -1854,15 +1899,15 @@ Commands:
   support add-twig      Add twig (model-to-model disk contact; --normal-a/-b required)
   support add-stick     Add stick (model-to-model cone contact; --normal-a/-b required)
   support add-kickstand Add kickstand braced on a shaft segment (--host-segment-id, --host-t; the host's model)
-  support update        Update element fields (diameter, position, leaf tip diameter)
+  support update        Update element fields (diameter, position, leaf tip diameter; refuses a no-op)
   support remove        Remove element (full cascading)
   support straighten-segment  Convert bezier segment to straight
   support list          List all supports
 
 Flags: --json for JSON stdout output
 
-Support diameters left out take the support settings' defaults. A support the app
-would refuse is not written: a leaf whose knot is above its tip or that leans past
+Support diameters left out take the support settings' defaults; one given must be
+in the range the settings allow. A support the app would refuse is not written: a leaf whose knot is above its tip or that leans past
 the shaft angle limit, a kickstand too steep for its host. No mesh is loaded, so
 no support is checked for collision with the model.
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import test, { after, before, describe } from 'node:test';
@@ -15,6 +15,7 @@ import {
     buildPrimarySnapTargetIndex,
     buildSupportPathSnapTargets,
 } from '../interaction/shared/placement/snapping/supportPathTargets';
+import { SUPPORT_PROFILE_LIMITS } from '../Settings/defaults';
 import { getSettings } from '../Settings/state';
 import { decodeSupportSettingsHex } from '../Settings/supportSettingsCodec';
 import {
@@ -29,8 +30,23 @@ import { buildKickstandData } from '../SupportTypes/Kickstand/kickstandBuilder';
 import { buildLeafData } from '../SupportTypes/Leaf/leafBuilder';
 import { buildStick } from '../SupportTypes/Stick/stickBuilder';
 import { buildTwig } from '../SupportTypes/Twig/twigBuilder';
-import { findPayloadSegmentHost, leafHostDiameterMm, payloadHostAtT } from '../supportAuthoring';
-import type { Branch, DragonfruitImportFormat, Knot, Leaf, Vec3 } from '../types';
+import {
+    authorKickstand,
+    authorLeaf,
+    findPayloadSegmentHost,
+    leafHostDiameterMm,
+    payloadHostAtT,
+    withLeafTipContactDiameter,
+} from '../supportAuthoring';
+import type {
+    Branch,
+    DragonfruitImportFormat,
+    Leaf,
+    SupportCollectionName,
+    SupportCollections,
+    SupportEntityByCollection,
+    Vec3,
+} from '../types';
 
 /**
  * #1029: the TS CLI's support commands write what the app's placement writes.
@@ -85,7 +101,7 @@ function fixture(): DragonfruitImportFormat {
         leaves: [],
         braces: [],
         knots: [{ id: 'knot-a', parentShaftId: 'seg-straight', t: 0.5, pos: KNOT_POS, diameter: 1.3 }],
-    } as DragonfruitImportFormat;
+    };
 }
 
 const LEAF = { contact: { x: 2, y: 0, z: 9 }, normal: { x: 0, y: 0, z: -1 }, tipDiameter: 0.4 };
@@ -96,6 +112,14 @@ const TWIG = { a: { x: 5, y: 0, z: 10 }, aNormal: { x: 0, y: 0, z: 1 }, b: { x: 
 const STICK = { a: { x: 8, y: 0, z: 5 }, aNormal: { x: 0, y: 0, z: 1 }, b: { x: 8, y: 0, z: 15 }, bNormal: { x: 0, y: 0, z: -1 }, diameter: 0.8, tipDiameter: 0.35 };
 const KICKSTAND = { base: { x: 12, y: 0, z: 0 }, segmentId: 'seg-bezier', t: 0.4 };
 const UPDATED_TIP_DIAMETER = 0.55;
+/** A leaf as `support add-leaf` wrote it before #1029: its contact cone has no id and no profile. */
+const LEGACY_LEAF = {
+    id: 'legacy-leaf', modelId: MODEL, parentKnotId: 'knot-a',
+    contactCone: {
+        pos: LEAF.contact, normal: LEAF.normal,
+        tipDiameterMm: 0.3, bodyDiameterMm: 0.8, contactLengthMm: 0.3, bodyLengthMm: 1.0,
+    },
+} as unknown as Leaf; // deliberately not a Leaf: the shape files written then still hold
 
 const vec = (v: Vec3) => `${v.x},${v.y},${v.z}`;
 
@@ -130,8 +154,9 @@ async function readSupports(path: string): Promise<DragonfruitImportFormat> {
 }
 
 /** The entity under `id` in a store collection. */
-function stored(key: string, id: string): unknown {
-    return (getSnapshot() as unknown as Record<string, Record<string, unknown>>)[key][id];
+function stored<K extends SupportCollectionName>(key: K, id: string): SupportEntityByCollection[K] {
+    const collections: SupportCollections = getSnapshot();
+    return collections[key][id];
 }
 
 describe('TS CLI support commands write what the app writes', () => {
@@ -175,8 +200,9 @@ describe('TS CLI support commands write what the app writes', () => {
     after(() => rmSync(dir, { recursive: true, force: true }));
 
     /** The CLI's entity, opened in the store: unchanged by the load, and equal to the app's. */
-    function assertMatchesApp(key: string, typeId: string, id: string, app: unknown): void {
-        const file = (written as unknown as Record<string, { id: string }[]>)[key].find((entity) => entity.id === id);
+    function assertMatchesApp(key: 'leaves' | 'twigs' | 'sticks', typeId: string, id: string, app: unknown): void {
+        const entities: readonly { id: string }[] = written[key] ?? [];
+        const file = entities.find((entity) => entity.id === id);
         assert.ok(file, `no ${key} entry ${id} in the file`);
         open(written);
         const loaded = stored(key, id);
@@ -186,7 +212,7 @@ describe('TS CLI support commands write what the app writes', () => {
 
     test('add-leaf', () => {
         open(fixture());
-        const parentKnot = stored('knots', 'knot-a') as Knot;
+        const parentKnot = stored('knots', 'knot-a');
         const { leaf } = buildLeafData({
             tipPos: LEAF.contact, surfaceNormal: LEAF.normal, modelId: MODEL,
             parentKnot, hostDiameterMm: parentKnot.diameter!, tipContactDiameterMm: LEAF.tipDiameter,
@@ -255,6 +281,9 @@ describe('TS CLI support commands write what the app writes', () => {
 
         const file = written.kickstands?.find((entry) => entry.kickstand.id === ids.kickstand);
         assert.ok(file, 'no kickstand in the file');
+        const host = findPayloadSegmentHost({ payload: fixture(), segmentId: KICKSTAND.segmentId })!;
+        assert.equal(file.hostKnot.t, KICKSTAND.t);
+        assert.deepEqual(shape(file.hostKnot.pos), shape(payloadHostAtT({ payload: fixture(), host, t: KICKSTAND.t })!.pos));
         open(written);
         const loaded = {
             kickstand: stored('kickstands', ids.kickstand),
@@ -301,7 +330,6 @@ describe('TS CLI support commands write what the app writes', () => {
         assertRefused(path, /--normal-b/, 'support', 'add-twig', path, '--model-id', MODEL,
             '--contact-a', vec(TWIG.a), '--normal-a', vec(TWIG.aNormal), '--contact-b', vec(TWIG.b));
         assertRefused(path, /must be a number/, ...kickstand, '--host-segment-id', KICKSTAND.segmentId, '--host-t', '0.5x');
-        assertRefused(path, /must be greater than 0/, ...leaf, '--contact', vec(LEAF.contact), '--tip-diameter', '0');
         assertRefused(path, /Segment 'missing' not found/, ...kickstand, '--host-segment-id', 'missing');
         assertRefused(path, /must be a number/, ...kickstand, '--host-segment-id', KICKSTAND.segmentId, '--host-t', 'abc');
         assertRefused(path, /belongs to model/, ...kickstand, '--host-segment-id', KICKSTAND.segmentId, '--model-id', 'other');
@@ -309,9 +337,90 @@ describe('TS CLI support commands write what the app writes', () => {
             '--base', '60,0,0', '--host-segment-id', 'seg-straight', '--host-t', '0.1');
         assertRefused(path, /must be a number/, 'support', 'update', path, '--id', ids.leaf, '--tip-diameter', 'abc');
     });
+
+    test('diameters at the support profile limits are written, the geometry agreeing with the settings code', async () => {
+        const file = join(dir, 'limits.voxl');
+        copyFileSync(path, file);
+        const tip = SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm;
+        const shaft = SUPPORT_PROFILE_LIMITS.shaft.diameterMm;
+        const leafIds = [tip.min, tip.max, 0.1234].map((diameter) => runCli('support', 'add-leaf', file,
+            '--model-id', MODEL, '--parent-knot-id', 'knot-a', '--contact', vec(LEAF.contact),
+            '--tip-diameter', String(diameter)).leaf_id);
+        runCli('support', 'update', file, '--id', leafIds[0], '--tip-diameter', String(tip.max));
+        runCli('support', 'add-twig', file, '--model-id', MODEL, '--contact-a', vec(TWIG.a), '--normal-a', vec(TWIG.aNormal),
+            '--contact-b', vec(TWIG.b), '--normal-b', vec(TWIG.bNormal), '--diameter', String(tip.max));
+        runCli('support', 'add-stick', file, '--model-id', MODEL, '--contact-a', vec(STICK.a), '--normal-a', vec(STICK.aNormal),
+            '--contact-b', vec(STICK.b), '--normal-b', vec(STICK.bNormal), '--diameter', String(shaft.max), '--tip-diameter', String(tip.min));
+
+        const supports = await readSupports(file);
+        const written = leafIds.map((id) => supports.leaves.find((leaf) => leaf.id === id)!);
+        assert.deepEqual(written.map((leaf) => leaf.contactCone.profile.contactDiameterMm), [tip.max, tip.max, 0.1234]);
+        for (const leaf of written) {
+            const coded = decodeSupportSettingsHex(leaf.settingsCodeHex!)!.tip.contactDiameterMm;
+            assert.ok(Math.abs(coded - leaf.contactCone.profile.contactDiameterMm) <= 0.0005, `code ${coded} vs geometry`);
+        }
+        assert.equal(supports.twigs?.length, 2);
+        assert.equal(supports.sticks?.at(-1)?.segments[0].diameter, shaft.max);
+    });
+
+    test('a diameter outside the support profile limits is refused', () => {
+        const tip = SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm;
+        const shaft = SUPPORT_PROFILE_LIMITS.shaft.diameterMm;
+        const outside = (key: string, limit: { min: number; max: number }) =>
+            new RegExp(`--${key} must be between ${limit.min} and ${limit.max} mm`);
+        const leaf = ['support', 'add-leaf', path, '--model-id', MODEL, '--parent-knot-id', 'knot-a', '--contact', vec(LEAF.contact)];
+        const twig = ['support', 'add-twig', path, '--model-id', MODEL, '--contact-a', vec(TWIG.a), '--normal-a', vec(TWIG.aNormal),
+            '--contact-b', vec(TWIG.b), '--normal-b', vec(TWIG.bNormal)];
+        const stick = ['support', 'add-stick', path, '--model-id', MODEL, '--contact-a', vec(STICK.a), '--normal-a', vec(STICK.aNormal),
+            '--contact-b', vec(STICK.b), '--normal-b', vec(STICK.bNormal)];
+        assertRefused(path, outside('tip-diameter', tip), ...leaf, '--tip-diameter', '0');
+        assertRefused(path, outside('tip-diameter', tip), ...leaf, '--tip-diameter', String(tip.min / 2));
+        assertRefused(path, outside('tip-diameter', tip), ...leaf, '--tip-diameter', String(tip.max + 0.001));
+        assertRefused(path, outside('tip-diameter', tip), 'support', 'update', path, '--id', ids.leaf, '--tip-diameter', '100');
+        assertRefused(path, outside('diameter', tip), ...twig, '--diameter', String(tip.max * 2));
+        assertRefused(path, outside('diameter', shaft), ...stick, '--diameter', String(shaft.max + 1));
+        assertRefused(path, outside('tip-diameter', tip), ...stick, '--tip-diameter', '-1');
+        assertRefused(path, /must be a number/, ...stick, '--diameter', 'abc');
+    });
+
+    test('a leaf an older CLI wrote is refused by update, not half repaired', async () => {
+        const file = join(dir, 'legacy.voxl');
+        writeFileSync(file, await serializeVoxlDocumentV2({
+            models: [], activeModelId: null, selectedModelIds: [], supports: { ...fixture(), leaves: [LEGACY_LEAF] },
+        }, new Map()));
+        assertRefused(file, /Leaf 'legacy-leaf' has a contact cone the app cannot read.*support remove.*support add-leaf/,
+            'support', 'update', file, '--id', 'legacy-leaf', '--tip-diameter', '0.45');
+    });
+
+    test('a flag a command no longer takes, or never took, is refused with what replaced it', () => {
+        const kickstand = ['support', 'add-kickstand', path, '--base', vec(KICKSTAND.base), '--host-segment-id', KICKSTAND.segmentId];
+        const leaf = ['support', 'add-leaf', path, '--model-id', MODEL, '--parent-knot-id', 'knot-a', '--contact', vec(LEAF.contact)];
+        assertRefused(path, /--host-knot-id was replaced by --host-segment-id and --host-t/, ...kickstand, '--host-knot-id', 'knot-a');
+        assertRefused(path, /--diameter was removed/, ...kickstand, '--diameter', '1.5');
+        assertRefused(path, /--host-t must be between 0 and 1/, ...kickstand, '--host-t', '1.5');
+        assertRefused(path, /--host-t must be between 0 and 1/, ...kickstand, '--host-t', '-0.1');
+        assertRefused(path, /--normal-a .*surface normal/, 'support', 'add-twig', path, '--model-id', MODEL,
+            '--contact-a', vec(TWIG.a), '--contact-b', vec(TWIG.b), '--normal-b', vec(TWIG.bNormal));
+        assertRefused(path, /add-leaf: unknown flag --bogus; it takes /, ...leaf, '--bogus', '1');
+        assertRefused(path, /--normal needs a value/, ...leaf, '--normal');
+        assertRefused(path, /--tip-diameter needs a value/, 'support', 'add-stick', path, '--model-id', MODEL,
+            '--contact-a', vec(STICK.a), '--normal-a', vec(STICK.aNormal), '--contact-b', vec(STICK.b), '--normal-b', vec(STICK.bNormal),
+            '--tip-diameter');
+    });
+
+    test('an update that would change nothing is refused', () => {
+        const update = ['support', 'update', path, '--id'];
+        assertRefused(path, /--height does not apply to a leaf; a leaf takes --tip-diameter/, ...update, ids.leaf, '--height', '5');
+        assertRefused(path, /--tip-diameter needs a value/, ...update, ids.leaf, '--tip-diameter');
+        assertRefused(path, /--diameter needs a value/, ...update, 'trunk-a', '--diameter');
+        assertRefused(path, /--diameter does not apply to a leaf/, ...update, ids.leaf, '--diameter', '1');
+        assertRefused(path, /--tip-diameter does not apply to a knot; a knot takes --position/, ...update, 'knot-a', '--tip-diameter', '0.4');
+        assertRefused(path, /nothing to update; a leaf takes --tip-diameter/, ...update, ids.leaf);
+        assertRefused(path, /a kickstand has no fields to update/, ...update, ids.kickstand, '--diameter', '1');
+    });
 });
 
-describe('supportAuthoring host lookups', () => {
+describe('supportAuthoring', () => {
     test('a point on a root-anchored trunk measures from the root top', () => {
         const payload = fixture();
         const host = findPayloadSegmentHost({ payload, segmentId: 'seg-straight' })!;
@@ -335,9 +444,32 @@ describe('supportAuthoring host lookups', () => {
 
     test('a leaf host diameter: the knot\'s, else the shaft\'s at the knot, else the shaft setting', () => {
         const payload = fixture();
-        const knot = (parentShaftId: string, diameter?: number): Knot => ({ id: 'k', parentShaftId, t: 0.5, pos: KNOT_POS, diameter });
-        assert.equal(leafHostDiameterMm({ payload, knot: knot('seg-straight', 1.3) }), 1.3);
-        assert.equal(leafHostDiameterMm({ payload, knot: knot('seg-straight') }), 1.2);
-        assert.equal(leafHostDiameterMm({ payload, knot: knot('no-such-segment') }), getSettings().shaft.diameterMm);
+        const knot = (parentShaftId: string, diameter?: number) => ({ id: 'k', parentShaftId, t: 0.5, pos: KNOT_POS, diameter });
+        assert.equal(leafHostDiameterMm({ payload, knot: knot('seg-straight', 1.3), shaftDiameterMm: 7 }), 1.3);
+        assert.equal(leafHostDiameterMm({ payload, knot: knot('seg-straight'), shaftDiameterMm: 7 }), 1.2);
+        assert.equal(leafHostDiameterMm({ payload, knot: knot('no-such-segment'), shaftDiameterMm: 7 }), 7);
+    });
+
+    test('authorLeaf takes the shaft angle limit it is given, not the store\'s', () => {
+        const input = {
+            payload: fixture(), modelId: MODEL, parentKnotId: 'knot-a', tipPos: { x: 6, y: 0, z: 9 }, surfaceNormal: LEAF.normal,
+        };
+        const shaft = getSettings().shaft;
+        assert.equal(authorLeaf({ ...input, settings: { shaft: { ...shaft, maxAngleDeg: 30 } } }).error, 'SHAFT_ANGLE_TOO_FLAT');
+        assert.ok(authorLeaf({ ...input, settings: { shaft: { ...shaft, maxAngleDeg: 80 } } }).leaf);
+        assert.equal(authorLeaf({ ...input, parentKnotId: 'missing', settings: { shaft } }).error, 'KNOT_NOT_FOUND');
+    });
+
+    test('authorKickstand refuses a host t off the segment and a model other than the host\'s', () => {
+        const input = { payload: fixture(), rootPos: KICKSTAND.base, segmentId: KICKSTAND.segmentId, settings: { shaft: getSettings().shaft } };
+        assert.equal(authorKickstand({ ...input, t: 1.01 }).error, 'HOST_T_OUT_OF_RANGE');
+        assert.deepEqual(authorKickstand({ ...input, t: 0.4, modelId: 'other' }), { error: 'MODEL_MISMATCH', hostModelId: MODEL });
+        assert.equal(authorKickstand({ ...input, t: 0.4, segmentId: 'missing' }).error, 'SEGMENT_NOT_FOUND');
+        const { build } = authorKickstand({ ...input, t: 0.4 });
+        assert.equal(build?.kickstand.modelId, MODEL);
+    });
+
+    test('withLeafTipContactDiameter refuses a contact cone with no id or profile', () => {
+        assert.deepEqual(withLeafTipContactDiameter({ leaf: LEGACY_LEAF, contactDiameterMm: 0.45 }), { error: 'MALFORMED_CONTACT_CONE' });
     });
 });

@@ -296,11 +296,13 @@ It needs the generated plugin and support registries (`npm run generate:plugin-r
 `generate:support-renderers`); the other commands do not.
 
 `npm run check:scene-slice` runs it end to end, and CI runs that on every pull
-request, in two cases:
+request, in three cases:
 
 - A cube through `scene create`, `add-model`, `place-on-platform` and
   `scene slice` with the Saturn 2 bundle, checking the layer and triangle
   counts the Rust slicer reports.
+- Two cubes bridged by a twig built with `support add-twig`, then a kickstand
+  on the twig and a stick: each has to add support triangles to the slice.
 - A cube on each of two plates, written with the app's writer. A
   `transform-model` save has to keep the plates, and `--plate 1` and
   `--plate 2` have to slice one cube each to the same file, header aside. A
@@ -332,14 +334,28 @@ VOXL scene in `.lumen`, and thumbnails.
 | `support add-knot <voxl> --parent-shaft-id <id> --position x,y,z [--t 0.5]` | Add knot on shaft |
 | `support add-twig <voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N]` | Add twig between two model surfaces; normals point out of the surface; `--diameter` is the tip contact diameter |
 | `support add-stick <voxl> --model-id <id> --contact-a x,y,z --normal-a x,y,z --contact-b x,y,z --normal-b x,y,z [--diameter N] [--tip-diameter N]` | Add stick between two model surfaces; `--diameter` is the shaft, `--tip-diameter` the tip contact |
-| `support add-kickstand <voxl> --base x,y,z --host-segment-id <id> [--host-t 0.5] [--model-id <id>]` | Add kickstand from a root at `--base` to a point on a shaft segment; takes the host's model, and refuses a different `--model-id` or a column too steep for its host |
-| `support update <voxl> --id <id> [--diameter N] [--position x,y,z] [--tip-diameter N]` | Update an element; `--tip-diameter` sets a leaf's tip contact diameter and its settings code |
+| `support add-kickstand <voxl> --base x,y,z --host-segment-id <id> [--host-t 0.5] [--model-id <id>]` | Add kickstand from a root at `--base` to the point `--host-t` (0 to 1) along a shaft segment; takes the host's model, and refuses a different `--model-id` or a column too steep for its host |
+| `support update <voxl> --id <id> [--diameter N] [--position x,y,z] [--tip-diameter N]` | Update an element: a root takes `--diameter` and `--position`, a trunk, branch or brace `--diameter`, a knot `--position`, a leaf `--tip-diameter` (its tip contact diameter and settings code). A flag the element does not take, a flag without a value, or no change at all is refused |
 | `support remove <voxl> --id <id>` | Remove element (cascading) |
 | `support list <voxl> [--json]` | List all supports |
 
 Leaves, twigs, sticks and kickstands are built by the app's own builders. A
-diameter left out takes the support settings' default; no mesh is loaded, so no
-support is checked for collision. A refused support writes nothing.
+diameter left out takes the support settings' default; one given must fall in the
+range the support settings allow for that field (`SUPPORT_PROFILE_LIMITS`). No
+mesh is loaded, so no support is checked for collision. These commands refuse a
+flag they do not take and a flag without its value. A refused command writes
+nothing.
+
+Changed in #1029, for scripts written before it:
+
+- `add-twig` and `add-stick` need `--normal-a` and `--normal-b`, the surface
+  normals at the two contacts.
+- `add-kickstand` builds its own host knot: `--host-knot-id` is replaced by
+  `--host-segment-id` and `--host-t`, and `--diameter` is gone, the diameters
+  following the host and the support settings.
+- `update --height` is gone; `--tip-diameter` changes the leaf's tip. A leaf an
+  older CLI wrote has a contact cone the app cannot read: `update` refuses it,
+  and it has to be removed and added again.
 
 **Support types match the GUI's `DragonfruitImportFormat`** (`src/supports/types.ts`):
 - Roots, Trunks, Branches, Leaves, Braces, Knots, Kickstands
@@ -534,6 +550,10 @@ Comprehensive audit of every data-producing operation across Rust, Tauri IPC, an
 - Individual `rle_*` operations — useful for debugging island pipeline stages
 
 ### TypeScript Support State (`supports/state.ts` — 60+ exports)
+
+As audited before #1029, which since added twigs, sticks and kickstands through
+the app's builders and made `support update` change the fields the app reads. The
+counts below have not been redone.
 
 | Operation Type | Total | CLI Covered | Could Cover | Cannot Cover |
 |----------------|-------|-------------|-------------|--------------|

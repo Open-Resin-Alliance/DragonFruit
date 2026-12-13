@@ -8,7 +8,8 @@
  *
  * Three cases:
  * - One cube through create, add-model, place-on-platform and slice.
- * - Two cubes bridged by a twig the CLI built (#1029): the support has to slice.
+ * - Two cubes bridged by a twig the CLI built (#1029), then a kickstand on the
+ *   twig and a stick: each support has to add to what is sliced.
  * - A cube on each of two plates, written with the app's own writer: a CLI save
  *   has to keep the plates, and `--plate 1` and `--plate 2` have to slice the
  *   same cube at the same place. Before ADR-0045 the second plate was dropped
@@ -142,6 +143,25 @@ function cliSupport(dir: string, stl: string): void {
   if (supportTriangles <= 0) fail('twig: the CLI-built twig produced no support triangles');
   if (!process.exitCode) {
     console.log(`check-scene-slice: CLI-built twig ok (${supportTriangles} support triangles, ${result.layers} layers)`);
+  }
+
+  // A kickstand is stored as a bundle and a stick bridges with cones rather than
+  // disks; each has to add support geometry of its own to the slice.
+  const twigSegment = JSON.parse(cli('support', 'list', scene, '--json')).supports.twigs[0].segments[0].id;
+  let before = supportTriangles;
+  for (const [label, args] of [
+    ['kickstand', ['add-kickstand', scene, '--base', `${CUBE_MM + TWIG_GAP_MM / 2},${mid - 6},0`, '--host-segment-id', twigSegment]],
+    ['stick', ['add-stick', scene, '--model-id', a.id,
+      '--contact-a', `${CUBE_MM},${mid},${mid + 5}`, '--normal-a', '1,0,0',
+      '--contact-b', `${CUBE_MM + TWIG_GAP_MM},${mid},${mid + 5}`, '--normal-b', '-1,0,0']],
+  ] as const) {
+    cli('support', ...args);
+    const next = slice(scene, output);
+    const after = next.scene.total_triangles - next.model_triangle_count;
+    if (next.model_triangle_count !== 24) fail(`${label}: sliced ${next.model_triangle_count} model triangles, expected the cubes' 24`);
+    if (after <= before) fail(`${label}: the CLI-built ${label} added no support triangles (${before} -> ${after})`);
+    else console.log(`check-scene-slice: CLI-built ${label} ok (+${after - before} support triangles)`);
+    before = after;
   }
 }
 

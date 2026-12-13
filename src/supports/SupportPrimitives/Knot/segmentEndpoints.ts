@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 
-import { getFinalSocketPosition } from '../ContactCone';
+import { getFinalSocketPosition } from '../ContactCone/contactConeUtils';
 import {
     getSupportTypeDescriptor,
     resolveSupportTypeIdOf,

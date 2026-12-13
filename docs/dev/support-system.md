@@ -195,12 +195,16 @@ A caller with a file but no store, such as the TS CLI
 (`scripts/dragonfruit-ts-cli.ts`), builds a support with the same type builder the
 placement controller calls (`buildLeafData`, `buildTwig`, `buildStick`,
 `buildKickstandData`) and appends the result to the file's support payload
-(`DragonfruitImportFormat`). What a builder needs from the scene, and the one edit
-the CLI makes after building, live in `src/supports/supportAuthoring.ts`. Every
-function there takes one parameters object over the payload and returns data:
+(`DragonfruitImportFormat`). What a builder needs from the scene, the rules the
+app's placement applies before building, and the one edit the CLI makes after
+building live in `src/supports/supportAuthoring.ts`. Every function there takes
+one parameters object over the payload and returns data; settings come in as an
+argument, and resolving them (the CLI calls `getSettings()`) is the caller's job.
 
 | Function | Returns |
 | --- | --- |
+| `authorLeaf` | A leaf from a knot to a tip, or `KNOT_NOT_FOUND`, `KNOT_ABOVE_TIP` or `SHAFT_ANGLE_TOO_FLAT` |
+| `authorKickstand` | A kickstand bundle on a host segment, on the host's model, or why it is refused |
 | `findPayloadKnot` | The knot with that id, a kickstand's bundled host knot included |
 | `findPayloadSegmentHost` | The segment's owning entity, its type and the segment's index |
 | `payloadHostAtT` | The point at `t` along a host segment and the shaft diameter there |
@@ -210,33 +214,40 @@ function there takes one parameters object over the payload and returns data:
 A kickstand on a shaft, as `support add-kickstand` builds it:
 
 ```ts
-const host = findPayloadSegmentHost({ payload, segmentId });
-const atT = host && payloadHostAtT({ payload, host, t });
-if (!host || !atT) throw new Error(`Segment '${segmentId}' not found`);
-assertKickstandHostKind(host.typeId);
-const { error, ...build } = buildKickstandData({
-    modelId: host.entity.modelId,
-    rootPos,
-    host: { segmentId, supportKind: host.typeId, t, pos: atT.pos, diameterMm: atT.diameterMm },
-    maxShaftAngleDeg: getSettings().shaft.maxAngleDeg,
-});
-if (!error) (payload.kickstands ??= []).push(build);
+const result = authorKickstand({ payload, rootPos, segmentId, t, settings: getSettings() });
+if (result.error) throw new Error(result.error);
+(payload.kickstands ??= []).push(result.build);
 ```
+
+The rules are the app's. A leaf is refused as the placement controller refuses
+it, by `leafReachProblem` in `SupportTypes/Leaf/leafRules.ts`, which both call. A
+kickstand takes its host's model and refuses a `t` off the segment
+(`clampKickstandHostT`) or a column too steep (`buildKickstandData`'s error). A
+contact cone without an id or tip profile, the shape the CLI wrote before #1029,
+is refused by `withLeafTipContactDiameter` rather than half repaired. The CLI holds
+every diameter it is given to the field's `SUPPORT_PROFILE_LIMITS` range, the one
+the settings store clamps to, and refuses rather than clamps.
 
 `payloadHostAtT` resolves a segment's ends with `resolveSegmentEndpoints`, the
 root or host knot read through the type's declared edges, so a trunk on its root,
-a branch on its knot and a Bezier segment all work. Construction stays in the
-builders: settings come from their `getSettings()`, which outside the app is the
-defaults. No mesh is passed, so a CLI-built support is not checked for collision.
-A leaf is refused as the placement controller refuses it, by `leafReachProblem`
-in `SupportTypes/Leaf/leafRules.ts`.
+a branch on its knot and a Bezier segment all work. No mesh is passed, so a
+CLI-built support is not checked for collision.
+
+This is headless, not yet pure in ADR-0045's sense. `leafRules.ts` and the
+settings codec import nothing impure, and `supportAuthoring.ts` reads no global
+state of its own. The builders it calls still use THREE and read the settings
+store through `getSettings()` (which reads `localStorage` where there is one), and
+`knotUtils.ts` and `segmentEndpoints.ts` use THREE. Making them pure means passing
+settings through every builder's app callers and taking their vector maths off
+THREE, a change of its own. Nothing on this path loads React or Tauri.
 
 The CLI cannot put a kickstand on a brace, though the app can. A brace has no
 segments: the app hosts a kickstand on the span between its two knots, under a
 pseudo-segment id, and `findPayloadSegmentHost` looks only at real segments.
 
 `cliSupportAuthoring.test.ts` runs each CLI command and holds its entity equal to
-the app's builder plus `addSupportEntity`.
+the app's builder plus `addSupportEntity`; `npm run check:scene-slice` slices a
+CLI-built twig, kickstand and stick.
 
 ## The placement guide line
 
