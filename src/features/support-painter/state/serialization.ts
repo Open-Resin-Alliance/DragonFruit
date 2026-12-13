@@ -68,10 +68,18 @@ export function createResetProjectionFields() {
 }
 
 export function cloneColorSlots(slots: readonly ColorSlot[]): ColorSlot[] {
-  return slots.map((slot) => ({
-    ...slot,
-    manualOverrides: slot.manualOverrides ? structuredClone(slot.manualOverrides) : undefined,
-  }));
+  const byId = new Map<ColorSlotIndex, ColorSlot>();
+  for (const slot of slots) {
+    if (slot && isColorSlotIndex(slot.id)) byId.set(slot.id, slot);
+  }
+  return DEFAULT_COLOR_SLOTS.map((def) => {
+    const src = byId.get(def.id);
+    const merged = src ? { ...def, ...src, id: def.id } : { ...def };
+    return {
+      ...merged,
+      manualOverrides: merged.manualOverrides ? structuredClone(merged.manualOverrides) : undefined,
+    };
+  });
 }
 
 export function cloneSlotConfigs(

@@ -47,6 +47,8 @@ const SUPPRESS_KEYS = [
   { key: 'suppressInfill', label: msg`Infill` },
 ] as const;
 
+const formatInheritLabel = (name: string, t: (descriptor: MessageDescriptor) => string) => t(msg`Inherit (${name})`);
+
 export interface SlotModifierCardProps {
   stage: ModifierStageConfig;
   index: number;
@@ -137,7 +139,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
           <label className="flex items-center justify-between gap-2">
             <span style={{ color: 'var(--text-muted)' }}><Trans>Sizing Preset</Trans></span>
             <Select aria-label={_(msg`Support sizing preset`)} value={stage.presetId ?? ''} onChange={(e) => onUpdate({ presetId: e.target.value || null })} className="h-6 w-36 text-[11px]">
-              <option value="">{_(msg`Inherit (${inheritedName})`)}</option>
+              <option value="">{formatInheritLabel(inheritedName, _)}</option>
               <option value="studio">{_(msg`Active Studio`)}</option>
               {studioPresets.map((preset) => (
                 <option key={preset.id} value={preset.id}>{translatePresetName(preset, _)}</option>

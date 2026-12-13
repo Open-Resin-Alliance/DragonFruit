@@ -31,6 +31,24 @@ const ADD_STAGE_BUTTONS: ReadonlyArray<{ type: ModifierOperationType; label: Mes
 
 const formatContacts = (n: string, t: TranslateFn) => t(msg`${n} contacts`);
 
+function isSlotConfigModified(
+  isBlocker: boolean,
+  slot: ColorSlot,
+  slotConfig: SlotPipelineConfig,
+  savedPresets: readonly SavedPainterPipelinePreset[],
+): boolean {
+  if (isBlocker || !slot.presetId) return false;
+  const baseOps = resolvePresetOperations(slot.id, slot.presetId, savedPresets);
+  if (baseOps === null) return false;
+  if (!modifierStagesStructurallyEqual(slotConfig.operations, baseOps)) return true;
+  const baseMeta = resolvePresetDefaults(slot.presetId, savedPresets);
+  if (baseMeta === null) return false;
+  return (
+    (slotConfig.supportPresetId ?? null) !== (baseMeta.supportPresetId ?? null) ||
+    Boolean(slotConfig.autoBrace) !== baseMeta.autoBrace
+  );
+}
+
 export interface PlacementStackEditorPaneProps {
   slot: ColorSlot;
   slotConfig: SlotPipelineConfig;
@@ -64,17 +82,10 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
     () => (slot.presetId ? savedPresets.find((p) => p.id === slot.presetId) ?? null : null),
     [savedPresets, slot.presetId],
   );
-  const isModified = useMemo(() => {
-    if (isBlocker || !slot.presetId) return false;
-    const baseOps = resolvePresetOperations(slot.id, slot.presetId, savedPresets);
-    const baseMeta = resolvePresetDefaults(slot.presetId, savedPresets);
-    if (baseOps === null) return false;
-    if (!modifierStagesStructurallyEqual(slotConfig.operations, baseOps)) return true;
-    return baseMeta !== null && (
-      (slotConfig.supportPresetId ?? null) !== (baseMeta.supportPresetId ?? null) ||
-      Boolean(slotConfig.autoBrace) !== baseMeta.autoBrace
-    );
-  }, [isBlocker, slot.id, slot.presetId, slotConfig.operations, slotConfig.supportPresetId, slotConfig.autoBrace, savedPresets]);
+  const isModified = useMemo(
+    () => isSlotConfigModified(isBlocker, slot, slotConfig, savedPresets),
+    [isBlocker, slot, slotConfig, savedPresets],
+  );
 
   const commitSaveNew = () => {
     const trimmed = newPresetName.trim();

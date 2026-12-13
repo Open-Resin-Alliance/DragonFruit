@@ -854,10 +854,10 @@ msgstr "Active model has no readable geometry."
 msgid "Active print thumbnail"
 msgstr "Active print thumbnail"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:168
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:179
 #: src/features/support-painter/components/RoiListItem.tsx:46
-#: src/features/support-painter/components/SlotModifierCard.tsx:79
-#: src/features/support-painter/components/SlotModifierCard.tsx:141
+#: src/features/support-painter/components/SlotModifierCard.tsx:81
+#: src/features/support-painter/components/SlotModifierCard.tsx:143
 msgid "Active Studio"
 msgstr "Active Studio"
 
@@ -1155,7 +1155,7 @@ msgstr "Anatomy preview context menu"
 msgid "Anchor"
 msgstr "Anchor"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:174
+#: src/features/support-painter/components/SlotModifierCard.tsx:176
 msgid "Angle"
 msgstr "Angle"
 
@@ -1456,8 +1456,8 @@ msgstr "Auto Supports Settings"
 msgid "Auto-Arrange"
 msgstr "Auto-Arrange"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:172
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:176
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:183
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:187
 msgid "Auto-Brace"
 msgstr "Auto-Brace"
 
@@ -1892,12 +1892,12 @@ msgstr "Bracing supports"
 msgid "Branch"
 msgstr "Branch"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:152
-#: src/features/support-painter/components/SlotModifierCard.tsx:156
+#: src/features/support-painter/components/SlotModifierCard.tsx:154
+#: src/features/support-painter/components/SlotModifierCard.tsx:158
 msgid "Branch Consolidation"
 msgstr "Branch Consolidation"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:171
+#: src/features/support-painter/components/SlotModifierCard.tsx:173
 msgid "Branch search radius"
 msgstr "Branch search radius"
 
@@ -2010,7 +2010,7 @@ msgstr "Built-in"
 msgid "Built-in plugin"
 msgstr "Built-in plugin"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:110
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:121
 #: src/features/support-painter/components/PresetManagerPane.tsx:114
 msgid "Built-in Presets"
 msgstr "Built-in Presets"
@@ -2134,7 +2134,7 @@ msgstr "Cancel rename"
 msgid "Cancel restore"
 msgstr "Cancel restore"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:130
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:141
 msgid "Cancel save preset"
 msgstr "Cancel save preset"
 
@@ -2972,7 +2972,7 @@ msgstr "Confirm restore snapshot"
 msgid "Confirm save custom theme"
 msgstr "Confirm save custom theme"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:129
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:140
 msgid "Confirm save preset"
 msgstr "Confirm save preset"
 
@@ -3367,7 +3367,7 @@ msgstr "Curves"
 #: src/components/settings/GeneralSettingsTab.tsx:216
 #: src/components/settings/UISettingsTab.tsx:173
 #: src/features/slicing/components/LutCurveEditor.tsx:1571
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:109
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:120
 msgid "Custom"
 msgstr "Custom"
 
@@ -3388,7 +3388,7 @@ msgstr "Custom maximum alpha"
 msgid "Custom minimum alpha"
 msgstr "Custom minimum alpha"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:114
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:125
 #: src/features/support-painter/components/PresetManagerPane.tsx:127
 msgid "Custom Presets"
 msgstr "Custom Presets"
@@ -4303,7 +4303,7 @@ msgstr "Enable automatic backups"
 msgid "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 msgstr "Enable importing .chitubox project files. Lacks comprehensive testing and may not work with all files."
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:122
+#: src/features/support-painter/components/SlotModifierCard.tsx:124
 msgid "Enable modifier stage"
 msgstr "Enable modifier stage"
 
@@ -5688,7 +5688,7 @@ msgctxt "Undo history entry"
 msgid "Infill hollowing"
 msgstr "Infill hollowing"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:221
+#: src/features/support-painter/components/SlotModifierCard.tsx:223
 msgid "Infill inset margin"
 msgstr "Infill inset margin"
 
@@ -5696,9 +5696,9 @@ msgstr "Infill inset margin"
 msgid "Infill Type"
 msgstr "Infill Type"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:140
-msgid "Inherit ({inheritedName})"
-msgstr "Inherit ({inheritedName})"
+#: src/features/support-painter/components/SlotModifierCard.tsx:50
+msgid "Inherit ({name})"
+msgstr "Inherit ({name})"
 
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:120
 msgid "Initial Distance"
@@ -5726,11 +5726,11 @@ msgstr "Inner"
 msgid "Inner Ratio"
 msgstr "Inner Ratio"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:193
+#: src/features/support-painter/components/SlotModifierCard.tsx:195
 msgid "Inset"
 msgstr "Inset"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:220
+#: src/features/support-painter/components/SlotModifierCard.tsx:222
 msgid "Inset Margin"
 msgstr "Inset Margin"
 
@@ -6716,7 +6716,7 @@ msgstr "Max area: {area} at L{layer}"
 msgid "Max Brace Distance"
 msgstr "Max Brace Distance"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:175
+#: src/features/support-painter/components/SlotModifierCard.tsx:177
 msgid "Max branch angle"
 msgstr "Max branch angle"
 
@@ -7053,7 +7053,7 @@ msgstr "Models context menu"
 msgid "Models Outside Build Volume"
 msgstr "Models Outside Build Volume"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:96
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:107
 msgid "Modified"
 msgstr "Modified"
 
@@ -7119,13 +7119,13 @@ msgstr "Move hole"
 msgid "Move Slot"
 msgstr "Move Slot"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:126
-#: src/features/support-painter/components/SlotModifierCard.tsx:126
+#: src/features/support-painter/components/SlotModifierCard.tsx:128
+#: src/features/support-painter/components/SlotModifierCard.tsx:128
 msgid "Move stage down"
 msgstr "Move stage down"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:123
-#: src/features/support-painter/components/SlotModifierCard.tsx:123
+#: src/features/support-painter/components/SlotModifierCard.tsx:125
+#: src/features/support-painter/components/SlotModifierCard.tsx:125
 msgid "Move stage up"
 msgstr "Move stage up"
 
@@ -7278,7 +7278,7 @@ msgstr "New LUT Curve"
 msgid "New Preset"
 msgstr "New Preset"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:128
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:139
 msgid "New preset name"
 msgstr "New preset name"
 
@@ -7475,7 +7475,7 @@ msgstr "No painted regions match the current filters."
 msgid "No painted regions yet. Paint on the model to create regions."
 msgstr "No painted regions yet. Paint on the model to create regions."
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:185
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:196
 msgid "No placement stages in this slot. Add a stage below."
 msgstr "No placement stages in this slot. Add a stage below."
 
@@ -7594,7 +7594,7 @@ msgstr "Non-manifold verts"
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1100
 #: src/features/support-painter/components/SlotModifierCard.tsx:42
-#: src/features/support-painter/components/SlotModifierCard.tsx:88
+#: src/features/support-painter/components/SlotModifierCard.tsx:90
 msgid "None"
 msgstr "None"
 
@@ -8287,11 +8287,11 @@ msgstr "Perimeter"
 msgid "Perimeter [{mode}]"
 msgstr "Perimeter [{mode}]"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:194
+#: src/features/support-painter/components/SlotModifierCard.tsx:196
 msgid "Perimeter inset distance"
 msgstr "Perimeter inset distance"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:198
+#: src/features/support-painter/components/SlotModifierCard.tsx:200
 msgid "Perimeter wrap fraction"
 msgstr "Perimeter wrap fraction"
 
@@ -8608,7 +8608,7 @@ msgstr "Preset has unsaved changes"
 msgid "Preset name"
 msgstr "Preset name"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:128
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:139
 msgid "Preset name..."
 msgstr "Preset name..."
 
@@ -8973,7 +8973,7 @@ msgstr "Quit Without Saving"
 msgid "Radial color bloom in the scene backdrop."
 msgstr "Radial color bloom in the scene backdrop."
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:170
+#: src/features/support-painter/components/SlotModifierCard.tsx:172
 msgid "Radius"
 msgstr "Radius"
 
@@ -9352,8 +9352,8 @@ msgctxt "Undo history entry"
 msgid "Remove leaf"
 msgstr "Remove leaf"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:129
-#: src/features/support-painter/components/SlotModifierCard.tsx:129
+#: src/features/support-painter/components/SlotModifierCard.tsx:131
+#: src/features/support-painter/components/SlotModifierCard.tsx:131
 msgid "Remove modifier stage"
 msgstr "Remove modifier stage"
 
@@ -9894,11 +9894,11 @@ msgstr "Ridge"
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:236
 #: src/features/support-painter/components/BrushControlsSection.tsx:239
-#: src/features/support-painter/components/SlotModifierCard.tsx:203
+#: src/features/support-painter/components/SlotModifierCard.tsx:205
 msgid "Ridge Angle"
 msgstr "Ridge Angle"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:204
+#: src/features/support-painter/components/SlotModifierCard.tsx:206
 msgid "Ridge angle threshold"
 msgstr "Ridge angle threshold"
 
@@ -10061,7 +10061,7 @@ msgstr "Samples"
 #: src/components/controls/autoSupport/AutoSupportPresets.tsx:647
 #: src/components/settings/UISettingsTab.tsx:374
 #: src/features/slicing/components/LutCurveEditor.tsx:1482
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:122
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:133
 #: src/supports/Settings/components/PresetSelector.tsx:849
 msgid "Save"
 msgstr "Save"
@@ -10154,7 +10154,7 @@ msgstr "Save Theme"
 msgid "Save Theme Changes?"
 msgstr "Save Theme Changes?"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:133
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:144
 msgid "Save to New"
 msgstr "Save to New"
 
@@ -10362,7 +10362,7 @@ msgstr "Scene mood overlay in thumbnail"
 msgid "Scene was hollowed before export"
 msgstr "Scene was hollowed before export"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:265
+#: src/features/support-painter/components/SlotModifierCard.tsx:267
 msgid "Scope"
 msgstr "Scope"
 
@@ -11058,7 +11058,7 @@ msgstr "Sizing Debug"
 msgid "Sizing factors"
 msgstr "Sizing factors"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:138
+#: src/features/support-painter/components/SlotModifierCard.tsx:140
 msgid "Sizing Preset"
 msgstr "Sizing Preset"
 
@@ -11178,11 +11178,11 @@ msgstr "Slot {slot}"
 msgid "Slot {slotId}"
 msgstr "Slot {slotId}"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:142
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:153
 msgid "Slot 0 marks no-support regions. Any support contact within the standoff buffer is culled during preview, build, and automatic placement."
 msgstr "Slot 0 marks no-support regions. Any support contact within the standoff buffer is culled during preview, build, and automatic placement."
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:108
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:119
 msgid "Slot placement preset"
 msgstr "Slot placement preset"
 
@@ -11323,7 +11323,7 @@ msgstr "Sorted by Min Z (Low to High)"
 msgid "Source"
 msgstr "Source"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:230
+#: src/features/support-painter/components/SlotModifierCard.tsx:232
 msgid "Spacing (mm)"
 msgstr "Spacing (mm)"
 
@@ -11428,11 +11428,11 @@ msgstr "Stack"
 msgid "Stage"
 msgstr "Stage"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:231
+#: src/features/support-painter/components/SlotModifierCard.tsx:233
 msgid "Stage spacing in millimeters"
 msgstr "Stage spacing in millimeters"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:233
+#: src/features/support-painter/components/SlotModifierCard.tsx:235
 msgid "Stage spacing slider"
 msgstr "Stage spacing slider"
 
@@ -11470,8 +11470,8 @@ msgstr "Standard"
 msgid "Standing Autosave Error"
 msgstr "Standing Autosave Error"
 
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:145
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:147
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:156
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:158
 msgid "Standoff Buffer"
 msgstr "Standoff Buffer"
 
@@ -11724,12 +11724,12 @@ msgid "Support Placement Stacks"
 msgstr "Support Placement Stacks"
 
 #: src/components/controls/autoSupport/autoSupportPanelTabs.ts:154
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:157
-#: src/features/support-painter/components/PlacementStackEditorPane.tsx:160
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:168
+#: src/features/support-painter/components/PlacementStackEditorPane.tsx:171
 msgid "Support Size"
 msgstr "Support Size"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:139
+#: src/features/support-painter/components/SlotModifierCard.tsx:141
 msgid "Support sizing preset"
 msgstr "Support sizing preset"
 
@@ -11789,11 +11789,11 @@ msgstr "Supports will be deleted before continuing"
 msgid "Suppress Trivial Overhang Ledges"
 msgstr "Suppress Trivial Overhang Ledges"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:258
+#: src/features/support-painter/components/SlotModifierCard.tsx:260
 msgid "Suppression & Advanced"
 msgstr "Suppression & Advanced"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:266
+#: src/features/support-painter/components/SlotModifierCard.tsx:268
 msgid "Suppression scope"
 msgstr "Suppression scope"
 
@@ -13350,7 +13350,7 @@ msgstr "Workspace behavior and panel layout"
 msgid "Worst region"
 msgstr "Worst region"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:197
+#: src/features/support-painter/components/SlotModifierCard.tsx:199
 msgid "Wrap"
 msgstr "Wrap"
 
@@ -13498,8 +13498,8 @@ msgstr "Z Max"
 msgid "Z Min"
 msgstr "Z Min"
 
-#: src/features/support-painter/components/SlotModifierCard.tsx:238
-#: src/features/support-painter/components/SlotModifierCard.tsx:241
+#: src/features/support-painter/components/SlotModifierCard.tsx:240
+#: src/features/support-painter/components/SlotModifierCard.tsx:243
 msgid "Z-Height Ramp"
 msgstr "Z-Height Ramp"
 
