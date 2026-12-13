@@ -322,6 +322,7 @@ export function createInitialPainterStoreFields() {
     brush: { ...DEFAULT_BRUSH_SETTINGS },
     eyedropper: createInitialEyedropperState(),
     showCandidatePreview: true,
+    instantMode: false,
     autoBraceGeneratedSupports: true,
     savedPresets: [] as SavedPainterPipelinePreset[],
     overlayVersion: 0,

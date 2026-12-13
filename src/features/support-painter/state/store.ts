@@ -59,6 +59,7 @@ export interface SupportPainterStoreState {
   activeFailureIndex: number | null;
   isolatedStage: string | null;
   showCandidatePreview: boolean;
+  instantMode: boolean;
   autoBraceGeneratedSupports: boolean;
   savedPresets: SavedPainterPipelinePreset[];
   overlayVersion: number;
@@ -107,6 +108,7 @@ export interface SupportPainterStoreState {
   setActiveFailureIndex: (index: number | null) => void;
   setIsolatedStage: (stageId: string | null) => void;
   setShowCandidatePreview: (show: boolean) => void;
+  setInstantMode: (enabled: boolean) => void;
   setAutoBraceGeneratedSupports: (enabled: boolean) => void;
   clearStagingPreview: (modelId?: string) => void;
   snapshotModelData: (modelId: string) => SupportPainterModelSnapshot | null;
@@ -379,6 +381,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
   setActiveFailureIndex: (activeFailureIndex) => { if (get().activeFailureIndex !== activeFailureIndex) set({ activeFailureIndex }); },
   setIsolatedStage: (isolatedStage) => { if (get().isolatedStage !== isolatedStage) set({ isolatedStage }); },
   setShowCandidatePreview: (showCandidatePreview) => { if (get().showCandidatePreview !== showCandidatePreview) set({ showCandidatePreview }); },
+  setInstantMode: (instantMode) => { if (get().instantMode !== instantMode) set({ instantMode }); },
   setAutoBraceGeneratedSupports: (autoBraceGeneratedSupports) => { if (get().autoBraceGeneratedSupports !== autoBraceGeneratedSupports) set({ autoBraceGeneratedSupports }); },
   clearStagingPreview: (modelId) => set((s) => {
     const id = modelId ?? s.currentModelId;

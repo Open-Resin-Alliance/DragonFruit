@@ -68,6 +68,7 @@ export interface ReconcilePaintTopologyInput {
 export interface ReconcilePaintTopologyResult {
   nextRegions: PaintRegion[];
   nextActiveRegionId: string | null;
+  affectedRegionIds: string[];
   supportReplace?: SupportReplaceSnapshot;
   mergedCount: number;
   splitCount: number;
@@ -104,6 +105,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     return {
       nextRegions: regions.map((r) => ({ ...r, faceIds: new Set(r.faceIds) })),
       nextActiveRegionId: input.activeRegionId ?? regions[0]?.id ?? null,
+      affectedRegionIds: [],
       mergedCount: 0,
       splitCount: 0,
       createdCount: 0,
@@ -143,6 +145,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
 
   const mergeRemap = new Map<string, string>();
   const purgedRegionIds = new Set<string>();
+  const affectedRegionIds = new Set<string>();
   const survivingVictims = new Map<string, { childIds: Set<string>; preStrokeFaceIds: ReadonlySet<number> }>();
   const macroRewrites: Array<{ faceId: number; node: OverlayTreeNode | null }> = [];
   const subRewritesByFace = new Map<number, Map<OverlayTreeNode, string | undefined>>();
@@ -272,6 +275,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
         queueRewrite(lf.faceId, lf.node, assignedId, Boolean(lf.uvA));
       }
       const strokeLeaves = comp.regionCounts.get(strokeRegionId) ?? 0;
+      if (claimable.length === 0 || claimable.length > 1 || strokeLeaves > 0) affectedRegionIds.add(assignedId);
       if (strokeLeaves > bestStrokeLeafCount) { bestStrokeLeafCount = strokeLeaves; nextActiveRegionId = assignedId; }
     }
   }
@@ -299,6 +303,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       continue;
     }
     const childIds = new Set<string>([v.id]);
+    affectedRegionIds.add(v.id);
     regionMap.set(v.id, { ...v, ...victimMetrics[0] });
     for (let k = 1; k < components.length; k++) {
       if (allowOrphanPrune && isDegenerateMicroComponent(victimMetrics[k])) {
@@ -307,6 +312,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
       const childId = createRegionUuid();
       childIds.add(childId);
+      affectedRegionIds.add(childId);
       regionMap.set(childId, {
         id: childId, modelId, name: `${v.name} (${k + 1})`, slotId: v.slotId,
         visible: v.visible, locked: false, createdAt: Date.now(), ...victimMetrics[k],
@@ -318,6 +324,19 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
     }
     survivingVictims.set(v.id, { childIds, preStrokeFaceIds: v.faceIds });
+  }
+
+  const blockerSlotSet = new Set<number>([0, ...slots.filter((s) => s.isBlocker).map((s) => s.id)]);
+  if (mode === 'paint' && blockerSlotSet.has(strokeSlotId)) {
+    const affectedBlockers = Array.from(affectedRegionIds).map((id) => regionMap.get(id)).filter((r): r is PaintRegion => Boolean(r && blockerSlotSet.has(r.slotId) && r.worldCenter && r.boundingRadiusMm !== undefined));
+    for (const blk of affectedBlockers) {
+      const buf = (slots.find((s) => s.id === blk.slotId)?.blockerBufferMm ?? 1.0) + 1.5;
+      for (const other of regionMap.values()) {
+        if (!other.visible || blockerSlotSet.has(other.slotId) || !other.worldCenter || other.boundingRadiusMm === undefined) continue;
+        const d = Math.hypot(blk.worldCenter![0] - other.worldCenter[0], blk.worldCenter![1] - other.worldCenter[1], blk.worldCenter![2] - other.worldCenter[2]);
+        if (d <= blk.boundingRadiusMm! + other.boundingRadiusMm + buf) affectedRegionIds.add(other.id);
+      }
+    }
   }
 
   // Step 5a: Single-pass leaf rewrite (clones before mutating so OverlayTreeManager delta capture is lossless)
@@ -346,5 +365,9 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     const remapped = prevActive ? (mergeRemap.get(prevActive) ?? prevActive) : null;
     nextActiveRegionId = remapped && regionMap.has(remapped) ? remapped : (nextRegions[0]?.id ?? null);
   }
-  return { nextRegions, nextActiveRegionId, ...(supportReplace ? { supportReplace } : {}), mergedCount, splitCount, createdCount };
+  return {
+    nextRegions, nextActiveRegionId,
+    affectedRegionIds: Array.from(affectedRegionIds).filter((id) => regionMap.has(id)),
+    ...(supportReplace ? { supportReplace } : {}), mergedCount, splitCount, createdCount,
+  };
 }

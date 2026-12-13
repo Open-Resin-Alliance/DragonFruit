@@ -12,7 +12,7 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useEscapeToClose } from '@/hotkeys/useEscapeToClose';
 import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
-import { previewSupportsFromPainter } from '../builder/painterSupportBuilder';
+import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
 import {
   DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type ModifierOperationType,
   type ModifierStageConfig, type PipelineExecutionResult,
@@ -24,7 +24,12 @@ import {
 import { cloneColorSlots, cloneSlotConfigs, createRegionUuid } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
 import { getPainterViewportContext } from '../viewport/cameraFocusHelper';
-import { closePlacementStackModal, usePlacementStackModal, type PlacementStackModalTab } from '../viewport/viewportHoverState';
+import {
+  closePlacementStackModal,
+  setModalPeeking,
+  usePlacementStackModal,
+  type PlacementStackModalTab,
+} from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 import { PlacementStackEditorPane } from './PlacementStackEditorPane';
 import { PlacementStackRail } from './PlacementStackRail';
@@ -55,6 +60,8 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
   const [studioPresets, setStudioPresets] = useState<SupportPreset[]>(() => getPresetList());
 
   const wasOpenRef = useRef(false);
+  const draftRevRef = useRef(0);
+  const previewedRevRef = useRef(-1);
   const previewSnapRef = useRef<{ prevPipelineResult: PipelineExecutionResult | null; prevShowPreview: boolean; ranDraftPreview: boolean }>({
     prevPipelineResult: null, prevShowPreview: true, ranDraftPreview: false,
   });
@@ -72,18 +79,25 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
       setRevealedSlots(new Set());
       setResetConfirmOpen(false);
       setIsPeeking(false);
+      setModalPeeking(false);
+      draftRevRef.current = 0;
+      previewedRevRef.current = -1;
       previewSnapRef.current = { prevPipelineResult: s.lastPipelineResult, prevShowPreview: s.showCandidatePreview, ranDraftPreview: false };
     } else if (!modalState.open) {
       wasOpenRef.current = false;
+      setModalPeeking(false);
     }
   }, [modalState.open, modalState.initialSlotId, modalState.initialTab]);
 
   useEffect(() => {
     if (!isPeeking) return;
-    const stop = () => setIsPeeking(false);
+    const stop = () => { setIsPeeking(false); setModalPeeking(false); };
     const events = ['pointerup', 'pointercancel', 'blur'] as const;
     events.forEach((ev) => window.addEventListener(ev, stop));
-    return () => events.forEach((ev) => window.removeEventListener(ev, stop));
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, stop));
+      setModalPeeking(false);
+    };
   }, [isPeeking]);
 
   const handleCancel = () => {
@@ -92,7 +106,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
       store.setPipelineResult(previewSnapRef.current.prevPipelineResult, currentModelId ?? undefined);
       store.setShowCandidatePreview(previewSnapRef.current.prevShowPreview);
     }
-    setIsPeeking(false); setResetConfirmOpen(false); closePlacementStackModal();
+    setIsPeeking(false); setModalPeeking(false); setResetConfirmOpen(false); closePlacementStackModal();
   };
 
   useEscapeToClose(modalState.open, handleCancel);
@@ -116,6 +130,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
   const selectedSlotLabel = getTranslatedSlotName(selectedSlot, _);
 
   const updateSelectedOps = (updater: (ops: ModifierStageConfig[]) => ModifierStageConfig[]) => {
+    draftRevRef.current += 1;
     setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], operations: updater(prev[selectedSlot.id].operations) } }));
   };
 
@@ -132,6 +147,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     const nextOps = resolvePresetOperations(selectedSlot.id, presetId, savedPresets);
     if (!nextOps) return;
     const defaults = resolvePresetDefaults(presetId, savedPresets);
+    draftRevRef.current += 1;
     setDraftSlotConfigs((prev) => ({
       ...prev,
       [selectedSlot.id]: { ...prev[selectedSlot.id], ...(defaults ?? {}), operations: nextOps },
@@ -147,6 +163,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     });
     if (!res) return null;
     useSupportPainterStore.setState({ savedPresets: res.nextPresets });
+    draftRevRef.current += 1;
     setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId: res.preset.id } : s)));
     return res.preset;
   };
@@ -166,14 +183,47 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     if (!currentModelId || !ctx) return;
     previewSupportsFromPainter(currentModelId, ctx.mesh, { slotConfigsOverride: draftSlotConfigs, slotsOverride: draftSlots });
     previewSnapRef.current.ranDraftPreview = true;
+    previewedRevRef.current = draftRevRef.current;
+  };
+
+  const handleStartPeek = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setIsPeeking(true);
+    setModalPeeking(true);
+    const s = useSupportPainterStore.getState();
+    if (!previewSnapRef.current.ranDraftPreview || previewedRevRef.current !== draftRevRef.current || !s.showCandidatePreview) {
+      handlePreview();
+    }
   };
 
   const handleApply = () => {
     const store = useSupportPainterStore.getState();
-    const shouldRefreshPreview = store.showCandidatePreview;
+    const prevSlotConfigs = store.slotConfigs;
+    const prevSlots = store.slots;
+    const draftChanged = draftRevRef.current > 0;
+    const shouldRefreshPreview = draftChanged || previewSnapRef.current.ranDraftPreview || store.showCandidatePreview;
     store.applyDraftSlotConfigs(draftSlotConfigs, draftSlots);
-    const ctx = shouldRefreshPreview && currentModelId ? getPainterViewportContext(currentModelId) : null;
-    if (currentModelId && ctx) previewSupportsFromPainter(currentModelId, ctx.mesh);
+    const ctx = currentModelId ? getPainterViewportContext(currentModelId) : null;
+    if (currentModelId && ctx) {
+      if (store.instantMode && draftChanged) {
+        const changedSlots = new Set<ColorSlotIndex>();
+        for (const slot of draftSlots) {
+          const prevSlot = prevSlots.find((p) => p.id === slot.id);
+          if (JSON.stringify(prevSlotConfigs[slot.id]) !== JSON.stringify(draftSlotConfigs[slot.id]) || prevSlot?.blockerBufferMm !== slot.blockerBufferMm) {
+            changedSlots.add(slot.id);
+          }
+        }
+        const regs = useSupportPainterStore.getState().regions;
+        const targetIds = changedSlots.has(0)
+          ? regs.filter((r) => r.slotId !== 0 && !draftSlotConfigs[r.slotId]?.isBlocker).map((r) => r.id)
+          : regs.filter((r) => changedSlots.has(r.slotId) && r.slotId !== 0 && !draftSlotConfigs[r.slotId]?.isBlocker).map((r) => r.id);
+        if (targetIds.length > 0) buildSupportsFromPainter(currentModelId, ctx.mesh, { regionIds: targetIds, replaceExistingRoiSupports: true });
+      } else if (shouldRefreshPreview) {
+        previewSupportsFromPainter(currentModelId, ctx.mesh);
+      }
+    }
+    setIsPeeking(false);
+    setModalPeeking(false);
     closePlacementStackModal();
   };
 
@@ -203,7 +253,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <Button variant="secondary" size="xs" data-testid="modal-hold-peek-btn" title={_(msg`Hold to peek at 3D viewport`)} onPointerDown={(e) => { e.preventDefault(); setIsPeeking(true); }} className="gap-1.5">
+            <Button variant="secondary" size="xs" data-testid="modal-hold-peek-btn" title={_(msg`Hold to peek at 3D viewport`)} onPointerDown={handleStartPeek} className="gap-1.5">
               <Eye className="w-3.5 h-3.5" /><Trans>Hold to Peek</Trans>
             </Button>
             <IconButton variant="surface" size="sm" aria-label={_(msg`Close`)} onClick={handleCancel}><X className="w-4 h-4" /></IconButton>
@@ -232,13 +282,16 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
               slot={selectedSlot} slotConfig={selectedConfig} savedPresets={savedPresets} studioPresets={studioPresets}
               slotContactCount={slotContactCount} onApplyPreset={handleApplyPreset} onSaveCustomPreset={handleSavePreset}
               onUpdateBlockerBuffer={(blockerBufferMm) => {
+                draftRevRef.current += 1;
                 setDraftSlots((prev) => prev.map((s) => (s.id === 0 ? { ...s, blockerBufferMm } : s)));
                 setDraftSlotConfigs((prev) => ({ ...prev, 0: { ...prev[0], blockerBufferMm } }));
               }}
               onUpdateSupportPreset={(supportPresetId) => {
+                draftRevRef.current += 1;
                 setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], supportPresetId } }));
               }}
               onUpdateAutoBrace={(autoBrace) => {
+                draftRevRef.current += 1;
                 setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], autoBrace } }));
               }}
               onAddOperation={(type: ModifierOperationType) => updateSelectedOps((ops) => [...ops, createDefaultOperation(type, selectedSlot.id)])}
@@ -270,6 +323,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
             <Button variant="secondary" size="sm" onClick={() => setResetConfirmOpen(false)}><Trans>Cancel</Trans></Button>
             <Button variant="primary" size="sm" data-testid="confirm-reset-slot-btn" onClick={() => {
               const id = selectedSlot.id;
+              draftRevRef.current += 1;
               setDraftSlotConfigs((prev) => ({ ...prev, [id]: createDefaultSlotPipelineConfig(id) }));
               setDraftSlots((prev) => prev.map((s) => (s.id === id ? { ...DEFAULT_COLOR_SLOTS[id] } : s)));
               setResetConfirmOpen(false);

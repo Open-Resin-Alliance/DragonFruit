@@ -21,7 +21,7 @@ msgstr ".env template"
 msgid "({voxel} voxel · {minima} minima)"
 msgstr "({voxel} voxel · {minima} minima)"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:29
+#: src/features/support-painter/components/RoiManagerModal.tsx:35
 msgid "[{id}] {name}"
 msgstr "[{id}] {name}"
 
@@ -225,7 +225,7 @@ msgctxt "Undo history entry"
 msgid "{count, plural, one {Unlink # model} other {Unlink # models}}"
 msgstr "{count, plural, one {Unlink # model} other {Unlink # models}}"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:27
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:26
 msgid "{count} failed"
 msgstr "{count} failed"
 
@@ -255,17 +255,9 @@ msgstr "{count} stages · {spacing}"
 msgid "{count} support elements exceed limit ({peak})."
 msgstr "{count} support elements exceed limit ({peak})."
 
-#: src/features/support-painter/components/RoiListItem.tsx:22
-msgid "{countFormatted} pts"
-msgstr "{countFormatted} pts"
-
-#: src/features/support-painter/components/RoiListTab.tsx:36
+#: src/features/support-painter/components/RoiListTab.tsx:34
 msgid "{countFormatted} sel"
 msgstr "{countFormatted} sel"
-
-#: src/features/support-painter/components/RoiListItem.tsx:23
-msgid "{countFormatted} sup"
-msgstr "{countFormatted} sup"
 
 #: src/components/layout/EmptySceneState.tsx:65
 msgid "{deltaDays} d"
@@ -419,10 +411,6 @@ msgstr "{regions} overhang regions are short on support."
 msgid "{repaired} of {total} parts repaired"
 msgstr "{repaired} of {total} parts repaired"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:36
-msgid "{rounded} ms"
-msgstr "{rounded} ms"
-
 #. Counter above the managed printer list: how many printers are saved and how many are reachable.
 #: src/components/settings/FleetManagement.tsx:16
 msgid "{saved, plural, one {# saved} other {# saved}} • {online, plural, one {# online} other {# online}}"
@@ -436,7 +424,7 @@ msgstr "{seconds} s"
 msgid "{size} · {polygons}"
 msgstr "{size} · {polygons}"
 
-#: src/features/support-painter/components/RoiListItem.tsx:27
+#: src/features/support-painter/components/RoiListItem.tsx:25
 msgid "{stageLabel} {spacing} ({sizeLabel})"
 msgstr "{stageLabel} {spacing} ({sizeLabel})"
 
@@ -482,10 +470,6 @@ msgstr "{supportType, select, trunk {Move trunk knot} branch {Move branch knot} 
 msgctxt "Undo history entry"
 msgid "{supportType, select, trunk {Move trunk tip} branch {Move branch tip} leaf {Move leaf tip} twig {Move twig tip} stick {Move stick tip} brace {Move brace tip} stump {Move stump tip} kickstand {Move kickstand tip} other {Move support tip}}"
 msgstr "{supportType, select, trunk {Move trunk tip} branch {Move branch tip} leaf {Move leaf tip} twig {Move twig tip} stick {Move stick tip} brace {Move brace tip} stump {Move stump tip} kickstand {Move kickstand tip} other {Move support tip}}"
-
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:39
-msgid "{suppressed} suppressed · {blocked} blocked"
-msgstr "{suppressed} suppressed · {blocked} blocked"
 
 #: src/features/scene/sceneImportMessages.ts:276
 msgid "{total, plural, one {Scene import failed.} other {Scene import failed for all # files.}}"
@@ -855,7 +839,7 @@ msgid "Active print thumbnail"
 msgstr "Active print thumbnail"
 
 #: src/features/support-painter/components/PlacementStackEditorPane.tsx:179
-#: src/features/support-painter/components/RoiListItem.tsx:46
+#: src/features/support-painter/components/RoiListItem.tsx:44
 #: src/features/support-painter/components/SlotModifierCard.tsx:81
 #: src/features/support-painter/components/SlotModifierCard.tsx:143
 msgid "Active Studio"
@@ -1050,10 +1034,6 @@ msgstr "After an autosave, defer further automatic saves until this interval end
 msgid "After updating .env, restart the app, then click “I configured it”."
 msgstr "After updating .env, restart the app, then click “I configured it”."
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:136
-msgid "All"
-msgstr "All"
-
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:292
 msgid "All covered"
 msgstr "All covered"
@@ -1067,7 +1047,7 @@ msgstr "All Islands"
 msgid "All Plates"
 msgstr "All Plates"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:208
+#: src/features/support-painter/components/RoiManagerModal.tsx:228
 #: src/features/support-painter/components/SlotModifierCard.tsx:42
 msgid "All Slots"
 msgstr "All Slots"
@@ -1150,7 +1130,7 @@ msgstr "Anatomy preview context menu"
 
 #. Support preset for large overhangs. Shown on a narrow card next to "Detail" and "Structure".
 #: src/features/support-painter/components/PresetManagerPane.tsx:20
-#: src/features/support-painter/components/RoiListItem.tsx:30
+#: src/features/support-painter/components/RoiListItem.tsx:28
 #: src/supports/Settings/presetMessages.ts:24
 msgid "Anchor"
 msgstr "Anchor"
@@ -1192,7 +1172,7 @@ msgstr "Applied immediately across the app."
 #: src/components/settings/SettingsModal.tsx:1839
 #: src/features/hole-punching/HolePunchPanel.tsx:253
 #: src/features/hollowing/HollowingPanel.tsx:371
-#: src/features/support-painter/components/PlacementStackModal.tsx:259
+#: src/features/support-painter/components/PlacementStackModal.tsx:312
 #: src/features/support-painter/components/PresetManagerPane.tsx:121
 #: src/features/support-painter/components/PresetManagerPane.tsx:147
 #: src/features/updater/UpdatesSettingsTab.tsx:125
@@ -1274,7 +1254,7 @@ msgstr "Applying…"
 msgid "Are you sure you want to remove every model from the plate?"
 msgstr "Are you sure you want to remove every model from the plate?"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:272
+#: src/features/support-painter/components/RoiManagerModal.tsx:292
 msgid "Area"
 msgstr "Area"
 
@@ -1362,8 +1342,8 @@ msgctxt "Undo history entry"
 msgid "Assign material"
 msgstr "Assign material"
 
-#: src/features/support-painter/components/RoiListItem.tsx:211
-#: src/features/support-painter/components/RoiManagerModal.tsx:318
+#: src/features/support-painter/components/RoiListItem.tsx:207
+#: src/features/support-painter/components/RoiManagerModal.tsx:338
 msgid "Assign region slot"
 msgstr "Assign region slot"
 
@@ -1465,8 +1445,8 @@ msgstr "Auto-Brace"
 msgid "Auto-Discover"
 msgstr "Auto-Discover"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:270
-#: src/features/support-painter/components/BrushControlsSection.tsx:271
+#: src/features/support-painter/components/BrushControlsSection.tsx:255
+#: src/features/support-painter/components/BrushControlsSection.tsx:256
 msgid "Auto-Heal Gaps"
 msgstr "Auto-Heal Gaps"
 
@@ -1540,6 +1520,10 @@ msgstr "Automatic and manual supports"
 #: src/components/settings/BackupsSettingsTab.tsx:1254
 msgid "Automatic backups"
 msgstr "Automatic backups"
+
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:136
+msgid "Automatically build supports for each painted region"
+msgstr "Automatically build supports for each painted region"
 
 #: src/components/settings/UvToolsSettingsTab.tsx:122
 msgid "Automatically open sliced print files in UVTools for further inspection and repair. After slicing, the file is sent directly to UVTools for analysis."
@@ -1798,8 +1782,8 @@ msgstr "Binary STL (recommended)"
 msgid "Blocker"
 msgstr "Blocker"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:302
-#: src/features/support-painter/components/BrushControlsSection.tsx:304
+#: src/features/support-painter/components/BrushControlsSection.tsx:287
+#: src/features/support-painter/components/BrushControlsSection.tsx:289
 msgid "Blocker buffer"
 msgstr "Blocker buffer"
 
@@ -1849,8 +1833,8 @@ msgstr "Bottom"
 msgid "Bottom layer count"
 msgstr "Bottom layer count"
 
-#: src/features/support-painter/components/RoiListItem.tsx:36
-#: src/features/support-painter/components/RoiListItem.tsx:75
+#: src/features/support-painter/components/RoiListItem.tsx:34
+#: src/features/support-painter/components/RoiListItem.tsx:73
 msgid "boundary"
 msgstr "boundary"
 
@@ -1917,16 +1901,16 @@ msgstr "Bring in a mesh or scene to start preparing, analyzing, supporting, and 
 msgid "Brush"
 msgstr "Brush"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:258
+#: src/features/support-painter/components/BrushControlsSection.tsx:243
 msgid "Brush Options"
 msgstr "Brush Options"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:186
-#: src/features/support-painter/components/BrushControlsSection.tsx:188
+#: src/features/support-painter/components/BrushControlsSection.tsx:171
+#: src/features/support-painter/components/BrushControlsSection.tsx:173
 msgid "Brush Radius"
 msgstr "Brush Radius"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:193
+#: src/features/support-painter/components/BrushControlsSection.tsx:178
 msgid "Brush Radius Slider"
 msgstr "Brush Radius Slider"
 
@@ -1965,7 +1949,7 @@ msgstr "Build plate and resin vat are properly seated and secured."
 msgid "Build plate is clean and clear, and the printer cover is fully closed."
 msgstr "Build plate is clean and clear, and the printer cover is fully closed."
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:115
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:112
 msgid "Build Supports"
 msgstr "Build Supports"
 
@@ -1980,14 +1964,6 @@ msgstr "Build volume bounds, origin, and 3D view resolution"
 #: src/components/settings/LocalBackupsSettingsTab.tsx:1295
 msgid "Build: {0} × {1} × {2} mm"
 msgstr "Build: {0} × {1} × {2} mm"
-
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:31
-msgid "Built {placed} supports ({braces} braces, {failed} failed)"
-msgstr "Built {placed} supports ({braces} braces, {failed} failed)"
-
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:32
-msgid "Built {placed} supports ({braces} braces)"
-msgstr "Built {placed} supports ({braces} braces)"
 
 #: src/components/modals/ScenePrinterMismatchModal.tsx:87
 msgid "Built for another printer"
@@ -2019,7 +1995,7 @@ msgstr "Built-in Presets"
 msgid "Built-in presets cannot be deleted"
 msgstr "Built-in presets cannot be deleted"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:242
+#: src/features/support-painter/components/RoiManagerModal.tsx:262
 msgid "Bulk reassign stack"
 msgstr "Bulk reassign stack"
 
@@ -2088,10 +2064,10 @@ msgstr "Can't open this scene"
 #: src/features/slicing/components/SlicingPanel.tsx:3005
 #: src/features/slicing/components/SlicingPanel.tsx:3221
 #: src/features/slicing/components/SlicingPanel.tsx:3260
-#: src/features/support-painter/components/PlacementStackModal.tsx:258
-#: src/features/support-painter/components/PlacementStackModal.tsx:270
+#: src/features/support-painter/components/PlacementStackModal.tsx:311
+#: src/features/support-painter/components/PlacementStackModal.tsx:323
 #: src/features/support-painter/components/PresetManagerPane.tsx:168
-#: src/features/support-painter/components/RoiListTab.tsx:349
+#: src/features/support-painter/components/RoiListTab.tsx:318
 #: src/features/updater/UpdateCheckerSection.tsx:265
 #: src/features/updater/UpdatesSettingsTab.tsx:103
 #: src/supports/Settings/components/PresetSelector.tsx:835
@@ -2124,8 +2100,8 @@ msgid "Cancel Print Job"
 msgstr "Cancel Print Job"
 
 #: src/features/support-painter/components/PresetManagerPane.tsx:138
-#: src/features/support-painter/components/RoiListItem.tsx:175
-#: src/features/support-painter/components/RoiManagerModal.tsx:305
+#: src/features/support-painter/components/RoiListItem.tsx:171
+#: src/features/support-painter/components/RoiManagerModal.tsx:325
 msgid "Cancel rename"
 msgstr "Cancel rename"
 
@@ -2402,8 +2378,8 @@ msgstr "Cleaned up {cleanedNonManifoldEdges, plural, one {# non-manifold edge} o
 #: src/components/controls/AutoRotationPanel.tsx:74
 #: src/components/layout/EmptySceneState.tsx:647
 #: src/features/hollowing/HollowingPanel.tsx:301
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:183
-#: src/features/support-painter/components/RoiManagerModal.tsx:228
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:163
+#: src/features/support-painter/components/RoiManagerModal.tsx:248
 #: src/volumeAnalysis/IslandVolumes/components/IslandVolumesHierarchyCard.tsx:876
 msgid "Clear"
 msgstr "Clear"
@@ -2415,7 +2391,7 @@ msgid "Clear"
 msgstr "Clear"
 
 #: src/features/organicCut/OrganicCutPanel.tsx:889
-#: src/features/support-painter/components/RoiListTab.tsx:351
+#: src/features/support-painter/components/RoiListTab.tsx:320
 #: src/supports/autoBracing/AutoBracingSettingsCard.tsx:226
 msgid "Clear All"
 msgstr "Clear All"
@@ -2435,8 +2411,8 @@ msgstr "Clear build plate"
 msgid "Clear Build Plate?"
 msgstr "Clear Build Plate?"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:126
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:126
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:123
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:123
 msgid "Clear candidate preview"
 msgstr "Clear candidate preview"
 
@@ -2450,8 +2426,8 @@ msgctxt "Undo history entry"
 msgid "Clear hollowing"
 msgstr "Clear hollowing"
 
-#: src/features/support-painter/components/RoiListTab.tsx:236
-#: src/features/support-painter/components/RoiListTab.tsx:344
+#: src/features/support-painter/components/RoiListTab.tsx:207
+#: src/features/support-painter/components/RoiListTab.tsx:313
 msgid "Clear Model Paint"
 msgstr "Clear Model Paint"
 
@@ -2475,12 +2451,12 @@ msgstr "Clear Selection"
 msgid "Clear Session Override"
 msgstr "Clear Session Override"
 
-#: src/features/support-painter/components/RoiListTab.tsx:351
+#: src/features/support-painter/components/RoiListTab.tsx:320
 msgid "Clear Slot"
 msgstr "Clear Slot"
 
-#: src/features/support-painter/components/RoiListTab.tsx:233
-#: src/features/support-painter/components/RoiListTab.tsx:344
+#: src/features/support-painter/components/RoiListTab.tsx:204
+#: src/features/support-painter/components/RoiListTab.tsx:313
 #: src/features/support-painter/state/roiSupportSync.ts:26
 msgid "Clear Slot Paint"
 msgstr "Clear Slot Paint"
@@ -2531,8 +2507,8 @@ msgstr "Click to show Detailed View"
 msgid "Client ID"
 msgstr "Client ID"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:274
-#: src/features/support-painter/components/BrushControlsSection.tsx:275
+#: src/features/support-painter/components/BrushControlsSection.tsx:259
+#: src/features/support-painter/components/BrushControlsSection.tsx:260
 msgid "Clip Paint to Overhangs"
 msgstr "Clip Paint to Overhangs"
 
@@ -2548,8 +2524,8 @@ msgstr "Clip Paint to Overhangs"
 #: src/components/settings/PluginsSettingsTab.tsx:1405
 #: src/components/settings/SettingsModal.tsx:1408
 #: src/features/slicing/components/LutCurveEditor.tsx:1276
-#: src/features/support-painter/components/PlacementStackModal.tsx:209
-#: src/features/support-painter/components/RoiManagerModal.tsx:190
+#: src/features/support-painter/components/PlacementStackModal.tsx:259
+#: src/features/support-painter/components/RoiManagerModal.tsx:210
 msgid "Close"
 msgstr "Close"
 
@@ -2689,7 +2665,7 @@ msgstr "Close scene import hollowing prompt"
 msgid "Close scene import placement prompt"
 msgstr "Close scene import placement prompt"
 
-#: src/features/support-painter/components/RoiListTab.tsx:294
+#: src/features/support-painter/components/RoiListTab.tsx:265
 msgid "Close search"
 msgstr "Close search"
 
@@ -2900,7 +2876,7 @@ msgstr "Configure island detection parameters"
 msgid "Configure Networking Later"
 msgstr "Configure Networking Later"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:202
+#: src/features/support-painter/components/PlacementStackModal.tsx:252
 msgid "Configure per-slot placement stages, spacing gauges, and custom presets."
 msgstr "Configure per-slot placement stages, spacing gauges, and custom presets."
 
@@ -2912,11 +2888,11 @@ msgstr "Confirm Cancel"
 msgid "Confirm cancel print"
 msgstr "Confirm cancel print"
 
-#: src/features/support-painter/components/RoiListTab.tsx:343
+#: src/features/support-painter/components/RoiListTab.tsx:312
 msgid "Confirm Clear Model Paint"
 msgstr "Confirm Clear Model Paint"
 
-#: src/features/support-painter/components/RoiListTab.tsx:343
+#: src/features/support-painter/components/RoiListTab.tsx:312
 msgid "Confirm Clear Slot Paint"
 msgstr "Confirm Clear Slot Paint"
 
@@ -3611,7 +3587,7 @@ msgstr "Delete {count} presets"
 msgid "Delete {count} presets?"
 msgstr "Delete {count} presets?"
 
-#: src/features/support-painter/components/RoiListTab.tsx:40
+#: src/features/support-painter/components/RoiListTab.tsx:38
 msgid "Delete {countFormatted} selected regions"
 msgstr "Delete {countFormatted} selected regions"
 
@@ -3663,7 +3639,7 @@ msgctxt "Undo history entry"
 msgid "Delete cut point"
 msgstr "Delete cut point"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:34
+#: src/features/support-painter/components/RoiManagerModal.tsx:40
 msgid "Delete Filtered ({count})"
 msgstr "Delete Filtered ({count})"
 
@@ -3716,12 +3692,12 @@ msgstr "Delete printer"
 msgid "Delete Recent Print File"
 msgstr "Delete Recent Print File"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:33
+#: src/features/support-painter/components/RoiManagerModal.tsx:39
 msgid "Delete Selected ({count})"
 msgstr "Delete Selected ({count})"
 
-#: src/features/support-painter/components/RoiListTab.tsx:277
-#: src/features/support-painter/components/RoiListTab.tsx:278
+#: src/features/support-painter/components/RoiListTab.tsx:248
+#: src/features/support-painter/components/RoiListTab.tsx:249
 msgid "Delete selected region"
 msgstr "Delete selected region"
 
@@ -3824,7 +3800,7 @@ msgstr "Destructive Transform"
 #: src/features/support-painter/components/ColorSlotBar.tsx:24
 #: src/features/support-painter/components/PresetBrushBar.tsx:22
 #: src/features/support-painter/components/PresetManagerPane.tsx:20
-#: src/features/support-painter/components/RoiListItem.tsx:32
+#: src/features/support-painter/components/RoiListItem.tsx:30
 #: src/supports/Settings/presetMessages.ts:22
 msgid "Detail"
 msgstr "Detail"
@@ -3893,10 +3869,10 @@ msgstr "Diameter"
 msgid "Different material settings or output format"
 msgstr "Different material settings or output format"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:204
-#: src/features/support-painter/components/BrushControlsSection.tsx:207
-#: src/features/support-painter/components/BrushControlsSection.tsx:229
-#: src/features/support-painter/components/BrushControlsSection.tsx:232
+#: src/features/support-painter/components/BrushControlsSection.tsx:189
+#: src/features/support-painter/components/BrushControlsSection.tsx:192
+#: src/features/support-painter/components/BrushControlsSection.tsx:214
+#: src/features/support-painter/components/BrushControlsSection.tsx:217
 msgid "Dihedral Angle"
 msgstr "Dihedral Angle"
 
@@ -4017,7 +3993,7 @@ msgstr "Don't show again"
 #: src/components/controls/AutoRotationPanel.tsx:75
 #: src/components/settings/profileFormAtoms.tsx:937
 #: src/features/hollowing/HollowingPanel.tsx:316
-#: src/features/support-painter/components/RoiManagerModal.tsx:337
+#: src/features/support-painter/components/RoiManagerModal.tsx:357
 msgid "Done"
 msgstr "Done"
 
@@ -4436,10 +4412,10 @@ msgstr "Existing backup repository detected"
 msgid "Existing Supports Detected"
 msgstr "Existing Supports Detected"
 
-#: src/features/support-painter/components/RoiListTab.tsx:260
-#: src/features/support-painter/components/RoiListTab.tsx:261
-#: src/features/support-painter/components/RoiManagerModal.tsx:236
-#: src/features/support-painter/components/RoiManagerModal.tsx:236
+#: src/features/support-painter/components/RoiListTab.tsx:231
+#: src/features/support-painter/components/RoiListTab.tsx:232
+#: src/features/support-painter/components/RoiManagerModal.tsx:256
+#: src/features/support-painter/components/RoiManagerModal.tsx:256
 msgid "Exit solo region"
 msgstr "Exit solo region"
 
@@ -4756,11 +4732,11 @@ msgstr "Filled secondary buttons and badges."
 msgid "Filling gaps"
 msgstr "Filling gaps"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:207
+#: src/features/support-painter/components/RoiManagerModal.tsx:227
 msgid "Filter by slot"
 msgstr "Filter by slot"
 
-#: src/features/support-painter/components/RoiListTab.tsx:293
+#: src/features/support-painter/components/RoiListTab.tsx:264
 msgid "Filter regions..."
 msgstr "Filter regions..."
 
@@ -4873,10 +4849,10 @@ msgstr "Floating"
 msgid "Floating Windows"
 msgstr "Floating Windows"
 
-#: src/features/support-painter/components/RoiListTab.tsx:252
-#: src/features/support-painter/components/RoiListTab.tsx:252
-#: src/features/support-painter/components/RoiManagerModal.tsx:233
-#: src/features/support-painter/components/RoiManagerModal.tsx:233
+#: src/features/support-painter/components/RoiListTab.tsx:223
+#: src/features/support-painter/components/RoiListTab.tsx:223
+#: src/features/support-painter/components/RoiManagerModal.tsx:253
+#: src/features/support-painter/components/RoiManagerModal.tsx:253
 msgid "Focus camera on region"
 msgstr "Focus camera on region"
 
@@ -5250,13 +5226,13 @@ msgstr "Highlight"
 msgid "Hold optional modifier keys and scroll the mouse wheel now."
 msgstr "Hold optional modifier keys and scroll the mouse wheel now."
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:207
-#: src/features/support-painter/components/RoiManagerModal.tsx:188
+#: src/features/support-painter/components/PlacementStackModal.tsx:257
+#: src/features/support-painter/components/RoiManagerModal.tsx:208
 msgid "Hold to Peek"
 msgstr "Hold to Peek"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:206
-#: src/features/support-painter/components/RoiManagerModal.tsx:187
+#: src/features/support-painter/components/PlacementStackModal.tsx:256
+#: src/features/support-painter/components/RoiManagerModal.tsx:207
 msgid "Hold to peek at 3D viewport"
 msgstr "Hold to peek at 3D viewport"
 
@@ -5659,9 +5635,8 @@ msgstr "Individual lowest-vertex triangles on the mesh surface"
 
 #: src/features/hollowing/HollowingPanel.tsx:119
 #: src/features/hollowing/HollowingPanel.tsx:166
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:23
 #: src/features/support-painter/components/PlacementStackEditorPane.tsx:29
-#: src/features/support-painter/components/RoiListItem.tsx:76
+#: src/features/support-painter/components/RoiListItem.tsx:74
 #: src/features/support-painter/components/SlotModifierCard.tsx:32
 #: src/features/support-painter/components/SlotModifierCard.tsx:47
 msgid "Infill"
@@ -5815,6 +5790,11 @@ msgstr "Installing Update…"
 msgid "Installing…"
 msgstr "Installing…"
 
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:135
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:140
+msgid "Instant Mode"
+msgstr "Instant Mode"
+
 #: src/components/settings/GeneralSettingsTab.tsx:173
 msgid "Interface language"
 msgstr "Interface language"
@@ -5834,12 +5814,12 @@ msgstr "Interior View"
 msgid "Interior View Mode"
 msgstr "Interior View Mode"
 
-#: src/features/support-painter/components/RoiListTab.tsx:304
-#: src/features/support-painter/components/RoiManagerModal.tsx:227
+#: src/features/support-painter/components/RoiListTab.tsx:275
+#: src/features/support-painter/components/RoiManagerModal.tsx:247
 msgid "Invert"
 msgstr "Invert"
 
-#: src/features/support-painter/components/RoiListTab.tsx:302
+#: src/features/support-painter/components/RoiListTab.tsx:273
 msgid "Inverted Isolation"
 msgstr "Inverted Isolation"
 
@@ -6602,8 +6582,8 @@ msgstr "Manage Backups"
 msgid "Manage Plugins"
 msgstr "Manage Plugins"
 
-#: src/features/support-painter/components/RoiListTab.tsx:217
-#: src/features/support-painter/components/RoiListTab.tsx:218
+#: src/features/support-painter/components/RoiListTab.tsx:188
+#: src/features/support-painter/components/RoiListTab.tsx:189
 msgid "Manage ROIs"
 msgstr "Manage ROIs"
 
@@ -6733,11 +6713,11 @@ msgid "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 msgstr "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 
 #: src/components/settings/MeshSettingsTab.tsx:467
-#: src/features/support-painter/components/BrushControlsSection.tsx:280
+#: src/features/support-painter/components/BrushControlsSection.tsx:265
 msgid "Max Overhang"
 msgstr "Max Overhang"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:283
+#: src/features/support-painter/components/BrushControlsSection.tsx:268
 msgid "Max Overhang Angle"
 msgstr "Max Overhang Angle"
 
@@ -6855,7 +6835,7 @@ msgstr "Mid"
 msgid "Middle stop of the linear scene gradient."
 msgstr "Middle stop of the linear scene gradient."
 
-#: src/features/support-painter/components/RoiListItem.tsx:37
+#: src/features/support-painter/components/RoiListItem.tsx:35
 msgid "midline"
 msgstr "midline"
 
@@ -6898,23 +6878,22 @@ msgstr "Min Overlap (px)"
 msgid "Min Overlap: 4"
 msgstr "Min Overlap: 4"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:270
+#: src/features/support-painter/components/RoiManagerModal.tsx:290
 msgid "Min Z"
 msgstr "Min Z"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:216
+#: src/features/support-painter/components/RoiManagerModal.tsx:236
 msgid "Min Z (High→Low)"
 msgstr "Min Z (High→Low)"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:215
+#: src/features/support-painter/components/RoiManagerModal.tsx:235
 msgid "Min Z (Low→High)"
 msgstr "Min Z (Low→High)"
 
 #: src/components/controls/IslandsPanel.tsx:208
 #: src/components/controls/IslandsPanel.tsx:275
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:21
 #: src/features/support-painter/components/PlacementStackEditorPane.tsx:27
-#: src/features/support-painter/components/RoiListItem.tsx:73
+#: src/features/support-painter/components/RoiListItem.tsx:71
 #: src/features/support-painter/components/SlotModifierCard.tsx:45
 msgid "Minima"
 msgstr "Minima"
@@ -7067,7 +7046,7 @@ msgstr "Monitor"
 msgid "Monitoring Dashboard"
 msgstr "Monitoring Dashboard"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:155
+#: src/features/support-painter/components/BrushControlsSection.tsx:140
 msgid "More"
 msgstr "More"
 
@@ -7290,8 +7269,8 @@ msgstr "New preset…"
 msgid "New scene"
 msgstr "New scene"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:291
-#: src/features/support-painter/components/BrushControlsSection.tsx:292
+#: src/features/support-painter/components/BrushControlsSection.tsx:276
+#: src/features/support-painter/components/BrushControlsSection.tsx:277
 msgid "New-Seam Lock (N)"
 msgstr "New-Seam Lock (N)"
 
@@ -7299,7 +7278,7 @@ msgstr "New-Seam Lock (N)"
 msgid "Next (N)"
 msgstr "Next (N)"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:179
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:159
 msgid "Next failed candidate"
 msgstr "Next failed candidate"
 
@@ -7341,7 +7320,7 @@ msgstr "No active print."
 msgid "No active printer"
 msgstr "No active printer"
 
-#: src/features/support-painter/components/RoiListItem.tsx:69
+#: src/features/support-painter/components/RoiListItem.tsx:67
 msgid "No active stages"
 msgstr "No active stages"
 
@@ -7467,11 +7446,11 @@ msgstr "No other printer uses the same material settings and file format"
 msgid "No overhang patches detected."
 msgstr "No overhang patches detected."
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:263
+#: src/features/support-painter/components/RoiManagerModal.tsx:283
 msgid "No painted regions match the current filters."
 msgstr "No painted regions match the current filters."
 
-#: src/features/support-painter/components/RoiListTab.tsx:312
+#: src/features/support-painter/components/RoiListTab.tsx:283
 msgid "No painted regions yet. Paint on the model to create regions."
 msgstr "No painted regions yet. Paint on the model to create regions."
 
@@ -7678,6 +7657,7 @@ msgstr "off"
 #. Toggle state shown uppercase on the grid switch in the support settings.
 #: src/components/settings/GeneralSettingsTab.tsx:446
 #: src/components/settings/PerformanceSettingsTab.tsx:226
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:142
 #: src/features/support-painter/components/PainterLitToggle.tsx:61
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 #: src/supports/Settings/components/RaftSettingsCard.tsx:118
@@ -7760,6 +7740,7 @@ msgstr "on"
 
 #. Toggle state shown uppercase on the grid switch in the support settings.
 #: src/components/settings/PerformanceSettingsTab.tsx:227
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:142
 #: src/features/support-painter/components/PainterLitToggle.tsx:61
 #: src/supports/Settings/components/GridSettingsCard.tsx:43
 msgid "On"
@@ -8057,8 +8038,8 @@ msgstr "Outside plate"
 msgid "Oval"
 msgstr "Oval"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:261
-#: src/features/support-painter/components/RoiManagerModal.tsx:273
+#: src/features/support-painter/components/BrushControlsSection.tsx:246
+#: src/features/support-painter/components/RoiManagerModal.tsx:293
 msgid "Overhang"
 msgstr "Overhang"
 
@@ -8170,12 +8151,12 @@ msgstr "Paint support blocker"
 msgid "Painted Region"
 msgstr "Painted Region"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:164
-#: src/features/support-painter/components/RoiManagerModal.tsx:180
+#: src/features/support-painter/components/RoiManagerModal.tsx:184
+#: src/features/support-painter/components/RoiManagerModal.tsx:200
 msgid "Painted ROI Manager"
 msgstr "Painted ROI Manager"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:95
+#: src/features/support-painter/components/BrushControlsSection.tsx:93
 msgid "Painter tool mode"
 msgstr "Painter tool mode"
 
@@ -8276,14 +8257,13 @@ msgstr "Peel Profile"
 msgid "Pending"
 msgstr "Pending"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:22
 #: src/features/support-painter/components/PlacementStackEditorPane.tsx:28
 #: src/features/support-painter/components/SlotModifierCard.tsx:31
 #: src/features/support-painter/components/SlotModifierCard.tsx:46
 msgid "Perimeter"
 msgstr "Perimeter"
 
-#: src/features/support-painter/components/RoiListItem.tsx:25
+#: src/features/support-painter/components/RoiListItem.tsx:23
 msgid "Perimeter [{mode}]"
 msgstr "Perimeter [{mode}]"
 
@@ -8624,8 +8604,8 @@ msgid "Press <0>{clearLabel}</0> to reset all, or <1>{doneLabel}</1> to apply."
 msgstr "Press <0>{clearLabel}</0> to reset all, or <1>{doneLabel}</1> to apply."
 
 #. Heading of the right-click menu on the support anatomy preview card in the Support Studio.
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:111
-#: src/features/support-painter/components/PlacementStackModal.tsx:257
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:108
+#: src/features/support-painter/components/PlacementStackModal.tsx:310
 #: src/supports/Settings/AnatomyPreview/SupportAnatomyPreviewSlot.tsx:33
 msgid "Preview"
 msgstr "Preview"
@@ -8642,7 +8622,7 @@ msgstr "Preview Model"
 msgid "Previous (B)"
 msgstr "Previous (B)"
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:176
+#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:156
 msgid "Previous failed candidate"
 msgstr "Previous failed candidate"
 
@@ -8926,7 +8906,7 @@ msgstr "Promote overhang patch to paint"
 msgid "Promote Uncovered"
 msgstr "Promote Uncovered"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:274
+#: src/features/support-painter/components/RoiManagerModal.tsx:294
 msgid "Pts / Sup"
 msgstr "Pts / Sup"
 
@@ -9035,12 +9015,12 @@ msgstr "Reassign materials"
 msgid "Reassign scene materials"
 msgstr "Reassign scene materials"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:243
+#: src/features/support-painter/components/RoiManagerModal.tsx:263
 msgid "Reassign Stack..."
 msgstr "Reassign Stack..."
 
-#: src/features/support-painter/components/RoiListTab.tsx:268
-#: src/features/support-painter/components/RoiListTab.tsx:268
+#: src/features/support-painter/components/RoiListTab.tsx:239
+#: src/features/support-painter/components/RoiListTab.tsx:239
 msgid "Rebuild supports for selected regions"
 msgstr "Rebuild supports for selected regions"
 
@@ -9146,24 +9126,24 @@ msgstr "Refresh History"
 msgid "Refresh print files"
 msgstr "Refresh print files"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:269
+#: src/features/support-painter/components/RoiManagerModal.tsx:289
 msgid "Region"
 msgstr "Region"
 
-#: src/features/support-painter/components/RoiListTab.tsx:225
-#: src/features/support-painter/components/RoiListTab.tsx:225
+#: src/features/support-painter/components/RoiListTab.tsx:196
+#: src/features/support-painter/components/RoiListTab.tsx:196
 msgid "Region actions"
 msgstr "Region actions"
 
-#: src/features/support-painter/components/RoiListTab.tsx:302
+#: src/features/support-painter/components/RoiListTab.tsx:273
 msgid "Region Isolated"
 msgstr "Region Isolated"
 
-#: src/features/support-painter/components/RoiListItem.tsx:162
+#: src/features/support-painter/components/RoiListItem.tsx:158
 msgid "Region name"
 msgstr "Region name"
 
-#: src/features/support-painter/components/RoiListTab.tsx:35
+#: src/features/support-painter/components/RoiListTab.tsx:33
 msgid "Regions ({countFormatted})"
 msgstr "Regions ({countFormatted})"
 
@@ -9301,11 +9281,11 @@ msgstr "Remote material unavailable."
 msgid "Remove"
 msgstr "Remove"
 
-#: src/features/support-painter/components/RoiListTab.tsx:345
+#: src/features/support-painter/components/RoiListTab.tsx:314
 msgid "Remove all painted regions and their linked supports on this model?"
 msgstr "Remove all painted regions and their linked supports on this model?"
 
-#: src/features/support-painter/components/RoiListTab.tsx:38
+#: src/features/support-painter/components/RoiListTab.tsx:36
 msgid "Remove all unlocked painted regions and linked supports in Slot {slotId} ({slotName})?"
 msgstr "Remove all unlocked painted regions and linked supports in Slot {slotId} ({slotName})?"
 
@@ -9501,10 +9481,10 @@ msgstr "Rename plate {plateNumber}"
 msgid "Rename Preset"
 msgstr "Rename Preset"
 
-#: src/features/support-painter/components/RoiListTab.tsx:249
-#: src/features/support-painter/components/RoiListTab.tsx:249
-#: src/features/support-painter/components/RoiManagerModal.tsx:230
-#: src/features/support-painter/components/RoiManagerModal.tsx:230
+#: src/features/support-painter/components/RoiListTab.tsx:220
+#: src/features/support-painter/components/RoiListTab.tsx:220
+#: src/features/support-painter/components/RoiManagerModal.tsx:250
+#: src/features/support-painter/components/RoiManagerModal.tsx:250
 msgid "Rename region"
 msgstr "Rename region"
 
@@ -9675,7 +9655,7 @@ msgstr "Rescan"
 #: src/features/hollowing/HollowingPanel.tsx:332
 #: src/features/organicCut/OrganicCutPanel.tsx:759
 #: src/features/slicing/components/LutCurveEditor.tsx:1469
-#: src/features/support-painter/components/PlacementStackModal.tsx:276
+#: src/features/support-painter/components/PlacementStackModal.tsx:330
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:31
 msgid "Reset"
 msgstr "Reset"
@@ -9729,19 +9709,19 @@ msgstr "Reset Scale"
 msgid "Reset selection and hover colors to default"
 msgstr "Reset selection and hover colors to default"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:254
+#: src/features/support-painter/components/PlacementStackModal.tsx:307
 msgid "Reset Slot"
 msgstr "Reset Slot"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:34
+#: src/features/support-painter/components/PlacementStackModal.tsx:39
 msgid "Reset Slot {id} ({name}) back to V4 factory defaults?"
 msgstr "Reset Slot {id} ({name}) back to V4 factory defaults?"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:266
+#: src/features/support-painter/components/PlacementStackModal.tsx:319
 msgid "Reset slot to defaults"
 msgstr "Reset slot to defaults"
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:266
+#: src/features/support-painter/components/PlacementStackModal.tsx:319
 msgid "Reset Slot to Defaults"
 msgstr "Reset Slot to Defaults"
 
@@ -9883,7 +9863,7 @@ msgstr "Revert Changes"
 msgid "Review plugin before install"
 msgstr "Review plugin before install"
 
-#: src/features/support-painter/components/RoiListItem.tsx:38
+#: src/features/support-painter/components/RoiListItem.tsx:36
 msgid "ridge"
 msgstr "ridge"
 
@@ -9892,8 +9872,8 @@ msgstr "ridge"
 msgid "Ridge"
 msgstr "Ridge"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:236
-#: src/features/support-painter/components/BrushControlsSection.tsx:239
+#: src/features/support-painter/components/BrushControlsSection.tsx:221
+#: src/features/support-painter/components/BrushControlsSection.tsx:224
 #: src/features/support-painter/components/SlotModifierCard.tsx:205
 msgid "Ridge Angle"
 msgstr "Ridge Angle"
@@ -9902,7 +9882,7 @@ msgstr "Ridge Angle"
 msgid "Ridge angle threshold"
 msgstr "Ridge angle threshold"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:241
+#: src/features/support-painter/components/BrushControlsSection.tsx:226
 msgid "Ridge convexity"
 msgstr "Ridge convexity"
 
@@ -10042,17 +10022,9 @@ msgstr "Safety Check"
 msgid "Same Slot"
 msgstr "Same Slot"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:117
-msgid "Sample"
-msgstr "Sample"
-
 #: src/components/settings/MeshSettingsTab.tsx:361
 msgid "Sample per-vertex color data when available."
 msgstr "Sample per-vertex color data when available."
-
-#: src/features/support-painter/components/BrushControlsSection.tsx:111
-msgid "Sample slot color from mesh (Alt)"
-msgstr "Sample slot color from mesh (Alt)"
 
 #: src/features/slicing/components/SlicingPanel.tsx:2623
 msgid "Samples"
@@ -10107,8 +10079,8 @@ msgstr "Save Loaded Scene"
 msgid "Save Material"
 msgstr "Save Material"
 
-#: src/features/support-painter/components/RoiListItem.tsx:172
-#: src/features/support-painter/components/RoiManagerModal.tsx:304
+#: src/features/support-painter/components/RoiListItem.tsx:168
+#: src/features/support-painter/components/RoiManagerModal.tsx:324
 msgid "Save name"
 msgstr "Save name"
 
@@ -10394,7 +10366,7 @@ msgstr "Seam glow"
 msgid "Seam line smoothing strength"
 msgstr "Seam line smoothing strength"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:263
+#: src/features/support-painter/components/BrushControlsSection.tsx:248
 msgid "Seam Lock"
 msgstr "Seam Lock"
 
@@ -10406,7 +10378,7 @@ msgstr "Seam Smoothing"
 msgid "Seam, cut surface, tenon, mortise, and waypoint colors for the Cut tool."
 msgstr "Seam, cut surface, tenon, mortise, and waypoint colors for the Cut tool."
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:203
+#: src/features/support-painter/components/RoiManagerModal.tsx:223
 msgid "Search by ROI or stack name..."
 msgstr "Search by ROI or stack name..."
 
@@ -10414,8 +10386,8 @@ msgstr "Search by ROI or stack name..."
 msgid "Search island ID…"
 msgstr "Search island ID…"
 
-#: src/features/support-painter/components/RoiListTab.tsx:293
-#: src/features/support-painter/components/RoiManagerModal.tsx:200
+#: src/features/support-painter/components/RoiListTab.tsx:264
+#: src/features/support-painter/components/RoiManagerModal.tsx:220
 msgid "Search painted regions"
 msgstr "Search painted regions"
 
@@ -10518,7 +10490,7 @@ msgstr "Select a printer profile to view details."
 msgid "Select a printer to detect its model."
 msgstr "Select a printer to detect its model."
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:226
+#: src/features/support-painter/components/RoiManagerModal.tsx:246
 msgid "Select All"
 msgstr "Select All"
 
@@ -10859,7 +10831,7 @@ msgid "Show {name}"
 msgstr "Show {name}"
 
 #: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:169
-#: src/features/support-painter/components/RoiListTab.tsx:305
+#: src/features/support-painter/components/RoiListTab.tsx:276
 msgid "Show All"
 msgstr "Show All"
 
@@ -10971,7 +10943,7 @@ msgstr "Show unsupported areas and support stress on the model"
 msgid "Show voxel islands"
 msgstr "Show voxel islands"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:32
+#: src/features/support-painter/components/RoiManagerModal.tsx:38
 msgid "Showing {shown} of {total} regions · {selected} selected"
 msgstr "Showing {shown} of {total} regions · {selected} selected"
 
@@ -11166,7 +11138,7 @@ msgid "Slope Relax"
 msgstr "Slope Relax"
 
 #: src/features/support-painter/components/ColorSlotBar.tsx:40
-#: src/features/support-painter/components/RoiManagerModal.tsx:30
+#: src/features/support-painter/components/RoiManagerModal.tsx:36
 msgid "Slot {id}: {name}"
 msgstr "Slot {id}: {name}"
 
@@ -11263,10 +11235,10 @@ msgstr "Solid Areas"
 msgid "Solo"
 msgstr "Solo"
 
-#: src/features/support-painter/components/RoiListTab.tsx:260
-#: src/features/support-painter/components/RoiListTab.tsx:261
-#: src/features/support-painter/components/RoiManagerModal.tsx:236
-#: src/features/support-painter/components/RoiManagerModal.tsx:236
+#: src/features/support-painter/components/RoiListTab.tsx:231
+#: src/features/support-painter/components/RoiListTab.tsx:232
+#: src/features/support-painter/components/RoiManagerModal.tsx:256
+#: src/features/support-painter/components/RoiManagerModal.tsx:256
 msgid "Solo region"
 msgstr "Solo region"
 
@@ -11287,35 +11259,35 @@ msgstr "Some models have unapplied hole punches and hollowing"
 msgid "Some models have unapplied hollowing"
 msgstr "Some models have unapplied hollowing"
 
-#: src/features/support-painter/components/RoiListTab.tsx:181
+#: src/features/support-painter/components/RoiListTab.tsx:152
 msgid "Sort by Z"
 msgstr "Sort by Z"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:213
+#: src/features/support-painter/components/RoiManagerModal.tsx:233
 msgid "Sort regions"
 msgstr "Sort regions"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:217
+#: src/features/support-painter/components/RoiManagerModal.tsx:237
 msgid "Sort: Area"
 msgstr "Sort: Area"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:214
+#: src/features/support-painter/components/RoiManagerModal.tsx:234
 msgid "Sort: Created"
 msgstr "Sort: Created"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:219
+#: src/features/support-painter/components/RoiManagerModal.tsx:239
 msgid "Sort: Name"
 msgstr "Sort: Name"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:218
+#: src/features/support-painter/components/RoiManagerModal.tsx:238
 msgid "Sort: Triangles"
 msgstr "Sort: Triangles"
 
-#: src/features/support-painter/components/RoiListTab.tsx:180
+#: src/features/support-painter/components/RoiListTab.tsx:151
 msgid "Sorted by Min Z (High to Low)"
 msgstr "Sorted by Min Z (High to Low)"
 
-#: src/features/support-painter/components/RoiListTab.tsx:178
+#: src/features/support-painter/components/RoiListTab.tsx:149
 msgid "Sorted by Min Z (Low to High)"
 msgstr "Sorted by Min Z (Low to High)"
 
@@ -11420,7 +11392,7 @@ msgstr "Stable"
 msgid "Stable Builds"
 msgstr "Stable Builds"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:275
+#: src/features/support-painter/components/RoiManagerModal.tsx:295
 msgid "Stack"
 msgstr "Stack"
 
@@ -11598,7 +11570,7 @@ msgstr "Strength"
 #: src/features/support-painter/components/ColorSlotBar.tsx:23
 #: src/features/support-painter/components/PresetBrushBar.tsx:21
 #: src/features/support-painter/components/PresetManagerPane.tsx:20
-#: src/features/support-painter/components/RoiListItem.tsx:31
+#: src/features/support-painter/components/RoiListItem.tsx:29
 #: src/supports/Settings/presetMessages.ts:23
 msgid "Structure"
 msgstr "Structure"
@@ -11662,7 +11634,7 @@ msgstr "Support base must be below the tip (knot cannot be above the tip)."
 msgid "Support Blocker"
 msgstr "Support Blocker"
 
-#: src/features/support-painter/components/RoiListItem.tsx:24
+#: src/features/support-painter/components/RoiListItem.tsx:22
 msgid "Support Blocker · {bufferMm} mm standoff"
 msgstr "Support Blocker · {bufferMm} mm standoff"
 
@@ -11718,8 +11690,8 @@ msgstr "Support Painter"
 msgid "Support placement is outside the build volume."
 msgstr "Support placement is outside the build volume."
 
-#: src/features/support-painter/components/PlacementStackModal.tsx:186
-#: src/features/support-painter/components/PlacementStackModal.tsx:201
+#: src/features/support-painter/components/PlacementStackModal.tsx:236
+#: src/features/support-painter/components/PlacementStackModal.tsx:251
 msgid "Support Placement Stacks"
 msgstr "Support Placement Stacks"
 
@@ -12000,12 +11972,12 @@ msgstr "Text/icons shown on green fills."
 msgid "Text/icons shown on primary accent fills."
 msgstr "Text/icons shown on primary accent fills."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:262
+#: src/features/support-painter/components/BrushControlsSection.tsx:247
 msgid "Textured"
 msgstr "Textured"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:287
-#: src/features/support-painter/components/BrushControlsSection.tsx:288
+#: src/features/support-painter/components/BrushControlsSection.tsx:272
+#: src/features/support-painter/components/BrushControlsSection.tsx:273
 msgid "Textured Surface"
 msgstr "Textured Surface"
 
@@ -12483,7 +12455,7 @@ msgstr "Tip max"
 msgid "Tip Ø range"
 msgstr "Tip Ø range"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:335
+#: src/features/support-painter/components/RoiManagerModal.tsx:355
 msgid "Tip: Shift-click for ranges, Ctrl/Cmd-click to toggle selection. Deletions undo in one step."
 msgstr "Tip: Shift-click for ranges, Ctrl/Cmd-click to toggle selection. Deletions undo in one step."
 
@@ -12598,7 +12570,7 @@ msgstr "Transform {modelName}"
 msgid "Transition layers"
 msgstr "Transition layers"
 
-#: src/features/support-painter/components/RoiManagerModal.tsx:271
+#: src/features/support-painter/components/RoiManagerModal.tsx:291
 msgid "Triangles"
 msgstr "Triangles"
 
@@ -13111,14 +13083,6 @@ msgstr "View, restore, or delete older snapshots from disk."
 msgid "View, restore, or delete older snapshots from your private repository."
 msgstr "View, restore, or delete older snapshots from your private repository."
 
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:83
-msgid "Viewport mesh unavailable for build."
-msgstr "Viewport mesh unavailable for build."
-
-#: src/features/support-painter/components/CandidateDiagnosticsBar.tsx:75
-msgid "Viewport mesh unavailable for preview."
-msgstr "Viewport mesh unavailable for preview."
-
 #: src/components/controls/TerritoryVoxelControls.tsx:100
 msgid "Visualizes “Vertical Watershed” territories, preserving identity after merges."
 msgstr "Visualizes “Vertical Watershed” territories, preserving identity after merges."
@@ -13478,15 +13442,15 @@ msgstr "Your name spins here when you back us."
 msgid "Your printer is ready. Drag a model in to start preparing your first print."
 msgstr "Your printer is ready. Drag a model in to start preparing your first print."
 
-#: src/features/support-painter/components/RoiListTab.tsx:212
+#: src/features/support-painter/components/RoiListTab.tsx:183
 msgid "Z"
 msgstr "Z"
 
-#: src/features/support-painter/components/RoiListTab.tsx:212
+#: src/features/support-painter/components/RoiListTab.tsx:183
 msgid "Z ↑"
 msgstr "Z ↑"
 
-#: src/features/support-painter/components/RoiListTab.tsx:212
+#: src/features/support-painter/components/RoiListTab.tsx:183
 msgid "Z ↓"
 msgstr "Z ↓"
 

@@ -12,6 +12,7 @@ import {
 } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, focusPainterWorldPointInViewport } from './cameraFocusHelper';
+import { useModalPeeking } from './viewportHoverState';
 
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
@@ -21,6 +22,11 @@ export const CANDIDATE_PREVIEW_RADII_MM = {
   suppressed: 0.13,
   blocked: 0.14,
   failed: 0.275,
+} as const;
+
+export const CANDIDATE_OCCLUDED_OPACITY = {
+  default: 0.35,
+  peeking: 0.62,
 } as const;
 
 const EMPTY_FAILED: readonly FailedPlacementCandidate[] = [];
@@ -151,6 +157,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const isolatedStage = useSupportPainterStore((s) => s.isolatedStage);
   const showCandidatePreview = useSupportPainterStore((s) => s.showCandidatePreview);
+  const isModalPeeking = useModalPeeking();
 
   const resolvedModelId = modelId ?? currentModelId;
   const pipelineResult =
@@ -193,6 +200,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
       : null;
 
   const acceptedRef = useRef<THREE.InstancedMesh>(null);
+  const acceptedOccludedRef = useRef<THREE.InstancedMesh>(null);
   const suppressedRef = useRef<THREE.InstancedMesh>(null);
   const blockedRef = useRef<THREE.InstancedMesh>(null);
   const failedRef = useRef<THREE.InstancedMesh>(null);
@@ -213,6 +221,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
 
   useEffect(() => {
     syncColoredInstances(acceptedRef.current, acceptedCandidates);
+    syncColoredInstances(acceptedOccludedRef.current, acceptedCandidates);
   }, [acceptedCandidates]);
 
   useEffect(() => {
@@ -254,15 +263,33 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   return (
     <group name="support-painter-candidate-staging-overlay" renderOrder={1002}>
       {acceptedCandidates.length > 0 && (
-        <instancedMesh
-          key={`accepted-${acceptedCandidates.length}`}
-          ref={acceptedRef}
-          args={[acceptedGeom, undefined, acceptedCandidates.length]}
-          raycast={NOOP_RAYCAST}
-          renderOrder={1002}
-        >
-          <meshStandardMaterial roughness={0.35} metalness={0.15} depthWrite={false} transparent opacity={0.92} />
-        </instancedMesh>
+        <>
+          <instancedMesh
+            key={`accepted-${acceptedCandidates.length}`}
+            ref={acceptedRef}
+            args={[acceptedGeom, undefined, acceptedCandidates.length]}
+            raycast={NOOP_RAYCAST}
+            renderOrder={1002}
+          >
+            <meshStandardMaterial roughness={0.35} metalness={0.15} depthWrite={false} transparent opacity={0.92} />
+          </instancedMesh>
+          <instancedMesh
+            key={`accepted-occluded-${acceptedCandidates.length}`}
+            ref={acceptedOccludedRef}
+            args={[acceptedGeom, undefined, acceptedCandidates.length]}
+            raycast={NOOP_RAYCAST}
+            renderOrder={9996}
+          >
+            <meshBasicMaterial
+              color="#ffffff"
+              depthTest={true}
+              depthFunc={THREE.GreaterDepth}
+              depthWrite={false}
+              transparent
+              opacity={isModalPeeking ? CANDIDATE_OCCLUDED_OPACITY.peeking : CANDIDATE_OCCLUDED_OPACITY.default}
+            />
+          </instancedMesh>
+        </>
       )}
 
       {suppressedPositions.length > 0 && (

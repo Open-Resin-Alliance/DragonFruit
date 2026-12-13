@@ -1,11 +1,13 @@
 import * as THREE from 'three';
+import { cloneSupportState, getSnapshot } from '@/supports/state';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from '../brushes/meshAdjacency';
 import { getTriangleVertices } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
 import { computeMatrixWorldSignature } from '../engine/worldRoiExtractor';
-import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
+import { applyInstantModeAfterStroke } from '../viewport/strokeHistorySession';
+import { isModelDirtySinceBuild } from '../viewport/viewportHoverState';
 import { serializePaintRegions } from './serialization';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from './store';
 import { makeTransientStrokeId, reconcilePaintTopology } from './topologyReconciler';
@@ -171,6 +173,8 @@ function commitPromotedFaces(
   const lockedRegionIds = new Set<string>(regions.filter((r) => r.locked || lockedSlots.has(r.slotId)).map((r) => r.id));
   const beforeRegions = serializePaintRegions(regions);
   const strokeRegionId = makeTransientStrokeId(targetSlotId);
+  const wasDirtyBeforeStroke = isModelDirtySinceBuild(modelId);
+  const beforeSupports = cloneSupportState(getSnapshot());
 
   treeManager.beginDeltaCapture();
   treeManager.paintMacroFacesBatch(touchedFaces, strokeRegionId, lockedRegionIds);
@@ -184,11 +188,13 @@ function commitPromotedFaces(
 
   useSupportPainterStore.getState().applyReconciledRegions(modelId, reconciled.nextRegions, reconciled.nextActiveRegionId);
   treeManager.notify();
-  markModelDirtySinceBuild(modelId);
+  const supportReplace = applyInstantModeAfterStroke(
+    modelId, mesh, reconciled.nextRegions, reconciled.affectedRegionIds, beforeSupports, wasDirtyBeforeStroke, reconciled.supportReplace,
+  );
   pushSupportPainterStrokeHistory({
     modelId, faceDeltas, beforeRegions, afterRegions,
     beforeActiveRegionId: activeRegionId, afterActiveRegionId: reconciled.nextActiveRegionId,
-    ...(reconciled.supportReplace ? { supportReplace: reconciled.supportReplace } : {}),
+    ...(supportReplace ? { supportReplace } : {}),
   });
   return { activeRegionId: reconciled.nextActiveRegionId, deltaCount: faceDeltas.length };
 }

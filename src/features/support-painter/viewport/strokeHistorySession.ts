@@ -1,12 +1,20 @@
 import type * as THREE from 'three';
+import { cloneSupportState, getSnapshot } from '@/supports/state';
+import type { SupportState } from '@/supports/types';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
+import { buildSupportsFromPainter, isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { BrushShape, ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
+import type { SupportReplaceSnapshot } from '../state/roiSupportSync';
 import { createRegionUuid, serializePaintRegions } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
 import { makeTransientStrokeId, reconcilePaintTopology } from '../state/topologyReconciler';
 import { pushSupportPainterStrokeHistory } from '../state/useSupportPainterHistoryHandlers';
-import { markModelDirtySinceBuild } from './viewportHoverState';
+import {
+  clearModelDirtySinceBuild,
+  isModelDirtySinceBuild,
+  markModelDirtySinceBuild,
+} from './viewportHoverState';
 
 export interface BeginStrokeSessionInput {
   modelId: string;
@@ -79,6 +87,48 @@ export function areSerializedRegionsEqual(
     }
   }
   return true;
+}
+
+/** Runs Instant Mode auto-build for affected visible enforcer ROIs and updates dirty flag + compound supportReplace. */
+export function applyInstantModeAfterStroke(
+  modelId: string,
+  mesh: THREE.Mesh,
+  nextRegions: readonly PaintRegion[],
+  affectedRegionIds: readonly string[],
+  beforeSupports: SupportState,
+  wasDirtyBeforeStroke: boolean,
+  existingSupportReplace?: SupportReplaceSnapshot,
+): SupportReplaceSnapshot | undefined {
+  const s = useSupportPainterStore.getState();
+  if (!s.instantMode) {
+    markModelDirtySinceBuild(modelId);
+    return existingSupportReplace;
+  }
+  const modelSlots = s.currentModelId === modelId ? s.slots : (s.slotsByModel.get(modelId) ?? s.slots);
+  const modelSlotConfigs = s.currentModelId === modelId ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs);
+  const byId = new Map(nextRegions.map((r) => [r.id, r]));
+  const enforcerIds = affectedRegionIds.filter((id) => {
+    const r = byId.get(id);
+    return Boolean(r && r.slotId !== 0 && !modelSlotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, modelSlots));
+  });
+  let supportReplace = existingSupportReplace;
+  if (enforcerIds.length > 0) {
+    const outcome = buildSupportsFromPainter(modelId, mesh, {
+      regionIds: enforcerIds,
+      replaceExistingRoiSupports: true,
+      skipHistory: true,
+    });
+    if (outcome.placedCount > 0 || outcome.purgedCount > 0 || supportReplace) {
+      supportReplace = { before: beforeSupports, after: cloneSupportState(getSnapshot()) };
+    }
+    if (!wasDirtyBeforeStroke) clearModelDirtySinceBuild(modelId);
+    else markModelDirtySinceBuild(modelId);
+  } else if (supportReplace && !wasDirtyBeforeStroke) {
+    clearModelDirtySinceBuild(modelId);
+  } else {
+    markModelDirtySinceBuild(modelId);
+  }
+  return supportReplace;
 }
 
 /** Resolves the active unlocked ROI for the current slot, or creates one in store. */
@@ -169,6 +219,9 @@ export class StrokeHistorySession {
       return false;
     }
 
+    const wasDirtyBeforeStroke = isModelDirtySinceBuild(snap.modelId);
+    const beforeSupports = cloneSupportState(getSnapshot());
+
     const reconciled = reconcilePaintTopology({
       modelId: snap.modelId,
       mesh,
@@ -201,7 +254,15 @@ export class StrokeHistorySession {
       .getState()
       .applyReconciledRegions(snap.modelId, reconciled.nextRegions, reconciled.nextActiveRegionId);
     treeManager.notify();
-    markModelDirtySinceBuild(snap.modelId);
+    const supportReplace = applyInstantModeAfterStroke(
+      snap.modelId,
+      mesh,
+      reconciled.nextRegions,
+      reconciled.affectedRegionIds,
+      beforeSupports,
+      wasDirtyBeforeStroke,
+      reconciled.supportReplace,
+    );
 
     pushSupportPainterStrokeHistory({
       modelId: snap.modelId,
@@ -210,7 +271,7 @@ export class StrokeHistorySession {
       afterRegions,
       beforeActiveRegionId: snap.beforeActiveRegionId,
       afterActiveRegionId: reconciled.nextActiveRegionId,
-      ...(reconciled.supportReplace ? { supportReplace: reconciled.supportReplace } : {}),
+      ...(supportReplace ? { supportReplace } : {}),
     });
     return true;
   }

@@ -1,42 +1,29 @@
 'use client';
 
-import React, { useMemo, useState } from 'react';
-import { AlertTriangle, ChevronLeft, ChevronRight, Eye, Hammer, X } from 'lucide-react';
+import React from 'react';
+import { AlertTriangle, ChevronLeft, ChevronRight, Eye, Hammer, X, Zap } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import { Button, IconButton } from '@/components/atoms';
-import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
-import { STAGE_COLORS, type FailedPlacementCandidate, type ModifierOperationType, type PipelineExecutionResult } from '../core/types';
+import { getSnapshot as getSupportSnapshot } from '@/supports/state';
+import {
+  buildSupportsFromPainter,
+  isEffectiveRegionVisible,
+  previewSupportsFromPainter,
+} from '../builder/painterSupportBuilder';
+import type { FailedPlacementCandidate, PipelineExecutionResult } from '../core/types';
+import { countLinkedSupportsForRoi } from '../state/reconcileSupportGraph';
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
-import { useModelDirtySinceBuild } from '../viewport/viewportHoverState';
-import { painterLitChipStyle } from './PainterLitToggle';
+import { isModelDirtySinceBuild, useModelDirtySinceBuild } from '../viewport/viewportHoverState';
+import { PainterLitToggle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
-const STAGE_CHIPS: ReadonlyArray<{ key: ModifierOperationType; label: MessageDescriptor; color: string }> = [
-  { key: 'minima', label: msg`Minima`, color: STAGE_COLORS.minima },
-  { key: 'perimeter', label: msg`Perimeter`, color: STAGE_COLORS.perimeter },
-  { key: 'infill', label: msg`Infill`, color: STAGE_COLORS.infill },
-];
-
 function formatFailedBadge(count: number, translate: TranslateFn): string {
   return translate(msg`${count} failed`);
-}
-function formatBuildSummary(placed: number, braces: number, failed: number, translate: TranslateFn): string {
-  return failed > 0
-    ? translate(msg`Built ${placed} supports (${braces} braces, ${failed} failed)`)
-    : translate(msg`Built ${placed} supports (${braces} braces)`);
-}
-function formatDurationMs(ms: number, translate: TranslateFn): string {
-  const rounded = Math.round(ms);
-  return translate(msg`${rounded} ms`);
-}
-function formatBlockedSuppressed(suppressed: number, blocked: number, translate: TranslateFn): string {
-  return translate(msg`${suppressed} suppressed · ${blocked} blocked`);
 }
 
 export interface CandidateDiagnosticsBarProps {
@@ -45,44 +32,54 @@ export interface CandidateDiagnosticsBarProps {
   lastPipelineResult: PipelineExecutionResult | null;
   failedCandidates: readonly FailedPlacementCandidate[];
   activeFailureIndex: number | null;
-  isolatedStage: string | null;
+  isolatedStage?: string | null;
 }
 
 export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = ({
-  currentModelId, hasEnforcerRegions, lastPipelineResult, failedCandidates, activeFailureIndex, isolatedStage,
+  currentModelId, hasEnforcerRegions, lastPipelineResult, failedCandidates, activeFailureIndex,
 }) => {
   const { _ } = useLingui();
-  const fmt = useLocaleFormat();
-  const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const isDirtySinceBuild = useModelDirtySinceBuild(currentModelId);
 
-  const setIsolatedStage = useSupportPainterStore((s) => s.setIsolatedStage);
+  const instantMode = useSupportPainterStore((s) => s.instantMode);
+  const setInstantMode = useSupportPainterStore((s) => s.setInstantMode);
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const setFailedCandidates = useSupportPainterStore((s) => s.setFailedCandidates);
   const clearStagingPreview = useSupportPainterStore((s) => s.clearStagingPreview);
 
-  const stageCounts = useMemo(() => {
-    const counts: Record<ModifierOperationType, number> = { minima: 0, perimeter: 0, infill: 0 };
-    if (lastPipelineResult) {
-      for (const c of lastPipelineResult.acceptedCandidates) counts[c.stage] = (counts[c.stage] ?? 0) + 1;
-    }
-    return counts;
-  }, [lastPipelineResult]);
-
   const handlePreview = () => {
     if (!currentModelId) return;
     const ctx = getPainterViewportContext(currentModelId);
-    if (!ctx) { setStatusMessage(_(msg`Viewport mesh unavailable for preview.`)); return; }
+    if (!ctx) return;
     previewSupportsFromPainter(currentModelId, ctx.mesh);
-    setStatusMessage(null);
   };
 
   const handleBuild = () => {
     if (!currentModelId) return;
     const ctx = getPainterViewportContext(currentModelId);
-    if (!ctx) { setStatusMessage(_(msg`Viewport mesh unavailable for build.`)); return; }
-    const out = buildSupportsFromPainter(currentModelId, ctx.mesh);
-    setStatusMessage(formatBuildSummary(out.placedCount, out.bracesAdded, out.failedCandidates.length, _));
+    if (!ctx) return;
+    buildSupportsFromPainter(currentModelId, ctx.mesh);
+  };
+
+  const handleToggleInstantMode = (next: boolean) => {
+    setInstantMode(next);
+    if (!next || !currentModelId) return;
+    const ctx = getPainterViewportContext(currentModelId);
+    if (!ctx) return;
+    const s = useSupportPainterStore.getState();
+    const modelRegions = s.currentModelId === currentModelId ? s.regions : (s.regionsByModel.get(currentModelId) ?? []);
+    const modelSlots = s.currentModelId === currentModelId ? s.slots : (s.slotsByModel.get(currentModelId) ?? s.slots);
+    const modelSlotConfigs = s.currentModelId === currentModelId ? s.slotConfigs : (s.slotConfigsByModel.get(currentModelId) ?? s.slotConfigs);
+    const visibleEnforcers = modelRegions.filter(
+      (r) => r.slotId !== 0 && !modelSlotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, modelSlots),
+    );
+    if (visibleEnforcers.length === 0) return;
+    const supportSnap = getSupportSnapshot();
+    const unbuiltIds = visibleEnforcers.filter((r) => countLinkedSupportsForRoi(supportSnap, r.id) === 0).map((r) => r.id);
+    const targetIds = unbuiltIds.length > 0 ? unbuiltIds : (isModelDirtySinceBuild(currentModelId) ? visibleEnforcers.map((r) => r.id) : []);
+    if (targetIds.length > 0) {
+      buildSupportsFromPainter(currentModelId, ctx.mesh, { regionIds: targetIds, replaceExistingRoiSupports: true });
+    }
   };
 
   const focusFailureAt = (nextIndex: number) => {
@@ -123,44 +120,27 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
           )}
         </Button>
         {lastPipelineResult && (
-          <IconButton variant="ghost" size="xs" data-testid="clear-staging-btn" aria-label={_(msg`Clear candidate preview`)} title={_(msg`Clear candidate preview`)} onClick={() => { clearStagingPreview(currentModelId ?? undefined); setStatusMessage(null); }}>
+          <IconButton variant="ghost" size="xs" data-testid="clear-staging-btn" aria-label={_(msg`Clear candidate preview`)} title={_(msg`Clear candidate preview`)} onClick={() => clearStagingPreview(currentModelId ?? undefined)}>
             <X className="w-3.5 h-3.5" />
           </IconButton>
         )}
       </div>
 
-      {lastPipelineResult && (
-        <div className="flex flex-col gap-1">
-          <div className="flex flex-wrap items-center gap-1" data-testid="stage-breadcrumb-chips">
-            <button type="button" data-testid="stage-chip-all" aria-pressed={isolatedStage === null} onClick={() => setIsolatedStage(null)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle(isolatedStage === null)}>
-              <span><Trans>All</Trans></span>
-              <span className="font-mono tabular-nums">{fmt.number(lastPipelineResult.acceptedCandidates.length)}</span>
-            </button>
-            {STAGE_CHIPS.map((chip) => {
-              const active = isolatedStage === chip.key;
-              return (
-                <button key={chip.key} type="button" data-testid={`stage-chip-${chip.key}`} aria-pressed={active} onClick={() => setIsolatedStage(active ? null : chip.key)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle(active, chip.color)}>
-                  <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: chip.color }} />
-                  <span>{_(chip.label)}</span>
-                  <span className="font-mono tabular-nums">{fmt.number(stageCounts[chip.key])}</span>
-                </button>
-              );
-            })}
-            <span className="ml-auto font-mono tabular-nums text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
-              {formatDurationMs(lastPipelineResult.totalDurationMs, _)}
-            </span>
-          </div>
-          <div className="font-mono tabular-nums text-[9.5px]" style={{ color: 'var(--text-muted)' }}>
-            {formatBlockedSuppressed(lastPipelineResult.suppressedCandidates.length, lastPipelineResult.blockedCandidates.length, _)}
-          </div>
-        </div>
-      )}
-
-      {statusMessage && (
-        <div data-testid="build-status-message" className="text-[10.5px] font-medium" style={{ color: 'var(--text-strong)' }}>
-          {statusMessage}
-        </div>
-      )}
+      <PainterLitToggle
+        data-testid="instant-mode-toggle"
+        checked={instantMode}
+        onChange={handleToggleInstantMode}
+        size="sm"
+        className="w-full justify-between"
+        label={_(msg`Instant Mode`)}
+        title={_(msg`Automatically build supports for each painted region`)}
+      >
+        <span className="inline-flex items-center gap-1">
+          <Zap className="w-3 h-3" />
+          <Trans>Instant Mode</Trans>
+        </span>
+        <span>{instantMode ? <Trans>On</Trans> : <Trans>Off</Trans>}</span>
+      </PainterLitToggle>
 
       {failedCandidates.length > 0 && (
         <div data-testid="failure-diagnostics-strip" className="flex flex-col gap-1 rounded border p-1.5 text-[10.5px]" style={{ background: 'var(--surface-0)', borderColor: 'var(--danger)' }}>

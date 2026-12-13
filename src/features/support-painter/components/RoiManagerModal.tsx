@@ -14,11 +14,17 @@ import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
 import { getSnapshot as getSupportSnapshot, subscribe as subscribeSupports } from '@/supports/state';
 import { MODEL_ID_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
+import { previewSupportsFromPainter } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { getRegionMinZ } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
-import { focusPainterRoiInViewport } from '../viewport/cameraFocusHelper';
-import { closeRoiManagerModal, useRoiManagerModalOpen } from '../viewport/viewportHoverState';
+import { focusPainterRoiInViewport, getPainterViewportContext } from '../viewport/cameraFocusHelper';
+import {
+  closeRoiManagerModal,
+  isModelDirtySinceBuild,
+  setModalPeeking,
+  useRoiManagerModalOpen,
+} from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 import { painterLitChipStyle } from './PainterLitToggle';
 import { formatStackSummaryTooltip } from './RoiListItem';
@@ -67,13 +73,16 @@ export const RoiManagerModal: React.FC = () => {
 
   useEffect(() => {
     if (!isPeeking) return;
-    const stop = () => setIsPeeking(false);
+    const stop = () => { setIsPeeking(false); setModalPeeking(false); };
     const events = ['pointerup', 'pointercancel', 'blur'] as const;
     events.forEach((ev) => window.addEventListener(ev, stop));
-    return () => events.forEach((ev) => window.removeEventListener(ev, stop));
+    return () => {
+      events.forEach((ev) => window.removeEventListener(ev, stop));
+      setModalPeeking(false);
+    };
   }, [isPeeking]);
 
-  const handleClose = () => { setIsPeeking(false); setRenamingId(null); closeRoiManagerModal(); };
+  const handleClose = () => { setIsPeeking(false); setModalPeeking(false); setRenamingId(null); closeRoiManagerModal(); };
   useEscapeToClose(open, handleClose);
 
   const candidateCountByRoi = useMemo(() => {
@@ -155,6 +164,17 @@ export const RoiManagerModal: React.FC = () => {
     for (const id of selectedRegionIds) reassignRegionSlot(id, nextSlotId);
   };
 
+  const handleStartPeek = (e: React.PointerEvent) => {
+    e.preventDefault();
+    setIsPeeking(true);
+    setModalPeeking(true);
+    const s = useSupportPainterStore.getState();
+    const ctx = currentModelId ? getPainterViewportContext(currentModelId) : null;
+    if (currentModelId && ctx && (!s.showCandidatePreview || !s.lastPipelineResult || isModelDirtySinceBuild(currentModelId))) {
+      previewSupportsFromPainter(currentModelId, ctx.mesh);
+    }
+  };
+
   return createPortal(
     <div
       data-testid="roi-manager-modal"
@@ -184,7 +204,7 @@ export const RoiManagerModal: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
-            <Button variant="secondary" size="xs" data-testid="roi-manager-hold-peek-btn" title={_(msg`Hold to peek at 3D viewport`)} onPointerDown={(e) => { e.preventDefault(); setIsPeeking(true); }} className="gap-1.5">
+            <Button variant="secondary" size="xs" data-testid="roi-manager-hold-peek-btn" title={_(msg`Hold to peek at 3D viewport`)} onPointerDown={handleStartPeek} className="gap-1.5">
               <Eye className="w-3.5 h-3.5" /><Trans>Hold to Peek</Trans>
             </Button>
             <IconButton variant="surface" size="sm" aria-label={_(msg`Close`)} onClick={handleClose}><X className="w-4 h-4" /></IconButton>

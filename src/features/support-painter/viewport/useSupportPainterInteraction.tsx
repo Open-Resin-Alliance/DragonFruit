@@ -357,13 +357,14 @@ export function useSupportPainterInteraction(
       if (active.brush.shape === 'stamp2d') {
         const anchor = toWorldHitAnchor(hit, meshRef.current, mouse);
         if (anchor) {
-          const stroke = beginDeltaStroke(strokeMode);
+          activeStroke = beginDeltaStroke(strokeMode);
+          isDragging = true; setSupportPainterStrokeActive(true); safeCapture(canvas, e.pointerId);
           const effectiveBrush = strokeMode === 'erase' ? { ...active.brush, toolMode: 'erase' as const } : active.brush;
           getSessionTools().raycaster.paintStamp2D(
             anchor.worldPoint, anchor.faceIndex, anchor.worldNormal, camera, meshRef.current,
-            effectiveBrush, stroke.regionId, false, stroke.execOptions,
+            effectiveBrush, activeStroke.regionId, false, activeStroke.execOptions,
           );
-          commitStroke();
+          useSupportPainterStore.getState().bumpOverlayVersion();
         }
         e.preventDefault(); e.stopPropagation(); return;
       }
@@ -389,6 +390,7 @@ export function useSupportPainterInteraction(
       );
 
       if (!isDragging || !activeStroke) return;
+      if (s.brush.shape === 'stamp2d') { e.preventDefault(); e.stopPropagation(); return; }
       const effectiveBrush = activeStroke.mode === 'erase' ? { ...s.brush, toolMode: 'erase' as const } : s.brush;
       if (effectiveBrush.shape === 'circle' || effectiveBrush.shape === 'sphere') {
         const step = processContinuousDragSamples({

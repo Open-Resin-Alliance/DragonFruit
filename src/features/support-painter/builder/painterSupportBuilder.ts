@@ -53,6 +53,7 @@ export interface PainterPreviewOptions {
 export interface PainterBuildOptions extends PainterPreviewOptions {
   replaceExistingRoiSupports?: boolean;
   autoBrace?: boolean;
+  skipHistory?: boolean;
 }
 
 export interface PainterBuildOutcome {
@@ -395,21 +396,23 @@ export function buildSupportsFromPainter(
   if (placedCount > 0 || purgedCount > 0) {
     const afterCommit = cloneSupportState(draft);
     setSnapshot(draft);
-    pushSupportHistory(
-      {
-        type: SUPPORT_EDIT_REPLACE,
-        description: PAINTER_BUILD_HISTORY_MSG,
-        payload: { before, after: afterCommit },
-      },
-      { payloadOwned: true },
-    );
+    if (!options?.skipHistory) {
+      pushSupportHistory(
+        {
+          type: SUPPORT_EDIT_REPLACE,
+          description: PAINTER_BUILD_HISTORY_MSG,
+          payload: { before, after: afterCommit },
+        },
+        { payloadOwned: true },
+      );
+    }
   }
 
   const store = useSupportPainterStore.getState();
   store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
   store.setFailedCandidates(failedCandidates, modelId);
   store.setShowCandidatePreview(false);
-  clearModelDirtySinceBuild(modelId);
+  if (!options?.skipHistory) clearModelDirtySinceBuild(modelId);
 
   return { pipelineResult, placedCount, failedCandidates, purgedCount, bracesAdded };
 }

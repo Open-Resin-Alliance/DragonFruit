@@ -47,6 +47,7 @@ export interface ViewportTransientSnapshot {
   newSeamLock: boolean;
   ephemeralEraseHeld: boolean;
   overhangPromoteMode: boolean;
+  modalPeeking: boolean;
   dirtySinceBuildVersion: number;
 }
 
@@ -61,6 +62,7 @@ let snapshot: ViewportTransientSnapshot = {
   newSeamLock: false,
   ephemeralEraseHeld: false,
   overhangPromoteMode: false,
+  modalPeeking: false,
   dirtySinceBuildVersion: 0,
 };
 const listeners = new Set<() => void>();
@@ -226,8 +228,8 @@ export function requestRoiListFocus(): void {
 }
 
 export function resetTransientPainterModes(): void {
-  if (!snapshot.stackModal.open && !snapshot.roiManagerModalOpen && !snapshot.overhangPromoteMode && !snapshot.ephemeralEraseHeld) return;
-  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL, roiManagerModalOpen: false, overhangPromoteMode: false, ephemeralEraseHeld: false };
+  if (!snapshot.stackModal.open && !snapshot.roiManagerModalOpen && !snapshot.overhangPromoteMode && !snapshot.ephemeralEraseHeld && !snapshot.modalPeeking) return;
+  snapshot = { ...snapshot, stackModal: DEFAULT_STACK_MODAL, roiManagerModalOpen: false, overhangPromoteMode: false, ephemeralEraseHeld: false, modalPeeking: false };
   emit();
 }
 
@@ -288,6 +290,14 @@ export function setOverhangPromoteMode(active: boolean): void {
   emit();
 }
 
+export function getModalPeeking(): boolean { return snapshot.modalPeeking; }
+
+export function setModalPeeking(active: boolean): void {
+  if (snapshot.modalPeeking === active) return;
+  snapshot = { ...snapshot, modalPeeking: active };
+  emit();
+}
+
 export function isModelDirtySinceBuild(modelId: string | null | undefined): boolean {
   return Boolean(modelId && dirtySinceBuildByModel.has(modelId));
 }
@@ -316,12 +326,14 @@ export function clearViewportTransientState(modelId?: string): void {
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
   const clearErase = snapshot.ephemeralEraseHeld;
   const clearPromote = snapshot.overhangPromoteMode;
-  if (!clearLasso && !clearErase && !clearPromote) return;
+  const clearPeek = snapshot.modalPeeking;
+  if (!clearLasso && !clearErase && !clearPromote && !clearPeek) return;
   snapshot = {
     ...snapshot,
     lasso: clearLasso ? null : snapshot.lasso,
     ephemeralEraseHeld: false,
     overhangPromoteMode: false,
+    modalPeeking: false,
   };
   emit();
 }
@@ -336,6 +348,7 @@ const selectRoiManagerModalOpen = (s: ViewportTransientSnapshot) => s.roiManager
 const selectNewSeamLock = (s: ViewportTransientSnapshot) => s.newSeamLock;
 const selectEphemeralEraseHeld = (s: ViewportTransientSnapshot) => s.ephemeralEraseHeld;
 const selectOverhangPromoteMode = (s: ViewportTransientSnapshot) => s.overhangPromoteMode;
+const selectModalPeeking = (s: ViewportTransientSnapshot) => s.modalPeeking;
 
 export function usePainterHoverState(modelId: string): PainterHoverState | null {
   const getSnapshot = useCallback(() => getPainterHoverState(modelId), [modelId]);
@@ -365,6 +378,7 @@ export function useRoiManagerModalOpen(): boolean { return useTransientSelector(
 export function useNewSeamLock(): boolean { return useTransientSelector(selectNewSeamLock); }
 export function useEphemeralEraseHeld(): boolean { return useTransientSelector(selectEphemeralEraseHeld); }
 export function useOverhangPromoteMode(): boolean { return useTransientSelector(selectOverhangPromoteMode); }
+export function useModalPeeking(): boolean { return useTransientSelector(selectModalPeeking); }
 
 export function useModelDirtySinceBuild(modelId: string | null | undefined): boolean {
   const selector = useCallback(
