@@ -1,4 +1,5 @@
 export * from './overlayShaders';
+export * from './overlayBufferArena';
 export * from './overlayBufferPool';
 export * from './PaintedOverlayMesh';
 export * from './CandidateStagingOverlay';

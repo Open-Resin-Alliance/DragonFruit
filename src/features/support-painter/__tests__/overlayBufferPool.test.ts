@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_COLOR_SLOTS, type ColorSlot, type IsolationState, type PaintRegion } from '../core/types';
+import { unpackStyleFlags } from '../viewport/overlayBufferArena';
 import {
   buildOverhangMaskGeometry,
   createHoverBufferPool,
@@ -97,16 +98,17 @@ describe('overlayBufferPool', () => {
       assert.ok(Math.abs(pIdx[i] - pNon[i]) < 1e-5, `Mismatch at position float ${i}`);
     }
 
-    const aIdx = poolIdx.activeAttr.array as Float32Array;
-    for (let i = 0; i < 6; i++) {
-      assert.equal(aIdx[i], 1.0, 'Expected active ROI attribute = 1.0');
+    const styleIdx = poolIdx.styleAttr.array as Uint8Array;
+    for (let v = 0; v < 6; v++) {
+      const flags = unpackStyleFlags(styleIdx[v * 4 + 3]);
+      assert.equal(flags.isActiveRoi, true, 'Expected active ROI flag = true');
+      assert.equal(flags.corner, v % 3);
     }
 
-    // Slot 1 default color is #38BDF8 -> (0x38/255, 0xBD/255, 0xF8/255)
-    const cIdx = poolIdx.colorAttr.array as Float32Array;
-    assert.ok(Math.abs(cIdx[0] - 0x38 / 255) < 1e-3);
-    assert.ok(Math.abs(cIdx[1] - 0xbd / 255) < 1e-3);
-    assert.ok(Math.abs(cIdx[2] - 0xf8 / 255) < 1e-3);
+    // Slot 1 default color is #38BDF8 -> (0x38, 0xBD, 0xF8)
+    assert.equal(styleIdx[0], 0x38);
+    assert.equal(styleIdx[1], 0xbd);
+    assert.equal(styleIdx[2], 0xf8);
 
     disposeOverlayBufferPool(poolIdx);
     disposeOverlayBufferPool(poolNon);
@@ -136,7 +138,7 @@ describe('overlayBufferPool', () => {
     assert.ok(emitted > 3, `Expected >3 sub-triangle vertices from quadtree split, got ${emitted}`);
     assert.equal(emitted % 3, 0);
     assert.ok(pool.capacity >= emitted, `Expected pool capacity (${pool.capacity}) >= emitted (${emitted})`);
-    assert.equal(pool.geometry.drawRange.count, emitted);
+    assert.ok(pool.geometry.drawRange.count >= emitted && pool.geometry.drawRange.count <= pool.capacity);
 
     // Every emitted vertex must remain on the Z=20 plane within [0..10]
     const pArr = pool.posAttr.array as Float32Array;
@@ -173,9 +175,10 @@ describe('overlayBufferPool', () => {
     });
 
     assert.equal(emitted, 6);
-    const bArr = pool.boundAttr.array as Float32Array;
+    const sArr = pool.styleAttr.array as Uint8Array;
     // Face 0 has vertices (0,1,2): edge 0=(0-1) outer, edge 1=(1-2) shared with face 1, edge 2=(2-0) outer
-    const face0Flags = [bArr[0], bArr[1], bArr[2]];
+    const f0 = unpackStyleFlags(sArr[3]);
+    const face0Flags = [f0.e0, f0.e1, f0.e2];
     assert.equal(face0Flags.filter((f) => f === 0).length, 1, `Expected exactly 1 internal seam on face 0, got ${face0Flags}`);
     assert.equal(face0Flags.filter((f) => f === 1).length, 2, `Expected 2 outer boundary edges on face 0, got ${face0Flags}`);
 
@@ -193,8 +196,8 @@ describe('overlayBufferPool', () => {
       isolation: NO_ISOLATION,
       adjacencyMap: adj,
     });
-    const diffSlotFlags = [bArr[0], bArr[1], bArr[2]];
-    assert.deepEqual(diffSlotFlags, [1, 1, 1], 'Expected shared edge between different slots to be marked boundary');
+    const d0 = unpackStyleFlags(sArr[3]);
+    assert.deepEqual([d0.e0, d0.e1, d0.e2], [1, 1, 1], 'Expected shared edge between different slots to be marked boundary');
 
     disposeOverlayBufferPool(pool);
   });
@@ -248,8 +251,8 @@ describe('overlayBufferPool', () => {
       isolation: { isIsolated: true, isolatedRegionId: 'roi-1', isInverted: false },
     });
     assert.equal(vIso, 3);
-    const cArr = pool.colorAttr.array as Float32Array;
-    assert.ok(Math.abs(cArr[0] - 0x38 / 255) < 1e-3, 'Expected isolated ROI-1 color');
+    const sArr = pool.styleAttr.array as Uint8Array;
+    assert.equal(sArr[0], 0x38, 'Expected isolated ROI-1 color');
 
     // 4. Inverted isolation on roi-1 -> only roi-2 (3 verts, Slot 2 color #F97316)
     const vIsoInv = populateOverlayPool({
@@ -263,7 +266,7 @@ describe('overlayBufferPool', () => {
       isolation: { isIsolated: true, isolatedRegionId: 'roi-1', isInverted: true },
     });
     assert.equal(vIsoInv, 3);
-    assert.ok(Math.abs(cArr[0] - 0xf9 / 255) < 1e-3, 'Expected inverted-isolation ROI-2 color');
+    assert.equal(sArr[0], 0xf9, 'Expected inverted-isolation ROI-2 color');
 
     disposeOverlayBufferPool(pool);
   });

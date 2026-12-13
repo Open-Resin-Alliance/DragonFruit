@@ -35,6 +35,29 @@ export class OverlayTreeManager {
   private totalTriangleCount = 0;
   private onChangeListeners = new Set<() => void>();
   private deltaBefore: Map<number, OverlayTreeNode | null> | null = null;
+  private dirtyFaces = new Set<number>();
+  private fullRebuildNeeded = false;
+
+  public markDirtyFace(faceId: number): void {
+    if (!this.fullRebuildNeeded) this.dirtyFaces.add(faceId);
+  }
+
+  public markFullRebuild(): void {
+    this.fullRebuildNeeded = true;
+    this.dirtyFaces.clear();
+  }
+
+  public hasDirtyChanges(): boolean {
+    return this.fullRebuildNeeded || this.dirtyFaces.size > 0;
+  }
+
+  public consumeDirtyFaces(): { fullRebuild: boolean; faces: Set<number> } {
+    const fullRebuild = this.fullRebuildNeeded;
+    const faces = this.dirtyFaces;
+    this.fullRebuildNeeded = false;
+    this.dirtyFaces = new Set<number>();
+    return { fullRebuild, faces };
+  }
 
   public beginDeltaCapture(): void { this.deltaBefore = new Map(); }
   public discardDeltaCapture(): void { this.deltaBefore = null; }
@@ -51,6 +74,7 @@ export class OverlayTreeManager {
   }
 
   private recordBeforeFace = (faceId: number): void => {
+    this.markDirtyFace(faceId);
     if (this.deltaBefore && !this.deltaBefore.has(faceId)) {
       this.deltaBefore.set(faceId, cloneOverlayTreeNode(this.tree.trees.get(faceId) ?? null));
     }
@@ -93,10 +117,12 @@ export class OverlayTreeManager {
 
   public clearAll(): void {
     this.tree.trees.clear();
+    this.markFullRebuild();
   }
 
   public loadTree(tree: OverlayTree): void {
     this.tree = tree;
+    this.markFullRebuild();
   }
 
   public getRegionsForFace(faceId: number): string[] {
@@ -216,7 +242,7 @@ export class OverlayTreeManager {
   }
 
   public splitNode(
-    _faceId: number,
+    faceId: number,
     node: OverlayTreeNode,
     splitEdge: 0 | 1 | 2,
     splitRatio: number,
@@ -225,6 +251,7 @@ export class OverlayTreeManager {
       throw new Error('Cannot split a node that is already subdivided');
     }
 
+    this.markDirtyFace(faceId);
     const inheritedRegion = node.regionId;
     node.regionId = undefined;
     node.splitEdge = splitEdge;
@@ -276,35 +303,44 @@ export class OverlayTreeManager {
   }
 
   public reassignRegion(oldRegionId: string, newRegionId: string): void {
-    const visit = (node: OverlayTreeNode) => {
-      if (node.regionId === oldRegionId) node.regionId = newRegionId;
+    const visit = (node: OverlayTreeNode): boolean => {
+      let changed = false;
+      if (node.regionId === oldRegionId) { node.regionId = newRegionId; changed = true; }
       if (node.children) {
-        for (let i = 0; i < node.children.length; i++) visit(node.children[i]);
+        for (let i = 0; i < node.children.length; i++) if (visit(node.children[i])) changed = true;
       } else if (node.leftChild || node.rightChild) {
-        if (node.leftChild) visit(node.leftChild);
-        if (node.rightChild) visit(node.rightChild);
+        if (node.leftChild && visit(node.leftChild)) changed = true;
+        if (node.rightChild && visit(node.rightChild)) changed = true;
       }
+      return changed;
     };
-    this.tree.trees.forEach((root) => visit(root));
+    this.tree.trees.forEach((root, faceId) => {
+      if (visit(root)) this.markDirtyFace(faceId);
+    });
   }
 
   public clearRegion(regionId: string): void {
     const facesToDelete: number[] = [];
-    const stripRegion = (n: OverlayTreeNode) => {
-      if (n.regionId === regionId) n.regionId = undefined;
+    const stripRegion = (n: OverlayTreeNode): boolean => {
+      let changed = false;
+      if (n.regionId === regionId) { n.regionId = undefined; changed = true; }
       if (n.children) {
-        for (let i = 0; i < n.children.length; i++) stripRegion(n.children[i]);
+        for (let i = 0; i < n.children.length; i++) if (stripRegion(n.children[i])) changed = true;
       } else if (n.leftChild || n.rightChild) {
-        if (n.leftChild) stripRegion(n.leftChild);
-        if (n.rightChild) stripRegion(n.rightChild);
+        if (n.leftChild && stripRegion(n.leftChild)) changed = true;
+        if (n.rightChild && stripRegion(n.rightChild)) changed = true;
       }
+      return changed;
     };
 
     this.tree.trees.forEach((root, faceId) => {
-      stripRegion(root);
+      if (stripRegion(root)) this.markDirtyFace(faceId);
       if (!hasPaintedLeaf(root)) facesToDelete.push(faceId);
     });
-    for (const faceId of facesToDelete) this.tree.trees.delete(faceId);
+    for (const faceId of facesToDelete) {
+      this.tree.trees.delete(faceId);
+      this.markDirtyFace(faceId);
+    }
   }
 
   public pickLeafRegion(faceId: number, barycentric: BaryCoord | THREE.Vector3): string | null {
@@ -369,6 +405,7 @@ export class OverlayTreeManager {
 
     this.totalTriangleCount = totalCount;
     this.tree = { trees: nextTrees };
+    this.markFullRebuild();
     return true;
   }
 }

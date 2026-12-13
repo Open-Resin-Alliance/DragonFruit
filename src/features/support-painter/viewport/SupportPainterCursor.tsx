@@ -7,8 +7,9 @@ import { Line } from '@react-three/drei';
 import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
-import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
-import { walkSmartFill, walkSmartSurface } from '../brushes/smartFillFlood';
+import { getOrBuildAdjacencyMap, getOrScheduleMacroNormals } from '../brushes/meshAdjacency';
+import { walkSmartSurface } from '../brushes/smartFillFlood';
+import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
 import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
@@ -40,29 +41,15 @@ const _viewDirWorld = new THREE.Vector3();
 const _cameraDirLocal = new THREE.Vector3();
 
 interface IdleGateSnapshot {
-  valid: boolean;
-  meshUuid: string;
-  ndcX: number;
-  ndcY: number;
-  camWorld: Float64Array;
-  camProj: Float64Array;
-  meshWorld: Float64Array;
-  brushShape: BrushSettings['shape'];
-  toolMode: BrushSettings['toolMode'];
-  radiusMm: number;
-  smartFillMode: BrushSettings['smartFillMode'];
-  smartSurface: boolean;
-  smartFillAngleDeg: number;
-  overhangOnly: boolean;
-  overhangAngleDeg: number;
-  ridgeAngleDeg: number | undefined;
-  ridgeConvexity: BrushSettings['ridgeConvexity'];
-  useMacroNormals: boolean | undefined;
-  clipLower: number | null;
-  clipUpper: number | null;
-  activeSlotId: number;
-  overhangPromoteMode: boolean;
-  strokeActive: boolean;
+  valid: boolean; meshUuid: string; ndcX: number; ndcY: number;
+  camWorld: Float64Array; camProj: Float64Array; meshWorld: Float64Array;
+  brushShape: BrushSettings['shape']; toolMode: BrushSettings['toolMode']; radiusMm: number;
+  smartFillMode: BrushSettings['smartFillMode']; smartSurface: boolean; smartFillAngleDeg: number;
+  overhangOnly: boolean; overhangAngleDeg: number; ridgeAngleDeg: number | undefined;
+  ridgeConvexity: BrushSettings['ridgeConvexity']; useMacroNormals: boolean | undefined;
+  normalsRef: Float32Array | null;
+  clipLower: number | null; clipUpper: number | null; activeSlotId: number;
+  overhangPromoteMode: boolean; strokeActive: boolean;
 }
 
 function createIdleGateSnapshot(): IdleGateSnapshot {
@@ -71,7 +58,7 @@ function createIdleGateSnapshot(): IdleGateSnapshot {
     camWorld: new Float64Array(16), camProj: new Float64Array(16), meshWorld: new Float64Array(16),
     brushShape: 'smartFill', toolMode: 'paint', radiusMm: 0, smartFillMode: 'planar',
     smartSurface: true, smartFillAngleDeg: 0, overhangOnly: false, overhangAngleDeg: 0,
-    ridgeAngleDeg: undefined, ridgeConvexity: undefined, useMacroNormals: undefined,
+    ridgeAngleDeg: undefined, ridgeConvexity: undefined, useMacroNormals: undefined, normalsRef: null,
     clipLower: null, clipUpper: null, activeSlotId: -1, overhangPromoteMode: false, strokeActive: false,
   };
 }
@@ -86,44 +73,28 @@ function mat16Set(dst: Float64Array, src: ArrayLike<number>): void {
 }
 
 function computeHoverFaces(
-  brush: BrushSettings,
-  hitFace: number,
-  hitPointWorld: THREE.Vector3,
-  localPoint: THREE.Vector3,
-  rLocal: number,
-  mesh: THREE.Mesh,
-  camera: THREE.Camera,
-  invMatrix: THREE.Matrix4,
-): number[] {
-  if (brush.toolMode === 'select' || brush.toolMode === 'eyedropper') return [];
+  brush: BrushSettings, hitFace: number, hitPointWorld: THREE.Vector3, localPoint: THREE.Vector3,
+  rLocal: number, mesh: THREE.Mesh, camera: THREE.Camera, invMatrix: THREE.Matrix4,
+  smartFillCache: SmartFillHoverCache,
+): { faceIds: number[]; cacheHit: boolean; truncated: boolean } {
+  if (brush.toolMode === 'select' || brush.toolMode === 'eyedropper') return { faceIds: [], cacheHit: false, truncated: false };
   if (brush.shape === 'circle' && brush.smartSurface) {
     _viewDirWorld.subVectors(hitPointWorld, camera.position).normalize();
     _cameraDirLocal.copy(_viewDirWorld).transformDirection(invMatrix).normalize();
     const walked = walkSmartSurface(hitFace, rLocal, localPoint.clone(), mesh, {
-      dihedralAngleDeg: brush.dihedralAngleDeg,
-      cameraDir: _cameraDirLocal,
-      overhangOnly: brush.overhangOnly,
-      overhangAngleDeg: brush.overhangAngleDeg,
-      useMacroNormals: brush.useMacroNormals,
+      dihedralAngleDeg: brush.dihedralAngleDeg, cameraDir: _cameraDirLocal,
+      overhangOnly: brush.overhangOnly, overhangAngleDeg: brush.overhangAngleDeg, useMacroNormals: brush.useMacroNormals,
     });
-    return Array.from(new Set([...walked.faceIds, ...walked.boundaryFaceIds]));
+    return { faceIds: Array.from(new Set([...walked.faceIds, ...walked.boundaryFaceIds])), cacheHit: false, truncated: false };
   }
   if (brush.shape === 'smartFill') {
     const map = getOrBuildAdjacencyMap(mesh.geometry);
-    return walkSmartFill(map, hitFace, {
-      mode: brush.smartFillMode,
-      dihedralAngleDeg: brush.dihedralAngleDeg,
-      overhangOnly: brush.overhangOnly,
-      overhangAngleDeg: brush.overhangAngleDeg,
-      matrixWorld: mesh.matrixWorld,
-      ridgeAngleDeg: brush.ridgeAngleDeg,
-      ridgeConvexity: brush.ridgeConvexity,
-      infillSlivers: brush.infillSlivers,
-      infillHoles: brush.infillHoles,
-      useMacroNormals: brush.useMacroNormals,
+    const res = smartFillCache.query({
+      geometryUuid: mesh.geometry.uuid, map, hitFace, brush, matrixWorld: mesh.matrixWorld,
     });
+    return { faceIds: res.faces, cacheHit: res.cacheHit, truncated: res.truncated };
   }
-  return brush.shape === 'facet' ? [hitFace] : [];
+  return { faceIds: brush.shape === 'facet' ? [hitFace] : [], cacheHit: false, truncated: false };
 }
 
 export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
@@ -140,6 +111,8 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const areaRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const lastHoverFaceRef = useRef<number | null>(null);
+  const lastHoverSourceRef = useRef<'smartFill' | 'other' | null>(null);
+  const smartFillCacheRef = useRef<SmartFillHoverCache | null>(null);
   const idleGateRef = useRef<IdleGateSnapshot | null>(null);
   const [liveHoverPoint, setLiveHoverPoint] = useState<THREE.Vector3 | null>(null);
 
@@ -170,6 +143,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
 
   useEffect(() => {
     lastHoverFaceRef.current = null;
+    lastHoverSourceRef.current = null;
     if (idleGateRef.current) idleGateRef.current.valid = false;
   }, [brush, modelId, overhangPromoteMode]);
 
@@ -180,6 +154,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) {
         lastHoverFaceRef.current = null;
+        lastHoverSourceRef.current = null;
         if (currentModelId === modelId) setPainterHoverState(null);
       }
       return;
@@ -199,7 +174,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       if (idleGateRef.current) idleGateRef.current.valid = false;
       setLiveHoverPoint(null);
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
-      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
+      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; lastHoverSourceRef.current = null; setPainterHoverState(null); }
     };
 
     canvas.addEventListener('pointermove', onMove);
@@ -207,7 +182,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     return () => {
       canvas.removeEventListener('pointermove', onMove);
       canvas.removeEventListener('pointerleave', onLeave);
-      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
+      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; lastHoverSourceRef.current = null; setPainterHoverState(null); }
     };
   }, [currentModelId, gl.domElement, modelId, visible]);
 
@@ -242,6 +217,10 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const camP = camera.projectionMatrix.elements;
     const meshW = mesh.matrixWorld.elements;
 
+    const activeNormalsRef = brush.shape === 'smartFill' && brush.useMacroNormals
+      ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(mesh.geometry)).normals
+      : null;
+
     // Stationary idle gate: skip raycast & hover work when pointer, camera, mesh, brush, clip & stroke state are unchanged
     if (
       gate.valid &&
@@ -259,6 +238,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       gate.ridgeAngleDeg === brush.ridgeAngleDeg &&
       gate.ridgeConvexity === brush.ridgeConvexity &&
       gate.useMacroNormals === brush.useMacroNormals &&
+      gate.normalsRef === activeNormalsRef &&
       gate.clipLower === clip.lower &&
       gate.clipUpper === clip.upper &&
       gate.activeSlotId === activeSlotId &&
@@ -271,6 +251,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       return;
     }
 
+    if (gate.normalsRef !== activeNormalsRef) lastHoverFaceRef.current = null;
     gate.valid = true;
     gate.meshUuid = mesh.uuid;
     gate.ndcX = pointerPos.x;
@@ -286,6 +267,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     gate.ridgeAngleDeg = brush.ridgeAngleDeg;
     gate.ridgeConvexity = brush.ridgeConvexity;
     gate.useMacroNormals = brush.useMacroNormals;
+    gate.normalsRef = activeNormalsRef;
     gate.clipLower = clip.lower;
     gate.clipUpper = clip.upper;
     gate.activeSlotId = activeSlotId;
@@ -298,7 +280,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const hit = getCachedClipAwareMeshHit(raycaster, mesh, pointerPos.x, pointerPos.y, camera, clip.lower, clip.upper);
     if (!hit) {
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
-      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
+      if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; lastHoverSourceRef.current = null; setPainterHoverState(null); }
       return;
     }
 
@@ -321,6 +303,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     if (strokeActive) {
       if (lastHoverFaceRef.current !== null) {
         lastHoverFaceRef.current = null;
+        lastHoverSourceRef.current = null;
         setPainterHoverState(null);
       }
       return;
@@ -329,24 +312,25 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const hitFace = hit.faceIndex;
     if (hitFace !== undefined && hitFace !== null && hitFace !== lastHoverFaceRef.current) {
       lastHoverFaceRef.current = hitFace;
-      let faceIds: number[];
       if (overhangPromoteMode) {
+        lastHoverSourceRef.current = 'other';
         const snap = getIslandAnalysisSnapshot(modelId);
         const compIdx = snap && snap.overhangIslands.length > 0
           ? getOrBuildOverhangComponentIndex(mesh.geometry, snap.overhangIslands, mesh.matrixWorld)
           : null;
         const cId = compIdx ? compIdx.faceToComponent[hitFace] : -1;
-        faceIds = compIdx && cId >= 0 ? compIdx.components[cId].faceIds : [];
+        const faceIds = compIdx && cId >= 0 ? compIdx.components[cId].faceIds : [];
+        setPainterHoverState({ modelId, faceIds, point: _localPoint.clone(), normal: hit.face?.normal?.clone(), faceIndex: hitFace });
       } else {
-        faceIds = computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix);
+        if (!smartFillCacheRef.current) smartFillCacheRef.current = new SmartFillHoverCache();
+        const res = computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix, smartFillCacheRef.current);
+        if (res.cacheHit && lastHoverSourceRef.current === 'smartFill') return;
+        lastHoverSourceRef.current = brush.shape === 'smartFill' ? 'smartFill' : 'other';
+        setPainterHoverState({
+          modelId, faceIds: res.faceIds, point: _localPoint.clone(),
+          normal: hit.face?.normal?.clone(), faceIndex: hitFace, truncated: res.truncated,
+        });
       }
-      setPainterHoverState({
-        modelId,
-        faceIds,
-        point: _localPoint.clone(),
-        normal: hit.face?.normal?.clone(),
-        faceIndex: hitFace,
-      });
     }
   });
 

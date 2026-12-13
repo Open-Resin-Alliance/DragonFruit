@@ -82,7 +82,10 @@ function createPainterRaycaster(modelId: string, treeManager: OverlayTreeManager
   return new SupportPainterRaycaster(treeManager, {
     onSelectRegion: (regionId) => selectModelRegionAndSlot(modelId, regionId),
     onEyedropperPick: (pick) => { if (pick.regionId) selectModelRegionAndSlot(modelId, pick.regionId); },
-    getHoverFaceIds: () => getPainterHoverState(modelId)?.faceIds,
+    getHoverFaceIds: () => {
+      const hover = getPainterHoverState(modelId);
+      return hover && !hover.truncated ? hover.faceIds : undefined;
+    },
     onTreeMutated: () => useSupportPainterStore.getState().bumpOverlayVersion(),
   });
 }

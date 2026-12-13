@@ -3,10 +3,7 @@ import * as THREE from 'three';
 export const ROI_METALLIC_VERTEX_SHADER = /* glsl */ `
 #include <clipping_planes_pars_vertex>
 
-attribute vec3 color;
-attribute vec3 aBarycentric;
-attribute vec3 aBoundaryEdges; // 1.0 = outer boundary edge, 0.0 = internal subdivision seam
-attribute float aIsActiveRoi;  // 1.0 = active/focused ROI, 0.0 = other ROI
+attribute vec4 aPackedStyle; // rgb: slot color [0..1], a: 8-bit flags (0-2 edgeMask, 3-4 corner, 5 activeRoi, 6 blocker, 7 dimmed)
 
 varying vec3 vColor;
 varying vec3 vBarycentric;
@@ -19,10 +16,18 @@ void main() {
   vec4 mvPosition = modelViewMatrix * vec4(position, 1.0);
   #include <clipping_planes_vertex>
 
-  vColor = color;
-  vBarycentric = aBarycentric;
-  vBoundaryEdges = aBoundaryEdges;
-  vIsActiveRoi = aIsActiveRoi;
+  float flags = floor(aPackedStyle.a * 255.0 + 0.5);
+  float e0 = mod(flags, 2.0);
+  float e1 = mod(floor(flags * 0.5), 2.0);
+  float e2 = mod(floor(flags * 0.25), 2.0);
+  float corner = mod(floor(flags * 0.125), 4.0);
+
+  vColor = aPackedStyle.rgb;
+  vBarycentric = corner < 0.5
+    ? vec3(1.0, 0.0, 0.0)
+    : (corner < 1.5 ? vec3(0.0, 1.0, 0.0) : vec3(0.0, 0.0, 1.0));
+  vBoundaryEdges = vec3(e0, e1, e2);
+  vIsActiveRoi = mod(floor(flags * 0.03125), 2.0);
   vNormal = normalize(normalMatrix * normal);
   vViewPosition = -mvPosition.xyz;
 

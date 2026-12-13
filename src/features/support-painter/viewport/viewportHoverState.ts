@@ -17,6 +17,7 @@ export interface PainterHoverState {
   point: THREE.Vector3;
   normal?: THREE.Vector3;
   faceIndex?: number;
+  truncated?: boolean;
 }
 
 export interface LassoPreviewState {

@@ -1,6 +1,13 @@
 import { getChildTriangleSpecs, ROOT_A, ROOT_B, ROOT_C } from './overlayTreeSubdivision';
 import type { BaryCoord, OverlayTreeNode } from './types';
 
+export {
+  computeMacroFaceEdgeMask,
+  emitFaceLeavesScalar,
+  pickLeafRegionScalar,
+  type ScalarLeafVisitor,
+} from './overlayTreeLeafEmitter';
+
 export interface RawOverlayLeaf {
   node: OverlayTreeNode;
   a: BaryCoord;

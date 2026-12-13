@@ -1,12 +1,10 @@
 import * as THREE from 'three';
 import { getTriangleVertices } from '../core/geometryUtils';
 import type { BrushSettings, SmartFillMode } from '../core/types';
-import {
-  getOrBuildAdjacencyMap,
-  getOrComputeMacroNormals,
-  type ClientAdjacencyMap,
-} from './meshAdjacency';
+import { getOrBuildAdjacencyMap, getOrComputeMacroNormals, type ClientAdjacencyMap } from './meshAdjacency';
+import { getFloodScratchPool, infillSliversAndHoles, nextStampGen, type InfillOptions } from './smartFillInfill';
 
+export { infillSliversAndHoles, type InfillOptions };
 export type RidgeConvexity = 'convex' | 'concave' | 'both';
 
 export interface SmartFillOptions {
@@ -23,6 +21,19 @@ export interface SmartFillOptions {
   useMacroNormals?: boolean;
   macroNormalIterations?: number;
   macroNormalLambda?: number;
+  normalsOverride?: Float32Array;
+  maxFaces?: number;
+  maxDurationMs?: number;
+}
+
+export interface SmartFillFloodResult {
+  faces: number[];
+  coreStamp: Uint32Array;
+  coreGen: number;
+  truncated: boolean;
+  seedNormal: [number, number, number];
+  seedPlaneDist: number;
+  maxSeedDevRad: number;
 }
 
 export interface SmartSurfaceOptions {
@@ -33,11 +44,7 @@ export interface SmartSurfaceOptions {
   useMacroNormals?: boolean;
 }
 
-export interface InfillOptions {
-  infillSlivers?: boolean;
-  infillHoles?: boolean;
-  maxHoleFaces?: number;
-}
+const EMPTY_STAMP = new Uint32Array(0);
 
 function getLocalDownVector(matrixWorld?: THREE.Matrix4): THREE.Vector3 {
   const down = new THREE.Vector3(0, 0, -1);
@@ -48,34 +55,25 @@ function getLocalDownVector(matrixWorld?: THREE.Matrix4): THREE.Vector3 {
 }
 
 function isFaceOverhangAllowed(
-  normals: Float32Array,
-  faceId: number,
-  localDown: THREE.Vector3,
-  cosOverhang: number,
+  normals: Float32Array, faceId: number, localDown: THREE.Vector3, cosOverhang: number,
 ): boolean {
   const b = faceId * 3;
   return normals[b] * localDown.x + normals[b + 1] * localDown.y + normals[b + 2] * localDown.z >= cosOverhang - 1e-6;
 }
 
 function normalDot(normals: Float32Array, fA: number, fB: number): number {
-  const a = fA * 3;
-  const b = fB * 3;
+  const a = fA * 3, b = fB * 3;
   const dot = normals[a] * normals[b] + normals[a + 1] * normals[b + 1] + normals[a + 2] * normals[b + 2];
-  return Math.max(-1, Math.min(1, dot));
+  return dot > 1 ? 1 : dot < -1 ? -1 : dot;
 }
 
 function isCreasePair(
-  map: ClientAdjacencyMap,
-  normals: Float32Array,
-  fA: number,
-  fB: number,
-  minDihedralRad: number,
-  convexity: RidgeConvexity,
+  map: ClientAdjacencyMap, normals: Float32Array, fA: number, fB: number,
+  minDihedralRad: number, convexity: RidgeConvexity,
 ): boolean {
   if (Math.acos(normalDot(normals, fA, fB)) < minDihedralRad) return false;
   if (convexity === 'both') return true;
-  const a = fA * 3;
-  const b = fB * 3;
+  const a = fA * 3, b = fB * 3;
   const signedProj =
     (map.flatCentroids[b] - map.flatCentroids[a]) * normals[a] +
     (map.flatCentroids[b + 1] - map.flatCentroids[a + 1]) * normals[a + 1] +
@@ -84,16 +82,12 @@ function isCreasePair(
 }
 
 function isFaceOnRidge(
-  map: ClientAdjacencyMap,
-  normals: Float32Array,
-  faceId: number,
-  minDihedralRad: number,
-  convexity: RidgeConvexity,
+  map: ClientAdjacencyMap, normals: Float32Array, faceId: number,
+  minDihedralRad: number, convexity: RidgeConvexity,
 ): boolean {
-  const neighbors = map.faceToFaces[faceId];
-  if (!neighbors) return false;
-  for (let i = 0; i < neighbors.length; i++) {
-    if (isCreasePair(map, normals, faceId, neighbors[i], minDihedralRad, convexity)) return true;
+  const offsets = map.neighborOffsets, data = map.neighborData;
+  for (let i = offsets[faceId], end = offsets[faceId + 1]; i < end; i++) {
+    if (isCreasePair(map, normals, faceId, data[i], minDihedralRad, convexity)) return true;
   }
   return false;
 }
@@ -106,136 +100,65 @@ export function walkRidgeEdge(
   convexity: RidgeConvexity = 'convex',
   maxTurnAngleDeg: number = 45,
   normalsOverride?: Float32Array,
+  maxFaces?: number,
+  maxDurationMs?: number,
 ): number[] {
-  if (seedFace < 0 || seedFace >= map.faceCount) return [];
+  return walkRidgeEdgeInternal(map, seedFace, minDihedralDeg, convexity, maxTurnAngleDeg, normalsOverride, maxFaces, maxDurationMs).faces;
+}
+
+function walkRidgeEdgeInternal(
+  map: ClientAdjacencyMap, seedFace: number, minDihedralDeg: number, convexity: RidgeConvexity,
+  maxTurnAngleDeg: number, normalsOverride?: Float32Array, maxFaces?: number, maxDurationMs?: number,
+): { faces: number[]; truncated: boolean } {
+  if (seedFace < 0 || seedFace >= map.faceCount) return { faces: [], truncated: false };
   const normals = normalsOverride ?? map.flatNormals;
   const minDihedralRad = THREE.MathUtils.DEG2RAD * minDihedralDeg;
   const cosMaxTurn = Math.cos(THREE.MathUtils.DEG2RAD * maxTurnAngleDeg);
-  if (!isFaceOnRidge(map, normals, seedFace, minDihedralRad, convexity)) return [];
+  if (!isFaceOnRidge(map, normals, seedFace, minDihedralRad, convexity)) return { faces: [], truncated: false };
 
-  const visited = new Set<number>([seedFace]);
-  const queue: number[] = [seedFace];
-  for (let head = 0; head < queue.length; head++) {
+  const pool = getFloodScratchPool(map);
+  pool.visitedGen = nextStampGen(pool.visited, pool.visitedGen);
+  const vGen = pool.visitedGen, visited = pool.visited, queue = pool.queue;
+  const offsets = map.neighborOffsets, data = map.neighborData;
+  const t0 = maxDurationMs !== undefined ? performance.now() : 0;
+
+  visited[seedFace] = vGen;
+  queue[0] = seedFace;
+  let tail = 1;
+  let truncated = false;
+
+  for (let head = 0; head < tail; head++) {
+    if (maxDurationMs !== undefined && head > 0 && (head & 255) === 0 && performance.now() - t0 > maxDurationMs) {
+      truncated = true; break;
+    }
     const curr = queue[head];
-    const neighbors = map.faceToFaces[curr];
-    if (!neighbors) continue;
-    for (let i = 0; i < neighbors.length; i++) {
-      const adj = neighbors[i];
-      if (visited.has(adj)) continue;
+    for (let i = offsets[curr], end = offsets[curr + 1]; i < end; i++) {
+      const adj = data[i];
+      if (visited[adj] === vGen) continue;
       if (
         isCreasePair(map, normals, curr, adj, minDihedralRad, convexity) ||
         (isFaceOnRidge(map, normals, adj, minDihedralRad, convexity) && normalDot(normals, curr, adj) >= cosMaxTurn - 1e-6)
       ) {
-        visited.add(adj);
-        queue.push(adj);
+        if (maxFaces !== undefined && tail >= maxFaces) { truncated = true; break; }
+        visited[adj] = vGen;
+        queue[tail++] = adj;
       }
     }
+    if (truncated) break;
   }
-  return Array.from(visited);
+
+  const faces = new Array<number>(tail);
+  for (let i = 0; i < tail; i++) faces[i] = queue[i];
+  return { faces, truncated };
 }
 
-/** Closes thin unpainted sliver triangles (>= 2 painted neighbors) and enclosed holes (<= `maxHoleFaces`). */
-export function infillSliversAndHoles(
-  map: ClientAdjacencyMap,
-  faceIds: number[],
-  options: InfillOptions = {},
-): number[] {
-  if (!faceIds || faceIds.length === 0) return [];
-  const doSlivers = options.infillSlivers ?? true;
-  const doHoles = options.infillHoles ?? true;
-  const maxHoleFaces = options.maxHoleFaces ?? 10;
-  const painted = new Set<number>(faceIds);
-
-  if (doSlivers) {
-    let frontier = faceIds;
-    for (let iter = 0; iter < 3 && frontier.length > 0; iter++) {
-      const candidates = new Set<number>();
-      for (let i = 0; i < frontier.length; i++) {
-        const neighbors = map.faceToFaces[frontier[i]];
-        if (!neighbors) continue;
-        for (let j = 0; j < neighbors.length; j++) {
-          if (!painted.has(neighbors[j])) candidates.add(neighbors[j]);
-        }
-      }
-      const newlyAdded: number[] = [];
-      for (const cand of candidates) {
-        const neighbors = map.faceToFaces[cand];
-        if (!neighbors) continue;
-        let count = 0;
-        for (let j = 0; j < neighbors.length; j++) {
-          if (painted.has(neighbors[j])) count++;
-        }
-        if (count >= 2) {
-          painted.add(cand);
-          newlyAdded.push(cand);
-        }
-      }
-      frontier = newlyAdded;
-    }
+/** 5-mode flood-fill returning pre-infill core generation stamps, seed metadata, and truncation flag. */
+export function walkSmartFillWithMeta(
+  map: ClientAdjacencyMap, seed: number, options: SmartFillOptions = {},
+): SmartFillFloodResult {
+  if (seed < 0 || seed >= map.faceCount) {
+    return { faces: [], coreStamp: EMPTY_STAMP, coreGen: 0, truncated: false, seedNormal: [0, 0, 1], seedPlaneDist: 0, maxSeedDevRad: 0 };
   }
-
-  if (doHoles && maxHoleFaces > 0) {
-    const borderUnpainted = new Set<number>();
-    for (const f of painted) {
-      const neighbors = map.faceToFaces[f];
-      if (!neighbors) continue;
-      for (let j = 0; j < neighbors.length; j++) {
-        if (!painted.has(neighbors[j])) borderUnpainted.add(neighbors[j]);
-      }
-    }
-
-    const visitedHoles = new Set<number>();
-    for (const start of borderUnpainted) {
-      if (visitedHoles.has(start) || painted.has(start)) continue;
-      const pocket: number[] = [];
-      const pocketQueue: number[] = [start];
-      visitedHoles.add(start);
-      let enclosed = true;
-
-      for (let pHead = 0; pHead < pocketQueue.length; pHead++) {
-        const curr = pocketQueue[pHead];
-        pocket.push(curr);
-        if (pocket.length > maxHoleFaces) enclosed = false;
-
-        const eBase = curr * 3;
-        if (
-          map.faceEdgeNeighbors[eBase] === -1 ||
-          map.faceEdgeNeighbors[eBase + 1] === -1 ||
-          map.faceEdgeNeighbors[eBase + 2] === -1
-        ) {
-          enclosed = false;
-        }
-
-        const neighbors = map.faceToFaces[curr];
-        if (!neighbors) continue;
-        for (let j = 0; j < neighbors.length; j++) {
-          const adj = neighbors[j];
-          if (!painted.has(adj) && !visitedHoles.has(adj)) {
-            visitedHoles.add(adj);
-            pocketQueue.push(adj);
-          }
-        }
-      }
-
-      if (enclosed && pocket.length <= maxHoleFaces) {
-        for (let j = 0; j < pocket.length; j++) painted.add(pocket[j]);
-      }
-    }
-  }
-
-  return Array.from(painted);
-}
-
-/**
- * 5-mode flood-fill (`planar`, `smooth`, `shell`, `coplanar`, `ridge`) from `seed`.
- * Honors `options.useMacroNormals` to compare Laplacian-smoothed macro-normals across textured meshes.
- */
-export function walkSmartFill(
-  map: ClientAdjacencyMap,
-  seed: number,
-  options: SmartFillOptions = {},
-): number[] {
-  if (seed < 0 || seed >= map.faceCount) return [];
 
   const mode: SmartFillMode = options.mode ?? 'planar';
   const dihedralAngleDeg = options.dihedralAngleDeg ?? 40;
@@ -245,91 +168,113 @@ export function walkSmartFill(
   const ridgeConvexity: RidgeConvexity = options.ridgeConvexity ?? 'convex';
   const infillSlivers = options.infillSlivers ?? true;
   const infillHoles = options.infillHoles ?? true;
+  const maxFaces = options.maxFaces;
+  const maxDurationMs = options.maxDurationMs;
 
-  const normals = options.useMacroNormals
-    ? getOrComputeMacroNormals(map, options.macroNormalIterations ?? 15, options.macroNormalLambda ?? 0.5)
-    : map.flatNormals;
+  const normals = options.normalsOverride
+    ?? (options.useMacroNormals
+      ? getOrComputeMacroNormals(map, options.macroNormalIterations ?? 15, options.macroNormalLambda ?? 0.5)
+      : map.flatNormals);
+
+  const s = seed * 3;
+  const sNx = normals[s], sNy = normals[s + 1], sNz = normals[s + 2];
+  const seedNormal: [number, number, number] = [sNx, sNy, sNz];
+  const seedPlaneDist = map.flatCentroids[s] * sNx + map.flatCentroids[s + 1] * sNy + map.flatCentroids[s + 2] * sNz;
+
+  const pool = getFloodScratchPool(map);
+  pool.coreGen = nextStampGen(pool.coreStamp, pool.coreGen);
+  const coreGen = pool.coreGen, coreStamp = pool.coreStamp;
 
   const localDown = getLocalDownVector(options.matrixWorld);
   const cosOverhang = Math.cos(overhangAngleDeg * THREE.MathUtils.DEG2RAD);
-  if (overhangOnly && !isFaceOverhangAllowed(normals, seed, localDown, cosOverhang)) return [];
+  if (overhangOnly && !isFaceOverhangAllowed(normals, seed, localDown, cosOverhang)) {
+    return { faces: [], coreStamp, coreGen, truncated: false, seedNormal, seedPlaneDist, maxSeedDevRad: 0 };
+  }
 
   let results: number[] = [];
+  let truncated = false;
+  let minSeedDot = 1;
 
   if (mode === 'ridge') {
-    results = walkRidgeEdge(map, seed, ridgeAngleDeg, ridgeConvexity, 45, normals);
-    if (overhangOnly) results = results.filter((f) => isFaceOverhangAllowed(normals, f, localDown, cosOverhang));
+    const ridgeRes = walkRidgeEdgeInternal(map, seed, ridgeAngleDeg, ridgeConvexity, 45, normals, maxFaces, maxDurationMs);
+    truncated = ridgeRes.truncated;
+    results = overhangOnly ? ridgeRes.faces.filter((f) => isFaceOverhangAllowed(normals, f, localDown, cosOverhang)) : ridgeRes.faces;
+    for (let i = 0; i < results.length; i++) coreStamp[results[i]] = coreGen;
   } else if (mode === 'coplanar') {
-    const cosTol = Math.cos(2.0 * THREE.MathUtils.DEG2RAD);
-    const distTol = 0.10;
-    const s = seed * 3;
-    const sNx = normals[s];
-    const sNy = normals[s + 1];
-    const sNz = normals[s + 2];
-    const sCx = map.flatCentroids[s];
-    const sCy = map.flatCentroids[s + 1];
-    const sCz = map.flatCentroids[s + 2];
+    const cosTol = Math.cos(2.0 * THREE.MathUtils.DEG2RAD), distTol = 0.10;
+    const sCx = map.flatCentroids[s], sCy = map.flatCentroids[s + 1], sCz = map.flatCentroids[s + 2];
+    const t0 = maxDurationMs !== undefined ? performance.now() : 0;
 
     for (let f = 0; f < map.faceCount; f++) {
+      if (maxDurationMs !== undefined && f > 0 && (f & 255) === 0 && performance.now() - t0 > maxDurationMs) {
+        truncated = true; break;
+      }
       const b = f * 3;
-      if (normals[b] * sNx + normals[b + 1] * sNy + normals[b + 2] * sNz < cosTol) continue;
+      const dot = normals[b] * sNx + normals[b + 1] * sNy + normals[b + 2] * sNz;
+      if (dot < cosTol) continue;
       const planeDist = Math.abs(
-        (map.flatCentroids[b] - sCx) * sNx +
-        (map.flatCentroids[b + 1] - sCy) * sNy +
-        (map.flatCentroids[b + 2] - sCz) * sNz,
+        (map.flatCentroids[b] - sCx) * sNx + (map.flatCentroids[b + 1] - sCy) * sNy + (map.flatCentroids[b + 2] - sCz) * sNz,
       );
       if (planeDist > distTol) continue;
       if (overhangOnly && !isFaceOverhangAllowed(normals, f, localDown, cosOverhang)) continue;
+      if (maxFaces !== undefined && results.length >= maxFaces) { truncated = true; break; }
+      coreStamp[f] = coreGen;
       results.push(f);
+      if (dot < minSeedDot) minSeedDot = dot;
     }
   } else {
     const cosMaxDihedral = Math.cos(THREE.MathUtils.DEG2RAD * dihedralAngleDeg);
-    const visited = new Set<number>([seed]);
-    const queue: number[] = [seed];
+    const offsets = map.neighborOffsets, data = map.neighborData, queue = pool.queue;
+    const t0 = maxDurationMs !== undefined ? performance.now() : 0;
 
-    for (let head = 0; head < queue.length; head++) {
+    coreStamp[seed] = coreGen;
+    queue[0] = seed;
+    let tail = 1;
+
+    for (let head = 0; head < tail; head++) {
+      if (maxDurationMs !== undefined && head > 0 && (head & 255) === 0 && performance.now() - t0 > maxDurationMs) {
+        truncated = true; break;
+      }
       const curr = queue[head];
-      const neighbors = map.faceToFaces[curr];
-      if (!neighbors) continue;
-      for (let i = 0; i < neighbors.length; i++) {
-        const nb = neighbors[i];
-        if (visited.has(nb)) continue;
+      for (let i = offsets[curr], end = offsets[curr + 1]; i < end; i++) {
+        const nb = data[i];
+        if (coreStamp[nb] === coreGen) continue;
         if (mode === 'smooth' && normalDot(normals, curr, nb) < cosMaxDihedral - 1e-6) continue;
-        if (
-          mode === 'planar' &&
-          (normalDot(normals, seed, nb) < cosMaxDihedral - 1e-6 || normalDot(normals, curr, nb) < cosMaxDihedral - 1e-6)
-        ) {
-          continue;
+        if (mode === 'planar') {
+          const seedDot = normalDot(normals, seed, nb);
+          if (seedDot < cosMaxDihedral - 1e-6 || normalDot(normals, curr, nb) < cosMaxDihedral - 1e-6) continue;
+          if (seedDot < minSeedDot) minSeedDot = seedDot;
         }
         if (overhangOnly && !isFaceOverhangAllowed(normals, nb, localDown, cosOverhang)) continue;
-        visited.add(nb);
-        queue.push(nb);
+        if (maxFaces !== undefined && tail >= maxFaces) { truncated = true; break; }
+        coreStamp[nb] = coreGen;
+        queue[tail++] = nb;
       }
+      if (truncated) break;
     }
-    results = Array.from(visited);
+    results = new Array<number>(tail);
+    for (let i = 0; i < tail; i++) results[i] = queue[i];
   }
 
-  if ((infillSlivers || infillHoles) && mode !== 'ridge' && mode !== 'shell' && results.length > 0) {
+  if (!truncated && (infillSlivers || infillHoles) && mode !== 'ridge' && mode !== 'shell' && results.length > 0) {
     results = infillSliversAndHoles(map, results, { infillSlivers, infillHoles, maxHoleFaces: options.maxHoleFaces });
     if (overhangOnly) results = results.filter((f) => isFaceOverhangAllowed(normals, f, localDown, cosOverhang));
   }
 
-  return results;
+  const maxSeedDevRad = Math.acos(minSeedDot > 1 ? 1 : minSeedDot < -1 ? -1 : minSeedDot);
+  return { faces: results, coreStamp, coreGen, truncated, seedNormal, seedPlaneDist, maxSeedDevRad };
 }
 
-/**
- * Traverses a local surface neighborhood within `maxRadius` (mesh local units) of `seedPoint`,
- * respecting dihedral creases, camera front-facing culling, and overhang angle bounds.
- */
+/** 5-mode flood-fill (`planar`, `smooth`, `shell`, `coplanar`, `ridge`) from `seed`. */
+export function walkSmartFill(map: ClientAdjacencyMap, seed: number, options: SmartFillOptions = {}): number[] {
+  return walkSmartFillWithMeta(map, seed, options).faces;
+}
+
+/** Traverses a local surface neighborhood within `maxRadius` (mesh local units) of `seedPoint`. */
 export function walkSmartSurface(
-  seedFace: number,
-  maxRadius: number,
-  seedPoint: THREE.Vector3,
-  mesh: THREE.Mesh,
-  options: SmartSurfaceOptions = {},
+  seedFace: number, maxRadius: number, seedPoint: THREE.Vector3, mesh: THREE.Mesh, options: SmartSurfaceOptions = {},
 ): { faceIds: Set<number>; boundaryFaceIds: Set<number> } {
-  const faceIds = new Set<number>();
-  const boundaryFaceIds = new Set<number>();
+  const faceIds = new Set<number>(), boundaryFaceIds = new Set<number>();
   if (!mesh.geometry) return { faceIds, boundaryFaceIds };
 
   const map = getOrBuildAdjacencyMap(mesh.geometry);
@@ -348,51 +293,43 @@ export function walkSmartSurface(
     return { faceIds, boundaryFaceIds };
   }
 
-  const vA = new THREE.Vector3();
-  const vB = new THREE.Vector3();
-  const vC = new THREE.Vector3();
-  const tri = new THREE.Triangle();
-  const closest = new THREE.Vector3();
+  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+  const tri = new THREE.Triangle(), closest = new THREE.Vector3();
+  const pool = getFloodScratchPool(map);
+  pool.visitedGen = nextStampGen(pool.visited, pool.visitedGen);
+  const vGen = pool.visitedGen, visited = pool.visited, queue = pool.queue;
+  const offsets = map.neighborOffsets, data = map.neighborData;
 
-  const visited = new Set<number>([seedFace]);
-  const queue: number[] = [seedFace];
+  visited[seedFace] = vGen;
+  queue[0] = seedFace;
+  let tail = 1;
 
-  for (let head = 0; head < queue.length; head++) {
+  for (let head = 0; head < tail; head++) {
     const curr = queue[head];
     if (!getTriangleVertices(mesh.geometry, curr, vA, vB, vC)) continue;
     tri.set(vA, vB, vC);
-    const allInside =
-      vA.distanceTo(seedPoint) <= maxRadius &&
-      vB.distanceTo(seedPoint) <= maxRadius &&
-      vC.distanceTo(seedPoint) <= maxRadius;
+    const allInside = vA.distanceTo(seedPoint) <= maxRadius && vB.distanceTo(seedPoint) <= maxRadius && vC.distanceTo(seedPoint) <= maxRadius;
     tri.closestPointToPoint(seedPoint, closest);
     if (allInside) faceIds.add(curr);
     else if (closest.distanceTo(seedPoint) <= maxRadius || curr === seedFace) boundaryFaceIds.add(curr);
 
-    const neighbors = map.faceToFaces[curr];
-    if (!neighbors) continue;
-    for (let i = 0; i < neighbors.length; i++) {
-      const nb = neighbors[i];
-      if (visited.has(nb)) continue;
+    for (let i = offsets[curr], end = offsets[curr + 1]; i < end; i++) {
+      const nb = data[i];
+      if (visited[nb] === vGen) continue;
       if (overhangOnly && !isFaceOverhangAllowed(normals, nb, localDown, cosOverhang)) continue;
       if (normalDot(normals, curr, nb) < cosMaxDihedral - 1e-6) continue;
       if (towardsCamera) {
         const n = nb * 3;
-        const camDot =
-          map.flatNormals[n] * towardsCamera.x +
-          map.flatNormals[n + 1] * towardsCamera.y +
-          map.flatNormals[n + 2] * towardsCamera.z;
-        if (camDot <= 0.05) continue;
+        if (map.flatNormals[n] * towardsCamera.x + map.flatNormals[n + 1] * towardsCamera.y + map.flatNormals[n + 2] * towardsCamera.z <= 0.05) continue;
       }
       if (!getTriangleVertices(mesh.geometry, nb, vA, vB, vC)) continue;
       tri.set(vA, vB, vC).closestPointToPoint(seedPoint, closest);
       if (closest.distanceTo(seedPoint) <= maxRadius) {
-        visited.add(nb);
-        queue.push(nb);
+        visited[nb] = vGen;
+        queue[tail++] = nb;
       }
     }
   }
-
   return { faceIds, boundaryFaceIds };
 }
 
