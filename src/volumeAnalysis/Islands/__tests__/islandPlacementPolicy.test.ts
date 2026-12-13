@@ -345,12 +345,27 @@ test('N5 3D marker alpha dimming: visual type offset encoding, instance buffer p
   assert.match(VERTEX_SHADER, /float\s+baseType\s*=\s*vType\s*-\s*isSuppressed\s*\*\s*8\.0\s*;/);
   assert.match(VERTEX_SHADER, /float\s+isPin\s*=\s*step\(\s*1\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*baseType\s*\)\s*\)\s*;/);
 
-  // FRAGMENT_SHADER decodes isSuppressed & baseType for color branching, attenuates alpha by 0.40 when suppressed, preserves 1.0 when selected/hovered
+  // FRAGMENT_SHADER decodes isSuppressed & baseType for color branching, attenuates voxel alpha by 0.40 and marker pins by 0.88 when suppressed, preserves 1.0 when selected/hovered
   assert.match(FRAGMENT_SHADER, /float\s+isSuppressed\s*=\s*step\(\s*7\.5\s*,\s*vType\s*\)\s*;/);
   assert.match(FRAGMENT_SHADER, /float\s+baseType\s*=\s*vType\s*-\s*isSuppressed\s*\*\s*8\.0\s*;/);
   assert.match(FRAGMENT_SHADER, /baseType\s*>\s*2\.5/);
   assert.match(FRAGMENT_SHADER, /baseType\s*>\s*1\.5/);
   assert.match(FRAGMENT_SHADER, /baseType\s*>\s*0\.5/);
-  assert.match(FRAGMENT_SHADER, /float\s+alphaScale\s*=\s*\(\s*isSelected\s*\|\|\s*isHovered\s*\)\s*\?\s*1\.0\s*:\s*mix\(\s*1\.0\s*,\s*0\.40\s*,\s*isSuppressed\s*\)\s*;/);
-  assert.match(FRAGMENT_SHADER, /fragColor\s*=\s*vec4\(\s*color\s*,\s*coverage\s*\*\s*uOpacity\s*\*\s*alphaScale\s*\)\s*;/);
+  assert.match(
+    FRAGMENT_SHADER,
+    /float\s+isMarkerPin\s*=\s*step\(\s*0\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*baseType\s*\)\s*\)\s*;/,
+  );
+  assert.match(FRAGMENT_SHADER, /float\s+suppressedAlpha\s*=\s*mix\(\s*0\.40\s*,\s*0\.88\s*,\s*isMarkerPin\s*\)\s*;/);
+  assert.match(
+    FRAGMENT_SHADER,
+    /float\s+alphaScale\s*=\s*\(\s*isSelected\s*\|\|\s*isHovered\s*\)\s*\?\s*1\.0\s*:\s*mix\(\s*1\.0\s*,\s*suppressedAlpha\s*,\s*isSuppressed\s*\)\s*;/,
+  );
+  assert.match(
+    FRAGMENT_SHADER,
+    /float\s+effectiveOpacity\s*=\s*mix\(\s*uOpacity\s*,\s*max\(\s*uOpacity\s*,\s*0\.92\s*\)\s*,\s*isMarkerPin\s*\)\s*;/,
+  );
+  assert.match(
+    FRAGMENT_SHADER,
+    /fragColor\s*=\s*vec4\(\s*color\s*,\s*coverage\s*\*\s*effectiveOpacity\s*\*\s*alphaScale\s*\)\s*;/,
+  );
 });

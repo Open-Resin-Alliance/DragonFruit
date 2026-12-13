@@ -229,7 +229,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   }
 
   return (
-    <group name="support-painter-candidate-staging-overlay" renderOrder={1002}>
+    <group name="support-painter-candidate-staging-overlay">
       {acceptedCandidates.length > 0 && (
         <>
           <instancedMesh

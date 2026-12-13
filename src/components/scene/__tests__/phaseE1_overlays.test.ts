@@ -55,11 +55,19 @@ test('VERTEX_SHADER declares pin/bias uniforms and computes pin radius mix', () 
 
   assert.match(
     VERTEX_SHADER,
+    /float\s+isMinima\s*=\s*step\(\s*0\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*1\.5\s*,\s*baseType\s*\)\s*\)\s*;/,
+  );
+  assert.match(
+    VERTEX_SHADER,
     /float\s+isPin\s*=\s*step\(\s*1\.5\s*,\s*baseType\s*\)\s*\*\s*\(\s*1\.0\s*-\s*step\(\s*2\.5\s*,\s*baseType\s*\)\s*\)\s*;/,
   );
   assert.match(
     VERTEX_SHADER,
-    /float\s+minRadiusPx\s*=\s*mix\(\s*uMinScreenRadiusPx\s*,\s*uMinPinScreenRadiusPx\s*,\s*isPin\s*\)\s*;/,
+    /float\s+isMarkerPin\s*=\s*max\(\s*isMinima\s*,\s*isPin\s*\)\s*;/,
+  );
+  assert.match(
+    VERTEX_SHADER,
+    /float\s+minRadiusPx\s*=\s*mix\(\s*uMinScreenRadiusPx\s*,\s*uMinPinScreenRadiusPx\s*,\s*isMarkerPin\s*\)\s*;/,
   );
   assert.match(
     VERTEX_SHADER,
@@ -93,7 +101,10 @@ test('VERTEX_SHADER clips un-biased mvPosition before applying perspective/ortho
   assert.ok(biasedProjIdx > biasAssignIdx, 'biasedMv projected after adding appliedBiasMm');
 
   // Perspective vs orthographic guard (projectionMatrix[2][3] != 0.0)
-  assert.match(VERTEX_SHADER, /float\s+totalBiasMm\s*=\s*uDepthBiasMm\s*\+\s*isPin\s*\*\s*uPinExtraBiasMm\s*;/);
+  assert.match(
+    VERTEX_SHADER,
+    /float\s+totalBiasMm\s*=\s*uDepthBiasMm\s*\+\s*\(\s*0\.5\s*\*\s*isMinima\s*\+\s*isPin\s*\)\s*\*\s*uPinExtraBiasMm\s*;/,
+  );
   assert.match(VERTEX_SHADER, /projectionMatrix\[2\]\[3\]\s*!=\s*0\.0/);
   assert.match(VERTEX_SHADER, /clamp\(\s*totalBiasMm\s*,\s*0\.0\s*,\s*0\.25\s*\*\s*abs\(\s*mvPosition\.z\s*\)\s*\)/);
 });
@@ -115,6 +126,10 @@ test('FRAGMENT_SHADER distinguishes COLOR_CONSOLIDATED from COLOR_VOXEL and adds
   assert.match(
     FRAGMENT_SHADER,
     /mix\(\s*COLOR_INTERSECTION\s*,\s*vec3\(\s*0\.08\s*,\s*0\.02\s*,\s*0\.02\s*\)\s*,\s*haloMix\s*\)/,
+  );
+  assert.match(
+    FRAGMENT_SHADER,
+    /mix\(\s*COLOR_MINIMA\s*,\s*vec3\(\s*0\.02\s*,\s*0\.08\s*,\s*0\.02\s*\)\s*,\s*haloMix\s*\)/,
   );
   const consolidatedBranchIdx = FRAGMENT_SHADER.indexOf('baseType > 2.5');
   const intersectionBranchIdx = FRAGMENT_SHADER.indexOf('baseType > 1.5');

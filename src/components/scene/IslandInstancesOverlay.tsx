@@ -92,17 +92,23 @@ export const VERTEX_SHADER = `
     // measured in the disc's plane, an edge-on plate would divide by ~0 and
     // inflate the quad across the screen.
     vec3 cameraRight = vec3(viewMatrix[0][0], viewMatrix[1][0], viewMatrix[2][0]);
+    vec3 cameraUp = vec3(viewMatrix[0][1], viewMatrix[1][1], viewMatrix[2][1]);
     vec4 probeClip = projectionMatrix * viewMatrix * modelMatrix * vec4(center + cameraRight * radius, 1.0);
     vec2 centerNdc = centerClip.xy / centerClip.w;
     vec2 probeNdc = probeClip.xy / probeClip.w;
     float radiusPx = length((probeNdc - centerNdc) * 0.5 * uViewportPx);
     float isSuppressed = step(7.5, vType);
     float baseType = vType - isSuppressed * 8.0;
+    float isMinima = step(0.5, baseType) * (1.0 - step(1.5, baseType));
     float isPin = step(1.5, baseType) * (1.0 - step(2.5, baseType));
-    float minRadiusPx = mix(uMinScreenRadiusPx, uMinPinScreenRadiusPx, isPin);
+    float isMarkerPin = max(isMinima, isPin);
+    float minRadiusPx = mix(uMinScreenRadiusPx, uMinPinScreenRadiusPx, isMarkerPin);
     float grow = max(1.0, minRadiusPx / max(radiusPx, 1e-6));
 
-    vec4 worldPos = modelMatrix * vec4(center + vec3(position.xy * radius * grow, 0.0), 1.0);
+    vec3 planarOffset = vec3(position.xy * (radius * grow), 0.0);
+    vec3 billboardOffset = (cameraRight * position.x + cameraUp * position.y) * (radius * grow);
+    vec3 quadOffset = mix(planarOffset, billboardOffset, isMarkerPin);
+    vec4 worldPos = modelMatrix * vec4(center + quadOffset, 1.0);
     vec4 mvPosition = viewMatrix * worldPos;
 
     #include <clipping_planes_vertex>
@@ -110,7 +116,7 @@ export const VERTEX_SHADER = `
     #ifdef OCCLUDED_PASS
     gl_Position = projectionMatrix * mvPosition;
     #else
-    float totalBiasMm = uDepthBiasMm + isPin * uPinExtraBiasMm;
+    float totalBiasMm = uDepthBiasMm + (0.5 * isMinima + isPin) * uPinExtraBiasMm;
     float appliedBiasMm = projectionMatrix[2][3] != 0.0
       ? clamp(totalBiasMm, 0.0, 0.25 * abs(mvPosition.z))
       : totalBiasMm;
@@ -174,7 +180,9 @@ export const FRAGMENT_SHADER = `
       float haloMix = smoothstep(1.0 - edge - pxWidth, 1.0 - edge, dist);
       color = mix(COLOR_INTERSECTION, vec3(0.08, 0.02, 0.02), haloMix);
     } else if (baseType > 0.5) {
-      color = COLOR_MINIMA;
+      float pxWidth = clamp(length(vec2(dFdx(dist), dFdy(dist))), 0.02, 0.32);
+      float haloMix = smoothstep(1.0 - edge - pxWidth, 1.0 - edge, dist);
+      color = mix(COLOR_MINIMA, vec3(0.02, 0.08, 0.02), haloMix);
     } else {
       color = COLOR_VOXEL;
     }
@@ -183,8 +191,11 @@ export const FRAGMENT_SHADER = `
       color = mix(color, vec3(dot(color, vec3(0.299, 0.587, 0.114))), isSuppressed * 0.25);
     }
 
-    float alphaScale = (isSelected || isHovered) ? 1.0 : mix(1.0, 0.40, isSuppressed);
-    fragColor = vec4(color, coverage * uOpacity * alphaScale);
+    float isMarkerPin = step(0.5, baseType) * (1.0 - step(2.5, baseType));
+    float suppressedAlpha = mix(0.40, 0.88, isMarkerPin);
+    float alphaScale = (isSelected || isHovered) ? 1.0 : mix(1.0, suppressedAlpha, isSuppressed);
+    float effectiveOpacity = mix(uOpacity, max(uOpacity, 0.92), isMarkerPin);
+    fragColor = vec4(color, coverage * effectiveOpacity * alphaScale);
   }
 `;
 

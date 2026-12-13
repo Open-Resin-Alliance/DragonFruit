@@ -71,7 +71,7 @@ export function SupportBlockerOverlay({ geometry, modelId }: SupportBlockerOverl
   if (!built) return null;
   return (
     <group position={[-centerOffset.x, -centerOffset.y, -centerOffset.z]}>
-      <mesh geometry={built} renderOrder={1002} raycast={() => null}>
+      <mesh geometry={built} renderOrder={996} raycast={() => null}>
         <meshBasicMaterial
           color={BLOCKER_COLOR}
           transparent
