@@ -250,6 +250,10 @@ export function useSupportPainterInteraction(
         return;
       }
       if (e.button !== 0 || !meshRef.current) return;
+      const activeEl = document.activeElement;
+      if (activeEl instanceof HTMLElement && activeEl !== canvas && activeEl !== document.body) {
+        activeEl.blur();
+      }
       const mouse = getNdcFromPointer(canvas, e);
       if (!mouse) return;
 

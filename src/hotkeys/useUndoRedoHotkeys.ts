@@ -1,29 +1,41 @@
 import { useEffect } from 'react';
 import { redo, undo } from '@/history/historyStore';
-import { hotkeyStore, isActionActiveSync } from './hotkeyStore';
+import { getPrimaryModifierKey, isActionActiveSync } from './hotkeyStore';
+
+interface HotkeyKeydownDetail {
+  key: string;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+  altKey: boolean;
+}
 
 export function useUndoRedoHotkeys() {
   useEffect(() => {
-    let wasUndoActive = false;
-    let wasRedoActive = false;
+    if (typeof window === 'undefined') return;
 
-    const unsubscribe = hotkeyStore.subscribe(() => {
+    const handleKeyDown = (event: Event) => {
+      const detail = (event as CustomEvent<HotkeyKeydownDetail>).detail;
+      if (!detail) return;
+
+      const primaryMod = getPrimaryModifierKey() === 'meta' ? detail.metaKey : detail.ctrlKey;
       // Undo/Redo are user-configurable via GLOBAL.UNDO / GLOBAL.REDO. Redo is a
       // strict superset of Undo (adds Shift by default), so it is checked first;
-      // isActionActiveSync also suppresses Undo whenever Redo is the active match.
-      const isUndoActive = isActionActiveSync('GLOBAL', 'UNDO');
-      const isRedoActive = isActionActiveSync('GLOBAL', 'REDO');
-
-      if (isRedoActive && !wasRedoActive) {
+      // listening on app-hotkey-keydown ensures keyup never fires a phantom undo.
+      if (
+        isActionActiveSync('GLOBAL', 'REDO')
+        || (primaryMod && !detail.shiftKey && !detail.altKey && detail.key.toLowerCase() === 'y')
+      ) {
         redo();
-      } else if (isUndoActive && !wasUndoActive) {
-        undo();
+        return;
       }
 
-      wasUndoActive = isUndoActive;
-      wasRedoActive = isRedoActive;
-    });
+      if (isActionActiveSync('GLOBAL', 'UNDO')) {
+        undo();
+      }
+    };
 
-    return unsubscribe;
+    window.addEventListener('app-hotkey-keydown', handleKeyDown);
+    return () => window.removeEventListener('app-hotkey-keydown', handleKeyDown);
   }, []);
 }

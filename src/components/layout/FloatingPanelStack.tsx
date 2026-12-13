@@ -615,11 +615,12 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
     if (placement.dock === 'float') return;
 
     const ids = placement.dock === 'left' ? leftPanels : rightPanels;
+    const visibleIds = ids.filter((id) => !hiddenPanelIds.has(id));
     const available = viewportSize.height - PANEL_MARGIN * 2;
-    let total = ids.reduce((sum, id) => sum + getPanelSize(id).height + PANEL_GAP, 0);
+    let total = visibleIds.reduce((sum, id) => sum + getPanelSize(id).height + PANEL_GAP, 0);
     if (total <= available) return;
 
-    const candidates = ids
+    const candidates = visibleIds
       .filter((id) => id !== panelId)
       .filter((id) => {
         const registration = collapsiblePanelsRef.current[id];
@@ -633,7 +634,7 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
       collapsiblePanelsRef.current[id]?.setExpanded(false);
       total -= Math.max(0, size.height - COLLAPSED_PANEL_HEIGHT);
     }
-  }, [getPanelSize, leftPanels, placementFor, rightPanels, viewportSize.height]);
+  }, [getPanelSize, hiddenPanelIds, leftPanels, placementFor, rightPanels, viewportSize.height]);
 
   // A panel the user is allowed to size resizes itself, from an edge handle on
   // the panel. Docked or floating, its width lives on the panel's placement, so
@@ -666,11 +667,12 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
     if (drag) return;
 
     for (const ids of [leftPanels, rightPanels]) {
+      const visibleIds = ids.filter((id) => !hiddenPanelIds.has(id));
       const available = viewportSize.height - PANEL_MARGIN * 2;
-      let total = ids.reduce((sum, id) => sum + getPanelSize(id).height + PANEL_GAP, 0);
+      let total = visibleIds.reduce((sum, id) => sum + getPanelSize(id).height + PANEL_GAP, 0);
       if (total <= available) continue;
 
-      const candidates = ids
+      const candidates = visibleIds
         .filter((id) => {
           const registration = collapsiblePanelsRef.current[id];
           return registration?.expanded && registration.autoCollapse;
@@ -684,7 +686,7 @@ export function FloatingPanelStack({ children, leftInsetPx = 0, rightInsetPx = 0
         total -= Math.max(0, size.height - COLLAPSED_PANEL_HEIGHT);
       }
     }
-  }, [drag, getPanelSize, leftPanels, panelSizeVersion, registryVersion, rightPanels, viewportSize.height]);
+  }, [drag, getPanelSize, hiddenPanelIds, leftPanels, panelSizeVersion, registryVersion, rightPanels, viewportSize.height]);
 
   // Panels a tool is not showing stay in the dock's list (their placement is
   // kept) but have no box, so they must not take part in drop maths.

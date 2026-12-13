@@ -13,6 +13,7 @@ import {
 import type { SupportPainterHistoryPayload } from './roiSupportSync';
 import { clonePaintRegions, deserializePaintRegions } from './serialization';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from './store';
+import { markModelDirtySinceBuild } from '../viewport/viewportHoverState';
 
 export function pushSupportPainterStrokeHistory(payload: SupportPainterHistoryPayload): void {
   pushPainterHistoryEntry(payload, SUPPORT_PAINTER_STROKE_MSG);
@@ -92,6 +93,8 @@ export function registerSupportPainterHistoryHandlers(): () => void {
       const nextSupports =
         direction === 'undo' ? payload.supportReplace.before : payload.supportReplace.after;
       setSnapshot(cloneSupportState(nextSupports));
+    } else {
+      markModelDirtySinceBuild(payload.modelId);
     }
 
     return true;

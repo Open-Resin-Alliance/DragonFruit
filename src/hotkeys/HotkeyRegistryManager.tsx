@@ -111,7 +111,14 @@ function isTextInput(element: EventTarget | null): boolean {
     // cast to any to safely access DOM properties in various environments
     const htmlEl = element as any;
     const tag = (htmlEl.tagName || '').toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') return true;
+    if (tag === 'input') {
+        const inputType = String(htmlEl.type || 'text').toLowerCase();
+        if (['range', 'checkbox', 'radio', 'button', 'submit', 'reset', 'color', 'file', 'image'].includes(inputType)) {
+            return false;
+        }
+        return true;
+    }
+    if (tag === 'textarea' || tag === 'select') return true;
     if (htmlEl.isContentEditable) return true;
     if (typeof htmlEl.closest === 'function') {
         return Boolean(htmlEl.closest('[contenteditable="true"]'));

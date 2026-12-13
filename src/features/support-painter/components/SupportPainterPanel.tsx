@@ -19,7 +19,7 @@ import { PlacementStackModal } from './PlacementStackModal';
 import { RoiListTab } from './RoiListTab';
 
 export const SupportPainterPanel: React.FC = () => {
-  const [expanded, setExpanded] = useFloatingPanelCollapse();
+  const [expanded, setExpanded] = useFloatingPanelCollapse(true, { autoCollapse: false });
   const focusSeq = useRoiListFocusSeq();
   const prevFocusSeqRef = useRef(focusSeq);
 
@@ -78,7 +78,7 @@ export const SupportPainterPanel: React.FC = () => {
   return (
     <>
       <div data-testid="support-painter-panel" className="w-[320px] select-none">
-        <Card className="flex flex-col max-h-[calc(100vh-110px)] overflow-hidden">
+        <Card className="flex flex-col max-h-[calc(100dvh-var(--topbar-height,48px)-72px)] overflow-hidden">
           <CardHeader
             className="border-b"
             left={(
@@ -118,7 +118,7 @@ export const SupportPainterPanel: React.FC = () => {
                 />
               </div>
 
-              <div className="flex-1 overflow-y-auto custom-scrollbar p-2 flex flex-col gap-2">
+              <div className="min-h-0 flex-1 overflow-y-auto custom-scrollbar p-2 flex flex-col gap-2">
                 <BrushControlsSection
                   brush={brush}
                   activeSlot={activeSlot}
