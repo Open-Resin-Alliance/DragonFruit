@@ -805,7 +805,7 @@ export const SupportRenderer = forwardRef<THREE.Group, SupportRendererProps>(({ 
     } = resolveRawSupportHoverSuppressionState(rawHoveredCategory);
     const supportInteractionSuppressed = mode === 'support' && (disableSelectionAndHover || gizmoInteractionLockActive || contactDiskHudHoverActive);
     const supportSelectionAndHoverSuppressed = supportInteractionSuppressed;
-    const supportPointerInteractable = interactionHooksEnabled && mode === 'support' && !navigationLodActive;
+    const supportPointerInteractable = interactionHooksEnabled && mode === 'support' && !navigationLodActive && !supportInteractionSuppressed;
     const isInteractable = supportPointerInteractable && !supportInteractionSuppressed;
     const isPreparePointerInteractable = interactionHooksEnabled && mode === 'prepare' && !navigationLodActive;
     const isPointerInteractable = supportPointerInteractable || isPreparePointerInteractable;

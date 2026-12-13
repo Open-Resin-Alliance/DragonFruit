@@ -163,7 +163,7 @@ export function ModelAttachedSupportLayer({
   /** A hidden raft must also leave the picker: group visibility does not stop
    *  the raycaster or R3F event dispatch, which is what blocked placement
    *  through a visually-culled raft from below the plate. */
-  const raftInteractionEnabled = !hideRaftPrimitivesEffective && !interiorView;
+  const raftInteractionEnabled = !hideRaftPrimitivesEffective && !interiorView && !disableSelectionAndHover;
 
   // Supports-only exclusions on top of the layer-wide ones. Falls back to the
   // given array's identity so a layer without merged consumers keeps its memos.

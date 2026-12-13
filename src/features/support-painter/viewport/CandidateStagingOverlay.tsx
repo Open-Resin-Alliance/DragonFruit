@@ -204,6 +204,44 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   const suppressedRef = useRef<THREE.InstancedMesh>(null);
   const blockedRef = useRef<THREE.InstancedMesh>(null);
   const failedRef = useRef<THREE.InstancedMesh>(null);
+  const isCameraNavigatingRef = useRef(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onNavStart = () => {
+      isCameraNavigatingRef.current = true;
+    };
+    const onNavEnd = () => {
+      isCameraNavigatingRef.current = false;
+    };
+    window.addEventListener('picking-orbit-start', onNavStart);
+    window.addEventListener('picking-pan-start', onNavStart);
+    window.addEventListener('picking-zoom-start', onNavStart);
+    window.addEventListener('picking-orbit-end', onNavEnd);
+    window.addEventListener('picking-pan-end', onNavEnd);
+    window.addEventListener('picking-zoom-end', onNavEnd);
+    window.addEventListener('pointercancel', onNavEnd);
+    window.addEventListener('blur', onNavEnd);
+    return () => {
+      window.removeEventListener('picking-orbit-start', onNavStart);
+      window.removeEventListener('picking-pan-start', onNavStart);
+      window.removeEventListener('picking-zoom-start', onNavStart);
+      window.removeEventListener('picking-orbit-end', onNavEnd);
+      window.removeEventListener('picking-pan-end', onNavEnd);
+      window.removeEventListener('picking-zoom-end', onNavEnd);
+      window.removeEventListener('pointercancel', onNavEnd);
+      window.removeEventListener('blur', onNavEnd);
+    };
+  }, []);
+
+  const failedRaycast = useMemo<THREE.InstancedMesh['raycast']>(() => {
+    return (raycaster, intersects) => {
+      if (isCameraNavigatingRef.current) return;
+      const mesh = failedRef.current;
+      if (!mesh) return;
+      THREE.InstancedMesh.prototype.raycast.call(mesh, raycaster, intersects);
+    };
+  }, []);
 
   const acceptedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.accepted, 12, 10), []);
   const suppressedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.suppressed, 8, 8), []);
@@ -321,6 +359,7 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
           key={`failed-${failedCandidates.length}`}
           ref={failedRef}
           args={[failedGeom, undefined, failedCandidates.length]}
+          raycast={failedRaycast}
           onClick={handleFailedClick}
           renderOrder={9997}
         >

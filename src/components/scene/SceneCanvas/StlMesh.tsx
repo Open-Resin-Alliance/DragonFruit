@@ -1134,14 +1134,14 @@ function StlMeshComponent({
   }, []);
 
   React.useEffect(() => {
-    if (!detachActivePainterPointerHandlers) return;
+    if (!isSupportPainterActive) return;
     schedulePointerHover(false);
     onModelHoverPointChange?.(null);
     onModelHoverModelChange?.(null);
     emitImmediateModelHover(null);
     onSupportHover?.(null);
   }, [
-    detachActivePainterPointerHandlers,
+    isSupportPainterActive,
     onModelHoverModelChange,
     onModelHoverPointChange,
     onSupportHover,
@@ -1624,7 +1624,7 @@ function StlMeshComponent({
             onSupportClick(clickHit);
           }
         }}
-        onPointerMove={detachActivePainterPointerHandlers ? undefined : (e) => {
+        onPointerMove={isSupportPainterActive ? undefined : (e) => {
           if (isSupportShiftGesture(e)) {
             if ((mode === 'prepare' || mode === 'support') && transformMode === 'hollowing' && onHolePunchHover) {
               onHolePunchHover(null);
@@ -1820,7 +1820,7 @@ function StlMeshComponent({
             onSupportHover(hoverHit);
           }
         }}
-        onPointerOut={detachActivePainterPointerHandlers ? undefined : (e) => {
+        onPointerOut={isSupportPainterActive ? undefined : (e) => {
           const stillOverAnyModel = Array.isArray(e.intersections)
             && e.intersections.some((entry) => !!entry?.object?.userData?.modelId);
 
@@ -1848,7 +1848,7 @@ function StlMeshComponent({
             onSupportHover(null);
           }
         }}
-        onPointerDown={detachActivePainterPointerHandlers ? undefined : (e) => {
+        onPointerDown={isSupportPainterActive ? undefined : (e) => {
           if (isSupportShiftGesture(e)) {
             return;
           }
