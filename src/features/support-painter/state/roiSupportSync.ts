@@ -211,7 +211,7 @@ export function computeClearSlotPaintWithSupports(
 ): CompoundDeleteResult | null {
   const slot = slots.find((s) => s.id === slotId);
   if (slot?.locked) return null;
-  const targetRegions = currentRegions.filter((r) => r.slotId === slotId && !r.locked);
+  const targetRegions = currentRegions.filter((r) => r.slotId === slotId && !r.locked && r.kind !== 'islands');
   if (targetRegions.length === 0) return null;
 
   const beforeTree = tree ? tree.serialize() : '';

@@ -204,7 +204,7 @@ export function buildAssignRegionStackPatch(
   const firstEnforcerSlot = (s.slots.find((sl) => sl.id >= 1 && !sl.isBlocker)?.id ?? 1) as ColorSlotIndex;
 
   const resolveForRegion = (r: PaintRegion): PaintRegion => {
-    if (!targetSet.has(r.id) || r.locked) return r;
+    if (!targetSet.has(r.id) || r.locked || r.kind === 'islands') return r;
     if (optionValue === 'blocker' || optionValue === '0') {
       return { ...r, slotId: 0, stackOverride: undefined };
     }

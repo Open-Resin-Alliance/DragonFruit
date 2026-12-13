@@ -23,6 +23,7 @@ import {
   getOverhangHighlightPulse, setOverhangHighlightPulse, setOverhangPromoteMode, useOverhangPromoteMode,
 } from '../viewport/viewportHoverState';
 import { painterLitChipStyle } from './PainterLitToggle';
+import { SupportIslandsModal } from './SupportIslandsModal';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 const formatPatchLabel = (index: number, translate: TranslateFn) => translate(msg`Patch #${index}`);
@@ -36,8 +37,11 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
   const fmt = useLocaleFormat();
   const snapshot = useIslandAnalysisSnapshot(currentModelId);
   const overhangPromoteMode = useOverhangPromoteMode();
+  const [sectionOpen, setSectionOpen] = useState(true);
+  const [supportIslandsOpen, setSupportIslandsOpen] = useState(false);
   const [patchesOpen, setPatchesOpen] = useState(false);
   const [activeOverhangKey, setActiveOverhangKey] = useState<string | null>(null);
+  const coincidentIdxRef = useRef(0);
   const minimaIdxRef = useRef(0);
   const voxelIdxRef = useRef(0);
   const hoverTimerRef = useRef<number | null>(null);
@@ -167,9 +171,17 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
       style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
     >
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
+        <button
+          type="button"
+          data-testid="analysis-layers-rollup-btn"
+          aria-expanded={sectionOpen}
+          onClick={() => setSectionOpen((v) => !v)}
+          className="flex items-center gap-1 min-w-0 text-left text-[10px] font-semibold uppercase tracking-wide"
+          style={{ color: 'var(--text-muted)' }}
+        >
+          {sectionOpen ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
           <Trans>Analysis Layers</Trans>
-        </span>
+        </button>
         <button
           type="button"
           data-testid="analysis-rescan-btn"
@@ -182,51 +194,76 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
         </button>
       </div>
 
-      {/* Row 7a: Minima Islands */}
-      <div
-        data-testid="analysis-row-minima"
-        className="flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-[10.5px]"
-        style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: '#00ff00' }} />
-          <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Minima Islands</Trans></span>
-          <span data-testid="analysis-minima-count" className="font-mono tabular-nums text-[9.5px] px-1 rounded shrink-0" style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
-            {fmt.number(snapshot.tableStats.geomUnsupported)}/{fmt.number(snapshot.tableStats.geomTotal)}
-          </span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <button type="button" data-testid="analysis-minima-visible-btn" aria-pressed={snapshot.showMinimaOnly} aria-label={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} title={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} onClick={() => snapshot.setShowMinimaOnly(!snapshot.showMinimaOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showMinimaOnly)}>
-            {snapshot.showMinimaOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-          </button>
-          <IconButton variant="ghost" size="xs" data-testid="analysis-minima-focus-btn" aria-label={_(msg`Focus next minima island`)} title={_(msg`Focus next minima island`)} onClick={() => focusIslandList(snapshot.minimaIslands, minimaIdxRef)}>
-            <Crosshair className="w-3 h-3" />
-          </IconButton>
-        </div>
-      </div>
+      {sectionOpen && (
+        <>
+          {/* Row 1 (TOP): Coincident Islands */}
+          <div
+            data-testid="analysis-row-coincident"
+            className="flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-[10.5px]"
+            style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: '#ff0000' }} />
+              <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Coincident Islands</Trans></span>
+              <span data-testid="analysis-coincident-count" className="font-mono tabular-nums text-[9.5px] px-1 rounded shrink-0" style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
+                {fmt.number(snapshot.tableStats.coincidentUnsupported)}/{fmt.number(snapshot.tableStats.coincidentTotal)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button type="button" data-testid="analysis-coincident-visible-btn" aria-pressed={snapshot.showIntersection} aria-label={snapshot.showIntersection ? _(msg`Hide coincident islands`) : _(msg`Show coincident islands`)} title={snapshot.showIntersection ? _(msg`Hide coincident islands`) : _(msg`Show coincident islands`)} onClick={() => snapshot.setShowIntersection(!snapshot.showIntersection)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showIntersection)}>
+                {snapshot.showIntersection ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              </button>
+              <IconButton variant="ghost" size="xs" data-testid="analysis-coincident-focus-btn" aria-label={_(msg`Focus next coincident island`)} title={_(msg`Focus next coincident island`)} onClick={() => focusIslandList(snapshot.coincidentIslands ?? [], coincidentIdxRef)}>
+                <Crosshair className="w-3 h-3" />
+              </IconButton>
+            </div>
+          </div>
 
-      {/* Row 7b: Voxel Islands */}
-      <div
-        data-testid="analysis-row-voxel"
-        className="flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-[10.5px]"
-        style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
-      >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: '#87cefa' }} />
-          <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Voxel Islands</Trans></span>
-          <span data-testid="analysis-voxel-count" className="font-mono tabular-nums text-[9.5px] px-1 rounded shrink-0" style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
-            {fmt.number(snapshot.tableStats.voxelUnsupported)}/{fmt.number(snapshot.tableStats.voxelTotal)}
-          </span>
-        </div>
-        <div className="flex items-center gap-1 shrink-0">
-          <button type="button" data-testid="analysis-voxel-visible-btn" aria-pressed={snapshot.showVoxelOnly} aria-label={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} title={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} onClick={() => snapshot.setShowVoxelOnly(!snapshot.showVoxelOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showVoxelOnly)}>
-            {snapshot.showVoxelOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
-          </button>
-          <IconButton variant="ghost" size="xs" data-testid="analysis-voxel-focus-btn" aria-label={_(msg`Focus next voxel island`)} title={_(msg`Focus next voxel island`)} onClick={() => focusIslandList(snapshot.voxelIslands, voxelIdxRef)}>
-            <Crosshair className="w-3 h-3" />
-          </IconButton>
-        </div>
-      </div>
+          {/* Row 2: Minima Islands */}
+          <div
+            data-testid="analysis-row-minima"
+            className="flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-[10.5px]"
+            style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: '#00ff00' }} />
+              <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Minima Islands</Trans></span>
+              <span data-testid="analysis-minima-count" className="font-mono tabular-nums text-[9.5px] px-1 rounded shrink-0" style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
+                {fmt.number(snapshot.tableStats.geomUnsupported)}/{fmt.number(snapshot.tableStats.geomTotal)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button type="button" data-testid="analysis-minima-visible-btn" aria-pressed={snapshot.showMinimaOnly} aria-label={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} title={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} onClick={() => snapshot.setShowMinimaOnly(!snapshot.showMinimaOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showMinimaOnly)}>
+                {snapshot.showMinimaOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              </button>
+              <IconButton variant="ghost" size="xs" data-testid="analysis-minima-focus-btn" aria-label={_(msg`Focus next minima island`)} title={_(msg`Focus next minima island`)} onClick={() => focusIslandList(snapshot.minimaOnlyIslands ?? snapshot.minimaIslands, minimaIdxRef)}>
+                <Crosshair className="w-3 h-3" />
+              </IconButton>
+            </div>
+          </div>
+
+          {/* Row 3: Voxel Islands */}
+          <div
+            data-testid="analysis-row-voxel"
+            className="flex items-center justify-between gap-1.5 rounded border px-1.5 py-1 text-[10.5px]"
+            style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
+          >
+            <div className="flex items-center gap-1.5 min-w-0">
+              <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: '#87cefa' }} />
+              <span className="truncate font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Voxel Islands</Trans></span>
+              <span data-testid="analysis-voxel-count" className="font-mono tabular-nums text-[9.5px] px-1 rounded shrink-0" style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}>
+                {fmt.number(snapshot.tableStats.voxelUnsupported)}/{fmt.number(snapshot.tableStats.voxelTotal)}
+              </span>
+            </div>
+            <div className="flex items-center gap-1 shrink-0">
+              <button type="button" data-testid="analysis-voxel-visible-btn" aria-pressed={snapshot.showVoxelOnly} aria-label={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} title={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} onClick={() => snapshot.setShowVoxelOnly(!snapshot.showVoxelOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showVoxelOnly)}>
+                {snapshot.showVoxelOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+              </button>
+              <IconButton variant="ghost" size="xs" data-testid="analysis-voxel-focus-btn" aria-label={_(msg`Focus next voxel island`)} title={_(msg`Focus next voxel island`)} onClick={() => focusIslandList(snapshot.voxelOnlyIslands ?? snapshot.voxelIslands, voxelIdxRef)}>
+                <Crosshair className="w-3 h-3" />
+              </IconButton>
+            </div>
+          </div>
 
       {/* Row 7c: Overhangs */}
       <div
@@ -298,6 +335,28 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
           </div>
         )}
       </div>
+
+          <Button
+            variant="tinted-accent"
+            size="xs"
+            data-testid="analysis-support-islands-btn"
+            disabled={!currentModelId || !mesh}
+            onClick={() => setSupportIslandsOpen(true)}
+            className="!h-6 w-full text-[10px] gap-1"
+          >
+            <Radar className="w-3 h-3" />
+            <Trans>Support Islands</Trans>
+          </Button>
+        </>
+      )}
+
+      <SupportIslandsModal
+        open={supportIslandsOpen}
+        currentModelId={currentModelId}
+        mesh={mesh}
+        snapshot={snapshot}
+        onClose={() => setSupportIslandsOpen(false)}
+      />
     </div>
   );
 };

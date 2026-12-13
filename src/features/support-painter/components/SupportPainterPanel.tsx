@@ -75,7 +75,7 @@ export const SupportPainterPanel: React.FC = () => {
 
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
   const hasEnforcerRegions = regions.some(
-    (r) => r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots),
+    (r) => r.kind !== 'islands' && r.slotId !== 0 && !slotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots),
   );
 
   const handleUpdateBlockerBuffer = (bufferMm: number) => {

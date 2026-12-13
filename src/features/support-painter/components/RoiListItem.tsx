@@ -23,6 +23,8 @@ type TranslateFn = (descriptor: MessageDescriptor) => string;
 const formatFallbackRoiName = (shortId: string, t: TranslateFn) => t(msg`ROI ${shortId}`);
 const formatTrisArea = (trisFormatted: string, areaFormatted: string, t: TranslateFn) =>
   t(msg`${trisFormatted} tris · ${areaFormatted}`);
+const formatSupCount = (countFormatted: string, t: TranslateFn) => t(msg`${countFormatted} sup`);
+export const formatIslandsBadge = (sizeLabel: string, t: TranslateFn) => t(msg`Islands · ${sizeLabel}`);
 const formatBlockerTooltip = (bufferMm: string, t: TranslateFn) => t(msg`Support Blocker · ${bufferMm} mm standoff`);
 const formatPerimeterStage = (mode: string, t: TranslateFn) => t(msg`Perimeter [${mode}]`);
 const formatStageWithSize = (stageLabel: string, spacing: string, sizeLabel: string, t: TranslateFn) =>
@@ -40,7 +42,7 @@ const PERIMETER_MODE_LABELS: Readonly<Record<string, MessageDescriptor>> = {
   ridge: msg`ridge`,
 };
 
-function resolveSizeLabel(
+export function resolveSizeLabel(
   effectiveId: string,
   studioPresets: readonly SupportPreset[],
   t: TranslateFn,
@@ -96,6 +98,7 @@ export interface RoiListItemProps {
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
   savedPresets: readonly SavedPainterPipelinePreset[];
   studioPresets: readonly SupportPreset[];
+  supportCount?: number;
   isSelected: boolean;
   isIsolated?: boolean;
   isRenaming?: boolean;
@@ -107,7 +110,7 @@ export interface RoiListItemProps {
 }
 
 export const RoiListItem: React.FC<RoiListItemProps> = ({
-  region, slots, slotConfigs, savedPresets, studioPresets, isSelected, isIsolated = false, isRenaming = false,
+  region, slots, slotConfigs, savedPresets, studioPresets, supportCount, isSelected, isIsolated = false, isRenaming = false,
   onSelect, onStartRename, onCancelRename, onRename, onAssignStack,
 }) => {
   const { _ } = useLingui();
@@ -116,14 +119,20 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
   const [draftName, setDraftName] = useState('');
   const [stackHovered, setStackHovered] = useState(false);
 
+  const isVirtualIslands = region.kind === 'islands';
   const slot = slots.find((s) => s.id === region.slotId);
   const displayName = region.name || formatFallbackRoiName(region.id.slice(0, 6), _);
   const renaming = !region.locked && (isRenaming || localRenaming);
   const effectiveConfig = resolveEffectiveRegionSlotConfig(region, slotConfigs);
   const stackTooltip = formatStackSummaryTooltip(slot, effectiveConfig, studioPresets, _, region.stackOverride?.presetId ?? slot?.presetId);
-  const stackOptions = buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, region, _);
-  const stackOptionValue = getRegionStackOptionValue(region, slots, slotConfigs, savedPresets);
-  const trisAreaText = formatTrisArea(fmt.number(region.faceIds.size), fmt.quantity(region.surfaceAreaMm2, 1, 'mm2'), _);
+  const stackOptions = isVirtualIslands ? [] : buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, region, _);
+  const stackOptionValue = isVirtualIslands ? '' : getRegionStackOptionValue(region, slots, slotConfigs, savedPresets);
+  const metricText = isVirtualIslands
+    ? formatSupCount(fmt.number(supportCount ?? region.virtualIslandMeta?.tipCount ?? 0), _)
+    : formatTrisArea(fmt.number(region.faceIds.size), fmt.quantity(region.surfaceAreaMm2, 1, 'mm2'), _);
+  const islandsBadgeLabel = isVirtualIslands
+    ? formatIslandsBadge(resolveSizeLabel(region.virtualIslandMeta?.supportPresetId ?? 'detail', studioPresets, _), _)
+    : '';
 
   const beginRename = () => {
     if (region.locked) return;
@@ -164,8 +173,9 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
       <div className="flex items-center justify-between gap-2 min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           <span
+            data-testid={`roi-pip-${region.id}`}
             className="w-2.5 h-2.5 rounded-full shrink-0 border"
-            style={{ backgroundColor: slot?.color ?? 'var(--accent)', borderColor: 'var(--border-strong)' }}
+            style={{ backgroundColor: isVirtualIslands ? '#ff0000' : (slot?.color ?? 'var(--accent)'), borderColor: 'var(--border-strong)' }}
           />
           {renaming ? (
             <div className="flex items-center gap-1 flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
@@ -215,42 +225,52 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
             className="font-mono tabular-nums text-[9.5px] shrink-0"
             style={{ color: 'var(--text-muted)' }}
           >
-            {trisAreaText}
+            {metricText}
           </span>
         )}
       </div>
 
-      {/* Line 2: Compact Stack Name dropdown with hover tooltip */}
+      {/* Line 2: Compact Stack Name dropdown (or static badge for virtual Islands ROI) */}
       <div className="flex items-center justify-between gap-1.5 min-w-0" onClick={(e) => e.stopPropagation()}>
-        <div
-          className="relative flex-1 min-w-0"
-          onMouseEnter={() => setStackHovered(true)}
-          onMouseLeave={() => setStackHovered(false)}
-        >
-          <select
-            data-testid={`roi-stack-select-${region.id}`}
-            aria-label={_(msg`Assign region stack`)}
-            title={stackTooltip}
-            disabled={region.locked}
-            value={stackOptionValue}
-            onChange={(e) => onAssignStack(e.target.value)}
-            className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 !text-[10.5px] w-full"
+        {isVirtualIslands ? (
+          <div
+            data-testid={`roi-islands-badge-${region.id}`}
+            className="flex-1 min-w-0 truncate rounded border px-2 py-0.5 text-[10.5px] font-medium"
+            style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
           >
-            {stackOptions.map((opt) => (
-              <option key={opt.value} value={opt.value}>{opt.label}</option>
-            ))}
-          </select>
-          {stackHovered && (
-            <div
-              role="tooltip"
-              data-testid={`roi-stack-tooltip-${region.id}`}
-              className="pointer-events-none absolute left-0 bottom-full mb-1 z-30 max-w-[260px] rounded border px-2 py-1 text-[10px] leading-snug shadow-lg"
-              style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)', color: 'var(--text-strong)' }}
+            {islandsBadgeLabel}
+          </div>
+        ) : (
+          <div
+            className="relative flex-1 min-w-0"
+            onMouseEnter={() => setStackHovered(true)}
+            onMouseLeave={() => setStackHovered(false)}
+          >
+            <select
+              data-testid={`roi-stack-select-${region.id}`}
+              aria-label={_(msg`Assign region stack`)}
+              title={stackTooltip}
+              disabled={region.locked}
+              value={stackOptionValue}
+              onChange={(e) => onAssignStack(e.target.value)}
+              className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 !text-[10.5px] w-full"
             >
-              {stackTooltip}
-            </div>
-          )}
-        </div>
+              {stackOptions.map((opt) => (
+                <option key={opt.value} value={opt.value}>{opt.label}</option>
+              ))}
+            </select>
+            {stackHovered && (
+              <div
+                role="tooltip"
+                data-testid={`roi-stack-tooltip-${region.id}`}
+                className="pointer-events-none absolute left-0 bottom-full mb-1 z-30 max-w-[260px] rounded border px-2 py-1 text-[10px] leading-snug shadow-lg"
+                style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)', color: 'var(--text-strong)' }}
+              >
+                {stackTooltip}
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );

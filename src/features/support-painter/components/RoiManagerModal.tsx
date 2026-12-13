@@ -32,7 +32,7 @@ import {
 } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 import { painterLitChipStyle } from './PainterLitToggle';
-import { formatStackSummaryTooltip } from './RoiListItem';
+import { formatIslandsBadge, formatStackSummaryTooltip, resolveSizeLabel } from './RoiListItem';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 type RoiSortKey = 'created' | 'z-asc' | 'z-desc' | 'area-desc' | 'tris-desc' | 'name-asc';
@@ -156,11 +156,16 @@ export const RoiManagerModal: React.FC = () => {
     () => selectedRegions.filter((r) => !r.locked).map((r) => r.id),
     [selectedRegions],
   );
+  const unlockedReassignableIds = useMemo(
+    () => selectedRegions.filter((r) => !r.locked && r.kind !== 'islands').map((r) => r.id),
+    [selectedRegions],
+  );
   const unlockedFilteredIds = useMemo(
     () => filteredRegions.filter((r) => !r.locked).map((r) => r.id),
     [filteredRegions],
   );
   const isPrimaryIsolated = Boolean(primaryRegionId && isolation.isIsolated && isolation.isolatedRegionId === primaryRegionId);
+  const isPrimaryVirtualIslands = primarySelectedRegion?.kind === 'islands';
   const bulkStackOptions = useMemo(
     () => buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, undefined, _),
     [slots, slotConfigs, savedPresets, _],
@@ -176,7 +181,7 @@ export const RoiManagerModal: React.FC = () => {
   };
 
   const handleToggleSolo = () => {
-    if (!primaryRegionId) return;
+    if (!primaryRegionId || isPrimaryVirtualIslands) return;
     if (isPrimaryIsolated) setIsolation({ isIsolated: false, isolatedRegionId: null, isInverted: false });
     else setIsolation({ isIsolated: true, isolatedRegionId: primaryRegionId, isInverted: false });
   };
@@ -289,13 +294,13 @@ export const RoiManagerModal: React.FC = () => {
             <IconButton variant="ghost" size="xs" data-testid="roi-modal-focus-btn" disabled={!primaryRegionId} aria-label={_(msg`Focus camera on region`)} title={_(msg`Focus camera on region`)} onClick={() => { if (primaryRegionId) focusPainterRoiInViewport(primaryRegionId, regions, currentModelId); }}>
               <Crosshair className="w-3.5 h-3.5" />
             </IconButton>
-            <button type="button" data-testid="roi-modal-solo-btn" disabled={!primaryRegionId} aria-pressed={isPrimaryIsolated} aria-label={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)} title={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)} onClick={handleToggleSolo} className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors disabled:opacity-40" style={painterLitChipStyle(isPrimaryIsolated)}>
+            <button type="button" data-testid="roi-modal-solo-btn" disabled={!primaryRegionId || isPrimaryVirtualIslands} aria-pressed={isPrimaryIsolated} aria-label={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)} title={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)} onClick={handleToggleSolo} className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors disabled:opacity-40" style={painterLitChipStyle(isPrimaryIsolated)}>
               <ScanEye className="w-3.5 h-3.5" />
             </button>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <select data-testid="roi-bulk-reassign-select" aria-label={_(msg`Bulk reassign stack`)} disabled={unlockedSelectedIds.length === 0} value="" onChange={(e) => handleAssignStack(unlockedSelectedIds, e.target.value)} className="ui-select h-7 w-44 text-xs">
+            <select data-testid="roi-bulk-reassign-select" aria-label={_(msg`Bulk reassign stack`)} disabled={unlockedReassignableIds.length === 0} value="" onChange={(e) => handleAssignStack(unlockedReassignableIds, e.target.value)} className="ui-select h-7 w-44 text-xs">
               <option value="">{_(msg`Reassign Stack...`)}</option>
               {bulkStackOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
@@ -358,7 +363,7 @@ export const RoiManagerModal: React.FC = () => {
                     >
                       <td className="py-1.5 pl-4 pr-2 max-w-[220px]">
                         <div className="flex items-center gap-2 min-w-0">
-                          <span className="w-2.5 h-2.5 rounded-full shrink-0 border" style={{ backgroundColor: slot?.color ?? 'var(--accent)', borderColor: 'var(--border-strong)' }} />
+                          <span className="w-2.5 h-2.5 rounded-full shrink-0 border" style={{ backgroundColor: region.kind === 'islands' ? '#ff0000' : (slot?.color ?? 'var(--accent)'), borderColor: 'var(--border-strong)' }} />
                           {renamingId === region.id && !region.locked ? (
                             <div className="flex items-center gap-1 flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
                               <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitRename(region.id); if (e.key === 'Escape') setRenamingId(null); }} className="h-6 flex-1 text-xs" autoFocus />
@@ -381,11 +386,21 @@ export const RoiManagerModal: React.FC = () => {
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>{region.meanOverhangDeg !== undefined ? fmt.quantity(region.meanOverhangDeg, 0, 'degree') : '—'}</td>
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>{`${fmt.number(pts)} / ${fmt.number(sup)}`}</td>
                       <td className="py-1.5 pl-2 pr-4" onClick={(e) => e.stopPropagation()}>
-                        <select data-testid={`roi-modal-stack-select-${region.id}`} aria-label={_(msg`Assign region stack`)} title={stackTooltip} disabled={region.locked} value={rowOptionValue} onChange={(e) => handleAssignStack([region.id], e.target.value)} className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 w-44 text-[11px]">
-                          {rowOptions.map((opt) => (
-                            <option key={opt.value} value={opt.value}>{opt.label}</option>
-                          ))}
-                        </select>
+                        {region.kind === 'islands' ? (
+                          <span
+                            data-testid={`roi-islands-badge-${region.id}`}
+                            className="inline-block truncate rounded border px-2 py-0.5 text-[11px] font-medium"
+                            style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}
+                          >
+                            {formatIslandsBadge(resolveSizeLabel(region.virtualIslandMeta?.supportPresetId ?? 'detail', studioPresets, _), _)}
+                          </span>
+                        ) : (
+                          <select data-testid={`roi-modal-stack-select-${region.id}`} aria-label={_(msg`Assign region stack`)} title={stackTooltip} disabled={region.locked} value={rowOptionValue} onChange={(e) => handleAssignStack([region.id], e.target.value)} className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 w-44 text-[11px]">
+                            {rowOptions.map((opt) => (
+                              <option key={opt.value} value={opt.value}>{opt.label}</option>
+                            ))}
+                          </select>
+                        )}
                       </td>
                     </tr>
                   );

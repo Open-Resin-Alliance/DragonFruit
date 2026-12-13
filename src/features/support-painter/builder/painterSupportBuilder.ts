@@ -177,7 +177,7 @@ function runPainterPipelineForModel(
   }
 }
 
-function placeSingleCandidateOnDraft(
+export function placeSingleCandidateOnDraft(
   candidate: SupportCandidate,
   draft: SupportState,
   modelId: string,

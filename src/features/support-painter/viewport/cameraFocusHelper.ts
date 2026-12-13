@@ -162,6 +162,14 @@ export function computeRoiSpatialBounds(roi: PaintRegion, mesh: THREE.Mesh): Roi
 
   const triCount = geom && posAttr ? getTriangleCount(geom) : 0;
   if (!posAttr || triCount === 0 || roi.faceIds.size === 0) {
+    if (roi.worldCenter) {
+      centroid.set(roi.worldCenter[0], roi.worldCenter[1], roi.worldCenter[2]);
+      const radius =
+        typeof roi.boundingRadiusMm === 'number' && Number.isFinite(roi.boundingRadiusMm) && roi.boundingRadiusMm > 0
+          ? roi.boundingRadiusMm
+          : 4;
+      return { centroid, radius, normal: new THREE.Vector3(0, 0, -1) };
+    }
     mesh.getWorldPosition(centroid);
     return { centroid, radius: 10, normal: new THREE.Vector3(0, 0, -1) };
   }

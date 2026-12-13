@@ -1297,18 +1297,29 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     [mergeOverhangs, overhangIslands],
   );
 
+  const classifiedBridgeIslands = useMemo(() => {
+    const coincidentIslands = annotatedIslands.filter((i) => i.class === 'intersection' && i.source === 'voxel');
+    const minimaOnlyIslands = annotatedIslands.filter((i) => i.class === 'minimaOnly' && i.source === 'minima');
+    const voxelOnlyIslands = annotatedIslands.filter((i) => i.class === 'voxelOnly' && i.source === 'voxel');
+    return {
+      coincidentIslands,
+      minimaOnlyIslands,
+      voxelOnlyIslands,
+      coincidentUnsupportedIslands: coincidentIslands.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)),
+      minimaUnsupportedIslands: minimaOnlyIslands.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)),
+      voxelUnsupportedIslands: voxelOnlyIslands.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)),
+    };
+  }, [annotatedIslands]);
+
   const tableStats = useMemo<IslandTableStats>(() => {
-    const voxelItems = annotatedIslands.filter((i) => i.class === 'voxelOnly' && i.source === 'voxel');
-    const voxelTotal = voxelItems.length;
-    const voxelUnsupported = voxelItems.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)).length;
+    const voxelTotal = classifiedBridgeIslands.voxelOnlyIslands.length;
+    const voxelUnsupported = classifiedBridgeIslands.voxelUnsupportedIslands.length;
 
-    const geomItems = annotatedIslands.filter((i) => i.class === 'minimaOnly' && i.source === 'minima');
-    const geomTotal = geomItems.length;
-    const geomUnsupported = geomItems.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)).length;
+    const geomTotal = classifiedBridgeIslands.minimaOnlyIslands.length;
+    const geomUnsupported = classifiedBridgeIslands.minimaUnsupportedIslands.length;
 
-    const coincidentItems = annotatedIslands.filter((i) => i.class === 'intersection' && i.source === 'voxel');
-    const coincidentTotal = coincidentItems.length;
-    const coincidentUnsupported = coincidentItems.filter((i) => !i.grounded && !isIslandEffectivelySupported(i)).length;
+    const coincidentTotal = classifiedBridgeIslands.coincidentIslands.length;
+    const coincidentUnsupported = classifiedBridgeIslands.coincidentUnsupportedIslands.length;
 
     const overhangAnnotated = mergeOverhangs
       ? annotatedIslands.filter((i) => i.source === 'overhang')
@@ -1333,7 +1344,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       overhangTotal,
       overhangUnsupported,
     };
-  }, [annotatedIslands, mergeOverhangs, overhangContactGrid, overhangIslands, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm]);
+  }, [annotatedIslands, classifiedBridgeIslands, mergeOverhangs, overhangContactGrid, overhangIslands, mappedSupportTips, plateZ, areaPerSupport, layerHeightMm]);
 
   const filterOptions = useMemo<IslandFilterOptions>(
     () => ({ contouredIds, consolidateVoxel, removeSupportedAreaClusters }),
@@ -1867,6 +1878,12 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
       voxelIslands,
       overhangIslands,
       orderedIslands,
+      coincidentIslands: classifiedBridgeIslands.coincidentIslands,
+      minimaOnlyIslands: classifiedBridgeIslands.minimaOnlyIslands,
+      voxelOnlyIslands: classifiedBridgeIslands.voxelOnlyIslands,
+      coincidentUnsupportedIslands: classifiedBridgeIslands.coincidentUnsupportedIslands,
+      minimaUnsupportedIslands: classifiedBridgeIslands.minimaUnsupportedIslands,
+      voxelUnsupportedIslands: classifiedBridgeIslands.voxelUnsupportedIslands,
       tableStats,
       showVoxelOnly,
       showMinimaOnly,
@@ -1889,6 +1906,7 @@ export function useIslands({ geom, transform, layerHeightMm, supportTips, plateZ
     voxelIslands,
     overhangIslands,
     orderedIslands,
+    classifiedBridgeIslands,
     tableStats,
     showVoxelOnly,
     showMinimaOnly,

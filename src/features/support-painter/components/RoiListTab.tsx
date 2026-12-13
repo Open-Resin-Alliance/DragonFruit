@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   ArrowDownUp, Crosshair, ExternalLink, Lock, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, Unlock, X,
 } from 'lucide-react';
@@ -13,6 +13,8 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
+import { getSnapshot as getSupportSnapshot, subscribe as subscribeSupports } from '@/supports/state';
+import { MODEL_ID_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
 import { buildSupportsFromPainter } from '../builder/painterSupportBuilder';
 import type {
   ColorSlot, ColorSlotIndex, IsolationState, PaintRegion, SlotPipelineConfig,
@@ -69,6 +71,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const focusSeq = useRoiListFocusSeq();
+  const supportState = useSyncExternalStore(subscribeSupports, getSupportSnapshot, getSupportSnapshot);
   const [studioPresets, setStudioPresets] = useState<SupportPreset[]>(() => getPresetList());
 
   const [zSort, setZSort] = useState<ZSortMode>('default');
@@ -133,16 +136,34 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
   }, [effectiveSelectedIds, regions, slots]);
 
   const isPrimaryIsolated = Boolean(primaryRegionId && isolation.isIsolated && isolation.isolatedRegionId === primaryRegionId);
+  const isPrimaryVirtualIslands = primarySelectedRegion?.kind === 'islands';
+  const virtualIslandSupportCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    const islandIds = new Set(regions.filter((r) => r.kind === 'islands').map((r) => r.id));
+    if (islandIds.size === 0) return map;
+    for (const key of MODEL_ID_COLLECTION_KEYS) {
+      if (key === 'roots' || key === 'braces' || key === 'kickstands') continue;
+      const collection = supportState[key];
+      if (!collection) continue;
+      for (const entity of Object.values(collection)) {
+        const tagged = entity as { roiId?: string; modelId?: string };
+        if (!tagged.roiId || !islandIds.has(tagged.roiId)) continue;
+        if (currentModelId && tagged.modelId && tagged.modelId !== currentModelId) continue;
+        map.set(tagged.roiId, (map.get(tagged.roiId) ?? 0) + 1);
+      }
+    }
+    return map;
+  }, [regions, supportState, currentModelId]);
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
   const hasUnlockedInActiveSlot = Boolean(
-    activeSlot && !activeSlot.locked && regions.some((r) => r.slotId === activeSlotId && !r.locked),
+    activeSlot && !activeSlot.locked && regions.some((r) => r.slotId === activeSlotId && !r.locked && r.kind !== 'islands'),
   );
   const hasUnlockedRegions = regions.some((r) => !r.locked);
 
   const cycleZSort = () => setZSort((cur) => (cur === 'default' ? 'z-asc' : cur === 'z-asc' ? 'z-desc' : 'default'));
 
   const handleToggleSolo = () => {
-    if (!primaryRegionId) return;
+    if (!primaryRegionId || isPrimaryVirtualIslands) return;
     if (isPrimaryIsolated) onUpdateIsolation({ isIsolated: false, isolatedRegionId: null, isInverted: false });
     else onUpdateIsolation({ isIsolated: true, isolatedRegionId: primaryRegionId, isInverted: false });
   };
@@ -253,7 +274,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
           <button
             type="button"
             data-testid="roi-toolbar-solo-btn"
-            disabled={!primaryRegionId}
+            disabled={!primaryRegionId || isPrimaryVirtualIslands}
             aria-pressed={isPrimaryIsolated}
             aria-label={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)}
             title={isPrimaryIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)}
@@ -319,6 +340,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
               slotConfigs={slotConfigs}
               savedPresets={savedPresets}
               studioPresets={studioPresets}
+              supportCount={region.kind === 'islands' ? (virtualIslandSupportCounts.get(region.id) ?? region.virtualIslandMeta?.tipCount ?? 0) : undefined}
               isSelected={selectedSet.has(region.id)}
               isIsolated={isolation.isIsolated && isolation.isolatedRegionId === region.id}
               isRenaming={renamingId === region.id}

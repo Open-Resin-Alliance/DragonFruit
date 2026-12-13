@@ -19,8 +19,19 @@ export {
   PAINTER_BUILD_HISTORY_MSG,
   buildSupportsFromPainter,
   isEffectiveRegionVisible,
+  placeSingleCandidateOnDraft,
   previewSupportsFromPainter,
 } from './painterSupportBuilder';
+export {
+  ISLAND_SUPPRESSION_DISTANCE_MM,
+  SUPPORT_ISLANDS_HISTORY_MSG,
+  isVirtualIslandsRegion,
+  supportSelectedIslands,
+} from './islandSupportBuilder';
+export type {
+  SupportIslandsOptions,
+  SupportIslandsOutcome,
+} from './islandSupportBuilder';
 export type {
   PainterBuildOptions,
   PainterBuildOutcome,

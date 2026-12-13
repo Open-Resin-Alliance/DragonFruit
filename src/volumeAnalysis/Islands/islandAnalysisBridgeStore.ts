@@ -9,6 +9,12 @@ export interface ModelIslandAnalysisSnapshot {
   voxelIslands: readonly DetectedIsland[];
   overhangIslands: readonly DetectedIsland[];
   orderedIslands: readonly DetectedIsland[];
+  coincidentIslands?: readonly DetectedIsland[];
+  minimaOnlyIslands?: readonly DetectedIsland[];
+  voxelOnlyIslands?: readonly DetectedIsland[];
+  coincidentUnsupportedIslands?: readonly DetectedIsland[];
+  minimaUnsupportedIslands?: readonly DetectedIsland[];
+  voxelUnsupportedIslands?: readonly DetectedIsland[];
   tableStats: IslandTableStats;
   showVoxelOnly: boolean;
   showMinimaOnly: boolean;

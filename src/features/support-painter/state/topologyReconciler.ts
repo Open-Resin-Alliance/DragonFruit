@@ -83,12 +83,14 @@ function setsIntersect(a: ReadonlySet<number>, b: ReadonlySet<number>): boolean 
 
 function nextMonotonicSlotSeq(regions: readonly PaintRegion[], slotId: ColorSlotIndex): number {
   let maxSeq = 0;
+  let count = 0;
   for (let i = 0; i < regions.length; i++) {
-    if (regions[i].slotId !== slotId) continue;
+    if (regions[i].slotId !== slotId || regions[i].kind === 'islands') continue;
+    count++;
     const match = /#(\d+)$/.exec(regions[i].name.trim());
     if (match) maxSeq = Math.max(maxSeq, Number(match[1]));
   }
-  return Math.max(maxSeq, regions.filter((r) => r.slotId === slotId).length) + 1;
+  return Math.max(maxSeq, count) + 1;
 }
 
 /**
@@ -124,7 +126,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   if (mode === 'paint' && !newSeamLock) {
     let hasSameSlotCandidate = false;
     for (let i = 0; i < regions.length; i++) {
-      if (regions[i].slotId === strokeSlotId && !effectiveLockedIds.has(regions[i].id)) {
+      if (regions[i].kind !== 'islands' && regions[i].slotId === strokeSlotId && !effectiveLockedIds.has(regions[i].id)) {
         hasSameSlotCandidate = true;
         break;
       }
@@ -137,7 +139,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
       for (let i = 0; i < regions.length; i++) {
         const r = regions[i];
-        if (r.slotId === strokeSlotId && !r.stackOverride && !effectiveLockedIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
+        if (r.kind !== 'islands' && r.slotId === strokeSlotId && !r.stackOverride && !effectiveLockedIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
           candidates.push(r);
           candidateIds.add(r.id);
         }
@@ -286,7 +288,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   // Step 4: Symmetric victim reconciliation (erase mode, cross-slot bisect, or newSeamLock overwrite)
   for (let i = 0; i < regions.length; i++) {
     const v = regions[i];
-    if (effectiveLockedIds.has(v.id) || candidateIds.has(v.id) || !setsIntersect(v.faceIds, touchedFaces)) continue;
+    if (v.kind === 'islands' || effectiveLockedIds.has(v.id) || candidateIds.has(v.id) || !setsIntersect(v.faceIds, touchedFaces)) continue;
     const { leaves, components } = runSubTriangleCCL(v.faceIds, new Set([v.id]), treeManager, adjacencyMap, mesh.geometry, effectiveLockedIds);
     if (components.length === 0) {
       purgedRegionIds.add(v.id);
