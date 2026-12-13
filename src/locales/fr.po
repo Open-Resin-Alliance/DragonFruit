@@ -108,7 +108,7 @@ msgid "{count, plural, one {# mesh} other {# meshes}} · {duration} · {repaired
 msgstr ""
 
 #. Warning badge over the viewport when models stick out of the printer build volume.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:286
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:287
 msgid "{count, plural, one {# model out of build volume} other {# models out of build volume}}"
 msgstr ""
 
@@ -924,7 +924,7 @@ msgid "Add or switch printer anytime from the top bar."
 msgstr "Ajoutez ou changez d'imprimante à tout moment depuis la barre supérieure."
 
 #. Accessible name of the button beside the build plate that will add another plate. Inert for now, so it reads as unavailable to a screen reader too.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1932
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1933
 msgid "Add plate"
 msgstr ""
 
@@ -1353,7 +1353,7 @@ msgstr ""
 msgid "Assign to matching tanks"
 msgstr ""
 
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:86
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:82
 msgid "Associated Brush"
 msgstr ""
 
@@ -1383,7 +1383,7 @@ msgid "Auto adapts by AA level, Off is fastest, On favors smaller PNG files"
 msgstr ""
 
 #. Tooltip on the arrange button beside the build plate. Runs the standard arrange across every model, 1mm apart, with Z-rotation allowed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2021
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2022
 msgid "Auto arrange the plate"
 msgstr ""
 
@@ -1611,7 +1611,7 @@ msgstr ""
 #: src/components/layout/FirstRunOnboarding.tsx:279
 #: src/components/layout/OnboardingPrinterLibrary.tsx:280
 #: src/components/modals/PrintingResliceModal.tsx:38
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2027
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2028
 msgid "Back"
 msgstr ""
 
@@ -1824,12 +1824,12 @@ msgid "Border subtle"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:51
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:42
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:38
 msgid "Both"
 msgstr ""
 
 #. View cube face (seen from below), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2031
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2032
 msgid "Bottom"
 msgstr ""
 
@@ -1911,7 +1911,7 @@ msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:171
 #: src/features/support-painter/components/BrushControlsSection.tsx:173
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:119
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:115
 msgid "Brush Radius"
 msgstr ""
 
@@ -2410,7 +2410,7 @@ msgstr ""
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #. Tooltip on the bin beside the build plate, which removes every model on it. Undo brings them back.
 #: src/app/page.tsx:10940
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2018
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2019
 msgid "Clear build plate"
 msgstr ""
 
@@ -2812,7 +2812,7 @@ msgid "Colors"
 msgstr ""
 
 #. Hover text on the add-plate button beside the build plate. The app has one plate for now, so the button says so instead of doing nothing.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1933
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1934
 msgid "Coming Soon!"
 msgstr ""
 
@@ -2846,7 +2846,7 @@ msgid "Computing placements and resolving collisions."
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:50
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:41
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:38
 msgid "Concave"
 msgstr ""
 
@@ -3110,7 +3110,7 @@ msgid "Converting support data and model metadata"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:49
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:40
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:38
 msgid "Convex"
 msgstr ""
 
@@ -3130,7 +3130,7 @@ msgid "Copied!"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:45
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:35
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:34
 msgid "Coplanar"
 msgstr ""
 
@@ -3895,10 +3895,10 @@ msgstr ""
 #: src/features/support-painter/components/BrushControlsSection.tsx:192
 #: src/features/support-painter/components/BrushControlsSection.tsx:214
 #: src/features/support-painter/components/BrushControlsSection.tsx:217
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:133
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:136
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:150
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:153
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:129
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:132
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:146
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:149
 msgid "Dihedral Angle"
 msgstr ""
 
@@ -4949,7 +4949,7 @@ msgid "From the community, for the community. Free to use, open to contribute, a
 msgstr ""
 
 #. Orientation label, rendered uppercase on the view cube and on the build plate's front edge. Keep it as short as possible — long words are auto-shrunk to fit and become hard to read.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2023
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2024
 msgid "Front"
 msgstr ""
 
@@ -5039,7 +5039,7 @@ msgid "GitHub OAuth popup opened."
 msgstr ""
 
 #. Tooltip on the build plate's name widget while it is still unnamed.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1931
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1932
 msgid "Give this build plate a name"
 msgstr ""
 
@@ -6230,7 +6230,7 @@ msgid "Leave the collection as it is"
 msgstr ""
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2029
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2030
 #: src/components/settings/GeneralSettingsTab.tsx:285
 msgid "Left"
 msgstr ""
@@ -6502,7 +6502,7 @@ msgid "Lock {name}"
 msgstr ""
 
 #. Tooltip on the lock button beside the build plate while it is unlocked. Locking refuses new meshes and moves of the models already on the plate.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2016
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2017
 msgid "Lock build plate"
 msgstr ""
 
@@ -8414,7 +8414,7 @@ msgid "Plate {index}"
 msgstr ""
 
 #. What the build plate's name widget shows while the plate has no name of its own, including after the plate is cleared or a new scene is started. The number is the plate's, plural forms come later with multiple plates.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1929
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1930
 msgid "Plate 1"
 msgstr ""
 
@@ -9460,7 +9460,7 @@ msgid "Rename {name}"
 msgstr ""
 
 #. Tooltip on the pencil beside the build plate's name.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1930
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:1931
 msgid "Rename build plate"
 msgstr ""
 
@@ -9686,7 +9686,7 @@ msgstr ""
 #: src/features/organicCut/OrganicCutPanel.tsx:759
 #: src/features/slicing/components/LutCurveEditor.tsx:1469
 #: src/features/support-painter/components/PlacementStackModal.tsx:339
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:90
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:86
 #: src/volumeAnalysis/IslandScan/workflow/IslandScanWorkflowCard.tsx:31
 msgid "Reset"
 msgstr ""
@@ -9899,15 +9899,15 @@ msgid "ridge"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:46
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:36
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:34
 #: src/features/support-painter/components/SlotModifierCard.tsx:35
 msgid "Ridge"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:221
 #: src/features/support-painter/components/BrushControlsSection.tsx:224
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:157
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:160
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:153
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:156
 #: src/features/support-painter/components/SlotModifierCard.tsx:205
 msgid "Ridge Angle"
 msgstr ""
@@ -9917,12 +9917,12 @@ msgid "Ridge angle threshold"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:226
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:161
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:158
 msgid "Ridge convexity"
 msgstr ""
 
 #. View cube face, rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2028
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2029
 msgid "Right"
 msgstr ""
 
@@ -10640,12 +10640,12 @@ msgid "Selection Color"
 msgstr ""
 
 #. Shown while dragging a selection rectangle right to left, which takes every object the rectangle touches. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3683
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3688
 msgid "Selection Mode: Contact (Right to Left)"
 msgstr ""
 
 #. Shown while dragging a selection rectangle left to right, which takes only the objects the rectangle fully encloses. Mirrors the CAD convention; keep it on one short line.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3687
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:3692
 msgid "Selection Mode: Enclosed (Left to Right)"
 msgstr ""
 
@@ -10817,7 +10817,7 @@ msgid "Sharp"
 msgstr ""
 
 #: src/features/support-painter/components/BrushControlsSection.tsx:44
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:34
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:33
 msgid "Shell"
 msgstr ""
 
@@ -11189,11 +11189,11 @@ msgstr ""
 msgid "Slot 0 marks no-support regions. Any support contact within the standoff buffer is culled during preview, build, and automatic placement."
 msgstr ""
 
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:121
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:117
 msgid "Slot Brush Radius"
 msgstr ""
 
-#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:126
+#: src/features/support-painter/components/SlotAssociatedBrushCard.tsx:122
 msgid "Slot Brush Radius Slider"
 msgstr ""
 
@@ -12562,7 +12562,7 @@ msgid "Toolbar position"
 msgstr ""
 
 #. View cube face (seen from above), rendered uppercase inside a small 3D cube. Keep it as short as possible.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2030
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2031
 #: src/components/settings/GeneralSettingsTab.tsx:284
 msgid "Top"
 msgstr ""
@@ -12772,7 +12772,7 @@ msgid "Unlock {name}"
 msgstr ""
 
 #. Tooltip on the lock button beside the build plate while it is locked.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2017
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2018
 msgid "Unlock build plate"
 msgstr ""
 
@@ -12781,12 +12781,12 @@ msgid "Unlock it to add or move models."
 msgstr ""
 
 #. Tooltip on the arrange button beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2022
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2023
 msgid "Unlock the plate to arrange it"
 msgstr ""
 
 #. Tooltip on the bin beside the build plate while the plate is locked, which is why it is disabled.
-#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2020
+#: src/components/scene/SceneCanvas/SceneCanvas.tsx:2021
 msgid "Unlock the plate to clear it"
 msgstr ""
 
