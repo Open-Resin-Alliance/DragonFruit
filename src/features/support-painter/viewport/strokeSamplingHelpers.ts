@@ -32,6 +32,48 @@ export function extractCoalescedPointerSamples(e: PointerEvent): PointerSample[]
   return [{ clientX: e.clientX, clientY: e.clientY }];
 }
 
+let canvasRectCache = new WeakMap<HTMLCanvasElement, DOMRect>();
+const observedCanvases = new WeakSet<HTMLCanvasElement>();
+let sharedResizeObserver: ResizeObserver | null = null;
+let windowRectInvalidationAttached = false;
+
+function invalidateCanvasRectCache(): void {
+  canvasRectCache = new WeakMap<HTMLCanvasElement, DOMRect>();
+}
+
+function ensureCanvasRectWatchers(canvas: HTMLCanvasElement): void {
+  if (!windowRectInvalidationAttached && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    windowRectInvalidationAttached = true;
+    window.addEventListener('resize', invalidateCanvasRectCache, { passive: true });
+    window.addEventListener('scroll', invalidateCanvasRectCache, { capture: true, passive: true });
+  }
+  if (typeof ResizeObserver !== 'undefined' && !observedCanvases.has(canvas)) {
+    observedCanvases.add(canvas);
+    if (typeof Element === 'undefined' || canvas instanceof Element) {
+      if (!sharedResizeObserver) {
+        sharedResizeObserver = new ResizeObserver((entries) => {
+          for (const entry of entries) {
+            canvasRectCache.delete(entry.target as HTMLCanvasElement);
+          }
+        });
+      }
+      sharedResizeObserver.observe(canvas);
+    }
+  }
+}
+
+function getCachedCanvasRect(canvas: HTMLCanvasElement): DOMRect {
+  let rect = canvasRectCache.get(canvas);
+  if (!rect) {
+    rect = canvas.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      ensureCanvasRectWatchers(canvas);
+      canvasRectCache.set(canvas, rect);
+    }
+  }
+  return rect;
+}
+
 /** Converts client viewport coordinates into NDC `[-1, 1]` relative to `canvas`. */
 export function getNdcFromClientPoint(
   canvas: HTMLCanvasElement,
@@ -39,7 +81,7 @@ export function getNdcFromClientPoint(
   clientY: number,
   out = new THREE.Vector2(),
 ): THREE.Vector2 | null {
-  const rect = canvas.getBoundingClientRect();
+  const rect = getCachedCanvasRect(canvas);
   if (rect.width <= 0 || rect.height <= 0) return null;
   return out.set(
     ((clientX - rect.left) / rect.width) * 2 - 1,

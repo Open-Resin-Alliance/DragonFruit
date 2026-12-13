@@ -7174,7 +7174,7 @@ export function SceneCanvas({
                             raftColorized={raftColorized}
                             raftHoverized={raftHoverized}
                             passive={!supportsAnswerPointer}
-                            onModelPointerSelect={(modelId) => selectModelFromPointerHit(modelId)}
+                            onModelPointerSelect={selectModelFromPointerHit}
                             onModelPointerDragStart={handleSelectModeSupportDragStart}
                             supportRenderRefreshNonce={supportRenderRefreshNonce}
                             showOutOfBoundsOverlay={showOutOfBoundsOverlay}
@@ -7524,7 +7524,7 @@ export function SceneCanvas({
                   pointerSceneryModelIds={plateSceneryModelIds}
                   raftColorized={raftColorized}
                   raftHoverized={raftHoverized}
-                  onModelPointerSelect={(modelId) => selectModelFromPointerHit(modelId)}
+                  onModelPointerSelect={selectModelFromPointerHit}
                   onModelPointerDragStart={handleSelectModeSupportDragStart}
                   supportRendererRef={supportsRef as React.Ref<THREE.Group>}
                   supportRenderRefreshNonce={supportRenderRefreshNonce}
@@ -7676,7 +7676,7 @@ export function SceneCanvas({
                   raftColorized={raftColorized}
                   raftHoverized={raftHoverized}
                   passive={!supportsAnswerPointer}
-                  onModelPointerSelect={(modelId) => selectModelFromPointerHit(modelId)}
+                  onModelPointerSelect={selectModelFromPointerHit}
                   onModelPointerDragStart={handleSelectModeSupportDragStart}
                   supportRenderRefreshNonce={supportRenderRefreshNonce}
                   interiorView={interiorView}

@@ -84,11 +84,13 @@ export type ModelAttachedSupportLayerProps = {
   plateClearanceTargets?: readonly PlateFootprintSource[];
 };
 
-export function ModelAttachedSupportLayer({
+const EMPTY_MODEL_IDS: string[] = [];
+
+export const ModelAttachedSupportLayer = React.memo(function ModelAttachedSupportLayer({
   mode,
   modelFilterId = null,
   excludeModelId = null,
-  excludeModelIds = [],
+  excludeModelIds = EMPTY_MODEL_IDS,
   supportExcludeModelIds,
   hideRaftPrimitives = false,
   hideRaftPrimitivesForInactiveModels = false,
@@ -99,7 +101,7 @@ export function ModelAttachedSupportLayer({
   hoverTintStrength,
   selectedTintStrength,
   activeModelId = null,
-  selectedModelIds = [],
+  selectedModelIds = EMPTY_MODEL_IDS,
   marqueeCandidateModelIds,
   hoverModelId = null,
   modelDropOffsetsById,
@@ -303,4 +305,4 @@ export function ModelAttachedSupportLayer({
       </group>
     </>
   );
-}
+});
