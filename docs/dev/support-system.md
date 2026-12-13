@@ -225,8 +225,13 @@ kickstand takes its host's model and refuses a `t` off the segment
 (`clampKickstandHostT`) or a column too steep (`buildKickstandData`'s error). A
 contact cone without an id or tip profile, the shape the CLI wrote before #1029,
 is refused by `withLeafTipContactDiameter` rather than half repaired. The CLI holds
-every diameter it is given to the field's `SUPPORT_PROFILE_LIMITS` range, the one
-the settings store clamps to, and refuses rather than clamps.
+the diameters `add-leaf`, `add-twig`, `add-stick` and `update` are given to the
+field's `SUPPORT_PROFILE_LIMITS` range, the one the settings store clamps to, and
+refuses rather than clamps: `roots.diameterMm` for a root, `shaft.diameterMm` for
+a trunk, branch or brace, `tip.contactDiameterMm` for a tip contact. A brace has
+no profile limit of its own: the app sizes it to its hosts' shaft diameters,
+capped by the auto-bracing brace diameter, so the shaft range bounds it.
+`add-trunk`, `add-branch` and `add-brace` predate #1029 and do not check theirs.
 
 `payloadHostAtT` resolves a segment's ends with `resolveSegmentEndpoints`, the
 root or host knot read through the type's declared edges, so a trunk on its root,

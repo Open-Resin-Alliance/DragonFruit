@@ -383,6 +383,40 @@ describe('TS CLI support commands write what the app writes', () => {
         assertRefused(path, /must be a number/, ...stick, '--diameter', 'abc');
     });
 
+    test('update --diameter on a root, trunk, branch or brace is held to that field\'s limits', async () => {
+        const file = join(dir, 'shafts.voxl');
+        writeFileSync(file, await serializeVoxlDocumentV2({
+            models: [], activeModelId: null, selectedModelIds: [], supports: {
+                ...fixture(),
+                branches: [{ id: 'branch-a', modelId: MODEL, parentKnotId: 'knot-a', segments: [{ id: 'seg-branch', diameter: 0.8 }] }],
+                braces: [{ id: 'brace-a', modelId: MODEL, startKnotId: 'knot-a', endKnotId: 'knot-a', profile: { diameter: 0.6 } }],
+            },
+        }, new Map()));
+        const roots = SUPPORT_PROFILE_LIMITS.roots.diameterMm;
+        const shaft = SUPPORT_PROFILE_LIMITS.shaft.diameterMm;
+        const outside = (limit: { min: number; max: number }) => new RegExp(`--diameter must be between ${limit.min} and ${limit.max} mm`);
+        const update = (id: string, diameter: string) => ['support', 'update', file, '--id', id, '--diameter', diameter];
+
+        for (const [id, limit] of [['root-a', roots], ['trunk-a', shaft], ['branch-a', shaft], ['brace-a', shaft]] as const) {
+            assertRefused(file, /must be a number/, ...update(id, 'abc'));
+            assertRefused(file, /--diameter needs a value/, ...update(id, ''));
+            assertRefused(file, outside(limit), ...update(id, String(limit.max + 1)));
+            assertRefused(file, outside(limit), ...update(id, '0'));
+        }
+        assertRefused(file, outside(shaft), ...update('trunk-a', '100'));
+
+        runCli(...update('root-a', String(roots.max)));
+        runCli(...update('root-a', String(roots.max)));
+        runCli(...update('trunk-a', String(shaft.min)));
+        runCli(...update('branch-a', String(shaft.max)));
+        runCli(...update('brace-a', '0.7'));
+        const supports = await readSupports(file);
+        assert.equal(supports.roots[0].diameter, roots.max);
+        assert.equal(supports.trunks[0].segments[0].diameter, shaft.min);
+        assert.equal(supports.branches[0].segments[0].diameter, shaft.max);
+        assert.equal(supports.braces[0].profile.diameter, 0.7);
+    });
+
     test('a leaf an older CLI wrote is refused by update, not half repaired', async () => {
         const file = join(dir, 'legacy.voxl');
         writeFileSync(file, await serializeVoxlDocumentV2({

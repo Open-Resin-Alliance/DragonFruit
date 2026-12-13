@@ -340,8 +340,11 @@ VOXL scene in `.lumen`, and thumbnails.
 | `support list <voxl> [--json]` | List all supports |
 
 Leaves, twigs, sticks and kickstands are built by the app's own builders. A
-diameter left out takes the support settings' default; one given must fall in the
-range the support settings allow for that field (`SUPPORT_PROFILE_LIMITS`). No
+diameter `add-leaf`, `add-twig` or `add-stick` is not given takes the support
+settings' default. A diameter given to them or to `update` must fall in the range
+the support settings allow for that field (`SUPPORT_PROFILE_LIMITS`): the roots
+range for a root, the shaft range for a trunk, branch or brace, the tip range for
+a tip contact. `add-trunk`, `add-branch` and `add-brace` do not check `--diameter`. No
 mesh is loaded, so no support is checked for collision. These commands refuse a
 flag they do not take and a flag without its value. A refused command writes
 nothing.

@@ -814,27 +814,30 @@ async function supportUpdate(args: ReturnType<typeof parseArgs>): Promise<void> 
   const s = doc.supports;
   let found: keyof typeof UPDATE_FLAGS | undefined;
 
-  const diameterStr = optionalFlag(args.flags, 'diameter');
+  const diameter = (limit: { min: number; max: number }) => optionalProfileFlag(args.flags, 'diameter', limit);
   const positionStr = optionalFlag(args.flags, 'position');
   const tipDiameter = optionalProfileFlag(args.flags, 'tip-diameter', SUPPORT_PROFILE_LIMITS.tip.contactDiameterMm);
 
   // Search across all collections
   for (const root of s.roots) {
     if (root.id === id) {
-      if (diameterStr) root.diameter = parseFloat(diameterStr);
+      const d = diameter(SUPPORT_PROFILE_LIMITS.roots.diameterMm);
+      if (d !== undefined) root.diameter = d;
       if (positionStr) root.transform.pos = parseVec3(positionStr);
       found = 'root'; break;
     }
   }
   if (!found) for (const trunk of s.trunks) {
     if (trunk.id === id) {
-      if (diameterStr && trunk.segments.length > 0) trunk.segments[0].diameter = parseFloat(diameterStr);
+      const d = diameter(SUPPORT_PROFILE_LIMITS.shaft.diameterMm);
+      if (d !== undefined && trunk.segments.length > 0) trunk.segments[0].diameter = d;
       found = 'trunk'; break;
     }
   }
   if (!found) for (const branch of s.branches) {
     if (branch.id === id) {
-      if (diameterStr && branch.segments.length > 0) branch.segments[0].diameter = parseFloat(diameterStr);
+      const d = diameter(SUPPORT_PROFILE_LIMITS.shaft.diameterMm);
+      if (d !== undefined && branch.segments.length > 0) branch.segments[0].diameter = d;
       found = 'branch'; break;
     }
   }
@@ -854,7 +857,8 @@ async function supportUpdate(args: ReturnType<typeof parseArgs>): Promise<void> 
   }
   if (!found) for (const brace of s.braces) {
     if (brace.id === id) {
-      if (diameterStr) brace.profile.diameter = parseFloat(diameterStr);
+      const d = diameter(SUPPORT_PROFILE_LIMITS.shaft.diameterMm);
+      if (d !== undefined) brace.profile.diameter = d;
       found = 'brace'; break;
     }
   }
@@ -1906,8 +1910,10 @@ Commands:
 
 Flags: --json for JSON stdout output
 
-Support diameters left out take the support settings' defaults; one given must be
-in the range the settings allow. A support the app would refuse is not written: a leaf whose knot is above its tip or that leans past
+add-leaf, add-twig and add-stick diameters left out take the support settings'
+defaults. A diameter given to them or to update must be in the range the settings
+allow for that field: the roots range for a root, the shaft range for a trunk,
+branch or brace. add-trunk, add-branch and add-brace do not check --diameter. A support the app would refuse is not written: a leaf whose knot is above its tip or that leans past
 the shaft angle limit, a kickstand too steep for its host. No mesh is loaded, so
 no support is checked for collision with the model.
 
