@@ -32,6 +32,7 @@ import {
   getPainterHoverState,
   setLassoPreviewState,
 } from './viewportHoverState';
+import { isViewportCameraMoving } from './viewportCameraMotion';
 
 const LASSO_CLOSE_NDC_THRESHOLD = 0.035;
 
@@ -381,6 +382,7 @@ export function useSupportPainterInteraction(
     };
 
     const handlePointerMove = (e: PointerEvent) => {
+      if (!isDragging && ((e.buttons & 6) !== 0 || isViewportCameraMoving())) return;
       const currentMouse = getNdcFromPointer(canvas, e);
       if (!currentMouse || !meshRef.current) return;
       const s = useSupportPainterStore.getState();

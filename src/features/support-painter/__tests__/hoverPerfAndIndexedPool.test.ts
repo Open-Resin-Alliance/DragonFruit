@@ -25,6 +25,10 @@ import {
   subscribePainterHudScreenPos,
   subscribeTransientSelector,
 } from '../viewport/viewportHoverState';
+import {
+  isViewportCameraMoving,
+  resetViewportCameraMotionForTests,
+} from '../viewport/viewportCameraMotion';
 
 function makeMixedOrientationMesh(indexed: boolean): THREE.BufferGeometry {
   const geom = new THREE.BufferGeometry();
@@ -264,5 +268,35 @@ describe('P3: Zero-copy shared-VBO Uint32 indexed HoverBufferPool & Overhang mas
     assert.equal(baseGeom.getAttribute('position'), basePos, 'baseGeometry position attribute must remain intact after overhang disposal');
 
     baseGeom.dispose();
+  });
+});
+
+describe('O3: viewportCameraMotion singleton tracks navigation and damped coast', () => {
+  it('sets moving on orbit/spacemouse start, honors resumeAfterMs delay, and clears on timeout or blur', async () => {
+    const prevWindow = (globalThis as { window?: unknown }).window;
+    const mockWindow = new EventTarget();
+    (globalThis as { window?: unknown }).window = mockWindow;
+    resetViewportCameraMotionForTests();
+    try {
+      assert.equal(isViewportCameraMoving(), false);
+
+      mockWindow.dispatchEvent(new Event('picking-orbit-start'));
+      assert.equal(isViewportCameraMoving(), true);
+
+      mockWindow.dispatchEvent(new CustomEvent('picking-orbit-end', { detail: { resumeAfterMs: 40 } }));
+      assert.equal(isViewportCameraMoving(), true, 'must stay true through resumeAfterMs coast window');
+
+      await new Promise((r) => setTimeout(r, 70));
+      assert.equal(isViewportCameraMoving(), false, 'must clear after resumeAfterMs expires');
+
+      mockWindow.dispatchEvent(new Event('spacemouse-navigation-start'));
+      assert.equal(isViewportCameraMoving(), true);
+      mockWindow.dispatchEvent(new Event('blur'));
+      assert.equal(isViewportCameraMoving(), false, 'blur must clear motion state immediately');
+    } finally {
+      resetViewportCameraMotionForTests();
+      if (prevWindow === undefined) delete (globalThis as { window?: unknown }).window;
+      else (globalThis as { window?: unknown }).window = prevWindow;
+    }
   });
 });

@@ -1101,7 +1101,6 @@ function StlMeshComponent({
     window.addEventListener('picking-pan-end', handlePanEnd);
     window.addEventListener('picking-zoom-start', handleInteractionStart);
     window.addEventListener('picking-zoom-end', handleZoomEnd);
-    window.addEventListener('pointerup', handleOrbitEnd, true);
     window.addEventListener('pointercancel', handleOrbitEnd, true);
     window.addEventListener('blur', handleOrbitEnd);
 
@@ -1112,7 +1111,6 @@ function StlMeshComponent({
       window.removeEventListener('picking-pan-end', handlePanEnd);
       window.removeEventListener('picking-zoom-start', handleInteractionStart);
       window.removeEventListener('picking-zoom-end', handleZoomEnd);
-      window.removeEventListener('pointerup', handleOrbitEnd, true);
       window.removeEventListener('pointercancel', handleOrbitEnd, true);
       window.removeEventListener('blur', handleOrbitEnd);
       clearPendingResume();

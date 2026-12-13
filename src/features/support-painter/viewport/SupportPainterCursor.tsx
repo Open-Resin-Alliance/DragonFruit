@@ -32,6 +32,8 @@ import {
   useLassoPreviewState,
   useOverhangPromoteMode,
 } from './viewportHoverState';
+import { getNdcFromClientPoint } from './strokeSamplingHelpers';
+import { isViewportCameraMoving } from './viewportCameraMotion';
 
 export * from './cursorReticleMath';
 
@@ -52,6 +54,22 @@ const _hitWorldNormal = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
+
+function syncAndDiffMat16(prev: Float32Array | null, curr: ArrayLike<number>): { next: Float32Array; changed: boolean } {
+  if (!prev) {
+    const next = new Float32Array(16);
+    for (let i = 0; i < 16; i++) next[i] = curr[i];
+    return { next, changed: false };
+  }
+  let changed = false;
+  for (let i = 0; i < 16; i++) {
+    if (Math.abs(prev[i] - curr[i]) > 1e-6) {
+      changed = true;
+      prev[i] = curr[i];
+    }
+  }
+  return { next: prev, changed };
+}
 
 export function computeCursorHoverFaces(
   brush: BrushSettings, hitFace: number, mesh: THREE.Mesh, smartFillCache: SmartFillHoverCache,
@@ -88,6 +106,8 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const lastHoverSourceRef = useRef<'smartFill' | 'other' | null>(null);
   const smartFillCacheRef = useRef<SmartFillHoverCache | null>(null);
   const idleGateRef = useRef<IdleGateSnapshot | null>(null);
+  const prevCamWorldRef = useRef<Float32Array | null>(null);
+  const prevCamProjRef = useRef<Float32Array | null>(null);
   const [liveHoverPoint, setLiveHoverPoint] = useState<THREE.Vector3 | null>(null);
   const stampLoopGeo = useMemo(() => {
     const geo = new THREE.BufferGeometry();
@@ -146,12 +166,11 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
 
     const canvas = gl.domElement;
     const onMove = (e: PointerEvent) => {
-      const rect = canvas.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
-      const y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
-      if (!pointerPosRef.current) pointerPosRef.current = new THREE.Vector2(x, y);
-      else pointerPosRef.current.set(x, y);
+      if ((e.buttons & 6) !== 0 || isViewportCameraMoving()) return;
+      const target = pointerPosRef.current ?? new THREE.Vector2();
+      const ndc = getNdcFromClientPoint(canvas, e.clientX, e.clientY, target);
+      if (!ndc) return;
+      pointerPosRef.current = ndc;
     };
     const onLeave = () => {
       pointerPosRef.current = null;
@@ -183,6 +202,19 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     if (chalkPinGroupRef.current && mesh) {
       chalkPinGroupRef.current.scale.setScalar(Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh)));
     }
+    camera.updateMatrixWorld();
+    const camW = camera.matrixWorld.elements;
+    const camP = camera.projectionMatrix.elements;
+    const wDiff = syncAndDiffMat16(prevCamWorldRef.current, camW);
+    prevCamWorldRef.current = wDiff.next;
+    const pDiff = syncAndDiffMat16(prevCamProjRef.current, camP);
+    prevCamProjRef.current = pDiff.next;
+    if (isViewportCameraMoving() || wDiff.changed || pDiff.changed) {
+      if (idleGateRef.current) idleGateRef.current.valid = false;
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
+      return;
+    }
+
     const pointerPos = pointerPosRef.current;
     if (!pointerPos || !mesh || !mesh.geometry) {
       if (idleGateRef.current) idleGateRef.current.valid = false;
@@ -192,12 +224,9 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     }
 
     mesh.updateMatrixWorld();
-    camera.updateMatrixWorld();
     const clip = getSceneClip();
     if (!idleGateRef.current) idleGateRef.current = createIdleGateSnapshot();
     const gate = idleGateRef.current;
-    const camW = camera.matrixWorld.elements;
-    const camP = camera.projectionMatrix.elements;
     const meshW = mesh.matrixWorld.elements;
     const activeNormalsRef = isSmartFillBrushShape(brush.shape) && brush.useMacroNormals
       ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(mesh.geometry)).normals
