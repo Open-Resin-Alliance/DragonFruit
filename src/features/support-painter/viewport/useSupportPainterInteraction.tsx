@@ -4,22 +4,21 @@ import { useEffect, useRef } from 'react';
 import * as THREE from 'three';
 import { useThree } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
-import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import { isSmartFillBrushShape, type PainterToolMode } from '../core/types';
+import type { PainterToolMode } from '../core/types';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
+import { LASSO_CLOSE_NDC_THRESHOLD } from './cursorPreviewHelpers';
 import { syncPointerHoverHuds, tryPromoteOverhangAtFace } from './roiMetrics';
 import { StrokeHistorySession } from './strokeHistorySession';
 import {
-  applyStamp2DWheelDelta,
   getNdcFromClientPoint,
+  handleSupportPainterWheelEvent,
   processContinuousDragSamples,
   toWorldHitAnchor,
   type StrokeHitAnchor,
@@ -33,8 +32,6 @@ import {
   setLassoPreviewState,
 } from './viewportHoverState';
 import { isViewportCameraMoving } from './viewportCameraMotion';
-
-const LASSO_CLOSE_NDC_THRESHOLD = 0.035;
 
 export type ResolvedPointerStrokeMode = 'paint' | 'erase' | 'chalkLine' | 'select' | 'isolate' | 'eyedropper';
 
@@ -220,30 +217,7 @@ export function useSupportPainterInteraction(
       );
     };
 
-    const handleWheel = (e: WheelEvent) => {
-      const s = useSupportPainterStore.getState();
-      if (s.brush.shape === 'stamp2d' && e.shiftKey) {
-        e.preventDefault();
-        e.stopPropagation();
-        s.updateBrush(applyStamp2DWheelDelta(s.brush, e.deltaY, e.ctrlKey || e.metaKey));
-        return;
-      }
-      const painterBindings = hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
-      const angleBinding = painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
-      const radiusBinding = painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
-      const isAngleWheel = matchesConfiguredWheel(e, angleBinding);
-      const isRadiusWheel = !isAngleWheel && matchesConfiguredWheel(e, radiusBinding);
-      if (!isAngleWheel && !isRadiusWheel) return;
-      e.preventDefault();
-      e.stopPropagation();
-
-      const delta = e.deltaY < 0 ? 1 : -1;
-      if (isAngleWheel || isSmartFillBrushShape(s.brush.shape)) {
-        s.updateBrush({ dihedralAngleDeg: Math.min(90, Math.max(1, s.brush.dihedralAngleDeg + delta * 5)) });
-      } else {
-        s.updateBrush({ radiusMm: Math.min(100, Math.max(0.1, Math.round((s.brush.radiusMm + delta * 0.2) * 10) / 10)) });
-      }
-    };
+    const handleWheel = (e: WheelEvent) => { handleSupportPainterWheelEvent(e, canvas); };
 
     const handleContextMenu = (e: MouseEvent) => {
       const s = useSupportPainterStore.getState();
@@ -387,8 +361,8 @@ export function useSupportPainterInteraction(
       if (!currentMouse || !meshRef.current) return;
       const s = useSupportPainterStore.getState();
       syncPointerHoverHuds(
-        modelId, meshRef.current, camera, currentMouse, { x: e.clientX, y: e.clientY },
-        isDragging, testRaycaster, () => getSessionTools().raycaster,
+        meshRef.current, camera, currentMouse, { x: e.clientX, y: e.clientY },
+        isDragging, () => getSessionTools().raycaster,
       );
 
       if (!isDragging || !activeStroke) return;
@@ -421,7 +395,7 @@ export function useSupportPainterInteraction(
     };
     const handlePointerCancel = (e: Event) => finalizeActiveStroke('pointerId' in e && typeof e.pointerId === 'number' ? e.pointerId : undefined);
 
-    canvas.addEventListener('wheel', handleWheel, { capture: true, passive: false });
+    window.addEventListener('wheel', handleWheel, { capture: true, passive: false });
     canvas.addEventListener('pointerdown', handlePointerDown);
     canvas.addEventListener('contextmenu', handleContextMenu);
     window.addEventListener('pointermove', handlePointerMove);
@@ -430,7 +404,7 @@ export function useSupportPainterInteraction(
     window.addEventListener('blur', handlePointerCancel);
 
     return () => {
-      canvas.removeEventListener('wheel', handleWheel, { capture: true });
+      window.removeEventListener('wheel', handleWheel, { capture: true });
       canvas.removeEventListener('pointerdown', handlePointerDown);
       canvas.removeEventListener('contextmenu', handleContextMenu);
       window.removeEventListener('pointermove', handlePointerMove);

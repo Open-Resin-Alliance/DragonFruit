@@ -1,7 +1,5 @@
 import * as THREE from 'three';
-import { toLocalPoint } from '@/utils/coordinateTransform';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
-import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import type { EyedropperPickResult, SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
 import { getTriangleVertices } from '../core/geometryUtils';
@@ -9,7 +7,7 @@ import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, EntityHUDState, EyedropperState, PaintRegion } from '../core/types';
 import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../state/islandPromotion';
 import { useSupportPainterStore } from '../state/store';
-import { setPainterHoverState, setPainterHudScreenPos } from './viewportHoverState';
+import { setPainterHudScreenPos } from './viewportHoverState';
 
 export interface RegionHudMetrics {
   faceCount: number;
@@ -174,30 +172,16 @@ export function tryPromoteOverhangAtFace(
 
 export const ENABLE_SELECT_ENTITY_HUD = false;
 
-/** Updates chalk-line hover, eyedropper loupe, and select-mode entity HUD during pointer movement. */
+/** Updates eyedropper loupe and select-mode entity HUD during pointer movement. */
 export function syncPointerHoverHuds(
-  modelId: string,
   mesh: THREE.Mesh,
   camera: THREE.Camera,
   currentMouse: THREE.Vector2,
   screenPos: { x: number; y: number },
   isDragging: boolean,
-  testRaycaster: THREE.Raycaster,
   getPainterRaycaster: () => SupportPainterRaycaster,
 ): void {
   const s = useSupportPainterStore.getState();
-  if (s.chalkAnchor) {
-    const hit = getCachedClipAwareMeshHit(testRaycaster, mesh, currentMouse.x, currentMouse.y, camera);
-    if (hit) {
-      setPainterHoverState({
-        modelId,
-        faceIds: typeof hit.faceIndex === 'number' ? [hit.faceIndex] : [],
-        point: toLocalPoint(hit.point, mesh.matrixWorld),
-        normal: hit.face?.normal?.clone(),
-        faceIndex: hit.faceIndex ?? undefined,
-      });
-    }
-  }
   if (s.eyedropper.active || s.brush.toolMode === 'eyedropper') {
     setPainterHudScreenPos(screenPos.x, screenPos.y);
     const patch = buildEyedropperHoverPatch(getPainterRaycaster().pickAtMouse(currentMouse, camera, mesh), screenPos, s.regions, s.slots);

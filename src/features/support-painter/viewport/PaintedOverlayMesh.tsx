@@ -25,7 +25,7 @@ import {
 import { createRoiMetallicMaterial, setOverlayMaterialSide, setOverlayMaterialTime } from './overlayShaders';
 import {
   getOverhangHighlightPulse, getOverhangHighlightPulseSeq, getPainterHoverSeq, getPainterHoverSnapshot,
-  setOverhangHighlightPulse, useOverhangPromoteMode,
+  setOverhangHighlightPulse, useEphemeralEraseHeld, useOverhangPromoteMode,
 } from './viewportHoverState';
 
 const EMPTY_REGIONS: readonly PaintRegion[] = [];
@@ -69,6 +69,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const brush = useSupportPainterStore((s) => s.brush);
   const isolation = useSupportPainterStore((s) => s.isolation);
   const overhangPromoteMode = useOverhangPromoteMode();
+  const ephemeralEraseHeld = useEphemeralEraseHeld();
 
   const regions = currentModelId === modelId ? activeRegions : (regionsByModel.get(modelId) ?? EMPTY_REGIONS);
   const slots = currentModelId === modelId ? activeSlots : (slotsByModel.get(modelId) ?? DEFAULT_COLOR_SLOTS);
@@ -287,7 +288,8 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   });
 
   const activeSlot = slots.find((s) => s.id === activeSlotId);
-  const hoverColor = overhangPromoteMode ? '#FFA500' : (brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
+  const isErasePreview = brush.toolMode === 'erase' || (brush.toolMode === 'paint' && ephemeralEraseHeld);
+  const hoverColor = overhangPromoteMode ? '#FFA500' : (isErasePreview ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
 
   return (
     <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>

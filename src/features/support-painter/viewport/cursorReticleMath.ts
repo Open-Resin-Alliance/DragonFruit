@@ -1,12 +1,55 @@
 import * as THREE from 'three';
-import type { TangentFrame } from '../brushes/stamp2dClassifiers';
+import { buildCameraTangentFrame, type TangentFrame } from '../brushes/stamp2dClassifiers';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import type { BrushSettings, BrushShape } from '../core/types';
 
 const _meshWorldQuat = new THREE.Quaternion();
 const _normalQuat = new THREE.Quaternion();
+const _tmpNormal = new THREE.Vector3();
 const _stampPt = new THREE.Vector3();
+const _stampNormalMat = new THREE.Matrix3();
+const _stampWorldNormal = new THREE.Vector3();
+const _stampCamRight = new THREE.Vector3();
+const _stampCamUp = new THREE.Vector3();
+const _stampCamFwd = new THREE.Vector3();
 const Z_UP = new THREE.Vector3(0, 0, 1);
+
+/** World-space translation deadband (2 µm, < 0.01 px) to absorb OrbitControls damping tail. */
+export const CAMERA_WORLD_TRANSLATION_EPS = 2e-3;
+
+/** Basis / projection matrix element deadband for camera motion detection. */
+export const CAMERA_MATRIX_BASIS_EPS = 1e-5;
+
+/**
+ * Compares a 16-element camera matrix against the previous `Float64Array` snapshot.
+ * Uses `Float64Array` (eliminating `Float32Array` quantization noise at >100 mm camera distances)
+ * and a `2 µm` translation deadband on world matrices to absorb OrbitControls damping tails.
+ */
+export function syncAndDiffCameraMatrices(
+  prev: Float64Array | null,
+  curr: ArrayLike<number>,
+  isWorldMatrix: boolean,
+): { next: Float64Array; changed: boolean } {
+  if (!prev) {
+    const next = new Float64Array(16);
+    for (let i = 0; i < 16; i++) next[i] = curr[i];
+    return { next, changed: false };
+  }
+  let changed = false;
+  for (let i = 0; i < 16; i++) {
+    const eps = isWorldMatrix && (i === 12 || i === 13 || i === 14)
+      ? CAMERA_WORLD_TRANSLATION_EPS
+      : CAMERA_MATRIX_BASIS_EPS;
+    if (Math.abs(prev[i] - curr[i]) > eps) {
+      changed = true;
+      break;
+    }
+  }
+  if (changed) {
+    for (let i = 0; i < 16; i++) prev[i] = curr[i];
+  }
+  return { next: prev, changed };
+}
 
 /** Pre-allocated vertex capacity for the `2D Stamp` surface cursor outline loop. */
 export const STAMP2D_MAX_LOOP_VERTS = 128;
@@ -259,12 +302,19 @@ export function updateCursorNodes(
       cursor.scale.setScalar(computeScreenSpaceLocalRadius(camera, worldPoint, viewportHeightPx, POINT_RETICLE_RADIUS_PX, mesh));
     } else {
       if (shape === 'sphere') cursor.quaternion.identity();
-      else if (faceNormal) { _normalQuat.setFromUnitVectors(Z_UP, faceNormal); cursor.quaternion.copy(_normalQuat); }
+      else if (faceNormal) {
+        _tmpNormal.copy(faceNormal);
+        if (_tmpNormal.lengthSq() > 1e-12) {
+          _tmpNormal.normalize();
+          _normalQuat.setFromUnitVectors(Z_UP, _tmpNormal);
+          cursor.quaternion.copy(_normalQuat);
+        }
+      }
       cursor.scale.setScalar(brushRadiusLocal);
     }
   }
   if (!centerDot) return;
-  if (!isPointReticle && shape !== 'sphere') {
+  if (!isPointReticle) {
     centerDot.visible = true;
     centerDot.position.copy(localPoint);
     applyBillboardOrientation(centerDot, mesh, camera);
@@ -272,4 +322,26 @@ export function updateCursorNodes(
   } else if (centerDot.visible) {
     centerDot.visible = false;
   }
+}
+
+/** Updates the `2D Stamp` outline `LineLoop` geometry in local mesh coordinates. */
+export function updateStamp2DCursorLoop(
+  stampLoop: THREE.LineLoop | null,
+  stampLoopGeo: THREE.BufferGeometry,
+  hit: THREE.Intersection,
+  mesh: THREE.Mesh,
+  camera: THREE.Camera,
+  brush: BrushSettings,
+  invMeshMatrixWorld: THREE.Matrix4,
+): void {
+  if (!stampLoop) return;
+  _stampNormalMat.getNormalMatrix(mesh.matrixWorld);
+  _stampWorldNormal.copy(hit.face?.normal ?? Z_UP).applyMatrix3(_stampNormalMat).normalize();
+  camera.matrixWorld.extractBasis(_stampCamRight, _stampCamUp, _stampCamFwd);
+  const frame = buildCameraTangentFrame(_stampWorldNormal, _stampCamRight.normalize(), _stampCamUp.normalize(), brush.stampRotationDeg);
+  const posAttr = stampLoopGeo.getAttribute('position') as THREE.BufferAttribute;
+  const count = fillStamp2DCursorLoopPositions(posAttr.array as Float32Array, hit.point, frame, brush, invMeshMatrixWorld);
+  stampLoopGeo.setDrawRange(0, count);
+  posAttr.needsUpdate = true;
+  stampLoop.visible = count >= 3;
 }

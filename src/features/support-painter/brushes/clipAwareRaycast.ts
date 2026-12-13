@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { getSceneClip, type SceneClip } from '@/features/slicing/sceneClipStore';
+import { modelGeometryOf } from '@/supports/autoSupport/meshStore';
 
 type FirstHitRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
@@ -54,6 +55,28 @@ export function isWorldZClipped(worldZ: number, clip: SceneClip = getSceneClip()
   return (clip.lower !== null && worldZ < clip.lower) || (clip.upper !== null && worldZ > clip.upper);
 }
 
+/**
+ * Raycasts directly via `THREE.Mesh.prototype.raycast` against `modelGeometryOf(mesh)`,
+ * bypassing any temporary `mesh.raycast` R3F-disable shim (e.g. `StlMesh` post-orbit suppression).
+ */
+export function raycastMeshDirect(
+  raycaster: THREE.Raycaster,
+  mesh: THREE.Mesh,
+): THREE.Intersection[] {
+  if (!mesh.visible || !raycaster.layers.test(mesh.layers)) return [];
+  const own = modelGeometryOf(mesh) ?? mesh.geometry;
+  const drawn = mesh.geometry;
+  const hits: THREE.Intersection[] = [];
+  if (own !== drawn) mesh.geometry = own;
+  try {
+    THREE.Mesh.prototype.raycast.call(mesh, raycaster, hits);
+  } finally {
+    if (mesh.geometry !== drawn) mesh.geometry = drawn;
+  }
+  if (hits.length > 1) hits.sort((a, b) => a.distance - b.distance);
+  return hits;
+}
+
 /** Raycasts against a mesh and drops intersections clipped away by the active Z-clip planes. */
 export function intersectMeshClipAware(
   raycaster: THREE.Raycaster,
@@ -61,13 +84,13 @@ export function intersectMeshClipAware(
   clip: SceneClip = getSceneClip(),
 ): THREE.Intersection[] {
   if (clip.lower === null && clip.upper === null) {
-    return raycaster.intersectObject(mesh, false);
+    return raycastMeshDirect(raycaster, mesh);
   }
   const r = raycaster as FirstHitRaycaster;
   const prevFirst = r.firstHitOnly;
   r.firstHitOnly = false;
   try {
-    const hits = raycaster.intersectObject(mesh, false);
+    const hits = raycastMeshDirect(raycaster, mesh);
     return hits.filter((hit) => !isWorldZClipped(hit.point.z, clip));
   } finally {
     r.firstHitOnly = prevFirst;
@@ -95,7 +118,7 @@ export function intersectMeshClipAwareFirst(
   if (zLow === null && zHigh === null) {
     r.firstHitOnly = true;
     try {
-      const hits = raycaster.intersectObject(mesh, false);
+      const hits = raycastMeshDirect(raycaster, mesh);
       return hits.length > 0 ? hits[0] : null;
     } finally {
       r.firstHitOnly = origFirst;
@@ -144,7 +167,7 @@ export function intersectMeshClipAwareFirst(
   raycaster.far = tMax;
   r.firstHitOnly = true;
   try {
-    const hits = raycaster.intersectObject(mesh, false);
+    const hits = raycastMeshDirect(raycaster, mesh);
     candidate = hits.length > 0 ? hits[0] : null;
   } finally {
     raycaster.near = origNear;
@@ -179,7 +202,7 @@ export function getCachedClipAwareMeshHit(
   mesh.updateMatrixWorld();
   camera.updateMatrixWorld();
 
-  const geomUuid = mesh.geometry?.uuid ?? '';
+  const geomUuid = (modelGeometryOf(mesh) ?? mesh.geometry)?.uuid ?? '';
   const camWorldEl = camera.matrixWorld.elements;
   const camProjEl = camera.projectionMatrix.elements;
   const meshWorldEl = mesh.matrixWorld.elements;

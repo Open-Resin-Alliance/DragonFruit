@@ -32,6 +32,12 @@ export interface HudScreenPos {
   y: number;
 }
 
+export interface LiveClientPointer {
+  x: number;
+  y: number;
+  onCanvas: boolean;
+}
+
 export interface OverhangHighlightPulseState {
   modelId: string;
   faceIds: readonly number[];
@@ -79,6 +85,10 @@ let overhangHighlightPulseSeq = 0;
 // Imperative 60 Hz HUD screen position channel (DOM-ref translate3d only)
 let hudScreenPos: HudScreenPos = { x: 0, y: 0 };
 const hudScreenPosListeners = new Set<(pos: HudScreenPos) => void>();
+
+// Module-level live canvas client pointer (<50 ns write, 0 React subscriptions)
+const liveClientPointer: LiveClientPointer = { x: 0, y: 0, onCanvas: false };
+const livePointerOnCanvasListeners = new Set<(onCanvas: boolean, x: number, y: number) => void>();
 
 function emit(): void {
   listeners.forEach((listener) => listener());
@@ -206,6 +216,27 @@ export function setPainterHudScreenPos(x: number, y: number): void {
 export function subscribePainterHudScreenPos(listener: (pos: HudScreenPos) => void): () => void {
   hudScreenPosListeners.add(listener);
   return () => { hudScreenPosListeners.delete(listener); };
+}
+
+export function setPainterLiveClientPointer(x: number, y: number, onCanvas: boolean): void {
+  const prevOnCanvas = liveClientPointer.onCanvas;
+  liveClientPointer.x = x;
+  liveClientPointer.y = y;
+  liveClientPointer.onCanvas = onCanvas;
+  if (prevOnCanvas !== onCanvas) {
+    livePointerOnCanvasListeners.forEach((listener) => listener(onCanvas, x, y));
+  }
+}
+
+export function getPainterLiveClientPointer(): LiveClientPointer {
+  return liveClientPointer;
+}
+
+export function subscribePainterLivePointerOnCanvas(
+  listener: (onCanvas: boolean, x: number, y: number) => void,
+): () => void {
+  livePointerOnCanvasListeners.add(listener);
+  return () => { livePointerOnCanvasListeners.delete(listener); };
 }
 
 // --- Transient React-subscribed mode/session fields ---

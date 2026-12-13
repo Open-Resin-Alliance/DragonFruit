@@ -6,28 +6,58 @@ import { Pipette } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { useSupportPainterStore } from '../state/store';
-import { subscribePainterHudScreenPos, type HudScreenPos } from '../viewport/viewportHoverState';
+import {
+  getPainterHudScreenPos,
+  getPainterLiveClientPointer,
+  subscribePainterHudScreenPos,
+  subscribePainterLivePointerOnCanvas,
+  type HudScreenPos,
+} from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 
 export const EyedropperLoupeHUD: React.FC = () => {
   const { _ } = useLingui();
   const isActive = useSupportPainterStore((s) => s.isActive);
   const eyedropper = useSupportPainterStore((s) => s.eyedropper);
+  const toolMode = useSupportPainterStore((s) => s.brush.toolMode);
   const slots = useSupportPainterStore((s) => s.slots);
   const hudRootRef = useRef<HTMLDivElement>(null);
-  const isLoupeVisible = Boolean(isActive && eyedropper.active);
+  const isLoupeVisible = Boolean(isActive && (eyedropper.active || toolMode === 'eyedropper'));
 
   useEffect(() => {
     if (!isLoupeVisible) return;
     const applyPos = (pos: HudScreenPos) => {
-      if (hudRootRef.current) {
-        hudRootRef.current.style.transform = `translate3d(${pos.x}px, ${pos.y - 48}px, 0)`;
-      }
+      if (!hudRootRef.current) return;
+      hudRootRef.current.style.transform = `translate3d(${pos.x}px, ${pos.y - 48}px, 0)`;
+      hudRootRef.current.style.display = '';
     };
-    return subscribePainterHudScreenPos(applyPos);
+    const live = getPainterLiveClientPointer();
+    if (live.onCanvas) {
+      applyPos({ x: live.x, y: live.y });
+    } else {
+      const hudPos = getPainterHudScreenPos();
+      if (hudPos.x !== 0 || hudPos.y !== 0) applyPos(hudPos);
+    }
+    const unsubPos = subscribePainterHudScreenPos(applyPos);
+    const unsubCanvas = subscribePainterLivePointerOnCanvas((onCanvas, x, y) => {
+      if (!hudRootRef.current) return;
+      if (onCanvas) applyPos({ x, y });
+      else hudRootRef.current.style.display = 'none';
+    });
+    return () => {
+      unsubPos();
+      unsubCanvas();
+    };
   }, [isLoupeVisible]);
 
   if (!isLoupeVisible || typeof document === 'undefined') return null;
+
+  const live = getPainterLiveClientPointer();
+  const hudPos = getPainterHudScreenPos();
+  const initialPos = live.onCanvas
+    ? { x: live.x, y: live.y }
+    : (hudPos.x !== 0 || hudPos.y !== 0 ? hudPos : eyedropper.screenPosition);
+  const initiallyHidden = !live.onCanvas && initialPos.x === 0 && initialPos.y === 0;
 
   const slot = eyedropper.hoveredSlotId !== null
     ? slots.find((s) => s.id === eyedropper.hoveredSlotId)
@@ -40,7 +70,8 @@ export const EyedropperLoupeHUD: React.FC = () => {
       data-testid="eyedropper-loupe-hud"
       className="fixed top-0 left-0 pointer-events-none z-50 select-none"
       style={{
-        transform: `translate3d(${eyedropper.screenPosition.x}px, ${eyedropper.screenPosition.y - 48}px, 0)`,
+        display: initiallyHidden ? 'none' : undefined,
+        transform: `translate3d(${initialPos.x}px, ${initialPos.y - 48}px, 0)`,
       }}
     >
       <div className="flex flex-col items-center gap-1 -translate-x-1/2 -translate-y-1/2">

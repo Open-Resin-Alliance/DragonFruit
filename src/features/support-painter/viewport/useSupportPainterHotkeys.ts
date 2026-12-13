@@ -16,10 +16,12 @@ import { focusPainterRoiInViewport } from './cameraFocusHelper';
 import {
   getLassoPreviewState,
   getOverhangPromoteMode,
+  getPainterLiveClientPointer,
   requestRoiListFocus,
   setEphemeralEraseHeld,
   setLassoPreviewState,
   setOverhangPromoteMode,
+  setPainterHudScreenPos,
   toggleNewSeamLock,
   useHasAnyLassoPreview,
   useOverhangPromoteMode,
@@ -189,6 +191,8 @@ export function useSupportPainterHotkeys({
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('EYEDROPPER_HOLD'))) {
         if (!detail.repeat) {
           setOverhangPromoteMode(false);
+          const live = getPainterLiveClientPointer();
+          if (live.onCanvas) setPainterHudScreenPos(live.x, live.y);
           store.setEyedropper({ active: true, isSpringLoaded: true });
         }
         return;
@@ -197,7 +201,12 @@ export function useSupportPainterHotkeys({
       if (matchesConfiguredHotkeyDown(detail, getPainterBinding('EYEDROPPER_TOGGLE'))) {
         if (!detail.repeat) {
           setOverhangPromoteMode(false);
-          store.setEyedropper({ active: !store.eyedropper.active, isSpringLoaded: false });
+          const nextActive = !store.eyedropper.active;
+          if (nextActive) {
+            const live = getPainterLiveClientPointer();
+            if (live.onCanvas) setPainterHudScreenPos(live.x, live.y);
+          }
+          store.setEyedropper({ active: nextActive, isSpringLoaded: false });
         }
         return;
       }

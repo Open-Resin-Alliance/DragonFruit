@@ -1,7 +1,10 @@
 import * as THREE from 'three';
+import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
+import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import type { StrokeExecutionOptions, SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
-import type { BrushSettings } from '../core/types';
+import { isSmartFillBrushShape, type BrushSettings } from '../core/types';
+import { useSupportPainterStore } from '../state/store';
 
 export interface PointerSample {
   clientX: number;
@@ -246,4 +249,35 @@ export function processContinuousDragSamples(
   }
 
   return { nextAnchor: anchor, painted };
+}
+
+/**
+ * Handles capture-phase `wheel` shortcuts (`Shift+Wheel` radius/angle, `Ctrl+Shift+Wheel` stamp rotation)
+ * scoped to `canvas` so Support Painter intercepts before `SceneCanvas`'s parent capture listener.
+ */
+export function handleSupportPainterWheelEvent(e: WheelEvent, canvas: HTMLCanvasElement): boolean {
+  const target = e.target as Node | null;
+  if (!target || (target !== canvas && !canvas.contains(target))) return false;
+  const s = useSupportPainterStore.getState();
+  if (s.brush.shape === 'stamp2d' && e.shiftKey) {
+    e.preventDefault();
+    e.stopPropagation();
+    s.updateBrush(applyStamp2DWheelDelta(s.brush, e.deltaY, e.ctrlKey || e.metaKey));
+    return true;
+  }
+  const painterBindings = hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
+  const angleBinding = painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
+  const radiusBinding = painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
+  const isAngleWheel = matchesConfiguredWheel(e, angleBinding);
+  const isRadiusWheel = !isAngleWheel && matchesConfiguredWheel(e, radiusBinding);
+  if (!isAngleWheel && !isRadiusWheel) return false;
+  e.preventDefault();
+  e.stopPropagation();
+  const delta = e.deltaY < 0 ? 1 : -1;
+  if (isAngleWheel || isSmartFillBrushShape(s.brush.shape)) {
+    s.updateBrush({ dihedralAngleDeg: Math.min(90, Math.max(1, s.brush.dihedralAngleDeg + delta * 5)) });
+  } else {
+    s.updateBrush({ radiusMm: Math.min(100, Math.max(0.1, Math.round((s.brush.radiusMm + delta * 0.2) * 10) / 10)) });
+  }
+  return true;
 }
