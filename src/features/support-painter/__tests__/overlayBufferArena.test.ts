@@ -5,6 +5,7 @@ import { buildClientAdjacencyMap } from '../brushes/meshAdjacency';
 import { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_COLOR_SLOTS, type ColorSlot, type IsolationState, type PaintRegion } from '../core/types';
 import {
+  clearOverlayBufferArena,
   createOverlayBufferArena,
   disposeOverlayBufferArena,
   getBucketIndex,
@@ -293,6 +294,136 @@ describe('P2: Dirty-face bucketed OverlayBufferArena (28 B/vert + addUpdateRange
     assert.equal(arena.normalAttr.updateRanges.length, 1);
     assert.equal(arena.styleAttr.updateRanges.length, 1);
 
+    disposeOverlayBufferArena(arena);
+  });
+});
+
+interface GpuShadow {
+  pos: Float32Array; style: Uint8Array;
+  posAttr: THREE.BufferAttribute | null; styleAttr: THREE.BufferAttribute | null;
+  posVer: number; styleVer: number;
+}
+
+function createGpuShadow(): GpuShadow {
+  return { pos: new Float32Array(0), style: new Uint8Array(0), posAttr: null, styleAttr: null, posVer: -1, styleVer: -1 };
+}
+
+function uploadToGpuShadow(gpu: GpuShadow, arena: OverlayBufferArena): void {
+  const syncAttr = <T extends Float32Array | Uint8Array>(
+    attr: THREE.BufferAttribute, prevAttr: THREE.BufferAttribute | null, prevVer: number, buf: T, Ctor: new (n: number) => T,
+  ) => {
+    const src = attr.array as T;
+    if (attr !== prevAttr) { const next = new Ctor(src.length); next.set(src); return { buf: next, attr, ver: attr.version }; }
+    if (attr.version === prevVer) return { buf, attr, ver: prevVer };
+    if (attr.updateRanges.length === 0) buf.set(src);
+    else for (const r of attr.updateRanges) buf.set(src.subarray(r.start, r.start + r.count), r.start);
+    return { buf, attr, ver: attr.version };
+  };
+  const p = syncAttr(arena.posAttr, gpu.posAttr, gpu.posVer, gpu.pos, Float32Array);
+  gpu.pos = p.buf; gpu.posAttr = p.attr; gpu.posVer = p.ver;
+  const s = syncAttr(arena.styleAttr, gpu.styleAttr, gpu.styleVer, gpu.style, Uint8Array);
+  gpu.style = s.buf; gpu.styleAttr = s.attr; gpu.styleVer = s.ver;
+}
+
+function assertVertsZero(pos: Float32Array, style: Uint8Array, startVert: number, endVert: number, label: string): void {
+  for (let v = startVert; v < endVert; v++) {
+    assert.equal(pos[v * 3], 0, `${label}: pos.x@${v}`);
+    assert.equal(pos[v * 3 + 1], 0, `${label}: pos.y@${v}`);
+    assert.equal(pos[v * 3 + 2], 0, `${label}: pos.z@${v}`);
+    assert.equal(style[v * 4 + 3], 0, `${label}: style.flags@${v}`);
+  }
+}
+
+describe('V4.1-C5: ROI deletion arena purge & GPU bucket slack scrubbing', () => {
+  it('Scenario A: empty-tree frame flush purges stale slices before click-drag transient stroke', () => {
+    const geom = makeGridGeometry(4, 4, 4), adj = buildClientAdjacencyMap(geom), tree = new OverlayTreeManager();
+    const arena = createOverlayBufferArena(256), gpu = createGpuShadow();
+    const regions = [makeRegion('roi-1', 1, [0, 1, 2, 3]), makeRegion('roi-2', 2, [4, 5, 6, 7])];
+
+    tree.paintMacroFacesBatch([0, 1, 2, 3], 'roi-1');
+    tree.paintMacroFacesBatch([4, 5, 6, 7], 'roi-2');
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions, slots: DEFAULT_COLOR_SLOTS, activeRegionId: 'roi-1', isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj });
+    uploadToGpuShadow(gpu, arena);
+    assert.equal(arena.highWaterVerts, 24);
+    assert.equal(snapshotLiveTriangles(arena).length, 8);
+
+    // Delete all ROIs and simulate PaintedOverlayMesh empty-tree frame flush
+    tree.clearRegion('roi-1');
+    tree.clearRegion('roi-2');
+    clearOverlayBufferArena(arena);
+    tree.consumeDirtyFaces();
+    uploadToGpuShadow(gpu, arena);
+    assertVertsZero(arena.posAttr.array as Float32Array, arena.styleAttr.array as Uint8Array, 0, 24, 'CPU clear');
+    assertVertsZero(gpu.pos, gpu.style, 0, 24, 'GPU clear');
+
+    // Start transient click-drag stroke on 1 face without forceFullRebuild
+    tree.paintMacroFace(10, '__stroke__:1:tmp');
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions: [], slots: DEFAULT_COLOR_SLOTS, activeRegionId: null, isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj, forceFullRebuild: false });
+    uploadToGpuShadow(gpu, arena);
+
+    assert.equal(arena.geometry.drawRange.count, 3);
+    assert.equal(snapshotLiveTriangles(arena).length, 1);
+    assertVertsZero(arena.posAttr.array as Float32Array, arena.styleAttr.array as Uint8Array, 3, 24, 'CPU tail');
+    assertVertsZero(gpu.pos, gpu.style, 3, 24, 'GPU tail');
+    disposeOverlayBufferArena(arena);
+  });
+
+  it('Scenario B: trees.size === 0 sync reset scrubs CPU & GPU before subdivided bucket b>=1 allocation', () => {
+    const geom = makeGridGeometry(6, 6, 4), adj = buildClientAdjacencyMap(geom), tree = new OverlayTreeManager();
+    const arena = createOverlayBufferArena(256), gpu = createGpuShadow();
+    const regions = [makeRegion('roi-1', 1, []), makeRegion('roi-2', 2, [])];
+
+    for (let f = 0; f < 36; f++) tree.paintMacroFace(f, 'roi-1');
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions, slots: DEFAULT_COLOR_SLOTS, activeRegionId: 'roi-1', isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj });
+    uploadToGpuShadow(gpu, arena);
+    assert.ok(arena.highWaterVerts >= 96);
+
+    tree.clearAll();
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions: [], slots: DEFAULT_COLOR_SLOTS, activeRegionId: null, isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj });
+    uploadToGpuShadow(gpu, arena);
+
+    // Paint 1 subdivided face allocating bucket b>=1 with tail slack (e.g. 6..9 verts inside 12-vert bucket)
+    tree.subdivideAndPaintSphere([0], adj.faceCentroids[0].clone().add(new THREE.Vector3(0.8, 0.2, 0)), 1.0, geom, 'roi-2', adj, 2);
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions, slots: DEFAULT_COLOR_SLOTS, activeRegionId: 'roi-2', isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj });
+    uploadToGpuShadow(gpu, arena);
+
+    const slice = arena.faceSlices.get(0)!;
+    const bucketSize = getBucketVertSize(slice.bucket);
+    assert.ok(slice.bucket >= 1 && slice.usedVerts < bucketSize, `Expected bucket>=1 with slack, got b=${slice.bucket}, used=${slice.usedVerts}`);
+    assert.equal(arena.geometry.drawRange.count, bucketSize);
+    assertVertsZero(arena.posAttr.array as Float32Array, arena.styleAttr.array as Uint8Array, slice.offset + slice.usedVerts, bucketSize, 'CPU slack');
+    assertVertsZero(gpu.pos, gpu.style, slice.offset + slice.usedVerts, bucketSize, 'GPU slack');
+    disposeOverlayBufferArena(arena);
+  });
+
+  it('Scenario C: shrinking full rebuild + incremental click-drag leaves zero stale GPU vertices', () => {
+    const geom = makeGridGeometry(6, 6, 4), adj = buildClientAdjacencyMap(geom), tree = new OverlayTreeManager();
+    const arena = createOverlayBufferArena(256), gpu = createGpuShadow();
+    const regions = [makeRegion('roi-1', 1, []), makeRegion('roi-2', 2, [])];
+
+    for (let f = 0; f < 20; f++) tree.paintMacroFace(f, 'roi-1');
+    tree.paintMacroFacesBatch([30, 31], 'roi-2');
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions, slots: DEFAULT_COLOR_SLOTS, activeRegionId: 'roi-1', isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj });
+    uploadToGpuShadow(gpu, arena);
+    const oldHighWater = arena.highWaterVerts;
+    assert.ok(oldHighWater >= 66);
+
+    // Delete ROI #1 -> full rebuild shrinks highWaterVerts from 66 to 6
+    tree.clearRegion('roi-1');
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions: [regions[1]], slots: DEFAULT_COLOR_SLOTS, activeRegionId: 'roi-2', isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj, forceFullRebuild: true });
+    uploadToGpuShadow(gpu, arena);
+    assert.ok(arena.highWaterVerts < oldHighWater);
+
+    // Incrementally drag-paint a subdivided face (with bucket slack) back into old ROI #1 range
+    tree.subdivideAndPaintSphere([5], adj.faceCentroids[5].clone().add(new THREE.Vector3(0.8, 0.2, 0)), 1.0, geom, '__stroke__:1:tmp', adj, 2);
+    syncOverlayBufferArena({ arena, baseGeometry: geom, treeManager: tree, regions: [regions[1]], slots: DEFAULT_COLOR_SLOTS, activeRegionId: null, isPainterActive: true, isolation: NO_ISOLATION, adjacencyMap: adj, forceFullRebuild: false });
+    uploadToGpuShadow(gpu, arena);
+
+    const slice5 = arena.faceSlices.get(5)!, bucketSize = getBucketVertSize(slice5.bucket);
+    assert.ok(slice5.bucket >= 1 && slice5.usedVerts < bucketSize, `Expected bucket>=1 with slack, got b=${slice5.bucket}, used=${slice5.usedVerts}`);
+    assert.ok(arena.posAttr.updateRanges.some((r) => r.start <= slice5.offset * 3 && r.start + r.count >= (slice5.offset + bucketSize) * 3), 'Incremental bucket grow must upload full bucket slack');
+    assertVertsZero(gpu.pos, gpu.style, slice5.offset + slice5.usedVerts, slice5.offset + bucketSize, 'GPU slack');
+    assertVertsZero(gpu.pos, gpu.style, arena.geometry.drawRange.count, oldHighWater, 'GPU scrubbed above drawRange');
     disposeOverlayBufferArena(arena);
   });
 });

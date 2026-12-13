@@ -362,8 +362,10 @@ export class OverlayTreeManager {
     };
 
     this.tree.trees.forEach((root, faceId) => {
-      if (stripRegion(root)) this.markDirtyFace(faceId);
+      const mutated = stripRegion(root);
+      if (mutated) this.markDirtyFace(faceId);
       if (!hasPaintedLeaf(root)) facesToDelete.push(faceId);
+      else if (mutated) collapseHomogeneousSubtrees(root);
     });
     for (const faceId of facesToDelete) {
       this.tree.trees.delete(faceId);

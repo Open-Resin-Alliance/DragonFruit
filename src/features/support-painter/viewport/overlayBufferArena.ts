@@ -117,6 +117,18 @@ export function disposeOverlayBufferArena(arena: OverlayBufferArena | null): voi
   arena.geometry.dispose(); arena.faceSlices.clear(); arena.freeLists.length = 0; arena.highWaterVerts = 0; arena.activeVertCount = 0;
 }
 
+export function clearOverlayBufferArena(arena: OverlayBufferArena): void {
+  const prevHigh = arena.highWaterVerts;
+  arena.posAttr.clearUpdateRanges(); arena.normalAttr.clearUpdateRanges(); arena.styleAttr.clearUpdateRanges();
+  if (prevHigh > 0) {
+    zeroArenaVerts(arena, 0, prevHigh);
+    addAllUpdateRanges(arena, 0, prevHigh);
+    arena.posAttr.needsUpdate = true; arena.normalAttr.needsUpdate = true; arena.styleAttr.needsUpdate = true;
+  }
+  arena.faceSlices.clear(); arena.freeLists.length = 0; arena.highWaterVerts = 0; arena.activeVertCount = 0;
+  arena.geometry.setDrawRange(0, 0);
+}
+
 function zeroArenaVerts(arena: OverlayBufferArena, startVert: number, countVert: number): void {
   if (countVert <= 0) return;
   (arena.posAttr.array as Float32Array).fill(0, startVert * 3, (startVert + countVert) * 3);
@@ -143,12 +155,13 @@ function addAllUpdateRanges(arena: OverlayBufferArena, startVert: number, countV
 }
 
 function applyAttributeUpdateRanges(
-  arena: OverlayBufferArena, spans: Array<{ start: number; end: number }>, fullUpload: boolean,
+  arena: OverlayBufferArena, spans: Array<{ start: number; end: number }>, fullUpload: boolean, minFullVerts = 0,
 ): void {
   arena.posAttr.clearUpdateRanges(); arena.normalAttr.clearUpdateRanges(); arena.styleAttr.clearUpdateRanges();
   if (fullUpload) {
-    if (arena.highWaterVerts > 0) {
-      addAllUpdateRanges(arena, 0, arena.highWaterVerts);
+    const uploadVerts = Math.max(arena.highWaterVerts, minFullVerts);
+    if (uploadVerts > 0) {
+      addAllUpdateRanges(arena, 0, uploadVerts);
       arena.posAttr.needsUpdate = true; arena.normalAttr.needsUpdate = true; arena.styleAttr.needsUpdate = true;
     }
     return;
@@ -178,9 +191,7 @@ export function syncOverlayBufferArena({
   const consumed = dirtyFaces === undefined ? treeManager.consumeDirtyFaces() : null;
 
   if (!posAttr || trees.size === 0) {
-    arena.faceSlices.clear(); arena.freeLists.length = 0; arena.highWaterVerts = 0; arena.activeVertCount = 0;
-    arena.posAttr.clearUpdateRanges(); arena.normalAttr.clearUpdateRanges(); arena.styleAttr.clearUpdateRanges();
-    arena.geometry.setDrawRange(0, 0);
+    clearOverlayBufferArena(arena);
     return 0;
   }
 
@@ -188,9 +199,10 @@ export function syncOverlayBufferArena({
   const adj = adjacencyMap ?? getOrBuildAdjacencyMap(baseGeometry);
   const triCount = getTriangleCount(baseGeometry), vertCount = posAttr.count, srcIndex = baseGeometry.index?.array;
 
+  const prevHighWater = isFullRebuild ? arena.highWaterVerts : 0;
   let facesToSync: Iterable<number>;
   if (isFullRebuild) {
-    zeroArenaVerts(arena, 0, arena.highWaterVerts);
+    zeroArenaVerts(arena, 0, prevHighWater);
     arena.faceSlices.clear(); arena.freeLists.length = 0; arena.highWaterVerts = 0; arena.activeVertCount = 0;
     facesToSync = trees.keys();
   } else {
@@ -273,17 +285,23 @@ export function syncOverlayBufferArena({
       return prevSlice.offset;
     }
     if (prevSlice) freeFaceSlice(faceId, prevSlice);
+    const bucketSize = getBucketVertSize(bucket);
     const list = arena.freeLists[bucket];
     let offset: number;
-    if (list && list.length > 0) offset = list.pop()!;
-    else {
+    let dirtyEnd: number;
+    if (list && list.length > 0) {
+      offset = list.pop()!;
+      dirtyEnd = offset + neededVerts;
+    } else {
       offset = arena.highWaterVerts;
-      arena.highWaterVerts += getBucketVertSize(bucket);
+      arena.highWaterVerts += bucketSize;
       if (ensureArenaCapacity(arena, arena.highWaterVerts)) didResize = true;
+      zeroArenaVerts(arena, offset + neededVerts, bucketSize - neededVerts);
+      dirtyEnd = offset + bucketSize;
     }
     arena.faceSlices.set(faceId, { offset, bucket, usedVerts: neededVerts });
     arena.activeVertCount += neededVerts;
-    if (!isFullRebuild) dirtySpans.push({ start: offset, end: offset + neededVerts });
+    if (!isFullRebuild) dirtySpans.push({ start: offset, end: dirtyEnd });
     return offset;
   };
 
@@ -350,12 +368,11 @@ export function syncOverlayBufferArena({
     }
   }
 
+  applyAttributeUpdateRanges(arena, dirtySpans, isFullRebuild || didResize, prevHighWater);
   if (arena.activeVertCount === 0) {
     arena.geometry.setDrawRange(0, 0);
-    arena.posAttr.clearUpdateRanges(); arena.normalAttr.clearUpdateRanges(); arena.styleAttr.clearUpdateRanges();
     return 0;
   }
   arena.geometry.setDrawRange(0, arena.highWaterVerts);
-  applyAttributeUpdateRanges(arena, dirtySpans, isFullRebuild || didResize);
   return arena.activeVertCount;
 }

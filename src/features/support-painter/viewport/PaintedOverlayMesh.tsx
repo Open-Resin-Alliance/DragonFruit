@@ -8,6 +8,7 @@ import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_COLOR_SLOTS, type PaintRegion } from '../core/types';
 import { getOrCreateOverlayTreeManager, peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import {
+  clearOverlayBufferArena,
   createOverlayBufferArena,
   disposeOverlayBufferArena,
   syncOverlayBufferArena,
@@ -136,7 +137,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     needsFullRebuildRef.current = true;
     needsSyncRef.current = true;
     if (!effectiveVisible) {
-      if (arenaRef.current) arenaRef.current.geometry.setDrawRange(0, 0);
+      if (arenaRef.current) clearOverlayBufferArena(arenaRef.current);
       if (overlayMeshRef.current) overlayMeshRef.current.visible = false;
     }
   }, [activeRegionId, effectiveVisible, geometry, isPainterActive, isolation, modelId, regions, slots]);
@@ -179,7 +180,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
       const overlayMesh = overlayMeshRef.current;
       if (!treeManager || treeManager.getFaceCount() === 0) {
         treeManager?.consumeDirtyFaces();
-        if (arenaRef.current) arenaRef.current.geometry.setDrawRange(0, 0);
+        if (arenaRef.current) clearOverlayBufferArena(arenaRef.current);
         if (overlayMesh) overlayMesh.visible = false;
       } else {
         if (!arenaRef.current) arenaRef.current = createOverlayBufferArena(4096);
