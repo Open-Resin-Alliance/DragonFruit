@@ -45,7 +45,7 @@ function seedPaintedRoi(modelId: string, roiId: string): void {
     id: roiId,
     modelId,
     name: 'Bottom Plate #1',
-    slotId: 1,
+    slotId: 10,
     visible: true,
     locked: false,
     faceIds: new Set<number>([0, 1]),
@@ -94,7 +94,7 @@ test('PlacementStackModal Hold to Peek computes draft preview even after build h
     assert.equal(useSupportPainterStore.getState().showCandidatePreview, false);
     const prevPipeline = useSupportPainterStore.getState().lastPipelineResult;
 
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
 
     // Modify draft stack (add infill stage)
     const addInfill = document.body.querySelector('[data-testid="add-op-infill"]') as HTMLButtonElement;
@@ -122,7 +122,7 @@ test('PlacementStackModal Hold to Peek computes draft preview even after build h
     assert.equal(useSupportPainterStore.getState().lastPipelineResult, prevPipeline);
 
     // Re-open, modify draft, click Apply while showCandidatePreview was false -> refreshes preview!
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
     const addPerimeter = document.body.querySelector('[data-testid="add-op-perimeter"]') as HTMLButtonElement;
     await act(async () => { addPerimeter.click(); });
     const applyBtn = document.body.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;

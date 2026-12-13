@@ -40,10 +40,11 @@ const RIDGE_CONVEXITIES: ReadonlyArray<{ id: 'convex' | 'concave' | 'both'; labe
 
 export interface SlotAssociatedBrushCardProps {
   slot: ColorSlot;
+  readOnly?: boolean;
   onChangeBrush: (next: SlotBrushConfig | undefined) => void;
 }
 
-export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = ({ slot, onChangeBrush }) => {
+export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = ({ slot, readOnly = false, onChangeBrush }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
 
@@ -53,6 +54,7 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
   const showRadius = shape === 'circle' || shape === 'sphere' || shape === 'chalkLine';
 
   const commitPatch = (patch: Partial<BrushSettings>) => {
+    if (readOnly) return;
     const nextShape = patch.shape ?? shape;
     const merged: SlotBrushConfig = { ...resolved, ...patch, shape: nextShape };
     onChangeBrush(normalizeSlotAssociatedBrush(slot.id, merged));
@@ -81,7 +83,7 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
         <span className="text-[11px] font-semibold uppercase tracking-wider" style={{ color: 'var(--text-muted)' }}>
           <Trans>Associated Brush</Trans>
         </span>
-        {slot.associatedBrush !== undefined && (
+        {!readOnly && slot.associatedBrush !== undefined && (
           <Button variant="secondary" size="xs" data-testid="slot-brush-reset-btn" onClick={() => onChangeBrush(undefined)} className="gap-1 !h-5 px-1.5 text-[10px]">
             <RotateCcw className="w-2.5 h-2.5" /><Trans>Reset</Trans>
           </Button>
@@ -98,8 +100,9 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
               type="button"
               data-testid={`slot-brush-shape-${s.id}`}
               aria-pressed={active}
+              disabled={readOnly}
               onClick={() => handleSelectShape(s.id)}
-              className="flex items-center justify-center gap-1 h-6 px-1.5 rounded border text-[10px] font-medium transition-colors min-w-0"
+              className="flex items-center justify-center gap-1 h-6 px-1.5 rounded border text-[10px] font-medium transition-colors min-w-0 disabled:opacity-50"
               style={painterLitChipStyle(active)}
             >
               <Icon className="w-3 h-3 shrink-0" />
@@ -114,12 +117,12 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span style={{ color: 'var(--text-muted)' }}><Trans>Brush Radius</Trans></span>
             <div className="flex items-center gap-1">
-              <NumberInput aria-label={_(msg`Slot Brush Radius`)} data-testid="slot-brush-radius-input" value={fullBrush.radiusMm} min={0.1} max={100} step={0.1} onChange={(v) => commitPatch({ radiusMm: clampBrushRadius(v) })} className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[11px]" />
+              <NumberInput aria-label={_(msg`Slot Brush Radius`)} disabled={readOnly} data-testid="slot-brush-radius-input" value={fullBrush.radiusMm} min={0.1} max={100} step={0.1} onChange={(v) => commitPatch({ radiusMm: clampBrushRadius(v) })} className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[11px]" />
               {/* i18n-ignore: SI unit */}
               <span className="font-mono text-[10px]" style={{ color: 'var(--text-muted)' }}>mm</span>
             </div>
           </div>
-          <input type="range" aria-label={_(msg`Slot Brush Radius Slider`)} min={0} max={100} value={radiusToSliderValue(fullBrush.radiusMm)} onChange={(e) => commitPatch({ radiusMm: sliderValueToRadius(Number(e.target.value)) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} aria-label={_(msg`Slot Brush Radius Slider`)} min={0} max={100} value={radiusToSliderValue(fullBrush.radiusMm)} onChange={(e) => commitPatch({ radiusMm: sliderValueToRadius(Number(e.target.value)) })} className="ui-range w-full disabled:opacity-50" />
         </div>
       )}
 
@@ -129,7 +132,7 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
             <span style={{ color: 'var(--text-muted)' }}><Trans>Dihedral Angle</Trans></span>
             <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{fmt.quantity(fullBrush.dihedralAngleDeg, 0, 'degree')}</span>
           </div>
-          <input type="range" data-testid="slot-brush-dihedral-slider" aria-label={_(msg`Dihedral Angle`)} min={1} max={90} value={fullBrush.dihedralAngleDeg} onChange={(e) => commitPatch({ dihedralAngleDeg: clampAngleDeg(Number(e.target.value)) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} data-testid="slot-brush-dihedral-slider" aria-label={_(msg`Dihedral Angle`)} min={1} max={90} value={fullBrush.dihedralAngleDeg} onChange={(e) => commitPatch({ dihedralAngleDeg: clampAngleDeg(Number(e.target.value)) })} className="ui-range w-full disabled:opacity-50" />
         </div>
       )}
 
@@ -137,7 +140,7 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
         <div className="flex flex-col gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
           <div className="grid grid-cols-4 gap-1">
             {EXTRA_MODES.map((m) => (
-              <button key={m.id} type="button" data-testid={`slot-brush-extramode-${m.id}`} aria-pressed={fullBrush.smartFillMode === m.id} onClick={() => commitPatch({ smartFillMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors" style={painterLitChipStyle(fullBrush.smartFillMode === m.id)}>
+              <button key={m.id} type="button" disabled={readOnly} data-testid={`slot-brush-extramode-${m.id}`} aria-pressed={fullBrush.smartFillMode === m.id} onClick={() => commitPatch({ smartFillMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors disabled:opacity-50" style={painterLitChipStyle(fullBrush.smartFillMode === m.id)}>
                 {_(m.label)}
               </button>
             ))}
@@ -146,14 +149,14 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
             <span style={{ color: 'var(--text-muted)' }}><Trans>Dihedral Angle</Trans></span>
             <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{fmt.quantity(fullBrush.dihedralAngleDeg, 0, 'degree')}</span>
           </div>
-          <input type="range" aria-label={_(msg`Dihedral Angle`)} min={1} max={90} value={fullBrush.dihedralAngleDeg} onChange={(e) => commitPatch({ dihedralAngleDeg: clampAngleDeg(Number(e.target.value)) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} aria-label={_(msg`Dihedral Angle`)} min={1} max={90} value={fullBrush.dihedralAngleDeg} onChange={(e) => commitPatch({ dihedralAngleDeg: clampAngleDeg(Number(e.target.value)) })} className="ui-range w-full disabled:opacity-50" />
           {fullBrush.smartFillMode === 'ridge' && (
             <div className="flex flex-col gap-1">
               <div className="flex items-center justify-between gap-2 text-[11px]">
                 <span style={{ color: 'var(--text-muted)' }}><Trans>Ridge Angle</Trans></span>
                 <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{fmt.quantity(fullBrush.ridgeAngleDeg ?? 30, 0, 'degree')}</span>
               </div>
-              <input type="range" aria-label={_(msg`Ridge Angle`)} min={5} max={85} value={fullBrush.ridgeAngleDeg ?? 30} onChange={(e) => commitPatch({ ridgeAngleDeg: clampAngleDeg(Number(e.target.value), 5, 85) })} className="ui-range w-full" />
+              <input type="range" disabled={readOnly} aria-label={_(msg`Ridge Angle`)} min={5} max={85} value={fullBrush.ridgeAngleDeg ?? 30} onChange={(e) => commitPatch({ ridgeAngleDeg: clampAngleDeg(Number(e.target.value), 5, 85) })} className="ui-range w-full disabled:opacity-50" />
               <SegmentedControl<'convex' | 'concave' | 'both'>
                 label={_(msg`Ridge convexity`)}
                 size="sm"
@@ -161,14 +164,14 @@ export const SlotAssociatedBrushCard: React.FC<SlotAssociatedBrushCardProps> = (
                 value={fullBrush.ridgeConvexity ?? 'convex'}
                 onChange={(ridgeConvexity) => commitPatch({ ridgeConvexity })}
                 optionClassName="px-1.5 text-[10px]"
-                options={RIDGE_CONVEXITIES.map((c) => ({ value: c.id, label: _(c.label) }))}
+                options={RIDGE_CONVEXITIES.map((c) => ({ value: c.id, label: _(c.label), disabled: readOnly }))}
               />
             </div>
           )}
         </div>
       )}
 
-      {shape === 'stamp2d' && <Stamp2DControls brush={fullBrush} onUpdateBrush={commitPatch} />}
+      {shape === 'stamp2d' && <Stamp2DControls brush={fullBrush} readOnly={readOnly} onUpdateBrush={commitPatch} />}
     </div>
   );
 };

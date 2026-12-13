@@ -85,9 +85,12 @@ test('PlacementStackModal shows Placement Stack Presets label, widened >=260px p
     const modal = document.body.querySelector('[data-testid="placement-stack-modal"]') as HTMLElement;
     assert.ok(modal);
 
-    // Item #12: PlacementStackRail renders "Placement Stack Presets"
-    const presetsTab = modal.querySelector('[data-testid="modal-rail-presets-tab"]') as HTMLElement;
-    assert.match(presetsTab.textContent ?? '', /Placement Stack Presets/);
+    // Item #12: PlacementStackRail renders "Placement Stack Presets" rollup & locked Slot 1 badge
+    const presetsRollup = modal.querySelector('[data-testid="modal-rail-presets-rollup"]') as HTMLElement;
+    assert.ok(presetsRollup, 'Placement Stack Presets rollup must render');
+    assert.match(presetsRollup.textContent ?? '', /Placement Stack Presets/);
+    assert.ok(modal.querySelector('[data-testid="builtin-slot-locked-badge"]'), 'Built-in Slot 1 must show locked badge');
+    assert.ok(modal.querySelector('[data-testid="modal-slot-sidebar-visible-1"]'), 'Built-in Slot 1 must show Show in Sidebar toggle');
 
     // Item #12a: editor-preset-select has minWidth >= 260 and w-64 sm:w-72
     // i18n-ignore: test selector

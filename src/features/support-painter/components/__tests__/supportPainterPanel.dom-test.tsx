@@ -273,7 +273,10 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.equal(entityHud, null, 'ContextualEntityInfoHUD must not render when ENABLE_SELECT_ENTITY_HUD is false');
     assert.ok(loupeHud && !tree.container.contains(loupeHud), 'EyedropperLoupeHUD must portal to document.body');
 
-    // 9. StructuredDialogModal-confirmed Clear Slot Paint & Clear Model Paint
+    // 9. StructuredDialogModal-confirmed Clear Slot Paint & Clear Model Paint (re-select Slot 1 after brush geometry auto-forked to Custom Slot 10)
+    const liveHeavyAnchorBtn = tree.container.querySelector('[data-testid="preset-brush-heavy-anchor"]') as HTMLButtonElement;
+    await act(async () => { liveHeavyAnchorBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().activeSlotId, 1);
     const actionsBtn = tree.container.querySelector('[data-testid="roi-actions-menu-btn"]') as HTMLButtonElement;
     await act(async () => { actionsBtn.click(); });
     const clearSlotBtn = tree.container.querySelector('[data-testid="clear-slot-paint-btn"]') as HTMLButtonElement;

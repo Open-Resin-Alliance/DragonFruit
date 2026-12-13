@@ -31,13 +31,14 @@ function formatHoverSummary(pct: number, spacingFormatted: string, translate: Tr
 export interface TransferCurveWidgetProps {
   value: TransferCurveConfig;
   onChange: (next: TransferCurveConfig) => void;
+  readOnly?: boolean;
   width?: number;
   height?: number;
   className?: string;
 }
 
 export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
-  value, onChange, width = 240, height = 104, className = '',
+  value, onChange, readOnly = false, width = 240, height = 104, className = '',
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -116,12 +117,16 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
               type="button"
               data-testid={`curve-mode-${m.id}`}
               aria-pressed={active}
-              onClick={() => onChange({
-                ...value,
-                type: m.id,
-                ...(m.id === 'cubicBezier' && !value.controlPoints ? { controlPoints: [...DEFAULT_HANDLES] } : {}),
-              })}
-              className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors"
+              disabled={readOnly}
+              onClick={() => {
+                if (readOnly) return;
+                onChange({
+                  ...value,
+                  type: m.id,
+                  ...(m.id === 'cubicBezier' && !value.controlPoints ? { controlPoints: [...DEFAULT_HANDLES] } : {}),
+                });
+              }}
+              className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors disabled:opacity-50"
               style={painterLitChipStyle(active)}
             >
               {_(m.label)}
@@ -154,8 +159,8 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
           <>
             <line x1={p0x} y1={p0y} x2={h1x} y2={h1y} stroke="var(--accent-secondary)" strokeWidth={1} strokeDasharray="2 2" />
             <line x1={p3x} y1={p3y} x2={h2x} y2={h2y} stroke="var(--accent-secondary)" strokeWidth={1} strokeDasharray="2 2" />
-            <circle data-testid="bezier-handle-1" cx={h1x} cy={h1y} r={4.5} fill="var(--accent-secondary)" stroke="var(--surface-0)" strokeWidth={1.5} className="cursor-grab" onPointerDown={(e) => { e.preventDefault(); draggingRef.current = 0; }} />
-            <circle data-testid="bezier-handle-2" cx={h2x} cy={h2y} r={4.5} fill="var(--accent-secondary)" stroke="var(--surface-0)" strokeWidth={1.5} className="cursor-grab" onPointerDown={(e) => { e.preventDefault(); draggingRef.current = 1; }} />
+            <circle data-testid="bezier-handle-1" cx={h1x} cy={h1y} r={4.5} fill="var(--accent-secondary)" stroke="var(--surface-0)" strokeWidth={1.5} className={readOnly ? 'cursor-default' : 'cursor-grab'} onPointerDown={(e) => { if (readOnly) return; e.preventDefault(); draggingRef.current = 0; }} />
+            <circle data-testid="bezier-handle-2" cx={h2x} cy={h2y} r={4.5} fill="var(--accent-secondary)" stroke="var(--surface-0)" strokeWidth={1.5} className={readOnly ? 'cursor-default' : 'cursor-grab'} onPointerDown={(e) => { if (readOnly) return; e.preventDefault(); draggingRef.current = 1; }} />
           </>
         )}
         {hoverSample && (
@@ -179,6 +184,7 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
             min={0.2}
             max={20}
             step={0.1}
+            disabled={readOnly}
             onChange={(v) => onChange({ ...value, baseSpacingMm: clampSpacing(v) })}
             className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[10.5px]"
           />
@@ -192,6 +198,7 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
             min={0.2}
             max={20}
             step={0.1}
+            disabled={readOnly}
             onChange={(v) => onChange({ ...value, endSpacingMm: clampSpacing(v) })}
             className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[10.5px]"
           />

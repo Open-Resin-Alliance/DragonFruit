@@ -14,29 +14,32 @@ import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
 import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
 import {
-  DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type ModifierOperationType,
-  type ModifierStageConfig, type PipelineExecutionResult,
+  DEFAULT_COLOR_SLOTS, FIRST_CUSTOM_SLOT_ID, isBuiltInColorSlotId, type ColorSlot,
+  type ColorSlotIndex, type ModifierOperationType, type ModifierStageConfig, type PipelineExecutionResult,
 } from '../core/types';
 import {
-  createDefaultOperation, createDefaultSlotPipelineConfig, patchModifierStage,
-  resolvePresetDefaults, resolvePresetOperations, resolveSlotAssociatedBrush, slotBrushEquals, upsertCustomPreset,
+  cloneSavedPresets, createNewDraftPreset, duplicateBuiltInDraftPreset,
+  findFirstVisibleSidebarPreset, reorderModifierStages,
+} from '../state/modalDraftHelpers';
+import {
+  cloneModifierStage, createDefaultOperation, createDefaultSlotPipelineConfig, patchModifierStage,
+  resolvePresetDefaults, resolvePresetOperations, resolveSlotAssociatedBrush, slotBrushEquals,
+  type BuiltInPainterPresetId, type SavedPainterPipelinePreset,
 } from '../state/presetLibrary';
+import { BUILT_IN_PRESET_LABELS } from '../state/roiStackOptions';
 import { cloneColorSlots, cloneSlotConfigs, createRegionUuid } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
 import { getPainterViewportContext } from '../viewport/cameraFocusHelper';
-import {
-  closePlacementStackModal,
-  setModalPeeking,
-  usePlacementStackModal,
-  type PlacementStackModalTab,
-} from '../viewport/viewportHoverState';
+import { closePlacementStackModal, setModalPeeking, usePlacementStackModal } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 import { PlacementStackEditorPane } from './PlacementStackEditorPane';
-import { PlacementStackRail } from './PlacementStackRail';
+import { PlacementStackPresetEditorPane } from './PlacementStackPresetEditorPane';
+import { PlacementStackRail, type PlacementStackModalSelection } from './PlacementStackRail';
 import { PresetManagerPane } from './PresetManagerPane';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 const formatResetSub = (id: number, name: string, t: TranslateFn) => t(msg`Reset Slot ${id} (${name}) back to V4 factory defaults?`);
+const formatCustomCopyName = (name: string, t: TranslateFn) => t(msg`${name} (Custom)`);
 
 export interface PlacementStackModalProps { onExportedJson?: (json: string) => void; }
 
@@ -47,13 +50,17 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
   const currentModelId = useSupportPainterStore((s) => s.currentModelId);
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
   const regions = useSupportPainterStore((s) => s.regions);
-  const savedPresets = useSupportPainterStore((s) => s.savedPresets);
   const lastPipelineResult = useSupportPainterStore((s) => s.lastPipelineResult);
 
   const [draftSlotConfigs, setDraftSlotConfigs] = useState(() => cloneSlotConfigs(useSupportPainterStore.getState().slotConfigs));
   const [draftSlots, setDraftSlots] = useState<ColorSlot[]>(() => cloneColorSlots(useSupportPainterStore.getState().slots));
-  const [selectedSlotId, setSelectedSlotId] = useState<ColorSlotIndex>(() => modalState.initialSlotId ?? useSupportPainterStore.getState().activeSlotId);
-  const [activeTab, setActiveTab] = useState<PlacementStackModalTab>(modalState.initialTab);
+  const [draftSavedPresets, setDraftSavedPresets] = useState<SavedPainterPipelinePreset[]>(() => cloneSavedPresets(useSupportPainterStore.getState().savedPresets));
+  const [lastSlotId, setLastSlotId] = useState<ColorSlotIndex>(() => modalState.initialSlotId ?? useSupportPainterStore.getState().activeSlotId);
+  const [selection, setSelection] = useState<PlacementStackModalSelection>(() =>
+    modalState.initialTab === 'presets'
+      ? { kind: 'preset-io' }
+      : { kind: 'slot', slotId: modalState.initialSlotId ?? useSupportPainterStore.getState().activeSlotId },
+  );
   const [revealedSlots, setRevealedSlots] = useState<Set<ColorSlotIndex>>(() => new Set());
   const [isPeeking, setIsPeeking] = useState(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
@@ -61,6 +68,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
 
   const wasOpenRef = useRef(false);
   const draftRevRef = useRef(0);
+  const draftPresetsDirtyRef = useRef(false);
   const previewedRevRef = useRef(-1);
   const previewSnapRef = useRef<{ prevPipelineResult: PipelineExecutionResult | null; prevShowPreview: boolean; ranDraftPreview: boolean }>({
     prevPipelineResult: null, prevShowPreview: true, ranDraftPreview: false,
@@ -72,15 +80,18 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     if (modalState.open && !wasOpenRef.current) {
       wasOpenRef.current = true;
       const s = useSupportPainterStore.getState();
+      const initSlot = modalState.initialSlotId ?? s.activeSlotId;
       setDraftSlotConfigs(cloneSlotConfigs(s.slotConfigs));
       setDraftSlots(cloneColorSlots(s.slots));
-      setSelectedSlotId(modalState.initialSlotId ?? s.activeSlotId);
-      setActiveTab(modalState.initialTab);
+      setDraftSavedPresets(cloneSavedPresets(s.savedPresets));
+      setLastSlotId(initSlot);
+      setSelection(modalState.initialTab === 'presets' ? { kind: 'preset-io' } : { kind: 'slot', slotId: initSlot });
       setRevealedSlots(new Set());
       setResetConfirmOpen(false);
       setIsPeeking(false);
       setModalPeeking(false);
       draftRevRef.current = 0;
+      draftPresetsDirtyRef.current = false;
       previewedRevRef.current = -1;
       previewSnapRef.current = { prevPipelineResult: s.lastPipelineResult, prevShowPreview: s.showCandidatePreview, ranDraftPreview: false };
     } else if (!modalState.open) {
@@ -117,6 +128,8 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     return counts;
   }, [regions]);
 
+  const selectedSlotId: ColorSlotIndex = selection.kind === 'slot' ? selection.slotId : lastSlotId;
+
   const slotContactCount = useMemo(() => {
     if (!lastPipelineResult) return null;
     const regionToSlot = new Map<string, ColorSlotIndex>(regions.map((r) => [r.id, r.slotId]));
@@ -128,44 +141,83 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
   const selectedSlot = draftSlots.find((s) => s.id === selectedSlotId) ?? draftSlots[1] ?? DEFAULT_COLOR_SLOTS[1];
   const selectedConfig = draftSlotConfigs[selectedSlot.id];
   const selectedSlotLabel = getTranslatedSlotName(selectedSlot, _);
+  const selectedSlotIsLocked = isBuiltInColorSlotId(selectedSlot.id);
+
+  const handleSelect = (next: PlacementStackModalSelection) => {
+    if (next.kind === 'slot') setLastSlotId(next.slotId);
+    setSelection(next);
+  };
+
+  const markCustomSlotConfigured = (slotId: ColorSlotIndex) => {
+    if (slotId < FIRST_CUSTOM_SLOT_ID) return;
+    setDraftSlots((prev) => prev.map((s) => (s.id === slotId && !s.stackConfigured ? { ...s, stackConfigured: true } : s)));
+  };
 
   const updateSelectedOps = (updater: (ops: ModifierStageConfig[]) => ModifierStageConfig[]) => {
+    if (selectedSlotIsLocked) return;
     draftRevRef.current += 1;
     setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], operations: updater(prev[selectedSlot.id].operations) } }));
+    markCustomSlotConfigured(selectedSlot.id);
   };
-
-  const handleReorder = (from: number, to: number) => updateSelectedOps((ops) => {
-    if (from < 0 || to < 0 || from >= ops.length || to >= ops.length || from === to) return ops;
-    const next = [...ops];
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, moved);
-    return next;
-  });
 
   const handleApplyPreset = (presetId: string) => {
-    if (selectedSlot.id === 0 || selectedSlot.isBlocker) return;
-    const nextOps = resolvePresetOperations(selectedSlot.id, presetId, savedPresets);
+    if (selectedSlot.id === 0 || selectedSlot.isBlocker || selectedSlotIsLocked) return;
+    const nextOps = resolvePresetOperations(selectedSlot.id, presetId, draftSavedPresets);
     if (!nextOps) return;
-    const defaults = resolvePresetDefaults(presetId, savedPresets);
+    const defaults = resolvePresetDefaults(presetId, draftSavedPresets);
     draftRevRef.current += 1;
-    setDraftSlotConfigs((prev) => ({
-      ...prev,
-      [selectedSlot.id]: { ...prev[selectedSlot.id], ...(defaults ?? {}), operations: nextOps },
-    }));
-    setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId } : s)));
-    setActiveTab('slots');
+    setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], ...(defaults ?? {}), operations: nextOps } }));
+    setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId, stackConfigured: true } : s)));
+    handleSelect({ kind: 'slot', slotId: selectedSlot.id });
   };
 
-  const handleSavePreset = (name: string) => {
-    const res = upsertCustomPreset(savedPresets, name, selectedConfig.operations, createRegionUuid, {
+  const handleSavePresetFromSlot = (name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return null;
+    const existing = draftSavedPresets.find((p) => p.name.toLowerCase() === trimmed.toLowerCase());
+    const preset: SavedPainterPipelinePreset = {
+      id: existing?.id ?? `custom-${createRegionUuid()}`,
+      name: trimmed,
       supportPresetId: selectedConfig.supportPresetId,
       autoBrace: selectedConfig.autoBrace,
-    });
-    if (!res) return null;
-    useSupportPainterStore.setState({ savedPresets: res.nextPresets });
+      operations: selectedConfig.operations.map(cloneModifierStage),
+      updatedAt: Date.now(),
+    };
+    draftPresetsDirtyRef.current = true;
     draftRevRef.current += 1;
-    setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId: res.preset.id } : s)));
-    return res.preset;
+    setDraftSavedPresets((prev) => [...prev.filter((p) => p.id !== preset.id), preset]);
+    setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId: preset.id } : s)));
+    return preset;
+  };
+
+  const handleCreateNewPreset = () => {
+    const created = createNewDraftPreset(draftSavedPresets, _(msg`New Stack Preset`));
+    draftPresetsDirtyRef.current = true;
+    draftRevRef.current += 1;
+    setDraftSavedPresets((prev) => [...prev, created]);
+    handleSelect({ kind: 'preset', presetId: created.id });
+  };
+
+  const handleDuplicateBuiltIn = (builtInId: BuiltInPainterPresetId) => {
+    const baseName = formatCustomCopyName(_(BUILT_IN_PRESET_LABELS[builtInId]), _);
+    const created = duplicateBuiltInDraftPreset(draftSavedPresets, builtInId, baseName);
+    draftPresetsDirtyRef.current = true;
+    draftRevRef.current += 1;
+    setDraftSavedPresets((prev) => [...prev, created]);
+    handleSelect({ kind: 'preset', presetId: created.id });
+  };
+
+  const updateDraftPreset = (presetId: string, updater: (preset: SavedPainterPipelinePreset) => SavedPainterPipelinePreset) => {
+    draftPresetsDirtyRef.current = true;
+    draftRevRef.current += 1;
+    setDraftSavedPresets((prev) => prev.map((p) => (p.id === presetId ? { ...updater(p), updatedAt: Date.now() } : p)));
+  };
+
+  const handleDeleteDraftPreset = (presetId: string) => {
+    draftPresetsDirtyRef.current = true;
+    draftRevRef.current += 1;
+    setDraftSavedPresets((prev) => prev.filter((p) => p.id !== presetId));
+    handleSelect({ kind: 'slot', slotId: lastSlotId });
   };
 
   const handleRevealCustomSlot = () => {
@@ -174,8 +226,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     );
     if (nextId === undefined) return;
     setRevealedSlots((prev) => new Set(prev).add(nextId));
-    setSelectedSlotId(nextId);
-    setActiveTab('slots');
+    handleSelect({ kind: 'slot', slotId: nextId });
   };
 
   const handlePreview = () => {
@@ -202,17 +253,27 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     const prevSlots = store.slots;
     const draftChanged = draftRevRef.current > 0;
     const shouldRefreshPreview = draftChanged || previewSnapRef.current.ranDraftPreview || store.showCandidatePreview;
-    store.applyDraftSlotConfigs(draftSlotConfigs, draftSlots);
+    const configuredId = selection.kind === 'slot' && selection.slotId >= FIRST_CUSTOM_SLOT_ID && draftSlotConfigs[selection.slotId].operations.length > 0 ? selection.slotId : null;
+    const nextDraftSlots = configuredId !== null ? draftSlots.map((sl) => (sl.id === configuredId ? { ...sl, stackConfigured: true } : sl)) : draftSlots;
+
+    if (draftPresetsDirtyRef.current) store.setSavedPresets(draftSavedPresets);
+    store.applyDraftSlotConfigs(draftSlotConfigs, nextDraftSlots);
+
     const prevActiveSlot = prevSlots.find((p) => p.id === store.activeSlotId);
-    const nextActiveSlot = draftSlots.find((p) => p.id === store.activeSlotId);
+    const nextActiveSlot = nextDraftSlots.find((p) => p.id === store.activeSlotId);
     if (!slotBrushEquals(prevActiveSlot?.associatedBrush, nextActiveSlot?.associatedBrush)) {
       useSupportPainterStore.getState().updateBrush(resolveSlotAssociatedBrush(nextActiveSlot, store.activeSlotId));
     }
+    if (isBuiltInColorSlotId(store.activeSlotId) && nextActiveSlot?.sidebarVisible === false) {
+      const fallback = findFirstVisibleSidebarPreset(nextDraftSlots);
+      if (fallback) useSupportPainterStore.getState().selectPresetBrush(fallback.id);
+    }
+
     const ctx = currentModelId ? getPainterViewportContext(currentModelId) : null;
     if (currentModelId && ctx) {
       if (store.instantMode && draftChanged) {
         const changedSlots = new Set<ColorSlotIndex>();
-        for (const slot of draftSlots) {
+        for (const slot of nextDraftSlots) {
           const prevSlot = prevSlots.find((p) => p.id === slot.id);
           if (JSON.stringify(prevSlotConfigs[slot.id]) !== JSON.stringify(draftSlotConfigs[slot.id]) || prevSlot?.blockerBufferMm !== slot.blockerBufferMm) {
             changedSlots.add(slot.id);
@@ -267,52 +328,86 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
 
         <div className="flex-1 min-h-0 flex">
           <PlacementStackRail
-            slots={draftSlots} slotConfigs={draftSlotConfigs} activeTab={activeTab} selectedSlotId={selectedSlot.id}
-            activeSlotId={activeSlotId} slotFaceCounts={slotFaceCounts} customPresetCount={savedPresets.length}
-            revealedSlots={revealedSlots} onSelectTab={setActiveTab} onSelectSlot={setSelectedSlotId}
-            onRevealNextCustomSlot={handleRevealCustomSlot}
+            slots={draftSlots} slotConfigs={draftSlotConfigs} savedPresets={draftSavedPresets} selection={selection}
+            activeSlotId={activeSlotId} slotFaceCounts={slotFaceCounts} revealedSlots={revealedSlots}
+            onSelect={handleSelect} onCreateNewPreset={handleCreateNewPreset} onRevealNextCustomSlot={handleRevealCustomSlot}
           />
-          {activeTab === 'presets' ? (
+          {selection.kind === 'preset-io' ? (
             <PresetManagerPane
-              savedPresets={savedPresets} targetSlotLabel={selectedSlotLabel} canApplyToTargetSlot={selectedSlot.id !== 0 && !selectedSlot.isBlocker}
+              savedPresets={draftSavedPresets} targetSlotLabel={selectedSlotLabel}
+              canApplyToTargetSlot={!selectedSlotIsLocked && selectedSlot.id !== 0 && !selectedSlot.isBlocker}
               onApplyPreset={handleApplyPreset}
-              onRenameCustomPreset={(id, name) => useSupportPainterStore.getState().renameCustomPreset(id, name)}
-              onDeleteCustomPreset={(id) => useSupportPainterStore.getState().deleteCustomPreset(id)}
+              onRenameCustomPreset={(id, name) => {
+                const ok = useSupportPainterStore.getState().renameCustomPreset(id, name);
+                if (ok) setDraftSavedPresets(cloneSavedPresets(useSupportPainterStore.getState().savedPresets));
+                return ok;
+              }}
+              onDeleteCustomPreset={(id) => {
+                useSupportPainterStore.getState().deleteCustomPreset(id);
+                setDraftSavedPresets(cloneSavedPresets(useSupportPainterStore.getState().savedPresets));
+              }}
               onExportPresetsJson={() => useSupportPainterStore.getState().exportCustomPresetsJson()}
-              onImportPresetsJson={(raw) => useSupportPainterStore.getState().importCustomPresetsJson(raw)}
+              onImportPresetsJson={(raw) => {
+                const res = useSupportPainterStore.getState().importCustomPresetsJson(raw);
+                if (res.ok) setDraftSavedPresets(cloneSavedPresets(useSupportPainterStore.getState().savedPresets));
+                return res;
+              }}
               onExportedJson={onExportedJson}
+            />
+          ) : selection.kind === 'preset' ? (
+            <PlacementStackPresetEditorPane
+              presetId={selection.presetId} savedPresets={draftSavedPresets} studioPresets={studioPresets}
+              onDuplicateBuiltIn={handleDuplicateBuiltIn}
+              onRenameCustomPreset={(id, name) => updateDraftPreset(id, (p) => ({ ...p, name }))}
+              onDeleteCustomPreset={handleDeleteDraftPreset}
+              onUpdateSupportPreset={(id, supportPresetId) => updateDraftPreset(id, (p) => ({ ...p, supportPresetId }))}
+              onUpdateAutoBrace={(id, autoBrace) => updateDraftPreset(id, (p) => ({ ...p, autoBrace }))}
+              onAddOperation={(id, type) => updateDraftPreset(id, (p) => ({ ...p, operations: [...p.operations, createDefaultOperation(type)] }))}
+              onUpdateOperation={(id, stageId, patch) => updateDraftPreset(id, (p) => ({ ...p, operations: p.operations.map((op) => (op.id === stageId ? patchModifierStage(op, patch) : op)) }))}
+              onRemoveOperation={(id, stageId) => updateDraftPreset(id, (p) => ({ ...p, operations: p.operations.filter((op) => op.id !== stageId) }))}
+              onReorderOperation={(id, from, to) => updateDraftPreset(id, (p) => ({ ...p, operations: reorderModifierStages(p.operations, from, to) }))}
             />
           ) : (
             <PlacementStackEditorPane
-              slot={selectedSlot} slotConfig={selectedConfig} savedPresets={savedPresets} studioPresets={studioPresets}
-              slotContactCount={slotContactCount} onApplyPreset={handleApplyPreset} onSaveCustomPreset={handleSavePreset}
+              slot={selectedSlot} slotConfig={selectedConfig} savedPresets={draftSavedPresets} studioPresets={studioPresets}
+              slotContactCount={slotContactCount} onApplyPreset={handleApplyPreset} onSaveCustomPreset={handleSavePresetFromSlot}
+              onToggleSidebarVisible={(sidebarVisible) => {
+                draftRevRef.current += 1;
+                setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, sidebarVisible } : s)));
+              }}
               onUpdateBlockerBuffer={(blockerBufferMm) => {
+                if (selectedSlotIsLocked) return;
                 draftRevRef.current += 1;
                 setDraftSlots((prev) => prev.map((s) => (s.id === 0 ? { ...s, blockerBufferMm } : s)));
                 setDraftSlotConfigs((prev) => ({ ...prev, 0: { ...prev[0], blockerBufferMm } }));
               }}
               onUpdateSupportPreset={(supportPresetId) => {
+                if (selectedSlotIsLocked) return;
                 draftRevRef.current += 1;
                 setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], supportPresetId } }));
+                markCustomSlotConfigured(selectedSlot.id);
               }}
               onUpdateAutoBrace={(autoBrace) => {
+                if (selectedSlotIsLocked) return;
                 draftRevRef.current += 1;
                 setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], autoBrace } }));
+                markCustomSlotConfigured(selectedSlot.id);
               }}
               onUpdateSlotBrush={(associatedBrush) => {
+                if (selectedSlotIsLocked) return;
                 draftRevRef.current += 1;
                 setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, associatedBrush } : s)));
               }}
               onAddOperation={(type: ModifierOperationType) => updateSelectedOps((ops) => [...ops, createDefaultOperation(type, selectedSlot.id)])}
               onUpdateOperation={(id, patch) => updateSelectedOps((ops) => ops.map((op) => (op.id === id ? patchModifierStage(op, patch) : op)))}
               onRemoveOperation={(id) => updateSelectedOps((ops) => ops.filter((op) => op.id !== id))}
-              onReorderOperation={handleReorder}
+              onReorderOperation={(from, to) => updateSelectedOps((ops) => reorderModifierStages(ops, from, to))}
             />
           )}
         </div>
 
         <div className="flex items-center justify-between gap-2 px-4 py-3 border-t" style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-1)' }}>
-          <Button variant="secondary" size="sm" data-testid="modal-reset-slot-btn" disabled={activeTab === 'presets'} onClick={() => setResetConfirmOpen(true)} className="gap-1.5">
+          <Button variant="secondary" size="sm" data-testid="modal-reset-slot-btn" disabled={selection.kind !== 'slot' || selectedSlotIsLocked} onClick={() => setResetConfirmOpen(true)} className="gap-1.5">
             <RotateCcw className="w-3.5 h-3.5" /><Trans>Reset Slot</Trans>
           </Button>
           <div className="flex items-center gap-2">

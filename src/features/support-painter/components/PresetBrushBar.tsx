@@ -8,7 +8,10 @@ import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import { Button } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { FIRST_CUSTOM_SLOT_ID, type ColorSlot, type ColorSlotIndex, type SlotPipelineConfig } from '../core/types';
+import {
+  FIRST_CUSTOM_SLOT_ID, isBuiltInColorSlotId, type ColorSlot, type ColorSlotIndex,
+  type ModifierOperationType, type SlotPipelineConfig,
+} from '../core/types';
 import { PRESET_BRUSHES, type PresetBrushId } from '../state/presetBrushes';
 import { formatCompactCount } from './brushSliderMath';
 import { getTranslatedSlotName } from './ColorSlotBar';
@@ -29,12 +32,17 @@ const PRESET_BRUSH_LABELS: Record<PresetBrushId, MessageDescriptor> = {
   'support-blocker': msg`Support Blocker`,
 };
 
+const STAGE_SHORT_LABELS: Record<ModifierOperationType, MessageDescriptor> = {
+  minima: msg`Minima`,
+  perimeter: msg`Perimeter`,
+  infill: msg`Infill`,
+};
+
 const formatToggleVisibleLabel = (name: string, visible: boolean, t: TranslateFn) =>
   visible ? t(msg`Hide ${name}`) : t(msg`Show ${name}`);
 const formatToggleLockLabel = (name: string, locked: boolean, t: TranslateFn) =>
   locked ? t(msg`Unlock ${name}`) : t(msg`Lock ${name}`);
-const formatStagesSummary = (count: number, spacing: string, t: TranslateFn) => t(msg`${count} stages · ${spacing}`);
-const formatStagesCountOnly = (count: number, t: TranslateFn) => t(msg`${count} stages`);
+const formatBlockerStandoff = (dist: string, t: TranslateFn) => t(msg`${dist} standoff`);
 
 export interface PresetBrushBarProps {
   slots: readonly ColorSlot[];
@@ -62,16 +70,27 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
   const showCustomSlots = customOpen || activeSlotId >= FIRST_CUSTOM_SLOT_ID;
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
   const activeIsBlocker = activeSlot.id === 0 || activeSlot.isBlocker;
+  const activeIsBuiltIn = isBuiltInColorSlotId(activeSlot.id);
+  const isUnconfiguredCustom = activeSlot.id >= FIRST_CUSTOM_SLOT_ID && !activeSlot.stackConfigured;
   const activeSlotLabel = getTranslatedSlotName(activeSlot, _);
 
+  const visiblePresets = PRESET_BRUSHES.filter((preset) => {
+    const slot = slots.find((s) => s.id === preset.slotId);
+    return slot?.sidebarVisible !== false;
+  });
+  const visibleEnforcerCount = visiblePresets.filter((preset) => {
+    const slot = slots.find((s) => s.id === preset.slotId);
+    return preset.slotId !== 0 && !slot?.isBlocker;
+  }).length;
+  const blockerSpanFull = visibleEnforcerCount % 2 === 0;
+
   const activeSummaryText = (() => {
-    if (activeIsBlocker) return fmt.quantity(activeSlot.blockerBufferMm ?? 0.1, 1, 'mm');
+    if (activeIsBlocker) return formatBlockerStandoff(fmt.quantity(activeSlot.blockerBufferMm ?? 0.1, 1, 'mm'), _);
     const ops = slotConfigs?.[activeSlot.id]?.operations;
     if (!ops) return activeSlotLabel;
     const enabled = ops.filter((op) => op.enabled);
-    return enabled.length === 0
-      ? formatStagesCountOnly(0, _)
-      : formatStagesSummary(enabled.length, fmt.quantity(enabled[0].transferCurve.baseSpacingMm, 1, 'mm'), _);
+    if (enabled.length === 0) return _(msg`No active stages`);
+    return enabled.map((op) => _(STAGE_SHORT_LABELS[op.type])).join(' · ');
   })();
 
   return (
@@ -81,7 +100,7 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
       style={{ background: 'var(--surface-0)', borderColor: 'var(--border-subtle)' }}
     >
       <div className="grid grid-cols-2 gap-1" role="group" aria-label={_(msg`Preset Brushes`)}>
-        {PRESET_BRUSHES.map((preset) => {
+        {visiblePresets.map((preset) => {
           const slot = slots.find((s) => s.id === preset.slotId);
           const color = slot?.color ?? 'var(--accent)';
           const isBlocker = preset.slotId === 0 || Boolean(slot?.isBlocker);
@@ -99,7 +118,7 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
               title={`${label} [${preset.slotId}]`}
               onClick={() => onSelectPresetBrush(preset.id)}
               onDoubleClick={() => onEditStack?.(preset.slotId)}
-              className={`relative flex items-center gap-1.5 h-7 px-2 rounded border text-[10.5px] font-medium text-left transition-colors ${isBlocker ? 'col-span-2' : ''}`}
+              className={`relative flex items-center gap-1.5 h-7 px-2 rounded border text-[10.5px] font-medium text-left transition-colors ${isBlocker && blockerSpanFull ? 'col-span-2' : ''}`}
               style={{ ...painterLitChipStyle(isActive, color), opacity: slot?.visible === false ? 0.55 : 1 }}
             >
               <span
@@ -174,16 +193,51 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
         </div>
       )}
 
-      <div data-testid="active-slot-summary" className="flex items-center justify-between gap-1.5 pt-1 border-t text-[10.5px]" style={{ borderColor: 'var(--border-subtle)' }}>
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          <span className="w-2.5 h-2.5 rounded-full shrink-0 border" style={{ backgroundColor: activeSlot.color, borderColor: 'var(--border-strong)' }} />
-          <span className="font-semibold truncate" style={{ color: 'var(--text-strong)' }}>{activeSlotLabel}</span>
-          <span data-testid={activeIsBlocker ? 'blocker-standoff-badge' : `slot-badge-${activeSlot.id}`} className="font-mono tabular-nums text-[9.5px] truncate" style={{ color: 'var(--text-muted)' }}>
-            {activeSummaryText}
-          </span>
+      <div data-testid="active-slot-summary" className="flex flex-col gap-1 pt-1.5 border-t text-[10.5px]" style={{ borderColor: 'var(--border-subtle)' }}>
+        <div data-testid="active-slot-summary-row-1" className="flex items-center justify-between gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <span className="w-2.5 h-2.5 rounded-full shrink-0 border" style={{ backgroundColor: activeSlot.color, borderColor: 'var(--border-strong)' }} />
+            <span className="font-semibold truncate" style={{ color: 'var(--text-strong)' }}>{activeSlotLabel}</span>
+            {activeIsBuiltIn && (
+              <Lock className="w-2.5 h-2.5 shrink-0" style={{ color: 'var(--text-muted)' }} aria-hidden="true" />
+            )}
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">
+            {onToggleLocked && !activeIsBuiltIn && (
+              <button
+                type="button"
+                data-testid={`slot-lock-${activeSlot.id}`}
+                aria-pressed={activeSlot.locked}
+                aria-label={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)}
+                title={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)}
+                onClick={() => onToggleLocked(activeSlot.id)}
+                className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors"
+                style={painterLitChipStyle(activeSlot.locked)}
+              >
+                {activeSlot.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+              </button>
+            )}
+            {onEditStack && (
+              <Button variant="tinted-accent" size="xs" data-testid="edit-slot-stack-btn" onClick={() => onEditStack(activeSlot.id)} className="!h-6 px-1.5 text-[10px] gap-1">
+                {isUnconfiguredCustom ? (
+                  <><Plus className="w-2.5 h-2.5" /><Trans>Add Stack</Trans></>
+                ) : (
+                  <><SlidersHorizontal className="w-2.5 h-2.5" /><Trans>Edit Stack</Trans></>
+                )}
+              </Button>
+            )}
+          </div>
         </div>
 
-        <div className="flex items-center gap-1 shrink-0">
+        <div data-testid="active-slot-summary-row-2" className="flex items-center justify-between gap-1.5">
+          <span
+            data-testid={activeIsBlocker ? 'blocker-standoff-badge' : `slot-badge-${activeSlot.id}`}
+            className="text-[10px] truncate flex-1 min-w-0"
+            style={{ color: 'var(--text-muted)' }}
+          >
+            {activeSummaryText}
+          </span>
           {onToggleVisible && (
             <button
               type="button"
@@ -192,30 +246,11 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
               aria-label={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)}
               title={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)}
               onClick={() => onToggleVisible(activeSlot.id)}
-              className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors"
+              className="inline-flex items-center justify-center h-6 w-6 rounded border shrink-0 transition-colors"
               style={painterLitChipStyle(activeSlot.visible)}
             >
               {activeSlot.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--danger)' }} />}
             </button>
-          )}
-          {onToggleLocked && (
-            <button
-              type="button"
-              data-testid={`slot-lock-${activeSlot.id}`}
-              aria-pressed={activeSlot.locked}
-              aria-label={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)}
-              title={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)}
-              onClick={() => onToggleLocked(activeSlot.id)}
-              className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors"
-              style={painterLitChipStyle(activeSlot.locked)}
-            >
-              {activeSlot.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
-            </button>
-          )}
-          {onEditStack && (
-            <Button variant="tinted-accent" size="xs" data-testid="edit-slot-stack-btn" onClick={() => onEditStack(activeSlot.id)} className="!h-6 px-1.5 text-[10px] gap-1">
-              <SlidersHorizontal className="w-2.5 h-2.5" /><Trans>Edit Stack...</Trans>
-            </Button>
           )}
         </div>
       </div>

@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useState } from 'react';
-import { Check, Plus, Save, Shield, X } from 'lucide-react';
+import { Check, Lock, Plus, Save, Shield, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -12,7 +12,7 @@ import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
 import type { SupportPreset } from '@/supports/Settings/types';
 import {
-  STAGE_COLORS, type ColorSlot, type ModifierOperationType, type ModifierStageConfig,
+  STAGE_COLORS, isBuiltInColorSlotId, type ColorSlot, type ModifierOperationType, type ModifierStageConfig,
   type SlotBrushConfig, type SlotPipelineConfig,
 } from '../core/types';
 import {
@@ -65,6 +65,7 @@ export interface PlacementStackEditorPaneProps {
   onUpdateSupportPreset: (presetId: string | null) => void;
   onUpdateAutoBrace: (enabled: boolean) => void;
   onUpdateSlotBrush?: (brush: SlotBrushConfig | undefined) => void;
+  onToggleSidebarVisible?: (visible: boolean) => void;
   onAddOperation: (type: ModifierOperationType) => void;
   onUpdateOperation: (stageId: string, patch: Partial<ModifierStageConfig>) => void;
   onRemoveOperation: (stageId: string) => void;
@@ -73,7 +74,7 @@ export interface PlacementStackEditorPaneProps {
 
 export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> = ({
   slot, slotConfig, savedPresets, studioPresets, slotContactCount,
-  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer, onUpdateSupportPreset, onUpdateAutoBrace, onUpdateSlotBrush,
+  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer, onUpdateSupportPreset, onUpdateAutoBrace, onUpdateSlotBrush, onToggleSidebarVisible,
   onAddOperation, onUpdateOperation, onRemoveOperation, onReorderOperation,
 }) => {
   const { _ } = useLingui();
@@ -82,6 +83,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
   const [newPresetName, setNewPresetName] = useState('');
 
   const isBlocker = slot.id === 0 || slot.isBlocker;
+  const isBuiltInLocked = isBuiltInColorSlotId(slot.id);
   const slotName = getTranslatedSlotName(slot, _);
   const activeCustomPreset = useMemo(
     () => (slot.presetId ? savedPresets.find((p) => p.id === slot.presetId) ?? null : null),
@@ -107,7 +109,17 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
           </span>
           <span className="font-mono tabular-nums text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>[{slot.id}]</span>
           <h3 className="text-sm font-semibold truncate" style={{ color: 'var(--text-strong)' }}>{slotName}</h3>
-          {isModified && (
+          {isBuiltInLocked && (
+            <span
+              data-testid="builtin-slot-locked-badge"
+              className="inline-flex items-center gap-1 text-[10px] font-semibold px-1.5 py-0.5 rounded"
+              style={{ background: 'var(--surface-2)', color: 'var(--text-muted)' }}
+            >
+              <Lock className="w-2.5 h-2.5" />
+              <Trans>Built-in (Locked)</Trans>
+            </span>
+          )}
+          {!isBuiltInLocked && isModified && (
             <span data-testid="slot-modified-pill" className="text-[10px] font-semibold px-1.5 py-0.5 rounded" style={{ color: 'var(--accent)', background: 'color-mix(in srgb, var(--accent), var(--surface-0) 84%)' }}>
               <Trans>Modified</Trans>
             </span>
@@ -119,40 +131,57 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
           )}
         </div>
 
-        {!isBlocker && (
-          <div className="flex items-center gap-1.5 flex-wrap">
-            <Select data-testid="editor-preset-select" aria-label={_(msg`Slot placement preset`)} value={slot.presetId ?? ''} onChange={(e) => { if (e.target.value) onApplyPreset(e.target.value); }} className="h-7 w-64 sm:w-72 text-xs" style={{ minWidth: 260 }}>
-              <option value="">{_(msg`Custom`)}</option>
-              <optgroup label={_(msg`Built-in Presets`)}>
-                {BUILT_IN_PRESET_IDS.map((id) => <option key={id} value={id}>{_(BUILT_IN_PRESET_LABELS[id])}</option>)}
-              </optgroup>
-              {savedPresets.length > 0 && (
-                <optgroup label={_(msg`Custom Presets`)}>
-                  {savedPresets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {isBuiltInLocked && onToggleSidebarVisible && (
+            <div className="flex items-center gap-1.5 pr-1">
+              <span className="text-xs font-medium" style={{ color: 'var(--text-muted)' }}>
+                <Trans>Show in Sidebar</Trans>
+              </span>
+              <PainterLitToggle
+                size="sm"
+                data-testid={`modal-slot-sidebar-visible-${slot.id}`}
+                label={_(msg`Show in Sidebar`)}
+                checked={slot.sidebarVisible !== false}
+                onChange={onToggleSidebarVisible}
+              />
+            </div>
+          )}
+
+          {!isBlocker && (
+            <>
+              <Select data-testid="editor-preset-select" aria-label={_(msg`Slot placement preset`)} disabled={isBuiltInLocked} value={slot.presetId ?? ''} onChange={(e) => { if (!isBuiltInLocked && e.target.value) onApplyPreset(e.target.value); }} className="h-7 w-64 sm:w-72 text-xs" style={{ minWidth: 260 }}>
+                <option value="">{_(msg`Custom`)}</option>
+                <optgroup label={_(msg`Built-in Presets`)}>
+                  {BUILT_IN_PRESET_IDS.map((id) => <option key={id} value={id}>{_(BUILT_IN_PRESET_LABELS[id])}</option>)}
                 </optgroup>
+                {savedPresets.length > 0 && (
+                  <optgroup label={_(msg`Custom Presets`)}>
+                    {savedPresets.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+                  </optgroup>
+                )}
+              </Select>
+
+              {!isBuiltInLocked && activeCustomPreset && (
+                <Button variant="secondary" size="xs" data-testid="editor-save-preset-btn" onClick={() => onSaveCustomPreset(activeCustomPreset.name)} className="gap-1">
+                  <Save className="w-3 h-3" /><Trans>Save</Trans>
+                </Button>
               )}
-            </Select>
 
-            {activeCustomPreset && (
-              <Button variant="secondary" size="xs" data-testid="editor-save-preset-btn" onClick={() => onSaveCustomPreset(activeCustomPreset.name)} className="gap-1">
-                <Save className="w-3 h-3" /><Trans>Save</Trans>
-              </Button>
-            )}
-
-            {savingNew ? (
-              <div className="flex items-center gap-1">
-                <Input data-testid="editor-save-preset-name-input" aria-label={_(msg`New preset name`)} value={newPresetName} onChange={(e) => setNewPresetName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitSaveNew(); }} placeholder={_(msg`Preset name...`)} className="h-7 w-36 text-xs" />
-                <IconButton variant="surface" size="xs" data-testid="editor-save-preset-confirm-btn" aria-label={_(msg`Confirm save preset`)} disabled={!newPresetName.trim()} onClick={commitSaveNew}><Check className="w-3.5 h-3.5" /></IconButton>
-                <IconButton variant="ghost" size="xs" aria-label={_(msg`Cancel save preset`)} onClick={() => { setSavingNew(false); setNewPresetName(''); }}><X className="w-3.5 h-3.5" /></IconButton>
-              </div>
-            ) : (
-              <Button variant="secondary" size="xs" data-testid="editor-save-new-preset-btn" onClick={() => setSavingNew(true)}><Trans>Save to New</Trans></Button>
-            )}
-          </div>
-        )}
+              {!isBuiltInLocked && (savingNew ? (
+                <div className="flex items-center gap-1">
+                  <Input data-testid="editor-save-preset-name-input" aria-label={_(msg`New preset name`)} value={newPresetName} onChange={(e) => setNewPresetName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitSaveNew(); }} placeholder={_(msg`Preset name...`)} className="h-7 w-36 text-xs" />
+                  <IconButton variant="surface" size="xs" data-testid="editor-save-preset-confirm-btn" aria-label={_(msg`Confirm save preset`)} disabled={!newPresetName.trim()} onClick={commitSaveNew}><Check className="w-3.5 h-3.5" /></IconButton>
+                  <IconButton variant="ghost" size="xs" aria-label={_(msg`Cancel save preset`)} onClick={() => { setSavingNew(false); setNewPresetName(''); }}><X className="w-3.5 h-3.5" /></IconButton>
+                </div>
+              ) : (
+                <Button variant="secondary" size="xs" data-testid="editor-save-new-preset-btn" onClick={() => setSavingNew(true)}><Trans>Save to New</Trans></Button>
+              ))}
+            </>
+          )}
+        </div>
       </div>
 
-      {onUpdateSlotBrush && <SlotAssociatedBrushCard slot={slot} onChangeBrush={onUpdateSlotBrush} />}
+      {onUpdateSlotBrush && <SlotAssociatedBrushCard slot={slot} readOnly={isBuiltInLocked} onChangeBrush={onUpdateSlotBrush} />}
 
       {isBlocker ? (
         <div data-testid="modal-blocker-card" className="flex flex-col gap-3 rounded-xl border p-4 text-xs" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>
@@ -162,7 +191,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
           <div className="flex items-center justify-between gap-3 pt-2 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
             <span className="font-medium" style={{ color: 'var(--text-strong)' }}><Trans>Standoff Buffer</Trans></span>
             <div className="flex items-center gap-1.5">
-              <NumberInput data-testid="modal-blocker-buffer-input" aria-label={_(msg`Standoff Buffer`)} value={slot.blockerBufferMm ?? slotConfig.blockerBufferMm} min={0} max={10} step={0.05} onChange={(v) => onUpdateBlockerBuffer(clampBlockerBufferMm(v))} className="ui-input h-7 w-20 px-2 pr-5 text-right font-mono tabular-nums text-xs" />
+              <NumberInput data-testid="modal-blocker-buffer-input" aria-label={_(msg`Standoff Buffer`)} disabled={isBuiltInLocked} value={slot.blockerBufferMm ?? slotConfig.blockerBufferMm} min={0} max={10} step={0.05} onChange={(v) => onUpdateBlockerBuffer(clampBlockerBufferMm(v))} className="ui-input h-7 w-20 px-2 pr-5 text-right font-mono tabular-nums text-xs" />
               {/* i18n-ignore: SI unit */}
               <span className="font-mono text-[11px]" style={{ color: 'var(--text-muted)' }}>mm</span>
             </div>
@@ -176,8 +205,9 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
               <Select
                 data-testid="stack-support-size-select"
                 aria-label={_(msg`Support Size`)}
+                disabled={isBuiltInLocked}
                 value={slotConfig.supportPresetId ?? 'studio'}
-                onChange={(e) => onUpdateSupportPreset(e.target.value)}
+                onChange={(e) => { if (!isBuiltInLocked) onUpdateSupportPreset(e.target.value); }}
                 className="h-7 w-36 text-xs"
               >
                 {studioPresets.map((preset) => (
@@ -192,6 +222,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
                 size="sm"
                 data-testid="stack-auto-brace-toggle"
                 label={_(msg`Auto-Brace`)}
+                disabled={isBuiltInLocked}
                 checked={Boolean(slotConfig.autoBrace)}
                 onChange={onUpdateAutoBrace}
               />
@@ -213,6 +244,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
                   studioPresets={studioPresets}
                   inheritedSizingPresetId={slotConfig.supportPresetId ?? null}
                   defaultExpanded={index < 2}
+                  readOnly={isBuiltInLocked}
                   onUpdate={(patch) => onUpdateOperation(stage.id, patch)}
                   onRemove={() => onRemoveOperation(stage.id)}
                   onMoveUp={() => onReorderOperation(index, index - 1)}
@@ -224,7 +256,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
 
           <div className="grid grid-cols-3 gap-2 pt-1">
             {ADD_STAGE_BUTTONS.map((btn) => (
-              <Button key={btn.type} variant="secondary" size="sm" data-testid={`add-op-${btn.type}`} onClick={() => onAddOperation(btn.type)} className="gap-1.5">
+              <Button key={btn.type} variant="secondary" size="sm" disabled={isBuiltInLocked} data-testid={`add-op-${btn.type}`} onClick={() => { if (!isBuiltInLocked) onAddOperation(btn.type); }} className="gap-1.5">
                 <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: STAGE_COLORS[btn.type] }} />
                 <Plus className="w-3.5 h-3.5" />
                 <span>{_(btn.label)}</span>

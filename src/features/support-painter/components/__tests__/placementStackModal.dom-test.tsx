@@ -72,7 +72,7 @@ test('PlacementStackModal Cancel and Escape discard draft edits and restore pre-
   useSupportPainterStore.getState().resetAllPainterState();
   useSupportPainterStore.getState().setCurrentModelId(modelId);
   useSupportPainterStore.getState().setShowCandidatePreview(false);
-  const initialOpCount = useSupportPainterStore.getState().slotConfigs[1].operations.length;
+  const initialOpCount = useSupportPainterStore.getState().slotConfigs[10].operations.length;
 
   const mesh = makeTestMesh();
   const camera = new THREE.PerspectiveCamera();
@@ -80,13 +80,13 @@ test('PlacementStackModal Cancel and Escape discard draft edits and restore pre-
   const tree = await renderWithProviders(<PlacementStackModal />);
 
   try {
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
     const addPerimeter = document.body.querySelector('[data-testid="add-op-perimeter"]') as HTMLButtonElement;
     assert.ok(addPerimeter);
     await act(async () => { addPerimeter.click(); });
 
     // Store remains untouched while editing draft
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, initialOpCount);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, initialOpCount);
 
     // Run draft preview, then Cancel must restore showCandidatePreview=false & null result
     const previewBtn = document.body.querySelector('[data-testid="modal-preview-btn"]') as HTMLButtonElement;
@@ -98,19 +98,19 @@ test('PlacementStackModal Cancel and Escape discard draft edits and restore pre-
     await act(async () => { cancelBtn.click(); });
 
     assert.equal(document.body.querySelector('[data-testid="placement-stack-modal"]'), null);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, initialOpCount);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, initialOpCount);
     assert.equal(useSupportPainterStore.getState().showCandidatePreview, false);
     assert.equal(useSupportPainterStore.getState().lastPipelineResult, null);
 
     // Re-open, add stage, dismiss via Escape hotkey
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
     const addMinima = document.body.querySelector('[data-testid="add-op-minima"]') as HTMLButtonElement;
     await act(async () => { addMinima.click(); });
     await act(async () => {
       window.dispatchEvent(new CustomEvent('app-hotkey-keydown', { detail: { key: 'Escape' } }));
     });
     assert.equal(document.body.querySelector('[data-testid="placement-stack-modal"]'), null);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, initialOpCount);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, initialOpCount);
   } finally {
     unregister();
     mesh.geometry.dispose();
@@ -127,20 +127,20 @@ test('PlacementStackModal Apply commits draft atomically and marks model dirty s
   useSupportPainterStore.getState().resetAllPainterState();
   useSupportPainterStore.getState().setCurrentModelId(modelId);
   clearModelDirtySinceBuild(modelId);
-  const initialCount = useSupportPainterStore.getState().slotConfigs[1].operations.length;
+  const initialCount = useSupportPainterStore.getState().slotConfigs[10].operations.length;
 
   const tree = await renderWithProviders(<PlacementStackModal />);
   try {
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
     const addInfill = document.body.querySelector('[data-testid="add-op-infill"]') as HTMLButtonElement;
     await act(async () => { addInfill.click(); });
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, initialCount);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, initialCount);
 
     const applyBtn = document.body.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;
     await act(async () => { applyBtn.click(); });
 
     assert.equal(document.body.querySelector('[data-testid="placement-stack-modal"]'), null);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, initialCount + 1);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, initialCount + 1);
     assert.equal(isModelDirtySinceBuild(modelId), true);
   } finally {
     await tree.unmount();
@@ -155,16 +155,16 @@ test('Z-Height Ramp starts OFF with SupportSpacingGauge on flat stages and auto-
   useSupportPainterStore.getState().resetAllPainterState();
   useSupportPainterStore.getState().setCurrentModelId(modelId);
 
-  const slot1Ops = useSupportPainterStore.getState().slotConfigs[1].operations;
-  const flatStageId = slot1Ops[0].id;
-  const legacyStageId = slot1Ops[1].id;
-  useSupportPainterStore.getState().updateSlotOperation(1, legacyStageId, {
+  const slot10Ops = useSupportPainterStore.getState().slotConfigs[10].operations;
+  const flatStageId = slot10Ops[0].id;
+  const legacyStageId = slot10Ops[1].id;
+  useSupportPainterStore.getState().updateSlotOperation(10, legacyStageId, {
     transferCurve: { type: 'cubicBezier', baseSpacingMm: 1.5, endSpacingMm: 3.5, controlPoints: [0.42, 0, 0.58, 1] },
   });
 
   const tree = await renderWithProviders(<PlacementStackModal />);
   try {
-    await act(async () => { openPlacementStackModal(1, 'slots'); });
+    await act(async () => { openPlacementStackModal(10, 'slots'); });
 
     const flatCard = document.body.querySelector(`[data-testid="modifier-card-${flatStageId}"]`) as HTMLElement;
     const legacyCard = document.body.querySelector(`[data-testid="modifier-card-${legacyStageId}"]`) as HTMLElement;
@@ -185,7 +185,7 @@ test('Z-Height Ramp starts OFF with SupportSpacingGauge on flat stages and auto-
     // Clicking Apply preserves the legacy ramped curve without silent flattening
     const applyBtn = document.body.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;
     await act(async () => { applyBtn.click(); });
-    const savedCurve = useSupportPainterStore.getState().slotConfigs[1].operations[1].transferCurve;
+    const savedCurve = useSupportPainterStore.getState().slotConfigs[10].operations[1].transferCurve;
     assert.equal(savedCurve.type, 'cubicBezier');
     assert.equal(savedCurve.baseSpacingMm, 1.5);
     assert.equal(savedCurve.endSpacingMm, 3.5);

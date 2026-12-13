@@ -5,6 +5,7 @@ import type {
   FailedPlacementCandidate, IsolationState, ModifierOperationType, ModifierStageConfig,
   PaintRegion, PipelineExecutionResult, SlotPipelineConfig,
 } from '../core/types';
+import { buildUpdateBrushWithAutoForkPatch } from './brushAutoFork';
 import {
   buildSelectColorSlotPatch, buildSelectPresetBrushPatch, type PresetBrushId,
 } from './presetBrushes';
@@ -105,6 +106,7 @@ export interface SupportPainterStoreState {
   saveSlotAsCustomPreset: (slotId: ColorSlotIndex, name: string) => SavedPainterPipelinePreset | null;
   renameCustomPreset: (presetId: string, nextName: string) => boolean;
   deleteCustomPreset: (presetId: string) => void;
+  setSavedPresets: (presets: SavedPainterPipelinePreset[]) => void;
   importCustomPresetsJson: (rawJson: string) => ImportPresetsResult;
   exportCustomPresetsJson: () => string;
   hydrateSavedPresets: () => void;
@@ -168,7 +170,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     const activeRegionId = selectedRegionIds[selectedRegionIds.length - 1] ?? null;
     return { selectedRegionIds, activeRegionId, selectionAnchorRegionId: selectedRegionIds[0] ?? null, activeRegionIdByModel: s.currentModelId ? mapSet(s.activeRegionIdByModel, s.currentModelId, activeRegionId) : s.activeRegionIdByModel };
   }),
-  updateBrush: (patch) => set((s) => ({ brush: { ...s.brush, ...patch } })),
+  updateBrush: (patch) => set((s) => buildUpdateBrushWithAutoForkPatch(s, patch)),
   updateSlot: (slotId, patch) => set((s) => {
     const slots = s.slots.map((slot) => (slot.id === slotId ? { ...slot, ...patch } : slot));
     const prev = s.slotConfigs[slotId];
@@ -342,6 +344,7 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     persistSavedPresets(savedPresets);
     return { savedPresets };
   }),
+  setSavedPresets: (savedPresets) => { persistSavedPresets(savedPresets); set({ savedPresets }); },
   importCustomPresetsJson: (rawJson) => {
     const { result, nextPresets } = mergeImportedPresets(get().savedPresets, rawJson);
     if (nextPresets) set({ savedPresets: nextPresets });

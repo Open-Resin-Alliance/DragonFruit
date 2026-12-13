@@ -56,6 +56,7 @@ export interface SlotModifierCardProps {
   studioPresets: readonly SupportPreset[];
   inheritedSizingPresetId?: string | null;
   defaultExpanded?: boolean;
+  readOnly?: boolean;
   onUpdate: (patch: Partial<ModifierStageConfig>) => void;
   onRemove: () => void;
   onMoveUp: () => void;
@@ -63,7 +64,7 @@ export interface SlotModifierCardProps {
 }
 
 export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
-  stage, index, totalCount, studioPresets, inheritedSizingPresetId = null, defaultExpanded = false, onUpdate, onRemove, onMoveUp, onMoveDown,
+  stage, index, totalCount, studioPresets, inheritedSizingPresetId = null, defaultExpanded = false, readOnly = false, onUpdate, onRemove, onMoveUp, onMoveDown,
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -90,6 +91,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
   const currentScopeLabel = _(SUPPRESSION_SCOPES.find((s) => s.id === stage.suppression.scope)?.label ?? msg`None`);
 
   const setFlatSpacing = (raw: number) => {
+    if (readOnly) return;
     const v = Number.isFinite(raw) ? Math.max(0.2, Math.min(20, Math.round(raw * 100) / 100)) : 2.0;
     onUpdate({ transferCurve: { ...stage.transferCurve, type: 'linear', baseSpacingMm: v, endSpacingMm: v } });
   };
@@ -121,14 +123,14 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
         </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <PainterLitToggle data-testid={`modifier-toggle-${stage.id}`} label={_(msg`Enable modifier stage`)} checked={stage.enabled} onChange={(enabled) => onUpdate({ enabled })} />
-          <IconButton variant="ghost" size="xs" disabled={index === 0} aria-label={_(msg`Move stage up`)} title={_(msg`Move stage up`)} onClick={onMoveUp}>
+          <PainterLitToggle data-testid={`modifier-toggle-${stage.id}`} label={_(msg`Enable modifier stage`)} checked={stage.enabled} disabled={readOnly} onChange={(enabled) => onUpdate({ enabled })} />
+          <IconButton variant="ghost" size="xs" disabled={readOnly || index === 0} aria-label={_(msg`Move stage up`)} title={_(msg`Move stage up`)} onClick={onMoveUp}>
             <ArrowUp className="w-3 h-3" />
           </IconButton>
-          <IconButton variant="ghost" size="xs" disabled={index >= totalCount - 1} aria-label={_(msg`Move stage down`)} title={_(msg`Move stage down`)} onClick={onMoveDown}>
+          <IconButton variant="ghost" size="xs" disabled={readOnly || index >= totalCount - 1} aria-label={_(msg`Move stage down`)} title={_(msg`Move stage down`)} onClick={onMoveDown}>
             <ArrowDown className="w-3 h-3" />
           </IconButton>
-          <IconButton variant="ghost" size="xs" data-testid={`modifier-delete-${stage.id}`} aria-label={_(msg`Remove modifier stage`)} title={_(msg`Remove modifier stage`)} onClick={onRemove}>
+          <IconButton variant="ghost" size="xs" disabled={readOnly} data-testid={`modifier-delete-${stage.id}`} aria-label={_(msg`Remove modifier stage`)} title={_(msg`Remove modifier stage`)} onClick={onRemove}>
             <Trash2 className="w-3 h-3" style={{ color: 'var(--danger)' }} />
           </IconButton>
         </div>
@@ -138,7 +140,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
         <div className="flex flex-col gap-2 p-2.5 border-t text-[11px]" style={{ borderColor: 'var(--border-subtle)' }}>
           <label className="flex items-center justify-between gap-2">
             <span style={{ color: 'var(--text-muted)' }}><Trans>Sizing Preset</Trans></span>
-            <Select aria-label={_(msg`Support sizing preset`)} value={stage.presetId ?? ''} onChange={(e) => onUpdate({ presetId: e.target.value || null })} className="h-6 w-36 text-[11px]">
+            <Select aria-label={_(msg`Support sizing preset`)} disabled={readOnly} value={stage.presetId ?? ''} onChange={(e) => onUpdate({ presetId: e.target.value || null })} className="h-6 w-36 text-[11px]">
               <option value="">{formatInheritLabel(inheritedName, _)}</option>
               <option value="studio">{_(msg`Active Studio`)}</option>
               {studioPresets.map((preset) => (
@@ -157,6 +159,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                   data-testid={`branch-toggle-${stage.id}`}
                   label={_(msg`Branch Consolidation`)}
                   checked={Boolean(stage.branchConsolidation?.enabled)}
+                  disabled={readOnly}
                   onChange={(enabled) => onUpdate({
                     branchConsolidation: {
                       searchRadiusMm: stage.branchConsolidation?.searchRadiusMm ?? 4.0,
@@ -170,11 +173,11 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                 <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
                   <label className="flex items-center justify-between gap-1">
                     <span style={{ color: 'var(--text-muted)' }}><Trans>Radius</Trans></span>
-                    <NumberInput aria-label={_(msg`Branch search radius`)} value={stage.branchConsolidation.searchRadiusMm} min={0.5} max={15} step={0.5} onChange={(searchRadiusMm) => onUpdate({ branchConsolidation: { ...stage.branchConsolidation!, searchRadiusMm } })} className="ui-input h-6 w-14 px-1 pr-4 text-right font-mono tabular-nums text-[10.5px]" />
+                    <NumberInput aria-label={_(msg`Branch search radius`)} disabled={readOnly} value={stage.branchConsolidation.searchRadiusMm} min={0.5} max={15} step={0.5} onChange={(searchRadiusMm) => onUpdate({ branchConsolidation: { ...stage.branchConsolidation!, searchRadiusMm } })} className="ui-input h-6 w-14 px-1 pr-4 text-right font-mono tabular-nums text-[10.5px]" />
                   </label>
                   <label className="flex items-center justify-between gap-1">
                     <span style={{ color: 'var(--text-muted)' }}><Trans>Angle</Trans></span>
-                    <NumberInput aria-label={_(msg`Max branch angle`)} value={stage.branchConsolidation.maxBranchAngleDeg} min={10} max={85} step={5} onChange={(maxBranchAngleDeg) => onUpdate({ branchConsolidation: { ...stage.branchConsolidation!, maxBranchAngleDeg } })} className="ui-input h-6 w-14 px-1 pr-4 text-right font-mono tabular-nums text-[10.5px]" />
+                    <NumberInput aria-label={_(msg`Max branch angle`)} disabled={readOnly} value={stage.branchConsolidation.maxBranchAngleDeg} min={10} max={85} step={5} onChange={(maxBranchAngleDeg) => onUpdate({ branchConsolidation: { ...stage.branchConsolidation!, maxBranchAngleDeg } })} className="ui-input h-6 w-14 px-1 pr-4 text-right font-mono tabular-nums text-[10.5px]" />
                   </label>
                 </div>
               )}
@@ -185,7 +188,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-3 gap-1">
                 {PERIMETER_MODES.map((m) => (
-                  <button key={m.id} type="button" aria-pressed={(stage.placementMode ?? 'boundary') === m.id} onClick={() => onUpdate({ placementMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle((stage.placementMode ?? 'boundary') === m.id)}>
+                  <button key={m.id} type="button" disabled={readOnly} aria-pressed={(stage.placementMode ?? 'boundary') === m.id} onClick={() => onUpdate({ placementMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors disabled:opacity-50" style={painterLitChipStyle((stage.placementMode ?? 'boundary') === m.id)}>
                     {_(m.label)}
                   </button>
                 ))}
@@ -193,17 +196,17 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
               <div className="grid grid-cols-2 gap-1.5 text-[10.5px]">
                 <label className="flex items-center justify-between gap-1">
                   <span style={{ color: 'var(--text-muted)' }}><Trans>Inset</Trans></span>
-                  <NumberInput aria-label={_(msg`Perimeter inset distance`)} value={stage.insetDistanceMm ?? 0.35} min={0} max={5} step={0.05} onChange={(insetDistanceMm) => onUpdate({ insetDistanceMm })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
+                  <NumberInput aria-label={_(msg`Perimeter inset distance`)} disabled={readOnly} value={stage.insetDistanceMm ?? 0.35} min={0} max={5} step={0.05} onChange={(insetDistanceMm) => onUpdate({ insetDistanceMm })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
                 </label>
                 <label className="flex items-center justify-between gap-1">
                   <span style={{ color: 'var(--text-muted)' }}><Trans>Wrap</Trans></span>
-                  <NumberInput aria-label={_(msg`Perimeter wrap fraction`)} value={stage.wrapFraction ?? 1.0} min={0.1} max={1.0} step={0.05} onChange={(wrapFraction) => onUpdate({ wrapFraction })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
+                  <NumberInput aria-label={_(msg`Perimeter wrap fraction`)} disabled={readOnly} value={stage.wrapFraction ?? 1.0} min={0.1} max={1.0} step={0.05} onChange={(wrapFraction) => onUpdate({ wrapFraction })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
                 </label>
               </div>
               {stage.placementMode === 'ridge' && (
                 <label className="flex items-center justify-between gap-2 text-[10.5px]">
                   <span style={{ color: 'var(--text-muted)' }}><Trans>Ridge Angle</Trans></span>
-                  <NumberInput aria-label={_(msg`Ridge angle threshold`)} value={stage.ridgeAngleThresholdDeg ?? 30} min={5} max={85} step={5} onChange={(ridgeAngleThresholdDeg) => onUpdate({ ridgeAngleThresholdDeg })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
+                  <NumberInput aria-label={_(msg`Ridge angle threshold`)} disabled={readOnly} value={stage.ridgeAngleThresholdDeg ?? 30} min={5} max={85} step={5} onChange={(ridgeAngleThresholdDeg) => onUpdate({ ridgeAngleThresholdDeg })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
                 </label>
               )}
             </div>
@@ -213,14 +216,14 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-2 gap-1">
                 {INFILL_PATTERNS.map((p) => (
-                  <button key={p.id} type="button" aria-pressed={(stage.infillPattern ?? 'poisson') === p.id} onClick={() => onUpdate({ infillPattern: p.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle((stage.infillPattern ?? 'poisson') === p.id)}>
+                  <button key={p.id} type="button" disabled={readOnly} aria-pressed={(stage.infillPattern ?? 'poisson') === p.id} onClick={() => onUpdate({ infillPattern: p.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors disabled:opacity-50" style={painterLitChipStyle((stage.infillPattern ?? 'poisson') === p.id)}>
                     {_(p.label)}
                   </button>
                 ))}
               </div>
               <label className="flex items-center justify-between gap-2 text-[10.5px]">
                 <span style={{ color: 'var(--text-muted)' }}><Trans>Inset Margin</Trans></span>
-                <NumberInput aria-label={_(msg`Infill inset margin`)} value={stage.insetMarginMm ?? 0.5} min={0} max={5} step={0.1} onChange={(insetMarginMm) => onUpdate({ insetMarginMm })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
+                <NumberInput aria-label={_(msg`Infill inset margin`)} disabled={readOnly} value={stage.insetMarginMm ?? 0.5} min={0} max={5} step={0.1} onChange={(insetMarginMm) => onUpdate({ insetMarginMm })} className="ui-input h-6 w-16 px-1 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
               </label>
             </div>
           )}
@@ -230,9 +233,9 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
               <>
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: 'var(--text-muted)' }}><Trans>Spacing (mm)</Trans></span>
-                  <NumberInput aria-label={_(msg`Stage spacing in millimeters`)} data-testid={`stage-flat-spacing-${stage.id}`} value={stage.transferCurve.baseSpacingMm} min={0.2} max={20} step={0.1} onChange={setFlatSpacing} className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
+                  <NumberInput aria-label={_(msg`Stage spacing in millimeters`)} disabled={readOnly} data-testid={`stage-flat-spacing-${stage.id}`} value={stage.transferCurve.baseSpacingMm} min={0.2} max={20} step={0.1} onChange={setFlatSpacing} className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[10.5px]" />
                 </div>
-                <input type="range" min={0.2} max={10} step={0.1} aria-label={_(msg`Stage spacing slider`)} value={Math.min(10, stage.transferCurve.baseSpacingMm)} onChange={(e) => setFlatSpacing(Number(e.target.value))} className="w-full h-1.5 cursor-pointer" style={{ accentColor: meta.color }} />
+                <input type="range" disabled={readOnly} min={0.2} max={10} step={0.1} aria-label={_(msg`Stage spacing slider`)} value={Math.min(10, stage.transferCurve.baseSpacingMm)} onChange={(e) => setFlatSpacing(Number(e.target.value))} className="w-full h-1.5 cursor-pointer disabled:opacity-50" style={{ accentColor: meta.color }} />
                 <SupportSpacingGauge spacingMm={stage.transferCurve.baseSpacingMm} tipDiameterMm={tipDiameterMm} accentColor={meta.color} />
               </>
             )}
@@ -242,6 +245,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                 data-testid={`stage-ramp-toggle-${stage.id}`}
                 label={_(msg`Z-Height Ramp`)}
                 checked={showRamp}
+                disabled={readOnly}
                 onChange={(next) => {
                   setRampOpen(next);
                   if (!next) onUpdate({ transferCurve: { ...stage.transferCurve, type: 'linear', endSpacingMm: stage.transferCurve.baseSpacingMm } });
@@ -249,7 +253,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
               />
             </div>
             {showRamp && (
-              <TransferCurveWidget value={stage.transferCurve} width={420} height={150} onChange={(transferCurve) => onUpdate({ transferCurve })} />
+              <TransferCurveWidget value={stage.transferCurve} readOnly={readOnly} width={420} height={150} onChange={(transferCurve) => onUpdate({ transferCurve })} />
             )}
           </div>
 
@@ -265,7 +269,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
               <div className="flex flex-col gap-1.5 pt-1">
                 <div className="flex items-center justify-between gap-2 text-[10.5px]">
                   <span style={{ color: 'var(--text-muted)' }}><Trans>Scope</Trans></span>
-                  <Select aria-label={_(msg`Suppression scope`)} value={stage.suppression.scope} onChange={(e) => onUpdate({ suppression: { ...stage.suppression, scope: e.target.value as SuppressionScope } })} className="h-6 w-28 text-[10.5px]">
+                  <Select aria-label={_(msg`Suppression scope`)} disabled={readOnly} value={stage.suppression.scope} onChange={(e) => onUpdate({ suppression: { ...stage.suppression, scope: e.target.value as SuppressionScope } })} className="h-6 w-28 text-[10.5px]">
                     {SUPPRESSION_SCOPES.map((s) => <option key={s.id} value={s.id}>{_(s.label)}</option>)}
                   </Select>
                 </div>
@@ -274,7 +278,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                     {SUPPRESS_KEYS.map((item) => {
                       const active = stage.suppression[item.key];
                       return (
-                        <button key={item.key} type="button" aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors" style={painterLitChipStyle(active)}>
+                        <button key={item.key} type="button" disabled={readOnly} aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors disabled:opacity-50" style={painterLitChipStyle(active)}>
                           {_(item.label)}
                         </button>
                       );

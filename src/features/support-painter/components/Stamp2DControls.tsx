@@ -31,11 +31,12 @@ interface DimensionRowProps {
   testId: string;
   value: number;
   fallback: number;
+  disabled?: boolean;
   onChange: (next: number) => void;
 }
 
 const DimensionRow: React.FC<DimensionRowProps> = ({
-  label, inputAriaLabel, sliderAriaLabel, testId, value, fallback, onChange,
+  label, inputAriaLabel, sliderAriaLabel, testId, value, fallback, disabled = false, onChange,
 }) => (
   <div className="flex flex-col gap-1">
     <div className="flex items-center justify-between gap-2 text-[11px]">
@@ -48,6 +49,7 @@ const DimensionRow: React.FC<DimensionRowProps> = ({
           min={STAMP2D_MIN_DIM_MM}
           max={STAMP2D_MAX_DIM_MM}
           step={0.1}
+          disabled={disabled}
           onChange={(v) => onChange(clampStampDimMm(v, fallback))}
           className="ui-input h-6 w-16 px-1.5 pr-5 text-right font-mono tabular-nums text-[11px]"
         />
@@ -61,19 +63,21 @@ const DimensionRow: React.FC<DimensionRowProps> = ({
       min={STAMP2D_MIN_DIM_MM}
       max={25}
       step={0.1}
+      disabled={disabled}
       value={Math.min(25, value)}
       onChange={(e) => onChange(clampStampDimMm(Number(e.target.value), fallback))}
-      className="ui-range w-full"
+      className="ui-range w-full disabled:opacity-50"
     />
   </div>
 );
 
 export interface Stamp2DControlsProps {
   brush: BrushSettings;
+  readOnly?: boolean;
   onUpdateBrush: (patch: Partial<BrushSettings>) => void;
 }
 
-export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdateBrush }) => {
+export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, readOnly = false, onUpdateBrush }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
 
@@ -88,8 +92,9 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
               type="button"
               data-testid={`stamp-kind-${kind.id}`}
               aria-pressed={active}
+              disabled={readOnly}
               onClick={() => onUpdateBrush({ stampKind: kind.id })}
-              className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors"
+              className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors disabled:opacity-50"
               style={painterLitChipStyle(active)}
             >
               {_(kind.label)}
@@ -105,6 +110,7 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
         testId="stamp-length-input"
         value={brush.stampLengthMm}
         fallback={2.0}
+        disabled={readOnly}
         onChange={(stampLengthMm) => onUpdateBrush({ stampLengthMm })}
       />
       <DimensionRow
@@ -114,6 +120,7 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
         testId="stamp-width-input"
         value={brush.stampWidthMm}
         fallback={1.0}
+        disabled={readOnly}
         onChange={(stampWidthMm) => onUpdateBrush({ stampWidthMm })}
       />
 
@@ -129,9 +136,10 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
           min={-180}
           max={180}
           step={1}
+          disabled={readOnly}
           value={brush.stampRotationDeg}
           onChange={(e) => onUpdateBrush({ stampRotationDeg: wrapStampRotationDeg(Number(e.target.value)) })}
-          className="ui-range w-full"
+          className="ui-range w-full disabled:opacity-50"
         />
       </div>
 
@@ -141,7 +149,7 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
             <span style={{ color: 'var(--text-muted)' }}><Trans>Sides</Trans></span>
             <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{brush.stampSides}</span>
           </div>
-          <input type="range" aria-label={_(msg`Polygon Sides`)} data-testid="stamp-sides-slider" min={3} max={24} step={1} value={brush.stampSides} onChange={(e) => onUpdateBrush({ stampSides: clampInt(Number(e.target.value), 3, 24, 6) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} aria-label={_(msg`Polygon Sides`)} data-testid="stamp-sides-slider" min={3} max={24} step={1} value={brush.stampSides} onChange={(e) => onUpdateBrush({ stampSides: clampInt(Number(e.target.value), 3, 24, 6) })} className="ui-range w-full disabled:opacity-50" />
         </div>
       )}
 
@@ -151,12 +159,12 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
             <span style={{ color: 'var(--text-muted)' }}><Trans>Points</Trans></span>
             <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{brush.stampPoints}</span>
           </div>
-          <input type="range" aria-label={_(msg`Star Points`)} data-testid="stamp-points-slider" min={3} max={16} step={1} value={brush.stampPoints} onChange={(e) => onUpdateBrush({ stampPoints: clampInt(Number(e.target.value), 3, 16, 5) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} aria-label={_(msg`Star Points`)} data-testid="stamp-points-slider" min={3} max={16} step={1} value={brush.stampPoints} onChange={(e) => onUpdateBrush({ stampPoints: clampInt(Number(e.target.value), 3, 16, 5) })} className="ui-range w-full disabled:opacity-50" />
           <div className="flex items-center justify-between gap-2 text-[11px]">
             <span style={{ color: 'var(--text-muted)' }}><Trans>Inner Ratio</Trans></span>
             <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{brush.stampInnerRatio.toFixed(2)}</span>
           </div>
-          <input type="range" aria-label={_(msg`Star Inner Ratio`)} data-testid="stamp-inner-ratio-slider" min={0.15} max={0.9} step={0.05} value={brush.stampInnerRatio} onChange={(e) => onUpdateBrush({ stampInnerRatio: clampInnerRatio(Number(e.target.value)) })} className="ui-range w-full" />
+          <input type="range" disabled={readOnly} aria-label={_(msg`Star Inner Ratio`)} data-testid="stamp-inner-ratio-slider" min={0.15} max={0.9} step={0.05} value={brush.stampInnerRatio} onChange={(e) => onUpdateBrush({ stampInnerRatio: clampInnerRatio(Number(e.target.value)) })} className="ui-range w-full disabled:opacity-50" />
         </div>
       )}
 

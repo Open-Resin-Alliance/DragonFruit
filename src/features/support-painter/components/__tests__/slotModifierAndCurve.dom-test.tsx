@@ -46,9 +46,9 @@ function StoreBackedEditorPane() {
 test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles stage, shows flat 2.0mm gauge and Z-Height Ramp toggle', async () => {
   useSupportPainterStore.getState().resetAllPainterState();
   useSupportPainterStore.getState().setCurrentModelId('model-stack-1');
-  useSupportPainterStore.getState().setActiveSlotId(1);
+  useSupportPainterStore.getState().setActiveSlotId(10);
 
-  const initialCount = useSupportPainterStore.getState().slotConfigs[1].operations.length;
+  const initialCount = useSupportPainterStore.getState().slotConfigs[10].operations.length;
   const tree = await renderWithProviders(<StoreBackedEditorPane />);
 
   try {
@@ -58,7 +58,7 @@ test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles
     await act(async () => { addPerimeterBtn.click(); });
     await act(async () => { addPerimeterBtn.click(); });
 
-    const opsAfterAdd = useSupportPainterStore.getState().slotConfigs[1].operations;
+    const opsAfterAdd = useSupportPainterStore.getState().slotConfigs[10].operations;
     assert.equal(opsAfterAdd.length, initialCount + 2, 'adding 2 Perimeter ops must append without overwriting');
     assert.equal(opsAfterAdd.filter((op) => op.type === 'perimeter').length, 3);
     assert.equal(new Set(opsAfterAdd.map((o) => o.id)).size, opsAfterAdd.length, 'every stage id must be unique');
@@ -80,7 +80,7 @@ test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles
     const toggleBtn = tree.container.querySelector(`[data-testid="modifier-toggle-${firstId}"]`) as HTMLButtonElement;
     assert.ok(toggleBtn);
     await act(async () => { toggleBtn.click(); });
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].enabled, false);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations[0].enabled, false);
 
     // Save custom preset & apply built-in detail preset
     const saveNewBtn = tree.container.querySelector('[data-testid="editor-save-new-preset-btn"]') as HTMLButtonElement;
@@ -105,16 +105,16 @@ test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles
     ) as HTMLButtonElement | undefined;
     assert.ok(detailOption, 'Detail preset option must render in dropdown menu');
     await act(async () => { detailOption.click(); });
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, 2);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].supportPresetId, 'detail');
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].autoBrace, false);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].presetId, null);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations.length, 2);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].supportPresetId, 'detail');
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].autoBrace, false);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].operations[0].presetId, null);
 
     // Stack-level Auto-Brace toggle & Support Size select are wired
     const autoBraceToggle = tree.container.querySelector('[data-testid="stack-auto-brace-toggle"]') as HTMLButtonElement;
     assert.ok(autoBraceToggle);
     await act(async () => { autoBraceToggle.click(); });
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].autoBrace, true);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[10].autoBrace, true);
   } finally {
     await tree.unmount();
     useSupportPainterStore.getState().resetAllPainterState();
