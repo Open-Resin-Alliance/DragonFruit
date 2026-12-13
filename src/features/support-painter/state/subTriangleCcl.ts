@@ -68,7 +68,7 @@ function resolveFallbackNeighborEdge(
   return null;
 }
 
-function sweepIntraFaceSegments(segs: InternalSeg[], dsu: IntDisjointSet): void {
+function sweepIntraFaceSegments(segs: InternalSeg[], unionFn: (a: number, b: number) => void): void {
   if (segs.length < 2) return;
   segs.sort((a, b) => a.theta - b.theta);
   let i = 0;
@@ -87,7 +87,7 @@ function sweepIntraFaceSegments(segs: InternalSeg[], dsu: IntDisjointSet): void 
           let bestLeaf = col[0].leafIdx;
           for (let p = 1; p < col.length; p++) {
             const s = col[p];
-            if (s.lo + OVERLAP_EPS < bestHi) dsu.union(bestLeaf, s.leafIdx);
+            if (s.lo + OVERLAP_EPS < bestHi) unionFn(bestLeaf, s.leafIdx);
             if (s.hi > bestHi) { bestHi = s.hi; bestLeaf = s.leafIdx; }
           }
         }
@@ -99,7 +99,7 @@ function sweepIntraFaceSegments(segs: InternalSeg[], dsu: IntDisjointSet): void 
 }
 
 function sweepCrossFaceIntervals(
-  aList: readonly EdgeInterval[], bRaw: readonly EdgeInterval[], reversed: boolean, dsu: IntDisjointSet,
+  aList: readonly EdgeInterval[], bRaw: readonly EdgeInterval[], reversed: boolean, unionFn: (a: number, b: number) => void,
 ): void {
   if (aList.length === 0 || bRaw.length === 0) return;
   const bList: EdgeInterval[] = reversed
@@ -110,7 +110,7 @@ function sweepCrossFaceIntervals(
     const a = aList[ia], b = bList[ib];
     const lo = a.lo > b.lo ? a.lo : b.lo;
     const hi = a.hi < b.hi ? a.hi : b.hi;
-    if (hi - lo > OVERLAP_EPS) dsu.union(a.leafIdx, b.leafIdx);
+    if (hi - lo > OVERLAP_EPS) unionFn(a.leafIdx, b.leafIdx);
     if (a.hi < b.hi) ia++;
     else ib++;
   }
@@ -127,6 +127,7 @@ export function runSubTriangleCCL(
   treeManager: OverlayTreeManager,
   adjacencyMap: ClientAdjacencyMap,
   geometry: THREE.BufferGeometry | undefined,
+  lockedRegionIds?: ReadonlySet<string>,
 ): { leaves: CclLeafMeta[]; components: CclComponent[] } {
   const trees = treeManager.getTree().trees;
   const leaves: CclLeafMeta[] = [];
@@ -191,7 +192,15 @@ export function runSubTriangleCCL(
 
   if (leaves.length === 0) return { leaves, components: [] };
   const dsu = new IntDisjointSet(leaves.length);
-  for (let i = 0; i < intraWork.length; i++) sweepIntraFaceSegments(intraWork[i].segs, dsu);
+  const hasLocked = Boolean(lockedRegionIds && lockedRegionIds.size > 0);
+  const unionLeaves = hasLocked
+    ? (a: number, b: number) => {
+        const rA = leaves[a].regionId, rB = leaves[b].regionId;
+        if ((lockedRegionIds!.has(rA) || lockedRegionIds!.has(rB)) && rA !== rB) return;
+        dsu.union(a, b);
+      }
+    : (a: number, b: number) => dsu.union(a, b);
+  for (let i = 0; i < intraWork.length; i++) sweepIntraFaceSegments(intraWork[i].segs, unionLeaves);
 
   const fNeighbors = adjacencyMap.faceEdgeNeighbors;
   const fNbEdges = adjacencyMap.faceNeighborEdges;
@@ -216,39 +225,39 @@ export function runSubTriangleCCL(
         const symmetric = bIdx >= 0 && bIdx < fnLen && fNeighbors[bIdx] === faceA;
         const mB = faceB < denseLen ? denseMacro[faceB] : -1;
         if (mB >= 0) {
-          if (!symmetric || faceB > faceA) dsu.union(mA, mB);
+          if (!symmetric || faceB > faceA) unionLeaves(mA, mB);
         } else if (!symmetric && bIdx >= 0) {
           let list = nonManifoldBridges.get(bIdx);
           if (!list) { list = []; nonManifoldBridges.set(bIdx, list); }
           list.push({ face: faceA, edge: eA, revToHost: fReversed[idx] === 1 });
           const hostNb = bIdx < fnLen ? fNeighbors[bIdx] : -1;
           if (hostNb >= 0 && hostNb !== faceA && hostNb < denseLen && denseMacro[hostNb] >= 0) {
-            dsu.union(mA, denseMacro[hostNb]);
+            unionLeaves(mA, denseMacro[hostNb]);
           }
         }
       }
     }
     for (const group of nonManifoldBridges.values()) {
       const m0 = denseMacro[group[0].face];
-      for (let k = 1; k < group.length; k++) dsu.union(m0, denseMacro[group[k].face]);
+      for (let k = 1; k < group.length; k++) unionLeaves(m0, denseMacro[group[k].face]);
     }
   } else {
     const connectFaceEdges = (faceA: number, eA: number, faceB: number, eB: number, rev: boolean) => {
       const mA = getMacroLeaf(faceA), mB = getMacroLeaf(faceB);
-      if (mA >= 0 && mB >= 0) { dsu.union(mA, mB); return; }
+      if (mA >= 0 && mB >= 0) { unionLeaves(mA, mB); return; }
       if (mA >= 0) {
         const segsB = subMacroEdges.get(faceB)?.[eB];
-        if (segsB) for (let k = 0; k < segsB.length; k++) dsu.union(mA, segsB[k].leafIdx);
+        if (segsB) for (let k = 0; k < segsB.length; k++) unionLeaves(mA, segsB[k].leafIdx);
         return;
       }
       if (mB >= 0) {
         const segsA = subMacroEdges.get(faceA)?.[eA];
-        if (segsA) for (let k = 0; k < segsA.length; k++) dsu.union(mB, segsA[k].leafIdx);
+        if (segsA) for (let k = 0; k < segsA.length; k++) unionLeaves(mB, segsA[k].leafIdx);
         return;
       }
       const segsA = subMacroEdges.get(faceA)?.[eA];
       const segsB = subMacroEdges.get(faceB)?.[eB];
-      if (segsA && segsB) sweepCrossFaceIntervals(segsA, segsB, rev, dsu);
+      if (segsA && segsB) sweepCrossFaceIntervals(segsA, segsB, rev, unionLeaves);
     };
 
     for (let i = 0; i < activeFaces.length; i++) {

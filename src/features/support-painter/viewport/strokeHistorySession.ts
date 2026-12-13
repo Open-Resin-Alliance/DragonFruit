@@ -114,7 +114,7 @@ export function applyInstantModeAfterStroke(
   const byId = new Map(nextRegions.map((r) => [r.id, r]));
   const enforcerIds = affectedRegionIds.filter((id) => {
     const r = byId.get(id);
-    return Boolean(r && r.slotId !== 0 && !modelSlotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, modelSlots));
+    return Boolean(r && !r.locked && r.kind !== 'islands' && r.slotId !== 0 && !modelSlotConfigs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, modelSlots));
   });
   let supportReplace = existingSupportReplace;
   if (enforcerIds.length > 0) {
@@ -154,7 +154,7 @@ export function assignRegionsStackAndSync(
     const byId = new Map(regs.map((r) => [r.id, r]));
     const enforcerIds = regionIds.filter((id) => {
       const r = byId.get(id);
-      return Boolean(r && r.slotId !== 0 && !configs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots));
+      return Boolean(r && !r.locked && r.kind !== 'islands' && r.slotId !== 0 && !configs[r.slotId]?.isBlocker && isEffectiveRegionVisible(r, slots));
     });
     if (enforcerIds.length > 0) {
       buildSupportsFromPainter(modelId, mesh, { regionIds: enforcerIds, replaceExistingRoiSupports: true });

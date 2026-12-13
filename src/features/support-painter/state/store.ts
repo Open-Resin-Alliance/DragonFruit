@@ -10,7 +10,7 @@ import {
   buildSelectColorSlotPatch, buildSelectPresetBrushPatch, type PresetBrushId,
 } from './presetBrushes';
 import {
-  buildAssignRegionStackPatch, buildModelRegionsUpdatePatch,
+  applyGuardedRegionUpdate, buildAssignRegionStackPatch, buildModelRegionsUpdatePatch, buildSetRegionsLockedPatch,
 } from './roiStackOptions';
 import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
@@ -86,6 +86,7 @@ export interface SupportPainterStoreState {
   setChalkAnchor: (anchor: ChalkAnchor | null) => void;
   addRegion: (region: PaintRegion) => void;
   updateRegion: (regionId: string, patch: Partial<PaintRegion>) => void;
+  setRegionsLocked: (regionIds: readonly string[], locked: boolean) => void;
   applyReconciledRegions: (modelId: string, nextRegions: PaintRegion[], nextActiveRegionId: string | null) => void;
   setRegionFaceIds: (regionId: string, faceIds: Iterable<number>) => void;
   reassignRegionSlot: (regionId: string, nextSlotId: ColorSlotIndex) => void;
@@ -201,15 +202,21 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     };
   }),
   updateRegion: (regionId, patch) => set((s) => {
-    const regions = s.regions.map((r) =>
-      r.id === regionId ? { ...r, ...patch, faceIds: patch.faceIds ? new Set(patch.faceIds) : r.faceIds } : r,
-    );
+    let changed = false;
+    const regions = s.regions.map((r) => {
+      if (r.id !== regionId) return r;
+      const next = applyGuardedRegionUpdate(r, patch);
+      if (next !== r) changed = true;
+      return next;
+    });
+    if (!changed) return s;
     return {
       regions,
       regionsByModel: s.currentModelId ? mapSet(s.regionsByModel, s.currentModelId, clonePaintRegions(regions)) : s.regionsByModel,
       overlayVersion: s.overlayVersion + 1,
     };
   }),
+  setRegionsLocked: (regionIds, locked) => set((s) => buildSetRegionsLockedPatch(s, regionIds, locked)),
   applyReconciledRegions: (modelId, nextRegions, nextActiveRegionId) =>
     set((s) => buildModelRegionsUpdatePatch(s, modelId, clonePaintRegions(nextRegions), nextActiveRegionId)),
   setRegionFaceIds: (regionId, faceIds) => get().updateRegion(regionId, { faceIds: new Set(faceIds) }),
@@ -262,14 +269,15 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
       s.overlayTreesByModel.get(targetId),
     );
     if (!res) return;
-    set({
-      regionsByModel: mapSet(s.regionsByModel, targetId, []),
-      activeRegionIdByModel: mapSet(s.activeRegionIdByModel, targetId, null),
-      pipelineResultsByModel: mapSet(s.pipelineResultsByModel, targetId, null),
-      failedCandidatesByModel: mapSet(s.failedCandidatesByModel, targetId, []),
-      ...(isCurrent ? { regions: [], activeRegionId: null, selectedRegionIds: [], selectionAnchorRegionId: null, lastPipelineResult: null, failedCandidates: [], activeFailureIndex: null, isolatedStage: null } : {}),
-      overlayVersion: s.overlayVersion + 1,
-    });
+    const clearedAll = res.nextRegions.length === 0;
+    set((cur) => ({
+      ...buildModelRegionsUpdatePatch(cur, targetId, res.nextRegions, res.nextActiveRegionId),
+      ...(clearedAll ? {
+        pipelineResultsByModel: mapSet(cur.pipelineResultsByModel, targetId, null),
+        failedCandidatesByModel: mapSet(cur.failedCandidatesByModel, targetId, []),
+        ...(cur.currentModelId === targetId ? { lastPipelineResult: null, failedCandidates: [], activeFailureIndex: null, isolatedStage: null } : {}),
+      } : {}),
+    }));
     pushPainterHistoryEntry(res.historyPayload, SUPPORT_PAINTER_CLEAR_ALL_MSG);
   },
 

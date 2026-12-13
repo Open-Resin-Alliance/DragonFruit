@@ -235,7 +235,12 @@ export function syncOverlayBufferArena({
     const transient = parseTransientStrokeSlotId(regionId);
     return transient !== null ? transient : undefined;
   };
-  const resolveKey = (rId?: string): ColorSlotIndex | undefined => (!rId || rId === 'erase' ? undefined : (resolveSlotId(rId) ?? 1));
+  const resolveKey = (rId?: string): string | undefined => {
+    if (!rId || rId === 'erase') return undefined;
+    const reg = regionById.get(rId);
+    if (reg?.locked) return `roi:${reg.id}`;
+    return `slot:${resolveSlotId(rId) ?? 1}`;
+  };
   const isolateActive = isPainterActive && isolation.isIsolated && Boolean(isolation.isolatedRegionId);
   const isRegionSelected = (rId: string): boolean =>
     isPainterActive && ((activeRegionId !== null && rId === activeRegionId) || Boolean(selectedRegionIds?.has(rId)));

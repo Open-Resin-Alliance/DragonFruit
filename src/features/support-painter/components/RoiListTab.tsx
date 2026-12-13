@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  ArrowDownUp, Crosshair, ExternalLink, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, X,
+  ArrowDownUp, Crosshair, ExternalLink, Lock, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, Unlock, X,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -53,6 +53,7 @@ export interface RoiListTabProps {
     opts?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; orderedIds?: readonly string[] },
   ) => void;
   onRenameRegion: (regionId: string, name: string) => void;
+  onToggleLockRegions?: (regionIds: readonly string[], locked: boolean) => void;
   onAssignRegionStack: (regionId: string, optionValue: string) => void;
   onDeleteRegions: (regionIds: readonly string[]) => void;
   onUpdateIsolation: (patch: Partial<IsolationState>) => void;
@@ -62,7 +63,7 @@ export interface RoiListTabProps {
 
 export const RoiListTab: React.FC<RoiListTabProps> = ({
   currentModelId, regions, slots, slotConfigs, savedPresets, activeRegionId, selectedRegionIds, activeSlotId, isolation,
-  onSelectRegion, onRenameRegion, onAssignRegionStack, onDeleteRegions,
+  onSelectRegion, onRenameRegion, onToggleLockRegions, onAssignRegionStack, onDeleteRegions,
   onUpdateIsolation, onClearSlotPaint, onClearModelPaint,
 }) => {
   const { _ } = useLingui();
@@ -113,11 +114,21 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
   const primaryRegionId = activeRegionId && selectedSet.has(activeRegionId)
     ? activeRegionId
     : (effectiveSelectedIds[0] ?? null);
+  const selectedRegions = useMemo(
+    () => regions.filter((r) => selectedSet.has(r.id)),
+    [regions, selectedSet],
+  );
+  const primarySelectedRegion = primaryRegionId ? (regions.find((r) => r.id === primaryRegionId) ?? null) : null;
+  const allSelectedLocked = selectedRegions.length > 0 && selectedRegions.every((r) => r.locked);
+  const unlockedSelectedIds = useMemo(
+    () => selectedRegions.filter((r) => !r.locked).map((r) => r.id),
+    [selectedRegions],
+  );
   const enforcerSelectedIds = useMemo(() => {
     const blockerSlotIds = new Set<number>([0, ...slots.filter((s) => s.isBlocker).map((s) => s.id)]);
     return effectiveSelectedIds.filter((id) => {
       const reg = regions.find((r) => r.id === id);
-      return Boolean(reg && !blockerSlotIds.has(reg.slotId));
+      return Boolean(reg && !reg.locked && reg.kind !== 'islands' && !blockerSlotIds.has(reg.slotId));
     });
   }, [effectiveSelectedIds, regions, slots]);
 
@@ -126,6 +137,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
   const hasUnlockedInActiveSlot = Boolean(
     activeSlot && !activeSlot.locked && regions.some((r) => r.slotId === activeSlotId && !r.locked),
   );
+  const hasUnlockedRegions = regions.some((r) => !r.locked);
 
   const cycleZSort = () => setZSort((cur) => (cur === 'default' ? 'z-asc' : cur === 'z-asc' ? 'z-desc' : 'default'));
 
@@ -205,7 +217,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
             <button type="button" data-testid="clear-slot-paint-btn" disabled={!hasUnlockedInActiveSlot} onClick={() => { setMenuOpen(false); setPendingClear('slot'); }} className="flex items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] transition-opacity disabled:opacity-40" style={{ color: 'var(--danger)' }}>
               <Trash2 className="w-3 h-3 shrink-0" /><Trans>Clear Slot Paint</Trans>
             </button>
-            <button type="button" data-testid="clear-model-paint-btn" disabled={regions.length === 0} onClick={() => { setMenuOpen(false); setPendingClear('model'); }} className="flex items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] transition-opacity disabled:opacity-40" style={{ color: 'var(--danger)' }}>
+            <button type="button" data-testid="clear-model-paint-btn" disabled={!hasUnlockedRegions} onClick={() => { setMenuOpen(false); setPendingClear('model'); }} className="flex items-center gap-1.5 rounded px-2 py-1 text-left text-[11px] transition-opacity disabled:opacity-40" style={{ color: 'var(--danger)' }}>
               <Trash2 className="w-3 h-3 shrink-0" /><Trans>Clear Model Paint</Trans>
             </button>
           </div>
@@ -219,9 +231,22 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
         style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
       >
         <div className="flex items-center gap-1">
-          <IconButton variant="ghost" size="xs" data-testid="roi-toolbar-rename-btn" disabled={effectiveSelectedIds.length !== 1 || !primaryRegionId} aria-label={_(msg`Rename region`)} title={_(msg`Rename region`)} onClick={() => { if (primaryRegionId) setRenamingId(primaryRegionId); }}>
+          <IconButton variant="ghost" size="xs" data-testid="roi-toolbar-rename-btn" disabled={effectiveSelectedIds.length !== 1 || !primaryRegionId || Boolean(primarySelectedRegion?.locked)} aria-label={_(msg`Rename region`)} title={_(msg`Rename region`)} onClick={() => { if (primaryRegionId && !primarySelectedRegion?.locked) setRenamingId(primaryRegionId); }}>
             <Pencil className="w-3 h-3" />
           </IconButton>
+          <button
+            type="button"
+            data-testid="roi-toolbar-lock-btn"
+            disabled={effectiveSelectedIds.length === 0}
+            aria-pressed={allSelectedLocked}
+            aria-label={allSelectedLocked ? _(msg`Unlock selected regions`) : _(msg`Lock selected regions`)}
+            title={allSelectedLocked ? _(msg`Unlock selected regions`) : _(msg`Lock selected regions`)}
+            onClick={() => onToggleLockRegions?.(effectiveSelectedIds, !allSelectedLocked)}
+            className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors disabled:opacity-40"
+            style={painterLitChipStyle(allSelectedLocked)}
+          >
+            {allSelectedLocked ? <Unlock className="w-3 h-3" /> : <Lock className="w-3 h-3" />}
+          </button>
           <IconButton variant="ghost" size="xs" data-testid="roi-toolbar-focus-btn" disabled={!primaryRegionId} aria-label={_(msg`Focus camera on region`)} title={_(msg`Focus camera on region`)} onClick={() => { if (primaryRegionId) focusPainterRoiInViewport(primaryRegionId, regions, currentModelId); }}>
             <Crosshair className="w-3 h-3" />
           </IconButton>
@@ -246,16 +271,16 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
         <button
           type="button"
           data-testid="roi-toolbar-delete-btn"
-          disabled={effectiveSelectedIds.length === 0}
-          aria-label={effectiveSelectedIds.length > 1 ? formatDeleteSelectedLabel(fmt.number(effectiveSelectedIds.length), _) : _(msg`Delete selected region`)}
-          title={effectiveSelectedIds.length > 1 ? formatDeleteSelectedLabel(fmt.number(effectiveSelectedIds.length), _) : _(msg`Delete selected region`)}
-          onClick={() => onDeleteRegions(effectiveSelectedIds)}
+          disabled={unlockedSelectedIds.length === 0}
+          aria-label={unlockedSelectedIds.length > 1 ? formatDeleteSelectedLabel(fmt.number(unlockedSelectedIds.length), _) : _(msg`Delete selected region`)}
+          title={unlockedSelectedIds.length > 1 ? formatDeleteSelectedLabel(fmt.number(unlockedSelectedIds.length), _) : _(msg`Delete selected region`)}
+          onClick={() => onDeleteRegions(unlockedSelectedIds)}
           className="inline-flex items-center gap-1 h-5 px-1.5 rounded border text-[9.5px] font-medium transition-opacity disabled:opacity-40"
           style={{ borderColor: 'var(--border-subtle)', background: 'var(--surface-0)', color: 'var(--danger)' }}
         >
           <Trash2 className="w-3 h-3" />
-          {effectiveSelectedIds.length > 1 && (
-            <span className="font-mono tabular-nums">{fmt.number(effectiveSelectedIds.length)}</span>
+          {unlockedSelectedIds.length > 1 && (
+            <span className="font-mono tabular-nums">{fmt.number(unlockedSelectedIds.length)}</span>
           )}
         </button>
       </div>
@@ -298,7 +323,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
               isIsolated={isolation.isIsolated && isolation.isolatedRegionId === region.id}
               isRenaming={renamingId === region.id}
               onSelect={(e) => onSelectRegion(region.id, { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, orderedIds })}
-              onStartRename={() => setRenamingId(region.id)}
+              onStartRename={() => { if (!region.locked) setRenamingId(region.id); }}
               onCancelRename={() => setRenamingId(null)}
               onRename={(name) => onRenameRegion(region.id, name)}
               onAssignStack={(optionValue) => onAssignRegionStack(region.id, optionValue)}

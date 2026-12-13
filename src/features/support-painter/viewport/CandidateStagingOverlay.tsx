@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
-import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
+import { useThree, type ThreeEvent } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
   STAGE_COLORS,
@@ -15,7 +15,6 @@ import { animateFocusToWorldPoint, focusPainterWorldPointInViewport } from './ca
 import { useModalPeeking } from './viewportHoverState';
 
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
-const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
 export const CANDIDATE_PREVIEW_RADII_MM = {
   accepted: 0.21,
@@ -80,69 +79,6 @@ function syncUniformInstances(
   mesh.computeBoundingSphere();
 }
 
-function updatePulsingRing(mesh: THREE.Mesh | null, elapsedSeconds: number): void {
-  if (!mesh) return;
-  const cycle = (elapsedSeconds % 1.2) / 1.2;
-  const scale = 0.25 + cycle * 2.15;
-  mesh.scale.set(scale, scale, 1);
-  const mat = mesh.material as THREE.MeshBasicMaterial | undefined;
-  if (mat) mat.opacity = 1.0 - cycle;
-}
-
-function ActiveFailureCrosshair({ pos }: { pos: THREE.Vector3 }) {
-  const positions = useMemo(() => {
-    const s = 2.4;
-    return new Float32Array([
-      -s, 0, 0, s, 0, 0,
-      0, -s, 0, 0, s, 0,
-      0, 0, -s, 0, 0, s,
-    ]);
-  }, []);
-
-  return (
-    <lineSegments position={[pos.x, pos.y, pos.z]} raycast={NOOP_RAYCAST} renderOrder={9998}>
-      <bufferGeometry>
-        <bufferAttribute attach="attributes-position" args={[positions, 3]} />
-      </bufferGeometry>
-      <lineBasicMaterial color="#FF1111" transparent opacity={0.92} depthTest={false} depthWrite={false} />
-    </lineSegments>
-  );
-}
-
-function PulsingFailureRing({ pos, normal }: { pos: THREE.Vector3; normal: THREE.Vector3 }) {
-  const ringRef = useRef<THREE.Mesh>(null);
-  const quaternion = useMemo(() => {
-    const n = normal.clone();
-    if (n.lengthSq() < 1e-6) n.copy(Z_AXIS);
-    else n.normalize();
-    return new THREE.Quaternion().setFromUnitVectors(Z_AXIS, n);
-  }, [normal]);
-
-  useFrame(({ clock }) => {
-    updatePulsingRing(ringRef.current, clock.getElapsedTime());
-  });
-
-  return (
-    <mesh
-      ref={ringRef}
-      position={[pos.x, pos.y, pos.z]}
-      quaternion={quaternion}
-      raycast={NOOP_RAYCAST}
-      renderOrder={9998}
-    >
-      <ringGeometry args={[1.2, 1.7, 32]} />
-      <meshBasicMaterial
-        color="#FF2222"
-        transparent
-        opacity={0.9}
-        depthTest={false}
-        depthWrite={false}
-        side={THREE.DoubleSide}
-      />
-    </mesh>
-  );
-}
-
 export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = ({
   modelId,
   visible = true,
@@ -153,7 +89,6 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   const pipelineResultsByModel = useSupportPainterStore((s) => s.pipelineResultsByModel);
   const storeFailedCandidates = useSupportPainterStore((s) => s.failedCandidates);
   const failedCandidatesByModel = useSupportPainterStore((s) => s.failedCandidatesByModel);
-  const activeFailureIndex = useSupportPainterStore((s) => s.activeFailureIndex);
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const isolatedStage = useSupportPainterStore((s) => s.isolatedStage);
   const showCandidatePreview = useSupportPainterStore((s) => s.showCandidatePreview);
@@ -193,11 +128,6 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
     () => failedCandidates.map((f) => f.candidate.position),
     [failedCandidates],
   );
-
-  const activeFailure =
-    activeFailureIndex !== null && activeFailureIndex >= 0 && activeFailureIndex < failedCandidates.length
-      ? failedCandidates[activeFailureIndex]
-      : null;
 
   const acceptedRef = useRef<THREE.InstancedMesh>(null);
   const acceptedOccludedRef = useRef<THREE.InstancedMesh>(null);
@@ -365,13 +295,6 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
         >
           <meshBasicMaterial color="#EF4444" transparent opacity={0.85} depthTest={false} depthWrite={false} />
         </instancedMesh>
-      )}
-
-      {activeFailure && (
-        <>
-          <ActiveFailureCrosshair pos={activeFailure.candidate.position} />
-          <PulsingFailureRing pos={activeFailure.candidate.position} normal={activeFailure.candidate.normal} />
-        </>
       )}
     </group>
   );

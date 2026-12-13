@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Crosshair, Eye, Layers, Pencil, ScanEye, Search, Trash2, X } from 'lucide-react';
+import { Check, Crosshair, Eye, Layers, Lock, Pencil, ScanEye, Search, Trash2, Unlock, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
@@ -61,6 +61,7 @@ export const RoiManagerModal: React.FC = () => {
   const selectRegion = useSupportPainterStore((s) => s.selectRegion);
   const setSelectedRegionIds = useSupportPainterStore((s) => s.setSelectedRegionIds);
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
+  const setRegionsLocked = useSupportPainterStore((s) => s.setRegionsLocked);
   const removeRegionsWithSupports = useSupportPainterStore((s) => s.removeRegionsWithSupports);
   const setIsolation = useSupportPainterStore((s) => s.setIsolation);
 
@@ -145,6 +146,20 @@ export const RoiManagerModal: React.FC = () => {
   const primaryRegionId = activeRegionId && selectedSet.has(activeRegionId)
     ? activeRegionId
     : (selectedRegionIds[0] ?? null);
+  const selectedRegions = useMemo(
+    () => regions.filter((r) => selectedSet.has(r.id)),
+    [regions, selectedSet],
+  );
+  const primarySelectedRegion = primaryRegionId ? (regions.find((r) => r.id === primaryRegionId) ?? null) : null;
+  const allSelectedLocked = selectedRegions.length > 0 && selectedRegions.every((r) => r.locked);
+  const unlockedSelectedIds = useMemo(
+    () => selectedRegions.filter((r) => !r.locked).map((r) => r.id),
+    [selectedRegions],
+  );
+  const unlockedFilteredIds = useMemo(
+    () => filteredRegions.filter((r) => !r.locked).map((r) => r.id),
+    [filteredRegions],
+  );
   const isPrimaryIsolated = Boolean(primaryRegionId && isolation.isIsolated && isolation.isolatedRegionId === primaryRegionId);
   const bulkStackOptions = useMemo(
     () => buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, undefined, _),
@@ -255,9 +270,22 @@ export const RoiManagerModal: React.FC = () => {
             <Button variant="secondary" size="xs" data-testid="roi-select-invert-btn" disabled={filteredRegions.length === 0} onClick={() => setSelectedRegionIds(orderedIds.filter((id) => !selectedSet.has(id)))}><Trans>Invert</Trans></Button>
             <Button variant="secondary" size="xs" data-testid="roi-select-clear-btn" disabled={selectedRegionIds.length === 0} onClick={() => setSelectedRegionIds([])}><Trans>Clear</Trans></Button>
             <span className="h-4 w-px mx-0.5" style={{ background: 'var(--border-subtle)' }} />
-            <IconButton variant="ghost" size="xs" data-testid="roi-modal-rename-btn" disabled={selectedRegionIds.length !== 1 || !primaryRegionId} aria-label={_(msg`Rename region`)} title={_(msg`Rename region`)} onClick={() => { const reg = regions.find((r) => r.id === primaryRegionId); if (reg) { setRenamingId(reg.id); setDraftName(reg.name); } }}>
+            <IconButton variant="ghost" size="xs" data-testid="roi-modal-rename-btn" disabled={selectedRegionIds.length !== 1 || !primaryRegionId || Boolean(primarySelectedRegion?.locked)} aria-label={_(msg`Rename region`)} title={_(msg`Rename region`)} onClick={() => { const reg = regions.find((r) => r.id === primaryRegionId); if (reg && !reg.locked) { setRenamingId(reg.id); setDraftName(reg.name); } }}>
               <Pencil className="w-3.5 h-3.5" />
             </IconButton>
+            <button
+              type="button"
+              data-testid="roi-modal-lock-btn"
+              disabled={selectedRegionIds.length === 0}
+              aria-pressed={allSelectedLocked}
+              aria-label={allSelectedLocked ? _(msg`Unlock selected regions`) : _(msg`Lock selected regions`)}
+              title={allSelectedLocked ? _(msg`Unlock selected regions`) : _(msg`Lock selected regions`)}
+              onClick={() => setRegionsLocked(selectedRegionIds, !allSelectedLocked)}
+              className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors disabled:opacity-40"
+              style={painterLitChipStyle(allSelectedLocked)}
+            >
+              {allSelectedLocked ? <Unlock className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+            </button>
             <IconButton variant="ghost" size="xs" data-testid="roi-modal-focus-btn" disabled={!primaryRegionId} aria-label={_(msg`Focus camera on region`)} title={_(msg`Focus camera on region`)} onClick={() => { if (primaryRegionId) focusPainterRoiInViewport(primaryRegionId, regions, currentModelId); }}>
               <Crosshair className="w-3.5 h-3.5" />
             </IconButton>
@@ -267,19 +295,19 @@ export const RoiManagerModal: React.FC = () => {
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
-            <select data-testid="roi-bulk-reassign-select" aria-label={_(msg`Bulk reassign stack`)} disabled={selectedRegionIds.length === 0} value="" onChange={(e) => handleAssignStack(selectedRegionIds, e.target.value)} className="ui-select h-7 w-44 text-xs">
+            <select data-testid="roi-bulk-reassign-select" aria-label={_(msg`Bulk reassign stack`)} disabled={unlockedSelectedIds.length === 0} value="" onChange={(e) => handleAssignStack(unlockedSelectedIds, e.target.value)} className="ui-select h-7 w-44 text-xs">
               <option value="">{_(msg`Reassign Stack...`)}</option>
               {bulkStackOptions.map((opt) => (
                 <option key={opt.value} value={opt.value}>{opt.label}</option>
               ))}
             </select>
-            <Button variant="danger" size="xs" data-testid="roi-delete-selected-btn" disabled={selectedRegionIds.length === 0} onClick={() => removeRegionsWithSupports(selectedRegionIds)} className="gap-1">
+            <Button variant="danger" size="xs" data-testid="roi-delete-selected-btn" disabled={unlockedSelectedIds.length === 0} onClick={() => removeRegionsWithSupports(unlockedSelectedIds)} className="gap-1">
               <Trash2 className="w-3 h-3" />
-              {formatDeleteSelectedBtn(fmt.number(selectedRegionIds.length), _)}
+              {formatDeleteSelectedBtn(fmt.number(unlockedSelectedIds.length), _)}
             </Button>
-            <Button variant="secondary" size="xs" data-testid="roi-delete-filtered-btn" disabled={filteredRegions.length === 0} onClick={() => removeRegionsWithSupports(orderedIds)} className="gap-1" style={{ color: 'var(--danger)' }}>
+            <Button variant="secondary" size="xs" data-testid="roi-delete-filtered-btn" disabled={unlockedFilteredIds.length === 0} onClick={() => removeRegionsWithSupports(unlockedFilteredIds)} className="gap-1" style={{ color: 'var(--danger)' }}>
               <Trash2 className="w-3 h-3" />
-              {formatDeleteFilteredBtn(fmt.number(filteredRegions.length), _)}
+              {formatDeleteFilteredBtn(fmt.number(unlockedFilteredIds.length), _)}
             </Button>
           </div>
         </div>
@@ -318,25 +346,32 @@ export const RoiManagerModal: React.FC = () => {
                       key={region.id}
                       data-testid={`roi-modal-row-${region.id}`}
                       data-selected={isSelected ? 'true' : 'false'}
+                      data-locked={region.locked ? 'true' : 'false'}
                       aria-selected={isSelected}
                       onClick={(e) => selectRegion(region.id, { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, orderedIds })}
                       className="border-b cursor-pointer select-none transition-colors"
                       style={{
                         borderColor: 'var(--border-subtle)',
                         background: isSelected ? 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)' : 'transparent',
+                        opacity: region.locked ? 0.58 : undefined,
                       }}
                     >
                       <td className="py-1.5 pl-4 pr-2 max-w-[220px]">
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="w-2.5 h-2.5 rounded-full shrink-0 border" style={{ backgroundColor: slot?.color ?? 'var(--accent)', borderColor: 'var(--border-strong)' }} />
-                          {renamingId === region.id ? (
+                          {renamingId === region.id && !region.locked ? (
                             <div className="flex items-center gap-1 flex-1 min-w-0" onClick={(e) => e.stopPropagation()}>
                               <Input value={draftName} onChange={(e) => setDraftName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') commitRename(region.id); if (e.key === 'Escape') setRenamingId(null); }} className="h-6 flex-1 text-xs" autoFocus />
                               <IconButton variant="ghost" size="xs" aria-label={_(msg`Save name`)} onClick={() => commitRename(region.id)}><Check className="w-3 h-3" style={{ color: 'var(--success)' }} /></IconButton>
                               <IconButton variant="ghost" size="xs" aria-label={_(msg`Cancel rename`)} onClick={() => setRenamingId(null)}><X className="w-3 h-3" /></IconButton>
                             </div>
                           ) : (
-                            <span onDoubleClick={(e) => { e.stopPropagation(); setRenamingId(region.id); setDraftName(region.name); }} className="truncate font-medium" style={{ color: 'var(--text-strong)' }}>{region.name}</span>
+                            <>
+                              <span onDoubleClick={(e) => { e.stopPropagation(); if (region.locked) return; setRenamingId(region.id); setDraftName(region.name); }} className="truncate font-medium" style={{ color: 'var(--text-strong)' }}>{region.name}</span>
+                              {region.locked && (
+                                <Lock data-testid={`roi-locked-badge-${region.id}`} className="w-3 h-3 shrink-0" style={{ color: 'var(--text-muted)' }} />
+                              )}
+                            </>
                           )}
                         </div>
                       </td>
@@ -346,7 +381,7 @@ export const RoiManagerModal: React.FC = () => {
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>{region.meanOverhangDeg !== undefined ? fmt.quantity(region.meanOverhangDeg, 0, 'degree') : '—'}</td>
                       <td className="py-1.5 px-2 text-right font-mono tabular-nums" style={{ color: 'var(--text-muted)' }}>{`${fmt.number(pts)} / ${fmt.number(sup)}`}</td>
                       <td className="py-1.5 pl-2 pr-4" onClick={(e) => e.stopPropagation()}>
-                        <select data-testid={`roi-modal-stack-select-${region.id}`} aria-label={_(msg`Assign region stack`)} title={stackTooltip} value={rowOptionValue} onChange={(e) => handleAssignStack([region.id], e.target.value)} className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 w-44 text-[11px]">
+                        <select data-testid={`roi-modal-stack-select-${region.id}`} aria-label={_(msg`Assign region stack`)} title={stackTooltip} disabled={region.locked} value={rowOptionValue} onChange={(e) => handleAssignStack([region.id], e.target.value)} className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 w-44 text-[11px]">
                           {rowOptions.map((opt) => (
                             <option key={opt.value} value={opt.value}>{opt.label}</option>
                           ))}

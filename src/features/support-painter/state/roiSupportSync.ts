@@ -82,8 +82,8 @@ export function computeRemoveRegionsWithSupports(
   currentActiveRegionId: string | null,
   tree: OverlayTreeManager | undefined,
 ): CompoundDeleteResult | null {
-  const existing = new Set(currentRegions.map((r) => r.id));
-  const validIds = Array.from(new Set(regionIds.filter((id) => existing.has(id))));
+  const unlockedIds = new Set(currentRegions.filter((r) => !r.locked).map((r) => r.id));
+  const validIds = Array.from(new Set(regionIds.filter((id) => unlockedIds.has(id))));
   if (validIds.length === 0) return null;
   const validSet = new Set(validIds);
   const beforeTree = tree ? tree.serialize() : '';
@@ -399,26 +399,39 @@ export function computeClearAllPaintWithSupports(
   currentActiveRegionId: string | null,
   tree: OverlayTreeManager | undefined,
 ): CompoundDeleteResult | null {
-  if (currentRegions.length === 0 && (!tree || tree.getFaceCount() === 0)) return null;
+  const lockedRegions = currentRegions.filter((r) => r.locked);
+  const unlockedRegions = currentRegions.filter((r) => !r.locked);
+  if (unlockedRegions.length === 0 && (lockedRegions.length > 0 || !tree || tree.getFaceCount() === 0)) return null;
   const beforeTree = tree ? tree.serialize() : '';
   const beforeRegions = serializePaintRegions(currentRegions);
-  const roiIds = currentRegions.map((r) => r.id);
+  const removedIds = unlockedRegions.map((r) => r.id);
 
-  tree?.clearAll();
-  tree?.notify();
-  const { supportReplace } = purgeRoiSupportsWithSnapshot(roiIds);
+  if (tree) {
+    if (lockedRegions.length > 0) {
+      for (let i = 0; i < removedIds.length; i++) tree.clearRegion(removedIds[i]);
+    } else {
+      tree.clearAll();
+    }
+    tree.notify();
+  }
+  const nextRegions = clonePaintRegions(lockedRegions);
+  const lockedSet = new Set(lockedRegions.map((r) => r.id));
+  const nextActiveRegionId = currentActiveRegionId && lockedSet.has(currentActiveRegionId)
+    ? currentActiveRegionId
+    : (nextRegions[0]?.id ?? null);
+  const { supportReplace } = purgeRoiSupportsWithSnapshot(removedIds);
 
   return {
-    nextRegions: [],
-    nextActiveRegionId: null,
+    nextRegions,
+    nextActiveRegionId,
     historyPayload: {
       modelId,
       beforeTree,
       afterTree: tree ? tree.serialize() : '',
       beforeRegions,
-      afterRegions: [],
+      afterRegions: serializePaintRegions(nextRegions),
       beforeActiveRegionId: currentActiveRegionId,
-      afterActiveRegionId: null,
+      afterActiveRegionId: nextActiveRegionId,
       ...(supportReplace ? { supportReplace } : {}),
     },
   };

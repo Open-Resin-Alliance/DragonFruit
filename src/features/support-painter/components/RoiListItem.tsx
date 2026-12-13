@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useState } from 'react';
-import { Check, X } from 'lucide-react';
+import { Check, Lock, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import type { MessageDescriptor } from '@lingui/core';
@@ -118,7 +118,7 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
 
   const slot = slots.find((s) => s.id === region.slotId);
   const displayName = region.name || formatFallbackRoiName(region.id.slice(0, 6), _);
-  const renaming = isRenaming || localRenaming;
+  const renaming = !region.locked && (isRenaming || localRenaming);
   const effectiveConfig = resolveEffectiveRegionSlotConfig(region, slotConfigs);
   const stackTooltip = formatStackSummaryTooltip(slot, effectiveConfig, studioPresets, _, region.stackOverride?.presetId ?? slot?.presetId);
   const stackOptions = buildRoiStackDropdownOptions(slots, slotConfigs, savedPresets, region, _);
@@ -126,6 +126,7 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
   const trisAreaText = formatTrisArea(fmt.number(region.faceIds.size), fmt.quantity(region.surfaceAreaMm2, 1, 'mm2'), _);
 
   const beginRename = () => {
+    if (region.locked) return;
     setDraftName(displayName);
     if (onStartRename) onStartRename();
     else setLocalRenaming(true);
@@ -149,12 +150,14 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
     <div
       data-testid={`roi-item-${region.id}`}
       data-selected={isSelected ? 'true' : 'false'}
+      data-locked={region.locked ? 'true' : 'false'}
       aria-selected={isSelected}
       onClick={onSelect}
       className="relative flex flex-col gap-1 rounded-md border px-2 py-1.5 cursor-pointer transition-colors select-none"
       style={{
         background: isSelected ? 'color-mix(in srgb, var(--accent), var(--surface-0) 86%)' : 'var(--surface-0)',
         borderColor: isSelected ? 'var(--accent)' : (isIsolated ? 'var(--accent-secondary)' : 'var(--border-subtle)'),
+        opacity: region.locked ? 0.58 : undefined,
       }}
     >
       {/* Line 1: Color pip + Entry Name (left) | Triangles · Area (right) */}
@@ -186,14 +189,23 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
               </IconButton>
             </div>
           ) : (
-            <span
-              onDoubleClick={(e) => { e.stopPropagation(); beginRename(); }}
-              title={displayName}
-              className="text-left text-[11px] font-medium truncate flex-1"
-              style={{ color: 'var(--text-strong)' }}
-            >
-              {displayName}
-            </span>
+            <>
+              <span
+                onDoubleClick={(e) => { e.stopPropagation(); beginRename(); }}
+                title={displayName}
+                className="text-left text-[11px] font-medium truncate flex-1"
+                style={{ color: 'var(--text-strong)' }}
+              >
+                {displayName}
+              </span>
+              {region.locked && (
+                <Lock
+                  data-testid={`roi-locked-badge-${region.id}`}
+                  className="w-3 h-3 shrink-0"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+              )}
+            </>
           )}
         </div>
 
@@ -219,6 +231,7 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
             data-testid={`roi-stack-select-${region.id}`}
             aria-label={_(msg`Assign region stack`)}
             title={stackTooltip}
+            disabled={region.locked}
             value={stackOptionValue}
             onChange={(e) => onAssignStack(e.target.value)}
             className="ui-select ui-select-filled !h-6 !min-h-0 !py-0 !pl-2 !pr-6 !text-[10.5px] w-full"

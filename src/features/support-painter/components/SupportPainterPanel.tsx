@@ -56,6 +56,7 @@ export const SupportPainterPanel: React.FC = () => {
   const updateBrush = useSupportPainterStore((s) => s.updateBrush);
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const updateRegion = useSupportPainterStore((s) => s.updateRegion);
+  const setRegionsLocked = useSupportPainterStore((s) => s.setRegionsLocked);
   const removeRegionsWithSupports = useSupportPainterStore((s) => s.removeRegionsWithSupports);
   const clearSlotPaintWithSupports = useSupportPainterStore((s) => s.clearSlotPaintWithSupports);
   const clearAllPaintWithSupports = useSupportPainterStore((s) => s.clearAllPaintWithSupports);
@@ -146,6 +147,7 @@ export const SupportPainterPanel: React.FC = () => {
                   isolation={isolation}
                   onSelectRegion={selectRegion}
                   onRenameRegion={(id, name) => updateRegion(id, { name })}
+                  onToggleLockRegions={(ids, locked) => setRegionsLocked(ids, locked)}
                   onAssignRegionStack={(id, optionValue) => {
                     const mesh = currentModelId ? (getPainterViewportContext(currentModelId)?.mesh ?? null) : null;
                     assignRegionsStackAndSync(currentModelId, [id], optionValue, mesh);

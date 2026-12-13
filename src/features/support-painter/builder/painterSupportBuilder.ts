@@ -9,6 +9,7 @@ import {
 } from '@/supports/PlacementLogic/cavityBridgePlacement';
 import { isSupportBlockedContact } from '@/supports/autoSupport/supportBlockers';
 import { buildAutoBracedSnapshot } from '@/supports/autoBracing/autoBrace';
+import { roiCascadeSeeds } from '@/supports/PlacementLogic/SupportModelLinker';
 import { SUPPORT_EDIT_REPLACE } from '@/supports/history/actionTypes';
 import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { cloneSupportState, getSnapshot, setSnapshot } from '@/supports/state';
@@ -90,6 +91,8 @@ function selectRegionsForRun(
   regions: readonly PaintRegion[],
   slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>,
   slots: readonly Pick<ColorSlot, 'id' | 'visible'>[],
+  snapshotForTrunks: SupportState,
+  isBuildRun: boolean,
   regionIds?: readonly string[],
 ): { runRegions: PaintRegion[]; targetEnforcerIds: string[] } {
   const filterSet = regionIds && regionIds.length > 0 ? new Set(regionIds) : null;
@@ -98,6 +101,7 @@ function selectRegionsForRun(
 
   for (let i = 0; i < regions.length; i++) {
     const r = regions[i];
+    if (r.kind === 'islands') continue;
     const cfg = slotConfigs[r.slotId];
     if (cfg?.isBlocker || r.slotId === 0) {
       runRegions.push(r);
@@ -105,6 +109,9 @@ function selectRegionsForRun(
     }
     if (!isEffectiveRegionVisible(r, slots)) continue;
     if (filterSet && !filterSet.has(r.id)) continue;
+    if (r.locked && isBuildRun) {
+      if (filterSet !== null || roiCascadeSeeds({ collections: snapshotForTrunks, roiIds: [r.id] }).length > 0) continue;
+    }
     runRegions.push(r);
     targetEnforcerIds.push(r.id);
   }
@@ -115,12 +122,20 @@ function runPainterPipelineForModel(
   modelId: string,
   mesh: THREE.Mesh,
   snapshotForTrunks: SupportState,
+  isBuildRun: boolean,
   options?: PainterPreviewOptions,
 ): { pipelineResult: PipelineExecutionResult; targetEnforcerIds: string[] } {
   const { regions, slots, slotConfigs } = getModelPainterData(modelId);
   const effectiveSlots = options?.slotsOverride ?? slots;
   const effectiveSlotConfigs = options?.slotConfigsOverride ?? slotConfigs;
-  const { runRegions, targetEnforcerIds } = selectRegionsForRun(regions, effectiveSlotConfigs, effectiveSlots, options?.regionIds);
+  const { runRegions, targetEnforcerIds } = selectRegionsForRun(
+    regions,
+    effectiveSlotConfigs,
+    effectiveSlots,
+    snapshotForTrunks,
+    isBuildRun,
+    options?.regionIds,
+  );
   const treeManager = useSupportPainterStore.getState().peekOverlayTreeManager(modelId);
 
   if (targetEnforcerIds.length === 0) {
@@ -294,7 +309,7 @@ export function previewSupportsFromPainter(
   options?: PainterPreviewOptions,
 ): PipelineExecutionResult {
   const { regions } = getModelPainterData(modelId);
-  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, getSnapshot(), options);
+  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, getSnapshot(), false, options);
   const store = useSupportPainterStore.getState();
   store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
   store.setShowCandidatePreview(true);
@@ -321,6 +336,8 @@ export function buildSupportsFromPainter(
     regions,
     effectiveSlotConfigs,
     options?.slotsOverride ?? slots,
+    before,
+    true,
     options?.regionIds,
   );
 
@@ -329,7 +346,7 @@ export function buildSupportsFromPainter(
     purgedCount = purgeRoiSupportsInDraft(draft, targetEnforcerIds);
   }
 
-  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, draft, options);
+  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, draft, true, options);
   const sdf = tryGetMeshSDFCache(mesh);
   const placedTips: Vec3[] = [];
   const failedCandidates: FailedPlacementCandidate[] = [];

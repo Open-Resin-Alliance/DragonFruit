@@ -204,7 +204,7 @@ export function buildAssignRegionStackPatch(
   const firstEnforcerSlot = (s.slots.find((sl) => sl.id >= 1 && !sl.isBlocker)?.id ?? 1) as ColorSlotIndex;
 
   const resolveForRegion = (r: PaintRegion): PaintRegion => {
-    if (!targetSet.has(r.id)) return r;
+    if (!targetSet.has(r.id) || r.locked) return r;
     if (optionValue === 'blocker' || optionValue === '0') {
       return { ...r, slotId: 0, stackOverride: undefined };
     }
@@ -252,6 +252,47 @@ export function buildAssignRegionStackPatch(
     ? new Map(s.regionsByModel).set(s.currentModelId, clonePaintRegions(nextRegions))
     : s.regionsByModel;
   return { regions: nextRegions, regionsByModel, overlayVersion: s.overlayVersion + 1 };
+}
+
+/** Builds a store patch setting `locked` on one or more ROIs across active and per-model state. */
+export function buildSetRegionsLockedPatch(
+  s: Pick<AssignRegionStackStateSlice, 'currentModelId' | 'regions' | 'regionsByModel' | 'overlayVersion'>,
+  regionIds: readonly string[],
+  locked: boolean,
+) {
+  const targetSet = new Set(regionIds);
+  if (targetSet.size === 0) return s;
+
+  let changed = false;
+  const nextRegions = s.regions.map((r) => {
+    if (!targetSet.has(r.id) || r.locked === locked) return r;
+    changed = true;
+    return { ...r, locked };
+  });
+  if (!changed) return s;
+
+  const regionsByModel = s.currentModelId
+    ? new Map(s.regionsByModel).set(s.currentModelId, clonePaintRegions(nextRegions))
+    : s.regionsByModel;
+  return { regions: nextRegions, regionsByModel, overlayVersion: s.overlayVersion + 1 };
+}
+
+/**
+ * Applies a partial PaintRegion patch while blocking mutations to name, slotId,
+ * stackOverride, and faceIds when the region is locked (unless unlocking via `locked: false`).
+ */
+export function applyGuardedRegionUpdate(region: PaintRegion, patch: Partial<PaintRegion>): PaintRegion {
+  if (region.locked && patch.locked !== false) {
+    if (patch.visible !== undefined && patch.visible !== region.visible) {
+      return { ...region, visible: patch.visible };
+    }
+    return region;
+  }
+  return {
+    ...region,
+    ...patch,
+    faceIds: patch.faceIds ? new Set(patch.faceIds) : region.faceIds,
+  };
 }
 
 /** Shared store patch helper for committing updated per-model regions & pruned selection. */

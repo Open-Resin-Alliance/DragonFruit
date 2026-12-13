@@ -113,6 +113,8 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   }
 
   mesh.updateMatrixWorld(true);
+  const effectiveLockedIds = new Set<string>(lockedRegionIds ?? []);
+  for (let i = 0; i < regions.length; i++) if (regions[i].locked) effectiveLockedIds.add(regions[i].id);
   const regionMap = new Map<string, PaintRegion>();
   for (let i = 0; i < regions.length; i++) regionMap.set(regions[i].id, { ...regions[i], faceIds: new Set(regions[i].faceIds) });
 
@@ -122,7 +124,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   if (mode === 'paint' && !newSeamLock) {
     let hasSameSlotCandidate = false;
     for (let i = 0; i < regions.length; i++) {
-      if (regions[i].slotId === strokeSlotId && !lockedRegionIds.has(regions[i].id)) {
+      if (regions[i].slotId === strokeSlotId && !effectiveLockedIds.has(regions[i].id)) {
         hasSameSlotCandidate = true;
         break;
       }
@@ -135,7 +137,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
       for (let i = 0; i < regions.length; i++) {
         const r = regions[i];
-        if (r.slotId === strokeSlotId && !r.stackOverride && !lockedRegionIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
+        if (r.slotId === strokeSlotId && !r.stackOverride && !effectiveLockedIds.has(r.id) && setsIntersect(r.faceIds, touchedPlus1Ring)) {
           candidates.push(r);
           candidateIds.add(r.id);
         }
@@ -192,7 +194,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     const targetIds = new Set<string>(candidateIds);
     targetIds.add(strokeRegionId);
 
-    const { leaves, components } = runSubTriangleCCL(scopeFaces, targetIds, treeManager, adjacencyMap, mesh.geometry);
+    const { leaves, components } = runSubTriangleCCL(scopeFaces, targetIds, treeManager, adjacencyMap, mesh.geometry, effectiveLockedIds);
     const supportCounts = new Map<string, number>();
     for (let i = 0; i < candidates.length; i++) supportCounts.set(candidates[i].id, countLinkedSupportsForRoi(supportSnap, candidates[i].id));
 
@@ -284,8 +286,8 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   // Step 4: Symmetric victim reconciliation (erase mode, cross-slot bisect, or newSeamLock overwrite)
   for (let i = 0; i < regions.length; i++) {
     const v = regions[i];
-    if (lockedRegionIds.has(v.id) || candidateIds.has(v.id) || !setsIntersect(v.faceIds, touchedFaces)) continue;
-    const { leaves, components } = runSubTriangleCCL(v.faceIds, new Set([v.id]), treeManager, adjacencyMap, mesh.geometry);
+    if (effectiveLockedIds.has(v.id) || candidateIds.has(v.id) || !setsIntersect(v.faceIds, touchedFaces)) continue;
+    const { leaves, components } = runSubTriangleCCL(v.faceIds, new Set([v.id]), treeManager, adjacencyMap, mesh.geometry, effectiveLockedIds);
     if (components.length === 0) {
       purgedRegionIds.add(v.id);
       regionMap.delete(v.id);
@@ -334,7 +336,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     for (const blk of affectedBlockers) {
       const buf = (slots.find((s) => s.id === blk.slotId)?.blockerBufferMm ?? 1.0) + 1.5;
       for (const other of regionMap.values()) {
-        if (!other.visible || blockerSlotSet.has(other.slotId) || !other.worldCenter || other.boundingRadiusMm === undefined) continue;
+        if (!other.visible || other.locked || other.kind === 'islands' || blockerSlotSet.has(other.slotId) || !other.worldCenter || other.boundingRadiusMm === undefined) continue;
         const d = Math.hypot(blk.worldCenter![0] - other.worldCenter[0], blk.worldCenter![1] - other.worldCenter[1], blk.worldCenter![2] - other.worldCenter[2]);
         if (d <= blk.boundingRadiusMm! + other.boundingRadiusMm + buf) affectedRegionIds.add(other.id);
       }
