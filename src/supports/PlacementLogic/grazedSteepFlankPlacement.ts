@@ -45,10 +45,11 @@ export function resolveGrazedSteepAnglePlacement(args: {
     isOverriddenBand: boolean;
     isPreview: boolean;
     overrides?: TrunkBuildInput['overrides'];
+    contactOverrideSettings?: SupportSettings;
     snapshot?: SupportState;
     resolveBridge: ManualEscapeResolveFn;
 }): GrazedSteepAngleOutcome {
-    const { hit, tipPos, tipNormal, modelId, mesh, settings, isGridMode, isOverriddenBand, isPreview, overrides, snapshot, resolveBridge } = args;
+    const { hit, tipPos, tipNormal, modelId, mesh, settings, isGridMode, isOverriddenBand, isPreview, overrides, contactOverrideSettings, snapshot, resolveBridge } = args;
     if (!mesh) return { kind: 'reject' };
     const effectiveSnapshot = snapshot ?? getSnapshot();
 
@@ -101,6 +102,7 @@ export function resolveGrazedSteepAnglePlacement(args: {
                     mesh: undefined,
                     isPreview: true,
                     overrides,
+                    contactOverrideSettings,
                 });
                 if (
                     decision.kind === 'place'
@@ -155,6 +157,7 @@ export function resolveGrazedSteepAnglePlacement(args: {
                     mesh,
                     isPreview,
                     overrides,
+                    contactOverrideSettings,
                 });
                 if (
                     decision.kind === 'place'

@@ -6,10 +6,10 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { Button, IconButton, Toggle } from '@/components/atoms';
+import { Button, IconButton } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { buildSupportsFromPainter, previewSupportsFromPainter } from '../builder/painterSupportBuilder';
-import type { FailedPlacementCandidate, ModifierOperationType, PipelineExecutionResult } from '../core/types';
+import { STAGE_COLORS, type FailedPlacementCandidate, type ModifierOperationType, type PipelineExecutionResult } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
 import { useModelDirtySinceBuild } from '../viewport/viewportHoverState';
@@ -17,9 +17,9 @@ import { useModelDirtySinceBuild } from '../viewport/viewportHoverState';
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const STAGE_CHIPS: ReadonlyArray<{ key: ModifierOperationType; label: MessageDescriptor; color: string }> = [
-  { key: 'minima', label: msg`Minima`, color: '#38BDF8' },
-  { key: 'perimeter', label: msg`Perimeter`, color: '#34D399' },
-  { key: 'infill', label: msg`Infill`, color: '#A78BFA' },
+  { key: 'minima', label: msg`Minima`, color: STAGE_COLORS.minima },
+  { key: 'perimeter', label: msg`Perimeter`, color: STAGE_COLORS.perimeter },
+  { key: 'infill', label: msg`Infill`, color: STAGE_COLORS.infill },
 ];
 
 const chipStyle = (active: boolean): React.CSSProperties => ({
@@ -61,8 +61,6 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const isDirtySinceBuild = useModelDirtySinceBuild(currentModelId);
 
-  const autoBraceGeneratedSupports = useSupportPainterStore((s) => s.autoBraceGeneratedSupports);
-  const setAutoBraceGeneratedSupports = useSupportPainterStore((s) => s.setAutoBraceGeneratedSupports);
   const setIsolatedStage = useSupportPainterStore((s) => s.setIsolatedStage);
   const setActiveFailureIndex = useSupportPainterStore((s) => s.setActiveFailureIndex);
   const setFailedCandidates = useSupportPainterStore((s) => s.setFailedCandidates);
@@ -112,17 +110,6 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
       className="flex flex-col gap-1.5 rounded-md border p-2"
       style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}
     >
-      <div className="flex items-center justify-between gap-2 text-[10.5px]">
-        <span style={{ color: 'var(--text-muted)' }}><Trans>Auto-Brace</Trans></span>
-        <Toggle
-          size="sm"
-          data-testid="auto-brace-toggle"
-          label={_(msg`Auto-Brace`)}
-          checked={autoBraceGeneratedSupports}
-          onChange={setAutoBraceGeneratedSupports}
-        />
-      </div>
-
       <div className="flex items-center gap-1.5">
         <Button variant="secondary" size="sm" data-testid="preview-candidates-btn" disabled={!currentModelId || !hasEnforcerRegions} onClick={handlePreview} className="flex-1 gap-1">
           <Eye className="w-3.5 h-3.5" />

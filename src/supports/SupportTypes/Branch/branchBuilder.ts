@@ -391,7 +391,7 @@ export function buildBranchData(input: BranchBuildInput): BranchBuildResult {
     const tipProfile: SupportTipProfile = input.tipProfile ?? {
         type: 'disk',
         contactDiameterMm: input.tipContactDiameterMm ?? settings.tip.contactDiameterMm,
-        bodyDiameterMm: settings.tip.bodyDiameterMm,
+        bodyDiameterMm: input.shaftDiameterMm ?? settings.tip.bodyDiameterMm,
         lengthMm: settings.tip.lengthMm,
         penetrationMm: settings.tip.penetrationMm,
         diskThicknessMm: 0.1,

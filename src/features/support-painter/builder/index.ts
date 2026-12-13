@@ -2,6 +2,7 @@ export {
   getSlot0MacroTriangles,
   isPointInSlot0Blocker,
   registerPainterHostBridges,
+  resolveEffectiveSupportPresetId,
   resolvePainterGuidanceAtHit,
   resolveSlotAndStageSettings,
 } from './presetMapping';

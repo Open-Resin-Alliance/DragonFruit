@@ -19,7 +19,7 @@ import {
 } from '../core/types';
 import {
   createDefaultOperation, createDefaultSlotPipelineConfig, patchModifierStage,
-  resolvePresetOperations, upsertCustomPreset,
+  resolvePresetDefaults, resolvePresetOperations, upsertCustomPreset,
 } from '../state/presetLibrary';
 import { cloneColorSlots, cloneSlotConfigs, createRegionUuid } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
@@ -131,13 +131,20 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
     if (selectedSlot.id === 0 || selectedSlot.isBlocker) return;
     const nextOps = resolvePresetOperations(selectedSlot.id, presetId, savedPresets);
     if (!nextOps) return;
-    setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], operations: nextOps } }));
+    const defaults = resolvePresetDefaults(presetId, savedPresets);
+    setDraftSlotConfigs((prev) => ({
+      ...prev,
+      [selectedSlot.id]: { ...prev[selectedSlot.id], ...(defaults ?? {}), operations: nextOps },
+    }));
     setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId } : s)));
     setActiveTab('slots');
   };
 
   const handleSavePreset = (name: string) => {
-    const res = upsertCustomPreset(savedPresets, name, selectedConfig.operations, createRegionUuid);
+    const res = upsertCustomPreset(savedPresets, name, selectedConfig.operations, createRegionUuid, {
+      supportPresetId: selectedConfig.supportPresetId,
+      autoBrace: selectedConfig.autoBrace,
+    });
     if (!res) return null;
     useSupportPainterStore.setState({ savedPresets: res.nextPresets });
     setDraftSlots((prev) => prev.map((s) => (s.id === selectedSlot.id ? { ...s, presetId: res.preset.id } : s)));
@@ -227,6 +234,12 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
               onUpdateBlockerBuffer={(blockerBufferMm) => {
                 setDraftSlots((prev) => prev.map((s) => (s.id === 0 ? { ...s, blockerBufferMm } : s)));
                 setDraftSlotConfigs((prev) => ({ ...prev, 0: { ...prev[0], blockerBufferMm } }));
+              }}
+              onUpdateSupportPreset={(supportPresetId) => {
+                setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], supportPresetId } }));
+              }}
+              onUpdateAutoBrace={(autoBrace) => {
+                setDraftSlotConfigs((prev) => ({ ...prev, [selectedSlot.id]: { ...prev[selectedSlot.id], autoBrace } }));
               }}
               onAddOperation={(type: ModifierOperationType) => updateSelectedOps((ops) => [...ops, createDefaultOperation(type, selectedSlot.id)])}
               onUpdateOperation={(id, patch) => updateSelectedOps((ops) => ops.map((op) => (op.id === id ? patchModifierStage(op, patch) : op)))}

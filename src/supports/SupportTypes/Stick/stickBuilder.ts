@@ -5,6 +5,7 @@ import type { ContactCone, SupportTipProfile } from '../../SupportPrimitives/Con
 import { getSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { calculateDiskThickness } from '../../SupportPrimitives/ContactDisk/contactDiskUtils';
 import { getScopedTipConeOverrides, getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { getJointDiameter } from '../../constants';
 import { isShaftBlocked } from '../../PlacementLogic/CollisionAvoidance';
 import { checkShaftCollision } from '../../PlacementLogic/CollisionUtils';
@@ -24,6 +25,8 @@ export interface StickBuildInput {
     mesh?: THREE.Mesh;
     edgeSafeguards?: boolean;
     origin?: SupportOrigin;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 export interface StickBuildResult {
@@ -73,7 +76,7 @@ function clampConeLengthToFreeGap(
 export function buildStick(input: StickBuildInput): StickBuildResult {
     const { modelId, aPos, aNormal, bPos, bNormal, mesh } = input;
 
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
 
     // Auto-support tier overrides (absent for manual placement). The tier
     // band sizes the stick; the active Support Studio preset must not, or an

@@ -615,7 +615,11 @@ function doesPresetMatchSettings(presetSettings: SupportSettings, current: Suppo
         && current.tip.lengthMm === presetSettings.tip.lengthMm
         && current.tip.penetrationMm === presetSettings.tip.penetrationMm
         && (current.tip.breakpointMm ?? 0) === (presetSettings.tip.breakpointMm ?? 0)
-        && JSON.stringify(current.shaft) === JSON.stringify(presetSettings.shaft)
+        && current.shaft.shape === presetSettings.shaft.shape
+        && current.shaft.diameterMm === presetSettings.shaft.diameterMm
+        && (current.shaft.secondaryDiameterMm ?? current.shaft.diameterMm) === (presetSettings.shaft.secondaryDiameterMm ?? presetSettings.shaft.diameterMm)
+        && current.shaft.isStraight === presetSettings.shaft.isStraight
+        && (current.shaft.maxAngleDeg ?? 80) === (presetSettings.shaft.maxAngleDeg ?? 80)
         && JSON.stringify(current.roots) === JSON.stringify(presetSettings.roots)
         && JSON.stringify(current.baseFlare) === JSON.stringify(presetSettings.baseFlare)
     );

@@ -56,4 +56,6 @@ export interface DecideGridPlacementArgs {
     overrides?: SizeOverrides;
     /** Cavity boundary tester so near-plate overrides avoid shooting through drain holes. */
     cavity?: CavityTester;
+    /** Optional explicit settings forwarded into contact overrides (e.g. Support Painter presets). */
+    contactOverrideSettings?: SupportSettings;
 }

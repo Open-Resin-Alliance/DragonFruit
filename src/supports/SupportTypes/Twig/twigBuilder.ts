@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { ContactDisk, Joint, Segment, SupportOrigin, Twig, Vec3, LimitationCode } from '../../types';
 import type { ContactDiskProfile } from '../../SupportPrimitives/ContactCone/types';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { twigDiskJointStandoff } from './twigJointStandoff';
 import { twigJointDiameterForLocalDiameter } from './twigTaper';
 import { checkShortBridgeCollision } from '../../PlacementLogic/CollisionUtils';
@@ -28,6 +29,8 @@ export interface TwigBuildInput {
     edgeSafeguards?: boolean;
     /** Auto-support origin stamped onto the built Twig entity when present. */
     origin?: SupportOrigin;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 export interface TwigBuildResult {
@@ -44,7 +47,7 @@ const _axisB = new THREE.Vector3();
 export function buildTwig(input: TwigBuildInput): TwigBuildResult {
     const { modelId, aPos, aNormal, bPos, bNormal, mesh } = input;
 
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
 
     const diskProfile: ContactDiskProfile = {
         type: 'disk',

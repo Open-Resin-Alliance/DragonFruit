@@ -179,6 +179,7 @@ function stumpModelCollision(stump: Stump, mesh: THREE.Mesh | undefined): 'COLLI
 registerContactOverride('stump', (request) => {
     const mesh = request.mesh as THREE.Mesh | undefined;
     const overrides = request.overrides;
+    const settings = request.settings;
     const validateBuiltStump = (built: StumpBuildResult): 'STUMP_BELOW_ROOT' | 'COLLISION_WITH_MODEL' | null => {
         const { stump } = built;
         const jointZ = stump.joint.pos.z;
@@ -234,6 +235,7 @@ registerContactOverride('stump', (request) => {
             modelId: request.modelId,
             mesh,
             overrides,
+            settings,
         });
         return toResult(built, 'STUMP_BELOW_ROOT');
     }
@@ -245,10 +247,13 @@ registerContactOverride('stump', (request) => {
         const gy = snapToGridIndex(request.tipPos.y, s) * s;
         const nodeKey = gridNodeKeyFromXY(gx, gy, s);
         const raft = getRaftSettingsForModel(request.modelId);
+        const useExplicitSettings = settings !== undefined && overrides === undefined;
+        const baseDiskHeight = useExplicitSettings ? settings.roots.diskHeightMm : 0.1;
+        const baseConeHeight = useExplicitSettings ? settings.roots.coneHeightMm : 1.0;
         const effectiveRootHeight = raft.bottomMode !== 'off' && (raft.thickness ?? 0) > 0
-            ? Math.max(1.0, (raft.thickness ?? 0) + 0.5)
-            : 1.0;
-        const targetSocketZ = 0.1 + effectiveRootHeight;
+            ? Math.max(baseConeHeight, (raft.thickness ?? 0) + 0.5)
+            : baseConeHeight;
+        const targetSocketZ = baseDiskHeight + effectiveRootHeight;
         if (
             !request.occupiedGridNodes?.has(nodeKey)
             && request.tipPos.z > targetSocketZ + 0.05
@@ -260,6 +265,7 @@ registerContactOverride('stump', (request) => {
                 modelId: request.modelId,
                 mesh,
                 overrides,
+                settings,
                 targetSocketXY: { x: gx, y: gy },
             });
             if (
@@ -278,6 +284,7 @@ registerContactOverride('stump', (request) => {
         modelId: request.modelId,
         mesh,
         overrides,
+        settings,
     });
     const baseRefusal = validateBuiltStump(baseAttempt);
     if (!baseRefusal) {
@@ -285,7 +292,7 @@ registerContactOverride('stump', (request) => {
     }
 
     if (baseRefusal === 'COLLISION_WITH_MODEL' && mesh) {
-        const tipSettings = getSettings().tip;
+        const tipSettings = (settings ?? getSettings()).tip;
         const { coneAxis } = resolveConeAxisPolicy({
             surfaceNormal: request.tipNormal,
             coneAngleMode: tipSettings.coneAngleMode ?? 'normal',
@@ -314,6 +321,7 @@ registerContactOverride('stump', (request) => {
                     modelId: request.modelId,
                     mesh,
                     overrides,
+                    settings,
                     coneAxisOverride: { x: bx / blen, y: by / blen, z: bz / blen },
                 });
                 if (validateBuiltStump(steeredAttempt) === null) {

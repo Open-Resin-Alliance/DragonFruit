@@ -6,6 +6,7 @@ import type { ContactCone, LeafCapAnchor, SupportTipProfile } from '../../Suppor
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import type { SupportData } from '../../rendering/SupportBuilder';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { applySizingOverridesToSettings } from '../../autoSupport/parameterSizing';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
 import { v4 as uuidv4 } from 'uuid';
@@ -20,6 +21,8 @@ export interface LeafBuildInput {
     tipContactDiameterMm?: number;
     mesh?: THREE.Mesh;
     capAnchor?: LeafCapAnchor;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 export interface LeafBuildResult {
@@ -67,7 +70,7 @@ function computeLeafConeAxisAndLength(
 
 export function buildLeafData(input: LeafBuildInput): LeafBuildResult {
     const { tipPos, surfaceNormal, modelId, parentKnot, hostDiameterMm, mesh } = input;
-    const settings = getSettings();
+    const settings = input.settings ?? getSettings();
     // Auto-support tier override — absent for manual placement (global band).
     const tipContactDiameterMm = input.tipContactDiameterMm ?? settings.tip.contactDiameterMm;
     const settingsCodeHex = encodeSupportSettingsHex(applySizingOverridesToSettings(settings, {

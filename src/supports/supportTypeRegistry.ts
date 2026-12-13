@@ -3,6 +3,7 @@ import { SUPPORT_UPDATE_TRUNK, SUPPORT_UPDATE_BRANCH } from './history/actionTyp
 import type { SupportHistoryActionType } from './history/actionTypes';
 import { ANCHOR_HEIGHT_THRESHOLD_MM } from './autoSupport/constants';
 import { getSettings } from './Settings/state';
+import type { SupportSettings } from './Settings/types';
 
 /**
  * The sidebar's tabs, by the PAGE each opens rather than by a type.
@@ -1580,6 +1581,8 @@ export interface ContactBridgeRequest {
     manual?: boolean;
     /** Optional auto-support origin stamped onto origin-capable bridge types (e.g. twig). */
     origin?: SupportOriginId;
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 /**
@@ -1695,6 +1698,8 @@ export interface ContactOverrideRequest {
         isInsideVoid(pos: { x: number; y: number; z: number }, modelId?: string): boolean;
         distanceToSurface(pos: { x: number; y: number; z: number }, modelId?: string): number;
     };
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 /**

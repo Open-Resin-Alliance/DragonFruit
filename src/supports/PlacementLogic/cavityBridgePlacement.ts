@@ -201,6 +201,7 @@ export function buildCavityBridge(
                 bNormal,
                 shaftDiameterMm: sizing?.shaftDiameterMm,
                 tipContactDiameterMm: sizing?.tipContactDiameterMm,
+                ...(options?.settings ? { settings: options.settings } : {}),
                 ...(sizing?.origin ? { origin: sizing.origin } : {}),
             });
             if (!built) return null;
@@ -262,6 +263,7 @@ export function buildCavityBridge(
                 manual: true,
                 origin: sizing?.origin ?? 'spike',
                 mesh,
+                ...(options?.settings ? { settings: options.settings } : {}),
             });
             if (!built || built.error) return null;
             const entity = built.entity as BridgingEntity;
@@ -331,6 +333,7 @@ export function buildCavityBridge(
         bNormal,
         shaftDiameterMm: sizing?.shaftDiameterMm,
         tipContactDiameterMm: sizing?.tipContactDiameterMm,
+        ...(options?.settings ? { settings: options.settings } : {}),
         ...(sizing?.origin ? { origin: sizing.origin } : {}),
         ...(coldStickPreview ? {} : { mesh }),
     });

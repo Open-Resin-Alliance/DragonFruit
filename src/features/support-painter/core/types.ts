@@ -132,6 +132,12 @@ export interface ChalkAnchor { point: THREE.Vector3; normal: THREE.Vector3; scre
 export type TransferCurveType = 'linear' | 'sigmoid' | 'parabolic' | 'cubicBezier';
 export type SuppressionScope = 'none' | 'current' | 'all';
 export type ModifierOperationType = 'minima' | 'perimeter' | 'infill';
+
+export const STAGE_COLORS: Record<ModifierOperationType, string> = {
+  minima: '#00FF00',
+  perimeter: '#1D4ED8',
+  infill: '#00E5FF',
+};
 export type PerimeterPlacementMode = 'boundary' | 'midline' | 'ridge';
 export type InfillPatternType = 'poisson' | 'grid' | 'honeycomb' | 'concentric';
 
@@ -185,6 +191,8 @@ export interface SlotPipelineConfig {
   slotId: ColorSlotIndex;
   isBlocker: boolean;
   blockerBufferMm: number;
+  supportPresetId?: string | null;
+  autoBrace?: boolean;
   operations: ModifierStageConfig[];
 }
 

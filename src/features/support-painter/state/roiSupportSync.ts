@@ -328,8 +328,9 @@ export function buildCommitSlotConfigOpsPatch(
   slotId: ColorSlotIndex,
   operations: ModifierStageConfig[],
   slotsOverride?: ColorSlot[],
+  configPatch?: Partial<Pick<SlotPipelineConfig, 'supportPresetId' | 'autoBrace' | 'blockerBufferMm'>>,
 ) {
-  const slotConfigs = { ...s.slotConfigs, [slotId]: { ...s.slotConfigs[slotId], operations } };
+  const slotConfigs = { ...s.slotConfigs, [slotId]: { ...s.slotConfigs[slotId], ...configPatch, operations } };
   const slots = slotsOverride ?? s.slots;
   return {
     slots,

@@ -390,12 +390,13 @@ function branchCollidesWithMesh(
     tipNormal: Vec3,
     _modelId: string,
     mesh: THREE.Mesh,
-    shaftDiameterMm: number
+    shaftDiameterMm: number,
+    settings?: DecideGridPlacementArgs['settings'],
 ): boolean {
     const radius = shaftDiameterMm / 2 + 0.25;
 
-    const settings = getSettings();
-    const nominalConeLengthMm = settings.tip.lengthMm;
+    const resolvedSettings = settings ?? getSettings();
+    const nominalConeLengthMm = resolvedSettings.tip.lengthMm;
     const socketApprox: Vec3 = {
         x: tipPos.x + tipNormal.x * nominalConeLengthMm,
         y: tipPos.y + tipNormal.y * nominalConeLengthMm,
@@ -496,6 +497,7 @@ function tryBuildAutoLeafDecision(args: {
         hostDiameterMm,
         tipContactDiameterMm,
         mesh,
+        settings,
         ...(capAnchor ? { capAnchor } : {}),
     });
     // A leaf is one tapered cone: refuse it when that frustum clips the model.
@@ -673,7 +675,7 @@ function selectAttachmentDecision(args: {
             };
 
             if (mesh) {
-                const collides = branchCollidesWithMesh(knot, tipPos, tipNormal, modelId, mesh, shaftDiameterMm);
+                const collides = branchCollidesWithMesh(knot, tipPos, tipNormal, modelId, mesh, shaftDiameterMm, settings);
                 if (collides) continue;
             }
 
@@ -726,6 +728,7 @@ function selectAttachmentDecision(args: {
                 mesh,
                 shaftDiameterMm: shaftMm,
                 tipContactDiameterMm,
+                settings,
             });
             let { branch, supportData } = buildAt(flooredShaftMm);
             // The floor is a fit rule for the step at the knot, not a licence to
@@ -733,7 +736,7 @@ function selectAttachmentDecision(args: {
             // one did, fall back to the band — the member the pre-floor run placed.
             if (flooredShaftMm > bandShaftMm
                 && mesh
-                && branchCollidesWithMesh(knot, tipPos, tipNormal, modelId, mesh, flooredShaftMm)) {
+                && branchCollidesWithMesh(knot, tipPos, tipNormal, modelId, mesh, flooredShaftMm, settings)) {
                 ({ branch, supportData } = buildAt(bandShaftMm));
             }
             perfMeasureWithSpike('grid:branch-build', 'branch:build');
@@ -885,6 +888,7 @@ export function decideGridPlacement(args: DecideGridPlacementArgs): GridPlacemen
             grid: settings.grid,
             occupiedGridNodes: new Set(hostsByNode.keys()),
             cavity: args.cavity,
+            ...(args.contactOverrideSettings ? { settings: args.contactOverrideSettings } : {}),
         });
         if (!built) {
             // A claimed band that cannot build rejects here rather than falling

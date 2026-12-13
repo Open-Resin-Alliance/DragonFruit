@@ -212,7 +212,11 @@ function collectSegmentExtrema(segments: SegmentSample[]): {
  * Endpoints now come from the shared walker, and which types take part is
  * declared as `isAutoBraceable`.
  */
-function buildSupportSamples(snapshot: SupportState, targetModelId?: string): SupportSample[] {
+function buildSupportSamples(
+    snapshot: SupportState,
+    targetModelId?: string,
+    supportIds?: ReadonlySet<string>,
+): SupportSample[] {
     const supports: SupportSample[] = [];
 
     for (const descriptor of SUPPORT_TYPES) {
@@ -233,6 +237,7 @@ function buildSupportSamples(snapshot: SupportState, targetModelId?: string): Su
         )?.field;
 
         for (const entity of Object.values(collection ?? {})) {
+            if (supportIds && !supportIds.has(entity.id)) continue;
             const resolvedModelId = entity.modelId ?? (entity.rootId ? snapshot.roots[entity.rootId]?.modelId : undefined) ?? '';
             if (targetModelId && resolvedModelId !== targetModelId) continue;
 
@@ -381,6 +386,7 @@ function buildGroupPairs(
     gridSettings?: { enabled: boolean; spacingMm: number },
     minSpanMm = 0,
     ladderFilter?: { initialDistanceMm: number; patternIntervalMm: number; isZigZag: boolean },
+    pairOptions?: { maxEdgesPerSupport?: number },
 ): Edge[] {
     if (group.length < 2) return [];
 
@@ -484,6 +490,10 @@ function buildGroupPairs(
         neighbourCache.delete(e.b.supportId);
     };
 
+    const maxEdgesPerSupport = pairOptions?.maxEdgesPerSupport;
+    const atCap = (id: string): boolean =>
+        maxEdgesPerSupport !== undefined && (adjacency.get(id)?.length ?? 0) >= maxEdgesPerSupport;
+
     // 1. Minimum Spanning Tree (MST)
     const parent = new Map<string, string>();
     const find = (id: string): string => (parent.get(id) === id ? id : find(parent.get(id)!));
@@ -491,6 +501,7 @@ function buildGroupPairs(
 
     for (let ei = 0; ei < edges.length; ei++) {
         const e = edges[ei];
+        if (atCap(e.a.supportId) || atCap(e.b.supportId)) continue;
         if (find(e.a.supportId) !== find(e.b.supportId)) {
             parent.set(find(e.a.supportId), find(e.b.supportId));
             link(ei);
@@ -499,6 +510,7 @@ function buildGroupPairs(
 
     // 2. Two-Axis Priority (90/50 rule)
     for (const s of group) {
+        if (atCap(s.supportId)) continue;
         const currentEdges = adjacency.get(s.supportId)!;
         const axes = currentEdges.map(e => e.angleRad);
 
@@ -522,6 +534,7 @@ function buildGroupPairs(
             if (addedEdges.has(ei)) continue;
             const e = edges[ei];
             const otherId = e.a.supportId === s.supportId ? e.b.supportId : e.a.supportId;
+            if (atCap(otherId)) continue;
 
             // Rule: Skip if they already share a braced neighbor to reduce redundancy
             let sharesNeighbour = false;
@@ -551,13 +564,25 @@ function buildGroupPairs(
     return result;
 }
 
+export interface BuildAutoBracedSnapshotOptions {
+    modelId?: string;
+    supportIds?: ReadonlySet<string>;
+    allowLateralStabilisers?: boolean;
+    maxEdgesPerSupport?: number;
+}
+
 /** Kickstand state is derived from the snapshot; a second argument could only disagree. */
 export function buildAutoBracedSnapshot(
     snapshot: SupportState,
     rawSettings?: Partial<AutoBracingSettings>,
-    options?: { modelId?: string },
+    options?: BuildAutoBracedSnapshotOptions,
 ): BuildSnapshotResult {
     const targetModelId = options?.modelId;
+    const scopedSupportIds = options?.supportIds;
+    const allowLateralStabilisers = options?.allowLateralStabilisers ?? true;
+    const pairOptions = options?.maxEdgesPerSupport !== undefined
+        ? { maxEdgesPerSupport: options.maxEdgesPerSupport }
+        : undefined;
     const stabiliserBase: StabiliserSource = {
         kickstands: snapshot.kickstands,
         roots: snapshot.roots,
@@ -616,15 +641,26 @@ export function buildAutoBracedSnapshot(
 
     // Every declared braceable shaft type -- trunk AND branch. This filtered on
     // the literal 'trunk', so branch samples were built and then discarded here.
-    const trunkSamples = buildSupportSamples(snapshot, targetModelId).filter(s => isAutoBraceableShaftType(s.supportKind));
+    const trunkSamples = buildSupportSamples(snapshot, targetModelId, scopedSupportIds)
+        .filter(s => isAutoBraceableShaftType(s.supportKind));
 
-    const hasMandatoryTallSupport = trunkSamples.some((s) => {
+    const scopedSegmentIds = scopedSupportIds
+        ? new Set<string>(trunkSamples.flatMap((s) => s.segments.map((seg) => seg.segmentId)))
+        : null;
+    const isBraceOwnedByScopedSupports = (brace: { startKnotId: string; endKnotId: string }): boolean => {
+        if (!scopedSegmentIds) return true;
+        const startShaft = snapshot.knots[brace.startKnotId]?.parentShaftId;
+        const endShaft = snapshot.knots[brace.endKnotId]?.parentShaftId;
+        return Boolean((startShaft && scopedSegmentIds.has(startShaft)) || (endShaft && scopedSegmentIds.has(endShaft)));
+    };
+
+    const hasMandatoryTallSupport = allowLateralStabilisers && trunkSamples.some((s) => {
         const trunkEntity = snapshot.trunks[s.supportId];
         const rootZ = trunkEntity?.rootId ? snapshot.roots[trunkEntity.rootId]?.transform.pos.z : undefined;
         const baseZ = typeof rootZ === 'number' ? Math.min(rootZ, s.bottomReferenceZ) : s.bottomReferenceZ;
         return s.topReferenceZ - baseZ >= MIN_HEIGHT_FOR_MANDATORY_BRACING_MM;
     });
-    const hasInScopeExistingStabiliser = lateralStabiliserTypes().some((typeId) => {
+    const hasInScopeExistingStabiliser = allowLateralStabilisers && !scopedSupportIds && lateralStabiliserTypes().some((typeId) => {
         const descriptor = getSupportTypeDescriptor(typeId);
         const collection = (snapshot as unknown as Record<string, Record<string, Record<string, unknown>>>)[descriptor.location.key] ?? {};
         return Object.values(collection).some((entity) => {
@@ -638,7 +674,10 @@ export function buildAutoBracedSnapshot(
     });
     const hasRemovableAutoBrace = settings.removeExistingBracing
         && Object.values(snapshot.braces ?? {}).some(
-            (brace) => (!targetModelId || brace.modelId === targetModelId) && brace.generatedBy === 'autoBracing',
+            (brace) =>
+                (!targetModelId || brace.modelId === targetModelId)
+                && brace.generatedBy === 'autoBracing'
+                && isBraceOwnedByScopedSupports(brace),
         );
     const hasRemovableAutoBracing = hasRemovableAutoBrace || hasInScopeExistingStabiliser;
 
@@ -661,7 +700,7 @@ export function buildAutoBracedSnapshot(
     const removedStabiliserRootIds = new Set<string>();
     const removedStabiliserKnotIds = new Set<string>();
     let removedAutoGeneratedCount = 0;
-    {
+    if (allowLateralStabilisers && !scopedSupportIds) {
         const nextStabilisers: StabiliserSource['kickstands'] = {};
         const nextRoots: StabiliserSource['roots'] = {};
         const nextKnots: StabiliserSource['knots'] = {};
@@ -761,20 +800,23 @@ export function buildAutoBracedSnapshot(
         patternIntervalMm: settings.patternIntervalMm,
         isZigZag: settings.initialPattern === 'zigZag' || settings.repeatingPattern === 'zigZag',
     };
-    for (const modelTrunks of trunksByModel.values()) {
-        const pairs = buildGroupPairs(
-            modelTrunks,
-            settings.maxBraceLengthMm,
-            activeGridSettings,
-            autoBracingMinPairSpanMm(settings),
-            ladderFilter,
-        );
-        for (const pair of pairs) {
-            existingTrunkEdges.push({
-                a: pair.a.supportId,
-                b: pair.b.supportId,
-                angleRad: pair.angleRad,
-            });
+    if (allowLateralStabilisers) {
+        for (const modelTrunks of trunksByModel.values()) {
+            const pairs = buildGroupPairs(
+                modelTrunks,
+                settings.maxBraceLengthMm,
+                activeGridSettings,
+                autoBracingMinPairSpanMm(settings),
+                ladderFilter,
+                pairOptions,
+            );
+            for (const pair of pairs) {
+                existingTrunkEdges.push({
+                    a: pair.a.supportId,
+                    b: pair.b.supportId,
+                    angleRad: pair.angleRad,
+                });
+            }
         }
     }
 
@@ -811,15 +853,17 @@ export function buildAutoBracedSnapshot(
         })()
         : (rootsForStabilisers === snapshot.roots ? snapshot : { ...snapshot, roots: rootsForStabilisers });
 
-    const generatedStabilisers = withScopedAutoBraceModels(activePlateModelIds, () =>
-        lateralStabiliserTypes().flatMap((typeId) =>
-            generateLateralStabilisers(typeId, {
-                snapshot: snapshotForStabilisers,
-                existing: stabiliserState,
-                settings,
-                existingEdges: existingTrunkEdges,
-                gridSettings: activeGridSettings,
-            }) as KickstandBuildResult[]));
+    const generatedStabilisers = allowLateralStabilisers
+        ? withScopedAutoBraceModels(activePlateModelIds, () =>
+            lateralStabiliserTypes().flatMap((typeId) =>
+                generateLateralStabilisers(typeId, {
+                    snapshot: snapshotForStabilisers,
+                    existing: stabiliserState,
+                    settings,
+                    existingEdges: existingTrunkEdges,
+                    gridSettings: activeGridSettings,
+                }) as KickstandBuildResult[]))
+        : [];
     
     let generatedStabiliserCount = 0;
     const generatedStabiliserIds = new Set<string>();
@@ -958,7 +1002,7 @@ export function buildAutoBracedSnapshot(
         generatedStabiliserCount = generatedStabilisers.length;
     }
 
-    const stabiliserSamples = buildStabiliserSamples(stabiliserState, targetModelId);
+    const stabiliserSamples = allowLateralStabilisers ? buildStabiliserSamples(stabiliserState, targetModelId) : [];
 
     const segmentOwnerTrunkId = new Map<string, string>();
     for (const trunk of Object.values(snapshot.trunks)) {
@@ -1029,7 +1073,7 @@ export function buildAutoBracedSnapshot(
     let removedBraceCountForPass = 0;
     const candidateDropKnotIds = new Set<string>(removedStabiliserKnotIds);
     for (const [id, brace] of Object.entries(snapshot.braces)) {
-        const inScope = !targetModelId || brace.modelId === targetModelId;
+        const inScope = (!targetModelId || brace.modelId === targetModelId) && isBraceOwnedByScopedSupports(brace);
         const isOurs = brace.generatedBy === 'autoBracing';
         if (inScope && isOurs && settings.removeExistingBracing) {
             removedBraceCountForPass += 1;
@@ -1046,7 +1090,7 @@ export function buildAutoBracedSnapshot(
     for (const [id, knot] of Object.entries(snapshot.knots)) {
         if ((knot as { hostedBy?: string }).hostedBy === 'autoBracing') {
             const knotModelId = resolveKnotModelId(knot);
-            if (!targetModelId || knotModelId === targetModelId) {
+            if ((!targetModelId || knotModelId === targetModelId) && (!scopedSegmentIds || scopedSegmentIds.has(knot.parentShaftId))) {
                 candidateDropKnotIds.add(id);
             }
         }
@@ -1157,6 +1201,7 @@ export function buildAutoBracedSnapshot(
                 activeGridSettings,
                 autoBracingMinPairSpanMm(settings),
                 ladderFilter,
+                pairOptions,
             );
             for (const e of pairs) {
                 if (e.diagonalFallback) {

@@ -17,6 +17,7 @@ function StoreBackedEditorPane() {
   const updateSlotOperation = useSupportPainterStore((s) => s.updateSlotOperation);
   const removeSlotOperation = useSupportPainterStore((s) => s.removeSlotOperation);
   const reorderSlotOperations = useSupportPainterStore((s) => s.reorderSlotOperations);
+  const updateSlotConfig = useSupportPainterStore((s) => s.updateSlotConfig);
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
   const applyPreset = useSupportPainterStore((s) => s.applyPipelinePresetToSlot);
   const savePreset = useSupportPainterStore((s) => s.saveSlotAsCustomPreset);
@@ -32,6 +33,8 @@ function StoreBackedEditorPane() {
       onApplyPreset={(presetId) => applyPreset(activeSlotId, presetId)}
       onSaveCustomPreset={(name) => savePreset(activeSlotId, name)}
       onUpdateBlockerBuffer={(mm) => updateSlot(0, { blockerBufferMm: mm })}
+      onUpdateSupportPreset={(supportPresetId) => updateSlotConfig(activeSlotId, { supportPresetId })}
+      onUpdateAutoBrace={(autoBrace) => updateSlotConfig(activeSlotId, { autoBrace })}
       onAddOperation={(type) => addSlotOperation(activeSlotId, type)}
       onUpdateOperation={(id, patch) => updateSlotOperation(activeSlotId, id, patch)}
       onRemoveOperation={(id) => removeSlotOperation(activeSlotId, id)}
@@ -103,7 +106,15 @@ test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles
     assert.ok(detailOption, 'Detail preset option must render in dropdown menu');
     await act(async () => { detailOption.click(); });
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, 3);
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].presetId, 'detail');
+    assert.equal(useSupportPainterStore.getState().slotConfigs[1].supportPresetId, 'detail');
+    assert.equal(useSupportPainterStore.getState().slotConfigs[1].autoBrace, false);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].presetId, null);
+
+    // Stack-level Auto-Brace toggle & Support Size select are wired
+    const autoBraceToggle = tree.container.querySelector('[data-testid="stack-auto-brace-toggle"]') as HTMLButtonElement;
+    assert.ok(autoBraceToggle);
+    await act(async () => { autoBraceToggle.click(); });
+    assert.equal(useSupportPainterStore.getState().slotConfigs[1].autoBrace, true);
   } finally {
     await tree.unmount();
     useSupportPainterStore.getState().resetAllPainterState();

@@ -167,8 +167,9 @@ function placeSingleCandidateOnDraft(
   mesh: THREE.Mesh,
   sdf: ReturnType<typeof tryGetMeshSDFCache>,
   placedTips: Vec3[],
-): { ok: true } | { ok: false; failure: FailedPlacementCandidate } {
-  const { tipPos, tipNormal, overrides, effectiveSettings } = refineCandidateContact(candidate, modelId, mesh, sdf);
+  slotConfig?: SlotPipelineConfig,
+): { ok: true; placedEntityIds: string[] } | { ok: false; failure: FailedPlacementCandidate } {
+  const { tipPos, tipNormal, overrides, effectiveSettings } = refineCandidateContact(candidate, modelId, mesh, sdf, slotConfig);
   const roiId = candidate.regionId;
 
   if (isSupportBlockedContact(modelId, mesh, tipPos.x, tipPos.y, tipPos.z)) {
@@ -183,7 +184,7 @@ function placeSingleCandidateOnDraft(
   });
   if (primary.placed) {
     placedTips.push(primary.tipPos);
-    return { ok: true };
+    return { ok: true, placedEntityIds: primary.placedEntityIds };
   }
 
   const isGridMode = Boolean(effectiveSettings.grid?.enabled && effectiveSettings.grid.spacingMm > 0);
@@ -201,6 +202,7 @@ function placeSingleCandidateOnDraft(
       modelId,
       mesh,
       settings: effectiveSettings,
+      contactOverrideSettings: effectiveSettings,
       overrides,
       snapshot: draft,
       isGridMode,
@@ -217,19 +219,19 @@ function placeSingleCandidateOnDraft(
         ),
     });
     if (grazed.kind === 'trunk') {
-      applyTrunkBuildToDraft(draft, grazed.trunkBuild, roiId);
+      const placedEntityIds = applyTrunkBuildToDraft(draft, grazed.trunkBuild, roiId);
       placedTips.push(grazed.trunkBuild.trunk.contactCone?.pos ?? tipPos);
-      return { ok: true };
+      return { ok: true, placedEntityIds };
     }
     if (grazed.kind === 'grid_decision' && grazed.decision.kind === 'place' && !grazed.decision.supportData?.error) {
-      applyPlacedDecisionToDraft(draft, grazed.decision, roiId);
+      const placedEntityIds = applyPlacedDecisionToDraft(draft, grazed.decision, roiId);
       placedTips.push(tipPos);
-      return { ok: true };
+      return { ok: true, placedEntityIds };
     }
     if (grazed.kind === 'bridge') {
-      applyBridgeToDraft(draft, grazed.bridge, roiId);
+      const id = applyBridgeToDraft(draft, grazed.bridge, roiId);
       placedTips.push(tipPos);
-      return { ok: true };
+      return { ok: true, placedEntityIds: [id] };
     }
   }
 
@@ -241,7 +243,7 @@ function placeSingleCandidateOnDraft(
     });
     if (retry.placed) {
       placedTips.push(retry.tipPos);
-      return { ok: true };
+      return { ok: true, placedEntityIds: retry.placedEntityIds };
     }
   }
 
@@ -257,9 +259,9 @@ function placeSingleCandidateOnDraft(
   if (canTryBridge) {
     const bridge = tryCavityBridgeFallback({ tipPos, tipNormal, modelId, mesh, effectiveSettings });
     if (bridge) {
-      applyBridgeToDraft(draft, bridge, roiId);
+      const id = applyBridgeToDraft(draft, bridge, roiId);
       placedTips.push(tipPos);
-      return { ok: true };
+      return { ok: true, placedEntityIds: [id] };
     }
   }
 
@@ -297,9 +299,10 @@ export function buildSupportsFromPainter(
   let draft = cloneSupportState(before);
 
   const { regions, slots, slotConfigs } = getModelPainterData(modelId);
+  const effectiveSlotConfigs = options?.slotConfigsOverride ?? slotConfigs;
   const { targetEnforcerIds } = selectRegionsForRun(
     regions,
-    options?.slotConfigsOverride ?? slotConfigs,
+    effectiveSlotConfigs,
     options?.slotsOverride ?? slots,
     options?.regionIds,
   );
@@ -313,32 +316,64 @@ export function buildSupportsFromPainter(
   const sdf = tryGetMeshSDFCache(mesh);
   const placedTips: Vec3[] = [];
   const failedCandidates: FailedPlacementCandidate[] = [];
+  const braceableSupportIds = new Set<string>();
+  const entityRoiById = new Map<string, string>();
   let placedCount = 0;
 
   for (let i = 0; i < pipelineResult.acceptedCandidates.length; i++) {
-    const outcome = placeSingleCandidateOnDraft(
-      pipelineResult.acceptedCandidates[i],
-      draft,
-      modelId,
-      mesh,
-      sdf,
-      placedTips,
-    );
-    if (outcome.ok) placedCount++;
-    else failedCandidates.push(outcome.failure);
+    const candidate = pipelineResult.acceptedCandidates[i];
+    const slotCfg = effectiveSlotConfigs[candidate.slotId];
+    const outcome = placeSingleCandidateOnDraft(candidate, draft, modelId, mesh, sdf, placedTips, slotCfg);
+    if (outcome.ok) {
+      placedCount++;
+      const slotAllowsBrace = options?.autoBrace === true || (options?.autoBrace !== false && slotCfg?.autoBrace === true);
+      if (slotAllowsBrace) {
+        for (let k = 0; k < outcome.placedEntityIds.length; k++) {
+          const id = outcome.placedEntityIds[k];
+          braceableSupportIds.add(id);
+          if (candidate.regionId) entityRoiById.set(id, candidate.regionId);
+        }
+      }
+    } else {
+      failedCandidates.push(outcome.failure);
+    }
   }
 
   let bracesAdded = 0;
-  const shouldAutoBrace = options?.autoBrace ?? useSupportPainterStore.getState().autoBraceGeneratedSupports;
-  if (placedCount > 0 && shouldAutoBrace) {
+  if (braceableSupportIds.size > 0) {
     const prevBraceIds = new Set(Object.keys(draft.braces));
-    const braced = buildAutoBracedSnapshot(draft, getSettings().autoBracing, { modelId });
+    const braced = buildAutoBracedSnapshot(
+      draft,
+      { ...getSettings().autoBracing, removeExistingBracing: false },
+      {
+        modelId,
+        supportIds: braceableSupportIds,
+        allowLateralStabilisers: false,
+        maxEdgesPerSupport: 2,
+      },
+    );
     draft = braced.snapshot;
+    const segmentRoiById = new Map<string, string>();
+    for (const trunk of Object.values(draft.trunks)) {
+      const rId = trunk.roiId ?? entityRoiById.get(trunk.id);
+      if (rId) for (const seg of trunk.segments) segmentRoiById.set(seg.id, rId);
+    }
+    for (const branch of Object.values(draft.branches)) {
+      const rId = branch.roiId ?? entityRoiById.get(branch.id);
+      if (rId) for (const seg of branch.segments) segmentRoiById.set(seg.id, rId);
+    }
     const singleTargetRoi = targetEnforcerIds.length === 1 ? targetEnforcerIds[0] : undefined;
     for (const [braceId, brace] of Object.entries(draft.braces)) {
       if (prevBraceIds.has(braceId)) continue;
       bracesAdded++;
-      if (singleTargetRoi && !brace.roiId) draft.braces[braceId] = { ...brace, roiId: singleTargetRoi };
+      if (!brace.roiId) {
+        const startShaft = draft.knots[brace.startKnotId]?.parentShaftId;
+        const endShaft = draft.knots[brace.endKnotId]?.parentShaftId;
+        const resolvedRoi = (startShaft ? segmentRoiById.get(startShaft) : undefined)
+          ?? (endShaft ? segmentRoiById.get(endShaft) : undefined)
+          ?? singleTargetRoi;
+        if (resolvedRoi) draft.braces[braceId] = { ...brace, roiId: resolvedRoi };
+      }
     }
   }
 

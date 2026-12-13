@@ -127,7 +127,7 @@ describe('Support Painter preset library & compound undo/redo', () => {
       const ops = createBuiltInSlotOperations(presetId, 2);
       assert.equal(ops.length, 3);
       assert.deepEqual(ops.map((o) => o.type), ['minima', 'perimeter', 'infill']);
-      assert.ok(ops.every((o) => o.presetId === presetId));
+      assert.ok(ops.every((o) => o.presetId === null), 'built-in stages default to Inherit (null)');
       // All V4 built-ins are flat linear curves (base === end)
       for (const op of ops) {
         assert.equal(op.transferCurve.type, 'linear');

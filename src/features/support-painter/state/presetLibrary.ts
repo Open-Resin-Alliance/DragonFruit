@@ -1,13 +1,6 @@
 import type {
-  ColorSlot,
-  ColorSlotIndex,
-  InfillPatternType,
-  ModifierOperationType,
-  ModifierStageConfig,
-  PerimeterPlacementMode,
-  SlotPipelineConfig,
-  SuppressionScope,
-  TransferCurveType,
+  ColorSlot, ColorSlotIndex, InfillPatternType, ModifierOperationType, ModifierStageConfig,
+  PerimeterPlacementMode, SlotPipelineConfig, SuppressionScope, TransferCurveType,
 } from '../core/types';
 
 export type BuiltInPainterPresetId = 'anchor' | 'structure' | 'detail' | 'contour' | 'micro';
@@ -17,6 +10,8 @@ export const SAVED_PAINTER_PRESETS_STORAGE_KEY = 'dragonfruit.supportPainter.pre
 export interface SavedPainterPipelinePreset {
   id: string;
   name: string;
+  supportPresetId?: string | null;
+  autoBrace?: boolean;
   operations: ModifierStageConfig[];
   updatedAt: number;
 }
@@ -61,12 +56,7 @@ export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, B
   },
 };
 
-const SLOT_DEFAULT_PRESET_MAP: Partial<Record<ColorSlotIndex, BuiltInPainterPresetId>> = {
-  1: 'anchor',
-  2: 'structure',
-  3: 'detail',
-  4: 'contour',
-};
+const SLOT_DEFAULT_PRESET_MAP: Partial<Record<ColorSlotIndex, BuiltInPainterPresetId>> = { 1: 'anchor', 2: 'structure', 3: 'detail', 4: 'contour' };
 
 const ALL_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const VALID_OP_TYPES = new Set<ModifierOperationType>(['minima', 'perimeter', 'infill']);
@@ -100,10 +90,18 @@ export function isBuiltInPresetId(id: string): id is BuiltInPainterPresetId {
   return (BUILT_IN_PRESET_IDS as readonly string[]).includes(id);
 }
 
+export function defaultSupportPresetForBuiltIn(presetId: BuiltInPainterPresetId): 'anchor' | 'structure' | 'detail' {
+  return presetId === 'anchor' ? 'anchor' : presetId === 'structure' ? 'structure' : 'detail';
+}
+
+export function defaultAutoBraceForBuiltIn(presetId: BuiltInPainterPresetId): boolean {
+  return presetId === 'anchor' || presetId === 'structure';
+}
+
 function buildOperationWithId(type: ModifierOperationType, id: string): ModifierStageConfig {
   if (type === 'minima') {
     return {
-      id, type: 'minima', enabled: true, label: 'Local Minima',
+      id, type: 'minima', enabled: true, label: 'Local Minima', presetId: null,
       transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
       suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 1.0 },
       branchConsolidation: { enabled: true, searchRadiusMm: 4.0, maxBranchAngleDeg: 45 },
@@ -112,14 +110,14 @@ function buildOperationWithId(type: ModifierOperationType, id: string): Modifier
   }
   if (type === 'perimeter') {
     return {
-      id, type: 'perimeter', enabled: true, label: 'Perimeter Contour',
+      id, type: 'perimeter', enabled: true, label: 'Perimeter Contour', presetId: null,
       transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
       suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 0.9 },
       placementMode: 'boundary', insetDistanceMm: 0.35, wrapFraction: 1.0, ridgeAngleThresholdDeg: 30, inflectionSensitivity: 0.5,
     };
   }
   return {
-    id, type: 'infill', enabled: true, label: 'Surface Infill',
+    id, type: 'infill', enabled: true, label: 'Surface Infill', presetId: null,
     transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
     suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 0.85 },
     infillPattern: 'poisson', insetMarginMm: 0.5, minOverhangNormalZ: -0.25,
@@ -139,9 +137,9 @@ function buildPresetOperations(
   const makeId = (type: ModifierOperationType) =>
     deterministicIds && slotId !== undefined ? `slot-${slotId}-${type}` : createStageId(type, slotId);
   return [
-    { ...buildOperationWithId('minima', makeId('minima')), enabled: minima.enabled, presetId, transferCurve: { type: 'linear', baseSpacingMm: minima.baseSpacingMm, endSpacingMm: minima.endSpacingMm } },
-    { ...buildOperationWithId('perimeter', makeId('perimeter')), enabled: perimeter.enabled, presetId, placementMode: perimeter.placementMode, insetDistanceMm: perimeter.insetDistanceMm, transferCurve: { type: 'linear', baseSpacingMm: perimeter.baseSpacingMm, endSpacingMm: perimeter.endSpacingMm } },
-    { ...buildOperationWithId('infill', makeId('infill')), enabled: infill.enabled, presetId, infillPattern: infill.infillPattern, insetMarginMm: infill.insetMarginMm, transferCurve: { type: 'linear', baseSpacingMm: infill.baseSpacingMm, endSpacingMm: infill.endSpacingMm } },
+    { ...buildOperationWithId('minima', makeId('minima')), enabled: minima.enabled, presetId: null, transferCurve: { type: 'linear', baseSpacingMm: minima.baseSpacingMm, endSpacingMm: minima.endSpacingMm } },
+    { ...buildOperationWithId('perimeter', makeId('perimeter')), enabled: perimeter.enabled, presetId: null, placementMode: perimeter.placementMode, insetDistanceMm: perimeter.insetDistanceMm, transferCurve: { type: 'linear', baseSpacingMm: perimeter.baseSpacingMm, endSpacingMm: perimeter.endSpacingMm } },
+    { ...buildOperationWithId('infill', makeId('infill')), enabled: infill.enabled, presetId: null, infillPattern: infill.infillPattern, insetMarginMm: infill.insetMarginMm, transferCurve: { type: 'linear', baseSpacingMm: infill.baseSpacingMm, endSpacingMm: infill.endSpacingMm } },
   ];
 }
 
@@ -153,16 +151,21 @@ export function createBuiltInSlotOperations(
 }
 
 export function createDefaultSlotPipelineConfig(slotId: ColorSlotIndex): SlotPipelineConfig {
-  if (slotId === 0) return { slotId: 0, isBlocker: true, blockerBufferMm: 0.1, operations: [] };
+  if (slotId === 0) return { slotId: 0, isBlocker: true, blockerBufferMm: 0.1, supportPresetId: null, autoBrace: false, operations: [] };
   const presetId = SLOT_DEFAULT_PRESET_MAP[slotId];
   const operations = presetId
     ? buildPresetOperations(presetId, slotId, true)
     : [
-        { ...buildOperationWithId('minima', `slot-${slotId}-minima`), presetId: null },
-        { ...buildOperationWithId('perimeter', `slot-${slotId}-perimeter`), presetId: null },
-        { ...buildOperationWithId('infill', `slot-${slotId}-infill`), presetId: null },
+        buildOperationWithId('minima', `slot-${slotId}-minima`),
+        buildOperationWithId('perimeter', `slot-${slotId}-perimeter`),
+        buildOperationWithId('infill', `slot-${slotId}-infill`),
       ];
-  return { slotId, isBlocker: false, blockerBufferMm: 0.1, operations };
+  return {
+    slotId, isBlocker: false, blockerBufferMm: 0.1,
+    supportPresetId: presetId ? defaultSupportPresetForBuiltIn(presetId) : null,
+    autoBrace: presetId ? defaultAutoBraceForBuiltIn(presetId) : false,
+    operations,
+  };
 }
 
 export function createDefaultSlotConfigs(): Record<ColorSlotIndex, SlotPipelineConfig> {
@@ -206,7 +209,10 @@ export function slotPipelineConfigMatchesDefault(config: SlotPipelineConfig): bo
   const def = createDefaultSlotPipelineConfig(config.slotId);
   return (
     config.slotId === def.slotId && config.isBlocker === def.isBlocker &&
-    config.blockerBufferMm === def.blockerBufferMm && config.operations.length === def.operations.length &&
+    config.blockerBufferMm === def.blockerBufferMm &&
+    (config.supportPresetId ?? null) === (def.supportPresetId ?? null) &&
+    Boolean(config.autoBrace) === Boolean(def.autoBrace) &&
+    config.operations.length === def.operations.length &&
     def.operations.every((op, i) => modifierStageStructurallyEqual(config.operations[i], op))
   );
 }
@@ -282,7 +288,9 @@ function validateSavedPreset(raw: unknown): SavedPainterPipelinePreset | null {
     if (!op) return null;
     operations.push(op);
   }
-  return { id: raw.id.trim(), name: raw.name.trim(), operations, updatedAt: raw.updatedAt };
+  const supportPresetId = raw.supportPresetId === null || typeof raw.supportPresetId === 'string' ? raw.supportPresetId : undefined;
+  const autoBrace = typeof raw.autoBrace === 'boolean' ? raw.autoBrace : undefined;
+  return { id: raw.id.trim(), name: raw.name.trim(), ...(supportPresetId !== undefined ? { supportPresetId } : {}), ...(autoBrace !== undefined ? { autoBrace } : {}), operations, updatedAt: raw.updatedAt };
 }
 
 function getStorageSafe(): Storage | null {
@@ -320,21 +328,18 @@ export function persistSavedPresets(presets: readonly SavedPainterPipelinePreset
 
 export function exportPresetsToJson(presets: readonly SavedPainterPipelinePreset[]): string {
   const clean = presets.map((p) => ({
-    id: p.id, name: p.name, operations: p.operations.map(cloneModifierStage), updatedAt: p.updatedAt,
+    id: p.id, name: p.name,
+    ...(p.supportPresetId !== undefined ? { supportPresetId: p.supportPresetId } : {}),
+    ...(p.autoBrace !== undefined ? { autoBrace: p.autoBrace } : {}),
+    operations: p.operations.map(cloneModifierStage), updatedAt: p.updatedAt,
   }));
   return JSON.stringify({ version: 1, presets: clean }, null, 2);
 }
 
 export function importPresetsFromJson(rawJson: string): ImportPresetsResult {
-  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
-    return { ok: false, error: 'Preset JSON input is empty.' };
-  }
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) return { ok: false, error: 'Preset JSON input is empty.' };
   let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawJson);
-  } catch {
-    return { ok: false, error: 'Malformed JSON in preset payload.' };
-  }
+  try { parsed = JSON.parse(rawJson); } catch { return { ok: false, error: 'Malformed JSON in preset payload.' }; }
   if (!isRecord(parsed) || parsed.version !== 1 || !Array.isArray(parsed.presets)) {
     return { ok: false, error: 'Preset payload must be a version 1 object with a presets array.' };
   }
@@ -348,15 +353,12 @@ export function importPresetsFromJson(rawJson: string): ImportPresetsResult {
 }
 
 export function resolveStageIndex(ops: readonly ModifierStageConfig[], target: string | number): number {
-  return typeof target === 'number'
-    ? (target >= 0 && target < ops.length ? target : -1)
-    : ops.findIndex((op) => op.id === target);
+  return typeof target === 'number' ? (target >= 0 && target < ops.length ? target : -1) : ops.findIndex((op) => op.id === target);
 }
 
 export function patchModifierStage(curr: ModifierStageConfig, patch: Partial<ModifierStageConfig>): ModifierStageConfig {
   return cloneModifierStage({
-    ...curr,
-    ...patch,
+    ...curr, ...patch,
     transferCurve: patch.transferCurve ? { ...curr.transferCurve, ...patch.transferCurve } : curr.transferCurve,
     suppression: patch.suppression ? { ...curr.suppression, ...patch.suppression } : curr.suppression,
     branchConsolidation: patch.branchConsolidation
@@ -365,14 +367,16 @@ export function patchModifierStage(curr: ModifierStageConfig, patch: Partial<Mod
   });
 }
 
-export function resolvePresetOperations(
-  slotId: ColorSlotIndex,
-  presetId: string,
-  savedPresets: readonly SavedPainterPipelinePreset[],
-): ModifierStageConfig[] | null {
+export function resolvePresetOperations(slotId: ColorSlotIndex, presetId: string, savedPresets: readonly SavedPainterPipelinePreset[]): ModifierStageConfig[] | null {
   if (isBuiltInPresetId(presetId)) return createBuiltInSlotOperations(presetId, slotId);
   const custom = savedPresets.find((p) => p.id === presetId);
   return custom ? custom.operations.map((op) => ({ ...cloneModifierStage(op), id: createStageId(op.type, slotId) })) : null;
+}
+
+export function resolvePresetDefaults(presetId: string, savedPresets: readonly SavedPainterPipelinePreset[]): { supportPresetId: string | null; autoBrace: boolean } | null {
+  if (isBuiltInPresetId(presetId)) return { supportPresetId: defaultSupportPresetForBuiltIn(presetId), autoBrace: defaultAutoBraceForBuiltIn(presetId) };
+  const custom = savedPresets.find((p) => p.id === presetId);
+  return custom ? { supportPresetId: custom.supportPresetId ?? null, autoBrace: custom.autoBrace ?? false } : null;
 }
 
 export function upsertCustomPreset(
@@ -380,6 +384,7 @@ export function upsertCustomPreset(
   name: string,
   operations: readonly ModifierStageConfig[],
   createId: () => string,
+  meta?: { supportPresetId?: string | null; autoBrace?: boolean },
 ): { preset: SavedPainterPipelinePreset; nextPresets: SavedPainterPipelinePreset[] } | null {
   const trimmed = name.trim();
   if (!trimmed) return null;
@@ -387,6 +392,8 @@ export function upsertCustomPreset(
   const preset: SavedPainterPipelinePreset = {
     id: existing?.id ?? `custom-${createId()}`,
     name: trimmed,
+    ...(meta?.supportPresetId !== undefined ? { supportPresetId: meta.supportPresetId } : {}),
+    ...(meta?.autoBrace !== undefined ? { autoBrace: meta.autoBrace } : {}),
     operations: operations.map(cloneModifierStage),
     updatedAt: Date.now(),
   };
@@ -406,20 +413,13 @@ export function mergeImportedPresets(
   const nextPresets: SavedPainterPipelinePreset[] = [...savedPresets];
   const added: SavedPainterPipelinePreset[] = [];
   for (const p of result.presets) {
-    const collides = usedIds.has(p.id) || usedNames.has(p.name.toLowerCase());
     let finalId = p.id;
     let finalName = p.name;
-    if (collides) {
+    if (usedIds.has(p.id) || usedNames.has(p.name.toLowerCase())) {
       let n = 1;
-      do {
-        finalName = n === 1 ? `${p.name} (Imported)` : `${p.name} (Imported ${n})`;
-        n += 1;
-      } while (usedNames.has(finalName.toLowerCase()));
+      do { finalName = n === 1 ? `${p.name} (Imported)` : `${p.name} (Imported ${n})`; n += 1; } while (usedNames.has(finalName.toLowerCase()));
       let k = 1;
-      do {
-        finalId = k === 1 ? `${p.id}-imported` : `${p.id}-imported-${k}`;
-        k += 1;
-      } while (usedIds.has(finalId));
+      do { finalId = k === 1 ? `${p.id}-imported` : `${p.id}-imported-${k}`; k += 1; } while (usedIds.has(finalId));
     }
     usedIds.add(finalId);
     usedNames.add(finalName.toLowerCase());

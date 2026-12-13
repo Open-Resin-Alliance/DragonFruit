@@ -1,35 +1,17 @@
 import * as THREE from 'three';
-import { getPresetById } from '@/supports/Settings/presets';
+import { ANCHOR_PRESET, DETAIL_PRESET, STRUCTURE_PRESET, applyPresetToSettings, getActivePreset, getPresetById } from '@/supports/Settings/presets';
 import { getSettings } from '@/supports/Settings/state';
-import type { SupportSettings } from '@/supports/Settings/types';
+import type { SupportPreset, SupportSettings } from '@/supports/Settings/types';
 import type { TrunkBuildInput } from '@/supports/SupportTypes/Trunk/trunkBuilder';
 import { applySizingOverridesToSettings } from '@/supports/autoSupport/parameterSizing';
-import {
-  notifyExternalSupportBlockersChanged,
-  registerExternalSupportBlockerProvider,
-} from '@/supports/autoSupport/supportBlockers';
-import {
-  registerSupportPlacementGuidanceProvider,
-  type SupportPlacementGuidanceResult,
-} from '@/supports/PlacementLogic/placementGuidanceProvider';
-import {
-  getTriangleCount,
-  getTriangleVertexIndices,
-  getTriangleVertices,
-  mmPerMeshUnit,
-} from '../core/geometryUtils';
-import { DEFAULT_COLOR_SLOTS, type ColorSlot, type PaintRegion } from '../core/types';
+import { notifyExternalSupportBlockersChanged, registerExternalSupportBlockerProvider } from '@/supports/autoSupport/supportBlockers';
+import { registerSupportPlacementGuidanceProvider, type SupportPlacementGuidanceResult } from '@/supports/PlacementLogic/placementGuidanceProvider';
+import { getTriangleCount, getTriangleVertexIndices, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
+import { DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type PaintRegion, type SlotPipelineConfig } from '../core/types';
 import { peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
 
-export interface PainterGuidanceAtHit extends SupportPlacementGuidanceResult {
-  blockerBufferMm: number;
-}
-
-export interface ResolvedSlotStageSettings {
-  presetId: string | null;
-  overrides?: TrunkBuildInput['overrides'];
-  effectiveSettings: SupportSettings;
-}
+export interface PainterGuidanceAtHit extends SupportPlacementGuidanceResult { blockerBufferMm: number; }
+export interface ResolvedSlotStageSettings { presetId: string | null; overrides?: TrunkBuildInput['overrides']; effectiveSettings: SupportSettings; }
 
 const DEFAULT_BARY: [number, number, number] = [1 / 3, 1 / 3, 1 / 3];
 const _vA = new THREE.Vector3(), _vB = new THREE.Vector3(), _vC = new THREE.Vector3();
@@ -40,43 +22,30 @@ const _contactWorld = new THREE.Vector3(), _tri = new THREE.Triangle(), _invMatr
 function getModelRegionsAndSlots(modelId: string): {
   regions: readonly PaintRegion[] | undefined;
   slots: readonly ColorSlot[];
+  slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>;
 } {
   const s = useSupportPainterStore.getState();
   const isCurrent = s.currentModelId === modelId;
   return {
     regions: isCurrent ? s.regions : s.regionsByModel.get(modelId),
     slots: isCurrent ? s.slots : (s.slotsByModel.get(modelId) ?? DEFAULT_COLOR_SLOTS),
+    slotConfigs: isCurrent ? s.slotConfigs : (s.slotConfigsByModel.get(modelId) ?? s.slotConfigs),
   };
 }
 
-function getSlot0Lookup(modelId: string): {
-  regionIds: Set<string>;
-  regions: readonly PaintRegion[] | undefined;
-  blockerBufferMm: number;
-  primaryBlockerSlotId: number;
-} {
+function getSlot0Lookup(modelId: string) {
   const { regions, slots } = getModelRegionsAndSlots(modelId);
   const blockerSlotIds = new Set<number>();
-  let blockerBufferMm = 0.1;
-  let primaryBlockerSlotId = 0;
-  let found = false;
-
+  let blockerBufferMm = 0.1, primaryBlockerSlotId = 0, found = false;
   for (const slot of slots) {
     if (slot.isBlocker || slot.id === 0) {
       blockerSlotIds.add(slot.id);
-      if (!found) {
-        blockerBufferMm = slot.blockerBufferMm ?? 0.1;
-        primaryBlockerSlotId = slot.id;
-        found = true;
-      }
+      if (!found) { blockerBufferMm = slot.blockerBufferMm ?? 0.1; primaryBlockerSlotId = slot.id; found = true; }
     }
   }
-
   const regionIds = new Set<string>();
   if (regions && blockerSlotIds.size > 0) {
-    for (let i = 0; i < regions.length; i++) {
-      if (blockerSlotIds.has(regions[i].slotId)) regionIds.add(regions[i].id);
-    }
+    for (let i = 0; i < regions.length; i++) if (blockerSlotIds.has(regions[i].slotId)) regionIds.add(regions[i].id);
   }
   return { regionIds, regions, blockerBufferMm, primaryBlockerSlotId };
 }
@@ -88,29 +57,18 @@ function computeBarycentricForHit(
   barycentric?: [number, number, number],
 ): [number, number, number] {
   if (barycentric) {
-    const u = Math.max(0, barycentric[0]);
-    const v = Math.max(0, barycentric[1]);
-    const w = Math.max(0, barycentric[2]);
-    const sum = u + v + w;
+    const u = Math.max(0, barycentric[0]), v = Math.max(0, barycentric[1]), w = Math.max(0, barycentric[2]), sum = u + v + w;
     return sum > 1e-6 && Number.isFinite(sum) ? [u / sum, v / sum, w / sum] : DEFAULT_BARY;
   }
   if (!localPoint || !geometry) return DEFAULT_BARY;
   const pos = geometry.getAttribute('position');
   if (!pos || faceIndex < 0 || faceIndex >= getTriangleCount(geometry)) return DEFAULT_BARY;
-
   const [i0, i1, i2] = getTriangleVertexIndices(geometry, faceIndex);
   if (i0 < 0 || i0 >= pos.count || i1 < 0 || i1 >= pos.count || i2 < 0 || i2 >= pos.count) return DEFAULT_BARY;
-
-  _vA.fromBufferAttribute(pos, i0);
-  _vB.fromBufferAttribute(pos, i1);
-  _vC.fromBufferAttribute(pos, i2);
+  _vA.fromBufferAttribute(pos, i0); _vB.fromBufferAttribute(pos, i1); _vC.fromBufferAttribute(pos, i2);
   if (!THREE.Triangle.getBarycoord(localPoint, _vA, _vB, _vC, _baryVec)) return DEFAULT_BARY;
   if (!Number.isFinite(_baryVec.x) || !Number.isFinite(_baryVec.y) || !Number.isFinite(_baryVec.z)) return DEFAULT_BARY;
-
-  const u = Math.max(0, Math.min(1, _baryVec.x));
-  const v = Math.max(0, Math.min(1, _baryVec.y));
-  const w = Math.max(0, Math.min(1, _baryVec.z));
-  const sum = u + v + w;
+  const u = Math.max(0, Math.min(1, _baryVec.x)), v = Math.max(0, Math.min(1, _baryVec.y)), w = Math.max(0, Math.min(1, _baryVec.z)), sum = u + v + w;
   return sum > 1e-6 && Number.isFinite(sum) ? [u / sum, v / sum, w / sum] : DEFAULT_BARY;
 }
 
@@ -122,53 +80,82 @@ function evalBary(vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3, uv: [
   );
 }
 
-function buildTrunkOverrides(
-  presetId: string | null,
-  manualOverrides?: TrunkBuildInput['overrides'],
-): TrunkBuildInput['overrides'] | undefined {
-  let overrides: TrunkBuildInput['overrides'] | undefined;
-  if (presetId) {
-    const preset = getPresetById(presetId);
-    if (preset) {
-      const { roots, shaft, tip } = preset.settings;
-      overrides = {
-        rootsDiameterMm: roots.diameterMm,
-        rootsDiskHeightMm: roots.diskHeightMm,
-        rootsConeHeightMm: roots.coneHeightMm,
-        shaftDiameterMm: shaft.diameterMm,
-        tipContactDiameterMm: tip.contactDiameterMm,
-        tipBodyDiameterMm: tip.bodyDiameterMm,
-        tipLengthMm: tip.lengthMm,
-      };
-    }
-  }
-  if (manualOverrides) {
-    const defined = Object.entries(manualOverrides).filter(([, value]) => value !== undefined);
-    if (defined.length > 0) {
-      overrides = { ...(overrides ?? {}), ...(Object.fromEntries(defined) as TrunkBuildInput['overrides']) };
-    }
-  }
-  return overrides;
+const FACTORY_PRESET_FALLBACK: Readonly<Record<string, SupportPreset>> = {
+  anchor: ANCHOR_PRESET,
+  structure: STRUCTURE_PRESET,
+  detail: DETAIL_PRESET,
+};
+
+function mapLegacyPresetId(id: string): string {
+  return id === 'contour' || id === 'micro' ? 'detail' : id;
 }
 
 /**
- * Resolves effective `SupportSettings` and `TrunkBuildInput['overrides']` for a
- * candidate's slot and optional stage preset without mutating global `getSettings()`.
+ * Resolves the effective Support Studio preset ID for a stage:
+ * stage override > stack `supportPresetId` > legacy `slot.presetId` > `'studio'`.
+ */
+export function resolveEffectiveSupportPresetId(
+  stagePresetId?: string | null,
+  stackSupportPresetId?: string | null,
+  legacySlotPresetId?: string | null,
+): string {
+  if (typeof stagePresetId === 'string' && stagePresetId.length > 0) {
+    return stagePresetId === 'studio' ? 'studio' : mapLegacyPresetId(stagePresetId);
+  }
+  if (typeof stackSupportPresetId === 'string' && stackSupportPresetId.length > 0) {
+    return stackSupportPresetId === 'studio' ? 'studio' : mapLegacyPresetId(stackSupportPresetId);
+  }
+  if (legacySlotPresetId === 'anchor' || legacySlotPresetId === 'structure') return legacySlotPresetId;
+  if (legacySlotPresetId === 'detail' || legacySlotPresetId === 'contour' || legacySlotPresetId === 'micro') return 'detail';
+  return 'studio';
+}
+
+/**
+ * Resolves effective `SupportSettings` and optional manual `TrunkBuildInput['overrides']`
+ * for a candidate's slot and stage without mutating global `getSettings()`.
  */
 export function resolveSlotAndStageSettings(
   modelId: string,
   slotId: number,
   stagePresetId?: string | null,
+  slotConfig?: SlotPipelineConfig,
 ): ResolvedSlotStageSettings {
   const baseSettings = getSettings();
-  const { slots } = getModelRegionsAndSlots(modelId);
+  const { slots, slotConfigs } = getModelRegionsAndSlots(modelId);
   const slot = slots.find((s) => s.id === slotId);
-  const presetId = typeof stagePresetId === 'string' && stagePresetId.length > 0
-    ? stagePresetId
-    : (slot?.presetId ?? null);
-  const overrides = buildTrunkOverrides(presetId, slot?.manualOverrides);
-  const effectiveSettings = overrides ? applySizingOverridesToSettings(baseSettings, overrides) : baseSettings;
-  return { presetId, overrides, effectiveSettings };
+  const cfg = slotConfig ?? slotConfigs[slotId as ColorSlotIndex];
+  const resolvedId = resolveEffectiveSupportPresetId(stagePresetId, cfg?.supportPresetId, slot?.presetId);
+
+  let effectiveSettings = baseSettings;
+  if (resolvedId === 'studio') {
+    const activePreset = getActivePreset();
+    if (
+      activePreset &&
+      baseSettings.roots.diameterMm === 3.0 &&
+      baseSettings.roots.coneHeightMm === 1.5 &&
+      baseSettings.tip.contactDiameterMm === 0.3
+    ) {
+      effectiveSettings = applyPresetToSettings(activePreset.settings, baseSettings);
+    }
+  } else {
+    const preset = getPresetById(resolvedId) ?? FACTORY_PRESET_FALLBACK[resolvedId];
+    if (preset) effectiveSettings = applyPresetToSettings(preset.settings, baseSettings);
+  }
+
+  let overrides: TrunkBuildInput['overrides'] | undefined;
+  if (slot?.manualOverrides) {
+    const defined = Object.entries(slot.manualOverrides).filter(([, value]) => value !== undefined);
+    if (defined.length > 0) {
+      const manual = Object.fromEntries(defined) as NonNullable<TrunkBuildInput['overrides']>;
+      if (manual.shaftDiameterMm !== undefined && manual.tipBodyDiameterMm === undefined) {
+        manual.tipBodyDiameterMm = manual.shaftDiameterMm;
+      }
+      overrides = manual;
+      effectiveSettings = applySizingOverridesToSettings(effectiveSettings, overrides);
+    }
+  }
+
+  return { presetId: resolvedId === 'studio' ? null : resolvedId, overrides, effectiveSettings };
 }
 
 /**

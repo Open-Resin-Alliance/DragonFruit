@@ -23,7 +23,7 @@ import type { Knot, Roots, SupportState, Vec3 } from '@/supports/types';
 import type { ExistingTrunkRef } from '../engine';
 
 export type PrimaryAttemptResult =
-  | { placed: true; tipPos: Vec3 }
+  | { placed: true; tipPos: Vec3; placedEntityIds: string[] }
   | {
       placed: false;
       trunkRes: TrunkBuildResult;
@@ -80,21 +80,22 @@ export function applyTrunkBuildToDraft(
   draft: SupportState,
   trunkBuild: TrunkBuildResult,
   roiId?: string,
-): void {
+): string[] {
   const trunkTypeId = resolveSupportTypeIdOf(trunkBuild.trunk);
-  if (!trunkTypeId) return;
+  if (!trunkTypeId) return [];
   const descriptor = getSupportTypeDescriptor(trunkTypeId);
   const root: Roots = roiId ? { ...trunkBuild.root, roiId } : trunkBuild.root;
   const trunk = roiId ? { ...trunkBuild.trunk, roiId } : trunkBuild.trunk;
   draft.roots[root.id] = root;
   (draft[descriptor.location.key] as Record<string, unknown>)[trunk.id] = trunk;
+  return [trunk.id];
 }
 
 export function applyPlacedSupportToDraft(
   draft: SupportState,
   placed: PlacedSupport,
   roiId?: string,
-): void {
+): string {
   const { typeId, entity, supplied, hostedBy } = placed;
   const descriptor = getSupportTypeDescriptor(typeId);
   for (const edge of descriptor.edges) {
@@ -124,13 +125,14 @@ export function applyPlacedSupportToDraft(
       for (const u of applied.knotUpdates) draft.knots[u.after.id] = u.after;
     }
   }
+  return entity.id;
 }
 
 export function applyPlacedDecisionToDraft(
   draft: SupportState,
   decision: Extract<GridPlacementDecision, { kind: 'place' }>,
   roiId?: string,
-): void {
+): string[] {
   type OccupiedHostPromotion = {
     replacedHostTypeId: Parameters<typeof getSupportTypeDescriptor>[0];
     replacedHostId: string;
@@ -143,21 +145,23 @@ export function applyPlacedDecisionToDraft(
     const oldHost = (draft[hostDesc.location.key] as Record<string, { rootId?: string }>)[replacedHostId];
     delete (draft[hostDesc.location.key] as Record<string, unknown>)[replacedHostId];
     if (oldHost?.rootId) delete draft.roots[oldHost.rootId];
-    applyPlacedSupportToDraft(draft, decision.placed, roiId);
-    applyPlacedSupportToDraft(draft, rehostedLowerMember, roiId);
-    return;
+    return [
+      applyPlacedSupportToDraft(draft, decision.placed, roiId),
+      applyPlacedSupportToDraft(draft, rehostedLowerMember, roiId),
+    ];
   }
-  applyPlacedSupportToDraft(draft, decision.placed, roiId);
+  return [applyPlacedSupportToDraft(draft, decision.placed, roiId)];
 }
 
 export function applyBridgeToDraft(
   draft: SupportState,
   bridge: CavityBridgeBuildResult,
   roiId?: string,
-): void {
+): string {
   const descriptor = getSupportTypeDescriptor(bridge.kind);
   const stamped = roiId ? { ...bridge.entity, roiId } : bridge.entity;
   (draft[descriptor.location.key] as Record<string, unknown>)[bridge.entity.id] = stamped;
+  return bridge.entity.id;
 }
 
 export function tryPrimaryBuildAtContact(args: {
@@ -195,6 +199,7 @@ export function tryPrimaryBuildAtContact(args: {
   if (isGridMode || isOverriddenBand) {
     const decision = decideGridPlacement({
       settings: effectiveSettings,
+      contactOverrideSettings: effectiveSettings,
       snapshot: draft,
       candidate: trunkRes,
       tipPos,
@@ -213,8 +218,8 @@ export function tryPrimaryBuildAtContact(args: {
           code: 'UNSTABLE_TRUNK',
         };
       }
-      applyPlacedDecisionToDraft(draft, decision, roiId);
-      return { placed: true, tipPos };
+      const placedEntityIds = applyPlacedDecisionToDraft(draft, decision, roiId);
+      return { placed: true, tipPos, placedEntityIds };
     }
     const rejectCode = decision.kind === 'reject'
       ? decision.reason
@@ -236,8 +241,8 @@ export function tryPrimaryBuildAtContact(args: {
     return { placed: false, trunkRes, reason: 'Routed trunk unstable on narrow feature', code: 'UNSTABLE_TRUNK' };
   }
 
-  applyTrunkBuildToDraft(draft, trunkRes, roiId);
-  return { placed: true, tipPos };
+  const placedEntityIds = applyTrunkBuildToDraft(draft, trunkRes, roiId);
+  return { placed: true, tipPos, placedEntityIds };
 }
 
 export function tryCavityBridgeFallback(args: {

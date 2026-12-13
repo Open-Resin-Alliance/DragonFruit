@@ -12,9 +12,11 @@ import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getSettings } from '@/supports/Settings/state';
 import type { SupportPreset } from '@/supports/Settings/types';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
-import type {
-  InfillPatternType, ModifierOperationType, ModifierStageConfig, PerimeterPlacementMode,
-  SuppressionScope, TransferCurveConfig,
+import { resolveEffectiveSupportPresetId } from '../builder/presetMapping';
+import {
+  STAGE_COLORS,
+  type InfillPatternType, type ModifierOperationType, type ModifierStageConfig, type PerimeterPlacementMode,
+  type SuppressionScope, type TransferCurveConfig,
 } from '../core/types';
 import { SupportSpacingGauge } from './SupportSpacingGauge';
 import { TransferCurveWidget } from './TransferCurveWidget';
@@ -24,9 +26,9 @@ export function isTransferCurveRamped(tc: TransferCurveConfig): boolean {
 }
 
 const STAGE_META: Record<ModifierOperationType, { color: string; label: MessageDescriptor; icon: React.ComponentType<{ className?: string }> }> = {
-  minima: { color: '#38BDF8', label: msg`Local Minima`, icon: Target },
-  perimeter: { color: '#34D399', label: msg`Perimeter`, icon: Compass },
-  infill: { color: '#A78BFA', label: msg`Infill`, icon: Grid3X3 },
+  minima: { color: STAGE_COLORS.minima, label: msg`Local Minima`, icon: Target },
+  perimeter: { color: STAGE_COLORS.perimeter, label: msg`Perimeter`, icon: Compass },
+  infill: { color: STAGE_COLORS.infill, label: msg`Infill`, icon: Grid3X3 },
 };
 const PERIMETER_MODES: ReadonlyArray<{ id: PerimeterPlacementMode; label: MessageDescriptor }> = [
   { id: 'boundary', label: msg`Boundary` }, { id: 'midline', label: msg`Midline` }, { id: 'ridge', label: msg`Ridge` },
@@ -55,6 +57,7 @@ export interface SlotModifierCardProps {
   index: number;
   totalCount: number;
   studioPresets: readonly SupportPreset[];
+  inheritedSizingPresetId?: string | null;
   defaultExpanded?: boolean;
   onUpdate: (patch: Partial<ModifierStageConfig>) => void;
   onRemove: () => void;
@@ -63,7 +66,7 @@ export interface SlotModifierCardProps {
 }
 
 export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
-  stage, index, totalCount, studioPresets, defaultExpanded = false, onUpdate, onRemove, onMoveUp, onMoveDown,
+  stage, index, totalCount, studioPresets, inheritedSizingPresetId = null, defaultExpanded = false, onUpdate, onRemove, onMoveUp, onMoveDown,
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -74,8 +77,16 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
   const showRamp = rampOpen || ramped;
   const meta = STAGE_META[stage.type];
   const StageIcon = meta.icon;
-  const tipDiameterMm = studioPresets.find((p) => p.id === stage.presetId)?.settings.tip.contactDiameterMm
-    ?? getSettings().tip.contactDiameterMm ?? 0.35;
+  const inheritedResolvedId = resolveEffectiveSupportPresetId(null, inheritedSizingPresetId);
+  const inheritedPreset = inheritedResolvedId === 'studio'
+    ? null
+    : studioPresets.find((p) => p.id === inheritedResolvedId) ?? null;
+  const inheritedName = inheritedPreset ? translatePresetName(inheritedPreset, _) : _(msg`Active Studio`);
+  const effectivePresetId = resolveEffectiveSupportPresetId(stage.presetId, inheritedSizingPresetId);
+  const tipDiameterMm = effectivePresetId === 'studio'
+    ? (getSettings().tip.contactDiameterMm ?? 0.35)
+    : (studioPresets.find((p) => p.id === effectivePresetId)?.settings.tip.contactDiameterMm
+      ?? getSettings().tip.contactDiameterMm ?? 0.35);
   const spacingSummary = ramped
     ? `${stage.transferCurve.baseSpacingMm.toFixed(1)}–${stage.transferCurve.endSpacingMm.toFixed(1)} mm`
     : fmt.quantity(stage.transferCurve.baseSpacingMm, 1, 'mm');
@@ -131,7 +142,8 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
           <label className="flex items-center justify-between gap-2">
             <span style={{ color: 'var(--text-muted)' }}><Trans>Sizing Preset</Trans></span>
             <Select aria-label={_(msg`Support sizing preset`)} value={stage.presetId ?? ''} onChange={(e) => onUpdate({ presetId: e.target.value || null })} className="h-6 w-36 text-[11px]">
-              <option value="">{_(msg`Active Studio`)}</option>
+              <option value="">{_(msg`Inherit (${inheritedName})`)}</option>
+              <option value="studio">{_(msg`Active Studio`)}</option>
               {studioPresets.map((preset) => (
                 <option key={preset.id} value={preset.id}>{translatePresetName(preset, _)}</option>
               ))}

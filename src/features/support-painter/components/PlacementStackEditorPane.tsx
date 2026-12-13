@@ -6,13 +6,14 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { Button, IconButton, Input, Select } from '@/components/atoms';
+import { Button, IconButton, Input, Select, Toggle } from '@/components/atoms';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
+import { translatePresetName } from '@/supports/Settings/presetMessages';
 import type { SupportPreset } from '@/supports/Settings/types';
-import type { ColorSlot, ModifierOperationType, ModifierStageConfig, SlotPipelineConfig } from '../core/types';
+import { STAGE_COLORS, type ColorSlot, type ModifierOperationType, type ModifierStageConfig, type SlotPipelineConfig } from '../core/types';
 import {
-  BUILT_IN_PRESET_IDS, modifierStagesStructurallyEqual, resolvePresetOperations, type SavedPainterPipelinePreset,
+  BUILT_IN_PRESET_IDS, modifierStagesStructurallyEqual, resolvePresetDefaults, resolvePresetOperations, type SavedPainterPipelinePreset,
 } from '../state/presetLibrary';
 import { clampBlockerBufferMm } from './brushSliderMath';
 import { getTranslatedSlotName } from './ColorSlotBar';
@@ -38,6 +39,8 @@ export interface PlacementStackEditorPaneProps {
   onApplyPreset: (presetId: string) => void;
   onSaveCustomPreset: (name: string) => SavedPainterPipelinePreset | null;
   onUpdateBlockerBuffer: (bufferMm: number) => void;
+  onUpdateSupportPreset: (presetId: string | null) => void;
+  onUpdateAutoBrace: (enabled: boolean) => void;
   onAddOperation: (type: ModifierOperationType) => void;
   onUpdateOperation: (stageId: string, patch: Partial<ModifierStageConfig>) => void;
   onRemoveOperation: (stageId: string) => void;
@@ -46,7 +49,7 @@ export interface PlacementStackEditorPaneProps {
 
 export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> = ({
   slot, slotConfig, savedPresets, studioPresets, slotContactCount,
-  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer,
+  onApplyPreset, onSaveCustomPreset, onUpdateBlockerBuffer, onUpdateSupportPreset, onUpdateAutoBrace,
   onAddOperation, onUpdateOperation, onRemoveOperation, onReorderOperation,
 }) => {
   const { _ } = useLingui();
@@ -63,8 +66,14 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
   const isModified = useMemo(() => {
     if (isBlocker || !slot.presetId) return false;
     const baseOps = resolvePresetOperations(slot.id, slot.presetId, savedPresets);
-    return baseOps !== null && !modifierStagesStructurallyEqual(slotConfig.operations, baseOps);
-  }, [isBlocker, slot.id, slot.presetId, slotConfig.operations, savedPresets]);
+    const baseMeta = resolvePresetDefaults(slot.presetId, savedPresets);
+    if (baseOps === null) return false;
+    if (!modifierStagesStructurallyEqual(slotConfig.operations, baseOps)) return true;
+    return baseMeta !== null && (
+      (slotConfig.supportPresetId ?? null) !== (baseMeta.supportPresetId ?? null) ||
+      Boolean(slotConfig.autoBrace) !== baseMeta.autoBrace
+    );
+  }, [isBlocker, slot.id, slot.presetId, slotConfig.operations, slotConfig.supportPresetId, slotConfig.autoBrace, savedPresets]);
 
   const commitSaveNew = () => {
     const trimmed = newPresetName.trim();
@@ -142,6 +151,34 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
         </div>
       ) : (
         <>
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3 py-2 text-xs" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>
+            <label className="flex items-center gap-2">
+              <span className="font-medium" style={{ color: 'var(--text-muted)' }}><Trans>Support Size</Trans></span>
+              <Select
+                data-testid="stack-support-size-select"
+                aria-label={_(msg`Support Size`)}
+                value={slotConfig.supportPresetId ?? 'studio'}
+                onChange={(e) => onUpdateSupportPreset(e.target.value)}
+                className="h-7 w-36 text-xs"
+              >
+                {studioPresets.map((preset) => (
+                  <option key={preset.id} value={preset.id}>{translatePresetName(preset, _)}</option>
+                ))}
+                <option value="studio">{_(msg`Active Studio`)}</option>
+              </Select>
+            </label>
+            <div className="flex items-center gap-2">
+              <span className="font-medium" style={{ color: 'var(--text-muted)' }}><Trans>Auto-Brace</Trans></span>
+              <Toggle
+                size="sm"
+                data-testid="stack-auto-brace-toggle"
+                label={_(msg`Auto-Brace`)}
+                checked={Boolean(slotConfig.autoBrace)}
+                onChange={onUpdateAutoBrace}
+              />
+            </div>
+          </div>
+
           {slotConfig.operations.length === 0 ? (
             <div className="rounded-lg border border-dashed p-5 text-center text-xs" style={{ borderColor: 'var(--border-subtle)', color: 'var(--text-muted)' }}>
               <Trans>No placement stages in this slot. Add a stage below.</Trans>
@@ -155,6 +192,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
                   index={index}
                   totalCount={slotConfig.operations.length}
                   studioPresets={studioPresets}
+                  inheritedSizingPresetId={slotConfig.supportPresetId ?? null}
                   defaultExpanded={index < 2}
                   onUpdate={(patch) => onUpdateOperation(stage.id, patch)}
                   onRemove={() => onRemoveOperation(stage.id)}
@@ -168,6 +206,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
           <div className="grid grid-cols-3 gap-2 pt-1">
             {ADD_STAGE_BUTTONS.map((btn) => (
               <Button key={btn.type} variant="secondary" size="sm" data-testid={`add-op-${btn.type}`} onClick={() => onAddOperation(btn.type)} className="gap-1.5">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: STAGE_COLORS[btn.type] }} />
                 <Plus className="w-3.5 h-3.5" />
                 <span>{_(btn.label)}</span>
               </Button>

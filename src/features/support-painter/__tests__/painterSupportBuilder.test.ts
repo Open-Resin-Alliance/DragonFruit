@@ -4,7 +4,7 @@ import * as THREE from 'three';
 import { clearHistory, getRedoCount, getUndoCount, redo, undo } from '@/history/historyStore';
 import { accelerateGeometry, initializeBVH } from '@/utils/bvh';
 import { clearAllSDFCaches } from '@/supports/PlacementLogic/Pathfinding/SDFCachePool';
-import { ANCHOR_PRESET } from '@/supports/Settings/presets';
+import { ANCHOR_PRESET, DETAIL_PRESET } from '@/supports/Settings/presets';
 import { getSettings, setSettings } from '@/supports/Settings/state';
 import { createDefaultSettings } from '@/supports/Settings/types';
 import { SUPPORT_EDIT_REPLACE } from '@/supports/history/actionTypes';
@@ -296,5 +296,31 @@ describe('Support Painter headless manual builder (C6)', () => {
     const visibleBuild = buildSupportsFromPainter(modelId, mesh, { autoBrace: false });
     assert.ok(visibleBuild.placedCount > 0, 'visible slot must build supports');
     assert.ok(Object.keys(getSnapshot().trunks).length > 0);
+  });
+
+  it('inherits stack supportPresetId on null stage presetId and honors explicit stage override', () => {
+    const modelId = 'stage-inherit-override-box';
+    const mesh = makeBoxMesh(modelId, 12, 12, 4, 0, 0, 17);
+    const downFaces = findDownwardFaces(mesh.geometry);
+
+    const store = useSupportPainterStore.getState();
+    store.setCurrentModelId(modelId);
+    // Slot 1 defaults to stack supportPresetId='anchor' and stage presetId=null (Inherit).
+    // Override every stage on Slot 1 to 'detail' -> all trunks must take Detail dimensions.
+    for (const op of store.slotConfigs[1].operations) {
+      assert.equal(op.presetId, null, 'default built-in stage uses Inherit (null)');
+      store.updateSlotOperation(1, op.id, { presetId: 'detail' });
+    }
+    paintFacesAsRegion(modelId, 'roi-stage-override', 1, downFaces);
+
+    const outcome = buildSupportsFromPainter(modelId, mesh, { autoBrace: false });
+    assert.ok(outcome.placedCount > 0);
+    const snap = getSnapshot();
+    for (const trunk of Object.values(snap.trunks)) {
+      assert.equal(trunk.baseDiameterMm, DETAIL_PRESET.settings.shaft.diameterMm);
+      assert.equal(trunk.contactCone?.profile.contactDiameterMm, DETAIL_PRESET.settings.tip.contactDiameterMm);
+      assert.equal(snap.roots[trunk.rootId]?.diameter, DETAIL_PRESET.settings.roots.diameterMm);
+    }
+    mesh.geometry.dispose();
   });
 });

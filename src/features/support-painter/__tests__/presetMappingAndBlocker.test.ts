@@ -138,13 +138,13 @@ describe('Support Painter presetMapping, host bridges & Slot 0 blocker', () => {
       assert.equal(g0.isBlocker, true);
       assert.equal(g0.overrides, undefined);
 
-      // Child 1 -> Slot 1 anchor preset + effectiveSettings
+      // Child 1 -> Slot 1 anchor preset + effectiveSettings (no manual overrides -> overrides undefined)
       const g1 = resolveExternalSupportPlacementGuidance(modelId, geom, 0, new THREE.Vector3(8, 1, 0));
       assert.ok(g1);
       assert.equal(g1.roiId, 'roi-slot-1');
       assert.equal(g1.slotId, 1);
       assert.equal(g1.isBlocker, false);
-      assert.equal(g1.overrides?.shaftDiameterMm, ANCHOR_PRESET.settings.shaft.diameterMm);
+      assert.equal(g1.overrides, undefined);
       assert.equal(g1.effectiveSettings?.shaft.diameterMm, ANCHOR_PRESET.settings.shaft.diameterMm);
       assert.equal(g1.effectiveSettings?.tip.contactDiameterMm, ANCHOR_PRESET.settings.tip.contactDiameterMm);
 
@@ -156,14 +156,16 @@ describe('Support Painter presetMapping, host bridges & Slot 0 blocker', () => {
       assert.ok(g3);
       assert.equal(g3.roiId, 'roi-slot-3');
       assert.equal(g3.slotId, 3);
-      assert.equal(g3.overrides?.shaftDiameterMm, DETAIL_PRESET.settings.shaft.diameterMm);
+      assert.equal(g3.overrides, undefined);
+      assert.equal(g3.effectiveSettings?.shaft.diameterMm, DETAIL_PRESET.settings.shaft.diameterMm);
 
       // Macro fallback on face 1 (not in overlay tree)
       const gMacro = resolveExternalSupportPlacementGuidance(modelId, geom, 1, new THREE.Vector3(8, 8, 0));
       assert.ok(gMacro);
       assert.equal(gMacro.roiId, 'roi-macro-face1');
       assert.equal(gMacro.slotId, 2);
-      assert.equal(gMacro.overrides?.shaftDiameterMm, STRUCTURE_PRESET.settings.shaft.diameterMm);
+      assert.equal(gMacro.overrides, undefined);
+      assert.equal(gMacro.effectiveSettings?.shaft.diameterMm, STRUCTURE_PRESET.settings.shaft.diameterMm);
 
       // Null / invalid face index with no local point
       assert.equal(resolveExternalSupportPlacementGuidance(modelId, geom, null, null), null);
@@ -243,7 +245,7 @@ describe('Support Painter presetMapping, host bridges & Slot 0 blocker', () => {
       { slotId: 1, preset: ANCHOR_PRESET },
       { slotId: 2, preset: STRUCTURE_PRESET },
       { slotId: 3, preset: DETAIL_PRESET },
-      { slotId: 4, preset: null },
+      { slotId: 4, preset: DETAIL_PRESET },
       { slotId: 5, preset: null },
       { slotId: 6, preset: null },
       { slotId: 7, preset: null },
@@ -261,13 +263,11 @@ describe('Support Painter presetMapping, host bridges & Slot 0 blocker', () => {
       assert.equal(g.roiId, roiId);
       assert.equal(g.slotId, slotId);
       assert.equal(g.isBlocker, false);
+      assert.equal(g.overrides, undefined);
 
       if (preset) {
-        assert.equal(g.overrides?.shaftDiameterMm, preset.settings.shaft.diameterMm);
-        assert.equal(g.overrides?.rootsDiameterMm, preset.settings.roots.diameterMm);
         assert.equal(g.effectiveSettings?.shaft.diameterMm, preset.settings.shaft.diameterMm);
-      } else {
-        assert.equal(g.overrides, undefined);
+        assert.equal(g.effectiveSettings?.roots.diameterMm, preset.settings.roots.diameterMm);
       }
     }
 
@@ -276,12 +276,12 @@ describe('Support Painter presetMapping, host bridges & Slot 0 blocker', () => {
     assert.equal(stageOverride.presetId, 'anchor');
     assert.equal(stageOverride.effectiveSettings.shaft.diameterMm, ANCHOR_PRESET.settings.shaft.diameterMm);
 
-    // Manual overrides merge cleanly on top of null or built-in presets
+    // Manual overrides merge cleanly on top of null or built-in presets (and sync tipBodyDiameterMm)
     store.updateSlot(4, { manualOverrides: { shaftDiameterMm: 1.85 } });
     store.addRegion(makeRegion('roi-slot-4-custom', modelId, 4, [1]));
     getOrCreateOverlayTreeManager(modelId).paintMacroFace(1, 'roi-slot-4-custom');
     const customG = resolveExternalSupportPlacementGuidance(modelId, geom, 1, new THREE.Vector3(8, 8, 0));
-    assert.deepEqual(customG?.overrides, { shaftDiameterMm: 1.85 });
+    assert.deepEqual(customG?.overrides, { shaftDiameterMm: 1.85, tipBodyDiameterMm: 1.85 });
     assert.equal(customG?.effectiveSettings?.shaft.diameterMm, 1.85);
 
     assert.equal(JSON.stringify(getSettings()), settingsBefore, 'global getSettings() must remain unmutated');

@@ -7,6 +7,7 @@ import type * as THREE from 'three';
 import { getFinalSocketPosition } from '../../SupportPrimitives/ContactCone/contactConeUtils';
 import { recomputeContactConeForMovedDisk } from '../../SupportPrimitives/ContactDisk/ContactDiskInteraction';
 import { getSettings } from '../../Settings/state';
+import type { SupportSettings } from '../../Settings/types';
 import { inlineRootId } from '../../supportTypeRegistry';
 import { clampConeAxisDeviationFromSurfaceNormal, resolveConeAxisPolicy } from '../../PlacementLogic/ConeAxisPolicy';
 import { encodeSupportSettingsHex } from '../../Settings/supportSettingsCodec';
@@ -27,6 +28,8 @@ export interface StumpBuildInput {
     overrides?: SizeOverrides;
     coneAxisOverride?: Vec3;
     targetSocketXY?: { x: number; y: number };
+    /** Optional per-call settings snapshot (defaults to global `getSettings()`). */
+    settings?: SupportSettings;
 }
 
 export interface StumpBuildResult {
@@ -37,7 +40,7 @@ export interface StumpBuildResult {
 export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
     const { tipPos, tipNormal, modelId, mesh, overrides, coneAxisOverride, targetSocketXY } = input;
 
-    const baseSettings = getSettings();
+    const baseSettings = input.settings ?? getSettings();
     const effectiveSettings = overrides
         ? applySizingOverridesToSettings(baseSettings, overrides)
         : baseSettings;
@@ -45,12 +48,35 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
     const coneAngleMode = effectiveSettings.tip.coneAngleMode ?? 'normal';
     const adaptiveConeAngleOffsetDeg = effectiveSettings.tip.adaptiveConeAngleOffsetDeg ?? 30;
 
-    //Tiered sizing when auto-support overrides are provided; preserve legacy manual defaults otherwise.
+    const raft = getRaftSettingsForModel(modelId);
+    const raftThickness = raft.thickness ?? 0;
+    const ANCHOR_DISK_HEIGHT_MM = 0.1;
+
+    // Tiered sizing when auto-support overrides are provided; explicit preset sizing when
+    // full `input.settings` is provided without overrides; preserve legacy manual defaults otherwise.
     let jointDiameter = STUMP_JOINT_DIAMETER_MM;
     let coneBodyDiameter = STUMP_JOINT_DIAMETER_MM - 0.1;
     let rootTopDiameter = STUMP_ROOT_TOP_DIAMETER_MM;
     let rootBaseDiameter = STUMP_ROOT_BASE_DIAMETER_MM;
-    if (overrides !== undefined) {
+    let effectiveDiskHeight = ANCHOR_DISK_HEIGHT_MM;
+    let effectiveRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
+        ? Math.max(STUMP_ROOT_HEIGHT_MM, raftThickness + 0.5)
+        : STUMP_ROOT_HEIGHT_MM;
+
+    if (input.settings !== undefined && overrides === undefined) {
+        const dContact = input.settings.tip.contactDiameterMm;
+        const dBody = input.settings.tip.bodyDiameterMm;
+        const dShaft = input.settings.shaft.diameterMm;
+        jointDiameter = dShaft + 0.1;
+        coneBodyDiameter = Math.max(dContact, dBody);
+        rootTopDiameter = jointDiameter;
+        rootBaseDiameter = input.settings.roots.diameterMm;
+        effectiveDiskHeight = input.settings.roots.diskHeightMm;
+        const baseConeHeight = input.settings.roots.coneHeightMm;
+        effectiveRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
+            ? Math.max(baseConeHeight, raftThickness + 0.5)
+            : baseConeHeight;
+    } else if (overrides !== undefined) {
         const dShaft = overrides.shaftDiameterMm ?? effectiveSettings.shaft.diameterMm;
         const dContact = overrides.tipContactDiameterMm ?? effectiveSettings.tip.contactDiameterMm;
         const dRoots = overrides.rootsDiameterMm ?? effectiveSettings.roots.diameterMm;
@@ -59,14 +85,6 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
         rootTopDiameter = jointDiameter;
         rootBaseDiameter = Math.min(2.0, Math.max(1.4, Math.max(rootTopDiameter + 0.3, 0.85 * dRoots)));
     }
-
-    const raft = getRaftSettingsForModel(modelId);
-    const raftThickness = raft.thickness ?? 0;
-    const ANCHOR_DISK_HEIGHT_MM = 0.1;
-    const effectiveDiskHeight = ANCHOR_DISK_HEIGHT_MM;
-    const effectiveRootHeight = raft.bottomMode !== 'off' && raftThickness > 0
-        ? Math.max(STUMP_ROOT_HEIGHT_MM, raftThickness + 0.5)
-        : STUMP_ROOT_HEIGHT_MM;
     const verticalOffset = 0;
 
     // Sphere center Z = verticalOffset + effectiveDiskHeight + coneHeight
@@ -188,7 +206,7 @@ export function buildStumpData(input: StumpBuildInput): StumpBuildResult {
             modelId,
             transform: { pos: rootPos, rot: { x: 0, y: 0, z: 0, w: 1 } },
             diameter: rootBaseDiameter,
-            diskHeight: ANCHOR_DISK_HEIGHT_MM,
+            diskHeight: effectiveDiskHeight,
             coneHeight: effectiveRootHeight,
         },
         segments: [],

@@ -30,6 +30,7 @@ registerContactBridgeBuilder('twig', (request) => {
         bNormal: request.bNormal,
         tipContactDiameterMm: request.tipContactDiameterMm,
         mesh: request.mesh as THREE.Mesh | undefined,
+        settings: request.settings,
         ...(request.origin ? { origin: request.origin } : {}),
     });
     // Enforced here rather than at each caller: a twig that hangs its island off

@@ -4,11 +4,11 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import type {
-  FailedPlacementCandidate,
-  ModifierOperationType,
-  RejectedCandidate,
-  SupportCandidate,
+import {
+  STAGE_COLORS,
+  type FailedPlacementCandidate,
+  type RejectedCandidate,
+  type SupportCandidate,
 } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, focusPainterWorldPointInViewport } from './cameraFocusHelper';
@@ -16,11 +16,12 @@ import { animateFocusToWorldPoint, focusPainterWorldPointInViewport } from './ca
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
 const Z_AXIS = new THREE.Vector3(0, 0, 1);
 
-const STAGE_COLORS: Record<ModifierOperationType, string> = {
-  minima: '#38BDF8',
-  perimeter: '#34D399',
-  infill: '#A78BFA',
-};
+export const CANDIDATE_PREVIEW_RADII_MM = {
+  accepted: 0.21,
+  suppressed: 0.13,
+  blocked: 0.14,
+  failed: 0.275,
+} as const;
 
 const EMPTY_FAILED: readonly FailedPlacementCandidate[] = [];
 
@@ -47,7 +48,7 @@ function syncColoredInstances(
     dummy.scale.setScalar(1);
     dummy.updateMatrix();
     mesh.setMatrixAt(i, dummy.matrix);
-    color.set(STAGE_COLORS[c.stage] ?? '#38BDF8');
+    color.set(STAGE_COLORS[c.stage] ?? STAGE_COLORS.minima);
     mesh.setColorAt(i, color);
   }
   mesh.count = candidates.length;
@@ -196,10 +197,10 @@ export const CandidateStagingOverlay: React.FC<CandidateStagingOverlayProps> = (
   const blockedRef = useRef<THREE.InstancedMesh>(null);
   const failedRef = useRef<THREE.InstancedMesh>(null);
 
-  const acceptedGeom = useMemo(() => new THREE.SphereGeometry(0.42, 12, 10), []);
-  const suppressedGeom = useMemo(() => new THREE.SphereGeometry(0.26, 8, 8), []);
-  const blockedGeom = useMemo(() => new THREE.SphereGeometry(0.28, 8, 8), []);
-  const failedGeom = useMemo(() => new THREE.SphereGeometry(0.55, 14, 12), []);
+  const acceptedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.accepted, 12, 10), []);
+  const suppressedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.suppressed, 8, 8), []);
+  const blockedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.blocked, 8, 8), []);
+  const failedGeom = useMemo(() => new THREE.SphereGeometry(CANDIDATE_PREVIEW_RADII_MM.failed, 14, 12), []);
 
   useEffect(() => {
     return () => {

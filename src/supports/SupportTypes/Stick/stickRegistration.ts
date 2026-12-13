@@ -26,6 +26,7 @@ registerContactBridgeBuilder('stick', (request) => {
         shaftDiameterMm: request.shaftDiameterMm,
         tipContactDiameterMm: request.tipContactDiameterMm,
         mesh: request.mesh as THREE.Mesh | undefined,
+        settings: request.settings,
     });
     if (!stick || !(request.manual || isShaftVerticalEnough(stick))) return null;
     return { entity: stick, error };

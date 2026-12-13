@@ -8,7 +8,7 @@ import type {
 import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
   patchModifierStage, persistSavedPresets, renameCustomPreset as renameCustomPresetInList,
-  resolvePresetOperations, resolveStageIndex, upsertCustomPreset,
+  resolvePresetDefaults, resolvePresetOperations, resolveStageIndex, upsertCustomPreset,
 } from './presetLibrary';
 import type { ImportPresetsResult, SavedPainterPipelinePreset } from './presetLibrary';
 import {
@@ -81,6 +81,7 @@ export interface SupportPainterStoreState {
   updateSlotOperation: (slotId: ColorSlotIndex, stageIdOrIndex: string | number, patch: Partial<ModifierStageConfig>) => void;
   removeSlotOperation: (slotId: ColorSlotIndex, stageIdOrIndex: string | number) => void;
   reorderSlotOperations: (slotId: ColorSlotIndex, fromIndex: number, toIndex: number) => void;
+  updateSlotConfig: (slotId: ColorSlotIndex, patch: Partial<Pick<SlotPipelineConfig, 'supportPresetId' | 'autoBrace' | 'blockerBufferMm'>>) => void;
   applyPipelinePresetToSlot: (slotId: ColorSlotIndex, presetId: string) => void;
   applyDraftSlotConfigs: (slotConfigs: Record<ColorSlotIndex, SlotPipelineConfig>, slots?: ColorSlot[]) => void;
   saveSlotAsCustomPreset: (slotId: ColorSlotIndex, name: string) => SavedPainterPipelinePreset | null;
@@ -287,10 +288,20 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     nextOps.splice(toIndex, 0, moved);
     return buildCommitSlotConfigOpsPatch(s, slotId, nextOps);
   }),
+  updateSlotConfig: (slotId, patch) => set((s) =>
+    buildCommitSlotConfigOpsPatch(s, slotId, s.slotConfigs[slotId].operations, undefined, patch),
+  ),
   applyPipelinePresetToSlot: (slotId, presetId) => set((s) => {
     const nextOps = resolvePresetOperations(slotId, presetId, s.savedPresets);
     if (!nextOps) return s;
-    return buildCommitSlotConfigOpsPatch(s, slotId, nextOps, s.slots.map((slot) => (slot.id === slotId ? { ...slot, presetId } : slot)));
+    const defaults = resolvePresetDefaults(presetId, s.savedPresets);
+    return buildCommitSlotConfigOpsPatch(
+      s,
+      slotId,
+      nextOps,
+      s.slots.map((slot) => (slot.id === slotId ? { ...slot, presetId } : slot)),
+      defaults ?? undefined,
+    );
   }),
   applyDraftSlotConfigs: (slotConfigs, slots) => {
     const modelId = get().currentModelId;
@@ -298,7 +309,11 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
     markModelDirtySinceBuild(modelId);
   },
   saveSlotAsCustomPreset: (slotId, name) => {
-    const res = upsertCustomPreset(get().savedPresets, name, get().slotConfigs[slotId].operations, createRegionUuid);
+    const cfg = get().slotConfigs[slotId];
+    const res = upsertCustomPreset(get().savedPresets, name, cfg.operations, createRegionUuid, {
+      supportPresetId: cfg.supportPresetId,
+      autoBrace: cfg.autoBrace,
+    });
     if (!res) return null;
     set({ savedPresets: res.nextPresets });
     return res.preset;

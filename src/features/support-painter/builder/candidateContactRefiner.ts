@@ -15,7 +15,7 @@ import { applyContactTipCap } from '@/supports/autoSupport/contactTipCap';
 import { applySizingOverridesToSettings } from '@/supports/autoSupport/parameterSizing';
 import { isSupportBlockedContact } from '@/supports/autoSupport/supportBlockers';
 import type { CandidatePoint } from '@/supports/autoSupport/types';
-import type { SupportCandidate } from '../core/types';
+import type { SlotPipelineConfig, SupportCandidate } from '../core/types';
 import { resolveSlotAndStageSettings } from './presetMapping';
 
 export interface RefinedCandidateContact {
@@ -116,8 +116,9 @@ export function refineCandidateContact(
   modelId: string,
   mesh: THREE.Mesh,
   sdf: SDFCache | null,
+  slotConfig?: SlotPipelineConfig,
 ): RefinedCandidateContact {
-  const resolved = resolveSlotAndStageSettings(modelId, candidate.slotId, candidate.presetId);
+  const resolved = resolveSlotAndStageSettings(modelId, candidate.slotId, candidate.presetId, slotConfig);
   let overrides = resolved.overrides ? { ...resolved.overrides } : undefined;
   let effectiveSettings = resolved.effectiveSettings;
 

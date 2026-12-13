@@ -78,14 +78,17 @@ export function cloneSlotConfigs(
   const next = {} as Record<ColorSlotIndex, SlotPipelineConfig>;
   for (const id of COLOR_SLOT_INDICES) {
     const src = configs[id];
+    const def = createDefaultSlotPipelineConfig(id);
     next[id] = src
       ? {
           slotId: id,
           isBlocker: Boolean(src.isBlocker),
           blockerBufferMm: typeof src.blockerBufferMm === 'number' ? src.blockerBufferMm : 0.1,
+          supportPresetId: src.supportPresetId !== undefined ? src.supportPresetId : def.supportPresetId,
+          autoBrace: typeof src.autoBrace === 'boolean' ? src.autoBrace : def.autoBrace,
           operations: Array.isArray(src.operations) ? src.operations.map(cloneModifierStage) : [],
         }
-      : createDefaultSlotPipelineConfig(id);
+      : def;
   }
   return next;
 }
