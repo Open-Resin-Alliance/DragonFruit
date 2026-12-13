@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { getSceneClip, type SceneClip } from '@/features/slicing/sceneClipStore';
-import { modelGeometryOf } from '@/supports/autoSupport/meshStore';
+import {
+  captureGeometryTopologyStamp,
+  matchesGeometryTopologyStamp,
+  resolvePainterGeometry,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 
 type FirstHitRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
 
@@ -14,7 +19,7 @@ const _cacheMeshWorld = new Float64Array(16);
 const _scratchNdc = new THREE.Vector2();
 let _cacheValid = false;
 let _cacheMeshUuid = '';
-let _cacheGeomUuid = '';
+let _cacheGeomStamp: GeometryTopologyStamp | null = null;
 let _cacheNdcX = NaN;
 let _cacheNdcY = NaN;
 let _cacheClipLower: number | null = null;
@@ -46,7 +51,7 @@ function resolveClipBounds(
 export function clearClipAwareRaycastCache(): void {
   _cacheValid = false;
   _cacheMeshUuid = '';
-  _cacheGeomUuid = '';
+  _cacheGeomStamp = null;
   _cacheHit = null;
 }
 
@@ -64,7 +69,8 @@ export function raycastMeshDirect(
   mesh: THREE.Mesh,
 ): THREE.Intersection[] {
   if (!mesh.visible || !raycaster.layers.test(mesh.layers)) return [];
-  const own = modelGeometryOf(mesh) ?? mesh.geometry;
+  const own = resolvePainterGeometry(mesh);
+  if (!own) return [];
   const drawn = mesh.geometry;
   const hits: THREE.Intersection[] = [];
   if (own !== drawn) mesh.geometry = own;
@@ -202,7 +208,7 @@ export function getCachedClipAwareMeshHit(
   mesh.updateMatrixWorld();
   camera.updateMatrixWorld();
 
-  const geomUuid = (modelGeometryOf(mesh) ?? mesh.geometry)?.uuid ?? '';
+  const own = resolvePainterGeometry(mesh);
   const camWorldEl = camera.matrixWorld.elements;
   const camProjEl = camera.projectionMatrix.elements;
   const meshWorldEl = mesh.matrixWorld.elements;
@@ -210,7 +216,7 @@ export function getCachedClipAwareMeshHit(
   if (
     _cacheValid &&
     _cacheMeshUuid === mesh.uuid &&
-    _cacheGeomUuid === geomUuid &&
+    matchesGeometryTopologyStamp(_cacheGeomStamp, own) &&
     _cacheNdcX === ndcX &&
     _cacheNdcY === ndcY &&
     _cacheClipLower === zLow &&
@@ -228,7 +234,7 @@ export function getCachedClipAwareMeshHit(
 
   _cacheValid = true;
   _cacheMeshUuid = mesh.uuid;
-  _cacheGeomUuid = geomUuid;
+  _cacheGeomStamp = own ? captureGeometryTopologyStamp(own) : null;
   _cacheNdcX = ndcX;
   _cacheNdcY = ndcY;
   _cacheClipLower = zLow;

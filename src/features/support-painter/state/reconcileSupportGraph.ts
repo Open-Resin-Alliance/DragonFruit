@@ -21,7 +21,7 @@ import {
 import type { Segment, SupportState, Vec3 } from '@/supports/types';
 import { toLocalPoint } from '@/utils/coordinateTransform';
 import type { ClientAdjacencyMap, SupportPainterBufferGeometry } from '../brushes/meshAdjacency';
-import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
+import { getTriangleCount, getTriangleVertices, mmPerMeshUnit, resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { BaryCoord } from '../core/types';
 import type { SupportReplaceSnapshot } from './roiSupportSync';
@@ -120,7 +120,7 @@ function resolveTipRoiOnMesh(
   validChildIds: ReadonlySet<string>,
   fallbackFaces: ReadonlySet<number>,
 ): string | null {
-  const geom = mesh.geometry as SupportPainterBufferGeometry | undefined;
+  const geom = resolvePainterGeometry(mesh) as SupportPainterBufferGeometry | undefined;
   if (!geom) return null;
   const tipLocal = toLocalPoint(new THREE.Vector3(tipWorld.x, tipWorld.y, tipWorld.z), mesh.matrixWorld);
   const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();

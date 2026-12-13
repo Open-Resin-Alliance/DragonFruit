@@ -2,7 +2,13 @@ import * as THREE from 'three';
 import { cloneSupportState, getSnapshot } from '@/supports/state';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
 import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from '../brushes/meshAdjacency';
-import { getTriangleVertices } from '../core/geometryUtils';
+import {
+  captureGeometryTopologyStamp,
+  getTriangleVertices,
+  matchesGeometryTopologyStamp,
+  resolvePainterGeometry,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
 import { computeMatrixWorldSignature } from '../engine/worldRoiExtractor';
@@ -36,6 +42,7 @@ export interface PromoteUncoveredOverhangsResult {
   slotId: ColorSlotIndex | null; promotedComponents: number; paintedFaces: number;
 }
 interface CachedOverhangIndex {
+  stamp: GeometryTopologyStamp;
   overhangIslands: readonly DetectedIsland[]; matrixSignature: string; index: OverhangComponentIndex;
 }
 
@@ -62,7 +69,12 @@ export function getOrBuildOverhangComponentIndex(
 ): OverhangComponentIndex {
   const matrixSignature = matrixWorld ? computeMatrixWorldSignature(matrixWorld) : IDENTITY_SIG;
   const cached = indexCache.get(geometry);
-  if (cached && cached.overhangIslands === overhangIslands && cached.matrixSignature === matrixSignature) return cached.index;
+  if (
+    cached &&
+    matchesGeometryTopologyStamp(cached.stamp, geometry) &&
+    cached.overhangIslands === overhangIslands &&
+    cached.matrixSignature === matrixSignature
+  ) return cached.index;
 
   const adj = getOrBuildAdjacencyMap(geometry);
   const faceCount = adj.faceCount;
@@ -82,7 +94,7 @@ export function getOrBuildOverhangComponentIndex(
   }
   if (stampedCount === 0) {
     const empty: OverhangComponentIndex = { components: [], faceToComponent };
-    indexCache.set(geometry, { overhangIslands, matrixSignature, index: empty });
+    indexCache.set(geometry, { stamp: captureGeometryTopologyStamp(geometry), overhangIslands, matrixSignature, index: empty });
     return empty;
   }
 
@@ -139,7 +151,7 @@ export function getOrBuildOverhangComponentIndex(
     for (let i = 0; i < components[c].faceIds.length; i++) faceToComponent[components[c].faceIds[i]] = c;
   }
   const index: OverhangComponentIndex = { components, faceToComponent };
-  indexCache.set(geometry, { overhangIslands, matrixSignature, index });
+  indexCache.set(geometry, { stamp: captureGeometryTopologyStamp(geometry), overhangIslands, matrixSignature, index });
   return index;
 }
 
@@ -205,10 +217,13 @@ export function promoteOverhangComponent(params: PromoteOverhangComponentParams)
   const ctx = readPainterCtx(params.modelId);
   const targetSlotId = resolveTargetEnforcerSlotId(ctx.activeSlotId, ctx.slots);
   if (targetSlotId === null) return null;
+  const ownGeom = resolvePainterGeometry(params.mesh);
+  const adjacencyMap = params.adjacencyMap ?? (ownGeom ? getOrBuildAdjacencyMap(ownGeom) : null);
+  if (!adjacencyMap) return null;
   const res = commitPromotedFaces(
     params.modelId, params.mesh, params.component.faceIds, targetSlotId,
     params.treeManager ?? getOrCreateOverlayTreeManager(params.modelId),
-    params.adjacencyMap ?? getOrBuildAdjacencyMap(params.mesh.geometry),
+    adjacencyMap,
     ctx.regions, ctx.slots, ctx.activeRegionId,
   );
   return res ? { slotId: targetSlotId, activeRegionId: res.activeRegionId, paintedFaces: res.deltaCount } : null;
@@ -240,9 +255,12 @@ export function promoteUncoveredOverhangs(params: PromoteUncoveredOverhangsParam
     for (const f of unpainted) facesToPaint.add(f);
   }
   if (facesToPaint.size === 0) return { slotId: targetSlotId, promotedComponents: 0, paintedFaces: 0 };
+  const ownGeom = resolvePainterGeometry(mesh);
+  const adjacencyMap = params.adjacencyMap ?? (ownGeom ? getOrBuildAdjacencyMap(ownGeom) : null);
+  if (!adjacencyMap) return { slotId: targetSlotId, promotedComponents: 0, paintedFaces: 0 };
   const res = commitPromotedFaces(
     modelId, mesh, facesToPaint, targetSlotId, tree,
-    params.adjacencyMap ?? getOrBuildAdjacencyMap(mesh.geometry), ctx.regions, ctx.slots, ctx.activeRegionId,
+    adjacencyMap, ctx.regions, ctx.slots, ctx.activeRegionId,
   );
   return { slotId: targetSlotId, promotedComponents: res ? promotedComponents : 0, paintedFaces: res ? res.deltaCount : 0 };
 }

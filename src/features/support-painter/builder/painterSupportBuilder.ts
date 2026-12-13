@@ -13,6 +13,7 @@ import { pushSupportHistory } from '@/supports/history/supportHistory';
 import { cloneSupportState, getSnapshot, setSnapshot } from '@/supports/state';
 import { buildContactOverride, selectTypeForPlacement } from '@/supports/supportTypeRegistry';
 import type { SupportState, Vec3 } from '@/supports/types';
+import { resolvePainterSourceMesh } from '../core/geometryUtils';
 import type {
   ColorSlot,
   ColorSlotIndex,
@@ -177,10 +178,11 @@ export function placeSingleCandidateOnDraft(
   placedTips: Vec3[],
   slotConfig?: SlotPipelineConfig,
 ): { ok: true; placedEntityIds: string[] } | { ok: false; failure: FailedPlacementCandidate } {
-  const { tipPos, tipNormal, overrides, effectiveSettings } = refineCandidateContact(candidate, modelId, mesh, sdf, slotConfig);
+  const sourceMesh = resolvePainterSourceMesh(mesh);
+  const { tipPos, tipNormal, overrides, effectiveSettings } = refineCandidateContact(candidate, modelId, sourceMesh, sdf, slotConfig);
   const roiId = candidate.regionId;
 
-  if (isSupportBlockedContact(modelId, mesh, tipPos.x, tipPos.y, tipPos.z)) {
+  if (isSupportBlockedContact(modelId, sourceMesh, tipPos.x, tipPos.y, tipPos.z)) {
     return {
       ok: false,
       failure: { candidate, reason: 'Contact blocked by Support Blocker region', code: 'BLOCKED_BY_SLOT_0' },
@@ -188,7 +190,7 @@ export function placeSingleCandidateOnDraft(
   }
 
   const primary = tryPrimaryBuildAtContact({
-    draft, tipPos, tipNormal, modelId, mesh, effectiveSettings, overrides, roiId,
+    draft, tipPos, tipNormal, modelId, mesh: sourceMesh, effectiveSettings, overrides, roiId,
   });
   if (primary.placed) {
     placedTips.push(primary.tipPos);
@@ -208,7 +210,7 @@ export function placeSingleCandidateOnDraft(
       tipPos,
       tipNormal,
       modelId,
-      mesh,
+      mesh: sourceMesh,
       settings: effectiveSettings,
       contactOverrideSettings: effectiveSettings,
       overrides,
@@ -221,7 +223,7 @@ export function placeSingleCandidateOnDraft(
           epPos,
           epNormal,
           modelId,
-          mesh,
+          sourceMesh,
           { tipContactDiameterMm: effectiveSettings.tip.contactDiameterMm, shaftDiameterMm: effectiveSettings.shaft.diameterMm },
           { ...escapeOpts, isPreview: false, settings: effectiveSettings },
         ),
@@ -243,11 +245,11 @@ export function placeSingleCandidateOnDraft(
     }
   }
 
-  const perturbations = tryPerturbFailedCandidate(candidate, mesh, sdf, effectiveSettings, placedTips, modelId);
+  const perturbations = tryPerturbFailedCandidate(candidate, sourceMesh, sdf, effectiveSettings, placedTips, modelId);
   for (let i = 0; i < perturbations.length; i++) {
     const p = perturbations[i];
     const retry = tryPrimaryBuildAtContact({
-      draft, tipPos: p.tipPos, tipNormal: p.tipNormal, modelId, mesh, effectiveSettings, overrides, roiId,
+      draft, tipPos: p.tipPos, tipNormal: p.tipNormal, modelId, mesh: sourceMesh, effectiveSettings, overrides, roiId,
     });
     if (retry.placed) {
       placedTips.push(retry.tipPos);
@@ -260,12 +262,12 @@ export function placeSingleCandidateOnDraft(
     shouldFallbackFromGridRejection({
       decision: primary.gridDecision,
       result: primary.trunkRes,
-      mesh,
-      narrowFeature: classifyLocalNarrowEscapeFeature(mesh, tipPos, tipNormal, effectiveSettings, false),
+      mesh: sourceMesh,
+      narrowFeature: classifyLocalNarrowEscapeFeature(sourceMesh, tipPos, tipNormal, effectiveSettings, false),
     })
   );
   if (canTryBridge) {
-    const bridge = tryCavityBridgeFallback({ tipPos, tipNormal, modelId, mesh, effectiveSettings });
+    const bridge = tryCavityBridgeFallback({ tipPos, tipNormal, modelId, mesh: sourceMesh, effectiveSettings });
     if (bridge) {
       const id = applyBridgeToDraft(draft, bridge, roiId);
       placedTips.push(tipPos);
@@ -285,8 +287,9 @@ export function previewSupportsFromPainter(
   mesh: THREE.Mesh,
   options?: PainterPreviewOptions,
 ): PipelineExecutionResult {
+  const sourceMesh = resolvePainterSourceMesh(mesh);
   const { regions } = getModelPainterData(modelId);
-  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, getSnapshot(), false, options);
+  const { pipelineResult } = runPainterPipelineForModel(modelId, sourceMesh, getSnapshot(), false, options);
   const store = useSupportPainterStore.getState();
   store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
   store.setShowCandidatePreview(true);
@@ -304,6 +307,7 @@ export function buildSupportsFromPainter(
   mesh: THREE.Mesh,
   options?: PainterBuildOptions,
 ): PainterBuildOutcome {
+  const sourceMesh = resolvePainterSourceMesh(mesh);
   const before = cloneSupportState(getSnapshot());
   let draft = cloneSupportState(before);
 
@@ -330,8 +334,8 @@ export function buildSupportsFromPainter(
     purgedCount = purgeRoiSupportsAndRepairHostsInDraft(draft, targetEnforcerIds);
   }
 
-  const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, draft, true, effectiveOptions);
-  const sdf = tryGetMeshSDFCache(mesh);
+  const { pipelineResult } = runPainterPipelineForModel(modelId, sourceMesh, draft, true, effectiveOptions);
+  const sdf = tryGetMeshSDFCache(sourceMesh);
   const placedTips: Vec3[] = [];
   const failedCandidates: FailedPlacementCandidate[] = [];
   const braceableSupportIds = new Set<string>();
@@ -354,7 +358,7 @@ export function buildSupportsFromPainter(
     const candidate = pipelineResult.acceptedCandidates[i];
     const slotCfg = (candidate.regionId ? regionOverrideConfigById.get(candidate.regionId) : undefined)
       ?? effectiveSlotConfigs[candidate.slotId];
-    const outcome = placeSingleCandidateOnDraft(candidate, draft, modelId, mesh, sdf, placedTips, slotCfg);
+    const outcome = placeSingleCandidateOnDraft(candidate, draft, modelId, sourceMesh, sdf, placedTips, slotCfg);
     if (outcome.ok) {
       placedCount++;
       for (let k = 0; k < outcome.placedEntityIds.length; k++) {
@@ -373,7 +377,7 @@ export function buildSupportsFromPainter(
   runPainterConsolidationStep({
     draft,
     modelId,
-    mesh,
+    mesh: sourceMesh,
     targetEnforcerIds,
     placedTrunkIds,
     regionById,

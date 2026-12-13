@@ -1,7 +1,14 @@
 import * as THREE from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import { getTriangleCount, getTriangleVertexIndices } from '../core/geometryUtils';
+import {
+  captureGeometryTopologyStamp,
+  getTriangleCount,
+  getTriangleVertexIndices,
+  matchesGeometryTopologyStamp,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { EdgeAdjacencyLookup } from '../core/types';
+import { cancelMacroNormalsForAdjacency } from './macroNormalsHook';
 
 export {
   getOrComputeMacroNormals,
@@ -41,7 +48,10 @@ export type SupportPainterBufferGeometry = THREE.BufferGeometry & {
 };
 
 const WELD_QUANT_PER_MM = 1000; // 1-micron spatial welding resolution
-const adjacencyCache = new WeakMap<THREE.BufferGeometry, ClientAdjacencyMap>();
+const adjacencyCache = new WeakMap<
+  THREE.BufferGeometry,
+  { stamp: GeometryTopologyStamp; map: ClientAdjacencyMap }
+>();
 
 function nextPowerOfTwo(n: number): number {
   let p = 16;
@@ -259,14 +269,18 @@ export function buildClientAdjacencyMap(geometry: THREE.BufferGeometry): ClientA
   };
 }
 
-/** Returns the WeakMap-cached `ClientAdjacencyMap` for `geometry`, building it lazily on first access. */
+/** Returns the WeakMap-cached `ClientAdjacencyMap` for `geometry`, rebuilding on topology/BVH stamp changes. */
 export function getOrBuildAdjacencyMap(geometry: THREE.BufferGeometry): ClientAdjacencyMap {
-  let cached = adjacencyCache.get(geometry);
-  if (!cached) {
-    cached = buildClientAdjacencyMap(geometry);
-    adjacencyCache.set(geometry, cached);
+  const cached = adjacencyCache.get(geometry);
+  if (cached && matchesGeometryTopologyStamp(cached.stamp, geometry)) {
+    return cached.map;
   }
-  return cached;
+  if (cached) {
+    cancelMacroNormalsForAdjacency(cached.map);
+  }
+  const map = buildClientAdjacencyMap(geometry);
+  adjacencyCache.set(geometry, { stamp: captureGeometryTopologyStamp(geometry), map });
+  return map;
 }
 
 /** Eagerly ensures both `MeshBVH` `boundsTree` and the WeakMap-cached `ClientAdjacencyMap` exist. */
@@ -276,7 +290,6 @@ export function warmSupportPainterGeometry(geometry: THREE.BufferGeometry): Clie
   if (!geom.boundsTree) {
     if (typeof geom.computeBoundsTree === 'function') geom.computeBoundsTree();
     else geom.boundsTree = new MeshBVH(geometry);
-    adjacencyCache.delete(geometry);
   }
   return getOrBuildAdjacencyMap(geometry);
 }

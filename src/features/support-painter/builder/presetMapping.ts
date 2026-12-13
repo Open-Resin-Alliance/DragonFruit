@@ -6,7 +6,7 @@ import type { TrunkBuildInput } from '@/supports/SupportTypes/Trunk/trunkBuilder
 import { applySizingOverridesToSettings } from '@/supports/autoSupport/parameterSizing';
 import { notifyExternalSupportBlockersChanged, registerExternalSupportBlockerProvider } from '@/supports/autoSupport/supportBlockers';
 import { registerSupportPlacementGuidanceProvider, type SupportPlacementGuidanceResult } from '@/supports/PlacementLogic/placementGuidanceProvider';
-import { getTriangleCount, getTriangleVertexIndices, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
+import { getTriangleCount, getTriangleVertexIndices, getTriangleVertices, mmPerMeshUnit, resolvePainterGeometry } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type PaintRegion, type SlotPipelineConfig } from '../core/types';
 import { resolveEffectiveRegionSlotConfig } from '../state/roiStackOptions';
 import { peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -257,7 +257,10 @@ export function resolvePainterGuidanceAtHit(
   mesh?: THREE.Mesh,
   barycentric?: [number, number, number],
 ): PainterGuidanceAtHit | null {
-  const effectiveGeometry = geometry ?? mesh?.geometry ?? null;
+  const effectiveGeometry =
+    (geometry && mesh && geometry === mesh.geometry ? resolvePainterGeometry(mesh) : geometry) ??
+    resolvePainterGeometry(mesh) ??
+    null;
   const { regions, slots, slotConfigs } = getModelRegionsAndSlots(modelId);
   const treeManager = peekOverlayTreeManager(modelId);
 
@@ -321,11 +324,12 @@ export function isPointInSlot0Blocker(
   knownFaceIndex?: number | null,
 ): boolean {
   const { regionIds } = getSlot0Lookup(modelId);
-  if (regionIds.size === 0 || !mesh.geometry) return false;
+  const ownGeom = resolvePainterGeometry(mesh);
+  if (regionIds.size === 0 || !ownGeom) return false;
   mesh.updateMatrixWorld();
   _invMatrix.copy(mesh.matrixWorld).invert();
   _localPoint.copy(worldPoint).applyMatrix4(_invMatrix);
-  return Boolean(resolvePainterGuidanceAtHit(modelId, mesh.geometry, knownFaceIndex, _localPoint, mesh)?.isBlocker);
+  return Boolean(resolvePainterGuidanceAtHit(modelId, ownGeom, knownFaceIndex, _localPoint, mesh)?.isBlocker);
 }
 
 /**

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
-import { getTriangleVertices } from '../core/geometryUtils';
+import { getTriangleVertices, resolvePainterGeometry } from '../core/geometryUtils';
 import { isSmartFillBrushShape, type BrushSettings, type PaintRegion, type PainterToolMode } from '../core/types';
 import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
 import { peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -329,10 +329,12 @@ export function computeCursorHoverFaces(
     return { faceIds: [], cacheHit: false, truncated: false };
   }
   if (isSmartFillBrushShape(brush.shape)) {
+    const ownGeom = resolvePainterGeometry(mesh);
+    if (!ownGeom) return { faceIds: [], cacheHit: false, truncated: false };
     const effectiveBrush = brush.shape === 'smartFill' ? { ...brush, smartFillMode: 'planar' as const } : brush;
-    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const map = getOrBuildAdjacencyMap(ownGeom);
     const res = smartFillCache.query({
-      geometryUuid: mesh.geometry.uuid, map, hitFace, brush: effectiveBrush, matrixWorld: mesh.matrixWorld,
+      geometryUuid: ownGeom.uuid, geometry: ownGeom, map, hitFace, brush: effectiveBrush, matrixWorld: mesh.matrixWorld,
     });
     return { faceIds: res.faces, cacheHit: res.cacheHit, truncated: res.truncated };
   }
@@ -395,9 +397,10 @@ export function syncStationaryCursorHover(
   eyedropperActive: boolean,
 ): void {
   const hitFace = hit.faceIndex;
+  const ownGeom = resolvePainterGeometry(mesh);
   if (brush.toolMode === 'select' && !overhangPromoteMode && !eyedropperActive) {
-    const hoveredRoi = typeof hitFace === 'number'
-      ? resolveHoveredSelectRegion(modelId, hitFace, localPoint, mesh.geometry)
+    const hoveredRoi = typeof hitFace === 'number' && ownGeom
+      ? resolveHoveredSelectRegion(modelId, hitFace, localPoint, ownGeom)
       : null;
     const nextRoiId = hoveredRoi?.id ?? null;
     if (nextRoiId !== tracker.selectRoiId) {
@@ -416,8 +419,8 @@ export function syncStationaryCursorHover(
   if (overhangPromoteMode) {
     tracker.source = 'other';
     const snap = getIslandAnalysisSnapshot(modelId);
-    const compIdx = snap && snap.overhangIslands.length > 0
-      ? getOrBuildOverhangComponentIndex(mesh.geometry, snap.overhangIslands, mesh.matrixWorld)
+    const compIdx = ownGeom && snap && snap.overhangIslands.length > 0
+      ? getOrBuildOverhangComponentIndex(ownGeom, snap.overhangIslands, mesh.matrixWorld)
       : null;
     const cId = compIdx ? compIdx.faceToComponent[hitFace] : -1;
     tracker.overhangValid = Boolean(compIdx && cId >= 0);

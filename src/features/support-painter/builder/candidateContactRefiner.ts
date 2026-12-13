@@ -15,6 +15,7 @@ import { applyContactTipCap } from '@/supports/autoSupport/contactTipCap';
 import { applySizingOverridesToSettings } from '@/supports/autoSupport/parameterSizing';
 import { isSupportBlockedContact } from '@/supports/autoSupport/supportBlockers';
 import type { CandidatePoint } from '@/supports/autoSupport/types';
+import { resolvePainterGeometry, resolvePainterSourceMesh } from '../core/geometryUtils';
 import type { SlotPipelineConfig, SupportCandidate } from '../core/types';
 import { resolveSlotAndStageSettings } from './presetMapping';
 
@@ -69,7 +70,7 @@ const _e2 = new THREE.Vector3();
 const _triNorm = new THREE.Vector3();
 
 function getMeshBvh(mesh: THREE.Mesh): BvhLike | undefined {
-  return (mesh.geometry as (THREE.BufferGeometry & { boundsTree?: BvhLike }) | undefined)?.boundsTree;
+  return (resolvePainterGeometry(mesh) as (THREE.BufferGeometry & { boundsTree?: BvhLike }) | undefined)?.boundsTree;
 }
 
 /**
@@ -77,8 +78,9 @@ function getMeshBvh(mesh: THREE.Mesh): BvhLike | undefined {
  * otherwise `null` (so unit tests with bare geometries degrade gracefully).
  */
 export function tryGetMeshSDFCache(mesh: THREE.Mesh): SDFCache | null {
-  if (!getMeshBvh(mesh)) return null;
-  const sdf = getOrCreateSDFCache(mesh);
+  const sourceMesh = resolvePainterSourceMesh(mesh);
+  if (!getMeshBvh(sourceMesh)) return null;
+  const sdf = getOrCreateSDFCache(sourceMesh);
   sdf.refreshMatrix();
   return sdf;
 }
@@ -130,18 +132,19 @@ export function refineCandidateContact(
   const fallbackNormal = normalizeOrDown(candidate.normal);
   let tipNormal: Vec3 = fallbackNormal;
 
-  if (getMeshBvh(mesh)) {
+  const sourceMesh = resolvePainterSourceMesh(mesh);
+  if (getMeshBvh(sourceMesh)) {
     const synthesisOptions: PlacementNormalSynthesisOptions = {
       mode: 'bisector',
       contactRadiusMm: Math.max(0.15, effectiveSettings.tip.contactDiameterMm * 0.5),
     };
-    const closest = closestSurfaceNormal(mesh, candidate.position, synthesisOptions);
+    const closest = closestSurfaceNormal(sourceMesh, candidate.position, synthesisOptions);
     if (closest && Number.isFinite(closest.x) && Number.isFinite(closest.y) && Number.isFinite(closest.z)) {
       const dot = closest.x * fallbackNormal.x + closest.y * fallbackNormal.y + closest.z * fallbackNormal.z;
       if (dot >= 0.15) {
         tipNormal = normalizeOrDown(closest);
       } else {
-        const synth = synthesizePlacementNormal(mesh, tipPos, fallbackNormal, synthesisOptions);
+        const synth = synthesizePlacementNormal(sourceMesh, tipPos, fallbackNormal, synthesisOptions);
         if (synth.normal.lengthSq() > 1e-8) {
           tipNormal = normalizeOrDown(synth.normal);
         }
@@ -219,12 +222,13 @@ export function tryPerturbFailedCandidate(
     contactRadiusMm: Math.max(0.15, tipDiaMm * 0.5),
   };
 
+  const sourceMesh = resolvePainterSourceMesh(mesh);
   const results: Array<PerturbedCandidateContact & { score: number }> = [];
   const acceptCandidate = (pos: Vec3, normal: Vec3, offsetMm: number, score: number): void => {
     if (offsetMm > maxRadiusMm + 1e-4) return;
     if (normal.z >= -0.05) return;
     if (isTooCloseToPlacedTips(pos, placedTips, minTipSpacingMm)) return;
-    if (modelId && isSupportBlockedContact(modelId, mesh, pos.x, pos.y, pos.z)) return;
+    if (modelId && isSupportBlockedContact(modelId, sourceMesh, pos.x, pos.y, pos.z)) return;
     for (let i = 0; i < results.length; i++) {
       const r = results[i].tipPos;
       if (Math.hypot(pos.x - r.x, pos.y - r.y, pos.z - r.z) < 0.08) return;
@@ -232,12 +236,12 @@ export function tryPerturbFailedCandidate(
     results.push({ tipPos: pos, tipNormal: normal, offsetMm, score });
   };
 
-  const bvh = getMeshBvh(mesh);
+  const bvh = getMeshBvh(sourceMesh);
   if (bvh) {
     const diskPerturbations = generateDiskCoveringPerturbations({
       originPos,
       tipDiameterMm: tipDiaMm,
-      mesh,
+      mesh: sourceMesh,
       synthesisOptions,
       maxCandidates: 6,
       extendedSearch: maxRadiusMm > 0.5,
@@ -249,9 +253,10 @@ export function tryPerturbFailedCandidate(
   }
 
   // Supplement with bounded 8-azimuth tangent ring probes validated by SDF surface contact.
-  if (results.length < 4 && bvh && sdf) {
-    mesh.updateMatrixWorld(false);
-    const mw = mesh.matrixWorld;
+  const sourceGeom = resolvePainterGeometry(sourceMesh);
+  if (results.length < 4 && bvh && sdf && sourceGeom) {
+    sourceMesh.updateMatrixWorld(false);
+    const mw = sourceMesh.matrixWorld;
     _invMatrix.copy(mw).invert();
     _normMatrix.getNormalMatrix(mw);
 
@@ -262,8 +267,8 @@ export function tryPerturbFailedCandidate(
     _tangent1.crossVectors(_normalVec, _refAxis).normalize();
     _tangent2.crossVectors(_normalVec, _tangent1).normalize();
 
-    const posAttr = mesh.geometry.getAttribute('position');
-    const idxAttr = mesh.geometry.getIndex();
+    const posAttr = sourceGeom.getAttribute('position');
+    const idxAttr = sourceGeom.getIndex();
     const rings = maxRadiusMm <= 0.3
       ? [0.15, maxRadiusMm]
       : [0.15, Math.min(maxRadiusMm * 0.55, 0.6), maxRadiusMm];
@@ -310,7 +315,7 @@ export function tryPerturbFailedCandidate(
         if (offsetMm > maxRadiusMm || rawNorm.z >= -0.05) continue;
         if (!isSurfaceContactValid(sdf, pos, rawNorm)) continue;
 
-        const synth = synthesizePlacementNormal(mesh, pos, rawNorm, synthesisOptions);
+        const synth = synthesizePlacementNormal(sourceMesh, pos, rawNorm, synthesisOptions);
         const synthNorm = synth.normal.lengthSq() > 1e-8 ? normalizeOrDown(synth.normal) : rawNorm;
         const score = -synthNorm.z * 1.5 - (offsetMm / Math.max(1e-6, maxRadiusMm)) * 0.6;
         acceptCandidate(pos, synthNorm, offsetMm, score);

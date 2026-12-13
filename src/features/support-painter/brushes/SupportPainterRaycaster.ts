@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getSceneClip } from '@/features/slicing/sceneClipStore';
-import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
+import { getTriangleCount, getTriangleVertices, mmPerMeshUnit, resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { createWorldSphereClassifier, MAX_TREE_DEPTH, type WorldBrushClassifier } from '../core/overlayTreeSubdivision';
 import { isSmartFillBrushShape, type BrushSettings, type BrushShape, type SmartFillMode } from '../core/types';
@@ -53,7 +53,7 @@ export class SupportPainterRaycaster {
   ) {}
 
   private computeHitBarycentric(hitPointWorld: THREE.Vector3, faceIndex: number, mesh: THREE.Mesh): [number, number, number] {
-    const geom = mesh.geometry;
+    const geom = resolvePainterGeometry(mesh);
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     if (!geom || !getTriangleVertices(geom, faceIndex, vA, vB, vC)) return [1 / 3, 1 / 3, 1 / 3];
     const invMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
@@ -97,9 +97,10 @@ export class SupportPainterRaycaster {
     skipVersionIncrement: boolean,
     execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry || candidateFaces.length === 0) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom || candidateFaces.length === 0) return;
     const mutated = this.treeManager.subdivideAndPaintWorldClassifier(
-      candidateFaces, classifier, mesh.geometry, mesh.matrixWorld, regionId, map, MAX_TREE_DEPTH, execOptions?.lockedRegionIds,
+      candidateFaces, classifier, geom, mesh.matrixWorld, regionId, map, MAX_TREE_DEPTH, execOptions?.lockedRegionIds,
     );
     const syncFaces = regionId === 'erase' ? candidateFaces : mutated;
     this.recordTouched(syncFaces, execOptions?.touchedFacesOut);
@@ -110,12 +111,13 @@ export class SupportPainterRaycaster {
   private filterClippedFacesByCentroid(faces: Iterable<number>, mesh: THREE.Mesh): number[] {
     const clip = getSceneClip();
     const list = Array.isArray(faces) ? faces : Array.from(faces);
-    if ((clip.lower === null && clip.upper === null) || !mesh.geometry) return list;
+    const geom = resolvePainterGeometry(mesh);
+    if ((clip.lower === null && clip.upper === null) || !geom) return list;
     const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const kept: number[] = [];
     for (let i = 0; i < list.length; i++) {
       const f = list[i];
-      if (!getTriangleVertices(mesh.geometry, f, vA, vB, vC)) continue;
+      if (!getTriangleVertices(geom, f, vA, vB, vC)) continue;
       if (!isLocalFaceCentroidClipped(vA, vB, vC, mesh.matrixWorld, clip)) kept.push(f);
     }
     return kept;
@@ -172,11 +174,12 @@ export class SupportPainterRaycaster {
     mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return;
     mesh.updateMatrixWorld(true);
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
-    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const map = getOrBuildAdjacencyMap(geom);
 
     if (settings.shape === 'sphere') {
       const aabb = computeWorldCapsuleAabb(p0World, p1World, settings.radiusMm);
@@ -212,11 +215,12 @@ export class SupportPainterRaycaster {
     camera: THREE.Camera | undefined, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return;
     mesh.updateMatrixWorld(true);
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, 'stamp2d');
-    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const map = getOrBuildAdjacencyMap(geom);
     const { right, up } = getCameraBasisWorld(camera);
     const frame = buildCameraTangentFrame(hitNormalWorld, right, up, settings.stampRotationDeg);
     const aabb = computeStamp2DAabb(hitPointWorld, frame, settings);
@@ -256,9 +260,10 @@ export class SupportPainterRaycaster {
     settings: BrushSettings, regionId: string, options?: PolygonLassoOptions,
     skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): number[] {
-    if (!mesh.geometry) return [];
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return [];
     mesh.updateMatrixWorld(true);
-    const rawFaces = walkPolygonLasso(mesh.geometry, mesh, camera, polygon2D, {
+    const rawFaces = walkPolygonLasso(geom, mesh, camera, polygon2D, {
       overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg, ...options,
     });
     const faces = this.filterClippedFacesByCentroid(rawFaces, mesh);
@@ -275,9 +280,10 @@ export class SupportPainterRaycaster {
     regionId: string, maxVisited?: number, skipVersionIncrement: boolean = false,
     execOptions?: StrokeExecutionOptions,
   ): number[] {
-    if (!mesh.geometry) return [];
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return [];
     mesh.updateMatrixWorld(true);
-    const adj = getOrBuildAdjacencyMap(mesh.geometry);
+    const adj = getOrBuildAdjacencyMap(geom);
     const spine = computeGeodesicFacePath(adj, startFaceId, endFaceId, maxVisited);
     if (spine.length === 0) return [];
     const faces = settings.radiusMm > 0 ? dilateFacesByRadiusMm(adj, spine, settings.radiusMm, mmPerMeshUnit(mesh)) : spine;
@@ -291,10 +297,11 @@ export class SupportPainterRaycaster {
     faceIndex: number, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry || faceIndex < 0 || faceIndex >= getTriangleCount(mesh.geometry)) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom || faceIndex < 0 || faceIndex >= getTriangleCount(geom)) return;
     if (settings.overhangOnly) {
       const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
-      if (!getTriangleVertices(mesh.geometry, faceIndex, vA, vB, vC)) return;
+      if (!getTriangleVertices(geom, faceIndex, vA, vB, vC)) return;
       const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
       const worldNormal = new THREE.Vector3().crossVectors(vB.sub(vA), vC.sub(vA)).normalize().applyMatrix3(normalMatrix).normalize();
       if (worldNormal.angleTo(new THREE.Vector3(0, 0, -1)) * THREE.MathUtils.RAD2DEG > settings.overhangAngleDeg) return;
@@ -309,9 +316,10 @@ export class SupportPainterRaycaster {
     centerWorld: THREE.Vector3, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return;
     mesh.updateMatrixWorld(true);
-    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const map = getOrBuildAdjacencyMap(geom);
     const aabb = computeWorldBrushAabb(centerWorld, settings.radiusMm);
     const candidates = collectWorldAabbFaces(mesh, aabb, settings);
     this.commitWorldClassifier(
@@ -325,9 +333,10 @@ export class SupportPainterRaycaster {
     mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     seedFaceIndex: number | undefined, skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
   ): void {
-    if (!mesh.geometry) return;
+    const geom = resolvePainterGeometry(mesh);
+    if (!geom) return;
     mesh.updateMatrixWorld(true);
-    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const map = getOrBuildAdjacencyMap(geom);
     const { right, up } = getCameraBasisWorld(camera);
     const frame = buildCameraTangentFrame(hitNormalWorld, right, up, 0);
     const extent = Math.max(settings.radiusMm, Math.max(1.5 * settings.radiusMm, 1.0));
@@ -355,9 +364,10 @@ export class SupportPainterRaycaster {
         : null;
 
     if (!faces) {
-      if (!mesh.geometry) return;
+      const geom = resolvePainterGeometry(mesh);
+      if (!geom) return;
       mesh.updateMatrixWorld(true);
-      const map = getOrBuildAdjacencyMap(mesh.geometry);
+      const map = getOrBuildAdjacencyMap(geom);
       if (seedTriangleIndex < 0 || seedTriangleIndex >= map.faceCount) return;
       faces = walkSmartFill(map, seedTriangleIndex, {
         mode: settings.shape === 'smartFill' ? 'planar' : settings.smartFillMode,

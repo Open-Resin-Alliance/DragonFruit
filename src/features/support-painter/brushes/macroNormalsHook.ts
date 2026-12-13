@@ -12,6 +12,22 @@ interface ActiveMacroJob {
 const activeJobsByAdj = new WeakMap<ClientAdjacencyMap, Map<string, ActiveMacroJob>>();
 const makeCacheKey = (iters: number, weight: number): string => `${iters}:${weight.toFixed(4)}`;
 
+/** Cancels any in-flight rAF macro-normal jobs and drops cached normals for a superseded adjacency map. */
+export function cancelMacroNormalsForAdjacency(adj: ClientAdjacencyMap): void {
+  const jobs = activeJobsByAdj.get(adj);
+  if (jobs) {
+    for (const job of jobs.values()) {
+      if (typeof cancelAnimationFrame === 'function' && job.rafId) {
+        cancelAnimationFrame(job.rafId);
+      }
+      job.listeners.clear();
+    }
+    jobs.clear();
+    activeJobsByAdj.delete(adj);
+  }
+  adj.macroNormalsCache?.clear();
+}
+
 /** Runs a single area-weighted Laplacian normal smoothing pass over `[startFace, endFace)` via flat CSR adjacency. */
 export function runMacroNormalPassCSR(
   adj: ClientAdjacencyMap, prev: Float32Array, curr: Float32Array, weight: number,

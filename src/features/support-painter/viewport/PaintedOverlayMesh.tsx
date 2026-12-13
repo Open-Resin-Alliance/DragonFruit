@@ -4,6 +4,12 @@ import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
 import { getSceneClip, getSceneClipPlanes, subscribeSceneClip } from '@/features/slicing/sceneClipStore';
+import {
+  captureGeometryTopologyStamp,
+  matchesGeometryTopologyStamp,
+  resolvePainterGeometry,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { DEFAULT_COLOR_SLOTS, type PaintRegion } from '../core/types';
 import { getOrCreateOverlayTreeManager, peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -93,13 +99,13 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const overhangPulsePoolRef = useRef<HoverBufferPool | null>(null);
   const overhangGeomRef = useRef<THREE.BufferGeometry | null>(null);
   const lastHoverSeqRef = useRef<number>(-1);
-  const lastHoverGeomRef = useRef<THREE.BufferGeometry | null>(null);
+  const lastHoverGeomStampRef = useRef<GeometryTopologyStamp | null>(null);
   const lastPulseSeqRef = useRef<number>(-1);
-  const lastPulseGeomRef = useRef<THREE.BufferGeometry | null>(null);
+  const lastPulseGeomStampRef = useRef<GeometryTopologyStamp | null>(null);
   const needsSyncRef = useRef<boolean>(true);
   const needsFullRebuildRef = useRef<boolean>(true);
   const lastSyncedTreeRef = useRef<OverlayTreeManager | null>(null);
-  const lastSyncedGeomRef = useRef<THREE.BufferGeometry | null>(null);
+  const lastSyncedGeomStampRef = useRef<GeometryTopologyStamp | null>(null);
   const styleParamsRef = useRef({ regions, slots, activeRegionId, selectedRegionIdSet, isPainterActive, isolation });
 
   const planes = getSceneClipPlanes();
@@ -131,7 +137,8 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     }
 
     const worldMatrix = matrixWorld ?? meshRef?.current?.matrixWorld;
-    const geom = buildOverhangMaskGeometry(geometry, brush.overhangAngleDeg, worldMatrix);
+    const activeGeom = resolvePainterGeometry(meshRef?.current) ?? geometry;
+    const geom = buildOverhangMaskGeometry(activeGeom, brush.overhangAngleDeg, worldMatrix);
     if (!geom) {
       if (mesh) mesh.visible = false;
       return;
@@ -196,9 +203,12 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   useFrame((frameState) => {
     if (!effectiveVisible) return;
 
+    const activeGeom = resolvePainterGeometry(meshRef?.current) ?? geometry;
+    const syncedGeomChanged = !matchesGeometryTopologyStamp(lastSyncedGeomStampRef.current, activeGeom);
+
     // Flush dirty-face overlay arena at most once per animation frame (60 Hz coalesced)
     const treeManager = peekOverlayTreeManager(modelId) ?? (isPainterActive ? getOrCreateOverlayTreeManager(modelId) : null);
-    if (needsSyncRef.current || needsFullRebuildRef.current || treeManager?.hasDirtyChanges()) {
+    if (needsSyncRef.current || needsFullRebuildRef.current || syncedGeomChanged || treeManager?.hasDirtyChanges()) {
       const overlayMesh = overlayMeshRef.current;
       if (!treeManager || treeManager.getFaceCount() === 0) {
         treeManager?.consumeDirtyFaces();
@@ -209,15 +219,15 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
         const forceFull =
           needsFullRebuildRef.current ||
           lastSyncedTreeRef.current !== treeManager ||
-          lastSyncedGeomRef.current !== geometry;
+          syncedGeomChanged;
         const p = styleParamsRef.current;
         const vertCount = syncOverlayBufferArena({
-          arena: arenaRef.current, baseGeometry: geometry, treeManager,
+          arena: arenaRef.current, baseGeometry: activeGeom, treeManager,
           regions: p.regions, slots: p.slots, activeRegionId: p.activeRegionId,
           selectedRegionIds: p.selectedRegionIdSet, isPainterActive: p.isPainterActive, isolation: p.isolation, forceFullRebuild: forceFull,
         });
         lastSyncedTreeRef.current = treeManager;
-        lastSyncedGeomRef.current = geometry;
+        lastSyncedGeomStampRef.current = captureGeometryTopologyStamp(activeGeom);
         if (overlayMesh) {
           overlayMesh.geometry = arenaRef.current.geometry;
           overlayMesh.visible = vertCount > 0;
@@ -230,9 +240,9 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     // Imperatively sync hover preview highlight with 0 React re-renders
     if (isPainterActive) {
       const seq = getPainterHoverSeq();
-      if (seq !== lastHoverSeqRef.current || lastHoverGeomRef.current !== geometry) {
+      if (seq !== lastHoverSeqRef.current || !matchesGeometryTopologyStamp(lastHoverGeomStampRef.current, activeGeom)) {
         lastHoverSeqRef.current = seq;
-        lastHoverGeomRef.current = geometry;
+        lastHoverGeomStampRef.current = captureGeometryTopologyStamp(activeGeom);
         const hoverMesh = hoverMeshRef.current;
         const hoverState = getPainterHoverSnapshot(modelId);
         if (!hoverState || hoverState.faceIds.length === 0) {
@@ -240,7 +250,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
           if (hoverMesh) hoverMesh.visible = false;
         } else {
           if (!hoverPoolRef.current) hoverPoolRef.current = createHoverBufferPool(3072);
-          const idxCount = populateHoverPool(hoverPoolRef.current, geometry, hoverState.faceIds);
+          const idxCount = populateHoverPool(hoverPoolRef.current, activeGeom, hoverState.faceIds);
           if (hoverMesh) { hoverMesh.geometry = hoverPoolRef.current.geometry; hoverMesh.visible = idxCount > 0; }
         }
       }
@@ -250,15 +260,15 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     const pulseSeq = getOverhangHighlightPulseSeq();
     const pulse = getOverhangHighlightPulse(modelId);
     const pulseMesh = overhangPulseMeshRef.current;
-    if (pulseSeq !== lastPulseSeqRef.current || lastPulseGeomRef.current !== geometry) {
+    if (pulseSeq !== lastPulseSeqRef.current || !matchesGeometryTopologyStamp(lastPulseGeomStampRef.current, activeGeom)) {
       lastPulseSeqRef.current = pulseSeq;
-      lastPulseGeomRef.current = geometry;
+      lastPulseGeomStampRef.current = captureGeometryTopologyStamp(activeGeom);
       if (!pulse || pulse.faceIds.length === 0) {
         if (overhangPulsePoolRef.current) overhangPulsePoolRef.current.geometry.setDrawRange(0, 0);
         if (pulseMesh) pulseMesh.visible = false;
       } else {
         if (!overhangPulsePoolRef.current) overhangPulsePoolRef.current = createHoverBufferPool(3072);
-        const idxCount = populateHoverPool(overhangPulsePoolRef.current, geometry, pulse.faceIds);
+        const idxCount = populateHoverPool(overhangPulsePoolRef.current, activeGeom, pulse.faceIds);
         if (pulseMesh) { pulseMesh.geometry = overhangPulsePoolRef.current.geometry; pulseMesh.visible = idxCount > 0; }
       }
     }

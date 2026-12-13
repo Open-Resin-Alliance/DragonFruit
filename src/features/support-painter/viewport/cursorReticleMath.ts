@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { buildCameraTangentFrame, type TangentFrame } from '../brushes/stamp2dClassifiers';
-import { mmPerMeshUnit } from '../core/geometryUtils';
+import {
+  captureGeometryTopologyStamp,
+  matchesGeometryTopologyStamp,
+  mmPerMeshUnit,
+  resolvePainterGeometry,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { BrushSettings, BrushShape } from '../core/types';
 
 const _meshWorldQuat = new THREE.Quaternion();
@@ -202,7 +208,7 @@ export function fillStamp2DCursorLoopPositions(
 }
 
 export interface IdleGateSnapshot {
-  valid: boolean; meshUuid: string; ndcX: number; ndcY: number;
+  valid: boolean; meshUuid: string; geomStamp: GeometryTopologyStamp | null; ndcX: number; ndcY: number;
   camWorld: Float64Array; camProj: Float64Array; meshWorld: Float64Array;
   brushShape: BrushSettings['shape']; toolMode: BrushSettings['toolMode']; radiusMm: number;
   stampKind: BrushSettings['stampKind']; stampLengthMm: number; stampWidthMm: number;
@@ -217,7 +223,7 @@ export interface IdleGateSnapshot {
 
 export function createIdleGateSnapshot(): IdleGateSnapshot {
   return {
-    valid: false, meshUuid: '', ndcX: NaN, ndcY: NaN,
+    valid: false, meshUuid: '', geomStamp: null, ndcX: NaN, ndcY: NaN,
     camWorld: new Float64Array(16), camProj: new Float64Array(16), meshWorld: new Float64Array(16),
     brushShape: 'smartFill', toolMode: 'paint', radiusMm: 0,
     stampKind: 'rectangle', stampLengthMm: 2, stampWidthMm: 1, stampRotationDeg: 0, stampSides: 6, stampPoints: 5, stampInnerRatio: 0.45,
@@ -242,8 +248,10 @@ export function matchesIdleGate(
   activeSlotId: number, overhangPromoteMode: boolean, strokeActive: boolean,
   camW: ArrayLike<number>, camP: ArrayLike<number>, meshW: ArrayLike<number>,
 ): boolean {
+  const ownGeom = resolvePainterGeometry(mesh);
   return (
-    gate.valid && gate.meshUuid === mesh.uuid && gate.ndcX === pointerPos.x && gate.ndcY === pointerPos.y &&
+    gate.valid && gate.meshUuid === mesh.uuid && matchesGeometryTopologyStamp(gate.geomStamp, ownGeom) &&
+    gate.ndcX === pointerPos.x && gate.ndcY === pointerPos.y &&
     gate.brushShape === brush.shape && gate.toolMode === brush.toolMode && gate.radiusMm === brush.radiusMm &&
     gate.stampKind === brush.stampKind && gate.stampLengthMm === brush.stampLengthMm &&
     gate.stampWidthMm === brush.stampWidthMm && gate.stampRotationDeg === brush.stampRotationDeg &&
@@ -266,7 +274,9 @@ export function writeIdleGate(
   activeSlotId: number, overhangPromoteMode: boolean, strokeActive: boolean,
   camW: ArrayLike<number>, camP: ArrayLike<number>, meshW: ArrayLike<number>,
 ): void {
-  gate.valid = true; gate.meshUuid = mesh.uuid; gate.ndcX = pointerPos.x; gate.ndcY = pointerPos.y;
+  const ownGeom = resolvePainterGeometry(mesh);
+  gate.valid = true; gate.meshUuid = mesh.uuid; gate.geomStamp = ownGeom ? captureGeometryTopologyStamp(ownGeom) : null;
+  gate.ndcX = pointerPos.x; gate.ndcY = pointerPos.y;
   gate.brushShape = brush.shape; gate.toolMode = brush.toolMode; gate.radiusMm = brush.radiusMm;
   gate.stampKind = brush.stampKind; gate.stampLengthMm = brush.stampLengthMm;
   gate.stampWidthMm = brush.stampWidthMm; gate.stampRotationDeg = brush.stampRotationDeg;

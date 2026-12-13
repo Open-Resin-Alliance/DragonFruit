@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import type { EyedropperPickResult, SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
-import { getTriangleVertices } from '../core/geometryUtils';
+import { getTriangleVertices, resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, EntityHUDState, EyedropperState, PaintRegion } from '../core/types';
 import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../state/islandPromotion';
@@ -50,12 +50,12 @@ export function computeRegionHudMetrics(
       meanOverhangAngleDeg: region.meanOverhangDeg,
     };
   }
-  if (!mesh.geometry) {
+  const geometry = resolvePainterGeometry(mesh);
+  if (!geometry) {
     return { faceCount: 0, surfaceAreaMm2: 0, meanOverhangAngleDeg: 0 };
   }
 
   mesh.updateMatrixWorld();
-  const geometry = mesh.geometry;
   const map = getOrBuildAdjacencyMap(geometry);
   _normalMatrix.getNormalMatrix(mesh.matrixWorld);
 
@@ -160,13 +160,14 @@ export function tryPromoteOverhangAtFace(
   treeManager: OverlayTreeManager,
 ): void {
   const snap = getIslandAnalysisSnapshot(modelId);
-  if (!snap || snap.overhangIslands.length === 0 || !mesh.geometry) return;
-  const index = getOrBuildOverhangComponentIndex(mesh.geometry, snap.overhangIslands, mesh.matrixWorld);
+  const ownGeom = resolvePainterGeometry(mesh);
+  if (!snap || snap.overhangIslands.length === 0 || !ownGeom) return;
+  const index = getOrBuildOverhangComponentIndex(ownGeom, snap.overhangIslands, mesh.matrixWorld);
   const compIdx = index.faceToComponent[faceIndex];
   if (compIdx < 0) return;
   promoteOverhangComponent({
     modelId, mesh, component: index.components[compIdx], treeManager,
-    adjacencyMap: getOrBuildAdjacencyMap(mesh.geometry),
+    adjacencyMap: getOrBuildAdjacencyMap(ownGeom),
   });
 }
 

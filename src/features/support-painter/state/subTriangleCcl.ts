@@ -1,6 +1,6 @@
 import type * as THREE from 'three';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
-import { getTriangleVertexIndices } from '../core/geometryUtils';
+import { getTriangleVertexIndices, resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { classifyMacroEdgeSegment } from '../core/overlayTreeSubdivision';
 import { collectRawLeaves } from '../core/overlayTreeUtils';
@@ -329,7 +329,7 @@ export function runSubTriangleCCL(
 export function computeComponentMetrics(
   comp: CclComponent, leaves: readonly CclLeafMeta[], mesh: THREE.Mesh,
 ): Pick<PaintRegion, 'faceIds' | 'subTriangleCount' | 'surfaceAreaMm2' | 'worldCenter' | 'boundingRadiusMm' | 'minZ'> {
-  const geom = mesh.geometry;
+  const geom = resolvePainterGeometry(mesh);
   const posAttr = geom?.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
   if (!geom || !posAttr) return { faceIds: comp.faceIds, subTriangleCount: comp.leafIndices.length, surfaceAreaMm2: 0, minZ: 0 };
 

@@ -1,6 +1,7 @@
 import type * as THREE from 'three';
 import { getSnapshot } from '@/supports/state';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
+import { resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import {
   cloneOverlayTreeNodeWithLeafMap,
@@ -115,6 +116,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   }
 
   mesh.updateMatrixWorld(true);
+  const ownGeom = resolvePainterGeometry(mesh);
   const effectiveLockedIds = new Set<string>(lockedRegionIds ?? []);
   for (let i = 0; i < regions.length; i++) if (regions[i].locked) effectiveLockedIds.add(regions[i].id);
   const regionMap = new Map<string, PaintRegion>();
@@ -196,7 +198,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
     const targetIds = new Set<string>(candidateIds);
     targetIds.add(strokeRegionId);
 
-    const { leaves, components } = runSubTriangleCCL(scopeFaces, targetIds, treeManager, adjacencyMap, mesh.geometry, effectiveLockedIds);
+    const { leaves, components } = runSubTriangleCCL(scopeFaces, targetIds, treeManager, adjacencyMap, ownGeom, effectiveLockedIds);
     const supportCounts = new Map<string, number>();
     for (let i = 0; i < candidates.length; i++) supportCounts.set(candidates[i].id, countLinkedSupportsForRoi(supportSnap, candidates[i].id));
 
@@ -289,7 +291,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   for (let i = 0; i < regions.length; i++) {
     const v = regions[i];
     if (v.kind === 'islands' || effectiveLockedIds.has(v.id) || candidateIds.has(v.id) || !setsIntersect(v.faceIds, touchedFaces)) continue;
-    const { leaves, components } = runSubTriangleCCL(v.faceIds, new Set([v.id]), treeManager, adjacencyMap, mesh.geometry, effectiveLockedIds);
+    const { leaves, components } = runSubTriangleCCL(v.faceIds, new Set([v.id]), treeManager, adjacencyMap, ownGeom, effectiveLockedIds);
     if (components.length === 0) {
       purgedRegionIds.add(v.id);
       regionMap.delete(v.id);

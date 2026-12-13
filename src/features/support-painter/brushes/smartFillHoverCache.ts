@@ -1,4 +1,9 @@
 import * as THREE from 'three';
+import {
+  captureGeometryTopologyStamp,
+  matchesGeometryTopologyStamp,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { BrushSettings, SmartFillMode } from '../core/types';
 import { getOrScheduleMacroNormals, type ClientAdjacencyMap } from './meshAdjacency';
 import {
@@ -25,6 +30,8 @@ export interface SmartFillHoverCacheConfig {
 
 export interface SmartFillHoverQuery {
   geometryUuid: string;
+  geometry?: THREE.BufferGeometry;
+  topologyStamp?: GeometryTopologyStamp | null;
   map: ClientAdjacencyMap;
   hitFace: number;
   brush: Pick<
@@ -51,6 +58,8 @@ export interface SmartFillHoverQueryResult {
 
 interface CachedHoverEntry {
   geometryUuid: string;
+  topologyStamp: GeometryTopologyStamp | null;
+  mapRef: ClientAdjacencyMap;
   mode: SmartFillMode;
   dihedralAngleDeg: number;
   overhangOnly: boolean;
@@ -95,14 +104,39 @@ export class SmartFillHoverCache {
     this.floodRunner = config.floodRunner ?? walkSmartFillWithMeta;
   }
 
-  public invalidate(): void {
+  public clear(): void {
     this.entry = null;
   }
 
+  public invalidate(): void {
+    this.clear();
+  }
+
   public query(q: SmartFillHoverQuery): SmartFillHoverQueryResult {
-    const { geometryUuid, map, hitFace, brush, matrixWorld } = q;
+    const { geometryUuid, geometry, topologyStamp, map, hitFace, brush, matrixWorld } = q;
     if (hitFace < 0 || hitFace >= map.faceCount) {
       return { faces: [], cacheHit: false, truncated: false };
+    }
+
+    if (this.entry) {
+      const stampValid =
+        geometry !== undefined
+          ? matchesGeometryTopologyStamp(this.entry.topologyStamp, geometry)
+          : topologyStamp !== undefined
+            ? Boolean(
+                this.entry.topologyStamp &&
+                topologyStamp &&
+                this.entry.topologyStamp.geometry === topologyStamp.geometry &&
+                this.entry.topologyStamp.posArray === topologyStamp.posArray &&
+                this.entry.topologyStamp.posVersion === topologyStamp.posVersion &&
+                this.entry.topologyStamp.idxArray === topologyStamp.idxArray &&
+                this.entry.topologyStamp.idxVersion === topologyStamp.idxVersion &&
+                this.entry.topologyStamp.boundsTree === topologyStamp.boundsTree,
+              )
+            : this.entry.topologyStamp === null;
+      if (this.entry.geometryUuid !== geometryUuid || this.entry.mapRef !== map || !stampValid) {
+        this.clear();
+      }
     }
 
     const mode = brush.smartFillMode;
@@ -167,8 +201,11 @@ export class SmartFillHoverCache {
     });
 
     const matrixElements = overhangOnly && matrixWorld ? Float64Array.from(matrixWorld.elements) : null;
+    const entryStamp = topologyStamp ?? (geometry ? captureGeometryTopologyStamp(geometry) : null);
     this.entry = {
       geometryUuid,
+      topologyStamp: entryStamp,
+      mapRef: map,
       mode,
       dihedralAngleDeg,
       overhangOnly,

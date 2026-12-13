@@ -12,6 +12,7 @@ import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getModelMesh } from '@/supports/autoSupport/meshStore';
 import { useIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import { resolvePainterGeometry } from '../core/geometryUtils';
 import {
   getOrBuildOverhangComponentIndex,
   promoteOverhangComponent,
@@ -63,8 +64,9 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
   const mesh = viewportCtx?.mesh ?? (currentModelId ? getModelMesh(currentModelId) : null);
 
   const overhangIndex = useMemo(() => {
-    if (!mesh || !snapshot || snapshot.overhangIslands.length === 0) return null;
-    return getOrBuildOverhangComponentIndex(mesh.geometry, snapshot.overhangIslands, mesh.matrixWorld);
+    const ownGeom = resolvePainterGeometry(mesh);
+    if (!mesh || !ownGeom || !snapshot || snapshot.overhangIslands.length === 0) return null;
+    return getOrBuildOverhangComponentIndex(ownGeom, snapshot.overhangIslands, mesh.matrixWorld);
   }, [mesh, snapshot]);
 
   const allOverhangFaceIds = useMemo(() => {

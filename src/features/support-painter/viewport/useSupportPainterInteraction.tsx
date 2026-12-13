@@ -8,6 +8,7 @@ import { toLocalPoint } from '@/utils/coordinateTransform';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
+import { resolvePainterGeometry } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { PainterToolMode } from '../core/types';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
@@ -123,7 +124,8 @@ export function useSupportPainterInteraction(
     }
 
     const mesh = meshRef.current;
-    if (mesh.geometry) warmSupportPainterGeometry(mesh.geometry);
+    const initialGeom = resolvePainterGeometry(mesh);
+    if (initialGeom) warmSupportPainterGeometry(initialGeom);
     if (!sessionRef.current) sessionRef.current = new StrokeHistorySession();
     const session = sessionRef.current;
 
@@ -174,11 +176,12 @@ export function useSupportPainterInteraction(
     const commitStroke = () => {
       const s = useSupportPainterStore.getState();
       const { treeManager } = getSessionTools();
-      if (s.currentModelId !== modelId || !meshRef.current?.geometry) {
+      const ownGeom = resolvePainterGeometry(meshRef.current);
+      if (s.currentModelId !== modelId || !meshRef.current || !ownGeom) {
         session.discard(treeManager);
         return;
       }
-      session.commit(treeManager, meshRef.current, getOrBuildAdjacencyMap(meshRef.current.geometry));
+      session.commit(treeManager, meshRef.current, getOrBuildAdjacencyMap(ownGeom));
     };
 
     const finalizeActiveStroke = (pointerId?: number) => {

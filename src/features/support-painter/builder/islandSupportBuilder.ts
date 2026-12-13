@@ -4,6 +4,7 @@ import { cloneSupportState, getSnapshot, setSnapshot } from '@/supports/state';
 import type { SupportState, Vec3 } from '@/supports/types';
 import type { ModelIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import type { DetectedIsland } from '@/volumeAnalysis/Islands/types';
+import { resolvePainterSourceMesh } from '../core/geometryUtils';
 import type { PaintRegion, SlotPipelineConfig, SupportCandidate } from '../core/types';
 import { pushPainterHistoryEntry } from '../state/roiSupportSync';
 import { createRegionUuid, serializePaintRegions } from '../state/serialization';
@@ -191,6 +192,7 @@ function computeBoundsFromTips(
  * records a single virtual `"Islands"` ROI + compound undo step.
  */
 export function supportSelectedIslands(options: SupportIslandsOptions): SupportIslandsOutcome {
+  const sourceMesh = resolvePainterSourceMesh(options.mesh);
   const store = useSupportPainterStore.getState();
   const isCurrent = store.currentModelId === options.modelId;
   const currentRegions = isCurrent ? store.regions : (store.regionsByModel.get(options.modelId) ?? []);
@@ -251,7 +253,7 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
     autoBrace: false,
     operations: [],
   };
-  const sdf = tryGetMeshSDFCache(options.mesh);
+  const sdf = tryGetMeshSDFCache(sourceMesh);
   const placedTips: Vec3[] = [];
   let placedCount = 0;
   let failedCount = 0;
@@ -289,7 +291,7 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
       candidate,
       draft,
       options.modelId,
-      options.mesh,
+      sourceMesh,
       sdf,
       placedTips,
       virtualSlotConfig,
@@ -326,7 +328,7 @@ export function supportSelectedIslands(options: SupportIslandsOptions): SupportI
       const cons = consolidateSupportsInDraft({
         draft,
         modelId: options.modelId,
-        mesh: options.mesh,
+        mesh: sourceMesh,
         candidateTrunkIds,
         eligibleHostTrunkIds: new Set<string>([...candidateTrunkIds, ...lockedHostTrunkIds]),
         lockedHostTrunkIds,

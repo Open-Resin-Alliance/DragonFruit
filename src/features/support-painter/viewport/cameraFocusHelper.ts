@@ -1,7 +1,7 @@
 import type * as React from 'react';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { getTriangleCount, getTriangleVertexIndices } from '../core/geometryUtils';
+import { getTriangleCount, getTriangleVertexIndices, resolvePainterGeometry } from '../core/geometryUtils';
 import type { PaintRegion } from '../core/types';
 
 export interface PainterViewportContext {
@@ -154,14 +154,14 @@ function runSphericalTransition(
 /** World-space area-weighted centroid, bounding radius, and normal of a painted ROI. */
 export function computeRoiSpatialBounds(roi: PaintRegion, mesh: THREE.Mesh): RoiSpatialBounds {
   mesh.updateMatrixWorld(true);
-  const geom = mesh.geometry;
+  const geom = resolvePainterGeometry(mesh);
   const posAttr = geom?.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
   const centroid = new THREE.Vector3();
   const normalSum = new THREE.Vector3();
   let totalArea = 0;
 
   const triCount = geom && posAttr ? getTriangleCount(geom) : 0;
-  if (!posAttr || triCount === 0 || roi.faceIds.size === 0) {
+  if (!geom || !posAttr || triCount === 0 || roi.faceIds.size === 0) {
     if (roi.worldCenter) {
       centroid.set(roi.worldCenter[0], roi.worldCenter[1], roi.worldCenter[2]);
       const radius =

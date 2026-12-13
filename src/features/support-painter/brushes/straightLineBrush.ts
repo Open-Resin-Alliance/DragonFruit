@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
+import { getTriangleVertices, mmPerMeshUnit, resolvePainterGeometry } from '../core/geometryUtils';
 import type { BrushSettings } from '../core/types';
 import { intersectMeshClipAwareFirst } from './clipAwareRaycast';
 import {
@@ -53,9 +53,8 @@ export function paintStraightLineScreenSpace(
     skippedBackfaces: 0,
     missedRays: 0,
   };
-  if (!mesh.geometry) return stats;
-
-  const geom = mesh.geometry as SupportPainterBufferGeometry;
+  const geom = resolvePainterGeometry(mesh) as SupportPainterBufferGeometry | undefined;
+  if (!geom) return stats;
   if (!geom.boundsTree) {
     warmSupportPainterGeometry(geom);
   }

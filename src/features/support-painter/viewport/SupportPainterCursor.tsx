@@ -6,7 +6,7 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, getOrScheduleMacroNormals } from '../brushes/meshAdjacency';
-import { mmPerMeshUnit } from '../core/geometryUtils';
+import { matchesGeometryTopologyStamp, mmPerMeshUnit, resolvePainterGeometry } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, isSmartFillBrushShape } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
 import { isSupportPainterStrokeActive } from '../state/strokeLock';
@@ -243,7 +243,8 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     }
 
     const pointerPos = pointerPosRef.current;
-    if (!pointerPos || !mesh || !mesh.geometry) {
+    const ownGeom = resolvePainterGeometry(mesh);
+    if (!pointerPos || !mesh || !ownGeom) {
       if (idleGateRef.current) idleGateRef.current.valid = false;
       hideAll();
       clearCursorHoverTracker(tracker, true);
@@ -256,12 +257,15 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       const gate = idleGateRef.current;
       const meshW = mesh.matrixWorld.elements;
       const activeNormalsRef = isSmartFillBrushShape(brush.shape) && brush.useMacroNormals
-        ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(mesh.geometry)).normals
+        ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(ownGeom)).normals
         : null;
       if (matchesIdleGate(gate, mesh, pointerPos, brush, activeNormalsRef, clip.lower, clip.upper, activeSlotId, overhangPromoteMode, strokeActive, camW, camP, meshW)) {
         return;
       }
-      if (gate.normalsRef !== activeNormalsRef) tracker.face = null;
+      if (gate.normalsRef !== activeNormalsRef || !matchesGeometryTopologyStamp(gate.geomStamp, ownGeom)) {
+        tracker.face = null;
+        tracker.selectRoiId = null;
+      }
       writeIdleGate(gate, mesh, pointerPos, brush, activeNormalsRef, clip.lower, clip.upper, activeSlotId, overhangPromoteMode, strokeActive, camW, camP, meshW);
     }
 

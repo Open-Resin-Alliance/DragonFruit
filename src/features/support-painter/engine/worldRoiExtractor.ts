@@ -1,9 +1,13 @@
 import * as THREE from 'three';
 import { getWorldNormalMatrix } from '@/utils/coordinateTransform';
 import {
+  captureGeometryTopologyStamp,
   getTriangleCount,
   getTriangleVertexIndices,
   getTriangleVertices,
+  matchesGeometryTopologyStamp,
+  resolvePainterGeometry,
+  type GeometryTopologyStamp,
 } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { EdgeAdjacencyLookup, PaintRegion } from '../core/types';
@@ -123,6 +127,7 @@ export function buildFullMeshTopology(
 }
 
 interface CachedFullMeshTopology {
+  stamp: GeometryTopologyStamp;
   matrixSignature: string;
   weldToleranceMm: number;
   topology: FullMeshVertexTopology;
@@ -148,13 +153,14 @@ export function getOrBuildFullMeshTopology(
   const cached = fullMeshTopologyCache.get(geometry);
   if (
     cached &&
+    matchesGeometryTopologyStamp(cached.stamp, geometry) &&
     cached.matrixSignature === matrixSignature &&
     cached.weldToleranceMm === weldToleranceMm
   ) {
     return cached.topology;
   }
   const topology = buildFullMeshTopology(geometry, matrixWorld, weldToleranceMm);
-  fullMeshTopologyCache.set(geometry, { matrixSignature, weldToleranceMm, topology });
+  fullMeshTopologyCache.set(geometry, { stamp: captureGeometryTopologyStamp(geometry), matrixSignature, weldToleranceMm, topology });
   return topology;
 }
 
@@ -167,7 +173,14 @@ export function extractWorldRoiGeometry(input: WorldRoiExtractionInput): WorldRo
   mesh.updateMatrixWorld(true);
   const matrixWorld = mesh.matrixWorld;
   const normalMatrix = getWorldNormalMatrix(matrixWorld);
-  const geometry = mesh.geometry;
+  const geometry = resolvePainterGeometry(mesh);
+  if (!geometry) {
+    return {
+      worldGeometry: new THREE.BufferGeometry(),
+      regionFaceIndices: new Map(),
+      fullMeshTopology: buildFullMeshTopology(new THREE.BufferGeometry(), matrixWorld, weldToleranceMm),
+    };
+  }
   const triCount = getTriangleCount(geometry);
   const normAttr = geometry.getAttribute('normal');
 

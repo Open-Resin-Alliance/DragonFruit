@@ -1,5 +1,89 @@
 import * as THREE from 'three';
+import { modelGeometryOf } from '@/supports/autoSupport/meshStore';
 import { getWorldScale } from '@/utils/coordinateTransform';
+
+const _sourceMeshProxyCache = new WeakMap<THREE.Mesh, THREE.Mesh>();
+
+/**
+ * Resolves the authoritative model geometry for a mesh (its own raycast/model
+ * geometry when the mesh draws a separate display geometry, else `mesh.geometry`).
+ */
+export function resolvePainterGeometry(
+  mesh: THREE.Mesh | null | undefined,
+): THREE.BufferGeometry | undefined {
+  if (!mesh) return undefined;
+  return modelGeometryOf(mesh) ?? (mesh.geometry as THREE.BufferGeometry | undefined);
+}
+
+/**
+ * Returns `mesh` when it already draws its authoritative model geometry, or a
+ * cached detached proxy `THREE.Mesh(own)` synced to `mesh.matrixWorld` and
+ * `mesh.userData` (preserving a stable `.uuid` for downstream caches).
+ */
+export function resolvePainterSourceMesh(mesh: THREE.Mesh): THREE.Mesh {
+  const own = resolvePainterGeometry(mesh);
+  if (!own || own === mesh.geometry) return mesh;
+  let proxy = _sourceMeshProxyCache.get(mesh);
+  if (!proxy) {
+    proxy = new THREE.Mesh(own);
+    _sourceMeshProxyCache.set(mesh, proxy);
+  } else if (proxy.geometry !== own) {
+    proxy.geometry = own;
+  }
+  mesh.updateMatrixWorld();
+  proxy.matrix.copy(mesh.matrixWorld);
+  proxy.matrixWorld.copy(mesh.matrixWorld);
+  proxy.matrixAutoUpdate = false;
+  proxy.userData = mesh.userData;
+  return proxy;
+}
+
+/**
+ * Lightweight O(1) topology/BVH stamp for detecting in-place geometry mutations
+ * (deferred `computeBoundsTree()` index permutation, re-BVH, or buffer repair)
+ * on the same `THREE.BufferGeometry` instance.
+ */
+export interface GeometryTopologyStamp {
+  geometry: THREE.BufferGeometry;
+  posArray: ArrayLike<number> | null;
+  posVersion: number;
+  idxArray: ArrayLike<number> | null;
+  idxVersion: number;
+  boundsTree: unknown;
+}
+
+export function captureGeometryTopologyStamp(
+  geometry: THREE.BufferGeometry,
+): GeometryTopologyStamp {
+  const posAttr = geometry.getAttribute('position');
+  const posData = posAttr && 'data' in posAttr ? posAttr.data : posAttr;
+  const idx = geometry.index;
+  return {
+    geometry,
+    posArray: posData ? posData.array : null,
+    posVersion: posData ? posData.version : -1,
+    idxArray: idx ? idx.array : null,
+    idxVersion: idx ? idx.version : -1,
+    boundsTree: (geometry as { boundsTree?: unknown }).boundsTree ?? null,
+  };
+}
+
+export function matchesGeometryTopologyStamp(
+  stamp: GeometryTopologyStamp | null | undefined,
+  geometry: THREE.BufferGeometry | null | undefined,
+): boolean {
+  if (!stamp || !geometry || stamp.geometry !== geometry) return false;
+  const posAttr = geometry.getAttribute('position');
+  const posData = posAttr && 'data' in posAttr ? posAttr.data : posAttr;
+  const idx = geometry.index;
+  return (
+    stamp.posArray === (posData ? posData.array : null) &&
+    stamp.posVersion === (posData ? posData.version : -1) &&
+    stamp.idxArray === (idx ? idx.array : null) &&
+    stamp.idxVersion === (idx ? idx.version : -1) &&
+    stamp.boundsTree === ((geometry as { boundsTree?: unknown }).boundsTree ?? null)
+  );
+}
 
 const _vA = new THREE.Vector3();
 const _vB = new THREE.Vector3();

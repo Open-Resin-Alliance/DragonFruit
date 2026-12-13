@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { getTriangleVertices } from '../core/geometryUtils';
+import { getTriangleVertices, resolvePainterGeometry } from '../core/geometryUtils';
 import { isSmartFillBrushShape, type BrushSettings, type SmartFillMode } from '../core/types';
 import { getOrBuildAdjacencyMap, getOrComputeMacroNormals, type ClientAdjacencyMap } from './meshAdjacency';
 import { getFloodScratchPool, infillSliversAndHoles, nextStampGen, type InfillOptions } from './smartFillInfill';
@@ -275,9 +275,10 @@ export function walkSmartSurface(
   seedFace: number, maxRadius: number, seedPoint: THREE.Vector3, mesh: THREE.Mesh, options: SmartSurfaceOptions = {},
 ): { faceIds: Set<number>; boundaryFaceIds: Set<number> } {
   const faceIds = new Set<number>(), boundaryFaceIds = new Set<number>();
-  if (!mesh.geometry) return { faceIds, boundaryFaceIds };
+  const geom = resolvePainterGeometry(mesh);
+  if (!geom) return { faceIds, boundaryFaceIds };
 
-  const map = getOrBuildAdjacencyMap(mesh.geometry);
+  const map = getOrBuildAdjacencyMap(geom);
   if (seedFace < 0 || seedFace >= map.faceCount) return { faceIds, boundaryFaceIds };
 
   const dihedralAngleDeg = options.dihedralAngleDeg ?? 40;
@@ -306,7 +307,7 @@ export function walkSmartSurface(
 
   for (let head = 0; head < tail; head++) {
     const curr = queue[head];
-    if (!getTriangleVertices(mesh.geometry, curr, vA, vB, vC)) continue;
+    if (!getTriangleVertices(geom, curr, vA, vB, vC)) continue;
     tri.set(vA, vB, vC);
     const allInside = vA.distanceTo(seedPoint) <= maxRadius && vB.distanceTo(seedPoint) <= maxRadius && vC.distanceTo(seedPoint) <= maxRadius;
     tri.closestPointToPoint(seedPoint, closest);
@@ -322,7 +323,7 @@ export function walkSmartSurface(
         const n = nb * 3;
         if (map.flatNormals[n] * towardsCamera.x + map.flatNormals[n + 1] * towardsCamera.y + map.flatNormals[n + 2] * towardsCamera.z <= 0.05) continue;
       }
-      if (!getTriangleVertices(mesh.geometry, nb, vA, vB, vC)) continue;
+      if (!getTriangleVertices(geom, nb, vA, vB, vC)) continue;
       tri.set(vA, vB, vC).closestPointToPoint(seedPoint, closest);
       if (closest.distanceTo(seedPoint) <= maxRadius) {
         visited[nb] = vGen;

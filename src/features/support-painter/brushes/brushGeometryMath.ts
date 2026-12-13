@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getSceneClip } from '@/features/slicing/sceneClipStore';
-import { getTriangleVertices } from '../core/geometryUtils';
+import { getTriangleVertices, resolvePainterGeometry } from '../core/geometryUtils';
 import type { BrushSettings } from '../core/types';
 import { isLocalTriangleFullyClipped } from './clipAwareRaycast';
 import { warmSupportPainterGeometry, type ClientAdjacencyMap, type SupportPainterBufferGeometry } from './meshAdjacency';
@@ -179,7 +179,7 @@ export function collectSurfacePatchCandidates(
   mesh: THREE.Mesh, adj: ClientAdjacencyMap, seedFaces: Iterable<number>,
   hitNormalWorld: THREE.Vector3, aabbWorld: THREE.Box3, options: SurfacePatchCandidateOptions = {},
 ): number[] {
-  const geom = mesh.geometry as SupportPainterBufferGeometry | undefined;
+  const geom = resolvePainterGeometry(mesh) as SupportPainterBufferGeometry | undefined;
   if (!geom || adj.faceCount === 0) return [];
   const normalDotThreshold = options.normalDotThreshold ?? 0.15;
   const cosOverhang = options.overhangOnly ? Math.cos((options.overhangAngleDeg ?? 45) * THREE.MathUtils.DEG2RAD) : -2;
@@ -222,7 +222,7 @@ export function collectWorldAabbFaces(
   mesh: THREE.Mesh, worldAabb: THREE.Box3,
   settings: Pick<BrushSettings, 'overhangOnly' | 'overhangAngleDeg'>, hitNormalFilter?: THREE.Vector3,
 ): number[] {
-  const geom = mesh.geometry as SupportPainterBufferGeometry | undefined;
+  const geom = resolvePainterGeometry(mesh) as SupportPainterBufferGeometry | undefined;
   if (!geom) return [];
   if (!geom.boundsTree) warmSupportPainterGeometry(geom);
   if (!geom.boundsTree) return [];

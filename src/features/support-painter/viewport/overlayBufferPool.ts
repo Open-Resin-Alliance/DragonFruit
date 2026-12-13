@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from '../brushes/meshAdjacency';
-import { getTriangleCount } from '../core/geometryUtils';
+import {
+  captureGeometryTopologyStamp,
+  getTriangleCount,
+  matchesGeometryTopologyStamp,
+  type GeometryTopologyStamp,
+} from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, IsolationState, PaintRegion } from '../core/types';
 import {
@@ -18,6 +23,7 @@ export interface HoverBufferPool {
   capacity: number;
   indexAttr: THREE.Uint32BufferAttribute;
   boundBaseGeometry: THREE.BufferGeometry | null;
+  boundStamp: GeometryTopologyStamp | null;
 }
 
 export interface PopulateOverlayPoolParams {
@@ -81,7 +87,7 @@ export function createHoverBufferPool(initialCapacity = 3072): HoverBufferPool {
   indexAttr.setUsage(THREE.DynamicDrawUsage);
   geometry.setIndex(indexAttr);
   geometry.setDrawRange(0, 0);
-  return { geometry, capacity, indexAttr, boundBaseGeometry: null };
+  return { geometry, capacity, indexAttr, boundBaseGeometry: null, boundStamp: null };
 }
 
 export function ensureHoverCapacity(pool: HoverBufferPool, minCapacity: number): void {
@@ -100,6 +106,7 @@ export function disposeHoverBufferPool(pool: HoverBufferPool | null): void {
   if (!pool) return;
   disposeSharedPositionGeometry(pool.geometry);
   pool.boundBaseGeometry = null;
+  pool.boundStamp = null;
 }
 
 export function populateHoverPool(
@@ -113,7 +120,11 @@ export function populateHoverPool(
     return 0;
   }
 
-  if (pool.boundBaseGeometry !== baseGeometry || pool.geometry.getAttribute('position') !== posAttr) {
+  if (
+    pool.boundBaseGeometry !== baseGeometry ||
+    !matchesGeometryTopologyStamp(pool.boundStamp, baseGeometry) ||
+    pool.geometry.getAttribute('position') !== posAttr
+  ) {
     pool.geometry.setAttribute('position', posAttr);
     const normAttr = baseGeometry.getAttribute('normal');
     if (normAttr) pool.geometry.setAttribute('normal', normAttr);
@@ -125,6 +136,7 @@ export function populateHoverPool(
       pool.geometry.boundingBox = baseGeometry.boundingBox.clone();
     }
     pool.boundBaseGeometry = baseGeometry;
+    pool.boundStamp = captureGeometryTopologyStamp(baseGeometry);
   }
 
   const faceCount = getTriangleCount(baseGeometry);
