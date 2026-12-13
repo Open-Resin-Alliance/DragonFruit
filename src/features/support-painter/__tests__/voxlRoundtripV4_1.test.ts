@@ -210,7 +210,7 @@ describe('Support Painter V4.1 VOXL compatibility, full roundtrip, and zero-bloa
 
     assert.deepEqual(
       restored.slotConfigs[2].operations.map((op) => [op.type, op.presetId, op.suppression.scope]),
-      [['perimeter', 'anchor', 'current'], ['infill', 'structure', 'current'], ['minima', 'detail', 'none']],
+      [['perimeter', 'anchor', 'current'], ['minima', 'detail', 'current'], ['infill', 'structure', 'current']],
     );
 
     assert.equal(restored.regions[0].minZ, 14.25);

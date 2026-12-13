@@ -70,7 +70,7 @@ function countLinkedSupports(modelId: string, roiId: string): number {
   return count;
 }
 
-test('PlacementStackModal Hold to Peek computes draft preview even after build hid preview, clears modalPeeking on release, restores on Cancel, and refreshes on Apply', async () => {
+test('PlacementStackModal Hold to Peek computes draft preview even after build hid preview, clears modalPeeking on release, restores on Cancel, and preserves pre-modal preview visibility on Apply', async () => {
   const modelId = 'peek-after-build-m1';
   clearHistory();
   resetStore();
@@ -121,12 +121,22 @@ test('PlacementStackModal Hold to Peek computes draft preview even after build h
     assert.equal(useSupportPainterStore.getState().showCandidatePreview, false);
     assert.equal(useSupportPainterStore.getState().lastPipelineResult, prevPipeline);
 
-    // Re-open, modify draft, click Apply while showCandidatePreview was false -> refreshes preview!
+    // Re-open, modify draft, click Apply while showCandidatePreview was false -> preserves hidden preview (no ghost spheres)
     await act(async () => { openPlacementStackModal(10, 'slots'); });
     const addPerimeter = document.body.querySelector('[data-testid="add-op-perimeter"]') as HTMLButtonElement;
     await act(async () => { addPerimeter.click(); });
     const applyBtn = document.body.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;
     await act(async () => { applyBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().showCandidatePreview, false);
+    assert.equal(useSupportPainterStore.getState().lastPipelineResult, prevPipeline);
+
+    // Re-open with showCandidatePreview=true, click Apply -> refreshes preview!
+    await act(async () => {
+      useSupportPainterStore.getState().setShowCandidatePreview(true);
+      openPlacementStackModal(10, 'slots');
+    });
+    const applyBtnOn = document.body.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;
+    await act(async () => { applyBtnOn.click(); });
     assert.equal(useSupportPainterStore.getState().showCandidatePreview, true);
     assert.ok(useSupportPainterStore.getState().lastPipelineResult);
   } finally {

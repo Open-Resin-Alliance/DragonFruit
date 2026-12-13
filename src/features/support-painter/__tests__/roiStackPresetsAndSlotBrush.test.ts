@@ -142,7 +142,7 @@ describe('V4.2-C4 ROI stack presets, per-ROI stackOverride execution, and Color 
       const eff1 = resolveEffectiveRegionSlotConfig(r1, s.slotConfigs);
       const eff2 = resolveEffectiveRegionSlotConfig(r2, s.slotConfigs);
       assert.deepEqual(eff1.operations.map((o) => o.type), ['minima', 'infill']);
-      assert.deepEqual(eff2.operations.map((o) => o.type), ['perimeter', 'infill', 'minima']);
+      assert.deepEqual(eff2.operations.map((o) => o.type), ['perimeter', 'minima', 'infill']);
 
       // Pipeline executes each ROI's own stack override
       const extracted = extractWorldRoiGeometry({

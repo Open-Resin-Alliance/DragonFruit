@@ -137,7 +137,13 @@ describe('V4.3-C1: 16-slot expansion, new presets, 2-digit parsing, and legacy 1
     assert.equal(mf.operations[0].transferCurve.baseSpacingMm, 1.0);
     assert.equal(mf.operations[0].transferCurve.endSpacingMm, 1.0);
     assert.equal(mf.operations[0].presetId, 'detail');
-    assert.equal(mf.operations[0].suppression.scope, 'none');
+    assert.deepEqual(mf.operations[0].suppression, {
+      scope: 'current',
+      suppressMinima: false,
+      suppressPerimeter: false,
+      suppressInfill: true,
+      radiusMultiplier: 1.0,
+    });
     assert.equal(mf.operations[1].transferCurve.baseSpacingMm, 2.0);
     assert.equal(mf.operations[1].placementMode, 'boundary');
     assert.equal(mf.operations[1].insetDistanceMm, 0.4);
@@ -174,6 +180,13 @@ describe('V4.3-C1: 16-slot expansion, new presets, 2-digit parsing, and legacy 1
     assert.equal(p2.insetDistanceMm, 1.0);
     assert.equal(p2.wrapFraction, 0.25);
     assert.equal(p2.presetId, 'structure');
+    assert.deepEqual(p2.suppression, {
+      scope: 'current',
+      suppressMinima: false,
+      suppressPerimeter: false,
+      suppressInfill: true,
+      radiusMultiplier: 0.9,
+    });
 
     assert.equal(inf.transferCurve.baseSpacingMm, 3.5);
     assert.equal(inf.transferCurve.endSpacingMm, 3.5);
@@ -183,7 +196,7 @@ describe('V4.3-C1: 16-slot expansion, new presets, 2-digit parsing, and legacy 1
     assert.deepEqual(inf.suppression, {
       scope: 'current',
       suppressMinima: false,
-      suppressPerimeter: true,
+      suppressPerimeter: false,
       suppressInfill: true,
       radiusMultiplier: 0.85,
     });

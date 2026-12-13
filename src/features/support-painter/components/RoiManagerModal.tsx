@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Check, Crosshair, Eye, GitMerge, Layers, Lock, Pencil, ScanEye, Search, Trash2, Unlock, X } from 'lucide-react';
 import { useLingui } from '@lingui/react';
@@ -73,7 +73,7 @@ export const RoiManagerModal: React.FC = () => {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draftName, setDraftName] = useState('');
   const peekSnapRef = useRef<{ prevPipelineResult: PipelineExecutionResult | null; prevShowPreview: boolean; ranPeekPreview: boolean } | null>(null);
-  const restorePeekPreview = () => {
+  const restorePeekPreview = useCallback(() => {
     const snap = peekSnapRef.current;
     peekSnapRef.current = null;
     if (snap?.ranPeekPreview && !snap.prevShowPreview) {
@@ -81,7 +81,7 @@ export const RoiManagerModal: React.FC = () => {
       s.setPipelineResult(snap.prevPipelineResult, currentModelId ?? undefined);
       s.setShowCandidatePreview(false);
     }
-  };
+  }, [currentModelId]);
   useEffect(() => subscribeToPresets(() => setStudioPresets(getPresetList())), []);
   useEffect(() => {
     if (!isPeeking) return;
@@ -89,7 +89,7 @@ export const RoiManagerModal: React.FC = () => {
     const events = ['pointerup', 'pointercancel', 'blur'] as const;
     events.forEach((ev) => window.addEventListener(ev, stop));
     return () => { events.forEach((ev) => window.removeEventListener(ev, stop)); setModalPeeking(false); restorePeekPreview(); };
-  }, [isPeeking]);
+  }, [isPeeking, restorePeekPreview]);
 
   const handleClose = () => { setIsPeeking(false); setModalPeeking(false); restorePeekPreview(); setRenamingId(null); closeRoiManagerModal(); };
   useEscapeToClose(open, handleClose);

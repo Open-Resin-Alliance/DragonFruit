@@ -243,18 +243,23 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
 
     // 10c: Chunky Solid (Mixed)
     const chunkyOps = createBuiltInSlotOperations('chunky-solid', 2);
-    assert.deepEqual(chunkyOps.map((o) => o.type), ['perimeter', 'infill', 'minima']);
+    assert.deepEqual(chunkyOps.map((o) => o.type), ['perimeter', 'minima', 'infill']);
     assert.equal(chunkyOps[0].transferCurve.baseSpacingMm, 2.0);
     assert.equal(chunkyOps[0].transferCurve.endSpacingMm, 2.0);
     assert.equal(chunkyOps[0].presetId, 'anchor');
-    assert.equal(chunkyOps[1].transferCurve.type, 'linear');
-    assert.equal(chunkyOps[1].transferCurve.baseSpacingMm, 1.0);
-    assert.equal(chunkyOps[1].transferCurve.endSpacingMm, 3.0);
-    assert.equal(chunkyOps[1].presetId, 'structure');
-    assert.equal(chunkyOps[2].transferCurve.baseSpacingMm, 2.0);
-    assert.equal(chunkyOps[2].transferCurve.endSpacingMm, 2.0);
-    assert.equal(chunkyOps[2].suppression.scope, 'none');
-    assert.equal(chunkyOps[2].presetId, 'detail');
+    assert.equal(chunkyOps[1].transferCurve.baseSpacingMm, 2.0);
+    assert.equal(chunkyOps[1].transferCurve.endSpacingMm, 2.0);
+    assert.equal(chunkyOps[1].presetId, 'detail');
+    assert.equal(chunkyOps[2].transferCurve.type, 'linear');
+    assert.equal(chunkyOps[2].transferCurve.baseSpacingMm, 1.0);
+    assert.equal(chunkyOps[2].transferCurve.endSpacingMm, 3.0);
+    assert.equal(chunkyOps[2].presetId, 'structure');
+    for (const op of chunkyOps) {
+      assert.equal(op.suppression.scope, 'current');
+      assert.equal(op.suppression.suppressMinima, false);
+      assert.equal(op.suppression.suppressPerimeter, false);
+      assert.equal(op.suppression.suppressInfill, true);
+    }
     assert.equal(defaultSupportPresetForBuiltIn('chunky-solid'), 'structure');
     assert.equal(defaultAutoBraceForBuiltIn('chunky-solid'), true);
   });
