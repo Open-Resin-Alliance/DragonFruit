@@ -10,6 +10,7 @@ import {
 } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { useSupportPainterStore } from '../../state/store';
 import { registerPainterViewportContext } from '../../viewport/cameraFocusHelper';
+import { ENABLE_SELECT_ENTITY_HUD } from '../../viewport/roiMetrics';
 import {
   clearModelDirtySinceBuild,
   closePlacementStackModal,
@@ -73,13 +74,16 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
   const tree = await renderWithProviders(<SupportPainterPanel />);
 
   try {
-    // 1. Single-view zero-tab layout & zero deleted docks
+    // 1. Single-view zero-tab layout, borderless CardHeader, & zero deleted docks
     const text = tree.container.textContent ?? '';
     assert.match(text, /Support Painter/);
     assert.doesNotMatch(text, /Paint & Rules/);
     assert.equal(tree.container.querySelector('[data-testid="adaptive-roi-dock"]'), null);
     assert.equal(tree.container.querySelector('[data-testid="floating-color-slot-dock"]'), null);
     assert.match(text, /Bottom Overhang/);
+    const cardHeader = tree.container.querySelector('h2')?.closest('div')?.parentElement;
+    assert.ok(cardHeader, 'CardHeader must exist');
+    assert.equal(cardHeader.classList.contains('border-b'), false, 'CardHeader must NOT have border-b');
 
     // 1b. 7 named Preset Brush buttons render directly and apply brush + slot presets
     const expectedPresetLabels = ['Base & Anchor', 'Structure', 'Detail', 'Path Follow', 'Contour', 'Crevice', 'Support Blocker'];
@@ -98,21 +102,22 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.equal(useSupportPainterStore.getState().activeSlotId, 1);
     assert.equal(useSupportPainterStore.getState().brush.shape, 'smartFill');
 
-    // 2. Sample button toggles eyedropper <-> paint
-    const sampleBtn = tree.container.querySelector('[data-testid="tool-sample-btn"]') as HTMLButtonElement;
-    assert.ok(sampleBtn);
-    await act(async () => { sampleBtn.click(); });
-    assert.equal(useSupportPainterStore.getState().brush.toolMode, 'eyedropper');
-    assert.equal(sampleBtn.getAttribute('aria-pressed'), 'true');
-    await act(async () => { sampleBtn.click(); });
-    assert.equal(useSupportPainterStore.getState().brush.toolMode, 'paint');
+    // 2. Sample button removed; Paint | Erase | Select SegmentedControl uses green accent-secondary tone
+    assert.equal(tree.container.querySelector('[data-testid="tool-sample-btn"]'), null, 'Sample button must be removed');
+    // i18n-ignore: test selector
+    const modeGroup = tree.container.querySelector('[role="group"][aria-label="Painter tool mode"]') as HTMLElement | null;
+    assert.ok(modeGroup, 'Paint | Erase | Select SegmentedControl must render');
+    assert.equal(modeGroup.style.getPropertyValue('--segmented-tone'), 'var(--accent-secondary)');
 
-    // 3. Standard row (SmartFill, Circle, Sphere, Chalk Line) & More popover (ExtraFill, 2D Stamp, Lasso, Facet)
-    assert.ok(tree.container.querySelector('[data-testid="brush-shape-smartFill"]'));
-    assert.ok(tree.container.querySelector('[data-testid="brush-shape-circle"]'));
-    assert.ok(tree.container.querySelector('[data-testid="brush-shape-sphere"]'));
-    const chalkBtn = tree.container.querySelector('[data-testid="brush-shape-chalkLine"]') as HTMLButtonElement;
-    assert.ok(chalkBtn, 'Chalk Line must render in Standard row');
+    // 3. Standard 2x2 grid (SmartFill, Circle, Sphere, Chalk Line) & More popover (ExtraFill, 2D Stamp, Lasso, Facet)
+    const primaryGrid = tree.container.querySelector('[data-testid="primary-brush-shapes-grid"]') as HTMLElement | null;
+    assert.ok(primaryGrid, 'Standard brush grid must render');
+    assert.equal(primaryGrid.classList.contains('grid-cols-2'), true, 'Standard brushes must use 2x2 grid-cols-2');
+    assert.ok(primaryGrid.querySelector('[data-testid="brush-shape-smartFill"]'));
+    assert.ok(primaryGrid.querySelector('[data-testid="brush-shape-circle"]'));
+    assert.ok(primaryGrid.querySelector('[data-testid="brush-shape-sphere"]'));
+    const chalkBtn = primaryGrid.querySelector('[data-testid="brush-shape-chalkLine"]') as HTMLButtonElement;
+    assert.ok(chalkBtn, 'Chalk Line must render in Standard 2x2 grid');
     assert.equal(tree.container.querySelector('[data-testid="smartfill-mode-smooth"]'), null, 'SmartFill must render 0 mode chips');
     assert.equal(tree.container.querySelector('[data-testid="smartfill-mode-ridge"]'), null, 'SmartFill must render 0 mode chips');
 
@@ -248,7 +253,8 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.ok(searchInput, 'requestRoiListFocus must reveal roi-search-input');
     assert.equal(document.activeElement, searchInput, 'roi-search-input must receive focus');
 
-    // 8. Portaled ContextualEntityInfoHUD & EyedropperLoupeHUD mount on document.body
+    // 8. ContextualEntityInfoHUD gated off (ENABLE_SELECT_ENTITY_HUD === false); EyedropperLoupeHUD still portals
+    assert.equal(ENABLE_SELECT_ENTITY_HUD, false);
     await act(async () => {
       useSupportPainterStore.getState().setEntityHud({
         visible: true, regionId: 'roi-slot1-a', slotId: 1, faceCount: 4, surfaceAreaMm2: 100,
@@ -261,7 +267,7 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     });
     const entityHud = document.body.querySelector('[data-testid="contextual-entity-info-hud"]');
     const loupeHud = document.body.querySelector('[data-testid="eyedropper-loupe-hud"]');
-    assert.ok(entityHud && !tree.container.contains(entityHud), 'ContextualEntityInfoHUD must portal to document.body');
+    assert.equal(entityHud, null, 'ContextualEntityInfoHUD must not render when ENABLE_SELECT_ENTITY_HUD is false');
     assert.ok(loupeHud && !tree.container.contains(loupeHud), 'EyedropperLoupeHUD must portal to document.body');
 
     // 9. StructuredDialogModal-confirmed Clear Slot Paint & Clear Model Paint

@@ -9,6 +9,7 @@ import { useFloatingPanelCollapse } from '@/components/layout/FloatingPanelStack
 import { isEffectiveRegionVisible } from '../builder/painterSupportBuilder';
 import type { ColorSlotIndex } from '../core/types';
 import { useSupportPainterStore } from '../state/store';
+import { ENABLE_SELECT_ENTITY_HUD } from '../viewport/roiMetrics';
 import { openPlacementStackModal, useRoiListFocusSeq } from '../viewport/viewportHoverState';
 import { BrushControlsSection } from './BrushControlsSection';
 import { CandidateDiagnosticsBar } from './CandidateDiagnosticsBar';
@@ -84,7 +85,6 @@ export const SupportPainterPanel: React.FC = () => {
       <div data-testid="support-painter-panel" className="w-[320px] select-none">
         <Card className="flex flex-col max-h-[calc(100dvh-var(--topbar-height,48px)-72px)] overflow-hidden">
           <CardHeader
-            className="border-b"
             left={(
               <div className="flex items-center gap-2">
                 <Paintbrush className="w-4 h-4" style={{ color: 'var(--accent)' }} />
@@ -103,7 +103,7 @@ export const SupportPainterPanel: React.FC = () => {
 
           {expanded && (
             <div className="flex flex-col flex-1 min-h-0">
-              <div className="p-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="px-2 pb-2 pt-0.5 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
                 <PresetBrushBar
                   slots={slots}
                   activeSlotId={activeSlotId}
@@ -172,7 +172,7 @@ export const SupportPainterPanel: React.FC = () => {
 
       <PlacementStackModal />
       <RoiManagerModal />
-      <ContextualEntityInfoHUD />
+      {ENABLE_SELECT_ENTITY_HUD && <ContextualEntityInfoHUD />}
       <EyedropperLoupeHUD />
     </>
   );

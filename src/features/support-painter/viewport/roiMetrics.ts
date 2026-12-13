@@ -172,6 +172,8 @@ export function tryPromoteOverhangAtFace(
   });
 }
 
+export const ENABLE_SELECT_ENTITY_HUD = false;
+
 /** Updates chalk-line hover, eyedropper loupe, and select-mode entity HUD during pointer movement. */
 export function syncPointerHoverHuds(
   modelId: string,
@@ -201,14 +203,14 @@ export function syncPointerHoverHuds(
     const patch = buildEyedropperHoverPatch(getPainterRaycaster().pickAtMouse(currentMouse, camera, mesh), screenPos, s.regions, s.slots);
     if (hasEyedropperSemanticChange(s.eyedropper, patch)) s.setEyedropper(patch);
   }
-  if (!isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
+  if (ENABLE_SELECT_ENTITY_HUD && !isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
     setPainterHudScreenPos(screenPos.x, screenPos.y);
     const picked = getPainterRaycaster().pickAtMouse(currentMouse, camera, mesh);
     if (!picked?.regionId) { if (s.entityHud?.visible) s.setEntityHud(null); }
     else if (!s.entityHud?.visible || s.entityHud.regionId !== picked.regionId) {
       s.setEntityHud(buildEntityHudHoverState(mesh, picked, screenPos, s.regions, s.slots));
     }
-  } else if (s.brush.toolMode !== 'select' && s.entityHud?.visible) {
+  } else if (s.entityHud?.visible) {
     s.setEntityHud(null);
   }
 }

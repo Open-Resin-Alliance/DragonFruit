@@ -226,7 +226,7 @@ test('SupportPainterPanel stays expanded on overflow with min-h-0 scroll contain
     assert.ok(panel, 'SupportPainterPanel must render');
     const toggle = panel.querySelector('button[aria-expanded]');
     assert.equal(toggle?.getAttribute('aria-expanded'), 'true', 'SupportPainterPanel must stay expanded on overflow');
-    assert.ok(panel.querySelector('[data-testid="tool-sample-btn"]'), 'Expanded body must stay mounted');
+    assert.ok(panel.querySelector('[data-testid="brush-shape-smartFill"]'), 'Expanded body must stay mounted');
 
     const scrollContainer = panel.querySelector('.overflow-y-auto.custom-scrollbar');
     assert.ok(scrollContainer, 'Internal scroll container must exist');

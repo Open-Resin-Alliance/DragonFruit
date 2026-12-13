@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import {
   ChevronDown, ChevronRight, Circle, Eraser, Globe, Lasso, Layers, Minus, MousePointer2,
-  Paintbrush, Pipette, Sparkles, Stamp, Triangle,
+  Paintbrush, Sparkles, Stamp, Triangle,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -71,7 +71,6 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
 
   const isBlockerSlot = activeSlot.id === 0 || activeSlot.isBlocker;
   const isPaintOrErase = brush.toolMode === 'paint' || brush.toolMode === 'erase';
-  const isSampleActive = brush.toolMode === 'eyedropper';
   const showRadius = brush.shape === 'circle' || brush.shape === 'sphere' || brush.shape === 'chalkLine';
   const activeSecondary = SECONDARY_SHAPES.find((s) => s.id === brush.shape) ?? null;
   const ActiveSecondaryIcon = activeSecondary?.icon ?? null;
@@ -90,38 +89,24 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
 
   return (
     <div className="flex flex-col gap-2 rounded-md border p-2" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>
-      <div className="flex items-center gap-1">
-        <SegmentedControl<PainterToolMode>
-          label={_(msg`Painter tool mode`)}
-          size="sm"
-          fullWidth
-          value={brush.toolMode}
-          onChange={(toolMode) => onUpdateBrush({ toolMode })}
-          optionClassName="px-1.5 text-[10px]"
-          className="flex-1 min-w-0"
-          options={PRIMARY_TOOLS.map((m) => {
-            const Icon = m.icon;
-            return { value: m.value, title: _(m.label), label: <span className="inline-flex items-center gap-1"><Icon className="w-3 h-3" /><span>{_(m.label)}</span></span> };
-          })}
-        />
-        <button
-          type="button"
-          data-testid="tool-sample-btn"
-          aria-pressed={isSampleActive}
-          title={_(msg`Sample slot color from mesh (Alt)`)}
-          onClick={() => onUpdateBrush({ toolMode: isSampleActive ? 'paint' : 'eyedropper' })}
-          className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-sm border text-[10px] font-semibold uppercase tracking-wide shrink-0 transition-colors"
-          style={painterLitChipStyle(isSampleActive)}
-        >
-          <Pipette className="w-3 h-3 shrink-0" />
-          <span><Trans>Sample</Trans></span>
-        </button>
-      </div>
+      <SegmentedControl<PainterToolMode>
+        label={_(msg`Painter tool mode`)}
+        size="sm"
+        tone="accent-secondary"
+        fullWidth
+        value={brush.toolMode}
+        onChange={(toolMode) => onUpdateBrush({ toolMode })}
+        optionClassName="px-2 text-[10.5px] data-[active=true]:!text-[var(--text-strong)]"
+        options={PRIMARY_TOOLS.map((m) => {
+          const Icon = m.icon;
+          return { value: m.value, title: _(m.label), label: <span className="inline-flex items-center gap-1"><Icon className="w-3 h-3" /><span>{_(m.label)}</span></span> };
+        })}
+      />
 
       {isPaintOrErase && (
         <>
           <div className="relative flex flex-col gap-1">
-            <div className="grid grid-cols-4 gap-1">
+            <div data-testid="primary-brush-shapes-grid" className="grid grid-cols-2 gap-1">
               {PRIMARY_SHAPES.map((shape) => {
                 const Icon = shape.icon;
                 const active = brush.shape === shape.id;
@@ -132,7 +117,7 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
                     data-testid={`brush-shape-${shape.id}`}
                     aria-pressed={active}
                     onClick={() => handleSelectShape(shape.id)}
-                    className="flex items-center justify-center gap-1 h-7 px-1 rounded border text-[10px] font-medium transition-colors min-w-0"
+                    className="flex items-center justify-center gap-1.5 h-7 px-2 rounded border text-[10.5px] font-medium transition-colors min-w-0"
                     style={painterLitChipStyle(active)}
                   >
                     <Icon className="w-3 h-3 shrink-0" />

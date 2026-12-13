@@ -56,7 +56,9 @@ const _camFwd = new THREE.Vector3();
 export function computeCursorHoverFaces(
   brush: BrushSettings, hitFace: number, mesh: THREE.Mesh, smartFillCache: SmartFillHoverCache,
 ): { faceIds: number[]; cacheHit: boolean; truncated: boolean } {
-  if (brush.toolMode === 'select' || brush.toolMode === 'eyedropper') return { faceIds: [], cacheHit: false, truncated: false };
+  if (brush.toolMode === 'select' || brush.toolMode === 'eyedropper' || useSupportPainterStore.getState().eyedropper.active) {
+    return { faceIds: [], cacheHit: false, truncated: false };
+  }
   if (isSmartFillBrushShape(brush.shape)) {
     const effectiveBrush = brush.shape === 'smartFill' ? { ...brush, smartFillMode: 'planar' as const } : brush;
     const map = getOrBuildAdjacencyMap(mesh.geometry);
@@ -102,6 +104,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const slots = useSupportPainterStore((s) => (s.currentModelId === modelId ? s.slots : (s.slotsByModel.get(modelId) ?? DEFAULT_COLOR_SLOTS)));
   const activeSlotId = useSupportPainterStore((s) => (s.currentModelId === modelId ? s.activeSlotId : (s.activeSlotIdByModel.get(modelId) ?? 1)));
   const chalkAnchor = useSupportPainterStore((s) => s.chalkAnchor);
+  const eyedropperActive = useSupportPainterStore((s) => s.eyedropper.active);
 
   const lassoSession = useLassoPreviewState(modelId);
   const ephemeralEraseHeld = useEphemeralEraseHeld();
@@ -111,7 +114,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const isErasePreview = brush.toolMode === 'erase' || (brush.toolMode === 'paint' && ephemeralEraseHeld);
   const brushColor = isErasePreview ? '#FF2222' : (activeSlot?.color ?? '#38BDF8');
   const isPointReticle = overhangPromoteMode || isPointReticleShape(brush.shape);
-  const showCursor = overhangPromoteMode || (brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper');
+  const showCursor = !eyedropperActive && (overhangPromoteMode || (brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper'));
   const reticleColor = overhangPromoteMode ? '#FFA500' : brushColor;
   const needsLiveHover = Boolean(visible && (chalkAnchor || (lassoSession && lassoSession.localPoints.length > 0)));
   const hoverPoint = needsLiveHover ? liveHoverPoint : null;
@@ -126,7 +129,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     lastHoverFaceRef.current = null;
     lastHoverSourceRef.current = null;
     if (idleGateRef.current) idleGateRef.current.valid = false;
-  }, [brush, modelId, overhangPromoteMode]);
+  }, [brush, eyedropperActive, modelId, overhangPromoteMode]);
 
   useEffect(() => {
     if (!visible) {

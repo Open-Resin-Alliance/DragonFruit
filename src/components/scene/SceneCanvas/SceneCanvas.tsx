@@ -7214,7 +7214,7 @@ export function SceneCanvas({
                           dragTotalMm3={dragTotalMm3}
                         />
                       )}
-                      {isActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
+                      {isActive && !isSupportPainterActive && !stressOverlayActive && (mode === 'support' || mode === 'analysis') && showOverhangs && slenderPaintTriangleIds && slenderPaintTriangleIds.length > 0 && (
                         <SlenderProtrusionOverlay
                           geometry={model.geometry.geometry}
                           triangleIds={slenderPaintTriangleIds}
