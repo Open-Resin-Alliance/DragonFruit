@@ -1,5 +1,15 @@
-import { BARY_EPS } from './overlayTreeSubdivision';
-import type { EdgeAdjacencyLookup, OverlayTreeNode } from './types';
+import * as THREE from 'three';
+import {
+  BARY_EPS,
+  classifyMacroEdgeSegment,
+  evalBaryPoint,
+  getChildTriangleSpecs,
+  pickLeafRegionInNode,
+  ROOT_A,
+  ROOT_B,
+  ROOT_C,
+} from './overlayTreeSubdivision';
+import type { BaryCoord, BoundaryEdgeFlags, EdgeAdjacencyLookup, OverlayTreeNode, SubTriangleLeaf } from './types';
 
 function minSubBaryScalar(
   pu: number, pv: number,
@@ -121,7 +131,9 @@ export function computeMacroFaceEdgeMask(
     const uN = nEdge === 0 || nEdge === 2 ? 0.5 : 0;
     const vN = nEdge === 0 || nEdge === 1 ? 0.5 : 0;
     const wN = nEdge === 1 || nEdge === 2 ? 0.5 : 0;
-    const nRegion = pickLeafRegionScalar(nRoot, 0.98 * uN + 0.02 / 3, 0.98 * vN + 0.02 / 3, 0.98 * wN + 0.02 / 3);
+    const eps = 1e-4;
+    const oneMinusEps = 1 - eps;
+    const nRegion = pickLeafRegionScalar(nRoot, oneMinusEps * uN + eps / 3, oneMinusEps * vN + eps / 3, oneMinusEps * wN + eps / 3);
     if (resolveKey(nRegion ?? undefined) !== currentKey) mask |= 1 << e;
   }
   return mask;
@@ -170,15 +182,23 @@ export function emitFaceLeavesScalar(
       const nEdge = adjacencyMap.faceNeighborEdges[idx];
       const tLocal = 0.5 * (t0 + t1);
       const tN = adjacencyMap.faceEdgeReversed[idx] === 1 ? 1 - tLocal : tLocal;
+      const dt = Math.abs(t1 - t0);
+      const eps = Math.min(1e-4, 0.05 * Math.max(dt, 1e-6));
+      const oneMinusEps = 1 - eps;
       const uN = nEdge === 0 ? 1 - tN : nEdge === 2 ? tN : 0;
       const vN = nEdge === 0 ? tN : nEdge === 1 ? 1 - tN : 0;
       const wN = nEdge === 1 ? tN : nEdge === 2 ? 1 - tN : 0;
-      const nReg = pickLeafRegionScalar(nRoot, 0.98 * uN + 0.02 / 3, 0.98 * vN + 0.02 / 3, 0.98 * wN + 0.02 / 3);
+      const nReg = pickLeafRegionScalar(nRoot, oneMinusEps * uN + eps / 3, oneMinusEps * vN + eps / 3, oneMinusEps * wN + eps / 3);
       return resolveKey(nReg ?? undefined) === currentKey ? 0 : 1;
     }
 
     const mx = 0.5 * (p0 + q0), my = 0.5 * (p1 + q1), mz = 0.5 * (p2 + q2);
-    const nReg = pickLeafRegionScalar(root, Math.max(0, mx + 0.05 * (mx - o0)), Math.max(0, my + 0.05 * (my - o1)), Math.max(0, mz + 0.05 * (mz - o2)));
+    const dx = mx - o0, dy = my - o1, dz = mz - o2;
+    const dirLen = Math.hypot(dx, dy, dz);
+    const edgeLen = Math.hypot(q0 - p0, q1 - p1, q2 - p2);
+    const delta = Math.min(1e-4, 0.05 * Math.min(dirLen / 3, edgeLen));
+    const scale = dirLen > 1e-12 ? delta / dirLen : 0;
+    const nReg = pickLeafRegionScalar(root, Math.max(0, mx + scale * dx), Math.max(0, my + scale * dy), Math.max(0, mz + scale * dz));
     return resolveKey(nReg ?? undefined) === currentKey ? 0 : 1;
   };
 
@@ -247,4 +267,77 @@ export function emitFaceLeavesScalar(
     }
   };
   visit(root, 1, 0, 0, 0, 1, 0, 0, 0, 1);
+}
+
+export function extractLeafTriangles(
+  faceId: number,
+  trees: Map<number, OverlayTreeNode>,
+  adjacencyMap?: EdgeAdjacencyLookup,
+  getSlotForRegion?: (regionId?: string) => number | string | undefined,
+): SubTriangleLeaf[] {
+  const root = trees.get(faceId);
+  if (!root) return [];
+  const leaves: SubTriangleLeaf[] = [];
+  const resolveKey = (rId?: string): string | number | undefined =>
+    !rId || rId === 'erase' ? undefined : getSlotForRegion ? getSlotForRegion(rId) : rId;
+
+  const getEdgeFlag = (v1: BaryCoord, v2: BaryCoord, vOpp: BaryCoord, currentRegionId: string): 0 | 1 => {
+    const currentKey = resolveKey(currentRegionId);
+    const seg = classifyMacroEdgeSegment(v1, v2);
+    if (seg) {
+      if (!adjacencyMap || faceId * 3 + seg[0] >= adjacencyMap.faceEdgeNeighbors.length) return 1;
+      const nFace = adjacencyMap.faceEdgeNeighbors[faceId * 3 + seg[0]];
+      const nRoot = nFace >= 0 ? trees.get(nFace) : undefined;
+      if (!nRoot) return 1;
+      const nEdge = adjacencyMap.faceNeighborEdges[faceId * 3 + seg[0]];
+      const tLocal = 0.5 * (seg[1] + seg[2]);
+      const tN = adjacencyMap.faceEdgeReversed[faceId * 3 + seg[0]] === 1 ? 1 - tLocal : tLocal;
+      const dt = Math.abs(seg[2] - seg[1]);
+      const eps = Math.min(1e-4, 0.05 * Math.max(dt, 1e-6));
+      const oneMinusEps = 1 - eps;
+      const uN = nEdge === 0 ? 1 - tN : nEdge === 2 ? tN : 0;
+      const vN = nEdge === 0 ? tN : nEdge === 1 ? 1 - tN : 0;
+      const wN = nEdge === 1 ? tN : nEdge === 2 ? 1 - tN : 0;
+      const sample: BaryCoord = [oneMinusEps * uN + eps / 3, oneMinusEps * vN + eps / 3, oneMinusEps * wN + eps / 3];
+      return resolveKey(pickLeafRegionInNode(nRoot, sample) ?? undefined) === currentKey ? 0 : 1;
+    }
+
+    const mx = (v1[0] + v2[0]) * 0.5, my = (v1[1] + v2[1]) * 0.5, mz = (v1[2] + v2[2]) * 0.5;
+    const dx = mx - vOpp[0], dy = my - vOpp[1], dz = mz - vOpp[2];
+    const dirLen = Math.hypot(dx, dy, dz);
+    const edgeLen = Math.hypot(v2[0] - v1[0], v2[1] - v1[1], v2[2] - v1[2]);
+    const delta = Math.min(1e-4, 0.05 * Math.min(dirLen / 3, edgeLen));
+    const scale = dirLen > 1e-12 ? delta / dirLen : 0;
+    let sx = Math.max(0, mx + scale * dx);
+    let sy = Math.max(0, my + scale * dy);
+    let sz = Math.max(0, mz + scale * dz);
+    const sum = sx + sy + sz;
+    if (sum > 1e-6) { sx /= sum; sy /= sum; sz /= sum; }
+    return resolveKey(pickLeafRegionInNode(root, [sx, sy, sz]) ?? undefined) === currentKey ? 0 : 1;
+  };
+
+  const visit = (n: OverlayTreeNode, a: BaryCoord, b: BaryCoord, c: BaryCoord) => {
+    const children = getChildTriangleSpecs(n, a, b, c);
+    if (children.length > 0) {
+      for (let i = 0; i < children.length; i++) visit(children[i].node, children[i].a, children[i].b, children[i].c);
+    } else if (n.regionId && n.regionId !== 'erase') {
+      const boundaryEdges: BoundaryEdgeFlags = [
+        getEdgeFlag(a, b, c, n.regionId), getEdgeFlag(b, c, a, n.regionId), getEdgeFlag(c, a, b, n.regionId),
+      ];
+      leaves.push({ faceId, uvA: a, uvB: b, uvC: c, regionId: n.regionId, boundaryEdges });
+    }
+  };
+  visit(root, ROOT_A, ROOT_B, ROOT_C);
+  return leaves;
+}
+
+export function extractLeafPositions(
+  leaf: Pick<SubTriangleLeaf, 'uvA' | 'uvB' | 'uvC'>,
+  vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3,
+): [THREE.Vector3, THREE.Vector3, THREE.Vector3] {
+  return [
+    evalBaryPoint(vA, vB, vC, leaf.uvA, new THREE.Vector3()),
+    evalBaryPoint(vA, vB, vC, leaf.uvB, new THREE.Vector3()),
+    evalBaryPoint(vA, vB, vC, leaf.uvC, new THREE.Vector3()),
+  ];
 }

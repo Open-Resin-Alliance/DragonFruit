@@ -5,4 +5,5 @@ export * from './smartFillFlood';
 export * from './smartFillHoverCache';
 export * from './pointPathLasso';
 export * from './straightLineBrush';
+export * from './stamp2dClassifiers';
 export * from './SupportPainterRaycaster';

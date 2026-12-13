@@ -28,7 +28,8 @@ export const DEFAULT_COLOR_SLOTS: ColorSlot[] = [
   { id: 9, name: 'Custom Slot 9', color: '#8B5CF6', isBlocker: false, visible: true, locked: false, presetId: null },
 ];
 
-export type BrushShape = 'circle' | 'sphere' | 'facet' | 'smartFill' | 'chalkLine' | 'lasso';
+export type BrushShape = 'circle' | 'sphere' | 'stamp2d' | 'facet' | 'smartFill' | 'chalkLine' | 'lasso';
+export type Stamp2DKind = 'rectangle' | 'oval' | 'ngon' | 'star';
 export type SmartFillMode = 'planar' | 'smooth' | 'shell' | 'coplanar' | 'ridge';
 export type PainterToolMode = 'paint' | 'erase' | 'select' | 'eyedropper';
 
@@ -36,6 +37,13 @@ export interface BrushSettings {
   shape: BrushShape;
   toolMode: PainterToolMode;
   radiusMm: number;
+  stampKind: Stamp2DKind;
+  stampLengthMm: number;
+  stampWidthMm: number;
+  stampRotationDeg: number;
+  stampSides: number;
+  stampPoints: number;
+  stampInnerRatio: number;
   smartFillMode: SmartFillMode;
   smartSurface: boolean;
   useMacroNormals?: boolean;
@@ -52,7 +60,14 @@ export interface BrushSettings {
 export const DEFAULT_BRUSH_SETTINGS: BrushSettings = {
   shape: 'smartFill',
   toolMode: 'paint',
-  radiusMm: 2.0,
+  radiusMm: 0.5,
+  stampKind: 'rectangle',
+  stampLengthMm: 2.0,
+  stampWidthMm: 1.0,
+  stampRotationDeg: 0,
+  stampSides: 6,
+  stampPoints: 5,
+  stampInnerRatio: 0.45,
   smartFillMode: 'planar',
   smartSurface: true,
   useMacroNormals: false,

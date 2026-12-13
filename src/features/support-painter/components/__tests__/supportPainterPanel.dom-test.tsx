@@ -105,6 +105,18 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     await act(async () => { chalkBtn.click(); });
     assert.equal(useSupportPainterStore.getState().brush.shape, 'chalkLine');
 
+    await act(async () => { moreBtn.click(); });
+    const stampBtn = tree.container.querySelector('[data-testid="brush-shape-stamp2d"]') as HTMLButtonElement;
+    assert.ok(stampBtn);
+    await act(async () => { stampBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().brush.shape, 'stamp2d');
+    assert.ok(tree.container.querySelector('[data-testid="stamp2d-controls"]'));
+    await act(async () => { (tree.container.querySelector('[data-testid="stamp-kind-ngon"]') as HTMLButtonElement).click(); });
+    assert.ok(tree.container.querySelector('[data-testid="stamp-sides-slider"]'));
+    await act(async () => { (tree.container.querySelector('[data-testid="stamp-kind-star"]') as HTMLButtonElement).click(); });
+    assert.ok(tree.container.querySelector('[data-testid="stamp-points-slider"]'));
+    assert.ok(tree.container.querySelector('[data-testid="stamp-inner-ratio-slider"]'));
+
     // 4. Brush Options disclosure: Auto-Heal Gaps + Textured Surface
     assert.equal(tree.container.querySelector('[data-testid="auto-heal-gaps-toggle"]'), null, 'Brush Options collapsed by default');
     const optionsToggle = tree.container.querySelector('[data-testid="brush-options-toggle"]') as HTMLButtonElement;

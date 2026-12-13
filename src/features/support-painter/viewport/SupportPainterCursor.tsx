@@ -10,12 +10,23 @@ import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, getOrScheduleMacroNormals } from '../brushes/meshAdjacency';
 import { walkSmartSurface } from '../brushes/smartFillFlood';
 import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
+import { buildCameraTangentFrame } from '../brushes/stamp2dClassifiers';
 import { mmPerMeshUnit } from '../core/geometryUtils';
 import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
 import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
 import { useSupportPainterStore } from '../state/store';
 import { isSupportPainterStrokeActive } from '../state/strokeLock';
-import { hideCursorNodes, isPointReticleShape, updateCursorNodes } from './cursorReticleMath';
+import {
+  createIdleGateSnapshot,
+  fillStamp2DCursorLoopPositions,
+  hideCursorNodes,
+  isPointReticleShape,
+  matchesIdleGate,
+  STAMP2D_MAX_LOOP_VERTS,
+  updateCursorNodes,
+  writeIdleGate,
+  type IdleGateSnapshot,
+} from './cursorReticleMath';
 import {
   setPainterHoverState,
   useEphemeralEraseHeld,
@@ -36,41 +47,14 @@ const Z_UP = new THREE.Vector3(0, 0, 1);
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
 const NO_STENCIL_USER_DATA = { noStencil: true } as const;
 const _invMatrix = new THREE.Matrix4();
+const _normalMat = new THREE.Matrix3();
 const _localPoint = new THREE.Vector3();
+const _hitWorldNormal = new THREE.Vector3();
+const _camRight = new THREE.Vector3();
+const _camUp = new THREE.Vector3();
+const _camFwd = new THREE.Vector3();
 const _viewDirWorld = new THREE.Vector3();
 const _cameraDirLocal = new THREE.Vector3();
-
-interface IdleGateSnapshot {
-  valid: boolean; meshUuid: string; ndcX: number; ndcY: number;
-  camWorld: Float64Array; camProj: Float64Array; meshWorld: Float64Array;
-  brushShape: BrushSettings['shape']; toolMode: BrushSettings['toolMode']; radiusMm: number;
-  smartFillMode: BrushSettings['smartFillMode']; smartSurface: boolean; smartFillAngleDeg: number;
-  overhangOnly: boolean; overhangAngleDeg: number; ridgeAngleDeg: number | undefined;
-  ridgeConvexity: BrushSettings['ridgeConvexity']; useMacroNormals: boolean | undefined;
-  normalsRef: Float32Array | null;
-  clipLower: number | null; clipUpper: number | null; activeSlotId: number;
-  overhangPromoteMode: boolean; strokeActive: boolean;
-}
-
-function createIdleGateSnapshot(): IdleGateSnapshot {
-  return {
-    valid: false, meshUuid: '', ndcX: NaN, ndcY: NaN,
-    camWorld: new Float64Array(16), camProj: new Float64Array(16), meshWorld: new Float64Array(16),
-    brushShape: 'smartFill', toolMode: 'paint', radiusMm: 0, smartFillMode: 'planar',
-    smartSurface: true, smartFillAngleDeg: 0, overhangOnly: false, overhangAngleDeg: 0,
-    ridgeAngleDeg: undefined, ridgeConvexity: undefined, useMacroNormals: undefined, normalsRef: null,
-    clipLower: null, clipUpper: null, activeSlotId: -1, overhangPromoteMode: false, strokeActive: false,
-  };
-}
-
-function mat16Eq(a: Float64Array, b: ArrayLike<number>): boolean {
-  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
-  return true;
-}
-
-function mat16Set(dst: Float64Array, src: ArrayLike<number>): void {
-  for (let i = 0; i < 16; i++) dst[i] = src[i];
-}
 
 function computeHoverFaces(
   brush: BrushSettings, hitFace: number, hitPointWorld: THREE.Vector3, localPoint: THREE.Vector3,
@@ -107,6 +91,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const pointerPosRef = useRef<THREE.Vector2 | null>(null);
   const cursorGroupRef = useRef<THREE.Group>(null);
   const centerDotGroupRef = useRef<THREE.Group>(null);
+  const stampLoopRef = useRef<THREE.LineLoop>(null);
   const chalkPinGroupRef = useRef<THREE.Group>(null);
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const areaRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
@@ -115,6 +100,15 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const smartFillCacheRef = useRef<SmartFillHoverCache | null>(null);
   const idleGateRef = useRef<IdleGateSnapshot | null>(null);
   const [liveHoverPoint, setLiveHoverPoint] = useState<THREE.Vector3 | null>(null);
+  const stampLoopGeo = useMemo(() => {
+    const geo = new THREE.BufferGeometry();
+    const attr = new THREE.BufferAttribute(new Float32Array(STAMP2D_MAX_LOOP_VERTS * 3), 3);
+    attr.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('position', attr);
+    geo.setDrawRange(0, 0);
+    return geo;
+  }, []);
+  useEffect(() => () => { stampLoopGeo.dispose(); }, [stampLoopGeo]);
 
   const brush = useSupportPainterStore((s) => s.brush);
   const currentModelId = useSupportPainterStore((s) => s.currentModelId);
@@ -151,7 +145,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     if (!visible) {
       pointerPosRef.current = null;
       if (idleGateRef.current) idleGateRef.current.valid = false;
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
       if (lastHoverFaceRef.current !== null) {
         lastHoverFaceRef.current = null;
         lastHoverSourceRef.current = null;
@@ -173,7 +167,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       pointerPosRef.current = null;
       if (idleGateRef.current) idleGateRef.current.valid = false;
       setLiveHoverPoint(null);
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; lastHoverSourceRef.current = null; setPainterHoverState(null); }
     };
 
@@ -188,7 +182,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
 
   useFrame((frameState) => {
     if (!visible) {
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
       return;
     }
     const strokeActive = isSupportPainterStrokeActive();
@@ -202,7 +196,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const pointerPos = pointerPosRef.current;
     if (!pointerPos || !mesh || !mesh.geometry) {
       if (idleGateRef.current) idleGateRef.current.valid = false;
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
       return;
     }
@@ -212,74 +206,22 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const clip = getSceneClip();
     if (!idleGateRef.current) idleGateRef.current = createIdleGateSnapshot();
     const gate = idleGateRef.current;
-
     const camW = camera.matrixWorld.elements;
     const camP = camera.projectionMatrix.elements;
     const meshW = mesh.matrixWorld.elements;
-
     const activeNormalsRef = brush.shape === 'smartFill' && brush.useMacroNormals
       ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(mesh.geometry)).normals
       : null;
 
-    // Stationary idle gate: skip raycast & hover work when pointer, camera, mesh, brush, clip & stroke state are unchanged
-    if (
-      gate.valid &&
-      gate.meshUuid === mesh.uuid &&
-      gate.ndcX === pointerPos.x &&
-      gate.ndcY === pointerPos.y &&
-      gate.brushShape === brush.shape &&
-      gate.toolMode === brush.toolMode &&
-      gate.radiusMm === brush.radiusMm &&
-      gate.smartFillMode === brush.smartFillMode &&
-      gate.smartSurface === brush.smartSurface &&
-      gate.smartFillAngleDeg === brush.dihedralAngleDeg &&
-      gate.overhangOnly === brush.overhangOnly &&
-      gate.overhangAngleDeg === brush.overhangAngleDeg &&
-      gate.ridgeAngleDeg === brush.ridgeAngleDeg &&
-      gate.ridgeConvexity === brush.ridgeConvexity &&
-      gate.useMacroNormals === brush.useMacroNormals &&
-      gate.normalsRef === activeNormalsRef &&
-      gate.clipLower === clip.lower &&
-      gate.clipUpper === clip.upper &&
-      gate.activeSlotId === activeSlotId &&
-      gate.overhangPromoteMode === overhangPromoteMode &&
-      gate.strokeActive === strokeActive &&
-      mat16Eq(gate.camWorld, camW) &&
-      mat16Eq(gate.camProj, camP) &&
-      mat16Eq(gate.meshWorld, meshW)
-    ) {
+    if (matchesIdleGate(gate, mesh, pointerPos, brush, activeNormalsRef, clip.lower, clip.upper, activeSlotId, overhangPromoteMode, strokeActive, camW, camP, meshW)) {
       return;
     }
-
     if (gate.normalsRef !== activeNormalsRef) lastHoverFaceRef.current = null;
-    gate.valid = true;
-    gate.meshUuid = mesh.uuid;
-    gate.ndcX = pointerPos.x;
-    gate.ndcY = pointerPos.y;
-    gate.brushShape = brush.shape;
-    gate.toolMode = brush.toolMode;
-    gate.radiusMm = brush.radiusMm;
-    gate.smartFillMode = brush.smartFillMode;
-    gate.smartSurface = brush.smartSurface;
-    gate.smartFillAngleDeg = brush.dihedralAngleDeg;
-    gate.overhangOnly = brush.overhangOnly;
-    gate.overhangAngleDeg = brush.overhangAngleDeg;
-    gate.ridgeAngleDeg = brush.ridgeAngleDeg;
-    gate.ridgeConvexity = brush.ridgeConvexity;
-    gate.useMacroNormals = brush.useMacroNormals;
-    gate.normalsRef = activeNormalsRef;
-    gate.clipLower = clip.lower;
-    gate.clipUpper = clip.upper;
-    gate.activeSlotId = activeSlotId;
-    gate.overhangPromoteMode = overhangPromoteMode;
-    gate.strokeActive = strokeActive;
-    mat16Set(gate.camWorld, camW);
-    mat16Set(gate.camProj, camP);
-    mat16Set(gate.meshWorld, meshW);
+    writeIdleGate(gate, mesh, pointerPos, brush, activeNormalsRef, clip.lower, clip.upper, activeSlotId, overhangPromoteMode, strokeActive, camW, camP, meshW);
 
     const hit = getCachedClipAwareMeshHit(raycaster, mesh, pointerPos.x, pointerPos.y, camera, clip.lower, clip.upper);
     if (!hit) {
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; lastHoverSourceRef.current = null; setPainterHoverState(null); }
       return;
     }
@@ -293,10 +235,25 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     }
 
     const brushRadiusLocal = Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh));
-    if (showCursor) {
+    if (showCursor && !isPointReticle && brush.shape === 'stamp2d') {
+      updateCursorNodes(null, centerDotGroupRef.current, _localPoint, hit.point, brushRadiusLocal, false, brush.shape, mesh, camera, size.height, hit.face?.normal);
+      if (cursorGroupRef.current?.visible) cursorGroupRef.current.visible = false;
+      if (stampLoopRef.current) {
+        _normalMat.getNormalMatrix(mesh.matrixWorld);
+        _hitWorldNormal.copy(hit.face?.normal ?? Z_UP).applyMatrix3(_normalMat).normalize();
+        camera.matrixWorld.extractBasis(_camRight, _camUp, _camFwd);
+        const frame = buildCameraTangentFrame(_hitWorldNormal, _camRight.normalize(), _camUp.normalize(), brush.stampRotationDeg);
+        const posAttr = stampLoopGeo.getAttribute('position') as THREE.BufferAttribute;
+        const count = fillStamp2DCursorLoopPositions(posAttr.array as Float32Array, hit.point, frame, brush, _invMatrix);
+        stampLoopGeo.setDrawRange(0, count);
+        posAttr.needsUpdate = true;
+        stampLoopRef.current.visible = count >= 3;
+      }
+    } else if (showCursor) {
+      if (stampLoopRef.current?.visible) stampLoopRef.current.visible = false;
       updateCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, _localPoint, hit.point, brushRadiusLocal, isPointReticle, brush.shape, mesh, camera, size.height, hit.face?.normal);
     } else {
-      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+      hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, stampLoopRef.current);
     }
 
     // Suppress SmartFill / hover flood work during active paint/erase drag strokes
@@ -388,6 +345,10 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
           </mesh>
         </group>
       )}
+
+      <lineLoop ref={stampLoopRef} geometry={stampLoopGeo} visible={false} raycast={NOOP_RAYCAST} renderOrder={1000} userData={NO_STENCIL_USER_DATA}>
+        <lineBasicMaterial color={reticleColor} transparent opacity={0.95} depthTest={false} depthWrite={false} toneMapped={false} />
+      </lineLoop>
 
       {visible && chalkAnchor && (
         <group ref={chalkPinGroupRef} position={chalkAnchor.point} quaternion={chalkQuaternion} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>

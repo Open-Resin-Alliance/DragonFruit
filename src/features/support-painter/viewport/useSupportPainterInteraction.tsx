@@ -7,18 +7,23 @@ import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyConfig';
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
-import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { PainterToolMode } from '../core/types';
-import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../state/islandPromotion';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
-import { buildEntityHudHoverState, buildEyedropperHoverPatch, hasEyedropperSemanticChange } from './roiMetrics';
+import { syncPointerHoverHuds, tryPromoteOverhangAtFace } from './roiMetrics';
 import { StrokeHistorySession } from './strokeHistorySession';
+import {
+  applyStamp2DWheelDelta,
+  getNdcFromClientPoint,
+  processContinuousDragSamples,
+  toWorldHitAnchor,
+  type StrokeHitAnchor,
+} from './strokeSamplingHelpers';
 import {
   clearViewportTransientState,
   getLassoPreviewState,
@@ -26,8 +31,6 @@ import {
   getOverhangPromoteMode,
   getPainterHoverState,
   setLassoPreviewState,
-  setPainterHoverState,
-  setPainterHudScreenPos,
 } from './viewportHoverState';
 
 const LASSO_CLOSE_NDC_THRESHOLD = 0.035;
@@ -60,9 +63,7 @@ function safeCapture(canvas: HTMLCanvasElement, pointerId: number, release = fal
 }
 
 function getNdcFromPointer(canvas: HTMLCanvasElement, e: PointerEvent): THREE.Vector2 | null {
-  const rect = canvas.getBoundingClientRect();
-  if (rect.width <= 0 || rect.height <= 0) return null;
-  return new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  return getNdcFromClientPoint(canvas, e.clientX, e.clientY);
 }
 
 function selectModelRegionAndSlot(modelId: string, regionId: string): void {
@@ -132,6 +133,7 @@ export function useSupportPainterInteraction(
     const testRaycaster = new THREE.Raycaster();
     let isDragging = false;
     let lastMousePos: THREE.Vector2 | null = null;
+    let prevHitAnchor: StrokeHitAnchor | null = null;
     let activeStroke: { regionId: string; mode: 'paint' | 'erase'; execOptions: StrokeExecutionOptions } | null = null;
 
     const getSessionTools = () => {
@@ -183,6 +185,7 @@ export function useSupportPainterInteraction(
       if (pointerId !== undefined) safeCapture(canvas, pointerId, true);
       isDragging = false;
       lastMousePos = null;
+      prevHitAnchor = null;
       activeStroke = null;
       setSupportPainterStrokeActive(false);
       if (session.isActive()) commitStroke();
@@ -215,6 +218,13 @@ export function useSupportPainterInteraction(
     };
 
     const handleWheel = (e: WheelEvent) => {
+      const s = useSupportPainterStore.getState();
+      if (s.brush.shape === 'stamp2d' && e.shiftKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        s.updateBrush(applyStamp2DWheelDelta(s.brush, e.deltaY, e.ctrlKey || e.metaKey));
+        return;
+      }
       const painterBindings = hotkeyStore.getState().config.SUPPORT_PAINTER ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER;
       const angleBinding = painterBindings.ADJUST_DIHEDRAL_ANGLE ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_DIHEDRAL_ANGLE;
       const radiusBinding = painterBindings.ADJUST_BRUSH_RADIUS ?? DEFAULT_KEYBINDINGS.SUPPORT_PAINTER.ADJUST_BRUSH_RADIUS;
@@ -224,7 +234,6 @@ export function useSupportPainterInteraction(
       e.preventDefault();
       e.stopPropagation();
 
-      const s = useSupportPainterStore.getState();
       const delta = e.deltaY < 0 ? 1 : -1;
       if (isAngleWheel || s.brush.shape === 'smartFill') {
         s.updateBrush({ dihedralAngleDeg: Math.min(90, Math.max(1, s.brush.dihedralAngleDeg + delta * 5)) });
@@ -267,20 +276,7 @@ export function useSupportPainterInteraction(
       ensureModelSelected();
       const active = useSupportPainterStore.getState();
       if (getOverhangPromoteMode() && typeof hit.faceIndex === 'number') {
-        const snap = getIslandAnalysisSnapshot(modelId);
-        if (snap && snap.overhangIslands.length > 0 && meshRef.current.geometry) {
-          const index = getOrBuildOverhangComponentIndex(meshRef.current.geometry, snap.overhangIslands, meshRef.current.matrixWorld);
-          const compIdx = index.faceToComponent[hit.faceIndex];
-          if (compIdx >= 0) {
-            promoteOverhangComponent({
-              modelId,
-              mesh: meshRef.current,
-              component: index.components[compIdx],
-              treeManager: getSessionTools().treeManager,
-              adjacencyMap: getOrBuildAdjacencyMap(meshRef.current.geometry),
-            });
-          }
-        }
+        tryPromoteOverhangAtFace(modelId, meshRef.current, hit.faceIndex, getSessionTools().treeManager);
         e.preventDefault(); e.stopPropagation(); return;
       }
 
@@ -356,9 +352,24 @@ export function useSupportPainterInteraction(
         e.preventDefault(); e.stopPropagation(); return;
       }
 
+      if (active.brush.shape === 'stamp2d') {
+        const anchor = toWorldHitAnchor(hit, meshRef.current, mouse);
+        if (anchor) {
+          const stroke = beginDeltaStroke(strokeMode);
+          const effectiveBrush = strokeMode === 'erase' ? { ...active.brush, toolMode: 'erase' as const } : active.brush;
+          getSessionTools().raycaster.paintStamp2D(
+            anchor.worldPoint, anchor.faceIndex, anchor.worldNormal, camera, meshRef.current,
+            effectiveBrush, stroke.regionId, false, stroke.execOptions,
+          );
+          commitStroke();
+        }
+        e.preventDefault(); e.stopPropagation(); return;
+      }
+
       activeStroke = beginDeltaStroke(strokeMode);
       isDragging = true;
       lastMousePos = mouse.clone();
+      prevHitAnchor = toWorldHitAnchor(hit, meshRef.current, mouse);
       setSupportPainterStrokeActive(true);
       safeCapture(canvas, e.pointerId);
       paintAtMouse(mouse);
@@ -370,40 +381,23 @@ export function useSupportPainterInteraction(
       const currentMouse = getNdcFromPointer(canvas, e);
       if (!currentMouse || !meshRef.current) return;
       const s = useSupportPainterStore.getState();
-      const screenPos = { x: e.clientX, y: e.clientY };
+      syncPointerHoverHuds(
+        modelId, meshRef.current, camera, currentMouse, { x: e.clientX, y: e.clientY },
+        isDragging, testRaycaster, () => getSessionTools().raycaster,
+      );
 
-      if (s.chalkAnchor) {
-        const hit = getCachedClipAwareMeshHit(testRaycaster, meshRef.current, currentMouse.x, currentMouse.y, camera);
-        if (hit) {
-          setPainterHoverState({
-            modelId,
-            faceIds: typeof hit.faceIndex === 'number' ? [hit.faceIndex] : [],
-            point: toLocalPoint(hit.point, meshRef.current.matrixWorld),
-            normal: hit.face?.normal?.clone(),
-            faceIndex: hit.faceIndex ?? undefined,
-          });
-        }
-      }
-
-      if (s.eyedropper.active || s.brush.toolMode === 'eyedropper') {
-        setPainterHudScreenPos(screenPos.x, screenPos.y);
-        const patch = buildEyedropperHoverPatch(getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots);
-        if (hasEyedropperSemanticChange(s.eyedropper, patch)) s.setEyedropper(patch);
-      }
-
-      if (!isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
-        setPainterHudScreenPos(screenPos.x, screenPos.y);
-        const picked = getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current);
-        if (!picked?.regionId) { if (s.entityHud?.visible) s.setEntityHud(null); }
-        else if (!s.entityHud?.visible || s.entityHud.regionId !== picked.regionId) {
-          s.setEntityHud(buildEntityHudHoverState(meshRef.current, picked, screenPos, s.regions, s.slots));
-        }
-      } else if (s.brush.toolMode !== 'select' && s.entityHud?.visible) {
-        s.setEntityHud(null);
-      }
-
-      if (!isDragging) return;
-      if (lastMousePos && lastMousePos.distanceTo(currentMouse) > 0.015) {
+      if (!isDragging || !activeStroke) return;
+      const effectiveBrush = activeStroke.mode === 'erase' ? { ...s.brush, toolMode: 'erase' as const } : s.brush;
+      if (effectiveBrush.shape === 'circle' || effectiveBrush.shape === 'sphere') {
+        const step = processContinuousDragSamples({
+          e, canvas, mesh: meshRef.current, camera, testRaycaster,
+          painterRaycaster: getSessionTools().raycaster,
+          effectiveBrush, regionId: activeStroke.regionId, execOptions: activeStroke.execOptions,
+          prevAnchor: prevHitAnchor,
+        });
+        prevHitAnchor = step.nextAnchor;
+        if (step.painted) useSupportPainterStore.getState().bumpOverlayVersion();
+      } else if (lastMousePos && lastMousePos.distanceTo(currentMouse) > 0.015) {
         const steps = Math.min(5, Math.ceil(lastMousePos.distanceTo(currentMouse) / 0.015));
         for (let i = 1; i <= steps; i++) paintAtMouse(new THREE.Vector2().lerpVectors(lastMousePos, currentMouse, i / steps), true);
         useSupportPainterStore.getState().bumpOverlayVersion();

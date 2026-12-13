@@ -1,16 +1,20 @@
 import * as THREE from 'three';
 import { getTriangleCount, getTriangleVertices } from './geometryUtils';
 import {
-  extractLeafTriangles,
-  hasPaintedLeaf,
+  MAX_TREE_DEPTH,
   pickLeafRegionInNode,
   propagateConformingSplits,
   subdivideFaceByPlane,
   subdivideFaceBySphere,
+  subdivideFaceByWorldClassifier,
+  type WorldBrushClassifier,
 } from './overlayTreeSubdivision';
 import {
   cloneOverlayTreeNode,
+  collapseHomogeneousSubtrees,
+  extractLeafTriangles,
   hasLockedLeaf,
+  hasPaintedLeaf,
   isPlainRecord,
   overlayTreeNodesEqual,
   overwriteUnlockedLeaves,
@@ -153,6 +157,58 @@ export class OverlayTreeManager {
     return extractLeafTriangles(faceId, this.tree.trees, adjacencyMap, getSlotForRegion);
   }
 
+  private prepareRootForSubdivision(faceId: number, isErase: boolean): OverlayTreeNode | null {
+    const existing = this.tree.trees.get(faceId);
+    if (isErase && !existing) return null;
+    this.recordBeforeFace(faceId);
+    if (existing && !hasPaintedLeaf(existing)) return {};
+    return existing ? collapseHomogeneousSubtrees(existing) : {};
+  }
+
+  private finalizeSubdividedRoot(faceId: number, root: OverlayTreeNode, touchedFaces: Set<number>): void {
+    collapseHomogeneousSubtrees(root);
+    if (hasPaintedLeaf(root)) {
+      this.tree.trees.set(faceId, root);
+      touchedFaces.add(faceId);
+    } else {
+      this.tree.trees.delete(faceId);
+      this.markDirtyFace(faceId);
+    }
+  }
+
+  public subdivideAndPaintWorldClassifier(
+    faceIds: Iterable<number>,
+    classifier: WorldBrushClassifier,
+    geometry: THREE.BufferGeometry,
+    matrixWorld: THREE.Matrix4,
+    regionId: string,
+    adjacencyMap?: EdgeAdjacencyLookup,
+    maxDepth: number = MAX_TREE_DEPTH,
+    lockedRegionIds?: ReadonlySet<string>,
+  ): Set<number> {
+    const triCount = getTriangleCount(geometry);
+    const touchedFaces = new Set<number>();
+    if (triCount === 0) return touchedFaces;
+    const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+    const isErase = regionId === 'erase';
+
+    for (const faceId of faceIds) {
+      if (faceId < 0 || faceId >= triCount) continue;
+      if (!getTriangleVertices(geometry, faceId, vA, vB, vC)) continue;
+      const root = this.prepareRootForSubdivision(faceId, isErase);
+      if (!root) continue;
+      vA.applyMatrix4(matrixWorld);
+      vB.applyMatrix4(matrixWorld);
+      vC.applyMatrix4(matrixWorld);
+      subdivideFaceByWorldClassifier(root, vA, vB, vC, classifier, regionId, maxDepth, lockedRegionIds);
+      this.finalizeSubdividedRoot(faceId, root, touchedFaces);
+    }
+    if (adjacencyMap && touchedFaces.size > 0) {
+      propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2, this.recordBeforeFace);
+    }
+    return touchedFaces;
+  }
+
   public subdivideAndPaintSphere(
     faceIds: number[],
     center: THREE.Vector3,
@@ -160,15 +216,12 @@ export class OverlayTreeManager {
     geometry: THREE.BufferGeometry,
     regionId: string,
     adjacencyMap?: EdgeAdjacencyLookup,
-    maxDepth: number = 5,
+    maxDepth: number = MAX_TREE_DEPTH,
     lockedRegionIds?: ReadonlySet<string>,
   ): void {
     const triCount = getTriangleCount(geometry);
     if (triCount === 0 || faceIds.length === 0) return;
-
-    const vA = new THREE.Vector3();
-    const vB = new THREE.Vector3();
-    const vC = new THREE.Vector3();
+    const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const isErase = regionId === 'erase';
     const touchedFaces = new Set<number>();
 
@@ -176,22 +229,11 @@ export class OverlayTreeManager {
       const faceId = faceIds[i];
       if (faceId < 0 || faceId >= triCount) continue;
       if (!getTriangleVertices(geometry, faceId, vA, vB, vC)) continue;
-
-      const existing = this.tree.trees.get(faceId);
-      if (isErase && !existing) continue;
-
-      this.recordBeforeFace(faceId);
-      const root: OverlayTreeNode = existing ?? {};
+      const root = this.prepareRootForSubdivision(faceId, isErase);
+      if (!root) continue;
       subdivideFaceBySphere(root, vA, vB, vC, center, radius, regionId, maxDepth, lockedRegionIds);
-
-      if (hasPaintedLeaf(root)) {
-        this.tree.trees.set(faceId, root);
-        touchedFaces.add(faceId);
-      } else {
-        this.tree.trees.delete(faceId);
-      }
+      this.finalizeSubdividedRoot(faceId, root, touchedFaces);
     }
-
     if (adjacencyMap && touchedFaces.size > 0) {
       propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2, this.recordBeforeFace);
     }
@@ -209,10 +251,7 @@ export class OverlayTreeManager {
   ): void {
     const triCount = getTriangleCount(geometry);
     if (triCount === 0 || faceIds.length === 0) return;
-
-    const vA = new THREE.Vector3();
-    const vB = new THREE.Vector3();
-    const vC = new THREE.Vector3();
+    const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
     const isErase = regionId === 'erase';
     const touchedFaces = new Set<number>();
 
@@ -220,22 +259,11 @@ export class OverlayTreeManager {
       const faceId = faceIds[i];
       if (faceId < 0 || faceId >= triCount) continue;
       if (!getTriangleVertices(geometry, faceId, vA, vB, vC)) continue;
-
-      const existing = this.tree.trees.get(faceId);
-      if (isErase && !existing) continue;
-
-      this.recordBeforeFace(faceId);
-      const root: OverlayTreeNode = existing ?? {};
+      const root = this.prepareRootForSubdivision(faceId, isErase);
+      if (!root) continue;
       subdivideFaceByPlane(root, vA, vB, vC, planePoint, planeNormal, regionId, maxDepth, lockedRegionIds);
-
-      if (hasPaintedLeaf(root)) {
-        this.tree.trees.set(faceId, root);
-        touchedFaces.add(faceId);
-      } else {
-        this.tree.trees.delete(faceId);
-      }
+      this.finalizeSubdividedRoot(faceId, root, touchedFaces);
     }
-
     if (adjacencyMap && touchedFaces.size > 0) {
       propagateConformingSplits(this.tree.trees, touchedFaces, adjacencyMap, maxDepth + 2, this.recordBeforeFace);
     }

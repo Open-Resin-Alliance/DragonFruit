@@ -3,7 +3,7 @@
 import React, { useState } from 'react';
 import {
   ChevronDown, ChevronRight, Circle, Eraser, Globe, Lasso, Minus, MousePointer2,
-  Paintbrush, Pipette, Sparkles, Triangle,
+  Paintbrush, Pipette, Sparkles, Stamp, Triangle,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
@@ -17,6 +17,7 @@ import { toggleNewSeamLock, useNewSeamLock } from '../viewport/viewportHoverStat
 import {
   clampAngleDeg, clampBlockerBufferMm, clampBrushRadius, radiusToSliderValue, sliderValueToRadius,
 } from './brushSliderMath';
+import { Stamp2DControls } from './Stamp2DControls';
 
 const PRIMARY_TOOLS: ReadonlyArray<{ value: PainterToolMode; label: MessageDescriptor; icon: React.ComponentType<{ className?: string }> }> = [
   { value: 'paint', label: msg`Paint`, icon: Paintbrush },
@@ -29,6 +30,7 @@ const PRIMARY_SHAPES: ReadonlyArray<{ id: BrushShape; label: MessageDescriptor; 
   { id: 'sphere', label: msg`Sphere`, icon: Globe },
 ];
 const SECONDARY_SHAPES: ReadonlyArray<{ id: BrushShape; label: MessageDescriptor; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'stamp2d', label: msg`2D Stamp`, icon: Stamp },
   { id: 'chalkLine', label: msg`ChalkLine`, icon: Minus },
   { id: 'lasso', label: msg`Lasso`, icon: Lasso },
   { id: 'facet', label: msg`Facet`, icon: Triangle },
@@ -145,7 +147,7 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
             </div>
 
             {moreOpen && (
-              <div data-testid="brush-shape-more-popover" className="mt-1 grid grid-cols-3 gap-1 rounded border p-1 shadow-md" style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)' }}>
+              <div data-testid="brush-shape-more-popover" className="mt-1 grid grid-cols-2 gap-1 rounded border p-1 shadow-md" style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)' }}>
                 {SECONDARY_SHAPES.map((shape) => {
                   const Icon = shape.icon;
                   const active = brush.shape === shape.id;
@@ -180,6 +182,10 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
               </div>
               <input type="range" aria-label={_(msg`Brush Radius Slider`)} min={0} max={100} value={radiusToSliderValue(brush.radiusMm)} onChange={(e) => onUpdateBrush({ radiusMm: sliderValueToRadius(Number(e.target.value)) })} className="ui-range w-full" />
             </div>
+          )}
+
+          {brush.shape === 'stamp2d' && (
+            <Stamp2DControls brush={brush} onUpdateBrush={onUpdateBrush} />
           )}
 
           {brush.shape === 'smartFill' && (

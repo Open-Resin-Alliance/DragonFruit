@@ -1,10 +1,9 @@
 import * as THREE from 'three';
+import { countOverlayLeaves, hasLockedLeaf } from './overlayTreeUtils';
 import type {
   BaryCoord,
-  BoundaryEdgeFlags,
   EdgeAdjacencyLookup,
   OverlayTreeNode,
-  SubTriangleLeaf,
 } from './types';
 
 export interface ChildTriangleSpec {
@@ -14,12 +13,31 @@ export interface ChildTriangleSpec {
   c: BaryCoord;
 }
 
-export type ContainmentClassification = 'inside' | 'outside' | 'subdivide' | 'promote';
+export interface WorldBrushClassifier {
+  /** Classify world-space triangle `(A, B, C)` against the brush footprint. */
+  classifyTriangle(
+    ax: number, ay: number, az: number,
+    bx: number, by: number, bz: number,
+    cx: number, cy: number, cz: number,
+  ): 'inside' | 'outside' | 'intersect';
+  /** Exact world-space point inclusion test used strictly on terminal leaf centroids. */
+  containsPoint(x: number, y: number, z: number): boolean;
+  /** Effective characteristic radius (mm) driving adaptive world edge target `hMin`. */
+  effectiveRadiusMm: number;
+}
 
+export const MAX_TREE_DEPTH = 10;
+export const MAX_FACE_LEAF_BUDGET = 1024;
 export const BARY_EPS = 1e-5;
 export const ROOT_A: BaryCoord = [1, 0, 0];
 export const ROOT_B: BaryCoord = [0, 1, 0];
 export const ROOT_C: BaryCoord = [0, 0, 1];
+
+/** Adaptive world-space edge target `hMin` (mm) bounded to `[0.12, 0.35]` mm. */
+export function computeAdaptiveTargetEdgeMm(effectiveRadiusMm: number): number {
+  const safeR = Number.isFinite(effectiveRadiusMm) && effectiveRadiusMm > 0 ? effectiveRadiusMm : 0.5;
+  return Math.max(0.12, Math.min(0.35, 0.35 * safeR));
+}
 
 export function lerpBary(p: BaryCoord, q: BaryCoord, t: number): BaryCoord {
   const s = 1 - t;
@@ -122,14 +140,6 @@ export function splitLeafConforming(leaf: OverlayTreeNode, splitEdges: [boolean,
   leaf.children = Array.from({ length: count + 1 }, () => ({ regionId: inherited }));
 }
 
-export function hasPaintedLeaf(node: OverlayTreeNode): boolean {
-  if (node.children && node.children.length > 0) return node.children.some(hasPaintedLeaf);
-  if (node.leftChild || node.rightChild) {
-    return Boolean((node.leftChild && hasPaintedLeaf(node.leftChild)) || (node.rightChild && hasPaintedLeaf(node.rightChild)));
-  }
-  return Boolean(node.regionId && node.regionId !== 'erase');
-}
-
 export function pickLeafRegionInNode(root: OverlayTreeNode, barycentric: BaryCoord | THREE.Vector3): string | null {
   const u = Math.max(0, Array.isArray(barycentric) ? barycentric[0] : barycentric.x);
   const v = Math.max(0, Array.isArray(barycentric) ? barycentric[1] : barycentric.y);
@@ -182,91 +192,116 @@ export function collectSplitParametersOnMacroEdges(
   }
 }
 
-export function testSphereSubTriangleContainment(
-  pA: THREE.Vector3, pB: THREE.Vector3, pC: THREE.Vector3,
-  center: THREE.Vector3, radius: number, rSq: number, depth: number, maxDepth: number,
-  triScratch: THREE.Triangle, closestScratch: THREE.Vector3, centScratch: THREE.Vector3,
-): ContainmentClassification {
-  const inA = pA.distanceToSquared(center) <= rSq;
-  const inB = pB.distanceToSquared(center) <= rSq;
-  const inC = pC.distanceToSquared(center) <= rSq;
-  if (inA && inB && inC) return 'inside';
-
-  triScratch.set(pA, pB, pC);
-  triScratch.closestPointToPoint(center, closestScratch);
-  const closestDistSq = closestScratch.distanceToSquared(center);
-  if (closestDistSq > rSq) return 'outside';
-
-  if (depth >= maxDepth) {
-    centScratch.copy(pA).add(pB).add(pC).multiplyScalar(1 / 3);
-    const centerDistSq = centScratch.distanceToSquared(center);
-    const insideCount = (inA ? 1 : 0) + (inB ? 1 : 0) + (inC ? 1 : 0);
-    const radius95Sq = (radius * 0.95) * (radius * 0.95);
-    return insideCount >= 2 || (insideCount === 1 && centerDistSq <= rSq) || centerDistSq <= radius95Sq || closestDistSq <= 1e-6
-      ? 'promote' : 'outside';
-  }
-  return 'subdivide';
+/** Builds a world-space 3D sphere `WorldBrushClassifier` with reusable scratch objects. */
+export function createWorldSphereClassifier(center: THREE.Vector3, radiusMm: number): WorldBrushClassifier {
+  const cx = center.x, cy = center.y, cz = center.z;
+  const r = Math.max(1e-4, radiusMm);
+  const rSq = r * r;
+  const tri = new THREE.Triangle();
+  const closest = new THREE.Vector3();
+  const cVec = new THREE.Vector3(cx, cy, cz);
+  return {
+    effectiveRadiusMm: r,
+    containsPoint(x, y, z) {
+      const dx = x - cx, dy = y - cy, dz = z - cz;
+      return dx * dx + dy * dy + dz * dz <= rSq;
+    },
+    classifyTriangle(ax, ay, az, bx, by, bz, cx0, cy0, cz0) {
+      const da = (ax - cx) * (ax - cx) + (ay - cy) * (ay - cy) + (az - cz) * (az - cz);
+      const db = (bx - cx) * (bx - cx) + (by - cy) * (by - cy) + (bz - cz) * (bz - cz);
+      const dc = (cx0 - cx) * (cx0 - cx) + (cy0 - cy) * (cy0 - cy) + (cz0 - cz) * (cz0 - cz);
+      if (da <= rSq && db <= rSq && dc <= rSq) return 'inside';
+      tri.a.set(ax, ay, az);
+      tri.b.set(bx, by, bz);
+      tri.c.set(cx0, cy0, cz0);
+      tri.closestPointToPoint(cVec, closest);
+      return closest.distanceToSquared(cVec) > rSq ? 'outside' : 'intersect';
+    },
+  };
 }
 
-export function testPlanarHalfSpaceContainment(
-  pA: THREE.Vector3, pB: THREE.Vector3, pC: THREE.Vector3,
-  planePoint: THREE.Vector3, planeNormal: THREE.Vector3,
-  depth: number, maxDepth: number, centScratch: THREE.Vector3,
-): ContainmentClassification {
-  const dot = (p: THREE.Vector3) =>
-    (p.x - planePoint.x) * planeNormal.x + (p.y - planePoint.y) * planeNormal.y + (p.z - planePoint.z) * planeNormal.z;
-  const inA = dot(pA) >= -1e-6, inB = dot(pB) >= -1e-6, inC = dot(pC) >= -1e-6;
-  if (inA && inB && inC) return 'inside';
-  if (!inA && !inB && !inC) return 'outside';
-
-  if (depth >= maxDepth) {
-    centScratch.copy(pA).add(pB).add(pC).multiplyScalar(1 / 3);
-    const insideCount = (inA ? 1 : 0) + (inB ? 1 : 0) + (inC ? 1 : 0);
-    return insideCount >= 2 || (insideCount === 1 && dot(centScratch) >= 0) ? 'promote' : 'outside';
-  }
-  return 'subdivide';
+function assignUniformLeaf(node: OverlayTreeNode, regionId: string | undefined): void {
+  node.regionId = regionId;
+  delete node.children;
+  delete node.leftChild;
+  delete node.rightChild;
+  delete node.splitType;
+  delete node.splitEdge;
+  delete node.splitEdges;
+  delete node.splitRatio;
 }
 
-function subdivideNodeByClassifier(
-  root: OverlayTreeNode, vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3, regionId: string,
-  classify: (pA: THREE.Vector3, pB: THREE.Vector3, pC: THREE.Vector3, depth: number) => ContainmentClassification,
+/**
+ * Whisker-free adaptive world-length subdivision (`k=1/2/3` edge bisection) using
+ * exact world-space edge thresholds `hMin` and strict terminal centroid inclusion.
+ */
+export function subdivideFaceByWorldClassifier(
+  root: OverlayTreeNode,
+  vAWorld: THREE.Vector3, vBWorld: THREE.Vector3, vCWorld: THREE.Vector3,
+  classifier: WorldBrushClassifier,
+  regionId: string,
+  maxDepth: number = MAX_TREE_DEPTH,
   lockedRegionIds?: ReadonlySet<string>,
 ): void {
-  const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3();
   const isErase = regionId === 'erase';
+  const targetRegion = isErase ? undefined : regionId;
+  const clampedMaxDepth = Math.max(0, Math.min(MAX_TREE_DEPTH, Math.floor(maxDepth)));
+  const hMin = computeAdaptiveTargetEdgeMm(classifier.effectiveRadiusMm);
+  const hMinSq = hMin * hMin;
+  const pA = new THREE.Vector3(), pB = new THREE.Vector3(), pC = new THREE.Vector3();
+  const budget = { leaves: countOverlayLeaves(root) };
 
   const walk = (node: OverlayTreeNode, a: BaryCoord, b: BaryCoord, c: BaryCoord, depth: number): void => {
+    evalBaryPoint(vAWorld, vBWorld, vCWorld, a, pA);
+    evalBaryPoint(vAWorld, vBWorld, vCWorld, b, pB);
+    evalBaryPoint(vAWorld, vBWorld, vCWorld, c, pC);
+    const cls = classifier.classifyTriangle(pA.x, pA.y, pA.z, pB.x, pB.y, pB.z, pC.x, pC.y, pC.z);
+    if (cls === 'outside') return;
+
     const children = getChildTriangleSpecs(node, a, b, c);
+    if (cls === 'inside') {
+      if (children.length > 0 && hasLockedLeaf(node, lockedRegionIds)) {
+        for (let i = 0; i < children.length; i++) walk(children[i].node, children[i].a, children[i].b, children[i].c, depth + 1);
+        return;
+      }
+      if (children.length === 0 && node.regionId && lockedRegionIds?.has(node.regionId)) return;
+      assignUniformLeaf(node, targetRegion);
+      return;
+    }
+
     if (children.length > 0) {
       for (let i = 0; i < children.length; i++) walk(children[i].node, children[i].a, children[i].b, children[i].c, depth + 1);
       return;
     }
     if (node.regionId && lockedRegionIds?.has(node.regionId)) return;
-    evalBaryPoint(vA, vB, vC, a, pA);
-    evalBaryPoint(vA, vB, vC, b, pB);
-    evalBaryPoint(vA, vB, vC, c, pC);
 
-    const status = classify(pA, pB, pC, depth);
-    if (status === 'inside' || status === 'promote') { node.regionId = isErase ? undefined : regionId; return; }
-    if (status === 'outside') return;
+    const e0 = pA.distanceToSquared(pB) > hMinSq;
+    const e1 = pB.distanceToSquared(pC) > hMinSq;
+    const e2 = pC.distanceToSquared(pA) > hMinSq;
+    const splitCount = (e0 ? 1 : 0) + (e1 ? 1 : 0) + (e2 ? 1 : 0);
 
-    splitLeafConforming(node, [true, true, true]);
-    const next = getChildTriangleSpecs(node, a, b, c);
-    for (let i = 0; i < next.length; i++) walk(next[i].node, next[i].a, next[i].b, next[i].c, depth + 1);
+    if (splitCount > 0 && depth < clampedMaxDepth && budget.leaves + splitCount <= MAX_FACE_LEAF_BUDGET) {
+      splitLeafConforming(node, [e0, e1, e2]);
+      budget.leaves += splitCount;
+      const next = getChildTriangleSpecs(node, a, b, c);
+      for (let i = 0; i < next.length; i++) walk(next[i].node, next[i].a, next[i].b, next[i].c, depth + 1);
+      return;
+    }
+
+    const cx = (pA.x + pB.x + pC.x) / 3;
+    const cy = (pA.y + pB.y + pC.y) / 3;
+    const cz = (pA.z + pB.z + pC.z) / 3;
+    if (classifier.containsPoint(cx, cy, cz)) node.regionId = targetRegion;
   };
   walk(root, ROOT_A, ROOT_B, ROOT_C, 0);
 }
 
 export function subdivideFaceBySphere(
   root: OverlayTreeNode, vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3,
-  center: THREE.Vector3, radius: number, regionId: string, maxDepth: number = 5,
+  center: THREE.Vector3, radius: number, regionId: string, maxDepth: number = MAX_TREE_DEPTH,
   lockedRegionIds?: ReadonlySet<string>,
 ): void {
-  const rSq = radius * radius, tri = new THREE.Triangle(), closest = new THREE.Vector3(), cent = new THREE.Vector3();
-  subdivideNodeByClassifier(root, vA, vB, vC, regionId, (pA, pB, pC, depth) =>
-    testSphereSubTriangleContainment(pA, pB, pC, center, radius, rSq, depth, maxDepth, tri, closest, cent),
-    lockedRegionIds,
-  );
+  subdivideFaceByWorldClassifier(root, vA, vB, vC, createWorldSphereClassifier(center, radius), regionId, maxDepth, lockedRegionIds);
 }
 
 export function subdivideFaceByPlane(
@@ -274,11 +309,19 @@ export function subdivideFaceByPlane(
   planePoint: THREE.Vector3, planeNormal: THREE.Vector3, regionId: string, maxDepth: number = 5,
   lockedRegionIds?: ReadonlySet<string>,
 ): void {
-  const cent = new THREE.Vector3();
-  subdivideNodeByClassifier(root, vA, vB, vC, regionId, (pA, pB, pC, depth) =>
-    testPlanarHalfSpaceContainment(pA, pB, pC, planePoint, planeNormal, depth, maxDepth, cent),
-    lockedRegionIds,
-  );
+  const dot = (x: number, y: number, z: number) =>
+    (x - planePoint.x) * planeNormal.x + (y - planePoint.y) * planeNormal.y + (z - planePoint.z) * planeNormal.z;
+  const classifier: WorldBrushClassifier = {
+    effectiveRadiusMm: 0.5,
+    containsPoint: (x, y, z) => dot(x, y, z) >= 0,
+    classifyTriangle: (ax, ay, az, bx, by, bz, cx, cy, cz) => {
+      const inA = dot(ax, ay, az) >= -1e-6, inB = dot(bx, by, bz) >= -1e-6, inC = dot(cx, cy, cz) >= -1e-6;
+      if (inA && inB && inC) return 'inside';
+      if (!inA && !inB && !inC) return 'outside';
+      return 'intersect';
+    },
+  };
+  subdivideFaceByWorldClassifier(root, vA, vB, vC, classifier, regionId, maxDepth, lockedRegionIds);
 }
 
 /** Propagates shared-edge midpoint splits across adjacent faces to prevent T-junctions. */
@@ -358,69 +401,4 @@ export function propagateConformingSplits(
     }
     frontier = nextFrontier;
   }
-}
-
-export function extractLeafTriangles(
-  faceId: number,
-  trees: Map<number, OverlayTreeNode>,
-  adjacencyMap?: EdgeAdjacencyLookup,
-  getSlotForRegion?: (regionId?: string) => number | string | undefined,
-): SubTriangleLeaf[] {
-  const root = trees.get(faceId);
-  if (!root) return [];
-  const leaves: SubTriangleLeaf[] = [];
-  const resolveKey = (rId?: string): string | number | undefined =>
-    !rId || rId === 'erase' ? undefined : getSlotForRegion ? getSlotForRegion(rId) : rId;
-
-  const getEdgeFlag = (v1: BaryCoord, v2: BaryCoord, vOpp: BaryCoord, currentRegionId: string): 0 | 1 => {
-    const currentKey = resolveKey(currentRegionId);
-    const seg = classifyMacroEdgeSegment(v1, v2);
-    if (seg) {
-      if (!adjacencyMap || faceId * 3 + seg[0] >= adjacencyMap.faceEdgeNeighbors.length) return 1;
-      const nFace = adjacencyMap.faceEdgeNeighbors[faceId * 3 + seg[0]];
-      const nRoot = nFace >= 0 ? trees.get(nFace) : undefined;
-      if (!nRoot) return 1;
-      const nEdge = adjacencyMap.faceNeighborEdges[faceId * 3 + seg[0]];
-      const tLocal = 0.5 * (seg[1] + seg[2]);
-      const tN = adjacencyMap.faceEdgeReversed[faceId * 3 + seg[0]] === 1 ? 1 - tLocal : tLocal;
-      const uN = nEdge === 0 ? 1 - tN : nEdge === 2 ? tN : 0;
-      const vN = nEdge === 0 ? tN : nEdge === 1 ? 1 - tN : 0;
-      const wN = nEdge === 1 ? tN : nEdge === 2 ? 1 - tN : 0;
-      const sample: BaryCoord = [0.98 * uN + 0.02 / 3, 0.98 * vN + 0.02 / 3, 0.98 * wN + 0.02 / 3];
-      return resolveKey(pickLeafRegionInNode(nRoot, sample) ?? undefined) === currentKey ? 0 : 1;
-    }
-
-    const mx = (v1[0] + v2[0]) * 0.5, my = (v1[1] + v2[1]) * 0.5, mz = (v1[2] + v2[2]) * 0.5;
-    let sx = Math.max(0, mx + 0.05 * (mx - vOpp[0]));
-    let sy = Math.max(0, my + 0.05 * (my - vOpp[1]));
-    let sz = Math.max(0, mz + 0.05 * (mz - vOpp[2]));
-    const sum = sx + sy + sz;
-    if (sum > 1e-6) { sx /= sum; sy /= sum; sz /= sum; }
-    return resolveKey(pickLeafRegionInNode(root, [sx, sy, sz]) ?? undefined) === currentKey ? 0 : 1;
-  };
-
-  const visit = (n: OverlayTreeNode, a: BaryCoord, b: BaryCoord, c: BaryCoord) => {
-    const children = getChildTriangleSpecs(n, a, b, c);
-    if (children.length > 0) {
-      for (let i = 0; i < children.length; i++) visit(children[i].node, children[i].a, children[i].b, children[i].c);
-    } else if (n.regionId && n.regionId !== 'erase') {
-      const boundaryEdges: BoundaryEdgeFlags = [
-        getEdgeFlag(a, b, c, n.regionId), getEdgeFlag(b, c, a, n.regionId), getEdgeFlag(c, a, b, n.regionId),
-      ];
-      leaves.push({ faceId, uvA: a, uvB: b, uvC: c, regionId: n.regionId, boundaryEdges });
-    }
-  };
-  visit(root, ROOT_A, ROOT_B, ROOT_C);
-  return leaves;
-}
-
-export function extractLeafPositions(
-  leaf: Pick<SubTriangleLeaf, 'uvA' | 'uvB' | 'uvC'>,
-  vA: THREE.Vector3, vB: THREE.Vector3, vC: THREE.Vector3,
-): [THREE.Vector3, THREE.Vector3, THREE.Vector3] {
-  return [
-    evalBaryPoint(vA, vB, vC, leaf.uvA, new THREE.Vector3()),
-    evalBaryPoint(vA, vB, vC, leaf.uvB, new THREE.Vector3()),
-    evalBaryPoint(vA, vB, vC, leaf.uvC, new THREE.Vector3()),
-  ];
 }

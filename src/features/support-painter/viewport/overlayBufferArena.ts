@@ -190,6 +190,7 @@ export function syncOverlayBufferArena({
 
   let facesToSync: Iterable<number>;
   if (isFullRebuild) {
+    zeroArenaVerts(arena, 0, arena.highWaterVerts);
     arena.faceSlices.clear(); arena.freeLists.length = 0; arena.highWaterVerts = 0; arena.activeVertCount = 0;
     facesToSync = trees.keys();
   } else {

@@ -1,33 +1,20 @@
 import * as THREE from 'three';
-import type { MeshBVH } from 'three-mesh-bvh';
 import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
+import { createWorldSphereClassifier, MAX_TREE_DEPTH, type WorldBrushClassifier } from '../core/overlayTreeSubdivision';
 import type { BrushSettings, BrushShape, SmartFillMode } from '../core/types';
+import { getCachedClipAwareMeshHit, isLocalFaceCentroidClipped } from './clipAwareRaycast';
+import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from './meshAdjacency';
+import { computeGeodesicFacePath, dilateFacesByRadiusMm, walkPolygonLasso, type Point2D, type PolygonLassoOptions } from './pointPathLasso';
+import { walkSmartFill } from './smartFillFlood';
 import {
-  getCachedClipAwareMeshHit,
-  isLocalFaceCentroidClipped,
-  isLocalTriangleFullyClipped,
-} from './clipAwareRaycast';
-import {
-  getOrBuildAdjacencyMap,
-  warmSupportPainterGeometry,
-  type ClientAdjacencyMap,
-  type SupportPainterBufferGeometry,
-} from './meshAdjacency';
-import {
-  computeGeodesicFacePath,
-  dilateFacesByRadiusMm,
-  walkPolygonLasso,
-  type Point2D,
-  type PolygonLassoOptions,
-} from './pointPathLasso';
-import { walkSmartFill, walkSmartSurface } from './smartFillFlood';
-import {
-  paintStraightLineScreenSpace as executeStraightLineScreenSpace,
-  type StraightLineOptions,
-  type StraightLineStrokeStats,
-} from './straightLineBrush';
+  buildCameraTangentFrame, collectSurfacePatchCandidates, collectWorldAabbFaces,
+  computeStamp2DAabb, computeWorldBrushAabb, computeWorldCapsuleAabb,
+  create2DCircleClassifier, createStamp2DClassifier, createSwept2DCapsuleClassifier,
+  createSwept3DCapsuleClassifier, getCameraBasisWorld,
+} from './stamp2dClassifiers';
+import { paintStraightLineScreenSpace as executeStraightLineScreenSpace, type StraightLineOptions, type StraightLineStrokeStats } from './straightLineBrush';
 
 export type { BrushSettings, BrushShape, SmartFillMode };
 
@@ -54,7 +41,7 @@ export interface StrokeExecutionOptions {
 
 /**
  * Callback-decoupled raycaster orchestrating support-painter brushes (`circle`, `sphere`,
- * `facet`, `smartFill`, `chalkLine`, `lasso`) against an `OverlayTreeManager`.
+ * `stamp2d`, `facet`, `smartFill`, `chalkLine`, `lasso`) against an `OverlayTreeManager`.
  */
 export class SupportPainterRaycaster {
   private raycaster = new THREE.Raycaster();
@@ -90,9 +77,10 @@ export class SupportPainterRaycaster {
     if (regionId && regionId !== 'erase') this.callbacks?.onEnsureRegion?.(regionId, shape);
   }
 
-  private computeLocalDown(matrixWorld: THREE.Matrix4): THREE.Vector3 {
-    const invNormal = new THREE.Matrix3().getNormalMatrix(matrixWorld).invert();
-    return new THREE.Vector3(0, 0, -1).applyMatrix3(invNormal).normalize();
+  private toWorldFaceNormal(localNormal: THREE.Vector3 | undefined, mesh: THREE.Mesh): THREE.Vector3 {
+    const normalMatrix = new THREE.Matrix3().getNormalMatrix(mesh.matrixWorld);
+    const out = (localNormal ? localNormal.clone() : new THREE.Vector3(0, 0, 1)).applyMatrix3(normalMatrix);
+    return out.lengthSq() > 1e-12 ? out.normalize() : new THREE.Vector3(0, 0, 1);
   }
 
   private recordTouched(faces: Iterable<number>, out?: Set<number>): void {
@@ -100,19 +88,22 @@ export class SupportPainterRaycaster {
     for (const f of faces) out.add(f);
   }
 
-  private commitClassifiedFaces(
-    fullFaces: number[], partialFaces: number[], touchedFaces: Set<number>,
-    localCenter: THREE.Vector3, rLocal: number, geom: THREE.BufferGeometry,
-    map: ClientAdjacencyMap, regionId: string, skipVersionIncrement: boolean,
+  private commitWorldClassifier(
+    candidateFaces: number[],
+    classifier: WorldBrushClassifier,
+    mesh: THREE.Mesh,
+    map: ClientAdjacencyMap,
+    regionId: string,
+    skipVersionIncrement: boolean,
     execOptions?: StrokeExecutionOptions,
   ): void {
-    const locked = execOptions?.lockedRegionIds;
-    if (fullFaces.length > 0) this.treeManager.paintMacroFacesBatch(fullFaces, regionId, locked);
-    if (partialFaces.length > 0) {
-      this.treeManager.subdivideAndPaintSphere(partialFaces, localCenter, rLocal, geom, regionId, map, 5, locked);
-    }
-    this.recordTouched(touchedFaces, execOptions?.touchedFacesOut);
-    if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, touchedFaces, regionId === 'erase' ? 'erase' : 'add');
+    if (!mesh.geometry || candidateFaces.length === 0) return;
+    const mutated = this.treeManager.subdivideAndPaintWorldClassifier(
+      candidateFaces, classifier, mesh.geometry, mesh.matrixWorld, regionId, map, MAX_TREE_DEPTH, execOptions?.lockedRegionIds,
+    );
+    const syncFaces = regionId === 'erase' ? candidateFaces : mutated;
+    this.recordTouched(syncFaces, execOptions?.touchedFacesOut);
+    if (regionId) this.callbacks?.onSyncRegionTriangles?.(regionId, syncFaces, regionId === 'erase' ? 'erase' : 'add');
     if (!skipVersionIncrement) this.callbacks?.onTreeMutated?.();
   }
 
@@ -130,37 +121,6 @@ export class SupportPainterRaycaster {
     return kept;
   }
 
-  private shapecastSphereFaces(
-    bvh: MeshBVH, localCenter: THREE.Vector3, rLocal: number,
-    mesh: THREE.Mesh, settings: BrushSettings, towardsCam: THREE.Vector3 | null,
-  ): { fullFaces: number[]; partialFaces: number[]; touchedFaces: Set<number> } {
-    const localSphere = new THREE.Sphere(localCenter, rLocal);
-    const localDown = this.computeLocalDown(mesh.matrixWorld);
-    const cosOverhang = Math.cos(settings.overhangAngleDeg * THREE.MathUtils.DEG2RAD);
-    const clip = getSceneClip();
-    const faceNormal = new THREE.Vector3();
-    const touchedFaces = new Set<number>(), fullFaces: number[] = [], partialFaces: number[] = [];
-
-    bvh.shapecast({
-      intersectsBounds: (box) => box.intersectsSphere(localSphere),
-      intersectsTriangle: (tri, faceId) => {
-        if (!tri.intersectsSphere(localSphere)) return false;
-        if (isLocalTriangleFullyClipped(tri.a, tri.b, tri.c, mesh.matrixWorld, clip)) return false;
-        if (towardsCam || settings.overhangOnly) {
-          tri.getNormal(faceNormal);
-          if (towardsCam && faceNormal.dot(towardsCam) <= 0.05) return false;
-          if (settings.overhangOnly && faceNormal.dot(localDown) < cosOverhang - 1e-6) return false;
-        }
-        touchedFaces.add(faceId);
-        const inside = tri.a.distanceTo(localCenter) <= rLocal && tri.b.distanceTo(localCenter) <= rLocal && tri.c.distanceTo(localCenter) <= rLocal;
-        if (inside) fullFaces.push(faceId);
-        else partialFaces.push(faceId);
-        return false;
-      },
-    });
-    return { fullFaces, partialFaces, touchedFaces };
-  }
-
   /** Applies a single stroke at NDC mouse coordinates using the active brush settings. */
   public applyStroke(
     mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh,
@@ -169,8 +129,7 @@ export class SupportPainterRaycaster {
   ): void {
     mesh.updateMatrixWorld(true);
     const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
-    if (!hit) return;
-    if (hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return;
+    if (!hit || hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return;
 
     if (settings.toolMode === 'select' || settings.toolMode === 'eyedropper') {
       const picked = this.treeManager.pickLeafRegion(hit.faceIndex, this.computeHitBarycentric(hit.point, hit.faceIndex, mesh));
@@ -181,12 +140,15 @@ export class SupportPainterRaycaster {
 
     const effectiveRegionId = this.resolveRegion(settings, regionId);
     this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
+    const hitWorldNormal = this.toWorldFaceNormal(hit.face.normal, mesh);
 
     if (settings.shape === 'facet') this.paintFacet(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
     else if (settings.shape === 'smartFill') this.paintSmartFill(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
     else if (settings.shape === 'sphere') this.paintSphere(hit.point, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
-    else if (settings.shape === 'circle') {
-      this.paintCircle(hit.point, camera, mesh, settings, effectiveRegionId, hit.faceIndex, skipVersionIncrement, execOptions);
+    else if (settings.shape === 'stamp2d') {
+      this.paintStamp2D(hit.point, hit.faceIndex, hitWorldNormal, camera, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
+    } else if (settings.shape === 'circle') {
+      this.paintCircle(hit.point, hitWorldNormal, camera, mesh, settings, effectiveRegionId, hit.faceIndex, skipVersionIncrement, execOptions);
     }
   }
 
@@ -194,10 +156,74 @@ export class SupportPainterRaycaster {
   public pickAtMouse(mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh): EyedropperPickResult | null {
     mesh.updateMatrixWorld(true);
     const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
-    if (!hit) return null;
-    if (hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return null;
+    if (!hit || hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return null;
     const regionId = this.treeManager.pickLeafRegion(hit.faceIndex, this.computeHitBarycentric(hit.point, hit.faceIndex, mesh));
     return { faceIndex: hit.faceIndex, regionId, point: hit.point, normal: hit.face.normal };
+  }
+
+  /** Paints a continuous swept capsule (`circle` 2D tangent capsule or `sphere` 3D capsule). */
+  public paintSweptStroke(
+    p0World: THREE.Vector3, p1World: THREE.Vector3,
+    hitFace0: number | undefined, hitFace1: number | undefined,
+    hitNormalWorld: THREE.Vector3, camera: THREE.Camera | undefined,
+    mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
+  ): void {
+    if (!mesh.geometry) return;
+    mesh.updateMatrixWorld(true);
+    const effectiveRegionId = this.resolveRegion(settings, regionId);
+    this.ensureRegionIfPaint(effectiveRegionId, settings.shape);
+    const map = getOrBuildAdjacencyMap(mesh.geometry);
+
+    if (settings.shape === 'sphere') {
+      const aabb = computeWorldCapsuleAabb(p0World, p1World, settings.radiusMm);
+      const candidates = collectWorldAabbFaces(mesh, aabb, settings);
+      this.commitWorldClassifier(
+        candidates, createSwept3DCapsuleClassifier(p0World, p1World, settings.radiusMm),
+        mesh, map, effectiveRegionId, skipVersionIncrement, execOptions,
+      );
+      return;
+    }
+
+    const { right, up } = getCameraBasisWorld(camera);
+    const frame = buildCameraTangentFrame(hitNormalWorld, right, up, 0);
+    const extent = Math.max(settings.radiusMm, Math.max(1.5 * settings.radiusMm, 1.0));
+    const aabb = computeWorldCapsuleAabb(p0World, p1World, extent);
+    const seeds: number[] = [];
+    if (typeof hitFace0 === 'number' && hitFace0 >= 0) seeds.push(hitFace0);
+    if (typeof hitFace1 === 'number' && hitFace1 >= 0 && hitFace1 !== hitFace0) seeds.push(hitFace1);
+    const candidates = seeds.length > 0
+      ? collectSurfacePatchCandidates(mesh, map, seeds, frame.normal, aabb, {
+          normalDotThreshold: 0.15, overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg,
+        })
+      : collectWorldAabbFaces(mesh, aabb, settings, frame.normal);
+    this.commitWorldClassifier(
+      candidates, createSwept2DCapsuleClassifier(p0World, p1World, frame, settings.radiusMm),
+      mesh, map, effectiveRegionId, skipVersionIncrement, execOptions,
+    );
+  }
+
+  /** Paints a discrete tangent-projected 2D Stamp (`rectangle`, `oval`, `ngon`, `star`). */
+  public paintStamp2D(
+    hitPointWorld: THREE.Vector3, hitFaceIndex: number, hitNormalWorld: THREE.Vector3,
+    camera: THREE.Camera | undefined, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
+  ): void {
+    if (!mesh.geometry) return;
+    mesh.updateMatrixWorld(true);
+    const effectiveRegionId = this.resolveRegion(settings, regionId);
+    this.ensureRegionIfPaint(effectiveRegionId, 'stamp2d');
+    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const { right, up } = getCameraBasisWorld(camera);
+    const frame = buildCameraTangentFrame(hitNormalWorld, right, up, settings.stampRotationDeg);
+    const aabb = computeStamp2DAabb(hitPointWorld, frame, settings);
+    const candidates = collectSurfacePatchCandidates(mesh, map, [hitFaceIndex], frame.normal, aabb, {
+      normalDotThreshold: 0.15, overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg,
+    });
+    this.commitWorldClassifier(
+      candidates, createStamp2DClassifier(hitPointWorld, frame, settings),
+      mesh, map, effectiveRegionId, skipVersionIncrement, execOptions,
+    );
   }
 
   /** Delegates Chalk Line screen-space NDC stroke to `straightLineBrush.ts`. */
@@ -211,9 +237,9 @@ export class SupportPainterRaycaster {
 
     const stats = executeStraightLineScreenSpace(
       mesh, startPoint, endPoint, settings, camera,
-      (hitWorldPoint, _hitWorldNormal, faceIndex) => {
+      (hitWorldPoint, hitWorldNormal, faceIndex) => {
         if (settings.shape === 'sphere') this.paintSphere(hitWorldPoint, mesh, settings, effectiveRegionId, true, execOptions);
-        else this.paintCircle(hitWorldPoint, camera, mesh, settings, effectiveRegionId, faceIndex, true, execOptions);
+        else this.paintCircle(hitWorldPoint, hitWorldNormal, camera, mesh, settings, effectiveRegionId, faceIndex, true, execOptions);
       },
       options,
     );
@@ -277,93 +303,46 @@ export class SupportPainterRaycaster {
   }
 
   private paintSphere(
-    center: THREE.Vector3, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    centerWorld: THREE.Vector3, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
     skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
   ): void {
     if (!mesh.geometry) return;
-    const geom = mesh.geometry as SupportPainterBufferGeometry;
-    if (!geom.boundsTree) warmSupportPainterGeometry(geom);
-    if (!geom.boundsTree) return;
-
     mesh.updateMatrixWorld(true);
-    const map = getOrBuildAdjacencyMap(geom);
-    const localCenter = center.clone().applyMatrix4(new THREE.Matrix4().copy(mesh.matrixWorld).invert());
-    const rLocal = settings.radiusMm / mmPerMeshUnit(mesh);
-    const { fullFaces, partialFaces, touchedFaces } = this.shapecastSphereFaces(geom.boundsTree, localCenter, rLocal, mesh, settings, null);
-    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
+    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const aabb = computeWorldBrushAabb(centerWorld, settings.radiusMm);
+    const candidates = collectWorldAabbFaces(mesh, aabb, settings);
+    this.commitWorldClassifier(
+      candidates, createWorldSphereClassifier(centerWorld, settings.radiusMm),
+      mesh, map, regionId, skipVersionIncrement, execOptions,
+    );
   }
 
   private paintCircle(
-    center: THREE.Vector3,
-    camera: THREE.Camera | undefined,
-    mesh: THREE.Mesh,
-    settings: BrushSettings,
-    regionId: string,
-    seedFaceIndex: number | undefined,
-    skipVersionIncrement: boolean,
-    execOptions?: StrokeExecutionOptions,
+    centerWorld: THREE.Vector3, hitNormalWorld: THREE.Vector3, camera: THREE.Camera | undefined,
+    mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    seedFaceIndex: number | undefined, skipVersionIncrement: boolean, execOptions?: StrokeExecutionOptions,
   ): void {
     if (!mesh.geometry) return;
-    const geom = mesh.geometry as SupportPainterBufferGeometry;
-    if (!geom.boundsTree) warmSupportPainterGeometry(geom);
-    if (!geom.boundsTree) return;
-
     mesh.updateMatrixWorld(true);
-    const map = getOrBuildAdjacencyMap(geom);
-    const invMatrix = new THREE.Matrix4().copy(mesh.matrixWorld).invert();
-    const localCenter = center.clone().applyMatrix4(invMatrix);
-    const rLocal = settings.radiusMm / mmPerMeshUnit(mesh);
-    const cameraDirLocal = camera
-      ? new THREE.Vector3().subVectors(center, camera.position).normalize().transformDirection(invMatrix).normalize()
-      : undefined;
-
-    if (!settings.smartSurface || seedFaceIndex === undefined) {
-      const towardsCam = cameraDirLocal ? cameraDirLocal.clone().negate() : null;
-      const { fullFaces, partialFaces, touchedFaces } = this.shapecastSphereFaces(
-        geom.boundsTree, localCenter, rLocal, mesh, settings, towardsCam,
-      );
-      this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
-      return;
-    }
-
-    const touchedFaces = new Set<number>(), fullFaces: number[] = [], partialFaces: number[] = [];
-    const cachedHover = this.callbacks?.getHoverFaceIds?.();
-    const lastHover = this.getCachedLastHoverFace();
-
-    if (cachedHover && cachedHover.length > 0 && (seedFaceIndex === lastHover || cachedHover.includes(seedFaceIndex))) {
-      const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
-      for (let i = 0; i < cachedHover.length; i++) {
-        const f = cachedHover[i];
-        if (!getTriangleVertices(geom, f, vA, vB, vC)) continue;
-        touchedFaces.add(f);
-        if (vA.distanceTo(localCenter) <= rLocal && vB.distanceTo(localCenter) <= rLocal && vC.distanceTo(localCenter) <= rLocal) {
-          fullFaces.push(f);
-        } else {
-          partialFaces.push(f);
-        }
-      }
-    } else {
-      const walked = walkSmartSurface(seedFaceIndex, rLocal, localCenter, mesh, {
-        dihedralAngleDeg: settings.dihedralAngleDeg,
-        cameraDir: cameraDirLocal,
-        overhangOnly: settings.overhangOnly,
-        overhangAngleDeg: settings.overhangAngleDeg,
-        useMacroNormals: settings.useMacroNormals,
-      });
-      for (const f of walked.faceIds) { touchedFaces.add(f); fullFaces.push(f); }
-      for (const f of walked.boundaryFaceIds) { touchedFaces.add(f); partialFaces.push(f); }
-    }
-
-    this.commitClassifiedFaces(fullFaces, partialFaces, touchedFaces, localCenter, rLocal, geom, map, regionId, skipVersionIncrement, execOptions);
+    const map = getOrBuildAdjacencyMap(mesh.geometry);
+    const { right, up } = getCameraBasisWorld(camera);
+    const frame = buildCameraTangentFrame(hitNormalWorld, right, up, 0);
+    const extent = Math.max(settings.radiusMm, Math.max(1.5 * settings.radiusMm, 1.0));
+    const aabb = computeWorldBrushAabb(centerWorld, extent);
+    const candidates = seedFaceIndex !== undefined
+      ? collectSurfacePatchCandidates(mesh, map, [seedFaceIndex], frame.normal, aabb, {
+          normalDotThreshold: 0.15, overhangOnly: settings.overhangOnly, overhangAngleDeg: settings.overhangAngleDeg,
+        })
+      : collectWorldAabbFaces(mesh, aabb, settings, frame.normal);
+    this.commitWorldClassifier(
+      candidates, create2DCircleClassifier(centerWorld, frame, settings.radiusMm),
+      mesh, map, regionId, skipVersionIncrement, execOptions,
+    );
   }
 
   public paintSmartFill(
-    seedTriangleIndex: number,
-    mesh: THREE.Mesh,
-    settings: BrushSettings,
-    regionId: string,
-    skipVersionIncrement: boolean = false,
-    execOptions?: StrokeExecutionOptions,
+    seedTriangleIndex: number, mesh: THREE.Mesh, settings: BrushSettings, regionId: string,
+    skipVersionIncrement: boolean = false, execOptions?: StrokeExecutionOptions,
   ): void {
     const cachedHover = this.callbacks?.getHoverFaceIds?.();
     const lastHover = this.getCachedLastHoverFace();

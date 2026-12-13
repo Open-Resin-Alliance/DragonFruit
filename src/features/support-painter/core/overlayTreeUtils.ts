@@ -4,6 +4,8 @@ import type { BaryCoord, OverlayTreeNode } from './types';
 export {
   computeMacroFaceEdgeMask,
   emitFaceLeavesScalar,
+  extractLeafPositions,
+  extractLeafTriangles,
   pickLeafRegionScalar,
   type ScalarLeafVisitor,
 } from './overlayTreeLeafEmitter';
@@ -170,6 +172,76 @@ export function overlayTreeNodesEqual(
     }
   }
   return overlayTreeNodesEqual(a.leftChild, b.leftChild) && overlayTreeNodesEqual(a.rightChild, b.rightChild);
+}
+
+/** Returns `true` if any leaf under `node` carries a painted (non-erased) region ID. */
+export function hasPaintedLeaf(node: OverlayTreeNode | undefined): boolean {
+  if (!node) return false;
+  if (node.children && node.children.length > 0) return node.children.some(hasPaintedLeaf);
+  if (node.leftChild || node.rightChild) {
+    return Boolean((node.leftChild && hasPaintedLeaf(node.leftChild)) || (node.rightChild && hasPaintedLeaf(node.rightChild)));
+  }
+  return Boolean(node.regionId && node.regionId !== 'erase');
+}
+
+function isLeafNode(node: OverlayTreeNode): boolean {
+  return !(node.children && node.children.length > 0) && !node.leftChild && !node.rightChild;
+}
+
+function normalizedLeafRegion(node: OverlayTreeNode): string | undefined {
+  return node.regionId && node.regionId !== 'erase' ? node.regionId : undefined;
+}
+
+/**
+ * Bottom-up subtree simplification: collapses any internal node whose children are all
+ * leaves sharing an identical painted/unpainted `regionId` back into a single leaf.
+ */
+export function collapseHomogeneousSubtrees(node: OverlayTreeNode): OverlayTreeNode {
+  if (node.children && node.children.length > 0) {
+    for (let i = 0; i < node.children.length; i++) collapseHomogeneousSubtrees(node.children[i]);
+    if (node.children.every(isLeafNode)) {
+      const first = normalizedLeafRegion(node.children[0]);
+      if (node.children.every((child) => normalizedLeafRegion(child) === first)) {
+        node.regionId = first;
+        delete node.children;
+        delete node.splitType;
+        delete node.splitEdge;
+        delete node.splitEdges;
+        delete node.splitRatio;
+      }
+    }
+    return node;
+  }
+  if (node.leftChild && node.rightChild) {
+    collapseHomogeneousSubtrees(node.leftChild);
+    collapseHomogeneousSubtrees(node.rightChild);
+    if (isLeafNode(node.leftChild) && isLeafNode(node.rightChild)) {
+      const leftReg = normalizedLeafRegion(node.leftChild);
+      if (leftReg === normalizedLeafRegion(node.rightChild)) {
+        node.regionId = leftReg;
+        delete node.leftChild;
+        delete node.rightChild;
+        delete node.splitType;
+        delete node.splitEdge;
+        delete node.splitEdges;
+        delete node.splitRatio;
+      }
+    }
+  }
+  return node;
+}
+
+/** Counts total leaf nodes under `node`. */
+export function countOverlayLeaves(node: OverlayTreeNode): number {
+  if (node.children && node.children.length > 0) {
+    let total = 0;
+    for (let i = 0; i < node.children.length; i++) total += countOverlayLeaves(node.children[i]);
+    return total;
+  }
+  if (node.leftChild || node.rightChild) {
+    return (node.leftChild ? countOverlayLeaves(node.leftChild) : 0) + (node.rightChild ? countOverlayLeaves(node.rightChild) : 0);
+  }
+  return 1;
 }
 
 /** Returns `true` if any leaf under `node` carries a region ID present in `lockedRegionIds`. */

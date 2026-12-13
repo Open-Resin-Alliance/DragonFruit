@@ -11,7 +11,7 @@ import {
   warmSupportPainterGeometry,
   type SupportPainterRaycasterCallbacks,
 } from '../brushes';
-import { DEFAULT_BRUSH_SETTINGS, OverlayTreeManager, type BrushSettings } from '../core';
+import { DEFAULT_BRUSH_SETTINGS, extractLeafPositions, getTriangleVertices, OverlayTreeManager, type BrushSettings } from '../core';
 
 function mergeGeometries(a: THREE.BufferGeometry, b: THREE.BufferGeometry, indexed: boolean): THREE.BufferGeometry {
   const na = a.index ? a.toNonIndexed() : a;
@@ -276,7 +276,7 @@ describe('Geodesic Path, Polygon Lasso, Chalk Line & Raycaster Suite', () => {
       assert.ok(mutated >= 3 && synced.length >= 3);
     });
 
-    it('preserves Sphere local radius under non-uniform scale via cbrt(|det|) for indexed and non-indexed meshes', () => {
+    it('preserves Sphere world-space radius under non-uniform scale without ellipsoidal distortion for indexed and non-indexed meshes', () => {
       for (const indexed of [true, false]) {
         const tree = new OverlayTreeManager();
         const raycaster = new SupportPainterRaycaster(tree);
@@ -285,7 +285,7 @@ describe('Geodesic Path, Polygon Lasso, Chalk Line & Raycaster Suite', () => {
         warmSupportPainterGeometry(geom);
 
         const mesh = new THREE.Mesh(geom);
-        // det(scale) = 0.5 * 4 * 4 = 8 => mmPerMeshUnit = 2.0 => radiusMm=1.0 -> rLocal=0.5
+        // Non-uniform scale (0.5, 4, 4): world-space 1.0mm sphere must stay 1.0mm in world space
         mesh.scale.set(0.5, 4, 4);
         mesh.updateMatrixWorld(true);
         const camera = makeFrontPerspectiveCamera(20);
@@ -293,13 +293,21 @@ describe('Geodesic Path, Polygon Lasso, Chalk Line & Raycaster Suite', () => {
         const settings: BrushSettings = { ...DEFAULT_BRUSH_SETTINGS, shape: 'sphere', toolMode: 'paint', radiusMm: 1.0 };
         raycaster.applyStroke(new THREE.Vector2(0, 0), camera, mesh, settings, 'roi-scaled');
 
-        const map = buildClientAdjacencyMap(geom);
         const painted = Array.from(tree.getTree().trees.keys());
         assert.ok(painted.length > 0);
+        const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
+        let leafTotal = 0;
         for (const fId of painted) {
-          const c = map.faceCentroids[fId];
-          assert.ok(Math.hypot(c.x, c.y, c.z) < 1.2, `Face ${fId} too far from origin for rLocal=0.5`);
+          assert.ok(getTriangleVertices(geom, fId, vA, vB, vC));
+          vA.applyMatrix4(mesh.matrixWorld); vB.applyMatrix4(mesh.matrixWorld); vC.applyMatrix4(mesh.matrixWorld);
+          for (const leaf of tree.getLeafTriangles(fId)) {
+            const [pA, pB, pC] = extractLeafPositions(leaf, vA, vB, vC);
+            const wc = pA.add(pB).add(pC).multiplyScalar(1 / 3);
+            assert.ok(wc.length() <= 1.05, `World leaf centroid ${wc.length().toFixed(3)}mm exceeds 1.0mm sphere radius`);
+            leafTotal++;
+          }
         }
+        assert.ok(leafTotal > 0);
       }
     });
   });

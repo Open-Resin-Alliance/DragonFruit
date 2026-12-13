@@ -717,6 +717,10 @@ msgstr "1-2-3-4 across, then the next row. Adding a bed never moves the ones alr
 msgid "2D Blur"
 msgstr "2D Blur"
 
+#: src/features/support-painter/components/BrushControlsSection.tsx:33
+msgid "2D Stamp"
+msgstr "2D Stamp"
+
 #: src/components/settings/UISettingsTab.tsx:81
 msgid "3D gradient mid"
 msgstr "3D gradient mid"
@@ -1257,7 +1261,7 @@ msgstr "Are you sure you want to remove every model from the plate?"
 msgid "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 msgstr "Area Σ {totalAreaLabel} • Min {minAreaLabel} • Max {maxAreaLabel}"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:110
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:123
 msgid "Area:"
 msgstr "Area:"
 
@@ -1438,8 +1442,8 @@ msgstr "Auto-Brace"
 msgid "Auto-Discover"
 msgstr "Auto-Discover"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:236
-#: src/features/support-painter/components/BrushControlsSection.tsx:237
+#: src/features/support-painter/components/BrushControlsSection.tsx:242
+#: src/features/support-painter/components/BrushControlsSection.tsx:243
 msgid "Auto-Heal Gaps"
 msgstr "Auto-Heal Gaps"
 
@@ -1765,13 +1769,13 @@ msgstr "Binary Base"
 msgid "Binary STL (recommended)"
 msgstr "Binary STL (recommended)"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:48
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:61
 #: src/features/support-painter/components/PlacementStackRail.tsx:148
 msgid "Blocker"
 msgstr "Blocker"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:268
-#: src/features/support-painter/components/BrushControlsSection.tsx:270
+#: src/features/support-painter/components/BrushControlsSection.tsx:274
+#: src/features/support-painter/components/BrushControlsSection.tsx:276
 msgid "Blocker buffer"
 msgstr "Blocker buffer"
 
@@ -1808,7 +1812,7 @@ msgstr "Border strong"
 msgid "Border subtle"
 msgstr "Border subtle"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:46
+#: src/features/support-painter/components/BrushControlsSection.tsx:48
 msgid "Both"
 msgstr "Both"
 
@@ -1884,16 +1888,16 @@ msgstr "Bring in a mesh or scene to start preparing, analyzing, supporting, and 
 msgid "Brush"
 msgstr "Brush"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:224
+#: src/features/support-painter/components/BrushControlsSection.tsx:230
 msgid "Brush Options"
 msgstr "Brush Options"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:174
 #: src/features/support-painter/components/BrushControlsSection.tsx:176
+#: src/features/support-painter/components/BrushControlsSection.tsx:178
 msgid "Brush Radius"
 msgstr "Brush Radius"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:181
+#: src/features/support-painter/components/BrushControlsSection.tsx:183
 msgid "Brush Radius Slider"
 msgstr "Brush Radius Slider"
 
@@ -2189,7 +2193,7 @@ msgstr "Center Selection"
 msgid "Centre of mass sits past the bearing edge."
 msgstr "Centre of mass sits past the bearing edge."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:32
+#: src/features/support-painter/components/BrushControlsSection.tsx:34
 msgid "ChalkLine"
 msgstr "ChalkLine"
 
@@ -2325,7 +2329,7 @@ msgstr "Choose your theme"
 msgid "Chooses raft bottom mode for imported supports."
 msgstr "Chooses raft bottom mode for imported supports."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:28
+#: src/features/support-painter/components/BrushControlsSection.tsx:29
 msgid "Circle"
 msgstr "Circle"
 
@@ -2488,8 +2492,8 @@ msgstr "Click to show Detailed View"
 msgid "Client ID"
 msgstr "Client ID"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:240
-#: src/features/support-painter/components/BrushControlsSection.tsx:241
+#: src/features/support-painter/components/BrushControlsSection.tsx:246
+#: src/features/support-painter/components/BrushControlsSection.tsx:247
 msgid "Clip Paint to Overhangs"
 msgstr "Clip Paint to Overhangs"
 
@@ -2814,7 +2818,7 @@ msgstr "Compression"
 msgid "Computing placements and resolving collisions."
 msgstr "Computing placements and resolving collisions."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:45
+#: src/features/support-painter/components/BrushControlsSection.tsx:47
 msgid "Concave"
 msgstr "Concave"
 
@@ -3072,7 +3076,7 @@ msgstr "Contrast"
 msgid "Converting support data and model metadata"
 msgstr "Converting support data and model metadata"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:44
+#: src/features/support-painter/components/BrushControlsSection.tsx:46
 msgid "Convex"
 msgstr "Convex"
 
@@ -3091,7 +3095,7 @@ msgstr "Copied"
 msgid "Copied!"
 msgstr "Copied!"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:40
+#: src/features/support-painter/components/BrushControlsSection.tsx:42
 msgid "Coplanar"
 msgstr "Coplanar"
 
@@ -3823,8 +3827,8 @@ msgstr "Diameter"
 msgid "Different material settings or output format"
 msgstr "Different material settings or output format"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:195
-#: src/features/support-painter/components/BrushControlsSection.tsx:198
+#: src/features/support-painter/components/BrushControlsSection.tsx:201
+#: src/features/support-painter/components/BrushControlsSection.tsx:204
 msgid "Dihedral Angle"
 msgstr "Dihedral Angle"
 
@@ -4296,7 +4300,7 @@ msgstr "Entire Plate"
 msgid "Env config required"
 msgstr "Env config required"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:23
+#: src/features/support-painter/components/BrushControlsSection.tsx:24
 msgid "Erase"
 msgstr "Erase"
 
@@ -4491,11 +4495,11 @@ msgstr "Exposure:"
 msgid "External Tool"
 msgstr "External Tool"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:104
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:117
 msgid "Faces:"
 msgstr "Faces:"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:34
+#: src/features/support-painter/components/BrushControlsSection.tsx:36
 msgid "Facet"
 msgstr "Facet"
 
@@ -5039,7 +5043,7 @@ msgstr "Group selected"
 msgid "Growing grid, or a fixed row length."
 msgstr "Growing grid, or a fixed row length."
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:122
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:135
 msgid "Guidance:"
 msgstr "Guidance:"
 
@@ -5638,6 +5642,10 @@ msgstr "Initial Zig Zag climbs continuously to the top — repeating tiers have 
 msgid "Inner"
 msgstr "Inner"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:184
+msgid "Inner Ratio"
+msgstr "Inner Ratio"
+
 #: src/features/support-painter/components/SlotModifierCard.tsx:187
 msgid "Inset"
 msgstr "Inset"
@@ -5965,7 +5973,7 @@ msgstr "Language"
 msgid "Larger percentages magnify the whole UI."
 msgstr "Larger percentages magnify the whole UI."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:33
+#: src/features/support-painter/components/BrushControlsSection.tsx:35
 msgid "Lasso"
 msgstr "Lasso"
 
@@ -6142,6 +6150,7 @@ msgstr "Left"
 msgid "Legend"
 msgstr "Legend"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:68
 #: src/supports/Settings/components/TipSettingsCard.tsx:114
 msgid "Length"
 msgstr "Length"
@@ -6206,6 +6215,10 @@ msgstr "Lightness"
 #: src/supports/Settings/components/RaftSettingsCard.tsx:120
 msgid "Line"
 msgstr "Line"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:14
+msgid "Line / Rect"
+msgstr "Line / Rect"
 
 #: src/supports/Settings/components/RaftSettingsCard.tsx:180
 msgid "Line Height"
@@ -6633,11 +6646,11 @@ msgid "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 msgstr "Max horizontal distance a fan-out leaf may span from a trunk shaft"
 
 #: src/components/settings/MeshSettingsTab.tsx:467
-#: src/features/support-painter/components/BrushControlsSection.tsx:246
+#: src/features/support-painter/components/BrushControlsSection.tsx:252
 msgid "Max Overhang"
 msgstr "Max Overhang"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:249
+#: src/features/support-painter/components/BrushControlsSection.tsx:255
 msgid "Max Overhang Angle"
 msgstr "Max Overhang Angle"
 
@@ -6950,7 +6963,7 @@ msgstr "Monitor"
 msgid "Monitoring Dashboard"
 msgstr "Monitoring Dashboard"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:142
+#: src/features/support-painter/components/BrushControlsSection.tsx:144
 msgid "More"
 msgstr "More"
 
@@ -7053,6 +7066,10 @@ msgstr "My Curve"
 #: src/supports/Settings/components/PresetSelector.tsx:588
 msgid "My Preset"
 msgstr "My Preset"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:16
+msgid "N-gon"
+msgstr "N-gon"
 
 #. Value placeholder shown when the material is unknown because the printer is offline. Keep it as short as "N/A".
 #: src/components/controls/ModelStatsCard.tsx:158
@@ -7165,8 +7182,8 @@ msgstr "New preset…"
 msgid "New scene"
 msgstr "New scene"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:257
-#: src/features/support-painter/components/BrushControlsSection.tsx:258
+#: src/features/support-painter/components/BrushControlsSection.tsx:263
+#: src/features/support-painter/components/BrushControlsSection.tsx:264
 msgid "New-Seam Lock (N)"
 msgstr "New-Seam Lock (N)"
 
@@ -7918,11 +7935,15 @@ msgstr "Output formats"
 msgid "Outside plate"
 msgstr "Outside plate"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:227
+#: src/features/support-painter/components/Stamp2DControls.tsx:15
+msgid "Oval"
+msgstr "Oval"
+
+#: src/features/support-painter/components/BrushControlsSection.tsx:233
 msgid "Overhang"
 msgstr "Overhang"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:116
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:129
 msgid "Overhang:"
 msgstr "Overhang:"
 
@@ -8004,7 +8025,7 @@ msgstr "Package passphrase"
 msgid "Packages you import run with your permissions and can read any file you can read, open network connections, and crash the app if they misbehave. Disabling this stops new imports; packages already installed stay on disk."
 msgstr "Packages you import run with your permissions and can read any file you can read, open network connections, and crash the app if they misbehave. Disabling this stops new imports; packages already installed stay on disk."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:22
+#: src/features/support-painter/components/BrushControlsSection.tsx:23
 msgid "Paint"
 msgstr "Paint"
 
@@ -8026,11 +8047,11 @@ msgctxt "Undo history entry"
 msgid "Paint support blocker"
 msgstr "Paint support blocker"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:89
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:102
 msgid "Painted Region"
 msgstr "Painted Region"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:83
+#: src/features/support-painter/components/BrushControlsSection.tsx:85
 msgid "Painter tool mode"
 msgstr "Painter tool mode"
 
@@ -8237,7 +8258,7 @@ msgstr "Placing and bracing supports…"
 msgid "Placing supports"
 msgstr "Placing supports"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:37
+#: src/features/support-painter/components/BrushControlsSection.tsx:39
 msgid "Planar"
 msgstr "Planar"
 
@@ -8360,6 +8381,10 @@ msgstr "PNG compression and engine metadata"
 msgid "Pointing faces the same way"
 msgstr "Pointing faces the same way"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:169
+msgid "Points"
+msgstr "Points"
+
 #: src/features/support-painter/components/SlotModifierCard.tsx:35
 msgid "Poisson"
 msgstr "Poisson"
@@ -8367,6 +8392,10 @@ msgstr "Poisson"
 #: src/components/organisms/modals/PrintingModals.tsx:1775
 msgid "Polling printer status…"
 msgstr "Polling printer status…"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:154
+msgid "Polygon Sides"
+msgstr "Polygon Sides"
 
 #: src/features/slicing/components/LutCurveEditor.tsx:1375
 msgctxt "LUT curve point"
@@ -9525,7 +9554,7 @@ msgctxt "Undo history entry"
 msgid "Reset hollowing"
 msgstr "Reset hollowing"
 
-#: src/components/layout/FloatingPanelStack.tsx:1066
+#: src/components/layout/FloatingPanelStack.tsx:1068
 msgid "Reset Layout"
 msgstr "Reset Layout"
 
@@ -9568,7 +9597,7 @@ msgstr "Reset Slot to Defaults"
 msgid "Reset stream slot"
 msgstr "Reset stream slot"
 
-#: src/components/layout/FloatingPanelStack.tsx:1065
+#: src/components/layout/FloatingPanelStack.tsx:1067
 msgid "Reset Window"
 msgstr "Reset Window"
 
@@ -9701,13 +9730,13 @@ msgstr "Revert Changes"
 msgid "Review plugin before install"
 msgstr "Review plugin before install"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:41
+#: src/features/support-painter/components/BrushControlsSection.tsx:43
 #: src/features/support-painter/components/SlotModifierCard.tsx:32
 msgid "Ridge"
 msgstr "Ridge"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:202
-#: src/features/support-painter/components/BrushControlsSection.tsx:205
+#: src/features/support-painter/components/BrushControlsSection.tsx:208
+#: src/features/support-painter/components/BrushControlsSection.tsx:211
 #: src/features/support-painter/components/SlotModifierCard.tsx:197
 msgid "Ridge Angle"
 msgstr "Ridge Angle"
@@ -9716,7 +9745,7 @@ msgstr "Ridge Angle"
 msgid "Ridge angle threshold"
 msgstr "Ridge angle threshold"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:207
+#: src/features/support-painter/components/BrushControlsSection.tsx:213
 msgid "Ridge convexity"
 msgstr "Ridge convexity"
 
@@ -9796,6 +9825,10 @@ msgstr "Rotate hole"
 msgid "Rotate the selection as one block around its centre; turn off to rotate each model in place"
 msgstr "Rotate the selection as one block around its centre; turn off to rotate each model in place"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:128
+msgid "Rotation"
+msgstr "Rotation"
+
 #: src/components/settings/MeshSettingsTab.tsx:378
 msgid "Roughness"
 msgstr "Roughness"
@@ -9852,7 +9885,7 @@ msgstr "Safety Check"
 msgid "Same Slot"
 msgstr "Same Slot"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:105
+#: src/features/support-painter/components/BrushControlsSection.tsx:107
 msgid "Sample"
 msgstr "Sample"
 
@@ -9860,7 +9893,7 @@ msgstr "Sample"
 msgid "Sample per-vertex color data when available."
 msgstr "Sample per-vertex color data when available."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:99
+#: src/features/support-painter/components/BrushControlsSection.tsx:101
 msgid "Sample slot color from mesh (Alt)"
 msgstr "Sample slot color from mesh (Alt)"
 
@@ -10203,7 +10236,7 @@ msgstr "Seam glow"
 msgid "Seam line smoothing strength"
 msgstr "Seam line smoothing strength"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:229
+#: src/features/support-painter/components/BrushControlsSection.tsx:235
 msgid "Seam Lock"
 msgstr "Seam Lock"
 
@@ -10271,7 +10304,7 @@ msgid "Segment curve"
 msgstr "Segment curve"
 
 #: src/components/settings/FleetManagement.tsx:210
-#: src/features/support-painter/components/BrushControlsSection.tsx:24
+#: src/features/support-painter/components/BrushControlsSection.tsx:25
 msgid "Select"
 msgstr "Select"
 
@@ -10610,7 +10643,7 @@ msgctxt "Brush falloff"
 msgid "Sharp"
 msgstr "Sharp"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:39
+#: src/features/support-painter/components/BrushControlsSection.tsx:41
 msgid "Shell"
 msgstr "Shell"
 
@@ -10631,6 +10664,10 @@ msgstr "Shell thickness in millimeters"
 #: src/components/controls/ModelStatsCard.tsx:475
 msgid "Shells:"
 msgstr "Shells:"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:202
+msgid "Shift+Wheel: resize · Ctrl+Shift+Wheel: rotate"
+msgstr "Shift+Wheel: resize · Ctrl+Shift+Wheel: rotate"
 
 #: src/components/controls/autoSupport/SupportStressPanel.tsx:1295
 msgid "Short regions"
@@ -10653,7 +10690,7 @@ msgstr "Show {modelName}"
 msgid "Show {name}"
 msgstr "Show {name}"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:154
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:167
 #: src/features/support-painter/components/RoiListTab.tsx:188
 msgid "Show All"
 msgstr "Show All"
@@ -10810,6 +10847,10 @@ msgstr "Sideloaded packages"
 msgid "Sideloading is on"
 msgstr "Sideloading is on"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:149
+msgid "Sides"
+msgstr "Sides"
+
 #: src/features/support-painter/components/TransferCurveWidget.tsx:17
 msgid "Sigmoid"
 msgstr "Sigmoid"
@@ -10960,7 +11001,7 @@ msgstr "Slot {id}: {name}"
 msgid "Slot {slot}"
 msgstr "Slot {slot}"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:21
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:22
 msgid "Slot {slotId}"
 msgstr "Slot {slotId}"
 
@@ -10976,13 +11017,13 @@ msgstr "Slot 0 marks no-support regions. Any support contact within the standoff
 msgid "Slot placement preset"
 msgstr "Slot placement preset"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:27
+#: src/features/support-painter/components/BrushControlsSection.tsx:28
 msgid "SmartFill"
 msgstr "SmartFill"
 
 #. Tool rail label in Prepare mode. The tool brushes and smooths local surface regions.
 #: src/components/controls/toolRailEntries.ts:65
-#: src/features/support-painter/components/BrushControlsSection.tsx:38
+#: src/features/support-painter/components/BrushControlsSection.tsx:40
 msgid "Smooth"
 msgstr "Smooth"
 
@@ -10997,11 +11038,11 @@ msgctxt "Brush falloff"
 msgid "Smooth"
 msgstr "Smooth"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:142
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:155
 msgid "Snap (F)"
 msgstr "Snap (F)"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:138
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:151
 msgid "Snap Camera to ROI (Hotkey: F)"
 msgstr "Snap Camera to ROI (Hotkey: F)"
 
@@ -11049,7 +11090,7 @@ msgstr "Solid"
 msgid "Solid Areas"
 msgstr "Solid Areas"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:154
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:167
 msgid "Solo"
 msgstr "Solo"
 
@@ -11058,7 +11099,7 @@ msgstr "Solo"
 msgid "Solo region"
 msgstr "Solo region"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:150
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:163
 msgid "Solo Region Visibility (Shift+Ctrl+Click)"
 msgstr "Solo Region Visibility (Shift+Ctrl+Click)"
 
@@ -11097,7 +11138,7 @@ msgid "Speed"
 msgstr "Speed"
 
 #: src/components/settings/MeshSettingsTab.tsx:237
-#: src/features/support-painter/components/BrushControlsSection.tsx:29
+#: src/features/support-painter/components/BrushControlsSection.tsx:30
 msgid "Sphere"
 msgstr "Sphere"
 
@@ -11188,6 +11229,26 @@ msgstr "Stage spacing in millimeters"
 msgid "Stage spacing slider"
 msgstr "Stage spacing slider"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:71
+msgid "Stamp Length"
+msgstr "Stamp Length"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:86
+msgid "Stamp Length Slider"
+msgstr "Stamp Length Slider"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:135
+msgid "Stamp Rotation"
+msgstr "Stamp Rotation"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:101
+msgid "Stamp Width"
+msgstr "Stamp Width"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:116
+msgid "Stamp Width Slider"
+msgstr "Stamp Width Slider"
+
 #: src/components/controls/autoSupport/AutoSupportRunDiagnostics.tsx:70
 msgid "Standalone trunks"
 msgstr "Standalone trunks"
@@ -11206,6 +11267,18 @@ msgstr "Standing Autosave Error"
 #: src/features/support-painter/components/PlacementStackEditorPane.tsx:137
 msgid "Standoff Buffer"
 msgstr "Standoff Buffer"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:17
+msgid "Star"
+msgstr "Star"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:189
+msgid "Star Inner Ratio"
+msgstr "Star Inner Ratio"
+
+#: src/features/support-painter/components/Stamp2DControls.tsx:174
+msgid "Star Points"
+msgstr "Star Points"
 
 #: src/components/organisms/modals/SceneFileModals.tsx:609
 msgid "Start a new scene now?"
@@ -11324,7 +11397,7 @@ msgstr "Structural"
 msgid "Structure"
 msgstr "Structure"
 
-#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:49
+#: src/features/support-painter/components/ContextualEntityInfoHUD.tsx:62
 msgid "Studio"
 msgstr "Studio"
 
@@ -11714,12 +11787,12 @@ msgstr "Text/icons shown on green fills."
 msgid "Text/icons shown on primary accent fills."
 msgstr "Text/icons shown on primary accent fills."
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:228
+#: src/features/support-painter/components/BrushControlsSection.tsx:234
 msgid "Textured"
 msgstr "Textured"
 
-#: src/features/support-painter/components/BrushControlsSection.tsx:253
-#: src/features/support-painter/components/BrushControlsSection.tsx:254
+#: src/features/support-painter/components/BrushControlsSection.tsx:259
+#: src/features/support-painter/components/BrushControlsSection.tsx:260
 msgid "Textured Surface"
 msgstr "Textured Surface"
 
@@ -12472,7 +12545,7 @@ msgstr "Unlock the plate to arrange it"
 msgid "Unlock the plate to clear it"
 msgstr "Unlock the plate to clear it"
 
-#: src/features/support-painter/components/EyedropperLoupeHUD.tsx:65
+#: src/features/support-painter/components/EyedropperLoupeHUD.tsx:78
 msgid "Unpainted"
 msgstr "Unpainted"
 
@@ -13002,18 +13075,22 @@ msgstr "What is detected, where contacts land, how many supports there are, how 
 msgid "Why so empty?"
 msgstr "Why so empty?"
 
+#: src/features/support-painter/components/Stamp2DControls.tsx:98
+msgid "Width"
+msgstr "Width"
+
 #: src/components/scene/MeshRepairReportModal.tsx:133
 msgctxt "Mesh repair summary"
 msgid "winding {windingBefore} → {windingAfter}"
 msgstr "winding {windingBefore} → {windingAfter}"
 
 #. Heading of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1074
+#: src/components/layout/FloatingPanelStack.tsx:1076
 msgid "Window"
 msgstr "Window"
 
 #. Accessible name of the floating panel right-click menu that resets panel positions.
-#: src/components/layout/FloatingPanelStack.tsx:1075
+#: src/components/layout/FloatingPanelStack.tsx:1077
 msgid "Window context menu"
 msgstr "Window context menu"
 

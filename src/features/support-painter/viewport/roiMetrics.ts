@@ -1,8 +1,15 @@
 import * as THREE from 'three';
+import { toLocalPoint } from '@/utils/coordinateTransform';
+import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
+import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
-import type { EyedropperPickResult } from '../brushes/SupportPainterRaycaster';
+import type { EyedropperPickResult, SupportPainterRaycaster } from '../brushes/SupportPainterRaycaster';
 import { getTriangleVertices } from '../core/geometryUtils';
+import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { ColorSlot, EntityHUDState, EyedropperState, PaintRegion } from '../core/types';
+import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../state/islandPromotion';
+import { useSupportPainterStore } from '../state/store';
+import { setPainterHoverState, setPainterHudScreenPos } from './viewportHoverState';
 
 export interface RegionHudMetrics {
   faceCount: number;
@@ -145,4 +152,63 @@ export function buildEntityHudHoverState(
     meanOverhangAngleDeg: metrics.meanOverhangAngleDeg,
     presetLabel: slot?.presetId ?? undefined,
   };
+}
+
+/** Promotes the overhang component containing `faceIndex` into a painted ROI when available. */
+export function tryPromoteOverhangAtFace(
+  modelId: string,
+  mesh: THREE.Mesh,
+  faceIndex: number,
+  treeManager: OverlayTreeManager,
+): void {
+  const snap = getIslandAnalysisSnapshot(modelId);
+  if (!snap || snap.overhangIslands.length === 0 || !mesh.geometry) return;
+  const index = getOrBuildOverhangComponentIndex(mesh.geometry, snap.overhangIslands, mesh.matrixWorld);
+  const compIdx = index.faceToComponent[faceIndex];
+  if (compIdx < 0) return;
+  promoteOverhangComponent({
+    modelId, mesh, component: index.components[compIdx], treeManager,
+    adjacencyMap: getOrBuildAdjacencyMap(mesh.geometry),
+  });
+}
+
+/** Updates chalk-line hover, eyedropper loupe, and select-mode entity HUD during pointer movement. */
+export function syncPointerHoverHuds(
+  modelId: string,
+  mesh: THREE.Mesh,
+  camera: THREE.Camera,
+  currentMouse: THREE.Vector2,
+  screenPos: { x: number; y: number },
+  isDragging: boolean,
+  testRaycaster: THREE.Raycaster,
+  getPainterRaycaster: () => SupportPainterRaycaster,
+): void {
+  const s = useSupportPainterStore.getState();
+  if (s.chalkAnchor) {
+    const hit = getCachedClipAwareMeshHit(testRaycaster, mesh, currentMouse.x, currentMouse.y, camera);
+    if (hit) {
+      setPainterHoverState({
+        modelId,
+        faceIds: typeof hit.faceIndex === 'number' ? [hit.faceIndex] : [],
+        point: toLocalPoint(hit.point, mesh.matrixWorld),
+        normal: hit.face?.normal?.clone(),
+        faceIndex: hit.faceIndex ?? undefined,
+      });
+    }
+  }
+  if (s.eyedropper.active || s.brush.toolMode === 'eyedropper') {
+    setPainterHudScreenPos(screenPos.x, screenPos.y);
+    const patch = buildEyedropperHoverPatch(getPainterRaycaster().pickAtMouse(currentMouse, camera, mesh), screenPos, s.regions, s.slots);
+    if (hasEyedropperSemanticChange(s.eyedropper, patch)) s.setEyedropper(patch);
+  }
+  if (!isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
+    setPainterHudScreenPos(screenPos.x, screenPos.y);
+    const picked = getPainterRaycaster().pickAtMouse(currentMouse, camera, mesh);
+    if (!picked?.regionId) { if (s.entityHud?.visible) s.setEntityHud(null); }
+    else if (!s.entityHud?.visible || s.entityHud.regionId !== picked.regionId) {
+      s.setEntityHud(buildEntityHudHoverState(mesh, picked, screenPos, s.regions, s.slots));
+    }
+  } else if (s.brush.toolMode !== 'select' && s.entityHud?.visible) {
+    s.setEntityHud(null);
+  }
 }

@@ -29,7 +29,7 @@ export function sliderValueToRadius(sliderVal: number): number {
 
 /** Clamps a typed brush radius value into `[0.1, 100.0]` mm. */
 export function clampBrushRadius(value: number): number {
-  if (!Number.isFinite(value)) return 2.0;
+  if (!Number.isFinite(value)) return 0.5;
   return Math.max(MIN_BRUSH_RADIUS_MM, Math.min(MAX_BRUSH_RADIUS_MM, Math.round(value * 10) / 10));
 }
 
