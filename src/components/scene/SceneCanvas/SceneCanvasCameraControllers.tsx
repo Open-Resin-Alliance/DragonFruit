@@ -298,13 +298,17 @@ export function HorizonLock({ enabled }: { enabled: boolean }) {
 
 export function OrbitPivotIndicator({
   visible,
+  suppressed = false,
   color = '#58ff6a',
 }: {
   visible: boolean;
+  suppressed?: boolean;
   color?: string;
 }) {
   const { controls } = useThree();
   const markerRef = React.useRef<THREE.Points>(null);
+  const pointsMaterialRef = React.useRef<THREE.PointsMaterial>(null);
+  const imperativeActiveRef = React.useRef(false);
   const markerPoint = React.useMemo(() => new Float32Array([0, 0, 0]), []);
   const markerTexture = React.useMemo(() => {
     if (typeof document === 'undefined') return null;
@@ -333,8 +337,62 @@ export function OrbitPivotIndicator({
     };
   }, [markerTexture]);
 
+  const isRotatingControls = React.useCallback(() => {
+    const orbitControls = controls as unknown as { state?: number } | null;
+    const state = orbitControls?.state;
+    if (state == null) return true;
+    return state !== 2 && state !== 4 && state !== 5;
+  }, [controls]);
+
+  const syncIndicator = React.useCallback(() => {
+    const active = !suppressed && (visible || imperativeActiveRef.current);
+    if (pointsMaterialRef.current) {
+      pointsMaterialRef.current.opacity = active ? 0.6 : 0;
+    }
+    if (active && markerRef.current && controls && typeof controls === 'object' && 'target' in controls) {
+      const orbit = controls as unknown as { target: THREE.Vector3 };
+      markerRef.current.position.copy(orbit.target);
+    }
+  }, [controls, suppressed, visible]);
+
+  React.useEffect(() => {
+    syncIndicator();
+  }, [syncIndicator]);
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return;
+
+    const handleOrbitStart = () => {
+      imperativeActiveRef.current = !suppressed && isRotatingControls();
+      syncIndicator();
+    };
+    const handleOrbitChange = () => {
+      if (!imperativeActiveRef.current) return;
+      imperativeActiveRef.current = !suppressed && isRotatingControls();
+      syncIndicator();
+    };
+    const handleHide = () => {
+      imperativeActiveRef.current = false;
+      syncIndicator();
+    };
+
+    window.addEventListener('picking-orbit-start', handleOrbitStart);
+    window.addEventListener('picking-orbit-change', handleOrbitChange);
+    window.addEventListener('picking-orbit-end', handleHide);
+    window.addEventListener('picking-pan-start', handleHide);
+    window.addEventListener('blur', handleHide);
+    return () => {
+      window.removeEventListener('picking-orbit-start', handleOrbitStart);
+      window.removeEventListener('picking-orbit-change', handleOrbitChange);
+      window.removeEventListener('picking-orbit-end', handleHide);
+      window.removeEventListener('picking-pan-start', handleHide);
+      window.removeEventListener('blur', handleHide);
+    };
+  }, [isRotatingControls, suppressed, syncIndicator]);
+
   useFrame(() => {
-    if (!visible) return;
+    if (suppressed) return;
+    if (!visible && !imperativeActiveRef.current) return;
     if (!markerRef.current) return;
     if (!controls || typeof controls !== 'object' || !('target' in controls)) return;
 
@@ -351,13 +409,14 @@ export function OrbitPivotIndicator({
         />
       </bufferGeometry>
       <pointsMaterial
+        ref={pointsMaterialRef}
         color={color}
         size={8}
         sizeAttenuation={false}
         map={markerTexture}
         alphaTest={0.5}
         transparent
-        opacity={visible ? 0.6 : 0}
+        opacity={!suppressed && visible ? 0.6 : 0}
         depthTest={false}
         depthWrite={false}
       />

@@ -24,7 +24,7 @@ type CursorOrbitPivotProps = {
   controlsRef: React.RefObject<PivotOrbitControls | null>;
   /** The live orbit target, mirrored from scene state. */
   orbitTarget: [number, number, number];
-  setOrbitTargetFromPoint: (point: THREE.Vector3, options?: { animate?: boolean }) => void;
+  setOrbitTargetFromPoint: (point: THREE.Vector3, options?: { animate?: boolean; commitState?: boolean }) => void;
   /** The world point under the pointer, or null when there is nothing to orbit. */
   resolvePivot: (clientX: number, clientY: number) => THREE.Vector3 | null;
   /** False while another owner of the camera (home, focus, gizmo drag) has it. */
@@ -124,7 +124,7 @@ export function CursorOrbitPivot({
       }
       pickedRef.current.copy(pivot);
       pickedRefValid.current = true;
-      setOrbitTargetFromPoint(pivot, { animate: false });
+      setOrbitTargetFromPoint(pivot, { animate: false, commitState: false });
     };
 
     container.addEventListener('pointerdown', onPointerDown, true);

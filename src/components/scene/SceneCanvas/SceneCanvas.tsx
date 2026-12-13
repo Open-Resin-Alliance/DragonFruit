@@ -1535,7 +1535,6 @@ export function SceneCanvas({
   const [supportGizmoInteractionActive, setSupportGizmoInteractionActive] = React.useState(false);
   const supportGizmoInteractionTimeoutRef = React.useRef<number | null>(null);
   const webGlRecoveryTimeoutRef = React.useRef<number | null>(null);
-  const useReactOrbitInteractionState = !(mode === 'prepare' && transformMode === 'transform');
     const isOrbitInRotateState = React.useCallback(() => {
       if (trackpadGestureActionRef.current != null) {
         return trackpadGestureActionRef.current === 'orbit';
@@ -1909,6 +1908,7 @@ export function SceneCanvas({
   );
   const isSupportPainterStoreActive = useSupportPainterStore((state) => state.isActive);
   const isSupportPainterActive = (mode === 'support' && transformMode === 'supportPainter') || isSupportPainterStoreActive;
+  const useReactOrbitInteractionState = !(mode === 'prepare' && transformMode === 'transform') && !isSupportPainterActive;
 
   const [isCameraBelowBuildPlate, setIsCameraBelowBuildPlate] = React.useState(false);
   const [isCameraFocusTransitionActive, setCameraFocusTransitionActive] = React.useState(false);
@@ -5390,17 +5390,21 @@ export function SceneCanvas({
 
     wheelZoomInteractionActiveRef.current = false;
     setIsWheelZoomInteracting(false);
+    setSupportNavigationActive(spaceMouseNavigationActive || orbitInteractionActiveRef.current);
     window.dispatchEvent(new CustomEvent('picking-zoom-end', {
       detail: { resumeAfterMs: navigationResumeDelayMs },
     }));
-  }, [navigationResumeDelayMs]);
+  }, [navigationResumeDelayMs, spaceMouseNavigationActive]);
 
   const beginWheelZoomInteraction = React.useCallback(() => {
     if (wheelZoomInteractionActiveRef.current) return;
     wheelZoomInteractionActiveRef.current = true;
-    setIsWheelZoomInteracting(true);
+    if (useReactOrbitInteractionState) {
+      setIsWheelZoomInteracting(true);
+    }
+    setSupportNavigationActive(true);
     window.dispatchEvent(new Event('picking-zoom-start'));
-  }, []);
+  }, [useReactOrbitInteractionState]);
 
   // The interaction outlives the last wheel event: the camera is still easing
   // onto the zoom pose, and picking must not resume under a moving camera.
@@ -5412,7 +5416,7 @@ export function SceneCanvas({
     wheelZoomEndTimeoutRef.current = window.setTimeout(() => {
       wheelZoomEndTimeoutRef.current = null;
       forceEndWheelZoomInteraction();
-    }, Math.max(120, cameraPoseTauMs * 3));
+    }, Math.max(WHEEL_ZOOM_POSE_RELEASE_MS + 30, cameraPoseTauMs * 4));
   }, [cameraPoseTauMs, forceEndWheelZoomInteraction]);
 
   const clearPendingTrackpadGestureEnd = React.useCallback(() => {
@@ -5923,6 +5927,7 @@ export function SceneCanvas({
       setIsOrbitRotating(isRotateInteraction);
       setIsOrbitInteracting(true);
     }
+    setSupportNavigationActive(true);
     window.dispatchEvent(new Event('picking-orbit-start'));
     if (!isRotateInteraction) {
       window.dispatchEvent(new Event('picking-pan-start'));
@@ -5939,10 +5944,9 @@ export function SceneCanvas({
     }
     orbitInteractionActiveRef.current = false;
     orbitInteractionMovedRef.current = false;
-    if (useReactOrbitInteractionState) {
-      setIsOrbitInteracting(false);
-      setIsOrbitRotating(false);
-    }
+    setIsOrbitInteracting(false);
+    setIsOrbitRotating(false);
+    setSupportNavigationActive(spaceMouseNavigationActive || wheelZoomInteractionActiveRef.current);
 
     updateCameraBelowBuildPlate();
     onCameraEnd?.();
@@ -5952,7 +5956,7 @@ export function SceneCanvas({
     window.dispatchEvent(new CustomEvent('picking-pan-end', {
       detail: { resumeAfterMs: wasTrackpadGesture ? 0 : navigationResumeDelayMs },
     }));
-  }, [clearPendingTrackpadGestureEnd, mode, navigationResumeDelayMs, onCameraEnd, updateCameraBelowBuildPlate, useReactOrbitInteractionState]);
+  }, [clearPendingTrackpadGestureEnd, mode, navigationResumeDelayMs, onCameraEnd, spaceMouseNavigationActive, updateCameraBelowBuildPlate]);
 
 
 
@@ -8442,7 +8446,10 @@ export function SceneCanvas({
             />
           </ZUpGizmoHelper>
         )}
-        <OrbitPivotIndicator visible={!thumbnailCaptureActive && isOrbitInteracting && isOrbitRotating} />
+        <OrbitPivotIndicator
+          visible={!thumbnailCaptureActive && isOrbitInteracting && isOrbitRotating}
+          suppressed={thumbnailCaptureActive}
+        />
         {cameraInteractionCycleEnabled && (
           <NativeSpaceMouseController
             pivotPoint={selectedSpaceMousePivotPoint}

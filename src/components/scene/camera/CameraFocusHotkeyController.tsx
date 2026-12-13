@@ -340,7 +340,10 @@ export function CameraFocusHotkeyController({
       return;
     }
 
-    const currentTarget = new THREE.Vector3(orbitTarget[0], orbitTarget[1], orbitTarget[2]);
+    const liveTarget = orbitControlsRef.current?.target;
+    const currentTarget = liveTarget
+      ? liveTarget.clone()
+      : new THREE.Vector3(orbitTarget[0], orbitTarget[1], orbitTarget[2]);
     let bestModel = visibleModels[0];
     let bestDistanceSq = Number.POSITIVE_INFINITY;
 
@@ -355,7 +358,7 @@ export function CameraFocusHotkeyController({
 
     const bestSphere = computeModelWorldBoundingSphere(bestModel);
     snapCameraToPoint(bestSphere.center, bestSphere.radius);
-  }, [activeModelId, hoverPointRef, hoveredModelId, isModelFocusable, models, orbitTarget, selectedModelIds, snapCameraToPoint]);
+  }, [activeModelId, hoverPointRef, hoveredModelId, isModelFocusable, models, orbitControlsRef, orbitTarget, selectedModelIds, snapCameraToPoint]);
 
   const isSupportPainterActive = useSupportPainterStore((s) => s.isActive);
   useCameraFocusHotkey(runFocus, { disabled: isSupportPainterActive });

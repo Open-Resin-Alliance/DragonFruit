@@ -14,7 +14,7 @@ type DefaultCameraConfig = {
 type StlLoadCameraIntroState = {
   defaultCamera: DefaultCameraConfig;
   orbitTarget: [number, number, number];
-  setOrbitTargetFromPoint: (point: THREE.Vector3, options?: { animate?: boolean }) => void;
+  setOrbitTargetFromPoint: (point: THREE.Vector3, options?: { animate?: boolean; commitState?: boolean }) => void;
   introBoundsSnapshot: THREE.Box3 | null;
   cameraIntroRunId: number;
   cameraHomeResetRunId: number;
@@ -57,17 +57,19 @@ export function useStlLoadCameraIntro(
   const [introBoundsSnapshot, setIntroBoundsSnapshot] = React.useState<THREE.Box3 | null>(null);
   const [orbitTarget, setOrbitTarget] = React.useState<[number, number, number]>(() => [defaultOrbitTarget.x, defaultOrbitTarget.y, defaultOrbitTarget.z]);
   const orbitTargetRef = React.useRef(new THREE.Vector3(defaultOrbitTarget.x, defaultOrbitTarget.y, defaultOrbitTarget.z));
+  const committedOrbitTargetRef = React.useRef(new THREE.Vector3(defaultOrbitTarget.x, defaultOrbitTarget.y, defaultOrbitTarget.z));
   const orbitTargetAnimFrameRef = React.useRef<number | null>(null);
 
   React.useEffect(() => {
     orbitTargetRef.current.set(orbitTarget[0], orbitTarget[1], orbitTarget[2]);
+    committedOrbitTargetRef.current.set(orbitTarget[0], orbitTarget[1], orbitTarget[2]);
   }, [orbitTarget]);
 
   React.useEffect(() => {
     if (models.length > 0) return;
 
     const target = defaultOrbitTarget;
-    if (orbitTargetRef.current.distanceToSquared(target) < 1e-8) return;
+    if (orbitTargetRef.current.distanceToSquared(target) < 1e-8 && committedOrbitTargetRef.current.distanceToSquared(target) < 1e-8) return;
 
     setOrbitTarget([target.x, target.y, target.z]);
   }, [defaultOrbitTarget, models.length]);
@@ -156,12 +158,17 @@ export function useStlLoadCameraIntro(
     return hasVisible ? unionBox : null;
   }, [models]);
 
-  const setOrbitTargetFromPoint = React.useCallback((point: THREE.Vector3, options?: { animate?: boolean }) => {
+  const setOrbitTargetFromPoint = React.useCallback((point: THREE.Vector3, options?: { animate?: boolean; commitState?: boolean }) => {
     const shouldAnimate = options?.animate ?? true;
+    const commitState = options?.commitState ?? true;
     const start = orbitTargetRef.current.clone();
     const end = point.clone();
 
-    if (start.distanceToSquared(end) < 1e-8) return;
+    if (commitState) {
+      if (start.distanceToSquared(end) < 1e-8 && committedOrbitTargetRef.current.distanceToSquared(end) < 1e-8) return;
+    } else if (start.distanceToSquared(end) < 1e-8) {
+      return;
+    }
 
     if (orbitTargetAnimFrameRef.current !== null) {
       cancelAnimationFrame(orbitTargetAnimFrameRef.current);
@@ -170,7 +177,10 @@ export function useStlLoadCameraIntro(
 
     if (!shouldAnimate) {
       orbitTargetRef.current.copy(end);
-      setOrbitTarget([end.x, end.y, end.z]);
+      if (commitState) {
+        committedOrbitTargetRef.current.copy(end);
+        setOrbitTarget([end.x, end.y, end.z]);
+      }
       return;
     }
 
@@ -184,7 +194,10 @@ export function useStlLoadCameraIntro(
 
       const next = start.clone().lerp(end, eased);
       orbitTargetRef.current.copy(next);
-      setOrbitTarget([next.x, next.y, next.z]);
+      if (commitState) {
+        committedOrbitTargetRef.current.copy(next);
+        setOrbitTarget([next.x, next.y, next.z]);
+      }
 
       if (t < 1) {
         orbitTargetAnimFrameRef.current = requestAnimationFrame(animate);
