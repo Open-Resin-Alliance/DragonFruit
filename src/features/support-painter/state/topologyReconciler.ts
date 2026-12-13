@@ -2,14 +2,36 @@ import type * as THREE from 'three';
 import { getSnapshot } from '@/supports/state';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import { cloneOverlayTreeNodeWithLeafMap } from '../core/overlayTreeUtils';
-import type { ColorSlot, ColorSlotIndex, OverlayTreeNode, PaintRegion } from '../core/types';
+import {
+  cloneOverlayTreeNodeWithLeafMap,
+  collapseHomogeneousSubtrees,
+  hasPaintedLeaf,
+} from '../core/overlayTreeUtils';
+import type { BrushShape, ColorSlot, ColorSlotIndex, OverlayTreeNode, PaintRegion } from '../core/types';
 import { countLinkedSupportsForRoi, reconcileSupportGraphForTopology } from './reconcileSupportGraph';
 import type { SupportReplaceSnapshot } from './roiSupportSync';
 import { createRegionUuid } from './serialization';
-import { computeComponentMetrics, runSubTriangleCCL } from './subTriangleCcl';
+import {
+  computeComponentMetrics,
+  runSubTriangleCCL,
+  type CclComponent,
+  type CclLeafMeta,
+} from './subTriangleCcl';
 
 export const TRANSIENT_STROKE_PREFIX = '__stroke__:';
+export const DEGENERATE_ORPHAN_MAX_LEAVES = 3;
+export const DEGENERATE_ORPHAN_MAX_AREA_MM2 = 0.035;
+export const DEGENERATE_ORPHAN_HARD_AREA_MM2 = 0.005;
+
+export function isDegenerateMicroComponent(
+  metrics: { subTriangleCount: number; surfaceAreaMm2: number },
+): boolean {
+  if (metrics.surfaceAreaMm2 < DEGENERATE_ORPHAN_HARD_AREA_MM2) return true;
+  return (
+    metrics.subTriangleCount <= DEGENERATE_ORPHAN_MAX_LEAVES &&
+    metrics.surfaceAreaMm2 < DEGENERATE_ORPHAN_MAX_AREA_MM2
+  );
+}
 
 export function makeTransientStrokeId(slotId: ColorSlotIndex): string {
   return `${TRANSIENT_STROKE_PREFIX}${slotId}:${createRegionUuid()}`;
@@ -34,6 +56,7 @@ export interface ReconcilePaintTopologyInput {
   strokeRegionId: string;
   strokeSlotId: ColorSlotIndex;
   mode: 'paint' | 'erase';
+  brushShape?: BrushShape;
   newSeamLock: boolean;
   regions: readonly PaintRegion[];
   slots: readonly ColorSlot[];
@@ -121,15 +144,30 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   const mergeRemap = new Map<string, string>();
   const purgedRegionIds = new Set<string>();
   const survivingVictims = new Map<string, { childIds: Set<string>; preStrokeFaceIds: ReadonlySet<number> }>();
-  const macroRewrites: Array<{ faceId: number; node: OverlayTreeNode }> = [];
-  const subRewritesByFace = new Map<number, Map<OverlayTreeNode, string>>();
-  const queueRewrite = (faceId: number, node: OverlayTreeNode, nextId: string, isSubLeaf: boolean) => {
+  const macroRewrites: Array<{ faceId: number; node: OverlayTreeNode | null }> = [];
+  const subRewritesByFace = new Map<number, Map<OverlayTreeNode, string | undefined>>();
+  const queueRewrite = (
+    faceId: number,
+    node: OverlayTreeNode,
+    nextId: string | undefined,
+    isSubLeaf: boolean,
+  ) => {
     if (node.regionId === nextId) return;
-    if (!isSubLeaf) { macroRewrites.push({ faceId, node: { regionId: nextId } }); return; }
+    if (!isSubLeaf) {
+      macroRewrites.push({ faceId, node: nextId !== undefined ? { regionId: nextId } : null });
+      return;
+    }
     let map = subRewritesByFace.get(faceId);
     if (!map) { map = new Map(); subRewritesByFace.set(faceId, map); }
     map.set(node, nextId);
   };
+  const stripComponentLeaves = (comp: CclComponent, leaves: readonly CclLeafMeta[]) => {
+    for (let k = 0; k < comp.leafIndices.length; k++) {
+      const lf = leaves[comp.leafIndices[k]];
+      queueRewrite(lf.faceId, lf.node, undefined, Boolean(lf.uvA));
+    }
+  };
+  const allowOrphanPrune = input.brushShape !== 'facet';
 
   let mergedCount = 0, splitCount = 0, createdCount = 0;
   let nextActiveRegionId: string | null = null;
@@ -182,14 +220,24 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       }
     }
 
+    const compMetrics = components.map((comp) => computeComponentMetrics(comp, leaves, mesh));
+    const hasSurvivingAnchor = components.some(
+      (_, c) => claimedByComp[c].length > 0 || !isDegenerateMicroComponent(compMetrics[c]),
+    );
+
     const splitSiblingCounter = new Map<string, number>();
     for (let c = 0; c < components.length; c++) {
       const comp = components[c];
       const claimable = claimedByComp[c];
       let assignedId: string;
-      const metrics = computeComponentMetrics(comp, leaves, mesh);
+      const metrics = compMetrics[c];
 
       if (claimable.length === 0) {
+        const isNearZero = metrics.surfaceAreaMm2 < 1e-6;
+        if (allowOrphanPrune && (isNearZero || (hasSurvivingAnchor && isDegenerateMicroComponent(metrics)))) {
+          stripComponentLeaves(comp, leaves);
+          continue;
+        }
         assignedId = createRegionUuid();
         let originReg: PaintRegion | undefined;
         for (const rId of comp.regionCounts.keys()) {
@@ -238,14 +286,30 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       regionMap.delete(v.id);
       continue;
     }
+    const victimMetrics = components.map((comp) => computeComponentMetrics(comp, leaves, mesh));
+    if (
+      mode === 'erase' &&
+      components.length === 1 &&
+      victimMetrics[0].surfaceAreaMm2 < DEGENERATE_ORPHAN_HARD_AREA_MM2 &&
+      victimMetrics[0].subTriangleCount <= 2
+    ) {
+      stripComponentLeaves(components[0], leaves);
+      purgedRegionIds.add(v.id);
+      regionMap.delete(v.id);
+      continue;
+    }
     const childIds = new Set<string>([v.id]);
-    regionMap.set(v.id, { ...v, ...computeComponentMetrics(components[0], leaves, mesh) });
+    regionMap.set(v.id, { ...v, ...victimMetrics[0] });
     for (let k = 1; k < components.length; k++) {
+      if (allowOrphanPrune && isDegenerateMicroComponent(victimMetrics[k])) {
+        stripComponentLeaves(components[k], leaves);
+        continue;
+      }
       const childId = createRegionUuid();
       childIds.add(childId);
       regionMap.set(childId, {
         id: childId, modelId, name: `${v.name} (${k + 1})`, slotId: v.slotId,
-        visible: v.visible, locked: false, createdAt: Date.now(), ...computeComponentMetrics(components[k], leaves, mesh),
+        visible: v.visible, locked: false, createdAt: Date.now(), ...victimMetrics[k],
       });
       splitCount++;
       for (let li = 0; li < components[k].leafIndices.length; li++) {
@@ -263,7 +327,9 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
       const updates: Array<{ faceId: number; node: OverlayTreeNode | null }> = [];
       for (const [faceId, leafMap] of subRewritesByFace.entries()) {
         const root = treeManager.getFaceNode(faceId);
-        if (root) updates.push({ faceId, node: cloneOverlayTreeNodeWithLeafMap(root, leafMap) });
+        if (!root) continue;
+        const collapsed = collapseHomogeneousSubtrees(cloneOverlayTreeNodeWithLeafMap(root, leafMap));
+        updates.push({ faceId, node: hasPaintedLeaf(collapsed) ? collapsed : null });
       }
       treeManager.applyFaceNodeBatch(updates);
     }

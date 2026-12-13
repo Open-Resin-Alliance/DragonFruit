@@ -23,7 +23,7 @@ import type {
   SlotPipelineConfig,
   SupportCandidate,
 } from '../core/types';
-import { executePipeline, extractWorldRoiGeometry } from '../engine';
+import { executePipeline, extractWorldRoiGeometry, mergePartialPipelineResult } from '../engine';
 import { useSupportPainterStore } from '../state/store';
 import { clearModelDirtySinceBuild } from '../viewport/viewportHoverState';
 import {
@@ -268,6 +268,20 @@ function placeSingleCandidateOnDraft(
   return { ok: false, failure: { candidate, reason: primary.reason, code: primary.code } };
 }
 
+function resolveStoredPipelineResult(
+  modelId: string,
+  nextResult: PipelineExecutionResult,
+  regions: readonly PaintRegion[],
+  regionIds?: readonly string[],
+): PipelineExecutionResult {
+  if (!regionIds || regionIds.length === 0) return nextResult;
+  const store = useSupportPainterStore.getState();
+  const prev = store.currentModelId === modelId
+    ? store.lastPipelineResult
+    : (store.pipelineResultsByModel.get(modelId) ?? null);
+  return mergePartialPipelineResult(prev, nextResult, new Set(regionIds), new Set(regions.map((r) => r.id)));
+}
+
 /**
  * Dry-run preview: extracts painted world ROI geometry, executes the candidate
  * pipeline, stores results for preview visualization, and mutates ZERO support entities.
@@ -277,9 +291,10 @@ export function previewSupportsFromPainter(
   mesh: THREE.Mesh,
   options?: PainterPreviewOptions,
 ): PipelineExecutionResult {
+  const { regions } = getModelPainterData(modelId);
   const { pipelineResult } = runPainterPipelineForModel(modelId, mesh, getSnapshot(), options);
   const store = useSupportPainterStore.getState();
-  store.setPipelineResult(pipelineResult, modelId);
+  store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
   store.setShowCandidatePreview(true);
   return pipelineResult;
 }
@@ -391,7 +406,7 @@ export function buildSupportsFromPainter(
   }
 
   const store = useSupportPainterStore.getState();
-  store.setPipelineResult(pipelineResult, modelId);
+  store.setPipelineResult(resolveStoredPipelineResult(modelId, pipelineResult, regions, options?.regionIds), modelId);
   store.setFailedCandidates(failedCandidates, modelId);
   store.setShowCandidatePreview(false);
   clearModelDirtySinceBuild(modelId);

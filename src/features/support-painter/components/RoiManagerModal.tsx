@@ -88,7 +88,7 @@ export const RoiManagerModal: React.FC = () => {
   const supportCountByRoi = useMemo(() => {
     const map = new Map<string, number>();
     for (const key of MODEL_ID_COLLECTION_KEYS) {
-      if (key === 'roots' || key === 'braces') continue;
+      if (key === 'roots' || key === 'braces' || key === 'kickstands') continue;
       const collection = supportState[key];
       if (!collection) continue;
       for (const entity of Object.values(collection)) {

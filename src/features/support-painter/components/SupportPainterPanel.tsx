@@ -141,7 +141,6 @@ export const SupportPainterPanel: React.FC = () => {
                   selectedRegionIds={selectedRegionIds}
                   activeSlotId={activeSlotId}
                   isolation={isolation}
-                  lastPipelineResult={lastPipelineResult}
                   onSelectRegion={selectRegion}
                   onRenameRegion={(id, name) => updateRegion(id, { name })}
                   onReassignRegionSlot={reassignRegionSlot}

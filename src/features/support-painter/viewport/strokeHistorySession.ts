@@ -1,7 +1,7 @@
 import type * as THREE from 'three';
 import type { ClientAdjacencyMap } from '../brushes/meshAdjacency';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import type { ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
+import type { BrushShape, ColorSlot, ColorSlotIndex, PaintRegion, SerializedPaintRegion } from '../core/types';
 import { createRegionUuid, serializePaintRegions } from '../state/serialization';
 import { useSupportPainterStore } from '../state/store';
 import { makeTransientStrokeId, reconcilePaintTopology } from '../state/topologyReconciler';
@@ -12,6 +12,7 @@ export interface BeginStrokeSessionInput {
   modelId: string;
   treeManager: OverlayTreeManager;
   mode: 'paint' | 'erase';
+  brushShape?: BrushShape;
   strokeSlotId: ColorSlotIndex;
   newSeamLock: boolean;
   regions: readonly PaintRegion[];
@@ -30,6 +31,7 @@ export interface ActiveStrokeContext {
 interface PendingDeltaStroke {
   modelId: string;
   mode: 'paint' | 'erase';
+  brushShape?: BrushShape;
   strokeSlotId: ColorSlotIndex;
   strokeRegionId: string;
   newSeamLock: boolean;
@@ -129,7 +131,7 @@ export class StrokeHistorySession {
   }
 
   public begin(input: BeginStrokeSessionInput): ActiveStrokeContext {
-    const { modelId, treeManager, mode, strokeSlotId, newSeamLock, regions, slots, activeRegionId, activeBrushName } = input;
+    const { modelId, treeManager, mode, brushShape, strokeSlotId, newSeamLock, regions, slots, activeRegionId, activeBrushName } = input;
     treeManager.beginDeltaCapture();
     const strokeRegionId = mode === 'erase' ? 'erase' : makeTransientStrokeId(strokeSlotId);
     const lockedRegionIds = computeLockedRegionIds(regions, slots);
@@ -138,6 +140,7 @@ export class StrokeHistorySession {
     this.pending = {
       modelId,
       mode,
+      brushShape,
       strokeSlotId,
       strokeRegionId,
       newSeamLock,
@@ -175,6 +178,7 @@ export class StrokeHistorySession {
       strokeRegionId: snap.strokeRegionId,
       strokeSlotId: snap.strokeSlotId,
       mode: snap.mode,
+      brushShape: snap.brushShape,
       newSeamLock: snap.newSeamLock,
       regions: snap.beforeRegionsRaw,
       slots: snap.slots,

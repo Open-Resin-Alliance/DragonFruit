@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownUp, Crosshair, ExternalLink, MoreHorizontal, Pencil, RefreshCw, ScanEye, Search, Trash2, X,
 } from 'lucide-react';
@@ -13,11 +13,9 @@ import { StructuredDialogModal } from '@/components/ui/StructuredDialogModal';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getPresetList, subscribeToPresets } from '@/supports/Settings/presets';
 import type { SupportPreset } from '@/supports/Settings/types';
-import { getSnapshot as getSupportSnapshot, subscribe as subscribeSupports } from '@/supports/state';
-import { MODEL_ID_COLLECTION_KEYS } from '@/supports/supportTypeRegistry';
 import { buildSupportsFromPainter } from '../builder/painterSupportBuilder';
 import type {
-  ColorSlot, ColorSlotIndex, IsolationState, PaintRegion, PipelineExecutionResult, SlotPipelineConfig,
+  ColorSlot, ColorSlotIndex, IsolationState, PaintRegion, SlotPipelineConfig,
 } from '../core/types';
 import { getRegionMinZ } from '../state/serialization';
 import { focusPainterRoiInViewport, getPainterViewportContext } from '../viewport/cameraFocusHelper';
@@ -48,7 +46,6 @@ export interface RoiListTabProps {
   selectedRegionIds: readonly string[];
   activeSlotId: ColorSlotIndex;
   isolation: IsolationState;
-  lastPipelineResult: PipelineExecutionResult | null;
   onSelectRegion: (
     regionId: string,
     opts?: { ctrlKey?: boolean; metaKey?: boolean; shiftKey?: boolean; orderedIds?: readonly string[] },
@@ -63,13 +60,12 @@ export interface RoiListTabProps {
 
 export const RoiListTab: React.FC<RoiListTabProps> = ({
   currentModelId, regions, slots, slotConfigs, activeRegionId, selectedRegionIds, activeSlotId, isolation,
-  lastPipelineResult, onSelectRegion, onRenameRegion, onReassignRegionSlot, onDeleteRegions,
+  onSelectRegion, onRenameRegion, onReassignRegionSlot, onDeleteRegions,
   onUpdateIsolation, onClearSlotPaint, onClearModelPaint,
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
   const focusSeq = useRoiListFocusSeq();
-  const supportState = useSyncExternalStore(subscribeSupports, getSupportSnapshot, getSupportSnapshot);
   const [studioPresets, setStudioPresets] = useState<SupportPreset[]>(() => getPresetList());
 
   const [zSort, setZSort] = useState<ZSortMode>('default');
@@ -94,31 +90,6 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
       searchInputRef.current?.focus();
     }
   }, [focusSeq, searchOpen]);
-
-  const candidateCountByRoi = useMemo(() => {
-    const map = new Map<string, number>();
-    if (!lastPipelineResult) return map;
-    for (const c of lastPipelineResult.acceptedCandidates) {
-      if (c.regionId) map.set(c.regionId, (map.get(c.regionId) ?? 0) + 1);
-    }
-    return map;
-  }, [lastPipelineResult]);
-
-  const supportCountByRoi = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const key of MODEL_ID_COLLECTION_KEYS) {
-      if (key === 'roots' || key === 'braces') continue;
-      const collection = supportState[key];
-      if (!collection) continue;
-      for (const entity of Object.values(collection)) {
-        const tagged = entity as { roiId?: string; modelId?: string };
-        if (!tagged.roiId) continue;
-        if (currentModelId && tagged.modelId && tagged.modelId !== currentModelId) continue;
-        map.set(tagged.roiId, (map.get(tagged.roiId) ?? 0) + 1);
-      }
-    }
-    return map;
-  }, [supportState, currentModelId]);
 
   const displayedRegions = useMemo(() => {
     const q = searchOpen ? searchQuery.trim().toLowerCase() : '';
@@ -323,8 +294,6 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
               isSelected={selectedSet.has(region.id)}
               isIsolated={isolation.isIsolated && isolation.isolatedRegionId === region.id}
               isRenaming={renamingId === region.id}
-              candidateCount={candidateCountByRoi.get(region.id) ?? 0}
-              supportCount={supportCountByRoi.get(region.id) ?? 0}
               onSelect={(e) => onSelectRegion(region.id, { ctrlKey: e.ctrlKey, metaKey: e.metaKey, shiftKey: e.shiftKey, orderedIds })}
               onStartRename={() => setRenamingId(region.id)}
               onCancelRename={() => setRenamingId(null)}

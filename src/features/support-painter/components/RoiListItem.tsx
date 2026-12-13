@@ -19,8 +19,6 @@ const formatFallbackRoiName = (shortId: string, t: TranslateFn) => t(msg`ROI ${s
 const formatTrisArea = (trisFormatted: string, areaFormatted: string, t: TranslateFn) =>
   t(msg`${trisFormatted} tris · ${areaFormatted}`);
 const formatSlotOption = (slotId: number, slotName: string, t: TranslateFn) => t(msg`[${slotId}] ${slotName}`);
-const formatPtsBadge = (countFormatted: string, t: TranslateFn) => t(msg`${countFormatted} pts`);
-const formatSupBadge = (countFormatted: string, t: TranslateFn) => t(msg`${countFormatted} sup`);
 const formatBlockerTooltip = (bufferMm: string, t: TranslateFn) => t(msg`Support Blocker · ${bufferMm} mm standoff`);
 const formatPerimeterStage = (mode: string, t: TranslateFn) => t(msg`Perimeter [${mode}]`);
 const formatStageWithSize = (stageLabel: string, spacing: string, sizeLabel: string, t: TranslateFn) =>
@@ -91,8 +89,6 @@ export interface RoiListItemProps {
   isSelected: boolean;
   isIsolated?: boolean;
   isRenaming?: boolean;
-  candidateCount?: number;
-  supportCount?: number;
   onSelect: (e: React.MouseEvent) => void;
   onStartRename?: () => void;
   onCancelRename?: () => void;
@@ -102,7 +98,7 @@ export interface RoiListItemProps {
 
 export const RoiListItem: React.FC<RoiListItemProps> = ({
   region, slots, slotConfig, studioPresets, isSelected, isIsolated = false, isRenaming = false,
-  candidateCount = 0, supportCount = 0, onSelect, onStartRename, onCancelRename, onRename, onReassignSlot,
+  onSelect, onStartRename, onCancelRename, onRename, onReassignSlot,
 }) => {
   const { _ } = useLingui();
   const fmt = useLocaleFormat();
@@ -199,7 +195,7 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
         )}
       </div>
 
-      {/* Line 2: Compact Stack Name dropdown with hover tooltip + optional pts/sup counts */}
+      {/* Line 2: Compact Stack Name dropdown with hover tooltip */}
       <div className="flex items-center justify-between gap-1.5 min-w-0" onClick={(e) => e.stopPropagation()}>
         <div
           className="relative flex-1 min-w-0"
@@ -229,21 +225,6 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
             </div>
           )}
         </div>
-
-        {(candidateCount > 0 || supportCount > 0) && (
-          <div className="flex items-center gap-1 shrink-0 font-mono tabular-nums text-[9px]">
-            {candidateCount > 0 && (
-              <span data-testid={`roi-candidates-${region.id}`} className="px-1 rounded" style={{ background: 'var(--surface-2)', color: 'var(--accent)' }}>
-                {formatPtsBadge(fmt.number(candidateCount), _)}
-              </span>
-            )}
-            {supportCount > 0 && (
-              <span data-testid={`roi-supports-${region.id}`} className="px-1 rounded" style={{ background: 'var(--surface-2)', color: 'var(--success)' }}>
-                {formatSupBadge(fmt.number(supportCount), _)}
-              </span>
-            )}
-          </div>
-        )}
       </div>
     </div>
   );

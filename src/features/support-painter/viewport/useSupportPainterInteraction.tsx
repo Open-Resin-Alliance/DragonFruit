@@ -158,6 +158,7 @@ export function useSupportPainterInteraction(
         modelId,
         treeManager,
         mode,
+        brushShape: s.brush.shape,
         strokeSlotId: s.activeSlotId,
         newSeamLock: getNewSeamLock(),
         regions: s.regions,

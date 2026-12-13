@@ -16,7 +16,9 @@ export {
   type BoundaryIsland,
 } from './perimeterHelpers';
 export { processPerimeter, type ProcessPerimeterOptions } from './PerimeterProcessor';
-export { executePipeline, PipelineExecutor, type PipelineExecutionInput } from './PipelineExecutor';
+export {
+  executePipeline, mergePartialPipelineResult, PipelineExecutor, type PipelineExecutionInput,
+} from './PipelineExecutor';
 export {
   computeLocalPlaneBasis, distanceSqPointToSegment3D, extractRoiTriangles,
   projectPlanePointOntoTriangles, snapPointToRoiTriangles,

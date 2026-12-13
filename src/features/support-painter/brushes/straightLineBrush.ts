@@ -16,7 +16,7 @@ export type StraightLineStampCallback = (
 export interface StraightLineOptions {
   /** Maximum permitted view-depth jump in mm before a ray hit is rejected as a discontinuity. */
   maxDepthJumpMm?: number;
-  /** Minimum dot product between face normal and vector toward camera (default: `0.05`). */
+  /** Minimum dot product between face normal and vector toward camera (default: `0.15`). */
   frontFacingDotThreshold?: number;
   /** Maximum NDC spacing between consecutive ray samples (default: `0.005`). */
   minScreenStepNdc?: number;
@@ -34,7 +34,7 @@ export interface StraightLineStrokeStats {
  * into camera NDC space and raycasts across the BVH manifold.
  *
  * Enforces:
- * - front-facing normal culling (`dot > 0.05`)
+ * - front-facing normal culling (`dot > 0.15`)
  * - view-depth discontinuity rejection (prevents bleeding onto occluded or deep background surfaces)
  * - scale-invariant step density via `mmPerMeshUnit(mesh)`
  */
@@ -83,7 +83,7 @@ export function paintStraightLineScreenSpace(
   const minScreenStep = Math.max(1e-4, options.minScreenStepNdc ?? 0.005);
   const nSteps = Math.max(2, Math.ceil(d3D / (0.5 * rLocal)), Math.ceil(dScreen / minScreenStep));
 
-  const frontDotThreshold = options.frontFacingDotThreshold ?? 0.05;
+  const frontDotThreshold = options.frontFacingDotThreshold ?? 0.15;
   const maxDepthJumpMm = options.maxDepthJumpMm ?? Math.max(radiusMm * 3, 2.0);
 
   const camOrigin = new THREE.Vector3().setFromMatrixPosition(camera.matrixWorld);

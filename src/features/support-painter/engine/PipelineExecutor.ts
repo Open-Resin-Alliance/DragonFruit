@@ -27,11 +27,15 @@ export interface PipelineExecutionInput {
   seed?: number;
 }
 
+interface ResolvedRegionUnit {
+  regionId?: string;
+  faceIds: number[];
+}
+
 interface ResolvedSlotWork {
   slotId: ColorSlotIndex;
   config: SlotPipelineConfig;
-  faceIds: number[];
-  primaryRegionId?: string;
+  regionUnits: ResolvedRegionUnit[];
 }
 
 function normalizeSlotConfigMap(
@@ -65,7 +69,8 @@ function computeGeometryZBounds(geometry: THREE.BufferGeometry): { zMin: number;
 
 function runModifierOperation(
   op: ModifierStageConfig,
-  work: ResolvedSlotWork,
+  slotId: ColorSlotIndex,
+  unit: ResolvedRegionUnit,
   input: PipelineExecutionInput,
   zMin: number,
   zMax: number,
@@ -73,13 +78,13 @@ function runModifierOperation(
 ): SupportCandidate[] {
   const common = {
     geometry: input.worldGeometry,
-    triangleIds: work.faceIds,
+    triangleIds: unit.faceIds,
     transferCurve: op.transferCurve,
     zMin,
     zMax,
     baseSpacingMm: op.transferCurve.baseSpacingMm,
-    slotId: work.slotId,
-    regionId: work.primaryRegionId,
+    slotId,
+    regionId: unit.regionId,
     stageId: op.id,
     presetId: op.presetId ?? null,
   };
@@ -125,9 +130,11 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
   const { zMin, zMax } = input.zBounds ?? computeGeometryZBounds(input.worldGeometry);
   const seed = input.seed ?? 42;
 
-  // Assemble per-slot triangle indices from either regionFaceIndices+regions or slotFaceIndices.
+  // Assemble per-slot & per-region triangle indices from regionFaceIndices+regions or legacy slotFaceIndices.
   const facesBySlot = new Map<ColorSlotIndex, Set<number>>();
   const primaryRegionBySlot = new Map<ColorSlotIndex, string>();
+  const regionUnitsBySlot = new Map<ColorSlotIndex, ResolvedRegionUnit[]>();
+  const faceToRegionId = new Map<number, string>();
 
   const addSlotFaces = (slotId: ColorSlotIndex, faces: number[], regionId?: string) => {
     let bucket = facesBySlot.get(slotId);
@@ -146,13 +153,29 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
       const region = input.regions[i];
       if (!region.visible) continue;
       const faces = input.regionFaceIndices.get(region.id);
-      if (faces && faces.length > 0) addSlotFaces(region.slotId, faces, region.id);
+      if (!faces || faces.length === 0) continue;
+      addSlotFaces(region.slotId, faces, region.id);
+      for (let f = 0; f < faces.length; f++) faceToRegionId.set(faces[f], region.id);
+      let units = regionUnitsBySlot.get(region.slotId);
+      if (!units) {
+        units = [];
+        regionUnitsBySlot.set(region.slotId, units);
+      }
+      units.push({ regionId: region.id, faceIds: faces });
     }
   }
 
   if (input.slotFaceIndices) {
     input.slotFaceIndices.forEach((faces, slotId) => {
-      if (faces.length > 0) addSlotFaces(slotId, faces);
+      if (faces.length === 0) return;
+      addSlotFaces(slotId, faces);
+      const existing = regionUnitsBySlot.get(slotId);
+      if (!existing || existing.length === 0) {
+        regionUnitsBySlot.set(slotId, [{ regionId: undefined, faceIds: faces }]);
+      } else {
+        const extra = faces.filter((f) => !faceToRegionId.has(f));
+        if (extra.length > 0) existing.push({ regionId: undefined, faceIds: extra });
+      }
     });
   }
 
@@ -176,11 +199,13 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
   facesBySlot.forEach((faceSet, slotId) => {
     const cfg = configMap.get(slotId);
     if (!cfg || cfg.isBlocker || faceSet.size === 0) return;
+    const units = regionUnitsBySlot.get(slotId);
     enforcerSlots.push({
       slotId,
       config: cfg,
-      faceIds: Array.from(faceSet),
-      primaryRegionId: primaryRegionBySlot.get(slotId),
+      regionUnits: units && units.length > 0
+        ? units
+        : [{ regionId: primaryRegionBySlot.get(slotId), faceIds: Array.from(faceSet) }],
     });
   });
   enforcerSlots.sort((a, b) => a.slotId - b.slotId);
@@ -190,7 +215,7 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
   const blockedCandidates: RejectedCandidate[] = [];
   const stageMetrics: StageExecutionMetric[] = [];
 
-  // 3. Execute each slot's ordered operations array directly (multiple cards per type supported).
+  // 3. Execute each slot's ordered operations per ROI unit while sharing SuppressionIndex across the slot.
   for (let sIdx = 0; sIdx < enforcerSlots.length; sIdx++) {
     const work = enforcerSlots[sIdx];
     const ops = work.config.operations;
@@ -200,41 +225,50 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
       if (!op.enabled) continue;
 
       const stageStart = performance.now();
-      const rawCandidates = runModifierOperation(
-        op,
-        work,
-        input,
-        zMin,
-        zMax,
-        seed + work.slotId * 131 + opIdx * 17,
-      );
-
+      let stageSeq = 0;
+      let generatedCount = 0;
       let acceptedCount = 0;
       let suppressedCount = 0;
       let blockedCount = 0;
 
-      for (let c = 0; c < rawCandidates.length; c++) {
-        const cand = rawCandidates[c];
-        const res = suppressionIndex.tryInsert(cand, op.suppression);
-        if (res.accepted) {
-          acceptedCandidates.push(cand);
-          acceptedCount++;
-        } else if (res.reason === 'culled_by_blocker') {
-          blockedCandidates.push({
-            candidate: cand,
-            reason: 'culled_by_blocker',
-            blockerFaceId: res.blockerFaceId,
-            distanceMm: res.distanceMm,
-          });
-          blockedCount++;
-        } else {
-          suppressedCandidates.push({
-            candidate: cand,
-            reason: res.reason ?? 'suppressed_by_priority',
-            suppressingCandidateId: res.suppressingCandidateId,
-            distanceMm: res.distanceMm,
-          });
-          suppressedCount++;
+      for (let regIdx = 0; regIdx < work.regionUnits.length; regIdx++) {
+        const regUnit = work.regionUnits[regIdx];
+        const rawCandidates = runModifierOperation(
+          op,
+          work.slotId,
+          regUnit,
+          input,
+          zMin,
+          zMax,
+          seed + work.slotId * 131 + opIdx * 17 + regIdx * 31,
+        );
+        generatedCount += rawCandidates.length;
+
+        for (let c = 0; c < rawCandidates.length; c++) {
+          const cand = rawCandidates[c];
+          cand.regionId = faceToRegionId.get(cand.faceId) ?? regUnit.regionId ?? cand.regionId;
+          cand.id = `${op.id}_s${work.slotId}_${++stageSeq}`;
+          const res = suppressionIndex.tryInsert(cand, op.suppression);
+          if (res.accepted) {
+            acceptedCandidates.push(cand);
+            acceptedCount++;
+          } else if (res.reason === 'culled_by_blocker') {
+            blockedCandidates.push({
+              candidate: cand,
+              reason: 'culled_by_blocker',
+              blockerFaceId: res.blockerFaceId,
+              distanceMm: res.distanceMm,
+            });
+            blockedCount++;
+          } else {
+            suppressedCandidates.push({
+              candidate: cand,
+              reason: res.reason ?? 'suppressed_by_priority',
+              suppressingCandidateId: res.suppressingCandidateId,
+              distanceMm: res.distanceMm,
+            });
+            suppressedCount++;
+          }
         }
       }
 
@@ -242,7 +276,7 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
         stageId: op.id,
         type: op.type,
         slotId: work.slotId,
-        generatedCount: rawCandidates.length,
+        generatedCount,
         acceptedCount,
         suppressedCount,
         blockedCount,
@@ -257,6 +291,59 @@ export function executePipeline(input: PipelineExecutionInput): PipelineExecutio
     blockedCandidates,
     stageMetrics,
     totalDurationMs: performance.now() - pipelineStart,
+  };
+}
+
+/**
+ * Merges a partial ROI rebuild/preview result into a previous full-model result,
+ * retaining untouched valid ROIs while replacing entries for `replacedRegionIds`.
+ */
+export function mergePartialPipelineResult(
+  prev: PipelineExecutionResult | null,
+  next: PipelineExecutionResult,
+  replacedRegionIds: ReadonlySet<string>,
+  validRegionIds: ReadonlySet<string>,
+): PipelineExecutionResult {
+  if (!prev) return next;
+  const keepPrev = (regionId: string | undefined): boolean =>
+    Boolean(regionId && validRegionIds.has(regionId) && !replacedRegionIds.has(regionId));
+
+  const acceptedCandidates = [
+    ...prev.acceptedCandidates.filter((c) => keepPrev(c.regionId)),
+    ...next.acceptedCandidates,
+  ];
+  const suppressedCandidates = [
+    ...prev.suppressedCandidates.filter((r) => keepPrev(r.candidate.regionId)),
+    ...next.suppressedCandidates,
+  ];
+  const blockedCandidates = [
+    ...prev.blockedCandidates.filter((r) => keepPrev(r.candidate.regionId)),
+    ...next.blockedCandidates,
+  ];
+
+  const metricMeta = new Map<string, StageExecutionMetric>();
+  for (const m of prev.stageMetrics) {
+    metricMeta.set(`${m.slotId}:${m.stageId}`, { ...m, generatedCount: 0, acceptedCount: 0, suppressedCount: 0, blockedCount: 0 });
+  }
+  for (const m of next.stageMetrics) {
+    metricMeta.set(`${m.slotId}:${m.stageId}`, { ...m, generatedCount: 0, acceptedCount: 0, suppressedCount: 0, blockedCount: 0 });
+  }
+  const bump = (slotId: ColorSlotIndex, stageId: string, field: 'acceptedCount' | 'suppressedCount' | 'blockedCount') => {
+    const entry = metricMeta.get(`${slotId}:${stageId}`);
+    if (!entry) return;
+    entry[field]++;
+    entry.generatedCount++;
+  };
+  for (const c of acceptedCandidates) bump(c.slotId, c.stageId, 'acceptedCount');
+  for (const r of suppressedCandidates) bump(r.candidate.slotId, r.candidate.stageId, 'suppressedCount');
+  for (const r of blockedCandidates) bump(r.candidate.slotId, r.candidate.stageId, 'blockedCount');
+
+  return {
+    acceptedCandidates,
+    suppressedCandidates,
+    blockedCandidates,
+    stageMetrics: Array.from(metricMeta.values()),
+    totalDurationMs: next.totalDurationMs,
   };
 }
 
