@@ -954,7 +954,8 @@ function StlMeshComponent({
 
   const isSupportPainterStoreActive = useSupportPainterStore((state) => state.isActive);
   const isSupportPainterActive = mode === 'support' && (transformMode === 'supportPainter' || isSupportPainterStoreActive);
-  useSupportPainterInteraction(internalMeshRef, isSupportPainterActive && !!isActiveModel, modelId);
+  const detachActivePainterPointerHandlers = Boolean(isSupportPainterActive && isActiveModel);
+  useSupportPainterInteraction(internalMeshRef, detachActivePainterPointerHandlers, modelId);
 
   // The model's own mesh and its cavity live beside the node, not in its
   // `userData`: three deep-copies `userData` through JSON on every clone, which
@@ -1131,6 +1132,21 @@ function StlMeshComponent({
   const schedulePointerHover = React.useCallback((next: boolean) => {
     setIsPointerHovered((prev) => (prev === next ? prev : next));
   }, []);
+
+  React.useEffect(() => {
+    if (!detachActivePainterPointerHandlers) return;
+    schedulePointerHover(false);
+    onModelHoverPointChange?.(null);
+    onModelHoverModelChange?.(null);
+    emitImmediateModelHover(null);
+    onSupportHover?.(null);
+  }, [
+    detachActivePainterPointerHandlers,
+    onModelHoverModelChange,
+    onModelHoverPointChange,
+    onSupportHover,
+    schedulePointerHover,
+  ]);
 
   // Use a group for proper gizmo positioning
   // Group has the transform, mesh inside is offset to center the geometry
@@ -1461,7 +1477,7 @@ function StlMeshComponent({
         geometry={renderGeometry}
         position={meshLocalOffset}
         renderOrder={baseShaderType === 'xray' ? 10010 : isSupportDimmed ? 2 : 0}
-        onClick={(e) => {
+        onClick={detachActivePainterPointerHandlers ? undefined : (e) => {
           if (isSupportShiftGesture(e)) {
             // In support mode, Shift+click on an inactive ghost should explicitly
             // switch active model, even when close-range pass-through is enabled.
@@ -1608,7 +1624,7 @@ function StlMeshComponent({
             onSupportClick(clickHit);
           }
         }}
-        onPointerMove={(e) => {
+        onPointerMove={detachActivePainterPointerHandlers ? undefined : (e) => {
           if (isSupportShiftGesture(e)) {
             if ((mode === 'prepare' || mode === 'support') && transformMode === 'hollowing' && onHolePunchHover) {
               onHolePunchHover(null);
@@ -1804,7 +1820,7 @@ function StlMeshComponent({
             onSupportHover(hoverHit);
           }
         }}
-        onPointerOut={(e) => {
+        onPointerOut={detachActivePainterPointerHandlers ? undefined : (e) => {
           const stillOverAnyModel = Array.isArray(e.intersections)
             && e.intersections.some((entry) => !!entry?.object?.userData?.modelId);
 
@@ -1832,7 +1848,7 @@ function StlMeshComponent({
             onSupportHover(null);
           }
         }}
-        onPointerDown={(e) => {
+        onPointerDown={detachActivePainterPointerHandlers ? undefined : (e) => {
           if (isSupportShiftGesture(e)) {
             return;
           }
@@ -2151,6 +2167,7 @@ function StlMeshComponent({
         position={meshLocalOffset}
         visible={mode === 'support'}
         isPainterActive={isSupportPainterActive && !!isActiveModel}
+        forceDoubleSide={Boolean(interiorView || shaderType === 'xray' || shaderType === 'wireframe')}
         meshRef={internalMeshRef}
       />
 

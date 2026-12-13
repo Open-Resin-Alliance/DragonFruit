@@ -1,6 +1,54 @@
 import * as THREE from 'three';
 import { getSceneClip, type SceneClip } from '@/features/slicing/sceneClipStore';
 
+type FirstHitRaycaster = THREE.Raycaster & { firstHitOnly?: boolean };
+
+const Z_SLAB_EPS = 1e-4;
+const PARALLEL_DZ_EPS = 1e-9;
+
+// 1-slot per-frame raycast cache (zero heap allocs on lookup)
+const _cacheCamWorld = new Float64Array(16);
+const _cacheCamProj = new Float64Array(16);
+const _cacheMeshWorld = new Float64Array(16);
+const _scratchNdc = new THREE.Vector2();
+let _cacheValid = false;
+let _cacheMeshUuid = '';
+let _cacheGeomUuid = '';
+let _cacheNdcX = NaN;
+let _cacheNdcY = NaN;
+let _cacheClipLower: number | null = null;
+let _cacheClipUpper: number | null = null;
+let _cacheHit: THREE.Intersection | null = null;
+
+function mat16Equals(cached: Float64Array, elements: ArrayLike<number>): boolean {
+  for (let i = 0; i < 16; i++) {
+    if (cached[i] !== elements[i]) return false;
+  }
+  return true;
+}
+
+function mat16Copy(dst: Float64Array, elements: ArrayLike<number>): void {
+  for (let i = 0; i < 16; i++) dst[i] = elements[i];
+}
+
+function resolveClipBounds(
+  clipLower?: number | null,
+  clipUpper?: number | null,
+): { lower: number | null; upper: number | null } {
+  if (clipLower === undefined && clipUpper === undefined) {
+    return getSceneClip();
+  }
+  return { lower: clipLower ?? null, upper: clipUpper ?? null };
+}
+
+/** Clears the 1-slot shared per-frame clip-aware raycast cache. */
+export function clearClipAwareRaycastCache(): void {
+  _cacheValid = false;
+  _cacheMeshUuid = '';
+  _cacheGeomUuid = '';
+  _cacheHit = null;
+}
+
 /** Returns `true` when `worldZ` lies outside the active `[lower, upper]` clip band. */
 export function isWorldZClipped(worldZ: number, clip: SceneClip = getSceneClip()): boolean {
   return (clip.lower !== null && worldZ < clip.lower) || (clip.upper !== null && worldZ > clip.upper);
@@ -12,9 +60,161 @@ export function intersectMeshClipAware(
   mesh: THREE.Mesh,
   clip: SceneClip = getSceneClip(),
 ): THREE.Intersection[] {
-  const hits = raycaster.intersectObject(mesh, false);
-  if (clip.lower === null && clip.upper === null) return hits;
-  return hits.filter((hit) => !isWorldZClipped(hit.point.z, clip));
+  if (clip.lower === null && clip.upper === null) {
+    return raycaster.intersectObject(mesh, false);
+  }
+  const r = raycaster as FirstHitRaycaster;
+  const prevFirst = r.firstHitOnly;
+  r.firstHitOnly = false;
+  try {
+    const hits = raycaster.intersectObject(mesh, false);
+    return hits.filter((hit) => !isWorldZClipped(hit.point.z, clip));
+  } finally {
+    r.firstHitOnly = prevFirst;
+  }
+}
+
+/**
+ * Analytically clamps the ray `[near, far]` to the active world Z-slab `[clipLower, clipUpper]`
+ * and runs `firstHitOnly = true` BVH traversal, restoring `near`, `far`, and `firstHitOnly`
+ * in `finally`. Falls back to `intersectMeshClipAware` if a straddling triangle hits in the
+ * boundary epsilon margin outside `[clipLower, clipUpper]`.
+ */
+export function intersectMeshClipAwareFirst(
+  raycaster: THREE.Raycaster,
+  mesh: THREE.Mesh,
+  clipLower?: number | null,
+  clipUpper?: number | null,
+): THREE.Intersection | null {
+  const { lower: zLow, upper: zHigh } = resolveClipBounds(clipLower, clipUpper);
+  const r = raycaster as FirstHitRaycaster;
+  const origNear = raycaster.near;
+  const origFar = raycaster.far;
+  const origFirst = r.firstHitOnly;
+
+  if (zLow === null && zHigh === null) {
+    r.firstHitOnly = true;
+    try {
+      const hits = raycaster.intersectObject(mesh, false);
+      return hits.length > 0 ? hits[0] : null;
+    } finally {
+      r.firstHitOnly = origFirst;
+    }
+  }
+
+  if (zLow !== null && zHigh !== null && zLow > zHigh) {
+    return null;
+  }
+
+  const oz = raycaster.ray.origin.z;
+  const dz = raycaster.ray.direction.z;
+  let tMin = origNear;
+  let tMax = origFar;
+
+  if (Math.abs(dz) < PARALLEL_DZ_EPS) {
+    if ((zLow !== null && oz < zLow) || (zHigh !== null && oz > zHigh)) {
+      return null;
+    }
+  } else if (dz > 0) {
+    if (zLow !== null) {
+      const tLow = (zLow - Z_SLAB_EPS - oz) / dz;
+      if (tLow > tMin) tMin = tLow;
+    }
+    if (zHigh !== null) {
+      const tHigh = (zHigh + Z_SLAB_EPS - oz) / dz;
+      if (tHigh < tMax) tMax = tHigh;
+    }
+  } else {
+    if (zLow !== null) {
+      const tLow = (zLow - Z_SLAB_EPS - oz) / dz;
+      if (tLow < tMax) tMax = tLow;
+    }
+    if (zHigh !== null) {
+      const tHigh = (zHigh + Z_SLAB_EPS - oz) / dz;
+      if (tHigh > tMin) tMin = tHigh;
+    }
+  }
+
+  if (tMin > tMax) {
+    return null;
+  }
+
+  let candidate: THREE.Intersection | null = null;
+  raycaster.near = tMin;
+  raycaster.far = tMax;
+  r.firstHitOnly = true;
+  try {
+    const hits = raycaster.intersectObject(mesh, false);
+    candidate = hits.length > 0 ? hits[0] : null;
+  } finally {
+    raycaster.near = origNear;
+    raycaster.far = origFar;
+    r.firstHitOnly = origFirst;
+  }
+
+  if (!candidate) return null;
+  const clip: SceneClip = { lower: zLow, upper: zHigh };
+  if (!isWorldZClipped(candidate.point.z, clip)) {
+    return candidate;
+  }
+
+  const fallbackHits = intersectMeshClipAware(raycaster, mesh, clip);
+  return fallbackHits.length > 0 ? fallbackHits[0] : null;
+}
+
+/**
+ * 1-slot per-frame clip-aware raycast cache keyed by `(mesh.uuid, geometry.uuid, ndcX, ndcY,
+ * camera.matrixWorld, camera.projectionMatrix, mesh.matrixWorld, clipLower, clipUpper)`.
+ */
+export function getCachedClipAwareMeshHit(
+  raycaster: THREE.Raycaster,
+  mesh: THREE.Mesh,
+  ndcX: number,
+  ndcY: number,
+  camera: THREE.Camera,
+  clipLower?: number | null,
+  clipUpper?: number | null,
+): THREE.Intersection | null {
+  const { lower: zLow, upper: zHigh } = resolveClipBounds(clipLower, clipUpper);
+  mesh.updateMatrixWorld();
+  camera.updateMatrixWorld();
+
+  const geomUuid = mesh.geometry?.uuid ?? '';
+  const camWorldEl = camera.matrixWorld.elements;
+  const camProjEl = camera.projectionMatrix.elements;
+  const meshWorldEl = mesh.matrixWorld.elements;
+
+  if (
+    _cacheValid &&
+    _cacheMeshUuid === mesh.uuid &&
+    _cacheGeomUuid === geomUuid &&
+    _cacheNdcX === ndcX &&
+    _cacheNdcY === ndcY &&
+    _cacheClipLower === zLow &&
+    _cacheClipUpper === zHigh &&
+    mat16Equals(_cacheCamWorld, camWorldEl) &&
+    mat16Equals(_cacheCamProj, camProjEl) &&
+    mat16Equals(_cacheMeshWorld, meshWorldEl)
+  ) {
+    return _cacheHit;
+  }
+
+  _scratchNdc.set(ndcX, ndcY);
+  raycaster.setFromCamera(_scratchNdc, camera);
+  const hit = intersectMeshClipAwareFirst(raycaster, mesh, zLow, zHigh);
+
+  _cacheValid = true;
+  _cacheMeshUuid = mesh.uuid;
+  _cacheGeomUuid = geomUuid;
+  _cacheNdcX = ndcX;
+  _cacheNdcY = ndcY;
+  _cacheClipLower = zLow;
+  _cacheClipUpper = zHigh;
+  mat16Copy(_cacheCamWorld, camWorldEl);
+  mat16Copy(_cacheCamProj, camProjEl);
+  mat16Copy(_cacheMeshWorld, meshWorldEl);
+  _cacheHit = hit;
+  return hit;
 }
 
 /**

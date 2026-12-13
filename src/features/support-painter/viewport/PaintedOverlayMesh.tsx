@@ -3,7 +3,7 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import * as THREE from 'three';
 import { useFrame } from '@react-three/fiber';
-import { getSceneClipPlanes } from '@/features/slicing/sceneClipStore';
+import { getSceneClip, getSceneClipPlanes, subscribeSceneClip } from '@/features/slicing/sceneClipStore';
 import { DEFAULT_COLOR_SLOTS, type PaintRegion } from '../core/types';
 import { getOrCreateOverlayTreeManager, peekOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import {
@@ -12,16 +12,18 @@ import {
   createOverlayBufferPool,
   disposeHoverBufferPool,
   disposeOverlayBufferPool,
+  disposeSharedPositionGeometry,
   populateHoverPool,
   populateOverlayPool,
   type HoverBufferPool,
   type OverlayBufferPool,
 } from './overlayBufferPool';
-import { createRoiMetallicMaterial, setOverlayMaterialTime } from './overlayShaders';
-import { useOverhangPromoteMode, usePainterHoverState } from './viewportHoverState';
+import { createRoiMetallicMaterial, setOverlayMaterialSide, setOverlayMaterialTime } from './overlayShaders';
+import { getPainterHoverSeq, getPainterHoverSnapshot, useOverhangPromoteMode } from './viewportHoverState';
 
 const EMPTY_REGIONS: readonly PaintRegion[] = [];
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
+const NO_STENCIL_USER_DATA = { noStencil: true } as const;
 
 export interface PaintedOverlayMeshProps {
   modelId: string;
@@ -29,8 +31,15 @@ export interface PaintedOverlayMeshProps {
   position?: [number, number, number] | THREE.Vector3;
   visible?: boolean;
   isPainterActive?: boolean;
+  forceDoubleSide?: boolean;
   meshRef?: React.RefObject<THREE.Mesh | null>;
   matrixWorld?: THREE.Matrix4;
+}
+
+function resolveOverlaySide(forceDoubleSide: boolean): THREE.Side {
+  if (forceDoubleSide) return THREE.DoubleSide;
+  const clip = getSceneClip();
+  return clip.lower !== null || clip.upper !== null ? THREE.DoubleSide : THREE.FrontSide;
 }
 
 export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
@@ -39,6 +48,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   position,
   visible = true,
   isPainterActive = false,
+  forceDoubleSide = false,
   meshRef,
   matrixWorld,
 }) => {
@@ -55,7 +65,6 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const brush = useSupportPainterStore((s) => s.brush);
   const isolation = useSupportPainterStore((s) => s.isolation);
 
-  const hoverState = usePainterHoverState(modelId);
   const overhangPromoteMode = useOverhangPromoteMode();
 
   const regions = currentModelId === modelId ? activeRegions : (regionsByModel.get(modelId) ?? EMPTY_REGIONS);
@@ -68,10 +77,14 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
   const overlayMeshRef = useRef<THREE.Mesh>(null);
   const hoverMeshRef = useRef<THREE.Mesh>(null);
   const overhangMeshRef = useRef<THREE.Mesh>(null);
+  const hoverMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const overhangMatRef = useRef<THREE.MeshBasicMaterial>(null);
 
   const poolRef = useRef<OverlayBufferPool | null>(null);
   const hoverPoolRef = useRef<HoverBufferPool | null>(null);
   const overhangGeomRef = useRef<THREE.BufferGeometry | null>(null);
+  const lastHoverSeqRef = useRef<number>(-1);
+  const lastHoverGeomRef = useRef<THREE.BufferGeometry | null>(null);
 
   const planes = getSceneClipPlanes();
   const treeFaceCount = useMemo(
@@ -79,6 +92,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     [modelId, overlayVersion],
   );
   const effectiveVisible = visible && (isPainterActive || regions.length > 0 || treeFaceCount > 0);
+  const initialSide = resolveOverlaySide(forceDoubleSide);
 
   useEffect(() => {
     return () => {
@@ -86,16 +100,16 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
       poolRef.current = null;
       disposeHoverBufferPool(hoverPoolRef.current);
       hoverPoolRef.current = null;
-      overhangGeomRef.current?.dispose();
+      disposeSharedPositionGeometry(overhangGeomRef.current);
       overhangGeomRef.current = null;
     };
   }, []);
 
-  // 1. Overhang pre-shading mask (active painter mode only)
+  // 1. Overhang pre-shading mask (active painter mode only, zero-copy shared VBO)
   useEffect(() => {
     const mesh = overhangMeshRef.current;
     if (overhangGeomRef.current) {
-      overhangGeomRef.current.dispose();
+      disposeSharedPositionGeometry(overhangGeomRef.current);
       overhangGeomRef.current = null;
     }
 
@@ -119,7 +133,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
 
     return () => {
       if (overhangGeomRef.current === geom) overhangGeomRef.current = null;
-      geom.dispose();
+      disposeSharedPositionGeometry(geom);
     };
   }, [brush.overhangAngleDeg, brush.overhangOnly, effectiveVisible, geometry, isPainterActive, matrixWorld, meshRef]);
 
@@ -157,31 +171,65 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     }
   }, [activeRegionId, effectiveVisible, geometry, isPainterActive, isolation, modelId, overlayVersion, regions, slots]);
 
-  // 3. Hover preview highlight (active painter mode only)
+  // 3. Reset imperative hover sync when visibility/activity/geometry changes
   useEffect(() => {
-    const mesh = hoverMeshRef.current;
-    if (!effectiveVisible || !isPainterActive || !hoverState || hoverState.faceIds.length === 0) {
+    lastHoverSeqRef.current = -1;
+    if (!effectiveVisible || !isPainterActive) {
       if (hoverPoolRef.current) hoverPoolRef.current.geometry.setDrawRange(0, 0);
-      if (mesh) mesh.visible = false;
-      return;
+      if (hoverMeshRef.current) hoverMeshRef.current.visible = false;
     }
-
-    if (!hoverPoolRef.current) hoverPoolRef.current = createHoverBufferPool(3072);
-    const vertCount = populateHoverPool(hoverPoolRef.current, geometry, hoverState.faceIds);
-    if (mesh) {
-      mesh.geometry = hoverPoolRef.current.geometry;
-      mesh.visible = vertCount > 0;
-    }
-  }, [effectiveVisible, geometry, hoverState, isPainterActive]);
+  }, [effectiveVisible, geometry, isPainterActive]);
 
   const metallicMaterial = useMemo(() => createRoiMetallicMaterial(planes), [planes]);
   useEffect(() => () => metallicMaterial.dispose(), [metallicMaterial]);
 
+  // 4. Dynamically switch FrontSide <-> DoubleSide on Z-clip / X-ray / wireframe / interior view
+  useEffect(() => {
+    const applySide = () => {
+      const nextSide = resolveOverlaySide(forceDoubleSide);
+      setOverlayMaterialSide(overlayMeshRef.current?.material, nextSide);
+      setOverlayMaterialSide(hoverMatRef.current ?? undefined, nextSide);
+      setOverlayMaterialSide(overhangMatRef.current ?? undefined, nextSide);
+    };
+    applySide();
+    return subscribeSceneClip(applySide);
+  }, [forceDoubleSide, metallicMaterial]);
+
   useFrame((frameState) => {
     if (!effectiveVisible) return;
+
+    // Imperatively sync hover preview highlight with 0 React re-renders
+    if (isPainterActive) {
+      const seq = getPainterHoverSeq();
+      if (seq !== lastHoverSeqRef.current || lastHoverGeomRef.current !== geometry) {
+        lastHoverSeqRef.current = seq;
+        lastHoverGeomRef.current = geometry;
+        const hoverMesh = hoverMeshRef.current;
+        const hoverState = getPainterHoverSnapshot(modelId);
+        if (!hoverState || hoverState.faceIds.length === 0) {
+          if (hoverPoolRef.current) hoverPoolRef.current.geometry.setDrawRange(0, 0);
+          if (hoverMesh) hoverMesh.visible = false;
+        } else {
+          if (!hoverPoolRef.current) hoverPoolRef.current = createHoverBufferPool(3072);
+          const idxCount = populateHoverPool(hoverPoolRef.current, geometry, hoverState.faceIds);
+          if (hoverMesh) {
+            hoverMesh.geometry = hoverPoolRef.current.geometry;
+            hoverMesh.visible = idxCount > 0;
+          }
+        }
+      }
+    }
+
+    // Gate uTime updates: only advance when an animated visual is actually visible
     const mesh = overlayMeshRef.current;
     if (mesh && mesh.visible) {
-      setOverlayMaterialTime(mesh.material, frameState.clock.getElapsedTime());
+      const hasAnimatedVisual =
+        (isPainterActive && (activeRegionId !== null || (isolation.isIsolated && isolation.isolatedRegionId !== null))) ||
+        Boolean(hoverMeshRef.current?.visible) ||
+        Boolean(overhangMeshRef.current?.visible);
+      if (hasAnimatedVisual) {
+        setOverlayMaterialTime(mesh.material, frameState.clock.getElapsedTime());
+      }
     }
   });
 
@@ -191,13 +239,14 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
     : (brush.toolMode === 'erase' ? '#FF2222' : (activeSlot?.color ?? '#38BDF8'));
 
   return (
-    <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST}>
-      <mesh ref={overhangMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false}>
+    <group position={position} visible={effectiveVisible} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
+      <mesh ref={overhangMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
         <meshBasicMaterial
+          ref={overhangMatRef}
           color="#a83232"
           transparent
           opacity={0.38}
-          side={THREE.DoubleSide}
+          side={initialSide}
           depthWrite={false}
           clippingPlanes={planes}
           polygonOffset
@@ -205,12 +254,13 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
           polygonOffsetUnits={-0.5}
         />
       </mesh>
-      <mesh ref={hoverMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false}>
+      <mesh ref={hoverMeshRef} renderOrder={1001} raycast={NOOP_RAYCAST} visible={false} userData={NO_STENCIL_USER_DATA}>
         <meshBasicMaterial
+          ref={hoverMatRef}
           color={hoverColor}
           transparent
           opacity={0.35}
-          side={THREE.DoubleSide}
+          side={initialSide}
           depthWrite={false}
           clippingPlanes={planes}
           polygonOffset
@@ -224,6 +274,7 @@ export const PaintedOverlayMesh: React.FC<PaintedOverlayMeshProps> = ({
         renderOrder={1001}
         raycast={NOOP_RAYCAST}
         visible={false}
+        userData={NO_STENCIL_USER_DATA}
       />
     </group>
   );

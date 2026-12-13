@@ -4807,7 +4807,7 @@ export function SceneCanvas({
   const isDropAnimating = Object.keys(entryDropOffsets).length > 0;
   const dynamicDpr: [number, number] = isLinux
     ? [1, 1]
-    : (isIntroAnimating || isDropAnimating || isGizmoDragging || isGizmoRetargeting)
+    : (isIntroAnimating || isDropAnimating || isGizmoDragging || isGizmoRetargeting || isSupportPainterActive)
       ? [1, 1.5]
       : [1, 10];
 
@@ -5227,7 +5227,7 @@ export function SceneCanvas({
    */
   const worldSupportExcludeModelId = activeModelId;
   const worldSupportExcludeModelIds = supportProxyExcludeModelIds;
-  const suppressSupportProxyPointerInteraction = supportCreationModeActive || !modelPickerEnabled;
+  const suppressSupportProxyPointerInteraction = supportCreationModeActive || isSupportPainterActive || !modelPickerEnabled;
   // Supports and raft answer hover and presses like their model in the tools that
   // select by clicking the model: Select and Move.
   const supportsAnswerPointer = transformMode === 'select' || transformMode === 'transform';
@@ -6931,11 +6931,11 @@ export function SceneCanvas({
           enabled={gpuPickingTest}
           mode={mode}
           transformMode={transformMode}
-          interactionEnabled={cameraInteractionCycleEnabled && modelPickerEnabled}
+          interactionEnabled={cameraInteractionCycleEnabled && modelPickerEnabled && !isSupportPainterActive}
         >
           <SupportShaderWarmup />
-          <PickingStateSyncer enabled={cameraInteractionCycleEnabled} />
-          <PickingEmptySpaceHoverResetter enabled={cameraInteractionCycleEnabled && (mode === 'prepare' || mode === 'support')} />
+          <PickingStateSyncer enabled={cameraInteractionCycleEnabled && !isSupportPainterActive} />
+          <PickingEmptySpaceHoverResetter enabled={cameraInteractionCycleEnabled && !isSupportPainterActive && (mode === 'prepare' || mode === 'support')} />
 
           {/* Selection Provider - manages model selection state */}
           <SelectionProvider initialSelection={activeModelId || 'default-model'}>

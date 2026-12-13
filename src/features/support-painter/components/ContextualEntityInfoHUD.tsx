@@ -1,6 +1,6 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Crosshair, ScanEye } from 'lucide-react';
 import { useLingui } from '@lingui/react';
@@ -13,6 +13,7 @@ import { getPresetById } from '@/supports/Settings/presets';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
 import { useSupportPainterStore } from '../state/store';
 import { focusPainterRoiInViewport } from '../viewport/cameraFocusHelper';
+import { subscribePainterHudScreenPos, type HudScreenPos } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
@@ -32,8 +33,20 @@ export const ContextualEntityInfoHUD: React.FC = () => {
   const regions = useSupportPainterStore((s) => s.regions);
   const isolation = useSupportPainterStore((s) => s.isolation);
   const setIsolation = useSupportPainterStore((s) => s.setIsolation);
+  const hudRootRef = useRef<HTMLDivElement>(null);
+  const isHudVisible = Boolean(isActive && entityHud && entityHud.visible);
 
-  if (!isActive || !entityHud || !entityHud.visible || typeof document === 'undefined') return null;
+  useEffect(() => {
+    if (!isHudVisible) return;
+    const applyPos = (pos: HudScreenPos) => {
+      if (hudRootRef.current) {
+        hudRootRef.current.style.transform = `translate3d(${pos.x + 16}px, ${pos.y - 40}px, 0)`;
+      }
+    };
+    return subscribePainterHudScreenPos(applyPos);
+  }, [isHudVisible]);
+
+  if (!isHudVisible || !entityHud || typeof document === 'undefined') return null;
 
   const slot = entityHud.slotId !== undefined
     ? slots.find((s) => s.id === entityHud.slotId)
@@ -58,11 +71,11 @@ export const ContextualEntityInfoHUD: React.FC = () => {
 
   return createPortal(
     <div
+      ref={hudRootRef}
       data-testid="contextual-entity-info-hud"
-      className="fixed z-40 pointer-events-auto select-none"
+      className="fixed top-0 left-0 z-40 pointer-events-auto select-none"
       style={{
-        left: `${entityHud.screenPosition.x + 16}px`,
-        top: `${entityHud.screenPosition.y - 40}px`,
+        transform: `translate3d(${entityHud.screenPosition.x + 16}px, ${entityHud.screenPosition.y - 40}px, 0)`,
       }}
     >
       <div

@@ -29,7 +29,23 @@ export function computeRegionHudMetrics(
   region: PaintRegion,
 ): RegionHudMetrics {
   const faceCount = region.faceIds.size;
-  if (faceCount === 0 || !mesh.geometry) {
+  if (faceCount === 0) {
+    return { faceCount: 0, surfaceAreaMm2: 0, meanOverhangAngleDeg: 0 };
+  }
+  if (
+    typeof region.surfaceAreaMm2 === 'number' &&
+    Number.isFinite(region.surfaceAreaMm2) &&
+    region.surfaceAreaMm2 >= 0 &&
+    typeof region.meanOverhangDeg === 'number' &&
+    Number.isFinite(region.meanOverhangDeg)
+  ) {
+    return {
+      faceCount,
+      surfaceAreaMm2: region.surfaceAreaMm2,
+      meanOverhangAngleDeg: region.meanOverhangDeg,
+    };
+  }
+  if (!mesh.geometry) {
     return { faceCount: 0, surfaceAreaMm2: 0, meanOverhangAngleDeg: 0 };
   }
 
@@ -91,6 +107,18 @@ export function buildEyedropperHoverPatch(
     hoveredRegionId: picked?.regionId ?? null,
     hoveredSlotId: reg?.slotId ?? null,
   };
+}
+
+/** Returns `true` when semantic eyedropper fields changed (excluding screen pointer coordinates). */
+export function hasEyedropperSemanticChange(
+  prev: EyedropperState,
+  patch: Partial<EyedropperState>,
+): boolean {
+  return (
+    prev.hoveredSlotId !== (patch.hoveredSlotId ?? null) ||
+    prev.hoveredRegionId !== (patch.hoveredRegionId ?? null) ||
+    prev.hoveredColor !== (patch.hoveredColor ?? null)
+  );
 }
 
 /** Builds an Entity HUD state payload for Select-mode hover inspection. */

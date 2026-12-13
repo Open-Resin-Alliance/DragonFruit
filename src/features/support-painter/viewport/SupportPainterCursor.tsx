@@ -4,8 +4,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { useFrame, useThree } from '@react-three/fiber';
 import { Line } from '@react-three/drei';
+import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
-import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
+import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap } from '../brushes/meshAdjacency';
 import { walkSmartFill, walkSmartSurface } from '../brushes/smartFillFlood';
 import { mmPerMeshUnit } from '../core/geometryUtils';
@@ -19,7 +20,6 @@ import {
   useEphemeralEraseHeld,
   useLassoPreviewState,
   useOverhangPromoteMode,
-  usePainterHoverState,
 } from './viewportHoverState';
 
 export * from './cursorReticleMath';
@@ -33,10 +33,57 @@ export interface SupportPainterCursorProps {
 
 const Z_UP = new THREE.Vector3(0, 0, 1);
 const NOOP_RAYCAST: THREE.Mesh['raycast'] = () => {};
+const NO_STENCIL_USER_DATA = { noStencil: true } as const;
 const _invMatrix = new THREE.Matrix4();
 const _localPoint = new THREE.Vector3();
 const _viewDirWorld = new THREE.Vector3();
 const _cameraDirLocal = new THREE.Vector3();
+
+interface IdleGateSnapshot {
+  valid: boolean;
+  meshUuid: string;
+  ndcX: number;
+  ndcY: number;
+  camWorld: Float64Array;
+  camProj: Float64Array;
+  meshWorld: Float64Array;
+  brushShape: BrushSettings['shape'];
+  toolMode: BrushSettings['toolMode'];
+  radiusMm: number;
+  smartFillMode: BrushSettings['smartFillMode'];
+  smartSurface: boolean;
+  smartFillAngleDeg: number;
+  overhangOnly: boolean;
+  overhangAngleDeg: number;
+  ridgeAngleDeg: number | undefined;
+  ridgeConvexity: BrushSettings['ridgeConvexity'];
+  useMacroNormals: boolean | undefined;
+  clipLower: number | null;
+  clipUpper: number | null;
+  activeSlotId: number;
+  overhangPromoteMode: boolean;
+  strokeActive: boolean;
+}
+
+function createIdleGateSnapshot(): IdleGateSnapshot {
+  return {
+    valid: false, meshUuid: '', ndcX: NaN, ndcY: NaN,
+    camWorld: new Float64Array(16), camProj: new Float64Array(16), meshWorld: new Float64Array(16),
+    brushShape: 'smartFill', toolMode: 'paint', radiusMm: 0, smartFillMode: 'planar',
+    smartSurface: true, smartFillAngleDeg: 0, overhangOnly: false, overhangAngleDeg: 0,
+    ridgeAngleDeg: undefined, ridgeConvexity: undefined, useMacroNormals: undefined,
+    clipLower: null, clipUpper: null, activeSlotId: -1, overhangPromoteMode: false, strokeActive: false,
+  };
+}
+
+function mat16Eq(a: Float64Array, b: ArrayLike<number>): boolean {
+  for (let i = 0; i < 16; i++) if (a[i] !== b[i]) return false;
+  return true;
+}
+
+function mat16Set(dst: Float64Array, src: ArrayLike<number>): void {
+  for (let i = 0; i < 16; i++) dst[i] = src[i];
+}
 
 function computeHoverFaces(
   brush: BrushSettings,
@@ -93,6 +140,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const ringMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const areaRingMatRef = useRef<THREE.MeshBasicMaterial>(null);
   const lastHoverFaceRef = useRef<number | null>(null);
+  const idleGateRef = useRef<IdleGateSnapshot | null>(null);
   const [liveHoverPoint, setLiveHoverPoint] = useState<THREE.Vector3 | null>(null);
 
   const brush = useSupportPainterStore((s) => s.brush);
@@ -101,7 +149,6 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const activeSlotId = useSupportPainterStore((s) => (s.currentModelId === modelId ? s.activeSlotId : (s.activeSlotIdByModel.get(modelId) ?? 1)));
   const chalkAnchor = useSupportPainterStore((s) => s.chalkAnchor);
 
-  const hoverState = usePainterHoverState(modelId);
   const lassoSession = useLassoPreviewState(modelId);
   const ephemeralEraseHeld = useEphemeralEraseHeld();
   const overhangPromoteMode = useOverhangPromoteMode();
@@ -113,7 +160,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   const showCursor = overhangPromoteMode || (brush.toolMode !== 'select' && brush.toolMode !== 'eyedropper');
   const reticleColor = overhangPromoteMode ? '#FFA500' : brushColor;
   const needsLiveHover = Boolean(visible && (chalkAnchor || (lassoSession && lassoSession.localPoints.length > 0)));
-  const hoverPoint = (needsLiveHover ? liveHoverPoint : null) ?? hoverState?.point ?? null;
+  const hoverPoint = needsLiveHover ? liveHoverPoint : null;
 
   const chalkQuaternion = useMemo(() => {
     if (!chalkAnchor) return new THREE.Quaternion();
@@ -121,11 +168,15 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     return new THREE.Quaternion().setFromUnitVectors(Z_UP, n.lengthSq() < 1e-8 ? Z_UP : n.normalize());
   }, [chalkAnchor]);
 
-  useEffect(() => { lastHoverFaceRef.current = null; }, [brush, modelId, overhangPromoteMode]);
+  useEffect(() => {
+    lastHoverFaceRef.current = null;
+    if (idleGateRef.current) idleGateRef.current.valid = false;
+  }, [brush, modelId, overhangPromoteMode]);
 
   useEffect(() => {
     if (!visible) {
       pointerPosRef.current = null;
+      if (idleGateRef.current) idleGateRef.current.valid = false;
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) {
         lastHoverFaceRef.current = null;
@@ -145,6 +196,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     };
     const onLeave = () => {
       pointerPosRef.current = null;
+      if (idleGateRef.current) idleGateRef.current.valid = false;
       setLiveHoverPoint(null);
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
@@ -164,29 +216,92 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       return;
     }
+    const strokeActive = isSupportPainterStrokeActive();
     if (ringMatRef.current) ringMatRef.current.opacity = 0.75 + 0.25 * Math.sin(frameState.clock.getElapsedTime() * 8.0);
-    if (areaRingMatRef.current) areaRingMatRef.current.opacity = isSupportPainterStrokeActive() ? 0.45 : 0.92;
+    if (areaRingMatRef.current) areaRingMatRef.current.opacity = strokeActive ? 0.45 : 0.92;
 
     const mesh = meshRef.current;
     if (chalkPinGroupRef.current && mesh) {
       chalkPinGroupRef.current.scale.setScalar(Math.max(0.01, brush.radiusMm / mmPerMeshUnit(mesh)));
     }
-    if (!pointerPosRef.current || !mesh || !mesh.geometry) {
+    const pointerPos = pointerPosRef.current;
+    if (!pointerPos || !mesh || !mesh.geometry) {
+      if (idleGateRef.current) idleGateRef.current.valid = false;
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
       return;
     }
 
     mesh.updateMatrixWorld();
-    raycaster.setFromCamera(pointerPosRef.current, camera);
-    const intersects = intersectMeshClipAware(raycaster, mesh);
-    if (intersects.length === 0) {
+    camera.updateMatrixWorld();
+    const clip = getSceneClip();
+    if (!idleGateRef.current) idleGateRef.current = createIdleGateSnapshot();
+    const gate = idleGateRef.current;
+
+    const camW = camera.matrixWorld.elements;
+    const camP = camera.projectionMatrix.elements;
+    const meshW = mesh.matrixWorld.elements;
+
+    // Stationary idle gate: skip raycast & hover work when pointer, camera, mesh, brush, clip & stroke state are unchanged
+    if (
+      gate.valid &&
+      gate.meshUuid === mesh.uuid &&
+      gate.ndcX === pointerPos.x &&
+      gate.ndcY === pointerPos.y &&
+      gate.brushShape === brush.shape &&
+      gate.toolMode === brush.toolMode &&
+      gate.radiusMm === brush.radiusMm &&
+      gate.smartFillMode === brush.smartFillMode &&
+      gate.smartSurface === brush.smartSurface &&
+      gate.smartFillAngleDeg === brush.dihedralAngleDeg &&
+      gate.overhangOnly === brush.overhangOnly &&
+      gate.overhangAngleDeg === brush.overhangAngleDeg &&
+      gate.ridgeAngleDeg === brush.ridgeAngleDeg &&
+      gate.ridgeConvexity === brush.ridgeConvexity &&
+      gate.useMacroNormals === brush.useMacroNormals &&
+      gate.clipLower === clip.lower &&
+      gate.clipUpper === clip.upper &&
+      gate.activeSlotId === activeSlotId &&
+      gate.overhangPromoteMode === overhangPromoteMode &&
+      gate.strokeActive === strokeActive &&
+      mat16Eq(gate.camWorld, camW) &&
+      mat16Eq(gate.camProj, camP) &&
+      mat16Eq(gate.meshWorld, meshW)
+    ) {
+      return;
+    }
+
+    gate.valid = true;
+    gate.meshUuid = mesh.uuid;
+    gate.ndcX = pointerPos.x;
+    gate.ndcY = pointerPos.y;
+    gate.brushShape = brush.shape;
+    gate.toolMode = brush.toolMode;
+    gate.radiusMm = brush.radiusMm;
+    gate.smartFillMode = brush.smartFillMode;
+    gate.smartSurface = brush.smartSurface;
+    gate.smartFillAngleDeg = brush.dihedralAngleDeg;
+    gate.overhangOnly = brush.overhangOnly;
+    gate.overhangAngleDeg = brush.overhangAngleDeg;
+    gate.ridgeAngleDeg = brush.ridgeAngleDeg;
+    gate.ridgeConvexity = brush.ridgeConvexity;
+    gate.useMacroNormals = brush.useMacroNormals;
+    gate.clipLower = clip.lower;
+    gate.clipUpper = clip.upper;
+    gate.activeSlotId = activeSlotId;
+    gate.overhangPromoteMode = overhangPromoteMode;
+    gate.strokeActive = strokeActive;
+    mat16Set(gate.camWorld, camW);
+    mat16Set(gate.camProj, camP);
+    mat16Set(gate.meshWorld, meshW);
+
+    const hit = getCachedClipAwareMeshHit(raycaster, mesh, pointerPos.x, pointerPos.y, camera, clip.lower, clip.upper);
+    if (!hit) {
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
       if (lastHoverFaceRef.current !== null) { lastHoverFaceRef.current = null; setPainterHoverState(null); }
       return;
     }
 
-    const hit = intersects[0];
     _invMatrix.copy(mesh.matrixWorld).invert();
     _localPoint.copy(hit.point).applyMatrix4(_invMatrix);
 
@@ -200,6 +315,15 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       updateCursorNodes(cursorGroupRef.current, centerDotGroupRef.current, _localPoint, hit.point, brushRadiusLocal, isPointReticle, brush.shape, mesh, camera, size.height, hit.face?.normal);
     } else {
       hideCursorNodes(cursorGroupRef.current, centerDotGroupRef.current);
+    }
+
+    // Suppress SmartFill / hover flood work during active paint/erase drag strokes
+    if (strokeActive) {
+      if (lastHoverFaceRef.current !== null) {
+        lastHoverFaceRef.current = null;
+        setPainterHoverState(null);
+      }
+      return;
     }
 
     const hitFace = hit.faceIndex;
@@ -238,30 +362,30 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
   }, [hoverPoint, lassoSession, visible]);
 
   return (
-    <group position={position} visible={visible} raycast={NOOP_RAYCAST}>
-      <group ref={cursorGroupRef} visible={false} raycast={NOOP_RAYCAST}>
+    <group position={position} visible={visible} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
+      <group ref={cursorGroupRef} visible={false} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
         {isPointReticle ? (
           <>
-            <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001}>
+            <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001} userData={NO_STENCIL_USER_DATA}>
               <circleGeometry args={[1, 28]} />
               <meshBasicMaterial color="#0B0F14" transparent opacity={0.88} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
             </mesh>
-            <mesh scale={0.78} raycast={NOOP_RAYCAST} renderOrder={1002}>
+            <mesh scale={0.78} raycast={NOOP_RAYCAST} renderOrder={1002} userData={NO_STENCIL_USER_DATA}>
               <circleGeometry args={[1, 28]} />
               <meshBasicMaterial color="#FFFFFF" transparent opacity={0.96} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
             </mesh>
-            <mesh scale={0.58} raycast={NOOP_RAYCAST} renderOrder={1003}>
+            <mesh scale={0.58} raycast={NOOP_RAYCAST} renderOrder={1003} userData={NO_STENCIL_USER_DATA}>
               <circleGeometry args={[1, 28]} />
               <meshBasicMaterial color={reticleColor} transparent opacity={1.0} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
             </mesh>
           </>
         ) : brush.shape === 'sphere' ? (
-          <mesh raycast={NOOP_RAYCAST}>
+          <mesh raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
             <sphereGeometry args={[1, 24, 24]} />
             <meshBasicMaterial color={reticleColor} transparent opacity={0.35} depthTest={false} depthWrite={false} />
           </mesh>
         ) : (
-          <mesh raycast={NOOP_RAYCAST} renderOrder={1000}>
+          <mesh raycast={NOOP_RAYCAST} renderOrder={1000} userData={NO_STENCIL_USER_DATA}>
             <ringGeometry args={[0.92, 1, 48]} />
             <meshBasicMaterial ref={areaRingMatRef} color={reticleColor} transparent opacity={0.92} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
           </mesh>
@@ -269,12 +393,12 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       </group>
 
       {!isPointReticle && brush.shape !== 'sphere' && (
-        <group ref={centerDotGroupRef} visible={false} raycast={NOOP_RAYCAST}>
-          <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001}>
+        <group ref={centerDotGroupRef} visible={false} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
+          <mesh scale={1.0} raycast={NOOP_RAYCAST} renderOrder={1001} userData={NO_STENCIL_USER_DATA}>
             <circleGeometry args={[1, 20]} />
             <meshBasicMaterial color="#0B0F14" transparent opacity={0.85} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
           </mesh>
-          <mesh scale={0.62} raycast={NOOP_RAYCAST} renderOrder={1002}>
+          <mesh scale={0.62} raycast={NOOP_RAYCAST} renderOrder={1002} userData={NO_STENCIL_USER_DATA}>
             <circleGeometry args={[1, 20]} />
             <meshBasicMaterial color={reticleColor} transparent opacity={0.96} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
           </mesh>
@@ -282,12 +406,12 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       )}
 
       {visible && chalkAnchor && (
-        <group ref={chalkPinGroupRef} position={chalkAnchor.point} quaternion={chalkQuaternion} raycast={NOOP_RAYCAST}>
-          <mesh position={[0, 0, 0.02]} raycast={NOOP_RAYCAST}>
+        <group ref={chalkPinGroupRef} position={chalkAnchor.point} quaternion={chalkQuaternion} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
+          <mesh position={[0, 0, 0.02]} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
             <ringGeometry args={[1.05, 1.25, 48]} />
             <meshBasicMaterial ref={ringMatRef} color={brushColor} transparent opacity={0.85} depthTest={false} side={THREE.DoubleSide} />
           </mesh>
-          <mesh position={[0, 0, 0.05]} raycast={NOOP_RAYCAST}>
+          <mesh position={[0, 0, 0.05]} raycast={NOOP_RAYCAST} userData={NO_STENCIL_USER_DATA}>
             <sphereGeometry args={[0.25, 16, 16]} />
             <meshBasicMaterial color="#FFFFFF" depthTest={false} />
           </mesh>
@@ -295,21 +419,21 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
       )}
 
       {visible && chalkAnchor && hoverPoint && (
-        <Line points={[chalkAnchor.point, hoverPoint]} color={brushColor} lineWidth={2.5} dashed dashScale={4} dashSize={6} gapSize={3} depthTest={false} transparent opacity={0.85} />
+        <Line points={[chalkAnchor.point, hoverPoint]} color={brushColor} lineWidth={2.5} dashed dashScale={4} dashSize={6} gapSize={3} depthTest={false} transparent opacity={0.85} userData={NO_STENCIL_USER_DATA} />
       )}
 
       {visible && lassoSession && lassoSession.localPoints.map((pt, idx) => (
-        <mesh key={idx} position={pt} raycast={NOOP_RAYCAST} renderOrder={1003}>
+        <mesh key={idx} position={pt} raycast={NOOP_RAYCAST} renderOrder={1003} userData={NO_STENCIL_USER_DATA}>
           <sphereGeometry args={[idx === 0 ? 0.45 : 0.3, 12, 12]} />
           <meshBasicMaterial color={idx === 0 ? '#FFFFFF' : brushColor} depthTest={false} />
         </mesh>
       ))}
 
       {lassoPolyline && (
-        <Line points={lassoPolyline} color={brushColor} lineWidth={2.5} depthTest={false} transparent opacity={0.92} />
+        <Line points={lassoPolyline} color={brushColor} lineWidth={2.5} depthTest={false} transparent opacity={0.92} userData={NO_STENCIL_USER_DATA} />
       )}
       {lassoCloseSegment && (
-        <Line points={lassoCloseSegment} color={brushColor} lineWidth={1.75} dashed dashScale={4} dashSize={5} gapSize={3} depthTest={false} transparent opacity={0.6} />
+        <Line points={lassoCloseSegment} color={brushColor} lineWidth={1.75} dashed dashScale={4} dashSize={5} gapSize={3} depthTest={false} transparent opacity={0.6} userData={NO_STENCIL_USER_DATA} />
       )}
     </group>
   );

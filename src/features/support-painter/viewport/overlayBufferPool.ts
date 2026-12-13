@@ -20,7 +20,8 @@ export interface OverlayBufferPool {
 export interface HoverBufferPool {
   geometry: THREE.BufferGeometry;
   capacity: number;
-  posAttr: THREE.BufferAttribute;
+  indexAttr: THREE.Uint32BufferAttribute;
+  boundBaseGeometry: THREE.BufferGeometry | null;
 }
 
 export interface PopulateOverlayPoolParams {
@@ -102,25 +103,43 @@ export function disposeOverlayBufferPool(pool: OverlayBufferPool | null): void {
   pool?.geometry.dispose();
 }
 
+/**
+ * Safely disposes a geometry that borrows `position`/`normal` BufferAttributes from a base mesh.
+ * Deletes shared attributes BEFORE `geom.dispose()` so Three.js never destroys the base mesh's GPU VBOs.
+ */
+export function disposeSharedPositionGeometry(geom: THREE.BufferGeometry | null | undefined): void {
+  if (!geom) return;
+  geom.deleteAttribute('position');
+  geom.deleteAttribute('normal');
+  geom.dispose();
+}
+
 export function createHoverBufferPool(initialCapacity = 3072): HoverBufferPool {
   const capacity = Math.max(3, initialCapacity);
   const geometry = new THREE.BufferGeometry();
-  const posAttr = makeDynamicAttr(capacity, 3);
-  geometry.setAttribute('position', posAttr);
+  const indexAttr = new THREE.Uint32BufferAttribute(new Uint32Array(capacity), 1);
+  indexAttr.setUsage(THREE.DynamicDrawUsage);
+  geometry.setIndex(indexAttr);
   geometry.setDrawRange(0, 0);
-  return { geometry, capacity, posAttr };
+  return { geometry, capacity, indexAttr, boundBaseGeometry: null };
 }
 
 export function ensureHoverCapacity(pool: HoverBufferPool, minCapacity: number): void {
   if (pool.capacity >= minCapacity) return;
   const nextCap = Math.max(pool.capacity * 2, minCapacity);
-  pool.posAttr = resizeDynamicAttr(pool.posAttr, nextCap, 3);
-  pool.geometry.setAttribute('position', pool.posAttr);
+  const nextArr = new Uint32Array(nextCap);
+  nextArr.set(pool.indexAttr.array as Uint32Array);
+  const nextAttr = new THREE.Uint32BufferAttribute(nextArr, 1);
+  nextAttr.setUsage(THREE.DynamicDrawUsage);
+  pool.indexAttr = nextAttr;
+  pool.geometry.setIndex(nextAttr);
   pool.capacity = nextCap;
 }
 
 export function disposeHoverBufferPool(pool: HoverBufferPool | null): void {
-  pool?.geometry.dispose();
+  if (!pool) return;
+  disposeSharedPositionGeometry(pool.geometry);
+  pool.boundBaseGeometry = null;
 }
 
 export function populateHoverPool(
@@ -134,29 +153,54 @@ export function populateHoverPool(
     return 0;
   }
 
+  if (pool.boundBaseGeometry !== baseGeometry || pool.geometry.getAttribute('position') !== posAttr) {
+    pool.geometry.setAttribute('position', posAttr);
+    const normAttr = baseGeometry.getAttribute('normal');
+    if (normAttr) pool.geometry.setAttribute('normal', normAttr);
+    else pool.geometry.deleteAttribute('normal');
+    pool.boundBaseGeometry = baseGeometry;
+  }
+
   const faceCount = getTriangleCount(baseGeometry);
   const vertLimit = posAttr.count;
   ensureHoverCapacity(pool, faceIds.length * 3);
 
-  const pArr = pool.posAttr.array as Float32Array;
-  let vertCount = 0;
+  const dst = pool.indexAttr.array as Uint32Array;
+  const srcIndex = baseGeometry.index?.array;
+  let idxCount = 0;
 
-  for (let i = 0; i < faceIds.length; i++) {
-    const f = faceIds[i];
-    if (f < 0 || f >= faceCount) continue;
-    const [idxA, idxB, idxC] = getTriangleVertexIndices(baseGeometry, f);
-    if (idxA < 0 || idxA >= vertLimit || idxB < 0 || idxB >= vertLimit || idxC < 0 || idxC >= vertLimit) continue;
-
-    const o = vertCount * 3;
-    pArr[o] = posAttr.getX(idxA); pArr[o + 1] = posAttr.getY(idxA); pArr[o + 2] = posAttr.getZ(idxA);
-    pArr[o + 3] = posAttr.getX(idxB); pArr[o + 4] = posAttr.getY(idxB); pArr[o + 5] = posAttr.getZ(idxB);
-    pArr[o + 6] = posAttr.getX(idxC); pArr[o + 7] = posAttr.getY(idxC); pArr[o + 8] = posAttr.getZ(idxC);
-    vertCount += 3;
+  if (srcIndex) {
+    for (let i = 0; i < faceIds.length; i++) {
+      const f = faceIds[i];
+      if (f < 0 || f >= faceCount) continue;
+      const base = f * 3;
+      const a = srcIndex[base];
+      const b = srcIndex[base + 1];
+      const c = srcIndex[base + 2];
+      if (a < 0 || a >= vertLimit || b < 0 || b >= vertLimit || c < 0 || c >= vertLimit) continue;
+      dst[idxCount++] = a;
+      dst[idxCount++] = b;
+      dst[idxCount++] = c;
+    }
+  } else {
+    for (let i = 0; i < faceIds.length; i++) {
+      const f = faceIds[i];
+      if (f < 0 || f >= faceCount) continue;
+      const a = f * 3;
+      if (a + 2 >= vertLimit) continue;
+      dst[idxCount++] = a;
+      dst[idxCount++] = a + 1;
+      dst[idxCount++] = a + 2;
+    }
   }
 
-  pool.geometry.setDrawRange(0, vertCount);
-  pool.posAttr.needsUpdate = true;
-  return vertCount;
+  pool.indexAttr.clearUpdateRanges();
+  if (idxCount > 0) {
+    pool.indexAttr.addUpdateRange(0, idxCount);
+    pool.indexAttr.needsUpdate = true;
+  }
+  pool.geometry.setDrawRange(0, idxCount);
+  return idxCount;
 }
 
 export function populateOverlayPool({
@@ -291,45 +335,75 @@ export function populateOverlayPool({
   return vertIdx;
 }
 
+const _overhangNormalMat = new THREE.Matrix3();
+
 export function buildOverhangMaskGeometry(
   baseGeometry: THREE.BufferGeometry,
   overhangAngleDeg: number,
   matrixWorld?: THREE.Matrix4,
+  adjacencyMap?: ClientAdjacencyMap,
 ): THREE.BufferGeometry | null {
   const posAttr = baseGeometry.getAttribute('position') as THREE.BufferAttribute | THREE.InterleavedBufferAttribute | undefined;
   if (!posAttr) return null;
 
-  const faceCount = getTriangleCount(baseGeometry);
-  const vertCount = posAttr.count;
-  const normalMatrix = new THREE.Matrix3();
-  if (matrixWorld) normalMatrix.getNormalMatrix(matrixWorld);
-  else normalMatrix.identity();
+  const adj = adjacencyMap ?? getOrBuildAdjacencyMap(baseGeometry);
+  const faceCount = adj.faceCount;
+  const vertLimit = posAttr.count;
+  if (faceCount === 0) return null;
 
-  const positions: number[] = [];
-  const downVector = new THREE.Vector3(0, 0, -1);
-  const vA = new THREE.Vector3(), vB = new THREE.Vector3(), vC = new THREE.Vector3();
-  const e1 = new THREE.Vector3(), e2 = new THREE.Vector3();
-  const normal = new THREE.Vector3(), worldNormal = new THREE.Vector3();
+  const negCosThreshold = -Math.cos(overhangAngleDeg * THREE.MathUtils.DEG2RAD);
+  const flatNormals = adj.flatNormals;
+  const srcIndex = baseGeometry.index?.array;
+  const tempIndices = new Uint32Array(faceCount * 3);
+  let idxCount = 0;
 
-  for (let f = 0; f < faceCount; f++) {
-    const [idxA, idxB, idxC] = getTriangleVertexIndices(baseGeometry, f);
-    if (idxA < 0 || idxA >= vertCount || idxB < 0 || idxB >= vertCount || idxC < 0 || idxC >= vertCount) continue;
-    vA.fromBufferAttribute(posAttr, idxA);
-    vB.fromBufferAttribute(posAttr, idxB);
-    vC.fromBufferAttribute(posAttr, idxC);
-    e1.subVectors(vB, vA);
-    e2.subVectors(vC, vA);
-    normal.crossVectors(e1, e2);
-    if (normal.lengthSq() <= 1e-18) continue;
-    worldNormal.copy(normal.normalize()).applyMatrix3(normalMatrix).normalize();
-
-    if (worldNormal.angleTo(downVector) * THREE.MathUtils.RAD2DEG <= overhangAngleDeg) {
-      positions.push(vA.x, vA.y, vA.z, vB.x, vB.y, vB.z, vC.x, vC.y, vC.z);
+  if (matrixWorld) {
+    _overhangNormalMat.getNormalMatrix(matrixWorld);
+    const nm = _overhangNormalMat.elements;
+    const m0 = nm[0], m1 = nm[1], m2 = nm[2];
+    const m3 = nm[3], m4 = nm[4], m5 = nm[5];
+    const m6 = nm[6], m7 = nm[7], m8 = nm[8];
+    for (let f = 0; f < faceCount; f++) {
+      const nb = f * 3;
+      const nx = flatNormals[nb], ny = flatNormals[nb + 1], nz = flatNormals[nb + 2];
+      const wx = m0 * nx + m3 * ny + m6 * nz;
+      const wy = m1 * nx + m4 * ny + m7 * nz;
+      const wz = m2 * nx + m5 * ny + m8 * nz;
+      const lenSq = wx * wx + wy * wy + wz * wz;
+      if (lenSq <= 1e-18) continue;
+      if (wz <= negCosThreshold * Math.sqrt(lenSq) + 1e-6) {
+        if (srcIndex) {
+          const a = srcIndex[nb], b = srcIndex[nb + 1], c = srcIndex[nb + 2];
+          if (a < 0 || a >= vertLimit || b < 0 || b >= vertLimit || c < 0 || c >= vertLimit) continue;
+          tempIndices[idxCount++] = a; tempIndices[idxCount++] = b; tempIndices[idxCount++] = c;
+        } else if (nb + 2 < vertLimit) {
+          tempIndices[idxCount++] = nb; tempIndices[idxCount++] = nb + 1; tempIndices[idxCount++] = nb + 2;
+        }
+      }
+    }
+  } else {
+    for (let f = 0; f < faceCount; f++) {
+      const nb = f * 3;
+      const nx = flatNormals[nb], ny = flatNormals[nb + 1], nz = flatNormals[nb + 2];
+      if (nx * nx + ny * ny + nz * nz <= 1e-18) continue;
+      if (nz <= negCosThreshold + 1e-6) {
+        if (srcIndex) {
+          const a = srcIndex[nb], b = srcIndex[nb + 1], c = srcIndex[nb + 2];
+          if (a < 0 || a >= vertLimit || b < 0 || b >= vertLimit || c < 0 || c >= vertLimit) continue;
+          tempIndices[idxCount++] = a; tempIndices[idxCount++] = b; tempIndices[idxCount++] = c;
+        } else if (nb + 2 < vertLimit) {
+          tempIndices[idxCount++] = nb; tempIndices[idxCount++] = nb + 1; tempIndices[idxCount++] = nb + 2;
+        }
+      }
     }
   }
 
-  if (positions.length === 0) return null;
+  if (idxCount === 0) return null;
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+  geom.setAttribute('position', posAttr);
+  const normAttr = baseGeometry.getAttribute('normal');
+  if (normAttr) geom.setAttribute('normal', normAttr);
+  geom.setIndex(new THREE.Uint32BufferAttribute(tempIndices.slice(0, idxCount), 1));
+  geom.setDrawRange(0, idxCount);
   return geom;
 }

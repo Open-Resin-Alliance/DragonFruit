@@ -1,7 +1,7 @@
 import * as THREE from 'three';
-import type { MeshBVH } from 'three-mesh-bvh';
 import { getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
 import type { BrushSettings } from '../core/types';
+import { intersectMeshClipAwareFirst } from './clipAwareRaycast';
 import {
   warmSupportPainterGeometry,
   type SupportPainterBufferGeometry,
@@ -96,10 +96,9 @@ export function paintStraightLineScreenSpace(
   const depthA = viewDepth(pAWorld);
   const depthB = viewDepth(pBWorld);
 
-  const bvh: MeshBVH = geom.boundsTree;
   const tempRaycaster = new THREE.Raycaster();
   const currentNDC = new THREE.Vector2();
-  const localRay = new THREE.Ray();
+  const localRayDir = new THREE.Vector3();
   const faceNormal = new THREE.Vector3();
   const towardsCamLocal = new THREE.Vector3();
   const v0 = new THREE.Vector3();
@@ -118,14 +117,13 @@ export function paintStraightLineScreenSpace(
     currentNDC.lerpVectors(mA, mB, t);
     tempRaycaster.setFromCamera(currentNDC, camera);
 
-    localRay.origin.copy(tempRaycaster.ray.origin).applyMatrix4(invMatrix);
-    localRay.direction.copy(tempRaycaster.ray.direction).transformDirection(invMatrix).normalize();
-
-    const hit = bvh.raycastFirst(localRay);
+    const hit = intersectMeshClipAwareFirst(tempRaycaster, mesh);
     if (!hit || hit.faceIndex === undefined || hit.faceIndex === null) {
       stats.missedRays++;
       continue;
     }
+
+    localRayDir.copy(tempRaycaster.ray.direction).transformDirection(invMatrix).normalize();
 
     if (hit.face && hit.face.normal) {
       faceNormal.copy(hit.face.normal);
@@ -138,13 +136,13 @@ export function paintStraightLineScreenSpace(
       continue;
     }
 
-    towardsCamLocal.copy(localRay.direction).negate();
+    towardsCamLocal.copy(localRayDir).negate();
     if (faceNormal.dot(towardsCamLocal) <= frontDotThreshold) {
       stats.skippedBackfaces++;
       continue;
     }
 
-    hitWorldPoint.copy(hit.point).applyMatrix4(mesh.matrixWorld);
+    hitWorldPoint.copy(hit.point);
     const hitDepth = viewDepth(hitWorldPoint);
     const expectedDepth = depthA + (depthB - depthA) * t;
     const exceedsChord = Math.abs(hitDepth - expectedDepth) > maxDepthJumpMm;

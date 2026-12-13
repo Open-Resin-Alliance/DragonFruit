@@ -1,11 +1,12 @@
 'use client';
 
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Pipette } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { useSupportPainterStore } from '../state/store';
+import { subscribePainterHudScreenPos, type HudScreenPos } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
 
 export const EyedropperLoupeHUD: React.FC = () => {
@@ -13,8 +14,20 @@ export const EyedropperLoupeHUD: React.FC = () => {
   const isActive = useSupportPainterStore((s) => s.isActive);
   const eyedropper = useSupportPainterStore((s) => s.eyedropper);
   const slots = useSupportPainterStore((s) => s.slots);
+  const hudRootRef = useRef<HTMLDivElement>(null);
+  const isLoupeVisible = Boolean(isActive && eyedropper.active);
 
-  if (!isActive || !eyedropper.active || typeof document === 'undefined') return null;
+  useEffect(() => {
+    if (!isLoupeVisible) return;
+    const applyPos = (pos: HudScreenPos) => {
+      if (hudRootRef.current) {
+        hudRootRef.current.style.transform = `translate3d(${pos.x}px, ${pos.y - 48}px, 0)`;
+      }
+    };
+    return subscribePainterHudScreenPos(applyPos);
+  }, [isLoupeVisible]);
+
+  if (!isLoupeVisible || typeof document === 'undefined') return null;
 
   const slot = eyedropper.hoveredSlotId !== null
     ? slots.find((s) => s.id === eyedropper.hoveredSlotId)
@@ -23,14 +36,14 @@ export const EyedropperLoupeHUD: React.FC = () => {
 
   return createPortal(
     <div
+      ref={hudRootRef}
       data-testid="eyedropper-loupe-hud"
-      className="fixed pointer-events-none z-50 select-none -translate-x-1/2 -translate-y-1/2"
+      className="fixed top-0 left-0 pointer-events-none z-50 select-none"
       style={{
-        left: `${eyedropper.screenPosition.x}px`,
-        top: `${eyedropper.screenPosition.y - 48}px`,
+        transform: `translate3d(${eyedropper.screenPosition.x}px, ${eyedropper.screenPosition.y - 48}px, 0)`,
       }}
     >
-      <div className="flex flex-col items-center gap-1">
+      <div className="flex flex-col items-center gap-1 -translate-x-1/2 -translate-y-1/2">
         <div
           className="relative w-16 h-16 rounded-full border-2 shadow-2xl overflow-hidden flex items-center justify-center"
           style={{ borderColor: 'var(--text-strong)', background: 'var(--surface-0)' }}

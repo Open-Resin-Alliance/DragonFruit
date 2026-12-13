@@ -5,7 +5,7 @@ import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/ge
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import type { BrushSettings, BrushShape, SmartFillMode } from '../core/types';
 import {
-  intersectMeshClipAware,
+  getCachedClipAwareMeshHit,
   isLocalFaceCentroidClipped,
   isLocalTriangleFullyClipped,
 } from './clipAwareRaycast';
@@ -168,11 +168,8 @@ export class SupportPainterRaycaster {
     execOptions?: StrokeExecutionOptions,
   ): void {
     mesh.updateMatrixWorld(true);
-    this.raycaster.setFromCamera(mouse, camera);
-    const hits = intersectMeshClipAware(this.raycaster, mesh);
-    if (hits.length === 0) return;
-
-    const hit = hits[0];
+    const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
+    if (!hit) return;
     if (hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return;
 
     if (settings.toolMode === 'select' || settings.toolMode === 'eyedropper') {
@@ -196,10 +193,8 @@ export class SupportPainterRaycaster {
   /** Samples mesh under cursor for selection, hover inspection, and eyedropper workflows. */
   public pickAtMouse(mouse: THREE.Vector2, camera: THREE.Camera, mesh: THREE.Mesh): EyedropperPickResult | null {
     mesh.updateMatrixWorld(true);
-    this.raycaster.setFromCamera(mouse, camera);
-    const hits = intersectMeshClipAware(this.raycaster, mesh);
-    if (hits.length === 0) return null;
-    const hit = hits[0];
+    const hit = getCachedClipAwareMeshHit(this.raycaster, mesh, mouse.x, mouse.y, camera);
+    if (!hit) return null;
     if (hit.faceIndex === undefined || hit.faceIndex === null || !hit.face) return null;
     const regionId = this.treeManager.pickLeafRegion(hit.faceIndex, this.computeHitBarycentric(hit.point, hit.faceIndex, mesh));
     return { faceIndex: hit.faceIndex, regionId, point: hit.point, normal: hit.face.normal };

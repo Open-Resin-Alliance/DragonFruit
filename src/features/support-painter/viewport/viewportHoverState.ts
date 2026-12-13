@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { useCallback, useMemo, useSyncExternalStore } from 'react';
 import type * as THREE from 'three';
 import type { Point2D } from '../brushes/pointPathLasso';
 import type { ColorSlotIndex } from '../core/types';
@@ -26,8 +26,12 @@ export interface LassoPreviewState {
   seedFaceId?: number;
 }
 
-interface ViewportTransientSnapshot {
-  hover: PainterHoverState | null;
+export interface HudScreenPos {
+  x: number;
+  y: number;
+}
+
+export interface ViewportTransientSnapshot {
   lasso: LassoPreviewState | null;
   roiListFocusSeq: number;
   stackModal: PlacementStackModalState;
@@ -41,7 +45,6 @@ const DEFAULT_STACK_MODAL: PlacementStackModalState = { open: false, initialSlot
 
 const dirtySinceBuildByModel = new Set<string>();
 let snapshot: ViewportTransientSnapshot = {
-  hover: null,
   lasso: null,
   roiListFocusSeq: 0,
   stackModal: DEFAULT_STACK_MODAL,
@@ -52,16 +55,17 @@ let snapshot: ViewportTransientSnapshot = {
 };
 const listeners = new Set<() => void>();
 
+// Imperative 60 Hz hover channel (never triggers React transient snapshot notifications)
+let painterHover: PainterHoverState | null = null;
+let painterHoverSeq = 0;
+const hoverListeners = new Set<() => void>();
+
+// Imperative 60 Hz HUD screen position channel (DOM-ref translate3d only)
+let hudScreenPos: HudScreenPos = { x: 0, y: 0 };
+const hudScreenPosListeners = new Set<(pos: HudScreenPos) => void>();
+
 function emit(): void {
   listeners.forEach((listener) => listener());
-}
-
-function useTransientSnapshot(): ViewportTransientSnapshot {
-  return useSyncExternalStore(
-    subscribeViewportTransientState,
-    getViewportTransientSnapshot,
-    getViewportTransientSnapshot,
-  );
 }
 
 export function subscribeViewportTransientState(listener: () => void): () => void {
@@ -73,17 +77,106 @@ export function getViewportTransientSnapshot(): ViewportTransientSnapshot {
   return snapshot;
 }
 
+export function subscribeTransientSelector<T>(
+  selector: (snap: ViewportTransientSnapshot) => T,
+  onChange: (next: T, prev: T) => void,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): () => void {
+  let current = selector(snapshot);
+  return subscribeViewportTransientState(() => {
+    const next = selector(snapshot);
+    if (!isEqual(current, next)) {
+      const prev = current;
+      current = next;
+      onChange(next, prev);
+    }
+  });
+}
+
+function makeStableSnapshotGetter<T>(
+  selector: (snap: ViewportTransientSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean,
+): () => T {
+  let hasValue = false;
+  let lastSnap: ViewportTransientSnapshot | null = null;
+  let lastValue!: T;
+  return () => {
+    const currentSnap = snapshot;
+    if (hasValue && lastSnap === currentSnap) return lastValue;
+    const nextValue = selector(currentSnap);
+    lastSnap = currentSnap;
+    if (hasValue && isEqual(lastValue, nextValue)) return lastValue;
+    hasValue = true;
+    lastValue = nextValue;
+    return nextValue;
+  };
+}
+
+export function useTransientSelector<T>(
+  selector: (snap: ViewportTransientSnapshot) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const getSnapshot = useMemo(() => makeStableSnapshotGetter(selector, isEqual), [isEqual, selector]);
+  const subscribe = useCallback((onStoreChange: () => void) => {
+    let prev = getSnapshot();
+    return subscribeViewportTransientState(() => {
+      const next = getSnapshot();
+      if (!isEqual(prev, next)) {
+        prev = next;
+        onStoreChange();
+      }
+    });
+  }, [getSnapshot, isEqual]);
+
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+// --- Imperative hover channel ---
+
 export function getPainterHoverState(modelId?: string): PainterHoverState | null {
-  if (!snapshot.hover) return null;
-  if (modelId !== undefined && snapshot.hover.modelId !== modelId) return null;
-  return snapshot.hover;
+  if (!painterHover) return null;
+  if (modelId !== undefined && painterHover.modelId !== modelId) return null;
+  return painterHover;
+}
+
+export function getPainterHoverSnapshot(modelId?: string): PainterHoverState | null {
+  return getPainterHoverState(modelId);
+}
+
+export function getPainterHoverSeq(): number {
+  return painterHoverSeq;
+}
+
+export function subscribePainterHover(listener: () => void): () => void {
+  hoverListeners.add(listener);
+  return () => { hoverListeners.delete(listener); };
 }
 
 export function setPainterHoverState(next: PainterHoverState | null): void {
-  if (next === null && snapshot.hover === null) return;
-  snapshot = { ...snapshot, hover: next };
-  emit();
+  if (next === null && painterHover === null) return;
+  painterHover = next;
+  painterHoverSeq += 1;
+  hoverListeners.forEach((listener) => listener());
 }
+
+// --- Imperative HUD screen position channel ---
+
+export function getPainterHudScreenPos(): HudScreenPos {
+  return hudScreenPos;
+}
+
+export function setPainterHudScreenPos(x: number, y: number): void {
+  if (hudScreenPos.x === x && hudScreenPos.y === y) return;
+  hudScreenPos = { x, y };
+  hudScreenPosListeners.forEach((listener) => listener(hudScreenPos));
+}
+
+export function subscribePainterHudScreenPos(listener: (pos: HudScreenPos) => void): () => void {
+  hudScreenPosListeners.add(listener);
+  return () => { hudScreenPosListeners.delete(listener); };
+}
+
+// --- Transient React-subscribed mode/session fields ---
 
 export function getLassoPreviewState(modelId?: string): LassoPreviewState | null {
   if (!snapshot.lasso) return null;
@@ -172,14 +265,15 @@ export function clearModelDirtySinceBuild(modelId: string | null | undefined): v
 }
 
 export function clearViewportTransientState(modelId?: string): void {
-  const clearHover = snapshot.hover !== null && (modelId === undefined || snapshot.hover.modelId === modelId);
+  if (painterHover !== null && (modelId === undefined || painterHover.modelId === modelId)) {
+    setPainterHoverState(null);
+  }
   const clearLasso = snapshot.lasso !== null && (modelId === undefined || snapshot.lasso.modelId === modelId);
   const clearErase = snapshot.ephemeralEraseHeld;
   const clearPromote = snapshot.overhangPromoteMode;
-  if (!clearHover && !clearLasso && !clearErase && !clearPromote) return;
+  if (!clearLasso && !clearErase && !clearPromote) return;
   snapshot = {
     ...snapshot,
-    hover: clearHover ? null : snapshot.hover,
     lasso: clearLasso ? null : snapshot.lasso,
     ephemeralEraseHeld: false,
     overhangPromoteMode: false,
@@ -187,26 +281,48 @@ export function clearViewportTransientState(modelId?: string): void {
   emit();
 }
 
+// --- Field-scoped selector hooks ---
+
+const selectAnyLasso = (s: ViewportTransientSnapshot) => s.lasso;
+const selectHasAnyLasso = (s: ViewportTransientSnapshot) => s.lasso !== null;
+const selectRoiListFocusSeq = (s: ViewportTransientSnapshot) => s.roiListFocusSeq;
+const selectStackModal = (s: ViewportTransientSnapshot) => s.stackModal;
+const selectNewSeamLock = (s: ViewportTransientSnapshot) => s.newSeamLock;
+const selectEphemeralEraseHeld = (s: ViewportTransientSnapshot) => s.ephemeralEraseHeld;
+const selectOverhangPromoteMode = (s: ViewportTransientSnapshot) => s.overhangPromoteMode;
+
 export function usePainterHoverState(modelId: string): PainterHoverState | null {
-  const current = useTransientSnapshot();
-  return current.hover && current.hover.modelId === modelId ? current.hover : null;
+  const getSnapshot = useCallback(() => getPainterHoverState(modelId), [modelId]);
+  return useSyncExternalStore(subscribePainterHover, getSnapshot, getSnapshot);
 }
 
 export function useLassoPreviewState(modelId: string): LassoPreviewState | null {
-  const current = useTransientSnapshot();
-  return current.lasso && current.lasso.modelId === modelId ? current.lasso : null;
+  const selector = useCallback(
+    (s: ViewportTransientSnapshot) => (s.lasso && s.lasso.modelId === modelId ? s.lasso : null),
+    [modelId],
+  );
+  return useTransientSelector(selector);
 }
 
 export function useAnyLassoPreviewState(): LassoPreviewState | null {
-  return useTransientSnapshot().lasso;
+  return useTransientSelector(selectAnyLasso);
 }
 
-export function useRoiListFocusSeq(): number { return useTransientSnapshot().roiListFocusSeq; }
-export function usePlacementStackModal(): PlacementStackModalState { return useTransientSnapshot().stackModal; }
-export function useNewSeamLock(): boolean { return useTransientSnapshot().newSeamLock; }
-export function useEphemeralEraseHeld(): boolean { return useTransientSnapshot().ephemeralEraseHeld; }
-export function useOverhangPromoteMode(): boolean { return useTransientSnapshot().overhangPromoteMode; }
+export function useHasAnyLassoPreview(): boolean {
+  return useTransientSelector(selectHasAnyLasso);
+}
+
+export function useRoiListFocusSeq(): number { return useTransientSelector(selectRoiListFocusSeq); }
+export function usePlacementStackModal(): PlacementStackModalState { return useTransientSelector(selectStackModal); }
+export function usePlacementStackModalState(): PlacementStackModalState { return useTransientSelector(selectStackModal); }
+export function useNewSeamLock(): boolean { return useTransientSelector(selectNewSeamLock); }
+export function useEphemeralEraseHeld(): boolean { return useTransientSelector(selectEphemeralEraseHeld); }
+export function useOverhangPromoteMode(): boolean { return useTransientSelector(selectOverhangPromoteMode); }
+
 export function useModelDirtySinceBuild(modelId: string | null | undefined): boolean {
-  useTransientSnapshot();
-  return isModelDirtySinceBuild(modelId);
+  const selector = useCallback(
+    (s: ViewportTransientSnapshot) => (void s.dirtySinceBuildVersion, isModelDirtySinceBuild(modelId)),
+    [modelId],
+  );
+  return useTransientSelector(selector);
 }

@@ -10,6 +10,7 @@ import {
   createOverlayBufferPool,
   disposeHoverBufferPool,
   disposeOverlayBufferPool,
+  disposeSharedPositionGeometry,
   populateHoverPool,
   populateOverlayPool,
 } from '../viewport/overlayBufferPool';
@@ -278,7 +279,8 @@ describe('overlayBufferPool', () => {
     // Both faces point straight down (0,0,-1) -> 0 deg from -Z -> included at 45 deg threshold
     const overhangGeom = buildOverhangMaskGeometry(geom, 45);
     assert.ok(overhangGeom !== null);
-    assert.equal(overhangGeom!.getAttribute('position').count, 6);
-    overhangGeom!.dispose();
+    assert.equal(overhangGeom!.getAttribute('position'), geom.getAttribute('position'));
+    assert.equal(overhangGeom!.getIndex()?.count, 6);
+    disposeSharedPositionGeometry(overhangGeom);
   });
 });

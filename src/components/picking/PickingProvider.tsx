@@ -19,7 +19,6 @@ import type {
   PickingConfig, 
   PickingResult, 
   PickableRegistration, 
-  PickableCategory,
   GizmoHandleType,
   PickingContextValue 
 } from './types';
@@ -160,27 +159,33 @@ export function PickingProvider({
     // }
     
     return pickId;
-  }, [config.debug, registrations]);
+  }, [registrations]);
   
   /**
    * Unregister a pickable object.
    */
   const unregister = useCallback((pickId: number) => {
-    const registration = registrations.get(pickId);
     registrations.delete(pickId);
     reportPickingRegistrations(registrations);
-    
-    // Debug logging disabled - uncomment if needed
-    // if (config.debug && registration) {
-    //   console.log('[Picking] Unregistered:', registration);
-    // }
-  }, [config.debug, registrations]);
+  }, [registrations]);
   
   /**
    * Update configuration.
    */
   const setConfig = useCallback((updates: Partial<PickingConfig>) => {
     setConfigState(prev => ({ ...prev, ...updates }));
+    if (updates.enabled === false) {
+      setHit((previous) => {
+        if (previous.category === 'none' && previous.pickId === 0) return previous;
+        return {
+          pickId: 0,
+          category: 'none',
+          objectId: null,
+          screenPosition: { x: 0, y: 0 },
+          timestamp: performance.now(),
+        };
+      });
+    }
   }, []);
   
   /**
@@ -285,8 +290,9 @@ export function PickingProvider({
   /**
    * Context value - memoized to prevent unnecessary re-renders.
    */
+  const effectiveHit = config.enabled ? hit : EMPTY_PICK_RESULT;
   const contextValue: PickingContextValue = useMemo(() => ({
-    hit,
+    hit: effectiveHit,
     register,
     unregister,
     setConfig,
@@ -297,7 +303,7 @@ export function PickingProvider({
     resume,
     isPaused,
     isDragging, // Exposed
-  }), [hit, register, unregister, setConfig, config, onDragStart, onDragEnd, pause, resume, isPaused, isDragging]);
+  }), [effectiveHit, register, unregister, setConfig, config, onDragStart, onDragEnd, pause, resume, isPaused, isDragging]);
 
   React.useEffect(() => {
     reportPickingRuntimeState({
@@ -359,13 +365,13 @@ function PointerTracker({
   React.useEffect(() => {
     const canvas = gl.domElement;
 
-    if (typeof (canvas as any).tabIndex !== 'number') {
+    if (typeof canvas.tabIndex !== 'number') {
       assignFields(canvas, { tabIndex: 0 });
     }
 
     const focusCanvas = () => {
-      if (typeof (canvas as any).focus === 'function') {
-        (canvas as any).focus();
+      if (typeof canvas.focus === 'function') {
+        canvas.focus();
       }
     };
     

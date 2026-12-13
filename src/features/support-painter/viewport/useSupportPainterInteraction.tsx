@@ -8,7 +8,7 @@ import { DEFAULT_KEYBINDINGS, matchesConfiguredWheel } from '@/hotkeys/hotkeyCon
 import { hotkeyStore } from '@/hotkeys/hotkeyStore';
 import { toLocalPoint } from '@/utils/coordinateTransform';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
-import { intersectMeshClipAware } from '../brushes/clipAwareRaycast';
+import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
@@ -17,7 +17,7 @@ import { getOrBuildOverhangComponentIndex, promoteOverhangComponent } from '../s
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
-import { buildEntityHudHoverState, buildEyedropperHoverPatch } from './roiMetrics';
+import { buildEntityHudHoverState, buildEyedropperHoverPatch, hasEyedropperSemanticChange } from './roiMetrics';
 import { StrokeHistorySession } from './strokeHistorySession';
 import {
   clearViewportTransientState,
@@ -27,6 +27,7 @@ import {
   getPainterHoverState,
   setLassoPreviewState,
   setPainterHoverState,
+  setPainterHudScreenPos,
 } from './viewportHoverState';
 
 const LASSO_CLOSE_NDC_THRESHOLD = 0.035;
@@ -257,14 +258,11 @@ export function useSupportPainterInteraction(
       const mouse = getNdcFromPointer(canvas, e);
       if (!mouse) return;
 
-      meshRef.current.updateMatrixWorld();
-      testRaycaster.setFromCamera(mouse, camera);
-      const hits = intersectMeshClipAware(testRaycaster, meshRef.current);
-      if (hits.length === 0) { if (s.chalkAnchor) s.setChalkAnchor(null); return; }
+      const hit = getCachedClipAwareMeshHit(testRaycaster, meshRef.current, mouse.x, mouse.y, camera);
+      if (!hit) { if (s.chalkAnchor) s.setChalkAnchor(null); return; }
 
       ensureModelSelected();
       const active = useSupportPainterStore.getState();
-      const hit = hits[0];
       if (getOverhangPromoteMode() && typeof hit.faceIndex === 'number') {
         const snap = getIslandAnalysisSnapshot(modelId);
         if (snap && snap.overhangIslands.length > 0 && meshRef.current.geometry) {
@@ -372,27 +370,31 @@ export function useSupportPainterInteraction(
       const screenPos = { x: e.clientX, y: e.clientY };
 
       if (s.chalkAnchor) {
-        meshRef.current.updateMatrixWorld();
-        testRaycaster.setFromCamera(currentMouse, camera);
-        const hits = intersectMeshClipAware(testRaycaster, meshRef.current);
-        if (hits.length > 0) {
+        const hit = getCachedClipAwareMeshHit(testRaycaster, meshRef.current, currentMouse.x, currentMouse.y, camera);
+        if (hit) {
           setPainterHoverState({
             modelId,
-            faceIds: typeof hits[0].faceIndex === 'number' ? [hits[0].faceIndex] : [],
-            point: toLocalPoint(hits[0].point, meshRef.current.matrixWorld),
-            normal: hits[0].face?.normal?.clone(),
-            faceIndex: hits[0].faceIndex ?? undefined,
+            faceIds: typeof hit.faceIndex === 'number' ? [hit.faceIndex] : [],
+            point: toLocalPoint(hit.point, meshRef.current.matrixWorld),
+            normal: hit.face?.normal?.clone(),
+            faceIndex: hit.faceIndex ?? undefined,
           });
         }
       }
 
       if (s.eyedropper.active || s.brush.toolMode === 'eyedropper') {
-        s.setEyedropper(buildEyedropperHoverPatch(getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots));
+        setPainterHudScreenPos(screenPos.x, screenPos.y);
+        const patch = buildEyedropperHoverPatch(getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots);
+        if (hasEyedropperSemanticChange(s.eyedropper, patch)) s.setEyedropper(patch);
       }
 
       if (!isDragging && s.brush.toolMode === 'select' && !s.eyedropper.active) {
-        const hud = buildEntityHudHoverState(meshRef.current, getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current), screenPos, s.regions, s.slots);
-        if (hud || s.entityHud?.visible) s.setEntityHud(hud);
+        setPainterHudScreenPos(screenPos.x, screenPos.y);
+        const picked = getSessionTools().raycaster.pickAtMouse(currentMouse, camera, meshRef.current);
+        if (!picked?.regionId) { if (s.entityHud?.visible) s.setEntityHud(null); }
+        else if (!s.entityHud?.visible || s.entityHud.regionId !== picked.regionId) {
+          s.setEntityHud(buildEntityHudHoverState(meshRef.current, picked, screenPos, s.regions, s.slots));
+        }
       } else if (s.brush.toolMode !== 'select' && s.entityHud?.visible) {
         s.setEntityHud(null);
       }

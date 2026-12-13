@@ -53,6 +53,7 @@ void main() {
 
   vec3 N = normalize(vNormal);
   if (length(N) < 0.001) N = vec3(0.0, 0.0, 1.0);
+  if (!gl_FrontFacing) N = -N;
   vec3 V = normalize(vViewPosition);
   vec3 L = normalize(uFakeLightDir);
   vec3 H = normalize(L + V);
@@ -62,15 +63,22 @@ void main() {
   float diffuse = 0.38 + 0.62 * NdotL;
   vec3 baseColor = vColor;
 
-  // 2. Metallic specular highlight (Blinn-Phong)
+  // 2. Metallic specular highlight (Blinn-Phong via fast multiply chain, zero pow())
   float NdotH = max(dot(N, H), 0.0);
-  float specPower = mix(16.0, 64.0, 1.0 - uRoughness);
-  float specular = pow(NdotH, specPower) * (1.0 - uRoughness);
+  float s2 = NdotH * NdotH;
+  float s4 = s2 * s2;
+  float s8 = s4 * s4;
+  float s16 = s8 * s8;
+  float s32 = s16 * s16;
+  float s64 = s32 * s32;
+  float smoothness = 1.0 - uRoughness;
+  float specular = mix(s16, s64, smoothness) * smoothness;
   vec3 specColor = mix(vec3(1.0), baseColor, uMetallic) * specular * (0.3 + 0.7 * uMetallic);
 
-  // 3. Fresnel grazing rim sheen
+  // 3. Fresnel grazing rim sheen (exact cubic multiply chain, zero pow())
   float NdotV = max(dot(N, V), 0.0);
-  float fresnel = pow(1.0 - NdotV, 3.0) * uFresnelSheen;
+  float invNdotV = 1.0 - NdotV;
+  float fresnel = invNdotV * invNdotV * invNdotV * uFresnelSheen;
   vec3 sheenColor = baseColor * fresnel;
 
   // 4. Composite lit surface color
@@ -116,7 +124,7 @@ export function createRoiMetallicMaterial(clippingPlanes: THREE.Plane[] = []): T
       uOutlineWidth: { value: 1.5 },
       uOutlineColor: { value: new THREE.Vector3(0.04, 0.04, 0.06) },
     },
-    side: THREE.DoubleSide,
+    side: THREE.FrontSide,
     transparent: false,
     depthTest: true,
     depthWrite: false,
@@ -134,4 +142,9 @@ export function setOverlayMaterialTime(material: THREE.Material | THREE.Material
   if (shaderMat.uniforms?.uTime) {
     shaderMat.uniforms.uTime.value = timeSeconds;
   }
+}
+
+export function setOverlayMaterialSide(material: THREE.Material | THREE.Material[] | undefined, side: THREE.Side): void {
+  if (!material || Array.isArray(material)) return;
+  if (material.side !== side) material.side = side;
 }

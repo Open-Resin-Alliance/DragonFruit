@@ -4,7 +4,10 @@ import * as THREE from 'three';
 import { setSceneClip, setSceneClipGate } from '@/features/slicing/sceneClipStore';
 import {
   SupportPainterRaycaster,
+  clearClipAwareRaycastCache,
+  getCachedClipAwareMeshHit,
   intersectMeshClipAware,
+  intersectMeshClipAwareFirst,
   isLocalFaceCentroidClipped,
   isLocalTriangleFullyClipped,
   isWorldZClipped,
@@ -52,6 +55,7 @@ describe('Clip-aware raycast & brush filtering (sceneClipStore Z-clip)', () => {
   afterEach(() => {
     setSceneClip(null, null);
     setSceneClipGate(true);
+    clearClipAwareRaycastCache();
   });
 
   it('evaluates isWorldZClipped, isLocalTriangleFullyClipped, and isLocalFaceCentroidClipped with matrixWorld', () => {
@@ -139,5 +143,99 @@ describe('Clip-aware raycast & brush filtering (sceneClipStore Z-clip)', () => {
 
     mesh.geometry.dispose();
     (mesh.material as THREE.Material).dispose();
+  });
+
+  it('intersectMeshClipAwareFirst analytically clamps Z-slab with firstHitOnly, restores state, handles parallel/miss/straddle cases', () => {
+    const mesh = makeStackedShellMesh();
+    const raycaster = new THREE.Raycaster(new THREE.Vector3(0.5, -0.5, 25), new THREE.Vector3(0, 0, -1), 0.25, 180);
+    (raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly = false;
+
+    let observedNear = -1, observedFar = -1, raycastCalls = 0;
+    let observedFirstHit: boolean | undefined;
+    const origRaycast = mesh.raycast.bind(mesh);
+    mesh.raycast = (rc, intersects) => {
+      raycastCalls++;
+      observedNear = rc.near;
+      observedFar = rc.far;
+      observedFirstHit = (rc as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly;
+      origRaycast(rc, intersects);
+    };
+
+    const innerHit = intersectMeshClipAwareFirst(raycaster, mesh, 1, 6);
+    assert.ok(innerHit && Math.abs(innerHit.point.z - 2) < 1e-3, 'must hit inner shell Z=2 behind clipped Z=10');
+    assert.equal(observedFirstHit, true);
+    assert.ok(Math.abs(observedNear - 19) < 1e-2 && Math.abs(observedFar - 24) < 1e-2);
+    assert.equal(raycaster.near, 0.25);
+    assert.equal(raycaster.far, 180);
+    assert.equal((raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly, false);
+
+    raycaster.ray.set(new THREE.Vector3(0.5, -0.5, -5), new THREE.Vector3(0, 0, 1));
+    const upperFromBelow = intersectMeshClipAwareFirst(raycaster, mesh, 6, null);
+    assert.ok(upperFromBelow && Math.abs(upperFromBelow.point.z - 10) < 1e-3);
+
+    const callsBeforeSkip = raycastCalls;
+    raycaster.ray.set(new THREE.Vector3(-10, 0, 15), new THREE.Vector3(1, 0, 0));
+    assert.equal(intersectMeshClipAwareFirst(raycaster, mesh, 1, 6), null);
+    raycaster.ray.set(new THREE.Vector3(0, 0, 10), new THREE.Vector3(0, 0, 1));
+    assert.equal(intersectMeshClipAwareFirst(raycaster, mesh, 1, 6), null);
+    assert.equal(raycastCalls, callsBeforeSkip, 'parallel outside slab and miss rays must skip raycast');
+
+    const wallGeom = new THREE.BufferGeometry();
+    wallGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array([0, -5, 0, 0, 5, 0, 0, 0, 10]), 3));
+    const wallMesh = new THREE.Mesh(wallGeom, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    wallMesh.updateMatrixWorld(true);
+    raycaster.ray.set(new THREE.Vector3(-5, 0, 3), new THREE.Vector3(1, 0, 0));
+    const parallelHit = intersectMeshClipAwareFirst(raycaster, wallMesh, 1, 6);
+    assert.ok(parallelHit && Math.abs(parallelHit.point.z - 3) < 1e-3);
+
+    const straddleGeom = new THREE.BufferGeometry();
+    straddleGeom.setAttribute('position', new THREE.BufferAttribute(new Float32Array([
+      -5, -5, 6.00005, 5, -5, 6.00005, 0, 5, 6.00005, -5, -5, 2, 5, -5, 2, 0, 5, 2,
+    ]), 3));
+    const straddleMesh = new THREE.Mesh(straddleGeom, new THREE.MeshBasicMaterial({ side: THREE.DoubleSide }));
+    straddleMesh.updateMatrixWorld(true);
+    raycaster.ray.set(new THREE.Vector3(0, 0, 20), new THREE.Vector3(0, 0, -1));
+    const fallbackHit = intersectMeshClipAwareFirst(raycaster, straddleMesh, 1, 6);
+    assert.ok(fallbackHit && Math.abs(fallbackHit.point.z - 2) < 1e-3, 'must fall back past straddling clipped hit');
+
+    mesh.raycast = () => { throw new Error('boom'); };
+    assert.throws(() => intersectMeshClipAwareFirst(raycaster, mesh, 1, 6), /boom/);
+    assert.equal(raycaster.near, 0.25);
+    assert.equal(raycaster.far, 180);
+    assert.equal((raycaster as THREE.Raycaster & { firstHitOnly?: boolean }).firstHitOnly, false);
+
+    wallGeom.dispose(); straddleGeom.dispose(); mesh.geometry.dispose(); (mesh.material as THREE.Material).dispose();
+  });
+
+  it('getCachedClipAwareMeshHit hits on identical frame keys and invalidates on any key change', () => {
+    const meshA = makeStackedShellMesh();
+    const meshB = makeStackedShellMesh();
+    const camera = makeTopDownCamera();
+    const raycaster = new THREE.Raycaster();
+    let callsA = 0;
+    const origA = meshA.raycast.bind(meshA);
+    meshA.raycast = (rc, out) => { callsA++; origA(rc, out); };
+
+    const hit1 = getCachedClipAwareMeshHit(raycaster, meshA, 0.05, -0.05, camera, null, 6);
+    const hit2 = getCachedClipAwareMeshHit(raycaster, meshA, 0.05, -0.05, camera, null, 6);
+    assert.ok(hit1 && hit1 === hit2);
+    assert.equal(callsA, 1);
+
+    getCachedClipAwareMeshHit(raycaster, meshA, 0.06, -0.05, camera, null, 6);
+    assert.equal(callsA, 2);
+    getCachedClipAwareMeshHit(raycaster, meshA, 0.06, -0.05, camera, null, 12);
+    assert.equal(callsA, 3);
+    camera.position.z = 26; camera.updateMatrixWorld(true);
+    getCachedClipAwareMeshHit(raycaster, meshA, 0.06, -0.05, camera, null, 12);
+    assert.equal(callsA, 4);
+    meshA.position.x = 0.5; meshA.updateMatrixWorld(true);
+    getCachedClipAwareMeshHit(raycaster, meshA, 0.06, -0.05, camera, null, 12);
+    assert.equal(callsA, 5);
+    getCachedClipAwareMeshHit(raycaster, meshB, 0.06, -0.05, camera, null, 12);
+    getCachedClipAwareMeshHit(raycaster, meshA, 0.06, -0.05, camera, null, 12);
+    assert.equal(callsA, 6);
+
+    meshA.geometry.dispose(); meshB.geometry.dispose();
+    (meshA.material as THREE.Material).dispose(); (meshB.material as THREE.Material).dispose();
   });
 });

@@ -21,7 +21,7 @@ import {
   setLassoPreviewState,
   setOverhangPromoteMode,
   toggleNewSeamLock,
-  useAnyLassoPreviewState,
+  useHasAnyLassoPreview,
   useOverhangPromoteMode,
 } from './viewportHoverState';
 
@@ -113,11 +113,11 @@ export function useSupportPainterHotkeys({
   onCycleRegion,
 }: UseSupportPainterHotkeysOptions = {}): void {
   const isActive = useSupportPainterStore((state) => state.isActive);
-  const chalkAnchor = useSupportPainterStore((state) => state.chalkAnchor);
-  const eyedropper = useSupportPainterStore((state) => state.eyedropper);
-  const isolatedStage = useSupportPainterStore((state) => state.isolatedStage);
-  const isolation = useSupportPainterStore((state) => state.isolation);
-  const lassoPreview = useAnyLassoPreviewState();
+  const hasChalkAnchor = useSupportPainterStore((state) => state.chalkAnchor !== null);
+  const eyedropperActive = useSupportPainterStore((state) => state.eyedropper.active);
+  const hasIsolatedStage = useSupportPainterStore((state) => state.isolatedStage !== null);
+  const isIsolated = useSupportPainterStore((state) => state.isolation.isIsolated);
+  const hasAnyLassoPreview = useHasAnyLassoPreview();
   const overhangPromoteMode = useOverhangPromoteMode();
 
   const callbacksRef = useRef({ onFocusActiveRegion, onCycleRegion });
@@ -130,11 +130,11 @@ export function useSupportPainterHotkeys({
     enabled &&
     mode === 'support' &&
     (overhangPromoteMode ||
-      lassoPreview !== null ||
-      chalkAnchor !== null ||
-      eyedropper.active ||
-      isolatedStage !== null ||
-      isolation.isIsolated);
+      hasAnyLassoPreview ||
+      hasChalkAnchor ||
+      eyedropperActive ||
+      hasIsolatedStage ||
+      isIsolated);
 
   const dismissTransient = useCallback(() => {
     if (getOverhangPromoteMode()) { setOverhangPromoteMode(false); return; }
