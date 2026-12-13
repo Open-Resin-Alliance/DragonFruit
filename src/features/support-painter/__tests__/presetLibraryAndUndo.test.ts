@@ -112,26 +112,29 @@ describe('Support Painter preset library & compound undo/redo', () => {
     }
   });
 
-  it('builds all built-in V4.1 presets with flat/ramped baselines, Slots 0-6 defaults, micro 1.2/1.6mm, and zero Detail/Structural inversion', () => {
+  it('builds all built-in V4.3 presets with flat/ramped baselines, Slots 0-9 defaults, micro 1.2/1.6mm, and zero Detail/Structural inversion', () => {
     assert.deepEqual(BUILT_IN_PRESET_IDS, [
       'anchor', 'structure', 'detail', 'path-follow', 'contour', 'crevice', 'micro', 'dense-infill', 'gradient-infill', 'chunky-solid',
+      'mixed-footing', 'double-perimeter-demo',
     ]);
-    assert.equal(Object.keys(BUILT_IN_PAINTER_PRESETS).length, 10);
+    assert.equal(Object.keys(BUILT_IN_PAINTER_PRESETS).length, 12);
 
     for (const stageType of ['minima', 'perimeter', 'infill'] as const) {
-      const defOp = createDefaultOperation(stageType, 7);
+      const defOp = createDefaultOperation(stageType, 10);
       assert.equal(defOp.transferCurve.type, 'linear');
       assert.equal(defOp.transferCurve.baseSpacingMm, 2.0);
       assert.equal(defOp.transferCurve.endSpacingMm, 2.0);
     }
 
+    const mixedSizePresets = new Set(['chunky-solid', 'mixed-footing', 'double-perimeter-demo']);
+    const rampedPresets = new Set(['gradient-infill', 'chunky-solid', 'double-perimeter-demo']);
     for (const presetId of BUILT_IN_PRESET_IDS) {
       const ops = createBuiltInSlotOperations(presetId, 2);
       assert.ok(ops.length >= 2, `${presetId} must define at least 2 stages`);
-      if (presetId !== 'chunky-solid') {
+      if (!mixedSizePresets.has(presetId)) {
         assert.ok(ops.every((o) => o.presetId === null), `${presetId} stages default to Inherit (null)`);
       }
-      if (presetId !== 'gradient-infill' && presetId !== 'chunky-solid') {
+      if (!rampedPresets.has(presetId)) {
         for (const op of ops) {
           assert.equal(op.transferCurve.type, 'linear');
           assert.equal(op.transferCurve.baseSpacingMm, op.transferCurve.endSpacingMm);
@@ -169,8 +172,8 @@ describe('Support Painter preset library & compound undo/redo', () => {
       assert.equal(ops[1].insetDistanceMm, 0.25);
     }
 
-    // Slots 7..9: presetId null, flat 2.0mm operations
-    for (const slotId of [7, 8, 9] as const) {
+    // Custom Slots 10..15: presetId null, flat 2.0mm operations
+    for (const slotId of [10, 11, 12, 13, 14, 15] as const) {
       const cfg = createDefaultSlotPipelineConfig(slotId);
       assert.equal(cfg.operations.length, 3);
       for (const op of cfg.operations) {

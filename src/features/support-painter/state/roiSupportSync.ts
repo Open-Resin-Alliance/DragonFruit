@@ -17,6 +17,7 @@ import {
   painterSlotConfigsMatchDefault, painterSlotsMatchDefault, serializePaintRegions,
 } from './serialization';
 import type { SupportPainterModelSnapshot, SupportPainterVoxlExtensionPayload } from './serialization';
+import { migrateLegacy10SlotSnapshot, migrateLegacy10SlotVoxlPayload } from './slotMigration';
 
 export const SUPPORT_PAINTER_STROKE_ACTION = 'SUPPORT_PAINTER_STROKE' as const;
 export const SUPPORT_PAINTER_STROKE_MSG = msg`Support Paint Stroke`;
@@ -185,7 +186,7 @@ export function buildModelSwitchState(s: PerModelMapsSlice, nextId: string | nul
     proj.selectionAnchorRegionId = proj.activeRegionId;
     activeRegionIdByModel = mSet(activeRegionIdByModel, nextId, proj.activeRegionId);
     const savedSlot = activeSlotIdByModel.get(nextId);
-    proj.activeSlotId = savedSlot !== undefined && isColorSlotIndex(savedSlot) ? savedSlot : 1;
+    proj.activeSlotId = savedSlot !== undefined && isColorSlotIndex(savedSlot) ? savedSlot : 7;
     activeSlotIdByModel = mSet(activeSlotIdByModel, nextId, proj.activeSlotId);
   }
   return {
@@ -271,11 +272,12 @@ export function buildRestoreModelDataPatch(
   modelId: string,
   snapshot: SupportPainterModelSnapshot,
 ) {
-  const regions = deserializePaintRegions(snapshot.regions, modelId);
-  const slots = snapshot.slots.length > 0 ? cloneColorSlots(snapshot.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
-  const slotConfigs = cloneSlotConfigs(snapshot.slotConfigs);
-  const activeRegionId = snapshot.activeRegionId && regions.some((r) => r.id === snapshot.activeRegionId)
-    ? snapshot.activeRegionId : (regions[0]?.id ?? null);
+  const migrated = migrateLegacy10SlotSnapshot(snapshot);
+  const regions = deserializePaintRegions(migrated.regions, modelId);
+  const slots = migrated.slots.length > 0 ? cloneColorSlots(migrated.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
+  const slotConfigs = cloneSlotConfigs(migrated.slotConfigs);
+  const activeRegionId = migrated.activeRegionId && regions.some((r) => r.id === migrated.activeRegionId)
+    ? migrated.activeRegionId : (regions[0]?.id ?? null);
   return {
     regionsByModel: mSet(s.regionsByModel, modelId, clonePaintRegions(regions)),
     slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
@@ -292,14 +294,19 @@ export function buildRestoreFromVoxlPatch(
   modelId: string,
   payload: SupportPainterVoxlExtensionPayload,
 ) {
-  const slots = payload.slots.length > 0 ? cloneColorSlots(payload.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
-  const slotConfigs = payload.slotConfigs ? cloneSlotConfigs(payload.slotConfigs) : createDefaultSlotConfigs();
-  const activeSlotId: ColorSlotIndex = isColorSlotIndex(payload.activeSlotId) ? payload.activeSlotId : 1;
+  const existingRegions = s.currentModelId === modelId ? s.regions : (s.regionsByModel.get(modelId) ?? []);
+  const { payload: migrated, remappedRegions } = migrateLegacy10SlotVoxlPayload(payload, existingRegions);
+  const slots = migrated.slots.length > 0 ? cloneColorSlots(migrated.slots) : cloneColorSlots(DEFAULT_COLOR_SLOTS);
+  const slotConfigs = migrated.slotConfigs ? cloneSlotConfigs(migrated.slotConfigs) : createDefaultSlotConfigs();
+  const activeSlotId: ColorSlotIndex = isColorSlotIndex(migrated.activeSlotId) ? migrated.activeSlotId : 7;
   return {
+    ...(remappedRegions ? { regionsByModel: mSet(s.regionsByModel, modelId, clonePaintRegions(remappedRegions)) } : {}),
     slotsByModel: mSet(s.slotsByModel, modelId, cloneColorSlots(slots)),
     slotConfigsByModel: mSet(s.slotConfigsByModel, modelId, cloneSlotConfigs(slotConfigs)),
     activeSlotIdByModel: mSet(s.activeSlotIdByModel, modelId, activeSlotId),
-    ...(s.currentModelId === modelId ? { slots, slotConfigs, activeSlotId } : {}),
+    ...(s.currentModelId === modelId
+      ? { slots, slotConfigs, activeSlotId, ...(remappedRegions ? { regions: remappedRegions } : {}) }
+      : {}),
     overlayVersion: s.overlayVersion + 1,
   };
 }
@@ -317,8 +324,8 @@ export function createInitialPainterStoreFields() {
     activeSlotIdByModel: new Map<string, ColorSlotIndex>(),
     isActive: false,
     currentModelId: null as string | null,
-    activePresetBrushId: 'base-anchor' as PresetBrushId | null,
-    activeBrushName: 'Base & Anchor' as string | null,
+    activePresetBrushId: 'medium-foundation' as PresetBrushId | null,
+    activeBrushName: 'Medium Foundation' as string | null,
     brush: { ...DEFAULT_BRUSH_SETTINGS },
     eyedropper: createInitialEyedropperState(),
     showCandidatePreview: true,

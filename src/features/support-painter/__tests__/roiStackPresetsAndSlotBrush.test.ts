@@ -184,25 +184,25 @@ describe('V4.2-C4 ROI stack presets, per-ROI stackOverride execution, and Color 
     const store = useSupportPainterStore.getState();
     store.setCurrentModelId('slot-brush-m3');
 
-    // Default Custom Slot 7 brush is SmartFill planar 30 deg, and normalizing default returns undefined
-    assert.deepEqual(getDefaultSlotBrush(7), { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30 });
-    assert.equal(normalizeSlotAssociatedBrush(7, getDefaultSlotBrush(7)), undefined);
+    // Default Custom Slot 10 brush is SmartFill planar 30 deg, and normalizing default returns undefined
+    assert.deepEqual(getDefaultSlotBrush(10), { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30 });
+    assert.equal(normalizeSlotAssociatedBrush(10, getDefaultSlotBrush(10)), undefined);
     assert.equal(painterSlotsMatchDefault(DEFAULT_COLOR_SLOTS), true);
 
-    // Customize Slot 1 and Custom Slot 7 associated brushes
+    // Customize Slot 1 and Custom Slot 10 associated brushes
     store.updateSlot(1, { associatedBrush: { shape: 'sphere', radiusMm: 1.7 } });
-    store.updateSlot(7, { associatedBrush: { shape: 'chalkLine', radiusMm: 0.9 } });
+    store.updateSlot(10, { associatedBrush: { shape: 'chalkLine', radiusMm: 0.9 } });
     assert.equal(painterSlotsMatchDefault(useSupportPainterStore.getState().slots), false);
 
     // Clicking Preset Brush for Slot 1 activates its customized Sphere 1.7mm brush
-    useSupportPainterStore.getState().selectPresetBrush('base-anchor');
+    useSupportPainterStore.getState().selectPresetBrush('heavy-anchor');
     assert.equal(useSupportPainterStore.getState().brush.shape, 'sphere');
     assert.equal(useSupportPainterStore.getState().brush.radiusMm, 1.7);
 
-    // Selecting Custom Slot 7 while in Select mode activates Chalk Line 0.9mm AND preserves toolMode === 'select'
+    // Selecting Custom Slot 10 while in Select mode activates Chalk Line 0.9mm AND preserves toolMode === 'select'
     useSupportPainterStore.getState().updateBrush({ toolMode: 'select' });
-    useSupportPainterStore.getState().setActiveSlotId(7);
-    assert.equal(useSupportPainterStore.getState().activeSlotId, 7);
+    useSupportPainterStore.getState().setActiveSlotId(10);
+    assert.equal(useSupportPainterStore.getState().activeSlotId, 10);
     assert.equal(useSupportPainterStore.getState().brush.shape, 'chalkLine');
     assert.equal(useSupportPainterStore.getState().brush.radiusMm, 0.9);
     assert.equal(useSupportPainterStore.getState().brush.toolMode, 'select', 'toolMode must be preserved');
@@ -214,6 +214,6 @@ describe('V4.2-C4 ROI stack presets, per-ROI stackOverride execution, and Color 
       resolveSlotAssociatedBrush({ id: 1, associatedBrush: cleared }, 1),
       getDefaultSlotBrush(1),
     );
-    assert.ok(createDefaultSlotConfigs()[7]);
+    assert.ok(createDefaultSlotConfigs()[10]);
   });
 });

@@ -85,8 +85,11 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.ok(cardHeader, 'CardHeader must exist');
     assert.equal(cardHeader.classList.contains('border-b'), false, 'CardHeader must NOT have border-b');
 
-    // 1b. 7 named Preset Brush buttons render directly and apply brush + slot presets
-    const expectedPresetLabels = ['Base & Anchor', 'Structure', 'Detail', 'Path Follow', 'Contour', 'Crevice', 'Support Blocker'];
+    // 1b. 10 named Preset Brush buttons render directly and apply brush + slot presets
+    const expectedPresetLabels = [
+      'Medium Foundation', 'Structure', 'Path Follow', 'Snap Line', 'Contour',
+      'Crevice', 'Perimeter Demo', 'Free Region', 'Heavy Anchor', 'Support Blocker',
+    ];
     for (const label of expectedPresetLabels) {
       assert.equal(text.includes(label), true, label);
     }
@@ -97,8 +100,8 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.equal(useSupportPainterStore.getState().brush.shape, 'extraFill');
     assert.equal(useSupportPainterStore.getState().brush.smartFillMode, 'ridge');
     assert.equal(useSupportPainterStore.getState().brush.ridgeConvexity, 'convex');
-    const baseAnchorBtn = tree.container.querySelector('[data-testid="preset-brush-base-anchor"]') as HTMLButtonElement;
-    await act(async () => { baseAnchorBtn.click(); });
+    const heavyAnchorBtn = tree.container.querySelector('[data-testid="preset-brush-heavy-anchor"]') as HTMLButtonElement;
+    await act(async () => { heavyAnchorBtn.click(); });
     assert.equal(useSupportPainterStore.getState().activeSlotId, 1);
     assert.equal(useSupportPainterStore.getState().brush.shape, 'smartFill');
 

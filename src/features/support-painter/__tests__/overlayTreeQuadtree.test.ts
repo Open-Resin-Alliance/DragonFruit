@@ -143,8 +143,8 @@ describe('Core geometryUtils, coordinateTransform, and default slot pipelines', 
     assert.equal(computeTriangleFaceNormal(degenerate, 0), null);
   });
 
-  it('builds 10 default color slots and ordered modifier operations per slot', () => {
-    assert.equal(DEFAULT_COLOR_SLOTS.length, 10);
+  it('builds 16 default color slots and ordered modifier operations per slot', () => {
+    assert.equal(DEFAULT_COLOR_SLOTS.length, 16);
     assert.equal(DEFAULT_COLOR_SLOTS[0].isBlocker, true);
     assert.equal(DEFAULT_COLOR_SLOTS[0].color, '#EF4444');
     assert.ok(DEFAULT_COLOR_SLOTS.slice(1).every((s) => !s.isBlocker));

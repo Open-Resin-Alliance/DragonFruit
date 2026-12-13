@@ -100,11 +100,11 @@ test('PlacementStackModal shows Placement Stack Presets label, widened >=260px p
     assert.ok(modal.querySelector('[data-testid="slot-associated-brush-card"]'));
     assert.equal(modal.querySelectorAll('[role="switch"]').length, 0);
 
-    // Reveal Custom Slot 7, configure Sphere brush, Apply -> activates on Custom Slot 7 selection
+    // Reveal Custom Slot 10 (Custom Slot 1), configure Sphere brush, Apply -> activates on Slot 10 selection
     const revealBtn = modal.querySelector('[data-testid="modal-reveal-custom-slot-btn"]') as HTMLButtonElement;
     assert.ok(revealBtn);
     await act(async () => { revealBtn.click(); });
-    assert.ok(modal.querySelector('[data-testid="slot-associated-brush-card"]'), 'Custom Slot 7 must show SlotAssociatedBrushCard');
+    assert.ok(modal.querySelector('[data-testid="slot-associated-brush-card"]'), 'Custom Slot 10 must show SlotAssociatedBrushCard');
 
     const sphereChip = modal.querySelector('[data-testid="slot-brush-shape-sphere"]') as HTMLButtonElement;
     assert.ok(sphereChip);
@@ -114,11 +114,11 @@ test('PlacementStackModal shows Placement Stack Presets label, widened >=260px p
     const applyBtn = modal.querySelector('[data-testid="modal-apply-btn"]') as HTMLButtonElement;
     await act(async () => { applyBtn.click(); });
 
-    const slot7 = useSupportPainterStore.getState().slots.find((s) => s.id === 7);
-    assert.equal(slot7?.associatedBrush?.shape, 'sphere');
+    const slot10 = useSupportPainterStore.getState().slots.find((s) => s.id === 10);
+    assert.equal(slot10?.associatedBrush?.shape, 'sphere');
 
-    // Selecting Slot 7 activates Sphere brush!
-    await act(async () => { useSupportPainterStore.getState().setActiveSlotId(7); });
+    // Selecting Slot 10 activates Sphere brush!
+    await act(async () => { useSupportPainterStore.getState().setActiveSlotId(10); });
     assert.equal(useSupportPainterStore.getState().brush.shape, 'sphere');
   } finally {
     await tree.unmount();

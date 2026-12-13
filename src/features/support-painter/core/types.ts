@@ -1,7 +1,11 @@
 import type * as THREE from 'three';
 import type { TrunkBuildInput } from '@/supports/SupportTypes/Trunk/trunkBuilder';
 
-export type ColorSlotIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9;
+export type ColorSlotIndex = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15;
+
+export const BUILT_IN_SLOT_MAX_ID = 9;
+export const FIRST_CUSTOM_SLOT_ID = 10;
+export const isBuiltInColorSlotId = (id: ColorSlotIndex): boolean => id >= 0 && id <= BUILT_IN_SLOT_MAX_ID;
 
 export interface ColorSlot {
   id: ColorSlotIndex;
@@ -9,6 +13,8 @@ export interface ColorSlot {
   color: string;
   isBlocker: boolean;
   visible: boolean;
+  sidebarVisible?: boolean;
+  stackConfigured?: boolean;
   locked: boolean;
   presetId?: string | null;
   blockerBufferMm?: number;
@@ -17,16 +23,22 @@ export interface ColorSlot {
 }
 
 export const DEFAULT_COLOR_SLOTS: ColorSlot[] = [
-  { id: 0, name: 'Support Blocker', color: '#EF4444', isBlocker: true, visible: true, locked: false, presetId: null, blockerBufferMm: 0.1 },
-  { id: 1, name: 'Base & Anchor', color: '#3B82F6', isBlocker: false, visible: true, locked: false, presetId: 'anchor' },
-  { id: 2, name: 'Structure', color: '#10B981', isBlocker: false, visible: true, locked: false, presetId: 'structure' },
-  { id: 3, name: 'Detail', color: '#F59E0B', isBlocker: false, visible: true, locked: false, presetId: 'detail' },
-  { id: 4, name: 'Path Follow', color: '#8B5CF6', isBlocker: false, visible: true, locked: false, presetId: 'path-follow' },
-  { id: 5, name: 'Contour', color: '#EC4899', isBlocker: false, visible: true, locked: false, presetId: 'contour' },
-  { id: 6, name: 'Crevice', color: '#14B8A6', isBlocker: false, visible: true, locked: false, presetId: 'crevice' },
-  { id: 7, name: 'Custom Slot 7', color: '#6366F1', isBlocker: false, visible: true, locked: false, presetId: null },
-  { id: 8, name: 'Custom Slot 8', color: '#84CC16', isBlocker: false, visible: true, locked: false, presetId: null },
-  { id: 9, name: 'Custom Slot 9', color: '#F97316', isBlocker: false, visible: true, locked: false, presetId: null },
+  { id: 0, name: 'Support Blocker', color: '#EF4444', isBlocker: true, visible: true, sidebarVisible: true, locked: false, presetId: null, blockerBufferMm: 0.1 },
+  { id: 1, name: 'Heavy Anchor', color: '#3B82F6', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'anchor' },
+  { id: 2, name: 'Structure', color: '#10B981', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'structure' },
+  { id: 3, name: 'Free Region', color: '#F59E0B', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'detail' },
+  { id: 4, name: 'Path Follow', color: '#8B5CF6', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'path-follow' },
+  { id: 5, name: 'Contour', color: '#EC4899', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'contour' },
+  { id: 6, name: 'Crevice', color: '#14B8A6', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'crevice' },
+  { id: 7, name: 'Medium Foundation', color: '#0EA5E9', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'mixed-footing' },
+  { id: 8, name: 'Snap Line', color: '#A855F7', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'path-follow' },
+  { id: 9, name: 'Perimeter Demo', color: '#06B6D4', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: 'double-perimeter-demo' },
+  { id: 10, name: 'Custom Slot 1', color: '#6366F1', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
+  { id: 11, name: 'Custom Slot 2', color: '#84CC16', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
+  { id: 12, name: 'Custom Slot 3', color: '#F97316', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
+  { id: 13, name: 'Custom Slot 4', color: '#EAB308', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
+  { id: 14, name: 'Custom Slot 5', color: '#F43F5E', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
+  { id: 15, name: 'Custom Slot 6', color: '#22D3EE', isBlocker: false, visible: true, sidebarVisible: true, locked: false, presetId: null, stackConfigured: false },
 ];
 
 export type BrushShape = 'circle' | 'sphere' | 'stamp2d' | 'facet' | 'smartFill' | 'extraFill' | 'chalkLine' | 'lasso';
@@ -95,11 +107,22 @@ export interface RegionStackOverride {
   operations: ModifierStageConfig[];
 }
 
+export interface VirtualIslandRegionMeta {
+  includeCoincident: boolean;
+  includeMinima: boolean;
+  includeVoxel: boolean;
+  supportPresetId: string;
+  suppressionMm: number;
+  tipCount: number;
+}
+
 export interface PaintRegion {
   id: string;
   modelId: string;
   name: string;
   slotId: ColorSlotIndex;
+  kind?: 'painted' | 'islands';
+  virtualIslandMeta?: VirtualIslandRegionMeta;
   stackOverride?: RegionStackOverride;
   visible: boolean;
   locked: boolean;

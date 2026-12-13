@@ -19,15 +19,21 @@ type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const DEFAULT_SLOT_LABELS: Record<ColorSlotIndex, MessageDescriptor> = {
   0: msg({ message: 'Support Blocker', comment: 'Support Painter Slot 0 default name' }),
-  1: msg({ message: 'Base & Anchor', comment: 'Support Painter Slot 1 default name' }),
+  1: msg({ message: 'Heavy Anchor', comment: 'Support Painter Slot 1 default name' }),
   2: msg({ message: 'Structure', comment: 'Support Painter Slot 2 default name' }),
-  3: msg({ message: 'Detail', comment: 'Support Painter Slot 3 default name' }),
+  3: msg({ message: 'Free Region', comment: 'Support Painter Slot 3 default name' }),
   4: msg({ message: 'Path Follow', comment: 'Support Painter Slot 4 default name' }),
   5: msg({ message: 'Contour', comment: 'Support Painter Slot 5 default name' }),
   6: msg({ message: 'Crevice', comment: 'Support Painter Slot 6 default name' }),
-  7: msg({ message: 'Custom Slot 7', comment: 'Support Painter Slot 7 default name' }),
-  8: msg({ message: 'Custom Slot 8', comment: 'Support Painter Slot 8 default name' }),
-  9: msg({ message: 'Custom Slot 9', comment: 'Support Painter Slot 9 default name' }),
+  7: msg({ message: 'Medium Foundation', comment: 'Support Painter Slot 7 default name' }),
+  8: msg({ message: 'Snap Line', comment: 'Support Painter Slot 8 default name' }),
+  9: msg({ message: 'Perimeter Demo', comment: 'Support Painter Slot 9 default name' }),
+  10: msg({ message: 'Custom Slot 1', comment: 'Support Painter Custom Slot 1 default name' }),
+  11: msg({ message: 'Custom Slot 2', comment: 'Support Painter Custom Slot 2 default name' }),
+  12: msg({ message: 'Custom Slot 3', comment: 'Support Painter Custom Slot 3 default name' }),
+  13: msg({ message: 'Custom Slot 4', comment: 'Support Painter Custom Slot 4 default name' }),
+  14: msg({ message: 'Custom Slot 5', comment: 'Support Painter Custom Slot 5 default name' }),
+  15: msg({ message: 'Custom Slot 6', comment: 'Support Painter Custom Slot 6 default name' }),
 };
 
 export function getTranslatedSlotName(slot: ColorSlot, translate: TranslateFn): string {

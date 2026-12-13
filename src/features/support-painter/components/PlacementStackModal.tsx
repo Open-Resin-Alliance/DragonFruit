@@ -169,7 +169,7 @@ export const PlacementStackModal: React.FC<PlacementStackModalProps> = ({ onExpo
   };
 
   const handleRevealCustomSlot = () => {
-    const nextId = ([7, 8, 9] as const).find(
+    const nextId = ([10, 11, 12, 13, 14, 15] as const).find(
       (id) => !revealedSlots.has(id) && id !== selectedSlotId && id !== activeSlotId && (slotFaceCounts[id] ?? 0) === 0,
     );
     if (nextId === undefined) return;

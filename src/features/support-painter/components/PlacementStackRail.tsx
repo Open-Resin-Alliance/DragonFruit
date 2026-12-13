@@ -7,7 +7,7 @@ import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import { Button } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import { DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type SlotPipelineConfig } from '../core/types';
+import { BUILT_IN_SLOT_MAX_ID, DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type SlotPipelineConfig } from '../core/types';
 import { slotMatchesV4Default } from '../state/presetLibrary';
 import type { PlacementStackModalTab } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
@@ -43,7 +43,7 @@ export const PlacementStackRail: React.FC<PlacementStackRailProps> = ({
   const fmt = useLocaleFormat();
 
   const visibleSlots = slots.filter((slot) => {
-    if (slot.id <= 6) return true;
+    if (slot.id <= BUILT_IN_SLOT_MAX_ID) return true;
     const defaultSlot = DEFAULT_COLOR_SLOTS[slot.id];
     const config = slotConfigs[slot.id];
     return (

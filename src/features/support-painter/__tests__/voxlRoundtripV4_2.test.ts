@@ -195,7 +195,7 @@ describe('Support Painter V4.2 VOXL roundtrip, self-contained stackOverride, ass
 
     resetClean();
     useSupportPainterStore.getState().setCurrentModelId('m-v42-unpainted');
-    assert.equal(PRESET_BRUSHES.length, 7);
+    assert.equal(PRESET_BRUSHES.length, 10);
     for (const pb of PRESET_BRUSHES) useSupportPainterStore.getState().selectPresetBrush(pb.id);
 
     const fresh = useSupportPainterStore.getState();

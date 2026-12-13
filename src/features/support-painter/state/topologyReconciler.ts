@@ -10,7 +10,7 @@ import {
 import type { BrushShape, ColorSlot, ColorSlotIndex, OverlayTreeNode, PaintRegion } from '../core/types';
 import { countLinkedSupportsForRoi, reconcileSupportGraphForTopology } from './reconcileSupportGraph';
 import type { SupportReplaceSnapshot } from './roiSupportSync';
-import { cloneRegionStackOverride, createRegionUuid } from './serialization';
+import { cloneRegionStackOverride, createRegionUuid, isColorSlotIndex } from './serialization';
 import {
   computeComponentMetrics,
   runSubTriangleCCL,
@@ -42,9 +42,9 @@ export function parseTransientStrokeSlotId(regionId: string | undefined): ColorS
   const rest = regionId.slice(TRANSIENT_STROKE_PREFIX.length);
   const colonIdx = rest.indexOf(':');
   const slotStr = colonIdx >= 0 ? rest.slice(0, colonIdx) : rest;
-  if (slotStr.length !== 1) return null;
+  if (slotStr.length < 1 || slotStr.length > 2) return null;
   const num = Number(slotStr);
-  return Number.isInteger(num) && num >= 0 && num <= 9 ? (num as ColorSlotIndex) : null;
+  return isColorSlotIndex(num) ? num : null;
 }
 
 export interface ReconcilePaintTopologyInput {

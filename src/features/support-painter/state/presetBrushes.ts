@@ -1,119 +1,46 @@
 import type {
-  BrushSettings, ColorSlot, ColorSlotIndex, InfillPatternType, ModifierOperationType, ModifierStageConfig,
-  PerimeterPlacementMode, SlotBrushConfig, SlotPipelineConfig, SuppressionScope, TransferCurveType,
+  BrushSettings, ColorSlot, ColorSlotIndex, ModifierOperationType, ModifierStageConfig,
+  SlotBrushConfig, SlotPipelineConfig,
 } from '../core/types';
+import {
+  BUILT_IN_PAINTER_PRESETS,
+  BUILT_IN_PRESET_IDS,
+  type BuiltInPainterPresetId,
+  type BuiltInPainterPresetSpec,
+  type BuiltInStageSpec,
+} from './builtInStackPresets';
 
-export type BuiltInPainterPresetId =
-  | 'anchor' | 'structure' | 'detail' | 'path-follow' | 'contour' | 'crevice' | 'micro'
-  | 'dense-infill' | 'gradient-infill' | 'chunky-solid';
-
-export const BUILT_IN_PRESET_IDS: readonly BuiltInPainterPresetId[] = [
-  'anchor', 'structure', 'detail', 'path-follow', 'contour', 'crevice', 'micro',
-  'dense-infill', 'gradient-infill', 'chunky-solid',
-];
-
-export interface BuiltInStageSpec {
-  type: ModifierOperationType;
-  enabled?: boolean;
-  presetId?: string | null;
-  baseSpacingMm: number;
-  endSpacingMm?: number;
-  curveType?: TransferCurveType;
-  placementMode?: PerimeterPlacementMode;
-  insetDistanceMm?: number;
-  infillPattern?: InfillPatternType;
-  insetMarginMm?: number;
-  suppressionScope?: SuppressionScope;
-}
-
-export interface BuiltInPainterPresetSpec {
-  supportPresetId: 'anchor' | 'structure' | 'detail';
-  autoBrace: boolean;
-  stages: readonly BuiltInStageSpec[];
-}
-
-export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, BuiltInPainterPresetSpec>> = {
-  anchor: {
-    supportPresetId: 'anchor', autoBrace: true,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'perimeter', baseSpacingMm: 2.0, placementMode: 'boundary', insetDistanceMm: 0.4 },
-      { type: 'infill', baseSpacingMm: 2.0, infillPattern: 'poisson', insetMarginMm: 0.5 },
-    ],
-  },
-  structure: {
-    supportPresetId: 'structure', autoBrace: true,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'infill', baseSpacingMm: 2.0, infillPattern: 'poisson', insetMarginMm: 0.5 },
-    ],
-  },
-  detail: {
-    supportPresetId: 'detail', autoBrace: false,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'infill', baseSpacingMm: 2.0, infillPattern: 'honeycomb', insetMarginMm: 0.5 },
-    ],
-  },
-  'path-follow': {
-    supportPresetId: 'structure', autoBrace: true,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'perimeter', baseSpacingMm: 2.0, placementMode: 'midline', insetDistanceMm: 0.25 },
-    ],
-  },
-  contour: {
-    supportPresetId: 'detail', autoBrace: false,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'perimeter', baseSpacingMm: 2.0, placementMode: 'midline', insetDistanceMm: 0.25 },
-    ],
-  },
-  crevice: {
-    supportPresetId: 'detail', autoBrace: false,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0 },
-      { type: 'infill', baseSpacingMm: 2.0, infillPattern: 'honeycomb', insetMarginMm: 0.5 },
-    ],
-  },
-  micro: {
-    supportPresetId: 'detail', autoBrace: false,
-    stages: [
-      { type: 'minima', baseSpacingMm: 1.2 },
-      { type: 'perimeter', baseSpacingMm: 1.2, placementMode: 'boundary', insetDistanceMm: 0.18 },
-      { type: 'infill', baseSpacingMm: 1.6, infillPattern: 'grid', insetMarginMm: 0.35 },
-    ],
-  },
-  'dense-infill': {
-    supportPresetId: 'detail', autoBrace: false,
-    stages: [
-      { type: 'minima', baseSpacingMm: 1.0, endSpacingMm: 1.0, presetId: null },
-      { type: 'infill', baseSpacingMm: 1.0, endSpacingMm: 1.0, infillPattern: 'poisson', insetMarginMm: 0.5, presetId: null },
-    ],
-  },
-  'gradient-infill': {
-    supportPresetId: 'structure', autoBrace: true,
-    stages: [
-      { type: 'minima', baseSpacingMm: 2.0, endSpacingMm: 2.0, presetId: null },
-      { type: 'infill', baseSpacingMm: 2.0, endSpacingMm: 5.0, curveType: 'linear', infillPattern: 'poisson', insetMarginMm: 0.5, presetId: null },
-    ],
-  },
-  'chunky-solid': {
-    supportPresetId: 'structure', autoBrace: true,
-    stages: [
-      { type: 'perimeter', baseSpacingMm: 2.0, endSpacingMm: 2.0, placementMode: 'boundary', insetDistanceMm: 0.4, presetId: 'anchor' },
-      { type: 'infill', baseSpacingMm: 1.0, endSpacingMm: 3.0, curveType: 'linear', infillPattern: 'poisson', insetMarginMm: 0.5, presetId: 'structure' },
-      { type: 'minima', baseSpacingMm: 2.0, endSpacingMm: 2.0, suppressionScope: 'none', presetId: 'detail' },
-    ],
-  },
+export {
+  BUILT_IN_PAINTER_PRESETS,
+  BUILT_IN_PRESET_IDS,
+  type BuiltInPainterPresetId,
+  type BuiltInPainterPresetSpec,
+  type BuiltInStageSpec,
 };
 
 export const SLOT_DEFAULT_PRESET_MAP: Partial<Record<ColorSlotIndex, BuiltInPainterPresetId>> = {
-  1: 'anchor', 2: 'structure', 3: 'detail', 4: 'path-follow', 5: 'contour', 6: 'crevice',
+  1: 'anchor',
+  2: 'structure',
+  3: 'detail',
+  4: 'path-follow',
+  5: 'contour',
+  6: 'crevice',
+  7: 'mixed-footing',
+  8: 'path-follow',
+  9: 'double-perimeter-demo',
 };
 
 export type PresetBrushId =
-  | 'base-anchor' | 'structure' | 'detail' | 'path-follow' | 'contour' | 'crevice' | 'support-blocker';
+  | 'medium-foundation'
+  | 'structure'
+  | 'path-follow'
+  | 'snap-line'
+  | 'contour'
+  | 'crevice'
+  | 'perimeter-demo'
+  | 'free-region'
+  | 'heavy-anchor'
+  | 'support-blocker';
 
 export interface PresetBrushDefinition {
   id: PresetBrushId;
@@ -128,7 +55,7 @@ export interface PresetBrushDefinition {
 
 export const PRESET_BRUSHES: readonly PresetBrushDefinition[] = [
   {
-    id: 'base-anchor', name: 'Base & Anchor', slotId: 1, stackPresetId: 'anchor', supportPresetId: 'anchor',
+    id: 'medium-foundation', name: 'Medium Foundation', slotId: 7, stackPresetId: 'mixed-footing', supportPresetId: 'structure',
     brush: { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30 },
   },
   {
@@ -136,12 +63,12 @@ export const PRESET_BRUSHES: readonly PresetBrushDefinition[] = [
     brush: { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 40 },
   },
   {
-    id: 'detail', name: 'Detail', slotId: 3, stackPresetId: 'detail', supportPresetId: 'detail',
-    brush: { shape: 'sphere', radiusMm: 0.5 },
-  },
-  {
     id: 'path-follow', name: 'Path Follow', slotId: 4, stackPresetId: 'path-follow', supportPresetId: 'structure',
     brush: { shape: 'circle', radiusMm: 0.5 },
+  },
+  {
+    id: 'snap-line', name: 'Snap Line', slotId: 8, stackPresetId: 'path-follow', supportPresetId: 'structure',
+    brush: { shape: 'chalkLine', radiusMm: 0.3 },
   },
   {
     id: 'contour', name: 'Contour', slotId: 5, stackPresetId: 'contour', supportPresetId: 'detail',
@@ -152,13 +79,32 @@ export const PRESET_BRUSHES: readonly PresetBrushDefinition[] = [
     brush: { shape: 'extraFill', smartFillMode: 'ridge', ridgeAngleDeg: 10, ridgeConvexity: 'concave' },
   },
   {
+    id: 'perimeter-demo', name: 'Perimeter Demo', slotId: 9, stackPresetId: 'double-perimeter-demo', supportPresetId: 'detail',
+    brush: { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30 },
+  },
+  {
+    id: 'free-region', name: 'Free Region', slotId: 3, stackPresetId: 'detail', supportPresetId: 'detail',
+    brush: { shape: 'sphere', radiusMm: 0.5 },
+  },
+  {
+    id: 'heavy-anchor', name: 'Heavy Anchor', slotId: 1, stackPresetId: 'anchor', supportPresetId: 'anchor',
+    brush: { shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30 },
+  },
+  {
     id: 'support-blocker', name: 'Support Blocker', slotId: 0, stackPresetId: null, supportPresetId: null,
     brush: { shape: 'circle', radiusMm: 1.0 },
   },
 ];
 
-export const getPresetBrushById = (id: PresetBrushId): PresetBrushDefinition | undefined =>
-  PRESET_BRUSHES.find((p) => p.id === id);
+const LEGACY_PRESET_BRUSH_ALIASES: Readonly<Record<string, PresetBrushId>> = {
+  'base-anchor': 'heavy-anchor',
+  detail: 'free-region',
+};
+
+export const getPresetBrushById = (id: PresetBrushId | string): PresetBrushDefinition | undefined => {
+  const resolved = LEGACY_PRESET_BRUSH_ALIASES[id] ?? id;
+  return PRESET_BRUSHES.find((p) => p.id === resolved);
+};
 
 export const findPresetBrushForSlot = (slotId: ColorSlotIndex): PresetBrushDefinition | undefined =>
   PRESET_BRUSHES.find((p) => p.slotId === slotId);
@@ -217,7 +163,7 @@ export function brushMatchesSlotBrush(current: BrushSettings, patch: SlotBrushCo
   return true;
 }
 
-const ALL_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+const ALL_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15];
 let stageSeq = 1;
 
 export function cloneModifierStage(stage: ModifierStageConfig): ModifierStageConfig {
@@ -284,9 +230,15 @@ export function createDefaultOperation(type: ModifierOperationType, slotId?: Col
 function buildPresetOperations(
   presetId: BuiltInPainterPresetId, slotId: ColorSlotIndex | undefined, deterministicIds: boolean,
 ): ModifierStageConfig[] {
+  const typeCounts: Record<string, number> = {};
   return BUILT_IN_PAINTER_PRESETS[presetId].stages.map((spec) => {
-    const id = deterministicIds && slotId !== undefined ? `slot-${slotId}-${spec.type}` : createStageId(spec.type, slotId);
+    const count = (typeCounts[spec.type] ?? 0) + 1;
+    typeCounts[spec.type] = count;
+    const id = deterministicIds && slotId !== undefined
+      ? (count === 1 ? `slot-${slotId}-${spec.type}` : `slot-${slotId}-${spec.type}-${count}`)
+      : createStageId(spec.type, slotId);
     const base = buildOperationWithId(spec.type, id);
+    const hasSuppressionPatch = spec.suppressionScope !== undefined || spec.suppression !== undefined;
     return {
       ...base,
       enabled: spec.enabled ?? true,
@@ -296,9 +248,18 @@ function buildPresetOperations(
         baseSpacingMm: spec.baseSpacingMm,
         endSpacingMm: spec.endSpacingMm ?? spec.baseSpacingMm,
       },
-      ...(spec.suppressionScope !== undefined ? { suppression: { ...base.suppression, scope: spec.suppressionScope } } : {}),
+      ...(hasSuppressionPatch
+        ? {
+            suppression: {
+              ...base.suppression,
+              ...(spec.suppression ?? {}),
+              ...(spec.suppressionScope !== undefined ? { scope: spec.suppressionScope } : {}),
+            },
+          }
+        : {}),
       ...(spec.placementMode !== undefined ? { placementMode: spec.placementMode } : {}),
       ...(spec.insetDistanceMm !== undefined ? { insetDistanceMm: spec.insetDistanceMm } : {}),
+      ...(spec.wrapFraction !== undefined ? { wrapFraction: spec.wrapFraction } : {}),
       ...(spec.infillPattern !== undefined ? { infillPattern: spec.infillPattern } : {}),
       ...(spec.insetMarginMm !== undefined ? { insetMarginMm: spec.insetMarginMm } : {}),
     };

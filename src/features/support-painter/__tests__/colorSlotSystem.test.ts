@@ -39,9 +39,9 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     setSupportPainterStrokeActive(false);
   });
 
-  it('defines Slots 0..9 with Slot 0 as blocker, Slots 1..4 presets, and default match checks', () => {
+  it('defines Slots 0..15 with Slot 0 as blocker, Slots 1..9 presets, Slots 10..15 custom, and default match checks', () => {
     const state = useSupportPainterStore.getState();
-    assert.equal(state.slots.length, 10);
+    assert.equal(state.slots.length, 16);
     assert.equal(state.slots[0].id, 0);
     assert.equal(state.slots[0].isBlocker, true);
     assert.equal(state.slots[0].presetId, null);
@@ -51,8 +51,12 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     assert.equal(state.slots[4].presetId, 'path-follow');
     assert.equal(state.slots[5].presetId, 'contour');
     assert.equal(state.slots[6].presetId, 'crevice');
-    for (let i = 7; i <= 9; i++) {
+    assert.equal(state.slots[7].presetId, 'mixed-footing');
+    assert.equal(state.slots[8].presetId, 'path-follow');
+    assert.equal(state.slots[9].presetId, 'double-perimeter-demo');
+    for (let i = 10; i <= 15; i++) {
       assert.equal(state.slots[i].presetId, null);
+      assert.equal(state.slots[i].stackConfigured, false);
     }
     assert.equal(painterSlotsMatchDefault(state.slots), true);
     assert.equal(painterSlotConfigsMatchDefault(state.slotConfigs), true);
@@ -318,7 +322,7 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
       store.setAutoBraceGeneratedSupports(true);
       store.setEntityHud(null);
       store.setChalkAnchor(null);
-      store.setActiveSlotId(1);
+      store.setActiveSlotId(7);
       store.setActiveRegionId(null);
       assert.equal(notifications, 0);
 

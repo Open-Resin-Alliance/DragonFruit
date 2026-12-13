@@ -8,7 +8,7 @@ import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
 import { Button } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
-import type { ColorSlot, ColorSlotIndex, SlotPipelineConfig } from '../core/types';
+import { FIRST_CUSTOM_SLOT_ID, type ColorSlot, type ColorSlotIndex, type SlotPipelineConfig } from '../core/types';
 import { PRESET_BRUSHES, type PresetBrushId } from '../state/presetBrushes';
 import { formatCompactCount } from './brushSliderMath';
 import { getTranslatedSlotName } from './ColorSlotBar';
@@ -17,12 +17,15 @@ import { painterLitChipStyle } from './PainterLitToggle';
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const PRESET_BRUSH_LABELS: Record<PresetBrushId, MessageDescriptor> = {
-  'base-anchor': msg`Base & Anchor`,
+  'medium-foundation': msg`Medium Foundation`,
   structure: msg`Structure`,
-  detail: msg`Detail`,
   'path-follow': msg`Path Follow`,
+  'snap-line': msg`Snap Line`,
   contour: msg`Contour`,
   crevice: msg`Crevice`,
+  'perimeter-demo': msg`Perimeter Demo`,
+  'free-region': msg`Free Region`,
+  'heavy-anchor': msg`Heavy Anchor`,
   'support-blocker': msg`Support Blocker`,
 };
 
@@ -55,8 +58,8 @@ export const PresetBrushBar: React.FC<PresetBrushBarProps> = ({
   const fmt = useLocaleFormat();
   const [customOpen, setCustomOpen] = useState(false);
 
-  const customSlots = slots.filter((s) => s.id >= 7);
-  const showCustomSlots = customOpen || activeSlotId >= 7;
+  const customSlots = slots.filter((s) => s.id >= FIRST_CUSTOM_SLOT_ID);
+  const showCustomSlots = customOpen || activeSlotId >= FIRST_CUSTOM_SLOT_ID;
   const activeSlot = slots.find((s) => s.id === activeSlotId) ?? slots[0];
   const activeIsBlocker = activeSlot.id === 0 || activeSlot.isBlocker;
   const activeSlotLabel = getTranslatedSlotName(activeSlot, _);

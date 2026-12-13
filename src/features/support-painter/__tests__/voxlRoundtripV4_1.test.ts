@@ -124,8 +124,8 @@ describe('Support Painter V4.1 VOXL compatibility, full roundtrip, and zero-bloa
     assert.equal(deserializedRegions.length, 1);
     assert.equal(getRegionMinZ(deserializedRegions[0]), 12.5);
 
-    assert.equal(restored.slots.length, 10);
-    assert.equal(Object.keys(restored.slotConfigs).length, 10);
+    assert.equal(restored.slots.length, 16);
+    assert.equal(Object.keys(restored.slotConfigs).length, 16);
     assert.equal(restored.slots[3].name, 'Legacy Contour Slot');
     assert.equal(restored.slots[5].name, 'Contour');
     assert.equal(restored.slots[6].name, 'Crevice');
@@ -198,8 +198,8 @@ describe('Support Painter V4.1 VOXL compatibility, full roundtrip, and zero-bloa
       extensions: { 'dragonfruit.roi': { version: 1, slots, activeSlotId: 5, slotConfigs: cloneSlotConfigs(slotConfigs) } },
     }, 42);
 
-    assert.equal(PRESET_BRUSHES.length, 7);
-    assert.equal(restored.slots.length, 10);
+    assert.equal(PRESET_BRUSHES.length, 10);
+    assert.equal(restored.slots.length, 16);
     assert.equal(restored.activeSlotId, 5);
     assert.equal(restored.slots[5].name, 'Contour');
     assert.equal(restored.slots[6].name, 'Crevice');
@@ -229,7 +229,7 @@ describe('Support Painter V4.1 VOXL compatibility, full roundtrip, and zero-bloa
     const store = useSupportPainterStore.getState();
     store.setCurrentModelId('m-v41-unpainted');
 
-    assert.equal(PRESET_BRUSHES.length, 7);
+    assert.equal(PRESET_BRUSHES.length, 10);
     for (const presetBrush of PRESET_BRUSHES) {
       useSupportPainterStore.getState().selectPresetBrush(presetBrush.id);
     }

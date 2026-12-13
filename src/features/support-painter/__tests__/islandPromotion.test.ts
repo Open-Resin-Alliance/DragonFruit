@@ -192,7 +192,7 @@ describe('V4-C5 Island Analysis Bridge & Overhang Patch Promotion', () => {
     assert.equal(useSupportPainterStore.getState().regions[0].faceIds.size, 4);
 
     // Locking all enforcer slots returns null cleanly
-    for (let id = 1; id <= 9; id++) useSupportPainterStore.getState().updateSlot(id as 1, { locked: true });
+    for (let id = 1; id <= 15; id++) useSupportPainterStore.getState().updateSlot(id as 1, { locked: true });
     assert.equal(resolveTargetEnforcerSlotId(0, useSupportPainterStore.getState().slots), null);
     assert.equal(promoteOverhangComponent({ modelId: 'm1', mesh, component: idxA.components[0] }), null);
     mesh.geometry.dispose();

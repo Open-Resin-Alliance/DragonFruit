@@ -10,6 +10,7 @@ import type {
   RegionStackOverride,
   SerializedPaintRegion,
   SlotPipelineConfig,
+  VirtualIslandRegionMeta,
 } from '../core/types';
 import {
   cloneModifierStage,
@@ -18,10 +19,13 @@ import {
   slotBrushEquals,
   slotPipelineConfigMatchesDefault,
 } from './presetLibrary';
+import { migrateLegacy10SlotSnapshot } from './slotMigration';
 
 export { cloneModifierStage };
 
-export const COLOR_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
+export const COLOR_SLOT_INDICES: readonly ColorSlotIndex[] = [
+  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
 
 let fallbackUuidSeq = 1;
 
@@ -31,7 +35,7 @@ export function createRegionUuid(): string {
 }
 
 export function isColorSlotIndex(value: unknown): value is ColorSlotIndex {
-  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 9;
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 15;
 }
 
 export function createInitialEyedropperState(): EyedropperState {
@@ -58,7 +62,7 @@ export function createResetProjectionFields() {
     selectionAnchorRegionId: null as string | null,
     slots: cloneColorSlots(DEFAULT_COLOR_SLOTS),
     slotConfigs: createDefaultSlotConfigs(),
-    activeSlotId: 1 as ColorSlotIndex,
+    activeSlotId: 7 as ColorSlotIndex,
     lastPipelineResult: null,
     failedCandidates: [],
     activeFailureIndex: null as number | null,
@@ -119,11 +123,27 @@ export function cloneRegionStackOverride(
   };
 }
 
+function cloneVirtualIslandMeta(
+  meta: VirtualIslandRegionMeta | undefined,
+): VirtualIslandRegionMeta | undefined {
+  if (!meta || typeof meta !== 'object') return undefined;
+  return {
+    includeCoincident: Boolean(meta.includeCoincident),
+    includeMinima: Boolean(meta.includeMinima),
+    includeVoxel: Boolean(meta.includeVoxel),
+    supportPresetId: typeof meta.supportPresetId === 'string' ? meta.supportPresetId : 'detail',
+    suppressionMm: typeof meta.suppressionMm === 'number' && Number.isFinite(meta.suppressionMm) ? meta.suppressionMm : 0,
+    tipCount: typeof meta.tipCount === 'number' && Number.isFinite(meta.tipCount) ? meta.tipCount : 0,
+  };
+}
+
 export function clonePaintRegion(region: PaintRegion): PaintRegion {
   return {
     ...region,
     faceIds: new Set<number>(region.faceIds),
     worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+    ...(region.kind ? { kind: region.kind } : {}),
+    ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
     ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
   };
 }
@@ -137,6 +157,8 @@ export function serializePaintRegions(regions: readonly PaintRegion[]): Serializ
     ...region,
     faceIds: Array.from(region.faceIds),
     worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+    ...(region.kind ? { kind: region.kind } : {}),
+    ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
     ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
   }));
 }
@@ -155,11 +177,15 @@ export function deserializePaintRegions(
       Array.isArray(item.worldCenter) && item.worldCenter.length === 3
         ? [item.worldCenter[0], item.worldCenter[1], item.worldCenter[2]]
         : undefined;
+    const kind = item.kind === 'islands' || item.kind === 'painted' ? item.kind : undefined;
+    const virtualIslandMeta = cloneVirtualIslandMeta(item.virtualIslandMeta);
     result.push({
       id: item.id,
       modelId: typeof item.modelId === 'string' && item.modelId.length > 0 ? item.modelId : fallbackModelId,
       name: typeof item.name === 'string' ? item.name : item.id,
       slotId: isColorSlotIndex(item.slotId) ? item.slotId : 1,
+      ...(kind ? { kind } : {}),
+      ...(virtualIslandMeta ? { virtualIslandMeta } : {}),
       ...(item.stackOverride ? { stackOverride: cloneRegionStackOverride(item.stackOverride) } : {}),
       visible: item.visible !== false,
       locked: Boolean(item.locked),
@@ -184,7 +210,10 @@ export function painterSlotsMatchDefault(slots: readonly ColorSlot[]): boolean {
     const b = DEFAULT_COLOR_SLOTS[i];
     if (
       a.id !== b.id || a.name !== b.name || a.color !== b.color ||
-      a.isBlocker !== b.isBlocker || a.visible !== b.visible || a.locked !== b.locked ||
+      a.isBlocker !== b.isBlocker || a.visible !== b.visible ||
+      (a.sidebarVisible !== false) !== (b.sidebarVisible !== false) ||
+      Boolean(a.stackConfigured) !== Boolean(b.stackConfigured) ||
+      a.locked !== b.locked ||
       (a.presetId ?? null) !== (b.presetId ?? null) || a.blockerBufferMm !== b.blockerBufferMm ||
       !slotBrushEquals(a.associatedBrush, b.associatedBrush) ||
       JSON.stringify(a.manualOverrides ?? null) !== JSON.stringify(b.manualOverrides ?? null)
@@ -266,6 +295,7 @@ export function cloneModelSnapshotWithIdRemap(
   newModelId: string,
   idMap?: Map<string, string>,
 ): SupportPainterModelSnapshot {
+  const migrated = migrateLegacy10SlotSnapshot(snapshot);
   const mapping = idMap ?? new Map<string, string>();
   const resolveId = (oldId: string): string => {
     const existing = mapping.get(oldId);
@@ -277,18 +307,20 @@ export function cloneModelSnapshotWithIdRemap(
   };
 
   return {
-    treeJson: remapSerializedTreeJson(snapshot.treeJson, resolveId),
-    regions: snapshot.regions.map((region) => ({
+    treeJson: remapSerializedTreeJson(migrated.treeJson, resolveId),
+    regions: migrated.regions.map((region) => ({
       ...region,
       id: resolveId(region.id),
       modelId: newModelId,
       faceIds: [...region.faceIds],
       worldCenter: region.worldCenter ? ([...region.worldCenter] as [number, number, number]) : undefined,
+      ...(region.kind ? { kind: region.kind } : {}),
+      ...(region.virtualIslandMeta ? { virtualIslandMeta: cloneVirtualIslandMeta(region.virtualIslandMeta) } : {}),
       ...(region.stackOverride ? { stackOverride: cloneRegionStackOverride(region.stackOverride) } : {}),
     })),
-    slots: cloneColorSlots(snapshot.slots),
-    slotConfigs: cloneSlotConfigs(snapshot.slotConfigs),
-    activeRegionId: snapshot.activeRegionId !== null ? (mapping.get(snapshot.activeRegionId) ?? null) : null,
+    slots: cloneColorSlots(migrated.slots),
+    slotConfigs: cloneSlotConfigs(migrated.slotConfigs),
+    activeRegionId: migrated.activeRegionId !== null ? (mapping.get(migrated.activeRegionId) ?? null) : null,
   };
 }
 

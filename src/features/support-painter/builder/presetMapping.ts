@@ -88,8 +88,8 @@ const FACTORY_PRESET_FALLBACK: Readonly<Record<string, SupportPreset>> = {
 };
 
 function mapLegacyPresetId(id: string): string {
-  if (id === 'path-follow' || id === 'gradient-infill' || id === 'chunky-solid') return 'structure';
-  return id === 'contour' || id === 'crevice' || id === 'micro' || id === 'dense-infill' ? 'detail' : id;
+  if (id === 'path-follow' || id === 'gradient-infill' || id === 'chunky-solid' || id === 'mixed-footing') return 'structure';
+  return id === 'contour' || id === 'crevice' || id === 'micro' || id === 'dense-infill' || id === 'double-perimeter-demo' ? 'detail' : id;
 }
 
 /**
@@ -107,10 +107,10 @@ export function resolveEffectiveSupportPresetId(
   if (typeof stackSupportPresetId === 'string' && stackSupportPresetId.length > 0) {
     return stackSupportPresetId === 'studio' ? 'studio' : mapLegacyPresetId(stackSupportPresetId);
   }
-  if (legacySlotPresetId === 'anchor' || legacySlotPresetId === 'structure' || legacySlotPresetId === 'path-follow' || legacySlotPresetId === 'gradient-infill' || legacySlotPresetId === 'chunky-solid') {
+  if (legacySlotPresetId === 'anchor' || legacySlotPresetId === 'structure' || legacySlotPresetId === 'path-follow' || legacySlotPresetId === 'gradient-infill' || legacySlotPresetId === 'chunky-solid' || legacySlotPresetId === 'mixed-footing') {
     return legacySlotPresetId === 'anchor' ? 'anchor' : 'structure';
   }
-  if (legacySlotPresetId === 'detail' || legacySlotPresetId === 'contour' || legacySlotPresetId === 'crevice' || legacySlotPresetId === 'micro' || legacySlotPresetId === 'dense-infill') return 'detail';
+  if (legacySlotPresetId === 'detail' || legacySlotPresetId === 'contour' || legacySlotPresetId === 'crevice' || legacySlotPresetId === 'micro' || legacySlotPresetId === 'dense-infill' || legacySlotPresetId === 'double-perimeter-demo') return 'detail';
   return 'studio';
 }
 

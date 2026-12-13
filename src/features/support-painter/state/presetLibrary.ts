@@ -120,6 +120,8 @@ export function slotMatchesV4Default(
   if (
     slot.id !== defaultSlot.id || slot.name !== defaultSlot.name || slot.color !== defaultSlot.color ||
     slot.isBlocker !== defaultSlot.isBlocker || slot.visible !== defaultSlot.visible ||
+    (slot.sidebarVisible !== false) !== (defaultSlot.sidebarVisible !== false) ||
+    Boolean(slot.stackConfigured) !== Boolean(defaultSlot.stackConfigured) ||
     slot.locked !== defaultSlot.locked || (slot.presetId ?? null) !== (defaultSlot.presetId ?? null) ||
     slot.blockerBufferMm !== defaultSlot.blockerBufferMm ||
     !slotBrushEquals(slot.associatedBrush, defaultSlot.associatedBrush) ||

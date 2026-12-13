@@ -66,10 +66,10 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
     useSupportPainterStore.getState().resetAllPainterState();
   });
 
-  it('selects each of the 7 named Preset Brushes (#9a-#9g) with exact slot, brush settings, and stack operations', () => {
-    assert.equal(PRESET_BRUSHES.length, 7);
+  it('selects each of the 10 named Preset Brushes with exact slot, brush settings, and stack operations', () => {
+    assert.equal(PRESET_BRUSHES.length, 10);
     const store = useSupportPainterStore.getState();
-    store.setCurrentModelId('model-presets-7');
+    store.setCurrentModelId('model-presets-10');
 
     const expected: Array<{
       id: PresetBrushId;
@@ -87,9 +87,9 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
       isBlocker?: boolean;
     }> = [
       {
-        id: 'base-anchor', name: 'Base & Anchor', slotId: 1,
+        id: 'medium-foundation', name: 'Medium Foundation', slotId: 7,
         shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30,
-        ops: ['minima', 'perimeter', 'infill'], perimeterMode: 'boundary', supportPresetId: 'anchor',
+        ops: ['minima', 'perimeter', 'infill'], perimeterMode: 'boundary', supportPresetId: 'structure',
       },
       {
         id: 'structure', name: 'Structure', slotId: 2,
@@ -97,13 +97,13 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
         ops: ['minima', 'infill'], supportPresetId: 'structure',
       },
       {
-        id: 'detail', name: 'Detail', slotId: 3,
-        shape: 'sphere', radiusMm: 0.5,
-        ops: ['minima', 'infill'], supportPresetId: 'detail',
-      },
-      {
         id: 'path-follow', name: 'Path Follow', slotId: 4,
         shape: 'circle', radiusMm: 0.5,
+        ops: ['minima', 'perimeter'], perimeterMode: 'midline', supportPresetId: 'structure',
+      },
+      {
+        id: 'snap-line', name: 'Snap Line', slotId: 8,
+        shape: 'chalkLine', radiusMm: 0.3,
         ops: ['minima', 'perimeter'], perimeterMode: 'midline', supportPresetId: 'structure',
       },
       {
@@ -115,6 +115,21 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
         id: 'crevice', name: 'Crevice', slotId: 6,
         shape: 'extraFill', smartFillMode: 'ridge', ridgeAngleDeg: 10, ridgeConvexity: 'concave',
         ops: ['minima', 'infill'], supportPresetId: 'detail',
+      },
+      {
+        id: 'perimeter-demo', name: 'Perimeter Demo', slotId: 9,
+        shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30,
+        ops: ['perimeter', 'perimeter', 'infill'], perimeterMode: 'boundary', supportPresetId: 'detail',
+      },
+      {
+        id: 'free-region', name: 'Free Region', slotId: 3,
+        shape: 'sphere', radiusMm: 0.5,
+        ops: ['minima', 'infill'], supportPresetId: 'detail',
+      },
+      {
+        id: 'heavy-anchor', name: 'Heavy Anchor', slotId: 1,
+        shape: 'smartFill', smartFillMode: 'planar', dihedralAngleDeg: 30,
+        ops: ['minima', 'perimeter', 'infill'], perimeterMode: 'boundary', supportPresetId: 'anchor',
       },
       {
         id: 'support-blocker', name: 'Support Blocker', slotId: 0,
@@ -168,10 +183,10 @@ describe('Wave 3: 7 Named Preset Brushes, 3 Stack Presets, ExtraFill, and ROI br
         regions: [],
         slots: DEFAULT_COLOR_SLOTS,
         lockedRegionIds: new Set(),
-        activeBrushName: 'Base & Anchor',
+        activeBrushName: 'Heavy Anchor',
       });
       assert.equal(res1.nextRegions.length, 1);
-      assert.equal(res1.nextRegions[0].name, 'Base & Anchor #1');
+      assert.equal(res1.nextRegions[0].name, 'Heavy Anchor #1');
 
       const stroke2 = makeTransientStrokeId(5);
       tree.paintMacroFace(1, stroke2);
