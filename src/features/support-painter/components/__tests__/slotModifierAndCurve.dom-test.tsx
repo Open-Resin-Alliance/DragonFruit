@@ -105,7 +105,7 @@ test('PlacementStackEditorPane adds 2 Perimeter cards without overwrite, toggles
     ) as HTMLButtonElement | undefined;
     assert.ok(detailOption, 'Detail preset option must render in dropdown menu');
     await act(async () => { detailOption.click(); });
-    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, 3);
+    assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations.length, 2);
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].supportPresetId, 'detail');
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].autoBrace, false);
     assert.equal(useSupportPainterStore.getState().slotConfigs[1].operations[0].presetId, null);

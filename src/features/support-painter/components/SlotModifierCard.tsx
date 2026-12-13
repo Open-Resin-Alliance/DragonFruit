@@ -6,7 +6,7 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { IconButton, Select, Toggle } from '@/components/atoms';
+import { IconButton, Select } from '@/components/atoms';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getSettings } from '@/supports/Settings/state';
@@ -18,6 +18,7 @@ import {
   type InfillPatternType, type ModifierOperationType, type ModifierStageConfig, type PerimeterPlacementMode,
   type SuppressionScope, type TransferCurveConfig,
 } from '../core/types';
+import { PainterLitToggle, painterLitChipStyle } from './PainterLitToggle';
 import { SupportSpacingGauge } from './SupportSpacingGauge';
 import { TransferCurveWidget } from './TransferCurveWidget';
 
@@ -45,12 +46,6 @@ const SUPPRESS_KEYS = [
   { key: 'suppressPerimeter', label: msg`Perimeter` },
   { key: 'suppressInfill', label: msg`Infill` },
 ] as const;
-
-const pillStyle = (active: boolean): React.CSSProperties => ({
-  background: active ? 'var(--surface-2)' : 'var(--surface-1)',
-  borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-  color: active ? 'var(--text-strong)' : 'var(--text-muted)',
-});
 
 export interface SlotModifierCardProps {
   stage: ModifierStageConfig;
@@ -124,7 +119,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
         </button>
 
         <div className="flex items-center gap-0.5 shrink-0">
-          <Toggle size="sm" data-testid={`modifier-toggle-${stage.id}`} label={_(msg`Enable modifier stage`)} checked={stage.enabled} onChange={(enabled) => onUpdate({ enabled })} />
+          <PainterLitToggle data-testid={`modifier-toggle-${stage.id}`} label={_(msg`Enable modifier stage`)} checked={stage.enabled} onChange={(enabled) => onUpdate({ enabled })} />
           <IconButton variant="ghost" size="xs" disabled={index === 0} aria-label={_(msg`Move stage up`)} title={_(msg`Move stage up`)} onClick={onMoveUp}>
             <ArrowUp className="w-3 h-3" />
           </IconButton>
@@ -156,8 +151,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                 <span className="flex items-center gap-1" style={{ color: 'var(--text-muted)' }}>
                   <GitBranch className="w-3 h-3" /><Trans>Branch Consolidation</Trans>
                 </span>
-                <Toggle
-                  size="sm"
+                <PainterLitToggle
                   data-testid={`branch-toggle-${stage.id}`}
                   label={_(msg`Branch Consolidation`)}
                   checked={Boolean(stage.branchConsolidation?.enabled)}
@@ -189,7 +183,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-3 gap-1">
                 {PERIMETER_MODES.map((m) => (
-                  <button key={m.id} type="button" aria-pressed={(stage.placementMode ?? 'boundary') === m.id} onClick={() => onUpdate({ placementMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium" style={pillStyle((stage.placementMode ?? 'boundary') === m.id)}>
+                  <button key={m.id} type="button" aria-pressed={(stage.placementMode ?? 'boundary') === m.id} onClick={() => onUpdate({ placementMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle((stage.placementMode ?? 'boundary') === m.id)}>
                     {_(m.label)}
                   </button>
                 ))}
@@ -217,7 +211,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
             <div className="flex flex-col gap-1.5">
               <div className="grid grid-cols-2 gap-1">
                 {INFILL_PATTERNS.map((p) => (
-                  <button key={p.id} type="button" aria-pressed={(stage.infillPattern ?? 'poisson') === p.id} onClick={() => onUpdate({ infillPattern: p.id })} className="h-6 px-1 rounded border text-[10px] font-medium" style={pillStyle((stage.infillPattern ?? 'poisson') === p.id)}>
+                  <button key={p.id} type="button" aria-pressed={(stage.infillPattern ?? 'poisson') === p.id} onClick={() => onUpdate({ infillPattern: p.id })} className="h-6 px-1 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle((stage.infillPattern ?? 'poisson') === p.id)}>
                     {_(p.label)}
                   </button>
                 ))}
@@ -242,8 +236,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
             )}
             <div className="flex items-center justify-between gap-2">
               <span style={{ color: 'var(--text-muted)' }}><Trans>Z-Height Ramp</Trans></span>
-              <Toggle
-                size="sm"
+              <PainterLitToggle
                 data-testid={`stage-ramp-toggle-${stage.id}`}
                 label={_(msg`Z-Height Ramp`)}
                 checked={showRamp}
@@ -279,7 +272,7 @@ export const SlotModifierCard: React.FC<SlotModifierCardProps> = ({
                     {SUPPRESS_KEYS.map((item) => {
                       const active = stage.suppression[item.key];
                       return (
-                        <button key={item.key} type="button" aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium" style={pillStyle(active)}>
+                        <button key={item.key} type="button" aria-pressed={active} onClick={() => onUpdate({ suppression: { ...stage.suppression, [item.key]: !active } })} className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors" style={painterLitChipStyle(active)}>
                           {_(item.label)}
                         </button>
                       );

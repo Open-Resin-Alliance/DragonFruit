@@ -9,6 +9,7 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { BrushSettings, Stamp2DKind } from '../core/types';
 import { clampStampDimMm, STAMP2D_MAX_DIM_MM, STAMP2D_MIN_DIM_MM, wrapStampRotationDeg } from '../viewport/strokeSamplingHelpers';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 const STAMP_KINDS: ReadonlyArray<{ id: Stamp2DKind; label: MessageDescriptor }> = [
   { id: 'rectangle', label: msg`Line / Rect` },
@@ -16,12 +17,6 @@ const STAMP_KINDS: ReadonlyArray<{ id: Stamp2DKind; label: MessageDescriptor }> 
   { id: 'ngon', label: msg`N-gon` },
   { id: 'star', label: msg`Star` },
 ];
-
-const chipStyle = (active: boolean): React.CSSProperties => ({
-  background: active ? 'var(--surface-2)' : 'var(--surface-0)',
-  borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-  color: active ? 'var(--text-strong)' : 'var(--text-muted)',
-});
 
 const clampInt = (v: number, min: number, max: number, fb: number) =>
   Number.isFinite(v) ? Math.max(min, Math.min(max, Math.round(v))) : fb;
@@ -95,7 +90,7 @@ export const Stamp2DControls: React.FC<Stamp2DControlsProps> = ({ brush, onUpdat
               aria-pressed={active}
               onClick={() => onUpdateBrush({ stampKind: kind.id })}
               className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors"
-              style={chipStyle(active)}
+              style={painterLitChipStyle(active)}
             >
               {_(kind.label)}
             </button>

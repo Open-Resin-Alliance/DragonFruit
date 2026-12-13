@@ -20,6 +20,7 @@ import {
 } from '../state/islandPromotion';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
 import { setOverhangPromoteMode, useOverhangPromoteMode } from '../viewport/viewportHoverState';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 const formatPatchLabel = (index: number, translate: TranslateFn) => translate(msg`Patch #${index}`);
@@ -145,10 +146,10 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
             {fmt.number(snapshot.tableStats.geomUnsupported)}/{fmt.number(snapshot.tableStats.geomTotal)}
           </span>
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <IconButton variant="ghost" size="xs" data-testid="analysis-minima-visible-btn" aria-label={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} title={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} onClick={() => snapshot.setShowMinimaOnly(!snapshot.showMinimaOnly)}>
-            {snapshot.showMinimaOnly ? <Eye className="w-3 h-3" style={{ color: 'var(--text-strong)' }} /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />}
-          </IconButton>
+        <div className="flex items-center gap-1 shrink-0">
+          <button type="button" data-testid="analysis-minima-visible-btn" aria-pressed={snapshot.showMinimaOnly} aria-label={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} title={snapshot.showMinimaOnly ? _(msg`Hide minima islands`) : _(msg`Show minima islands`)} onClick={() => snapshot.setShowMinimaOnly(!snapshot.showMinimaOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showMinimaOnly)}>
+            {snapshot.showMinimaOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+          </button>
           <IconButton variant="ghost" size="xs" data-testid="analysis-minima-focus-btn" aria-label={_(msg`Focus next minima island`)} title={_(msg`Focus next minima island`)} onClick={() => focusIslandList(snapshot.minimaIslands, minimaIdxRef)}>
             <Crosshair className="w-3 h-3" />
           </IconButton>
@@ -168,10 +169,10 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
             {fmt.number(snapshot.tableStats.voxelUnsupported)}/{fmt.number(snapshot.tableStats.voxelTotal)}
           </span>
         </div>
-        <div className="flex items-center gap-0.5 shrink-0">
-          <IconButton variant="ghost" size="xs" data-testid="analysis-voxel-visible-btn" aria-label={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} title={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} onClick={() => snapshot.setShowVoxelOnly(!snapshot.showVoxelOnly)}>
-            {snapshot.showVoxelOnly ? <Eye className="w-3 h-3" style={{ color: 'var(--text-strong)' }} /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />}
-          </IconButton>
+        <div className="flex items-center gap-1 shrink-0">
+          <button type="button" data-testid="analysis-voxel-visible-btn" aria-pressed={snapshot.showVoxelOnly} aria-label={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} title={snapshot.showVoxelOnly ? _(msg`Hide voxel islands`) : _(msg`Show voxel islands`)} onClick={() => snapshot.setShowVoxelOnly(!snapshot.showVoxelOnly)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showVoxelOnly)}>
+            {snapshot.showVoxelOnly ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+          </button>
           <IconButton variant="ghost" size="xs" data-testid="analysis-voxel-focus-btn" aria-label={_(msg`Focus next voxel island`)} title={_(msg`Focus next voxel island`)} onClick={() => focusIslandList(snapshot.voxelIslands, voxelIdxRef)}>
             <Crosshair className="w-3 h-3" />
           </IconButton>
@@ -195,12 +196,12 @@ export const AnalysisLayersSection: React.FC<AnalysisLayersSectionProps> = ({ cu
           </button>
 
           <div className="flex items-center gap-1 shrink-0">
-            <IconButton variant="ghost" size="xs" data-testid="analysis-overhangs-visible-btn" aria-label={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} title={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} onClick={() => snapshot.setShowOverhangs(!snapshot.showOverhangs)}>
-              {snapshot.showOverhangs ? <Eye className="w-3 h-3" style={{ color: 'var(--text-strong)' }} /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />}
-            </IconButton>
-            <Button variant={overhangPromoteMode ? 'tinted-accent' : 'secondary'} size="xs" data-testid="overhang-promote-mode-btn" aria-pressed={overhangPromoteMode} onClick={handleTogglePromoteMode} className="!h-5 px-1.5 text-[10px] gap-0.5">
+            <button type="button" data-testid="analysis-overhangs-visible-btn" aria-pressed={snapshot.showOverhangs} aria-label={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} title={snapshot.showOverhangs ? _(msg`Hide overhangs`) : _(msg`Show overhangs`)} onClick={() => snapshot.setShowOverhangs(!snapshot.showOverhangs)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(snapshot.showOverhangs)}>
+              {snapshot.showOverhangs ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
+            </button>
+            <button type="button" data-testid="overhang-promote-mode-btn" aria-pressed={overhangPromoteMode} onClick={handleTogglePromoteMode} className="inline-flex items-center justify-center h-5 px-1.5 rounded border text-[10px] font-medium gap-0.5 transition-colors" style={painterLitChipStyle(overhangPromoteMode)}>
               <Wand2 className="w-2.5 h-2.5" /><Trans>Promote</Trans>
-            </Button>
+            </button>
           </div>
         </div>
 

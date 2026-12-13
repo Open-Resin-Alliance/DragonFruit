@@ -6,24 +6,25 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { Button, IconButton } from '@/components/atoms';
+import { Button } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { getPresetById } from '@/supports/Settings/presets';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
 import { DEFAULT_COLOR_SLOTS, type ColorSlot, type ColorSlotIndex, type SlotPipelineConfig } from '../core/types';
 import { slotMatchesV4Default } from '../state/presetLibrary';
 import { formatCompactCount } from './brushSliderMath';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const DEFAULT_SLOT_LABELS: Record<ColorSlotIndex, MessageDescriptor> = {
   0: msg({ message: 'Support Blocker', comment: 'Support Painter Slot 0 default name' }),
   1: msg({ message: 'Base & Anchor', comment: 'Support Painter Slot 1 default name' }),
-  2: msg({ message: 'Structural', comment: 'Support Painter Slot 2 default name' }),
+  2: msg({ message: 'Structure', comment: 'Support Painter Slot 2 default name' }),
   3: msg({ message: 'Detail', comment: 'Support Painter Slot 3 default name' }),
-  4: msg({ message: 'Fillet & Contour', comment: 'Support Painter Slot 4 default name' }),
-  5: msg({ message: 'Custom Slot 5', comment: 'Support Painter Slot 5 default name' }),
-  6: msg({ message: 'Custom Slot 6', comment: 'Support Painter Slot 6 default name' }),
+  4: msg({ message: 'Path Follow', comment: 'Support Painter Slot 4 default name' }),
+  5: msg({ message: 'Contour', comment: 'Support Painter Slot 5 default name' }),
+  6: msg({ message: 'Crevice', comment: 'Support Painter Slot 6 default name' }),
   7: msg({ message: 'Custom Slot 7', comment: 'Support Painter Slot 7 default name' }),
   8: msg({ message: 'Custom Slot 8', comment: 'Support Painter Slot 8 default name' }),
   9: msg({ message: 'Custom Slot 9', comment: 'Support Painter Slot 9 default name' }),
@@ -124,7 +125,7 @@ export const ColorSlotBar: React.FC<ColorSlotBarProps> = ({
                 onClick={() => onSelectSlot(slot.id)}
                 onDoubleClick={() => onEditStack?.(slot.id)}
                 className="relative flex items-center gap-1 h-7 px-1.5 rounded border transition-colors"
-                style={{ background: isActive ? 'var(--surface-2)' : 'var(--surface-1)', borderColor: isActive ? 'var(--accent)' : 'var(--border-subtle)', opacity: slot.visible ? 1 : 0.55 }}
+                style={{ ...painterLitChipStyle(isActive, slot.color), opacity: slot.visible ? 1 : 0.55 }}
               >
                 <span data-testid={`slot-hotkey-${slot.id}`} className="font-mono tabular-nums text-[9.5px] font-semibold" style={{ color: isActive ? 'var(--text-strong)' : 'var(--text-muted)' }}>
                   [{slot.id}]
@@ -192,16 +193,16 @@ export const ColorSlotBar: React.FC<ColorSlotBarProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-0.5 shrink-0">
+        <div className="flex items-center gap-1 shrink-0">
           {onToggleVisible && (
-            <IconButton variant="ghost" size="xs" data-testid={`slot-visible-${activeSlot.id}`} aria-label={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)} title={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)} onClick={() => onToggleVisible(activeSlot.id)}>
-              {activeSlot.visible ? <Eye className="w-3 h-3" style={{ color: 'var(--text-muted)' }} /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--danger)' }} />}
-            </IconButton>
+            <button type="button" data-testid={`slot-visible-${activeSlot.id}`} aria-pressed={activeSlot.visible} aria-label={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)} title={formatToggleVisibleLabel(activeSlotLabel, activeSlot.visible, _)} onClick={() => onToggleVisible(activeSlot.id)} className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors" style={painterLitChipStyle(activeSlot.visible)}>
+              {activeSlot.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" style={{ color: 'var(--danger)' }} />}
+            </button>
           )}
           {onToggleLocked && (
-            <IconButton variant="ghost" size="xs" data-testid={`slot-lock-${activeSlot.id}`} aria-label={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)} title={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)} onClick={() => onToggleLocked(activeSlot.id)}>
-              {activeSlot.locked ? <Lock className="w-3 h-3" style={{ color: 'var(--accent)' }} /> : <Unlock className="w-3 h-3" style={{ color: 'var(--text-muted)' }} />}
-            </IconButton>
+            <button type="button" data-testid={`slot-lock-${activeSlot.id}`} aria-pressed={activeSlot.locked} aria-label={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)} title={formatToggleLockLabel(activeSlotLabel, activeSlot.locked, _)} onClick={() => onToggleLocked(activeSlot.id)} className="inline-flex items-center justify-center h-6 w-6 rounded border transition-colors" style={painterLitChipStyle(activeSlot.locked)}>
+              {activeSlot.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
+            </button>
           )}
           {onEditStack && (
             <Button variant="tinted-accent" size="xs" data-testid="edit-slot-stack-btn" onClick={() => onEditStack(activeSlot.id)} className="!h-6 px-1.5 text-[10px] gap-1">

@@ -39,6 +39,7 @@ export interface ReconcilePaintTopologyInput {
   slots: readonly ColorSlot[];
   lockedRegionIds: ReadonlySet<string>;
   activeRegionId?: string | null;
+  activeBrushName?: string | null;
 }
 
 export interface ReconcilePaintTopologyResult {
@@ -135,6 +136,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
   let bestStrokeLeafCount = 0;
   let slotSeq = nextMonotonicSlotSeq(regions, strokeSlotId);
   const slotName = slots.find((s) => s.id === strokeSlotId)?.name ?? `Slot ${strokeSlotId}`;
+  const regionNamePrefix = input.activeBrushName?.trim() || slotName;
   const supportSnap = getSnapshot();
 
   // Step 2 & 3: Paint-mode sub-triangle CCL + deterministic merge survivor
@@ -195,7 +197,7 @@ export function reconcilePaintTopology(input: ReconcilePaintTopologyInput): Reco
         }
         const name = originReg
           ? `${originReg.name} (${(splitSiblingCounter.set(originReg.id, (splitSiblingCounter.get(originReg.id) ?? 1) + 1), splitSiblingCounter.get(originReg.id))})`
-          : `${slotName} #${slotSeq++}`;
+          : `${regionNamePrefix} #${slotSeq++}`;
         regionMap.set(assignedId, {
           id: assignedId, modelId, name, slotId: originReg?.slotId ?? strokeSlotId,
           visible: originReg?.visible ?? true, locked: false, createdAt: Date.now(), ...metrics,

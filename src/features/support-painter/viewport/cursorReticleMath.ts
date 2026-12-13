@@ -26,7 +26,7 @@ export const MAX_WORLD_RADIUS_MM = 15.0;
 
 /** Returns `true` for point/region tools rendered with a screen-space dot reticle. */
 export function isPointReticleShape(shape: BrushShape): boolean {
-  return shape === 'smartFill' || shape === 'facet' || shape === 'lasso';
+  return shape === 'smartFill' || shape === 'extraFill' || shape === 'facet' || shape === 'lasso';
 }
 
 /** Orients a mesh-local group as a camera-facing billboard so it never collapses at grazing angles. */

@@ -87,7 +87,8 @@ const FACTORY_PRESET_FALLBACK: Readonly<Record<string, SupportPreset>> = {
 };
 
 function mapLegacyPresetId(id: string): string {
-  return id === 'contour' || id === 'micro' ? 'detail' : id;
+  if (id === 'path-follow' || id === 'gradient-infill' || id === 'chunky-solid') return 'structure';
+  return id === 'contour' || id === 'crevice' || id === 'micro' || id === 'dense-infill' ? 'detail' : id;
 }
 
 /**
@@ -105,8 +106,10 @@ export function resolveEffectiveSupportPresetId(
   if (typeof stackSupportPresetId === 'string' && stackSupportPresetId.length > 0) {
     return stackSupportPresetId === 'studio' ? 'studio' : mapLegacyPresetId(stackSupportPresetId);
   }
-  if (legacySlotPresetId === 'anchor' || legacySlotPresetId === 'structure') return legacySlotPresetId;
-  if (legacySlotPresetId === 'detail' || legacySlotPresetId === 'contour' || legacySlotPresetId === 'micro') return 'detail';
+  if (legacySlotPresetId === 'anchor' || legacySlotPresetId === 'structure' || legacySlotPresetId === 'path-follow' || legacySlotPresetId === 'gradient-infill' || legacySlotPresetId === 'chunky-solid') {
+    return legacySlotPresetId === 'anchor' ? 'anchor' : 'structure';
+  }
+  if (legacySlotPresetId === 'detail' || legacySlotPresetId === 'contour' || legacySlotPresetId === 'crevice' || legacySlotPresetId === 'micro' || legacySlotPresetId === 'dense-infill') return 'detail';
   return 'studio';
 }
 

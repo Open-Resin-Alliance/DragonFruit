@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { getTriangleVertices } from '../core/geometryUtils';
-import type { BrushSettings, SmartFillMode } from '../core/types';
+import { isSmartFillBrushShape, type BrushSettings, type SmartFillMode } from '../core/types';
 import { getOrBuildAdjacencyMap, getOrComputeMacroNormals, type ClientAdjacencyMap } from './meshAdjacency';
 import { getFloodScratchPool, infillSliversAndHoles, nextStampGen, type InfillOptions } from './smartFillInfill';
 
@@ -344,9 +344,9 @@ export function proposeRegionOnClient(
   matrixWorld?: THREE.Matrix4,
 ): number[] {
   if (seedFaceIndex < 0 || seedFaceIndex >= map.faceCount) return [];
-  if (settings.shape !== 'smartFill') return [seedFaceIndex];
+  if (!isSmartFillBrushShape(settings.shape)) return [seedFaceIndex];
   return walkSmartFill(map, seedFaceIndex, {
-    mode: settings.smartFillMode,
+    mode: settings.shape === 'smartFill' ? 'planar' : settings.smartFillMode,
     dihedralAngleDeg: settings.dihedralAngleDeg,
     overhangOnly: settings.overhangOnly,
     overhangAngleDeg: settings.overhangAngleDeg,

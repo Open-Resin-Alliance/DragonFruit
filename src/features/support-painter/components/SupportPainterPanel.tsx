@@ -12,10 +12,10 @@ import { useSupportPainterStore } from '../state/store';
 import { openPlacementStackModal, useRoiListFocusSeq } from '../viewport/viewportHoverState';
 import { BrushControlsSection } from './BrushControlsSection';
 import { CandidateDiagnosticsBar } from './CandidateDiagnosticsBar';
-import { ColorSlotBar } from './ColorSlotBar';
 import { ContextualEntityInfoHUD } from './ContextualEntityInfoHUD';
 import { EyedropperLoupeHUD } from './EyedropperLoupeHUD';
 import { PlacementStackModal } from './PlacementStackModal';
+import { PresetBrushBar } from './PresetBrushBar';
 import { RoiListTab } from './RoiListTab';
 
 export const SupportPainterPanel: React.FC = () => {
@@ -32,6 +32,7 @@ export const SupportPainterPanel: React.FC = () => {
 
   const currentModelId = useSupportPainterStore((s) => s.currentModelId);
   const activeSlotId = useSupportPainterStore((s) => s.activeSlotId);
+  const activePresetBrushId = useSupportPainterStore((s) => s.activePresetBrushId);
   const activeRegionId = useSupportPainterStore((s) => s.activeRegionId);
   const brush = useSupportPainterStore((s) => s.brush);
   const slots = useSupportPainterStore((s) => s.slots);
@@ -44,6 +45,7 @@ export const SupportPainterPanel: React.FC = () => {
   const isolatedStage = useSupportPainterStore((s) => s.isolatedStage);
 
   const setActiveSlotId = useSupportPainterStore((s) => s.setActiveSlotId);
+  const selectPresetBrush = useSupportPainterStore((s) => s.selectPresetBrush);
   const setActiveRegionId = useSupportPainterStore((s) => s.setActiveRegionId);
   const updateBrush = useSupportPainterStore((s) => s.updateBrush);
   const updateSlot = useSupportPainterStore((s) => s.updateSlot);
@@ -100,12 +102,14 @@ export const SupportPainterPanel: React.FC = () => {
           {expanded && (
             <div className="flex flex-col flex-1 min-h-0">
               <div className="p-2 border-b" style={{ borderColor: 'var(--border-subtle)' }}>
-                <ColorSlotBar
+                <PresetBrushBar
                   slots={slots}
                   activeSlotId={activeSlotId}
+                  activePresetBrushId={activePresetBrushId}
                   slotStats={slotStats}
                   slotConfigs={slotConfigs}
-                  onSelectSlot={setActiveSlotId}
+                  onSelectPresetBrush={selectPresetBrush}
+                  onSelectCustomSlot={setActiveSlotId}
                   onToggleVisible={(id) => {
                     const target = slots.find((s) => s.id === id);
                     if (target) updateSlot(id, { visible: !target.visible });

@@ -6,7 +6,7 @@ import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { Button, IconButton, Input, Select, Toggle } from '@/components/atoms';
+import { Button, IconButton, Input, Select } from '@/components/atoms';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import { translatePresetName } from '@/supports/Settings/presetMessages';
@@ -17,6 +17,7 @@ import {
 } from '../state/presetLibrary';
 import { clampBlockerBufferMm } from './brushSliderMath';
 import { getTranslatedSlotName } from './ColorSlotBar';
+import { PainterLitToggle } from './PainterLitToggle';
 import { BUILT_IN_PRESET_LABELS } from './PresetManagerPane';
 import { SlotModifierCard } from './SlotModifierCard';
 
@@ -169,7 +170,7 @@ export const PlacementStackEditorPane: React.FC<PlacementStackEditorPaneProps> =
             </label>
             <div className="flex items-center gap-2">
               <span className="font-medium" style={{ color: 'var(--text-muted)' }}><Trans>Auto-Brace</Trans></span>
-              <Toggle
+              <PainterLitToggle
                 size="sm"
                 data-testid="stack-auto-brace-toggle"
                 label={_(msg`Auto-Brace`)}

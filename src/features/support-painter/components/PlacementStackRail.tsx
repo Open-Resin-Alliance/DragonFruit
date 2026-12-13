@@ -43,7 +43,7 @@ export const PlacementStackRail: React.FC<PlacementStackRailProps> = ({
   const fmt = useLocaleFormat();
 
   const visibleSlots = slots.filter((slot) => {
-    if (slot.id <= 4) return true;
+    if (slot.id <= 6) return true;
     const defaultSlot = DEFAULT_COLOR_SLOTS[slot.id];
     const config = slotConfigs[slot.id];
     return (

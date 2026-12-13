@@ -1,6 +1,8 @@
 export * from './brushSliderMath';
 export { AnalysisLayersSection, type AnalysisLayersSectionProps } from './AnalysisLayersSection';
 export { ColorSlotBar, getTranslatedSlotName, type ColorSlotBarProps } from './ColorSlotBar';
+export { PainterLitToggle, painterLitChipStyle, type PainterLitToggleProps } from './PainterLitToggle';
+export { PresetBrushBar, type PresetBrushBarProps } from './PresetBrushBar';
 export { BrushControlsSection, type BrushControlsSectionProps } from './BrushControlsSection';
 export { TransferCurveWidget, type TransferCurveWidgetProps } from './TransferCurveWidget';
 export { SupportSpacingGauge, type SupportSpacingGaugeProps } from './SupportSpacingGauge';

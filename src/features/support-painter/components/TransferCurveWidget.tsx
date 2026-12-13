@@ -9,6 +9,7 @@ import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { TransferCurveConfig, TransferCurveType } from '../core/types';
 import { evaluateTransferCurve } from '../engine/CurveEvaluator';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -121,11 +122,7 @@ export const TransferCurveWidget: React.FC<TransferCurveWidgetProps> = ({
                 ...(m.id === 'cubicBezier' && !value.controlPoints ? { controlPoints: [...DEFAULT_HANDLES] } : {}),
               })}
               className="h-5 px-1 rounded border text-[9.5px] font-medium transition-colors"
-              style={{
-                background: active ? 'var(--surface-2)' : 'var(--surface-1)',
-                borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-                color: active ? 'var(--text-strong)' : 'var(--text-muted)',
-              }}
+              style={painterLitChipStyle(active)}
             >
               {_(m.label)}
             </button>

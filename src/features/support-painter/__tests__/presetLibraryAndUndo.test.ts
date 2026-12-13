@@ -112,12 +112,14 @@ describe('Support Painter preset library & compound undo/redo', () => {
     }
   });
 
-  it('builds all built-in V4 presets with flat 2.0mm baseline, Slot 4 contour midline, micro 1.2/1.6mm, and zero Detail/Structural inversion', () => {
-    assert.deepEqual(BUILT_IN_PRESET_IDS, ['anchor', 'structure', 'detail', 'contour', 'micro']);
-    assert.equal(Object.keys(BUILT_IN_PAINTER_PRESETS).length, 5);
+  it('builds all built-in V4.1 presets with flat/ramped baselines, Slots 0-6 defaults, micro 1.2/1.6mm, and zero Detail/Structural inversion', () => {
+    assert.deepEqual(BUILT_IN_PRESET_IDS, [
+      'anchor', 'structure', 'detail', 'path-follow', 'contour', 'crevice', 'micro', 'dense-infill', 'gradient-infill', 'chunky-solid',
+    ]);
+    assert.equal(Object.keys(BUILT_IN_PAINTER_PRESETS).length, 10);
 
     for (const stageType of ['minima', 'perimeter', 'infill'] as const) {
-      const defOp = createDefaultOperation(stageType, 5);
+      const defOp = createDefaultOperation(stageType, 7);
       assert.equal(defOp.transferCurve.type, 'linear');
       assert.equal(defOp.transferCurve.baseSpacingMm, 2.0);
       assert.equal(defOp.transferCurve.endSpacingMm, 2.0);
@@ -125,24 +127,28 @@ describe('Support Painter preset library & compound undo/redo', () => {
 
     for (const presetId of BUILT_IN_PRESET_IDS) {
       const ops = createBuiltInSlotOperations(presetId, 2);
-      assert.equal(ops.length, 3);
-      assert.deepEqual(ops.map((o) => o.type), ['minima', 'perimeter', 'infill']);
-      assert.ok(ops.every((o) => o.presetId === null), 'built-in stages default to Inherit (null)');
-      // All V4 built-ins are flat linear curves (base === end)
-      for (const op of ops) {
-        assert.equal(op.transferCurve.type, 'linear');
-        assert.equal(op.transferCurve.baseSpacingMm, op.transferCurve.endSpacingMm);
+      assert.ok(ops.length >= 2, `${presetId} must define at least 2 stages`);
+      if (presetId !== 'chunky-solid') {
+        assert.ok(ops.every((o) => o.presetId === null), `${presetId} stages default to Inherit (null)`);
+      }
+      if (presetId !== 'gradient-infill' && presetId !== 'chunky-solid') {
+        for (const op of ops) {
+          assert.equal(op.transferCurve.type, 'linear');
+          assert.equal(op.transferCurve.baseSpacingMm, op.transferCurve.endSpacingMm);
+        }
       }
     }
 
-    // Verify Slot 1..4 defaults & zero Detail > Structural spacing inversion
+    // Verify Slot 0..6 defaults & zero Detail > Structural spacing inversion
     const defaults = createDefaultSlotConfigs();
     assert.equal(defaults[0].isBlocker, true);
     assert.equal(defaults[0].operations.length, 0);
 
     const structureOps = defaults[2].operations;
     const detailOps = defaults[3].operations;
-    for (let i = 0; i < 3; i++) {
+    assert.deepEqual(structureOps.map((o) => o.type), ['minima', 'infill']);
+    assert.deepEqual(detailOps.map((o) => o.type), ['minima', 'infill']);
+    for (let i = 0; i < 2; i++) {
       assert.ok(
         detailOps[i].transferCurve.baseSpacingMm <= structureOps[i].transferCurve.baseSpacingMm,
         'Detail spacing must never exceed Structural spacing',
@@ -151,20 +157,20 @@ describe('Support Painter preset library & compound undo/redo', () => {
       assert.equal(structureOps[i].transferCurve.baseSpacingMm, 2.0);
     }
     assert.equal(defaults[1].operations[1].insetDistanceMm, 0.4);
-    assert.equal(defaults[2].operations[1].insetDistanceMm, 0.35);
-    assert.equal(defaults[3].operations[1].insetDistanceMm, 0.25);
-    assert.equal(defaults[3].operations[2].infillPattern, 'honeycomb');
+    assert.equal(defaults[3].operations[1].infillPattern, 'honeycomb');
 
-    // Slot 4 contour preset: midline perimeter enabled, minima & infill disabled
-    const slot4 = defaults[4].operations;
-    assert.equal(slot4[0].enabled, false);
-    assert.equal(slot4[1].enabled, true);
-    assert.equal(slot4[1].placementMode, 'midline');
-    assert.equal(slot4[1].insetDistanceMm, 0.25);
-    assert.equal(slot4[2].enabled, false);
+    // Slot 4 Path Follow & Slot 5 Contour: minima + midline perimeter
+    for (const slotId of [4, 5] as const) {
+      const ops = defaults[slotId].operations;
+      assert.deepEqual(ops.map((o) => o.type), ['minima', 'perimeter']);
+      assert.equal(ops[0].enabled, true);
+      assert.equal(ops[1].enabled, true);
+      assert.equal(ops[1].placementMode, 'midline');
+      assert.equal(ops[1].insetDistanceMm, 0.25);
+    }
 
-    // Slots 5..9: presetId null, flat 2.0mm operations
-    for (const slotId of [5, 6, 7, 8, 9] as const) {
+    // Slots 7..9: presetId null, flat 2.0mm operations
+    for (const slotId of [7, 8, 9] as const) {
       const cfg = createDefaultSlotPipelineConfig(slotId);
       assert.equal(cfg.operations.length, 3);
       for (const op of cfg.operations) {

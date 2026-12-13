@@ -15,6 +15,7 @@ import { useSupportPainterStore } from '../state/store';
 import { focusPainterRoiInViewport } from '../viewport/cameraFocusHelper';
 import { subscribePainterHudScreenPos, type HudScreenPos } from '../viewport/viewportHoverState';
 import { getTranslatedSlotName } from './ColorSlotBar';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -155,17 +156,18 @@ export const ContextualEntityInfoHUD: React.FC = () => {
               <span><Trans>Snap (F)</Trans></span>
             </Button>
 
-            <Button
-              variant={isIsolated ? 'tinted-accent' : 'secondary'}
-              size="xs"
+            <button
+              type="button"
               data-testid="entity-hud-isolate-btn"
+              aria-pressed={isIsolated}
               onClick={() => handleToggleIsolate(entityHud.regionId!)}
               title={_(msg`Solo Region Visibility (Shift+Ctrl+Click)`)}
-              className="flex-1 gap-1"
+              className="inline-flex items-center justify-center flex-1 gap-1 h-6 px-2 rounded border text-[10.5px] font-medium transition-colors"
+              style={painterLitChipStyle(isIsolated)}
             >
               <ScanEye className="w-3 h-3" />
               <span>{isIsolated ? _(msg`Show All`) : _(msg`Solo`)}</span>
-            </Button>
+            </button>
           </div>
         )}
       </div>

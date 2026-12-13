@@ -13,6 +13,7 @@ import { STAGE_COLORS, type FailedPlacementCandidate, type ModifierOperationType
 import { useSupportPainterStore } from '../state/store';
 import { animateFocusToWorldPoint, getPainterViewportContext } from '../viewport/cameraFocusHelper';
 import { useModelDirtySinceBuild } from '../viewport/viewportHoverState';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -21,12 +22,6 @@ const STAGE_CHIPS: ReadonlyArray<{ key: ModifierOperationType; label: MessageDes
   { key: 'perimeter', label: msg`Perimeter`, color: STAGE_COLORS.perimeter },
   { key: 'infill', label: msg`Infill`, color: STAGE_COLORS.infill },
 ];
-
-const chipStyle = (active: boolean): React.CSSProperties => ({
-  background: active ? 'var(--surface-2)' : 'var(--surface-0)',
-  borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-  color: active ? 'var(--text-strong)' : 'var(--text-muted)',
-});
 
 function formatFailedBadge(count: number, translate: TranslateFn): string {
   return translate(msg`${count} failed`);
@@ -137,14 +132,14 @@ export const CandidateDiagnosticsBar: React.FC<CandidateDiagnosticsBarProps> = (
       {lastPipelineResult && (
         <div className="flex flex-col gap-1">
           <div className="flex flex-wrap items-center gap-1" data-testid="stage-breadcrumb-chips">
-            <button type="button" data-testid="stage-chip-all" aria-pressed={isolatedStage === null} onClick={() => setIsolatedStage(null)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium" style={chipStyle(isolatedStage === null)}>
+            <button type="button" data-testid="stage-chip-all" aria-pressed={isolatedStage === null} onClick={() => setIsolatedStage(null)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle(isolatedStage === null)}>
               <span><Trans>All</Trans></span>
               <span className="font-mono tabular-nums">{fmt.number(lastPipelineResult.acceptedCandidates.length)}</span>
             </button>
             {STAGE_CHIPS.map((chip) => {
               const active = isolatedStage === chip.key;
               return (
-                <button key={chip.key} type="button" data-testid={`stage-chip-${chip.key}`} aria-pressed={active} onClick={() => setIsolatedStage(active ? null : chip.key)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium" style={chipStyle(active)}>
+                <button key={chip.key} type="button" data-testid={`stage-chip-${chip.key}`} aria-pressed={active} onClick={() => setIsolatedStage(active ? null : chip.key)} className="flex items-center gap-1 h-5 px-1.5 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle(active, chip.color)}>
                   <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: chip.color }} />
                   <span>{_(chip.label)}</span>
                   <span className="font-mono tabular-nums">{fmt.number(stageCounts[chip.key])}</span>

@@ -17,6 +17,7 @@ import { focusPainterRoiInViewport, getPainterViewportContext } from '../viewpor
 import { useRoiListFocusSeq } from '../viewport/viewportHoverState';
 import { AnalysisLayersSection } from './AnalysisLayersSection';
 import { getTranslatedSlotName } from './ColorSlotBar';
+import { painterLitChipStyle } from './PainterLitToggle';
 import { RoiListItem } from './RoiListItem';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
@@ -144,10 +145,10 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
         <span className="text-[10px] font-semibold uppercase tracking-wide" style={{ color: 'var(--text-muted)' }}>
           {formatRegionsHeader(fmt.number(regions.length), _)}
         </span>
-        <div className="flex items-center gap-0.5">
-          <IconButton variant="ghost" size="xs" data-testid="roi-filter-toggle-btn" aria-pressed={showFilters} aria-label={_(msg`Filter painted regions`)} title={_(msg`Filter painted regions`)} onClick={() => setFilterOpen((v) => !v)}>
-            <Filter className="w-3 h-3" style={{ color: showFilters ? 'var(--accent)' : undefined }} />
-          </IconButton>
+        <div className="flex items-center gap-1">
+          <button type="button" data-testid="roi-filter-toggle-btn" aria-pressed={showFilters} aria-label={_(msg`Filter painted regions`)} title={_(msg`Filter painted regions`)} onClick={() => setFilterOpen((v) => !v)} className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors" style={painterLitChipStyle(showFilters)}>
+            <Filter className="w-3 h-3" />
+          </button>
           <IconButton variant="ghost" size="xs" data-testid="roi-actions-menu-btn" aria-expanded={menuOpen} aria-label={_(msg`Region actions`)} title={_(msg`Region actions`)} onClick={() => setMenuOpen((v) => !v)}>
             <MoreHorizontal className="w-3.5 h-3.5" />
           </IconButton>
@@ -184,7 +185,7 @@ export const RoiListTab: React.FC<RoiListTabProps> = ({
         <div className="flex items-center justify-between gap-2 px-2 py-1 rounded border text-[10.5px]" style={{ background: 'var(--surface-2)', borderColor: 'var(--accent)' }}>
           <span style={{ color: 'var(--text-strong)' }}>{isolation.isInverted ? <Trans>Inverted Isolation</Trans> : <Trans>Region Isolated</Trans>}</span>
           <div className="flex items-center gap-1">
-            <Button variant="secondary" size="xs" onClick={() => onUpdateIsolation({ isInverted: !isolation.isInverted })}><Trans>Invert</Trans></Button>
+            <button type="button" aria-pressed={isolation.isInverted} onClick={() => onUpdateIsolation({ isInverted: !isolation.isInverted })} className="h-5 px-1.5 rounded border text-[10px] font-medium transition-colors" style={painterLitChipStyle(isolation.isInverted)}><Trans>Invert</Trans></button>
             <Button variant="secondary" size="xs" onClick={() => onUpdateIsolation({ isIsolated: false, isolatedRegionId: null, isInverted: false })}><Trans>Show All</Trans></Button>
           </div>
         </div>

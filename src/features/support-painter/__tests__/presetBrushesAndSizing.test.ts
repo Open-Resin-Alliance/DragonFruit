@@ -133,8 +133,8 @@ describe('Support Painter Studio preset sizing, Stage Inherit, stack auto-bracin
       { label: 'Anchor (raw default global)', slotId: 1, expectedPresetId: 'anchor', tipContactMm: 0.40, shaftMm: 1.40, rootBaseMm: 2.30, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'rawDefault' },
       { label: 'Structure (anchor global)', slotId: 2, expectedPresetId: 'structure', tipContactMm: 0.28, shaftMm: 1.00, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'anchor' },
       { label: 'Detail (anchor global)', slotId: 3, expectedPresetId: 'detail', tipContactMm: 0.22, shaftMm: 0.80, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'anchor' },
-      { label: 'Contour stack -> Detail (raw default global)', slotId: 4, expectedPresetId: 'detail', tipContactMm: 0.22, shaftMm: 0.80, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'rawDefault' },
-      { label: 'Micro stack -> Detail (anchor global)', slotId: 5, stackPresetId: 'micro', expectedPresetId: 'detail', tipContactMm: 0.22, shaftMm: 0.80, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'anchor' },
+      { label: 'Contour stack -> Detail (raw default global)', slotId: 5, expectedPresetId: 'detail', tipContactMm: 0.22, shaftMm: 0.80, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'rawDefault' },
+      { label: 'Micro stack -> Detail (anchor global)', slotId: 7, stackPresetId: 'micro', expectedPresetId: 'detail', tipContactMm: 0.22, shaftMm: 0.80, rootBaseMm: 2.00, diskHeightMm: 0.50, coneHeightMm: 1.00, globalOverridePreset: 'anchor' },
     ];
 
     for (const tc of cases) {

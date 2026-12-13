@@ -2,14 +2,14 @@
 
 import React, { useState } from 'react';
 import {
-  ChevronDown, ChevronRight, Circle, Eraser, Globe, Lasso, Minus, MousePointer2,
+  ChevronDown, ChevronRight, Circle, Eraser, Globe, Lasso, Layers, Minus, MousePointer2,
   Paintbrush, Pipette, Sparkles, Stamp, Triangle,
 } from 'lucide-react';
 import { useLingui } from '@lingui/react';
 import { msg } from '@lingui/core/macro';
 import { Trans } from '@lingui/react/macro';
 import type { MessageDescriptor } from '@lingui/core';
-import { SegmentedControl, Toggle } from '@/components/atoms';
+import { SegmentedControl } from '@/components/atoms';
 import { NumberInput } from '@/components/ui/NumberInput';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { BrushSettings, BrushShape, ColorSlot, PainterToolMode, SmartFillMode } from '../core/types';
@@ -17,7 +17,10 @@ import { toggleNewSeamLock, useNewSeamLock } from '../viewport/viewportHoverStat
 import {
   clampAngleDeg, clampBlockerBufferMm, clampBrushRadius, radiusToSliderValue, sliderValueToRadius,
 } from './brushSliderMath';
+import { PainterLitToggle, painterLitChipStyle } from './PainterLitToggle';
 import { Stamp2DControls } from './Stamp2DControls';
+
+type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 const PRIMARY_TOOLS: ReadonlyArray<{ value: PainterToolMode; label: MessageDescriptor; icon: React.ComponentType<{ className?: string }> }> = [
   { value: 'paint', label: msg`Paint`, icon: Paintbrush },
@@ -28,15 +31,15 @@ const PRIMARY_SHAPES: ReadonlyArray<{ id: BrushShape; label: MessageDescriptor; 
   { id: 'smartFill', label: msg`SmartFill`, icon: Sparkles },
   { id: 'circle', label: msg`Circle`, icon: Circle },
   { id: 'sphere', label: msg`Sphere`, icon: Globe },
+  { id: 'chalkLine', label: msg`Chalk Line`, icon: Minus },
 ];
 const SECONDARY_SHAPES: ReadonlyArray<{ id: BrushShape; label: MessageDescriptor; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'extraFill', label: msg`ExtraFill`, icon: Layers },
   { id: 'stamp2d', label: msg`2D Stamp`, icon: Stamp },
-  { id: 'chalkLine', label: msg`ChalkLine`, icon: Minus },
   { id: 'lasso', label: msg`Lasso`, icon: Lasso },
   { id: 'facet', label: msg`Facet`, icon: Triangle },
 ];
-const SMART_FILL_MODES: ReadonlyArray<{ id: SmartFillMode; label: MessageDescriptor }> = [
-  { id: 'planar', label: msg`Planar` },
+const EXTRA_FILL_MODES: ReadonlyArray<{ id: Exclude<SmartFillMode, 'planar'>; label: MessageDescriptor }> = [
   { id: 'smooth', label: msg`Smooth` },
   { id: 'shell', label: msg`Shell` },
   { id: 'coplanar', label: msg`Coplanar` },
@@ -48,11 +51,7 @@ const RIDGE_CONVEXITIES: ReadonlyArray<{ id: 'convex' | 'concave' | 'both'; labe
   { id: 'both', label: msg`Both` },
 ];
 
-const chipStyle = (active: boolean): React.CSSProperties => ({
-  background: active ? 'var(--surface-2)' : 'var(--surface-0)',
-  borderColor: active ? 'var(--accent)' : 'var(--border-subtle)',
-  color: active ? 'var(--text-strong)' : 'var(--text-muted)',
-});
+const formatMoreActiveLabel = (name: string, t: TranslateFn) => t(msg`More: ${name}`);
 
 export interface BrushControlsSectionProps {
   brush: BrushSettings;
@@ -78,6 +77,17 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
   const ActiveSecondaryIcon = activeSecondary?.icon ?? null;
   const autoHealEnabled = Boolean(brush.infillSlivers && brush.infillHoles);
 
+  const handleSelectShape = (shape: BrushShape) => {
+    if (shape === 'smartFill') {
+      onUpdateBrush({ shape: 'smartFill', smartFillMode: 'planar' });
+    } else if (shape === 'extraFill') {
+      onUpdateBrush({ shape: 'extraFill', smartFillMode: brush.smartFillMode === 'planar' ? 'smooth' : brush.smartFillMode });
+    } else {
+      onUpdateBrush({ shape });
+    }
+    setMoreOpen(false);
+  };
+
   return (
     <div className="flex flex-col gap-2 rounded-md border p-2" style={{ background: 'var(--surface-1)', borderColor: 'var(--border-subtle)' }}>
       <div className="flex items-center gap-1">
@@ -101,7 +111,7 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
           title={_(msg`Sample slot color from mesh (Alt)`)}
           onClick={() => onUpdateBrush({ toolMode: isSampleActive ? 'paint' : 'eyedropper' })}
           className="inline-flex items-center justify-center gap-1 h-7 px-2 rounded-sm border text-[10px] font-semibold uppercase tracking-wide shrink-0 transition-colors"
-          style={chipStyle(isSampleActive)}
+          style={painterLitChipStyle(isSampleActive)}
         >
           <Pipette className="w-3 h-3 shrink-0" />
           <span><Trans>Sample</Trans></span>
@@ -110,7 +120,7 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
 
       {isPaintOrErase && (
         <>
-          <div className="relative">
+          <div className="relative flex flex-col gap-1">
             <div className="grid grid-cols-4 gap-1">
               {PRIMARY_SHAPES.map((shape) => {
                 const Icon = shape.icon;
@@ -121,33 +131,33 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
                     type="button"
                     data-testid={`brush-shape-${shape.id}`}
                     aria-pressed={active}
-                    onClick={() => { onUpdateBrush({ shape: shape.id }); setMoreOpen(false); }}
+                    onClick={() => handleSelectShape(shape.id)}
                     className="flex items-center justify-center gap-1 h-7 px-1 rounded border text-[10px] font-medium transition-colors min-w-0"
-                    style={chipStyle(active)}
+                    style={painterLitChipStyle(active)}
                   >
                     <Icon className="w-3 h-3 shrink-0" />
                     <span className="truncate">{_(shape.label)}</span>
                   </button>
                 );
               })}
-
-              <button
-                type="button"
-                data-testid="brush-shape-more-btn"
-                aria-expanded={moreOpen}
-                aria-pressed={Boolean(activeSecondary)}
-                onClick={() => setMoreOpen((v) => !v)}
-                className="flex items-center justify-center gap-0.5 h-7 px-1 rounded border text-[10px] font-medium transition-colors min-w-0"
-                style={chipStyle(Boolean(activeSecondary) || moreOpen)}
-              >
-                {ActiveSecondaryIcon && <ActiveSecondaryIcon className="w-3 h-3 shrink-0" />}
-                <span className="truncate">{activeSecondary ? _(activeSecondary.label) : <Trans>More</Trans>}</span>
-                <ChevronDown className="w-2.5 h-2.5 shrink-0" />
-              </button>
             </div>
 
+            <button
+              type="button"
+              data-testid="brush-shape-more-btn"
+              aria-expanded={moreOpen}
+              aria-pressed={Boolean(activeSecondary)}
+              onClick={() => setMoreOpen((v) => !v)}
+              className="flex items-center justify-center gap-1 h-6 w-full px-2 rounded border text-[10px] font-medium transition-colors"
+              style={painterLitChipStyle(Boolean(activeSecondary) || moreOpen)}
+            >
+              {ActiveSecondaryIcon && <ActiveSecondaryIcon className="w-3 h-3 shrink-0" />}
+              <span className="truncate">{activeSecondary ? formatMoreActiveLabel(_(activeSecondary.label), _) : <Trans>More</Trans>}</span>
+              <ChevronDown className="w-2.5 h-2.5 shrink-0" />
+            </button>
+
             {moreOpen && (
-              <div data-testid="brush-shape-more-popover" className="mt-1 grid grid-cols-2 gap-1 rounded border p-1 shadow-md" style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)' }}>
+              <div data-testid="brush-shape-more-popover" className="grid grid-cols-2 gap-1 rounded border p-1 shadow-md" style={{ background: 'var(--surface-0)', borderColor: 'var(--border-strong)' }}>
                 {SECONDARY_SHAPES.map((shape) => {
                   const Icon = shape.icon;
                   const active = brush.shape === shape.id;
@@ -157,9 +167,9 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
                       type="button"
                       data-testid={`brush-shape-${shape.id}`}
                       aria-pressed={active}
-                      onClick={() => { onUpdateBrush({ shape: shape.id }); setMoreOpen(false); }}
+                      onClick={() => handleSelectShape(shape.id)}
                       className="flex items-center justify-center gap-1 h-6 px-1.5 rounded border text-[10px] font-medium transition-colors"
-                      style={chipStyle(active)}
+                      style={painterLitChipStyle(active)}
                     >
                       <Icon className="w-3 h-3 shrink-0" />
                       <span className="truncate">{_(shape.label)}</span>
@@ -190,9 +200,27 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
 
           {brush.shape === 'smartFill' && (
             <div className="flex flex-col gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
-              <div className="grid grid-cols-5 gap-1">
-                {SMART_FILL_MODES.map((m) => (
-                  <button key={m.id} type="button" data-testid={`smartfill-mode-${m.id}`} aria-pressed={brush.smartFillMode === m.id} onClick={() => onUpdateBrush({ smartFillMode: m.id })} className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors" style={chipStyle(brush.smartFillMode === m.id)}>
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span style={{ color: 'var(--text-muted)' }}><Trans>Dihedral Angle</Trans></span>
+                <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{fmt.quantity(brush.dihedralAngleDeg, 0, 'degree')}</span>
+              </div>
+              <input type="range" aria-label={_(msg`Dihedral Angle`)} min={1} max={90} value={brush.dihedralAngleDeg} onChange={(e) => onUpdateBrush({ dihedralAngleDeg: clampAngleDeg(Number(e.target.value)) })} className="ui-range w-full" />
+            </div>
+          )}
+
+          {brush.shape === 'extraFill' && (
+            <div className="flex flex-col gap-1.5 pt-1 border-t" style={{ borderColor: 'var(--border-subtle)' }}>
+              <div className="grid grid-cols-4 gap-1">
+                {EXTRA_FILL_MODES.map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    data-testid={`smartfill-mode-${m.id}`}
+                    aria-pressed={brush.smartFillMode === m.id}
+                    onClick={() => onUpdateBrush({ smartFillMode: m.id })}
+                    className="h-6 px-1 rounded border text-[10px] font-medium truncate transition-colors"
+                    style={painterLitChipStyle(brush.smartFillMode === m.id)}
+                  >
                     {_(m.label)}
                   </button>
                 ))}
@@ -208,7 +236,7 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
                     <span style={{ color: 'var(--text-muted)' }}><Trans>Ridge Angle</Trans></span>
                     <span className="font-mono tabular-nums" style={{ color: 'var(--text-strong)' }}>{fmt.quantity(brush.ridgeAngleDeg ?? 30, 0, 'degree')}</span>
                   </div>
-                  <input type="range" aria-label={_(msg`Ridge Angle`)} min={5} max={85} value={brush.ridgeAngleDeg ?? 30} onChange={(e) => onUpdateBrush({ ridgeAngleDeg: clampAngleDeg(Number(e.target.value), 5, 85) })} className="ui-range w-full" />
+                  <input type="range" data-testid="ridge-angle-slider" aria-label={_(msg`Ridge Angle`)} min={5} max={85} value={brush.ridgeAngleDeg ?? 30} onChange={(e) => onUpdateBrush({ ridgeAngleDeg: clampAngleDeg(Number(e.target.value), 5, 85) })} className="ui-range w-full" />
                   <SegmentedControl<'convex' | 'concave' | 'both'>
                     label={_(msg`Ridge convexity`)}
                     size="sm"
@@ -240,11 +268,11 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
               <div className="flex flex-col gap-1.5 pt-0.5 text-[11px]">
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: 'var(--text-strong)' }}><Trans>Auto-Heal Gaps</Trans></span>
-                  <Toggle size="sm" data-testid="auto-heal-gaps-toggle" label={_(msg`Auto-Heal Gaps`)} checked={autoHealEnabled} onChange={(v) => onUpdateBrush({ infillSlivers: v, infillHoles: v })} />
+                  <PainterLitToggle data-testid="auto-heal-gaps-toggle" label={_(msg`Auto-Heal Gaps`)} checked={autoHealEnabled} onChange={(v) => onUpdateBrush({ infillSlivers: v, infillHoles: v })} />
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: 'var(--text-strong)' }}><Trans>Clip Paint to Overhangs</Trans></span>
-                  <Toggle size="sm" data-testid="overhang-only-toggle" label={_(msg`Clip Paint to Overhangs`)} checked={brush.overhangOnly} onChange={(overhangOnly) => onUpdateBrush({ overhangOnly })} />
+                  <PainterLitToggle data-testid="overhang-only-toggle" label={_(msg`Clip Paint to Overhangs`)} checked={brush.overhangOnly} onChange={(overhangOnly) => onUpdateBrush({ overhangOnly })} />
                 </div>
                 {brush.overhangOnly && (
                   <div className="flex flex-col gap-1 pl-2">
@@ -257,11 +285,11 @@ export const BrushControlsSection: React.FC<BrushControlsSectionProps> = ({
                 )}
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: 'var(--text-strong)' }}><Trans>Textured Surface</Trans></span>
-                  <Toggle size="sm" data-testid="macro-normals-toggle" label={_(msg`Textured Surface`)} checked={Boolean(brush.useMacroNormals)} onChange={(useMacroNormals) => onUpdateBrush({ useMacroNormals })} />
+                  <PainterLitToggle data-testid="macro-normals-toggle" label={_(msg`Textured Surface`)} checked={Boolean(brush.useMacroNormals)} onChange={(useMacroNormals) => onUpdateBrush({ useMacroNormals })} />
                 </div>
                 <div className="flex items-center justify-between gap-2">
                   <span style={{ color: 'var(--text-strong)' }}><Trans>New-Seam Lock (N)</Trans></span>
-                  <Toggle size="sm" data-testid="new-seam-lock-toggle" label={_(msg`New-Seam Lock (N)`)} checked={newSeamLock} onChange={() => toggleNewSeamLock()} />
+                  <PainterLitToggle data-testid="new-seam-lock-toggle" label={_(msg`New-Seam Lock (N)`)} checked={newSeamLock} onChange={() => toggleNewSeamLock()} />
                 </div>
               </div>
             )}

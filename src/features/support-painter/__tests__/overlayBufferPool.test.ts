@@ -105,10 +105,10 @@ describe('overlayBufferPool', () => {
       assert.equal(flags.corner, v % 3);
     }
 
-    // Slot 1 default color is #38BDF8 -> (0x38, 0xBD, 0xF8)
-    assert.equal(styleIdx[0], 0x38);
-    assert.equal(styleIdx[1], 0xbd);
-    assert.equal(styleIdx[2], 0xf8);
+    // Slot 1 default color is #3B82F6 -> (0x3B, 0x82, 0xF6)
+    assert.equal(styleIdx[0], 0x3b);
+    assert.equal(styleIdx[1], 0x82);
+    assert.equal(styleIdx[2], 0xf6);
 
     disposeOverlayBufferPool(poolIdx);
     disposeOverlayBufferPool(poolNon);
@@ -239,7 +239,7 @@ describe('overlayBufferPool', () => {
     });
     assert.equal(vRegHidden, 3);
 
-    // 3. Normal isolation on roi-1 -> only roi-1 (3 verts, Slot 1 color #38BDF8)
+    // 3. Normal isolation on roi-1 -> only roi-1 (3 verts, Slot 1 color #3B82F6)
     const vIso = populateOverlayPool({
       pool,
       baseGeometry: geom,
@@ -252,9 +252,9 @@ describe('overlayBufferPool', () => {
     });
     assert.equal(vIso, 3);
     const sArr = pool.styleAttr.array as Uint8Array;
-    assert.equal(sArr[0], 0x38, 'Expected isolated ROI-1 color');
+    assert.equal(sArr[0], 0x3b, 'Expected isolated ROI-1 color');
 
-    // 4. Inverted isolation on roi-1 -> only roi-2 (3 verts, Slot 2 color #F97316)
+    // 4. Inverted isolation on roi-1 -> only roi-2 (3 verts, Slot 2 color #10B981)
     const vIsoInv = populateOverlayPool({
       pool,
       baseGeometry: geom,
@@ -266,7 +266,7 @@ describe('overlayBufferPool', () => {
       isolation: { isIsolated: true, isolatedRegionId: 'roi-1', isInverted: true },
     });
     assert.equal(vIsoInv, 3);
-    assert.equal(sArr[0], 0xf9, 'Expected inverted-isolation ROI-2 color');
+    assert.equal(sArr[0], 0x10, 'Expected inverted-isolation ROI-2 color');
 
     disposeOverlayBufferPool(pool);
   });

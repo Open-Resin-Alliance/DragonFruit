@@ -413,7 +413,7 @@ describe('V4-C3 Incremental Sub-Triangle CCL Topology Reconciler & Delta Undo', 
     });
     assert.equal(verts, 12);
     const sArr = pool.styleAttr.array as Uint8Array;
-    assert.equal(sArr[12], 0x38, 'transient stroke must render in exact Slot 1 color');
+    assert.equal(sArr[12], 0x3b, 'transient stroke must render in exact Slot 1 color');
     disposeOverlayBufferPool(pool);
 
     assert.equal(session.commit(tree2, mesh, adj), true);

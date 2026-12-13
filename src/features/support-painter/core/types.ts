@@ -17,18 +17,19 @@ export interface ColorSlot {
 
 export const DEFAULT_COLOR_SLOTS: ColorSlot[] = [
   { id: 0, name: 'Support Blocker', color: '#EF4444', isBlocker: true, visible: true, locked: false, presetId: null, blockerBufferMm: 0.1 },
-  { id: 1, name: 'Base & Anchor', color: '#38BDF8', isBlocker: false, visible: true, locked: false, presetId: 'anchor' },
-  { id: 2, name: 'Structural', color: '#F97316', isBlocker: false, visible: true, locked: false, presetId: 'structure' },
-  { id: 3, name: 'Detail', color: '#4ADE80', isBlocker: false, visible: true, locked: false, presetId: 'detail' },
-  { id: 4, name: 'Fillet & Contour', color: '#A78BFA', isBlocker: false, visible: true, locked: false, presetId: 'contour' },
-  { id: 5, name: 'Custom Slot 5', color: '#EC4899', isBlocker: false, visible: true, locked: false, presetId: null },
-  { id: 6, name: 'Custom Slot 6', color: '#F59E0B', isBlocker: false, visible: true, locked: false, presetId: null },
-  { id: 7, name: 'Custom Slot 7', color: '#06B6D4', isBlocker: false, visible: true, locked: false, presetId: null },
+  { id: 1, name: 'Base & Anchor', color: '#3B82F6', isBlocker: false, visible: true, locked: false, presetId: 'anchor' },
+  { id: 2, name: 'Structure', color: '#10B981', isBlocker: false, visible: true, locked: false, presetId: 'structure' },
+  { id: 3, name: 'Detail', color: '#F59E0B', isBlocker: false, visible: true, locked: false, presetId: 'detail' },
+  { id: 4, name: 'Path Follow', color: '#8B5CF6', isBlocker: false, visible: true, locked: false, presetId: 'path-follow' },
+  { id: 5, name: 'Contour', color: '#EC4899', isBlocker: false, visible: true, locked: false, presetId: 'contour' },
+  { id: 6, name: 'Crevice', color: '#14B8A6', isBlocker: false, visible: true, locked: false, presetId: 'crevice' },
+  { id: 7, name: 'Custom Slot 7', color: '#6366F1', isBlocker: false, visible: true, locked: false, presetId: null },
   { id: 8, name: 'Custom Slot 8', color: '#84CC16', isBlocker: false, visible: true, locked: false, presetId: null },
-  { id: 9, name: 'Custom Slot 9', color: '#8B5CF6', isBlocker: false, visible: true, locked: false, presetId: null },
+  { id: 9, name: 'Custom Slot 9', color: '#F97316', isBlocker: false, visible: true, locked: false, presetId: null },
 ];
 
-export type BrushShape = 'circle' | 'sphere' | 'stamp2d' | 'facet' | 'smartFill' | 'chalkLine' | 'lasso';
+export type BrushShape = 'circle' | 'sphere' | 'stamp2d' | 'facet' | 'smartFill' | 'extraFill' | 'chalkLine' | 'lasso';
+export const isSmartFillBrushShape = (shape: BrushShape): boolean => shape === 'smartFill' || shape === 'extraFill';
 export type Stamp2DKind = 'rectangle' | 'oval' | 'ngon' | 'star';
 export type SmartFillMode = 'planar' | 'smooth' | 'shell' | 'coplanar' | 'ridge';
 export type PainterToolMode = 'paint' | 'erase' | 'select' | 'eyedropper';
@@ -71,7 +72,7 @@ export const DEFAULT_BRUSH_SETTINGS: BrushSettings = {
   smartFillMode: 'planar',
   smartSurface: true,
   useMacroNormals: false,
-  dihedralAngleDeg: 40,
+  dihedralAngleDeg: 30,
   overhangOnly: false,
   overhangAngleDeg: 45,
   ridgeAngleDeg: 30,

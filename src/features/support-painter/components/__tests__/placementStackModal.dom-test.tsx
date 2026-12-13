@@ -171,13 +171,14 @@ test('Z-Height Ramp starts OFF with SupportSpacingGauge on flat stages and auto-
     assert.ok(flatCard && legacyCard);
 
     const flatRampToggle = flatCard.querySelector(`[data-testid="stage-ramp-toggle-${flatStageId}"]`) as HTMLElement;
-    assert.equal(flatRampToggle.getAttribute('aria-checked'), 'false');
+    assert.equal(flatRampToggle.getAttribute('aria-pressed'), 'false');
+    assert.equal(document.body.querySelectorAll('[data-testid="placement-stack-modal"] [role="switch"]').length, 0, 'PlacementStackModal must contain 0 role="switch" toggles');
     assert.ok(flatCard.querySelector(`[data-testid="stage-flat-spacing-${flatStageId}"]`), 'flat spacing input must show');
     assert.ok(flatCard.querySelector('[data-testid="support-spacing-gauge"]'), 'SupportSpacingGauge must show on flat stage');
     assert.equal(flatCard.querySelector('[data-testid="transfer-curve-widget"]'), null);
 
     const legacyRampToggle = legacyCard.querySelector(`[data-testid="stage-ramp-toggle-${legacyStageId}"]`) as HTMLElement;
-    assert.equal(legacyRampToggle.getAttribute('aria-checked'), 'true', 'legacy cubicBezier curve must auto-open ramp ON');
+    assert.equal(legacyRampToggle.getAttribute('aria-pressed'), 'true', 'legacy cubicBezier curve must auto-open ramp ON');
     assert.ok(legacyCard.querySelector('[data-testid="transfer-curve-widget"]'), 'TransferCurveWidget must show on ramped stage');
     assert.equal(legacyCard.querySelector('[data-testid="support-spacing-gauge"]'), null);
 

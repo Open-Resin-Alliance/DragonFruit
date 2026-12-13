@@ -11,7 +11,7 @@ import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, warmSupportPainterGeometry } from '../brushes/meshAdjacency';
 import { SupportPainterRaycaster, type StrokeExecutionOptions } from '../brushes/SupportPainterRaycaster';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
-import type { PainterToolMode } from '../core/types';
+import { isSmartFillBrushShape, type PainterToolMode } from '../core/types';
 import { getOrCreateOverlayTreeManager, useSupportPainterStore } from '../state/store';
 import { setSupportPainterStrokeActive } from '../state/strokeLock';
 import { registerPainterViewportContext } from './cameraFocusHelper';
@@ -163,6 +163,7 @@ export function useSupportPainterInteraction(
         regions: s.regions,
         slots: s.slots,
         activeRegionId: s.activeRegionId,
+        activeBrushName: s.activeBrushName,
       });
       return {
         regionId: ctx.strokeRegionId,
@@ -235,7 +236,7 @@ export function useSupportPainterInteraction(
       e.stopPropagation();
 
       const delta = e.deltaY < 0 ? 1 : -1;
-      if (isAngleWheel || s.brush.shape === 'smartFill') {
+      if (isAngleWheel || isSmartFillBrushShape(s.brush.shape)) {
         s.updateBrush({ dihedralAngleDeg: Math.min(90, Math.max(1, s.brush.dihedralAngleDeg + delta * 5)) });
       } else {
         s.updateBrush({ radiusMm: Math.min(100, Math.max(0.1, Math.round((s.brush.radiusMm + delta * 0.2) * 10) / 10)) });

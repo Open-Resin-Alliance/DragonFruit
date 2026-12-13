@@ -17,6 +17,7 @@ export interface BeginStrokeSessionInput {
   regions: readonly PaintRegion[];
   slots: readonly ColorSlot[];
   activeRegionId: string | null;
+  activeBrushName?: string | null;
 }
 
 export interface ActiveStrokeContext {
@@ -38,6 +39,7 @@ interface PendingDeltaStroke {
   beforeRegionsRaw: readonly PaintRegion[];
   beforeRegions: SerializedPaintRegion[];
   beforeActiveRegionId: string | null;
+  activeBrushName?: string | null;
 }
 
 export function computeLockedRegionIds(
@@ -89,10 +91,11 @@ export function resolveOrCreateTargetRegion(modelId: string): string {
 
   const slot = state.slots.find((s) => s.id === state.activeSlotId);
   const slotCount = state.regions.filter((r) => r.slotId === state.activeSlotId).length + 1;
+  const prefix = state.activeBrushName?.trim() || slot?.name || `Slot ${state.activeSlotId}`;
   const created: PaintRegion = {
     id: createRegionUuid(),
     modelId,
-    name: `${slot?.name ?? `Slot ${state.activeSlotId}`} #${slotCount}`,
+    name: `${prefix} #${slotCount}`,
     slotId: state.activeSlotId,
     visible: true,
     locked: false,
@@ -126,7 +129,7 @@ export class StrokeHistorySession {
   }
 
   public begin(input: BeginStrokeSessionInput): ActiveStrokeContext {
-    const { modelId, treeManager, mode, strokeSlotId, newSeamLock, regions, slots, activeRegionId } = input;
+    const { modelId, treeManager, mode, strokeSlotId, newSeamLock, regions, slots, activeRegionId, activeBrushName } = input;
     treeManager.beginDeltaCapture();
     const strokeRegionId = mode === 'erase' ? 'erase' : makeTransientStrokeId(strokeSlotId);
     const lockedRegionIds = computeLockedRegionIds(regions, slots);
@@ -144,6 +147,7 @@ export class StrokeHistorySession {
       beforeRegionsRaw: regions,
       beforeRegions: serializePaintRegions(regions),
       beforeActiveRegionId: activeRegionId,
+      activeBrushName,
     };
     return { strokeRegionId, mode, lockedRegionIds, touchedFaces };
   }
@@ -176,6 +180,7 @@ export class StrokeHistorySession {
       slots: snap.slots,
       lockedRegionIds: snap.lockedRegionIds,
       activeRegionId: snap.beforeActiveRegionId,
+      activeBrushName: snap.activeBrushName,
     });
 
     const faceDeltas = treeManager.endDeltaCapture();

@@ -17,7 +17,9 @@ import {
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
 export const BUILT_IN_PRESET_LABELS: Record<BuiltInPainterPresetId, MessageDescriptor> = {
-  anchor: msg`Anchor`, structure: msg`Structure`, detail: msg`Detail`, contour: msg`Contour`, micro: msg`Micro`,
+  anchor: msg`Anchor`, structure: msg`Structure`, detail: msg`Detail`, 'path-follow': msg`Path Follow`,
+  contour: msg`Contour`, crevice: msg`Crevice`, micro: msg`Micro`,
+  'dense-infill': msg`Dense Infill (Detail)`, 'gradient-infill': msg`Gradient Infill (Structure)`, 'chunky-solid': msg`Chunky Solid (Mixed)`,
 };
 
 const formatImported = (n: string, t: TranslateFn) => t(msg`Imported ${n} preset(s).`);

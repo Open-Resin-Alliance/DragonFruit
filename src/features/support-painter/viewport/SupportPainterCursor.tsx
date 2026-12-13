@@ -8,11 +8,10 @@ import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getIslandAnalysisSnapshot } from '@/volumeAnalysis/Islands/islandAnalysisBridgeStore';
 import { getCachedClipAwareMeshHit } from '../brushes/clipAwareRaycast';
 import { getOrBuildAdjacencyMap, getOrScheduleMacroNormals } from '../brushes/meshAdjacency';
-import { walkSmartSurface } from '../brushes/smartFillFlood';
 import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
 import { buildCameraTangentFrame } from '../brushes/stamp2dClassifiers';
 import { mmPerMeshUnit } from '../core/geometryUtils';
-import { DEFAULT_COLOR_SLOTS, type BrushSettings } from '../core/types';
+import { DEFAULT_COLOR_SLOTS, isSmartFillBrushShape, type BrushSettings } from '../core/types';
 import { getOrBuildOverhangComponentIndex } from '../state/islandPromotion';
 import { useSupportPainterStore } from '../state/store';
 import { isSupportPainterStrokeActive } from '../state/strokeLock';
@@ -53,28 +52,16 @@ const _hitWorldNormal = new THREE.Vector3();
 const _camRight = new THREE.Vector3();
 const _camUp = new THREE.Vector3();
 const _camFwd = new THREE.Vector3();
-const _viewDirWorld = new THREE.Vector3();
-const _cameraDirLocal = new THREE.Vector3();
 
-function computeHoverFaces(
-  brush: BrushSettings, hitFace: number, hitPointWorld: THREE.Vector3, localPoint: THREE.Vector3,
-  rLocal: number, mesh: THREE.Mesh, camera: THREE.Camera, invMatrix: THREE.Matrix4,
-  smartFillCache: SmartFillHoverCache,
+export function computeCursorHoverFaces(
+  brush: BrushSettings, hitFace: number, mesh: THREE.Mesh, smartFillCache: SmartFillHoverCache,
 ): { faceIds: number[]; cacheHit: boolean; truncated: boolean } {
   if (brush.toolMode === 'select' || brush.toolMode === 'eyedropper') return { faceIds: [], cacheHit: false, truncated: false };
-  if (brush.shape === 'circle' && brush.smartSurface) {
-    _viewDirWorld.subVectors(hitPointWorld, camera.position).normalize();
-    _cameraDirLocal.copy(_viewDirWorld).transformDirection(invMatrix).normalize();
-    const walked = walkSmartSurface(hitFace, rLocal, localPoint.clone(), mesh, {
-      dihedralAngleDeg: brush.dihedralAngleDeg, cameraDir: _cameraDirLocal,
-      overhangOnly: brush.overhangOnly, overhangAngleDeg: brush.overhangAngleDeg, useMacroNormals: brush.useMacroNormals,
-    });
-    return { faceIds: Array.from(new Set([...walked.faceIds, ...walked.boundaryFaceIds])), cacheHit: false, truncated: false };
-  }
-  if (brush.shape === 'smartFill') {
+  if (isSmartFillBrushShape(brush.shape)) {
+    const effectiveBrush = brush.shape === 'smartFill' ? { ...brush, smartFillMode: 'planar' as const } : brush;
     const map = getOrBuildAdjacencyMap(mesh.geometry);
     const res = smartFillCache.query({
-      geometryUuid: mesh.geometry.uuid, map, hitFace, brush, matrixWorld: mesh.matrixWorld,
+      geometryUuid: mesh.geometry.uuid, map, hitFace, brush: effectiveBrush, matrixWorld: mesh.matrixWorld,
     });
     return { faceIds: res.faces, cacheHit: res.cacheHit, truncated: res.truncated };
   }
@@ -209,7 +196,7 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
     const camW = camera.matrixWorld.elements;
     const camP = camera.projectionMatrix.elements;
     const meshW = mesh.matrixWorld.elements;
-    const activeNormalsRef = brush.shape === 'smartFill' && brush.useMacroNormals
+    const activeNormalsRef = isSmartFillBrushShape(brush.shape) && brush.useMacroNormals
       ? getOrScheduleMacroNormals(getOrBuildAdjacencyMap(mesh.geometry)).normals
       : null;
 
@@ -280,9 +267,9 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
         setPainterHoverState({ modelId, faceIds, point: _localPoint.clone(), normal: hit.face?.normal?.clone(), faceIndex: hitFace });
       } else {
         if (!smartFillCacheRef.current) smartFillCacheRef.current = new SmartFillHoverCache();
-        const res = computeHoverFaces(brush, hitFace, hit.point, _localPoint, brushRadiusLocal, mesh, camera, _invMatrix, smartFillCacheRef.current);
+        const res = computeCursorHoverFaces(brush, hitFace, mesh, smartFillCacheRef.current);
         if (res.cacheHit && lastHoverSourceRef.current === 'smartFill') return;
-        lastHoverSourceRef.current = brush.shape === 'smartFill' ? 'smartFill' : 'other';
+        lastHoverSourceRef.current = isSmartFillBrushShape(brush.shape) ? 'smartFill' : 'other';
         setPainterHoverState({
           modelId, faceIds: res.faceIds, point: _localPoint.clone(),
           normal: hit.face?.normal?.clone(), faceIndex: hitFace, truncated: res.truncated,
@@ -326,10 +313,18 @@ export const SupportPainterCursor: React.FC<SupportPainterCursorProps> = ({
             <meshBasicMaterial color={reticleColor} transparent opacity={0.35} depthTest={false} depthWrite={false} />
           </mesh>
         ) : (
-          <mesh raycast={NOOP_RAYCAST} renderOrder={1000} userData={NO_STENCIL_USER_DATA}>
-            <ringGeometry args={[0.92, 1, 48]} />
-            <meshBasicMaterial ref={areaRingMatRef} color={reticleColor} transparent opacity={0.92} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
-          </mesh>
+          <>
+            {brush.shape === 'circle' && (
+              <mesh raycast={NOOP_RAYCAST} renderOrder={999} userData={NO_STENCIL_USER_DATA}>
+                <circleGeometry args={[1, 48]} />
+                <meshBasicMaterial color={reticleColor} transparent opacity={0.32} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+              </mesh>
+            )}
+            <mesh raycast={NOOP_RAYCAST} renderOrder={1000} userData={NO_STENCIL_USER_DATA}>
+              <ringGeometry args={[0.92, 1, 48]} />
+              <meshBasicMaterial ref={areaRingMatRef} color={reticleColor} transparent opacity={0.92} depthTest={false} depthWrite={false} toneMapped={false} side={THREE.DoubleSide} />
+            </mesh>
+          </>
         )}
       </group>
 

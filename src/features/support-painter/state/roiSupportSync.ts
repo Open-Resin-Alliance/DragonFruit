@@ -9,6 +9,7 @@ import type {
   ColorSlot, ColorSlotIndex, FailedPlacementCandidate, ModifierStageConfig, OverlayFaceDelta, PaintRegion,
   PipelineExecutionResult, SerializedPaintRegion, SlotPipelineConfig,
 } from '../core/types';
+import type { PresetBrushId } from './presetBrushes';
 import type { SavedPainterPipelinePreset } from './presetLibrary';
 import {
   cloneColorSlots, clonePaintRegions, cloneSlotConfigs, createInitialEyedropperState,
@@ -296,6 +297,8 @@ export function createInitialPainterStoreFields() {
     activeSlotIdByModel: new Map<string, ColorSlotIndex>(),
     isActive: false,
     currentModelId: null as string | null,
+    activePresetBrushId: 'base-anchor' as PresetBrushId | null,
+    activeBrushName: 'Base & Anchor' as string | null,
     brush: { ...DEFAULT_BRUSH_SETTINGS },
     eyedropper: createInitialEyedropperState(),
     showCandidatePreview: true,

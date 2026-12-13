@@ -2,9 +2,42 @@ import type {
   ColorSlot, ColorSlotIndex, InfillPatternType, ModifierOperationType, ModifierStageConfig,
   PerimeterPlacementMode, SlotPipelineConfig, SuppressionScope, TransferCurveType,
 } from '../core/types';
+import {
+  cloneModifierStage,
+  createBuiltInSlotOperations,
+  createDefaultSlotPipelineConfig,
+  createStageId,
+  defaultAutoBraceForBuiltIn,
+  defaultSupportPresetForBuiltIn,
+  isBuiltInPresetId,
+} from './presetBrushes';
 
-export type BuiltInPainterPresetId = 'anchor' | 'structure' | 'detail' | 'contour' | 'micro';
-export const BUILT_IN_PRESET_IDS: readonly BuiltInPainterPresetId[] = ['anchor', 'structure', 'detail', 'contour', 'micro'];
+export {
+  BUILT_IN_PAINTER_PRESETS,
+  BUILT_IN_PRESET_IDS,
+  PRESET_BRUSHES,
+  SLOT_DEFAULT_PRESET_MAP,
+  buildOperationWithId,
+  buildSelectPresetBrushPatch,
+  cloneModifierStage,
+  createBuiltInSlotOperations,
+  createDefaultOperation,
+  createDefaultSlotConfigs,
+  createDefaultSlotPipelineConfig,
+  createStageId,
+  defaultAutoBraceForBuiltIn,
+  defaultSupportPresetForBuiltIn,
+  findPresetBrushForSlot,
+  getPresetBrushById,
+  isBuiltInPresetId,
+  type BuiltInPainterPresetId,
+  type BuiltInPainterPresetSpec,
+  type BuiltInStageSpec,
+  type PresetBrushDefinition,
+  type PresetBrushId,
+  type SelectPresetBrushSlice,
+} from './presetBrushes';
+
 export const SAVED_PAINTER_PRESETS_STORAGE_KEY = 'dragonfruit.supportPainter.presets.v1';
 
 export interface SavedPainterPipelinePreset {
@@ -22,157 +55,11 @@ export type ImportPresetsResult =
   | { ok: true; presets: SavedPainterPipelinePreset[] }
   | { ok: false; error: string };
 
-export interface BuiltInPainterPresetSpec {
-  minima: { baseSpacingMm: number; endSpacingMm: number; enabled: boolean };
-  perimeter: { baseSpacingMm: number; endSpacingMm: number; enabled: boolean; placementMode: PerimeterPlacementMode; insetDistanceMm: number };
-  infill: { baseSpacingMm: number; endSpacingMm: number; enabled: boolean; infillPattern: InfillPatternType; insetMarginMm: number };
-}
-
-export const BUILT_IN_PAINTER_PRESETS: Readonly<Record<BuiltInPainterPresetId, BuiltInPainterPresetSpec>> = {
-  anchor: {
-    minima: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true },
-    perimeter: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, placementMode: 'boundary', insetDistanceMm: 0.4 },
-    infill: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, infillPattern: 'poisson', insetMarginMm: 0.5 },
-  },
-  structure: {
-    minima: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true },
-    perimeter: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, placementMode: 'boundary', insetDistanceMm: 0.35 },
-    infill: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, infillPattern: 'poisson', insetMarginMm: 0.5 },
-  },
-  detail: {
-    minima: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true },
-    perimeter: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, placementMode: 'boundary', insetDistanceMm: 0.25 },
-    infill: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, infillPattern: 'honeycomb', insetMarginMm: 0.5 },
-  },
-  contour: {
-    minima: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: false },
-    perimeter: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: true, placementMode: 'midline', insetDistanceMm: 0.25 },
-    infill: { baseSpacingMm: 2.0, endSpacingMm: 2.0, enabled: false, infillPattern: 'poisson', insetMarginMm: 0.5 },
-  },
-  micro: {
-    minima: { baseSpacingMm: 1.2, endSpacingMm: 1.2, enabled: true },
-    perimeter: { baseSpacingMm: 1.2, endSpacingMm: 1.2, enabled: true, placementMode: 'boundary', insetDistanceMm: 0.18 },
-    infill: { baseSpacingMm: 1.6, endSpacingMm: 1.6, enabled: true, infillPattern: 'grid', insetMarginMm: 0.35 },
-  },
-};
-
-const SLOT_DEFAULT_PRESET_MAP: Partial<Record<ColorSlotIndex, BuiltInPainterPresetId>> = { 1: 'anchor', 2: 'structure', 3: 'detail', 4: 'contour' };
-
-const ALL_SLOT_INDICES: readonly ColorSlotIndex[] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
 const VALID_OP_TYPES = new Set<ModifierOperationType>(['minima', 'perimeter', 'infill']);
 const VALID_CURVE_TYPES = new Set<TransferCurveType>(['linear', 'sigmoid', 'parabolic', 'cubicBezier']);
 const VALID_SCOPES = new Set<SuppressionScope>(['none', 'current', 'all']);
 const VALID_PLACEMENT_MODES = new Set<PerimeterPlacementMode>(['boundary', 'midline', 'ridge']);
 const VALID_INFILL_PATTERNS = new Set<InfillPatternType>(['poisson', 'grid', 'honeycomb', 'concentric']);
-
-let stageSeq = 1;
-
-export function cloneModifierStage(stage: ModifierStageConfig): ModifierStageConfig {
-  return {
-    ...stage,
-    transferCurve: {
-      ...stage.transferCurve,
-      controlPoints: stage.transferCurve.controlPoints
-        ? ([...stage.transferCurve.controlPoints] as [number, number, number, number])
-        : undefined,
-    },
-    suppression: { ...stage.suppression },
-    branchConsolidation: stage.branchConsolidation ? { ...stage.branchConsolidation } : undefined,
-  };
-}
-
-export function createStageId(type: ModifierOperationType, slotId?: ColorSlotIndex): string {
-  const prefix = slotId !== undefined ? `slot-${slotId}-${type}` : `stage-${type}`;
-  return `${prefix}-${(stageSeq++).toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
-}
-
-export function isBuiltInPresetId(id: string): id is BuiltInPainterPresetId {
-  return (BUILT_IN_PRESET_IDS as readonly string[]).includes(id);
-}
-
-export function defaultSupportPresetForBuiltIn(presetId: BuiltInPainterPresetId): 'anchor' | 'structure' | 'detail' {
-  return presetId === 'anchor' ? 'anchor' : presetId === 'structure' ? 'structure' : 'detail';
-}
-
-export function defaultAutoBraceForBuiltIn(presetId: BuiltInPainterPresetId): boolean {
-  return presetId === 'anchor' || presetId === 'structure';
-}
-
-function buildOperationWithId(type: ModifierOperationType, id: string): ModifierStageConfig {
-  if (type === 'minima') {
-    return {
-      id, type: 'minima', enabled: true, label: 'Local Minima', presetId: null,
-      transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
-      suppression: { scope: 'all', suppressMinima: true, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 1.0 },
-      branchConsolidation: { enabled: true, searchRadiusMm: 4.0, maxBranchAngleDeg: 45 },
-      maxNormalZ: -0.15,
-    };
-  }
-  if (type === 'perimeter') {
-    return {
-      id, type: 'perimeter', enabled: true, label: 'Perimeter Contour', presetId: null,
-      transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
-      suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: true, suppressInfill: true, radiusMultiplier: 0.9 },
-      placementMode: 'boundary', insetDistanceMm: 0.35, wrapFraction: 1.0, ridgeAngleThresholdDeg: 30, inflectionSensitivity: 0.5,
-    };
-  }
-  return {
-    id, type: 'infill', enabled: true, label: 'Surface Infill', presetId: null,
-    transferCurve: { type: 'linear', baseSpacingMm: 2.0, endSpacingMm: 2.0 },
-    suppression: { scope: 'current', suppressMinima: false, suppressPerimeter: false, suppressInfill: true, radiusMultiplier: 0.85 },
-    infillPattern: 'poisson', insetMarginMm: 0.5, minOverhangNormalZ: -0.25,
-  };
-}
-
-export function createDefaultOperation(type: ModifierOperationType, slotId?: ColorSlotIndex): ModifierStageConfig {
-  return buildOperationWithId(type, createStageId(type, slotId));
-}
-
-function buildPresetOperations(
-  presetId: BuiltInPainterPresetId,
-  slotId: ColorSlotIndex | undefined,
-  deterministicIds: boolean,
-): ModifierStageConfig[] {
-  const { minima, perimeter, infill } = BUILT_IN_PAINTER_PRESETS[presetId];
-  const makeId = (type: ModifierOperationType) =>
-    deterministicIds && slotId !== undefined ? `slot-${slotId}-${type}` : createStageId(type, slotId);
-  return [
-    { ...buildOperationWithId('minima', makeId('minima')), enabled: minima.enabled, presetId: null, transferCurve: { type: 'linear', baseSpacingMm: minima.baseSpacingMm, endSpacingMm: minima.endSpacingMm } },
-    { ...buildOperationWithId('perimeter', makeId('perimeter')), enabled: perimeter.enabled, presetId: null, placementMode: perimeter.placementMode, insetDistanceMm: perimeter.insetDistanceMm, transferCurve: { type: 'linear', baseSpacingMm: perimeter.baseSpacingMm, endSpacingMm: perimeter.endSpacingMm } },
-    { ...buildOperationWithId('infill', makeId('infill')), enabled: infill.enabled, presetId: null, infillPattern: infill.infillPattern, insetMarginMm: infill.insetMarginMm, transferCurve: { type: 'linear', baseSpacingMm: infill.baseSpacingMm, endSpacingMm: infill.endSpacingMm } },
-  ];
-}
-
-export function createBuiltInSlotOperations(
-  presetId: BuiltInPainterPresetId,
-  slotId?: ColorSlotIndex,
-): ModifierStageConfig[] {
-  return buildPresetOperations(presetId, slotId, false);
-}
-
-export function createDefaultSlotPipelineConfig(slotId: ColorSlotIndex): SlotPipelineConfig {
-  if (slotId === 0) return { slotId: 0, isBlocker: true, blockerBufferMm: 0.1, supportPresetId: null, autoBrace: false, operations: [] };
-  const presetId = SLOT_DEFAULT_PRESET_MAP[slotId];
-  const operations = presetId
-    ? buildPresetOperations(presetId, slotId, true)
-    : [
-        buildOperationWithId('minima', `slot-${slotId}-minima`),
-        buildOperationWithId('perimeter', `slot-${slotId}-perimeter`),
-        buildOperationWithId('infill', `slot-${slotId}-infill`),
-      ];
-  return {
-    slotId, isBlocker: false, blockerBufferMm: 0.1,
-    supportPresetId: presetId ? defaultSupportPresetForBuiltIn(presetId) : null,
-    autoBrace: presetId ? defaultAutoBraceForBuiltIn(presetId) : false,
-    operations,
-  };
-}
-
-export function createDefaultSlotConfigs(): Record<ColorSlotIndex, SlotPipelineConfig> {
-  const configs = {} as Record<ColorSlotIndex, SlotPipelineConfig>;
-  for (const id of ALL_SLOT_INDICES) configs[id] = createDefaultSlotPipelineConfig(id);
-  return configs;
-}
 
 function modifierStageStructurallyEqual(a: ModifierStageConfig, b: ModifierStageConfig): boolean {
   const tcA = a.transferCurve, tcB = b.transferCurve;

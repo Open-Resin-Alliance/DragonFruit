@@ -6,6 +6,9 @@ import type {
   PaintRegion, PipelineExecutionResult, SlotPipelineConfig,
 } from '../core/types';
 import {
+  buildSelectPresetBrushPatch, findPresetBrushForSlot, type PresetBrushId,
+} from './presetBrushes';
+import {
   createDefaultOperation, exportPresetsToJson, loadSavedPresets, mergeImportedPresets,
   patchModifierStage, persistSavedPresets, renameCustomPreset as renameCustomPresetInList,
   resolvePresetDefaults, resolvePresetOperations, resolveStageIndex, upsertCustomPreset,
@@ -37,6 +40,8 @@ export interface SupportPainterStoreState {
   isActive: boolean;
   currentModelId: string | null;
   activeSlotId: ColorSlotIndex;
+  activePresetBrushId: PresetBrushId | null;
+  activeBrushName: string | null;
   activeRegionId: string | null;
   brush: BrushSettings;
   slots: ColorSlot[];
@@ -61,6 +66,7 @@ export interface SupportPainterStoreState {
   clearModelData: (modelId: string) => void;
   setIsActive: (isActive: boolean) => void;
   setActiveSlotId: (slotId: ColorSlotIndex) => void;
+  selectPresetBrush: (presetBrushId: PresetBrushId) => void;
   setActiveRegionId: (regionId: string | null) => void;
   updateBrush: (patch: Partial<BrushSettings>) => void;
   updateSlot: (slotId: ColorSlotIndex, patch: Partial<ColorSlot>) => void;
@@ -132,11 +138,17 @@ export const useSupportPainterStore = create<SupportPainterStoreState>((set, get
   },
 
   setIsActive: (isActive) => { if (get().isActive !== isActive) set({ isActive }); },
-  setActiveSlotId: (activeSlotId) => set((s) =>
-    s.activeSlotId === activeSlotId && (!s.currentModelId || s.activeSlotIdByModel.get(s.currentModelId) === activeSlotId)
-      ? s
-      : { activeSlotId, activeSlotIdByModel: s.currentModelId ? mapSet(s.activeSlotIdByModel, s.currentModelId, activeSlotId) : s.activeSlotIdByModel },
-  ),
+  setActiveSlotId: (activeSlotId) => set((s) => {
+    const match = findPresetBrushForSlot(activeSlotId);
+    const nextPresetId = match?.id ?? null;
+    const nextBrushName = match?.name ?? null;
+    if (s.activeSlotId === activeSlotId && s.activePresetBrushId === nextPresetId && (!s.currentModelId || s.activeSlotIdByModel.get(s.currentModelId) === activeSlotId)) return s;
+    return {
+      activeSlotId, activePresetBrushId: nextPresetId, activeBrushName: nextBrushName,
+      activeSlotIdByModel: s.currentModelId ? mapSet(s.activeSlotIdByModel, s.currentModelId, activeSlotId) : s.activeSlotIdByModel,
+    };
+  }),
+  selectPresetBrush: (presetBrushId) => set((s) => buildSelectPresetBrushPatch(s, presetBrushId)),
   setActiveRegionId: (activeRegionId) => set((s) =>
     s.activeRegionId === activeRegionId && (!s.currentModelId || (s.activeRegionIdByModel.get(s.currentModelId) ?? null) === activeRegionId)
       ? s

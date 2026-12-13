@@ -48,8 +48,10 @@ describe('Support Painter color slot system, per-model isolation & snapshot rema
     assert.equal(state.slots[1].presetId, 'anchor');
     assert.equal(state.slots[2].presetId, 'structure');
     assert.equal(state.slots[3].presetId, 'detail');
-    assert.equal(state.slots[4].presetId, 'contour');
-    for (let i = 5; i <= 9; i++) {
+    assert.equal(state.slots[4].presetId, 'path-follow');
+    assert.equal(state.slots[5].presetId, 'contour');
+    assert.equal(state.slots[6].presetId, 'crevice');
+    for (let i = 7; i <= 9; i++) {
       assert.equal(state.slots[i].presetId, null);
     }
     assert.equal(painterSlotsMatchDefault(state.slots), true);

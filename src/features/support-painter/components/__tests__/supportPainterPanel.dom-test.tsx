@@ -81,6 +81,23 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.equal(tree.container.querySelector('[data-testid="floating-color-slot-dock"]'), null);
     assert.match(text, /Bottom Overhang/);
 
+    // 1b. 7 named Preset Brush buttons render directly and apply brush + slot presets
+    const expectedPresetLabels = ['Base & Anchor', 'Structure', 'Detail', 'Path Follow', 'Contour', 'Crevice', 'Support Blocker'];
+    for (const label of expectedPresetLabels) {
+      assert.equal(text.includes(label), true, label);
+    }
+    const contourPresetBtn = tree.container.querySelector('[data-testid="preset-brush-contour"]') as HTMLButtonElement;
+    assert.ok(contourPresetBtn);
+    await act(async () => { contourPresetBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().activeSlotId, 5);
+    assert.equal(useSupportPainterStore.getState().brush.shape, 'extraFill');
+    assert.equal(useSupportPainterStore.getState().brush.smartFillMode, 'ridge');
+    assert.equal(useSupportPainterStore.getState().brush.ridgeConvexity, 'convex');
+    const baseAnchorBtn = tree.container.querySelector('[data-testid="preset-brush-base-anchor"]') as HTMLButtonElement;
+    await act(async () => { baseAnchorBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().activeSlotId, 1);
+    assert.equal(useSupportPainterStore.getState().brush.shape, 'smartFill');
+
     // 2. Sample button toggles eyedropper <-> paint
     const sampleBtn = tree.container.querySelector('[data-testid="tool-sample-btn"]') as HTMLButtonElement;
     assert.ok(sampleBtn);
@@ -90,18 +107,40 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     await act(async () => { sampleBtn.click(); });
     assert.equal(useSupportPainterStore.getState().brush.toolMode, 'paint');
 
-    // 3. More shape popover -> Lasso & ChalkLine
+    // 3. Standard row (SmartFill, Circle, Sphere, Chalk Line) & More popover (ExtraFill, 2D Stamp, Lasso, Facet)
+    assert.ok(tree.container.querySelector('[data-testid="brush-shape-smartFill"]'));
+    assert.ok(tree.container.querySelector('[data-testid="brush-shape-circle"]'));
+    assert.ok(tree.container.querySelector('[data-testid="brush-shape-sphere"]'));
+    const chalkBtn = tree.container.querySelector('[data-testid="brush-shape-chalkLine"]') as HTMLButtonElement;
+    assert.ok(chalkBtn, 'Chalk Line must render in Standard row');
+    assert.equal(tree.container.querySelector('[data-testid="smartfill-mode-smooth"]'), null, 'SmartFill must render 0 mode chips');
+    assert.equal(tree.container.querySelector('[data-testid="smartfill-mode-ridge"]'), null, 'SmartFill must render 0 mode chips');
+
     const moreBtn = tree.container.querySelector('[data-testid="brush-shape-more-btn"]') as HTMLButtonElement;
     assert.ok(moreBtn);
+    await act(async () => { moreBtn.click(); });
+    const extraFillBtn = tree.container.querySelector('[data-testid="brush-shape-extraFill"]') as HTMLButtonElement;
+    assert.ok(extraFillBtn, 'More popover must expose ExtraFill');
+    assert.ok(tree.container.querySelector('[data-testid="brush-shape-facet"]'), 'More popover must expose Facet');
+    await act(async () => { extraFillBtn.click(); });
+    assert.equal(useSupportPainterStore.getState().brush.shape, 'extraFill');
+    assert.equal(moreBtn.getAttribute('aria-pressed'), 'true');
+    assert.match(moreBtn.textContent ?? '', /ExtraFill/);
+    assert.ok(tree.container.querySelector('[data-testid="smartfill-mode-smooth"]'));
+    assert.ok(tree.container.querySelector('[data-testid="smartfill-mode-shell"]'));
+    assert.ok(tree.container.querySelector('[data-testid="smartfill-mode-coplanar"]'));
+    const ridgeChip = tree.container.querySelector('[data-testid="smartfill-mode-ridge"]') as HTMLButtonElement;
+    assert.ok(ridgeChip);
+    await act(async () => { ridgeChip.click(); });
+    assert.equal(useSupportPainterStore.getState().brush.smartFillMode, 'ridge');
+    assert.ok(tree.container.querySelector('[data-testid="ridge-angle-slider"]'));
+
     await act(async () => { moreBtn.click(); });
     const lassoBtn = tree.container.querySelector('[data-testid="brush-shape-lasso"]') as HTMLButtonElement;
     assert.ok(lassoBtn);
     await act(async () => { lassoBtn.click(); });
     assert.equal(useSupportPainterStore.getState().brush.shape, 'lasso');
 
-    await act(async () => { moreBtn.click(); });
-    const chalkBtn = tree.container.querySelector('[data-testid="brush-shape-chalkLine"]') as HTMLButtonElement;
-    assert.ok(chalkBtn);
     await act(async () => { chalkBtn.click(); });
     assert.equal(useSupportPainterStore.getState().brush.shape, 'chalkLine');
 
@@ -117,20 +156,26 @@ test('SupportPainterPanel single-view layout, More shapes, Brush Options, Sample
     assert.ok(tree.container.querySelector('[data-testid="stamp-points-slider"]'));
     assert.ok(tree.container.querySelector('[data-testid="stamp-inner-ratio-slider"]'));
 
-    // 4. Brush Options disclosure: Auto-Heal Gaps + Textured Surface
+    // 4. Brush Options disclosure: DF lit/unlit aria-pressed buttons & zero role="switch"
     assert.equal(tree.container.querySelector('[data-testid="auto-heal-gaps-toggle"]'), null, 'Brush Options collapsed by default');
     const optionsToggle = tree.container.querySelector('[data-testid="brush-options-toggle"]') as HTMLButtonElement;
     await act(async () => { optionsToggle.click(); });
+    assert.equal(tree.container.querySelectorAll('[role="switch"]').length, 0, 'SupportPainterPanel must contain 0 role="switch" toggles');
     const autoHealToggle = tree.container.querySelector('[data-testid="auto-heal-gaps-toggle"]') as HTMLButtonElement;
     const macroToggle = tree.container.querySelector('[data-testid="macro-normals-toggle"]') as HTMLButtonElement;
     assert.ok(autoHealToggle && macroToggle);
+    assert.equal(autoHealToggle.getAttribute('aria-pressed'), 'true');
     await act(async () => { autoHealToggle.click(); });
+    assert.equal(autoHealToggle.getAttribute('aria-pressed'), 'false');
     assert.equal(useSupportPainterStore.getState().brush.infillSlivers, false);
     assert.equal(useSupportPainterStore.getState().brush.infillHoles, false);
     await act(async () => { autoHealToggle.click(); });
+    assert.equal(autoHealToggle.getAttribute('aria-pressed'), 'true');
     assert.equal(useSupportPainterStore.getState().brush.infillSlivers, true);
     assert.equal(useSupportPainterStore.getState().brush.infillHoles, true);
+    assert.equal(macroToggle.getAttribute('aria-pressed'), 'false');
     await act(async () => { macroToggle.click(); });
+    assert.equal(macroToggle.getAttribute('aria-pressed'), 'true');
     assert.equal(useSupportPainterStore.getState().brush.useMacroNormals, true);
 
     // 5. Edit Stack... opens portaled PlacementStackModal on document.body

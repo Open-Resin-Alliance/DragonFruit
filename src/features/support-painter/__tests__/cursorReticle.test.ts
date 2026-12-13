@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import * as THREE from 'three';
-import type { BrushShape } from '../core/types';
+import { SmartFillHoverCache } from '../brushes/smartFillHoverCache';
+import { DEFAULT_BRUSH_SETTINGS, type BrushShape } from '../core/types';
+import { computeCursorHoverFaces } from '../viewport/SupportPainterCursor';
 import {
   AREA_CENTER_DOT_RADIUS_PX,
   MAX_WORLD_RADIUS_MM,
@@ -30,7 +32,7 @@ describe('SupportPainterCursor screen-space reticle math', () => {
   });
 
   it('classifies point reticle shapes vs area/volumetric brush shapes', () => {
-    const pointShapes: BrushShape[] = ['smartFill', 'facet', 'lasso'];
+    const pointShapes: BrushShape[] = ['smartFill', 'extraFill', 'facet', 'lasso'];
     const areaShapes: BrushShape[] = ['circle', 'sphere', 'chalkLine'];
 
     for (const shape of pointShapes) {
@@ -190,5 +192,41 @@ describe('SupportPainterCursor screen-space reticle math', () => {
     applyBillboardOrientation(standalone, mesh, camera);
     const standaloneWorldQuat = meshWorldQuat.clone().multiply(standalone.quaternion);
     assert.ok(Math.abs(Math.abs(standaloneWorldQuat.dot(camera.quaternion)) - 1) < 1e-6);
+  });
+
+  it('emits 0 macro-facet hover highlights for Circle even with smartSurface=true and forces planar on SmartFill vs ExtraFill', () => {
+    const geom = new THREE.BoxGeometry(10, 10, 10);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial());
+    mesh.updateMatrixWorld(true);
+    const cache = new SmartFillHoverCache();
+
+    try {
+      const circleHover = computeCursorHoverFaces(
+        { ...DEFAULT_BRUSH_SETTINGS, shape: 'circle', smartSurface: true, radiusMm: 3.0 },
+        0,
+        mesh,
+        cache,
+      );
+      assert.deepEqual(circleHover.faceIds, [], 'Circle brush must emit 0 macro-facet highlights');
+
+      const smartFillHover = computeCursorHoverFaces(
+        { ...DEFAULT_BRUSH_SETTINGS, shape: 'smartFill', smartFillMode: 'shell', dihedralAngleDeg: 20, infillSlivers: false, infillHoles: false },
+        0,
+        mesh,
+        cache,
+      );
+      assert.equal(smartFillHover.faceIds.length, 2, 'SmartFill forces planar (2 coplanar box-face triangles)');
+
+      const extraFillHover = computeCursorHoverFaces(
+        { ...DEFAULT_BRUSH_SETTINGS, shape: 'extraFill', smartFillMode: 'shell', dihedralAngleDeg: 20, infillSlivers: false, infillHoles: false },
+        0,
+        mesh,
+        cache,
+      );
+      assert.equal(extraFillHover.faceIds.length, 12, 'ExtraFill honors shell mode (all 12 box triangles)');
+    } finally {
+      geom.dispose();
+      (mesh.material as THREE.Material).dispose();
+    }
   });
 });

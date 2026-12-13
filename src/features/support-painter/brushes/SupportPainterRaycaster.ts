@@ -3,7 +3,7 @@ import { getSceneClip } from '@/features/slicing/sceneClipStore';
 import { getTriangleCount, getTriangleVertices, mmPerMeshUnit } from '../core/geometryUtils';
 import type { OverlayTreeManager } from '../core/OverlayTreeManager';
 import { createWorldSphereClassifier, MAX_TREE_DEPTH, type WorldBrushClassifier } from '../core/overlayTreeSubdivision';
-import type { BrushSettings, BrushShape, SmartFillMode } from '../core/types';
+import { isSmartFillBrushShape, type BrushSettings, type BrushShape, type SmartFillMode } from '../core/types';
 import { getCachedClipAwareMeshHit, isLocalFaceCentroidClipped } from './clipAwareRaycast';
 import { getOrBuildAdjacencyMap, type ClientAdjacencyMap } from './meshAdjacency';
 import { computeGeodesicFacePath, dilateFacesByRadiusMm, walkPolygonLasso, type Point2D, type PolygonLassoOptions } from './pointPathLasso';
@@ -143,7 +143,10 @@ export class SupportPainterRaycaster {
     const hitWorldNormal = this.toWorldFaceNormal(hit.face.normal, mesh);
 
     if (settings.shape === 'facet') this.paintFacet(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
-    else if (settings.shape === 'smartFill') this.paintSmartFill(hit.faceIndex, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
+    else if (isSmartFillBrushShape(settings.shape)) {
+      const fillSettings = settings.shape === 'smartFill' ? { ...settings, smartFillMode: 'planar' as const } : settings;
+      this.paintSmartFill(hit.faceIndex, mesh, fillSettings, effectiveRegionId, skipVersionIncrement, execOptions);
+    }
     else if (settings.shape === 'sphere') this.paintSphere(hit.point, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
     else if (settings.shape === 'stamp2d') {
       this.paintStamp2D(hit.point, hit.faceIndex, hitWorldNormal, camera, mesh, settings, effectiveRegionId, skipVersionIncrement, execOptions);
@@ -357,7 +360,7 @@ export class SupportPainterRaycaster {
       const map = getOrBuildAdjacencyMap(mesh.geometry);
       if (seedTriangleIndex < 0 || seedTriangleIndex >= map.faceCount) return;
       faces = walkSmartFill(map, seedTriangleIndex, {
-        mode: settings.smartFillMode,
+        mode: settings.shape === 'smartFill' ? 'planar' : settings.smartFillMode,
         dihedralAngleDeg: settings.dihedralAngleDeg,
         overhangOnly: settings.overhangOnly,
         overhangAngleDeg: settings.overhangAngleDeg,

@@ -9,6 +9,7 @@ import { IconButton, Input, Select } from '@/components/atoms';
 import { useLocaleFormat } from '@/hooks/useLocaleFormat';
 import type { ColorSlot, ColorSlotIndex, PaintRegion } from '../core/types';
 import { getTranslatedSlotName } from './ColorSlotBar';
+import { painterLitChipStyle } from './PainterLitToggle';
 
 type TranslateFn = (descriptor: MessageDescriptor) => string;
 
@@ -112,17 +113,18 @@ export const RoiListItem: React.FC<RoiListItemProps> = ({
             <IconButton variant="ghost" size="xs" data-testid={`roi-focus-${region.id}`} aria-label={_(msg`Focus camera on region`)} title={_(msg`Focus camera on region`)} onClick={onFocus}>
               <Crosshair className="w-3 h-3" />
             </IconButton>
-            <IconButton
-              variant="ghost"
-              size="xs"
+            <button
+              type="button"
               data-testid={`roi-isolate-${region.id}`}
               aria-pressed={isIsolated}
               aria-label={isIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)}
               title={isIsolated ? _(msg`Exit solo region`) : _(msg`Solo region`)}
               onClick={onToggleIsolate}
+              className="inline-flex items-center justify-center h-5 w-5 rounded border transition-colors"
+              style={painterLitChipStyle(isIsolated)}
             >
-              <ScanEye className="w-3 h-3" style={{ color: isIsolated ? 'var(--accent)' : undefined }} />
-            </IconButton>
+              <ScanEye className="w-3 h-3" />
+            </button>
             {!isBlocker && onRegenerate && (
               <IconButton variant="ghost" size="xs" data-testid={`roi-regenerate-${region.id}`} aria-label={_(msg`Regenerate supports for region`)} title={_(msg`Regenerate supports for region`)} onClick={onRegenerate}>
                 <RefreshCw className="w-3 h-3" style={{ color: 'var(--accent)' }} />
